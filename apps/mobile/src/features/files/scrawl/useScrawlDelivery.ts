@@ -128,9 +128,13 @@ async function deliverScrawl(
         uploadAttachment: (attachment) =>
           Effect.suspend(() => {
             if (typeof target() === "string") return Effect.interrupt;
-            return uploadComposerAttachment(environmentId, attachment).pipe(
-              Effect.tap((id) => Effect.sync(() => pending.push(id))),
-            );
+            // The review owns these temporary files. An iOS background transfer can outlive them.
+            return uploadComposerAttachment(
+              environmentId,
+              attachment,
+              undefined,
+              "foreground",
+            ).pipe(Effect.tap((id) => Effect.sync(() => pending.push(id))));
           }),
       }),
       { signal },
