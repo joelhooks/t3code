@@ -11406,6 +11406,11 @@
   },
   "464403aea87c6189": "Log de falhas indisponível",
   "7464b878a45eda77": "Os registros de falhas na inicialização só são mantidos nas builds da loja e do TestFlight.",
+  "1d4bb2755a01b824": "Rolagem na thread",
+  "b069b3aa0cbdcc67": "Se a tela pular, copie o relatório antes de fechar o app. Ele fica na memória e contém apenas medidas de rolagem, ações e a versão do app.",
+  "7bef9e6f0c6643c7": "Registrar rolagem",
+  "66ceab6e3df12979": "Copiar relatório de rolagem",
+  "913dbb45678ad63b": "Limpar relatório",
   "b769ecfb64585798": "Relatórios de falhas",
   "dc7bb245682702c3": "Enviar relatórios de falhas",
   "e98d7b1583b5057c": [

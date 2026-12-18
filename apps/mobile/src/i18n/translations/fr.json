@@ -11469,6 +11469,11 @@
   },
   "464403aea87c6189": "Journal des plantages indisponible",
   "7464b878a45eda77": "Les plantages au démarrage ne sont enregistrés que dans les builds de l’App Store et de TestFlight.",
+  "1d4bb2755a01b824": "Défilement du fil",
+  "b069b3aa0cbdcc67": "Si l’affichage saute, copiez le rapport avant de fermer l’application. Il reste en mémoire et contient uniquement les mesures de défilement, les actions et la version de l’application.",
+  "7bef9e6f0c6643c7": "Enregistrer le défilement",
+  "66ceab6e3df12979": "Copier le rapport de défilement",
+  "913dbb45678ad63b": "Effacer le rapport",
   "b769ecfb64585798": "Rapports de plantage",
   "dc7bb245682702c3": "Envoyer les rapports de plantage",
   "e98d7b1583b5057c": [

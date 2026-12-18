@@ -416,6 +416,11 @@ import {
 } from "./threadFeedEndFollow";
 import { useMessageTimeFormatter } from "./useMessageTimeFormatter";
 import { perfProbe, type PerfProbe } from "../development/perf-probe-hooks";
+import {
+  feedScrollTrace,
+  type FeedScrollAction,
+  type FeedScrollMeasurement,
+} from "../diagnostics/feedScrollTrace";
 
 // iOS interactive dismissal starts only once the finger reaches the keyboard, below the floating
 // composer, so a drag toward older messages dismisses it explicitly.
@@ -4393,9 +4398,29 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   // still leave it hundreds of points short of the end; isAtEnd stays true through that.
   const settling = props.feed.length > 0 && landedListKey !== feedThreadKey;
   const landingFallback = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const reportMetrics = (ready: boolean) => {
+  const isDraggingRef = useRef(false);
+  const headerSizeRef = useRef(usesNativeAutomaticInsets ? 0 : topContentInset);
+  const working = props.activeWorkStartedAt !== null || props.runlessWorkActive === true;
+  const traceScroll = (action: FeedScrollAction, sample?: FeedScrollMeasurement) => {
+    if (!feedScrollTrace?.getSnapshot().enabled) return;
+    feedScrollTrace.record(action, listRef.current, {
+      ...sample,
+      dragging: isDraggingRef.current,
+      working,
+      loading: props.historyControls?.loading === true,
+      width: viewportWidth,
+      header: headerSizeRef.current,
+    });
+  };
+  const traceWork = useEffectEvent((active: boolean) => traceScroll(active ? "working" : "idle"));
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- capture the turn boundary even when folding causes no scroll event
+  useEffect(() => {
+    if (feedScrollTrace) traceWork(working);
+  }, [working]);
+  const reportMetrics = (ready: boolean, action?: FeedScrollAction, native?: NativeScrollEvent) => {
     const state = listRef.current?.getState();
     if (!state) return;
+    if (feedScrollTrace && action) traceScroll(action, { state, ...(native && { native }) });
     // Opening at the last user message lands when that scroll does, not at the end it starts from.
     if (
       settling &&
@@ -4409,17 +4434,16 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     // user leaving the end; only a scroll away stops end following.
     onIsAtEndChange?.(settling || state.isAtEnd || state.isFollowingEnd);
   };
-  const handleMetricsChange = () => reportMetrics(loadedListKey === feedThreadKey);
+  const handleMetricsChange = (action?: FeedScrollAction, native?: NativeScrollEvent) =>
+    reportMetrics(loadedListKey === feedThreadKey, action, native);
   const historyAutoLoadRef = useRef<ThreadHistoryAutoLoadState>(
     INITIAL_THREAD_HISTORY_AUTO_LOAD_STATE,
   );
   const autoLoadThreadKeyRef = useRef(feedThreadKey);
   const autoLoadSettleFrameRef = useRef<number | null>(null);
-  const isDraggingRef = useRef(false);
   const keyboardDismissDragOriginRef = useRef<number | null>(null);
   const reflowScrollPendingRef = useRef(false);
   const reflowSettleFrameRef = useRef<number | null>(null);
-  const headerSizeRef = useRef(usesNativeAutomaticInsets ? 0 : topContentInset);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears the landing fallback timer when the feed unmounts
   useEffect(
     () => () => {
@@ -4527,15 +4551,16 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const onLoadGap = props.historyControls?.onLoadGap;
   const gapControls = (rowId: string | null) =>
     onLoadGap
-      ? gapSeamsByRow
-          .get(rowId)
-          ?.map((seam) => (
-            <ThreadFeedGapControl
-              key={seam}
-              loading={historyLoading}
-              onLoad={() => onLoadGap(seam)}
-            />
-          ))
+      ? gapSeamsByRow.get(rowId)?.map((seam) => (
+          <ThreadFeedGapControl
+            key={seam}
+            loading={historyLoading}
+            onLoad={() => {
+              traceScroll("gap");
+              return onLoadGap(seam);
+            }}
+          />
+        ))
       : null;
   const { contentInsetEndAdjustment } = props;
   const attachList = (list: LegendListRef | null) => {
@@ -4549,6 +4574,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const landJump = useEffectEvent((index: number) => {
     const list = listRef.current;
     if (!list) return;
+    if (index !== -1) traceScroll(jumpsToOpenAnchor ? "open-anchor" : "jump");
     let cancelled = false;
     const positioning =
       index === -1
@@ -4595,6 +4621,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
         offset: () => listRef.current?.getState().scroll ?? 0,
         scrollBy: (delta) => {
           const list = listRef.current;
+          feedScrollTrace?.record("read-aloud", list);
           if (list)
             void list.scrollToOffset({
               offset: Math.max(0, list.getState().scroll + delta),
@@ -4680,6 +4707,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     });
     historyAutoLoadRef.current = next.state;
     if (next.effect?.type === "load" && props.historyControls) {
+      traceScroll(next.effect.target.kind === "top" ? "history" : "gap");
       if (next.effect.target.kind === "top") {
         props.historyControls.onLoadEarlier();
       } else {
@@ -4707,7 +4735,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     reportHeaderMaterialVisibility(
       nativeEvent.contentOffset.y + (usesNativeAutomaticInsets ? barInset : 0) > 6,
     );
-    handleMetricsChange();
+    handleMetricsChange("scroll", nativeEvent);
     readAloudFeedScrolled();
     const dragOrigin = keyboardDismissDragOriginRef.current;
     if (
@@ -4733,7 +4761,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     if (Number.isFinite(size)) {
       headerSizeRef.current = size;
     }
-    handleMetricsChange();
+    handleMetricsChange("header");
   };
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to the list's end state and size updates to report metrics and settle history auto-loads
   useLayoutEffect(() => {
@@ -4741,10 +4769,10 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     if (!state) return;
     handleMetricsChange();
     const stops = [
-      state.listen("isAtEnd", handleMetricsChange),
-      state.listen("isFollowingEnd", handleMetricsChange),
+      state.listen("isAtEnd", () => handleMetricsChange()),
+      state.listen("isFollowingEnd", () => handleMetricsChange("follow")),
       state.listen("totalSize", handleTotalSizeChange),
-      state.listen("footerSize", handleMetricsChange),
+      state.listen("footerSize", () => handleMetricsChange("footer")),
       state.listen("headerSize", handleHeaderSizeChange),
     ];
     return () => {
@@ -4889,8 +4917,8 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   };
 
   const preserveDisclosurePosition = (anchorKey: string, pauseLiveFollow = false) => {
+    traceScroll("disclosure");
     const list = listRef.current;
-    const working = props.activeWorkStartedAt !== null || props.runlessWorkActive === true;
     if (list && (pauseLiveFollow || !(working && list.getState().isFollowingEnd))) {
       list.cancelScroll();
       list.anchorVisibleContent({ key: anchorKey });
@@ -4948,6 +4976,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       const size = state.sizes.get(reflowAnchor.key);
       if (position === undefined || size === undefined) return;
       reflowScrollPendingRef.current = true;
+      traceScroll("reflow");
       dispatchHistoryAutoLoad("sync");
       if (reflowSettleFrameRef.current !== null) {
         cancelAnimationFrame(reflowSettleFrameRef.current);
@@ -5391,11 +5420,11 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             initialScrollAtEnd
             onReady={() => {
               setLoadedListKey(feedThreadKey);
-              reportMetrics(true);
+              reportMetrics(true, "ready");
               // Never leave the feed hidden if end following stalls short of the end.
               landingFallback.current = setTimeout(() => setLandedListKey(feedThreadKey), 1000);
             }}
-            onLayout={handleMetricsChange}
+            onLayout={() => handleMetricsChange()}
             onMetricsChange={({ headerSize }) => {
               if (Number.isFinite(headerSize)) {
                 headerSizeRef.current = headerSize;
@@ -5405,6 +5434,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             onScroll={handleScroll}
             onScrollBeginDrag={(event) => {
               isDraggingRef.current = true;
+              traceScroll("drag", { native: event.nativeEvent });
               keyboardDismissDragOriginRef.current =
                 Platform.OS === "ios" && KeyboardController.isVisible()
                   ? event.nativeEvent.contentOffset.y
@@ -5417,10 +5447,17 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
                 reflowSettleFrameRef.current = null;
               }
             }}
-            onScrollEndDrag={() => {
+            onScrollEndDrag={(event) => {
               isDraggingRef.current = false;
+              traceScroll("release", { native: event.nativeEvent });
               keyboardDismissDragOriginRef.current = null;
             }}
+            {...(feedScrollTrace && {
+              onContentSizeChange: (_width, height) =>
+                traceScroll("resize", { nativeHeight: height }),
+              onMomentumScrollBegin: (event) => traceScroll("glide", { native: event.nativeEvent }),
+              onMomentumScrollEnd: (event) => traceScroll("stop", { native: event.nativeEvent }),
+            })}
             scrollEventThrottle={16}
             ListHeaderComponent={
               <>
@@ -5437,7 +5474,13 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
                   <WorktreePreparingHeader />
                 ) : null}
                 {props.historyControls ? (
-                  <ThreadFeedLoadEarlierControl {...props.historyControls} />
+                  <ThreadFeedLoadEarlierControl
+                    {...props.historyControls}
+                    onLoadEarlier={() => {
+                      traceScroll("history");
+                      props.historyControls?.onLoadEarlier();
+                    }}
+                  />
                 ) : null}
               </>
             }

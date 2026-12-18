@@ -8,7 +8,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { T, useGT } from "gt-react-native";
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -31,6 +31,7 @@ import {
   parseStartupCrashRecords,
   type StartupCrashRecord,
 } from "./crash-log-model";
+import { feedScrollTrace } from "./feedScrollTrace";
 
 // expo-updates retains only seven days of logs.
 const LOG_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
@@ -107,6 +108,7 @@ export function SettingsDiagnosticsRouteScreen() {
         contentContainerClassName="gap-6 px-5 pt-4"
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
       >
+        {feedScrollTrace ? <ScrollDiagnostics trace={feedScrollTrace} /> : null}
         {crashReportingAvailable ? <CrashReportsSetting /> : null}
         {connectionTracesAvailable ? <ConnectionTracesSetting /> : null}
 
@@ -156,6 +158,48 @@ export function SettingsDiagnosticsRouteScreen() {
         </View>
       </ScrollView>
     </SettingsScreen>
+  );
+}
+
+function ScrollDiagnostics({ trace }: { trace: NonNullable<typeof feedScrollTrace> }) {
+  const gt = useGT();
+  const { enabled, empty } = useSyncExternalStore(trace.subscribe, trace.getSnapshot);
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    setCopied(
+      await tryCopyTextWithHaptic(trace.report(appIdentity()), { target: "scroll report" }),
+    );
+  };
+
+  return (
+    <SettingsSection
+      title={gt`Thread scrolling`}
+      footer={gt`After a jump, copy the report before closing the app. It stays in memory and contains only scroll measurements, actions and the app version.`}
+    >
+      <SettingsSwitchRow
+        label={gt`Record scrolling`}
+        value={enabled}
+        onValueChange={(value) => {
+          trace.setEnabled(value);
+          setCopied(false);
+        }}
+      />
+      <SettingsActionRow
+        icon={copied ? "checkmark" : "doc.on.doc"}
+        label={copied ? gt`Copied` : gt`Copy scroll report`}
+        disabled={empty}
+        onPress={() => void copy()}
+      />
+      <SettingsActionRow
+        icon="trash"
+        label={gt`Clear report`}
+        disabled={empty}
+        onPress={() => {
+          trace.clear();
+          setCopied(false);
+        }}
+      />
+    </SettingsSection>
   );
 }
 
