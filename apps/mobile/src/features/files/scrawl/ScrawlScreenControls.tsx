@@ -68,7 +68,7 @@ export function ScrawlScreenControls(props: {
       <View
         pointerEvents="box-none"
         className="w-full gap-2"
-        style={{ maxWidth: 340, flexDirection: atTop ? "column-reverse" : "column" }}
+        style={{ maxWidth: 360, flexDirection: atTop ? "column-reverse" : "column" }}
       >
         {note ? (
           <View className="rounded-2xl border border-border bg-card px-4 py-2">
@@ -95,7 +95,7 @@ export function ScrawlScreenControls(props: {
               className="min-h-[44px] min-w-0 flex-1 justify-center gap-0.5 px-1 active:opacity-60"
             >
               <View className="flex-row items-center gap-1">
-                <AppText numberOfLines={1} className="shrink text-sm font-t3-medium">
+                <AppText numberOfLines={2} className="shrink text-sm font-t3-medium">
                   {destination}
                 </AppText>
                 <SymbolView
