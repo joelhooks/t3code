@@ -69,7 +69,7 @@ it("links speech across a deliberately frozen view without inventing ink or adja
   });
   const message = buildScrawlPayload(payload)!;
   expect(message.attachments).toHaveLength(1);
-  expect(message.text).toContain("[00:12.000] Image 1 (scrawl-01.jpg) · frozen until 00:42.000");
+  expect(message.text).toContain("[00:12.000] Image 1 (markup-01.jpg) · frozen until 00:42.000");
   expect(message.text).toContain("[00:03.000–00:04.000] Let me find it.");
   expect(message.text).toContain("[00:25.000–00:26.000 · image 1] This title is cut off.");
   expect(message.text).not.toMatch(/pen at|arrow at|0 marks/);

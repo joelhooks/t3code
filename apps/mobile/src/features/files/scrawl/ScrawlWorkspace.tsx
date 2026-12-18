@@ -70,7 +70,8 @@ function ScrawlLauncher(props: {
         {props.notice ? (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={gt`Dismiss`}
+            accessibilityLabel={props.notice}
+            accessibilityHint={gt`Dismiss`}
             className="min-h-[44px] shrink justify-center rounded-2xl border border-border bg-card px-3 py-2"
             onPress={props.onDismiss}
           >
@@ -82,8 +83,8 @@ function ScrawlLauncher(props: {
         <GestureDetector gesture={drag}>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={gt`Annotate screen`}
-            accessibilityHint={gt`Freeze this view to draw. Review before sending.`}
+            accessibilityLabel={gt`Open Markup`}
+            accessibilityHint={gt`Freeze this view to draw. Tap the mic to record. Review before sending.`}
             accessibilityActions={[
               { name: "up", label: gt`Move controls to top` },
               { name: "down", label: gt`Move controls to bottom` },
@@ -92,10 +93,12 @@ function ScrawlLauncher(props: {
               fraction.set(nativeEvent.actionName === "up" ? 0 : 1)
             }
             onPress={props.onPress}
-            className="items-center justify-center rounded-full border border-border bg-card shadow-md shadow-black/10 active:opacity-60"
-            style={{ width: 46, height: 46 }}
+            className="min-h-[46px] min-w-[46px] items-center justify-center rounded-2xl border border-border bg-card px-2 py-1 shadow-md shadow-black/10 active:opacity-60"
           >
-            <SymbolView name="pencil" size={21} tintColorClassName="accent-foreground" />
+            <SymbolView name="pencil" size={18} tintColorClassName="accent-foreground" />
+            <AppText className="text-xs font-t3-medium">
+              {gt({ context: "drawing and narration tool" })`Markup`}
+            </AppText>
           </Pressable>
         </GestureDetector>
       </Animated.View>
@@ -125,13 +128,13 @@ export function ScrawlWorkspace(props: {
 
   if (target && !allowed) {
     setTarget(null);
-    if (target.origin) setNotice(gt`Walkthrough cancelled`);
+    if (target.origin) setNotice(gt`Markup cancelled`);
   }
 
-  const close = (sent: boolean) => {
+  const close = (sent: boolean | null) => {
     setRequest(null);
     setTarget(null);
-    setNotice(sent ? gt`Walkthrough sent` : null);
+    if (sent !== null) setNotice(sent ? gt`Markup sent` : gt`Markup discarded`);
   };
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- intercept Android back only while the destination picker is open
@@ -221,7 +224,7 @@ export function ScrawlWorkspace(props: {
           <ScrawlDestination
             environmentId={location.environmentId}
             onChoose={(origin) => setTarget({ key: location.key, origin })}
-            onCancel={() => close(false)}
+            onCancel={() => close(null)}
           />
         )
       ) : null}

@@ -40,6 +40,7 @@ export function ScrawlScreenControls(props: {
   const canRecord = voice.isAvailable && voice.state.errorAction !== "settings";
   const elapsed = recording ? scrawlClock(voice.elapsedSeconds * 1000) : null;
   const saved = gt`${{ count }} saved`;
+  const showMicHint = !disabled && !recording && canRecord && !props.hasNarration && count === 0;
   const destination = gt`Send to ${{ thread: props.threadTitle.trim() || gt`Untitled thread` }}`;
   const note = props.notice ?? voice.state.error;
   const actions = [
@@ -81,7 +82,7 @@ export function ScrawlScreenControls(props: {
             <IconButton
               minimumSize={44}
               icon="xmark"
-              accessibilityLabel={gt`Cancel`}
+              accessibilityLabel={gt`Cancel Markup`}
               onPress={props.onCancel}
             />
             <Pressable
@@ -111,10 +112,10 @@ export function ScrawlScreenControls(props: {
                   </>
                 ) : null}
                 <AppText
-                  numberOfLines={1}
+                  numberOfLines={showMicHint ? 2 : 1}
                   className="shrink text-xs text-foreground-muted tabular-nums"
                 >
-                  {saved}
+                  {showMicHint ? gt`Tap the mic to record` : saved}
                 </AppText>
               </View>
             </Pressable>
@@ -137,7 +138,7 @@ export function ScrawlScreenControls(props: {
                 minimumSize={44}
                 icon="stop.fill"
                 variant="danger"
-                accessibilityLabel={gt`Stop and review`}
+                accessibilityLabel={gt`Stop recording and review`}
                 onPress={props.onReview}
               />
             ) : (
@@ -147,7 +148,7 @@ export function ScrawlScreenControls(props: {
                     minimumSize={44}
                     icon="mic"
                     accessibilityLabel={
-                      canRecord ? gt`Record walkthrough` : gt`Voice input is unavailable.`
+                      canRecord ? gt`Record narration` : gt`Voice input is unavailable.`
                     }
                     disabled={!canRecord}
                     onPress={props.onStart}
@@ -157,7 +158,7 @@ export function ScrawlScreenControls(props: {
                   minimumSize={44}
                   icon="checkmark"
                   variant="primary"
-                  accessibilityLabel={gt`Review walkthrough`}
+                  accessibilityLabel={gt`Review markup`}
                   disabled={!hasInk && count === 0 && !(props.hasNarration && tool !== "scroll")}
                   onPress={props.onReview}
                 />

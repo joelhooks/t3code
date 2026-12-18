@@ -5,7 +5,7 @@ import type { ScrawlFrame, ScrawlPayload } from "./scrawlPayload";
 
 export const SCRAWL_MAX_SCREENS = 16;
 export const SCRAWL_MAX_SCREEN_BYTES = 32 * 1024 * 1024;
-export const SCRAWL_SCREEN_TITLE = "Screen walkthrough";
+export const SCRAWL_SCREEN_TITLE = "Screen Markup";
 
 export function canAddScrawlScreen(frames: readonly ScrawlFrame[], frame: ScrawlFrame) {
   return (

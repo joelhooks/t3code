@@ -63,7 +63,7 @@ export function ScrawlControls(props: {
     ? gt`Open microphone settings`
     : !voice.isAvailable
       ? gt`Voice settings`
-      : gt`Record walkthrough`;
+      : gt`Record narration`;
   const micIcon = settings || !voice.isAvailable ? "gearshape" : "mic";
   const actions = [
     { tool: "scroll", icon: "hand.raised", label: gt`Scroll page` },
@@ -111,20 +111,30 @@ export function ScrawlControls(props: {
       <ComposerSurface animateLayout={false} style={{ borderRadius: 30, padding: 5 }}>
         {!active ? (
           <View className="max-w-full flex-row items-center">
-            <IconButton
-              minimumSize={44}
-              icon="pencil"
-              accessibilityLabel={gt`Draw freehand`}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={gt`Open Markup`}
+              accessibilityHint={gt`Draw on the page without recording.`}
               onPress={() => {
                 setAtTop(false);
                 props.onDraw();
               }}
-            />
+              className="min-h-[44px] shrink flex-row items-center gap-2 rounded-full px-3 active:opacity-60"
+            >
+              <SymbolView name="pencil" size={21} tintColorClassName="accent-foreground" />
+              <AppText className="shrink font-t3-medium">
+                {gt({ context: "drawing and narration tool" })`Markup`}
+              </AppText>
+            </Pressable>
             <View className="mx-1 h-5 w-px bg-border" />
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={micLabel}
-              accessibilityHint={gt`Dictate while scrolling and drawing. Review screenshots before sending.`}
+              accessibilityHint={
+                !settings && voice.isAvailable
+                  ? gt`Dictate while scrolling and drawing. Review screenshots before sending.`
+                  : undefined
+              }
               onPress={start}
               className="min-h-[44px] shrink flex-row items-center gap-2.5 rounded-full px-3 active:opacity-60"
             >
@@ -134,7 +144,7 @@ export function ScrawlControls(props: {
                   ? gt`Open settings`
                   : !voice.isAvailable
                     ? gt`Voice settings`
-                    : gt`Record walkthrough`}
+                    : gt`Tap the mic to record`}
               </AppText>
             </Pressable>
           </View>
@@ -174,7 +184,9 @@ export function ScrawlControls(props: {
               <IconButton
                 minimumSize={44}
                 icon="xmark"
-                accessibilityLabel={voice.isBusy ? gt`Cancel dictation` : gt`Cancel`}
+                accessibilityLabel={
+                  voice.isBusy && !props.finishing ? gt`Cancel dictation` : gt`Cancel Markup`
+                }
                 onPress={props.onCancel}
               />
               {editing ? (
@@ -207,7 +219,7 @@ export function ScrawlControls(props: {
                       minimumSize={44}
                       icon="stop.fill"
                       variant="danger"
-                      accessibilityLabel={gt`Stop and review`}
+                      accessibilityLabel={gt`Stop recording and review`}
                       onPress={props.onStop}
                     />
                   ) : (
@@ -222,7 +234,7 @@ export function ScrawlControls(props: {
                         minimumSize={44}
                         icon="checkmark"
                         variant="primary"
-                        accessibilityLabel={gt`Review walkthrough`}
+                        accessibilityLabel={gt`Review markup`}
                         disabled={!props.hasInk}
                         onPress={props.onStop}
                       />
