@@ -1,7 +1,13 @@
 import { act, createRef, useImperativeHandle, type ReactNode, type Ref } from "react";
-import type { ScrawlCanvasRef, ScrawlChange } from "./scrawl/ScrawlCanvas";
 import { createRoot } from "react-dom/client";
+import { Platform, View, type ViewInstance } from "react-native";
 import { expect, it, onTestFinished, vi } from "vite-plus/test";
+import {
+  captureScrawlScreen,
+  type ScrawlCanvasRef,
+  type ScrawlChange,
+} from "./scrawl/ScrawlCanvas";
+import { ScrawlStill } from "./scrawl/ScrawlStill";
 
 type ShouldStartLoad = (request: { url: string; isTopFrame?: boolean }) => boolean;
 
@@ -27,6 +33,7 @@ const native = vi.hoisted(() => ({
   page: null as MockPage | null,
   layout: null as MockView["onLayout"] | null,
   ink: null as MockView | null,
+  display: null as (() => void) | null,
   inject: vi.fn<(script: string) => void>(),
   snapshot: vi.fn(async () => "/tmp/report.jpg"),
   release: vi.fn(),
@@ -42,11 +49,17 @@ vi.mock("react-native", () => {
   return {
     View: Slot,
     Text: Slot,
-    Platform: { OS: "android" },
+    Platform: { OS: process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios" },
     PixelRatio: { get: () => 3 },
     Linking: { openURL },
   };
 });
+vi.mock("expo-image", () => ({
+  Image: (props: { source: { uri: string }; onDisplay: () => void }) => {
+    native.display = props.onDisplay;
+    return <img src={props.source.uri} alt="" />;
+  },
+}));
 vi.mock("react-native-webview", () => ({
   WebView: (props: MockPage) => {
     native.page = props;
@@ -252,4 +265,67 @@ it("prevents navigation while recording and refuses captures of another page on 
   expect(ready).toHaveBeenLastCalledWith(false);
   render(true);
   await expect(ref.current!.capture()).rejects.toThrow();
+});
+
+it("composes only the displayed still and rejects a frame if the screen changes size", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("requestAnimationFrame", (next: FrameRequestCallback) => next(0));
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  onTestFinished(() => {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  });
+  const workspace = createRef<ViewInstance>();
+  act(() => root.render(<View ref={workspace} />));
+  const size = { width: 400, height: 800 };
+  native.snapshot.mockClear().mockResolvedValueOnce("/tmp/masked.jpg");
+  await expect(captureScrawlScreen(workspace.current!, size, () => true)).rejects.toThrow();
+  expect(native.snapshot).not.toHaveBeenCalled();
+  const source = await captureScrawlScreen(workspace.current!, size, () => false);
+  const scale = Platform.OS === "ios" ? 3 : 1;
+  expect(native.snapshot).toHaveBeenCalledWith(
+    workspace.current,
+    expect.objectContaining({ width: 1000 / scale, height: 2000 / scale }),
+  );
+  const ref = createRef<ScrawlCanvasRef>();
+  const ready = vi.fn();
+  const change = vi.fn();
+  native.ink = null;
+  act(() =>
+    root.render(
+      <ScrawlStill ref={ref} source={source} tool="pen" onReady={ready} onChange={change} />,
+    ),
+  );
+  act(() => native.layout!({ nativeEvent: { layout: size } }));
+  await expect(ref.current!.capture()).rejects.toThrow();
+  expect(native.ink).toBeNull();
+  expect(container.querySelector("img")?.src).toBe(source.uri);
+  act(() => native.display!());
+  expect(ready).toHaveBeenLastCalledWith(true);
+  act(() => {
+    native.ink!.onResponderGrant!({ nativeEvent: { locationX: 4, locationY: 16, touches: [{}] } });
+    native.ink!.onResponderRelease!({
+      nativeEvent: { locationX: 395, locationY: 795, touches: [] },
+    });
+  });
+  expect(container.querySelector("svg")?.getAttribute("viewBox")).toBe("0 0 400 800");
+  expect(container.querySelector("path")?.getAttribute("d")).toBe(
+    "M4.00 16.00l0.01 0L395.00 795.00",
+  );
+  expect(change).toHaveBeenLastCalledWith({ reason: "draw", tool: "pen", markIds: [1] });
+  expect(native.snapshot).toHaveBeenCalledTimes(1);
+  await expect(ref.current!.capture()).resolves.toMatchObject({
+    ...size,
+    uri: "file:///tmp/report.jpg",
+    x: 0,
+    y: 0,
+    zoom: 1,
+    markIds: [1],
+  });
+  const shot = ref.current!.capture();
+  act(() => native.layout!({ nativeEvent: { layout: { width: 400, height: 540 } } }));
+  await expect(shot).rejects.toThrow();
+  await expect(ref.current!.capture()).rejects.toThrow();
+  expect(ready).toHaveBeenLastCalledWith(false);
 });

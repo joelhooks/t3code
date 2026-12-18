@@ -13,6 +13,7 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText } from "../../components/ui/AppText";
 import { cn } from "../../lib/cn";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
+import { ScrawlMask } from "../files/scrawl/ScrawlPrivacy";
 import { useThreadSearchHistory } from "./useThreadSearchHistory";
 
 export function RecentSearchList(props: {
@@ -107,6 +108,7 @@ export function RecentSearchList(props: {
           </Pressable>
         </View>
       </NativeScrollView>
+      <ScrawlMask />
     </View>
   );
 }

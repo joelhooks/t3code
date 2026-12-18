@@ -52,8 +52,10 @@ it("does not resurrect a capture that finishes after clear or cancellation", asy
     (uri) => released.push(uri),
   );
   await timeline.change({ reason: "draw", markIds: [1], tool: "arrow" }, 100);
+  await timeline.change({ reason: "resize", markIds: [] }, 150, false);
   next = late.promise;
   const clearing = timeline.change({ reason: "clear", markIds: [] }, 200);
+  expect(timeline.hasMarks).toBe(false);
   expect(released).toEqual(["arrow"]);
   timeline.dispose();
   late.resolve(image("empty", 0, []));
@@ -106,5 +108,57 @@ it("skips an oversized image without making other reviewed frames unsendable", a
   expect(partial).toBe(true);
   expect(frames.map((frame) => frame.uri)).toEqual(["next"]);
   expect(released).toEqual(["oversized"]);
+  timeline.dispose();
+});
+
+it("keeps only the marked views when speech fails and the user reviews silently", async () => {
+  const released: string[] = [];
+  let frame = image("start", 0, []);
+  const timeline = new ScrawlTimeline(
+    async () => frame,
+    (uri) => released.push(uri),
+  );
+  await timeline.beginNarration(0);
+  frame = image("map", 720, [1]);
+  await timeline.change({ reason: "draw", markIds: [1], tool: "pen" }, 900);
+  frame = image("other", 1900, []);
+  await timeline.capture(2500);
+  await timeline.change({ reason: "resize", markIds: [] }, 3000, false);
+  expect(timeline.hasMarks).toBe(true);
+  frame = image("ticket", 4200, [2]);
+  await timeline.change({ reason: "draw", markIds: [2], tool: "arrow" }, 5000, false);
+  await timeline.change({ reason: "undo", markIds: [] }, 5100, false);
+  const result = await timeline.finish({ markedOnly: true });
+  expect(result.frames.map(({ uri }) => uri)).toEqual(["map"]);
+  expect(released).toEqual(["ticket", "start", "other"]);
+  timeline.dispose();
+});
+
+it("keeps the original pen time and associates a fresh view with delayed narration", async () => {
+  const released: string[] = [];
+  let frame = Promise.resolve(image("ink", 0, [1]));
+  const timeline = new ScrawlTimeline(
+    () => frame,
+    (uri) => released.push(uri),
+  );
+  await timeline.change({ reason: "draw", markIds: [1], tool: "pen" }, 300, false);
+  const late = Promise.withResolvers<ScrawlCapture>();
+  frame = late.promise;
+  const abandoned = timeline.capture(500);
+  frame = Promise.resolve(image("speaking", 0, [1]));
+  const speaking = timeline.beginNarration(8000);
+  late.resolve(image("obsolete", 1200, []));
+  await Promise.all([abandoned, speaking]);
+  frame = Promise.resolve(image("second", 2700, [2]));
+  await timeline.change(
+    { reason: "draw", markIds: [1, 2], tool: "arrow" },
+    timeline.narrationTime(1200),
+  );
+  const result = await timeline.finish();
+  expect(result.frames.map(({ uri, atMs, marks }) => [uri, atMs, marks])).toEqual([
+    ["speaking", 8000, [{ atMs: 300, tool: "pen" }]],
+    ["second", 9200, [{ atMs: 9200, tool: "arrow" }]],
+  ]);
+  expect(released).toEqual(["obsolete", "ink"]);
   timeline.dispose();
 });

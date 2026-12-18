@@ -30,11 +30,15 @@ export function ScrawlControls(props: {
   readonly voice: Dictation;
   readonly finishing: boolean;
   readonly tool: ScrawlTool;
+  readonly marking: boolean;
   readonly hasInk: boolean;
+  readonly canUndo: boolean;
   readonly notice: string | null;
   readonly onStart: () => void;
+  readonly onDraw: () => void;
   readonly onStop: () => void;
   readonly onCancel: () => void;
+  readonly onDismiss: () => void;
   readonly onTool: (tool: ScrawlTool) => void;
   readonly onUndo: () => void;
   readonly onClear: () => void;
@@ -50,9 +54,17 @@ export function ScrawlControls(props: {
   const bounds = deriveBottomControlInsets(useNativeColumnLayoutMetrics());
   const recording = phase === "recording" && !props.finishing;
   const busy = voice.isBusy || props.finishing;
+  const active = busy || props.marking;
+  const editing = recording || !busy;
   const settings = errorAction === "settings";
-  const note = error ?? props.notice;
-  const controlsAtTop = busy && atTop;
+  const note = props.notice ?? error;
+  const controlsAtTop = active && atTop;
+  const micLabel = settings
+    ? gt`Open microphone settings`
+    : !voice.isAvailable
+      ? gt`Voice settings`
+      : gt`Record walkthrough`;
+  const micIcon = settings || !voice.isAvailable ? "gearshape" : "mic";
   const actions = [
     { tool: "scroll", icon: "hand.raised", label: gt`Scroll page` },
     { tool: "pen", icon: "pencil", label: gt`Draw freehand` },
@@ -61,12 +73,12 @@ export function ScrawlControls(props: {
 
   const start = () => {
     if (settings) {
-      props.onCancel();
+      props.onDismiss();
       void Linking.openSettings();
     } else if (!voice.isAvailable) {
       navigation.navigate("SettingsVoice");
     } else {
-      setAtTop(false);
+      if (!props.marking) setAtTop(false);
       props.onStart();
     }
   };
@@ -87,44 +99,52 @@ export function ScrawlControls(props: {
             {note}
           </AppText>
           {!busy ? (
-            <IconButton icon="xmark" accessibilityLabel={gt`Dismiss`} onPress={props.onCancel} />
+            <IconButton
+              minimumSize={44}
+              icon="xmark"
+              accessibilityLabel={gt`Dismiss`}
+              onPress={props.onDismiss}
+            />
           ) : null}
         </View>
       ) : null}
       <ComposerSurface animateLayout={false} style={{ borderRadius: 30, padding: 5 }}>
-        {!busy ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={
-              settings
-                ? gt`Open microphone settings`
-                : !voice.isAvailable
-                  ? gt`Voice settings`
-                  : gt`Record walkthrough`
-            }
-            accessibilityHint={gt`Dictate while scrolling and drawing. Review screenshots before sending.`}
-            onPress={start}
-            className="min-h-12 flex-row items-center gap-2.5 rounded-full px-3 active:opacity-60"
-          >
-            <SymbolView
-              name={settings || !voice.isAvailable ? "gearshape" : "mic"}
-              size={21}
-              tintColorClassName="accent-foreground"
+        {!active ? (
+          <View className="max-w-full flex-row items-center">
+            <IconButton
+              minimumSize={44}
+              icon="pencil"
+              accessibilityLabel={gt`Draw freehand`}
+              onPress={() => {
+                setAtTop(false);
+                props.onDraw();
+              }}
             />
-            <AppText className="shrink font-t3-medium">
-              {settings
-                ? gt`Open settings`
-                : !voice.isAvailable
-                  ? gt`Voice settings`
-                  : gt`Record walkthrough`}
-            </AppText>
-          </Pressable>
+            <View className="mx-1 h-5 w-px bg-border" />
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={micLabel}
+              accessibilityHint={gt`Dictate while scrolling and drawing. Review screenshots before sending.`}
+              onPress={start}
+              className="min-h-[44px] shrink flex-row items-center gap-2.5 rounded-full px-3 active:opacity-60"
+            >
+              <SymbolView name={micIcon} size={21} tintColorClassName="accent-foreground" />
+              <AppText className="shrink font-t3-medium">
+                {settings
+                  ? gt`Open settings`
+                  : !voice.isAvailable
+                    ? gt`Voice settings`
+                    : gt`Record walkthrough`}
+              </AppText>
+            </Pressable>
+          </View>
         ) : (
           <View className="max-w-full flex-row flex-wrap items-center justify-center gap-1">
-            {recording ? (
+            {editing ? (
               <View className="flex-row items-center">
                 {actions.map((action) => (
                   <IconButton
+                    minimumSize={44}
                     key={action.tool}
                     icon={action.icon}
                     accessibilityLabel={action.label}
@@ -135,12 +155,14 @@ export function ScrawlControls(props: {
                 ))}
                 <View className="mx-1 h-5 w-px bg-border" />
                 <IconButton
+                  minimumSize={44}
                   icon="arrow.uturn.backward"
                   accessibilityLabel={gt`Undo last mark`}
-                  disabled={!props.hasInk}
+                  disabled={!props.canUndo}
                   onPress={props.onUndo}
                 />
                 <IconButton
+                  minimumSize={44}
                   icon="trash"
                   accessibilityLabel={gt`Clear all marks`}
                   disabled={!props.hasInk}
@@ -150,11 +172,12 @@ export function ScrawlControls(props: {
             ) : null}
             <View className="flex-row items-center gap-1">
               <IconButton
+                minimumSize={44}
                 icon="xmark"
-                accessibilityLabel={gt`Cancel dictation`}
+                accessibilityLabel={voice.isBusy ? gt`Cancel dictation` : gt`Cancel`}
                 onPress={props.onCancel}
               />
-              {recording ? (
+              {editing ? (
                 <>
                   <Pressable
                     accessibilityRole="button"
@@ -162,25 +185,49 @@ export function ScrawlControls(props: {
                       controlsAtTop ? gt`Move controls to bottom` : gt`Move controls to top`
                     }
                     onPress={() => setAtTop(!atTop)}
-                    className="min-h-12 flex-row items-center gap-2 px-2 active:opacity-60"
+                    className="min-h-[44px] min-w-[44px] flex-row items-center justify-center gap-2 px-2 active:opacity-60"
                   >
-                    <CompactVoiceWaveform audioLevels={voice.audioLevels} />
-                    <AppText className="text-sm font-t3-medium tabular-nums">
-                      {scrawlClock(voice.elapsedSeconds * 1000)} /{" "}
-                      {scrawlClock(SCRAWL_MAX_DURATION_MS)}
-                    </AppText>
+                    {recording ? (
+                      <>
+                        <CompactVoiceWaveform audioLevels={voice.audioLevels} />
+                        <AppText className="text-sm font-t3-medium tabular-nums">
+                          {scrawlClock(voice.elapsedSeconds * 1000)} /{" "}
+                          {scrawlClock(SCRAWL_MAX_DURATION_MS)}
+                        </AppText>
+                      </>
+                    ) : null}
                     <SymbolView
                       name={atTop ? "chevron.down" : "chevron.up"}
-                      size={12}
+                      size={recording ? 12 : 20}
                       tintColorClassName="accent-icon-muted"
                     />
                   </Pressable>
-                  <IconButton
-                    icon="stop.fill"
-                    variant="danger"
-                    accessibilityLabel={gt`Stop and review`}
-                    onPress={props.onStop}
-                  />
+                  {recording ? (
+                    <IconButton
+                      minimumSize={44}
+                      icon="stop.fill"
+                      variant="danger"
+                      accessibilityLabel={gt`Stop and review`}
+                      onPress={props.onStop}
+                    />
+                  ) : (
+                    <>
+                      <IconButton
+                        minimumSize={44}
+                        icon={micIcon}
+                        accessibilityLabel={micLabel}
+                        onPress={start}
+                      />
+                      <IconButton
+                        minimumSize={44}
+                        icon="checkmark"
+                        variant="primary"
+                        accessibilityLabel={gt`Review walkthrough`}
+                        disabled={!props.hasInk}
+                        onPress={props.onStop}
+                      />
+                    </>
+                  )}
                 </>
               ) : (
                 <View className="shrink flex-row items-center gap-2 pr-4">

@@ -1,6 +1,7 @@
 import { fitImageAttachmentSize } from "@t3tools/client-runtime/image-attachment-size";
 import { File } from "expo-file-system";
 import {
+  Fragment,
   useImperativeHandle,
   useLayoutEffect,
   useRef,
@@ -60,7 +61,7 @@ export interface ScrawlCanvasProps {
   readonly active: boolean;
   readonly tool: ScrawlTool;
   readonly onChange: (change: ScrawlChange) => void;
-  readonly onScrollEnd: (page: ScrawlViewport) => void;
+  readonly onScrollEnd?: (page: ScrawlViewport) => void;
   readonly onReady: (ready: boolean) => void;
   readonly onLimit?: () => void;
 }
@@ -71,6 +72,23 @@ export function releaseScrawlCapture(uri: string) {
 }
 
 const SCROLL_SETTLE_MS = 320;
+
+type ScreenSize = Pick<ScrawlViewport, "width" | "height">;
+
+function matchesScreenSize(source: ScreenSize, width: number, height: number) {
+  const pixel = 1 / PixelRatio.get();
+  return Math.abs(source.width - width) <= pixel && Math.abs(source.height - height) <= pixel;
+}
+
+export async function captureScrawlScreen(
+  view: ViewInstance,
+  { width, height }: ScreenSize,
+  stale: () => boolean,
+): Promise<ScrawlCapture> {
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0)
+    throw new Error("Scrawl screen unavailable");
+  return capturePage(view, { x: 0, y: 0, width, height, zoom: 1 }, [], stale);
+}
 
 function snapshotSize({ width, height }: ScrawlViewport) {
   const density = PixelRatio.get();
@@ -119,6 +137,21 @@ function Ink({ mark }: { readonly mark: InkMark }) {
 
 type Overlay = { readonly marks: readonly InkMark[]; readonly page: ScrawlViewport };
 
+function DocumentFrame({ children }: { readonly children: ReactNode }) {
+  const top = useBarOverlap();
+  const bottom = useContentBottomInset();
+  usePreventHeaderMinimization();
+  return (
+    <View className="flex-1" style={{ paddingTop: top, paddingBottom: bottom }}>
+      {children}
+    </View>
+  );
+}
+
+type CanvasSource =
+  | { readonly still?: never; readonly waitForMask: () => Promise<boolean> | undefined }
+  | { readonly still: ScreenSize; readonly waitForMask?: never };
+
 export function ScrawlCanvas({
   ref,
   active,
@@ -130,16 +163,14 @@ export function ScrawlCanvas({
   children,
   loaded,
   waitForMask,
+  still,
   backgroundColor,
-}: ScrawlCanvasProps & {
-  readonly children: (onScroll: NonNullable<WebViewProps["onScroll"]>) => ReactNode;
-  readonly loaded: boolean;
-  readonly waitForMask: () => Promise<boolean> | undefined;
-  readonly backgroundColor?: string;
-}) {
-  const top = useBarOverlap();
-  const bottom = useContentBottomInset();
-  usePreventHeaderMinimization();
+}: ScrawlCanvasProps &
+  CanvasSource & {
+    readonly children: (onScroll: NonNullable<WebViewProps["onScroll"]>) => ReactNode;
+    readonly loaded: boolean;
+    readonly backgroundColor?: string;
+  }) {
   const target = useRef<ViewInstance>(null);
   const page = useRef<ScrawlViewport>({ x: 0, y: 0, width: 0, height: 0, zoom: 1 });
   const marks = useRef<readonly InkMark[]>([]);
@@ -200,14 +231,14 @@ export function ScrawlCanvas({
         throw new Error("Scrawl canvas unavailable");
       const markIds = visibleMarks(marks.current, viewport).map((mark) => mark.id);
       const stale = () => revision.current !== current || target.current !== view;
-      if (!(await waitForMask())) throw new Error("Scrawl page unavailable");
+      if (waitForMask && !(await waitForMask())) throw new Error("Scrawl page unavailable");
       return capturePage(view, viewport, markIds, stale);
     },
   }));
 
   const settled = useStableCallback(() => {
     settle.current = null;
-    if (active && ready && !stroke.current) onScrollEnd(page.current);
+    if (active && ready && !stroke.current) onScrollEnd?.(page.current);
   });
   const scroll = useStableCallback<Parameters<NonNullable<WebViewProps["onScroll"]>>, void>(
     ({ nativeEvent }) => {
@@ -258,8 +289,9 @@ export function ScrawlCanvas({
   };
 
   const viewport = overlay?.page;
+  const Frame = still ? Fragment : DocumentFrame;
   return (
-    <View className="flex-1" style={{ paddingTop: top, paddingBottom: bottom }}>
+    <Frame>
       <View
         className="flex-1 overflow-hidden bg-card"
         style={backgroundColor ? { backgroundColor } : undefined}
@@ -273,8 +305,12 @@ export function ScrawlCanvas({
           const previous = page.current;
           if (previous.width === width && previous.height === height) return;
           page.current = { ...previous, width, height };
-          setMeasured(width > 0 && height > 0);
+          const hasSize = width > 0 && height > 0;
+          const fits = !still || matchesScreenSize(still, width, height);
+          setMeasured(hasSize && fits);
+          if (hasSize && !fits && !ready) reportReady(false);
           if (
+            !still &&
             previous.width > 0 &&
             width !== previous.width &&
             (marks.current.length || stroke.current)
@@ -317,6 +353,6 @@ export function ScrawlCanvas({
           </View>
         ) : null}
       </View>
-    </View>
+    </Frame>
   );
 }

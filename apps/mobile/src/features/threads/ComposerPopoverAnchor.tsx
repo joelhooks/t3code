@@ -3,6 +3,7 @@ import { useEffect } from "react";
 import { View } from "react-native";
 
 import { useComposerPopoverHost } from "./ComposerPopoverHost";
+import { ScrawlMask } from "../files/scrawl/ScrawlPrivacy";
 
 export function ComposerPopoverAnchor(props: {
   readonly children: ReactNode;
@@ -26,6 +27,7 @@ export function ComposerPopoverAnchor(props: {
       }}
     >
       {props.children}
+      <ScrawlMask />
     </View>
   );
 }

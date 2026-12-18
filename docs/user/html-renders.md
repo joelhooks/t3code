@@ -10,13 +10,15 @@ Ask an agent for a visual (e.g. "show this as a chart" or "make a collage of the
 - **Preview browser**: Before publishing, agents verify their visual with T3 Code's bundled headless Chromium (~120 MB one-time download, shared with [remote browser tabs](./remote-access.md#browser-host-setup)).
 - **Network restrictions**: Previews can load public CDN assets but block private/local-network IPs. If Clash/Mihomo fake-IP DNS causes CDN loads to fail, inline the resource, add the host to `fake-ip-filter`, or switch proxy DNS to `redir-host`.
 
-### Give feedback by voice on mobile
+### Mark up a visual reply on mobile
 
-Open a visual reply full screen in a writable thread, then tap **Record walkthrough**. Speak as you scroll. Use the pencil to circle a detail or the arrow to point to it. Tap the hand to scroll again. Your marks travel with the page. Tap the timer to move the controls out of the way.
+Open a visual reply full screen in a writable thread. Tap **Record walkthrough** to speak as you scroll, or start with the pencil to draw without recording. You can turn on the microphone later. Use a finger or supported stylus to circle a detail or draw an arrow. Tap the hand to scroll again. Your marks travel with the page. Tap the timer or chevron to move the controls out of the way.
 
-Tap **Stop and review** when you’re done. Recording stops automatically after five minutes. On a long page, the app favors marked views when choosing screenshots. Tap a screenshot to inspect it, remove unwanted views, or discard the entire take.
+Tap **Stop and review** or, for drawings alone, the checkmark. Recording stops automatically after five minutes. On a long page the app keeps up to 16 views, favoring those you marked. Tap a screenshot to inspect it, remove unwanted views, or discard the entire take.
 
-**Send** adds the reviewed screenshots and narration to the thread shown in review. Screenshot times and mark times are relative to the start of the recording. Speech timing depends on your [voice input](./voice-input.md) settings. Your agent gets a transcript and images. Your draft stays in the composer.
+**Send** adds the reviewed screenshots and any narration to the thread shown in review. Times start when you begin the walkthrough, even if you turn on the microphone later. Speech timing depends on your [voice input](./voice-input.md) settings. Your agent gets images and a transcript. Your draft stays in the composer.
+
+To point out something in the conversation itself, use [screen annotation](./voice-input.md#annotate-a-screen-on-mobile).
 
 ## MCP apps
 
