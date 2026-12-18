@@ -34,6 +34,7 @@ import {
   createThreadFeedCache,
   deriveThreadFeedPresentation,
   messageFoldRunId,
+  nextExpandedRuns,
   threadFeedEntryMatchesSource,
   type ThreadFeedCache,
   type ThreadFeedEntry,
@@ -1168,7 +1169,13 @@ describe("buildThreadFeed", () => {
       label: "Worked for 2s",
     });
 
-    const expanded = deriveThreadFeedPresentation(feed, latestRun, new Set([runId]));
+    const running = { ...latestRun, status: "running" as const, completedAt: null };
+    const next = { ...running, runId: RunId.make("run-2") };
+    const reading = nextExpandedRuns(new Set(), running, latestRun, runId, collapsed);
+    expect(nextExpandedRuns(reading, latestRun, next, runId, collapsed)).toBe(reading);
+    expect(nextExpandedRuns(new Set(), running, next, runId, collapsed)).toEqual(reading);
+    expect(nextExpandedRuns(new Set(), running, latestRun, null, collapsed)).toEqual(new Set());
+    const expanded = deriveThreadFeedPresentation(feed, latestRun, reading);
     expect(expanded.map((entry) => entry.type)).toEqual([
       "message",
       "run-fold",
@@ -1182,7 +1189,6 @@ describe("buildThreadFeed", () => {
       deferredWork: { cursor: "old-work", itemCount: 100, lastOrdinal: 100 },
     };
     const deferredFeed = buildThreadFeed([projected(userMessage(), 0), projected(anchor, 1)]);
-    const running = { ...latestRun, status: "running" as const, completedAt: null };
     const deferredRows = deriveThreadFeedPresentation(deferredFeed, running, new Set());
     const disclosure = deferredRows.find((entry) => entry.type === "run-fold");
     expect(disclosure).toMatchObject({ deferredWorkItemIds: [anchor.id], expanded: false });
@@ -1194,11 +1200,7 @@ describe("buildThreadFeed", () => {
     ).toBe(true);
     expect(expanded[4]).toMatchObject({ message: { id: middle.messageId, text: middle.text } });
 
-    const active = deriveThreadFeedPresentation(
-      feed,
-      { ...latestRun, status: "running", completedAt: null },
-      new Set(),
-    );
+    const active = deriveThreadFeedPresentation(feed, running, new Set());
     expect(active.filter((entry) => entry.type === "message").map((entry) => entry.id)).toEqual([
       "message-user",
       "message-opening",
@@ -1339,16 +1341,25 @@ describe("buildThreadFeed", () => {
       ].map((item, position) => projected(item, position)),
     );
 
-    expect(
-      deriveThreadFeedPresentation(feed, null, new Set()).map((entry) =>
-        entry.type === "message" ? entry.id : entry.type,
-      ),
-    ).toEqual(["message-user", "run-fold", "message-steer", "run-fold", "message-assistant"]);
-    const foldRunId = messageFoldRunId(
-      feed,
-      "message-progress",
-      deriveThreadFeedPresentation(feed, null, new Set()),
-    );
+    const collapsed = deriveThreadFeedPresentation(feed, null, new Set());
+    expect(collapsed.map((entry) => (entry.type === "message" ? entry.id : entry.type))).toEqual([
+      "message-user",
+      "run-fold",
+      "message-steer",
+      "run-fold",
+      "message-assistant",
+    ]);
+    const foldRunId = messageFoldRunId(feed, "message-progress", collapsed);
+    const running = { runId, status: "running" as const, startedAt: null, completedAt: null };
+    const ended = {
+      ...running,
+      status: "completed" as const,
+      completedAt: "2026-06-20T00:00:09.000Z",
+    };
+    const open = nextExpandedRuns(new Set(), running, ended, runId, collapsed);
+    expect(open).toEqual(new Set([runId, foldRunId]));
+    const next = { ...running, runId: RunId.make("run-2") };
+    expect(nextExpandedRuns(open, ended, next, null, collapsed)).toEqual(new Set());
     expect(
       deriveThreadFeedPresentation(feed, null, new Set([foldRunId!])).map((entry) =>
         entry.type === "message" ? entry.id : entry.type,

@@ -284,6 +284,7 @@ import {
   threadFeedCompactionLabels,
   failedFeedRunIds,
   deriveThreadFeedPresentation,
+  nextExpandedRuns,
   threadFeedRunIsUnsettled,
   isContextCompactionActivityGroup,
   isContextHandoffActivityGroup,
@@ -4398,6 +4399,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   // still leave it hundreds of points short of the end; isAtEnd stays true through that.
   const settling = props.feed.length > 0 && landedListKey !== feedThreadKey;
   const landingFallback = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [readerRunId, setReaderRunId] = useState<RunId | null>(null);
   const isDraggingRef = useRef(false);
   const headerSizeRef = useRef(usesNativeAutomaticInsets ? 0 : topContentInset);
   const working = props.activeWorkStartedAt !== null || props.runlessWorkActive === true;
@@ -4421,6 +4423,13 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     const state = listRef.current?.getState();
     if (!state) return;
     if (feedScrollTrace && action) traceScroll(action, { state, ...(native && { native }) });
+    // A new prompt can reach the list before latestRun changes. The Working row keeps its
+    // key through completion, so the tail cannot hide the turn the reader is still in.
+    const runId = props.latestRun?.runId ?? null;
+    const foldIndex =
+      runId && !state.isFollowingEnd ? state.indexByKey(`run-fold:${runId}`) : undefined;
+    const reading = foldIndex !== undefined && foldIndex < state.end ? runId : null;
+    if (readerRunId !== reading) setReaderRunId(reading);
     // Opening at the last user message lands when that scroll does, not at the end it starts from.
     if (
       settling &&
@@ -4846,28 +4855,21 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     }
     return new Set(terminalIdsByTurn.values());
   })();
-  // An interrupted run unfolds; a run that is no longer latest folds back.
   const [previousLatestRun, setPreviousLatestRun] = useState(props.latestRun);
   if (previousLatestRun !== props.latestRun) {
     setPreviousLatestRun(props.latestRun);
-    const latest = props.latestRun;
-    const previous = previousLatestRun;
-    if (latest && previous) {
-      if (latest.runId !== previous.runId) {
-        if (expandedTurnIds.has(previous.runId)) {
-          setInteractionState((current) => {
-            const next = new Set(current.expandedTurnIds);
-            next.delete(previous.runId);
-            return { ...current, expandedTurnIds: next };
-          });
-        }
-      } else if (previous.status === "running" && latest.status === "interrupted") {
-        setInteractionState((current) => ({
-          ...current,
-          expandedTurnIds: new Set(current.expandedTurnIds).add(latest.runId),
-        }));
-      }
-    }
+    setInteractionState((current) => {
+      const expanded = nextExpandedRuns(
+        current.expandedTurnIds,
+        previousLatestRun,
+        props.latestRun,
+        readerRunId,
+        presentedFeed,
+      );
+      return expanded === current.expandedTurnIds
+        ? current
+        : { ...current, expandedTurnIds: expanded };
+    });
   }
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears copy feedback, pending copy fetches, disclosure animation timers, and disclosure and reflow frames on unmount

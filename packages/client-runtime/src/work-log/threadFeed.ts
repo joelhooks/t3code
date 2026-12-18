@@ -1504,6 +1504,40 @@ function steerFoldRunId(runId: RunId, steerEntryId: string): RunId {
   return RunId.make(`${runId}:steer:${steerEntryId}`);
 }
 
+export function nextExpandedRuns(
+  expanded: ReadonlySet<RunId>,
+  previous: ThreadFeedLatestRun | null,
+  latest: ThreadFeedLatestRun | null,
+  readerRunId: RunId | null,
+  presented: ReadonlyArray<{ readonly type: string; readonly runId?: RunId | null }>,
+): ReadonlySet<RunId> {
+  if (!previous || !latest) return expanded;
+  const { runId } = previous;
+  const changed = latest.runId !== runId;
+  const reading = readerRunId === runId;
+  if (changed && !reading) {
+    if (!expanded.has(runId)) return expanded;
+    const next = new Set(expanded);
+    next.delete(runId);
+    for (const key of next) {
+      if (key.startsWith(`${runId}:steer:`)) next.delete(key);
+    }
+    return next;
+  }
+  const interrupted = !changed && previous.status === "running" && latest.status === "interrupted";
+  // The next run can arrive in the same update that settles the one on screen.
+  const ending =
+    threadFeedRunIsUnsettled(previous) && (changed || !threadFeedRunIsUnsettled(latest));
+  if (!interrupted && !(reading && ending)) return expanded;
+  const next = new Set(expanded).add(runId);
+  if (reading) {
+    for (const row of presented) {
+      if (row.type === "run-fold" && row.runId?.startsWith(`${runId}:steer:`)) next.add(row.runId);
+    }
+  }
+  return next.size === expanded.size ? expanded : next;
+}
+
 function feedEntryFoldRunId(entry: ThreadFeedEntry, runlessKey: RunId | null): RunId | null {
   if (entry.type === "message") {
     return entry.message.role === "assistant" ? (entry.message.runId ?? runlessKey) : null;
