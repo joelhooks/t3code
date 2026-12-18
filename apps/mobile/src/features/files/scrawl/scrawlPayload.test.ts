@@ -65,3 +65,38 @@ it("refuses the whole turn before upload if an image would be dropped or sourced
     expect(buildScrawlPayload({ ...recording, frames: [first!, frame] })).toBeNull();
   }
 });
+
+it("keeps deliberately selected screens in review order without sharing route or page metadata", () => {
+  const screen = {
+    ...recording,
+    source: "screen" as const,
+    name: "private/thread-id/settings.html?token=hidden",
+    text: "",
+    segments: [],
+  };
+  const { attachments, text } = buildScrawlPayload(screen)!;
+  expect(attachments.map((attachment) => attachment.fileUri)).toEqual([
+    "file:///tmp/footer.jpg",
+    "file:///tmp/header.jpg",
+  ]);
+  expect(text).toContain("Screen walkthrough · 01:05.000");
+  expect(text).toContain("[01:02.100] Image 1");
+  expect(text).toContain("arrow at 00:01.500, pen at 00:05.000");
+  expect(text).not.toMatch(
+    /page y=|thread-id|settings|private|token|file:|footer|header|HTML|narration/i,
+  );
+});
+
+it("requires a surviving mark to send a silent walkthrough", () => {
+  const silent = { ...recording, text: " ", segments: [] };
+  expect(buildScrawlPayload(silent)?.text).toContain("HTML walkthrough");
+  expect(buildScrawlPayload(silent)?.text).not.toContain("My narration");
+  const unmarked = { ...recording.frames[0]!, marks: [], markCount: 0 };
+  expect(buildScrawlPayload({ ...silent, frames: [unmarked] })).toBeNull();
+  const screen = { ...silent, source: "screen" as const, frames: [unmarked] };
+  expect(buildScrawlPayload(screen)).toBeNull();
+  expect(buildScrawlPayload({ ...screen, frames: [] })).toBeNull();
+  expect(
+    buildScrawlPayload({ ...screen, frames: [{ ...unmarked, markCount: 1 }] })?.text,
+  ).toContain("1 mark");
+});

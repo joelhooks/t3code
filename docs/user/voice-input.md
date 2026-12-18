@@ -2,6 +2,16 @@
 
 Dictate into the composer, citation comments, diff/file annotations, PR comments, and desktop browser annotations. Transcripts land in your draft for review—nothing is sent to an agent until you submit.
 
+## Annotate a screen on mobile
+
+Tap the floating pencil in a conversation to freeze the current view. Drag the pencil up or down if it covers something. On a screen without a thread, such as the chat list, choose a destination first. Check that the right thread appears in the controls.
+
+Draw with the pencil or arrow. Tap the microphone if you want to talk. Tap the hand or the selected drawing tool to save a marked view and browse again while you keep talking. The pencil freezes another view. To keep a view without drawing, stop dictation while it’s frozen. Browsing alone doesn’t add screenshots.
+
+Tap **Stop and review** or the checkmark. Check the pictures and transcript before tapping **Send**. Removing a picture keeps the words you spoke. **Discard** cancels the whole walkthrough. The screenshots stay on your device until you send. Dictation uses your chosen transcription service even if you normally send raw audio.
+
+The pencil is hidden while you type and on sensitive screens. Switching to another conversation, opening a private screen, or leaving the app cancels the screen walkthrough. Drafts and embedded web content are covered in screenshots, but visible messages can still contain private information. To draw directly on a [visual reply](./html-renders.md#mark-up-a-visual-reply-on-mobile), open it full screen.
+
 ## Send a recording
 
 Turn on **Settings → Voice → Raw audio** on this device to record a message for a model that accepts audio. Press **Send** while recording to stop and send in one step. To review the recording first, press **Stop**. You can remove it or keep typing. When you send, your text and recording go together in one message. The recording skips transcription and transcript cleanup. Once sent, it stays in the thread for playback.

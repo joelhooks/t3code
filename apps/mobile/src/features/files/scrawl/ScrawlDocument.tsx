@@ -5,14 +5,13 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Keyboard, View } from "react-native";
 
 import { AppBar } from "../../../components/ui/AppBar";
-import * as Dialog from "../../../components/ui/Dialog";
 import { EmptyState } from "../../../components/ui/EmptyState";
 import { ScreenContent } from "../../../components/ui/ScreenContent";
 import { scopedThreadKey } from "../../../lib/scopedEntities";
 import { useStableCallback } from "../../../lib/useStableCallback";
 import { uuidv4 } from "../../../lib/uuid";
 import { HtmlRenderWebView } from "../../threads/HtmlRenderWebView";
-import { useScrawlDictation } from "../../voice-input/useScrawlDictation";
+import { useScrawlDictation, type ScrawlTranscript } from "../../voice-input/useScrawlDictation";
 import { WorkspaceFileWebPreview } from "../WorkspaceFileWebPreview";
 import {
   releaseScrawlCapture,
@@ -23,13 +22,7 @@ import {
 import { ScrawlControls } from "./ScrawlControls";
 import { ScrawlReview } from "./ScrawlReview";
 import { ScrawlTimeline } from "./scrawlTimeline";
-import {
-  useScrawlDelivery,
-  type ScrawlDeliveryResult,
-  type ScrawlPayload,
-} from "./useScrawlDelivery";
-
-type Review = { readonly payload: ScrawlPayload; readonly partial: boolean };
+import { useScrawlReview } from "./useScrawlReview";
 
 export function ScrawlDocument(props: {
   readonly thread: ScopedThreadRef;
@@ -46,111 +39,129 @@ export function ScrawlDocument(props: {
   const [uri] = useState(props.uri);
   const [failed, setFailed] = useState(false);
   const [ready, setReady] = useState(false);
-  const [hasInk, setHasInk] = useState(false);
+  const [ink, setInk] = useState<"idle" | "empty" | "live" | "saved">("idle");
   const [tool, setTool] = useState<ScrawlTool>("scroll");
   const [notice, setNotice] = useState<string | null>(null);
-  const [review, setReview] = useState<Review | null>(null);
   const [finishing, setFinishing] = useState(false);
-  const [status, setStatus] = useState<ScrawlDeliveryResult | "sending" | null>(null);
   const canvas = useRef<ScrawlCanvasRef>(null);
   const current = useRef<ScrawlTimeline | null>(null);
-  const upload = useRef<AbortController | null>(null);
-  const delivery = useScrawlDelivery(props.thread);
-
+  const startedAt = useRef<number | null>(null);
   const release = useStableCallback(() => {
-    upload.current?.abort();
-    upload.current = null;
     current.current?.dispose();
     current.current = null;
+    startedAt.current = null;
   });
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- release native images and cancel pending uploads when this source leaves the navigator
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- release native images when this source leaves the navigator
   useLayoutEffect(() => release, [release]);
+
+  function reset() {
+    release();
+    setFinishing(false);
+    setNotice(null);
+    setInk("idle");
+    setTool("scroll");
+  }
+
+  const review = useScrawlReview(props.thread, (sent) => {
+    reset();
+    if (sent) setNotice(gt`Walkthrough sent`);
+  });
+
+  const walkthroughTime = () =>
+    startedAt.current === null ? 0 : Math.round(performance.now() - startedAt.current);
+
+  function finish(transcript?: ScrawlTranscript) {
+    const timeline = current.current;
+    if (!timeline || finishing || (!transcript && !timeline.hasMarks)) return;
+    const durationMs = transcript
+      ? timeline.narrationTime(transcript.durationMs)
+      : walkthroughTime();
+    setFinishing(true);
+    void timeline.finish({ markedOnly: !transcript }).then(({ frames, partial }) => {
+      if (timeline !== current.current) return;
+      setFinishing(false);
+      if (!frames.length) {
+        reset();
+        setNotice(gt`No screenshots were captured. Nothing was sent.`);
+        return;
+      }
+      review.open({
+        payload: {
+          id: uuidv4(),
+          name: props.name,
+          durationMs,
+          text: transcript?.text ?? "",
+          segments: (transcript?.segments ?? []).map(({ text, startMs, endMs }) => ({
+            text,
+            startMs: timeline.narrationTime(startMs),
+            endMs: timeline.narrationTime(endMs),
+          })),
+          frames,
+        },
+        partial,
+      });
+    });
+  }
 
   const voice = useScrawlDictation({
     ownerKey: scopedThreadKey(props.thread.environmentId, props.thread.threadId),
     label: props.name,
-    onTranscript: (transcript) => {
-      const timeline = current.current;
-      if (!timeline) return;
-      setFinishing(true);
-      void timeline.finish().then(({ frames, partial }) => {
-        if (timeline !== current.current) return;
-        setFinishing(false);
-        if (!frames.length) {
-          release();
-          setNotice(gt`No screenshots were captured. Nothing was sent.`);
-          return;
-        }
-        setReview({ payload: { id: uuidv4(), name: props.name, ...transcript, frames }, partial });
-      });
-    },
+    onTranscript: finish,
   });
   const recording = voice.state.phase === "recording";
-  const capturing = voice.isBusy || finishing;
-  const active = capturing || review !== null;
-  const reset = () => {
-    release();
-    voice.cancel();
-    setFinishing(false);
-    setStatus(null);
-    setReview(null);
-    setNotice(null);
-    setHasInk(false);
-    setTool("scroll");
-  };
+  const hasInk = ink === "live" || ink === "saved";
+  const capturing = !review.props && (ink !== "idle" || voice.isBusy || finishing);
+  const editable = capturing && !finishing && (!voice.isBusy || recording);
+  const active = capturing || review.props !== null;
+  const elapsedMs = useStableCallback(() =>
+    voice.isBusy && current.current
+      ? current.current.narrationTime(voice.elapsedMs())
+      : walkthroughTime(),
+  );
 
-  const elapsedMs = useStableCallback(voice.elapsedMs);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- align the first and last WebView snapshots with the native recorder, including automatic stop
   useLayoutEffect(() => {
-    if (voice.state.phase === "recording") void current.current?.capture(0);
+    if (voice.state.phase === "recording") {
+      const now = performance.now();
+      if (startedAt.current === null) startedAt.current = now;
+      void current.current?.beginNarration(Math.round(now - startedAt.current));
+    }
     if (voice.state.phase === "transcribing") void current.current?.capture(elapsedMs());
     if (!active) release();
   }, [voice.state.phase, active, release, elapsedMs]);
 
-  const start = () => {
-    if (!ready || !delivery.canSend || current.current) return;
+  const start = (mode: "pen" | "mic") => {
+    if (!ready || voice.isBusy || finishing || review.props) return;
+    if (!review.canSend) {
+      setNotice(gt`Reconnect to a writable thread to send this walkthrough.`);
+      return;
+    }
+    if (current.current && (mode === "pen" || ink === "idle")) return;
     Keyboard.dismiss();
     setNotice(null);
-    setHasInk(false);
-    setTool("scroll");
-    current.current = new ScrawlTimeline(async () => {
-      if (!canvas.current) throw new Error("Missing Scrawl canvas");
-      return canvas.current.capture();
-    }, releaseScrawlCapture);
-    if (!voice.start()) {
-      release();
+    if (!current.current) {
+      current.current = new ScrawlTimeline(async () => {
+        if (!canvas.current) throw new Error("Missing Scrawl canvas");
+        return canvas.current.capture();
+      }, releaseScrawlCapture);
+      setTool(mode === "pen" ? "pen" : "scroll");
+    }
+    if (mode === "pen") {
+      startedAt.current = performance.now();
+      setInk("empty");
+    } else if (!voice.start()) {
+      if (ink === "idle") release();
       setNotice(gt`Voice input is unavailable.`);
     }
   };
 
-  const discard = (after?: () => void) => {
-    if (upload.current) return;
-    void Dialog.confirm({
-      title: gt`Discard walkthrough?`,
-      confirmText: gt`Discard`,
-      destructive: true,
-      onConfirm: () => {
-        reset();
-        after?.();
-      },
-    });
-  };
-  usePreventRemove(active, ({ data }) => discard(() => navigation.dispatch(data.action)));
-
-  const send = async () => {
-    if (!review || !delivery.canSend || upload.current) return;
-    const controller = new AbortController();
-    upload.current = controller;
-    setStatus("sending");
-    const result = await delivery.send(review.payload, controller.signal);
-    if (upload.current !== controller) return;
-    upload.current = null;
-    if (result === "sent") {
-      reset();
-      setNotice(gt`Walkthrough sent`);
-    } else setStatus(result);
-  };
+  usePreventRemove(active, ({ data }) =>
+    review.discard(() => {
+      voice.cancel();
+      navigation.dispatch(data.action);
+    }),
+  );
 
   const scrawl: ScrawlCanvasProps = {
     ref: canvas,
@@ -159,23 +170,24 @@ export function ScrawlDocument(props: {
     onReady: (loaded) => {
       setReady(loaded);
       if (!loaded && capturing) {
+        voice.cancel();
         reset();
         setNotice(gt`The page changed. Recording cancelled.`);
       }
     },
     onLimit: () => setNotice(gt`Mark limit reached. Undo or clear marks to continue.`),
     onChange: (change) => {
-      if (!recording) return;
-      setHasInk(change.markIds.length !== 0);
+      if (!editable || !current.current) return;
+      void current.current.change(change, elapsedMs(), recording);
+      setInk(change.markIds.length ? "live" : current.current.hasMarks ? "saved" : "empty");
       setNotice(
         change.reason === "resize"
           ? gt`Layout changed. Previous screenshots are saved for review.`
           : null,
       );
-      void current.current?.change(change, voice.elapsedMs());
     },
     onScrollEnd: (page) => {
-      if (recording) void current.current?.capture(voice.elapsedMs(), page);
+      if (recording) void current.current?.capture(elapsedMs(), page);
     },
   };
 
@@ -183,7 +195,7 @@ export function ScrawlDocument(props: {
     <View className="flex-1 bg-sheet">
       {active ? (
         <AppBar
-          title={review ? gt`Review walkthrough` : props.name}
+          title={review.props ? gt`Review walkthrough` : props.name}
           guardBack
           onBack={props.onBack}
         />
@@ -194,9 +206,9 @@ export function ScrawlDocument(props: {
         <View className="flex-1">
           <View
             className="flex-1"
-            accessibilityElementsHidden={!!review}
-            importantForAccessibility={review ? "no-hide-descendants" : "auto"}
-            pointerEvents={active && !recording ? "none" : "auto"}
+            accessibilityElementsHidden={!!review.props}
+            importantForAccessibility={review.props ? "no-hide-descendants" : "auto"}
+            pointerEvents={active && !editable ? "none" : "auto"}
           >
             {failed ? (
               <EmptyState
@@ -217,35 +229,28 @@ export function ScrawlDocument(props: {
               <WorkspaceFileWebPreview uri={uri} scrawl={scrawl} />
             )}
           </View>
-          {review ? (
-            <ScrawlReview
-              {...review}
-              canSend={delivery.canSend}
-              threadTitle={delivery.threadTitle}
-              shared={delivery.guestShare !== null}
-              status={status}
-              onRemove={(uri) =>
-                setReview({
-                  ...review,
-                  payload: {
-                    ...review.payload,
-                    frames: review.payload.frames.filter((frame) => frame.uri !== uri),
-                  },
-                })
-              }
-              onDiscard={() => discard()}
-              onSend={() => void send()}
-            />
-          ) : (ready && delivery.canSend) || capturing || notice || voice.state.error ? (
+          {review.props ? (
+            <ScrawlReview {...review.props} />
+          ) : (ready && review.canSend) || capturing || notice || voice.state.error ? (
             <ScrawlControls
               voice={voice}
               finishing={finishing}
               tool={tool}
+              marking={ink !== "idle"}
               hasInk={hasInk}
+              canUndo={ink === "live"}
               notice={notice}
-              onStart={start}
-              onCancel={reset}
-              onStop={voice.stop}
+              onStart={() => start("mic")}
+              onDraw={() => start("pen")}
+              onCancel={() => {
+                voice.cancel();
+                if (!voice.isBusy || finishing || !hasInk) reset();
+              }}
+              onDismiss={() => {
+                voice.cancel();
+                setNotice(null);
+              }}
+              onStop={recording ? voice.stop : () => finish()}
               onTool={setTool}
               onUndo={() => canvas.current?.undo()}
               onClear={() => canvas.current?.clear()}

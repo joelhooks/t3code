@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { View, type ViewInstance } from "react-native";
 
 import { useComposerPopoverHost } from "./ComposerPopoverHost";
+import { ScrawlMask } from "../files/scrawl/ScrawlPrivacy";
 
 const COMPOSER_GAP = 8;
 
@@ -49,6 +50,7 @@ export function ComposerPopoverAnchor(props: {
             }}
           >
             {props.children}
+            <ScrawlMask />
           </View>
         </View>
       ),
@@ -72,6 +74,7 @@ export function ComposerPopoverAnchor(props: {
         className="absolute inset-x-0 bottom-full z-10 mb-2"
       >
         {props.children}
+        <ScrawlMask />
       </View>
     );
   }

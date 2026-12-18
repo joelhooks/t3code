@@ -41,6 +41,7 @@ import { NAVIGATION_TAB_ORDER } from "./workspace/navigation-tab-order";
 import { workspaceUsesColumns } from "./workspace/workspace-tabs-state";
 import { useWorkspaceCompose } from "./workspace/useWorkspaceCompose";
 import { selectedIssueKeyOf } from "../issues/issueParams";
+import { ScrawlMask } from "../files/scrawl/ScrawlPrivacy";
 import { isSettingsRoute, settingsOpenIn } from "../settings/settings-navigation";
 import { workspaceRoutesOf } from "./workspace-overlay-routes";
 import { setNativelyPoppingWorkspaceRoute } from "./workspace/workspace-detail-selection";
@@ -99,6 +100,7 @@ function ColumnScreen(props: {
   readonly descriptor: Descriptor;
   readonly screenKey?: string;
   readonly primary?: boolean;
+  readonly maskDuringCapture?: boolean;
   readonly attached?: boolean;
   readonly animatesPush?: boolean;
   readonly selectedThreadKey?: string | null;
@@ -180,6 +182,7 @@ function ColumnScreen(props: {
               </NativePrimaryColumnContext>
             </ColumnContent>
             {props.footer}
+            {props.maskDuringCapture ? <ScrawlMask /> : null}
           </NavigationRouteContext>
         </NavigationContext>
       </PaneContext>
@@ -388,6 +391,7 @@ function WorkspaceColumns(
           <ColumnScreen
             descriptor={primary}
             primary
+            maskDuringCapture={activeDetailKey !== undefined}
             footer={deviceType === "pad" ? <WorkspaceTabDock placement="column" /> : undefined}
             selectedThreadKey={selectedThreadKey}
             selectedPullRequestKey={selectedPullRequestKey}
@@ -645,8 +649,8 @@ function WorkspaceStackNavigator({
   );
   return (
     <NativeWorkspaceModeContext value={usesNativeWorkspaceColumns}>
-      <NavigationContent>
-        <WorkspaceTabsProvider settingsOpen={settingsOpen}>
+      <WorkspaceTabsProvider settingsOpen={settingsOpen}>
+        <NavigationContent>
           <WorkspaceStackView
             nativeColumns={usesNativeWorkspaceColumns}
             {...rest}
@@ -655,8 +659,8 @@ function WorkspaceStackNavigator({
             descriptors={descriptors}
             navigation={navigation}
           />
-        </WorkspaceTabsProvider>
-      </NavigationContent>
+        </NavigationContent>
+      </WorkspaceTabsProvider>
     </NativeWorkspaceModeContext>
   );
 }

@@ -12,6 +12,7 @@ import { deriveBottomControlInsets } from "../../../lib/reserved-regions";
 import { useNativeColumnLayoutMetrics } from "../../../native/native-layout-metrics";
 import { NativeScrollView } from "../../../native/NativeScrollViewMarker";
 import { scrawlClock } from "./ScrawlControls";
+import { useScrawlScreenInsets } from "./useScrawlScreenInsets";
 import type { ScrawlPayload, ScrawlDeliveryResult } from "./useScrawlDelivery";
 
 export function ScrawlReview(props: {
@@ -27,9 +28,12 @@ export function ScrawlReview(props: {
 }) {
   const gt = useGT();
   const [preview, setPreview] = useState<FilePreviewSource | null>(null);
-  const top = useBarOverlap();
+  const overlap = useBarOverlap();
+  const insets = useScrawlScreenInsets();
   const bottom = useSheetContentBottomInset();
-  const bounds = deriveBottomControlInsets(useNativeColumnLayoutMetrics());
+  const column = deriveBottomControlInsets(useNativeColumnLayoutMetrics());
+  const fullScreen = props.payload.source === "screen";
+  const bounds = fullScreen ? insets : column;
   const { frames, segments, text } = props.payload;
   const gallery = frames.map((frame) => ({
     kind: "image" as const,
@@ -53,8 +57,12 @@ export function ScrawlReview(props: {
 
   return (
     <View
-      className="absolute inset-0 bg-sheet"
-      style={{ paddingTop: top }}
+      className="absolute inset-0 bg-screen"
+      style={{
+        paddingTop: fullScreen ? insets.top : overlap,
+        paddingLeft: fullScreen ? insets.left : 0,
+        paddingRight: fullScreen ? insets.right : 0,
+      }}
       accessibilityViewIsModal
     >
       <NativeScrollView
@@ -67,6 +75,11 @@ export function ScrawlReview(props: {
           width: "100%",
         }}
       >
+        {fullScreen ? (
+          <AppText accessibilityRole="header" className="font-t3-semibold text-xl">
+            {gt`Review walkthrough`}
+          </AppText>
+        ) : null}
         <AppText className="font-t3-medium text-base">
           {gt`Send to ${{ thread: props.threadTitle ?? gt`this thread` }}`}
         </AppText>
@@ -82,7 +95,7 @@ export function ScrawlReview(props: {
               <View
                 key={frame.uri}
                 className="overflow-hidden rounded-2xl border border-border bg-card"
-                style={{ flexBasis: 134, flexGrow: 1, maxWidth: 240 }}
+                style={{ flexBasis: 134, flexGrow: 1, maxWidth: frames.length === 1 ? 400 : 240 }}
               >
                 <Pressable
                   accessibilityRole="button"
@@ -92,15 +105,19 @@ export function ScrawlReview(props: {
                 >
                   <Image
                     source={{ uri: frame.uri }}
-                    style={{ height: 160, width: "100%" }}
+                    style={{
+                      height: frames.length === 1 ? 320 : fullScreen ? 224 : 160,
+                      width: "100%",
+                    }}
                     contentFit="contain"
                     cachePolicy="none"
                   />
                 </Pressable>
-                <View className="min-h-12 flex-row items-center justify-between border-t border-border pl-3">
+                <View className="min-h-[44px] flex-row items-center justify-between border-t border-border pl-3">
                   <AppText className="shrink text-sm font-t3-medium tabular-nums">{time}</AppText>
                   {frames.length > 1 ? (
                     <IconButton
+                      minimumSize={44}
                       icon="xmark"
                       disabled={sending || props.status === "unconfirmed"}
                       onPress={() => props.onRemove(frame.uri)}
@@ -121,19 +138,19 @@ export function ScrawlReview(props: {
               <AppText className="text-base leading-relaxed">{part.text}</AppText>
             </View>
           ))
-        ) : (
+        ) : text.trim() ? (
           <View className="gap-1">
             <AppText className="text-xs text-foreground-muted">{gt`Narration without timestamps`}</AppText>
             <AppText className="text-base leading-relaxed">{text}</AppText>
           </View>
-        )}
+        ) : null}
       </NativeScrollView>
       <View
-        className="gap-2 border-t border-border bg-sheet px-3 pt-3"
+        className="gap-2 border-t border-border bg-screen px-3 pt-3"
         style={{
           paddingBottom: Math.max(bottom, bounds.bottom),
-          marginLeft: bounds.left,
-          marginRight: bounds.right,
+          marginLeft: fullScreen ? 0 : bounds.left,
+          marginRight: fullScreen ? 0 : bounds.right,
         }}
       >
         {props.shared ? (

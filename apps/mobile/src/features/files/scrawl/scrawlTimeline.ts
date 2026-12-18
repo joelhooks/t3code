@@ -68,24 +68,44 @@ export class ScrawlTimeline {
   private closed = false;
   private trimmed = false;
   private missed = false;
+  private narrationStartMs = 0;
 
   constructor(
     private readonly snapshot: () => Promise<ScrawlCapture>,
     private readonly release: (uri: string) => void,
   ) {}
 
-  change(change: ScrawlChange, atMs: number) {
+  get hasMarks() {
+    return this.marks.size > 0;
+  }
+
+  narrationTime(ms: number) {
+    return this.narrationStartMs + ms;
+  }
+
+  beginNarration(atMs: number) {
+    this.narrationStartMs = atMs;
+    // A new recording needs only the marked views from earlier attempts.
+    this.keep(this.history.filter((frame) => frame.markIds.length > 0));
+    return this.capture(atMs);
+  }
+
+  change(change: ScrawlChange, atMs: number, captureUnmarked = true) {
     if (this.closed) return;
     this.version++;
     if (change.reason === "draw") {
       const id = change.markIds.at(-1);
       if (id !== undefined) this.marks.set(id, { atMs, tool: change.tool });
-    } else if (change.reason !== "resize") {
+    } else if (change.reason === "clear") {
+      this.marks.clear();
+      this.keep(this.history.filter((frame) => frame.markIds.length === 0));
+    } else if (change.reason === "undo") {
       const removed = this.live.filter((id) => !change.markIds.includes(id));
       for (const id of removed) this.marks.delete(id);
       this.keep(this.history.filter((frame) => !frame.markIds.some((id) => removed.includes(id))));
     }
     this.live = change.markIds;
+    if (!captureUnmarked && !this.live.length) return;
     return this.capture(atMs);
   }
 
@@ -106,7 +126,8 @@ export class ScrawlTimeline {
       try {
         const image = await this.snapshot();
         const oversized = image.sizeBytes > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES;
-        if (this.closed || version !== this.version || oversized) {
+        const abandoned = atMs < this.narrationStartMs && image.markIds.length === 0;
+        if (this.closed || version !== this.version || oversized || abandoned) {
           this.release(image.uri);
           if (oversized) this.missed = true;
           continue;
@@ -118,8 +139,12 @@ export class ScrawlTimeline {
           image.markIds.length === last.markIds.length &&
           image.markIds.every((id) => last.markIds.includes(id))
         ) {
-          this.release(image.uri);
-          continue;
+          if (last.atMs >= this.narrationStartMs) {
+            this.release(image.uri);
+            continue;
+          }
+          // Keep the mark's original time and link this view to the start of narration.
+          this.drop(this.history.length - 1);
         }
         this.history.push({ ...image, atMs });
         while (
@@ -153,9 +178,10 @@ export class ScrawlTimeline {
     if (removed) this.release(removed.uri);
   }
 
-  async finish() {
+  async finish({ markedOnly = false } = {}) {
     await this.pending;
     this.closed = true;
+    if (markedOnly) this.keep(this.history.filter((frame) => frame.markIds.length > 0));
     this.keep(selectedViews(this.history));
     while (this.history.length > MAX_VIEWS) {
       this.trimmed = true;
