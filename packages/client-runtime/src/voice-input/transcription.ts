@@ -2,9 +2,17 @@ import { msg } from "gt-i18n";
 import { MarkedText, translatableMessage } from "../errors/translatable.ts";
 import * as Schema from "effect/Schema";
 
+export type VoiceTranscriptSegment = {
+  readonly startMs: number;
+  readonly endMs: number;
+  readonly text: string;
+};
+
 /** Cancellation is cooperative: settle only after the underlying work has stopped. */
 export type VoiceTranscriptionOptions = {
   readonly signal: AbortSignal;
+  /** Opt in at preparation. A text-only engine leaves this unset instead of estimating timings. */
+  readonly onSegments?: (segments: ReadonlyArray<VoiceTranscriptSegment>) => void;
 };
 
 export type VoiceStreamingSession = {

@@ -1,25 +1,74 @@
-import { act, type ReactNode } from "react";
+import { act, createRef, useImperativeHandle, type ReactNode, type Ref } from "react";
+import type { ScrawlCanvasRef, ScrawlChange } from "./scrawl/ScrawlCanvas";
 import { createRoot } from "react-dom/client";
 import { expect, it, onTestFinished, vi } from "vite-plus/test";
 
 type ShouldStartLoad = (request: { url: string; isTopFrame?: boolean }) => boolean;
 
-const webView = vi.hoisted(() => ({ shouldStartLoad: null as ShouldStartLoad | null }));
+type Touch = { nativeEvent: { locationX: number; locationY: number; touches: unknown[] } };
+type MockView = {
+  ref?: Ref<HTMLDivElement>;
+  children?: ReactNode;
+  onLayout?: (event: { nativeEvent: { layout: { width: number; height: number } } }) => void;
+  onResponderGrant?: (event: Touch) => void;
+  onResponderRelease?: (event: Touch) => void;
+};
+type MockPage = {
+  ref?: Ref<{ injectJavaScript: (script: string) => void }>;
+  onMessage?: (event: { nativeEvent: { data: string } }) => void;
+  setBuiltInZoomControls?: boolean;
+  onShouldStartLoadWithRequest: ShouldStartLoad;
+  onLoad: (event: { nativeEvent: { url: string } }) => void;
+  onScroll: (event: {
+    nativeEvent: { contentOffset: { x: number; y: number }; zoomScale: number };
+  }) => void;
+};
+const native = vi.hoisted(() => ({
+  page: null as MockPage | null,
+  layout: null as MockView["onLayout"] | null,
+  ink: null as MockView | null,
+  inject: vi.fn<(script: string) => void>(),
+  snapshot: vi.fn(async () => "/tmp/report.jpg"),
+  release: vi.fn(),
+}));
 const openURL = vi.hoisted(() => vi.fn(async () => {}));
 
 vi.mock("react-native", () => {
-  const Slot = (props: { readonly children?: ReactNode }) => <div>{props.children}</div>;
+  const Slot = (props: MockView) => {
+    if (props.onLayout) native.layout = props.onLayout;
+    if (props.onResponderGrant) native.ink = props;
+    return <div ref={props.ref}>{props.children}</div>;
+  };
   return {
     View: Slot,
     Text: Slot,
     Platform: { OS: "android" },
+    PixelRatio: { get: () => 3 },
     Linking: { openURL },
   };
 });
 vi.mock("react-native-webview", () => ({
-  WebView: (props: { readonly onShouldStartLoadWithRequest: ShouldStartLoad }) => {
-    webView.shouldStartLoad = props.onShouldStartLoadWithRequest;
+  WebView: (props: MockPage) => {
+    native.page = props;
+    useImperativeHandle(props.ref, () => ({ injectJavaScript: native.inject }), []);
     return null;
+  },
+}));
+vi.mock("../../lib/uuid", () => {
+  let next = 0;
+  return { uuidv4: () => String(++next) };
+});
+vi.mock("react-native-svg", () => ({
+  default: (props: { viewBox: string; children: ReactNode }) => <svg {...props} />,
+  Path: ({ d }: { d: string }) => <path d={d} />,
+}));
+vi.mock("react-native-view-shot", () => ({
+  captureRef: native.snapshot,
+  releaseCapture: native.release,
+}));
+vi.mock("expo-file-system", () => ({
+  File: class {
+    size = 123;
   },
 }));
 vi.mock("react-native-safe-area-context", () => ({
@@ -32,7 +81,12 @@ vi.mock("../../components/ui/AppText", () => ({
 vi.mock("../../components/ui/LoadingStrip", () => ({ LoadingStrip: () => null }));
 vi.mock("../../components/ui/ControlPill", () => ({ ControlPill: () => null }));
 vi.mock("../../components/PdfPreview", () => ({ PdfPreview: () => null }));
-vi.mock("../../components/ui/useBarInset", () => ({ useContentTopInset: () => 0 }));
+vi.mock("../../components/ui/useBarInset", () => ({
+  useContentTopInset: () => 0,
+  useBarOverlap: () => 0,
+  useContentBottomInset: () => 0,
+  usePreventHeaderMinimization: () => {},
+}));
 vi.mock("../../lib/backHandler", () => ({ useHardwareBack: () => {} }));
 vi.mock("../../lib/attachmentDownload", () => ({ downloadAttachmentForPreview: vi.fn() }));
 vi.mock("./FilePreviewFeedback", () => ({ FilePreviewLoading: () => null }));
@@ -48,7 +102,7 @@ it("hands top-frame links to other sites to the system browser", async () => {
   });
   const documentUri = "http://192.168.1.20:3773/api/assets/abc/report.html?token=t";
   act(() => root.render(<WorkspaceFileWebPreview uri={documentUri} />));
-  const shouldStartLoad = webView.shouldStartLoad!;
+  const shouldStartLoad = native.page!.onShouldStartLoadWithRequest;
 
   expect(shouldStartLoad({ url: "https://example.com/", isTopFrame: true })).toBe(false);
   await act(async () => {});
@@ -59,4 +113,143 @@ it("hands top-frame links to other sites to the system browser", async () => {
   expect(shouldStartLoad({ url: sameServer, isTopFrame: true })).toBe(true);
   expect(shouldStartLoad({ url: `${documentUri}#bottom`, isTopFrame: true })).toBe(true);
   expect(openURL).not.toHaveBeenCalled();
+});
+
+function scrawl() {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("requestAnimationFrame", (next: FrameRequestCallback) => next(0));
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const frame = document.createElement("iframe");
+  document.body.append(frame);
+  const page = frame.contentDocument!;
+  const postMessage = vi.fn((data: string) => native.page!.onMessage?.({ nativeEvent: { data } }));
+  native.inject.mockImplementation((script) => {
+    new Function("window", "document", script)({ ReactNativeWebView: { postMessage } }, page);
+  });
+  onTestFinished(() => {
+    act(() => root.unmount());
+    frame.remove();
+    native.inject.mockReset();
+    vi.unstubAllGlobals();
+  });
+  const url = "https://host.test/report.html?token=t";
+  const ref = createRef<ScrawlCanvasRef>();
+  const onChange = vi.fn<(change: ScrawlChange) => void>();
+  const ready = vi.fn();
+  const render = (active: boolean) =>
+    act(() =>
+      root.render(
+        <WorkspaceFileWebPreview
+          uri={url}
+          scrawl={{ ref, active, tool: "arrow", onChange, onReady: ready, onScrollEnd: () => {} }}
+        />,
+      ),
+    );
+  render(false);
+  act(() => {
+    native.layout!({ nativeEvent: { layout: { width: 360, height: 600 } } });
+    native.page!.onLoad({ nativeEvent: { url } });
+  });
+  expect(ready).toHaveBeenLastCalledWith(true);
+  return { container, ref, onChange, ready, render, page, postMessage };
+}
+
+it("keeps ink on the same part of a long page and discards an in-flight image on undo", async () => {
+  const { container, ref, onChange, render } = scrawl();
+  const scroll = (y: number, zoomScale: number) =>
+    act(() => {
+      native.page!.onScroll({ nativeEvent: { contentOffset: { x: 0, y }, zoomScale } });
+    });
+  const touch = (locationX: number, locationY: number) => ({
+    nativeEvent: { locationX, locationY, touches: [{}] },
+  });
+  scroll(1180, 2);
+  render(true);
+  act(() => {
+    native.ink!.onResponderGrant!(touch(100, 100));
+  });
+  // A native fling can deliver its last scroll event after the first pen contact.
+  scroll(1200, 2);
+  await expect(ref.current!.capture()).rejects.toThrow();
+  act(() => {
+    native.ink!.onResponderRelease!(touch(300, 180));
+  });
+  const path = () =>
+    container
+      .querySelector("path")
+      ?.getAttribute("d")
+      ?.match(/[\d.]+/g)
+      ?.slice(0, 4)
+      .map(Number);
+  expect(path()).toEqual([50, 640, 150, 690]);
+  expect(onChange).toHaveBeenLastCalledWith({ reason: "draw", tool: "arrow", markIds: [1] });
+  scroll(2100, 2);
+  expect(path()).toBeUndefined();
+  expect((await ref.current!.capture()).markIds).toEqual([]);
+  scroll(600, 1);
+  expect(container.querySelector("svg")?.getAttribute("viewBox")).toBe("0 600 360 600");
+  expect(path()).toEqual([50, 640, 150, 690]);
+  expect(await ref.current!.capture()).toMatchObject({
+    uri: "file:///tmp/report.jpg",
+    y: 600,
+    markIds: [1],
+  });
+
+  const pending = Promise.withResolvers<string>();
+  const started = Promise.withResolvers<void>();
+  native.snapshot.mockImplementationOnce(() => {
+    started.resolve();
+    return pending.promise;
+  });
+  const shot = ref.current!.capture();
+  await started.promise;
+  act(() => ref.current!.undo());
+  pending.resolve("/tmp/late.jpg");
+  await expect(shot).rejects.toThrow();
+  expect(native.release).toHaveBeenCalledWith("/tmp/late.jpg");
+  expect(path()).toBeUndefined();
+});
+
+it("waits for the current form mask to paint and restores fields when cancelled", async () => {
+  const { page, postMessage, render, ref } = scrawl();
+  page.body.innerHTML =
+    '<input value="private"><textarea>draft</textarea><div contenteditable>notes</div><input type="button" value="Send">';
+  const opacity = () =>
+    Array.from(page.body.children, (field) => page.defaultView!.getComputedStyle(field).opacity);
+  const original = opacity();
+  native.snapshot.mockClear();
+  postMessage.mockImplementation(() => {});
+  render(true);
+  expect(native.page!.setBuiltInZoomControls).toBe(false);
+  expect(opacity()).toEqual(["0", "0", "0", original[3]]);
+  const first = ref.current!.capture();
+  render(false);
+  await expect(first).rejects.toThrow();
+  expect(opacity()).toEqual(original);
+  expect(native.page!.setBuiltInZoomControls).toBeUndefined();
+  render(true);
+  const retry = ref.current!.capture();
+  const acknowledge = (index: number) =>
+    native.page!.onMessage!({ nativeEvent: { data: postMessage.mock.calls[index]![0] } });
+  acknowledge(0);
+  await act(async () => {});
+  expect(native.snapshot).not.toHaveBeenCalled();
+  acknowledge(1);
+  await expect(retry).resolves.toMatchObject({ uri: "file:///tmp/report.jpg" });
+});
+
+it("prevents navigation while recording and refuses captures of another page on the same server", async () => {
+  const { render, ready, ref } = scrawl();
+  const request = { url: "https://host.test/another.html?token=t", isTopFrame: true };
+  render(true);
+  expect(native.page!.onShouldStartLoadWithRequest(request)).toBe(false);
+  render(false);
+  act(() => {
+    expect(native.page!.onShouldStartLoadWithRequest(request)).toBe(true);
+    native.page!.onLoad({ nativeEvent: request });
+  });
+  expect(ready).toHaveBeenLastCalledWith(false);
+  render(true);
+  await expect(ref.current!.capture()).rejects.toThrow();
 });

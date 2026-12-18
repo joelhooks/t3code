@@ -1,12 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { VoiceInputController } from "@t3tools/client-runtime/voice-input";
+import {
+  VoiceInputController,
+  type VoiceTranscriptSegment,
+} from "@t3tools/client-runtime/voice-input";
 import { resetVoiceInputGlobalsForTests } from "../../../../packages/client-runtime/src/voice-input/controller";
 
 const mocks = vi.hoisted(() => ({
   isAvailable: vi.fn<() => boolean>(),
   prepare: vi.fn<(locale: string) => Promise<string | null>>(),
   transcribe: vi.fn<(uri: string, locale: string) => Promise<string>>(),
+  transcribeSegments: vi.fn<() => Promise<ReadonlyArray<VoiceTranscriptSegment>>>(),
   preferredLanguages: [] as ReadonlyArray<string>,
 }));
 
@@ -20,6 +24,7 @@ vi.mock("expo", () => ({
     isAppleSpeechAvailable: mocks.isAvailable,
     prepareAppleSpeech: mocks.prepare,
     transcribeWithAppleSpeech: mocks.transcribe,
+    transcribeAppleSpeechSegments: mocks.transcribeSegments,
   }),
 }));
 
@@ -94,6 +99,27 @@ afterEach(() => {
 });
 
 describe("getLocalVoiceTranscriber", () => {
+  it.each([true, false])(
+    "preserves the full Apple transcript with usable timing %s",
+    async (timed) => {
+      const segments = [
+        { startMs: 200, endMs: 850, text: "First." },
+        { startMs: 5_200, endMs: timed ? 6_100 : NaN, text: "Next." },
+      ];
+      mocks.transcribeSegments.mockResolvedValue(segments);
+      const signal = new AbortController().signal;
+      const onSegments = vi.fn();
+      const transcriber = (await getLocalVoiceTranscriber())!;
+      const prepared = await transcriber.prepare({ signal, onSegments });
+      await expect(prepared.transcribe("file:///walk.m4a", { signal })).resolves.toBe(
+        "First. Next.",
+      );
+      if (timed) expect(onSegments).toHaveBeenCalledWith(segments);
+      else expect(onSegments).not.toHaveBeenCalled();
+      expect(mocks.transcribe).not.toHaveBeenCalled();
+    },
+  );
+
   it.each([
     {
       case: "the app locale when the device list is unavailable",

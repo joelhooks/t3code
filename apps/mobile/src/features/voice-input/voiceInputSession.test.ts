@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import type { PreparedVoiceTranscription } from "@t3tools/client-runtime/voice-input";
+import type { VoiceTranscriber } from "@t3tools/client-runtime/voice-input";
 import { resetVoiceInputGlobalsForTests } from "../../../../../packages/client-runtime/src/voice-input/controller";
 import {
   acquireAudioSession,
@@ -43,7 +43,7 @@ function createSession(
     record: vi.fn(),
     stop: vi.fn(async () => {}),
   };
-  const prepare = vi.fn(async (): Promise<PreparedVoiceTranscription> => ({
+  const prepare = vi.fn<VoiceTranscriber["prepare"]>(async () => ({
     locale: "en-US",
     transcribe: async () => "spoken text",
   }));
@@ -349,6 +349,101 @@ describe("global voice input", () => {
       expect.any(Function),
     );
     expect(session.controller.currentState.phase).toBe("idle");
+  });
+
+  it("finishes a timed walkthrough at its cap and never stops a later composer recording", async () => {
+    vi.useFakeTimers();
+    try {
+      let paused = false;
+      const { session, recorder, prepare } = createSession({
+        sampleRecording: () => (paused ? null : { durationMillis: 12_540, metering: undefined }),
+      });
+      const commit = vi.fn();
+      const onSegments = vi.fn();
+      const target = {
+        ...createVoiceInputTarget("scrawl", () => "", commit, { start: 0, end: 0 }),
+        timeline: { maxDurationMs: 300_000, onSegments },
+      };
+      const segments = [{ startMs: 400, endMs: 12_540, text: "Here." }];
+      prepare.mockImplementationOnce(async (options) => ({
+        locale: "en",
+        transcribe: async () => {
+          options.onSegments?.(segments);
+          return "Here.";
+        },
+      }));
+      await session.start(target);
+      expect(session.elapsedMs).toBe(12_540);
+      expect(session.queueSend("scrawl", vi.fn())).toBe(false);
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(onSegments).toHaveBeenCalledWith(segments);
+      expect(commit).toHaveBeenCalledOnce();
+      expect(recorder.stop).toHaveBeenCalledOnce();
+      expect(session.ownerKey).toBeNull();
+      await session.start(target);
+      paused = true;
+      await vi.advanceTimersByTimeAsync(80);
+      expect(session.controller.currentState.errorCode).toBe("interrupted");
+      await session.retry();
+      expect(session.controller.currentState.errorCode).toBe("interrupted");
+      session.cancel("scrawl");
+      paused = false;
+      await session.start(
+        createVoiceInputTarget("composer", () => "", vi.fn(), { start: 0, end: 0 }),
+      );
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(session.controller.currentState.phase).toBe("recording");
+      expect(commit).toHaveBeenCalledOnce();
+      await session.controller.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["pause", "background"])(
+    "releases the microphone if a walkthrough is interrupted before its first sample (%s)",
+    async (reason) => {
+      vi.useFakeTimers();
+      try {
+        const { session, recorder, releaseKeepAwake } = createSession();
+        const commit = vi.fn();
+        await session.start({
+          ...createVoiceInputTarget("scrawl", () => "", commit, { start: 0, end: 0 }),
+          timeline: { maxDurationMs: 300_000, onSegments: vi.fn() },
+        });
+        if (reason === "background") await session.controller.appMovedToBackground();
+        else await vi.advanceTimersByTimeAsync(1_000);
+        expect(session.controller.currentState.errorCode).toBe("interrupted");
+        expect(commit).not.toHaveBeenCalled();
+        expect(recorder.stop).toHaveBeenCalledOnce();
+        expect(releaseKeepAwake).toHaveBeenCalledOnce();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("does not start a walkthrough timer after its owner leaves during recorder startup", async () => {
+    vi.useFakeTimers();
+    try {
+      const { session, keepAwake, releaseKeepAwake } = createSession();
+      const unsubscribe = session.subscribe(() => {
+        if (session.controller.currentState.phase === "recording") session.cancel("scrawl");
+      });
+      await session.start({
+        ...createVoiceInputTarget("scrawl", () => "", vi.fn(), { start: 0, end: 0 }),
+        timeline: { maxDurationMs: 300_000, onSegments: vi.fn() },
+      });
+      unsubscribe();
+      await session.start(
+        createVoiceInputTarget("composer", () => "", vi.fn(), { start: 0, end: 0 }),
+      );
+      await session.controller.stop();
+      expect(releaseKeepAwake.mock.calls.length).toBe(keepAwake.mock.calls.length);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each(["spoken", "silent", "cancelled", "left"] as const)(

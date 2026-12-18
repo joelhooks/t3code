@@ -6,6 +6,7 @@ import {
   type VoiceRecordingHandler,
   type VoiceInputPhase,
   type VoiceInputState,
+  type VoiceTranscriptSegment,
 } from "@t3tools/client-runtime/voice-input";
 
 import { normalizeVoiceInputDecibels, VOICE_WAVEFORM_SAMPLE_COUNT } from "./voiceInputMetering";
@@ -27,6 +28,10 @@ export type VoiceInputTarget = {
   readonly readResetGeneration?: (() => number) | undefined;
   readonly commitDraft: VoiceInputControllerDependencies["commitDraft"];
   readonly recordingHandler?: VoiceRecordingHandler | null;
+  readonly timeline?: {
+    readonly maxDurationMs: number;
+    readonly onSegments: (segments: ReadonlyArray<VoiceTranscriptSegment>) => void;
+  };
 };
 
 export type VoiceInputSnapshot = {
@@ -122,12 +127,23 @@ export class VoiceInputSession {
   private releaseKeepAwake: (() => void) | null = null;
   private meteringInterval: ReturnType<typeof setInterval> | null = null;
   private silenceTimer: ReturnType<typeof setTimeout> | undefined;
+  private recordingLimit: ReturnType<typeof setTimeout> | undefined;
+  private recordedMs = 0;
 
   constructor(dependencies: VoiceInputSessionDependencies) {
     this.dependencies = dependencies;
     this.controller = new VoiceInputController({
       ...dependencies,
       canStart: () => dependencies.canStart(this.snapshot.rawAudio),
+      getTranscriber: () => {
+        const transcriber = dependencies.getTranscriber();
+        const timeline = this.target?.timeline;
+        if (!transcriber || !timeline) return transcriber;
+        return {
+          prepare: (options) =>
+            transcriber.prepare({ ...options, onSegments: timeline.onSegments }),
+        };
+      },
       getRecordingHandler: () => this.target?.recordingHandler ?? null,
       onStateChange: (state) => this.handleStateChange(state),
       waitForDraft: (signal) => this.target?.waitForDraft?.(signal),
@@ -195,6 +211,10 @@ export class VoiceInputSession {
     return this.target?.label ?? null;
   }
 
+  get elapsedMs(): number {
+    return this.recordedMs;
+  }
+
   openDraft(): void {
     this.target?.open?.();
   }
@@ -237,8 +257,13 @@ export class VoiceInputSession {
   }
 
   retry(): Promise<void> {
-    // A fresh recording needs the composer's current model and attachment limits.
-    if (!this.target || this.target.recordingHandler || this.snapshot.state.phase !== "error")
+    // Raw audio needs the composer's current attachment limits. A walkthrough needs a fresh canvas.
+    if (
+      !this.target ||
+      this.target.recordingHandler ||
+      this.target.timeline ||
+      this.snapshot.state.phase !== "error"
+    )
       return Promise.resolve();
     return this.start(this.target);
   }
@@ -248,6 +273,7 @@ export class VoiceInputSession {
     const phase = this.controller.currentState.phase;
     if (
       this.ownerKey !== ownerKey ||
+      this.target?.timeline ||
       this.pendingSend !== null ||
       (phase !== "recording" && phase !== "transcribing" && phase !== "post-processing")
     ) {
@@ -295,6 +321,7 @@ export class VoiceInputSession {
       if (previousPhase === "recording") this.stopRecordingActivity();
       if (capturesAudio(state.phase)) {
         if (this.audioLevels.some((level) => level !== 0)) this.setAudioLevels(SILENT_LEVELS);
+        this.recordedMs = 0;
         elapsedSeconds = 0;
       }
     }
@@ -307,7 +334,8 @@ export class VoiceInputSession {
         })
       : null;
     if (sendStep === "send" || sendStep === "clear") this.pendingSend = null;
-    if (state.phase === "idle" && this.target?.recordingHandler) this.target = null;
+    if (state.phase === "idle" && (this.target?.recordingHandler || this.target?.timeline))
+      this.target = null;
     this.publish({
       ...this.snapshot,
       state,
@@ -318,35 +346,53 @@ export class VoiceInputSession {
       pendingSendOwnerKey: this.pendingSend?.ownerKey ?? null,
     });
     if (sendStep === "send") pendingSend?.send();
-    if (state.phase === "recording" && previousPhase !== "recording") {
+    if (
+      state.phase === "recording" &&
+      previousPhase !== "recording" &&
+      this.controller.currentState === state
+    ) {
       this.startRecordingActivity();
     }
   }
 
   private startRecordingActivity(): void {
     this.releaseKeepAwake = this.dependencies.keepAwake();
-    this.sampleRecording();
+    if (this.target?.timeline) {
+      this.recordingLimit = setTimeout(
+        () => void this.controller.stop(),
+        this.target.timeline.maxDurationMs,
+      );
+    }
     this.meteringInterval = setInterval(() => this.sampleRecording(), VOICE_METERING_INTERVAL_MS);
+    this.sampleRecording(true);
   }
 
   private stopRecordingActivity(): void {
+    clearTimeout(this.recordingLimit);
+    this.recordingLimit = undefined;
     if (this.meteringInterval !== null) clearInterval(this.meteringInterval);
     this.meteringInterval = null;
     this.releaseKeepAwake?.();
     this.releaseKeepAwake = null;
   }
 
-  private sampleRecording(): void {
+  private sampleRecording(starting = false): void {
     if (this.controller.currentState.phase !== "recording") return;
     const sample = this.dependencies.sampleRecording();
-    if (!sample) return;
+    if (!sample || !Number.isFinite(sample.durationMillis)) {
+      // Expo pauses on incoming calls without a finish event. Only the synchronous
+      // first read can race the recorder starting.
+      if (this.target?.timeline && !starting) void this.controller.interruptRecording();
+      return;
+    }
 
     const level = normalizeVoiceInputDecibels(sample.metering);
     if (level !== 0 || this.audioLevels.some((sample) => sample !== 0)) {
       this.setAudioLevels([...this.audioLevels.slice(1), level]);
     }
 
-    const elapsedSeconds = Math.max(0, Math.floor(sample.durationMillis / 1_000));
+    this.recordedMs = Math.max(0, Math.floor(sample.durationMillis));
+    const elapsedSeconds = Math.floor(this.recordedMs / 1_000);
     if (elapsedSeconds !== this.snapshot.elapsedSeconds) {
       this.publish({ ...this.snapshot, elapsedSeconds });
     }

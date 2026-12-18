@@ -9,12 +9,17 @@ import {
   type PreparedVoiceTranscription,
   type VoiceTranscriber,
   type VoiceTranscriptionOptions,
+  type VoiceTranscriptSegment,
 } from "@t3tools/client-runtime/voice-input";
 
 interface AppleSpeechModule {
   isAppleSpeechAvailable?: () => boolean;
   prepareAppleSpeech: (locale: string) => Promise<string | null>;
   transcribeWithAppleSpeech: (uri: string, locale: string) => Promise<string>;
+  transcribeAppleSpeechSegments?: (
+    uri: string,
+    locale: string,
+  ) => Promise<ReadonlyArray<VoiceTranscriptSegment>>;
 }
 
 const native = requireOptionalNativeModule<AppleSpeechModule>("T3VoiceTranscription");
@@ -44,7 +49,7 @@ export async function getLocalVoiceTranscriber(): Promise<VoiceTranscriber | nul
 async function prepareVoiceTranscription(
   native: AppleSpeechModule,
   locales: readonly string[],
-  { signal }: VoiceTranscriptionOptions,
+  { signal, onSegments }: VoiceTranscriptionOptions,
 ): Promise<PreparedVoiceTranscription> {
   throwIfVoiceTranscriptionAborted(signal);
   if (!native?.isAppleSpeechAvailable?.()) {
@@ -85,7 +90,13 @@ async function prepareVoiceTranscription(
       return null;
     },
     transcribe: async (uri, options) =>
-      transcribeVoiceRecording(native, uri, await ready(options.signal), options),
+      transcribeVoiceRecording(
+        native,
+        uri,
+        await ready(options.signal),
+        options.signal,
+        onSegments,
+      ),
   };
 }
 
@@ -137,10 +148,23 @@ async function transcribeVoiceRecording(
   native: AppleSpeechModule,
   uri: string,
   locale: string,
-  { signal }: VoiceTranscriptionOptions,
+  signal: AbortSignal,
+  onSegments: VoiceTranscriptionOptions["onSegments"],
 ): Promise<string> {
   try {
     throwIfVoiceTranscriptionAborted(signal);
+    if (onSegments && native.transcribeAppleSpeechSegments) {
+      const segments = await native.transcribeAppleSpeechSegments(uri, locale);
+      throwIfVoiceTranscriptionAborted(signal);
+      if (
+        segments.every(
+          ({ startMs, endMs }) =>
+            Number.isFinite(startMs) && startMs >= 0 && Number.isFinite(endMs) && endMs > startMs,
+        )
+      )
+        onSegments(segments);
+      return segments.map(({ text }) => text).join(" ");
+    }
     const text = await native.transcribeWithAppleSpeech(uri, locale);
     throwIfVoiceTranscriptionAborted(signal);
     return text;
