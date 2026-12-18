@@ -55,18 +55,17 @@ export function ScrawlDocument(props: {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- release native images when this source leaves the navigator
   useLayoutEffect(() => release, [release]);
 
-  function reset() {
+  function reset(message: string | null) {
     release();
     setFinishing(false);
-    setNotice(null);
+    setNotice(message);
     setInk("idle");
     setTool("scroll");
   }
 
-  const review = useScrawlReview(props.thread, (sent) => {
-    reset();
-    if (sent) setNotice(gt`Walkthrough sent`);
-  });
+  const review = useScrawlReview(props.thread, (sent) =>
+    reset(sent ? gt`Markup sent` : gt`Markup discarded`),
+  );
 
   const walkthroughTime = () =>
     startedAt.current === null ? 0 : Math.round(performance.now() - startedAt.current);
@@ -82,8 +81,7 @@ export function ScrawlDocument(props: {
       if (timeline !== current.current) return;
       setFinishing(false);
       if (!frames.length) {
-        reset();
-        setNotice(gt`No screenshots were captured. Nothing was sent.`);
+        reset(gt`No screenshots were captured. Nothing was sent.`);
         return;
       }
       review.open({
@@ -134,7 +132,7 @@ export function ScrawlDocument(props: {
   const start = (mode: "pen" | "mic") => {
     if (!ready || voice.isBusy || finishing || review.props) return;
     if (!review.canSend) {
-      setNotice(gt`Reconnect to a writable thread to send this walkthrough.`);
+      setNotice(gt`Reconnect to a writable thread to send your markup.`);
       return;
     }
     if (current.current && (mode === "pen" || ink === "idle")) return;
@@ -171,8 +169,7 @@ export function ScrawlDocument(props: {
       setReady(loaded);
       if (!loaded && capturing) {
         voice.cancel();
-        reset();
-        setNotice(gt`The page changed. Recording cancelled.`);
+        reset(gt`The page changed. Your markup was discarded.`);
       }
     },
     onLimit: () => setNotice(gt`Mark limit reached. Undo or clear marks to continue.`),
@@ -195,7 +192,7 @@ export function ScrawlDocument(props: {
     <View className="flex-1 bg-sheet">
       {active ? (
         <AppBar
-          title={review.props ? gt`Review walkthrough` : props.name}
+          title={review.props ? gt`Review markup` : props.name}
           guardBack
           onBack={props.onBack}
         />
@@ -244,7 +241,9 @@ export function ScrawlDocument(props: {
               onDraw={() => start("pen")}
               onCancel={() => {
                 voice.cancel();
-                if (!voice.isBusy || finishing || !hasInk) reset();
+                if (!voice.isBusy || finishing || !hasInk) {
+                  reset(hasInk ? gt`Markup discarded` : null);
+                }
               }}
               onDismiss={() => {
                 voice.cancel();

@@ -27,7 +27,7 @@ type Mark = { readonly atMs: number; readonly tool: InkTool };
 export function ScrawlScreenSession(props: {
   readonly origin: ScopedThreadRef;
   readonly capture: () => Promise<ScrawlCapture>;
-  readonly onClose: (sent: boolean) => void;
+  readonly onClose: (sent: boolean | null) => void;
 }) {
   const gt = useGT();
   const [start] = useState(() => performance.now());
@@ -119,7 +119,7 @@ export function ScrawlScreenSession(props: {
   const cancel = useStableCallback(() => {
     const confirm = voice.isBusy || narration || hasInk || frames.length !== 0 || review.props;
     if (confirm) review.discard();
-    else props.onClose(false);
+    else props.onClose(null);
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Android back closes the annotation layer before navigating away
   useLayoutEffect(() => {

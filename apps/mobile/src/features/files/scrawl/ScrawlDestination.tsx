@@ -138,7 +138,7 @@ export function ScrawlDestination(props: {
       >
         <NativeScrollView contentInsetAdjustmentBehavior="never">
           <AppText accessibilityRole="header" className="px-5 py-4 text-lg font-t3-medium">
-            {gt`Choose a thread for this walkthrough`}
+            {gt`Choose a thread for your markup`}
           </AppText>
           {rows.length === 0 ? (
             <AppText className="px-5 text-sm text-foreground-muted">
@@ -179,7 +179,13 @@ export function ScrawlDestination(props: {
           )}
         </NativeScrollView>
         <View className="border-t border-border p-1">
-          <Button fullWidth tone="text" label={gt`Cancel`} onPress={props.onCancel} />
+          <Button
+            fullWidth
+            tone="text"
+            label={gt`Cancel`}
+            accessibilityLabel={gt`Cancel Markup`}
+            onPress={props.onCancel}
+          />
         </View>
       </View>
     </View>
