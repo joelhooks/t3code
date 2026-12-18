@@ -38,7 +38,7 @@ export function useScrawlReview(thread: ScopedThreadRef, onClose: (sent: boolean
   const discard = (after?: () => void) => {
     if (upload.current) return;
     void Dialog.confirm({
-      title: gt`Discard walkthrough?`,
+      title: gt`Discard markup?`,
       confirmText: gt`Discard`,
       destructive: true,
       onConfirm: () => {

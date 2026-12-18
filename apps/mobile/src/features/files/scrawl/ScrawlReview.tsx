@@ -42,17 +42,19 @@ export function ScrawlReview(props: {
     mimeType: frame.mimeType,
   }));
   const sending = props.status === "sending";
+  const thread =
+    props.threadTitle === null ? gt`this thread` : props.threadTitle.trim() || gt`Untitled thread`;
   const warning =
     props.status === "unconfirmed"
       ? gt`Delivery is unconfirmed. Check this thread before retrying.`
       : props.status === "queue-held"
         ? gt`Resume the paused queue in this thread before sending.`
         : props.status === "audience-changed"
-          ? gt`The thread changed. Check who can see this walkthrough before sending again.`
+          ? gt`The thread changed. Check who can see your markup before sending again.`
           : props.status === "failed"
-            ? gt`Could not send the walkthrough. Try again.`
+            ? gt`Could not send your markup. Try again.`
             : !props.canSend || props.status === "unavailable"
-              ? gt`Reconnect to a writable thread to send this walkthrough.`
+              ? gt`Reconnect to a writable thread to send your markup.`
               : null;
 
   return (
@@ -77,12 +79,10 @@ export function ScrawlReview(props: {
       >
         {fullScreen ? (
           <AppText accessibilityRole="header" className="font-t3-semibold text-xl">
-            {gt`Review walkthrough`}
+            {gt`Review markup`}
           </AppText>
         ) : null}
-        <AppText className="font-t3-medium text-base">
-          {gt`Send to ${{ thread: props.threadTitle ?? gt`this thread` }}`}
-        </AppText>
+        <AppText className="font-t3-medium text-base">{gt`Send to ${{ thread }}`}</AppText>
         {props.partial ? (
           <AppText className="text-sm text-foreground-muted" accessibilityRole="alert">
             {gt`Some views were skipped. Check the screenshots before sending.`}
@@ -155,7 +155,7 @@ export function ScrawlReview(props: {
       >
         {props.shared ? (
           <AppText className="text-sm font-t3-medium" accessibilityRole="alert">
-            {gt`Anyone with the guest link can see this walkthrough.`}
+            {gt`Anyone with the guest link can see your markup.`}
           </AppText>
         ) : null}
         {warning ? (
@@ -164,12 +164,18 @@ export function ScrawlReview(props: {
           </AppText>
         ) : null}
         <View className="flex-row flex-wrap items-center justify-between gap-2">
-          <Button tone="text" label={gt`Discard`} onPress={props.onDiscard} disabled={sending} />
+          <Button
+            tone="text"
+            label={gt`Discard`}
+            accessibilityLabel={gt`Discard markup`}
+            onPress={props.onDiscard}
+            disabled={sending}
+          />
           <Button
             tone="primary"
             icon="arrow.up"
-            label={gt`Send`}
-            accessibilityLabel={gt`Send walkthrough`}
+            label={gt`Send markup`}
+            accessibilityLabel={gt`Send markup to ${{ thread }}`}
             loading={sending}
             disabled={!props.canSend}
             onPress={props.onSend}

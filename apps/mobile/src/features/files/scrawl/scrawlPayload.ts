@@ -116,7 +116,7 @@ export function buildScrawlPayload(input: ScrawlPayload) {
   const attachments = frames.map((frame, index): DraftComposerImageAttachment => ({
     id: `${input.id}-${index}`,
     type: "image",
-    name: `scrawl-${String(index + 1).padStart(2, "0")}.${frame.mimeType === "image/jpeg" ? "jpg" : "png"}`,
+    name: `markup-${String(index + 1).padStart(2, "0")}.${frame.mimeType === "image/jpeg" ? "jpg" : "png"}`,
     mimeType: frame.mimeType,
     sizeBytes: frame.sizeBytes,
     fileUri: frame.uri,
@@ -126,7 +126,7 @@ export function buildScrawlPayload(input: ScrawlPayload) {
 
   const title = screen
     ? SCRAWL_SCREEN_TITLE
-    : `HTML walkthrough · ${JSON.stringify(basename(input.name.split(/[?#]/, 1)[0] ?? ""))}`;
+    : `HTML Markup · ${JSON.stringify(basename(input.name.split(/[?#]/, 1)[0] ?? ""))}`;
   const times = narrationTimes(frames, screen);
   const text = [
     `${title} · ${timecode(input.durationMs)}`,

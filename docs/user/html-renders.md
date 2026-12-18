@@ -12,11 +12,11 @@ Ask an agent for a visual (e.g. "show this as a chart" or "make a collage of the
 
 ### Mark up a visual reply on mobile
 
-Open a visual reply full screen in a writable thread. Tap **Record walkthrough** to speak as you scroll, or start with the pencil to draw without recording. You can turn on the microphone later. Use a finger or supported stylus to circle a detail or draw an arrow. Tap the hand to scroll again. Your marks travel with the page. Tap the timer or chevron to move the controls out of the way.
+Open a visual reply full screen in a writable thread. Tap **Markup** to draw without recording. Tap the mic to record narration, either at the start or after you’ve drawn something. Use a finger or supported stylus to circle a detail or draw an arrow. Tap the hand to scroll again. Your marks travel with the page. Tap the timer or chevron to move the controls out of the way.
 
-Tap **Stop and review** or, for drawings alone, the checkmark. Recording stops automatically after five minutes. On a long page the app keeps up to 16 views, favoring those you marked. Tap a screenshot to inspect it, remove unwanted views, or discard the entire take.
+Tap **Stop recording and review** or, for drawings alone, the checkmark. Recording stops automatically after five minutes. On a long page the app keeps up to 16 views, favoring those you marked. Tap a screenshot to inspect it, remove unwanted views, or discard the entire take.
 
-**Send** adds the reviewed screenshots and any narration to the thread shown in review. Times start when you begin the walkthrough, even if you turn on the microphone later. Speech timing depends on your [voice input](./voice-input.md) settings. Your agent gets images and a transcript. Your draft stays in the composer.
+**Send markup** adds the reviewed screenshots and any narration to the thread shown in review. Timestamps count from when you open Markup, even if you turn on the microphone later. Speech timing depends on your [voice input](./voice-input.md) settings. Your agent gets images and a transcript. Your draft stays in the composer.
 
 To point out something in the conversation itself, use [screen annotation](./voice-input.md#annotate-a-screen-on-mobile).
 
