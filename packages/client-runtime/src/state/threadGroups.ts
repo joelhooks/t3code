@@ -88,7 +88,7 @@ function pullRequestIdentity(thread: GroupMember) {
   return legacy ? threadPullRequestKeyOf(legacyThreadPullRequestKey(legacy)) : null;
 }
 
-/** The traits that differ between the members of a group. Mobile rows show only these. */
+/** The traits that differ between the members of a group. The compact view shows only these. */
 export interface GroupDifferences {
   readonly environment: boolean;
   readonly model: boolean;
@@ -136,7 +136,7 @@ const DIFFERENCES: readonly GroupDifferences[] = Array.from({ length: 16 }, (_, 
   };
 });
 
-function groupDifferences<T extends GroupMember>(
+export function groupDifferences<T extends GroupMember>(
   members: readonly T[],
   projectKey: (thread: T) => string,
 ): GroupDifferences {

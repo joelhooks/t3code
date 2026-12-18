@@ -1,6 +1,7 @@
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import {
+  groupDifferences,
   showInCollapsedThreadGroup,
   threadGroupCollapsed,
   threadGroupPullRequestCount,
@@ -82,6 +83,7 @@ interface Outline {
   readonly group: ThreadGroup;
   readonly members: readonly Thread[];
   readonly lastVisible: Thread | undefined;
+  readonly differences: ReturnType<typeof groupDifferences> | undefined;
   /** The Settled page lists only some of the group's loaded settled threads. */
   readonly partial: boolean;
   readonly section: SidebarSection;
@@ -140,6 +142,7 @@ function sidebarOutlines(
   activeKey: string | null,
   settledThreads: readonly Thread[],
   loadedThreads: readonly Thread[],
+  differencesOnly: boolean,
 ) {
   const result = new Map<string, Outline>();
   const hidden = new Set<string>();
@@ -175,6 +178,9 @@ function sidebarOutlines(
         section,
         members,
         lastVisible,
+        differences: differencesOnly
+          ? groupDifferences(members, (t) => `${t.environmentId}:${t.projectId}`)
+          : undefined,
         partial:
           section === "settled" && (settledGroups.get(groupId)?.length ?? 0) > members.length,
         active: activeKey !== null && keys.includes(activeKey),
@@ -220,6 +226,7 @@ export function useSidebarOutlines(input: {
   readonly settledThreads: readonly Thread[];
   /** Every loaded thread, so a heading finds its group's icon in a closed section. */
   readonly loadedThreads: readonly Thread[];
+  readonly differencesOnly: boolean;
 }) {
   const { routeKey, threadKeys } = input;
   const { toggled, toggleGroup } = useSidebarGroupCollapse();
@@ -229,6 +236,7 @@ export function useSidebarOutlines(input: {
     routeKey,
     input.settledThreads,
     input.loadedThreads,
+    input.differencesOnly,
   );
   return {
     /** By thread key. */
