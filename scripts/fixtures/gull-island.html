@@ -1,0 +1,391 @@
+<!doctype html>
+<!-- Mobile Scrawl walkthrough. Publish this page with html_render at 460px and expand it.
+     Narrate while circling North Light, pointing to the $8 tart, then circling 16:40.
+     Scroll back to check alignment. Review and send once. Check the three marked views in chat. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Gull Island</title>
+    <style>
+      body {
+        --sea: color-mix(in srgb, var(--chart-2, #008677) 68%, currentColor);
+        --rule: var(--border, #cbd9d6);
+        --wash: color-mix(in srgb, var(--chart-2, #008677) 12%, transparent);
+        margin: 0 auto;
+        max-width: 680px;
+        color: var(--foreground, #183b38);
+        font: 16px/1.5 var(--font-sans, system-ui, sans-serif);
+        font-variant-numeric: tabular-nums;
+      }
+      header,
+      section,
+      footer {
+        padding: 34px 0;
+      }
+      header {
+        padding-top: 16px;
+      }
+      section,
+      footer,
+      tbody tr {
+        border-top: 1px solid var(--rule);
+      }
+      .label,
+      th,
+      footer {
+        color: var(--sea);
+        font: 700 12px/1.4 var(--font-mono, monospace);
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+      }
+      .label,
+      footer,
+      .pair {
+        display: flex;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      h1,
+      h2,
+      strong {
+        font:
+          400 clamp(32px, 7vw, 44px)/1.1 Georgia,
+          serif;
+      }
+      h1,
+      h2 {
+        margin: 12px 0;
+        letter-spacing: -0.035em;
+        text-wrap: balance;
+      }
+      h1 {
+        font-size: clamp(48px, 13vw, 76px);
+      }
+      p {
+        margin: 12px 0 0;
+        max-width: 56ch;
+        text-wrap: pretty;
+      }
+      svg {
+        display: block;
+        width: 100%;
+        margin-top: 22px;
+      }
+      .map,
+      .ticket {
+        border-radius: var(--radius, 12px);
+      }
+      .pair {
+        margin: 16px 0 0;
+      }
+      .pair div {
+        display: grid;
+        gap: 4px;
+      }
+      .pair div:last-child {
+        text-align: right;
+      }
+      dt {
+        font-size: 14px;
+      }
+      dd {
+        margin: 0;
+        font-weight: 650;
+      }
+      table {
+        width: 100%;
+        margin-top: 22px;
+        border-collapse: collapse;
+      }
+      td,
+      th {
+        padding: 14px 6px;
+        text-align: left;
+      }
+      tr > :last-child {
+        text-align: right;
+      }
+      .chosen,
+      .ticket {
+        background: var(--wash);
+      }
+      .chosen,
+      tfoot {
+        font-weight: 700;
+      }
+      tfoot {
+        border-top: 3px double var(--sea);
+      }
+      .tide {
+        display: flex;
+        gap: 2%;
+        margin: 24px 0;
+        padding: 0;
+      }
+      .tide li {
+        flex: 1;
+        text-align: center;
+        list-style: none;
+        font-size: clamp(11px, 4vw, 14px);
+      }
+      .tide span {
+        display: block;
+        height: 148px;
+        margin-bottom: 8px;
+        border-radius: 6px;
+        background: linear-gradient(to top, var(--sea) var(--level), var(--wash) var(--level));
+      }
+      .tide b {
+        display: block;
+      }
+      .ticket {
+        margin-top: 24px;
+        padding: 20px;
+      }
+      .ticket .pair {
+        margin: 0 0 20px;
+        align-items: center;
+      }
+      .ticket .label {
+        border-top: 1px dashed var(--sea);
+        padding-top: 16px;
+      }
+      @media (min-width: 540px) {
+        td,
+        th {
+          padding: 16px;
+        }
+        dd {
+          font-size: 20px;
+        }
+        .ticket {
+          padding: 30px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <div class="label"><span>Island walks / 07</span><span>Sat 18 May</span></div>
+        <h1>Gull Island</h1>
+        <p>Take the morning ferry, climb to the lighthouse and unpack a picnic on Shell Beach.</p>
+        <svg
+          class="map"
+          viewBox="0 0 360 250"
+          role="img"
+          aria-label="A walking loop from the harbor to North Light and Shell Beach"
+        >
+          <rect width="360" height="250" fill="#bce4e4" />
+          <path
+            d="M104 202Q45 187 51 138T88 84Q111 70 132 42T213 29Q261 17 276 58T315 128Q331 165 296 189T230 211Q199 239 158 224Z"
+            fill="#8acbc9"
+          />
+          <path
+            d="M88 171Q58 161 77 125L73 113Q73 98 101 99L137 59Q176 26 211 52Q253 39 254 79L287 103Q306 130 286 145Q252 139 248 169L268 183Q245 206 212 191L183 210L150 196L132 166L111 190Z"
+            fill="#fbebbd"
+            stroke="#fffcf0"
+            stroke-width="6"
+          />
+          <path
+            d="M88 158Q65 126 110 112T146 68Q176 39 211 64Q249 46 244 90L271 112Q281 127 257 130T227 168Q210 191 182 182L150 155Q110 139 88 158Z"
+            fill="#99ba7d"
+          />
+          <path
+            d="M111 130Q159 120 170 74L207 84Q224 65 232 111T208 161Q197 128 161 138Z"
+            fill="#669b76"
+          />
+          <path
+            d="M170 130l7-16 7 16h-6v5h-2v-5ZM181 120l9-22 9 22h-8v6h-2v-6ZM198 132l6-15 6 15h-5v4h-2v-4Z"
+            fill="#214e43"
+          />
+          <path
+            d="M40 36q6-2 10 4 2-7 10-7M63 47q5-1 8 3 2-5 8-5"
+            fill="none"
+            stroke="#165d66"
+            stroke-width="2"
+            stroke-linecap="round"
+          />
+          <g fill="none" stroke="#49978f" stroke-linecap="round">
+            <path
+              d="M18 63h24m-16 6h23m-30 5h8M292 63h30m-37 6h18m6 0h5M21 110h23m-16 6h10M310 202h26m-34 6h20M60 222h23m-15 6h8"
+            />
+            <path
+              d="M35 175Q18 187 12 213M188 237q25 2 42-11M304 93q24 14 22 36M115 36Q97 47 90 64"
+            />
+          </g>
+          <path
+            d="M120 170C119 128 153 147 157 102S198 102 209 70Q249 91 239 122L250 151Q218 157 196 183Q160 152 120 170Z"
+            fill="none"
+            stroke="#ea5738"
+            stroke-width="3.5"
+            stroke-linejoin="round"
+          />
+          <path
+            d="M120 170Q80 194 42 196T0 235"
+            stroke="#165d66"
+            stroke-width="2"
+            stroke-dasharray="5 5"
+            fill="none"
+          />
+          <g fill="#fffdf2" stroke="#193f43" stroke-width="1.6">
+            <path d="M199 69l5-27h10l5 27Z M204 42V32h10v10Z" />
+            <path d="M200 32l9-8 9 8ZM202 52h14l1 7h-16Z" fill="#ec5f40" />
+            <path d="M205 42h-5m13 0h5M209 34v6M209 24v-5" />
+            <path d="M36 188h37l-7 8H43ZM44 188v-10h17l6 10ZM50 178v-6h6v6" />
+            <path d="M36 188h37l-7 8H43Z" fill="#ec5f40" />
+            <circle cx="120" cy="170" r="5" />
+            <circle cx="250" cy="151" r="5" />
+          </g>
+          <g fill="#143b3e" font-family="system-ui, sans-serif" font-size="14" font-weight="700">
+            <text x="101" y="34">North Light</text>
+            <text x="110" y="208">Harbor</text>
+            <text x="259" y="167">Shell Beach</text>
+            <text x="327" y="25" text-anchor="middle">N</text>
+            <path d="M327 30l-6 19 6-4 6 4Z" />
+          </g>
+        </svg>
+        <dl class="pair">
+          <div>
+            <dt>Loop</dt>
+            <dd>6.4 km</dd>
+          </div>
+          <div>
+            <dt>Walking</dt>
+            <dd>2 h 15 min</dd>
+          </div>
+          <div>
+            <dt>High point</dt>
+            <dd>85 m</dd>
+          </div>
+        </dl>
+      </header>
+
+      <section id="ferry">
+        <div class="label">01 / Outbound</div>
+        <h2>West Pier</h2>
+        <p>Meet by the blue clock at nine. The middle sailing gives us time for coffee.</p>
+        <table aria-label="Morning ferries from West Pier">
+          <thead>
+            <tr>
+              <th>Departs</th>
+              <th>Arrives</th>
+              <th>Gate</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>08:20</td>
+              <td>08:45</td>
+              <td>A</td>
+            </tr>
+            <tr class="chosen">
+              <td>09:10</td>
+              <td>09:35</td>
+              <td>C</td>
+            </tr>
+            <tr>
+              <td>10:30</td>
+              <td>10:55</td>
+              <td>B</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section id="climb">
+        <div class="label">02 / The ridge</div>
+        <h2>North Light</h2>
+        <p>
+          Follow the stone wall uphill. Just past the tower, a bench looks out over the channel.
+        </p>
+        <svg
+          viewBox="0 0 340 164"
+          role="img"
+          aria-label="The walk peaks at 85 meters, 2.4 kilometers from the harbor"
+        >
+          <path
+            d="M4 132L14 126 31 121 40 104 60 99 76 80 91 82 123 38 132 45 139 43 167 75 187 83 207 115 233 127 254 123 285 94 300 102 321 125 336 132Z"
+            fill="var(--wash)"
+            stroke="var(--sea)"
+            stroke-width="2"
+          />
+          <path d="M123 38v94" stroke="var(--sea)" stroke-dasharray="3 4" />
+          <circle cx="123" cy="38" r="6" fill="#ed5d3b" />
+          <g fill="currentColor" font-size="13" text-anchor="middle">
+            <text x="123" y="21" font-size="17" font-weight="700">85 m</text>
+            <text x="4" y="155" text-anchor="start">0 km</text>
+            <text x="123" y="155">2.4 km</text>
+            <text x="233" y="155">4.4 km</text>
+            <text x="336" y="155" text-anchor="end">6.4 km</text>
+          </g>
+        </svg>
+      </section>
+
+      <section id="picnic">
+        <div class="label"><span>03 / Picnic for two</span><span>12:30</span></div>
+        <h2>Shell Beach</h2>
+        <p>
+          Pick up lunch at the harbor bakery before the walk. The last table under the pines gets
+          shade all afternoon.
+        </p>
+        <table aria-label="Bakery order">
+          <tbody>
+            <tr>
+              <td>Two crab rolls</td>
+              <td>$22</td>
+            </tr>
+            <tr>
+              <td>Two ginger sodas</td>
+              <td>$6</td>
+            </tr>
+            <tr>
+              <td>One apricot tart</td>
+              <td>$8</td>
+            </tr>
+          </tbody>
+          <tfoot>
+            <tr>
+              <td>Total</td>
+              <td>$36</td>
+            </tr>
+          </tfoot>
+        </table>
+      </section>
+
+      <section id="tide">
+        <div class="label">04 / Tide pools</div>
+        <h2>The water drops</h2>
+        <p>Look for purple stars on the shaded side of the rocks. Low tide falls at two.</p>
+        <ul class="tide" aria-label="Water level in meters by hour">
+          <li><span style="--level: 96%"></span>11:00<b>2.4 m</b></li>
+          <li><span style="--level: 64%"></span>12:00<b>1.6 m</b></li>
+          <li><span style="--level: 36%"></span>13:00<b>0.9 m</b></li>
+          <li><span style="--level: 20%"></span>14:00<b>0.5 m</b></li>
+          <li><span style="--level: 32%"></span>15:00<b>0.8 m</b></li>
+          <li><span style="--level: 56%"></span>16:00<b>1.4 m</b></li>
+        </ul>
+      </section>
+
+      <section id="return">
+        <div class="label">05 / Homeward</div>
+        <h2>Back to the harbor</h2>
+        <p>
+          Leave the beach by half past three. The lower path passes the old net sheds and ends at
+          the jetty.
+        </p>
+        <div class="ticket">
+          <div class="pair">
+            <div><strong>16:40</strong>Gull Island</div>
+            <span aria-hidden="true">→</span>
+            <div><strong>17:05</strong>West Pier</div>
+          </div>
+          <div class="label"><span>Jetty B</span><span>2 adults</span></div>
+        </div>
+        <p>Missed the ferry? The last boat leaves at <b>18:10</b>.</p>
+      </section>
+    </main>
+    <footer><span>Gull Island</span><span>Sample itinerary</span></footer>
+  </body>
+</html>

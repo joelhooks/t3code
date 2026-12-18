@@ -137,6 +137,7 @@ function ColumnScreen(props: {
       screenKey={props.screenKey ?? key}
       activityMode={props.attached === false ? "detached" : "attached"}
       animatesPush={props.animatesPush}
+      preventNativeDismiss={options.gestureEnabled === false}
       onDismiss={() => props.onDismiss(key, false)}
       onNativeDismiss={() => props.onDismiss(key, true)}
       onWillAppear={() => {
