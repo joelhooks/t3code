@@ -1251,7 +1251,7 @@ describe("Working section beta", () => {
   const ids = (layout: ReturnType<typeof buildThreadListItems>) =>
     layout.items.map((item) => item.thread.id);
 
-  it("keeps a group and its rows in place while a member works and new members join", () => {
+  it("splits a running member into Working and restores its place when it needs input or finishes", () => {
     const group = { id: "g", name: "Group" };
     const modelSelection = makeRawThreadShell({}).modelSelection;
     const member = (id: string, createdAt: string, input: Partial<EnvironmentThreadShell> = {}) =>
@@ -1272,25 +1272,44 @@ describe("Working section beta", () => {
       title: "older",
       createdAt: "2026-06-01T08:00:00.000Z",
     });
-    const run = (status: "running" | "completed") => ({
+    const run = (status: "running" | "completed" | "failed" | "cancelled") => ({
       runId: RunId.make("run-child"),
       status,
       requestedAt: NOW,
       startedAt: NOW,
-      completedAt: status === "completed" ? NOW : null,
+      completedAt: status === "running" ? null : NOW,
       assistantMessageId: null,
     });
-    const phases = [
-      { runtime: running, latestRun: run("running") },
-      { runtime: running, latestRun: run("running"), hasPendingApprovals: true },
-      { runtime: running, latestRun: run("running") },
-      { runtime: null, latestRun: run("completed") },
-    ];
-    for (const phase of phases) {
-      const layout = build({ threads: [older, { ...child, ...phase }, newer, remote, origin] });
-      expect(layout.workingCount).toBe(0);
-      expect(ids(layout)).toEqual(["origin", "child", "remote", "newer", "older"]);
+    const busy = { ...child, runtime: running, latestRun: run("running") };
+    const otherGroup = { ...newer, modelSelection, group: { id: "other", name: "Other" } };
+    const question = { ...busy, hasPendingUserInput: true };
+    for (const [member, working, attention] of [
+      [busy, true, false],
+      [{ ...busy, hasPendingApprovals: true }, false, true],
+      [{ ...busy, blockedOnThreadWait: true }, true, false],
+      [question, false, true],
+      [{ ...child, latestRun: run("cancelled") }, false, false],
+      [busy, true, false],
+      [{ ...child, latestRun: run("failed") }, false, false],
+      [busy, true, false],
+      [{ ...child, latestRun: run("completed") }, false, false],
+    ] as const) {
+      const layout = build({ threads: [older, member, otherGroup, remote, origin] });
+      expect(layout.workingCount).toBe(working ? 1 : 0);
+      expect(ids(layout)).toEqual(
+        attention
+          ? ["origin", "child", "remote", "newer", "older"]
+          : working
+            ? ["newer", "origin", "remote", "older"]
+            : ["newer", "origin", "child", "remote", "older"],
+      );
     }
+    const collapsed = build({
+      threads: [otherGroup, origin, question, remote],
+      toggledGroupKeys: new Set(["g"]),
+    });
+    expect(ids(collapsed)).toEqual(["child", "newer"]);
+    expect(collapsed.items[0]?.groupEnd).toBe(true);
     const listed = build({
       threads: [older, child, newer, remote, origin, member("latest", NOW)],
     });
@@ -1301,22 +1320,33 @@ describe("Working section beta", () => {
       threads: [older, child, newer, remote, { ...origin, settledOverride: "settled" }],
     });
     expect(ids(settled).slice(0, 4)).toEqual(["child", "remote", "newer", "older"]);
-    // A pin keeps the whole group in Pinned.
-    const pinnedGroup = build({ threads: [older, child, newer, { ...origin, pinnedAt: NOW }] });
+    // An explicit pin stays above the inbox. It cannot pull a running sibling out of Working.
+    const pinnedOrigin = { ...origin, pinnedAt: NOW };
+    const pinnedGroup = build({
+      threads: [older, busy, newer, { ...pinnedOrigin, runtime: running }],
+      workingShelfExpanded: true,
+    });
     expect(pinnedGroup.items.map((item) => [item.thread.id, item.pinned])).toEqual([
       ["origin", true],
-      ["child", false],
       ["newer", false],
       ["older", false],
+      ["child", false],
     ]);
+    expect(pinnedGroup.groupHeadings?.map(({ heading }) => [heading.key, heading.count])).toEqual([
+      ["group:pinned:g", 1],
+      ["group:working:g", 1],
+    ]);
+    expect(
+      ids(build({ threads: [pinnedOrigin, busy, newer], workingShelfEnabled: false })),
+    ).toEqual(["origin", "child", "newer"]);
   });
 
   it("folds unpinned working threads into a collapsed shelf", () => {
     const layout = build();
     expect(ids(layout)).toEqual([
       "pinned-working",
-      "finished-late",
       "asks-approval",
+      "finished-late",
       "finished-early",
     ]);
     expect(layout.workingCount).toBe(1);

@@ -65,7 +65,13 @@ export function useThreadListShelfPreferences() {
     });
   };
 
-  const toggleThreadGroup = ({ section, group }: ThreadListGroupHeading) => {
+  const toggleThreadGroup = ({
+    section,
+    group,
+  }: {
+    section: ThreadListGroupHeading["section"] | "archive";
+    group: ThreadListGroupHeading["group"];
+  }) => {
     if (!loaded) return;
     void savePreferences({
       transform: (current) => ({

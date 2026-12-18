@@ -7,6 +7,7 @@ import {
   visibleThreadPullRequests,
 } from "../threadPullRequests.ts";
 import type { EnvironmentThreadShell } from "./models.ts";
+import { threadNeedsAttention } from "./threadInbox.ts";
 import type { ThreadListSection } from "./threadList.ts";
 
 type Grouped = { readonly group?: ThreadGroup | null | undefined };
@@ -53,8 +54,7 @@ export function adjacentGroupMembers<T extends Grouped>(
   return result;
 }
 
-// A pinned member keeps the whole group in Pinned. Snoozed and settled members are not passed in:
-// those decisions stay per thread.
+// Only Active siblings follow a pin. Working, Snoozed and Settled stay per thread.
 export function placePinnedGroups<T extends Grouped>(pinned: T[], active: T[]) {
   const pinnedGroups = new Set<string>();
   for (const thread of pinned) if (thread.group) pinnedGroups.add(thread.group.id);
@@ -211,20 +211,20 @@ export function threadGroupPullRequestCount(members: readonly GroupMember[]) {
   return keys.size;
 }
 
+type GroupSection = ThreadListSection | "archive";
+
 // Snoozed and Settled hold threads set aside, so their groups start collapsed.
-const threadGroupStartsCollapsed = (section: ThreadListSection) =>
+const threadGroupStartsCollapsed = (section: GroupSection) =>
   section === "snoozed" || section === "settled";
 
-// A saved key is a group toggled away from how its section starts. Pinned and Active cannot
-// list the same group together, so sharing the bare group id preserves the state across
-// pin/unpin. Parked shelves keep section-scoped keys so toggling there never collapses or
-// expands the same group above.
-function threadGroupCollapseKey(section: ThreadListSection, groupId: string) {
-  return threadGroupStartsCollapsed(section) ? `${section}:${groupId}` : groupId;
+// Pinned and Active share the original key across pin/unpin. Each other section can
+// show the same group at the same time, with its own toggle.
+function threadGroupCollapseKey(section: GroupSection, groupId: string) {
+  return section === "active" || section === "pinned" ? groupId : `${section}:${groupId}`;
 }
 
 export function threadGroupCollapsed(
-  section: ThreadListSection,
+  section: GroupSection,
   groupId: string,
   toggled: ReadonlySet<string> | undefined,
 ) {
@@ -234,12 +234,22 @@ export function threadGroupCollapsed(
   );
 }
 
+export function showInCollapsedThreadGroup(
+  section: GroupSection,
+  thread: EnvironmentThreadShell,
+  selected: boolean,
+) {
+  return (
+    selected || ((section === "active" || section === "pinned") && threadNeedsAttention(thread))
+  );
+}
+
 const MAX_TOGGLED_THREAD_GROUPS = 200;
 
 /** Flips a group's saved toggle. Ids the list does not show stay saved; the cap bounds storage. */
 export function toggleThreadGroupCollapse(
   toggled: readonly string[],
-  section: ThreadListSection,
+  section: GroupSection,
   groupId: string,
 ): string[] {
   const key = threadGroupCollapseKey(section, groupId);

@@ -68,7 +68,17 @@ export function waitsOnlyOnUserAction(
   );
 }
 
-export function resolveThreadRequest(thread: ThreadListStatusInput) {
+export function resolveThreadRequest(
+  thread: Pick<
+    ThreadListStatusInput,
+    | "hasPendingApprovals"
+    | "hasPendingUserInput"
+    | "pendingSubagentRequest"
+    | "pendingGuestMessageCount"
+    | "pendingBackgroundTasks"
+    | "source"
+  >,
+) {
   if (thread.hasPendingApprovals || thread.pendingSubagentRequest === "approval") {
     return "approval";
   }

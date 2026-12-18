@@ -7,6 +7,7 @@ import type { EnvironmentThreadShell } from "./models.ts";
 import type { OlderSettledScope } from "./olderSettledThreads.ts";
 import {
   isThreadWorking,
+  threadNeedsAttention,
   sortInboxThreadsByReturn,
   sortWorkingThreadsBySend,
 } from "./threadInbox.ts";
@@ -190,6 +191,8 @@ export interface ThreadListPartition<T> {
   readonly visibleThreads: readonly T[];
   readonly pinnedThreads: readonly T[];
   readonly activeThreads: readonly T[];
+  /** The leading Active rows temporarily lifted for a request, including their group. */
+  readonly attentionCount: number;
   readonly workingThreads: readonly T[];
   readonly snoozedThreads: readonly T[];
   readonly settledThreads: readonly T[];
@@ -236,14 +239,7 @@ export function partitionThreadList<T extends PartitionableThread>(
       snoozed: isSnoozed,
       settled: isSettled,
       pinned: isPinned,
-      // A group stays in place while its members work, so its threads never wait in Working.
-      working:
-        !isSnoozed &&
-        !isSettled &&
-        !isPinned &&
-        workingShelfEnabled &&
-        !thread.group &&
-        checkWorking(thread),
+      working: !isSnoozed && !isSettled && !isPinned && workingShelfEnabled && checkWorking(thread),
     });
     pushToSection(section, thread, pinned, active, working, snoozed, settled);
   }
@@ -251,7 +247,7 @@ export function partitionThreadList<T extends PartitionableThread>(
   placePinnedGroups(pinned, active);
   const pinnedThreads = adjacentGroupMembers(sortPinnedThreadsByOrderKey(pinned));
   // Project folders show flat rows, so hidden groups must not change send order.
-  const activeThreads = input.sortActiveBySend
+  const orderedActive = input.sortActiveBySend
     ? sortWorkingThreadsBySend(active)
     : adjacentGroupMembers(
         workingShelfEnabled
@@ -259,6 +255,25 @@ export function partitionThreadList<T extends PartitionableThread>(
           : sortActiveThreadsByOrderKey(active, undefined, visibleThreads),
         true,
       );
+  // Lift whole blocks without changing their internal order or saving new order keys.
+  let activeThreads = orderedActive;
+  let attentionCount = 0;
+  if (workingShelfEnabled && orderedActive.some(threadNeedsAttention)) {
+    const groups = new Set<string>();
+    for (const thread of orderedActive) {
+      if (thread.group && threadNeedsAttention(thread)) groups.add(thread.group.id);
+    }
+    const attention: T[] = [];
+    const rest: T[] = [];
+    for (const thread of orderedActive) {
+      const needsAttention = thread.group
+        ? groups.has(thread.group.id)
+        : threadNeedsAttention(thread);
+      (needsAttention ? attention : rest).push(thread);
+    }
+    attentionCount = attention.length;
+    activeThreads = attention.concat(rest);
+  }
   const workingThreads = adjacentGroupMembers(sortWorkingThreadsBySend(working), true);
   const snoozedByWake = sortSnoozedThreads(snoozed);
   const snoozedThreads = adjacentGroupMembers(snoozedByWake, true);
@@ -272,6 +287,7 @@ export function partitionThreadList<T extends PartitionableThread>(
     visibleThreads,
     pinnedThreads,
     activeThreads,
+    attentionCount,
     workingThreads,
     snoozedThreads,
     settledThreads,

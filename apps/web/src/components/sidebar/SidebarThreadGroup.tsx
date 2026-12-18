@@ -1,8 +1,11 @@
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import {
+  showInCollapsedThreadGroup,
+  threadGroupCollapsed,
   threadGroupPullRequestCount,
   threadGroups,
+  toggleThreadGroupCollapse,
 } from "@t3tools/client-runtime/state/thread-groups";
 import {
   canSnooze,
@@ -78,6 +81,7 @@ interface Outline {
   readonly id: string;
   readonly group: ThreadGroup;
   readonly members: readonly Thread[];
+  readonly lastVisible: Thread | undefined;
   /** The Settled page lists only some of the group's loaded settled threads. */
   readonly partial: boolean;
   readonly section: SidebarSection;
@@ -89,6 +93,7 @@ interface Outline {
 // Lower is more urgent. A status left out, like offline, leaves the heading its count.
 const HEADING_STATUS_RANK: Partial<Record<ThreadListStatus, number>> = {
   input: 0,
+  action: 0,
   approval: 1,
   request: 2,
   limited: 2,
@@ -128,17 +133,6 @@ export const outlineGroupId = (rowId: string) => /^group:[a-z]+:(.+)$/.exec(rowI
 /** The section a heading's row id lists in. */
 export const outlineSection = (rowId: string) => /^group:([a-z]+):/.exec(rowId)?.[1];
 
-// Snoozed and Settled hold threads set aside, so their groups start collapsed.
-const startsCollapsed = (section: SidebarSection) => section === "snoozed" || section === "settled";
-
-// A saved key is a group toggled away from how its section starts. Pinned and Active cannot
-// list the same group together, so sharing the bare group id preserves the state across
-// pin/unpin and keeps existing saved entries working. Parked shelves keep section-scoped keys
-// so toggling there never collapses or expands the same group above the viewport.
-function collapseKey(section: SidebarSection, groupId: string) {
-  return startsCollapsed(section) ? `${section}:${groupId}` : groupId;
-}
-
 // One outline for each group in each section. `toggled` holds collapse keys.
 function sidebarOutlines(
   sections: ReadonlyArray<readonly [SidebarSection, readonly Thread[]]>,
@@ -148,6 +142,7 @@ function sidebarOutlines(
   loadedThreads: readonly Thread[],
 ) {
   const result = new Map<string, Outline>();
+  const hidden = new Set<string>();
   const settledGroups = threadGroups(settledThreads);
   // A group's icon lives on its members; the first that has one shows in every section.
   const groupIcons = new Map<string, NonNullable<ThreadGroup["icon"]>>();
@@ -161,15 +156,29 @@ function sidebarOutlines(
       const id = `group:${section}:${groupId}`;
       const group = members[0]!.group!;
       const icon = groupIcons.get(groupId);
+      const collapsed = threadGroupCollapsed(section, groupId, toggled);
+      let lastVisible = members.at(-1);
+      if (collapsed) {
+        lastVisible = undefined;
+        for (const [index, member] of members.entries()) {
+          const key = keys[index]!;
+          if (showInCollapsedThreadGroup(section, member, key === activeKey)) {
+            lastVisible = member;
+          } else {
+            hidden.add(key);
+          }
+        }
+      }
       const outline = {
         id,
         group: icon ? { ...group, icon } : group,
         section,
         members,
+        lastVisible,
         partial:
           section === "settled" && (settledGroups.get(groupId)?.length ?? 0) > members.length,
         active: activeKey !== null && keys.includes(activeKey),
-        collapsed: toggled.has(collapseKey(section, groupId)) !== startsCollapsed(section),
+        collapsed,
         sharedWakeAt:
           section === "snoozed" && members.every((t) => t.snoozedUntil === members[0]!.snoozedUntil)
             ? (members[0]!.snoozedUntil ?? null)
@@ -178,13 +187,24 @@ function sidebarOutlines(
       for (const key of keys) result.set(key, outline);
     }
   }
-  return result;
+  return { outlines: result, hidden };
 }
 
 const COLLAPSED_GROUPS_KEY = "t3code:sidebar:collapsed-groups";
 const CollapsedGroupIds = Schema.Array(Schema.String);
-const MAX_COLLAPSED_GROUPS = 200;
 const NO_COLLAPSED_GROUPS: ReadonlyArray<string> = [];
+
+export function useSidebarGroupCollapse() {
+  const [stored, setStored] = useLocalStorage(
+    COLLAPSED_GROUPS_KEY,
+    NO_COLLAPSED_GROUPS,
+    CollapsedGroupIds,
+  );
+  const toggleGroup = (section: SidebarSection | "archive", groupId: string) => {
+    setStored((ids) => toggleThreadGroupCollapse(ids, section, groupId));
+  };
+  return { toggled: new Set(stored), toggleGroup };
+}
 
 /**
  * The sidebar's group outlines and the collapse state they depend on. This is a hook so that
@@ -202,23 +222,10 @@ export function useSidebarOutlines(input: {
   readonly loadedThreads: readonly Thread[];
 }) {
   const { routeKey, threadKeys } = input;
-  const [stored, setStored] = useLocalStorage(
-    COLLAPSED_GROUPS_KEY,
-    NO_COLLAPSED_GROUPS,
-    CollapsedGroupIds,
-  );
-  const toggleGroup = (section: SidebarSection, groupId: string) => {
-    const key = collapseKey(section, groupId);
-    // The list can hide a group's threads, so ids it does not show stay saved. The cap bounds storage.
-    setStored((ids) =>
-      ids.includes(key)
-        ? ids.filter((id) => id !== key)
-        : [...ids, key].slice(-MAX_COLLAPSED_GROUPS),
-    );
-  };
-  const outlines = sidebarOutlines(
+  const { toggled, toggleGroup } = useSidebarGroupCollapse();
+  const { outlines, hidden } = sidebarOutlines(
     input.sections,
-    new Set(stored),
+    toggled,
     routeKey,
     input.settledThreads,
     input.loadedThreads,
@@ -226,17 +233,11 @@ export function useSidebarOutlines(input: {
   return {
     /** By thread key. */
     outlines,
+    hidden,
     /** By heading row id. */
     groupOutlines: new Map([...outlines.values()].map((outline) => [outline.id, outline])),
-    /** By group id. A group with rows in two sections has two outlines; either names it. */
-    groupOutlinesByGroup: new Map(
-      [...outlines.values()].map((outline) => [outline.group.id, outline]),
-    ),
     toggleGroup,
-    // A collapsed group still shows the open thread's row, so settling it finds the thread after it.
-    orderedThreadKeys: threadKeys.filter(
-      (key) => key === routeKey || !outlines.get(key)?.collapsed,
-    ),
+    orderedThreadKeys: threadKeys.filter((key) => !hidden.has(key)),
   };
 }
 
@@ -266,6 +267,15 @@ export function SidebarThreadGroup(props: {
   const { group, active, collapsed, members, id, section } = props.outline;
   const settled = section === "settled";
   const snoozed = section === "snoozed";
+  const shelf =
+    section === "working"
+      ? gt({ context: "sidebar section" })`Working`
+      : snoozed
+        ? gt({ context: "sidebar section" })`Snoozed`
+        : settled
+          ? gt({ context: "sidebar section" })`Settled`
+          : null;
+  const menuName = shelf ? `${group.name}, ${shelf}` : group.name;
   // Pinning promotes snoozed and settled threads, so those sections do not offer it.
   const pinnable = !settled && !snoozed;
   const m = useMessages();
@@ -353,7 +363,7 @@ export function SidebarThreadGroup(props: {
         props.tint &&
           cn(
             "isolate before:absolute before:inset-x-0 before:top-1 before:bottom-0 before:-z-10 before:rounded-t-md",
-            collapsed && "before:rounded-b-md",
+            props.outline.lastVisible === undefined && "before:rounded-b-md",
             projectIconTintClassName(props.tint),
           ),
         dragging && "z-20 rounded-md bg-sidebar shadow-lg",
@@ -420,6 +430,7 @@ export function SidebarThreadGroup(props: {
         >
           {group.name}
         </SharedTooltipTrigger>
+        {shelf ? <span className="sr-only">{shelf}</span> : null}
         {sharedWake ? (
           <span className="flex shrink-0 items-center gap-1 text-xs font-normal text-info-foreground">
             <ClockIcon className="size-3" />
@@ -478,7 +489,7 @@ export function SidebarThreadGroup(props: {
                 data-sidebar-action-for={id}
                 size="icon-xs"
                 variant="ghost-muted"
-                aria-label={gt`Group actions for ${{ name: group.name }}`}
+                aria-label={gt`Group actions for ${{ name: menuName }}`}
               />
             }
           >

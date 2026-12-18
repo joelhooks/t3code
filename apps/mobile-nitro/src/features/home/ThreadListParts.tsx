@@ -32,7 +32,7 @@ const SHELF_LABELS = {
 
 // apps/mobile's sidebar pane: an 8 pt list gutter plus 0.75 rem (10.5 pt) of row padding.
 const SIDEBAR_EDGE_INSET = 18.5;
-export const SHELF_MIN_HEIGHT = 32;
+export const SHELF_MIN_HEIGHT = Platform.OS === "android" ? 48 : 44;
 
 /** apps/mobile's ThreadListShelfHeader: a label, the shelf's count, and a disclosure chevron. */
 export function ShelfHeader(props: {
@@ -117,6 +117,10 @@ export function ThreadGroupHeader(props: {
   const theme = useTheme();
   const m = useMessages();
   const { heading } = props;
+  const name =
+    heading.section === "pinned" || heading.section === "active"
+      ? heading.group.name
+      : `${heading.group.name}, ${m(SHELF_LABELS[heading.section])}`;
   const sidebarPane = props.sidebarPane === true;
   const titleColor = sidebarPane ? theme.drawerForeground : theme.foreground;
   const mutedColor = sidebarPane ? theme.drawerForegroundMuted : theme.muted;
@@ -164,11 +168,7 @@ export function ThreadGroupHeader(props: {
       }}
     >
       {heading.group.icon && heading.group.icon.kind !== "emoji" ? (
-        <ThreadGroupTint
-          color={heading.group.icon.color}
-          heading
-          end={heading.collapsed && !heading.active}
-        />
+        <ThreadGroupTint color={heading.group.icon.color} heading end={!heading.hasVisibleRows} />
       ) : null}
       <ContextMenu items={contextMenuItems} onSelect={handleMenuAction} layout={GROUP_TITLE_LAYOUT}>
         <Pressable onPress={props.onToggle} layout={GROUP_PRESSABLE_LAYOUT}>
@@ -230,7 +230,7 @@ export function ThreadGroupHeader(props: {
         <MenuOverlay
           items={overflowMenuItems}
           onSelect={handleMenuAction}
-          accessibilityTitle={m(msg`Group actions for ${{ name: heading.group.name }}`)}
+          accessibilityTitle={m(msg`Group actions for ${{ name }}`)}
         />
       </View>
     </View>

@@ -10,10 +10,19 @@ import {
 } from "@t3tools/client-runtime/state/shell";
 import {
   type ArchivedSnapshotEntry,
+  archivedThreadSections,
   createArchivedThreadSnapshotsAtomFamily,
   makeArchivedThreadsEnvironmentKey,
 } from "@t3tools/client-runtime/state/threads";
 import { AuthOrchestrationOperateScope, type EnvironmentId } from "@t3tools/contracts";
+import {
+  threadGroupCollapsed,
+  toggleThreadGroupCollapse,
+} from "@t3tools/client-runtime/state/thread-groups";
+import { preferencesAtom, readPreferences, savePreferences } from "../../state/preferences.ts";
+import { Icon } from "../../ui/Icon.tsx";
+import { Pressable } from "../../ui/Pressable.tsx";
+import { ThreadGroupIcon } from "../home/ThreadGroupEditSheet.tsx";
 import { projectSearchPathTerm } from "@t3tools/shared/paletteSearch";
 import * as Arr from "effect/Array";
 import * as Order from "effect/Order";
@@ -27,7 +36,7 @@ import { connectionAtomRuntime } from "../../connection/runtime.ts";
 import { m as mNow, type MessageResolver, useMessages } from "../../i18n/messages.ts";
 import { environmentPresentations, environmentShell } from "../../state/environments.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
-import { readEnvironmentScope } from "../../state/server.ts";
+import { readEnvironmentScope, serverEnvironment } from "../../state/server.ts";
 import { environmentThreadShells, threadEnvironment } from "../../state/threads.ts";
 import { GroupedRow, GroupedSection } from "../../ui/Grouped.tsx";
 import { type SwipeActionSpec, SwipeActions } from "../../ui/SwipeActions.tsx";
@@ -51,6 +60,7 @@ const NO_HIDDEN_TAGS = Atom.make<ReadonlyArray<string> | null>(null);
 
 const archivedSnapshotsAtom = createArchivedThreadSnapshotsAtomFamily({
   getSnapshotAtom: archivedSnapshotAtom,
+  threadGroupsEnabledAtom: serverEnvironment.threadGroupsEnabledAtom,
   hiddenThreadTagsAtom: () => NO_HIDDEN_TAGS,
   hiddenThreadKeysAtom: environmentThreadShells.hiddenThreadKeysAtom,
   liveThreadRefsAtom: environmentThreadShells.threadRefsAtom,
@@ -103,7 +113,10 @@ function archivedGroups(input: {
         matches(input.labels.get(entry.environmentId));
       const kept = groupMatches
         ? threads
-        : threads.filter((thread) => matches(thread.title) || matches(thread.branch));
+        : threads.filter(
+            (thread) =>
+              matches(thread.title) || matches(thread.branch) || matches(thread.group?.name),
+          );
       if (kept.length === 0) continue;
       groups.push({
         key: `${project.environmentId}:${project.id}`,
@@ -297,6 +310,16 @@ export function ArchiveScreen() {
   const environmentIds = environments.map((entry) => entry.environmentId);
   const environmentKey = makeArchivedThreadsEnvironmentKey(environmentIds);
   const archive = useAtomValue(archivedSnapshotsAtom(environmentKey));
+  const toggled = new Set(useAtomValue(preferencesAtom).threadListToggledGroups);
+  const searching = query.trim() !== "";
+  const toggleGroup = (id: string) =>
+    void savePreferences({
+      threadListToggledGroups: toggleThreadGroupCollapse(
+        readPreferences().threadListToggledGroups,
+        "archive",
+        id,
+      ),
+    });
   const labels = new Map(environments.map((entry) => [entry.environmentId, entry.label]));
   const groups = archivedGroups({
     snapshots: archive.snapshots,
@@ -374,35 +397,81 @@ export function ArchiveScreen() {
             </View>
           )
         ) : (
-          groups.map((group) => {
-            const environmentLabel = labels.get(group.project.environmentId);
+          archivedThreadSections(groups, sortOrder).map(({ key, group, project, rows }) => {
+            const environmentLabel = labels.get(project.environmentId);
+            const collapsed =
+              !searching && group !== null && threadGroupCollapsed("archive", group.id, toggled);
             // One List cell per row, so a large archive only mounts the rows on screen.
             return (
-              <Fragment key={group.key}>
-                <Text
-                  key="title"
-                  fontSize={size("footnote")}
-                  fontWeight="medium"
-                  color={theme.muted}
-                  layout={{
-                    paddingLeft: Platform.OS === "android" ? 16 : rem(0.5),
-                    paddingBottom: rem(0.5),
-                  }}
-                >
-                  {environmentLabel === undefined
-                    ? group.project.title
-                    : `${group.project.title} · ${environmentLabel}`}
-                </Text>
-                {group.threads.map((thread, index) => (
-                  <ArchivedThreadRow
-                    key={`${thread.environmentId}:${thread.id}`}
-                    thread={thread}
-                    environmentLabel={environmentLabel}
-                    first={index === 0}
-                    last={index === group.threads.length - 1}
-                    nowMs={nowMs}
-                  />
-                ))}
+              <Fragment key={key}>
+                {group ? (
+                  <Pressable
+                    key="title"
+                    disabled={searching}
+                    onPress={() => toggleGroup(group.id)}
+                    layout={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 8,
+                      minHeight: Platform.OS === "android" ? 48 : 44,
+                      paddingHorizontal: 16,
+                    }}
+                  >
+                    {searching ? null : (
+                      <Icon
+                        name={collapsed ? "chevron.right" : "chevron.down"}
+                        size={12}
+                        color={theme.muted}
+                      />
+                    )}
+                    {group.icon ? <ThreadGroupIcon icon={group.icon} size={18} /> : null}
+                    <Text
+                      fontSize={size("footnote")}
+                      fontWeight="medium"
+                      color={theme.foreground}
+                      numberOfLines={1}
+                      layout={{ flex: 1 }}
+                    >
+                      {group.name}
+                    </Text>
+                    <Text fontSize={size("footnote")} color={theme.muted}>
+                      {String(rows.length)}
+                    </Text>
+                  </Pressable>
+                ) : (
+                  <Text
+                    key="title"
+                    fontSize={size("footnote")}
+                    fontWeight="medium"
+                    color={theme.muted}
+                    layout={{
+                      paddingLeft: Platform.OS === "android" ? 16 : rem(0.5),
+                      paddingBottom: rem(0.5),
+                    }}
+                  >
+                    {environmentLabel === undefined
+                      ? project.title
+                      : `${project.title} · ${environmentLabel}`}
+                  </Text>
+                )}
+                {collapsed
+                  ? null
+                  : rows.map(({ thread, project }, index) => (
+                      <ArchivedThreadRow
+                        key={`${thread.environmentId}:${thread.id}`}
+                        thread={thread}
+                        environmentLabel={
+                          group
+                            ? [project.title, labels.get(thread.environmentId)]
+                                .filter(Boolean)
+                                .join(" · ")
+                            : environmentLabel
+                        }
+                        first={index === 0}
+                        last={index === rows.length - 1}
+                        nowMs={nowMs}
+                      />
+                    ))}
               </Fragment>
             );
           })

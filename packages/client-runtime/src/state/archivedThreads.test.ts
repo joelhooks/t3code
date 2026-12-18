@@ -8,6 +8,7 @@ import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  archivedThreadSections,
   createArchivedThreadSnapshotsAtomFamily,
   makeArchivedThreadsEnvironmentKey,
 } from "./archivedThreads.ts";
@@ -56,6 +57,7 @@ describe("archived delegated tasks follow their parent on another machine", () =
               ? AsyncResult.initial<OrchestrationV2ArchivedShellSnapshot, Error>(true)
               : AsyncResult.success(parentPage),
         ),
+      threadGroupsEnabledAtom: () => Atom.make(true),
       hiddenThreadTagsAtom: (environmentId) =>
         Atom.make(environmentId === parentEnvironmentId ? parentTags : null),
       hiddenThreadKeysAtom: Atom.make((): ReadonlySet<string> => new Set()),
@@ -93,10 +95,11 @@ it("drops a thread another client unarchived, keeping one with the same id on an
           projects: [v2Project],
           threads: [
             { ...v2ThreadShell, id: unarchivedId },
-            { ...v2ThreadShell, id: archivedId },
+            { ...v2ThreadShell, id: archivedId, group: { id: "g", name: "Hidden" } },
           ],
         }),
       ),
+    threadGroupsEnabledAtom: () => Atom.make(false),
     hiddenThreadTagsAtom: () => Atom.make(null),
     hiddenThreadKeysAtom: Atom.make((): ReadonlySet<string> => new Set()),
     liveThreadRefsAtom: Atom.make((): ReadonlyArray<ScopedThreadRef> => [
@@ -111,5 +114,36 @@ it("drops a thread another client unarchived, keeping one with the same id on an
     snapshotsAtom(makeArchivedThreadsEnvironmentKey([environmentId])),
   );
   expect(snapshots[0]?.snapshot.threads.map((thread) => thread.id)).toEqual([archivedId]);
+  expect(snapshots[0]?.snapshot.threads[0]?.group).toBeNull();
   registry.dispose();
+});
+
+it("gathers archived group members across projects and keeps project labels and date order", () => {
+  const group = { id: "ship", name: "Launch" };
+  const first = { group, archivedAt: "2026-06-01", updatedAt: "2026-06-01" };
+  const second = { ...first, archivedAt: "2026-06-03" };
+  const projects = [
+    { key: "a", project: { title: "Atlas" }, threads: [first, { ...first, group: null }] },
+    { key: "b", project: { title: "Harbor" }, threads: [second] },
+    {
+      key: "c",
+      project: { title: "Carina" },
+      threads: [{ ...first, group: null, archivedAt: "2026-06-02" }],
+    },
+  ];
+  const sections = archivedThreadSections(projects);
+  expect(sections.map((s) => [s.title, s.rows.map((row) => row.project.title)])).toEqual([
+    ["Launch", ["Harbor", "Atlas"]],
+    ["Atlas", ["Atlas"]],
+    ["Carina", ["Carina"]],
+  ]);
+  expect(archivedThreadSections(projects, "newest").map((s) => s.title)).toEqual([
+    "Launch",
+    "Carina",
+    "Atlas",
+  ]);
+  expect(archivedThreadSections(projects, "oldest")[0]?.rows.map((row) => row.thread)).toEqual([
+    first,
+    second,
+  ]);
 });

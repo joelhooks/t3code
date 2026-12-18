@@ -6,6 +6,7 @@ import {
   type ActiveOrder,
   toSortableTimestamp,
 } from "./threadSort.ts";
+import { resolveThreadRequest } from "./threadStatus.ts";
 import { effectiveSnoozed } from "./threadSettled.ts";
 
 type WorkingThreadInput = Pick<
@@ -14,27 +15,35 @@ type WorkingThreadInput = Pick<
   | "hasPendingApprovals"
   | "hasPendingUserInput"
   | "pendingSubagentRequest"
+  | "pendingGuestMessageCount"
   | "interactionMode"
   | "latestRun"
   | "runtime"
   | "remoteWorking"
 >;
 
-export function isThreadWorking(thread: WorkingThreadInput): boolean {
-  if (thread.hasPendingApprovals || thread.hasPendingUserInput) return false;
-  if (thread.pendingSubagentRequest != null) return false;
-  if (thread.remoteWorking) return true;
-  if (!threadRuntimeIsActive(thread.runtime) && thread.runtime?.status !== "idle") return false;
+export function threadNeedsAttention(thread: WorkingThreadInput): boolean {
+  if (resolveThreadRequest(thread) !== null) return true;
+  if (thread.interactionMode !== "plan" || !thread.hasActionableProposedPlan) return false;
   const run = thread.latestRun;
-  const runSettled =
+  return (
     run !== null &&
     run.status !== "preparing" &&
     run.status !== "queued" &&
     run.status !== "starting" &&
     run.status !== "running" &&
     run.status !== "waiting" &&
-    thread.runtime?.activeRunId !== run.runId;
-  return !(thread.interactionMode === "plan" && thread.hasActionableProposedPlan && runSettled);
+    thread.runtime?.activeRunId !== run.runId
+  );
+}
+
+export function isThreadWorking(thread: WorkingThreadInput): boolean {
+  return (
+    !threadNeedsAttention(thread) &&
+    (thread.remoteWorking === true ||
+      threadRuntimeIsActive(thread.runtime) ||
+      thread.runtime?.status === "idle")
+  );
 }
 
 /**
@@ -184,7 +193,6 @@ type TrackedInboxThread = WorkingThreadInput &
       | "settledAt"
       | "snoozedAt"
       | "snoozedUntil"
-      | "pendingGuestMessageCount"
     >
   >;
 
@@ -346,10 +354,7 @@ export function createInboxReturnTracker() {
           completedAt =
             endedAt !== previous.endedAt ? endedAt : (previous.pending?.completedAt ?? null);
           const actionable =
-            thread.hasPendingApprovals ||
-            thread.hasPendingUserInput ||
-            thread.pendingSubagentRequest != null ||
-            (thread.pendingGuestMessageCount ?? 0) > 0 ||
+            threadNeedsAttention(thread) ||
             (thread.interactionMode === "plan" && thread.hasActionableProposedPlan) ||
             thread.runtime?.lastError != null ||
             thread.latestRun?.status === "failed";
@@ -383,7 +388,9 @@ export function createInboxReturnTracker() {
           }
         }
         const working = actual || (pending !== null && pending.deadline > at);
-        if (previous?.working && !working) {
+        // A request temporarily leads the inbox. It must not replace a saved position
+        // when the request is dismissed without a new completion.
+        if (previous?.working && !working && !threadNeedsAttention(thread)) {
           const returnTime = completedAt ?? at;
           if (returns.get(key) !== returnTime) {
             returns.set(key, returnTime);
