@@ -11212,6 +11212,11 @@
   },
   "464403aea87c6189": "Crash log unavailable",
   "7464b878a45eda77": "Startup crash records are only kept in store and TestFlight builds.",
+  "1d4bb2755a01b824": "Thread scrolling",
+  "b069b3aa0cbdcc67": "After a jump, copy the report before closing the app. It stays in memory and contains only scroll measurements, actions and the app version.",
+  "7bef9e6f0c6643c7": "Record scrolling",
+  "66ceab6e3df12979": "Copy scroll report",
+  "913dbb45678ad63b": "Clear report",
   "b769ecfb64585798": "Crash reports",
   "dc7bb245682702c3": "Send crash reports",
   "e98d7b1583b5057c": [

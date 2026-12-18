@@ -11448,6 +11448,11 @@
   },
   "464403aea87c6189": "Absturzprotokoll nicht verfügbar",
   "7464b878a45eda77": "Aufzeichnungen über Abstürze beim Start werden nur in Store- und TestFlight-Builds gespeichert.",
+  "1d4bb2755a01b824": "Scrollen im Thread",
+  "b069b3aa0cbdcc67": "Wenn die Ansicht springt, kopiere den Bericht, bevor du die App schließt. Er bleibt im Arbeitsspeicher und enthält nur Messwerte zum Scrollen, Aktionen und die App-Version.",
+  "7bef9e6f0c6643c7": "Scrollen aufzeichnen",
+  "66ceab6e3df12979": "Scrollbericht kopieren",
+  "913dbb45678ad63b": "Bericht löschen",
   "b769ecfb64585798": "Absturzberichte",
   "dc7bb245682702c3": "Absturzberichte senden",
   "e98d7b1583b5057c": [

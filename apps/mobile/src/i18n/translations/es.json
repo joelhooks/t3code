@@ -11419,6 +11419,11 @@
   },
   "464403aea87c6189": "Registro de fallos no disponible",
   "7464b878a45eda77": "Los registros de fallos al iniciar solo se guardan en las compilaciones de la tienda y de TestFlight.",
+  "1d4bb2755a01b824": "Desplazamiento en el hilo",
+  "b069b3aa0cbdcc67": "Si la vista salta, copia el informe antes de cerrar la app. Se guarda en memoria y solo contiene mediciones del desplazamiento, acciones y la versión de la app.",
+  "7bef9e6f0c6643c7": "Registrar desplazamiento",
+  "66ceab6e3df12979": "Copiar informe de desplazamiento",
+  "913dbb45678ad63b": "Borrar informe",
   "b769ecfb64585798": "Informes de fallos",
   "dc7bb245682702c3": "Enviar informes de fallos",
   "e98d7b1583b5057c": [

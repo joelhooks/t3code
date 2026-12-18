@@ -12398,6 +12398,11 @@
   },
   "464403aea87c6189": "Dziennik awarii niedostępny",
   "7464b878a45eda77": "Zapisy awarii przy uruchamianiu są przechowywane tylko w wersjach ze sklepu i TestFlight.",
+  "1d4bb2755a01b824": "Przewijanie wątku",
+  "b069b3aa0cbdcc67": "Jeśli widok przeskoczy, skopiuj raport przed zamknięciem aplikacji. Raport pozostaje w pamięci i zawiera tylko pomiary przewijania, wykonane czynności i wersję aplikacji.",
+  "7bef9e6f0c6643c7": "Rejestruj przewijanie",
+  "66ceab6e3df12979": "Skopiuj raport przewijania",
+  "913dbb45678ad63b": "Wyczyść raport",
   "b769ecfb64585798": "Raporty awarii",
   "dc7bb245682702c3": "Wysyłaj raporty awarii",
   "e98d7b1583b5057c": [

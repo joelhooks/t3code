@@ -11324,6 +11324,11 @@
   },
   "464403aea87c6189": "Kraschloggen är inte tillgänglig",
   "7464b878a45eda77": "Poster om krascher vid start sparas bara i App Store- och TestFlight-versioner.",
+  "1d4bb2755a01b824": "Rullning i tråden",
+  "b069b3aa0cbdcc67": "Om vyn hoppar, kopiera rapporten innan du stänger appen. Den sparas i minnet och innehåller bara mätvärden för rullning, åtgärder och appversionen.",
+  "7bef9e6f0c6643c7": "Registrera rullning",
+  "66ceab6e3df12979": "Kopiera rullningsrapport",
+  "913dbb45678ad63b": "Rensa rapport",
   "b769ecfb64585798": "Kraschrapporter",
   "dc7bb245682702c3": "Skicka kraschrapporter",
   "e98d7b1583b5057c": [
