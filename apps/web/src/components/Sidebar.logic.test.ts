@@ -871,6 +871,25 @@ describe("Working shelf (beta)", () => {
         expect(first! < keysById.get("g1")!).toBe(true);
         // An ungrouped thread stays below every group.
         expect(resolveSidebarDropTarget(listed, "c", top)).toBeNull();
+
+        // A temporarily lifted request has an unrelated saved key. It cannot bound a move
+        // between ordinary groups, or the new position disappears when the request clears.
+        const request = {
+          kind: "thread",
+          key: "request",
+          section: "active",
+          attention: true,
+        } as const;
+        const inbox = [...listed.slice(0, 3), request, ...listed.slice(3)];
+        expect(resolveSidebarDropTarget(inbox, "heading:H", "heading:G")?.bounds).toEqual({
+          before: null,
+          after: "g1",
+        });
+        expect(resolveSidebarDropTarget(inbox, "heading:H", top)).toBeNull();
+        expect(resolveSidebarDropTarget(inbox, "c", "g2")).toMatchObject({
+          group: "G",
+          bounds: { before: "g1", after: "g2" },
+        });
       });
     });
 

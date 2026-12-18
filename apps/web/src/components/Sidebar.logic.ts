@@ -230,6 +230,7 @@ export type SidebarListItem =
       readonly kind: "thread";
       readonly key: string;
       readonly section: SidebarSection;
+      readonly attention?: boolean;
       /** The thread group this row lists under. */
       readonly group?: string;
       /** A member of a collapsed group. It keeps its place in the order and draws no row. */
@@ -240,6 +241,7 @@ export type SidebarListItem =
       readonly kind: "group";
       readonly key: string;
       readonly section: SidebarSection;
+      readonly attention?: boolean;
       readonly group: string;
       readonly collapsed?: true;
     }
@@ -336,7 +338,7 @@ export function resolveSidebarDropTarget(
   const activeOrder: string[] = [];
   const pinnedRows: string[] = [];
   const activeRows: string[] = [];
-  let listsGroup = active.kind === "group" || active.group !== undefined;
+  let needsBounds = active.kind === "group" || active.group !== undefined;
   let currentSection: SidebarSection = "pinned";
   for (const item of moved) {
     if (item.kind === "marker") {
@@ -352,7 +354,7 @@ export function resolveSidebarDropTarget(
     (currentSection === "pinned" ? pinnedRows : activeRows).push(item.key);
     if (item.kind === "thread")
       (currentSection === "pinned" ? pinnedOrder : activeOrder).push(item.key);
-    else if (currentSection === section) listsGroup = true;
+    if (currentSection === section && (item.kind === "group" || item.attention)) needsBounds = true;
   }
   const before = moved[at - 1];
   const after = moved[at + block.length];
@@ -376,11 +378,25 @@ export function resolveSidebarDropTarget(
         ? !item.marker.endsWith("-placeholder")
         : item.kind === "thread" || inGroup(rest[index + 1], item.group),
     );
-  // Active lists groups before ungrouped threads, so a row cannot land on the other side of that line.
+  // Requests temporarily lead Active. Bound a drop by peers in its own part of the
+  // inbox so a move cannot overwrite the saved position of a lifted group.
+  const joins = active.kind === "thread" && group !== null;
+  const lifted = (item: SidebarListItem | undefined) =>
+    item?.kind !== "marker" && item?.attention === true;
+  const attention = joins ? lifted(before) : lifted(active);
+  if (
+    section === "active" &&
+    !joins &&
+    ((!attention && lifted(below)) ||
+      (attention && before?.kind !== "marker" && before?.section === "active" && !lifted(before)))
+  )
+    return null;
+  // Each part of Active lists groups before ungrouped threads.
   const crosses =
     group === null
-      ? below?.kind === "group" || (below?.kind === "thread" && !loose(below))
-      : loose(before);
+      ? lifted(below) === attention &&
+        (below?.kind === "group" || (below?.kind === "thread" && !loose(below)))
+      : lifted(before) === attention && loose(before);
   if (section === "active" && crosses) return null;
   // The first member of a row's unit: the row itself, or the first member of its group.
   const lead = (index: number, step: 1 | -1): string | null => {
@@ -393,6 +409,7 @@ export function resolveSidebarDropTarget(
         ? lead(index + step, step)
         : null;
     }
+    if (section === "active" && lifted(item) !== attention) return null;
     // In Active, a unit is bounded only by units of its own kind.
     if (section === "active" && loose(item) === (group !== null)) return lead(index + step, step);
     if (loose(item)) return item.key;
@@ -403,7 +420,6 @@ export function resolveSidebarDropTarget(
     // A heading that lost its only member to this drag has no unit.
     return inGroup(member, item.group!) ? sidebarListItemId(member!) : lead(index + step, step);
   };
-  const joins = active.kind === "thread" && group !== null;
   const next = items[activeIndex + 1];
   const heir =
     active.kind === "thread" &&
@@ -424,7 +440,7 @@ export function resolveSidebarDropTarget(
     activeOrder,
     rows: section === "pinned" ? pinnedRows : section === "active" ? activeRows : [],
     group,
-    ...(listsGroup && section !== "settled"
+    ...(needsBounds && section !== "settled"
       ? {
           bounds: {
             before:

@@ -184,6 +184,21 @@ describe("buildThreadListItems", () => {
       snoozeLabelNow: NOW,
     });
 
+    const split = buildThreadListItems({
+      threads,
+      environmentId: active!.environmentId,
+      searchQuery: "",
+      now: NOW,
+      workingShelfEnabled: true,
+      workingShelfExpanded: true,
+      isWorking: (thread) => thread.id === working!.id,
+      toggledGroupKeys: new Set([`working:${groupA.id}`]),
+    });
+    expect(split.groupHeadings?.map(({ heading }) => [heading.key, heading.collapsed])).toEqual([
+      ["group:active:group-a", false],
+      ["group:working:group-a", true],
+    ]);
+    expect(split.items.map((row) => row.thread.id)).toEqual([active!.id, pinned!.id]);
     const heading = layout.groupHeadings![0]!.heading;
 
     expect(heading.group.icon).toEqual(icon);
@@ -207,7 +222,7 @@ describe("buildThreadListItems", () => {
     });
     expect(threadGroupHeadingsEqual(heading, { ...heading, group: groupA })).toBe(false);
     expect(rows[0]).toMatchObject({ heading: { pullRequestCount: 2 } });
-    // Active groupA is toggled collapsed (no selected thread -> 0 rows under its heading).
+    // The collapsed Active group still shows the thread waiting for input.
     // Snoozed groupB starts collapsed, keeping only the selected thread with groupEnd/groupActive.
     expect(
       rows.map((row) =>
@@ -219,6 +234,7 @@ describe("buildThreadListItems", () => {
       ),
     ).toEqual([
       "group:active:group-a:true:false",
+      `${active!.id}:end=true:active=false:wake=false:div=true`,
       `${pinned!.id}:end=false:active=false:wake=false:div=false`,
       "list-snoozed-shelf",
       "group:snoozed:group-b:true:true",

@@ -531,7 +531,10 @@ function ThreadListShelfHeader(
         disabled: props.disabled,
         expanded: props.expanded,
       }}
-      className={cn("min-h-8 flex-row items-center gap-2", sidebarPane ? "px-3" : "px-5")}
+      className={cn(
+        "min-h-[44px] flex-row items-center gap-2 android:min-h-[48px]",
+        sidebarPane ? "px-3" : "px-5",
+      )}
       disabled={props.disabled}
       onPress={props.onToggle}
       style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
@@ -788,8 +791,12 @@ export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: 
       navigation.navigate("ThreadGroupEdit", heading.group);
     if (nativeEvent.event === GROUP_MENU_ACTION_IDS.ungroup) ungroupThreadGroup(heading.group, m);
   };
+  const name =
+    heading.section === "pinned" || heading.section === "active"
+      ? heading.group.name
+      : `${heading.group.name}, ${m(SHELF_COPY[heading.section].label)}`;
   const accessibilityLabel = [
-    heading.group.name,
+    name,
     gt`${plural(
       { count: heading.count },
       {
@@ -812,11 +819,7 @@ export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: 
       }}
     >
       {heading.group.icon && heading.group.icon.kind !== "emoji" ? (
-        <ThreadGroupTint
-          color={heading.group.icon.color}
-          heading
-          end={heading.collapsed && !heading.active}
-        />
+        <ThreadGroupTint color={heading.group.icon.color} heading end={!heading.hasVisibleRows} />
       ) : null}
       <Menu
         accessibilityLabel={accessibilityLabel}
@@ -890,7 +893,7 @@ export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: 
       </Menu>
       <Menu
         accessible
-        accessibilityLabel={gt`Group actions for ${{ name: heading.group.name }}`}
+        accessibilityLabel={gt`Group actions for ${{ name }}`}
         accessibilityRole="button"
         actions={menuActions}
         onPressAction={onMenuAction}
