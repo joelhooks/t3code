@@ -4,11 +4,16 @@ import type {
   EnvironmentProject,
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
+import { archivedThreadSections } from "@t3tools/client-runtime/state/threads";
+import { threadGroupCollapsed } from "@t3tools/client-runtime/state/thread-groups";
+import { useThreadListShelfPreferences } from "../threads/use-thread-list-shelf-preferences";
+import { ThreadGroupIcon } from "../threads/ThreadGroupEditSheet";
 import { LegendList } from "@legendapp/list/react-native";
 import {
   AuthOrchestrationOperateScope,
   type EnvironmentId,
   type EnvironmentMachineKind,
+  type ThreadGroup,
   resolveEnvironmentMachineKind,
 } from "@t3tools/contracts";
 import { useNavigation } from "@react-navigation/native";
@@ -17,7 +22,7 @@ import { AppBar, listSearchMode } from "../../components/ui/AppBar";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { T, useGT } from "gt-react-native";
 import { useMemo, useRef, type ComponentProps } from "react";
-import { Platform, useWindowDimensions, View } from "react-native";
+import { Platform, Pressable, useWindowDimensions, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { RefreshControl } from "../../components/ui/RefreshControl";
 import { GestureDetector, useNativeGesture } from "react-native-gesture-handler";
@@ -122,6 +127,13 @@ function ArchivedThreadsHeader(props: {
 }
 
 type ArchivedThreadListItem =
+  | {
+      readonly kind: "group";
+      readonly key: string;
+      readonly group: ThreadGroup;
+      readonly count: number;
+      readonly collapsed: boolean;
+    }
   | {
       readonly kind: "project";
       readonly key: string;
@@ -317,35 +329,53 @@ export function ArchivedThreadsScreen(props: {
     [props.environments],
   );
   const serverConfigs = useServerConfigs();
+  const { toggledGroupKeys, toggleThreadGroup } = useThreadListShelfPreferences();
+  const searching = props.searchQuery.trim() !== "";
   const listItems = useMemo<ReadonlyArray<ArchivedThreadListItem>>(() => {
     const items: ArchivedThreadListItem[] = [];
-    for (let groupIndex = 0; groupIndex < props.groups.length; groupIndex++) {
-      const group = props.groups[groupIndex]!;
-      const environmentLabel = environmentLabelsById.get(group.project.environmentId) ?? null;
-      items.push({
-        kind: "project",
-        key: `${group.key}:project`,
-        environmentLabel,
-        environmentMachine: resolveEnvironmentMachineKind(
-          serverConfigs.get(group.project.environmentId) ?? null,
-        ),
-        isFirstGroup: groupIndex === 0,
-        project: group.project,
-      });
-
-      group.threads.forEach((thread, index) => {
+    for (const { key, project, group, rows } of archivedThreadSections(
+      props.groups,
+      props.sortOrder,
+    )) {
+      if (group) {
+        const collapsed = !searching && threadGroupCollapsed("archive", group.id, toggledGroupKeys);
+        items.push({ kind: "group", key, group, count: rows.length, collapsed });
+        if (collapsed) continue;
+      } else {
+        items.push({
+          kind: "project",
+          key,
+          environmentLabel: environmentLabelsById.get(project.environmentId) ?? null,
+          environmentMachine: resolveEnvironmentMachineKind(
+            serverConfigs.get(project.environmentId) ?? null,
+          ),
+          isFirstGroup: items.length === 0,
+          project,
+        });
+      }
+      rows.forEach(({ thread, project }, index) => {
+        const environment = environmentLabelsById.get(thread.environmentId);
         items.push({
           kind: "thread",
           key: `${thread.environmentId}:${thread.id}`,
-          environmentLabel,
+          environmentLabel: group
+            ? [project.title, environment].filter(Boolean).join(" · ")
+            : (environment ?? null),
           isFirst: index === 0,
-          isLast: index === group.threads.length - 1,
+          isLast: index === rows.length - 1,
           thread,
         });
       });
     }
     return items;
-  }, [environmentLabelsById, props.groups, serverConfigs]);
+  }, [
+    environmentLabelsById,
+    props.groups,
+    props.sortOrder,
+    searching,
+    serverConfigs,
+    toggledGroupKeys,
+  ]);
   const handleSwipeableWillOpen = (methods: SwipeableMethods) => {
     if (openSwipeableRef.current && openSwipeableRef.current !== methods) {
       openSwipeableRef.current.close();
@@ -360,6 +390,31 @@ export function ArchivedThreadsScreen(props: {
   const isInitialLoad = props.isLoading && props.groups.length === 0 && props.error === null;
   const isFiltered = props.searchQuery.trim().length > 0 || props.selectedEnvironmentId !== null;
   const renderListItem = ({ item }: { item: ArchivedThreadListItem }) => {
+    if (item.kind === "group") {
+      return (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ expanded: !item.collapsed }}
+          disabled={searching}
+          className="min-h-[44px] flex-row items-center gap-2 px-1 android:min-h-[48px]"
+          onPress={() => toggleThreadGroup({ section: "archive", group: item.group })}
+        >
+          {searching ? null : (
+            <SymbolView
+              name={item.collapsed ? "chevron.right" : "chevron.down"}
+              size={12}
+              tintColorClassName="accent-foreground-muted"
+              type="monochrome"
+            />
+          )}
+          {item.group.icon ? <ThreadGroupIcon icon={item.group.icon} size={18} /> : null}
+          <Text className="flex-1 text-sm font-t3-medium text-foreground" numberOfLines={1}>
+            {item.group.name}
+          </Text>
+          <Text className="text-xs tabular-nums text-foreground-muted">{item.count}</Text>
+        </Pressable>
+      );
+    }
     if (item.kind === "project") {
       return (
         <View className={item.isFirstGroup ? undefined : "pt-4"}>

@@ -6,6 +6,7 @@ import {
   adjacentGroupMembers,
   threadGroupIcons,
   threadGroupCollapsed,
+  showInCollapsedThreadGroup,
   threadGroups,
   threadGroupPullRequestCount,
 } from "./threadGroups.ts";
@@ -601,6 +602,7 @@ export interface ThreadListGroupHeading {
   /** The shelf lists only some of the group's loaded threads, so the count reads "3+". */
   readonly partial: boolean;
   readonly collapsed: boolean;
+  readonly hasVisibleRows: boolean;
   /** The group holds the selected thread. */
   readonly active: boolean;
   /** Only while collapsed: the most urgent state among the group's threads. */
@@ -625,6 +627,7 @@ export function threadGroupHeadingsEqual(a: ThreadListGroupHeading, b: ThreadLis
     a.count === b.count &&
     a.partial === b.partial &&
     a.collapsed === b.collapsed &&
+    a.hasVisibleRows === b.hasVisibleRows &&
     a.active === b.active &&
     a.dot === b.dot &&
     a.pullRequestCount === b.pullRequestCount &&
@@ -635,7 +638,7 @@ export function threadGroupHeadingsEqual(a: ThreadListGroupHeading, b: ThreadLis
 
 /**
  * Headings for the groups in one section's rows, and the rows left once collapsed groups hide
- * theirs. A collapsed group still lists the selected thread. `loaded` is every loaded thread of
+ * theirs. A collapsed group keeps the selected thread and inbox requests. `loaded` is every loaded thread of
  * the shelf when `threads` shows part of it.
  */
 export function layoutThreadGroupSection(input: {
@@ -658,9 +661,7 @@ export function layoutThreadGroupSection(input: {
     input.loaded === undefined || input.loaded === threads ? null : threadGroups(input.loaded);
   const outlines = threadGroupRows(threads, input.groupIcons);
   const shown: EnvironmentThreadShell[] = [];
-  const collapsedIds = new Set<string>();
   for (const thread of threads) {
-    const key = `${thread.environmentId}:${thread.id}`;
     const group = thread.group;
     if (!group) {
       shown.push(thread);
@@ -670,12 +671,16 @@ export function layoutThreadGroupSection(input: {
     if (members) {
       groups.delete(group.id);
       const collapsed = threadGroupCollapsed(section, group.id, input.toggledGroupKeys);
-      if (collapsed) collapsedIds.add(group.id);
       const wake = members[0]!.snoozedUntil ?? null;
       const selected = members.find(
         (member) => `${member.environmentId}:${member.id}` === input.selectedThreadKey,
       );
-      const last = collapsed ? selected : members.at(-1);
+      const visible = collapsed
+        ? members.filter((member) =>
+            showInCollapsedThreadGroup(section, member, member === selected),
+          )
+        : members;
+      const last = visible.at(-1);
       if (last) ends.add(last);
       if (selected) activeIds.add(group.id);
       const icon = input.groupIcons.get(group.id);
@@ -688,6 +693,7 @@ export function layoutThreadGroupSection(input: {
           count: members.length,
           partial: (loadedGroups?.get(group.id)?.length ?? 0) > members.length,
           collapsed,
+          hasVisibleRows: visible.length > 0,
           active: selected !== undefined,
           dot: collapsed ? resolveProjectFolderDot(members) : null,
           pullRequestCount: threadGroupPullRequestCount(members),
@@ -698,8 +704,8 @@ export function layoutThreadGroupSection(input: {
           environmentIds: [...new Set(members.map((member) => member.environmentId))].sort(),
         },
       });
+      shown.push(...visible);
     }
-    if (!collapsedIds.has(group.id) || key === input.selectedThreadKey) shown.push(thread);
   }
   return { threads: shown, outlines, headings, ends, activeIds };
 }

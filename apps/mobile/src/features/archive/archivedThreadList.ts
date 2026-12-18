@@ -74,10 +74,15 @@ export function buildArchivedThreadGroups(input: {
       const matchingThreads = groupMatches
         ? projectThreads
         : rankSearchItems(projectThreads, (thread, options) =>
-            scoreThreadSearch(foldedQuery, threadOpens.subject(thread, null), 0, {
-              ...options,
-              picks: false,
-            }),
+            scoreThreadSearch(
+              foldedQuery,
+              threadOpens.subject(thread, thread.group?.name ?? null),
+              0,
+              {
+                ...options,
+                picks: false,
+              },
+            ),
           ).map(({ item }) => item);
 
       if (matchingThreads.length === 0) {

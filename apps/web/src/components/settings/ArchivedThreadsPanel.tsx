@@ -4,7 +4,16 @@ import { contextMenuSourceOf } from "../../contextMenuSource";
 
 import { settingsScopeEnvironmentLabels } from "./settingsScopeAxis";
 import { Spinner } from "~/components/ui/spinner";
-import { ArchiveIcon, ArchiveX, CheckCheckIcon, SearchIcon, Trash2Icon, XIcon } from "lucide-react";
+import {
+  ArchiveIcon,
+  ArchiveX,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  CheckCheckIcon,
+  SearchIcon,
+  Trash2Icon,
+  XIcon,
+} from "lucide-react";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { presentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { threadSearchSubject } from "@t3tools/client-runtime/state/thread-search";
@@ -35,7 +44,10 @@ import {
 } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
 import { PageEmptyState, PageEmptyTile, PageEmptyTiles } from "../PageEmptyState";
-import { ProjectFavicon } from "../ProjectFavicon";
+import { ProjectFavicon, ThreadGroupIcon } from "../ProjectFavicon";
+import { archivedThreadSections } from "@t3tools/client-runtime/state/threads";
+import { threadGroupCollapsed } from "@t3tools/client-runtime/state/thread-groups";
+import { useSidebarGroupCollapse } from "../sidebar/SidebarThreadGroup";
 
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { type ReactNode, useRef, useState } from "react";
@@ -107,6 +119,7 @@ export function ArchivedThreadsPanel() {
   const pendingActionsRef = useRef(new Set<string>());
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [searchQuery, setSearchQuery] = useState("");
+  const { toggled, toggleGroup } = useSidebarGroupCollapse();
   const [pendingKeys, setPendingKeys] = useState<ReadonlySet<string>>(() => new Set());
   const {
     snapshots: archivedSnapshots,
@@ -218,7 +231,6 @@ export function ArchivedThreadsPanel() {
     const foldedQuery = foldSearchQuery(searchQuery);
     const matches = (text: string) => text.toLocaleLowerCase().includes(query);
     const filtered = [];
-    let firstRow = 0;
     for (const group of archivedGroups) {
       let threads = group.threads;
       if (query && !matches(group.title)) {
@@ -228,6 +240,7 @@ export function ArchivedThreadsPanel() {
           threads = [];
           for (const thread of group.threads) {
             if (
+              (thread.group && matches(thread.group.name)) ||
               matches(thread.project.title) ||
               matches(thread.project.searchPath) ||
               (hasMultipleEnvironments && matches(thread.environmentLabel))
@@ -254,10 +267,19 @@ export function ArchivedThreadsPanel() {
         }
       }
       if (threads.length === 0) continue;
-      filtered.push({ ...group, threads, firstRow });
-      firstRow += threads.length;
+      filtered.push({ ...group, threads });
     }
-    return filtered;
+    let firstRow = 0;
+    const sections = [];
+    for (const section of archivedThreadSections(filtered)) {
+      const collapsed =
+        !query &&
+        section.group !== null &&
+        threadGroupCollapsed("archive", section.group.id, toggled);
+      sections.push({ ...section, firstRow, collapsed });
+      if (!collapsed) firstRow += section.rows.length;
+    }
+    return sections;
   })();
 
   type ArchivedThread = (typeof archivedGroups)[number]["threads"][number];
@@ -346,6 +368,7 @@ export function ArchivedThreadsPanel() {
         title={<span dir={textDirection(thread.title)}>{thread.title}</span>}
         description={
           <span className={hasMultipleEnvironments ? "block truncate" : undefined}>
+            {thread.group ? `${thread.project.title} · ` : null}
             {hasMultipleEnvironments ? `${thread.environmentLabel} · ` : null}
             <T>
               Archived{" "}
@@ -495,25 +518,59 @@ export function ArchivedThreadsPanel() {
               />
             </div>
           ) : (
-            filteredGroups.map(({ key, project, title, firstRow, threads: projectThreads }) => (
-              <SettingsSection key={key} title={title} icon={<ProjectFavicon project={project} />}>
-                {Array.from(
-                  { length: Math.ceil(projectThreads.length / ARCHIVED_ROW_CHUNK_SIZE) },
-                  (_, chunkIndex) => {
-                    const start = chunkIndex * ARCHIVED_ROW_CHUNK_SIZE;
-                    const rows = projectThreads.slice(start, start + ARCHIVED_ROW_CHUNK_SIZE);
-                    return (
-                      <ArchivedThreadChunk
-                        key={chunkIndex}
-                        rowCount={rows.length}
-                        initiallyMounted={firstRow + start < ARCHIVED_ROW_CHUNK_SIZE}
-                        renderRows={() => rows.map(renderRow)}
-                      />
-                    );
-                  },
-                )}
-              </SettingsSection>
-            ))
+            filteredGroups.map(
+              ({ key, project, title, firstRow, rows: sectionRows, group, collapsed }) => (
+                <SettingsSection
+                  key={key}
+                  title={
+                    group ? (
+                      <button
+                        type="button"
+                        className="flex items-center gap-2 text-start enabled:cursor-pointer"
+                        aria-expanded={!collapsed}
+                        disabled={searchQuery.trim() !== ""}
+                        onClick={() => toggleGroup("archive", group.id)}
+                      >
+                        {searchQuery.trim() !== "" ? null : collapsed ? (
+                          <ChevronRightIcon className="size-4" />
+                        ) : (
+                          <ChevronDownIcon className="size-4" />
+                        )}
+                        {group.icon ? (
+                          <ThreadGroupIcon icon={group.icon} className="size-4 shrink-0" />
+                        ) : null}
+                        <span dir={textDirection(title)}>{title}</span>
+                        <span className="text-sm font-normal text-muted-foreground">
+                          {sectionRows.length}
+                        </span>
+                      </button>
+                    ) : (
+                      title
+                    )
+                  }
+                  icon={group ? null : <ProjectFavicon project={project} />}
+                  variant={collapsed ? "plain" : "grouped"}
+                >
+                  {collapsed
+                    ? null
+                    : Array.from(
+                        { length: Math.ceil(sectionRows.length / ARCHIVED_ROW_CHUNK_SIZE) },
+                        (_, chunkIndex) => {
+                          const start = chunkIndex * ARCHIVED_ROW_CHUNK_SIZE;
+                          const rows = sectionRows.slice(start, start + ARCHIVED_ROW_CHUNK_SIZE);
+                          return (
+                            <ArchivedThreadChunk
+                              key={chunkIndex}
+                              rowCount={rows.length}
+                              initiallyMounted={firstRow + start < ARCHIVED_ROW_CHUNK_SIZE}
+                              renderRows={() => rows.map(({ thread }) => renderRow(thread))}
+                            />
+                          );
+                        },
+                      )}
+                </SettingsSection>
+              ),
+            )
           )}
         </>
       )}

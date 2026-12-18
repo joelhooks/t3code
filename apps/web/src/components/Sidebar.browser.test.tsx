@@ -51,6 +51,7 @@ import {
 } from "../state/entities";
 import { projectFaviconUrlAtom } from "../state/assets";
 import { useEnvironmentIdentities } from "../state/environments";
+import { threadEnvironment } from "../state/threads";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useThreadRunningTerminalIds } from "../state/terminalSessions";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
@@ -1442,6 +1443,123 @@ describe("sidebar thread card layout", () => {
 });
 
 describe("sidebar thread group collapse", () => {
+  it("snoozes, wakes, settles and reopens only the two projects under the chosen heading", async () => {
+    using stack = new DisposableStack();
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, sidebarWorkingShelfEnabled: true });
+    for (const name of [
+      "working-expanded",
+      "snoozed-expanded",
+      "settled-expanded",
+      "collapsed-groups",
+    ]) {
+      const key = `t3code:sidebar:${name}`;
+      const previous = window.localStorage.getItem(key);
+      stack.defer(() =>
+        previous === null
+          ? window.localStorage.removeItem(key)
+          : window.localStorage.setItem(key, previous),
+      );
+      window.localStorage.setItem(key, name === "collapsed-groups" ? "[]" : "true");
+    }
+    const projects = [project("atlas"), project("harbor")];
+    const group = { id: "launch", name: "Launch" };
+    const members = projects.map((p, i) => ({ ...threadShell(p.id, i), group }));
+    const running = { ...threadShell(projects[0]!.id, 2), group, remoteWorking: true };
+    const other = threadShell(projects[1]!.id, 3);
+    let threads: EnvironmentThreadShell[] = [...members, running, other];
+    const snooze = vi.fn().mockResolvedValue(AsyncResult.success(undefined));
+    const wake = vi.fn().mockResolvedValue(AsyncResult.success(undefined));
+    const settle = vi.fn().mockResolvedValue(AsyncResult.success(undefined));
+    const reopen = vi.fn().mockResolvedValue(AsyncResult.success(undefined));
+    vi.mocked(useOrchestrationCommand).mockImplementation((command) => {
+      if (Object.is(command, threadEnvironment.snooze)) return snooze;
+      if (Object.is(command, threadEnvironment.unsnooze)) return wake;
+      if (Object.is(command, threadEnvironment.settle)) return settle;
+      if (Object.is(command, threadEnvironment.unsettle)) return reopen;
+      return vi.fn();
+    });
+    vi.mocked(useProjects).mockReturnValue(projects);
+    vi.mocked(useQuietThreadShells).mockImplementation(() => threads);
+    vi.mocked(readThreadShell).mockImplementation(
+      (ref) => threads.find((t) => t.id === ref.threadId) ?? null,
+    );
+    vi.mocked(readEnvironmentServerConfigLoaded).mockReturnValue(true);
+    vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+    stack.defer(() => {
+      for (const t of threads) {
+        const key = scopedThreadKey(scopeThreadRef(t.environmentId, t.id));
+        ThreadUndo.invalidate("snooze", key);
+        ThreadUndo.invalidate("settle", key);
+      }
+      vi.mocked(useOrchestrationCommand).mockReset();
+      vi.mocked(useProjects).mockReset();
+      vi.mocked(useQuietThreadShells).mockReset();
+      vi.mocked(readThreadShell).mockReset();
+      vi.mocked(readEnvironmentServerConfigLoaded).mockReset();
+      vi.mocked(useThreadRouteTarget).mockReset();
+    });
+    const sidebar = () => (
+      <SharedTooltipProvider>
+        <SidebarProvider>
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </SidebarProvider>
+      </SharedTooltipProvider>
+    );
+    await using screen = await render(sidebar());
+    const menu = async (section: string) => {
+      await userEvent.click(
+        screen.container.querySelector<HTMLButtonElement>(
+          `[data-sidebar-action-for="group:${section}:launch"]`,
+        )!,
+      );
+    };
+    const item = (name: string) => page.getByRole("menuitem", { name, exact: true });
+    const projectChange = async (
+      command: typeof snooze,
+      input: Record<string, string>,
+      patch: Partial<EnvironmentThreadShell>,
+    ) => {
+      expect(command).toHaveBeenCalledTimes(2);
+      for (const t of members) {
+        expect(command).toHaveBeenCalledWith({
+          environmentId: t.environmentId,
+          input: { threadId: t.id, ...input },
+        });
+      }
+      threads = [...members.map((t) => ({ ...t, ...patch })), running, other];
+      await screen.rerender(sidebar());
+      await expect.element(screen.getByRole("button", { name: /^Working\s*1$/ })).toBeVisible();
+      expect(
+        screen.container.querySelectorAll('[data-sidebar-row="group:working:launch"]'),
+      ).toHaveLength(1);
+    };
+    await menu("active");
+    await userEvent.hover(item("Snooze group"));
+    await userEvent.click(item("Indefinitely"));
+    const snoozedUntil = "9999-12-31T23:59:59.000Z";
+    await projectChange(
+      snooze,
+      { snoozedUntil },
+      { snoozedAt: members[0]!.createdAt, snoozedUntil },
+    );
+    await menu("snoozed");
+    await userEvent.click(item("Wake group"));
+    await projectChange(wake, { reason: "user" }, {});
+    await menu("active");
+    await userEvent.click(item("Settle group"));
+    await projectChange(
+      settle,
+      {},
+      { settledOverride: "settled", settledAt: members[0]!.createdAt },
+    );
+    await menu("settled");
+    await userEvent.click(item("Reopen group"));
+    await projectChange(reopen, { reason: "user" }, { settledOverride: "active" });
+    await expect.element(screen.getByRole("button", { name: /^Launch\s*2$/ })).toBeVisible();
+  });
+
   // regression: #51884 toggling a group in Snoozed collapsed the same group in Active above it
   it("expands a group in Snoozed without collapsing it in Active", async () => {
     using stack = new DisposableStack();
