@@ -4754,6 +4754,7 @@ export const RelayMail = Schema.Struct({
   messageId: Schema.optional(MessageId),
   mailId: NonBlankString,
   sender: NonBlankString,
+  senderLabel: Schema.optional(Schema.String),
   role: Schema.optional(Schema.Literals(["to", "copy"])),
   quiet: Schema.optional(Schema.Boolean),
   verdict: Schema.Literals(["Now", "Next", "Later", "Never"]),

@@ -49,6 +49,8 @@ export {
   VOICE_AUDIO_GRANT_STORAGE_KEY,
   voiceAudioGrantSavedKey,
 } from "./destination.ts";
+export { VoiceInputMeter } from "./meter.ts";
+export { observeVoiceRibbon, type VoiceRibbonFrame } from "./ribbonAnimation.ts";
 export { openSpeechStream } from "./stream.ts";
 export {
   VoiceTranscriptionError,

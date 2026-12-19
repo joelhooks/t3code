@@ -7,6 +7,7 @@ import type { MessageDeliveryPresentation } from "./userMessage.ts";
 const Header = Schema.Struct({
   id: RelayMail.fields.mailId,
   sender: RelayMail.fields.sender,
+  senderLabel: RelayMail.fields.senderLabel,
   summary: Schema.String,
   role: RelayMail.fields.role,
   quiet: RelayMail.fields.quiet,
@@ -112,6 +113,10 @@ export function relayMailForMessage(
 }
 
 export type RelayBatch = NonNullable<ReturnType<typeof relayMailForMessage>>;
+
+export function relaySenderLabel(item: RelayLetter): string {
+  return item.senderLabel?.trim() || item.sender;
+}
 
 export function relaySummary(item: RelayLetter) {
   return item.summary?.trim() || item.body.split("\n", 1)[0] || item.mailId;

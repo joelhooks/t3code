@@ -4,6 +4,7 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   prepareMobileSpeechCleanup,
   VoiceInputController,
+  VoiceInputMeter,
   resolveVoiceInputState,
   VoiceTranscriptionError,
   throwIfVoiceTranscriptionAborted,
@@ -44,26 +45,15 @@ import {
 } from "./microphonePriority.ts";
 import { resolvePendingVoiceSend } from "./voiceInputPresentation.ts";
 
-const LEVEL_COUNT = 128;
 const METERING_INTERVAL_MS = 80;
 const NO_SPEECH_NOTE_MS = 2_500;
-const NOISE_FLOOR_DECIBELS = -60;
 const IDLE_STATE: VoiceInputState = { phase: "idle", error: null, errorAction: null };
-const SILENT_LEVELS: ReadonlyArray<number> = Array<number>(LEVEL_COUNT).fill(0);
 const isVoiceTranscriptionError = Schema.is(VoiceTranscriptionError);
 
 export function deviceMicrophoneOrder(
   saved?: ReadonlyArray<MicrophoneEntry>,
 ): ReadonlyArray<MicrophoneEntry> {
   return microphoneOrder(saved, Platform.OS === "android" ? "android" : "ios");
-}
-
-/** Decibels to 0–1 above a -60 dB floor, the curve apps/mobile meters with. */
-function normalizeDecibels(decibels: number): number {
-  if (!Number.isFinite(decibels) || decibels <= NOISE_FLOOR_DECIBELS) return 0;
-  if (decibels >= 0) return 1;
-  const floor = 10 ** (NOISE_FLOOR_DECIBELS / 20);
-  return Math.sqrt((10 ** (decibels / 20) - floor) / (1 - floor));
 }
 
 /** The first of the user's languages Apple's on-device model supports. */
@@ -148,7 +138,6 @@ export type VoiceInputSnapshot = {
   readonly ownerKey: string | null;
   readonly label: string | null;
   readonly elapsedSeconds: number;
-  readonly levels: ReadonlyArray<number>;
   readonly focusedOwners: ReadonlySet<string>;
   /** A send waits until the recording or transcript is in the owner's draft. */
   readonly pendingSend: { readonly ownerKey: string; readonly committed: boolean } | null;
@@ -160,7 +149,6 @@ const EMPTY_SNAPSHOT: VoiceInputSnapshot = {
   ownerKey: null,
   label: null,
   elapsedSeconds: 0,
-  levels: SILENT_LEVELS,
   focusedOwners: new Set(),
   pendingSend: null,
   rawAudio: false,
@@ -184,6 +172,7 @@ function canStartVoice(rawAudio: boolean): boolean {
  * Lazily created on first dictation start so cold start never touches audio hardware.
  */
 class GlobalVoiceSession {
+  readonly audioLevels = new VoiceInputMeter();
   private controller: VoiceInputController | null = null;
   private target: VoiceInputTarget | null = null;
   private snapshot: VoiceInputSnapshot = EMPTY_SNAPSHOT;
@@ -379,11 +368,10 @@ class GlobalVoiceSession {
     if (state.phase === "idle" && this.target?.recordingHandler) this.target = null;
     const previousPhase = this.snapshot.state.phase;
     let elapsedSeconds = this.snapshot.elapsedSeconds;
-    let levels = this.snapshot.levels;
     if (state.phase !== previousPhase) {
       if (previousPhase === "recording") this.stopRecordingActivity();
       if (capturesAudio(state.phase)) {
-        levels = SILENT_LEVELS;
+        this.audioLevels.reset();
         elapsedSeconds = 0;
       }
     }
@@ -400,7 +388,6 @@ class GlobalVoiceSession {
       ownerKey: this.target?.ownerKey ?? null,
       label: this.target?.label ?? null,
       elapsedSeconds,
-      levels,
     });
     if (state.phase === "recording" && previousPhase !== "recording") {
       this.startRecordingActivity();
@@ -442,15 +429,10 @@ class GlobalVoiceSession {
       });
       return;
     }
-    const nextLevel = normalizeDecibels(sample.metering);
-    const levelsChanged =
-      nextLevel !== 0 || this.snapshot.levels.some((existing) => existing !== 0);
-    const levels = levelsChanged
-      ? [...this.snapshot.levels.slice(1), nextLevel]
-      : this.snapshot.levels;
-    const elapsedSeconds = Math.max(0, Math.floor(sample.durationMillis / 1_000));
-    if (levelsChanged || elapsedSeconds !== this.snapshot.elapsedSeconds) {
-      this.publish({ ...this.snapshot, levels, elapsedSeconds });
+    this.audioLevels.sample(sample.metering, METERING_INTERVAL_MS, sample.durationMillis);
+    const elapsedSeconds = Math.max(0, this.audioLevels.getSeconds());
+    if (elapsedSeconds !== this.snapshot.elapsedSeconds) {
+      this.publish({ ...this.snapshot, elapsedSeconds });
     }
   }
 

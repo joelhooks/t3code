@@ -1,17 +1,19 @@
 import {
   formatVoiceElapsed,
+  observeVoiceRibbon,
   projectVoiceRibbon,
+  type VoiceRibbonFrame,
   voiceRibbonSvgPath,
   type VoiceInputPhase,
+  type VoiceInputMeter,
 } from "@t3tools/client-runtime/voice-input";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { View } from "react-native";
 import Svg, { Path } from "react-native-svg";
 
 import { AppText } from "../../components/ui/AppText";
 import { useControlTheme } from "../../components/ui/useControlTheme";
 import { useReduceMotionEnabled } from "../../lib/appState";
-import type { VoiceInputMeter } from "./voiceInputMetering";
 
 export type VoiceWaveformProps = {
   readonly audioLevels: VoiceInputMeter;
@@ -19,23 +21,6 @@ export type VoiceWaveformProps = {
 };
 
 const COMPACT_WIDTH = 38;
-const TWEEN_DURATION_MS = 85;
-const MIN_PHASE_STEP = 0.08;
-const ENERGY_PHASE_STEP = 0.48;
-
-type RibbonFrame = {
-  readonly history: readonly number[];
-  readonly phase: number;
-};
-
-function lerpHistory(from: readonly number[], to: readonly number[], t: number): readonly number[] {
-  const clamped = Math.min(1, Math.max(0, t));
-  if (clamped >= 1 || from.length !== to.length) return to;
-  return to.map((value, index) => {
-    const start = from[index] ?? 0;
-    return start + (value - start) * clamped;
-  });
-}
 
 export function VoiceScope({
   audioLevels,
@@ -48,100 +33,16 @@ export function VoiceScope({
   const preparing = phase === "preparing";
   const processing = phase === "transcribing" || phase === "post-processing";
 
-  const [frame, setFrame] = useState<RibbonFrame>(() => ({
+  const [frame, setFrame] = useState<VoiceRibbonFrame>(() => ({
     history: audioLevels.getSnapshot(),
     phase: 0,
   }));
-  const animRef = useRef({
-    fromHistory: audioLevels.getSnapshot(),
-    toHistory: audioLevels.getSnapshot(),
-    fromPhase: 0,
-    toPhase: 0,
-    startTime: 0,
-    rafId: null as number | null,
-  });
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to external VoiceInputMeter ticks and runs a bounded 85ms interpolation only while new audio arrives
-  useEffect(() => {
-    const stopRaf = () => {
-      if (animRef.current.rafId !== null) {
-        cancelAnimationFrame(animRef.current.rafId);
-        animRef.current.rafId = null;
-      }
-    };
-
-    const syncImmediate = () => {
-      stopRaf();
-      const snapshot = audioLevels.getSnapshot();
-      animRef.current.fromHistory = snapshot;
-      animRef.current.toHistory = snapshot;
-      animRef.current.fromPhase = animRef.current.toPhase;
-      setFrame({ history: snapshot, phase: animRef.current.toPhase });
-    };
-
-    syncImmediate();
-
-    if (phase === "preparing" && !reduced) {
-      let lastTime = Date.now();
-      const breathe = () => {
-        const now = Date.now();
-        const dt = Math.min(50, Math.max(0, now - lastTime));
-        lastTime = now;
-        const nextPhase = animRef.current.toPhase + dt * 0.0024;
-        animRef.current.fromPhase = nextPhase;
-        animRef.current.toPhase = nextPhase;
-        setFrame({ history: animRef.current.toHistory, phase: nextPhase });
-        animRef.current.rafId = requestAnimationFrame(breathe);
-      };
-      animRef.current.rafId = requestAnimationFrame(breathe);
-    }
-
-    const unsubscribe = audioLevels.subscribe(() => {
-      const next = audioLevels.getSnapshot();
-      if (reduced || phase !== "recording") {
-        syncImmediate();
-        return;
-      }
-
-      const now = Date.now();
-      const state = animRef.current;
-      const elapsed =
-        state.startTime > 0 ? Math.min(1, (now - state.startTime) / TWEEN_DURATION_MS) : 1;
-      const currentHistory = lerpHistory(state.fromHistory, state.toHistory, elapsed);
-      const currentPhase = state.fromPhase + (state.toPhase - state.fromPhase) * elapsed;
-
-      const live = next[next.length - 1] ?? 0;
-      const phaseDelta = live > 0.03 ? MIN_PHASE_STEP + live * ENERGY_PHASE_STEP : 0;
-
-      state.fromHistory = currentHistory;
-      state.toHistory = next;
-      state.fromPhase = currentPhase;
-      state.toPhase = currentPhase + phaseDelta;
-      state.startTime = now;
-
-      if (state.rafId === null) {
-        const tick = () => {
-          const t = Math.min(1, (Date.now() - state.startTime) / TWEEN_DURATION_MS);
-          const eased = 1 - (1 - t) * (1 - t);
-          setFrame({
-            history: lerpHistory(state.fromHistory, state.toHistory, eased),
-            phase: state.fromPhase + (state.toPhase - state.fromPhase) * t,
-          });
-          if (t < 1) {
-            state.rafId = requestAnimationFrame(tick);
-          } else {
-            state.rafId = null;
-          }
-        };
-        state.rafId = requestAnimationFrame(tick);
-      }
-    });
-
-    return () => {
-      stopRaf();
-      unsubscribe();
-    };
-  }, [audioLevels, phase, reduced]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- synchronize the SVG with the external audio meter
+  useEffect(
+    () => observeVoiceRibbon(audioLevels, phase, reduced, setFrame),
+    [audioLevels, phase, reduced],
+  );
 
   const width = compact ? COMPACT_WIDTH : measuredWidth;
   const height = compact ? 14 : 22;

@@ -2,6 +2,7 @@ import { useState } from "react";
 import {
   relayGlyph,
   relayLabels,
+  relaySenderLabel,
   relaySummary,
   type RelayBatch,
   type RelayLetter,
@@ -33,6 +34,7 @@ function Letter({ item }: { item: RelayLetter }) {
   const Glyph = glyphs[relayGlyph(item)];
   const ask = item.askState === "open";
   const summary = relaySummary(item);
+  const senderLabel = relaySenderLabel(item);
   return (
     <div
       ref={findRevealRef(() => setExpanded(true))}
@@ -51,9 +53,9 @@ function Letter({ item }: { item: RelayLetter }) {
         />
         <span
           dir="auto"
-          className="max-w-40 shrink-0 truncate rounded bg-muted px-1.5 py-0.5 text-xs font-medium"
+          className="max-w-48 shrink truncate rounded bg-muted px-1.5 py-0.5 text-xs font-medium"
         >
-          {item.sender}
+          {senderLabel}
         </span>
         {item.askState && (
           <span
@@ -66,7 +68,7 @@ function Letter({ item }: { item: RelayLetter }) {
             {m(relayLabels[item.askState])}
           </span>
         )}
-        <span dir="auto" className="min-w-0 grow truncate text-xs text-muted-foreground">
+        <span dir="auto" className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
           {summary}
         </span>
         <ChevronDownIcon className="size-3.5 shrink-0 text-muted-foreground group-aria-expanded/mail:rotate-180" />
@@ -76,6 +78,11 @@ function Letter({ item }: { item: RelayLetter }) {
           dir="auto"
           className="border-t border-border/60 px-3 py-2.5 text-sm whitespace-pre-wrap wrap-anywhere"
         >
+          {senderLabel !== item.sender && (
+            <div dir="auto" className="mb-1 text-xs text-muted-foreground">
+              {item.sender}
+            </div>
+          )}
           {item.body || summary}
         </div>
       )}

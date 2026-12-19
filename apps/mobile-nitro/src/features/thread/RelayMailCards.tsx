@@ -2,6 +2,7 @@ import { relayIcons } from "@t3tools/client-runtime/relay-icons";
 import {
   relayGlyph,
   relayLabels,
+  relaySenderLabel,
   relaySummary,
   type RelayBatch,
   type RelayLetter,
@@ -45,6 +46,7 @@ function Letter({ item }: { item: RelayLetter }) {
   const m = useMessages();
   const color = item.askState === "open" ? theme.warningForeground : theme.primary;
   const summary = relaySummary(item);
+  const senderLabel = relaySenderLabel(item);
   return (
     <View
       layout={{ paddingLeft: 10, paddingRight: 10, paddingTop: 4, paddingBottom: 4, gap: 6 }}
@@ -60,9 +62,9 @@ function Letter({ item }: { item: RelayLetter }) {
           fontWeight="medium"
           color={theme.foreground}
           numberOfLines={1}
-          layout={{ maxWidth: 120, flexShrink: 0 }}
+          layout={{ maxWidth: 180, flexShrink: 1 }}
         >
-          {item.sender}
+          {senderLabel}
         </Text>
         {item.askState && (
           <Text fontSize={11} color={color} layout={{ flexShrink: 0 }}>
@@ -75,7 +77,12 @@ function Letter({ item }: { item: RelayLetter }) {
         <Text color={theme.secondary}>{expanded ? "−" : "+"}</Text>
       </Pressable>
       {expanded && (
-        <View layout={{ paddingBottom: 6 }}>
+        <View layout={{ paddingBottom: 6, gap: 4 }}>
+          {senderLabel !== item.sender && (
+            <Text fontSize={12} color={theme.secondary}>
+              {item.sender}
+            </Text>
+          )}
           <Text fontSize={14} color={theme.foreground}>
             {item.body || summary}
           </Text>
