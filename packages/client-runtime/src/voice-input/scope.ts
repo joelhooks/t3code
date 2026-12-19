@@ -20,11 +20,17 @@ export function advanceVoiceScope(
   const dt = Math.max(0, Number.isFinite(elapsedMs) ? elapsedMs : 0);
   const follow = (value: number, target: number, timeMs: number) =>
     value + (target - value) * (1 - Math.exp(-dt / timeMs));
-  const room = bounded(previous.roomDb, -120, 0);
-  const roomDb = follow(room, db, db < room ? 300 : 6000);
+  const peak = bounded(previous.peakDb, -120, 16);
+  const room = bounded(previous.roomDb, -120, -38);
+  // Only learn a louder room between phrases, or sustained speech becomes its own noise floor.
+  const roomDb =
+    db < room
+      ? follow(room, db, 300)
+      : db < Math.min(-34, peak - 14)
+        ? Math.min(-38, follow(room, db, 20_000))
+        : room;
   const floor = Math.max(-60, roomDb);
   const lowest = floor + 16;
-  const peak = bounded(previous.peakDb, -120, 16);
   const peakDb = Math.max(lowest, db > peak ? follow(peak, db, 40) : follow(peak, lowest, 3000));
   const low = Math.max(floor + 5, peakDb - 24);
   const energy = bounded((1.18 * (db - low)) / Math.max(peakDb - low, 1), 0, 1);
@@ -77,6 +83,10 @@ export type VoiceRibbonGeometry = {
   readonly secondaryOpacity: number;
 };
 
+function ribbonEnergy(value: number) {
+  return value < 0.03 ? 0 : Math.pow(value, 0.85);
+}
+
 /** Two overlapping harmonic silk ribbons radiating center-out from live voice energy. */
 export function projectVoiceRibbon(
   history: ArrayLike<number>,
@@ -117,6 +127,7 @@ export function projectVoiceRibbon(
   const live = len > 0 ? bounded(history[len - 1] ?? 0, 0, 1) : 0;
   const recentPeak = Math.max(live, sampleAt(len - 2), sampleAt(len - 3));
   const activePhase = reducedMotion ? 0 : phase;
+  const reducedEnergy = live < 0.03 ? 0 : live;
   const primary: VoiceRibbonPoint[] = [];
   const secondary: VoiceRibbonPoint[] = [];
 
@@ -129,9 +140,6 @@ export function projectVoiceRibbon(
     const primaryLocal = sampleAt(len - 1 - distFromCenter * spreadSamples);
     const secondaryLocal = sampleAt(len - 1 - (1.4 + distFromCenter * spreadSamples));
 
-    const pEnergy = Math.pow(primaryLocal * 0.65 + live * 0.35, 1.05);
-    const sEnergy = Math.pow(secondaryLocal * 0.7 + recentPeak * 0.3, 1.05);
-
     const primaryScale = preparing
       ? reducedMotion
         ? 0.16
@@ -139,10 +147,8 @@ export function projectVoiceRibbon(
       : processing
         ? 0.32
         : reducedMotion
-          ? 0.45 * live
-          : pEnergy < 0.03
-            ? 0
-            : pEnergy;
+          ? 0.45 * reducedEnergy
+          : ribbonEnergy(primaryLocal * 0.65 + live * 0.35);
 
     const secondaryScale = preparing
       ? reducedMotion
@@ -151,10 +157,8 @@ export function projectVoiceRibbon(
       : processing
         ? 0.28
         : reducedMotion
-          ? 0.35 * live
-          : sEnergy < 0.03
-            ? 0
-            : sEnergy;
+          ? 0.35 * reducedEnergy
+          : ribbonEnergy(secondaryLocal * 0.7 + recentPeak * 0.3);
 
     const yPrimary = midY + Math.sin(u * 2.6 * Math.PI + activePhase) * maxAmp * primaryScale * env;
     const ySecondary =

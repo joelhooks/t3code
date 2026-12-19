@@ -1,4 +1,4 @@
-import { expect, it } from "vite-plus/test";
+import { expect, it, vi } from "vite-plus/test";
 
 import { render } from "../../../test/render";
 import { VoiceLevelLine } from "./VoiceLevelLine";
@@ -25,7 +25,7 @@ it("draws a new level when notified, without a render", async () => {
 
   history.fill(1);
   for (const listener of listeners) listener();
-  expect(inked()).toBeGreaterThan(silent);
+  await vi.waitFor(() => expect(inked()).toBeGreaterThan(silent));
 
   await screen.unmount();
   expect(listeners.size).toBe(0);

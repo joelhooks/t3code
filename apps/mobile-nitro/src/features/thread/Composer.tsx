@@ -8,6 +8,7 @@ import {
   providerSkillInstructions,
   resolveProviderSkillsForCwd,
 } from "@t3tools/client-runtime/providerSkills";
+import type { VoiceInputPhase } from "@t3tools/client-runtime/voice-input";
 import { executeAtomQuery } from "@t3tools/client-runtime/state/runtime";
 import {
   type ActiveTurnComposerAction,
@@ -182,6 +183,7 @@ import {
 import { ComposerFeedback } from "./ComposerFeedback.tsx";
 import { ComposerUsageLimits } from "./ComposerUsageLimits.tsx";
 import { useDictation } from "./dictation.ts";
+import { VoiceRibbon } from "../voice/VoiceRibbon.tsx";
 import { globalVoiceSession } from "../voice/voiceSession.ts";
 import {
   type ComposerSendPresentation,
@@ -380,18 +382,9 @@ const LEVEL_PILL_WIDTH = 160;
 const LEVEL_PILL_HEIGHT = 36;
 // Clears the native scroll-to-latest button: on iOS it is centered in the 50 points above the composer.
 const LEVEL_PILL_GAP = 60;
-const LEVEL_PILL_BAR_HEIGHT = 20;
-const WAVEFORM_BAR_WIDTH = 3;
-const WAVEFORM_BAR_GAP = 2;
-const WAVEFORM_BAR_STEP = WAVEFORM_BAR_WIDTH + WAVEFORM_BAR_GAP;
-const WAVEFORM_BAR_MIN_HEIGHT = 3;
-const LEVEL_PILL_BARS = Math.floor((LEVEL_PILL_WIDTH + WAVEFORM_BAR_GAP) / WAVEFORM_BAR_STEP);
 
 /** Floats above the composer so its height doesn't change the conversation's inset. */
-function DictationLevelPill(props: { readonly levels: ReadonlyArray<number> }) {
-  const theme = useTheme();
-  const barStyle = { background: theme.secondary, cornerRadius: WAVEFORM_BAR_WIDTH / 2 };
-  const maxDelta = LEVEL_PILL_BAR_HEIGHT - WAVEFORM_BAR_MIN_HEIGHT;
+function DictationLevelPill({ phase }: { readonly phase: VoiceInputPhase }) {
   return (
     <View
       isUserInteractionEnabled={false}
@@ -410,23 +403,10 @@ function DictationLevelPill(props: { readonly levels: ReadonlyArray<number> }) {
             height: LEVEL_PILL_HEIGHT,
             marginLeft: 12,
             marginRight: 12,
-            flexDirection: "row",
-            alignItems: "center",
-            justifyContent: "space-between",
+            justifyContent: "center",
           }}
         >
-          {props.levels.slice(-LEVEL_PILL_BARS).map((value, index) => (
-            <View
-              // Bars are positional: index is the slot, its height the level shifting through it.
-              // oxlint-disable-next-line react/no-array-index-key
-              key={index}
-              layout={{
-                width: WAVEFORM_BAR_WIDTH,
-                height: WAVEFORM_BAR_MIN_HEIGHT + value * maxDelta,
-              }}
-              style={barStyle}
-            />
-          ))}
+          <VoiceRibbon phase={phase} width={LEVEL_PILL_WIDTH} />
         </View>
       </ComposerSurface>
     </View>
@@ -1632,7 +1612,7 @@ export const Composer = memo(function Composer(props: {
         onEdit={menuEdit}
         onExpandSkill={menuExpandSkill}
       />
-      {recording || transcribing ? <DictationLevelPill levels={dictation.levels} /> : null}
+      {dictating ? <DictationLevelPill phase={phase} /> : null}
       {props.accessory}
       {props.run?.userInput ? (
         <PendingUserInputCard

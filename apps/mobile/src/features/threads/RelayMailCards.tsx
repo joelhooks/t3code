@@ -2,6 +2,7 @@ import { useState } from "react";
 import {
   relayGlyph,
   relayLabels,
+  relaySenderLabel,
   relaySummary,
   type RelayBatch,
   type RelayLetter,
@@ -33,6 +34,7 @@ function Letter({ item }: { item: RelayLetter }) {
   const Glyph = glyphs[relayGlyph(item)];
   const ask = item.askState === "open";
   const summary = relaySummary(item);
+  const senderLabel = relaySenderLabel(item);
   return (
     <View className="w-full rounded-lg border border-border bg-card">
       <Pressable
@@ -43,10 +45,10 @@ function Letter({ item }: { item: RelayLetter }) {
       >
         <Glyph size={18} colorClassName={ask ? "accent-warning-foreground" : "accent-primary"} />
         <Text
-          className="max-w-[128px] shrink-0 rounded bg-grouped-card px-1.5 py-0.5 font-t3-medium text-xs"
+          className="max-w-[180px] shrink rounded bg-grouped-card px-1.5 py-0.5 font-t3-medium text-xs"
           numberOfLines={1}
         >
-          {item.sender}
+          {senderLabel}
         </Text>
         {item.askState && (
           <Text
@@ -65,9 +67,16 @@ function Letter({ item }: { item: RelayLetter }) {
         <Text className="text-foreground-muted">{expanded ? "−" : "+"}</Text>
       </Pressable>
       {expanded && (
-        <Text selectable className="border-t border-border-subtle px-3 py-2.5 text-sm">
-          {item.body || summary}
-        </Text>
+        <View className="gap-1 border-t border-border-subtle px-3 py-2.5">
+          {senderLabel !== item.sender && (
+            <Text selectable className="text-xs text-foreground-muted">
+              {item.sender}
+            </Text>
+          )}
+          <Text selectable className="text-sm">
+            {item.body || summary}
+          </Text>
+        </View>
       )}
     </View>
   );

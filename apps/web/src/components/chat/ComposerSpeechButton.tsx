@@ -276,7 +276,7 @@ export function ComposerDictationLevel(props: {
       history={session?.getLevelHistory() ?? SILENT_LEVEL_HISTORY}
       phase={props.phase}
       compact={props.size === "compact"}
-      className={props.size === "compact" ? "h-3.5 min-w-6 flex-1" : "h-5 w-full"}
+      className={props.size === "compact" ? "h-3.5 w-[38px] shrink" : "h-[22px] w-full"}
     />
   );
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import { ThreadId, MessageId, RunId } from "@t3tools/contracts";
-import { relayMailForMessage, relayGlyph } from "./relayMail.ts";
+import { relayMailForMessage, relayGlyph, relaySenderLabel } from "./relayMail.ts";
 import { resolveUserMessagePresentation } from "./userMessage.ts";
 
 const message = {
@@ -35,6 +35,21 @@ describe("relay mail", () => {
       expect(batch?.direct).toMatchObject([{ mailId: "a", body: "First line\n\n> nested" }]);
       expect(batch?.quiet).toMatchObject([{ mailId: "b", body: "Second body" }]);
     }
+  });
+  it("uses trimmed sender labels from headers or matched rows, falling back to the mailbox", () => {
+    const text = [
+      '> {"id":"a","sender":"ops/scout-desk","senderLabel":"  ⭐ Scout  ","summary":"Ready"}',
+      "> First",
+      '> {"id":"b","sender":"ops/report","senderLabel":"  ","summary":"Filed"}',
+      "> Second",
+      '> {"id":"c","sender":"ops/legacy","summary":"Sent"}',
+      "> Third",
+    ].join("\n");
+    const batch = relayMailForMessage({ ...message, text }, undefined, null);
+    expect(batch?.direct.map(relaySenderLabel)).toEqual(["⭐ Scout", "ops/report", "ops/legacy"]);
+    expect(batch?.direct[0]?.sender).toBe("ops/scout-desk");
+    const matched = relayMailForMessage(message, undefined, [{ ...row, senderLabel: "⭐ Scout" }]);
+    expect(matched?.direct.map(relaySenderLabel)).toEqual(["⭐ Scout"]);
   });
   it("leaves incomplete batches, prose and attachments in the ordinary timeline", () => {
     for (const text of [

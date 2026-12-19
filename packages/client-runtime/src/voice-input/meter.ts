@@ -1,4 +1,4 @@
-import { advanceVoiceScope, INITIAL_VOICE_SCOPE_LEVEL } from "@t3tools/client-runtime/voice-input";
+import { advanceVoiceScope, INITIAL_VOICE_SCOPE_LEVEL } from "./scope.ts";
 
 const SILENCE: readonly number[] = Array<number>(64).fill(0);
 
@@ -39,7 +39,7 @@ export class VoiceInputMeter {
     this.setSeconds(Math.floor(durationMs / 1000));
     this.level = advanceVoiceScope(this.level, decibels, elapsedMs);
     const { energy } = this.level;
-    if (this.history.every((value) => value === energy)) return;
+    if (energy === 0 && this.history.every((value) => value === 0)) return;
     this.publish([...this.history.slice(1), energy]);
   }
 

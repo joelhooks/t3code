@@ -2,6 +2,7 @@ import type { EnvironmentId } from "@t3tools/contracts";
 import {
   type prepareMobileSpeechCleanup,
   VoiceInputController,
+  VoiceInputMeter,
   voiceInputBlocksSubmission,
   type VoiceDraftSnapshot,
   type VoiceInputControllerDependencies,
@@ -11,7 +12,6 @@ import {
   type VoiceTranscriptSegment,
 } from "@t3tools/client-runtime/voice-input";
 
-import { VoiceInputMeter } from "./voiceInputMetering";
 import { resolvePendingDictationSend } from "./voiceInputPresentation";
 
 const VOICE_METERING_INTERVAL_MS = 80;

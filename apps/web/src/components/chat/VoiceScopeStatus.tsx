@@ -62,7 +62,7 @@ export function VoiceScopeStatus({
         history={session.getLevelHistory()}
         phase={phase}
         compact={compact}
-        className={compact ? "h-3.5 w-14 shrink" : VOICE_LEVEL_PILL_METER}
+        className={compact ? "h-3.5 w-[38px] shrink" : VOICE_LEVEL_PILL_METER}
       />
       {announceStatus ? (
         <span role="status" className={recording ? "sr-only" : "min-w-0 truncate text-xs"}>

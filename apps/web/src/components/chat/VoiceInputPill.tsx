@@ -51,7 +51,7 @@ export const VoiceWaveform = memo(function VoiceWaveform(props: { level: number 
 export const VOICE_LEVEL_PILL_SURFACE =
   "motion-safe:transition-opacity motion-safe:duration-160 motion-safe:ease-out starting:opacity-0 bg-[color-mix(in_srgb,var(--foreground)_4.6%,var(--background))] text-foreground shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--foreground)_10%,transparent),0_2px_8px_#0001]";
 
-export const VOICE_LEVEL_PILL_METER = "h-5 w-32 min-w-8 shrink";
+export const VOICE_LEVEL_PILL_METER = "h-[22px] w-32 min-w-8 shrink";
 
 /**
  * The capsule every dictation state renders in. Its height matches the composer's send button

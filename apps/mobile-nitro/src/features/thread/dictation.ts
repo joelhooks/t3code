@@ -15,13 +15,11 @@ import {
 } from "../voice/voiceSession.ts";
 
 const IDLE_STATE: VoiceInputState = { phase: "idle", error: null, errorAction: null };
-const EMPTY_LEVELS: ReadonlyArray<number> = [];
 
 export type Dictation = {
   readonly state: VoiceInputState;
   readonly isAvailable: boolean;
   readonly rawAudio: boolean;
-  readonly levels: ReadonlyArray<number>;
   readonly start: () => void;
   readonly stop: () => void;
   readonly cancel: () => void;
@@ -67,7 +65,6 @@ export function useDictation(draft: VoiceInputTarget & { readonly disabled: bool
     state,
     isAvailable,
     rawAudio: isOwner && global.rawAudio,
-    levels: isOwner ? global.levels : EMPTY_LEVELS,
     start: () => {
       const captured = draftRef.current;
       const snapshot = globalVoiceSession.getSnapshot();

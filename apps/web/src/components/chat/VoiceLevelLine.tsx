@@ -1,5 +1,7 @@
 import {
+  observeVoiceRibbon,
   projectVoiceRibbon,
+  type VoiceRibbonFrame,
   type VoiceInputPhase,
   type VoiceRibbonPoint,
 } from "@t3tools/client-runtime/voice-input";
@@ -44,6 +46,7 @@ export function VoiceLevelLine(props: {
   className?: string;
 }) {
   const { subscribe, history, phase = "recording", compact } = props;
+  const processing = phase === "transcribing" || phase === "post-processing";
   const reduced = useMediaQuery("(prefers-reduced-motion: reduce)");
   const view = useOwnerWindow();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -54,15 +57,11 @@ export function VoiceLevelLine(props: {
     const context = canvas?.getContext("2d");
     if (!canvas || !context) return;
     const preparing = phase === "preparing";
-    const processing = phase === "transcribing" || phase === "post-processing";
-    const resolveAccent = (fallback: string) => {
-      const rootStyle = view.getComputedStyle(canvas.ownerDocument.documentElement);
-      const themePrimary = rootStyle.getPropertyValue("--primary").trim();
-      return themePrimary || fallback;
-    };
-    let primaryColor = view.getComputedStyle(canvas).color;
-    let accentColor = resolveAccent(primaryColor);
-    let wavePhase = 0;
+    const style = view.getComputedStyle(canvas);
+    let primaryColor = style.color;
+    // The zero-width border resolves the second theme token to a canvas-ready CSS color.
+    let accentColor = style.borderTopColor;
+    let frame: VoiceRibbonFrame;
 
     const draw = () => {
       const width = canvas.clientWidth;
@@ -77,7 +76,7 @@ export function VoiceLevelLine(props: {
       }
       context.setTransform(scale, 0, 0, scale, 0, 0);
       context.clearRect(0, 0, width, height);
-      const ribbon = projectVoiceRibbon(history, width, height, wavePhase, {
+      const ribbon = projectVoiceRibbon(frame.history, width, height, frame.phase, {
         reducedMotion: reduced,
         processing,
         preparing,
@@ -88,7 +87,7 @@ export function VoiceLevelLine(props: {
         ribbon.secondary,
         accentColor,
         ribbon.secondaryOpacity,
-        compact ? 1.2 : 1.45,
+        compact ? 1.15 : 1.45,
       );
       strokeRibbon(
         context,
@@ -100,21 +99,20 @@ export function VoiceLevelLine(props: {
       context.globalAlpha = 1;
     };
 
-    const onSample = () => {
-      if (phase === "recording" && !reduced) {
-        const live = history[history.length - 1] ?? 0;
-        if (live > 0.03) {
-          wavePhase += 0.06 + live * 0.36;
-        }
-      }
-      draw();
-    };
-
-    draw();
+    const stop = observeVoiceRibbon(
+      { getSnapshot: () => history, subscribe },
+      phase,
+      reduced,
+      (next) => {
+        frame = next;
+        draw();
+      },
+      view,
+    );
     const unobserve = observeResize(canvas, draw);
     const theme = new MutationObserver(() => {
-      const nextPrimary = view.getComputedStyle(canvas).color;
-      const nextAccent = resolveAccent(nextPrimary);
+      const nextPrimary = style.color;
+      const nextAccent = style.borderTopColor;
       if (primaryColor === nextPrimary && accentColor === nextAccent) return;
       primaryColor = nextPrimary;
       accentColor = nextAccent;
@@ -122,15 +120,14 @@ export function VoiceLevelLine(props: {
     });
     theme.observe(canvas.ownerDocument.documentElement, {
       attributes: true,
-      attributeFilter: ["class", "data-theme-id"],
+      attributeFilter: ["class", "style", "data-theme-id"],
     });
-    const unsubscribe = subscribe?.(onSample);
     return () => {
-      unsubscribe?.();
+      stop();
       unobserve();
       theme.disconnect();
     };
-  }, [compact, history, phase, reduced, subscribe, view]);
+  }, [compact, history, phase, processing, reduced, subscribe, view]);
 
   return (
     <canvas
@@ -140,9 +137,10 @@ export function VoiceLevelLine(props: {
         "block min-w-0",
         phase === "preparing"
           ? "text-muted-foreground"
-          : phase === "transcribing" || phase === "post-processing"
+          : processing
             ? "text-primary"
             : "text-foreground",
+        processing ? "border-muted-foreground" : "border-primary",
         props.className,
       )}
     />
