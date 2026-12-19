@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import { filePreviewResponseSize, readFilePreviewSize } from "@t3tools/client-runtime/file-preview";
 import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments";
 import {
@@ -19,6 +20,7 @@ import { ScrollView, ScrollViewContent, Text, TextInput, View } from "nitro-ui-r
 
 import { m as mNow, useFormattingLocale, useMessages } from "../../i18n/messages.ts";
 import { copyText } from "../../platform/native.ts";
+import { preferencesAtom } from "../../state/preferences.ts";
 import { ActivityIndicator } from "../../ui/ActivityIndicator.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { fileIconName, Icon } from "../../ui/Icon.tsx";
@@ -531,6 +533,7 @@ function ZipEntryPreview(props: {
   const theme = useTheme();
   const m = useMessages();
   const locale = useFormattingLocale();
+  const wordWrap = useAtomValue(preferencesAtom, (p) => p.codeWordBreak);
   const [rendered, setRendered] = useState(true);
   const kind = filePreviewKind({ name: entry.name, mimeType: entry.mimeType });
   const isSvg = /\.svg$/i.test(entry.name) || entry.mimeType === "image/svg+xml";
@@ -629,7 +632,7 @@ function ZipEntryPreview(props: {
           <SourceView
             path={entry.name}
             contents={decoded.text}
-            wordWrap={false}
+            wordWrap={wordWrap}
             {...(decoded.truncated
               ? { notice: m(msg("Preview limited to the first 1 MB of this file.")) }
               : {})}

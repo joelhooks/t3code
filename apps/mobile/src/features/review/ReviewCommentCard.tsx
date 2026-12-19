@@ -54,7 +54,7 @@ export const ReviewCommentCard = memo(function ReviewCommentCard(props: {
   readonly comment: ReviewInlineComment;
   readonly colors: ReviewCommentColors;
 }) {
-  const { codeSurface, nativeReviewDiffStyle } = useAppearanceCodeSurface();
+  const { codeSurface, codeWordBreak, nativeReviewDiffStyle } = useAppearanceCodeSurface();
   const messages = useMessages();
   const markdownStyles = useMarkdownPreviewStyles();
   const { themeAppearance: appearanceScheme, themeId } = useAppearancePreferences();
@@ -129,8 +129,13 @@ export const ReviewCommentCard = memo(function ReviewCommentCard(props: {
     () => JSON.stringify(nativeReviewDiffTheme),
     [nativeReviewDiffTheme],
   );
-  const nativeStyleJson = JSON.stringify({ ...nativeReviewDiffStyle, wordWrap: false });
-  const nativeDiffHeight = useMemo(
+  const nativeStyleJson = JSON.stringify(nativeReviewDiffStyle);
+  const [measuredNativeHeight, setMeasuredNativeHeight] = useState<{
+    readonly key: string;
+    readonly height: number;
+  } | null>(null);
+  const measurementKey = `${patch}:${codeWordBreak}:${nativeReviewDiffStyle.rowHeight}`;
+  const fallbackNativeDiffHeight = useMemo(
     () =>
       Math.min(
         360,
@@ -142,6 +147,10 @@ export const ReviewCommentCard = memo(function ReviewCommentCard(props: {
       ),
     [compactNativeRows.length, nativeReviewDiffStyle],
   );
+  const nativeDiffHeight =
+    measuredNativeHeight?.key === measurementKey
+      ? Math.min(360, Math.max(48, measuredNativeHeight.height))
+      : fallbackNativeDiffHeight;
   const shouldRenderNativeDiff = NativeReviewDiffView != null && compactNativeRows.length > 0;
 
   return (
@@ -209,53 +218,87 @@ export const ReviewCommentCard = memo(function ReviewCommentCard(props: {
             tokensJson={nativeTokensJson}
             styleJson={nativeStyleJson}
             themeJson={nativeThemeJson}
+            onDebug={(event) => {
+              const { message, contentHeight } = event.nativeEvent;
+              if (message === "metrics" && typeof contentHeight === "number") {
+                setMeasuredNativeHeight((current) =>
+                  current?.key === measurementKey && current.height === contentHeight
+                    ? current
+                    : { key: measurementKey, height: contentHeight },
+                );
+              }
+            }}
           />
         </View>
       ) : props.comment.diff.trim().length > 0 ? (
-        <ScrollView
-          horizontal
-          nestedScrollEnabled
-          directionalLockEnabled
-          showsHorizontalScrollIndicator={false}
-          bounces={false}
-          className="border-t"
-          style={{ backgroundColor: props.colors.codeBackground, borderColor: props.colors.border }}
-          contentContainerStyle={{ padding: 10 }}
-        >
-          <NativeText
-            selectable
-            className="font-mono"
-            style={{
-              color: props.colors.text,
-              fontSize: codeSurface.fontSize,
-              lineHeight: codeSurface.rowHeight,
-            }}
-          >
-            {snippetTokens
-              ? snippetTokens.map(
-                  (line, lineIndex) => (
-                    /* oxlint-disable react/no-array-index-key -- Highlight tokens are stateless positions within this immutable snippet. */ <NativeText
-                      key={lineIndex}
-                    >
-                      {lineIndex > 0 ? "\n" : ""}
-                      {line.map((token, tokenIndex) => (
-                        <NativeText
-                          key={tokenIndex}
-                          style={{
-                            color: token.color ?? props.colors.text,
-                            fontStyle: (token.fontStyle ?? 0) & 1 ? "italic" : "normal",
-                            fontWeight: (token.fontStyle ?? 0) & 2 ? "700" : "400",
-                          }}
-                        >
-                          {token.content}
-                        </NativeText>
-                      ))}
-                    </NativeText>
-                  ) /* oxlint-enable react/no-array-index-key */,
-                )
-              : reviewCommentDiffText(props.comment.diff)}
-          </NativeText>
-        </ScrollView>
+        (() => {
+          const snippetText = (
+            <NativeText
+              selectable
+              className="font-mono"
+              style={{
+                color: props.colors.text,
+                fontSize: codeSurface.fontSize,
+                lineHeight: codeSurface.rowHeight,
+              }}
+            >
+              {snippetTokens
+                ? snippetTokens.map(
+                    (line, lineIndex) => (
+                      /* oxlint-disable react/no-array-index-key -- Highlight tokens are stateless positions within this immutable snippet. */ <NativeText
+                        key={lineIndex}
+                      >
+                        {lineIndex > 0 ? "\n" : ""}
+                        {line.map((token, tokenIndex) => (
+                          <NativeText
+                            key={tokenIndex}
+                            style={{
+                              color: token.color ?? props.colors.text,
+                              fontStyle: (token.fontStyle ?? 0) & 1 ? "italic" : "normal",
+                              fontWeight: (token.fontStyle ?? 0) & 2 ? "700" : "400",
+                            }}
+                          >
+                            {token.content}
+                          </NativeText>
+                        ))}
+                      </NativeText>
+                    ) /* oxlint-enable react/no-array-index-key */,
+                  )
+                : reviewCommentDiffText(props.comment.diff)}
+            </NativeText>
+          );
+          if (codeWordBreak) {
+            return (
+              <View
+                className="border-t"
+                style={{
+                  backgroundColor: props.colors.codeBackground,
+                  borderColor: props.colors.border,
+                  padding: 10,
+                }}
+              >
+                {snippetText}
+              </View>
+            );
+          }
+          return (
+            <ScrollView
+              horizontal
+              nestedScrollEnabled
+              directionalLockEnabled
+              showsHorizontalScrollIndicator={false}
+              bounces={false}
+              className="border-t"
+              style={{
+                backgroundColor: props.colors.codeBackground,
+                borderColor: props.colors.border,
+              }}
+              contentContainerStyle={{ padding: 10 }}
+            >
+              {snippetText}
+            </ScrollView>
+          );
+        })()
       ) : null}
     </View>
   );
