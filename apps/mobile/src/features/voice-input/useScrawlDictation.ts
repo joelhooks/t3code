@@ -4,7 +4,7 @@ import {
   type VoiceInputState,
   type VoiceTranscriptSegment,
 } from "@t3tools/client-runtime/voice-input";
-import { useCallback, useId } from "react";
+import { useCallback, useId, useSyncExternalStore } from "react";
 
 import { useStableCallback } from "../../lib/useStableCallback";
 import { useGlobalVoiceInput } from "./VoiceInputProvider";
@@ -82,7 +82,9 @@ export function useScrawlDictation(input: {
     isAvailable,
     isBusy,
     audioLevels: voice.audioLevels,
-    elapsedSeconds: owns ? voice.elapsedSeconds : 0,
+    elapsedSeconds: useSyncExternalStore(voice.audioLevels.subscribeClock, () =>
+      owns ? voice.audioLevels.getSeconds() : 0,
+    ),
     elapsedMs: () => (session.ownerKey === ownerKey ? session.elapsedMs : 0),
     start,
     stop: () => {

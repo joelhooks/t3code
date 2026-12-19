@@ -643,6 +643,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     });
   };
   const showDictationLevel =
+    voiceInput.state.phase === "preparing" ||
     isRecordingDictation ||
     voiceInput.state.phase === "transcribing" ||
     voiceInput.state.phase === "post-processing";
@@ -1025,7 +1026,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       >
         {props.draftControls}
         {showsCommandMenu || showDictationLevel ? (
-          <ComposerPopoverAnchor passthrough={!showsCommandMenu && !showDictationMarkupControls}>
+          <ComposerPopoverAnchor>
             <Animated.View
               pointerEvents="box-none"
               className="gap-2"
@@ -1071,6 +1072,10 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                 >
                   <ComposerDictationLevelPill
                     audioLevels={voiceInput.audioLevels}
+                    phase={voiceInput.state.phase}
+                    captureConfirmed={voiceInput.captureConfirmed}
+                    statusLabel={voicePresentation.statusLabel}
+                    onCancel={voiceInput.cancel}
                     accessory={
                       showDictationMarkupControls ? (
                         <Pressable

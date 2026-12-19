@@ -185,7 +185,7 @@ export function ScrawlControls(props: {
                   >
                     {recording ? (
                       <>
-                        <CompactVoiceWaveform audioLevels={voice.audioLevels} />
+                        <CompactVoiceWaveform audioLevels={voice.audioLevels} phase={phase} />
                         <AppText className="text-sm font-t3-medium tabular-nums">
                           {scrawlClock(voice.elapsedSeconds * 1000)} /{" "}
                           {scrawlClock(SCRAWL_MAX_DURATION_MS)}

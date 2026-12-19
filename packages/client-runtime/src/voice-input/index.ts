@@ -72,3 +72,11 @@ export {
   removeSpeechSynthesisModel,
   startSpeechSynthesis,
 } from "./environment.ts";
+export {
+  advanceVoiceScope,
+  formatVoiceElapsed,
+  INITIAL_VOICE_SCOPE_LEVEL,
+  projectVoiceScope,
+  type VoiceScopeGeometry,
+  type VoiceScopeLevel,
+} from "./scope.ts";
