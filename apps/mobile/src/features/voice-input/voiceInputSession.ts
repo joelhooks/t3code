@@ -17,6 +17,13 @@ const NO_SPEECH_NOTE_MS = 2_500;
 const IDLE_STATE: VoiceInputState = { phase: "idle", error: null, errorAction: null };
 const SILENT_LEVELS: ReadonlyArray<number> = Array<number>(VOICE_WAVEFORM_SAMPLE_COUNT).fill(0);
 
+export type VoiceTranscriptFinalizer = (input: {
+  readonly transcript: string;
+  readonly segments: ReadonlyArray<VoiceTranscriptSegment>;
+  readonly durationMs: number;
+  readonly signal: AbortSignal;
+}) => Promise<string | null>;
+
 export type VoiceInputTarget = {
   readonly ownerKey: string;
   readonly label?: string;
@@ -28,6 +35,8 @@ export type VoiceInputTarget = {
   readonly readResetGeneration?: (() => number) | undefined;
   readonly commitDraft: VoiceInputControllerDependencies["commitDraft"];
   readonly recordingHandler?: VoiceRecordingHandler | null;
+  readonly onSegments?: (segments: ReadonlyArray<VoiceTranscriptSegment>) => void;
+  readonly finalizeTranscript?: VoiceTranscriptFinalizer;
   readonly timeline?: {
     readonly maxDurationMs: number;
     readonly onSegments: (segments: ReadonlyArray<VoiceTranscriptSegment>) => void;
@@ -137,11 +146,108 @@ export class VoiceInputSession {
       canStart: () => dependencies.canStart(this.snapshot.rawAudio),
       getTranscriber: () => {
         const transcriber = dependencies.getTranscriber();
-        const timeline = this.target?.timeline;
-        if (!transcriber || !timeline) return transcriber;
+        const target = this.target;
+        const onSegments = target?.timeline?.onSegments ?? target?.onSegments;
+        const finalize = target?.finalizeTranscript;
+        if (!transcriber || (!onSegments && !finalize)) return transcriber;
         return {
-          prepare: (options) =>
-            transcriber.prepare({ ...options, onSegments: timeline.onSegments }),
+          prepare: async (options) => {
+            let capturedSegments: ReadonlyArray<VoiceTranscriptSegment> = [];
+            const handleSegments = (segments: ReadonlyArray<VoiceTranscriptSegment>) => {
+              capturedSegments = segments;
+              onSegments?.(segments);
+            };
+            const prepared = await transcriber.prepare({
+              ...options,
+              onSegments: handleSegments,
+            });
+            if (!finalize) return prepared;
+            const applyFinalize = async (rawText: string, signal: AbortSignal): Promise<string> => {
+              const durationMs = Math.max(this.recordedMs, capturedSegments.at(-1)?.endMs ?? 0);
+              const finalized = await finalize({
+                transcript: rawText,
+                segments: capturedSegments,
+                durationMs,
+                signal,
+              });
+              return finalized ?? rawText;
+            };
+            const recoverNoSpeech = async (
+              error: unknown,
+              signal: AbortSignal,
+            ): Promise<string | null> => {
+              if (!isNoSpeechTranscriptionError(error)) return null;
+              const durationMs = Math.max(this.recordedMs, capturedSegments.at(-1)?.endMs ?? 0);
+              return finalize({
+                transcript: "",
+                segments: capturedSegments,
+                durationMs,
+                signal,
+              });
+            };
+            let liveResult: { readonly text: string } | { readonly error: unknown } | null = null;
+            return {
+              get locale() {
+                return prepared.locale;
+              },
+              ...(prepared.start
+                ? {
+                    start: async (uri, startOptions) => {
+                      try {
+                        const text = await prepared.start!(uri, startOptions);
+                        if (text === null) return null;
+                        // Defer finalizing until finishRecording so elapsedMs and markups are final.
+                        liveResult = { text };
+                        return null;
+                      } catch (error) {
+                        if (isNoSpeechTranscriptionError(error)) {
+                          liveResult = { error };
+                          return null;
+                        }
+                        throw error;
+                      }
+                    },
+                  }
+                : {}),
+              ...(prepared.streaming
+                ? {
+                    streaming: {
+                      finish: async (finishOptions) => {
+                        try {
+                          const raw = await prepared.streaming!.finish(finishOptions);
+                          return await applyFinalize(raw, finishOptions.signal);
+                        } catch (error) {
+                          const recovered = await recoverNoSpeech(error, finishOptions.signal);
+                          if (recovered !== null) return recovered;
+                          throw error;
+                        }
+                      },
+                    },
+                  }
+                : {}),
+              transcribe: async (uri, transcribeOptions) => {
+                if (liveResult) {
+                  if ("error" in liveResult) {
+                    const recovered = await recoverNoSpeech(
+                      liveResult.error,
+                      transcribeOptions.signal,
+                    );
+                    if (recovered !== null) return recovered;
+                    throw liveResult.error;
+                  }
+                  return applyFinalize(liveResult.text, transcribeOptions.signal);
+                }
+                try {
+                  const raw = await prepared.transcribe(uri, transcribeOptions);
+                  return await applyFinalize(raw, transcribeOptions.signal);
+                } catch (error) {
+                  const recovered = await recoverNoSpeech(error, transcribeOptions.signal);
+                  if (recovered !== null) return recovered;
+                  throw error;
+                }
+              },
+            };
+          },
         };
       },
       getRecordingHandler: () => this.target?.recordingHandler ?? null,
@@ -411,4 +517,13 @@ export class VoiceInputSession {
 
 function capturesAudio(phase: VoiceInputPhase): boolean {
   return phase === "preparing" || phase === "recording";
+}
+
+function isNoSpeechTranscriptionError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  if ("code" in error && error.code === "no-speech") return true;
+  if ("cause" in error && typeof error.cause === "object" && error.cause !== null) {
+    return "code" in error.cause && error.cause.code === "no-speech";
+  }
+  return false;
 }

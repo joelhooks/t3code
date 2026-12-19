@@ -1,0 +1,261 @@
+import { fitImageAttachmentSize } from "@t3tools/client-runtime/image-attachment-size";
+import { File } from "expo-file-system";
+import { Image } from "expo-image";
+import { useEffect, useRef, useState } from "react";
+import { PixelRatio, Platform, StyleSheet, Text, View, type ViewInstance } from "react-native";
+import Svg, { Path } from "react-native-svg";
+import { captureRef } from "react-native-view-shot";
+
+import { releaseScrawlCapture } from "./ScrawlCanvas";
+import {
+  formatMarkupTimecode,
+  layoutMarkBadges,
+  MARKUP_INK_COLOR,
+  resolveMosaicLayout,
+  type DictationMarkupTile,
+} from "./dictationMarkup";
+import type { DictationMarkupMosaicJob } from "./dictationMarkupStore";
+
+const DISPLAY_FALLBACK_MS = 1_500;
+
+function mosaicSnapshotSize(width: number, height: number) {
+  const density = PixelRatio.get();
+  const fit = fitImageAttachmentSize({ width: width * density, height: height * density });
+  if (!fit) return {};
+  // View-shot accepts points on iOS but physical pixels on Android.
+  return Platform.OS === "ios" ? { width: fit.width / density, height: fit.height / density } : fit;
+}
+
+function tileBadgeText(tile: DictationMarkupTile): string {
+  return `#${tile.index} · ${formatMarkupTimecode(tile.startMs)}`;
+}
+
+export function DictationMarkupMosaic(props: { readonly job: DictationMarkupMosaicJob }) {
+  const { job } = props;
+  const mosaicRef = useRef<ViewInstance>(null);
+  const displayedIds = useRef(new Set<number>());
+  const capturedJobId = useRef<string | null>(null);
+  const [readyCount, setReadyCount] = useState(0);
+
+  const firstScreen = job.tiles[0]?.screen;
+  const aspectRatio =
+    firstScreen && firstScreen.width > 0 && firstScreen.height > 0
+      ? firstScreen.width / firstScreen.height
+      : 9 / 19.5;
+  const layout = resolveMosaicLayout(job.tiles.length, aspectRatio);
+
+  const markTileReady = (index: number) => {
+    if (displayedIds.current.has(index)) return;
+    displayedIds.current.add(index);
+    setReadyCount(displayedIds.current.size);
+  };
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- captures the offscreen native mosaic view once all tile images finish rendering
+  useEffect(() => {
+    let cancelled = false;
+    const capture = async () => {
+      if (capturedJobId.current === job.id) return;
+      capturedJobId.current = job.id;
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      if (cancelled) return;
+      const view = mosaicRef.current;
+      if (!view) {
+        job.reject(new Error("Mosaic view unavailable"));
+        return;
+      }
+      let path: string | null = null;
+      try {
+        path = await captureRef(view, {
+          ...mosaicSnapshotSize(layout.width, layout.height),
+          format: "jpg",
+          quality: 0.84,
+          result: "tmpfile",
+        });
+        if (cancelled) {
+          releaseScrawlCapture(path);
+          return;
+        }
+        const uri = path.startsWith("/") ? `file://${path}` : path;
+        const sizeBytes = Number(new File(uri).size);
+        if (!Number.isSafeInteger(sizeBytes) || sizeBytes <= 0) {
+          releaseScrawlCapture(path);
+          job.reject(new Error("Empty mosaic capture"));
+          return;
+        }
+        job.resolve({ uri, sizeBytes });
+      } catch (error) {
+        if (path) releaseScrawlCapture(path);
+        if (!cancelled) job.reject(error);
+      }
+    };
+
+    if (readyCount >= job.tiles.length) {
+      void capture();
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const fallback = setTimeout(() => {
+      void capture();
+    }, DISPLAY_FALLBACK_MS);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(fallback);
+    };
+  }, [job, layout.height, layout.width, readyCount]);
+
+  const rows: Array<ReadonlyArray<DictationMarkupTile>> = [];
+  for (let i = 0; i < job.tiles.length; i += layout.columns) {
+    rows.push(job.tiles.slice(i, i + layout.columns));
+  }
+
+  return (
+    <View
+      pointerEvents="none"
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+      style={styles.hiddenHost}
+    >
+      <View
+        ref={mosaicRef}
+        collapsable={false}
+        style={[
+          styles.canvas,
+          {
+            width: layout.width,
+            height: layout.height,
+            padding: layout.padding,
+            gap: layout.gap,
+          },
+        ]}
+      >
+        {rows.map((row) => (
+          <View key={row[0]?.index ?? 0} style={[styles.row, { gap: layout.gap }]}>
+            {row.map((tile) => {
+              const strokeWidth = Math.max(4, tile.screen.width * 0.011);
+              const markBadges = layoutMarkBadges({
+                strokes: tile.strokes,
+                tileWidth: layout.tileWidth,
+                tileHeight: layout.tileHeight,
+              });
+              return (
+                <View
+                  key={tile.index}
+                  style={[
+                    styles.tile,
+                    {
+                      width: layout.tileWidth,
+                      height: layout.tileHeight,
+                    },
+                  ]}
+                >
+                  <Image
+                    source={{ uri: tile.screen.uri }}
+                    style={StyleSheet.absoluteFill}
+                    contentFit="fill"
+                    cachePolicy="none"
+                    onDisplay={() => markTileReady(tile.index)}
+                    onError={() => markTileReady(tile.index)}
+                  />
+                  <Svg
+                    width="100%"
+                    height="100%"
+                    style={StyleSheet.absoluteFill}
+                    viewBox={`0 0 ${tile.screen.width} ${tile.screen.height}`}
+                    fill="none"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    {tile.strokes.map((stroke) => (
+                      <Path
+                        key={stroke.id}
+                        d={stroke.path}
+                        stroke={MARKUP_INK_COLOR}
+                        strokeWidth={strokeWidth}
+                      />
+                    ))}
+                  </Svg>
+                  {markBadges.map((badge) => (
+                    <View
+                      key={badge.strokeId}
+                      style={[
+                        styles.markBadge,
+                        {
+                          left: badge.x - badge.radius,
+                          top: badge.y - badge.radius,
+                          width: badge.radius * 2,
+                          height: badge.radius * 2,
+                          borderRadius: badge.radius,
+                        },
+                      ]}
+                    >
+                      <Text style={styles.markBadgeText}>{String(badge.number)}</Text>
+                    </View>
+                  ))}
+                  <View style={styles.badge}>
+                    <Text style={styles.badgeText}>{tileBadgeText(tile)}</Text>
+                  </View>
+                </View>
+              );
+            })}
+          </View>
+        ))}
+      </View>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  hiddenHost: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    opacity: 0,
+  },
+  canvas: {
+    backgroundColor: "#111216",
+    opacity: 1,
+  },
+  row: {
+    flexDirection: "row",
+  },
+  tile: {
+    borderRadius: 10,
+    overflow: "hidden",
+    borderWidth: 1,
+    borderColor: "rgba(255, 255, 255, 0.16)",
+    backgroundColor: "#0B0C10",
+  },
+  badge: {
+    position: "absolute",
+    top: 8,
+    left: 8,
+    borderRadius: 8,
+    backgroundColor: "rgba(12, 13, 18, 0.86)",
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderWidth: 1,
+    borderColor: "rgba(255, 255, 255, 0.16)",
+  },
+  badgeText: {
+    color: "#FFFFFF",
+    fontSize: 11,
+    fontWeight: "700",
+    fontVariant: ["tabular-nums"],
+  },
+  markBadge: {
+    position: "absolute",
+    backgroundColor: MARKUP_INK_COLOR,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  markBadgeText: {
+    color: "#FFFFFF",
+    fontSize: 11,
+    fontWeight: "800",
+    fontVariant: ["tabular-nums"],
+    lineHeight: 13,
+  },
+});

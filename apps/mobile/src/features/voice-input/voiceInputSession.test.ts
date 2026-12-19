@@ -578,4 +578,91 @@ describe("global voice input", () => {
       vi.useRealTimers();
     }
   });
+
+  it("forwards target onSegments and finalizeTranscript without altering stock dictation when null", async () => {
+    const { session, prepare } = createSession();
+    const segments = [{ startMs: 200, endMs: 1_400, text: "spoken text" }];
+    prepare.mockImplementationOnce(async (options) => ({
+      locale: "en-US",
+      transcribe: async () => {
+        options.onSegments?.(segments);
+        return "spoken text";
+      },
+    }));
+    let draft = "";
+    const onSegments = vi.fn();
+    const finalizeTranscript = vi.fn(async () => null);
+    const sent = vi.fn();
+    await session.start({
+      ...createVoiceInputTarget(
+        "thread-1",
+        () => draft,
+        (text) => {
+          draft = text;
+        },
+        { start: 0, end: 0 },
+      ),
+      onSegments,
+      finalizeTranscript,
+    });
+    expect(session.queueSend("thread-1", sent)).toBe(true);
+    await new Promise<void>((resolve) =>
+      session.subscribe(() => {
+        if (session.getSnapshot().state.phase === "idle") resolve();
+      }),
+    );
+    expect(onSegments).toHaveBeenCalledWith(segments);
+    expect(finalizeTranscript).toHaveBeenCalledWith(
+      expect.objectContaining({ transcript: "spoken text", segments }),
+    );
+    expect(draft).toBe("spoken text");
+    expect(sent).toHaveBeenCalledOnce();
+  });
+
+  it("commits markup text via finalizeTranscript even when 0 words were spoken or native reports no-speech", async () => {
+    const { session, prepare } = createSession();
+    prepare.mockImplementationOnce(async () => ({
+      locale: "en-US",
+      transcribe: async () => "",
+    }));
+    let draft = "";
+    await session.start({
+      ...createVoiceInputTarget(
+        "thread-1",
+        () => draft,
+        (text) => {
+          draft = text;
+        },
+        { start: 0, end: 0 },
+      ),
+      finalizeTranscript: async () => "Screen Markup (markup-mosaic.jpg · 1 tile · 00:01.0)",
+    });
+    await session.controller.stop();
+    expect(session.controller.currentState.phase).toBe("idle");
+    expect(draft).toBe("Screen Markup (markup-mosaic.jpg · 1 tile · 00:01.0)");
+
+    prepare.mockImplementationOnce(async () => ({
+      locale: "en-US",
+      transcribe: async () => {
+        const error = new Error("No speech");
+        (error as { cause?: unknown }).cause = { code: "no-speech" };
+        throw error;
+      },
+    }));
+    draft = "";
+    await session.start({
+      ...createVoiceInputTarget(
+        "thread-1",
+        () => draft,
+        (text) => {
+          draft = text;
+        },
+        { start: 0, end: 0 },
+      ),
+      finalizeTranscript: async () => "Screen Markup (markup-mosaic.jpg · 1 tile · 00:02.0)",
+    });
+    await session.controller.stop();
+    expect(session.controller.currentState.phase).toBe("idle");
+    expect(draft).toBe("Screen Markup (markup-mosaic.jpg · 1 tile · 00:02.0)");
+  });
 });
