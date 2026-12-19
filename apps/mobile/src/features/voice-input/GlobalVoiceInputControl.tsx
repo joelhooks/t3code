@@ -10,6 +10,10 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
 import { CompactVoiceWaveform, ComposerDictationError } from "./ComposerDictationControl";
+import {
+  dictationMarkupStore,
+  useDictationMarkupState,
+} from "../files/scrawl/dictationMarkupStore";
 import { useGlobalVoiceInput } from "./VoiceInputProvider";
 import { resolveVoiceComposerPresentation } from "./voiceInputPresentation";
 
@@ -40,6 +44,7 @@ export function GlobalVoiceInputControl(props: { readonly children: ReactNode })
  */
 function EdgeDictationPill() {
   const voice = useGlobalVoiceInput();
+  const markup = useDictationMarkupState();
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const { fabClearance } = useAndroidControlSizing();
@@ -54,6 +59,13 @@ function EdgeDictationPill() {
   const isError = phase === "error";
   const openSettings = isError && voice.state.errorAction === "settings";
   const label = voice.label ?? gt({ context: "noun, the draft being dictated into" })`Draft`;
+  const showMarkupButton =
+    phase === "recording" &&
+    !voice.rawAudio &&
+    voice.ownerKey !== null &&
+    markup.ownerKey === voice.ownerKey &&
+    markup.canCapture &&
+    !markup.overlayOpen;
 
   const bottom =
     Platform.OS === "android"
@@ -75,99 +87,122 @@ function EdgeDictationPill() {
 
   return (
     <View pointerEvents="box-none" className="absolute inset-0">
-      <Animated.View
-        entering={ENTERING}
-        className="absolute flex-row items-center gap-1 overflow-hidden rounded-l-full border border-r-0 border-border bg-card pl-1 pr-1.5 shadow-md shadow-black/10"
-        style={{
-          bottom,
-          right: insets.right,
-          height: PILL_HEIGHT,
-          ...(isError
-            ? { width: Math.min(width - insets.left - insets.right - 32, ERROR_MAX_WIDTH) }
-            : null),
-        }}
+      <View
+        pointerEvents="box-none"
+        className="absolute flex-row items-center gap-2"
+        style={{ bottom, right: insets.right }}
       >
-        <Pressable
-          accessibilityLabel={isError ? gt`Dismiss voice input error` : gt`Cancel dictation`}
-          accessibilityRole="button"
-          className="size-[30px] items-center justify-center active:opacity-70"
-          onPress={voice.cancel}
+        {showMarkupButton ? (
+          <Pressable
+            accessibilityLabel={gt`Mark up screen`}
+            accessibilityRole="button"
+            hitSlop={4}
+            className="items-center justify-center rounded-full border border-border bg-card shadow-md shadow-black/10 active:opacity-70"
+            style={{ width: PILL_HEIGHT, height: PILL_HEIGHT }}
+            onPress={() => {
+              if (voice.ownerKey) dictationMarkupStore.openOverlay(voice.ownerKey);
+            }}
+          >
+            <SymbolView
+              name="pencil"
+              size={16}
+              tintColorClassName="accent-icon"
+              type="monochrome"
+            />
+          </Pressable>
+        ) : null}
+        <Animated.View
+          entering={ENTERING}
+          className="flex-row items-center gap-1 overflow-hidden rounded-l-full border border-r-0 border-border bg-card pl-1 pr-1.5 shadow-md shadow-black/10"
+          style={{
+            height: PILL_HEIGHT,
+            ...(isError
+              ? { width: Math.min(width - insets.left - insets.right - 32, ERROR_MAX_WIDTH) }
+              : null),
+          }}
         >
-          <SymbolView
-            name="xmark"
-            size={13}
-            tintColorClassName="accent-icon-muted"
-            type="monochrome"
-          />
-        </Pressable>
-        {isError ? (
-          <>
-            <Pressable
-              accessibilityLabel={presentation.statusLabel ?? label}
-              accessibilityRole="button"
-              className="min-w-0 flex-1 justify-center self-stretch active:opacity-70"
-              onPress={() => voice.session.openDraft()}
-            >
-              <Text className="text-xs text-danger-foreground" numberOfLines={1}>
-                {presentation.statusLabel}
-              </Text>
-            </Pressable>
-            {voice.canRetry || openSettings ? (
+          <Pressable
+            accessibilityLabel={isError ? gt`Dismiss voice input error` : gt`Cancel dictation`}
+            accessibilityRole="button"
+            className="size-[30px] items-center justify-center active:opacity-70"
+            onPress={voice.cancel}
+          >
+            <SymbolView
+              name="xmark"
+              size={13}
+              tintColorClassName="accent-icon-muted"
+              type="monochrome"
+            />
+          </Pressable>
+          {isError ? (
+            <>
               <Pressable
-                accessibilityLabel={
-                  openSettings
-                    ? gt`Open microphone settings`
-                    : voice.rawAudio
-                      ? gt`Retry`
-                      : gt`Retry dictation`
-                }
+                accessibilityLabel={presentation.statusLabel ?? label}
                 accessibilityRole="button"
-                className="size-[30px] items-center justify-center active:opacity-70"
-                onPress={() => {
-                  if (!openSettings) {
-                    void voice.session.retry();
-                    return;
+                className="min-w-0 flex-1 justify-center self-stretch active:opacity-70"
+                onPress={() => voice.session.openDraft()}
+              >
+                <Text className="text-xs text-danger-foreground" numberOfLines={1}>
+                  {presentation.statusLabel}
+                </Text>
+              </Pressable>
+              {voice.canRetry || openSettings ? (
+                <Pressable
+                  accessibilityLabel={
+                    openSettings
+                      ? gt`Open microphone settings`
+                      : voice.rawAudio
+                        ? gt`Retry`
+                        : gt`Retry dictation`
                   }
-                  voice.cancel();
-                  void Linking.openSettings();
-                }}
-              >
-                <SymbolView name="mic" size={16} tintColorClassName="accent-icon" />
-              </Pressable>
-            ) : null}
-          </>
-        ) : (
-          <>
-            {/* The level is the whole face of the pill; the draft it records into is its label. */}
-            <Pressable
-              accessibilityLabel={label}
-              accessibilityRole="button"
-              className="h-[30px] justify-center px-2 active:opacity-70"
-              hitSlop={{ top: 6, bottom: 6, left: 6 }}
-              onPress={() => voice.session.openDraft()}
-            >
-              <CompactVoiceWaveform audioLevels={voice.audioLevels} />
-            </Pressable>
-            {phase === "recording" ? (
+                  accessibilityRole="button"
+                  className="size-[30px] items-center justify-center active:opacity-70"
+                  onPress={() => {
+                    if (!openSettings) {
+                      void voice.session.retry();
+                      return;
+                    }
+                    voice.cancel();
+                    void Linking.openSettings();
+                  }}
+                >
+                  <SymbolView name="mic" size={16} tintColorClassName="accent-icon" />
+                </Pressable>
+              ) : null}
+            </>
+          ) : (
+            <>
+              {/* The level is the whole face of the pill; the draft it records into is its label. */}
               <Pressable
-                accessibilityLabel={gt`Stop voice input`}
+                accessibilityLabel={label}
                 accessibilityRole="button"
-                className="size-[30px] items-center justify-center active:opacity-70"
-                onPress={voice.stop}
+                className="h-[30px] justify-center px-2 active:opacity-70"
+                hitSlop={{ top: 6, bottom: 6, left: 6 }}
+                onPress={() => voice.session.openDraft()}
               >
-                <SymbolView name="stop.fill" size={14} tintColorClassName="accent-icon" />
+                <CompactVoiceWaveform audioLevels={voice.audioLevels} />
               </Pressable>
-            ) : (
-              <View
-                accessibilityLabel={presentation.statusLabel ?? undefined}
-                className="size-[30px] items-center justify-center"
-              >
-                <AppActivityIndicator size="small" colorClassName="accent-icon-muted" />
-              </View>
-            )}
-          </>
-        )}
-      </Animated.View>
+              {phase === "recording" ? (
+                <Pressable
+                  accessibilityLabel={gt`Stop voice input`}
+                  accessibilityRole="button"
+                  className="size-[30px] items-center justify-center active:opacity-70"
+                  onPress={voice.stop}
+                >
+                  <SymbolView name="stop.fill" size={14} tintColorClassName="accent-icon" />
+                </Pressable>
+              ) : (
+                <View
+                  accessibilityLabel={presentation.statusLabel ?? undefined}
+                  className="size-[30px] items-center justify-center"
+                >
+                  <AppActivityIndicator size="small" colorClassName="accent-icon-muted" />
+                </View>
+              )}
+            </>
+          )}
+        </Animated.View>
+      </View>
     </View>
   );
 }

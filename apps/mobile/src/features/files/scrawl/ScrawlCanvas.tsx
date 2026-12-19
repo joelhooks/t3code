@@ -127,12 +127,7 @@ async function capturePage(
 }
 
 function Ink({ mark }: { readonly mark: InkMark }) {
-  return (
-    <>
-      <Path d={mark.path} stroke="#FFFFFF" strokeWidth={6 / mark.zoom} />
-      <Path d={mark.path} stroke="#E62440" strokeWidth={3.5 / mark.zoom} />
-    </>
-  );
+  return <Path d={mark.path} stroke="#E62440" strokeWidth={3.5 / mark.zoom} />;
 }
 
 type Overlay = { readonly marks: readonly InkMark[]; readonly page: ScrawlViewport };
