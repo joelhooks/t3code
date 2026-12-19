@@ -77,7 +77,7 @@ export type VoiceRibbonGeometry = {
   readonly secondaryOpacity: number;
 };
 
-/** Two overlapping harmonic silk ribbons modulated by local speech energy. */
+/** Two overlapping harmonic silk ribbons radiating center-out from live voice energy. */
 export function projectVoiceRibbon(
   history: ArrayLike<number>,
   width: number,
@@ -100,17 +100,22 @@ export function projectVoiceRibbon(
   const padX = compact ? 1.5 : 2.5;
   const usableW = Math.max(1, w - padX * 2);
   const midY = h / 2;
-  const maxAmp = Math.max(2, h * 0.4);
+  const maxAmp = Math.max(2, h * 0.46);
   const pointCount = compact ? 15 : 29;
-  const windowSize = compact ? 14 : 26;
+  const spreadSamples = compact ? 4 : 6;
   const len = history.length;
 
-  let peak = 0;
-  const startIdx = Math.max(0, len - windowSize);
-  for (let i = startIdx; i < len; i++) {
-    peak = Math.max(peak, bounded(history[i] ?? 0, 0, 1));
-  }
+  const sampleAt = (floatIndex: number) => {
+    if (len === 0) return 0;
+    const clamped = bounded(floatIndex, 0, len - 1);
+    const i0 = Math.floor(clamped);
+    const i1 = Math.min(len - 1, i0 + 1);
+    const frac = clamped - i0;
+    return bounded(history[i0] ?? 0, 0, 1) * (1 - frac) + bounded(history[i1] ?? 0, 0, 1) * frac;
+  };
 
+  const live = len > 0 ? bounded(history[len - 1] ?? 0, 0, 1) : 0;
+  const recentPeak = Math.max(live, sampleAt(len - 2), sampleAt(len - 3));
   const activePhase = reducedMotion || preparing ? 0 : phase;
   const primary: VoiceRibbonPoint[] = [];
   const secondary: VoiceRibbonPoint[] = [];
@@ -118,45 +123,50 @@ export function projectVoiceRibbon(
   for (let k = 0; k < pointCount; k++) {
     const u = k / (pointCount - 1);
     const x = padX + u * usableW;
-    const f = Math.max(0, len - windowSize) + u * Math.max(0, Math.min(len, windowSize) - 1);
-    const i0 = Math.min(Math.max(0, len - 1), Math.floor(f));
-    const i1 = Math.min(Math.max(0, len - 1), i0 + 1);
-    const frac = f - i0;
-    const localE =
-      len > 0
-        ? bounded(history[i0] ?? 0, 0, 1) * (1 - frac) + bounded(history[i1] ?? 0, 0, 1) * frac
-        : 0;
-    const blendedE = localE * 0.72 + peak * 0.28;
-    const env = Math.pow(Math.sin(u * Math.PI), 1.2);
-    const scale = preparing
+    const distFromCenter = Math.abs(2 * u - 1);
+    const env = Math.pow(Math.sin(u * Math.PI), 1.25);
+
+    const primaryLocal = sampleAt(len - 1 - distFromCenter * spreadSamples);
+    const secondaryLocal = sampleAt(len - 1 - (1.4 + distFromCenter * spreadSamples));
+
+    const pEnergy = Math.pow(primaryLocal * 0.65 + live * 0.35, 1.05);
+    const sEnergy = Math.pow(secondaryLocal * 0.7 + recentPeak * 0.3, 1.05);
+
+    const primaryScale = preparing
       ? 0
       : processing
-        ? 0.36
+        ? 0.32
         : reducedMotion
-          ? 0.4 * peak
-          : peak > 0.005
-            ? 0.2 + 0.8 * blendedE
-            : 0;
+          ? 0.45 * live
+          : pEnergy < 0.03
+            ? 0
+            : pEnergy;
 
-    const pOffset = preparing ? 0 : -0.2;
-    const sOffset = preparing ? 0 : 0.55;
-    const yPrimary =
-      midY + Math.sin(u * 2.4 * Math.PI + activePhase) * maxAmp * scale * env + pOffset;
+    const secondaryScale = preparing
+      ? 0
+      : processing
+        ? 0.28
+        : reducedMotion
+          ? 0.35 * live
+          : sEnergy < 0.03
+            ? 0
+            : sEnergy;
+
+    const yPrimary = midY + Math.sin(u * 2.6 * Math.PI + activePhase) * maxAmp * primaryScale * env;
     const ySecondary =
       midY +
-      Math.sin(u * 3.4 * Math.PI + activePhase * 1.35 + 1.5) * maxAmp * 1.06 * scale * env +
-      sOffset;
+      Math.sin(u * 3.8 * Math.PI - activePhase * 1.25 + 1.4) * maxAmp * 0.95 * secondaryScale * env;
 
     primary.push({ x, y: yPrimary });
     secondary.push({ x, y: ySecondary });
   }
 
-  const visibleEnergy = preparing ? 0 : processing ? 0.65 : peak;
+  const visibleEnergy = preparing ? 0 : processing ? 0.62 : recentPeak;
   return {
     primary,
     secondary,
-    primaryOpacity: 0.32 + 0.62 * visibleEnergy,
-    secondaryOpacity: preparing ? 0 : 0.16 + 0.52 * visibleEnergy,
+    primaryOpacity: 0.28 + 0.68 * visibleEnergy,
+    secondaryOpacity: preparing ? 0 : visibleEnergy < 0.03 ? 0 : 0.22 + 0.56 * visibleEnergy,
   };
 }
 

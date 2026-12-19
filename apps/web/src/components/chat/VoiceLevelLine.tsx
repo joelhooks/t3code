@@ -10,8 +10,6 @@ import { observeResize } from "~/lib/observeResize";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import { cn } from "~/lib/utils";
 
-const PHASE_STEP_PER_SAMPLE = 0.22;
-
 function strokeRibbon(
   context: CanvasRenderingContext2D,
   points: readonly VoiceRibbonPoint[],
@@ -101,7 +99,10 @@ export function VoiceLevelLine(props: {
 
     const onSample = () => {
       if (phase === "recording" && !reduced) {
-        wavePhase += PHASE_STEP_PER_SAMPLE;
+        const live = history[history.length - 1] ?? 0;
+        if (live > 0.03) {
+          wavePhase += 0.06 + live * 0.36;
+        }
       }
       draw();
     };

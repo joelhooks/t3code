@@ -20,7 +20,8 @@ export type VoiceWaveformProps = {
 
 const COMPACT_WIDTH = 38;
 const TWEEN_DURATION_MS = 85;
-const PHASE_STEP_PER_SAMPLE = 0.28;
+const MIN_PHASE_STEP = 0.08;
+const ENERGY_PHASE_STEP = 0.48;
 
 type RibbonFrame = {
   readonly history: readonly number[];
@@ -95,10 +96,13 @@ export function VoiceScope({
       const currentHistory = lerpHistory(state.fromHistory, state.toHistory, elapsed);
       const currentPhase = state.fromPhase + (state.toPhase - state.fromPhase) * elapsed;
 
+      const live = next[next.length - 1] ?? 0;
+      const phaseDelta = live > 0.03 ? MIN_PHASE_STEP + live * ENERGY_PHASE_STEP : 0;
+
       state.fromHistory = currentHistory;
       state.toHistory = next;
       state.fromPhase = currentPhase;
-      state.toPhase = currentPhase + PHASE_STEP_PER_SAMPLE;
+      state.toPhase = currentPhase + phaseDelta;
       state.startTime = now;
 
       if (state.rafId === null) {
