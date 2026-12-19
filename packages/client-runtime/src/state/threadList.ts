@@ -125,8 +125,8 @@ export function resolveThreadListSection(input: {
 }): ThreadListSection {
   if (input.snoozed) return "snoozed";
   if (input.settled) return "settled";
-  if (input.working) return "working";
   if (input.pinned) return "pinned";
+  if (input.working) return "working";
   return "active";
 }
 
@@ -239,7 +239,7 @@ export function partitionThreadList<T extends PartitionableThread>(
       snoozed: isSnoozed,
       settled: isSettled,
       pinned: isPinned,
-      working: !isSnoozed && !isSettled && workingShelfEnabled && checkWorking(thread),
+      working: !isSnoozed && !isSettled && !isPinned && workingShelfEnabled && checkWorking(thread),
     });
     pushToSection(section, thread, pinned, active, working, snoozed, settled);
   }
