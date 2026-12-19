@@ -53,6 +53,7 @@ import {
 import {
   AuthOrchestrationOperateScope,
   isProviderNativeSubagentThread,
+  isQuietMessage,
   type RunId,
   type ScopedThreadRef,
   type ThreadGuestMessage,
@@ -1590,7 +1591,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
   const userMessages = useMemo(
     () =>
       items.flatMap((row) =>
-        row.item.type === "user_message"
+        row.item.type === "user_message" && !isQuietMessage(row.item)
           ? [
               {
                 id: row.item.messageId,

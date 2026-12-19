@@ -1,3 +1,4 @@
+import { isQuietMessage } from "@t3tools/contracts";
 import type {
   OrchestrationV2ConversationMessage,
   OrchestrationV2ProjectedTurnItem,
@@ -333,6 +334,7 @@ function messageFromHistoryTurnItem(
       ...(item.context === undefined ? {} : { context: item.context }),
       ...(item.scheduledTaskId === undefined ? {} : { scheduledTaskId: item.scheduledTaskId }),
       ...(item.senderThreadId === undefined ? {} : { senderThreadId: item.senderThreadId }),
+      ...(item.delivery === undefined ? {} : { delivery: item.delivery }),
       ...(item.linkedSender === undefined ? {} : { linkedSender: item.linkedSender }),
       ...(item.idleCompaction === undefined ? {} : { idleCompaction: item.idleCompaction }),
       ...(item.workflowScript === undefined ? {} : { workflowScript: item.workflowScript }),
@@ -771,12 +773,13 @@ export function shouldShowLoadEarlierControl(history: ThreadHistoryMeta): boolea
   return history.hasMoreHistory || history.error !== null;
 }
 
-// Steers join a running turn; every other user message opens one. The timeline shows every
+// Steers and quiet notes do not open turns. The timeline shows every
 // notification as a response boundary, whether it opened its run or arrived mid-run.
 function startsTurn(item: OrchestrationV2TurnItem): boolean {
   return (
     item.type === "notification" ||
     (item.type === "user_message" &&
+      !isQuietMessage(item) &&
       item.inputIntent !== "steer" &&
       item.inputIntent !== "promoted_queued_to_steer")
   );
@@ -817,7 +820,9 @@ export function nextEarlierHistoryContinuationBudget(
   const wantsMore =
     page.hasEarlierUserMessage === true ||
     !page.items.some(
-      ({ item }) => startsTurn(item) || (item.type === "user_message" && item.createdBy === "user"),
+      ({ item }) =>
+        startsTurn(item) ||
+        (item.type === "user_message" && item.createdBy === "user" && !isQuietMessage(item)),
     );
   if (!wantsMore) {
     return null;

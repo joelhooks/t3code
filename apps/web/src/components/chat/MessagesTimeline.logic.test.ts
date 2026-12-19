@@ -1577,6 +1577,18 @@ describe("v2 run and attempt history", () => {
       "live-activity-row",
     ]);
     expect(liveAnswerPreview([user, step, passed])).toBe("step");
+    const note = message("note", "user", 9);
+    if (note.kind !== "message") throw new Error("Expected a message");
+    const quiet = {
+      ...note,
+      message: { ...note.message, createdBy: "agent", delivery: { wake: "next" } },
+    } as const;
+    expect(liveAnswerPreview([user, step, passed, quiet])).toBe("step");
+    expect(rows([user, step, passed, quiet, final], "zen", ended)).toEqual([
+      "user",
+      "note",
+      "final",
+    ]);
     expect(rows(turn, "zen", ended)).toEqual(["user", "final"]);
     const followUp = message("follow-up", "user", 30);
     expect(rows([...turn, followUp], "zen", ended)).toEqual([

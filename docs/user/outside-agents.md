@@ -57,4 +57,19 @@ t3 thread list
 - Pass `--worktree <base-branch>`, `--title` / `--generate-title`, `--provider <id> --model <slug>`, `--option id=value` (e.g. `reasoningEffort=high` for Codex, `effort=high` for Claude), or `-` to read the prompt from stdin.
 - `--wait` prints the reply and exits `1` on failure/stop or `2` when waiting for user input. Add `--json` for structured output including the thread ID.
 - `t3 thread configure` prints a thread's provider and model. With `--provider` and `--model` (and `--option`), it saves them right away, as the `t3_thread_configure` tool does. A running turn keeps its model, and the next turn uses the new one. A running turn blocks a provider change.
-- `t3 thread list` shows a thread that asked a question as `needs input`. `t3 thread send` answers that question instead of queuing a new turn.
+- `t3 thread list` shows a thread that asked a question as `needs input`. A plain `t3 thread send` answers that question. Adding a sender label, reply reference, or CC sends a separate message.
+
+### Leave a note or message several threads
+
+```sh
+t3 thread send "$id" "Use the staging database" --quiet
+t3 thread send "$id" "Build passed" --wake never --sender-label CI
+t3 thread send "$id" "Check the fix" --cc "$reviewer" --reply-to "$message"
+t3 thread broadcast --to "$id" --to "$reviewer" "The staging database is ready"
+```
+
+`--quiet` means `--wake next`. The agent gets the note as context on its next turn. Use `--wake never` to keep it in history only. Both leave pending questions untouched, even if the message matches an answer. Neither accepts `--wait` or `--output-schema`.
+
+Repeat `--cc` for history-only copies. T3 sends them only after the primary message succeeds. A broadcast takes 1–32 distinct threads in one environment and defaults to `--wake next`. Add `--wake now` to start or steer work immediately, or `--environment <id>` to reach a linked environment. Check each result with `--json`. A failed recipient leaves other deliveries intact.
+
+The MCP tools `t3_thread_send` and `t3_thread_broadcast` accept the same wake values and an optional `sender` with a `label`. Pass `cc` or `recipients` as a list of objects with a `threadId` each.

@@ -168,6 +168,55 @@ export const OrchestrationV2LinkedSender = Schema.Struct({
 });
 export type OrchestrationV2LinkedSender = typeof OrchestrationV2LinkedSender.Type;
 
+export const OrchestrationV2MessageWake = Schema.Literals(["now", "next", "never"]);
+export type OrchestrationV2MessageWake = typeof OrchestrationV2MessageWake.Type;
+
+const messageLabel = Schema.String.check(Schema.isPattern(/^[^\p{Cc}\p{Zl}\p{Zp}]+$/u))
+  .pipe(Schema.decodeTo(TrimmedNonEmptyString))
+  .check(Schema.isMaxLength(120));
+export const OrchestrationV2MessageSender = Schema.Struct({ label: messageLabel });
+export type OrchestrationV2MessageSender = typeof OrchestrationV2MessageSender.Type;
+
+export const OrchestrationV2MessageRecipient = Schema.Struct({
+  threadId: ThreadId,
+  environmentId: Schema.optional(EnvironmentId),
+  label: Schema.optional(messageLabel),
+});
+export type OrchestrationV2MessageRecipient = typeof OrchestrationV2MessageRecipient.Type;
+
+export const OrchestrationV2MessageDelivery = Schema.Struct({
+  wake: OrchestrationV2MessageWake,
+  sender: Schema.optional(OrchestrationV2MessageSender),
+  recipients: Schema.optional(Schema.Array(OrchestrationV2MessageRecipient)),
+  cc: Schema.optional(Schema.Array(OrchestrationV2MessageRecipient)),
+  replyToMessageId: Schema.optional(MessageId),
+});
+export type OrchestrationV2MessageDelivery = typeof OrchestrationV2MessageDelivery.Type;
+
+export function isQuietMessageDelivery(delivery: OrchestrationV2MessageDelivery | undefined) {
+  return delivery?.wake === "next" || delivery?.wake === "never";
+}
+
+export function isQuietMessage(
+  message: OrchestrationV2ConversationMessage | OrchestrationV2TurnItem,
+) {
+  return "role" in message || message.type === "user_message"
+    ? isQuietMessageDelivery(message.delivery)
+    : false;
+}
+
+export function isMessageCopyForThread(
+  delivery: OrchestrationV2MessageDelivery | undefined,
+  target: OrchestrationV2MessageRecipient,
+) {
+  return (
+    delivery?.cc?.some(
+      (recipient) =>
+        recipient.threadId === target.threadId && recipient.environmentId === target.environmentId,
+    ) ?? false
+  );
+}
+
 /**
  * The workflow run a thread is an agent step of, with the step's name. `environmentId` is where
  * the run lives, which is another environment for a step that runs through a link.
@@ -736,6 +785,7 @@ export const RUN_STOPPED_BY_PROVIDER_REASON = "Stopped by the provider";
 
 interface CompactionMessageFields {
   readonly role: string;
+  readonly delivery?: OrchestrationV2MessageDelivery | "async" | undefined;
   readonly text: string;
   readonly attachments?: ReadonlyArray<unknown> | undefined;
   readonly createdBy?: OrchestrationV2Actor | undefined;
@@ -747,6 +797,7 @@ interface CompactionMessageFields {
 export function isCompactionCommandMessage(message: CompactionMessageFields): boolean {
   return (
     message.role === "user" &&
+    !(typeof message.delivery === "object" && isQuietMessageDelivery(message.delivery)) &&
     message.text.trim().toLowerCase() === IDLE_COMPACTION_TEXT &&
     (message.attachments?.length ?? 0) === 0
   );
@@ -766,6 +817,7 @@ export function withMessageSenderNote(
     readonly scheduledTaskId?: ScheduledTaskId | undefined;
     readonly senderThreadId?: ThreadId | undefined;
     readonly linkedSender?: OrchestrationV2LinkedSender | undefined;
+    readonly delivery?: OrchestrationV2MessageDelivery | undefined;
   },
   text: string,
 ): string {
@@ -781,7 +833,16 @@ export function withMessageSenderNote(
             ? "[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]"
             : undefined;
   if (note === undefined || LEADING_COMMAND.test(text)) return text;
-  return text === "" ? note : `${note}\n\n${text}`;
+  const delivery = agent ? message.delivery : undefined;
+  const attribution = [
+    note,
+    delivery?.sender && "Sender label: " + JSON.stringify(delivery.sender.label),
+    delivery?.recipients?.length && "To: " + JSON.stringify(delivery.recipients),
+    delivery?.cc?.length && "CC: " + JSON.stringify(delivery.cc),
+  ]
+    .filter(Boolean)
+    .join("\n");
+  return text === "" ? attribution : attribution + "\n\n" + text;
 }
 
 export type OrchestrationV2GoalCommand =
@@ -1009,6 +1070,7 @@ export function orchestrationV2RunWorkStartedAt(
 
 export const OrchestrationV2RunAttempt = Schema.Struct({
   id: RunAttemptId,
+  contextMessageIds: Schema.optional(Schema.Array(MessageId)),
   // Provider-thread rows can be reused after recovery; retain the native input destination.
   nativeThreadId: Schema.optional(Schema.String),
   runId: RunId,
@@ -1722,6 +1784,7 @@ export const OrchestrationV2ConversationMessage = Schema.Struct({
   followsThreadSelection: Schema.optional(Schema.Literal(true)),
   senderThreadId: Schema.optional(ThreadId),
   linkedSender: Schema.optional(OrchestrationV2LinkedSender),
+  delivery: Schema.optional(OrchestrationV2MessageDelivery),
   idleCompaction: Schema.optional(OrchestrationV2IdleCompaction),
   /**
    * The message is the script a provider-native workflow run executes, not prose. Clients show
@@ -2205,6 +2268,7 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       scheduledTaskId: Schema.optional(ScheduledTaskId),
       senderThreadId: Schema.optional(ThreadId),
       linkedSender: Schema.optional(OrchestrationV2LinkedSender),
+      delivery: Schema.optional(OrchestrationV2MessageDelivery),
       idleCompaction: Schema.optional(OrchestrationV2IdleCompaction),
       workflowScript: OrchestrationV2ConversationMessage.fields.workflowScript,
       freshContext: OrchestrationV2Run.fields.freshContext,
@@ -3877,6 +3941,13 @@ export const OrchestrationV2Command = Schema.Union([
     scheduledTaskId: Schema.optional(ScheduledTaskId),
     senderThreadId: Schema.optional(ThreadId),
     linkedSender: Schema.optional(OrchestrationV2LinkedSender),
+    delivery: Schema.optional(
+      OrchestrationV2MessageDelivery.check(
+        Schema.makeFilter(
+          ({ wake }) => wake === "now" || "Quiet messages cannot start or steer a run.",
+        ),
+      ),
+    ),
     idleCompaction: Schema.optional(OrchestrationV2IdleCompaction),
     /** Start a new provider session without the thread's earlier context. Never steers. */
     freshContext: Schema.optional(Schema.Boolean),
@@ -4115,6 +4186,19 @@ export type OrchestrationV2Command = typeof OrchestrationV2Command.Type;
 
 // Excluded from dispatchCommand so only the server can send these.
 const OrchestrationV2InternalCommand = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("message.record"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    messageId: MessageId,
+    text: Schema.String,
+    senderThreadId: Schema.optional(ThreadId),
+    linkedSender: Schema.optional(OrchestrationV2LinkedSender),
+    delivery: Schema.Struct({
+      ...OrchestrationV2MessageDelivery.fields,
+      wake: Schema.Literals(["next", "never"]),
+    }),
+  }),
   // The server issues this after checking the value against the run's declared schema.
   Schema.Struct({
     type: Schema.Literal("run.output.submit"),

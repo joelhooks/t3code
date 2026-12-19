@@ -8795,9 +8795,13 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         const lookups = statements.filter((statement) =>
           statement.includes("FROM orchestration_v2_projection_turn_items"),
         );
-        assert.lengthOf(lookups, 1);
+        assert.lengthOf(lookups, 2);
+        const runItems = lookups.filter(
+          (query) => !query.includes("orchestration_v2_quiet_context_idx"),
+        );
+        assert.lengthOf(runItems, 1);
         const plan = (yield* sql.unsafe<{ readonly detail: string }>(
-          `EXPLAIN QUERY PLAN ${lookups[0]}`,
+          `EXPLAIN QUERY PLAN ${runItems[0]}`,
           [readThreadId, readRunId],
         )).map((row) => row.detail);
         return { ids: context.turnItems.map((item) => item.id), plan };

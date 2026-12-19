@@ -1,3 +1,4 @@
+import { isUserPromptMessage } from "@t3tools/client-runtime/user-message";
 import type { ThreadId, WorktreeSetupSnapshot } from "@t3tools/contracts";
 import {
   holdWorktreeSetupSnapshot,
@@ -49,7 +50,7 @@ export function resolveWorktreeSetupAnchorIndex(
   handedOffSnapshot: WorktreeSetupSnapshot | null,
 ): number {
   const userEntries = feed.flatMap((entry, index) =>
-    entry.type === "message" && entry.message.role === "user"
+    entry.type === "message" && isUserPromptMessage(entry.message)
       ? [{ index, sentAt: entry.message.createdAt }]
       : [],
   );

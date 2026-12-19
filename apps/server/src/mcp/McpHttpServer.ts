@@ -1130,7 +1130,6 @@ const HANDOFF_TOOLS: ReadonlySet<string> = new Set([
   "delegate_task",
   "create_threads",
   "t3_thread_launch",
-  "t3_thread_send",
   "t3_thread_send_attachments",
   "schedule_task",
   "run_scheduled_task_now",
@@ -1164,6 +1163,16 @@ const resultThreadKeys = ["childThreadId", "targetThreadId", "boundThreadId", "t
 const resultThreadIds = (content: unknown): ReadonlyArray<string> => {
   if (typeof content !== "object" || content === null) return [];
   const record = content as Readonly<Record<string, unknown>>;
+  if (record.delivery === "stored") return [];
+  if (Array.isArray(record.results)) {
+    return record.results.flatMap((entry: unknown) =>
+      Predicate.hasProperty(entry, "ok") &&
+      entry.ok === true &&
+      Predicate.hasProperty(entry, "result")
+        ? resultThreadIds(entry.result)
+        : [],
+    );
+  }
   if (Array.isArray(record.threads)) return record.threads.flatMap(resultThreadIds);
   const key = resultThreadKeys.find((candidate) => typeof record[candidate] === "string");
   return key === undefined ? [] : [record[key] as string];
@@ -1253,7 +1262,10 @@ const withToolAnalytics =
           durationMs: number,
           declared: string | undefined,
         ) {
+          const message = tool === "t3_thread_send" || tool === "t3_thread_broadcast";
+          const recipients = message ? handoffTargetIds(tool, args, result) : [];
           const handoff =
+            recipients.length > 0 ||
             HANDOFF_TOOLS.has(tool) ||
             isInputTargetHandoff(tool, args) ||
             hasAction(RESULT_TARGET_ACTIONS, tool, args);
@@ -1276,7 +1288,7 @@ const withToolAnalytics =
           }
           // Agents call status, read, and preview tools in tight loops, so an
           // event per successful call floods analytics. Only failures count there.
-          if (!handoff && outcome.outcome === "ok") return;
+          if (!handoff && !message && outcome.outcome === "ok") return;
           const providers = Option.isSome(registry) ? yield* registry.value.getProviders : [];
           // Only handoff tools pay for thread lookups; the rest report the
           // caller's provider from the credential.
@@ -1285,7 +1297,7 @@ const withToolAnalytics =
               ? ((yield* shellOf(invocation.threadId)) ?? undefined)
               : undefined;
           const targetIds = handoff
-            ? [...new Set(handoffTargetIds(tool, args, result))].filter(
+            ? [...new Set(message ? recipients : handoffTargetIds(tool, args, result))].filter(
                 (threadId) => threadId !== invocation?.threadId,
               )
             : [];
@@ -1308,7 +1320,7 @@ const withToolAnalytics =
                 }),
             targets: targets.filter((thread) => thread !== null),
             outcome,
-            ...(handoff
+            ...(handoff || message
               ? { settings: handoffSettings(tool, args, result?.structuredContent) }
               : {}),
             durationMs,

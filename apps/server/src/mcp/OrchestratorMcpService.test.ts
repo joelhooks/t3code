@@ -5174,6 +5174,7 @@ describe("OrchestratorMcpService thread stop", () => {
             clientRequestId: "queue-follow-up",
           });
           yield* worker.drain();
+          assert.ok(sent.delivery === "queued");
           assert.equal(sent.status, "queued");
           const cancelled = yield* service.cancelTask(owner, {
             taskId: task.id,

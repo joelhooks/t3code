@@ -506,6 +506,8 @@
     " en el host del servidor o guarda un token aquí."
   ],
   "98ab3de98919a4ea": ["No se pudo verificar ", ["provider"], ". ", ["detail"]],
+  "f8e83fcbd6bb6332": "Se envió un mensaje silencioso",
+  "06fb61789392ff2a": "Se envió una nota informativa",
   "449bdf8b5897d197": [
     [
       "count",
@@ -1948,6 +1950,16 @@
       }
     ]
   ],
+  "68dee4ab695177b3": "Se intentó difundir en hilos de T3",
+  "96ab11b4b3535dde": "Difundir en hilos de T3",
+  "3bbddee9c07e99bd": ["Difusión · Entregas: ", ["sent"], ", errores: ", ["failed"]],
+  "d68c115b020a4730": [
+    [
+      "sent",
+      "plural",
+      { "one": ["Se envió a ", ["sent"], " hilo"], "other": ["Se envió a ", ["sent"], " hilos"] }
+    ]
+  ],
   "a1c16be2b0604f00": [
     [
       "threads",
@@ -2679,6 +2691,13 @@
   "01072a167f10eb08": "Compactando…",
   "cd7b04b6cf312a8e": "Compactado automáticamente antes de que caducara la caché",
   "29996e99c60908c9": "Contexto compactado antes de enviar",
+  "5710919d07c79dff": "Silencioso",
+  "a5b49898f1e87a1b": "Info",
+  "be41f337a0ed0ec8": "CC",
+  "d3deeb96fc429723": ["Para: ", ["recipients"]],
+  "8944e71ad644fa3b": ["CC: ", ["recipients"]],
+  "adf8610dba203b7d": ["En respuesta a «", ["preview"], "»"],
+  "4285c4d4e0f492f7": "En respuesta a un mensaje",
   "b4dc01021faf4127": "Vincula este entorno a T3 Connect para tener una URL pública.",
   "c197c95f5ed66584": "Solo este equipo puede llamar a esta dirección. Vincula T3 Connect para tener una URL pública.",
   "656bc2938fa43ab7": "Funciona donde se pueda acceder a la dirección de este entorno, por ejemplo a través de Tailscale o de tu propio proxy. Vincula T3 Connect para tener una URL pública.",
@@ -4541,6 +4560,20 @@
         "inProgress": "Leyendo un hilo de T3",
         "other": "Leyendo un hilo de T3",
         "stopped": "Se dejó de leer un hilo de T3"
+      }
+    ]
+  ],
+  "d45c5eb1135639e4": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Se difundió en hilos de T3",
+        "declined": "Se rechazó la difusión en hilos de T3",
+        "failed": "Falló la difusión en hilos de T3",
+        "inProgress": "Difundiendo en hilos de T3",
+        "other": "Difundiendo en hilos de T3",
+        "stopped": "Se detuvo la difusión en hilos de T3"
       }
     ]
   ],

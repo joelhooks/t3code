@@ -188,6 +188,23 @@ describe("Spec: Provider Runtime Recovery", () => {
     },
   );
 
+  it.effect.each([true, false])("recovers a context receipt with promptDropped = %s", (dropped) => {
+    const t = Thread.ref("recover-note");
+    return story(
+      Story.when(Thread.create(t)),
+      Story.when(Thread.record(t, "RECOVERY_NOTE", "next")),
+      Story.when(Thread.send(t, "initial")),
+      Story.turnStarts(t, /RECOVERY_NOTE[\s\S]*initial$/),
+      Story.emit(Provider.turnInterrupted(t, dropped ? { promptDropped: true } : {})),
+      Story.reconcile("startup"),
+      Story.when(Thread.send(t, "subsequent")),
+      Story.turnStarts(
+        t,
+        dropped ? /RECOVERY_NOTE[\s\S]*subsequent$/ : /^(?![\s\S]*RECOVERY_NOTE)[\s\S]*subsequent$/,
+      ),
+    );
+  });
+
   it.effect("preserves async message-backed questions across startup and shutdown recovery", () => {
     const t1 = Thread.ref("recovery-async-question");
     return story(

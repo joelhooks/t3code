@@ -76,6 +76,12 @@ export function t3ToolOutcomeLabel(
   call: T3ToolSummaryCall,
   resolve: M = mSource,
 ): string | undefined {
+  if (action === "thread-broadcast") return summarizeT3ToolCalls(action, [call], resolve).label;
+  if (action === "thread-send") {
+    const output = readResult(call.output).data;
+    if (output?.wake === "next") return resolve(msg("Sent a quiet message"));
+    if (output?.wake === "never") return resolve(msg("Sent an FYI"));
+  }
   if (
     action !== "create-pr" &&
     action !== "merge-pr" &&
@@ -1940,6 +1946,40 @@ export function summarizeT3ToolCalls(
               )}`,
             );
       }
+      break;
+    }
+    case "thread-broadcast": {
+      let sent = 0;
+      let failed = 0;
+      let missing = false;
+      for (const call of completed) {
+        const recipients = call.output?.results;
+        if (!Array.isArray(recipients)) {
+          missing = true;
+          continue;
+        }
+        for (const recipient of recipients) {
+          const ok = asRecord(recipient)?.ok;
+          if (ok === true) sent++;
+          else if (ok === false) failed++;
+          else missing = true;
+        }
+      }
+      failedCount += failed;
+      if (!done) label = resolve(msg("Tried to broadcast to T3 threads"));
+      else if (missing) label = resolve(msg("Broadcast to T3 threads"));
+      else if (failed > 0)
+        label = resolve(msg`Broadcast · ${{ sent }} delivered, ${{ failed }} failed`);
+      else
+        label = resolve(
+          msg`${plural(
+            { sent },
+            {
+              one: part`Broadcast to ${{ sent }} thread`,
+              other: part`Broadcast to ${{ sent }} threads`,
+            },
+          )}`,
+        );
       break;
     }
     case "thread-send": {

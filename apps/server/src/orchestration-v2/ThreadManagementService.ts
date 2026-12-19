@@ -115,7 +115,15 @@ export function withCreationProvenance(
       } = command;
       return { ...rest, ...provenance };
     }
-    case "message.dispatch":
+    case "message.dispatch": {
+      const {
+        delivery: _delivery,
+        senderThreadId: _sender,
+        linkedSender: _linked,
+        ...rest
+      } = command;
+      return { ...rest, ...provenance };
+    }
     case "runtime-request.respond":
     case "thread.fork":
     case "thread.merge_back":
@@ -176,6 +184,7 @@ export interface ThreadManagementSendInput {
   readonly scheduledTaskId?: ScheduledTaskId;
   readonly senderThreadId?: ThreadId;
   readonly linkedSender?: OrchestrationV2LinkedSender;
+  readonly delivery?: OrchestrationV2ConversationMessage["delivery"];
   readonly text: string;
   readonly attachments: ReadonlyArray<ChatAttachment>;
   readonly modelSelection?: ModelSelection;
@@ -442,7 +451,7 @@ export const ThreadManagementError = Schema.Union([
 ]);
 export type ThreadManagementError = typeof ThreadManagementError.Type;
 
-type ThreadManagementFailure = ThreadManagementError | Orchestrator.OrchestratorV2Error;
+export type ThreadManagementFailure = ThreadManagementError | Orchestrator.OrchestratorV2Error;
 
 export interface ThreadManagementServiceShape {
   readonly searchThreadStream: (
@@ -534,6 +543,11 @@ export interface ThreadManagementServiceShape {
     readonly includeSubagents: boolean;
     readonly liveCandidatesOnly?: boolean;
   }) => Effect.Effect<ReadonlyArray<ActiveThreadListEntry>, ThreadManagementError>;
+  readonly recordThreadMessage: (
+    input: Omit<Extract<OrchestrationV2ServerCommand, { type: "message.record" }>, "type"> & {
+      readonly projectId: ProjectId;
+    },
+  ) => Effect.Effect<Orchestrator.OrchestratorV2DispatchResult, ThreadManagementFailure>;
   readonly sendToThread: (
     input: ThreadManagementSendInput,
   ) => Effect.Effect<ThreadManagementSendResult, ThreadManagementFailure>;
@@ -974,6 +988,17 @@ const make = Effect.gen(function* () {
       ),
     );
 
+  const recordThreadMessage: ThreadManagementServiceShape["recordThreadMessage"] = Effect.fn(
+    "ThreadManagementService.recordThreadMessage",
+  )(function* (input) {
+    const { thread } = yield* getProjectThreadRecords(input, []);
+    if (thread.archivedAt !== null) {
+      return yield* new ThreadManagementThreadArchivedError({ threadId: input.threadId });
+    }
+    const { projectId: _projectId, ...message } = input;
+    return yield* dispatch({ type: "message.record", ...message });
+  });
+
   const sendToThread: ThreadManagementServiceShape["sendToThread"] = Effect.fn(
     "ThreadManagementService.sendToThread",
   )(function* (input) {
@@ -1066,6 +1091,7 @@ const make = Effect.gen(function* () {
       ...(input.scheduledTaskId === undefined ? {} : { scheduledTaskId: input.scheduledTaskId }),
       ...(input.senderThreadId === undefined ? {} : { senderThreadId: input.senderThreadId }),
       ...(input.linkedSender === undefined ? {} : { linkedSender: input.linkedSender }),
+      ...(input.delivery === undefined ? {} : { delivery: input.delivery }),
       text: input.text,
       attachments: input.attachments,
       ...(input.modelSelection === undefined ? {} : { modelSelection: input.modelSelection }),
@@ -2396,6 +2422,7 @@ const make = Effect.gen(function* () {
     getThreadTitles: orchestrator.getThreadTitles,
     getThreadLinkMetadata: orchestrator.getThreadLinkMetadata,
     listProjectThreads,
+    recordThreadMessage,
     sendToThread,
     steerQueuedRun,
     submitRunOutput,

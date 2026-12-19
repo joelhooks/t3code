@@ -26,6 +26,7 @@ import { MarkdownFindContext } from "./markdownFindContext";
 import { ChatCanvasTimelineContext } from "./ChatCanvasContext";
 import { WorkLogBlock, WorkLogRow } from "./WorkLog";
 import { TimelinePendingApprovalRow } from "./TimelinePendingApprovalRow";
+import { isUserPromptMessage } from "@t3tools/client-runtime/user-message";
 import type { WorktreeSetupSnapshot } from "@t3tools/contracts";
 import { deriveTimelineMinimapItems } from "./timelineMinimapItems";
 import {
@@ -1045,7 +1046,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const anchoredEndSpaceConfig = resolveChatListAnchoredEndSpace(
     rows,
     anchorMessageId,
-    (row) => (row.kind === "message" && row.message.role === "user" ? row.message.id : null),
+    (row) => (row.kind === "message" && isUserPromptMessage(row.message) ? row.message.id : null),
     { anchorOffset: CHAT_TIMELINE_ANCHOR_OFFSET },
   );
   const anchoredEndSpace = anchoredEndSpaceConfig

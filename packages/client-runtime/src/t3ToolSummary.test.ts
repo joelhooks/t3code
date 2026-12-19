@@ -7,6 +7,21 @@ function completed(input: unknown, output?: unknown): T3ToolSummaryCall {
 }
 
 describe("summarizeT3ToolCalls", () => {
+  it("counts recipients across broadcasts and reports partial failures", () => {
+    const sent = completed({}, { structuredContent: { results: [{ ok: true }, { ok: true }] } });
+    const partial = completed({}, [
+      { type: "text", text: JSON.stringify({ results: [{ ok: true }, { ok: false }] }) },
+    ]);
+    expect(summarizeT3ToolCalls("thread-broadcast", [sent])).toEqual({
+      label: "Broadcast to 2 threads",
+      failedCount: 0,
+    });
+    expect(summarizeT3ToolCalls("thread-broadcast", [sent, partial])).toEqual({
+      label: "Broadcast · 3 delivered, 1 failed",
+      failedCount: 1,
+    });
+  });
+
   it("excludes failed and unfinished sends even if the provider reports completed", () => {
     const calls: T3ToolSummaryCall[] = [
       completed({ threadId: "success" }, { messageId: "ok", threadId: "success" }),

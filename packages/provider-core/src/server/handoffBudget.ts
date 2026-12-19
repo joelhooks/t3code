@@ -8,7 +8,11 @@ import type {
   OrchestrationV2ProviderThread,
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
-import { isCompactionCommandMessage, withMessageSenderNote } from "@t3tools/contracts";
+import {
+  isQuietMessage,
+  isCompactionCommandMessage,
+  withMessageSenderNote,
+} from "@t3tools/contracts";
 
 import * as Config from "effect/Config";
 
@@ -160,6 +164,7 @@ export function historicalMessage(
   let text: string;
   switch (item.type) {
     case "user_message":
+      if (isQuietMessage(item)) return null;
       text = withMessageSenderNote(item, item.text);
       break;
     case "assistant_message":

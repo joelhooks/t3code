@@ -1,4 +1,5 @@
 import {
+  isQuietMessage,
   type OrchestrationV2AppThread,
   OrchestrationV2ContextHandoff,
   type OrchestrationV2TurnItem,
@@ -229,6 +230,7 @@ export const readForkHistoryItems = Effect.fn(
 });
 
 function summarizeDeltaItem(item: OrchestrationV2TurnItem): string | null {
+  if (isQuietMessage(item)) return null;
   switch (item.type) {
     case "user_message":
       return `- User: ${compactText(item.text)}`;
@@ -367,6 +369,7 @@ export const isSideChatContextHandoff = (handoff: OrchestrationV2ContextHandoff)
 
 function makeLegacyImportSummary(items: ReadonlyArray<OrchestrationV2TurnItem>): string {
   const sections = items.flatMap((item) => {
+    if (isQuietMessage(item)) return [];
     switch (item.type) {
       case "user_message":
         return [{ label: "User", body: item.text }];

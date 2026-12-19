@@ -181,6 +181,16 @@ export function handoffSettings(tool: string, args: unknown, result: unknown): F
                 "existing_worktree",
               ]) ?? "root"),
       });
+    case "t3_thread_broadcast": {
+      const results: ReadonlyArray<unknown> = Array.isArray(output.results)
+        ? output.results.slice(0, 32)
+        : [];
+      return defined({
+        wake: oneOf(stringField(input, "wake"), ["now", "next", "never"]) ?? "next",
+        recipientCount: results.length,
+        deliveredCount: results.filter((entry) => asFields(entry).ok === true).length,
+      });
+    }
     case "t3_thread_send":
       return defined({
         delivery: oneOf(stringField(output, "delivery"), [
@@ -188,7 +198,12 @@ export function handoffSettings(tool: string, args: unknown, result: unknown): F
           "queued",
           "steered",
           "restarted",
+          "stored",
         ]),
+        wake: oneOf(stringField(output, "wake"), ["next", "never"]),
+        copyCount: Array.isArray(output.ccResults)
+          ? Math.min(32, output.ccResults.length)
+          : undefined,
       });
     case "t3_thread_send_attachments":
       return { delivery: "auto" };

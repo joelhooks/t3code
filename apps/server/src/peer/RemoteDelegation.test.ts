@@ -249,7 +249,8 @@ const boxToolkitLayer = (thread: BoxThread) => {
   const interrupts = new Set<string>();
   const shellOf = (threadId: ThreadId) =>
     Effect.gen(function* () {
-      if ((yield* Ref.get(thread.launched)) !== threadId) return null;
+      if ((yield* Ref.get(thread.launched)) !== threadId && threadId !== "thread:notes")
+        return null;
       const linkOrigin = yield* Ref.get(thread.linkOrigin);
       return {
         ...liveThreadShell(threadId, { runtimeMode: "full-access" }),
@@ -679,6 +680,10 @@ const boxToolkitLayer = (thread: BoxThread) => {
             recordStop(input.commandId, "delegated-tasks").pipe(
               Effect.andThen(real.stopDelegatedTasks(input)),
             ),
+          ),
+        recordThreadMessage: (input) =>
+          there(Effect.succeed({ sequence: 0, storedEvents: [] }), (real) =>
+            real.recordThreadMessage(input),
           ),
         sendToThread: (input) =>
           there(mocked.sendToThread(input), (real) => real.sendToThread(input)),
@@ -2084,14 +2089,41 @@ it.effect("stopping the parent stops follow-up work on a task there that has its
         result: "All green.",
       });
 
-      // The parent sends the thread there a follow-up, which starts a run there as a new task.
-      const sent = yield* a.call("t3_thread_send", {
-        environmentId: box.environmentId,
-        threadId: delegated.remoteChild.threadId,
+      const child = { threadId: delegated.remoteChild.threadId };
+      const note = { environmentId: box.environmentId, message: "For reference" };
+      const quiet = yield* a.call("t3_thread_send", {
+        ...note,
+        threadId: "thread:notes",
+        quiet: true,
+        cc: [child],
+      });
+      expect(quiet.structuredContent).toMatchObject({
+        delivery: "stored",
+        ccResults: [{ ok: true, result: { wake: "never" } }],
+      });
+      const batch = { ...note, recipients: [child, { threadId: "thread:missing" }] };
+      const passive = yield* a.call("t3_thread_broadcast", batch);
+      expect(passive.structuredContent).toMatchObject({
+        results: [{ ok: true, result: { wake: "next" } }, { ok: false }],
+      });
+      expect(yield* a.projections.getOpenRemoteDelegatedTasks).toEqual([]);
+      expect(yield* Ref.get(thread.sent)).toEqual([]);
+
+      // An immediate broadcast to the finished child creates a new task for its run.
+      const sent = yield* a.call("t3_thread_broadcast", {
+        ...batch,
+        wake: "now",
         message: "Now run the slow suite too.",
       });
       expect(sent.isError, JSON.stringify(sent.content)).toBe(false);
-      const followUpId = (sent.structuredContent as { taskId: NodeId }).taskId;
+      expect(sent.structuredContent).toMatchObject({
+        results: [
+          { ok: true, result: { delivery: "started", taskId: expect.any(String) } },
+          { ok: false },
+        ],
+      });
+      const followUpId = (sent.structuredContent as { results: [{ result: { taskId: NodeId } }] })
+        .results[0].result.taskId;
       expect(yield* Ref.get(thread.sent)).toEqual(["Now run the slow suite too."]);
       expect(yield* Ref.get(thread.interrupted)).toBe(0);
 

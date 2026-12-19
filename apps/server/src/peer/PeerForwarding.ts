@@ -276,6 +276,21 @@ const make = Effect.gen(function* () {
       args: unknown,
     ): Effect.Effect<Tool.Success<typeof tool>, OrchestratorMcpFailure> =>
       forward(scope, tool.name, tool.parametersSchema, tool.successSchema, environmentId, args);
+    // Older peers reject unknown arguments. Never retry a message without its delivery options.
+    if (tool.name === "t3_thread_send" || tool.name === "t3_thread_broadcast") {
+      return Effect.andThen(requireEnabled, forwardTool(params)).pipe(
+        Effect.mapError((error) =>
+          error.code === "invalid_request" &&
+          /Unknown (?:tool|arguments?)|Tool 't3_thread_broadcast' not found/i.test(error.message)
+            ? new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message:
+                  "The linked environment does not support this message or its delivery options. Update T3 Code there before retrying.",
+              })
+            : error,
+        ),
+      );
+    }
     const newest = newestPage(tool.name, params);
     const forwarded: Effect.Effect<
       Tool.Success<typeof tool>,

@@ -15,11 +15,18 @@ import {
 } from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
+  deliveryBadgeLabels,
+  messageDeliveryLines,
+  type MessageDeliveryPresentation,
   resolveUserMessagePresentation,
   splitUserMessageFileQuotes,
 } from "@t3tools/client-runtime/user-message";
 import { Link } from "@tanstack/react-router";
-import { useQuietThreadShellSelector } from "../../state/entities";
+import {
+  readThreadShell,
+  useQuietThreadShellSelector,
+  useTimelineVisibleTurnItems,
+} from "../../state/entities";
 import { useEnvironment, useEnvironmentMachines } from "../../state/environments";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { useEnvironmentQuery } from "../../state/query";
@@ -585,6 +592,7 @@ export function FoldedMessageHeader(props: {
   label: string;
   /** A generic label (not a thread title) never truncates, whatever its length in the UI language. */
   fitLabel?: boolean;
+  badge?: string | undefined;
   summary: string;
   expanded: boolean;
   onToggle: () => void;
@@ -607,6 +615,11 @@ export function FoldedMessageHeader(props: {
       >
         {props.label}
       </span>
+      {props.badge ? (
+        <span className="shrink-0 rounded-md bg-foreground/5 px-1.5 py-0.5 text-2xs font-medium text-muted-foreground">
+          {props.badge}
+        </span>
+      ) : null}
       {/* Mentioned macOS paths can be NFD; compose them like the chips in the body. */}
       <span className="min-w-0 flex-1 truncate">{props.summary.normalize("NFC")}</span>
       <ChevronDownIcon
@@ -635,6 +648,29 @@ function UserMessageProjectedStatus({ row }: { row: Extract<TimelineRow, { kind:
       </span>
     </div>
   );
+}
+
+function DeliveryDetails({ delivery }: { delivery: MessageDeliveryPresentation }) {
+  const ctx = use(TimelineRowCtx);
+  const m = useMessages();
+  const rows = useTimelineVisibleTurnItems(delivery.replyToMessageId ? ctx.threadRef : null);
+  const lines = messageDeliveryLines(
+    delivery,
+    m,
+    ctx.activeThreadEnvironmentId,
+    readThreadShell,
+    rows,
+  );
+  return lines.length ? (
+    <div
+      dir="auto"
+      className="mb-2 space-y-0.5 border-b border-border/60 pb-2 text-xs text-muted-foreground wrap-anywhere"
+    >
+      {lines.map((line) => (
+        <p key={line}>{line}</p>
+      ))}
+    </div>
+  ) : null;
 }
 
 function UserTimelineRow({
@@ -681,7 +717,8 @@ function UserTimelineRow({
   const unknownAttachments = (row.message.attachments ?? []).filter(
     (attachment) => !isImageAttachment(attachment) && !isFileAttachment(attachment),
   );
-  const userMessage = resolveUserMessagePresentation(row.message);
+  const userMessage = resolveUserMessagePresentation(row.message, ctx.threadRef);
+  const delivery = userMessage.delivery;
   const ownerAuthor =
     use(OwnerMessageAuthorContext) ?? gt({ context: "author of the user's own message" })`You`;
   const author = userMessage.attribution === "t3code" ? "T3 Code" : ownerAuthor;
@@ -689,8 +726,12 @@ function UserTimelineRow({
   const folded = userMessage.attribution === "agent";
   const [expanded, setExpanded] = useState(false);
   const revealFoldRef = findRevealRef(() => setExpanded(true));
-  const senderShellTitle = useQuietThreadShellSelector(folded ? senderRef : null, selectShellTitle);
-  const senderTitle = senderShellTitle || row.message.linkedSender?.title.trim();
+  const senderShellTitle = useQuietThreadShellSelector(
+    folded && !delivery?.senderLabel ? senderRef : null,
+    selectShellTitle,
+  );
+  const senderTitle =
+    delivery?.senderLabel || senderShellTitle || row.message.linkedSender?.title.trim();
   const senderLabel =
     senderTitle || gt({ context: "sender of a message from another agent" })`Agent`;
   // Only an environment this client is connected to can open the sender's thread there.
@@ -1188,7 +1229,9 @@ function UserTimelineRow({
           BUBBLE_CHIP_CLASS_NAME,
           userMessage.attribution === "guest"
             ? guestBubbleClassName(false)
-            : !mediaOnly && !fileCardsOnly && !audioOnly && "bg-message",
+            : delivery?.isQuiet
+              ? "border border-border/60 bg-muted/40 text-foreground"
+              : !mediaOnly && !fileCardsOnly && !audioOnly && "bg-message",
           !folded && !mediaOnly && !fileCardsOnly && !audioOnly && "p-3",
           folded && expanded && "w-full",
         )}
@@ -1208,6 +1251,7 @@ function UserTimelineRow({
           <FoldedMessageHeader
             icon={MessagesSquareIcon}
             label={senderLabel}
+            badge={delivery?.badge ? m(deliveryBadgeLabels[delivery.badge]) : undefined}
             fitLabel={!senderTitle}
             summary={foldSummary}
             expanded={expanded}
@@ -1226,6 +1270,7 @@ function UserTimelineRow({
                 folded && !ctx.findActive && "max-h-96 overflow-auto",
               )}
             >
+              {delivery && expanded ? <DeliveryDetails delivery={delivery} /> : null}
               {!mediaAboveText && mediaBlock}
               {userAudio.length > 0 ? (
                 <div className={cn("flex max-w-full flex-col gap-1", !audioOnly && "mb-2")}>

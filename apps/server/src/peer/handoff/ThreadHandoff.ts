@@ -2,6 +2,7 @@ import {
   CommandId,
   type EnvironmentId,
   isMovedThreadId,
+  isQuietMessage,
   linkOriginIsFenced,
   MessageId,
   ORCHESTRATION_V2_HANDOFF_BLOCKING_RUN_STATUSES,
@@ -516,6 +517,7 @@ const make = Effect.gen(function* () {
               for (const message of records.messages.toReversed()) {
                 if (messages.length + chunks.length === 2_000) break;
                 if (
+                  isQuietMessage(message) ||
                   message.streaming ||
                   message.notification !== undefined ||
                   message.delegatedCompletion !== undefined ||
@@ -1295,7 +1297,10 @@ const make = Effect.gen(function* () {
             : Option.getOrUndefined(DateTime.make(handoff.acceptedAt))) ??
           records.runs.at(-1)?.requestedAt;
         const writtenSince = records.messages.some(
-          (message) => asked !== undefined && DateTime.isGreaterThan(message.createdAt, asked),
+          (message) =>
+            !isQuietMessage(message) &&
+            asked !== undefined &&
+            DateTime.isGreaterThan(message.createdAt, asked),
         );
         if (writtenSince || records.runs.some((run) => run.status === "queued")) {
           yield* setHandoff(threadId, "pending", null, "cancel-by-user", handoff.handoffId);

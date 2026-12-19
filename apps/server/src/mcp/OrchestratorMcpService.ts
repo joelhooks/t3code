@@ -52,6 +52,11 @@ import {
   type OrchestratorMcpThreadReadResult,
   type OrchestratorMcpThreadRun,
   type OrchestratorMcpThreadSendInput,
+  normalizeThreadSendExecution,
+  validateThreadRecipients,
+  type OrchestrationV2MessageRecipient,
+  type OrchestratorMcpThreadBroadcastInput,
+  type OrchestratorMcpThreadBroadcastResult,
   type OrchestratorMcpThreadSendResult,
   type OrchestratorMcpThreadTimelineItem,
   type OrchestratorMcpThreadWaitInput,
@@ -144,6 +149,7 @@ import {
   requireThreadScope,
   threadLinkFor,
 } from "./McpInvocationContext.ts";
+import * as McpToolAccess from "./McpToolAccess.ts";
 import * as SpawnGroup from "./spawnGroup.ts";
 import * as Metrics from "../observability/Metrics.ts";
 import * as HistoryReads from "../diagnostics/HistoryReads.ts";
@@ -170,6 +176,8 @@ import { WITHHELD, withoutWebhookUrlToken } from "../scheduledTasks/webhookUrlTo
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
+
+type ThreadWriter = ReturnType<typeof McpToolAccess.threadWriter>;
 
 const DEFAULT_SECRET_REQUEST_TIMEOUT_MS = 10 * 60 * 1_000;
 const MAX_SECRET_REQUEST_TIMEOUT_MS = 60 * 60 * 1_000;
@@ -269,7 +277,13 @@ export interface OrchestratorMcpServiceShape {
   readonly sendToThread: (
     scope: McpInvocationScope,
     input: OrchestratorMcpThreadSendInput,
+    write?: ThreadWriter,
   ) => Effect.Effect<OrchestratorMcpThreadSendResult, OrchestratorMcpFailure>;
+  readonly broadcastToThreads: (
+    scope: McpInvocationScope,
+    input: OrchestratorMcpThreadBroadcastInput,
+    write?: ThreadWriter,
+  ) => Effect.Effect<OrchestratorMcpThreadBroadcastResult, OrchestratorMcpFailure>;
   readonly waitForThread: (
     scope: McpInvocationScope,
     input: OrchestratorMcpThreadWaitInput,
@@ -1479,6 +1493,8 @@ function timelineItem(input: {
       message === undefined ? null : idleCompactionOf(message) ? "system" : message.createdBy,
     creationSource: message?.creationSource ?? null,
     ...(message?.senderThreadId === undefined ? {} : { senderThreadId: message.senderThreadId }),
+    ...(message?.linkedSender === undefined ? {} : { linkedSender: message.linkedSender }),
+    ...(message?.delivery === undefined ? {} : { delivery: message.delivery }),
     type: input.row.item.type,
     ...(operation === undefined ? {} : { fileOperation: operation }),
     status: input.row.item.status,
@@ -1721,7 +1737,7 @@ const make = Effect.gen(function* () {
         ? Effect.succeed(parent.thread.projectId)
         : Effect.fail(failure("target_required", missingMessage));
 
-  const loadTargetThread = Effect.fn("OrchestratorMcpService.loadTargetThread")(function* (
+  const loadTargetShell = Effect.fn("OrchestratorMcpService.loadTargetShell")(function* (
     scope: McpInvocationScope,
     threadId: ThreadId,
   ) {
@@ -1736,6 +1752,14 @@ const make = Effect.gen(function* () {
         `Thread ${threadId} was not found.`,
       );
     }
+    return shell;
+  });
+
+  const loadTargetThread = Effect.fn("OrchestratorMcpService.loadTargetThread")(function* (
+    scope: McpInvocationScope,
+    threadId: ThreadId,
+  ) {
+    const shell = yield* loadTargetShell(scope, threadId);
     // Keeps legacy import and project validation; callers read only the thread row.
     return yield* threadManagement
       .getProjectThreadRecords({ projectId: shell.projectId, threadId }, [])
@@ -2760,6 +2784,138 @@ const make = Effect.gen(function* () {
     yield* requireScheduledTaskWithinLimits(task, limits);
     return task;
   });
+
+  const messageWriter = Effect.fn("OrchestratorMcpService.messageWriter")(function* (
+    scope: McpInvocationScope,
+    write: ThreadWriter | undefined,
+  ) {
+    yield* requireCapability(scope);
+    if (write !== undefined) return write;
+    // Direct service calls have no toolkit declaration to establish the caller.
+    const { parent, limits } = yield* loadCaller(scope, ["runs"]);
+    if (parent !== undefined) yield* assertLiveCaller(scope, parent);
+    if (scope.client?.access === "read-only")
+      return yield* failure("capability_denied", "This client has read-only access.");
+    return McpToolAccess.threadWriter({ scope, caller: parent?.thread, limits });
+  });
+
+  const deliverMessage = Effect.fn("OrchestratorMcpService.deliverMessage")(function* (
+    scope: McpInvocationScope,
+    write: ThreadWriter,
+    input: OrchestratorMcpThreadSendInput,
+    key: string,
+    operation: string,
+    address?:
+      | { recipients: OrchestrationV2MessageRecipient[] }
+      | { cc: OrchestrationV2MessageRecipient[] },
+  ) {
+    const execution = yield* normalizeThreadSendExecution(input);
+    const target = yield* loadTargetShell(scope, input.threadId);
+    return yield* write(
+      target,
+      Effect.gen(function* () {
+        yield* assertSendableThread(target, scope.thread?.threadId);
+        const messageId = stableOperationMessageId({
+          scope,
+          requestKey: key,
+          operation,
+        });
+        const targetMessage = {
+          projectId: target.projectId,
+          commandId: stableCommandId({
+            scope,
+            requestKey: key,
+            operation,
+          }),
+          threadId: input.threadId,
+          ...(scope.thread === undefined ? {} : { senderThreadId: scope.thread.threadId }),
+          // A linked environment's agent has no thread here; the link names it.
+          ...(scope.thread === undefined && scope.client?.senderThread !== undefined
+            ? { linkedSender: scope.client.senderThread }
+            : {}),
+          messageId,
+          text: input.message,
+        };
+        const attribution = {
+          ...address,
+          ...(input.sender === undefined ? {} : { sender: input.sender }),
+          ...(input.replyToMessageId === undefined
+            ? {}
+            : { replyToMessageId: input.replyToMessageId }),
+        };
+        const sendFailure = (error: ThreadManagementService.ThreadManagementFailure) =>
+          isThreadManagementError(error)
+            ? threadManagementFailure(error)
+            : error._tag === "OrchestratorSteerBlockedByQuestionError" ||
+                error._tag === "OrchestratorSubagentThreadReadOnlyError"
+              ? failure("thread_not_sendable", error.message)
+              : failure(
+                  "orchestration_error",
+                  `Unable to send to thread ${input.threadId}: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
+                );
+        if (execution.wake !== "now") {
+          yield* threadManagement
+            .recordThreadMessage({
+              ...targetMessage,
+              delivery: { ...attribution, wake: execution.wake },
+            })
+            .pipe(Effect.mapError(sendFailure));
+          return {
+            threadId: input.threadId,
+            link: threadLinkFor(scope, input.threadId, target.title),
+            messageId,
+            delivery: "stored" as const,
+            wake: execution.wake,
+          };
+        }
+        const result = yield* threadManagement
+          .sendToThread({
+            ...targetMessage,
+            ...(address === undefined &&
+            input.sender === undefined &&
+            input.replyToMessageId === undefined
+              ? {}
+              : { delivery: { ...attribution, wake: execution.wake } }),
+            attachments: [],
+            mode: execution.mode,
+            ...(execution.freshContext ? { freshContext: true } : {}),
+            ...(execution.outputSchema === undefined
+              ? {}
+              : { outputSchema: execution.outputSchema }),
+            createdBy: "agent",
+            creationSource: "mcp",
+          })
+          .pipe(Effect.mapError(sendFailure));
+        return {
+          threadId: input.threadId,
+          link: threadLinkFor(scope, input.threadId, target.title),
+          messageId,
+          runId: result.run.id,
+          ...(result.run.delegatedTaskId === undefined
+            ? {}
+            : { taskId: result.run.delegatedTaskId }),
+          status: result.run.status,
+          delivery: result.delivery,
+          ...(result.read === undefined ? {} : { read: result.read }),
+        } satisfies OrchestratorMcpThreadSendResult;
+      }),
+    );
+  });
+
+  const deliveryResult = <A>(
+    threadId: ThreadId,
+    delivery: Effect.Effect<A, OrchestratorMcpFailure>,
+  ) =>
+    delivery.pipe(
+      Effect.match({
+        onSuccess: (result) => ({ threadId, ok: true as const, result }),
+        onFailure: ({ code, message }) => ({
+          threadId,
+          ok: false as const,
+          error: { code, message },
+        }),
+      }),
+    );
 
   return OrchestratorMcpService.of({
     scheduleTask: Effect.fn("OrchestratorMcpService.scheduleTask")(function* (scope, input) {
@@ -4248,66 +4404,84 @@ const make = Effect.gen(function* () {
         ...(items.some((item) => item.textTruncated) ? { note: THREAD_READ_TRUNCATED_NOTE } : {}),
       } satisfies OrchestratorMcpThreadReadResult;
     }),
-    sendToThread: Effect.fn("OrchestratorMcpService.sendToThread")(function* (scope, input) {
-      const { parent, limits, target } = yield* loadScopedThread(scope, input.threadId, ["runs"]);
-      yield* assertLiveCallerForOtherThread(scope, parent, target);
-      yield* assertTargetWithinLimits(limits, target.thread, scope.client);
-      yield* assertSendableThread(target.thread, parent?.thread.id);
-
-      const mode = input.mode ?? "auto";
-      const key = yield* requestKey(input.clientRequestId);
-      const messageId = stableOperationMessageId({
-        scope,
-        requestKey: key,
-        operation: "thread-send",
-      });
-      const result = yield* threadManagement
-        .sendToThread({
-          projectId: target.thread.projectId,
-          commandId: stableCommandId({
-            scope,
-            requestKey: key,
-            operation: "thread-send",
-          }),
-          threadId: input.threadId,
-          ...(parent === undefined ? {} : { senderThreadId: parent.thread.id }),
-          // A linked environment's agent has no thread here; the link names it.
-          ...(parent === undefined && scope.client?.senderThread !== undefined
-            ? { linkedSender: scope.client.senderThread }
-            : {}),
-          messageId,
-          text: input.message,
-          attachments: [],
-          mode,
-          ...(input.freshContext ? { freshContext: true } : {}),
-          ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
-          createdBy: "agent",
-          creationSource: "mcp",
-        })
-        .pipe(
-          Effect.mapError((error) =>
-            isThreadManagementError(error)
-              ? threadManagementFailure(error)
-              : error._tag === "OrchestratorSteerBlockedByQuestionError" ||
-                  error._tag === "OrchestratorSubagentThreadReadOnlyError"
-                ? failure("thread_not_sendable", error.message)
-                : failure(
-                    "orchestration_error",
-                    `Unable to send to thread ${input.threadId}: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
-                  ),
-          ),
+    sendToThread: Effect.fn("OrchestratorMcpService.sendToThread")(
+      function* (scope, input, writer) {
+        const write = yield* messageWriter(scope, writer);
+        if (input.cc !== undefined)
+          yield* validateThreadRecipients(input.cc, scope.environmentId, input.threadId);
+        const key = yield* requestKey(input.clientRequestId);
+        const sent = yield* deliverMessage(
+          scope,
+          write,
+          input,
+          key,
+          "thread-send",
+          input.cc === undefined ? undefined : { recipients: [{ threadId: input.threadId }] },
         );
-      return {
-        threadId: input.threadId,
-        link: threadLinkFor(scope, input.threadId, target.thread.title),
-        messageId,
-        runId: result.run.id,
-        ...(result.run.delegatedTaskId === undefined ? {} : { taskId: result.run.delegatedTaskId }),
-        status: result.run.status,
-        delivery: result.delivery,
-        ...(result.read === undefined ? {} : { read: result.read }),
-      } satisfies OrchestratorMcpThreadSendResult;
-    }),
+        if (input.cc === undefined) return sent;
+        // Only the sender can see the address list. Each copy identifies itself.
+        const ccResults = yield* Effect.forEach(
+          input.cc,
+          (recipient) => {
+            const { threadId } = recipient;
+            return deliveryResult(
+              threadId,
+              deliverMessage(
+                scope,
+                write,
+                {
+                  threadId,
+                  message: input.message,
+                  sender: input.sender,
+                  wake: "never",
+                },
+                key,
+                `thread-cc:${scope.environmentId}:${threadId}`,
+                { cc: [recipient] },
+              ).pipe(
+                Effect.filterOrFail(
+                  (result) => result.delivery === "stored",
+                  () => failure("orchestration_error", "The copy was not stored."),
+                ),
+              ),
+            );
+          },
+          { concurrency: 4 },
+        );
+        return { ...sent, ccResults };
+      },
+    ),
+    broadcastToThreads: Effect.fn("OrchestratorMcpService.broadcastToThreads")(
+      function* (scope, input, writer) {
+        const write = yield* messageWriter(scope, writer);
+        yield* validateThreadRecipients(input.recipients, scope.environmentId);
+        const key = yield* requestKey(input.clientRequestId);
+        const results = yield* Effect.forEach(
+          input.recipients,
+          (recipient) => {
+            const { threadId } = recipient;
+            return deliveryResult(
+              threadId,
+              deliverMessage(
+                scope,
+                write,
+                {
+                  threadId,
+                  message: input.message,
+                  sender: input.sender,
+                  wake: input.wake ?? "next",
+                },
+                key,
+                `thread-broadcast:${scope.environmentId}:${threadId}`,
+                { recipients: [recipient] },
+              ),
+            );
+          },
+          { concurrency: 4 },
+        );
+        return { results };
+      },
+    ),
     waitForThread: Effect.fn("OrchestratorMcpService.waitForThread")(function* (scope, input) {
       const { parent, target } = yield* loadScopedThread(scope, input.threadId, []);
       // Older linked peers send 50 s wait slices and treat invalid_request as terminal.

@@ -5148,6 +5148,8 @@
     " na hoście serwera albo zapisz tutaj token."
   ],
   "98ab3de98919a4ea": ["Nie udało się zweryfikować ", ["provider"], ". ", ["detail"]],
+  "f8e83fcbd6bb6332": "Wysłano cichą wiadomość",
+  "06fb61789392ff2a": "Wysłano informację",
   "449bdf8b5897d197": [
     [
       "count",
@@ -6878,6 +6880,21 @@
       }
     ]
   ],
+  "68dee4ab695177b3": "Próbowano rozesłać do wątków T3",
+  "96ab11b4b3535dde": "Roześlij do wątków T3",
+  "3bbddee9c07e99bd": ["Rozsyłanie · Dostarczono: ", ["sent"], ", błędy: ", ["failed"]],
+  "d68c115b020a4730": [
+    [
+      "sent",
+      "plural",
+      {
+        "one": ["Wysłano do ", ["sent"], " wątku"],
+        "other": ["Wysłano do ", ["sent"], " wątków"],
+        "few": ["Wysłano do ", ["sent"], " wątków"],
+        "many": ["Wysłano do ", ["sent"], " wątków"]
+      }
+    ]
+  ],
   "a1c16be2b0604f00": [
     [
       "threads",
@@ -7914,6 +7931,13 @@
   "01072a167f10eb08": "Kompaktowanie…",
   "cd7b04b6cf312a8e": "Automatycznie skompaktowano przed wygaśnięciem cache",
   "29996e99c60908c9": "Skompaktowano kontekst przed wysłaniem",
+  "5710919d07c79dff": "Cicho",
+  "a5b49898f1e87a1b": "Info",
+  "be41f337a0ed0ec8": "DW",
+  "d3deeb96fc429723": ["Do: ", ["recipients"]],
+  "8944e71ad644fa3b": ["DW: ", ["recipients"]],
+  "adf8610dba203b7d": ["W odpowiedzi na „", ["preview"], "”"],
+  "4285c4d4e0f492f7": "W odpowiedzi na wiadomość",
   "b4dc01021faf4127": "Połącz to środowisko z T3 Connect, aby uzyskać publiczny URL.",
   "c197c95f5ed66584": "Tylko ten komputer może wywołać ten adres. Połącz T3 Connect, aby uzyskać publiczny URL.",
   "656bc2938fa43ab7": "Działa wszędzie tam, gdzie adres tego środowiska jest osiągalny, na przykład przez Tailscale lub własny proxy. Połącz T3 Connect, aby uzyskać publiczny URL.",
@@ -9803,6 +9827,20 @@
         "inProgress": "Czytanie wątku T3",
         "other": "Czytanie wątku T3",
         "stopped": "Zatrzymano czytanie wątku T3"
+      }
+    ]
+  ],
+  "d45c5eb1135639e4": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Rozesłano do wątków T3",
+        "declined": "Odrzucono rozesłanie do wątków T3",
+        "failed": "Nie udało się rozesłać do wątków T3",
+        "inProgress": "Rozsyłanie do wątków T3",
+        "other": "Rozsyłanie do wątków T3",
+        "stopped": "Zatrzymano rozsyłanie do wątków T3"
       }
     ]
   ],

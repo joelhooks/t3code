@@ -1,3 +1,4 @@
+import { isUserPromptMessage } from "@t3tools/client-runtime/user-message";
 import {
   composerRequiresModifier,
   composerShortcutEmpty,
@@ -95,6 +96,7 @@ import { ChatBannerLane } from "./chat/ChatBannerLane";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import {
+  isQuietMessageDelivery,
   AuthOrchestrationOperateScope,
   AuthSourceControlWriteScope,
   AuthPreviewOperateScope,
@@ -1820,8 +1822,7 @@ export default function ChatView(props: ChatViewProps) {
     threadKey: routeThreadKey,
     activeThread,
     activeLatestRun,
-    latestUserMessageId:
-      serverProjection?.messages.findLast((message) => message.role === "user")?.id ?? null,
+    latestUserMessageId: serverProjection?.messages.findLast(isUserPromptMessage)?.id ?? null,
     phase,
     activePendingApproval: activePendingApproval?.requestId ?? null,
     activePendingUserInput: activePendingUserInput?.requestId ?? null,
@@ -1829,7 +1830,7 @@ export default function ChatView(props: ChatViewProps) {
   });
   const optimisticCompactionMessage = optimisticUserMessages.at(-1);
   const latestServerUserItem = serverVisibleTurnItems.findLast(
-    (row) => row.item.type === "user_message",
+    (row) => row.item.type === "user_message" && !isQuietMessageDelivery(row.item.delivery),
   )?.item;
   const compactRequestIsActive =
     (isSendBusy &&
@@ -2025,7 +2026,7 @@ export default function ChatView(props: ChatViewProps) {
     localPreparing: isLocallyPreparingWorktree,
     sendQueuesBehindSetup,
     // Include optimistic sends to retire the row before the server echo.
-    userMessages: timelineMessages.filter((message) => message.role === "user"),
+    userMessages: timelineMessages.filter(isUserPromptMessage),
   });
   const onCancelWorktreeSetupStable = useStableCallback(() => void cancelWorktreeSetup());
   const [dockedDraftHeroThreadKey, setDockedDraftHeroThreadKey] = useState<string | null>(null);

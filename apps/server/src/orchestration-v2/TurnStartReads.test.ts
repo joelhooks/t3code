@@ -17,6 +17,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
+import * as Tracer from "effect/Tracer";
 import * as SqlClient from "effect/sql/SqlClient";
 import { limitCommandOutput } from "@t3tools/provider-core/server/handoffBudget";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -278,7 +279,33 @@ it.effect.each(["sqlite"] as const)(
         (yield* store.getTimelinePage(threadId, { view: "messages", limit: 1 })).items,
         [],
       );
-      const context = yield* store.getTurnStartContext(threadId, runId);
+      let lookup = "";
+      const tracer = Tracer.make({
+        span(options) {
+          const span = new Tracer.NativeSpan(options);
+          const end = span.end.bind(span);
+          span.end = (endTime, exit) => {
+            end(endTime, exit);
+            const query = span.attributes.get("db.query.text");
+            if (typeof query === "string" && query.includes("orchestration_v2_quiet_context_idx"))
+              lookup = query;
+          };
+          return span;
+        },
+      });
+      const context = yield* store
+        .getTurnStartContext(threadId, runId)
+        .pipe(Effect.withTracer(tracer));
+      const database = yield* SqlClient.SqlClient;
+      const plan = yield* database.unsafe<{ detail: string }>("EXPLAIN QUERY PLAN " + lookup, [
+        threadId,
+        "[]",
+        threadId,
+      ]);
+      const steps = plan.map((row) => row.detail).join("\n");
+      assert.include(steps, "USING INDEX orchestration_v2_quiet_context_idx");
+      assert.notInclude(steps, "TEMP B-TREE");
+      assert.deepEqual(context.pendingContextMessages, []);
       assert.equal(context.thread.id, threadId);
       assert.deepEqual(
         context.checkpointScopes.map((scope) => scope.id),

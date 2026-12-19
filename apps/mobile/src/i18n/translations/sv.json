@@ -4953,6 +4953,8 @@
     " på servervärden eller spara en token här."
   ],
   "98ab3de98919a4ea": ["Kunde inte verifiera ", ["provider"], ". ", ["detail"]],
+  "f8e83fcbd6bb6332": "Skickade ett tyst meddelande",
+  "06fb61789392ff2a": "Skickade information",
   "449bdf8b5897d197": [
     [
       "count",
@@ -6395,6 +6397,19 @@
       }
     ]
   ],
+  "68dee4ab695177b3": "Försökte skicka till flera T3-trådar",
+  "96ab11b4b3535dde": "Skicka till flera T3-trådar",
+  "3bbddee9c07e99bd": ["Utskick · ", ["sent"], " levererade, ", ["failed"], " misslyckade"],
+  "d68c115b020a4730": [
+    [
+      "sent",
+      "plural",
+      {
+        "one": ["Skickade till ", ["sent"], " tråd"],
+        "other": ["Skickade till ", ["sent"], " trådar"]
+      }
+    ]
+  ],
   "a1c16be2b0604f00": [
     [
       "threads",
@@ -7148,6 +7163,13 @@
   "01072a167f10eb08": "Komprimerar…",
   "cd7b04b6cf312a8e": "Komprimerades automatiskt innan cachen gick ut",
   "29996e99c60908c9": "Kontexten komprimerades före sändning",
+  "5710919d07c79dff": "Tyst",
+  "a5b49898f1e87a1b": "För info",
+  "be41f337a0ed0ec8": "Kopia",
+  "d3deeb96fc429723": ["Till: ", ["recipients"]],
+  "8944e71ad644fa3b": ["Kopia: ", ["recipients"]],
+  "adf8610dba203b7d": ["Svar på ”", ["preview"], "”"],
+  "4285c4d4e0f492f7": "Svar på meddelande",
   "b4dc01021faf4127": "Länka den här miljön till T3 Connect för en publik URL.",
   "c197c95f5ed66584": "Bara den här datorn kan anropa den här adressen. Länka T3 Connect för en publik URL.",
   "656bc2938fa43ab7": "Fungerar där den här miljöns adress kan nås, till exempel via Tailscale eller din egen proxy. Länka T3 Connect för en publik URL.",
@@ -8952,6 +8974,20 @@
         "inProgress": "Läser en T3-tråd",
         "other": "Läser en T3-tråd",
         "stopped": "Slutade läsa en T3-tråd"
+      }
+    ]
+  ],
+  "d45c5eb1135639e4": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Skickade till flera T3-trådar",
+        "declined": "Nekade utskick till flera T3-trådar",
+        "failed": "Kunde inte skicka till flera T3-trådar",
+        "inProgress": "Skickar till flera T3-trådar",
+        "other": "Skickar till flera T3-trådar",
+        "stopped": "Stoppade utskick till flera T3-trådar"
       }
     ]
   ],

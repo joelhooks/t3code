@@ -40,6 +40,11 @@ import { LastThreadTitleRegeneration, ThreadTitleRegeneration } from "./threadTi
 import {
   ThreadGroup,
   OrchestrationV2Actor,
+  OrchestrationV2MessageWake,
+  OrchestrationV2MessageDelivery,
+  OrchestrationV2MessageRecipient,
+  OrchestrationV2MessageSender,
+  OrchestrationV2LinkedSender,
   OrchestrationV2CreationSource,
   OrchestrationV2DelegatedFrom,
   OrchestrationV2FileOperation,
@@ -597,6 +602,8 @@ export const OrchestratorMcpThreadTimelineItem = Schema.Struct({
   createdBy: Schema.NullOr(OrchestrationV2Actor),
   creationSource: Schema.NullOr(OrchestrationV2CreationSource),
   senderThreadId: Schema.optional(ThreadId),
+  linkedSender: Schema.optional(OrchestrationV2LinkedSender),
+  delivery: Schema.optional(OrchestrationV2MessageDelivery),
   type: Schema.String,
   fileOperation: Schema.optional(OrchestrationV2FileOperation),
   status: OrchestrationV2TurnItemStatus,
@@ -627,7 +634,71 @@ export const OrchestratorMcpThreadReadResult = Schema.Struct({
 });
 export type OrchestratorMcpThreadReadResult = typeof OrchestratorMcpThreadReadResult.Type;
 
+export class OrchestratorMcpFailure extends Schema.TaggedError<OrchestratorMcpFailure>()(
+  "OrchestratorMcpFailure",
+  {
+    code: Schema.Literals([
+      "capability_denied",
+      "parent_not_active",
+      "provider_unavailable",
+      "model_unavailable",
+      "runtime_mode_escalation_denied",
+      "interaction_mode_escalation_denied",
+      "task_not_found",
+      "task_not_cancellable",
+      "thread_not_found",
+      "run_not_found",
+      "thread_not_sendable",
+      "thread_not_interruptible",
+      "invalid_request",
+      "orchestration_error",
+      "thread_credential_required",
+      "target_required",
+    ]),
+    message: Schema.String,
+  },
+) {}
+
+const threadRecipients = Schema.Array(OrchestrationV2MessageRecipient).check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(32),
+);
+
+export const validateThreadRecipients = Effect.fn("validateThreadRecipients")(function* (
+  recipients: ReadonlyArray<OrchestrationV2MessageRecipient>,
+  environmentId: EnvironmentId,
+  primary?: ThreadId,
+) {
+  const seen = new Set<ThreadId>(primary === undefined ? [] : [primary]);
+  if (recipients.length < 1 || recipients.length > 32) {
+    return yield* new OrchestratorMcpFailure({
+      code: "invalid_request",
+      message: "Specify between 1 and 32 recipients.",
+    });
+  }
+  for (const recipient of recipients) {
+    if (recipient.environmentId !== undefined && recipient.environmentId !== environmentId) {
+      return yield* new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: "All recipients must be in the target environment.",
+      });
+    }
+    if (seen.has(recipient.threadId)) {
+      return yield* new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: "Address each thread only once, including the primary recipient.",
+      });
+    }
+    seen.add(recipient.threadId);
+  }
+});
+
 export const OrchestratorMcpThreadSendInput = Schema.Struct({
+  wake: Schema.optional(OrchestrationV2MessageWake),
+  quiet: Schema.optional(Schema.Boolean),
+  sender: Schema.optional(OrchestrationV2MessageSender),
+  cc: Schema.optional(threadRecipients),
+  replyToMessageId: Schema.optional(MessageId),
   environmentId: OrchestratorMcpEnvironmentTarget,
   threadId: ThreadId,
   message: OrchestratorMcpPrompt,
@@ -648,7 +719,59 @@ export const OrchestratorMcpThreadSendInput = Schema.Struct({
 });
 export type OrchestratorMcpThreadSendInput = typeof OrchestratorMcpThreadSendInput.Type;
 
-export const OrchestratorMcpThreadSendResult = Schema.Struct({
+export const normalizeThreadSendExecution = Effect.fn("normalizeThreadSendExecution")(function* (
+  input: OrchestratorMcpThreadSendInput,
+) {
+  const { mode, freshContext, outputSchema, quiet } = input;
+  if (quiet !== undefined && (input.wake !== undefined || !quiet)) {
+    return yield* new OrchestratorMcpFailure({
+      code: "invalid_request",
+      message: "Use quiet: true alone or specify wake.",
+    });
+  }
+  const wake = quiet ? "next" : (input.wake ?? "now");
+  if (wake === "now") {
+    return { wake, mode: mode ?? "auto", freshContext, outputSchema } as const;
+  }
+  if (mode !== undefined || freshContext !== undefined || outputSchema !== undefined) {
+    return yield* new OrchestratorMcpFailure({
+      code: "invalid_request",
+      message: "mode, freshContext and outputSchema require wake: now.",
+    });
+  }
+  return { wake } as const;
+});
+
+const storedMessage = Schema.Struct({
+  threadId: ThreadId,
+  link: Schema.optional(Schema.String),
+  messageId: MessageId,
+  delivery: Schema.Literal("stored"),
+  wake: Schema.Literals(["next", "never"]),
+});
+
+const targetFailure = Schema.Struct({
+  threadId: ThreadId,
+  ok: Schema.Literal(false),
+  error: Schema.Struct({ code: OrchestratorMcpFailure.fields.code, message: Schema.String }),
+});
+const ccResults = Schema.optional(
+  Schema.Array(
+    Schema.Union([
+      Schema.Struct({ threadId: ThreadId, ok: Schema.Literal(true), result: storedMessage }),
+      targetFailure,
+    ]),
+  ),
+);
+
+export const OrchestratorMcpQuietThreadSendResult = Schema.Struct({
+  ...storedMessage.fields,
+  ccResults,
+});
+export type OrchestratorMcpQuietThreadSendResult = typeof OrchestratorMcpQuietThreadSendResult.Type;
+
+export const OrchestratorMcpRunThreadSendResult = Schema.Struct({
+  ccResults,
   threadId: ThreadId,
   link: Schema.optional(Schema.String),
   messageId: MessageId,
@@ -659,7 +782,36 @@ export const OrchestratorMcpThreadSendResult = Schema.Struct({
   /** With `steered`: whether the provider has read the message yet. */
   read: Schema.optional(Schema.Boolean),
 });
+export type OrchestratorMcpRunThreadSendResult = typeof OrchestratorMcpRunThreadSendResult.Type;
+export const OrchestratorMcpThreadSendResult = Schema.Union([
+  OrchestratorMcpRunThreadSendResult,
+  OrchestratorMcpQuietThreadSendResult,
+]);
 export type OrchestratorMcpThreadSendResult = typeof OrchestratorMcpThreadSendResult.Type;
+
+export const OrchestratorMcpThreadBroadcastInput = Schema.Struct({
+  environmentId: OrchestratorMcpEnvironmentTarget,
+  recipients: threadRecipients,
+  message: OrchestratorMcpPrompt,
+  wake: Schema.optional(OrchestrationV2MessageWake),
+  sender: Schema.optional(OrchestrationV2MessageSender),
+  clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
+});
+export type OrchestratorMcpThreadBroadcastInput = typeof OrchestratorMcpThreadBroadcastInput.Type;
+
+export const OrchestratorMcpThreadBroadcastResult = Schema.Struct({
+  results: Schema.Array(
+    Schema.Union([
+      Schema.Struct({
+        threadId: ThreadId,
+        ok: Schema.Literal(true),
+        result: OrchestratorMcpThreadSendResult,
+      }),
+      targetFailure,
+    ]),
+  ),
+});
+export type OrchestratorMcpThreadBroadcastResult = typeof OrchestratorMcpThreadBroadcastResult.Type;
 
 export const OrchestratorMcpThreadWaitInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
@@ -1200,28 +1352,3 @@ export const OrchestratorMcpDeleteScheduledTaskResult = Schema.Struct({
 });
 export type OrchestratorMcpDeleteScheduledTaskResult =
   typeof OrchestratorMcpDeleteScheduledTaskResult.Type;
-
-export class OrchestratorMcpFailure extends Schema.TaggedError<OrchestratorMcpFailure>()(
-  "OrchestratorMcpFailure",
-  {
-    code: Schema.Literals([
-      "capability_denied",
-      "parent_not_active",
-      "provider_unavailable",
-      "model_unavailable",
-      "runtime_mode_escalation_denied",
-      "interaction_mode_escalation_denied",
-      "task_not_found",
-      "task_not_cancellable",
-      "thread_not_found",
-      "run_not_found",
-      "thread_not_sendable",
-      "thread_not_interruptible",
-      "invalid_request",
-      "orchestration_error",
-      "thread_credential_required",
-      "target_required",
-    ]),
-    message: Schema.String,
-  },
-) {}

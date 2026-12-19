@@ -1,10 +1,13 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
+import * as Effect from "effect/Effect";
 
 import {
   EnvironmentId,
   MessageId,
+  normalizeThreadSendExecution,
+  OrchestratorMcpThreadSendInput,
   NodeId,
   PlanId,
   RunAttemptId,
@@ -15,6 +18,7 @@ import {
   TurnItemId,
 } from "./index.ts";
 import {
+  isMessageCopyForThread,
   latestProviderTurnForAttempt,
   repositoryRewindCheckpoint,
   OrchestrationV2ProviderCapabilities,
@@ -608,6 +612,65 @@ describe("repositoryRewindCheckpoint", () => {
     expect(repositoryRewindCheckpoint(checkpoints, target)?.ordinalWithinScope ?? null).toBe(
       restores,
     );
+  });
+});
+
+describe("thread message delivery", () => {
+  const decodeSend = Schema.decodeUnknownSync(OrchestratorMcpThreadSendInput);
+  const input = { threadId: ThreadId.make("target"), message: "review" };
+
+  it("rejects quiet delivery on the public dispatch RPC before attribution is stripped", () => {
+    const decode = Schema.decodeUnknownSync(
+      Schema.toCodecJson(OrchestrationV2RpcSchemas.dispatchCommand.input),
+    );
+    const dispatch = (wake: string) =>
+      decode({
+        type: "message.dispatch",
+        commandId: "command-1",
+        threadId: input.threadId,
+        messageId: "message-1",
+        text: input.message,
+        attachments: [],
+        createdBy: "user",
+        creationSource: "web",
+        dispatchMode: { type: "start_immediately" },
+        delivery: { wake },
+      });
+    expect(dispatch("now").type).toBe("message.dispatch");
+    expect(() => dispatch("next")).toThrow();
+    expect(() => dispatch("never")).toThrow();
+  });
+
+  it.effect("rejects ambiguous quiet sends before choosing an execution mode", () =>
+    Effect.gen(function* () {
+      expect(yield* normalizeThreadSendExecution({ ...input, quiet: true })).toEqual({
+        wake: "next",
+      });
+      for (const options of [
+        { quiet: false },
+        { quiet: true, wake: "never" },
+        { wake: "next", mode: "auto" },
+        { wake: "never", outputSchema: {} },
+        { wake: "next", freshContext: false },
+      ] as const) {
+        expect(
+          (yield* normalizeThreadSendExecution({ ...input, ...options }).pipe(Effect.flip)).code,
+        ).toBe("invalid_request");
+      }
+    }),
+  );
+
+  it("keeps display labels on one line and distinguishes copies across environments", () => {
+    const cc = [{ threadId: input.threadId, environmentId: EnvironmentId.make("other") }];
+    const delivery = { wake: "now", cc, sender: { label: "Reviewer" } } as const;
+    expect(isMessageCopyForThread(delivery, input)).toBe(false);
+    expect(isMessageCopyForThread(delivery, cc[0]!)).toBe(true);
+    const message = { createdBy: "agent", creationSource: "mcp", delivery } as const;
+    expect(withMessageSenderNote(message, "Start")).toContain('Sender label: "Reviewer"\nCC: ');
+    expect(withMessageSenderNote(message, "/compact")).toBe("/compact");
+    for (const label of ["Reviewer\n", "a\tb", "  ", "a".repeat(121)]) {
+      expect(() => decodeSend({ ...input, sender: { label } })).toThrow();
+    }
   });
 });
 

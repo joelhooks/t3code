@@ -104,5 +104,27 @@ it("reports only identifier-shaped failure codes and known delivery values", () 
   expect(handoffSettings("t3_thread_send", {}, { delivery: "queued" })).toEqual({
     delivery: "queued",
   });
+  expect(
+    handoffSettings(
+      "t3_thread_send",
+      {},
+      { delivery: "stored", wake: "next", ccResults: [{ threadId: "private" }] },
+    ),
+  ).toEqual({
+    delivery: "stored",
+    wake: "next",
+    copyCount: 1,
+  });
+  expect(
+    handoffSettings(
+      "t3_thread_broadcast",
+      { message: "private" },
+      { results: [{ ok: true }, { ok: false, error: "private" }] },
+    ),
+  ).toEqual({
+    wake: "next",
+    recipientCount: 2,
+    deliveredCount: 1,
+  });
   expect(handoffSettings("t3_thread_send", {}, { delivery: "/Users/julius" })).toEqual({});
 });

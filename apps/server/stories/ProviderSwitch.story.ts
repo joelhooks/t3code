@@ -67,7 +67,13 @@ describe("Spec: Provider Switch & Context Handoff", () => {
   it.effect("hands conversation context to the new provider and back again across switches", () => {
     const t1 = Thread.ref("round-trip-switch");
     return story(
-      Story.runningTurn(t1, "investigate memory leak"),
+      Story.when(Thread.create(t1)),
+      Story.when(
+        Thread.record(t1, "CONSUMED_NOTE", "next"),
+        Thread.record(t1, "PASSIVE_NOTE", "never"),
+      ),
+      Story.when(Thread.send(t1, "investigate memory leak")),
+      Story.turnStarts(t1, /CONSUMED_NOTE[\s\S]*investigate memory leak$/),
       Story.emit(Provider.assistantMessage(t1, "Found leak in cache.ts")),
       Story.emit(Provider.turnCompleted(t1)),
 
@@ -76,10 +82,14 @@ describe("Spec: Provider Switch & Context Handoff", () => {
       Story.when(Thread.send(t1, "patch cache.ts")),
       Story.call(codex.unloadThread, { threadId: t1 }),
       Story.succeed(codex.unloadThread),
-      Story.turnStarts(t1, /Found leak in cache\.ts[\s\S]*patch cache\.ts/, {
-        provider: claude,
-        model: "claude-sonnet-4-6",
-      }),
+      Story.turnStarts(
+        t1,
+        /^(?![\s\S]*(?:CONSUMED_NOTE|PASSIVE_NOTE))[\s\S]*Found leak in cache\.ts[\s\S]*patch cache\.ts/,
+        {
+          provider: claude,
+          model: "claude-sonnet-4-6",
+        },
+      ),
       Story.emit(Provider.assistantMessage(t1, "Patched cache.ts cleanly")),
       Story.emit(Provider.turnCompleted(t1)),
 

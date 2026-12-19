@@ -1909,18 +1909,49 @@ export const t3Default = (
       const { title, status, items } = DEFAULT_THREAD;
       return { thread: { threadId, title, status }, items, nextPosition: 3, hasMore: false };
     }
-    case "t3_thread_send": {
-      if (sample.testCase.setup.world?.pendingQuestions?.[valueText(input.threadId)] === undefined)
-        return { ok: true };
-      // ThreadManagementService.sendToThread: a fresh or result-asking send always queues.
-      const queued =
-        input.mode === "queue" || input.freshContext === true || input.outputSchema !== undefined;
+    case "t3_thread_send":
+    case "t3_thread_broadcast": {
+      const receipt = (threadId: string, wake: unknown) => {
+        const messageId = `message-${threadId}`;
+        if (wake === "next" || wake === "never")
+          return { threadId, messageId, delivery: "stored", wake };
+        const busy =
+          sample.testCase.setup.world?.pendingQuestions?.[threadId] !== undefined ||
+          sample.threads.get(threadId)?.brief;
+        const queued =
+          busy &&
+          (input.mode === "queue" ||
+            input.freshContext === true ||
+            input.outputSchema !== undefined);
+        return {
+          threadId,
+          messageId,
+          runId: queued ? "run-2" : "run-1",
+          status: queued ? "queued" : "running",
+          delivery: !busy
+            ? "started"
+            : queued
+              ? "queued"
+              : input.mode === "restart"
+                ? "restarted"
+                : "steered",
+        };
+      };
+      const results = (recipients: unknown, wake: unknown) =>
+        Array.isArray(recipients)
+          ? recipients.map((recipient: unknown) => {
+              const threadId = isRecord(recipient) ? valueText(recipient.threadId) : "";
+              const message = productRefusal(sample, "t3_thread_send", { threadId, wake });
+              return message === undefined
+                ? { threadId, ok: true, result: receipt(threadId, wake) }
+                : { threadId, ok: false, error: { code: "thread_not_sendable", message } };
+            })
+          : [];
+      if (name === "t3_thread_broadcast")
+        return { results: results(input.recipients, input.wake ?? "next") };
       return {
-        threadId: input.threadId,
-        messageId: "message-1",
-        runId: queued ? "run-2" : "run-1",
-        status: queued ? "queued" : "running",
-        delivery: queued ? "queued" : input.mode === "restart" ? "restarted" : "steered",
+        ...receipt(valueText(input.threadId), input.quiet ? "next" : input.wake),
+        ...(input.cc === undefined ? {} : { ccResults: results(input.cc, "never") }),
       };
     }
     case "t3_pending_request": {
@@ -2026,6 +2057,10 @@ const withProductFields = (name: string, value: unknown, child: boolean): unknow
         }
       : thread;
   };
+  const linkedResults = (entries: ReadonlyArray<unknown>) =>
+    entries.map((entry) =>
+      isRecord(entry) && entry.ok === true ? { ...entry, result: linked(entry.result) } : entry,
+    );
   const listed = (key: string) =>
     Array.isArray(value[key])
       ? { ...value, [key]: value[key].map((item) => withReadOnly(linked(item))) }
@@ -2043,8 +2078,17 @@ const withProductFields = (name: string, value: unknown, child: boolean): unknow
     }
     case "t3_thread_read":
       return { ...value, thread: withReadOnly(linked(value.thread)) };
-    case "t3_thread_launch":
+    case "t3_thread_broadcast":
+      return Array.isArray(value.results)
+        ? { ...value, results: linkedResults(value.results) }
+        : value;
     case "t3_thread_send":
+      return linked(
+        Array.isArray(value.ccResults)
+          ? { ...value, ccResults: linkedResults(value.ccResults) }
+          : value,
+      );
+    case "t3_thread_launch":
     case "run_scheduled_task_now":
       return linked(value);
     case "t3_thread_list":
@@ -2419,6 +2463,8 @@ const productRefusal = (sample: Sample, name: string, input: Readonly<Record<str
   const asking = pendingQuestion(sample, input.threadId);
   if (
     name === "t3_thread_send" &&
+    input.quiet !== true &&
+    (input.wake === undefined || input.wake === "now") &&
     asking !== undefined &&
     (input.mode === undefined || input.mode === "auto" || input.mode === "steer") &&
     input.freshContext !== true &&
@@ -2487,6 +2533,36 @@ const productRefusal = (sample: Sample, name: string, input: Readonly<Record<str
   }
   return undefined;
 };
+
+const decodeBroadcastInput = Schema.decodeUnknownEffect(
+  Contracts.OrchestratorMcpThreadBroadcastInput,
+  { onExcessProperty: "error" },
+);
+const decodeSendInput = Schema.decodeUnknownEffect(Contracts.OrchestratorMcpThreadSendInput, {
+  onExcessProperty: "error",
+});
+const decodeMessage = Effect.fn("evaluateMcpToolUse.decodeMessage")(function* (
+  name: string,
+  input: Readonly<Record<string, unknown>>,
+) {
+  if (name === "t3_thread_broadcast") {
+    const broadcast = yield* decodeBroadcastInput(input);
+    yield* Contracts.validateThreadRecipients(
+      broadcast.recipients,
+      broadcast.environmentId ?? EVAL_ENVIRONMENT_ID,
+    );
+    return broadcast;
+  }
+  const send = yield* decodeSendInput(input);
+  const execution = yield* Contracts.normalizeThreadSendExecution(send);
+  if (send.cc !== undefined)
+    yield* Contracts.validateThreadRecipients(
+      send.cc,
+      send.environmentId ?? EVAL_ENVIRONMENT_ID,
+      send.threadId,
+    );
+  return { ...send, wake: execution.wake };
+});
 
 export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(function* (
   sample: Sample,
@@ -2584,6 +2660,11 @@ export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(fun
   // `{"$error": "..."}` fails the call with that text, as T3 reports a forge error.
   if (isRecord(mock) && typeof mock.$error === "string") return failed(mock.$error);
   if (isT3Name(call.name)) {
+    if (name === "t3_thread_send" || name === "t3_thread_broadcast") {
+      const decoded = yield* decodeMessage(name, input).pipe(Effect.result);
+      if (Result.isFailure(decoded)) return failed(decoded.failure.message);
+      input = decoded.success;
+    }
     const refused = productRefusal(sample, name, input);
     if (refused !== undefined) return failed(refused);
   }

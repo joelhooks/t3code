@@ -1,8 +1,20 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { ComposerContextId, GuestMessageId } from "@t3tools/contracts";
+import {
+  ComposerContextId,
+  EnvironmentId,
+  GuestMessageId,
+  MessageId,
+  ThreadId,
+} from "@t3tools/contracts";
 
-import { resolveUserMessageFileCards, resolveUserMessagePresentation } from "./userMessage.ts";
+import { mSource } from "gt-i18n";
+import { v2MessageRow } from "./state/orchestrationV2TestFixtures.ts";
+import {
+  messageDeliveryLines,
+  resolveUserMessageFileCards,
+  resolveUserMessagePresentation,
+} from "./userMessage.ts";
 
 describe("resolveUserMessageFileCards", () => {
   const file = {
@@ -74,6 +86,81 @@ describe("resolveUserMessageFileCards", () => {
 });
 
 describe("resolveUserMessagePresentation", () => {
+  it("distinguishes agent deliveries from legacy server messages and addresses copies locally", () => {
+    const message = {
+      role: "user",
+      createdBy: "agent",
+      creationSource: "server",
+      text: "Build finished",
+    } as const;
+    const thread = {
+      threadId: ThreadId.make("review"),
+      environmentId: EnvironmentId.make("local"),
+    };
+    const replyToMessageId = MessageId.make("build");
+    expect(resolveUserMessagePresentation(message).attribution).toBe("t3code");
+    expect(resolveUserMessagePresentation({ ...message, creationSource: "mcp" }).attribution).toBe(
+      "agent",
+    );
+    for (const [wake, badge] of [
+      ["now", null],
+      ["next", "quiet"],
+      ["never", "fyi"],
+    ] as const) {
+      const delivery = { wake, sender: { label: "Build" }, replyToMessageId, recipients: [thread] };
+      expect(resolveUserMessagePresentation({ ...message, delivery }, thread)).toMatchObject({
+        attribution: "agent",
+        delivery: {
+          ...delivery,
+          senderLabel: "Build",
+          isCopy: false,
+          isQuiet: wake !== "now",
+          badge,
+        },
+      });
+    }
+    const copy = { ...message, delivery: { wake: "never", cc: [thread] } } as const;
+    expect(resolveUserMessagePresentation(copy, thread).delivery).toMatchObject({
+      isCopy: true,
+      badge: "cc",
+    });
+    expect(
+      resolveUserMessagePresentation(copy, {
+        ...thread,
+        environmentId: EnvironmentId.make("other"),
+      }).delivery?.badge,
+    ).toBe("fyi");
+    expect(
+      resolveUserMessagePresentation(
+        { ...message, delivery: { wake: "never", cc: [{ threadId: thread.threadId }] } },
+        thread,
+      ).delivery?.badge,
+    ).toBe("cc");
+    expect(resolveUserMessagePresentation(copy).delivery?.badge).toBe("cc");
+    const addressed = resolveUserMessagePresentation(
+      {
+        ...message,
+        delivery: {
+          wake: "now",
+          recipients: [thread],
+          cc: [{ threadId: ThreadId.make("qa"), label: "QA" }],
+          replyToMessageId,
+        },
+      },
+      thread,
+    ).delivery!;
+    const lines = (loaded: boolean) =>
+      messageDeliveryLines(
+        addressed,
+        mSource,
+        thread.environmentId,
+        () => ({ title: "Review" }),
+        loaded ? [v2MessageRow("build", 1)] : [],
+      );
+    expect(lines(false)).toEqual(["To: Review", "CC: QA", "Reply to message"]);
+    expect(lines(true)).toEqual(["To: Review", "CC: QA", "Reply to “build”"]);
+  });
+
   it("shows a guest's own words and name, not the attributed text the agent reads", () => {
     expect(
       resolveUserMessagePresentation({

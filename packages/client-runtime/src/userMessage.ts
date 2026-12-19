@@ -1,4 +1,11 @@
 import {
+  isMessageCopyForThread,
+  isQuietMessageDelivery,
+  type OrchestrationV2MessageDelivery,
+  type EnvironmentId,
+  type OrchestrationV2MessageRecipient,
+  type OrchestrationV2ProjectedTurnItem,
+  type ScopedThreadRef,
   type ChatAttachment,
   type ChatFileAttachment,
   type ComposerContextRecord,
@@ -21,7 +28,8 @@ import { imageMimeType } from "@t3tools/shared/image";
 import { isFileQuoteReviewComment } from "@t3tools/shared/reviewCommentFormat";
 import { voiceMessageDuration } from "@t3tools/shared/speech";
 import { videoMimeType } from "@t3tools/shared/video";
-import { msg } from "gt-i18n";
+import { truncate } from "@t3tools/shared/String";
+import { type M, msg } from "gt-i18n";
 
 /** The working row while T3 Code's own compaction runs. */
 export const IDLE_COMPACTING_LABELS = {
@@ -135,15 +143,122 @@ export function resolveUserMessageFileCards(message: {
   return remaining.trim() === "" ? files : null;
 }
 
-export function resolveUserMessagePresentation(message: {
-  readonly id?: string;
+/** A user-role message that can start or steer a response. */
+export function isUserPromptMessage(message: {
   readonly role: string;
-  readonly text: string;
-  readonly createdBy?: OrchestrationV2Actor;
-  readonly creationSource?: OrchestrationV2CreationSource;
-  readonly scheduledTaskId?: ScheduledTaskId | undefined;
-  readonly context?: { readonly guest?: GuestMessageAttribution | undefined } | undefined;
-}): {
+  readonly delivery?: OrchestrationV2MessageDelivery | undefined;
+}) {
+  return message.role === "user" && !isQuietMessageDelivery(message.delivery);
+}
+
+export interface MessageDeliveryPresentation extends OrchestrationV2MessageDelivery {
+  readonly senderLabel: string | undefined;
+  readonly isQuiet: boolean;
+  readonly isCopy: boolean;
+  readonly badge: "cc" | "fyi" | "quiet" | null;
+}
+
+function presentDelivery(
+  delivery: OrchestrationV2MessageDelivery,
+  thread?: ScopedThreadRef | null,
+): MessageDeliveryPresentation {
+  // Unqualified addresses are local to the receiving environment. A copy can arrive
+  // without a current thread ref, with just its own address in the envelope.
+  const isCopy = thread
+    ? isMessageCopyForThread(delivery, thread) ||
+      isMessageCopyForThread(delivery, { threadId: thread.threadId })
+    : !!delivery.cc?.length && !delivery.recipients?.length;
+  return {
+    ...delivery,
+    senderLabel: delivery.sender?.label,
+    isQuiet: isQuietMessageDelivery(delivery),
+    isCopy,
+    badge: isCopy
+      ? "cc"
+      : delivery.wake === "never"
+        ? "fyi"
+        : delivery.wake === "next"
+          ? "quiet"
+          : null,
+  };
+}
+
+export const deliveryBadgeLabels = {
+  quiet: msg({ context: "Message held for the next turn" })`Quiet`,
+  fyi: msg({ context: "Informational message that will not start a turn" })`FYI`,
+  cc: msg({ context: "Copy of a message sent to another thread" })`CC`,
+};
+
+function messageReplyPreview(
+  rows: readonly OrchestrationV2ProjectedTurnItem[],
+  id: string | undefined,
+) {
+  if (!id) return undefined;
+  const item = rows.findLast(
+    ({ item }) =>
+      (item.type === "user_message" || item.type === "assistant_message") && item.messageId === id,
+  )?.item;
+  if (
+    !item ||
+    (item.type !== "user_message" && item.type !== "assistant_message") ||
+    item.textOmitted
+  )
+    return undefined;
+  const text =
+    item.type === "user_message"
+      ? resolveUserMessagePresentation({ ...item, role: "user" }).text
+      : item.text;
+  const preview = replaceComposerContextReferences(text, (ref) => ref.label || ref.kind)
+    .replace(/\s+/gu, " ")
+    .trim();
+  return truncate(preview, 96);
+}
+
+export function messageDeliveryLines(
+  delivery: MessageDeliveryPresentation,
+  resolve: M,
+  environmentId: EnvironmentId,
+  readShell: (ref: ScopedThreadRef) => { readonly title: string } | null,
+  rows: readonly OrchestrationV2ProjectedTurnItem[],
+) {
+  const preview = messageReplyPreview(rows, delivery.replyToMessageId);
+  const names = (list: readonly OrchestrationV2MessageRecipient[]) =>
+    list
+      .map(
+        (recipient) =>
+          recipient.label ||
+          readShell({
+            environmentId: recipient.environmentId ?? environmentId,
+            threadId: recipient.threadId,
+          })?.title.trim() ||
+          recipient.threadId.slice(0, 8),
+      )
+      .join(", ");
+  const lines: string[] = [];
+  if (delivery.recipients?.length)
+    lines.push(resolve(msg`To: ${{ recipients: names(delivery.recipients) }}`));
+  if (delivery.cc?.length) lines.push(resolve(msg`CC: ${{ recipients: names(delivery.cc) }}`));
+  if (delivery.replyToMessageId)
+    lines.push(
+      preview ? resolve(msg`Reply to “${{ preview }}”`) : resolve(msg("Reply to message")),
+    );
+  return lines;
+}
+
+export function resolveUserMessagePresentation(
+  message: {
+    readonly delivery?: OrchestrationV2MessageDelivery | undefined;
+    readonly id?: string;
+    readonly role: string;
+    readonly text: string;
+    readonly createdBy?: OrchestrationV2Actor;
+    readonly creationSource?: OrchestrationV2CreationSource;
+    readonly scheduledTaskId?: ScheduledTaskId | undefined;
+    readonly context?: { readonly guest?: GuestMessageAttribution | undefined } | undefined;
+  },
+  thread?: ScopedThreadRef | null,
+): {
+  readonly delivery?: MessageDeliveryPresentation;
   readonly text: string;
   readonly attribution: "automation" | "agent" | "t3code" | "guest" | null;
   readonly scheduledTaskId: ScheduledTaskId | undefined;
@@ -168,6 +283,14 @@ export function resolveUserMessagePresentation(message: {
       text: message.text,
       attribution: "automation",
       scheduledTaskId: message.scheduledTaskId,
+    };
+  }
+  if (message.createdBy === "agent" && message.delivery) {
+    return {
+      text: message.text,
+      attribution: "agent",
+      delivery: presentDelivery(message.delivery, thread),
+      scheduledTaskId: undefined,
     };
   }
   const legacyPrefix = LEGACY_AUTOMATION_PREFIX.exec(message.text);

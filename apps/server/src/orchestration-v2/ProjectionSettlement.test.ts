@@ -211,6 +211,38 @@ it.effect(
         snoozedAt: now,
       });
       yield* createRun(snoozed);
+      const before = yield* store.getThreadShell(snoozed);
+      const settlement = yield* store.getSettlementCandidates(snoozed);
+      for (const wake of ["next", "never"] as const) {
+        yield* store.apply({
+          id: EventId.make("event:quiet:" + wake),
+          type: "message.updated",
+          threadId: snoozed,
+          occurredAt: now,
+          payload: {
+            id: MessageId.make("quiet:" + wake),
+            threadId: snoozed,
+            createdBy: "agent",
+            creationSource: "mcp",
+            role: "user",
+            delivery: { wake },
+            runId: null,
+            nodeId: null,
+            text: "update",
+            streaming: false,
+            attachments: [],
+            createdAt: now,
+            updatedAt: now,
+          },
+        });
+        assert.deepEqual(yield* store.getThreadShell(snoozed), before);
+        assert.deepEqual(yield* store.getSettlementCandidates(snoozed), settlement);
+        const memory = ProjectionStore.threadShellFromProjection(
+          yield* store.getThreadProjection(snoozed),
+        );
+        assert.equal(memory.latestUserMessageAt, null);
+        assert.equal(memory.latestUserAuthoredMessageAt, null);
+      }
       const woke = yield* createThread("woke", {
         snoozedUntil: DateTime.add(now, { days: 1 }),
         snoozedAt: DateTime.subtract(old, { days: 1 }),

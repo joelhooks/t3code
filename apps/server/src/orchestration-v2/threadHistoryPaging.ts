@@ -1,5 +1,7 @@
 import {
   isProviderNativeSubagentThread,
+  isQuietMessageDelivery,
+  type OrchestrationV2MessageDelivery,
   NonNegativeInt,
   type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2ThreadProjection,
@@ -137,7 +139,7 @@ type HistoryRow = Pick<
     readonly deferredWork?: OrchestrationV2TurnItem["deferredWork"];
     readonly text?: string | undefined;
     readonly phase?: AssistantMessagePhase | undefined;
-    readonly delivery?: string | undefined;
+    readonly delivery?: string | OrchestrationV2MessageDelivery | undefined;
     readonly streaming?: boolean | undefined;
     readonly attachments?: ReadonlyArray<unknown> | undefined;
     readonly hasAttachments?: boolean | undefined;
@@ -284,6 +286,7 @@ export function decodeThreadHistoryCursor(cursor: string): ThreadHistoryCursorPa
 function isThreadHistoryTurnStart(item: HistoryRow["item"]): boolean {
   return (
     item.type === "user_message" &&
+    !(typeof item.delivery === "object" && isQuietMessageDelivery(item.delivery)) &&
     (item.inputIntent === "turn_start" || item.inputIntent === "queued_turn")
   );
 }

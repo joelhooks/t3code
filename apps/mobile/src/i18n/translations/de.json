@@ -4982,6 +4982,8 @@
     " auf dem Server-Host an oder speichere hier ein Token."
   ],
   "98ab3de98919a4ea": [["provider"], " konnte nicht überprüft werden. ", ["detail"]],
+  "f8e83fcbd6bb6332": "Leise Nachricht gesendet",
+  "06fb61789392ff2a": "Info gesendet",
   "449bdf8b5897d197": [
     [
       "count",
@@ -6424,6 +6426,25 @@
       }
     ]
   ],
+  "68dee4ab695177b3": "Versucht, an T3-Threads zu senden",
+  "96ab11b4b3535dde": "An T3-Threads senden",
+  "3bbddee9c07e99bd": [
+    "Rundnachricht · ",
+    ["sent"],
+    " zugestellt, ",
+    ["failed"],
+    " fehlgeschlagen"
+  ],
+  "d68c115b020a4730": [
+    [
+      "sent",
+      "plural",
+      {
+        "one": ["An ", ["sent"], " Thread gesendet"],
+        "other": ["An ", ["sent"], " Threads gesendet"]
+      }
+    ]
+  ],
   "a1c16be2b0604f00": [
     [
       "threads",
@@ -7181,6 +7202,13 @@
   "01072a167f10eb08": "Wird komprimiert…",
   "cd7b04b6cf312a8e": "Vor Ablauf des Caches automatisch komprimiert",
   "29996e99c60908c9": "Kontext vor dem Senden komprimiert",
+  "5710919d07c79dff": "Leise",
+  "a5b49898f1e87a1b": "Info",
+  "be41f337a0ed0ec8": "CC",
+  "d3deeb96fc429723": ["An: ", ["recipients"]],
+  "8944e71ad644fa3b": ["CC: ", ["recipients"]],
+  "adf8610dba203b7d": ["Antwort auf „", ["preview"], "“"],
+  "4285c4d4e0f492f7": "Antwort auf Nachricht",
   "b4dc01021faf4127": "Verknüpfe diese Umgebung mit T3 Connect, um eine öffentliche URL zu erhalten.",
   "c197c95f5ed66584": "Nur dieser Computer kann diese Adresse aufrufen. Verknüpfe T3 Connect für eine öffentliche URL.",
   "656bc2938fa43ab7": "Funktioniert überall, wo die Adresse dieser Umgebung erreichbar ist, zum Beispiel über Tailscale oder deinen eigenen Proxy. Verknüpfe T3 Connect für eine öffentliche URL.",
@@ -9061,6 +9089,20 @@
         "inProgress": "T3-Thread wird gelesen",
         "other": "T3-Thread wird gelesen",
         "stopped": "Lesen eines T3-Threads abgebrochen"
+      }
+    ]
+  ],
+  "d45c5eb1135639e4": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "An T3-Threads gesendet",
+        "declined": "Senden an T3-Threads abgelehnt",
+        "failed": "Senden an T3-Threads fehlgeschlagen",
+        "inProgress": "Sende an T3-Threads",
+        "other": "Sende an T3-Threads",
+        "stopped": "Senden an T3-Threads gestoppt"
       }
     ]
   ],
