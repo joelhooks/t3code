@@ -96,7 +96,7 @@ const FadingInkStroke = memo(function FadingInkStroke(props: {
         {stroke.fillPath ? (
           <Path d={stroke.fillPath} fill={MARKUP_INK_COLOR} />
         ) : (
-          <Path d={stroke.path} stroke={MARKUP_INK_COLOR} strokeWidth={3.5} />
+          <Path d={stroke.path} stroke={MARKUP_INK_COLOR} strokeWidth={5.6} />
         )}
       </Svg>
     </Animated.View>
@@ -341,7 +341,7 @@ export function DictationMarkupOverlay(props: {
             {activeMark.fillPath ? (
               <Path d={activeMark.fillPath} fill={MARKUP_INK_COLOR} />
             ) : (
-              <Path d={activeMark.path} stroke={MARKUP_INK_COLOR} strokeWidth={3.5} />
+              <Path d={activeMark.path} stroke={MARKUP_INK_COLOR} strokeWidth={5.6} />
             )}
           </Svg>
         ) : null}
