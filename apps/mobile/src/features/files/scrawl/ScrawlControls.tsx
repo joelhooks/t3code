@@ -105,7 +105,7 @@ export function ScrawlControls(props: {
             }
             onCancel={sending ? undefined : voice.cancel}
             accessory={
-              phase === "recording" && !sending ? (
+              (phase === "preparing" || phase === "recording") && !sending ? (
                 <>
                   <Pressable
                     accessibilityRole="button"
