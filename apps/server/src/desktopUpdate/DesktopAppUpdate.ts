@@ -139,7 +139,11 @@ export const make = Effect.fn("desktopUpdate.desktopAppUpdate.make")(function* (
     }
     const reason = report.reason ?? report.state.message ?? "The desktop app update failed.";
     const mismatch = report.state.trackMismatch;
-    if (mismatch !== undefined && reason === report.state.message) {
+    if (
+      mismatch !== undefined &&
+      report.state.channel !== "ratcode" &&
+      reason === report.state.message
+    ) {
       return yield* new ServerSelfUpdateError({
         reason,
         trackMismatch: {

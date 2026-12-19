@@ -6,7 +6,7 @@ import {
   threadRuntimeCanArchive,
 } from "@t3tools/client-runtime/state/models";
 import {
-  threadCanStartHandoff,
+  threadCanChangeProject,
   threadHandoffClosesComposer,
 } from "@t3tools/client-runtime/state/peerLinks";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -547,8 +547,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
     useCanMoveThreadWorkspace(environmentId) &&
     shell !== null &&
     shell.archivedAt === null &&
-    shell.lineage.relationshipToParent !== "subagent" &&
-    threadCanStartHandoff(shell.handoff);
+    threadCanChangeProject(shell);
   const hostPressure = useThreadHostPressureNote(environmentId, threadId);
 
   const { cwd } = useThreadWorkspace(threadRef);
@@ -1268,6 +1267,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
         <ThreadStatusPills
           threadRef={threadRef}
           queuedCount={runControls.queuedCount}
+          hasSubagents={hasSubagents}
           onOpenAgents={canUseInspectorColumn ? toggleAgentsInspector : undefined}
         />
         <PendingReviewComments threadRef={threadRef} onOpenReview={openThreadReview} />
@@ -1289,6 +1289,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
       canUseInspectorColumn,
       environmentId,
       guestShare,
+      hasSubagents,
       hideAccessory,
       missingWorkspace,
       openThreadReview,

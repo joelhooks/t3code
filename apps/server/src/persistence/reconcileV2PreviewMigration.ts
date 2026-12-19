@@ -26,7 +26,12 @@ export function reconciledV2PreviewHistory(
   history: ReadonlyArray<MigrationRow>,
 ): ReadonlyArray<MigrationRow> | null {
   const previewId = v2PreviewId(history);
-  if (previewId === undefined) return history;
+  if (previewId === undefined) {
+    // RATcode shipped this index at 165 before main claimed the id. Keep the index and
+    // retire only its old marker so main's migrations run before the idempotent 169.
+    const last = history.at(-1);
+    return last?.id === 165 && last.name === "QuietContextIndex" ? history.slice(0, -1) : history;
+  }
   if (previewId === "invalid") return null;
   return [
     ...history.filter((row) => row.id < 53),
@@ -53,7 +58,12 @@ export const reconcileV2PreviewMigration = Effect.fn("reconcileV2PreviewMigratio
       const previewId = v2PreviewId(
         history.map((row) => ({ id: row.migration_id, name: row.name })),
       );
-      if (previewId === undefined) return [];
+      if (previewId === undefined) {
+        yield* sql`DELETE FROM effect_sql_migrations
+          WHERE migration_id = 165 AND name = 'QuietContextIndex'
+            AND NOT EXISTS (SELECT 1 FROM effect_sql_migrations WHERE migration_id > 165)`;
+        return [];
+      }
       if (previewId === "invalid") {
         return yield* new Migrator.MigrationError({
           kind: "BadState",
