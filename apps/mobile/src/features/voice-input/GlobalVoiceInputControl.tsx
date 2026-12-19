@@ -27,7 +27,7 @@ import {
 import { useGlobalVoiceInput } from "./VoiceInputProvider";
 import { resolveVoiceComposerPresentation } from "./voiceInputPresentation";
 
-const PILL_HEIGHT = 48;
+const PILL_HEIGHT = 44;
 const ERROR_MAX_WIDTH = 280;
 const IOS_BOTTOM_CHROME_CLEARANCE = 64;
 const ENTERING = FadeIn.duration(180).reduceMotion(ReduceMotion.System);
@@ -204,11 +204,11 @@ function EdgeDictationPill() {
                       ? "items-center justify-center rounded-full bg-primary active:opacity-70"
                       : "items-center justify-center rounded-full active:opacity-70"
                   }
-                  style={{ width: 32, height: 32 }}
+                  style={{ width: 30, height: 30 }}
                   onPress={() => toggleMarkupTool("pen")}
                 >
                   <MarkupPenIcon
-                    size={15}
+                    size={14}
                     colorClassName={
                       activeMarkupTool === "pen" ? "accent-primary-foreground" : "accent-icon"
                     }

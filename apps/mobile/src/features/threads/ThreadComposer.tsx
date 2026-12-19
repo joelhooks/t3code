@@ -1067,7 +1067,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                   ref={dictationPillRef}
                   collapsable={false}
                   pointerEvents="box-none"
-                  style={{ marginBottom: 8 }}
+                  style={{ marginBottom: 3 }}
                 >
                   <ComposerDictationLevelPill
                     audioLevels={voiceInput.audioLevels}
@@ -1083,11 +1083,11 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                               ? "items-center justify-center rounded-full bg-primary active:opacity-70"
                               : "items-center justify-center rounded-full active:opacity-70"
                           }
-                          style={{ width: 32, height: 32 }}
+                          style={{ width: 30, height: 30 }}
                           onPress={() => toggleDictationMarkupTool("pen")}
                         >
                           <MarkupPenIcon
-                            size={15}
+                            size={14}
                             colorClassName={
                               activeMarkupTool === "pen"
                                 ? "accent-primary-foreground"
