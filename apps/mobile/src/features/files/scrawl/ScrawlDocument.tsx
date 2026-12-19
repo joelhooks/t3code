@@ -1,28 +1,32 @@
 import { useNavigation, usePreventRemove } from "@react-navigation/native";
+import { VoiceTranscriptionError } from "@t3tools/client-runtime/voice-input";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { useGT } from "gt-react-native";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { Keyboard, View } from "react-native";
+import { Keyboard, View, type ViewInstance } from "react-native";
 
 import { AppBar } from "../../../components/ui/AppBar";
+import * as Dialog from "../../../components/ui/Dialog";
 import { EmptyState } from "../../../components/ui/EmptyState";
 import { ScreenContent } from "../../../components/ui/ScreenContent";
+import { removePersistedComposerAttachmentFile } from "../../../lib/composerImages";
 import { scopedThreadKey } from "../../../lib/scopedEntities";
-import { useStableCallback } from "../../../lib/useStableCallback";
 import { uuidv4 } from "../../../lib/uuid";
 import { HtmlRenderWebView } from "../../threads/HtmlRenderWebView";
-import { useScrawlDictation, type ScrawlTranscript } from "../../voice-input/useScrawlDictation";
+import { useScrawlDictation } from "../../voice-input/useScrawlDictation";
 import { WorkspaceFileWebPreview } from "../WorkspaceFileWebPreview";
-import {
-  releaseScrawlCapture,
-  type ScrawlCanvasProps,
-  type ScrawlCanvasRef,
-  type ScrawlTool,
-} from "./ScrawlCanvas";
+import { DictationMarkupMosaic } from "./DictationMarkupMosaic";
+import type { ScrawlCanvasProps } from "./ScrawlCanvas";
 import { ScrawlControls } from "./ScrawlControls";
-import { ScrawlReview } from "./ScrawlReview";
-import { ScrawlTimeline } from "./scrawlTimeline";
-import { useScrawlReview } from "./useScrawlReview";
+import { createDictationMarkupStore, useDictationMarkupState } from "./dictationMarkupStore";
+import { composeDictationMarkup } from "./finalizeDictationMarkup";
+import { useScrawlDelivery, type ScrawlPayload } from "./useScrawlDelivery";
+
+function releasePayloadAttachment(payload: ScrawlPayload | null) {
+  if (payload?.attachment?.fileUri) {
+    void removePersistedComposerAttachmentFile(payload.attachment.fileUri);
+  }
+}
 
 export function ScrawlDocument(props: {
   readonly thread: ScopedThreadRef;
@@ -39,222 +43,217 @@ export function ScrawlDocument(props: {
   const [uri] = useState(props.uri);
   const [failed, setFailed] = useState(false);
   const [ready, setReady] = useState(false);
-  const [ink, setInk] = useState<"idle" | "empty" | "live" | "saved">("idle");
-  const [tool, setTool] = useState<ScrawlTool>("scroll");
   const [notice, setNotice] = useState<string | null>(null);
-  const [finishing, setFinishing] = useState(false);
-  const canvas = useRef<ScrawlCanvasRef>(null);
-  const current = useRef<ScrawlTimeline | null>(null);
-  const startedAt = useRef<number | null>(null);
-  const release = useStableCallback(() => {
-    current.current?.dispose();
-    current.current = null;
-    startedAt.current = null;
-  });
+  const [sending, setSending] = useState(false);
+  const [retryPayload, setRetryPayload] = useState<ScrawlPayload | null>(null);
+  const retryPayloadRef = useRef<ScrawlPayload | null>(null);
+  const deliveryAbortRef = useRef<AbortController | null>(null);
+  const [store] = useState(createDictationMarkupStore);
+  const markup = useDictationMarkupState(store);
+  const frameRef = useRef<ViewInstance>(null);
+  const delivery = useScrawlDelivery(props.thread);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- release native images when this source leaves the navigator
-  useLayoutEffect(() => release, [release]);
+  const clearRetryPayload = () => {
+    releasePayloadAttachment(retryPayloadRef.current);
+    retryPayloadRef.current = null;
+    setRetryPayload(null);
+  };
 
-  function reset(message: string | null) {
-    release();
-    setFinishing(false);
-    setNotice(message);
-    setInk("idle");
-    setTool("scroll");
-  }
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clean up retained retry mosaic and abort in-flight delivery when leaving the screen
+  useLayoutEffect(
+    () => () => {
+      deliveryAbortRef.current?.abort();
+      deliveryAbortRef.current = null;
+      releasePayloadAttachment(retryPayloadRef.current);
+      retryPayloadRef.current = null;
+    },
+    [],
+  );
 
-  const review = useScrawlReview(props.thread, (sent) => reset(sent ? null : gt`Markup discarded`));
-
-  const walkthroughTime = () =>
-    startedAt.current === null ? 0 : Math.round(performance.now() - startedAt.current);
-
-  function finish(transcript?: ScrawlTranscript) {
-    const timeline = current.current;
-    if (!timeline || finishing || (!transcript && !timeline.hasMarks)) return;
-    const durationMs = transcript
-      ? timeline.narrationTime(transcript.durationMs)
-      : walkthroughTime();
-    setFinishing(true);
-    void timeline.finish({ markedOnly: !transcript }).then(({ frames, partial }) => {
-      if (timeline !== current.current) return;
-      setFinishing(false);
-      if (!frames.length) {
-        reset(gt`No screenshots were captured. Nothing was sent.`);
-        return;
-      }
-      review.open({
-        payload: {
-          id: uuidv4(),
-          name: props.name,
-          durationMs,
-          text: transcript?.text ?? "",
-          segments: (transcript?.segments ?? []).map(({ text, startMs, endMs }) => ({
-            text,
-            startMs: timeline.narrationTime(startMs),
-            endMs: timeline.narrationTime(endMs),
-          })),
-          frames,
-        },
-        partial,
-      });
+  const deliverPayload = async (payload: ScrawlPayload) => {
+    const controller = new AbortController();
+    deliveryAbortRef.current = controller;
+    setSending(true);
+    const result = await delivery.send(payload, controller.signal).finally(() => {
+      if (deliveryAbortRef.current === controller) deliveryAbortRef.current = null;
+      setSending(false);
     });
-  }
+    if (controller.signal.aborted) {
+      releasePayloadAttachment(payload);
+      return;
+    }
+    switch (result) {
+      case "sent":
+      case "cancelled":
+        releasePayloadAttachment(payload);
+        retryPayloadRef.current = null;
+        setRetryPayload(null);
+        setNotice(null);
+        break;
+      case "unconfirmed":
+        releasePayloadAttachment(payload);
+        retryPayloadRef.current = null;
+        setRetryPayload(null);
+        setNotice(gt`Delivery is unconfirmed. Check this thread before retrying.`);
+        break;
+      case "queue-held":
+        retryPayloadRef.current = payload;
+        setRetryPayload(payload);
+        setNotice(gt`Resume the paused queue in this thread before sending.`);
+        break;
+      case "audience-changed":
+        retryPayloadRef.current = payload;
+        setRetryPayload(payload);
+        setNotice(gt`The thread changed. Check who can see your markup before sending again.`);
+        break;
+      case "unavailable":
+        retryPayloadRef.current = payload;
+        setRetryPayload(payload);
+        setNotice(gt`Reconnect to a writable thread to send your markup.`);
+        break;
+      default:
+        retryPayloadRef.current = payload;
+        setRetryPayload(payload);
+        setNotice(gt`Could not send your markup. Try again.`);
+    }
+  };
 
   const voice = useScrawlDictation({
     ownerKey: scopedThreadKey(props.thread.environmentId, props.thread.threadId),
     label: props.name,
-    onTranscript: finish,
+    finalizeTranscript: async (input) => {
+      const { signal } = input;
+      const { ownerKey } = store.getSnapshot();
+      if (!ownerKey || signal.aborted) return null;
+      const message = await composeDictationMarkup({
+        ...input,
+        ownerKey,
+        store,
+        htmlName: props.name,
+      }).catch((error: unknown) => {
+        if (signal.aborted) throw error;
+        throw new VoiceTranscriptionError({
+          code: "transcription-failed",
+          message: gt`Could not send your markup. Try again.`,
+          cause: error,
+        });
+      });
+      if (!message.text) return null;
+      await deliverPayload({ id: uuidv4(), ...message });
+      return message.text;
+    },
   });
-  const recording = voice.state.phase === "recording";
-  const hasInk = ink === "live" || ink === "saved";
-  const capturing = !review.props && (ink !== "idle" || voice.isBusy || finishing);
-  const editable = capturing && !finishing && (!voice.isBusy || recording);
-  const active = capturing || review.props !== null;
-  const elapsedMs = useStableCallback(() =>
-    voice.isBusy && current.current
-      ? current.current.narrationTime(voice.elapsedMs())
-      : walkthroughTime(),
-  );
+  const active = voice.isBusy || sending;
+  const drawing = voice.state.phase === "recording" && markup.activeTool === "pen";
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- align the first and last WebView snapshots with the native recorder, including automatic stop
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- release native screenshots on cancellation, voice errors, or leaving the document
   useLayoutEffect(() => {
-    if (voice.state.phase === "recording") {
-      const now = performance.now();
-      if (startedAt.current === null) startedAt.current = now;
-      void current.current?.beginNarration(Math.round(now - startedAt.current));
-    }
-    if (voice.state.phase === "transcribing") void current.current?.capture(elapsedMs());
-    if (!active) release();
-  }, [voice.state.phase, active, release, elapsedMs]);
+    if (!voice.isBusy) return;
+    return () => store.clearSession();
+  }, [store, voice.isBusy]);
 
-  const start = (mode: "pen" | "mic") => {
-    if (!ready || voice.isBusy || finishing || review.props) return;
-    if (!review.canSend) {
+  function start() {
+    if (!ready || active) return;
+    if (!delivery.canSend) {
       setNotice(gt`Reconnect to a writable thread to send your markup.`);
       return;
     }
-    if (current.current && (mode === "pen" || ink === "idle")) return;
     Keyboard.dismiss();
+    clearRetryPayload();
     setNotice(null);
-    if (!current.current) {
-      current.current = new ScrawlTimeline(async () => {
-        if (!canvas.current) throw new Error("Missing Scrawl canvas");
-        return canvas.current.capture();
-      }, releaseScrawlCapture);
-      setTool(mode === "pen" ? "pen" : "scroll");
-    }
-    if (mode === "pen") {
-      startedAt.current = performance.now();
-      setInk("empty");
-      if (voice.isAvailable && voice.state.errorAction !== "settings") {
-        voice.start();
-      }
-    } else if (!voice.start()) {
-      if (ink === "idle") release();
+    if (!voice.start()) {
       setNotice(gt`Voice input is unavailable.`);
+      return;
     }
-  };
+    store.setCanCapture(true);
+    store.beginSession(voice.ownerKey);
+  }
 
-  usePreventRemove(active, ({ data }) =>
-    review.discard(() => {
-      voice.cancel();
-      navigation.dispatch(data.action);
-    }),
-  );
+  usePreventRemove(active, ({ data }) => {
+    if (sending) return;
+    void Dialog.confirm({
+      title: gt`Discard markup?`,
+      confirmText: gt`Discard`,
+      destructive: true,
+      onConfirm: () => {
+        if (deliveryAbortRef.current) return;
+        voice.cancel();
+        navigation.dispatch(data.action);
+      },
+    });
+  });
 
   const scrawl: ScrawlCanvasProps = {
-    ref: canvas,
+    frameRef,
     active,
-    tool,
+    onCaptureError: () => {
+      store.closeOverlay();
+      setNotice(gt`Couldn’t capture the page. Tap the pen to try again.`);
+    },
     onReady: (loaded) => {
       setReady(loaded);
-      if (!loaded && capturing) {
+      if (!loaded && voice.isBusy && !sending) {
         voice.cancel();
-        reset(gt`The page changed. Your markup was discarded.`);
+        setNotice(gt`The page changed. Your markup was discarded.`);
       }
     },
-    onLimit: () => setNotice(gt`Mark limit reached. Undo or clear marks to continue.`),
-    onChange: (change) => {
-      if (!editable || !current.current) return;
-      void current.current.change(change, elapsedMs(), recording);
-      setInk(change.markIds.length ? "live" : current.current.hasMarks ? "saved" : "empty");
-      setNotice(
-        change.reason === "resize"
-          ? gt`Layout changed. Previous screenshots are saved for review.`
-          : null,
-      );
-    },
-    onScrollEnd: (page) => {
-      if (recording) void current.current?.capture(elapsedMs(), page);
-    },
+    store,
+    masking: drawing,
+    canvasBottom: markup.canvasBottom,
   };
 
   return (
     <View className="flex-1 bg-sheet">
-      {active ? (
-        <AppBar
-          title={review.props ? gt`Review markup` : props.name}
-          guardBack
-          onBack={props.onBack}
-        />
-      ) : (
-        props.header
-      )}
+      {active ? <AppBar title={props.name} guardBack onBack={props.onBack} /> : props.header}
       <ScreenContent>
         <View className="flex-1">
-          <View
-            className="flex-1"
-            accessibilityElementsHidden={!!review.props}
-            importantForAccessibility={review.props ? "no-hide-descendants" : "auto"}
-            pointerEvents={active && !editable ? "none" : "auto"}
-          >
-            {failed ? (
-              <EmptyState
-                title={gt`Page unavailable`}
-                detail={props.name}
-                actionLabel={gt`Try again`}
-                onAction={props.onRetry}
-              />
-            ) : props.htmlRender ? (
-              <HtmlRenderWebView
-                uri={uri}
-                title={props.name}
-                nested={false}
-                scrawl={scrawl}
-                onLoadError={() => setFailed(true)}
-              />
-            ) : (
-              <WorkspaceFileWebPreview uri={uri} scrawl={scrawl} />
-            )}
-          </View>
-          {review.props ? (
-            <ScrawlReview {...review.props} />
-          ) : (ready && review.canSend) || capturing || notice || voice.state.error ? (
+          {failed ? (
+            <EmptyState
+              title={gt`Page unavailable`}
+              detail={props.name}
+              actionLabel={gt`Try again`}
+              onAction={props.onRetry}
+            />
+          ) : props.htmlRender ? (
+            <HtmlRenderWebView
+              uri={uri}
+              title={props.name}
+              nested={false}
+              scrawl={scrawl}
+              onLoadError={() => setFailed(true)}
+            />
+          ) : (
+            <WorkspaceFileWebPreview uri={uri} scrawl={scrawl} />
+          )}
+          {(ready && delivery.canSend) || active || notice || voice.state.error ? (
             <ScrawlControls
               voice={voice}
-              finishing={finishing}
-              tool={tool}
-              marking={ink !== "idle"}
-              hasInk={hasInk}
-              canUndo={ink === "live"}
+              frameRef={frameRef}
+              sending={sending}
+              drawing={drawing}
               notice={notice}
-              onStart={() => start("mic")}
-              onDraw={() => start("pen")}
-              onCancel={() => {
-                voice.cancel();
-                if (!voice.isBusy || finishing || !hasInk) {
-                  reset(hasInk ? gt`Markup discarded` : null);
-                }
-              }}
+              onStart={start}
+              onRetry={
+                retryPayload && !active
+                  ? () => {
+                      const payload = retryPayload;
+                      setNotice(null);
+                      void deliverPayload(payload);
+                    }
+                  : undefined
+              }
               onDismiss={() => {
-                voice.cancel();
+                clearRetryPayload();
                 setNotice(null);
               }}
-              onStop={recording ? voice.stop : () => finish()}
-              onTool={setTool}
-              onUndo={() => canvas.current?.undo()}
-              onClear={() => canvas.current?.clear()}
+              onTogglePen={(bottom) => {
+                setNotice(null);
+                store.toggleTool(voice.ownerKey, "pen", bottom);
+              }}
             />
+          ) : null}
+          {markup.mosaicJob ? (
+            <DictationMarkupMosaic key={markup.mosaicJob.id} job={markup.mosaicJob} />
           ) : null}
         </View>
       </ScreenContent>

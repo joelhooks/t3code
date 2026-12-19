@@ -1,5 +1,5 @@
 export type ScrawlTool = "scroll" | "pen" | "arrow";
-export type ScrawlViewport = {
+type ScrawlViewport = {
   readonly x: number;
   readonly y: number;
   readonly zoom: number;
@@ -8,7 +8,7 @@ export type ScrawlViewport = {
 };
 
 type Point = { readonly x: number; readonly y: number };
-export type InkSample = Point & {
+type InkSample = Point & {
   readonly t: number;
   readonly force?: number | undefined;
 };
@@ -48,7 +48,7 @@ function clamp01(value: number): number {
  * Builds a single filled SVG ribbon path with subtle pressure/velocity width variation.
  * Uses hardware touch force when available and falls back to smooth inverse-velocity pressure.
  */
-export function buildPressureRibbonPath(samples: ReadonlyArray<InkSample>, zoom = 1): string {
+function buildPressureRibbonPath(samples: ReadonlyArray<InkSample>, zoom = 1): string {
   const safeZoom = zoom > 0 ? zoom : 1;
   const count = samples.length;
   if (count === 0) return "";
@@ -220,16 +220,4 @@ export function moveMark(
     path: `M${coords(start)}L${coords(end)}M${coords(a)}L${coords(end)}L${coords(b)}`,
     samples: 2,
   };
-}
-
-export function visibleMarks(marks: readonly InkMark[], page: ScrawlViewport) {
-  return marks.filter(({ bounds: box, zoom }) => {
-    const margin = 3 / zoom;
-    return (
-      (box.right + margin) * page.zoom >= page.x &&
-      (box.left - margin) * page.zoom <= page.x + page.width &&
-      (box.bottom + margin) * page.zoom >= page.y &&
-      (box.top - margin) * page.zoom <= page.y + page.height
-    );
-  });
 }

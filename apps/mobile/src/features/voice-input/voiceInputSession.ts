@@ -38,7 +38,7 @@ export type VoiceInputTarget = {
   readonly finalizeTranscript?: VoiceTranscriptFinalizer;
   readonly timeline?: {
     readonly maxDurationMs: number;
-    readonly onSegments: (segments: ReadonlyArray<VoiceTranscriptSegment>) => void;
+    readonly onSegments?: (segments: ReadonlyArray<VoiceTranscriptSegment>) => void;
   };
 };
 
