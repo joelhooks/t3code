@@ -1320,19 +1320,34 @@ describe("Working section beta", () => {
       threads: [older, child, newer, remote, { ...origin, settledOverride: "settled" }],
     });
     expect(ids(settled).slice(0, 4)).toEqual(["child", "remote", "newer", "older"]);
-    // An explicit pin stays above the inbox. It cannot pull a running sibling out of Working.
+    // A running pinned thread moves to Working with its running sibling; an idle pin stays above the inbox.
     const pinnedOrigin = { ...origin, pinnedAt: NOW };
     const pinnedGroup = build({
       threads: [older, busy, newer, { ...pinnedOrigin, runtime: running }],
       workingShelfExpanded: true,
     });
     expect(pinnedGroup.items.map((item) => [item.thread.id, item.pinned])).toEqual([
+      ["newer", false],
+      ["older", false],
+      ["child", false],
+      ["origin", false],
+    ]);
+    expect(pinnedGroup.groupHeadings?.map(({ heading }) => [heading.key, heading.count])).toEqual([
+      ["group:working:g", 2],
+    ]);
+    const idlePinnedGroup = build({
+      threads: [older, busy, newer, pinnedOrigin],
+      workingShelfExpanded: true,
+    });
+    expect(idlePinnedGroup.items.map((item) => [item.thread.id, item.pinned])).toEqual([
       ["origin", true],
       ["newer", false],
       ["older", false],
       ["child", false],
     ]);
-    expect(pinnedGroup.groupHeadings?.map(({ heading }) => [heading.key, heading.count])).toEqual([
+    expect(
+      idlePinnedGroup.groupHeadings?.map(({ heading }) => [heading.key, heading.count]),
+    ).toEqual([
       ["group:pinned:g", 1],
       ["group:working:g", 1],
     ]);
@@ -1341,19 +1356,15 @@ describe("Working section beta", () => {
     ).toEqual(["origin", "child", "newer"]);
   });
 
-  it("folds unpinned working threads into a collapsed shelf", () => {
+  it("folds working threads, including pinned ones, into a collapsed shelf", () => {
     const layout = build();
-    expect(ids(layout)).toEqual([
-      "pinned-working",
-      "asks-approval",
-      "finished-late",
-      "finished-early",
-    ]);
-    expect(layout.workingCount).toBe(1);
-    expect(layout.workingShelfHeaderIndex).toBe(4);
+    expect(ids(layout)).toEqual(["asks-approval", "finished-late", "finished-early"]);
+    expect(layout.workingCount).toBe(2);
+    expect(layout.workingShelfHeaderIndex).toBe(3);
 
     const off = build({ workingShelfEnabled: false });
     expect(ids(off)).toContain("working");
+    expect(ids(off)).toContain("pinned-working");
     expect(off.workingCount).toBe(0);
   });
 });
