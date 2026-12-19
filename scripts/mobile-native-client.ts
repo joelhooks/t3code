@@ -753,6 +753,22 @@ const buildIosOnEas = Effect.fn("nativeClient.buildIosOnEas")(function* (staging
   if (app !== ios) yield* fs.rename(path.join(staging, app), path.join(staging, ios));
 });
 
+const DEFAULT_XCODEBUILD_JOBS = 4;
+
+export const xcodebuildJobs = (env: Record<string, string | undefined>) => {
+  const raw = env.T3CODE_XCODEBUILD_JOBS?.trim();
+  if (!raw) return DEFAULT_XCODEBUILD_JOBS;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) && parsed > 0 && String(parsed) === raw
+    ? parsed
+    : DEFAULT_XCODEBUILD_JOBS;
+};
+
+export const xcodebuildJobArgs = (env: Record<string, string | undefined>) => {
+  const jobs = String(xcodebuildJobs(env));
+  return ["-jobs", jobs, `-IDEBuildOperationMaxNumberOfConcurrentCompileTasks=${jobs}`] as const;
+};
+
 const simulatorBuild = [
   "-configuration",
   "Debug",
@@ -797,6 +813,11 @@ const buildExpo = Effect.fn("nativeClient.buildExpo")(function* (
   yield* prebuild;
   const output = yield* fs.makeTempDirectoryScoped({ prefix: "t3-native-client-" });
   yield* command("pod", ["install"], true, path.join(app, "ios"));
+  const env = yield* HostProcess.Environment;
+  const jobs = xcodebuildJobs(env);
+  yield* Console.log(
+    `Building iOS simulator client with ${jobs} xcodebuild jobs (override with T3CODE_XCODEBUILD_JOBS).`,
+  );
   // One device-independent arm64 simulator build installs on every iPhone and iPad simulator.
   yield* command(
     "xcrun",
@@ -807,6 +828,7 @@ const buildExpo = Effect.fn("nativeClient.buildExpo")(function* (
       "-scheme",
       "T3CodeDev",
       ...simulatorBuild,
+      ...xcodebuildJobArgs(env),
       "-derivedDataPath",
       output,
       "ARCHS=arm64",
@@ -851,6 +873,11 @@ const buildNitro = Effect.fn("nativeClient.buildNitro")(function* (
   }
   // The CLI's own DerivedData, so a rebuild after a native edit is incremental.
   const output = path.join(app, ".nitro/build");
+  const env = yield* HostProcess.Environment;
+  const jobs = xcodebuildJobs(env);
+  yield* Console.log(
+    `Building Nitro iOS simulator client with ${jobs} xcodebuild jobs (override with T3CODE_XCODEBUILD_JOBS).`,
+  );
   yield* command(
     "xcrun",
     [
@@ -860,6 +887,7 @@ const buildNitro = Effect.fn("nativeClient.buildNitro")(function* (
       "-scheme",
       "ReactNitro",
       ...simulatorBuild,
+      ...xcodebuildJobArgs(env),
       "-derivedDataPath",
       output,
       // Ad-hoc signing keeps the entitlements; without them Keychain reads fail with -34018.

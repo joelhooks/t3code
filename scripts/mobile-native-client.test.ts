@@ -8,7 +8,13 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import { FetchHttpClient } from "effect/http";
 
-import { NativeClientError, nativeBuildMode, resolveArtifact } from "./mobile-native-client.ts";
+import {
+  NativeClientError,
+  nativeBuildMode,
+  resolveArtifact,
+  xcodebuildJobArgs,
+  xcodebuildJobs,
+} from "./mobile-native-client.ts";
 
 const fingerprint = "b".repeat(40);
 // No PATH and no shared cache: a build or Blacksmith dispatch that slips through fails fast.
@@ -83,6 +89,25 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.la
           Effect.provideService(HostProcess.Environment, env),
         );
         assert.strictEqual(artifact.source, "local");
+      }),
+    );
+
+    it.effect("caps xcodebuild jobs at 4 by default and honors T3CODE_XCODEBUILD_JOBS", () =>
+      Effect.sync(() => {
+        assert.strictEqual(xcodebuildJobs({}), 4);
+        assert.deepStrictEqual(xcodebuildJobArgs({}), [
+          "-jobs",
+          "4",
+          "-IDEBuildOperationMaxNumberOfConcurrentCompileTasks=4",
+        ]);
+        assert.strictEqual(xcodebuildJobs({ T3CODE_XCODEBUILD_JOBS: "8" }), 8);
+        assert.deepStrictEqual(xcodebuildJobArgs({ T3CODE_XCODEBUILD_JOBS: " 12 " }), [
+          "-jobs",
+          "12",
+          "-IDEBuildOperationMaxNumberOfConcurrentCompileTasks=12",
+        ]);
+        assert.strictEqual(xcodebuildJobs({ T3CODE_XCODEBUILD_JOBS: "0" }), 4);
+        assert.strictEqual(xcodebuildJobs({ T3CODE_XCODEBUILD_JOBS: "abc" }), 4);
       }),
     );
   },
