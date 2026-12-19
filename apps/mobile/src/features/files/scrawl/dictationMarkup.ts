@@ -7,11 +7,17 @@ import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts";
 
 import type { DraftComposerAttachment } from "../../../lib/composerImages";
 import type { FollowUpBehavior } from "../../../lib/followUpBehavior";
+import {
+  DEFAULT_MARKUP_FADE_HOLD,
+  DEFAULT_MARKUP_INK_COLOR,
+  MARKUP_FADE_HOLD_MS as FADE_HOLDS,
+  MARKUP_INK_COLOR_HEX,
+} from "../../../lib/markupPreferences";
 import { basename } from "../filePath";
 import type { InkMark, ScrawlTool } from "./scrawlInk";
 
-export const MARKUP_INK_COLOR = "#E62440";
-export const MARKUP_FADE_HOLD_MS = 650;
+export const MARKUP_INK_COLOR = MARKUP_INK_COLOR_HEX[DEFAULT_MARKUP_INK_COLOR];
+export const MARKUP_FADE_HOLD_MS = FADE_HOLDS[DEFAULT_MARKUP_FADE_HOLD];
 export const MARKUP_FADE_DURATION_MS = 450;
 export const MARKUP_TILE_WINDOW_MS = 2_500;
 export const MARKUP_MAX_TILES = 9;
@@ -61,6 +67,8 @@ export interface DictationMarkupStroke {
   readonly tool: MarkupInkTool;
   readonly path: string;
   readonly fillPath?: string | undefined;
+  readonly color?: string | undefined;
+  readonly strokeWidth?: number | undefined;
   readonly viewportWidth: number;
   readonly viewportHeight: number;
   readonly normalizedBounds: NormalizedScreenBounds;

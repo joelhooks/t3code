@@ -1,4 +1,6 @@
+import { useAtomValue } from "@effect/atom-react";
 import { fitImageAttachmentSize } from "@t3tools/client-runtime/image-attachment-size";
+import { AsyncResult } from "effect/reactivity";
 import { File } from "expo-file-system";
 import { Image } from "expo-image";
 import { useEffect, useRef, useState } from "react";
@@ -6,11 +8,17 @@ import { PixelRatio, Platform, StyleSheet, Text, View, type ViewInstance } from 
 import Svg, { Path } from "react-native-svg";
 import { captureRef } from "react-native-view-shot";
 
+import { useControlTheme } from "../../../components/ui/useControlTheme";
+import {
+  MARKUP_STROKE_WEIGHT_WIDTHS,
+  resolveMarkupBadgeForeground,
+  resolveMarkupPreferences,
+} from "../../../lib/markupPreferences";
+import { mobilePreferencesAtom } from "../../../state/preferences";
 import { releaseScrawlCapture } from "./ScrawlCanvas";
 import {
   formatMarkupTimecode,
   layoutMarkBadges,
-  MARKUP_INK_COLOR,
   resolveMosaicLayout,
   type DictationMarkupTile,
 } from "./dictationMarkup";
@@ -83,6 +91,12 @@ async function captureMosaicView(
 
 export function DictationMarkupMosaic(props: { readonly job: DictationMarkupMosaicJob }) {
   const { job } = props;
+  const preferences = useAtomValue(mobilePreferencesAtom);
+  const { colors } = useControlTheme();
+  const markupPrefs = resolveMarkupPreferences(
+    AsyncResult.isSuccess(preferences) ? preferences.value : undefined,
+    colors["--color-primary"],
+  );
   const mosaicRef = useRef<ViewInstance>(null);
   const loadedIds = useRef(new Set<number>());
   const displayedIds = useRef(new Set<number>());
@@ -171,7 +185,10 @@ export function DictationMarkupMosaic(props: { readonly job: DictationMarkupMosa
         {rows.map((row) => (
           <View key={row[0]?.index ?? 0} style={[styles.row, { gap: layout.gap }]}>
             {row.map((tile) => {
-              const strokeWidth = Math.max(5.5, tile.screen.width * 0.014);
+              const legacyStrokeWidth =
+                (Math.max(5.5, tile.screen.width * 0.014) /
+                  MARKUP_STROKE_WEIGHT_WIDTHS.medium.base) *
+                markupPrefs.strokeWidths.base;
               const contentBox = fitTileContentBox(
                 tile.screen.width,
                 tile.screen.height,
@@ -228,38 +245,56 @@ export function DictationMarkupMosaic(props: { readonly job: DictationMarkupMosa
                         strokeLinecap="round"
                         strokeLinejoin="round"
                       >
-                        {tile.strokes.map((stroke) =>
-                          stroke.fillPath ? (
-                            <Path key={stroke.id} d={stroke.fillPath} fill={MARKUP_INK_COLOR} />
+                        {tile.strokes.map((stroke) => {
+                          const strokeColor = stroke.color ?? markupPrefs.inkColor;
+                          return stroke.fillPath ? (
+                            <Path key={stroke.id} d={stroke.fillPath} fill={strokeColor} />
                           ) : (
                             <Path
                               key={stroke.id}
                               d={stroke.path}
-                              stroke={MARKUP_INK_COLOR}
-                              strokeWidth={strokeWidth}
+                              stroke={strokeColor}
+                              strokeWidth={
+                                stroke.strokeWidth !== undefined
+                                  ? stroke.strokeWidth *
+                                    (tile.screen.width / Math.max(1, stroke.viewportWidth))
+                                  : legacyStrokeWidth
+                              }
                             />
-                          ),
-                        )}
+                          );
+                        })}
                       </Svg>
-                      {markBadges.map((badge) => (
-                        <View
-                          key={badge.strokeId}
-                          style={[
-                            styles.markBadge,
-                            {
-                              left: badge.x - badge.radius,
-                              top: badge.y - badge.radius,
-                              width: badge.radius * 2,
-                              height: badge.radius * 2,
-                              borderRadius: badge.radius,
-                            },
-                          ]}
-                        >
-                          <Text allowFontScaling={false} style={styles.markBadgeText}>
-                            {String(badge.number)}
-                          </Text>
-                        </View>
-                      ))}
+                      {markBadges.map((badge) => {
+                        const badgeColor =
+                          tile.strokes.find((stroke) => stroke.id === badge.strokeId)?.color ??
+                          markupPrefs.inkColor;
+                        return (
+                          <View
+                            key={badge.strokeId}
+                            style={[
+                              styles.markBadge,
+                              {
+                                backgroundColor: badgeColor,
+                                left: badge.x - badge.radius,
+                                top: badge.y - badge.radius,
+                                width: badge.radius * 2,
+                                height: badge.radius * 2,
+                                borderRadius: badge.radius,
+                              },
+                            ]}
+                          >
+                            <Text
+                              allowFontScaling={false}
+                              style={[
+                                styles.markBadgeText,
+                                { color: resolveMarkupBadgeForeground(badgeColor) },
+                              ]}
+                            >
+                              {String(badge.number)}
+                            </Text>
+                          </View>
+                        );
+                      })}
                     </View>
                   </View>
                 </View>
@@ -309,12 +344,10 @@ const styles = StyleSheet.create({
   },
   markBadge: {
     position: "absolute",
-    backgroundColor: MARKUP_INK_COLOR,
     alignItems: "center",
     justifyContent: "center",
   },
   markBadgeText: {
-    color: "#FFFFFF",
     fontSize: 11,
     fontWeight: "800",
     fontVariant: ["tabular-nums"],

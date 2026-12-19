@@ -2,6 +2,7 @@ import { useSyncExternalStore } from "react";
 
 import { uuidv4 } from "../../../lib/uuid";
 import { releaseScrawlCapture } from "./ScrawlCanvas";
+import { MAX_MARKS } from "./scrawlInk";
 import type {
   DictationMarkupScreen,
   DictationMarkupStroke,
@@ -152,6 +153,7 @@ export class DictationMarkupStore {
     ownerKey?: string,
   ): DictationMarkupStroke | null {
     if (ownerKey !== undefined && this.state.ownerKey !== ownerKey) return null;
+    if (this.state.strokes.length >= MAX_MARKS) return null;
     const next: DictationMarkupStroke = { ...stroke, id: ++this.nextStrokeId };
     this.publish({
       ...this.state,
