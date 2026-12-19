@@ -1183,7 +1183,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     ),
   );
 
-  it.effect("verifies prebuilt server release metadata before packaging desktop artifacts", () =>
+  it.effect("verifies the bundled server even when its metadata sidecar matches", () =>
     Effect.scoped(
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -1204,15 +1204,26 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
           path.join(serverDist, "release-metadata.mjs"),
           cliReleaseMetadataAsset(metadata),
         );
+        const writeBundle = (release: typeof metadata) =>
+          fs.writeFileString(
+            path.join(serverDist, "bin.mjs"),
+            `if (process.argv[2] !== "__service-preflight") process.exit(1);
+console.log(JSON.stringify(${JSON.stringify({ status: "ready", ...release })}));`,
+          );
+        for (const change of [
+          { version: "0.1.17" },
+          { upstreamBaseSha: "fedcba0987654321fedcba0987654321fedcba09" },
+          { databaseMigration: 162 },
+        ]) {
+          yield* writeBundle({ ...metadata, ...change });
+          const mismatch = yield* Effect.flip(
+            verifyDesktopServerReleaseMetadata(serverDist, metadata),
+          );
+          assert.equal(mismatch._tag, "DesktopServerMetadataMismatchError");
+          assert.include(mismatch.message, "bin.mjs");
+        }
+        yield* writeBundle(metadata);
         yield* verifyDesktopServerReleaseMetadata(serverDist, metadata);
-
-        const mismatch = yield* Effect.flip(
-          verifyDesktopServerReleaseMetadata(serverDist, {
-            ...metadata,
-            upstreamBaseSha: "fedcba0987654321fedcba0987654321fedcba09",
-          }),
-        );
-        assert.equal(mismatch._tag, "DesktopServerMetadataMismatchError");
       }),
     ),
   );

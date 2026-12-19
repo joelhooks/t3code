@@ -696,6 +696,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const hostEnvironment = yield* HostProcess.Environment;
+    const hostPlatform = yield* HostProcess.Platform;
     const host = yield* ProviderHost.ProviderHost;
     const continuationIdentity = defaultProviderContinuationIdentity({
       driverKind: DRIVER_KIND,
@@ -1054,7 +1055,14 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
       ProviderSnapshotSettings<AcpRegistrySettings>
     >({
       resolveMaintenance: () =>
-        Effect.succeed(applyProviderUpdateCommandOverride(MAINTENANCE, processEnvironment)),
+        Effect.succeed(
+          applyProviderUpdateCommandOverride(
+            MAINTENANCE,
+            processEnvironment,
+            hostPlatform,
+            hostEnvironment,
+          ),
+        ),
       getSettings: snapshotSettings.getSettings,
       streamSettings: snapshotSettings.streamSettings,
       haveSettingsChanged: haveProviderSnapshotSettingsChanged,

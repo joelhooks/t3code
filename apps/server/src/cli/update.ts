@@ -488,6 +488,18 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
       reason: `'${input.requestedVersion}' is not an exact t3 version.`,
     });
   }
+  const status = yield* service.status;
+  // Service names are per user, so another home's unit belongs to a different install.
+  const servesThisHome = status.installedBaseDir !== undefined && status.otherBaseDir === undefined;
+  const serviceInstalled = status.supported && status.installed && servesThisHome;
+  const serviceVersion = serviceInstalled ? status.installedVersion : undefined;
+  if (serviceVersion !== undefined) {
+    const blocked = ratcodeUpdateBlockReason(
+      serviceVersion,
+      input.requestedVersion ?? currentVersion,
+    );
+    if (blocked !== null) return yield* new CliUpdateError({ reason: blocked });
+  }
   const retryCommand = buildAuthenticatedUpdateCommand({
     requestedVersion: input.requestedVersion,
     channel: input.channel,
@@ -537,19 +549,10 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
     }
   }
 
-  const status = yield* service.status;
-  // Service names are per user, so another home's unit belongs to a different install.
-  const servesThisHome = status.installedBaseDir !== undefined && status.otherBaseDir === undefined;
-  const serviceInstalled = status.supported && status.installed && servesThisHome;
   const foreground = yield* findForegroundServer({
     serverRuntimeStatePath: input.serverRuntimeStatePath,
     serviceInstalled,
   });
-  const serviceVersion = serviceInstalled ? status.installedVersion : undefined;
-  if (serviceVersion !== undefined) {
-    const blocked = ratcodeUpdateBlockReason(serviceVersion, targetVersion);
-    if (blocked !== null) return yield* new CliUpdateError({ reason: blocked });
-  }
   const executableCurrent = targetVersion === currentVersion;
   const restartPending = status.problems?.includes("restart-pending") === true;
   const serviceCurrent =

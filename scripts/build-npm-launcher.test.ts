@@ -13,11 +13,11 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeEvents from "node:events";
 import * as NodeHttp from "node:http";
 
+import { BUILD_MIGRATION_HEAD } from "../apps/server/src/persistence/Migrations.ts";
 import { npmReleaseDatabaseMigration } from "@t3tools/shared/cliRelease";
 
 import {
   resolveReleaseBuildMetadata,
-  resolveServerMigrationHead,
   resolveUpstreamBaseSha,
 } from "./lib/release-build-metadata.ts";
 import { buildNpmLauncher, npmLauncherPackageManifest } from "./build-npm-launcher.ts";
@@ -146,10 +146,43 @@ it.layer(NodeServices.layer)("build-npm-launcher", (it) => {
           () => resolveUpstreamBaseSha(root, { T3CODE_UPSTREAM_BASE_SHA: "invalid" }),
           /Invalid T3CODE_UPSTREAM_BASE_SHA/,
         );
+        for (const zero of ["0000000", "0".repeat(40)]) {
+          assert.throws(
+            () => resolveUpstreamBaseSha(root, {}, zero),
+            /Invalid --upstream-base-sha/,
+          );
+          assert.throws(
+            () => resolveUpstreamBaseSha(root, { T3CODE_UPSTREAM_BASE_SHA: zero }),
+            /Invalid T3CODE_UPSTREAM_BASE_SHA/,
+          );
+        }
         const release = resolveReleaseBuildMetadata(root, fork, {
           T3CODE_UPSTREAM_BASE_SHA: " ABCDEF0 ",
         });
         assert.equal(release.upstreamBaseSha, "abcdef0");
+      }),
+  );
+
+  it.effect(
+    "packs the Ratcode base and registered server migration head into the npm tarball",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-npm-ratcode-" });
+        const version = "0.1.17-ratcode.1";
+        const upstreamBaseSha = "abcdef0123456789abcdef0123456789abcdef01";
+        const { tarball } = yield* buildNpmLauncher({ version, upstreamBaseSha, outputDir: root });
+        const packed = yield* run("tar", ["-xOzf", tarball, "package/package.json"], {
+          cwd: root,
+          env: { PATH: (yield* HostProcess.Environment).PATH },
+        });
+        assert.equal(packed.exitCode, 0, packed.stderr);
+        const manifest = yield* decodeManifest(packed.stdout);
+        assert.equal(manifest.version, version);
+        assert.deepStrictEqual(manifest.t3code, {
+          databaseMigration: BUILD_MIGRATION_HEAD,
+          upstreamBaseSha,
+        });
       }),
   );
 
@@ -185,10 +218,7 @@ it.layer(NodeServices.layer)("build-npm-launcher", (it) => {
         assert.deepStrictEqual(manifest.bin, { t3: "./bin/t3.mjs" });
         assert.isUndefined(manifest.dependencies);
         assert.isUndefined(manifest.optionalDependencies);
-        const databaseMigration = resolveServerMigrationHead(
-          path.resolve(import.meta.dirname, ".."),
-        );
-        assert.isAbove(databaseMigration, 0);
+        const databaseMigration = BUILD_MIGRATION_HEAD;
         assert.equal(npmReleaseDatabaseMigration(manifest), databaseMigration);
         assert.deepStrictEqual(manifest.t3code, { databaseMigration, upstreamBaseSha: "abcdef0" });
 

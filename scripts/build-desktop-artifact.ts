@@ -17,10 +17,8 @@ import {
 } from "@electron/asar";
 
 import { desktopUpdateChannelOf } from "@t3tools/shared/cliRelease";
-import {
-  cliReleaseMetadataAsset,
-  resolveReleaseBuildMetadata,
-} from "./lib/release-build-metadata.ts";
+import { resolveReleaseBuildMetadata } from "./lib/release-build-metadata.ts";
+import { SERVICE_LAUNCHER_PROTOCOL } from "../apps/server/src/cloud/serviceProtocol.ts";
 import { fromYaml } from "@t3tools/shared/schemaYaml";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { clerkFrontendApiHostnameFromPublishableKey } from "@t3tools/shared/relayAuth";
@@ -691,6 +689,7 @@ export class DesktopServerMetadataMismatchError extends Schema.TaggedError<Deskt
     metadataPath: Schema.String,
     expected: Schema.String,
     actual: Schema.optional(Schema.String),
+    cause: Schema.optional(Schema.Defect()),
   },
 ) {
   override get message(): string {
@@ -704,17 +703,37 @@ export const verifyDesktopServerReleaseMetadata = Effect.fn("verifyDesktopServer
   function* (serverDistDir: string, metadata: ReturnType<typeof resolveReleaseBuildMetadata>) {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-    const metadataPath = path.join(serverDistDir, "release-metadata.mjs");
-    const expected = cliReleaseMetadataAsset(metadata).trim();
-    const content = yield* fs.readFileString(metadataPath).pipe(Effect.option);
-    if (Option.isNone(content)) {
-      return yield* new DesktopServerMetadataMismatchError({ metadataPath, expected });
-    }
-    const actual = content.value.trim();
-    if (actual !== expected) {
+    const metadataPath = path.join(serverDistDir, "bin.mjs");
+    const expected = yield* encodeJsonString(metadata);
+    // Preflight reads the bundled manifest and the migration registry the server actually runs.
+    const scratch = yield* fs.makeTempDirectoryScoped({ prefix: "t3-desktop-preflight-" });
+    const result = yield* spawnAndCollectOutput(
+      ChildProcess.make(process.execPath, [
+        metadataPath,
+        "__service-preflight",
+        "--database-path",
+        path.join(scratch, "empty.sqlite"),
+        "--launcher-protocol",
+        String(SERVICE_LAUNCHER_PROTOCOL),
+      ]),
+    );
+    const actual = result.stdout.trim();
+    const manifest = yield* decodeReleasePackageManifest(actual).pipe(
+      Effect.mapError(
+        (cause) => new DesktopServerMetadataMismatchError({ metadataPath, expected, cause }),
+      ),
+    );
+    if (
+      result.exitCode !== 0 ||
+      manifest.status !== "ready" ||
+      manifest.version !== metadata.version ||
+      manifest.upstreamBaseSha !== metadata.upstreamBaseSha ||
+      manifest.databaseMigration !== metadata.databaseMigration
+    ) {
       return yield* new DesktopServerMetadataMismatchError({ metadataPath, expected, actual });
     }
   },
+  Effect.scoped,
 );
 
 export class MacProvisioningProfileNotFoundError extends Schema.TaggedError<MacProvisioningProfileNotFoundError>()(

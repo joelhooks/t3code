@@ -328,7 +328,7 @@ function parseAppUpdateYml(raw: string): Effect.Effect<Option.Option<AppUpdateYm
 }
 
 function createBaseUpdateState(
-  channel: DesktopUpdateChannel,
+  channel: DesktopUpdateState["channel"],
   disabledReason: Option.Option<string>,
   manualInstall: boolean,
   environment: DesktopEnvironment.DesktopEnvironment["Service"],
@@ -444,11 +444,12 @@ export const make = Effect.gen(function* () {
   // through such a switch, and never below that release: version order alone cannot tell whether
   // a Stable knows a Nightly's migrations.
   const releaseFloorRef = yield* Ref.make(Option.none<string>());
+  const buildChannel = desktopUpdateChannelOf(environment.appVersion);
   const updateStateRef = yield* Ref.make<DesktopUpdateState>(
     createInitialDesktopUpdateState(
       environment.appVersion,
       environment.runtimeInfo,
-      environment.defaultDesktopSettings.updateChannel,
+      buildChannel === null ? "ratcode" : environment.defaultDesktopSettings.updateChannel,
     ),
   );
 
@@ -521,7 +522,6 @@ export const make = Effect.gen(function* () {
       Effect.orElseSucceed(() => false),
     ));
 
-  const buildChannel = desktopUpdateChannelOf(environment.appVersion);
   const forkDisabledReason = "Ratcode builds do not use upstream desktop updates.";
   const resolveDisabledReason = Effect.sync(() => {
     if (buildChannel === null) return Option.some(forkDisabledReason);
@@ -543,7 +543,7 @@ export const make = Effect.gen(function* () {
 
   // Without nightly, an install on that channel stays put until its user picks stable: moving it
   // silently would be a downgrade nobody asked for, and checking nightly would break the policy.
-  const channelBlockedReason = (channel: DesktopUpdateChannel): Option.Option<string> =>
+  const channelBlockedReason = (channel: DesktopUpdateState["channel"]): Option.Option<string> =>
     channel === "nightly" && !policy.allowNightly
       ? Option.some(
           `${policy.message ?? "Nightly updates are turned off on this machine."} Switch to the stable channel to keep getting updates.`,
@@ -568,6 +568,7 @@ export const make = Effect.gen(function* () {
     Effect.map(Ref.get(releaseFloorRef), (floor) => {
       if (
         buildChannel === null ||
+        state.channel === "ratcode" ||
         manualInstall ||
         Option.isSome(floor) ||
         buildChannel === state.channel
@@ -586,7 +587,7 @@ export const make = Effect.gen(function* () {
       );
     });
 
-  const resolveStateDisabledReason = (channel: DesktopUpdateChannel) =>
+  const resolveStateDisabledReason = (channel: DesktopUpdateState["channel"]) =>
     resolveDisabledReason.pipe(Effect.map(Option.orElse(() => channelBlockedReason(channel))));
 
   const activeUpdateAction = Ref.get(activeUpdateActionRef);
@@ -1003,7 +1004,10 @@ export const make = Effect.gen(function* () {
       ),
     );
 
-  const baseUpdateState = (channel: DesktopUpdateChannel, disabledReason: Option.Option<string>) =>
+  const baseUpdateState = (
+    channel: DesktopUpdateState["channel"],
+    disabledReason: Option.Option<string>,
+  ) =>
     Ref.get(notAppliedVersionRef).pipe(
       Effect.map((notAppliedVersion) => ({
         ...createBaseUpdateState(channel, disabledReason, manualInstall, environment),
@@ -1312,6 +1316,7 @@ export const make = Effect.gen(function* () {
       Effect.flatMap(
         Effect.fn("desktop.updates.applyUpdateAvailable")(function* (info) {
           const state = yield* Ref.get(updateStateRef);
+          if (state.channel === "ratcode") return;
           if (!(yield* offerable(info.version, state))) {
             yield* logUpdaterInfo("ignoring update outside the selected channel or its floor", {
               version: info.version,
@@ -1519,9 +1524,8 @@ export const make = Effect.gen(function* () {
     ),
     configure: Effect.gen(function* () {
       if (buildChannel === null) {
-        const { updateChannel } = yield* desktopSettings.get;
         yield* Ref.set(desktopState.canInstallUpdates, false);
-        yield* setState(yield* baseUpdateState(updateChannel, Option.some(forkDisabledReason)));
+        yield* setState(yield* baseUpdateState("ratcode", Option.some(forkDisabledReason)));
         return;
       }
       const context = yield* Effect.context<never>();

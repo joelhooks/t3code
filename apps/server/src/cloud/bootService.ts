@@ -1371,19 +1371,25 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
     }
     // The unit is per user. Rewriting one that serves another home moves the
     // service onto this home's data, which looks like every thread vanished.
-    const refuseOtherBaseDir = Effect.gen(function* () {
-      const existingUnit = yield* readUnit().pipe(Effect.option);
-      const installedBaseDir = Option.isSome(existingUnit)
-        ? yield* otherBaseDirOf(existingUnit.value)
-        : undefined;
+    const readInstalledUnit = Effect.gen(function* () {
+      const unit = yield* readUnit().pipe(
+        Effect.catchIf(
+          (error) => error.reason._tag === "NotFound",
+          () => Effect.undefined,
+        ),
+        Effect.mapError((cause) => new BootServiceInstallError({ cause })),
+      );
+      if (unit === undefined) return undefined;
+      const installedBaseDir = yield* otherBaseDirOf(unit);
       if (installedBaseDir !== undefined) {
         return yield* new BootServiceOtherBaseDirError({
           installedBaseDir,
           baseDir: input.baseDir,
         });
       }
+      return unit;
     });
-    yield* refuseOtherBaseDir;
+    yield* readInstalledUnit;
     yield* fs
       .makeDirectory(input.logsDir, { recursive: true })
       .pipe(Effect.mapError((cause) => new BootServiceInstallError({ cause })));
@@ -1401,31 +1407,35 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
           launcherPaths,
         } = resolveTarget(systemdUnitDir));
         manager = yield* requireManager;
-        yield* refuseOtherBaseDir;
+        yield* readInstalledUnit;
       }
     }
 
     const readUnitInstalledVersion = Effect.fn("cloud.boot_service.read_unit_installed_version")(
-      function* (unit?: string) {
-        const contents =
-          unit !== undefined ? Option.some(unit) : yield* readUnit().pipe(Effect.option);
-        if (Option.isNone(contents)) return undefined;
+      function* (unit: string) {
         const launcherSentinel = yield* fs
           .readFileString(launcherPaths.sentinelPath)
           .pipe(Effect.option);
-        return serviceUnitVersionOf(contents.value, Option.getOrUndefined(launcherSentinel));
+        const version = serviceUnitVersionOf(unit, Option.getOrUndefined(launcherSentinel));
+        if (version === undefined) {
+          return yield* new PinnedRuntimePreflightBlockedError({
+            version: input.cliVersion,
+            reason: `Cannot confirm the installed service version from ${unitPath}. Check the service definition before installing a replacement.`,
+          });
+        }
+        return version;
       },
     );
 
     const checkInstalledRelease = Effect.gen(function* () {
-      const installed = yield* fs.exists(unitPath);
-      const stateVersion =
-        installed && (yield* fs.exists(statePath))
-          ? serviceStateActiveVersion(yield* fs.readFileString(statePath))
-          : undefined;
-      const version = stateVersion ?? (installed ? yield* readUnitInstalledVersion() : undefined);
+      const unit = yield* readInstalledUnit;
+      if (unit === undefined) return { installed: false, version: undefined };
+      const stateVersion = (yield* fs.exists(statePath))
+        ? serviceStateActiveVersion(yield* fs.readFileString(statePath))
+        : undefined;
+      const version = stateVersion ?? (yield* readUnitInstalledVersion(unit));
       yield* checkServiceReleaseTrack(version, input.cliVersion);
-      return { installed, version };
+      return { installed: true, version };
     }).pipe(
       Effect.mapError((cause) =>
         cause._tag === "PlatformError" ? new BootServiceInstallError({ cause }) : cause,
@@ -1510,14 +1520,16 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
       withSelectionLock(
         unitPath,
         Effect.gen(function* () {
-          const currentlyInstalled = yield* fs.exists(unitPath);
+          const existingUnit = yield* readInstalledUnit;
+          const currentlyInstalled = existingUnit !== undefined;
           const previousStateText = (yield* fs.exists(statePath))
             ? Option.some(yield* fs.readFileString(statePath))
             : Option.none<string>();
           const lockedInstalledVersion =
             (Option.isSome(previousStateText)
               ? serviceStateActiveVersion(previousStateText.value)
-              : undefined) ?? (currentlyInstalled ? yield* readUnitInstalledVersion() : undefined);
+              : undefined) ??
+            (currentlyInstalled ? yield* readUnitInstalledVersion(existingUnit) : undefined);
           if (Option.isSome(previousStateText)) {
             const installedVersion = lockedInstalledVersion;
             // Uninstall keeps the state file, so without a unit nothing can finish the update and
@@ -1569,7 +1581,7 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
             .pipe(Effect.mapError((cause) => new BootServiceInstallError({ cause })));
           // Files can match the new version even when activation fails; keep that install retryable.
           yield* fs.writeFileString(restartPendingPath, `${input.cliVersion}\n`, { mode: 0o600 });
-          const plan = planForUnit(currentlyInstalled ? yield* readUnit() : "");
+          const plan = planForUnit(existingUnit ?? "");
           yield* writeDurably(
             statePath,
             // oxlint-disable-next-line effecttsgo/global-json-in-effect -- fixed launcher-owned document.

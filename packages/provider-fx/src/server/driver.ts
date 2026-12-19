@@ -97,10 +97,8 @@ export const FxDriver: ProviderDriver<FxSettings, FxDriverEnv> = {
     const host = yield* ProviderHost.ProviderHost;
     const httpClient = yield* HttpClient.HttpClient;
     const latestVersions = yield* ProviderLatestVersions.ProviderLatestVersions;
-    const processEnv = yield* mergeProviderInstanceEnvironment(
-      environment,
-      yield* HostProcess.Environment,
-    );
+    const hostEnv = yield* HostProcess.Environment;
+    const processEnv = yield* mergeProviderInstanceEnvironment(environment, hostEnv);
     const continuationIdentity = defaultProviderContinuationIdentity({
       driverKind: FX_DRIVER_KIND,
       instanceId,
@@ -125,6 +123,7 @@ export const FxDriver: ProviderDriver<FxSettings, FxDriverEnv> = {
         {
           binaryPath: effectiveConfig.binaryPath,
           env: processEnv,
+          hostEnv,
           npmCacheDir: path.join(host.paths.providerStatusCacheDir, "npm"),
         },
       ).pipe(

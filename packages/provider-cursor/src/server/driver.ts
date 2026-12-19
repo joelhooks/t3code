@@ -109,10 +109,9 @@ export const CursorDriver: ProviderDriver<
     const path = yield* Path.Path;
     const httpClient = yield* HttpClient.HttpClient;
     const sdkRunner = yield* CursorAgentSdk.CursorAgentSdkRunner;
-    const processEnv = yield* mergeProviderInstanceEnvironment(
-      environment,
-      yield* HostProcess.Environment,
-    );
+    const hostEnv = yield* HostProcess.Environment;
+    const hostPlatform = yield* HostProcess.Platform;
+    const processEnv = yield* mergeProviderInstanceEnvironment(environment, hostEnv);
     const continuationIdentity = defaultProviderContinuationIdentity({
       driverKind: DRIVER_KIND,
       instanceId,
@@ -315,7 +314,14 @@ export const CursorDriver: ProviderDriver<
     const snapshotSettings = yield* makeProviderSnapshotSettingsSource(effectiveConfig);
     const snapshot = yield* makeManagedServerProvider<ProviderSnapshotSettings<CursorSettings>>({
       resolveMaintenance: () =>
-        Effect.succeed(applyProviderUpdateCommandOverride(MAINTENANCE_CAPABILITIES, processEnv)),
+        Effect.succeed(
+          applyProviderUpdateCommandOverride(
+            MAINTENANCE_CAPABILITIES,
+            processEnv,
+            hostPlatform,
+            hostEnv,
+          ),
+        ),
       getSettings: snapshotSettings.getSettings,
       streamSettings: snapshotSettings.streamSettings,
       haveSettingsChanged: haveProviderSnapshotSettingsChanged,

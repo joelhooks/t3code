@@ -935,7 +935,8 @@ describe("DesktopUpdates", () => {
           const state = yield* updates.getState;
           assert.isFalse(state.enabled);
           assert.isUndefined(state.trackMismatch);
-          assert.equal(state.channel, "nightly");
+          assert.equal(state.channel, "ratcode");
+          assert.equal((yield* encodeUpdateState(state)).channel, "ratcode");
           assert.equal(harness.checkCount(), 0);
           assert.equal(harness.listenerCount(), 0);
         }),

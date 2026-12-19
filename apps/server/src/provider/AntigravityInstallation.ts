@@ -4,7 +4,6 @@ import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as ModelManifest from "./ModelManifest.ts";
 import { cliArchiveTarCommand } from "@t3tools/shared/cliRelease";
 import { compareSemverVersions } from "@t3tools/shared/semver";
-import { readProviderUpdateCommandOverride } from "@t3tools/provider-core/server/maintenanceResolver";
 import {
   ProviderDriverKind,
   TrimmedNonEmptyString,
@@ -40,6 +39,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as EffectAcpErrors from "effect-acp/errors";
 import { lock } from "proper-lockfile";
 
+import { managedUpdateOverride } from "./managedRelease.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
@@ -253,11 +253,7 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
   const activePath = path.join(managedDirectory, "active.json");
   // Setup may install a missing runtime, but only the maintenance runner can run a custom update.
   const checkUpdatePolicy = Effect.gen(function* () {
-    const override = readProviderUpdateCommandOverride(
-      DRIVER,
-      environment,
-      yield* HostProcess.Environment,
-    );
+    const override = yield* managedUpdateOverride(DRIVER, environment);
     if (override && (yield* fs.exists(activePath))) {
       return yield* installationError("start", override.message);
     }

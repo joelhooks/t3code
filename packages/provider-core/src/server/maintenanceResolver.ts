@@ -10,6 +10,7 @@ import type {
 } from "@t3tools/provider-core/server/maintenance";
 import {
   ProviderDriverKind,
+  type ProviderInstanceEnvironment,
   type ServerProvider,
   type ServerProviderVersionAdvisory,
 } from "@t3tools/contracts";
@@ -156,13 +157,31 @@ const decodeUpdateCommand = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.NonEmptyArray(Schema.String)),
 );
 
+function providerUpdateCommandEnvKey(provider: ProviderDriverKind) {
+  return `T3CODE_PROVIDER_UPDATE_COMMAND_${provider.toUpperCase().replaceAll("-", "_")}`;
+}
+
+export function withUnresolvedProviderUpdateCommandOverride(
+  provider: ProviderDriverKind,
+  environment: ProviderInstanceEnvironment | undefined,
+  env: NodeJS.ProcessEnv,
+  hostEnv: NodeJS.ProcessEnv,
+): NodeJS.ProcessEnv {
+  const key = providerUpdateCommandEnvKey(provider);
+  if (hostEnv[key]?.trim() || !environment || environment.length === 0) return env;
+  const unresolved = environment.some(
+    (variable) => variable.name.toUpperCase() === key && typeof variable.value !== "string",
+  );
+  return unresolved ? { ...env, [key]: "<unresolved-secret>" } : env;
+}
+
 export function readProviderUpdateCommandOverride(
   provider: ProviderDriverKind,
   env: NodeJS.ProcessEnv,
-  fallback?: NodeJS.ProcessEnv,
+  hostEnv?: NodeJS.ProcessEnv,
 ) {
-  const key = `T3CODE_PROVIDER_UPDATE_COMMAND_${provider.toUpperCase().replaceAll("-", "_")}`;
-  const value = (env[key] ?? fallback?.[key])?.trim();
+  const key = providerUpdateCommandEnvKey(provider);
+  const value = hostEnv?.[key]?.trim() || env[key]?.trim();
   if (!value) return null;
 
   const disabled = value.toLowerCase() === "off";
@@ -184,8 +203,8 @@ export function readProviderUpdateCommandOverride(
 export function applyProviderUpdateCommandOverride(
   capabilities: ProviderMaintenanceCapabilities,
   env: NodeJS.ProcessEnv,
-  platform = HostProcess.Platform.defaultValue(),
-  hostEnv?: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+  hostEnv: NodeJS.ProcessEnv,
 ): ProviderMaintenanceCapabilities {
   const override = readProviderUpdateCommandOverride(capabilities.provider, env, hostEnv);
   if (!override) return capabilities;
@@ -1534,6 +1553,8 @@ export const resolveProviderMaintenanceCapabilitiesEffect = Effect.fn(
     options?: {
       readonly binaryPath?: string | null;
       readonly env?: NodeJS.ProcessEnv;
+      /** The host that created the instance. A refresh can supply a different lookup environment. */
+      readonly hostEnv?: NodeJS.ProcessEnv;
       /** Where configured npm lookups keep their npm cache, apart from the user's. */
       readonly npmCacheDir?: string;
     },
@@ -1576,7 +1597,7 @@ export const resolveProviderMaintenanceCapabilitiesEffect = Effect.fn(
         yield* effect,
         options?.npmCacheDir,
       );
-      const hostEnv = yield* HostProcess.Environment;
+      const hostEnv = options?.hostEnv ?? (yield* HostProcess.Environment);
       return applyProviderUpdateCommandOverride(
         capabilities,
         options?.env ?? stripAppImageRuntimeEnv(hostEnv),

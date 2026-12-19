@@ -111,7 +111,7 @@ function SwitchPlan({
     {
       label,
       channel: release.channel,
-      savedChannel: updateState?.channel ?? null,
+      savedChannel: updateState?.channel === "ratcode" ? null : (updateState?.channel ?? null),
       switchesLocal,
       crossesLocal,
       rows: everything.rows,

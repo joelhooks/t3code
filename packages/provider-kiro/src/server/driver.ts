@@ -88,10 +88,9 @@ export const KiroDriver: ProviderDriver<KiroSettings, KiroDriverEnv> = {
   }) {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const crypto = yield* SecureRandom.SecureRandom;
-    const processEnv = yield* mergeProviderInstanceEnvironment(
-      environment,
-      yield* HostProcess.Environment,
-    );
+    const hostEnv = yield* HostProcess.Environment;
+    const hostPlatform = yield* HostProcess.Platform;
+    const processEnv = yield* mergeProviderInstanceEnvironment(environment, hostEnv);
     const continuationIdentity = defaultProviderContinuationIdentity({
       driverKind: DRIVER_KIND,
       instanceId,
@@ -111,7 +110,9 @@ export const KiroDriver: ProviderDriver<KiroSettings, KiroDriverEnv> = {
     const snapshotSettings = yield* makeProviderSnapshotSettingsSource(effectiveConfig);
     const snapshot = yield* makeManagedServerProvider<ProviderSnapshotSettings<KiroSettings>>({
       resolveMaintenance: () =>
-        Effect.succeed(applyProviderUpdateCommandOverride(MAINTENANCE, processEnv)),
+        Effect.succeed(
+          applyProviderUpdateCommandOverride(MAINTENANCE, processEnv, hostPlatform, hostEnv),
+        ),
       getSettings: snapshotSettings.getSettings,
       streamSettings: snapshotSettings.streamSettings,
       haveSettingsChanged: haveProviderSnapshotSettingsChanged,

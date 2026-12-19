@@ -1,6 +1,9 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Effect has no incremental digest.
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
-import { readProviderUpdateCommandOverride } from "@t3tools/provider-core/server/maintenanceResolver";
+import {
+  readProviderUpdateCommandOverride,
+  withUnresolvedProviderUpdateCommandOverride,
+} from "@t3tools/provider-core/server/maintenanceResolver";
 import {
   ProviderDriverKind,
   type ProviderInstallState,
@@ -37,7 +40,7 @@ import {
   localBinaryFingerprint,
   makeLocalBinaryProbeCache,
 } from "./localBinaryProbe.ts";
-import { selectManagedRelease } from "./managedRelease.ts";
+import { managedUpdateOverride, selectManagedRelease } from "./managedRelease.ts";
 import * as ModelManifest from "./ModelManifest.ts";
 import { deriveProviderInstanceConfigMap } from "./ProviderInstanceRegistryHydration.ts";
 
@@ -216,11 +219,7 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
   const activePath = path.join(managedDirectory, "active.json");
   // Setup may install a missing runtime, but only the maintenance runner can run a custom update.
   const checkUpdatePolicy = Effect.gen(function* () {
-    const override = readProviderUpdateCommandOverride(
-      DRIVER,
-      environment,
-      yield* HostProcess.Environment,
-    );
+    const override = yield* managedUpdateOverride(DRIVER, environment);
     if (override && (yield* fs.exists(activePath))) {
       return yield* installationError("start", override.message);
     }
@@ -1026,11 +1025,19 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
             );
             return Effect.forEach(entries, (entry) =>
               mergeProviderInstanceEnvironment(entry.environment, hostEnv).pipe(
-                Effect.map((env) => readProviderUpdateCommandOverride(DRIVER, env) !== null),
+                Effect.map((env) => {
+                  const effectiveEnv = withUnresolvedProviderUpdateCommandOverride(
+                    DRIVER,
+                    entry.environment,
+                    env,
+                    hostEnv,
+                  );
+                  return readProviderUpdateCommandOverride(DRIVER, effectiveEnv, hostEnv) !== null;
+                }),
               ),
             ).pipe(Effect.map((matches) => matches.some(Boolean)));
           }),
-          Effect.orElseSucceed(() => false),
+          Effect.orElseSucceed(() => true),
         ),
     });
     if (

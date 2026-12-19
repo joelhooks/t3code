@@ -296,10 +296,9 @@ export const OpenCodeDriver: ProviderDriver<
     const latestVersions = yield* ProviderLatestVersions.ProviderLatestVersions;
     const digest = yield* Digest.Digest;
     const host = yield* ProviderHost.ProviderHost;
-    const processEnv = yield* mergeProviderInstanceEnvironment(
-      environment,
-      yield* HostProcess.Environment,
-    );
+    const hostEnv = yield* HostProcess.Environment;
+    const hostPlatform = yield* HostProcess.Platform;
+    const processEnv = yield* mergeProviderInstanceEnvironment(environment, hostEnv);
     const continuationIdentity = defaultProviderContinuationIdentity({
       driverKind: DRIVER_KIND,
       instanceId,
@@ -339,20 +338,28 @@ export const OpenCodeDriver: ProviderDriver<
               }),
             ),
           );
-    const fallbackMaintenance = applyProviderUpdateCommandOverride(
-      makeManualOnlyProviderMaintenanceCapabilities({ provider: DRIVER_KIND, packageName: null }),
-      processEnv,
-    );
+    const manualMaintenance = makeManualOnlyProviderMaintenanceCapabilities({
+      provider: DRIVER_KIND,
+      packageName: null,
+    });
     const maintenanceFor = (probed: typeof runtimeProbe.get) =>
       probed.pipe(
         Effect.map((result) => result.generation),
         Effect.option,
         Effect.flatMap((generation) =>
           Option.isNone(generation)
-            ? Effect.succeed(fallbackMaintenance)
+            ? Effect.succeed(
+                applyProviderUpdateCommandOverride(
+                  manualMaintenance,
+                  processEnv,
+                  hostPlatform,
+                  hostEnv,
+                ),
+              )
             : resolveProviderMaintenanceCapabilitiesEffect(openCodeUpdateFor(generation.value), {
                 binaryPath: effectiveConfig.binaryPath,
                 env: processEnv,
+                hostEnv,
                 npmCacheDir: pathService.join(host.paths.providerStatusCacheDir, "npm"),
               }),
         ),
@@ -375,7 +382,7 @@ export const OpenCodeDriver: ProviderDriver<
     );
     const resolveMaintenance = (options?: { readonly fresh?: boolean }) =>
       !effectiveConfig.enabled
-        ? Effect.succeed(fallbackMaintenance)
+        ? Effect.succeed(manualMaintenance)
         : options?.fresh === true
           ? runtimeProbe.refresh.pipe(
               Effect.ignore,

@@ -701,6 +701,29 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
       }),
   );
 
+  it.effect("refuses an unreadable or unversioned installed unit before stopping the service", () =>
+    Effect.gen(function* () {
+      const { makeService, fs, statePath, markersAtStop, commands } = yield* makeHarness();
+      const fork = yield* makeService(undefined, "0.1.17-ratcode.1");
+      const { unitPath } = yield* fork.install();
+      const unit = yield* fs.readFileString(unitPath);
+      const upstream = yield* makeService(undefined, "0.1.17");
+      commands.length = 0;
+      yield* fs.remove(statePath);
+      yield* fs.writeFileString(unitPath, unit.replace("0.1.17-ratcode.1", "unknown"));
+      const unknown = yield* Effect.flip(upstream.install({ allowDowngrade: true }));
+      expect(unknown.message).toContain("Cannot confirm the installed service version");
+
+      // A directory fails a read even for a privileged test runner.
+      yield* fs.remove(unitPath);
+      yield* fs.makeDirectory(unitPath);
+      const unreadable = yield* Effect.flip(upstream.install({ allowDowngrade: true }));
+      expect(unreadable._tag).toBe("BootServiceInstallError");
+      expect(markersAtStop).toEqual([]);
+      expect(commands.some((command) => command.includes("__service-preflight"))).toBe(false);
+    }),
+  );
+
   it.effect("rechecks for Ratcode under the lock when a remote update wins during stop", () =>
     Effect.gen(function* () {
       const { makeService, control, fs, statePath } = yield* makeHarness();

@@ -7,9 +7,9 @@ import { isRatcodeReleaseVersion } from "@t3tools/shared/cliRelease";
 function parseUpstreamBaseSha(value: string | undefined, source: string) {
   const sha = value?.trim();
   if (!sha) return undefined;
-  if (!/^[0-9a-f]{7,40}$/i.test(sha)) {
+  if (!/^[0-9a-f]{7,40}$/i.test(sha) || /^0+$/.test(sha)) {
     throw new Error(
-      `Invalid ${source}. Expected an upstream Git SHA of 7 to 40 hexadecimal characters.`,
+      `Invalid ${source}. Expected a nonzero upstream Git SHA of 7 to 40 hexadecimal characters.`,
     );
   }
   return sha.toLowerCase();
@@ -29,7 +29,9 @@ export function resolveUpstreamBaseSha(
     encoding: "utf8",
   });
   const sha = result.stdout?.trim();
-  return result.status === 0 && sha && /^[0-9a-f]{40}$/i.test(sha) ? sha.toLowerCase() : null;
+  return result.status === 0 && sha && /^[0-9a-f]{40}$/i.test(sha) && !/^0+$/.test(sha)
+    ? sha.toLowerCase()
+    : null;
 }
 
 export function resolveServerMigrationHead(repoRoot: string): number {

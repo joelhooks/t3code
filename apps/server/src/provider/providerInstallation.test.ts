@@ -4,6 +4,7 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   ProviderDriverKind,
   ProviderInstanceId,
+  SecretProviderId,
   type ProviderInstallState,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -166,12 +167,24 @@ const makeHarness = Effect.fn("providerInstallation.test.makeHarness")(function*
           ...state,
           driver: ProviderDriverKind.make("codex"),
         };
+        if (codexState.installedVersion !== null) {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          yield* fs.makeDirectory(base.managedDirectory, { recursive: true });
+          yield* fs.writeFileString(
+            path.join(base.managedDirectory, "active.json"),
+            JSON.stringify({ version: codexState.installedVersion }),
+          );
+        }
         return CodexInstallation.CodexInstallation.of({
           ...base,
-          start: Effect.sync(() => {
-            calls.push("codex-start");
-            return codexState;
-          }),
+          start:
+            codexState.installedVersion !== null
+              ? base.start
+              : Effect.sync(() => {
+                  calls.push("codex-start");
+                  return codexState;
+                }),
           state: Effect.succeed(codexState),
           changes: Stream.succeed(codexState),
         });
@@ -387,39 +400,68 @@ describe("provider installation routing", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
-  it.effect(
-    "hides managed upgrade availability on existing runtimes when an update override is configured",
-    () =>
-      Effect.gen(function* () {
-        const id = ProviderInstanceId.make("codex");
-        const harness = yield* makeHarness({
-          codexState: {
-            ...state,
-            driver: ProviderDriverKind.make("codex"),
-            version: "0.118.0",
-            installedVersion: "0.100.0",
-            source: "managed",
-          },
-          instance: instance(ProviderDriverKind.make("codex"), id),
-          settings: {
-            providerInstances: {
-              [id]: {
-                driver: ProviderDriverKind.make("codex"),
-                config: { setupMode: "managed" },
-                environment: [
-                  {
-                    name: "T3CODE_PROVIDER_UPDATE_COMMAND_CODEX",
-                    value: "off",
-                    sensitive: false,
-                  },
-                ],
-              },
+  it.effect.each([
+    { label: "instance off", host: "", value: "off" as const, expected: "managed by the fleet" },
+    {
+      label: "host off + blank instance",
+      host: "off",
+      value: "   " as const,
+      expected: "managed by the fleet",
+    },
+    {
+      label: "host off + instance argv",
+      host: "off",
+      value: '["instance","update"]' as const,
+      expected: "managed by the fleet",
+    },
+    {
+      label: "unresolved secret reference",
+      host: "",
+      value: {
+        provider: SecretProviderId.make("onepassword"),
+        reference: "op://vault/item/codex-update",
+      },
+      expected: "Invalid T3CODE_PROVIDER_UPDATE_COMMAND_CODEX",
+    },
+  ])("hides and refuses managed upgrades for $label", ({ host, value, expected }) =>
+    Effect.gen(function* () {
+      const id = ProviderInstanceId.make("codex");
+      const harness = yield* makeHarness({
+        codexState: {
+          ...state,
+          driver: ProviderDriverKind.make("codex"),
+          version: "0.118.0",
+          installedVersion: "0.100.0",
+          source: "managed",
+        },
+        instance: instance(ProviderDriverKind.make("codex"), id),
+        settings: {
+          providerInstances: {
+            [id]: {
+              driver: ProviderDriverKind.make("codex"),
+              config: { setupMode: "managed" },
+              environment: [
+                {
+                  name: "T3CODE_PROVIDER_UPDATE_COMMAND_CODEX",
+                  value,
+                  sensitive: typeof value !== "string",
+                },
+              ],
             },
           },
-        });
-        const observed = yield* Stream.runCollect(harness.router.subscribe({ instanceId: id }));
-        assert.equal(observed[0]?.installedVersion, "0.100.0");
-        assert.equal(observed[0]?.version, "0.100.0");
-      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+        },
+      });
+      const observed = yield* Stream.runCollect(harness.router.subscribe({ instanceId: id }));
+      assert.equal(observed[0]?.installedVersion, "0.100.0");
+      assert.equal(observed[0]?.version, "0.100.0");
+      const refused = yield* Effect.flip(harness.router.start({ instanceId: id }));
+      assert.include(refused.detail, expected);
+    }).pipe(
+      Effect.scoped,
+      Effect.provideService(HostProcess.Environment, {
+        T3CODE_PROVIDER_UPDATE_COMMAND_CODEX: host,
+      }),
+      Effect.provide(NodeServices.layer),
+    ),
   );
 });

@@ -68,10 +68,9 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
   const path = yield* Path.Path;
   const host = yield* ProviderHost.ProviderHost;
   const providerScope = yield* Scope.Scope;
-  const environment = yield* mergeProviderInstanceEnvironment(
-    input.environment,
-    yield* HostProcess.Environment,
-  );
+  const hostEnv = yield* HostProcess.Environment;
+  const hostPlatform = yield* HostProcess.Platform;
+  const environment = yield* mergeProviderInstanceEnvironment(input.environment, hostEnv);
   const runtime = yield* makeCodexManagedRuntime({
     instanceId,
     enabled,
@@ -131,6 +130,8 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
           ? { ...manualMaintenance, installPath: state.executablePath }
           : manualMaintenance,
       environment,
+      hostPlatform,
+      hostEnv,
     );
   const withVersionAdvisory =
     (executable: CodexExecutable) =>

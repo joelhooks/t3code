@@ -235,6 +235,24 @@ it.layer(layerTest)("PiDriver workspace discovery", (it) => {
 });
 
 it.layer(layerTest)("PiDriver maintenance", (it) => {
+  it.effect("keeps the host update policy when a refresh supplies its own PATH", () =>
+    Effect.gen(function* () {
+      const key = "T3CODE_PROVIDER_UPDATE_COMMAND_PI";
+      const instance = yield* PiDriver.create({
+        instanceId: ProviderInstanceId.make("pi-managed"),
+        displayName: undefined,
+        environment: [{ name: key, value: '["instance","update"]', sensitive: false }],
+        enabled: false,
+        config: PiDriver.defaultConfig(),
+      }).pipe(Effect.provideService(HostProcess.Environment, { PATH: "", [key]: "off" }));
+      const capabilities = yield* instance.snapshot
+        .resolveMaintenance({ fresh: true })
+        .pipe(Effect.provideService(HostProcess.Environment, { PATH: "" }));
+      assert.isNull(capabilities.update);
+      assert.include(capabilities.updateDisabledMessage, "managed by the fleet");
+    }),
+  );
+
   // Arch-style packages ship Pi's standalone release under /usr/lib and launch it from a
   // /usr/bin wrapper script; that build refuses `pi update --self`.
   it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(

@@ -200,7 +200,8 @@ function AboutVersionSection() {
   const checkProviderUpdates = useCheckProviderUpdates();
 
   const hasDesktopBridge = typeof window !== "undefined" && Boolean(window.desktopBridge);
-  const selectedUpdateChannel = updateState?.channel ?? "latest";
+  const selectedUpdateChannel =
+    updateState?.channel === "ratcode" ? null : (updateState?.channel ?? "latest");
   // The desktop updates this machine, whose policy the primary environment reports.
   const primaryPolicy = usePrimaryManagedPolicy();
   const updatesDenial = hasDesktopBridge
@@ -223,6 +224,7 @@ function AboutVersionSection() {
     (appOffTrack ? 1 : 0) +
     environments.filter(
       (environment, index) =>
+        selectedUpdateChannel !== null &&
         environment.connection.phase === "connected" &&
         canUpdateServer(sessionStates[index]!) &&
         awaitsTrackSwitch(
@@ -310,7 +312,10 @@ function AboutVersionSection() {
   const buttonLabel =
     actionLabel[action] ?? statusLabel[updateState?.status ?? ""] ?? gt`Check for Updates`;
   const description =
-    updateState?.status === "manual" && updateState.availableVersion && !updatesDenial ? (
+    updateState?.status === "manual" &&
+    selectedUpdateChannel !== null &&
+    updateState.availableVersion &&
+    !updatesDenial ? (
       <>
         {gt`Update ${{ version: updateState.availableVersion }} available`}.{" "}
         {messages(manualUpdateGuidance)}{" "}
@@ -318,7 +323,7 @@ function AboutVersionSection() {
           size="xs"
           variant="link"
           onClick={() =>
-            void ensureLocalApi().shell.openExternal(desktopDownloadPage(updateState.channel))
+            void ensureLocalApi().shell.openExternal(desktopDownloadPage(selectedUpdateChannel))
           }
         >
           <T>Open downloads</T>
@@ -346,7 +351,12 @@ function AboutVersionSection() {
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={buildChannel === null || buttonDisabled || isUpdateActionPending}
+                  disabled={
+                    buildChannel === null ||
+                    selectedUpdateChannel === null ||
+                    buttonDisabled ||
+                    isUpdateActionPending
+                  }
                   onClick={handleButtonClick}
                 >
                   {buttonLabel}
@@ -357,7 +367,7 @@ function AboutVersionSection() {
           </Tooltip>
         }
       />
-      {hasDesktopBridge && buildChannel !== null ? (
+      {hasDesktopBridge && buildChannel !== null && selectedUpdateChannel !== null ? (
         <SettingsRow
           {...setting("update-track")}
           description={

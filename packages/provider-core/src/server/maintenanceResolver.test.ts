@@ -325,47 +325,63 @@ it.layer(
       expect(capabilities.managedUpdate).toBeUndefined();
       expect(capabilities.manualCommand).toBeUndefined();
       expect(makeTargetedProviderUpdateAction(capabilities, "1.2.3")).toBeNull();
-    }).pipe(
-      Effect.provideService(HostProcess.Platform, "linux"),
-      Effect.provideService(HostProcess.Environment, {
-        T3CODE_PROVIDER_UPDATE_COMMAND_CLAUDEAGENT: "off",
-      }),
-    ),
+    }).pipe(Effect.provideService(HostProcess.Platform, "linux")),
   );
 
-  it.effect("disables managed updates from the host environment and explains why", () =>
-    Effect.gen(function* () {
-      const provider = driver("acpRegistry");
-      const capabilities = yield* resolveProviderMaintenanceCapabilitiesEffect(
-        {
-          resolve: () =>
-            Effect.succeed({
-              provider,
-              packageName: null,
-              update: null,
-              managedUpdate: { lockKey: "managed", run: () => Effect.void },
-              manualCommand: "vendor upgrade",
-            }),
-        },
-        {},
-      );
-      expect(
-        createProviderVersionAdvisory({
-          driver: provider,
-          currentVersion: "1.0.0",
-          latestVersion: "2.0.0",
-          maintenanceCapabilities: capabilities,
+  it.effect.each(['["instance","update"]', "", "   "])(
+    "keeps managed updates off when the host disables them and the instance sets %j",
+    (value) =>
+      Effect.gen(function* () {
+        const provider = driver("acpRegistry");
+        const capabilities = yield* resolveProviderMaintenanceCapabilitiesEffect(
+          {
+            resolve: () =>
+              Effect.succeed({
+                provider,
+                packageName: null,
+                update: null,
+                managedUpdate: { lockKey: "managed", run: () => Effect.void },
+                manualCommand: "vendor upgrade",
+              }),
+          },
+          { env: { T3CODE_PROVIDER_UPDATE_COMMAND_ACPREGISTRY: value } },
+        );
+        expect(capabilities.update).toBeNull();
+        expect(capabilities.managedUpdate).toBeUndefined();
+        expect(
+          createProviderVersionAdvisory({
+            driver: provider,
+            currentVersion: "1.0.0",
+            latestVersion: "2.0.0",
+            maintenanceCapabilities: capabilities,
+          }),
+        ).toMatchObject({
+          status: "behind_latest",
+          canUpdate: false,
+          updateCommand: null,
+          updateDisabledByPolicy: true,
+          message: "Version 2.0.0 is out. Updates for this provider are managed by the fleet.",
+        });
+      }).pipe(
+        Effect.provideService(HostProcess.Environment, {
+          T3CODE_PROVIDER_UPDATE_COMMAND_ACPREGISTRY: " OfF ",
         }),
-      ).toMatchObject({
-        status: "behind_latest",
-        canUpdate: false,
-        updateCommand: null,
-        updateDisabledByPolicy: true,
-        message: "Version 2.0.0 is out. Updates for this provider are managed by the fleet.",
-      });
+      ),
+  );
+
+  it.effect.each([
+    { host: '["host","update"]', expected: "host" },
+    { host: "  ", expected: "instance" },
+  ])("uses the $expected command when the host sets $host", ({ host, expected }) =>
+    Effect.gen(function* () {
+      const capabilities = yield* resolveProviderMaintenanceCapabilitiesEffect(
+        { resolve: () => Effect.succeed(manualPackageTool) },
+        { env: { T3CODE_PROVIDER_UPDATE_COMMAND_PACKAGETOOL: '["instance","update"]' } },
+      );
+      expect(capabilities.update?.executable).toBe(expected);
     }).pipe(
       Effect.provideService(HostProcess.Environment, {
-        T3CODE_PROVIDER_UPDATE_COMMAND_ACPREGISTRY: " OfF ",
+        T3CODE_PROVIDER_UPDATE_COMMAND_PACKAGETOOL: host,
       }),
     ),
   );

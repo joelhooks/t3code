@@ -177,6 +177,18 @@ const makeOpenCode2ProjectInstance = (
   });
 
 it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
+  it.effect("offers no update for a disabled instance even with a fleet command", () =>
+    Effect.gen(function* () {
+      const instance = yield* create({}, noHttp, false);
+      const maintenance = yield* instance.snapshot.resolveMaintenance({ fresh: true });
+      assert.isNull(maintenance.update);
+    }).pipe(
+      Effect.provideService(HostProcess.Environment, {
+        T3CODE_PROVIDER_UPDATE_COMMAND_OPENCODE: '["fleet","update","opencode"]',
+      }),
+    ),
+  );
+
   it.effect("never starts a 1.x server for an OpenCode 2 instance", () =>
     Effect.gen(function* () {
       const instance = yield* create({}, noHttp);

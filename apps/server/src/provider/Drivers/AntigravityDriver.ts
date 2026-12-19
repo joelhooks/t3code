@@ -424,8 +424,9 @@ export const AntigravityDriver: ProviderDriver<
       gcpLocation: settings.gcpLocation,
     };
     const authConfigIssue = antigravityAuthConfigIssue(auth);
+    const hostEnv = yield* HostProcess.Environment;
     const processEnvironment = yield* withVendorCliInstallPath(
-      yield* mergeProviderInstanceEnvironment(environment, yield* HostProcess.Environment),
+      yield* mergeProviderInstanceEnvironment(environment, hostEnv),
     );
     const hostPlatform = yield* HostProcess.Platform;
     const userHome = resolveAntigravityUserHome(
@@ -536,7 +537,7 @@ export const AntigravityDriver: ProviderDriver<
     });
     let activeObservation: AntigravityActiveObservation | undefined;
     const applyUpdateOverride = (capabilities: ProviderMaintenanceCapabilities) =>
-      applyProviderUpdateCommandOverride(capabilities, processEnvironment, hostPlatform);
+      applyProviderUpdateCommandOverride(capabilities, processEnvironment, hostPlatform, hostEnv);
     const resolveMaintenance = Effect.gen(function* () {
       const initial = yield* managedRuntimeState;
       if (initial === undefined) return manualAntigravityMaintenance;

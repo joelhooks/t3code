@@ -624,6 +624,69 @@ export const verifyCliReleaseMetadata = Effect.fn("verifyCliReleaseMetadata")(fu
   }
 });
 
+export const writeCliArchiveReleaseMetadata = Effect.fn("writeCliArchiveReleaseMetadata")(
+  function* (contentDir: string, metadata: ReturnType<typeof resolveReleaseBuildMetadata>) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    yield* fs.writeFileString(
+      path.join(contentDir, "release-metadata.json"),
+      `${yield* encodeJsonString({
+        ...metadata,
+        channel: cliReleaseChannelOf(metadata.version),
+      })}\n`,
+    );
+  },
+);
+
+export const packCliArchiveDirectory = Effect.fn("packCliArchiveDirectory")(function* (input: {
+  readonly stageRoot: string;
+  readonly stem: string;
+  readonly archivePath: string;
+  readonly platform: BuildPlatform;
+  readonly hostPlatform: NodeJS.Platform;
+}) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  yield* fs.remove(input.archivePath, { force: true });
+  if (input.platform === "win" && input.hostPlatform !== "win32") {
+    yield* runCommand(
+      ChildProcess.make("zip", ["-q", "-r", "-X", path.resolve(input.archivePath), input.stem], {
+        cwd: input.stageRoot,
+      }),
+      "zip",
+    );
+  } else if (input.platform === "win") {
+    // Windows ships bsdtar, which writes zip natively. Name it by path: under
+    // the Git Bash shell CI uses, a bare `tar` is GNU tar, which neither
+    // writes zip nor accepts a drive-letter path.
+    yield* runCommand(
+      ChildProcess.make(windowsSystemTar(), [
+        "-a",
+        "-c",
+        "-f",
+        input.archivePath,
+        "-C",
+        input.stageRoot,
+        input.stem,
+      ]),
+      "tar (zip)",
+    );
+  } else {
+    // npm rejects Linux hardlink entries; macOS pnpm clones and bsdtar lacks this flag.
+    yield* runCommand(
+      ChildProcess.make("tar", [
+        ...(input.platform === "linux" ? ["--hard-dereference"] : []),
+        "-czf",
+        input.archivePath,
+        "-C",
+        input.stageRoot,
+        input.stem,
+      ]),
+      "tar (gzip)",
+    );
+  }
+});
+
 const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
   readonly platform: BuildPlatform;
   readonly arch: BuildArch;
@@ -688,13 +751,7 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
     version: input.version,
   });
 
-  yield* fs.writeFileString(
-    path.join(contentDir, "release-metadata.json"),
-    `${yield* encodeJsonString({
-      ...metadata,
-      channel: cliReleaseChannelOf(input.version),
-    })}\n`,
-  );
+  yield* writeCliArchiveReleaseMetadata(contentDir, metadata);
   if (input.platform === "linux") {
     yield* bundleLinuxLibatomic({ repoRoot, contentDir, executablePath });
   }
@@ -724,36 +781,13 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
     input.outputDir,
     cliArchiveFileName(input.version, input.platform, input.arch),
   );
-  yield* fs.remove(archivePath, { force: true });
-  if (input.platform === "win" && hostPlatform !== "win32") {
-    yield* runCommand(
-      ChildProcess.make("zip", ["-q", "-r", "-X", path.resolve(archivePath), stem], {
-        cwd: stageRoot,
-      }),
-      "zip",
-    );
-  } else if (input.platform === "win") {
-    // Windows ships bsdtar, which writes zip natively. Name it by path: under
-    // the Git Bash shell CI uses, a bare `tar` is GNU tar, which neither
-    // writes zip nor accepts a drive-letter path.
-    yield* runCommand(
-      ChildProcess.make(windowsSystemTar(), ["-a", "-c", "-f", archivePath, "-C", stageRoot, stem]),
-      "tar (zip)",
-    );
-  } else {
-    // npm rejects Linux hardlink entries; macOS pnpm clones and bsdtar lacks this flag.
-    yield* runCommand(
-      ChildProcess.make("tar", [
-        ...(input.platform === "linux" ? ["--hard-dereference"] : []),
-        "-czf",
-        archivePath,
-        "-C",
-        stageRoot,
-        stem,
-      ]),
-      "tar (gzip)",
-    );
-  }
+  yield* packCliArchiveDirectory({
+    stageRoot,
+    stem,
+    archivePath,
+    platform: input.platform,
+    hostPlatform,
+  });
   const stat = yield* fs.stat(archivePath);
   yield* Effect.log(`[cli-archive] Wrote ${archivePath} (${String(stat.size)} bytes).`);
   return archivePath;

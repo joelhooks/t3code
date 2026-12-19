@@ -3,6 +3,12 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Layer from "effect/Layer";
 import * as ModelManifest from "./ModelManifest.ts";
 import { expect, it } from "@effect/vitest";
+import {
+  ProviderDriverKind,
+  ProviderInstanceId,
+  SecretProviderId,
+  ServerSettingsError,
+} from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Digest from "effect/crypto/Digest";
 import * as Deferred from "effect/Deferred";
@@ -18,6 +24,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import * as ServerSettings from "../serverSettings.ts";
 import * as CodexInstallation from "./CodexInstallation.ts";
 
 const archive = Buffer.from(
@@ -473,6 +480,79 @@ it.effect("updates an older supported managed installation to the pinned release
     expect((yield* restarted.installation.resolve()).version).toBe("0.156.1");
     expect(restarted.downloads()).toBe(1);
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("keeps the installed Codex on startup when update settings cannot be read", () =>
+  Effect.gen(function* () {
+    const first = yield* makeHarness();
+    yield* first.installation.start;
+    expect((yield* terminalState(first.installation)).phase).toBe("succeeded");
+    const settings = yield* ServerSettings.ServerSettingsService;
+    const restarted = yield* makeHarness({
+      baseDir: first.baseDir,
+      options: { releaseAsset: { ...asset, version: "0.156.2", sha256: "0".repeat(64) } },
+    }).pipe(
+      Effect.provideService(ServerSettings.ServerSettingsService, {
+        ...settings,
+        getSettings: Effect.fail(
+          new ServerSettingsError({ settingsPath: "<memory>", operation: "read-file" }),
+        ),
+      }),
+    );
+    expect(yield* restarted.installation.state).toMatchObject({
+      operationId: null,
+      installedVersion: asset.version,
+    });
+    expect(restarted.downloads()).toBe(0);
+    expect((yield* restarted.installation.resolve()).version).toBe(asset.version);
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(
+      Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, ServerSettings.layerTest()),
+    ),
+  ),
+);
+
+it.effect(
+  "keeps the installed Codex on startup when an instance update override is an unresolved secret reference",
+  () =>
+    Effect.gen(function* () {
+      const first = yield* makeHarness();
+      yield* first.installation.start;
+      expect((yield* terminalState(first.installation)).phase).toBe("succeeded");
+      const codexId = ProviderInstanceId.make("codex");
+      const restarted = yield* makeHarness({
+        baseDir: first.baseDir,
+        options: { releaseAsset: { ...asset, version: "0.156.2", sha256: "0".repeat(64) } },
+      }).pipe(
+        Effect.provide(
+          ServerSettings.layerTest({
+            providerInstances: {
+              [codexId]: {
+                driver: ProviderDriverKind.make("codex"),
+                config: { setupMode: "managed" },
+                environment: [
+                  {
+                    name: "T3CODE_PROVIDER_UPDATE_COMMAND_CODEX",
+                    value: {
+                      provider: SecretProviderId.make("onepassword"),
+                      reference: "op://vault/item/codex-update",
+                    },
+                    sensitive: true,
+                  },
+                ],
+              },
+            },
+          }),
+        ),
+      );
+      expect(yield* restarted.installation.state).toMatchObject({
+        operationId: null,
+        installedVersion: asset.version,
+      });
+      expect(restarted.downloads()).toBe(0);
+      expect((yield* restarted.installation.resolve()).version).toBe(asset.version);
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
 it.effect("allows first setup but respects update overrides on restart and reinstall", () =>
