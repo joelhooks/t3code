@@ -41,10 +41,11 @@ const INITIAL_STATE: DictationMarkupState = {
   mosaicJob: null,
 };
 
-class DictationMarkupStore {
+export class DictationMarkupStore {
   private state: DictationMarkupState = INITIAL_STATE;
   private readonly listeners = new Set<() => void>();
   private readonly ownedScreenUris = new Set<string>();
+  private readonly pendingCaptures = new Map<string, Set<Promise<unknown>>>();
   private nextStrokeId = 0;
 
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -61,6 +62,7 @@ class DictationMarkupStore {
 
   beginSession(ownerKey: string): void {
     this.releaseAllScreens();
+    this.pendingCaptures.clear();
     this.rejectMosaicJob(new Error("Markup session restarted"));
     this.publish({
       ...this.state,
@@ -71,6 +73,33 @@ class DictationMarkupStore {
       strokes: [],
       mosaicJob: null,
     });
+  }
+
+  trackPendingCapture(ownerKey: string, promise: Promise<unknown>): void {
+    if (this.state.ownerKey !== ownerKey) return;
+    let set = this.pendingCaptures.get(ownerKey);
+    if (!set) {
+      set = new Set();
+      this.pendingCaptures.set(ownerKey, set);
+    }
+    const tracked = promise.then(
+      () => undefined,
+      () => undefined,
+    );
+    set.add(tracked);
+    void tracked.finally(() => {
+      const current = this.pendingCaptures.get(ownerKey);
+      current?.delete(tracked);
+      if (current?.size === 0) this.pendingCaptures.delete(ownerKey);
+    });
+  }
+
+  async waitForPendingCaptures(ownerKey: string): Promise<void> {
+    while (this.state.ownerKey === ownerKey) {
+      const pending = this.pendingCaptures.get(ownerKey);
+      if (!pending || pending.size === 0) return;
+      await Promise.all(pending);
+    }
   }
 
   toggleTool(ownerKey: string, tool: MarkupInkTool, canvasBottom = 0): boolean {
@@ -92,12 +121,17 @@ class DictationMarkupStore {
     this.publish({ ...this.state, activeTool: null, canvasBottom: 0 });
   }
 
-  addScreen(screen: DictationMarkupScreen): void {
+  addScreen(screen: DictationMarkupScreen, ownerKey?: string): boolean {
+    if (ownerKey !== undefined && this.state.ownerKey !== ownerKey) {
+      releaseScrawlCapture(screen.uri);
+      return false;
+    }
     this.ownedScreenUris.add(screen.uri);
     this.publish({
       ...this.state,
       screens: [...this.state.screens, screen],
     });
+    return true;
   }
 
   releaseUnusedScreen(screenId: string): void {
@@ -113,7 +147,11 @@ class DictationMarkupStore {
     });
   }
 
-  addStroke(stroke: Omit<DictationMarkupStroke, "id">): DictationMarkupStroke {
+  addStroke(
+    stroke: Omit<DictationMarkupStroke, "id">,
+    ownerKey?: string,
+  ): DictationMarkupStroke | null {
+    if (ownerKey !== undefined && this.state.ownerKey !== ownerKey) return null;
     const next: DictationMarkupStroke = { ...stroke, id: ++this.nextStrokeId };
     this.publish({
       ...this.state,
@@ -180,6 +218,7 @@ class DictationMarkupStore {
       return;
     }
     this.rejectMosaicJob(new Error("Markup session ended"));
+    this.pendingCaptures.clear();
     this.releaseAllScreens();
     this.publish({
       ...this.state,
@@ -211,8 +250,12 @@ class DictationMarkupStore {
   }
 }
 
-export const dictationMarkupStore = new DictationMarkupStore();
+export function createDictationMarkupStore() {
+  return new DictationMarkupStore();
+}
 
-export function useDictationMarkupState(): DictationMarkupState {
-  return useSyncExternalStore(dictationMarkupStore.subscribe, dictationMarkupStore.getSnapshot);
+export const dictationMarkupStore = createDictationMarkupStore();
+
+export function useDictationMarkupState(store = dictationMarkupStore): DictationMarkupState {
+  return useSyncExternalStore(store.subscribe, store.getSnapshot);
 }

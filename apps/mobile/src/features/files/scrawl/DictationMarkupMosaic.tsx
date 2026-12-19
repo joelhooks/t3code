@@ -16,8 +16,28 @@ import {
 } from "./dictationMarkup";
 import type { DictationMarkupMosaicJob } from "./dictationMarkupStore";
 
-const DISPLAY_FALLBACK_MS = 1_500;
+const DISPLAY_FALLBACK_MS = 3_000;
 const TILE_HEADER_HEIGHT = 18;
+
+function fitTileContentBox(
+  screenWidth: number,
+  screenHeight: number,
+  tileWidth: number,
+  tileHeight: number,
+) {
+  if (screenWidth <= 0 || screenHeight <= 0 || tileWidth <= 0 || tileHeight <= 0) {
+    return { left: 0, top: 0, width: tileWidth, height: tileHeight };
+  }
+  const scale = Math.min(tileWidth / screenWidth, tileHeight / screenHeight);
+  const width = screenWidth * scale;
+  const height = screenHeight * scale;
+  return {
+    left: (tileWidth - width) / 2,
+    top: (tileHeight - height) / 2,
+    width,
+    height,
+  };
+}
 
 function mosaicSnapshotSize(width: number, height: number) {
   const density = PixelRatio.get();
@@ -52,7 +72,6 @@ async function captureMosaicView(
     const uri = path.startsWith("/") ? `file://${path}` : path;
     const sizeBytes = Number(new File(uri).size);
     if (!Number.isSafeInteger(sizeBytes) || sizeBytes <= 0) {
-      releaseScrawlCapture(path);
       throw new Error("Empty mosaic capture");
     }
     return { uri, sizeBytes };
@@ -65,9 +84,10 @@ async function captureMosaicView(
 export function DictationMarkupMosaic(props: { readonly job: DictationMarkupMosaicJob }) {
   const { job } = props;
   const mosaicRef = useRef<ViewInstance>(null);
+  const loadedIds = useRef(new Set<number>());
   const displayedIds = useRef(new Set<number>());
-  const capturedJobId = useRef<string | null>(null);
-  const [readyCount, setReadyCount] = useState(0);
+  const [loaded, setLoaded] = useState(false);
+  const [ready, setReady] = useState(false);
 
   const firstScreen = job.tiles[0]?.screen;
   const aspectRatio =
@@ -77,18 +97,29 @@ export function DictationMarkupMosaic(props: { readonly job: DictationMarkupMosa
   const layout = resolveMosaicLayout(job.tiles.length, aspectRatio);
   const totalHeight = layout.height + layout.rows * TILE_HEADER_HEIGHT;
 
+  const markTileLoaded = (index: number) => {
+    loadedIds.current.add(index);
+    if (loadedIds.current.size === job.tiles.length) setLoaded(true);
+  };
+
   const markTileReady = (index: number) => {
+    markTileLoaded(index);
     if (displayedIds.current.has(index)) return;
     displayedIds.current.add(index);
-    setReadyCount(displayedIds.current.size);
+    if (displayedIds.current.size === job.tiles.length) setReady(true);
   };
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- captures the offscreen native mosaic view once all tile images finish rendering
   useEffect(() => {
+    if (!ready) {
+      const fallback = setTimeout(() => {
+        if (loaded) setReady(true);
+        else job.reject(new Error("Markup screenshot timed out"));
+      }, DISPLAY_FALLBACK_MS);
+      return () => clearTimeout(fallback);
+    }
     let cancelled = false;
     const capture = async () => {
-      if (capturedJobId.current === job.id) return;
-      capturedJobId.current = job.id;
       await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
       if (cancelled) return;
       const view = mosaicRef.current;
@@ -106,22 +137,11 @@ export function DictationMarkupMosaic(props: { readonly job: DictationMarkupMosa
       );
     };
 
-    if (readyCount >= job.tiles.length) {
-      void capture();
-      return () => {
-        cancelled = true;
-      };
-    }
-
-    const fallback = setTimeout(() => {
-      void capture();
-    }, DISPLAY_FALLBACK_MS);
-
+    void capture();
     return () => {
       cancelled = true;
-      clearTimeout(fallback);
     };
-  }, [job, layout.width, readyCount, totalHeight]);
+  }, [job, layout.width, loaded, ready, totalHeight]);
 
   const rows: Array<ReadonlyArray<DictationMarkupTile>> = [];
   for (let i = 0; i < job.tiles.length; i += layout.columns) {
@@ -152,10 +172,16 @@ export function DictationMarkupMosaic(props: { readonly job: DictationMarkupMosa
           <View key={row[0]?.index ?? 0} style={[styles.row, { gap: layout.gap }]}>
             {row.map((tile) => {
               const strokeWidth = Math.max(4, tile.screen.width * 0.011);
+              const contentBox = fitTileContentBox(
+                tile.screen.width,
+                tile.screen.height,
+                layout.tileWidth,
+                layout.tileHeight,
+              );
               const markBadges = layoutMarkBadges({
                 strokes: tile.strokes,
-                tileWidth: layout.tileWidth,
-                tileHeight: layout.tileHeight,
+                tileWidth: contentBox.width,
+                tileHeight: contentBox.height,
               });
               return (
                 <View
@@ -174,55 +200,67 @@ export function DictationMarkupMosaic(props: { readonly job: DictationMarkupMosa
                     </Text>
                   </View>
                   <View style={{ width: layout.tileWidth, height: layout.tileHeight }}>
-                    <Image
-                      source={{ uri: tile.screen.uri }}
-                      style={StyleSheet.absoluteFill}
-                      contentFit="fill"
-                      cachePolicy="none"
-                      onDisplay={() => markTileReady(tile.index)}
-                      onError={() => markTileReady(tile.index)}
-                    />
-                    <Svg
-                      width="100%"
-                      height="100%"
-                      style={StyleSheet.absoluteFill}
-                      viewBox={`0 0 ${tile.screen.width} ${tile.screen.height}`}
-                      fill="none"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
+                    <View
+                      style={{
+                        position: "absolute",
+                        left: contentBox.left,
+                        top: contentBox.top,
+                        width: contentBox.width,
+                        height: contentBox.height,
+                      }}
                     >
-                      {tile.strokes.map((stroke) =>
-                        stroke.fillPath ? (
-                          <Path key={stroke.id} d={stroke.fillPath} fill={MARKUP_INK_COLOR} />
-                        ) : (
-                          <Path
-                            key={stroke.id}
-                            d={stroke.path}
-                            stroke={MARKUP_INK_COLOR}
-                            strokeWidth={strokeWidth}
-                          />
-                        ),
-                      )}
-                    </Svg>
-                    {markBadges.map((badge) => (
-                      <View
-                        key={badge.strokeId}
-                        style={[
-                          styles.markBadge,
-                          {
-                            left: badge.x - badge.radius,
-                            top: badge.y - badge.radius,
-                            width: badge.radius * 2,
-                            height: badge.radius * 2,
-                            borderRadius: badge.radius,
-                          },
-                        ]}
+                      <Image
+                        source={{ uri: tile.screen.uri }}
+                        style={StyleSheet.absoluteFill}
+                        contentFit="fill"
+                        cachePolicy="none"
+                        onLoad={() => markTileLoaded(tile.index)}
+                        onDisplay={() => markTileReady(tile.index)}
+                        onError={() => job.reject(new Error("Markup screenshot unavailable"))}
+                      />
+                      <Svg
+                        width="100%"
+                        height="100%"
+                        style={StyleSheet.absoluteFill}
+                        viewBox={`0 0 ${tile.screen.width} ${tile.screen.height}`}
+                        preserveAspectRatio="none"
+                        fill="none"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
                       >
-                        <Text allowFontScaling={false} style={styles.markBadgeText}>
-                          {String(badge.number)}
-                        </Text>
-                      </View>
-                    ))}
+                        {tile.strokes.map((stroke) =>
+                          stroke.fillPath ? (
+                            <Path key={stroke.id} d={stroke.fillPath} fill={MARKUP_INK_COLOR} />
+                          ) : (
+                            <Path
+                              key={stroke.id}
+                              d={stroke.path}
+                              stroke={MARKUP_INK_COLOR}
+                              strokeWidth={strokeWidth}
+                            />
+                          ),
+                        )}
+                      </Svg>
+                      {markBadges.map((badge) => (
+                        <View
+                          key={badge.strokeId}
+                          style={[
+                            styles.markBadge,
+                            {
+                              left: badge.x - badge.radius,
+                              top: badge.y - badge.radius,
+                              width: badge.radius * 2,
+                              height: badge.radius * 2,
+                              borderRadius: badge.radius,
+                            },
+                          ]}
+                        >
+                          <Text allowFontScaling={false} style={styles.markBadgeText}>
+                            {String(badge.number)}
+                          </Text>
+                        </View>
+                      ))}
+                    </View>
                   </View>
                 </View>
               );

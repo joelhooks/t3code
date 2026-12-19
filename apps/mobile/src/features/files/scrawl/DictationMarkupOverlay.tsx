@@ -32,7 +32,11 @@ import {
   type DictationMarkupStroke,
   type MarkupInkTool,
 } from "./dictationMarkup";
-import { dictationMarkupStore, useDictationMarkupState } from "./dictationMarkupStore";
+import {
+  dictationMarkupStore,
+  useDictationMarkupState,
+  type DictationMarkupStore,
+} from "./dictationMarkupStore";
 import { beginMark, MAX_MARKS, moveMark, pagePoint, type InkMark } from "./scrawlInk";
 
 const ThemedPath = withUniwind(Path);
@@ -100,13 +104,16 @@ const FadingInkStroke = memo(function FadingInkStroke(props: {
 });
 
 export function DictationMarkupOverlay(props: {
+  readonly store?: DictationMarkupStore;
   readonly tool: MarkupInkTool;
   readonly canvasBottom: number;
   readonly capture: () => Promise<ScrawlCapture>;
   readonly onClose: () => void;
+  readonly onCaptureError?: () => void;
 }) {
   const voice = useGlobalVoiceInput();
-  const markup = useDictationMarkupState();
+  const store = props.store ?? dictationMarkupStore;
+  const markup = useDictationMarkupState(store);
   const windowSize = useWindowDimensions();
   const [viewportSize, setViewportSize] = useState<{
     readonly width: number;
@@ -119,15 +126,21 @@ export function DictationMarkupOverlay(props: {
   const strokeCounter = useRef(0);
   const screenRef = useRef<DictationMarkupScreen | null>(null);
   const screenPromiseRef = useRef<Promise<DictationMarkupScreen | null> | null>(null);
+  const pendingStrokeCountRef = useRef(0);
+  const sessionOwnerRef = useRef<string | null>(null);
   const captureScreen = useStableCallback(props.capture);
   const closeOverlay = useStableCallback(props.onClose);
+  const captureFailed = useStableCallback(() => props.onCaptureError?.());
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- captures one clean live screen snapshot in the background while keeping the UI transparent and interactive
   useLayoutEffect(() => {
-    let cancelled = false;
+    let unmounted = false;
+    const ownerKey = store.getSnapshot().ownerKey;
+    sessionOwnerRef.current = ownerKey;
+    pendingStrokeCountRef.current = 0;
     const pending = captureScreen().then(
       (shot): DictationMarkupScreen | null => {
-        if (cancelled) {
+        if (unmounted && pendingStrokeCountRef.current === 0) {
           releaseScrawlCapture(shot.uri);
           return null;
         }
@@ -138,21 +151,29 @@ export function DictationMarkupOverlay(props: {
           height: shot.height,
           capturedAtMs: voice.session.elapsedMs,
         };
-        screenRef.current = screen;
-        dictationMarkupStore.addScreen(screen);
+        if (!store.addScreen(screen, ownerKey ?? undefined)) {
+          return null;
+        }
+        if (!unmounted) {
+          screenRef.current = screen;
+        }
         return screen;
       },
-      () => null,
+      () => {
+        if (!unmounted) captureFailed();
+        return null;
+      },
     );
     screenPromiseRef.current = pending;
+    if (ownerKey) store.trackPendingCapture(ownerKey, pending);
     return () => {
-      cancelled = true;
+      unmounted = true;
       const captured = screenRef.current;
       screenRef.current = null;
       screenPromiseRef.current = null;
-      if (captured) dictationMarkupStore.releaseUnusedScreen(captured.id);
+      if (captured) store.releaseUnusedScreen(captured.id);
     };
-  }, [captureScreen, voice.session]);
+  }, [captureFailed, captureScreen, store, voice.session]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Android hardware back turns off drawing while keeping dictation running
   useLayoutEffect(() => {
@@ -229,29 +250,33 @@ export function DictationMarkupOverlay(props: {
     const t1Ms = Math.max(t0Ms, voice.session.elapsedMs);
     const fullWidth = viewportWidth;
     const fullHeight = viewportHeight;
+    const ownerKey = sessionOwnerRef.current;
     const recordOnScreen = (screen: DictationMarkupScreen) => {
       const viewport = { width: screen.width || fullWidth, height: screen.height || fullHeight };
       const normalizedBounds = normalizeScreenBounds(finished.bounds, viewport);
       const anchor = normalizeScreenPoint(finished.start, viewport);
-      return dictationMarkupStore.addStroke({
-        screenId: screen.id,
-        t0Ms,
-        t1Ms,
-        tool: finished.tool,
-        path: finished.path,
-        ...(finished.fillPath ? { fillPath: finished.fillPath } : {}),
-        viewportWidth: viewport.width,
-        viewportHeight: viewport.height,
-        normalizedBounds,
-        anchor,
-        region: screenRegionForBounds(normalizedBounds),
-      });
+      return store.addStroke(
+        {
+          screenId: screen.id,
+          t0Ms,
+          t1Ms,
+          tool: finished.tool,
+          path: finished.path,
+          ...(finished.fillPath ? { fillPath: finished.fillPath } : {}),
+          viewportWidth: viewport.width,
+          viewportHeight: viewport.height,
+          normalizedBounds,
+          anchor,
+          region: screenRegionForBounds(normalizedBounds),
+        },
+        ownerKey ?? undefined,
+      );
     };
 
     const existing = screenRef.current;
     if (existing) {
       const recorded = recordOnScreen(existing);
-      setFadingStrokes((list) => [...list, recorded]);
+      if (recorded) setFadingStrokes((list) => [...list, recorded]);
       return;
     }
     const previewStroke: DictationMarkupStroke = {
@@ -272,9 +297,13 @@ export function DictationMarkupOverlay(props: {
       region: "center",
     };
     setFadingStrokes((list) => [...list, previewStroke]);
-    void screenPromiseRef.current?.then((captured) => {
+    const pendingScreen = screenPromiseRef.current;
+    if (!pendingScreen) return;
+    pendingStrokeCountRef.current += 1;
+    const attachStroke = pendingScreen.then((captured) => {
       if (captured) recordOnScreen(captured);
     });
+    if (ownerKey) store.trackPendingCapture(ownerKey, attachStroke);
   };
 
   return (

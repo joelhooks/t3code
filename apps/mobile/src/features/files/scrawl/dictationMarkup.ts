@@ -7,6 +7,7 @@ import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts";
 
 import type { DraftComposerAttachment } from "../../../lib/composerImages";
 import type { FollowUpBehavior } from "../../../lib/followUpBehavior";
+import { basename } from "../filePath";
 import type { InkMark, ScrawlTool } from "./scrawlInk";
 
 export const MARKUP_INK_COLOR = "#E62440";
@@ -384,18 +385,26 @@ function describeNarrationSegment(
 }
 
 export function formatDictationMarkupText(input: {
+  readonly htmlName?: string;
   readonly tiles: ReadonlyArray<DictationMarkupTile>;
   readonly transcript: string;
   readonly segments: ReadonlyArray<VoiceTranscriptSegment>;
   readonly durationMs: number;
 }): string {
-  const { tiles, durationMs } = input;
-  if (tiles.length === 0) return input.transcript.trim();
+  const { htmlName, tiles, durationMs } = input;
+  const transcript = input.transcript.trim();
+  const title =
+    htmlName === undefined
+      ? "Screen Markup"
+      : `HTML Markup · ${JSON.stringify(basename(htmlName.split(/[?#]/, 1)[0] ?? ""))}`;
+  if (tiles.length === 0) {
+    if (!transcript || htmlName === undefined) return transcript;
+    return `${title}\n\n${transcript}`.slice(0, PROVIDER_SEND_TURN_MAX_INPUT_CHARS);
+  }
 
   const segments = [...input.segments]
     .sort((a, b) => a.startMs - b.startMs)
     .filter((segment) => segment.text.trim().length > 0);
-  const transcript = input.transcript.trim();
   const effectiveDurationMs = Math.max(
     durationMs,
     tiles.at(-1)?.endMs ?? 0,
@@ -404,7 +413,7 @@ export function formatDictationMarkupText(input: {
   const tileWord = tiles.length === 1 ? "tile" : "tiles";
 
   const lines: string[] = [
-    `Screen Markup (${MARKUP_MOSAIC_FILENAME} · ${tiles.length} ${tileWord} · ${formatMarkupTimecode(effectiveDurationMs)})`,
+    `${title} (${MARKUP_MOSAIC_FILENAME} · ${tiles.length} ${tileWord} · ${formatMarkupTimecode(effectiveDurationMs)})`,
     ...tiles.map(describeTile),
   ];
 

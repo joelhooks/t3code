@@ -1,3 +1,4 @@
+import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -254,6 +255,39 @@ describe("formatDictationMarkupText", () => {
     expect(text).toContain("[00:00.8–00:02.1 · #1] Tighten this header.");
     expect(text).toContain("[00:08.5–00:09.6 · near #2] Also fix this footer button.");
     expect(text).toContain("[00:14.0–00:15.2] One more thing.");
+  });
+
+  it("names the HTML file without its signed URL and keeps tile timing with or without speech", () => {
+    const input = {
+      htmlName: 'https://host.test/private/a"b.html?token=hidden#section',
+      tiles,
+      transcript: "Move this.",
+      segments: [{ startMs: 800, endMs: 2_100, text: "Move this." }],
+      durationMs: 8_000,
+    };
+    const text = formatDictationMarkupText(input);
+    expect(text.split("\n")[0]).toBe(
+      'HTML Markup · "a\\"b.html" (markup-mosaic.jpg · 2 tiles · 00:08.0)',
+    );
+    expect(text).toContain("- #1 (00:01.0–00:02.3)");
+    expect(text).toContain("[00:00.8–00:02.1 · #1] Move this.");
+    expect(formatDictationMarkupText({ ...input, transcript: "", segments: [] })).toBe(
+      text.split("\n\nNarration:")[0],
+    );
+  });
+
+  it("sends HTML narration alone without inventing a mosaic or an empty message", () => {
+    const input = { htmlName: "docs/report.html#page", tiles: [], segments: [], durationMs: 1_000 };
+    expect(formatDictationMarkupText({ ...input, transcript: "  Expand this. " })).toBe(
+      'HTML Markup · "report.html"\n\nExpand this.',
+    );
+    expect(formatDictationMarkupText({ ...input, transcript: "  " })).toBe("");
+    expect(
+      formatDictationMarkupText({
+        ...input,
+        transcript: "x".repeat(PROVIDER_SEND_TURN_MAX_INPUT_CHARS),
+      }),
+    ).toHaveLength(PROVIDER_SEND_TURN_MAX_INPUT_CHARS);
   });
 
   it("falls back to plain narration when speech segments are unavailable", () => {
