@@ -82,6 +82,7 @@ import { withInstanceIdentity } from "@t3tools/provider-core/server/instanceIden
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import { providerProbeEnvironment } from "@t3tools/provider-core/server/snapshotProbe";
 import {
+  applyProviderUpdateCommandOverride,
   enrichProviderSnapshotWithVersionAdvisory,
   makeCachedProviderMaintenanceResolution,
   makeManualOnlyProviderMaintenanceCapabilities,
@@ -295,7 +296,10 @@ export const OpenCodeDriver: ProviderDriver<
     const latestVersions = yield* ProviderLatestVersions.ProviderLatestVersions;
     const digest = yield* Digest.Digest;
     const host = yield* ProviderHost.ProviderHost;
-    const processEnv = yield* mergeProviderInstanceEnvironment(environment);
+    const processEnv = yield* mergeProviderInstanceEnvironment(
+      environment,
+      yield* HostProcess.Environment,
+    );
     const continuationIdentity = defaultProviderContinuationIdentity({
       driverKind: DRIVER_KIND,
       instanceId,
@@ -335,17 +339,17 @@ export const OpenCodeDriver: ProviderDriver<
               }),
             ),
           );
-    const noUpdate = makeManualOnlyProviderMaintenanceCapabilities({
-      provider: DRIVER_KIND,
-      packageName: null,
-    });
+    const fallbackMaintenance = applyProviderUpdateCommandOverride(
+      makeManualOnlyProviderMaintenanceCapabilities({ provider: DRIVER_KIND, packageName: null }),
+      processEnv,
+    );
     const maintenanceFor = (probed: typeof runtimeProbe.get) =>
       probed.pipe(
         Effect.map((result) => result.generation),
         Effect.option,
         Effect.flatMap((generation) =>
           Option.isNone(generation)
-            ? Effect.succeed(noUpdate)
+            ? Effect.succeed(fallbackMaintenance)
             : resolveProviderMaintenanceCapabilitiesEffect(openCodeUpdateFor(generation.value), {
                 binaryPath: effectiveConfig.binaryPath,
                 env: processEnv,
@@ -371,7 +375,7 @@ export const OpenCodeDriver: ProviderDriver<
     );
     const resolveMaintenance = (options?: { readonly fresh?: boolean }) =>
       !effectiveConfig.enabled
-        ? Effect.succeed(noUpdate)
+        ? Effect.succeed(fallbackMaintenance)
         : options?.fresh === true
           ? runtimeProbe.refresh.pipe(
               Effect.ignore,

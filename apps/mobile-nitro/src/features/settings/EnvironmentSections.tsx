@@ -468,7 +468,10 @@ export function ProvidersSection(props: { readonly environmentId: EnvironmentId 
                   provider.unavailableReason ?? provider.message,
                   provider.versionAdvisory?.status === "behind_latest" &&
                   !provider.versionAdvisory.canUpdate
-                    ? m(msg("Update this provider on the environment's machine."))
+                    ? provider.versionAdvisory.updateDisabledByPolicy &&
+                      provider.versionAdvisory.message
+                      ? provider.versionAdvisory.message
+                      : m(msg("Update this provider on the environment's machine."))
                     : undefined,
                 ]}
               />

@@ -4,6 +4,7 @@ import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as ModelManifest from "./ModelManifest.ts";
 import { cliArchiveTarCommand } from "@t3tools/shared/cliRelease";
 import { compareSemverVersions } from "@t3tools/shared/semver";
+import { readProviderUpdateCommandOverride } from "@t3tools/provider-core/server/maintenanceResolver";
 import {
   ProviderDriverKind,
   TrimmedNonEmptyString,
@@ -250,6 +251,17 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
   );
   const versionsDirectory = path.join(managedDirectory, "versions");
   const activePath = path.join(managedDirectory, "active.json");
+  // Setup may install a missing runtime, but only the maintenance runner can run a custom update.
+  const checkUpdatePolicy = Effect.gen(function* () {
+    const override = readProviderUpdateCommandOverride(
+      DRIVER,
+      environment,
+      yield* HostProcess.Environment,
+    );
+    if (override && (yield* fs.exists(activePath))) {
+      return yield* installationError("start", override.message);
+    }
+  });
   const manifestVersion = yield* SubscriptionRef.make<string | null>(releaseAsset?.version ?? null);
   // Keep the probe cache outside managedDirectory so PATH-only installs leave canRemove false.
   const localProbeCache = makeLocalBinaryProbeCache<ProbedExternalAntigravity>({
@@ -1189,6 +1201,7 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
         pointerDirectory: string,
       ) {
         yield* ensureRealManagedRoot("activate");
+        yield* checkUpdatePolicy;
         yield* ensureEligible(asset.version);
         const inspected = yield* inspectRelease(releaseId);
         if (inspected._tag !== "valid" || inspected.executable.version !== asset.version) {
@@ -1659,6 +1672,7 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
   const start = Effect.gen(function* () {
     const current = yield* SubscriptionRef.get(state);
     if (isRunning(current)) return current;
+    yield* checkUpdatePolicy;
     yield* refreshRelease(true);
     return yield* gate.withPermit(
       Effect.gen(function* () {

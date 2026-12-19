@@ -475,6 +475,34 @@ it.effect("updates an older supported managed installation to the pinned release
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
+it.effect("allows first setup but respects update overrides on restart and reinstall", () =>
+  Effect.gen(function* () {
+    const first = yield* makeHarness({
+      environment: { T3CODE_PROVIDER_UPDATE_COMMAND_CODEX: "off" },
+    });
+    yield* first.installation.start;
+    expect((yield* terminalState(first.installation)).phase).toBe("succeeded");
+    for (const [value, reason] of [
+      ["off", "managed by the fleet"],
+      ["invalid", "Invalid T3CODE_PROVIDER_UPDATE_COMMAND_CODEX"],
+      ['["fleet","update"]', "Use the provider update action"],
+    ] as const) {
+      const restarted = yield* makeHarness({
+        baseDir: first.baseDir,
+        environment: { T3CODE_PROVIDER_UPDATE_COMMAND_CODEX: value },
+        options: { releaseAsset: { ...asset, version: "0.156.2", sha256: "0".repeat(64) } },
+      });
+      expect(yield* restarted.installation.state).toMatchObject({
+        operationId: null,
+        installedVersion: asset.version,
+      });
+      expect((yield* Effect.flip(restarted.installation.start)).detail).toContain(reason);
+      expect(restarted.downloads()).toBe(0);
+      expect((yield* restarted.installation.resolve()).version).toBe(asset.version);
+    }
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
 it.effect("rejects corrupted downloads without publishing a runtime", () =>
   Effect.gen(function* () {
     const { installation, fs } = yield* makeHarness({

@@ -68,6 +68,8 @@ const makeHarness = Effect.fn("providerInstallation.test.makeHarness")(function*
     settings?: Parameters<typeof ServerSettings.layerTest>[0];
     /** The states an install passes through, whoever started it. */
     installStates?: ReadonlyArray<ProviderInstallState>;
+    /** Managed Codex install state returned by the fake installation service. */
+    codexState?: ProviderInstallState;
     /** A managed Antigravity runtime is on disk. */
     managedRuntime?: boolean;
     /** A compatible `agy` resolves on PATH. */
@@ -160,14 +162,18 @@ const makeHarness = Effect.fn("providerInstallation.test.makeHarness")(function*
       Effect.gen(function* () {
         const config = yield* ServerConfig.ServerConfig;
         const base = yield* CodexInstallation.makeCodexInstallation({ baseDir: config.baseDir });
+        const codexState = input.codexState ?? {
+          ...state,
+          driver: ProviderDriverKind.make("codex"),
+        };
         return CodexInstallation.CodexInstallation.of({
           ...base,
           start: Effect.sync(() => {
             calls.push("codex-start");
-            return { ...state, driver: ProviderDriverKind.make("codex") };
+            return codexState;
           }),
-          state: Effect.succeed({ ...state, driver: ProviderDriverKind.make("codex") }),
-          changes: Stream.succeed({ ...state, driver: ProviderDriverKind.make("codex") }),
+          state: Effect.succeed(codexState),
+          changes: Stream.succeed(codexState),
         });
       }),
     ).pipe(Layer.provide(installationInfra)),
@@ -379,5 +385,41 @@ describe("provider installation routing", () => {
       assert.include(error.detail, "custom executable");
       assert.deepEqual(harness.calls, []);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "hides managed upgrade availability on existing runtimes when an update override is configured",
+    () =>
+      Effect.gen(function* () {
+        const id = ProviderInstanceId.make("codex");
+        const harness = yield* makeHarness({
+          codexState: {
+            ...state,
+            driver: ProviderDriverKind.make("codex"),
+            version: "0.118.0",
+            installedVersion: "0.100.0",
+            source: "managed",
+          },
+          instance: instance(ProviderDriverKind.make("codex"), id),
+          settings: {
+            providerInstances: {
+              [id]: {
+                driver: ProviderDriverKind.make("codex"),
+                config: { setupMode: "managed" },
+                environment: [
+                  {
+                    name: "T3CODE_PROVIDER_UPDATE_COMMAND_CODEX",
+                    value: "off",
+                    sensitive: false,
+                  },
+                ],
+              },
+            },
+          },
+        });
+        const observed = yield* Stream.runCollect(harness.router.subscribe({ instanceId: id }));
+        assert.equal(observed[0]?.installedVersion, "0.100.0");
+        assert.equal(observed[0]?.version, "0.100.0");
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

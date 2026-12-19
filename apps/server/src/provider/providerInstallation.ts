@@ -9,6 +9,7 @@ import {
   ProviderSetupError,
   type ProviderSetupInput,
 } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveCommandPath } from "@t3tools/shared/shell";
 import type { VendorCliInstallDriver } from "@t3tools/shared/vendorCliInstall";
 import * as Context from "effect/Context";
@@ -31,6 +32,7 @@ import {
   mergeProviderInstanceEnvironment,
   withVendorCliInstallPath,
 } from "@t3tools/provider-core/server/instanceEnvironment";
+import { readProviderUpdateCommandOverride } from "@t3tools/provider-core/server/maintenanceResolver";
 
 const ANTIGRAVITY = ProviderDriverKind.make("antigravity");
 const CODEX = ProviderDriverKind.make("codex");
@@ -107,21 +109,37 @@ const make = Effect.fn("makeProviderInstallation")(function* () {
     return deriveProviderInstanceConfigMap(current);
   });
 
-  const managedRoute = <E extends InstallationError>(installation: {
-    readonly start: Effect.Effect<ProviderInstallState, E>;
-    readonly cancel: (operationId: string) => Effect.Effect<ProviderInstallState, E>;
-    readonly changes: Stream.Stream<ProviderInstallState>;
-    readonly checkForUpdate: Effect.Effect<void>;
-    readonly state: Effect.Effect<ProviderInstallState>;
-    readonly remove: (protectedPaths?: ReadonlyArray<string>) => Effect.Effect<void, E>;
-  }): InstallRoute => ({
-    start: installation.start,
-    cancel: installation.cancel,
-    changes: installation.changes,
-    checkForUpdate: installation.checkForUpdate,
-    remove: (protectedPaths) =>
-      installation.remove(protectedPaths).pipe(Effect.andThen(installation.state)),
-  });
+  const managedRoute = <E extends InstallationError>(
+    driver: ProviderDriverKind,
+    installation: {
+      readonly start: Effect.Effect<ProviderInstallState, E>;
+      readonly cancel: (operationId: string) => Effect.Effect<ProviderInstallState, E>;
+      readonly changes: Stream.Stream<ProviderInstallState>;
+      readonly checkForUpdate: Effect.Effect<void>;
+      readonly state: Effect.Effect<ProviderInstallState>;
+      readonly remove: (protectedPaths?: ReadonlyArray<string>) => Effect.Effect<void, E>;
+    },
+    env: NodeJS.ProcessEnv,
+  ): InstallRoute => {
+    const overrideActive = readProviderUpdateCommandOverride(driver, env) !== null;
+    const maskManagedUpdate = (current: ProviderInstallState): ProviderInstallState =>
+      overrideActive && current.installedVersion !== null
+        ? { ...current, version: current.installedVersion }
+        : current;
+    return {
+      start: installation.start.pipe(
+        Effect.provideService(HostProcess.Environment, env),
+        Effect.map(maskManagedUpdate),
+      ),
+      cancel: (operationId) => installation.cancel(operationId).pipe(Effect.map(maskManagedUpdate)),
+      changes: installation.changes.pipe(Stream.map(maskManagedUpdate)),
+      checkForUpdate: overrideActive ? Effect.void : installation.checkForUpdate,
+      remove: (protectedPaths) =>
+        installation
+          .remove(protectedPaths)
+          .pipe(Effect.andThen(installation.state), Effect.map(maskManagedUpdate)),
+    };
+  };
 
   const vendorRoute = (driver: VendorCliInstallDriver, env: NodeJS.ProcessEnv): InstallRoute => ({
     start: vendorInstallation.start({ driver, env }),
@@ -136,7 +154,7 @@ const make = Effect.fn("makeProviderInstallation")(function* () {
   // A managed runtime that is already there keeps its own updates and reinstalls, and a compatible
   // `agy` already on PATH means the user asked for the managed runtime (the script would stop there).
   const antigravityRoute = (env: NodeJS.ProcessEnv): InstallRoute => {
-    const managed = managedRoute(antigravityInstallation);
+    const managed = managedRoute(ANTIGRAVITY, antigravityInstallation, env);
     const compatiblePath = antigravityInstallation.resolveCompatiblePath(env);
     const vendorStart = vendorInstallation.start({
       driver: "antigravity",
@@ -161,7 +179,7 @@ const make = Effect.fn("makeProviderInstallation")(function* () {
             }),
         ),
       ),
-      fallback: antigravityInstallation,
+      fallback: { ...antigravityInstallation, start: managed.start },
     });
     return {
       ...managed,
@@ -225,7 +243,7 @@ const make = Effect.fn("makeProviderInstallation")(function* () {
       });
     // The vendor scripts install into these folders, so their verify step must look there too.
     const env = yield* withVendorCliInstallPath(
-      yield* mergeProviderInstanceEnvironment(entry?.environment),
+      yield* mergeProviderInstanceEnvironment(entry?.environment, yield* HostProcess.Environment),
     );
     if (driver === CODEX) {
       const config = yield* decodeCodexSettings(entry?.config ?? {}).pipe(
@@ -237,7 +255,7 @@ const make = Effect.fn("makeProviderInstallation")(function* () {
       }
       // Managed setup keeps T3's private download; any other Codex uses OpenAI's script.
       return config.setupMode === "managed"
-        ? { driver, route: managedRoute(codexInstallation) }
+        ? { driver, route: managedRoute(CODEX, codexInstallation, env) }
         : { driver, route: vendorRoute("codex", env) };
     }
     if (driver === CLAUDE) {
