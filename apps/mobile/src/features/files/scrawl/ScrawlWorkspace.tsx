@@ -52,8 +52,10 @@ export function ScrawlWorkspace(props: {
   const view = useRef<ViewInstance>(null);
   const size = useRef({ width: 0, height: 0 });
   const currentRef = useRef(current);
-  // oxlint-disable-next-line react/refs -- capture awaits keyboard dismissal and needs the latest route key
-  currentRef.current = current;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- capture awaits keyboard dismissal and reads the latest committed route key
+  useLayoutEffect(() => {
+    currentRef.current = current;
+  }, [current]);
 
   const canCapture = foreground && current !== null;
 

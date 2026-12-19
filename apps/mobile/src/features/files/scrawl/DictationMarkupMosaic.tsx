@@ -30,6 +30,37 @@ function tileBadgeText(tile: DictationMarkupTile): string {
   return `#${tile.index} · ${formatMarkupTimecode(tile.startMs)}`;
 }
 
+async function captureMosaicView(
+  view: ViewInstance,
+  width: number,
+  height: number,
+  isCancelled: () => boolean,
+): Promise<{ readonly uri: string; readonly sizeBytes: number } | null> {
+  let path: string | null = null;
+  try {
+    path = await captureRef(view, {
+      ...mosaicSnapshotSize(width, height),
+      format: "jpg",
+      quality: 0.84,
+      result: "tmpfile",
+    });
+    if (isCancelled()) {
+      releaseScrawlCapture(path);
+      return null;
+    }
+    const uri = path.startsWith("/") ? `file://${path}` : path;
+    const sizeBytes = Number(new File(uri).size);
+    if (!Number.isSafeInteger(sizeBytes) || sizeBytes <= 0) {
+      releaseScrawlCapture(path);
+      throw new Error("Empty mosaic capture");
+    }
+    return { uri, sizeBytes };
+  } catch (error) {
+    if (path) releaseScrawlCapture(path);
+    throw error;
+  }
+}
+
 export function DictationMarkupMosaic(props: { readonly job: DictationMarkupMosaicJob }) {
   const { job } = props;
   const mosaicRef = useRef<ViewInstance>(null);
@@ -63,30 +94,14 @@ export function DictationMarkupMosaic(props: { readonly job: DictationMarkupMosa
         job.reject(new Error("Mosaic view unavailable"));
         return;
       }
-      let path: string | null = null;
-      try {
-        path = await captureRef(view, {
-          ...mosaicSnapshotSize(layout.width, layout.height),
-          format: "jpg",
-          quality: 0.84,
-          result: "tmpfile",
-        });
-        if (cancelled) {
-          releaseScrawlCapture(path);
-          return;
-        }
-        const uri = path.startsWith("/") ? `file://${path}` : path;
-        const sizeBytes = Number(new File(uri).size);
-        if (!Number.isSafeInteger(sizeBytes) || sizeBytes <= 0) {
-          releaseScrawlCapture(path);
-          job.reject(new Error("Empty mosaic capture"));
-          return;
-        }
-        job.resolve({ uri, sizeBytes });
-      } catch (error) {
-        if (path) releaseScrawlCapture(path);
-        if (!cancelled) job.reject(error);
-      }
+      await captureMosaicView(view, layout.width, layout.height, () => cancelled).then(
+        (result) => {
+          if (result && !cancelled) job.resolve(result);
+        },
+        (error) => {
+          if (!cancelled) job.reject(error);
+        },
+      );
     };
 
     if (readyCount >= job.tiles.length) {
