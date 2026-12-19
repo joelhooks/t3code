@@ -2,8 +2,6 @@
   "3cbcc608fcfe93f6": "Demande en attente",
   "3b920b9d4a91546f": "Expirée",
   "8add4081e25298b3": "Réponse envoyée",
-  "62ff8aefa773eb6f": "Répondre à l’expéditeur",
-  "0949a9d281903f9d": "Répondre à tous",
   "11f92f4fe8b9e5b4": ["Mises à jour silencieuses / CC (", ["count"], ")"],
   "50b334d6f70f8d11": "Audio brut",
   "e5b62c3f63ffccc9": "Joignez un enregistrement sans le transcrire si le modèle accepte les fichiers audio.",
@@ -6496,7 +6494,10 @@
     [
       "sent",
       "plural",
-      { "one": ["Diffusé dans ", ["sent"], " fil"], "other": ["Diffusé dans ", ["sent"], " fils"] }
+      {
+        "one": ["Diffusé dans ", ["sent"], " fil"],
+        "other": ["Diffusé dans ", ["sent"], " fils"]
+      }
     ]
   ],
   "a1c16be2b0604f00": [

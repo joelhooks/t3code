@@ -144,12 +144,7 @@ import { settingsTargetsAtom } from "../settings/EnvironmentPicker.tsx";
 import { ThreadTerminalScreen } from "../terminal/ThreadTerminalScreen.tsx";
 import { useThreadTerminalMenu } from "../terminal/useThreadTerminalMenu.ts";
 import { ChildThreadApprovals } from "./ChildThreadApprovals.tsx";
-import {
-  appendRelayReply,
-  Composer,
-  insertComposerCitation,
-  useComposerQuoteLocked,
-} from "./Composer.tsx";
+import { Composer, insertComposerCitation, useComposerQuoteLocked } from "./Composer.tsx";
 import { useThreadContentInsets, useTimelineEmbedWidth } from "./embedWidth.ts";
 import { GitOverviewScreen } from "./git/GitOverviewScreen.tsx";
 import { useThreadGitMenu } from "./git/useThreadGitMenu.ts";
@@ -1989,10 +1984,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
       threadRef,
       workspaceRoot: cwd,
       canQuote,
-      relayMail: {
-        rows: mailRows,
-        reply: canQuote ? (text) => appendRelayReply(threadRef, text) : undefined,
-      },
+      relayMail: { rows: mailRows },
       onQuote: (citation) => insertComposerCitation(threadRef, citation),
       copyWorkRow: (request, onCopied) => {
         let coordinator = workRowCopyRef.current;

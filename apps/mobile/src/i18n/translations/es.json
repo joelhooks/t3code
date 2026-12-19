@@ -2,8 +2,6 @@
   "3cbcc608fcfe93f6": "Solicitud pendiente",
   "3b920b9d4a91546f": "Caducada",
   "8add4081e25298b3": "Respondida",
-  "62ff8aefa773eb6f": "Responder al remitente",
-  "0949a9d281903f9d": "Responder a todos",
   "11f92f4fe8b9e5b4": ["Novedades silenciosas / CC (", ["count"], ")"],
   "50b334d6f70f8d11": "Audio original",
   "e5b62c3f63ffccc9": "Adjunta la grabación sin transcribirla cuando el modelo admita audio.",
@@ -6465,7 +6463,10 @@
     [
       "sent",
       "plural",
-      { "one": ["Se envió a ", ["sent"], " hilo"], "other": ["Se envió a ", ["sent"], " hilos"] }
+      {
+        "one": ["Se envió a ", ["sent"], " hilo"],
+        "other": ["Se envió a ", ["sent"], " hilos"]
+      }
     ]
   ],
   "a1c16be2b0604f00": [

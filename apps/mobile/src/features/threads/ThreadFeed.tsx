@@ -2772,8 +2772,7 @@ function renderFeedEntry(
         presentation.attribution === "agent"
           ? relayMailForMessage(message, presentation.delivery, props.relayMail?.rows)
           : null;
-      if (batch)
-        return <RelayMailCards key={message.id} batch={batch} reply={props.relayMail?.reply} />;
+      if (batch) return <RelayMailCards key={message.id} batch={batch} />;
       const enterAnimated = isFreshTimestamp(message.createdAt);
       const bubbleContentMaxWidth = props.userBubbleMaxWidth - USER_BUBBLE_HORIZONTAL_PADDING * 2;
       const foldRowId = presentation.attribution === "agent" ? `agent:${message.id}` : null;

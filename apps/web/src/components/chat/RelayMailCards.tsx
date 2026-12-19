@@ -3,10 +3,8 @@ import {
   relayGlyph,
   relayLabels,
   relaySummary,
-  relayReply,
   type RelayBatch,
   type RelayLetter,
-  type RelayMailView,
 } from "@t3tools/client-runtime/relay-mail";
 import {
   RelayAckIcon,
@@ -15,8 +13,6 @@ import {
   RelayDigestIcon,
   RelayMailIcon,
   RelayQuietIcon,
-  RelayReplyAllIcon,
-  RelayReplyIcon,
 } from "./RelayIcons";
 
 import { useMessages } from "gt-react";
@@ -30,10 +26,8 @@ const glyphs = {
   digest: RelayDigestIcon,
   mail: RelayMailIcon,
 };
-const actions = { sender: RelayReplyIcon, all: RelayReplyAllIcon };
-type Reply = RelayMailView["reply"];
 
-function Letter({ item, reply }: { item: RelayLetter; reply: Reply }) {
+function Letter({ item }: { item: RelayLetter }) {
   const [expanded, setExpanded] = useState(false);
   const m = useMessages();
   const Glyph = glyphs[relayGlyph(item)];
@@ -42,91 +36,71 @@ function Letter({ item, reply }: { item: RelayLetter; reply: Reply }) {
   return (
     <div
       ref={findRevealRef(() => setExpanded(true))}
-      className="overflow-hidden rounded-xl border border-border bg-card text-foreground"
+      className="w-full overflow-hidden rounded-lg border border-border bg-card text-foreground"
     >
       <button
         type="button"
-        className="group/mail flex w-full items-center gap-2 px-3 py-2.5 text-start hover:bg-muted/40"
+        className="group/mail flex w-full items-center gap-2 px-3 py-1.5 text-start hover:bg-muted/40 pointer-coarse:min-h-11"
         aria-expanded={expanded}
         onClick={() => setExpanded(!expanded)}
       >
         <Glyph
           className={
-            ask ? "size-6 shrink-0 text-warning-foreground" : "size-6 shrink-0 text-primary"
+            ask ? "size-4 shrink-0 text-warning-foreground" : "size-4 shrink-0 text-primary"
           }
         />
-        <span className="min-w-0 grow">
-          <span className="flex items-center gap-2">
-            <span
-              dir="auto"
-              className="truncate rounded-md bg-muted px-1.5 py-0.5 text-xs font-medium"
-            >
-              {item.sender}
-            </span>
-            {item.askState && (
-              <span
-                className={
-                  ask
-                    ? "shrink-0 rounded-full bg-warning-surface px-2 py-0.5 text-xs font-medium text-warning-foreground"
-                    : "shrink-0 text-xs text-muted-foreground"
-                }
-              >
-                {m(relayLabels[item.askState])}
-              </span>
-            )}
-          </span>
-          <span dir="auto" className="mt-1 block truncate text-sm">
-            {summary}
-          </span>
+        <span
+          dir="auto"
+          className="max-w-40 shrink-0 truncate rounded bg-muted px-1.5 py-0.5 text-xs font-medium"
+        >
+          {item.sender}
         </span>
-        <ChevronDownIcon className="size-4 shrink-0 text-muted-foreground group-aria-expanded/mail:rotate-180" />
+        {item.askState && (
+          <span
+            className={
+              ask
+                ? "shrink-0 rounded-full bg-warning-surface px-1.5 py-0.5 text-2xs font-medium text-warning-foreground"
+                : "shrink-0 text-xs text-muted-foreground"
+            }
+          >
+            {m(relayLabels[item.askState])}
+          </span>
+        )}
+        <span dir="auto" className="min-w-0 grow truncate text-xs text-muted-foreground">
+          {summary}
+        </span>
+        <ChevronDownIcon className="size-3.5 shrink-0 text-muted-foreground group-aria-expanded/mail:rotate-180" />
       </button>
       {expanded && (
-        <div dir="auto" className="px-3 pb-3 text-sm whitespace-pre-wrap wrap-anywhere">
+        <div
+          dir="auto"
+          className="border-t border-border/60 px-3 py-2.5 text-sm whitespace-pre-wrap wrap-anywhere"
+        >
           {item.body || summary}
-        </div>
-      )}
-      {reply && (
-        <div className="flex flex-wrap gap-x-3 border-t border-border/60 px-3">
-          {(["sender", "all"] as const).map((scope) => {
-            const Icon = actions[scope];
-            return (
-              <button
-                type="button"
-                aria-label={[m(relayLabels[scope]), item.sender, summary].join(", ")}
-                key={scope}
-                className="flex items-center gap-1 py-2 text-xs font-medium text-muted-foreground hover:text-primary pointer-coarse:min-h-11"
-                onClick={() => reply(relayReply(item, scope))}
-              >
-                <Icon className="size-4" />
-                {m(relayLabels[scope])}
-              </button>
-            );
-          })}
         </div>
       )}
     </div>
   );
 }
 
-export function RelayMailCards({ batch, reply }: { batch: RelayBatch; reply: Reply }) {
+export function RelayMailCards({ batch }: { batch: RelayBatch }) {
   const [showQuiet, setShowQuiet] = useState(false);
   const m = useMessages();
-  const letter = (item: RelayLetter) => <Letter key={item.mailId} item={item} reply={reply} />;
+  const letter = (item: RelayLetter) => <Letter key={item.mailId} item={item} />;
   return (
-    <div className="ms-auto flex w-full max-w-lg flex-col gap-2">
+    <div className="flex w-full flex-col gap-1.5">
       {batch.direct.map(letter)}
       {batch.quiet.length > 0 && (
-        <div ref={findRevealRef(() => setShowQuiet(true))} className="flex flex-col gap-2">
+        <div ref={findRevealRef(() => setShowQuiet(true))} className="flex w-full flex-col gap-1.5">
           <button
             type="button"
             aria-expanded={showQuiet}
             onClick={() => setShowQuiet(!showQuiet)}
-            className="group/mail flex w-full items-center gap-2 rounded-lg border border-border/60 bg-muted/65 px-3 py-2 text-xs text-muted-foreground hover:bg-muted"
+            className="group/mail flex w-full items-center gap-2 rounded-lg border border-border/60 bg-muted/65 px-3 py-1.5 text-xs text-muted-foreground hover:bg-muted pointer-coarse:min-h-11"
           >
-            <RelayQuietIcon className="size-5" />
+            <RelayQuietIcon className="size-4 shrink-0" />
             {m(relayLabels.quiet(batch.quiet.length))}
-            <ChevronDownIcon className="ms-auto size-4 group-aria-expanded/mail:rotate-180" />
+            <ChevronDownIcon className="ms-auto size-3.5 group-aria-expanded/mail:rotate-180" />
           </button>
           {showQuiet && batch.quiet.map(letter)}
         </div>

@@ -3,10 +3,8 @@ import {
   relayGlyph,
   relayLabels,
   relaySummary,
-  relayReply,
   type RelayBatch,
   type RelayLetter,
-  type RelayMailView,
 } from "@t3tools/client-runtime/relay-mail";
 import {
   RelayAckIcon,
@@ -15,8 +13,6 @@ import {
   RelayDigestIcon,
   RelayMailIcon,
   RelayQuietIcon,
-  RelayReplyAllIcon,
-  RelayReplyIcon,
 } from "./RelayIcons";
 
 import { useMessages } from "gt-react-native";
@@ -30,86 +26,59 @@ const glyphs = {
   digest: RelayDigestIcon,
   mail: RelayMailIcon,
 };
-const actions = { sender: RelayReplyIcon, all: RelayReplyAllIcon };
-type Reply = RelayMailView["reply"];
 
-function Letter({ item, reply }: { item: RelayLetter; reply: Reply }) {
+function Letter({ item }: { item: RelayLetter }) {
   const [expanded, setExpanded] = useState(false);
   const m = useMessages();
   const Glyph = glyphs[relayGlyph(item)];
   const ask = item.askState === "open";
   const summary = relaySummary(item);
   return (
-    <View className="rounded-xl border border-border bg-card">
+    <View className="w-full rounded-lg border border-border bg-card">
       <Pressable
         accessibilityRole="button"
         accessibilityState={{ expanded }}
-        className="flex-row items-center gap-2 px-3 py-2.5"
+        className="min-h-[44px] android:min-h-[48px] flex-row items-center gap-2 px-3 py-1.5"
         onPress={() => setExpanded(!expanded)}
       >
-        <Glyph size={24} colorClassName={ask ? "accent-warning-foreground" : "accent-primary"} />
-        <View className="min-w-0 flex-1 gap-1">
-          <View className="flex-row flex-wrap items-center gap-2">
-            <Text
-              className="shrink rounded-md bg-grouped-card px-1.5 py-0.5 font-t3-medium text-xs"
-              numberOfLines={1}
-            >
-              {item.sender}
-            </Text>
-            {item.askState && (
-              <Text
-                className={
-                  ask
-                    ? "rounded-full bg-warning px-2 py-0.5 font-t3-medium text-2xs text-warning-foreground"
-                    : "text-2xs text-foreground-muted"
-                }
-              >
-                {m(relayLabels[item.askState])}
-              </Text>
-            )}
-          </View>
-          <Text className="text-sm" numberOfLines={1}>
-            {summary}
+        <Glyph size={18} colorClassName={ask ? "accent-warning-foreground" : "accent-primary"} />
+        <Text
+          className="max-w-[128px] shrink-0 rounded bg-grouped-card px-1.5 py-0.5 font-t3-medium text-xs"
+          numberOfLines={1}
+        >
+          {item.sender}
+        </Text>
+        {item.askState && (
+          <Text
+            className={
+              ask
+                ? "shrink-0 rounded-full bg-warning px-1.5 py-0.5 font-t3-medium text-2xs text-warning-foreground"
+                : "shrink-0 text-2xs text-foreground-muted"
+            }
+          >
+            {m(relayLabels[item.askState])}
           </Text>
-        </View>
+        )}
+        <Text className="min-w-0 flex-1 text-xs text-foreground-muted" numberOfLines={1}>
+          {summary}
+        </Text>
         <Text className="text-foreground-muted">{expanded ? "−" : "+"}</Text>
       </Pressable>
       {expanded && (
-        <Text selectable className="px-3 pb-3 text-sm">
+        <Text selectable className="border-t border-border-subtle px-3 py-2.5 text-sm">
           {item.body || summary}
         </Text>
-      )}
-      {reply && (
-        <View className="flex-row flex-wrap gap-x-4 border-t border-border-subtle px-3">
-          {(["sender", "all"] as const).map((scope) => {
-            const Icon = actions[scope];
-            return (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={[m(relayLabels[scope]), item.sender, summary].join(", ")}
-                key={scope}
-                className="min-h-[44px] android:min-h-[48px] active:opacity-70 flex-row items-center gap-1"
-                onPress={() => reply(relayReply(item, scope))}
-              >
-                <Icon size={18} colorClassName="accent-primary" />
-                <Text className="font-t3-medium text-xs text-primary-text">
-                  {m(relayLabels[scope])}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </View>
       )}
     </View>
   );
 }
 
-export function RelayMailCards({ batch, reply }: { batch: RelayBatch; reply: Reply }) {
+export function RelayMailCards({ batch }: { batch: RelayBatch }) {
   const [showQuiet, setShowQuiet] = useState(false);
   const m = useMessages();
-  const letter = (item: RelayLetter) => <Letter key={item.mailId} item={item} reply={reply} />;
+  const letter = (item: RelayLetter) => <Letter key={item.mailId} item={item} />;
   return (
-    <View className="mb-2 w-full max-w-lg gap-2 self-end">
+    <View className="mb-2 w-full gap-1.5">
       {batch.direct.map(letter)}
       {batch.quiet.length > 0 && (
         <Pressable
@@ -117,9 +86,9 @@ export function RelayMailCards({ batch, reply }: { batch: RelayBatch; reply: Rep
           accessibilityLabel={m(relayLabels.quiet(batch.quiet.length))}
           accessibilityState={{ expanded: showQuiet }}
           onPress={() => setShowQuiet(!showQuiet)}
-          className="min-h-[44px] android:min-h-[48px] active:opacity-70 flex-row items-center gap-2 rounded-lg bg-grouped-card px-3"
+          className="min-h-[44px] android:min-h-[48px] active:opacity-70 w-full flex-row items-center gap-2 rounded-lg bg-grouped-card px-3"
         >
-          <RelayQuietIcon colorClassName="accent-foreground-muted" />
+          <RelayQuietIcon size={18} colorClassName="accent-foreground-muted" />
           <Text className="flex-1 text-xs text-foreground-muted">
             {m(relayLabels.quiet(batch.quiet.length))}
           </Text>

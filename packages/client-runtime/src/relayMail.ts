@@ -129,16 +129,9 @@ export const relayLabels = {
   open: msg("Open ask"),
   expired: msg("Expired"),
   answered: msg("Answered"),
-  sender: msg("Reply to sender"),
-  all: msg("Reply all"),
   quiet: (count: number) => msg`Quiet / CC updates (${{ count }})`,
 };
 
-export function relayReply(item: RelayLetter, scope: "sender" | "all") {
-  return JSON.stringify({ replyTo: item.mailId, sender: item.sender, replyScope: scope }) + "\n";
-}
-
 export interface RelayMailView {
   readonly rows: readonly RelayMail[] | null;
-  readonly reply: ((text: string) => void) | undefined;
 }

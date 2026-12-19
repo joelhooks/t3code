@@ -87,7 +87,7 @@ Relay batch
 > The notes include the new keyboard shortcuts.
 ```
 
-Open a card to read the full message. Copies and quiet updates stay folded together until you expand them. **Reply to sender** and **Reply all** add the original mail ID as `replyTo`, the sender and the reply scope to your draft. Add your response and send it when ready. Your thread's agent handles delivery.
+Open a card to read the full message. Copies and quiet updates stay folded together until you expand them. Your thread's agent handles delivery.
 
 For live status, set `T3CODE_RELAY_MAIL_VIEW_COMMAND` on the server to a trusted read-only executable path or JSON argument array such as `["mail-view","--json"]`. Restart the server. The command runs with the server's permissions and receives `T3CODE_THREAD_ID`. It must only read mail, without claiming messages or taking a delivery lease. Print a JSON array to standard output.
 

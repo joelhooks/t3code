@@ -422,7 +422,7 @@ export function UserMessageRow({ row }: { row: Extract<TimelineRow, { kind: "mes
         toEnvironmentId={ctx.activeThreadEnvironmentId}
       />
     ) : batch ? (
-      <RelayMailCards key={row.message.id} batch={batch} reply={ctx.relayMail?.reply} />
+      <RelayMailCards key={row.message.id} batch={batch} />
     ) : null;
   return (
     <>

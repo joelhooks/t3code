@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import { ThreadId, MessageId, RunId } from "@t3tools/contracts";
-import { relayMailForMessage, relayReply, relayGlyph } from "./relayMail.ts";
+import { relayMailForMessage, relayGlyph } from "./relayMail.ts";
 import { resolveUserMessagePresentation } from "./userMessage.ts";
 
 const message = {
@@ -92,13 +92,5 @@ describe("relay mail", () => {
         null,
       ),
     ).toBeNull();
-  });
-  it("only inserts addressed context in the draft", () => {
-    for (const scope of ["sender", "all"] as const)
-      expect(JSON.parse(relayReply({ ...row, body: "quoted content" }, scope))).toEqual({
-        replyTo: "a",
-        sender: "A",
-        replyScope: scope,
-      });
   });
 });

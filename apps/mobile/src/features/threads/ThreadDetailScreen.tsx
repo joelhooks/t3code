@@ -1794,16 +1794,6 @@ function ThreadDetailBody(
         })
       : null,
   );
-  const replyToMail = (text: string) => {
-    if (props.composerDraftKey === null) return;
-    const draft = getComposerDraftSnapshot(props.composerDraftKey).text;
-    const next = draft ? draft + "\n" + text : text;
-    props.onChangeDraftMessage(next);
-    requestAnimationFrame(() => {
-      composerEditorRef.current?.focus();
-      composerEditorRef.current?.setSelection({ start: next.length, end: next.length });
-    });
-  };
   const feedProps = {
     toolCallVisibility,
     windowsHost: props.serverConfig?.environment.platform.os === "windows",
@@ -1869,10 +1859,7 @@ function ThreadDetailBody(
     onHeaderMaterialVisibilityChange: props.onHeaderMaterialVisibilityChange,
     onIsAtEndChange: setIsAtEnd,
     skills: selectedProviderSkills,
-    relayMail: {
-      rows: mail.data,
-      reply: canCiteAssistantText && canRunThreadCommand ? replyToMail : undefined,
-    },
+    relayMail: { rows: mail.data },
     onCiteAssistantText: canCiteAssistantText ? handleCiteAssistantText : undefined,
     onAttachPreviewFile:
       props.canOperateThread &&

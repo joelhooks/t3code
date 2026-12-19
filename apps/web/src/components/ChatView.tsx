@@ -870,15 +870,6 @@ export default function ChatView(props: ChatViewProps) {
     return inserted;
   };
   const citeAssistantTextStable = useStableCallback(citeAssistantText);
-  const replyToMail = useStableCallback((text: string) => {
-    if (!composerRef.current?.insertTextAtEnd(text, { ensureLeadingBoundary: true })) {
-      toastManager.add({
-        type: "warning",
-        title: gt`The composer is not ready`,
-        description: gt`Try replying after the connection or pending input is resolved.`,
-      });
-    }
-  });
   const replyToResponseStable = useStableCallback((response: ResponseContextRecord) => {
     const accepted = composerRef.current?.replyToResponse(response) ?? false;
     if (!accepted) {
@@ -4296,16 +4287,7 @@ export default function ChatView(props: ChatViewProps) {
                   {...(sideChat.available && sideChatDisabledReason === null
                     ? { onAskAssistantTextInSideChat: askInSideChatStable }
                     : {})}
-                  relayMail={{
-                    rows: mail.data,
-                    reply:
-                      canOperateThread &&
-                      !isProviderSubagent &&
-                      canRunThreadCommand &&
-                      !composerSendHeld
-                        ? replyToMail
-                        : undefined,
-                  }}
+                  relayMail={{ rows: mail.data }}
                   onReplyToResponse={replyToResponseStable}
                   {...(activeProject && !runsOutsideHostCheckout
                     ? { onRunShellCommand: parentPanel?.runShellCommand ?? runShellCommandStable }

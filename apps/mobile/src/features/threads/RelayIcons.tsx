@@ -30,7 +30,5 @@ export const RelayCrownIcon = relayIcon("Crown");
 export const RelayMailIcon = relayIcon("Mail");
 export const RelayAskIcon = relayIcon("Ask");
 export const RelayQuietIcon = relayIcon("Quiet");
-export const RelayReplyIcon = relayIcon("Reply");
-export const RelayReplyAllIcon = relayIcon("ReplyAll");
 export const RelayDigestIcon = relayIcon("Digest");
 export const RelayAckIcon = relayIcon("Ack");

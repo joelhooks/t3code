@@ -3,10 +3,8 @@ import {
   relayGlyph,
   relayLabels,
   relaySummary,
-  relayReply,
   type RelayBatch,
   type RelayLetter,
-  type RelayMailView,
 } from "@t3tools/client-runtime/relay-mail";
 import { useState } from "react";
 import { Image, Text, View } from "nitro-ui-renderer";
@@ -22,12 +20,11 @@ const glyphs = {
   digest: relayIcons.Digest,
   mail: relayIcons.Mail,
 };
-type Reply = RelayMailView["reply"];
 
 function Glyph({
   path,
   color,
-  size = 20,
+  size = 18,
 }: {
   path: (typeof relayIcons)[keyof typeof relayIcons];
   color: string;
@@ -42,78 +39,59 @@ function Glyph({
   );
 }
 
-function Letter({ item, reply }: { item: RelayLetter; reply: Reply }) {
+function Letter({ item }: { item: RelayLetter }) {
   const [expanded, setExpanded] = useState(false);
   const theme = useTheme();
   const m = useMessages();
   const color = item.askState === "open" ? theme.warningForeground : theme.primary;
   const summary = relaySummary(item);
   return (
-    <View layout={{ padding: 10, gap: 6 }} style={{ background: theme.card, cornerRadius: 12 }}>
+    <View
+      layout={{ paddingLeft: 10, paddingRight: 10, paddingTop: 4, paddingBottom: 4, gap: 6 }}
+      style={{ background: theme.card, cornerRadius: 10 }}
+    >
       <Pressable
-        layout={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 44 }}
+        layout={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 40 }}
         onPress={() => setExpanded(!expanded)}
       >
         <Glyph path={glyphs[relayGlyph(item)]} color={color} />
-        <View layout={{ flex: 1, gap: 4 }}>
-          <View layout={{ flexDirection: "row", gap: 8 }}>
-            <Text
-              fontSize={13}
-              fontWeight="medium"
-              color={theme.foreground}
-              numberOfLines={1}
-              layout={{ flexShrink: 1 }}
-            >
-              {item.sender}
-            </Text>
-            {item.askState && (
-              <Text fontSize={12} color={color}>
-                {m(relayLabels[item.askState])}
-              </Text>
-            )}
-          </View>
-          <Text fontSize={14} color={theme.foreground} numberOfLines={1}>
-            {summary}
+        <Text
+          fontSize={12}
+          fontWeight="medium"
+          color={theme.foreground}
+          numberOfLines={1}
+          layout={{ maxWidth: 120, flexShrink: 0 }}
+        >
+          {item.sender}
+        </Text>
+        {item.askState && (
+          <Text fontSize={11} color={color} layout={{ flexShrink: 0 }}>
+            {m(relayLabels[item.askState])}
           </Text>
-        </View>
+        )}
+        <Text fontSize={12} color={theme.secondary} numberOfLines={1} layout={{ flex: 1 }}>
+          {summary}
+        </Text>
         <Text color={theme.secondary}>{expanded ? "−" : "+"}</Text>
       </Pressable>
       {expanded && (
-        <Text fontSize={14} color={theme.foreground}>
-          {item.body || summary}
-        </Text>
-      )}
-      {reply && (
-        <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 12 }}>
-          {(["sender", "all"] as const).map((scope) => (
-            <Pressable
-              key={scope}
-              layout={{ flexDirection: "row", alignItems: "center", gap: 4, minHeight: 44 }}
-              onPress={() => reply(relayReply(item, scope))}
-            >
-              <Glyph
-                path={scope === "sender" ? relayIcons.Reply : relayIcons.ReplyAll}
-                color={theme.primary}
-                size={16}
-              />
-              <Text fontSize={13} color={theme.primary}>
-                {m(relayLabels[scope])}
-              </Text>
-            </Pressable>
-          ))}
+        <View layout={{ paddingBottom: 6 }}>
+          <Text fontSize={14} color={theme.foreground}>
+            {item.body || summary}
+          </Text>
         </View>
       )}
     </View>
   );
 }
 
-export function RelayMailCards({ batch, reply }: { batch: RelayBatch; reply: Reply }) {
+export function RelayMailCards({ batch }: { batch: RelayBatch }) {
   const [showQuiet, setShowQuiet] = useState(false);
   const theme = useTheme();
   const m = useMessages();
-  const letter = (item: RelayLetter) => <Letter key={item.mailId} item={item} reply={reply} />;
+  const letter = (item: RelayLetter) => <Letter key={item.mailId} item={item} />;
   return (
-    <View layout={{ gap: 8, marginBottom: 8 }}>
+    <View layout={{ gap: 6, marginBottom: 8 }}>
       {batch.direct.map(letter)}
       {batch.quiet.length > 0 && (
         <Pressable
@@ -121,7 +99,7 @@ export function RelayMailCards({ batch, reply }: { batch: RelayBatch; reply: Rep
           layout={{
             flexDirection: "row",
             gap: 8,
-            minHeight: 44,
+            minHeight: 40,
             alignItems: "center",
             paddingLeft: 10,
             paddingRight: 10,
@@ -129,7 +107,7 @@ export function RelayMailCards({ batch, reply }: { batch: RelayBatch; reply: Rep
           style={{ background: theme.groupedCard, cornerRadius: 10 }}
         >
           <Glyph path={relayIcons.Quiet} color={theme.secondary} />
-          <Text fontSize={13} color={theme.secondary} layout={{ flex: 1 }}>
+          <Text fontSize={12} color={theme.secondary} layout={{ flex: 1 }}>
             {m(relayLabels.quiet(batch.quiet.length))}
           </Text>
           <Text color={theme.secondary}>{showQuiet ? "−" : "+"}</Text>
