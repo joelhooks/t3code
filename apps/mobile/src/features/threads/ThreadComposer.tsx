@@ -1063,57 +1063,38 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                 />
               ) : null}
               {showDictationLevel ? (
-                <View ref={dictationPillRef} collapsable={false} pointerEvents="box-none">
+                <View
+                  ref={dictationPillRef}
+                  collapsable={false}
+                  pointerEvents="box-none"
+                  style={{ marginBottom: 8 }}
+                >
                   <ComposerDictationLevelPill
                     audioLevels={voiceInput.audioLevels}
                     accessory={
                       showDictationMarkupControls ? (
-                        <View className="flex-row items-center gap-1">
-                          <Pressable
-                            accessibilityRole="button"
-                            accessibilityLabel={gt`Draw freehand`}
-                            accessibilityState={{ selected: activeMarkupTool === "pen" }}
-                            hitSlop={6}
-                            className={
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={gt`Draw freehand`}
+                          accessibilityState={{ selected: activeMarkupTool === "pen" }}
+                          hitSlop={8}
+                          className={
+                            activeMarkupTool === "pen"
+                              ? "items-center justify-center rounded-full bg-primary active:opacity-70"
+                              : "items-center justify-center rounded-full active:opacity-70"
+                          }
+                          style={{ width: 32, height: 32 }}
+                          onPress={() => toggleDictationMarkupTool("pen")}
+                        >
+                          <MarkupPenIcon
+                            size={15}
+                            colorClassName={
                               activeMarkupTool === "pen"
-                                ? "size-[34px] items-center justify-center rounded-full bg-primary active:opacity-70"
-                                : "size-[34px] items-center justify-center rounded-full active:opacity-70"
+                                ? "accent-primary-foreground"
+                                : "accent-icon"
                             }
-                            onPress={() => toggleDictationMarkupTool("pen")}
-                          >
-                            <MarkupPenIcon
-                              size={16}
-                              colorClassName={
-                                activeMarkupTool === "pen"
-                                  ? "accent-primary-foreground"
-                                  : "accent-icon"
-                              }
-                            />
-                          </Pressable>
-                          <Pressable
-                            accessibilityRole="button"
-                            accessibilityLabel={gt`Draw an arrow`}
-                            accessibilityState={{ selected: activeMarkupTool === "arrow" }}
-                            hitSlop={6}
-                            className={
-                              activeMarkupTool === "arrow"
-                                ? "size-[34px] items-center justify-center rounded-full bg-primary active:opacity-70"
-                                : "size-[34px] items-center justify-center rounded-full active:opacity-70"
-                            }
-                            onPress={() => toggleDictationMarkupTool("arrow")}
-                          >
-                            <SymbolView
-                              name="arrow.up.right"
-                              size={16}
-                              tintColorClassName={
-                                activeMarkupTool === "arrow"
-                                  ? "accent-primary-foreground"
-                                  : "accent-icon"
-                              }
-                              type="monochrome"
-                            />
-                          </Pressable>
-                        </View>
+                          />
+                        </Pressable>
                       ) : undefined
                     }
                   />
