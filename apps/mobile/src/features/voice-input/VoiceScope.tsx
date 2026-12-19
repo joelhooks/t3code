@@ -44,8 +44,7 @@ export function VoiceScope({
 }: VoiceWaveformProps & { readonly compact?: boolean }) {
   const [measuredWidth, setMeasuredWidth] = useState(0);
   const reduced = useReduceMotionEnabled();
-  const { colorScheme, colors } = useControlTheme();
-  const dark = colorScheme === "dark";
+  const { colors } = useControlTheme();
   const preparing = phase === "preparing";
   const processing = phase === "transcribing" || phase === "post-processing";
 
@@ -135,14 +134,12 @@ export function VoiceScope({
   const primaryColor = preparing
     ? colors["--color-foreground-muted"]
     : processing
-      ? dark
-        ? "#C7DBF7"
-        : "#326499"
-      : dark
-        ? "#F5F0E3"
-        : "#403B32";
+      ? colors["--color-primary"]
+      : colors["--color-foreground"];
 
-  const secondaryColor = dark ? "#60A5FA" : "#2563EB";
+  const secondaryColor = processing
+    ? colors["--color-foreground-muted"]
+    : colors["--color-primary"];
   const primaryStroke = compact ? 1.35 : 1.65;
   const secondaryStroke = compact ? 1.15 : 1.45;
 

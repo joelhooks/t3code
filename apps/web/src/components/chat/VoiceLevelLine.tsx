@@ -55,10 +55,13 @@ export function VoiceLevelLine(props: {
     if (!canvas || !context) return;
     const preparing = phase === "preparing";
     const processing = phase === "transcribing" || phase === "post-processing";
+    const resolveAccent = (fallback: string) => {
+      const rootStyle = view.getComputedStyle(canvas.ownerDocument.documentElement);
+      const themePrimary = rootStyle.getPropertyValue("--primary").trim();
+      return themePrimary || fallback;
+    };
     let primaryColor = view.getComputedStyle(canvas).color;
-    let accentColor = canvas.ownerDocument.documentElement.classList.contains("dark")
-      ? "#60A5FA"
-      : "#2563EB";
+    let accentColor = resolveAccent(primaryColor);
     let wavePhase = 0;
 
     const draw = () => {
@@ -111,9 +114,7 @@ export function VoiceLevelLine(props: {
     const unobserve = observeResize(canvas, draw);
     const theme = new MutationObserver(() => {
       const nextPrimary = view.getComputedStyle(canvas).color;
-      const nextAccent = canvas.ownerDocument.documentElement.classList.contains("dark")
-        ? "#60A5FA"
-        : "#2563EB";
+      const nextAccent = resolveAccent(nextPrimary);
       if (primaryColor === nextPrimary && accentColor === nextAccent) return;
       primaryColor = nextPrimary;
       accentColor = nextAccent;
@@ -140,8 +141,8 @@ export function VoiceLevelLine(props: {
         phase === "preparing"
           ? "text-muted-foreground"
           : phase === "transcribing" || phase === "post-processing"
-            ? "text-voice-processing"
-            : "text-voice-scope",
+            ? "text-primary"
+            : "text-foreground",
         props.className,
       )}
     />
