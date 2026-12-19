@@ -1,3 +1,4 @@
+export { prepareMobileSpeechCleanup } from "./mobileCleanup.ts";
 export {
   VoiceInputController,
   resolveVoiceInputState,

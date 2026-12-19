@@ -1,3 +1,4 @@
+import type { SpeechCleanupStyle } from "@t3tools/contracts";
 import { translatableMessage } from "@t3tools/client-runtime/errors";
 import { msg } from "gt-react-native";
 
@@ -37,7 +38,11 @@ export function createEnvironmentTranscriber(input: {
   readonly canSend: () => boolean;
   readonly prepare: (signal: AbortSignal) => Promise<string>;
   readonly decode: (uri: string) => Promise<Uint8Array>;
-  readonly upload: (pcm: SpeechPcm, signal: AbortSignal) => Promise<string>;
+  readonly upload: (
+    pcm: SpeechPcm,
+    signal: AbortSignal,
+    style: SpeechCleanupStyle,
+  ) => Promise<string>;
 }): VoiceTranscriber {
   function check(signal: AbortSignal) {
     throwIfVoiceTranscriptionAborted(signal);
@@ -49,7 +54,7 @@ export function createEnvironmentTranscriber(input: {
     }
   }
   return {
-    async prepare({ signal, onSegments }) {
+    async prepare({ cleanupStyle = "clean", signal, onSegments }) {
       check(signal);
       let locale = "auto";
       const ready = input.prepare(signal).then((resolved) => {
@@ -78,7 +83,7 @@ export function createEnvironmentTranscriber(input: {
             });
           }
           if (!onSegments) {
-            const text = await input.upload({ s16le: decoded }, signal);
+            const text = await input.upload({ s16le: decoded }, signal, cleanupStyle);
             check(signal);
             return text;
           }
@@ -87,7 +92,7 @@ export function createEnvironmentTranscriber(input: {
           for (let start = 0; start < decoded.byteLength;) {
             const end = nextWindowEnd(pcm, start);
             const text = (
-              await input.upload({ s16le: decoded.subarray(start, end) }, signal)
+              await input.upload({ s16le: decoded.subarray(start, end) }, signal, cleanupStyle)
             ).trim();
             check(signal);
             if (text) {

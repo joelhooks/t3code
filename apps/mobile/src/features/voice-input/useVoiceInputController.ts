@@ -19,6 +19,7 @@ const IDLE_STATE: VoiceInputState = { phase: "idle", error: null, errorAction: n
 
 export function useVoiceInputController(input: {
   readonly ownerKey: string | null;
+  readonly environmentId: VoiceInputTarget["environmentId"];
   readonly label: string;
   readonly readDraftMessage: () => string | null;
   readonly waitForDraft?: VoiceInputTarget["waitForDraft"];
@@ -29,6 +30,7 @@ export function useVoiceInputController(input: {
   readonly hidden?: boolean;
   readonly recordingHandler?: VoiceInputTarget["recordingHandler"];
   readonly onSegments?: VoiceInputTarget["onSegments"];
+  readonly hasMarkup?: VoiceInputTarget["hasMarkup"];
   readonly finalizeTranscript?: VoiceInputTarget["finalizeTranscript"];
   readonly onChangeDraftMessage: (value: string, selection: ComposerEditorSelection) => void;
   readonly onChangeSelection: (selection: ComposerEditorSelection) => void;
@@ -85,9 +87,11 @@ export function useVoiceInputController(input: {
       ),
       readResetGeneration: captured.readResetGeneration,
       waitForDraft: captured.waitForDraft,
+      environmentId: captured.environmentId,
       label: captured.label,
       recordingHandler: captured.recordingHandler ?? null,
       ...(captured.onSegments ? { onSegments: captured.onSegments } : {}),
+      ...(captured.hasMarkup ? { hasMarkup: captured.hasMarkup } : {}),
       ...(captured.finalizeTranscript ? { finalizeTranscript: captured.finalizeTranscript } : {}),
       open: () => {
         // The inspector's private stack can still report its thread after the pane closes.

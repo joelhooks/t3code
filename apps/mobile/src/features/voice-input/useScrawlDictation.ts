@@ -1,3 +1,4 @@
+import type { EnvironmentId } from "@t3tools/contracts";
 import { useFocusEffect } from "@react-navigation/native";
 import {
   voiceInputBlocksSubmission,
@@ -14,6 +15,7 @@ const IDLE: VoiceInputState = { phase: "idle", error: null, errorAction: null };
 
 export function useScrawlDictation(input: {
   readonly ownerKey: string;
+  readonly environmentId: EnvironmentId;
   readonly label: string;
   readonly finalizeTranscript?: VoiceTranscriptFinalizer;
 }) {
@@ -48,6 +50,7 @@ export function useScrawlDictation(input: {
         () => {},
         { start: 0, end: 0 },
       ),
+      environmentId: input.environmentId,
       label: input.label,
       ...(input.finalizeTranscript ? { finalizeTranscript: input.finalizeTranscript } : {}),
       timeline: { maxDurationMs: SCRAWL_MAX_DURATION_MS },

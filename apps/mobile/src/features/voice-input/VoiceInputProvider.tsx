@@ -21,6 +21,7 @@ import { createVoiceRecorder } from "../../native/voiceRecorder";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
 import { getNativeShowcaseScene } from "../showcase/nativeShowcaseScene";
 import {
+  prepareMobileSpeechCleanup,
   resolveVoiceInputState,
   voiceInputBlocksSubmission,
   type VoiceTranscriber,
@@ -30,6 +31,8 @@ import { VoiceInputSession } from "./voiceInputSession";
 import { createVoiceRecordingPermission } from "./voiceRecordingPermission";
 import {
   cloudVoiceKeysAtom,
+  cleanupConnectionAtom,
+  runSpeech,
   voiceGrantAtom,
   voiceRouteAtom,
   voiceSpeechStatusAtom,
@@ -166,6 +169,12 @@ export const voiceInputAtom = Atom.make((get) => {
     recorder,
     canStart: (rawAudio) =>
       rawAudio ? registry.get(rawAudioChoiceAtom) === true : registry.get(voiceInputAvailableAtom),
+    prepareCleanup: (id) =>
+      prepareMobileSpeechCleanup(
+        () => AsyncResult.getOrElse(registry.get(mobilePreferencesAtom), () => ({})),
+        () => (id ? registry.get(cleanupConnectionAtom(id)) : null),
+        runSpeech,
+      ),
     getTranscriber: () => {
       const route = registry.get(voiceRouteAtom);
       if (route) return route.transcriber;

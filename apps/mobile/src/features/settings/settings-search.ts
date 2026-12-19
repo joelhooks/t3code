@@ -93,6 +93,10 @@ const SETTINGS_SEARCH_TERMS = {
   ],
   SettingsVoice: [
     msg("Raw audio"),
+    msg("Cleanup style"),
+    msg("Casual"),
+    msg("Clean"),
+    msg("Clean up transcripts"),
     msg({ context: "settings search keyword" })`microphone`,
     msg({ context: "settings search keyword" })`dictation`,
     msg({ context: "settings search keyword" })`transcription`,
