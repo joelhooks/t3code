@@ -666,6 +666,23 @@ const T3_TOOL_SENTENCES: ReadonlyMap<string, T3ToolSentence> = new Map<string, T
     },
   ],
   [
+    "Broadcast\nBroadcasting\nBroadcast\nto T3 threads",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Broadcasting to T3 threads",
+            completed: "Broadcast to T3 threads",
+            failed: "Failed to broadcast to T3 threads",
+            declined: "Declined to broadcast to T3 threads",
+            stopped: "Stopped broadcasting to T3 threads",
+            other: "Broadcasting to T3 threads",
+          },
+        )}`,
+    },
+  ],
+  [
     "Send\nSending\nSent\nto a T3 thread",
     {
       detail: ({ status }: { status: string }) =>

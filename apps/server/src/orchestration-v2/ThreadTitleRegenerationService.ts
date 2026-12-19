@@ -2,6 +2,7 @@ import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { isAttachmentOnlyBootstrapPrompt } from "@t3tools/shared/composerContextReferences";
 import {
   CommandId,
+  isQuietMessage,
   type ChatAttachment,
   type MessageId,
   type OrchestrationV2AppThread,
@@ -118,7 +119,7 @@ const make = Effect.gen(function* () {
       const forkOrdinal = ordinals.get(runId);
       if (forkOrdinal === undefined) return undefined;
       const messages = source.messages.filter((message) => {
-        if (message.streaming) return false;
+        if (message.streaming || isQuietMessage(message)) return false;
         if (message.runId === null) return source.thread.historyOrigin === "v1_import";
         return (ordinals.get(message.runId) ?? Infinity) <= forkOrdinal;
       });
@@ -180,7 +181,8 @@ const make = Effect.gen(function* () {
       if (input.kind.type === "initial") {
         const messageId = input.kind.messageId;
         const message = projection.messages.find(
-          (candidate) => candidate.id === messageId && !candidate.streaming,
+          (candidate) =>
+            candidate.id === messageId && !candidate.streaming && !isQuietMessage(candidate),
         );
         context =
           message === undefined
@@ -191,7 +193,7 @@ const make = Effect.gen(function* () {
               };
       } else {
         context = formatThreadTitleContext(
-          projection.messages.filter((message) => !message.streaming),
+          projection.messages.filter((message) => !message.streaming && !isQuietMessage(message)),
         );
       }
       // A deleted source should not cost the fork its title.

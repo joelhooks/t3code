@@ -2,6 +2,7 @@ import type { ThreadStructure, ThreadStructureRuntime } from "@t3tools/client-ru
 import { mSource, msg, plural, part } from "gt-react";
 import { resolveThreadWorkingStartedAt } from "@t3tools/client-runtime/state/models";
 import {
+  isQuietMessageDelivery,
   type AssetResource,
   type OrchestrationV2Checkpoint,
   type OrchestrationV2ExecutionNode,
@@ -721,6 +722,7 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
               createdBy: item.createdBy,
               creationSource: item.creationSource,
               ...(item.senderThreadId !== undefined ? { senderThreadId: item.senderThreadId } : {}),
+              ...(item.delivery ? { delivery: item.delivery } : {}),
               ...(item.linkedSender !== undefined ? { linkedSender: item.linkedSender } : {}),
               ...(item.idleCompaction !== undefined ? { idleCompaction: item.idleCompaction } : {}),
               ...(item.scheduledTaskId !== undefined
@@ -1235,7 +1237,11 @@ export function deriveRevertTurnCountByUserMessageId(input: {
         : entry.entry.itemType === "notification"
           ? entry.entry.runId
           : null;
-    if (runId == null) continue;
+    if (
+      runId == null ||
+      (entry.kind === "message" && isQuietMessageDelivery(entry.message.delivery))
+    )
+      continue;
     if (!targetByRunId.has(runId)) {
       targetByRunId.set(
         runId,

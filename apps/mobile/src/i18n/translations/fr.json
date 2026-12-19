@@ -5020,6 +5020,8 @@
     " sur l’hôte du serveur ou enregistrez un jeton ici."
   ],
   "98ab3de98919a4ea": ["Impossible de vérifier ", ["provider"], ". ", ["detail"]],
+  "f8e83fcbd6bb6332": "Message discret envoyé",
+  "06fb61789392ff2a": "Note d’information envoyée",
   "449bdf8b5897d197": [
     [
       "count",
@@ -6470,6 +6472,16 @@
       }
     ]
   ],
+  "68dee4ab695177b3": "Tentative de diffusion dans des fils T3",
+  "96ab11b4b3535dde": "Diffuser dans des fils T3",
+  "3bbddee9c07e99bd": ["Diffusion · Envois réussis : ", ["sent"], ", échecs : ", ["failed"]],
+  "d68c115b020a4730": [
+    [
+      "sent",
+      "plural",
+      { "one": ["Diffusé dans ", ["sent"], " fil"], "other": ["Diffusé dans ", ["sent"], " fils"] }
+    ]
+  ],
   "a1c16be2b0604f00": [
     [
       "threads",
@@ -7213,6 +7225,13 @@
   "01072a167f10eb08": "Compactage…",
   "cd7b04b6cf312a8e": "Compacté automatiquement avant l’expiration du cache",
   "29996e99c60908c9": "Contexte compacté avant l’envoi",
+  "5710919d07c79dff": "Discret",
+  "a5b49898f1e87a1b": "Info",
+  "be41f337a0ed0ec8": "Cc",
+  "d3deeb96fc429723": ["À : ", ["recipients"]],
+  "8944e71ad644fa3b": ["Cc : ", ["recipients"]],
+  "adf8610dba203b7d": ["En réponse à « ", ["preview"], " »"],
+  "4285c4d4e0f492f7": "En réponse à un message",
   "b4dc01021faf4127": "Associez cet environnement à T3 Connect pour obtenir une URL publique.",
   "c197c95f5ed66584": "Seul cet ordinateur peut appeler cette adresse. Associez T3 Connect pour obtenir une URL publique.",
   "656bc2938fa43ab7": "Fonctionne partout où l’adresse de cet environnement est joignable, par exemple via Tailscale ou votre propre proxy. Associez T3 Connect pour obtenir une URL publique.",
@@ -9067,6 +9086,20 @@
         "inProgress": "Lecture d’un fil T3",
         "other": "Lecture d’un fil T3",
         "stopped": "Arrêt de la lecture d’un fil T3"
+      }
+    ]
+  ],
+  "d45c5eb1135639e4": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Diffusé dans des fils T3",
+        "declined": "Diffusion dans des fils T3 refusée",
+        "failed": "Échec de la diffusion dans des fils T3",
+        "inProgress": "Diffusion dans des fils T3 en cours",
+        "other": "Diffusion dans des fils T3 en cours",
+        "stopped": "Diffusion dans des fils T3 arrêtée"
       }
     ]
   ],

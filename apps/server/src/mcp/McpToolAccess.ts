@@ -1,6 +1,7 @@
 import {
   type EnvironmentId,
   type OrchestrationV2LinkOrigin,
+  type OrchestrationV2ThreadShell,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
   type ProviderInteractionMode,
@@ -236,6 +237,49 @@ export const writesWithCapability = <P, A, E, R>(handle: (params: P) => Effect.E
     () => writingCaller,
   );
 
+type WriteTarget = Pick<
+  OrchestrationV2ThreadShell,
+  "id" | "runtimeMode" | "interactionMode" | "linkOrigin"
+>;
+type WriteCaller = Pick<Caller, "limits"> & Parameters<typeof assertSameLink>[0];
+
+const checkThreadWrite = (caller: WriteCaller, target: WriteTarget) =>
+  assertTargetWithinLimits(caller.limits, target, caller.scope.client).pipe(
+    Effect.andThen(assertSameLink(caller, target)),
+  );
+
+// Modes can rise after the check. Each dispatch needs its own refusal, even in concurrent batches.
+const withDispatchLimit = Effect.fn("McpToolAccess.withDispatchLimit")(function* <A, E, R>(
+  caller: WriteCaller,
+  effect: Effect.Effect<A, E, R>,
+) {
+  const refused = yield* Ref.make<DispatchModeRefusal | undefined>(undefined);
+  return yield* effect.pipe(
+    Effect.provideService(DispatchModeLimit, { ...caller.limits, refused }),
+    Effect.catch((error) =>
+      Effect.flatMap(Ref.get(refused), (refusal) =>
+        Effect.fail<E | OrchestratorMcpFailure>(
+          refusal === undefined ? error : escalationDenied(refusal),
+        ),
+      ),
+    ),
+  );
+});
+
+export const threadWriter =
+  (caller: WriteCaller) =>
+  <A, E, R>(target: WriteTarget, write: Effect.Effect<A, E, R>) =>
+    checkThreadWrite(caller, target).pipe(Effect.andThen(withDispatchLimit(caller, write)));
+
+export const writesThreadBatch = <P, A, E, R>(
+  handle: (params: P, write: ReturnType<typeof threadWriter>) => Effect.Effect<A, E, R>,
+) =>
+  declare(
+    (params: P) =>
+      writingCaller.pipe(Effect.flatMap((caller) => handle(params, threadWriter(caller)))),
+    () => writingCaller,
+  );
+
 export const writesThreads = <P, A, E, R>(
   threads: (params: P) => ReadonlyArray<ThreadId | undefined>,
   handle: (params: P) => Effect.Effect<A, E, R>,
@@ -249,23 +293,9 @@ export const writesThreads = <P, A, E, R>(
           const target = yield* caller.threads
             .getThreadShell(threadId)
             .pipe(Effect.mapError(unavailable));
-          if (target !== null && target.deletedAt === null) {
-            yield* assertTargetWithinLimits(caller.limits, target, caller.scope.client);
-            yield* assertSameLink(caller, target);
-          }
+          if (target !== null && target.deletedAt === null) yield* checkThreadWrite(caller, target);
         }
-        // Modes can rise after this check; the orchestrator rechecks under lock and records refusal before handlers wrap errors.
-        const refused = yield* Ref.make<DispatchModeRefusal | undefined>(undefined);
-        return yield* handle(params).pipe(
-          Effect.provideService(DispatchModeLimit, { ...caller.limits, refused }),
-          Effect.catch((error) =>
-            Effect.flatMap(Ref.get(refused), (refusal) =>
-              Effect.fail<E | OrchestratorMcpFailure>(
-                refusal === undefined ? error : escalationDenied(refusal),
-              ),
-            ),
-          ),
-        );
+        return yield* withDispatchLimit(caller, handle(params));
       }),
     () => writingCaller,
   );

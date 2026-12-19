@@ -11,6 +11,8 @@ import {
   type OrchestratorMcpDelegateTaskInput,
   type OrchestratorMcpTaskCancelResult,
   type OrchestratorMcpThreadRun,
+  type OrchestratorMcpThreadBroadcastInput,
+  type OrchestratorMcpThreadBroadcastResult,
   type OrchestratorMcpThreadSendInput,
   type OrchestratorMcpThreadSendResult,
   type OrchestratorMcpThreadTimelineItem,
@@ -116,6 +118,12 @@ export class RemoteDelegation extends Context.Service<
       request: Pick<OrchestratorMcpThreadSendInput, "message" | "clientRequestId">,
       sent: OrchestratorMcpThreadSendResult,
     ) => Effect.Effect<OrchestratorMcpThreadSendResult, OrchestratorMcpFailure>;
+    readonly followUpBroadcast: (
+      scope: McpInvocationContext.McpInvocationScope,
+      environmentId: EnvironmentId,
+      request: OrchestratorMcpThreadBroadcastInput,
+      sent: OrchestratorMcpThreadBroadcastResult,
+    ) => Effect.Effect<OrchestratorMcpThreadBroadcastResult>;
     /**
      * Stops the task's thread there, then completes it here as cancelled. A
      * task that already has its result keeps it; its thread there is still
@@ -1279,7 +1287,30 @@ const make = Effect.gen(function* () {
       }).pipe(Effect.ignoreCause({ log: true })),
     );
 
-  return RemoteDelegation.of({ delegate, followUp, cancel, runStatus, start });
+  const followUpBroadcast: RemoteDelegation["Service"]["followUpBroadcast"] = Effect.fn(
+    "RemoteDelegation.followUpBroadcast",
+  )(function* (scope, environmentId, request, sent) {
+    if (request.wake !== "now" || scope.thread === undefined) return sent;
+    const results = yield* Effect.forEach(
+      sent.results,
+      (entry) => {
+        if (!entry.ok) return Effect.succeed(entry);
+        return followUp(scope, environmentId, request, entry.result).pipe(
+          Effect.match({
+            onSuccess: (result) => ({ ...entry, result }),
+            onFailure: ({ code, message }) => ({
+              threadId: entry.threadId,
+              ok: false as const,
+              error: { code, message },
+            }),
+          }),
+        );
+      },
+      { concurrency: 4 },
+    );
+    return { results };
+  });
+  return RemoteDelegation.of({ delegate, followUp, followUpBroadcast, cancel, runStatus, start });
 });
 
 /** A defect, logged, as a failure, so a retry covers it. */

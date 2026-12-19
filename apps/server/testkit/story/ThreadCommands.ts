@@ -5,6 +5,7 @@ import {
   type MessageId,
   type ModelSelection,
   type OrchestrationV2Command,
+  type OrchestrationV2ServerCommand,
   type OrchestrationV2LinkedSender,
   type OrchestrationV2Notification,
   type OrchestrationV2StoredEvent,
@@ -34,7 +35,7 @@ export interface CommandContext {
   readonly nextMessageId: (prefix: string) => MessageId;
 }
 
-type Built = Effect.Effect<OrchestrationV2Command, StepFailed>;
+type Built = Effect.Effect<OrchestrationV2ServerCommand, StepFailed>;
 
 interface CommandBuilderBase {
   readonly _tag: "CommandBuilder";
@@ -179,6 +180,21 @@ export const Thread = {
         worktreePath: options.worktreePath ?? null,
         createdBy: "user",
         creationSource: "web",
+      }),
+  }),
+
+  record: (threadId: ThreadId, text: string, wake: "next" | "never"): CommandBuilder => ({
+    _tag: "CommandBuilder",
+    label: "record " + quote(text),
+    threadId,
+    build: (ctx, tid) =>
+      Effect.succeed({
+        type: "message.record",
+        commandId: ctx.nextCommandId("record"),
+        messageId: ctx.nextMessageId("record"),
+        threadId: tid,
+        text,
+        delivery: { wake, sender: { label: "Reviewer" } },
       }),
   }),
 

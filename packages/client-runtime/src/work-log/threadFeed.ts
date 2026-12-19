@@ -74,7 +74,13 @@ import type {
   ScheduledTaskId,
   TurnItemId,
 } from "@t3tools/contracts";
-import { idleCompactionOf, isCompactionCommandMessage, RunId, ThreadId } from "@t3tools/contracts";
+import {
+  idleCompactionOf,
+  isCompactionCommandMessage,
+  isQuietMessageDelivery,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts";
 import {
   classifyToolActivity,
   collectToolFilePaths,
@@ -100,7 +106,11 @@ import {
 import * as DateTime from "effect/DateTime";
 import { mSource, msg, plural, part, type M, type Msg } from "gt-i18n";
 import { runStopReasonLabel } from "../contractLabels.ts";
-import { IDLE_COMPACTION_TITLES, IDLE_COMPACTING_LABELS } from "../userMessage.ts";
+import {
+  isUserPromptMessage,
+  IDLE_COMPACTION_TITLES,
+  IDLE_COMPACTING_LABELS,
+} from "../userMessage.ts";
 
 export type PendingApproval = ThreadPendingApproval;
 export type PendingUserInput = ThreadPendingUserInput;
@@ -162,6 +172,7 @@ export interface ThreadFeedMessage {
   readonly creationSource?: OrchestrationV2CreationSource;
   readonly scheduledTaskId?: ScheduledTaskId;
   readonly senderThreadId?: ThreadId;
+  readonly delivery?: import("@t3tools/contracts").OrchestrationV2MessageDelivery;
   readonly linkedSender?: import("@t3tools/contracts").OrchestrationV2LinkedSender;
   readonly idleCompaction?: import("@t3tools/contracts").OrchestrationV2IdleCompaction;
   readonly visibility: OrchestrationV2ProjectedTurnItem["visibility"];
@@ -1481,6 +1492,7 @@ export function messageFoldRunId(
   for (const entry of feed) {
     if (entry.type === "message" && entry.message.role === "user") {
       if (entry.id === entryId) return null;
+      if (isQuietMessageDelivery(entry.message.delivery)) continue;
       if (isSteerMessage(entry.message) && entry.message.runId != null) {
         lastSteerIdByRunId.set(foldKey(entry.message.runId), entry.id);
       }
@@ -1593,7 +1605,7 @@ function groupFeedEntriesByRun(
   for (const [index, entry] of feed.entries()) {
     if (
       entry.type !== "message" ||
-      entry.message.role !== "user" ||
+      !isUserPromptMessage(entry.message) ||
       isSteerMessage(entry.message)
     ) {
       continue;
@@ -1610,7 +1622,7 @@ function groupFeedEntriesByRun(
   const wakes = createSubagentWakeMatcher();
   let previousKey: RunId | null = null;
   for (const [index, entry] of feed.entries()) {
-    if (entry.type === "message" && entry.message.role === "user") {
+    if (entry.type === "message" && isUserPromptMessage(entry.message)) {
       const steerGroup =
         isSteerMessage(entry.message) && entry.message.runId != null
           ? groupsByRunId.get(wakeTargetByRunId.get(entry.message.runId) ?? entry.message.runId)
@@ -1977,6 +1989,7 @@ function latestRunsEqual(left: ThreadFeedLatestRun | null, right: ThreadFeedLate
 /** Rows a fold leaves in view; the live fold skips them too, so settling keeps its place. */
 function staysOutOfFold(entry: ThreadFeedEntry): boolean {
   return (
+    (entry.type === "message" && isQuietMessageDelivery(entry.message.delivery)) ||
     entry.type === "html-render" ||
     entry.type === "home-widget" ||
     entry.type === "sent-message" ||
@@ -1999,12 +2012,12 @@ function feedEntryRunId(entry: ThreadFeedEntry): RunId | null {
   return entry.type === "message" ? (entry.message.runId ?? null) : entry.runId;
 }
 
-function isUserMessageEntry(entry: ThreadFeedEntry | undefined): boolean {
-  return entry?.type === "message" && entry.message.role === "user";
+function isUserPromptEntry(entry: ThreadFeedEntry | undefined): boolean {
+  return entry?.type === "message" && isUserPromptMessage(entry.message);
 }
 
 /**
- * A user message starts every fold and is never hidden or grouped, so the
+ * A user prompt starts every fold and is never hidden or grouped, so the
  * rows before it depend only on the entries before it, their runs, and the
  * shared inputs. Returns the user message entry to restart from, or null to
  * present the whole feed.
@@ -2041,7 +2054,7 @@ function presentationRestart(
   let index = previous.restarts.length - 1;
   while (index >= 0 && previous.restarts[index]!.entry > firstChanged) index -= 1;
   const restart = previous.restarts[index];
-  if (restart === undefined || !isUserMessageEntry(feed[restart.entry])) return null;
+  if (restart === undefined || !isUserPromptEntry(feed[restart.entry])) return null;
   for (let entryIndex = restart.entry; entryIndex < feed.length; entryIndex += 1) {
     const runId = feedEntryRunId(feed[entryIndex]!);
     const firstEntry = runId === null ? undefined : previous.firstEntryByRun.get(runId);
@@ -2138,7 +2151,7 @@ function isSteerMessage(message: ThreadFeedMessage): boolean {
 function startsResponse(feed: ReadonlyArray<ThreadFeedEntry>, index: number): boolean {
   const entry = feed[index]!;
   if (entry.type === "message") {
-    return entry.message.role === "user" && !isSteerMessage(entry.message);
+    return isUserPromptEntry(entry) && !isSteerMessage(entry.message);
   }
   if (entry.type !== "activity-group") return false;
   return entry.activities.some((activity, activityIndex) => {
@@ -2174,6 +2187,7 @@ function zenAnswerMessageIds(
     ) {
       continue;
     }
+    if (entry.type === "message" && isQuietMessageDelivery(entry.message.delivery)) continue;
     const reply =
       entry.type === "message" && entry.message.role === "assistant" ? entry.message : null;
     if (candidate !== null && reply !== null) keptAnswers.add(candidate);
@@ -2524,7 +2538,7 @@ export function deriveThreadFeedPresentation(
   // Runless work folds under its prompt's key once it settles, so the live row takes that key.
   const runlessPrompt =
     activeRunId === null && runlessWorkActive
-      ? sourceFeed.findLast((entry) => isUserMessageEntry(entry) && feedEntryRunId(entry) === null)
+      ? sourceFeed.findLast((entry) => isUserPromptEntry(entry) && feedEntryRunId(entry) === null)
       : undefined;
   const liveRunId =
     activeRunId ?? (runlessPrompt ? RunId.make(`runless:${runlessPrompt.id}`) : null);
@@ -2582,12 +2596,12 @@ export function deriveThreadFeedPresentation(
   let liveFoldReady =
     liveFold !== null &&
     activeRunId !== null &&
-    !sourceFeed.some((entry) => isUserMessageEntry(entry) && feedEntryRunId(entry) === activeRunId);
+    !sourceFeed.some((entry) => isUserPromptEntry(entry) && feedEntryRunId(entry) === activeRunId);
   for (let sourceIndex = 0; sourceIndex < sourceFeed.length; sourceIndex += 1) {
     const entry = sourceFeed[sourceIndex]!;
     const feedIndex = sourceFeedIndices[sourceIndex]!;
     if (liveFold !== null && !liveFoldPlaced && feedEntryRunId(entry) === activeRunId) {
-      if (isUserMessageEntry(entry)) {
+      if (isUserPromptEntry(entry)) {
         liveFoldReady = activeRunId !== null || entry === runlessPrompt;
       } else if (
         liveFoldReady &&
@@ -2598,7 +2612,7 @@ export function deriveThreadFeedPresentation(
         liveFoldPlaced = true;
       }
     }
-    if (isUserMessageEntry(entry)) {
+    if (isUserPromptEntry(entry)) {
       restarts.push({ entry: feedIndex, rowsLength: result.length });
     }
     const isActiveTailGroup =
@@ -3581,6 +3595,7 @@ export function buildThreadFeed(
                 creationSource: item.creationSource,
                 ...(item.scheduledTaskId ? { scheduledTaskId: item.scheduledTaskId } : {}),
                 ...(item.senderThreadId ? { senderThreadId: item.senderThreadId } : {}),
+                ...(item.delivery ? { delivery: item.delivery } : {}),
                 ...(item.linkedSender ? { linkedSender: item.linkedSender } : {}),
                 ...(item.idleCompaction ? { idleCompaction: item.idleCompaction } : {}),
               }

@@ -15,6 +15,9 @@ import {
 } from "@t3tools/client-runtime/state/thread-subagents";
 import {
   resolveUserMessageFileCards,
+  deliveryBadgeLabels,
+  messageDeliveryLines,
+  type MessageDeliveryPresentation,
   resolveUserMessagePresentation,
   splitUserMessageFileQuotes,
   withoutVoiceReferences,
@@ -704,6 +707,80 @@ const AutomationMessage = memo(function AutomationMessage(props: {
   );
 });
 
+const noSender = Atom.make<null>(null);
+const noReplies = Atom.make<readonly OrchestrationV2ProjectedTurnItem[]>([]);
+
+function AgentMessageHeader({
+  message,
+  delivery,
+}: {
+  message: Extract<TimelineRow["entry"], { type: "message" }>["message"];
+  delivery: MessageDeliveryPresentation | undefined;
+}) {
+  const { threadRef } = useActions();
+  const theme = useTheme();
+  const m = useMessages();
+  const sender =
+    message.linkedSender ??
+    (message.senderThreadId
+      ? { environmentId: threadRef.environmentId, threadId: message.senderThreadId }
+      : null);
+  const shell = useAtomValue(
+    sender && !delivery?.senderLabel
+      ? environmentThreadShells.quietThreadShellAtom(sender)
+      : noSender,
+  );
+  const rows = useAtomValue(
+    delivery?.replyToMessageId
+      ? environmentThreadDetails.isolatedTimelineVisibleTurnItemsAtom(threadRef)
+      : noReplies,
+  );
+  const label =
+    delivery?.senderLabel ||
+    shell?.title.trim() ||
+    message.linkedSender?.title.trim() ||
+    m(msg("Agent"));
+  const lines = delivery
+    ? messageDeliveryLines(
+        delivery,
+        m,
+        threadRef.environmentId,
+        (ref) => appAtomRegistry.get(environmentThreadShells.threadShellAtom(ref)),
+        rows,
+      )
+    : [];
+  return (
+    <View layout={{ gap: 3 }}>
+      <View layout={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+        <Text
+          fontSize={13}
+          fontWeight="medium"
+          color={delivery?.isQuiet ? theme.userBubbleForegroundMuted : theme.userBubbleForeground}
+          numberOfLines={1}
+          layout={FLEX_SHRINK_MIN_ZERO}
+        >
+          {label}
+        </Text>
+        {delivery?.badge ? (
+          <Text
+            fontSize={11}
+            fontWeight="medium"
+            color={theme.userBubbleForegroundMuted}
+            layout={NO_SHRINK}
+          >
+            {m(deliveryBadgeLabels[delivery.badge])}
+          </Text>
+        ) : null}
+      </View>
+      {lines.map((line) => (
+        <Text key={line} fontSize={12} color={theme.userBubbleForegroundMuted}>
+          {line}
+        </Text>
+      ))}
+    </View>
+  );
+}
+
 const UserMessage = memo(function UserMessage(props: {
   readonly entry: Extract<TimelineRow["entry"], { type: "message" }>;
 }) {
@@ -728,7 +805,7 @@ const UserMessage = memo(function UserMessage(props: {
     message.projectedItem?.item.type === "user_message"
       ? message.projectedItem.item.modelSwitch
       : undefined;
-  const presentation = resolveUserMessagePresentation(message);
+  const presentation = resolveUserMessagePresentation(message, threadRef);
   const body = splitUserMessageFileQuotes(
     withoutVoiceReferences(presentation.text, message.context, message.attachments ?? []),
     message.context?.records,
@@ -815,6 +892,9 @@ const UserMessage = memo(function UserMessage(props: {
             style={voiceOnly ? undefined : styles.userBubble}
           >
             {presentation.attribution === "guest" ? <GuestBubbleTint /> : null}
+            {presentation.attribution === "agent" ? (
+              <AgentMessageHeader message={message} delivery={presentation.delivery} />
+            ) : null}
             {props.entry.pendingFileLabel ? (
               <Text
                 layout={{ width: Math.min(FILE_CARD_WIDTH, mediaWidth - 28) }}

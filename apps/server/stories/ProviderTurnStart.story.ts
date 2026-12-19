@@ -26,6 +26,7 @@ describe("Spec: Provider turn startup", () => {
         Story.emit(Provider.turnInterrupted(thread, accepted ? {} : { promptDropped: true })),
         Story.runs(thread, ["interrupted"]),
 
+        Story.when(Thread.record(thread, "RESUME_NOTE", "next")),
         Story.when(Thread.continue(thread)),
         accepted
           ? [
@@ -33,8 +34,11 @@ describe("Spec: Provider turn startup", () => {
               Story.succeed(Provider.resumeTurn),
               Story.emit(Provider.turnRunning(thread)),
             ]
-          : Story.turnStarts(thread, /Original request$/),
+          : Story.turnStarts(thread, /RESUME_NOTE[\s\S]*Original request$/),
         Story.runs(thread, ["interrupted", "running"]),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.when(Thread.send(thread, "follow-up")),
+        Story.turnStarts(thread, accepted ? /RESUME_NOTE[\s\S]*follow-up$/ : "follow-up"),
       );
     },
   );
@@ -72,6 +76,72 @@ describe("Spec: Provider turn startup", () => {
       Story.projection(thread, ({ attempts }) => {
         assert.equal(attempts.at(-1)?.reason, "steering_restart");
       }),
+    );
+  });
+
+  it.effect("delivers quiet notes in order only after an accepted ordinary prompt", () => {
+    const t = Thread.ref("pending-notes");
+    const withNotes =
+      /^(?![\s\S]*PASSIVE)[\s\S]*Reviewer[\s\S]*"\/\u2060logout"[\s\S]*SECOND[\s\S]*request$/;
+    return story(
+      Story.when(Thread.create(t)),
+      Story.when(
+        Thread.record(t, "/logout", "next"),
+        Thread.record(t, "PASSIVE", "never"),
+        Thread.record(t, "SECOND", "next"),
+      ),
+      Story.when(Thread.send(t, "isolated", { freshContext: true })),
+      Story.turnStarts(t, "isolated"),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.when(Thread.send(t, "/status")),
+      Story.turnStarts(t, "/status"),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.when(Thread.send(t, "first request")),
+      Story.call(Provider.startTurn, { threadId: t, text: withNotes }),
+      Story.emit(Provider.turnRunning(t)),
+      Story.fail(
+        Provider.startTurn,
+        Provider.startError("Prompt refused", { refusedBeforePrompt: true }),
+      ),
+      Story.runs(t, ["completed", "completed", "failed"]),
+      Story.projection(t, ({ providerTurns }) => {
+        assert.isTrue(providerTurns.at(-1)?.promptDropped);
+      }),
+      Story.when(Thread.send(t, "retry request")),
+      Story.turnStarts(t, withNotes),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.projection(t, ({ messages, attempts }) => {
+        assert.deepEqual(
+          attempts.at(-1)?.contextMessageIds,
+          messages.filter((m) => m.delivery?.wake === "next").map((m) => m.id),
+        );
+        assert.equal(messages.at(-1)?.text, "retry request");
+      }),
+      Story.when(Thread.send(t, "follow-up")),
+      Story.turnStarts(t, "follow-up"),
+    );
+  });
+
+  it.effect("carries overflow forward and references an oversized note by item ID", () => {
+    const t = Thread.ref("note-budget");
+    return story(
+      Story.when(Thread.create(t)),
+      Story.when(
+        Thread.record(t, "EARLY" + "a".repeat(10_000), "next"),
+        Thread.record(t, "LATER" + "b".repeat(10_000), "next"),
+        Thread.record(t, "OVERSIZED" + "c".repeat(20_000), "next"),
+      ),
+      Story.when(Thread.send(t, "one")),
+      Story.turnStarts(t, /^(?![\s\S]*LATER)[\s\S]*EARLY[\s\S]*one$/),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.when(Thread.send(t, "two")),
+      Story.turnStarts(
+        t,
+        /^(?![\s\S]*(?:EARLY|OVERSIZED))[\s\S]*LATER[\s\S]*t3_thread_read .*"itemId":[\s\S]*two$/,
+      ),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.when(Thread.send(t, "three")),
+      Story.turnStarts(t, "three"),
     );
   });
 

@@ -1,3 +1,4 @@
+import { isUserPromptMessage } from "@t3tools/client-runtime/user-message";
 import * as Dialog from "../../components/ui/Dialog";
 import { type EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -1316,7 +1317,7 @@ function ThreadRouteContent(
     runs: selectedThreadDetail?.runs ?? [],
     userMessages: [
       ...(selectedThreadDetail?.messages ?? []).flatMap((message) =>
-        message.role === "user"
+        isUserPromptMessage(message)
           ? [{ id: message.id, createdAt: DateTime.formatIso(message.createdAt) }]
           : [],
       ),
@@ -1389,7 +1390,7 @@ function ThreadRouteContent(
   };
   const startLocalThread = useAtomCommand(threadEnvironment.startTurn, "work locally");
   const localResendBusy = useRef(false);
-  const setupMessage = selectedThreadDetail?.messages.find((message) => message.role === "user");
+  const setupMessage = selectedThreadDetail?.messages.find(isUserPromptMessage);
   const handleWorkLocally = async () => {
     if (!selectedThread || !selectedThreadProject || !setupMessage || localResendBusy.current)
       return;

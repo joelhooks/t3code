@@ -340,8 +340,19 @@ it.effect("send answers the question a thread waits on instead of queuing behind
     });
     const calls: Array<{ readonly tool: string; readonly args: unknown }> = [];
     let questions: ReadonlyArray<Record<string, unknown>> = [];
+    const failed = {
+      threadId: "second",
+      ok: false,
+      error: { code: "thread_not_found", message: "Thread not found." },
+    };
     const withSession = provideToolSession((tool, args) => {
       calls.push({ tool, args });
+      const stored = { threadId, messageId: "msg-note", delivery: "stored", wake: "next" };
+      if (tool === "t3_thread_send") return Effect.succeed({ structuredContent: stored });
+      if (tool === "t3_thread_broadcast")
+        return Effect.succeed({
+          structuredContent: { results: [{ threadId, ok: true, result: stored }, failed] },
+        });
       if (tool !== "t3_pending_request") return Effect.die(`unexpected ${tool} call`);
       const action = (args as { readonly action: string }).action;
       return Effect.succeed({
@@ -353,11 +364,12 @@ it.effect("send answers the question a thread waits on instead of queuing behind
               : { sequence: 7 },
       });
     });
-    const send = (message: string) =>
+    const send = (message: string, ...flags: string[]) =>
       Command.runWith(threadCommand, { version: "0.0.0" })([
         "send",
         threadId,
         message,
+        ...flags,
         "--base-dir",
         baseDir,
       ]).pipe(withSession);
@@ -369,6 +381,80 @@ it.effect("send answers the question a thread waits on instead of queuing behind
         { label: '" blue "', value: " blue " },
       ],
     };
+    questions = [fixed];
+    for (const flags of [
+      ["--quiet", "--wait"],
+      ["--wake", "never", "--output-schema", "missing.json"],
+    ]) {
+      const error = yield* Effect.flip(send("Blue", ...flags));
+      assert.include(error.message, "require --wake now");
+    }
+    yield* send(
+      "Blue",
+      "--quiet",
+      "--cc",
+      "second",
+      "--cc",
+      "third",
+      "--sender-label",
+      "Reviewer",
+      "--reply-to",
+      "msg-1",
+    );
+    yield* send("Blue", "--wake", "never");
+    yield* Command.runWith(threadCommand, { version: "0.0.0" })([
+      "broadcast",
+      "--to",
+      threadId,
+      "--to",
+      "second",
+      "Blue",
+      "--environment",
+      "env-2",
+      "--base-dir",
+      baseDir,
+    ]).pipe(withSession);
+    assert.deepStrictEqual(calls, [
+      {
+        tool: "t3_thread_send",
+        args: {
+          threadId,
+          message: "Blue",
+          wake: "next",
+          sender: { label: "Reviewer" },
+          cc: [{ threadId: "second" }, { threadId: "third" }],
+          replyToMessageId: "msg-1",
+        },
+      },
+      { tool: "t3_thread_send", args: { threadId, message: "Blue", wake: "never" } },
+      {
+        tool: "t3_thread_broadcast",
+        args: {
+          recipients: [{ threadId }, { threadId: "second" }],
+          message: "Blue",
+          wake: "next",
+          environmentId: "env-2",
+        },
+      },
+    ]);
+    for (const json of [false, true]) {
+      const failure = yield* Command.runWith(threadCommand, { version: "0.0.0" })([
+        "broadcast",
+        "--to",
+        failed.threadId,
+        "Blue",
+        ...(json ? ["--json"] : []),
+        "--base-dir",
+        baseDir,
+      ]).pipe(
+        provideToolSession(() => Effect.succeed({ structuredContent: { results: [failed] } })),
+        Effect.flip,
+      );
+      assert.equal(failure._tag, "ThreadToolFailedError");
+      const output = String((yield* TestConsole.logLines).at(-1));
+      if (json) assert.deepStrictEqual(JSON.parse(output), { results: [failed] });
+      else assert.equal(output, "second  Thread not found.");
+    }
     for (const { question, message, answer } of [
       { question: { id: "color", options: [] }, message: " blue ", answer: " blue " },
       { question: fixed, message: "Blue", answer: "blue" },

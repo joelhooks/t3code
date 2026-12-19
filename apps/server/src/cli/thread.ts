@@ -8,6 +8,7 @@ import {
   OrchestratorMcpThreadPullRequest,
   OrchestratorMcpThreadReadResult,
   OrchestratorMcpThreadSendResult,
+  OrchestratorMcpThreadBroadcastResult,
   OrchestratorMcpThreadWaitResult,
   ProjectId,
   ProjectTrackedFolders,
@@ -892,6 +893,7 @@ const finishRun = Effect.fn("cli.thread.finishRun")(function* (
     readonly runId: RunId;
     readonly json: boolean;
     readonly followWakes: boolean;
+    readonly ccResults?: OrchestratorMcpThreadSendResult["ccResults"];
   },
 ) {
   const outcome = yield* waitForRun(tools, input.threadId, input.runId, input.followWakes);
@@ -914,6 +916,7 @@ const finishRun = Effect.fn("cli.thread.finishRun")(function* (
       reply,
       error,
       ...(output === undefined ? {} : { output }),
+      ...(input.ccResults === undefined ? {} : { ccResults: input.ccResults }),
     });
   } else if (reply !== null) {
     yield* Console.log(reply);
@@ -1287,7 +1290,93 @@ const answerPendingQuestion = Effect.fn("cli.thread.answerPendingQuestion")(func
   return requestId;
 });
 
+const deliveryFlags = {
+  wake: Flag.Literals("wake", ["now", "next", "never"]).pipe(
+    Flag.withDescription(
+      "Start work now, save context for the next turn, or store in history only.",
+    ),
+    Flag.optional,
+  ),
+  sender: Flag.String("sender-label").pipe(
+    Flag.withDescription("Label to display with the sender."),
+    Flag.optional,
+  ),
+};
+const senderFields = (sender: Option.Option<string>) =>
+  Option.isSome(sender) ? { sender: { label: sender.value } } : {};
+
+const threadBroadcastCommand = Command.make("broadcast", {
+  ...projectLocationFlags,
+  ...deliveryFlags,
+  to: Flag.String("to").pipe(
+    Flag.withDescription("Recipient thread id. Repeat for more."),
+    Flag.atLeast(1),
+  ),
+  environment: Flag.String("environment").pipe(
+    Flag.withDescription("Linked environment id for all recipients."),
+    Flag.optional,
+  ),
+  message: messageArgument,
+  json: jsonFlag,
+}).pipe(
+  Command.withDescription("Send one message to up to 32 threads. Defaults to --wake next."),
+  Command.withHandler((flags) =>
+    Effect.gen(function* () {
+      const recipients = yield* Effect.forEach(flags.to, (id) =>
+        decodeThreadId(id).pipe(Effect.map((threadId) => ({ threadId }))),
+      );
+      const message = yield* readMessageArgument(flags.message);
+      yield* withThreadTools(
+        flags,
+        Effect.fn("cli.thread.broadcast")(function* (tools) {
+          const sent = yield* tools.call(
+            "t3_thread_broadcast",
+            {
+              recipients,
+              message,
+              wake: Option.getOrElse(flags.wake, () => "next"),
+              ...senderFields(flags.sender),
+              ...(Option.isSome(flags.environment)
+                ? { environmentId: flags.environment.value }
+                : {}),
+            },
+            OrchestratorMcpThreadBroadcastResult,
+          );
+          if (flags.json) {
+            yield* printJson(sent);
+          } else {
+            for (const entry of sent.results) {
+              yield* Console.log(
+                `${entry.threadId}  ${entry.ok ? entry.result.delivery : entry.error.message}`,
+              );
+            }
+          }
+          if (sent.results.every((entry) => !entry.ok)) {
+            return yield* new ThreadToolFailedError({
+              tool: "t3_thread_broadcast",
+              detail: "Broadcast failed for every recipient.",
+            });
+          }
+        }),
+      );
+    }).pipe(reportThreadErrors),
+  ),
+);
+
 const threadSendCommand = Command.make("send", {
+  ...deliveryFlags,
+  quiet: Flag.Boolean("quiet").pipe(
+    Flag.withDescription("Shorthand for --wake next."),
+    Flag.withDefault(false),
+  ),
+  cc: Flag.String("cc").pipe(
+    Flag.withDescription("Send a history-only copy to this thread. Repeat for more."),
+    Flag.atLeast(0),
+  ),
+  replyTo: Flag.String("reply-to").pipe(
+    Flag.withDescription("Message id to reply to."),
+    Flag.optional,
+  ),
   ...projectLocationFlags,
   thread: threadArgument,
   message: messageArgument,
@@ -1296,10 +1385,27 @@ const threadSendCommand = Command.make("send", {
   json: jsonFlag,
 }).pipe(
   Command.withDescription(
-    "Send a message to a thread. A busy thread gets it as its next turn; nothing is interrupted. A thread waiting on a question gets it as the answer.",
+    "Send a message to a thread. By default, queue behind busy work or answer an open question. Quiet messages leave questions open.",
   ),
   Command.withHandler((flags) =>
     Effect.gen(function* () {
+      if (flags.quiet && Option.isSome(flags.wake)) {
+        return yield* new ThreadUsageError({ detail: "Use either --quiet or --wake." });
+      }
+      const wake = flags.quiet ? "next" : Option.getOrElse(flags.wake, () => "now");
+      if (wake !== "now" && (flags.wait || Option.isSome(flags.outputSchema))) {
+        return yield* new ThreadUsageError({
+          detail: "--wait and --output-schema require --wake now.",
+        });
+      }
+      const cc = yield* Effect.forEach(flags.cc, (id) =>
+        decodeThreadId(id).pipe(Effect.map((threadId) => ({ threadId }))),
+      );
+      const metadata = {
+        ...senderFields(flags.sender),
+        ...(Option.isSome(flags.replyTo) ? { replyToMessageId: flags.replyTo.value } : {}),
+        ...(cc.length > 0 ? { cc } : {}),
+      };
       const threadId = yield* decodeThreadId(flags.thread);
       const message = yield* readMessageArgument(flags.message);
       const output = yield* readOutputSchema(flags.outputSchema);
@@ -1308,7 +1414,11 @@ const threadSendCommand = Command.make("send", {
         Effect.fn("cli.thread.send")(function* (tools) {
           // Work already running when this is sent is not this message's to wait for.
           const followWakes = flags.wait ? yield* threadIsIdle(tools, threadId) : false;
-          const requestId = yield* answerPendingQuestion(tools, threadId, message);
+          // A question response cannot carry message metadata or deliver copies.
+          const requestId =
+            wake === "now" && Object.keys(metadata).length === 0
+              ? yield* answerPendingQuestion(tools, threadId, message)
+              : null;
           if (requestId !== null) {
             if (flags.wait) {
               const { thread } = yield* tools.call(
@@ -1327,12 +1437,25 @@ const threadSendCommand = Command.make("send", {
           }
           const sent = yield* tools.call(
             "t3_thread_send",
-            { threadId, message, mode: "queue", ...output },
+            {
+              threadId,
+              message,
+              ...metadata,
+              ...(wake === "now" ? { mode: "queue", ...output } : { wake }),
+            },
             OrchestratorMcpThreadSendResult,
           );
+          if (!flags.json) {
+            for (const copy of sent.ccResults ?? []) {
+              if (!copy.ok) yield* Console.error(`CC ${copy.threadId}  ${copy.error.message}`);
+            }
+          }
+          if (sent.delivery === "stored")
+            return yield* flags.json ? printJson(sent) : Console.log("Stored.");
           if (flags.wait) {
             return yield* finishRun(tools, {
               threadId,
+              ccResults: sent.ccResults,
               runId: sent.runId,
               json: flags.json,
               followWakes,
@@ -1473,6 +1596,7 @@ export const threadCommand = Command.make("thread").pipe(
     threadListCommand,
     threadStartCommand,
     threadSendCommand,
+    threadBroadcastCommand,
     threadShowCommand,
     threadConfigureCommand,
   ]),

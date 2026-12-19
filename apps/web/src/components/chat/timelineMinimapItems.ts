@@ -1,3 +1,4 @@
+import { isUserPromptMessage } from "@t3tools/client-runtime/user-message";
 import {
   assistantCitationsToPlainText,
   collectAssistantCitations,
@@ -30,7 +31,7 @@ export function deriveTimelineMinimapItems(
   const items: TimelineMinimapItem[] = [];
   for (let index = 0; index < rows.length; index += 1) {
     const row = rows[index];
-    if (row?.kind !== "message" || row.message.role !== "user") {
+    if (row?.kind !== "message" || !isUserPromptMessage(row.message)) {
       continue;
     }
 
@@ -54,7 +55,7 @@ function resolveFinalAssistantTextForTurn(
     if (row?.kind !== "message") {
       continue;
     }
-    if (row.message.role === "user") {
+    if (isUserPromptMessage(row.message)) {
       break;
     }
     if (row.message.role === "assistant" && /\S/.test(row.message.text)) {

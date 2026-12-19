@@ -699,6 +699,26 @@ describe("Regressions: Steering & Stop Safety", () => {
       return story(
         Story.runningTurn(t1, "ask user"),
         Story.emit(Provider.userInputRequest(t1, { id: "q-live" })),
+        Story.when(Thread.record(t1, "yes", "next"), Thread.record(t1, "no", "never")),
+        Story.runs(t1, ["running"]),
+        Story.projection(t1, ({ runtimeRequests, visibleTurnItems, messages }) => {
+          assert.equal(
+            runtimeRequests.find((request) => request.id === "q-live")?.status,
+            "pending",
+          );
+          assert.deepEqual(
+            messages
+              .filter((message) => message.runId === null)
+              .map((message) => message.delivery?.wake),
+            ["next", "never"],
+          );
+          assert.deepEqual(
+            visibleTurnItems.flatMap(({ item }) =>
+              item.type === "user_message" && item.runId === null ? [item.text] : [],
+            ),
+            ["yes", "no"],
+          );
+        }),
 
         Story.when(
           Thread.steer(t1, "agent nudge", {

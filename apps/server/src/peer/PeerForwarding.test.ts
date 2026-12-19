@@ -6,6 +6,7 @@ import {
   type AuthMcpClientAccess,
   EnvironmentId,
   EventId,
+  OrchestratorMcpFailure,
   managedPolicyDeniedMessage,
   MessageId,
   type OrchestrationV2DomainEvent,
@@ -35,6 +36,7 @@ import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
+import { OrchestratorToolkit } from "../mcp/toolkits/orchestrator/tools.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { idleThreadProjection, liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
@@ -64,6 +66,9 @@ const boxRun = RunId.make("run:box-auto");
 
 /** What B's thread service was asked to do. */
 interface Seen {
+  readonly notes: ReadonlyArray<
+    Parameters<ThreadManagement.ThreadManagementService["Service"]["recordThreadMessage"]>[0]
+  >;
   readonly sends: ReadonlyArray<ThreadManagement.ThreadManagementSendInput>;
   readonly waits: ReadonlyArray<ThreadManagement.ThreadManagementWaitInput>;
   readonly reads: ReadonlyArray<ProjectionTimelinePageOptions>;
@@ -75,6 +80,7 @@ interface Seen {
 }
 const nothingSeen: Seen = {
   sends: [],
+  notes: [],
   waits: [],
   reads: [],
   launches: [],
@@ -194,6 +200,10 @@ const wrapBoxThreads = (seen: Ref.Ref<Seen>, linkSession: Ref.Ref<string>) =>
         getTimelinePage: (threadId, options) =>
           Ref.update(seen, (current) => ({ ...current, reads: [...current.reads, options] })).pipe(
             Effect.andThen(real.getTimelinePage(threadId, options)),
+          ),
+        recordThreadMessage: (input) =>
+          Ref.update(seen, (current) => ({ ...current, notes: [...current.notes, input] })).pipe(
+            Effect.andThen(real.recordThreadMessage(input)),
           ),
         sendToThread: (input) =>
           Ref.update(seen, (current) => ({ ...current, sends: [...current.sends, input] })).pipe(
@@ -612,13 +622,129 @@ const setupLinked = (access: AuthMcpClientAccess = "auto") =>
     const a = yield* makeLaptop;
     yield* linkTo(a.links, b, access);
     yield* Ref.set(linkSession, (yield* b.linkedSessions)[0]!.sessionId);
-    return { a, b, seen };
+    return { a, b, seen, linkSession };
   });
 
 const failureOf = (result: McpSchema.CallToolResult) => {
   const text = result.content[0];
   return result.isError === true && text?.type === "text" ? JSON.parse(text.text) : undefined;
 };
+
+it.effect(
+  "forwards notes and broadcasts with the caller's identity, limits and retry namespace",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { a, seen, linkSession } = yield* setupLinked();
+        const note = {
+          environmentId: box.environmentId,
+          threadId: boxThread,
+          message: "Check later",
+          quiet: true,
+          sender: { label: "Reviewer" },
+          clientRequestId: "same-key",
+        };
+        const send = (caller: string) => a.call(caller, "t3_thread_send", note);
+        const sent = yield* send("thread:laptop-full");
+        expect(sent.structuredContent).toMatchObject({ delivery: "stored", wake: "next" });
+        expect((yield* send("thread:laptop-full")).structuredContent).toEqual(
+          sent.structuredContent,
+        );
+        expect((yield* send("thread:laptop-other")).structuredContent).not.toEqual(
+          sent.structuredContent,
+        );
+        const batch = {
+          environmentId: box.environmentId,
+          recipients: [{ threadId: boxThread, environmentId: box.environmentId }],
+          message: "Read later",
+          clientRequestId: "same-key",
+        };
+        const broadcast = (caller: string) => a.call(caller, "t3_thread_broadcast", batch);
+        expect((yield* broadcast("thread:laptop-full")).structuredContent).toMatchObject({
+          results: [{ ok: true, result: { delivery: "stored", wake: "next" } }],
+        });
+        expect((yield* broadcast("thread:laptop-plan")).structuredContent).toMatchObject({
+          results: [{ ok: false, error: { code: "interaction_mode_escalation_denied" } }],
+        });
+        expect(failureOf(yield* broadcast("thread:laptop-from-desk"))).toMatchObject({
+          code: "capability_denied",
+        });
+        expect(failureOf(yield* a.callAsClient("t3_thread_broadcast", batch))).toMatchObject({
+          code: "capability_denied",
+        });
+        yield* Ref.set(linkSession, "different-link");
+        expect((yield* broadcast("thread:laptop-full")).structuredContent).toMatchObject({
+          results: [{ ok: false, error: { code: "capability_denied" } }],
+        });
+        const { notes, sends } = yield* Ref.get(seen);
+        expect(sends).toEqual([]);
+        expect(notes).toHaveLength(4);
+        const linkedSender = {
+          environmentId: laptop.environmentId,
+          threadId: "thread:laptop-full",
+          title: "thread:laptop-full",
+        };
+        expect(notes[0]).toMatchObject({
+          linkedSender,
+          delivery: { sender: note.sender, wake: "next" },
+        });
+        expect(notes[3]).toMatchObject({
+          linkedSender,
+          delivery: { recipients: batch.recipients, wake: "next" },
+        });
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("does not retry unsupported deliveries as ordinary sends", () =>
+  Effect.gen(function* () {
+    const calls: Array<string> = [];
+    const forwarding = yield* PeerForwarding.PeerForwarding.pipe(
+      Effect.provide(
+        PeerForwarding.layer.pipe(
+          Layer.provide(
+            Layer.succeed(PeerMcpClient.PeerMcpClient, {
+              call: ({ tool }) => {
+                calls.push(tool);
+                return Effect.fail(
+                  new OrchestratorMcpFailure({
+                    code: "invalid_request",
+                    message:
+                      tool === "t3_thread_send"
+                        ? "Invalid parameters for tool 't3_thread_send': Unknown argument \"wake\". Accepted arguments: threadId, message."
+                        : "Tool 't3_thread_broadcast' not found",
+                  }),
+                );
+              },
+            }),
+          ),
+          Layer.provide(McpToolkitSupport.makeMcpTestBaseLayer({ name: "older-peer" })),
+        ),
+      ),
+    );
+    const scope: McpInvocationContext.McpInvocationScope = {
+      environmentId: laptop.environmentId,
+      requestNamespace: "test",
+      thread: undefined,
+      client: { sessionId: "client", label: "Client", access: "full-access" },
+      capabilities: new Set(["orchestration"]),
+      issuedAt: 0,
+    };
+    const { t3_thread_send: send, t3_thread_broadcast: broadcast } = OrchestratorToolkit.tools;
+    const refused = yield* forwarding
+      .call(scope, send, box.environmentId, { threadId: boxThread, message: "Note", wake: "next" })
+      .pipe(Effect.flip);
+    expect(refused.message).toContain("does not support");
+    const unsupported = yield* forwarding
+      .call(scope, broadcast, box.environmentId, {
+        recipients: [{ threadId: boxThread }],
+        message: "Note",
+      })
+      .pipe(Effect.flip);
+    expect(unsupported.message).toContain("does not support");
+    expect(calls).toEqual(["t3_thread_send", "t3_thread_broadcast"]);
+  }).pipe(Effect.scoped),
+);
 
 it.effect("an agent here works on a linked environment's threads within its own modes", () =>
   Effect.scoped(

@@ -4991,6 +4991,8 @@
     " no host do servidor ou salve um token aqui."
   ],
   "98ab3de98919a4ea": ["Não foi possível verificar o ", ["provider"], ". ", ["detail"]],
+  "f8e83fcbd6bb6332": "Mensagem silenciosa enviada",
+  "06fb61789392ff2a": "Aviso enviado",
   "449bdf8b5897d197": [
     [
       "count",
@@ -6433,6 +6435,19 @@
       }
     ]
   ],
+  "68dee4ab695177b3": "Tentativa de transmissão para threads do T3",
+  "96ab11b4b3535dde": "Transmitir para threads do T3",
+  "3bbddee9c07e99bd": ["Transmissão · Entregas: ", ["sent"], ", falhas: ", ["failed"]],
+  "d68c115b020a4730": [
+    [
+      "sent",
+      "plural",
+      {
+        "one": ["Enviado para ", ["sent"], " thread"],
+        "other": ["Enviado para ", ["sent"], " threads"]
+      }
+    ]
+  ],
   "a1c16be2b0604f00": [
     [
       "threads",
@@ -7174,6 +7189,13 @@
   "01072a167f10eb08": "Compactando…",
   "cd7b04b6cf312a8e": "Compactado automaticamente antes de o cache expirar",
   "29996e99c60908c9": "Contexto compactado antes do envio",
+  "5710919d07c79dff": "Silenciosa",
+  "a5b49898f1e87a1b": "Informativo",
+  "be41f337a0ed0ec8": "CC",
+  "d3deeb96fc429723": ["Para: ", ["recipients"]],
+  "8944e71ad644fa3b": ["CC: ", ["recipients"]],
+  "adf8610dba203b7d": ["Em resposta a “", ["preview"], "”"],
+  "4285c4d4e0f492f7": "Em resposta à mensagem",
   "b4dc01021faf4127": "Vincule este ambiente ao T3 Connect para ter uma URL pública.",
   "c197c95f5ed66584": "Só este computador pode acessar este endereço. Vincule o T3 Connect para ter uma URL pública.",
   "656bc2938fa43ab7": "Funciona onde o endereço deste ambiente for acessível, por exemplo pelo Tailscale ou pelo seu próprio proxy. Vincule o T3 Connect para ter uma URL pública.",
@@ -9020,6 +9042,20 @@
         "inProgress": "Lendo uma thread do T3",
         "other": "Lendo uma thread do T3",
         "stopped": "Parou de ler uma thread do T3"
+      }
+    ]
+  ],
+  "d45c5eb1135639e4": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Transmissão para threads do T3 concluída",
+        "declined": "Transmissão para threads do T3 recusada",
+        "failed": "Falha ao transmitir para threads do T3",
+        "inProgress": "Transmitindo para threads do T3",
+        "other": "Transmitindo para threads do T3",
+        "stopped": "Transmissão para threads do T3 interrompida"
       }
     ]
   ],

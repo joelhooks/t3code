@@ -516,6 +516,95 @@ it.effect("the raw arm drops T3's forge tools and text; both arms meet T3's refu
   }).pipe(Effect.provide(FetchHttpClient.layer)),
 );
 
+it.effect(
+  "grades quiet messages separately from work and refuses only the blocked recipients",
+  () =>
+    Effect.gen(function* () {
+      const cases = NodeFS.readFileSync(
+        new URL("./cases/orchestration.ndjson", import.meta.url),
+        "utf8",
+      )
+        .trim()
+        .split("\n")
+        .map((line) => decodeDeviceCase(line));
+      const testCase = cases.find((item) => item.id === "quiet-next-question")!;
+      const threadId = Object.keys(testCase.setup.world!.pendingQuestions!)[0]!;
+      const native = {
+        threadId: "child",
+        parentThreadId: "parent",
+        creationSource: "provider",
+        relationshipToParent: "subagent",
+      };
+      const config = {
+        apiKey: "",
+        model: "claude-sonnet-5-5",
+        effort: "high",
+        maxSteps: 6,
+        shellModel: "claude-haiku-5-5",
+      } as const;
+      const sample = makeSample(
+        {
+          ...testCase,
+          setup: { ...testCase.setup, mocks: { t3_thread_list: { threads: [native] } } },
+        },
+        buildBase(template, { model: config.model, keepUserInstructions: false }),
+      );
+      const send = "t3_thread_send";
+      const broadcast = "t3_thread_broadcast";
+      for (const name of [send, broadcast]) sample.tools.push({ name: `mcp__t3-code__${name}` });
+      const call = (name: string, input: Record<string, unknown>) =>
+        answerToolCall(sample, config, {
+          type: "tool_use",
+          id: "send",
+          name: `mcp__t3-code__${name}`,
+          input,
+        });
+      const input = { threadId, message: "Postgres" };
+      const grade = (args: Record<string, unknown>) =>
+        failed(testCase.expect, {
+          calls: [{ step: 1, tool: send, input: args, failed: false }],
+          text: "",
+          stopReason: "end_turn",
+        });
+      expect(grade(input)).not.toEqual([]);
+      expect(grade({ ...input, quiet: true })).toEqual([]);
+      const note = yield* call(send, {
+        ...input,
+        quiet: true,
+        cc: [{ threadId: "second" }, { threadId: "child" }],
+      });
+      const stored = JSON.parse(String(note.content));
+      expect(stored).toMatchObject({
+        delivery: "stored",
+        wake: "next",
+        ccResults: [
+          { ok: true, result: { wake: "never", link: expect.any(String) } },
+          { ok: false, error: { code: "thread_not_sendable" } },
+        ],
+      });
+      expect(stored).not.toHaveProperty("runId");
+      expect((yield* call(send, input)).is_error).toBe(true);
+      expect((yield* call(send, { ...input, wake: "never", mode: "queue" })).is_error).toBe(true);
+      expect((yield* call(send, { ...input, cc: [{ threadId }] })).is_error).toBe(true);
+      const batch = {
+        message: "Run tests",
+        recipients: [{ threadId }, { threadId: "child" }, { threadId: "other" }],
+      };
+      expect(JSON.parse(String((yield* call(broadcast, batch)).content)).results).toMatchObject([
+        { ok: true, result: { wake: "next", link: expect.any(String) } },
+        { ok: false },
+        { ok: true, result: { wake: "next" } },
+      ]);
+      expect(
+        JSON.parse(String((yield* call(broadcast, { ...batch, wake: "now" })).content)).results,
+      ).toMatchObject([
+        { ok: false },
+        { ok: false },
+        { ok: true, result: { delivery: "started", link: expect.any(String) } },
+      ]);
+    }).pipe(Effect.provide(FetchHttpClient.layer)),
+);
+
 const deviceCases = () =>
   NodeFS.readFileSync(new URL("./cases/device-manager.ndjson", import.meta.url), "utf8")
     .trim()

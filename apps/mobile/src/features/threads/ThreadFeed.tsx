@@ -20,6 +20,7 @@ import { ListSection } from "../../components/ui/ListSection";
 import { collectMobileAssistantTextSelectors } from "../../lib/assistantCitationSelection";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
+import { useTimelineVisibleTurnItems } from "../../state/use-thread-detail";
 import { ASSISTANT_CITATION_MAX_TEXT_LENGTH, type AssistantCitation } from "@t3tools/contracts";
 import { useOpenPullRequest } from "../../native/useOpenPullRequest";
 import { useWorkspaceSettledContentWidth } from "../layout/workspace-content-width";
@@ -76,6 +77,10 @@ import {
   IDLE_COMPACTING_LABELS,
   fileQuotePreview,
   resolveUserMessageFileCards,
+  isUserPromptMessage,
+  deliveryBadgeLabels,
+  messageDeliveryLines,
+  type MessageDeliveryPresentation,
   resolveUserMessagePresentation,
   splitUserMessageFileQuotes,
   withoutVoiceReferences,
@@ -363,6 +368,7 @@ import {
   resolveThreadLink,
   useEnvironmentPreviewTunnelOff,
   useLiveThreadLinkLabels,
+  readThreadShell,
   useQuietThreadShellSelector,
 } from "../../state/entities";
 import { useThreadChipIcons } from "./useThreadChipIcons";
@@ -1748,6 +1754,7 @@ const selectShellTitle = (shell: { readonly title: string } | null) =>
 
 /** Messages from other agents fold to one line so the user's own messages stay easy to find. */
 function AgentMessageFoldHeader(props: {
+  readonly delivery: MessageDeliveryPresentation | undefined;
   readonly environmentId: EnvironmentId;
   readonly senderThreadId?: ThreadId;
   /** A linked environment's sender title, for when this client cannot reach it. */
@@ -1758,15 +1765,20 @@ function AgentMessageFoldHeader(props: {
   readonly iconSubtleColor: ColorValue;
 }) {
   const senderShellTitle = useQuietThreadShellSelector(
-    props.senderThreadId ? scopeThreadRef(props.environmentId, props.senderThreadId) : null,
+    props.senderThreadId && !props.delivery?.senderLabel
+      ? scopeThreadRef(props.environmentId, props.senderThreadId)
+      : null,
     selectShellTitle,
   );
   const gt = useGT();
-  const label = senderShellTitle || props.senderTitle?.trim() || gt`Agent`;
+  const m = useMessages();
+  const label =
+    props.delivery?.senderLabel || senderShellTitle || props.senderTitle?.trim() || gt`Agent`;
+  const badge = props.delivery?.badge ? m(deliveryBadgeLabels[props.delivery.badge]) : null;
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={gt`${{ label }}: ${{ summary: props.summary }}`}
+      accessibilityLabel={gt`${{ label: badge ? [label, badge].join(", ") : label }}: ${{ summary: props.summary }}`}
       accessibilityHint={
         props.expanded ? gt`Double tap to hide the message.` : gt`Double tap to show the message.`
       }
@@ -1791,7 +1803,20 @@ function AgentMessageFoldHeader(props: {
       >
         {label}
       </Text>
-      <Text numberOfLines={1} className="min-w-0 shrink text-sm text-user-bubble-foreground">
+      {badge ? (
+        <Text className="shrink-0 font-t3-medium text-xs text-user-bubble-foreground-muted">
+          {badge}
+        </Text>
+      ) : null}
+      <Text
+        numberOfLines={1}
+        className={cn(
+          "min-w-0 shrink text-sm",
+          props.delivery?.isQuiet
+            ? "text-user-bubble-foreground-muted"
+            : "text-user-bubble-foreground",
+        )}
+      >
         {props.summary}
       </Text>
       <ThreadDisclosureChevron
@@ -1802,6 +1827,27 @@ function AgentMessageFoldHeader(props: {
       />
     </Pressable>
   );
+}
+
+function DeliveryDetails({
+  delivery,
+  threadRef,
+}: {
+  delivery: MessageDeliveryPresentation;
+  threadRef: ScopedThreadRef;
+}) {
+  const m = useMessages();
+  const rows = useTimelineVisibleTurnItems(delivery.replyToMessageId ? threadRef : null);
+  const lines = messageDeliveryLines(delivery, m, threadRef.environmentId, readThreadShell, rows);
+  return lines.length ? (
+    <View className="gap-0.5">
+      {lines.map((line) => (
+        <Text key={line} className="text-xs text-user-bubble-foreground-muted">
+          {line}
+        </Text>
+      ))}
+    </View>
+  ) : null;
 }
 
 function OpenSenderThreadButton(props: {
@@ -2622,7 +2668,10 @@ function renderFeedEntry(
   if (entry.type === "message") {
     const { message } = entry;
     const isUser = message.role === "user";
-    const presentation = resolveUserMessagePresentation(message);
+    const presentation = resolveUserMessagePresentation(
+      message,
+      scopeThreadRef(props.environmentId, props.threadId),
+    );
     const styles = isUser ? markdownStyles.user : markdownStyles.assistant;
     const attachments = message.attachments ?? [];
     const pendingAttachments = entry.pendingMessage?.attachments ?? [];
@@ -2844,6 +2893,7 @@ function renderFeedEntry(
               {presentation.attribution === "guest" ? <GuestBubbleTint /> : null}
               {foldRowId !== null ? (
                 <AgentMessageFoldHeader
+                  delivery={presentation.delivery}
                   environmentId={senderRef?.environmentId ?? props.environmentId}
                   senderThreadId={senderRef?.threadId}
                   {...(message.linkedSender ? { senderTitle: message.linkedSender.title } : {})}
@@ -2864,6 +2914,12 @@ function renderFeedEntry(
                     voiceOnly ? "gap-2" : cn("gap-2 px-3.5 pb-2.5", foldRowId === null && "pt-2.5")
                   }
                 >
+                  {presentation.delivery ? (
+                    <DeliveryDetails
+                      delivery={presentation.delivery}
+                      threadRef={scopeThreadRef(props.environmentId, props.threadId)}
+                    />
+                  ) : null}
                   {pendingBubbleAttachments.map((attachment) =>
                     attachment.type === "image" && attachment.uploadedAttachmentId ? (
                       <MessageAttachmentImage
@@ -4460,7 +4516,9 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   if (openAnchorMessageId === undefined && props.feed.length > 0) {
     const lastUserMessage =
       props.openAtLastUserMessage && !props.jumpToMessageId
-        ? props.feed.findLast((entry) => entry.type === "message" && entry.message.role === "user")
+        ? props.feed.findLast(
+            (entry) => entry.type === "message" && isUserPromptMessage(entry.message),
+          )
         : undefined;
     setOpenAnchorMessageId(lastUserMessage?.type === "message" ? lastUserMessage.message.id : null);
   }

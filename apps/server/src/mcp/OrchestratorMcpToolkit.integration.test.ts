@@ -5,12 +5,14 @@ import { describe, expect, it } from "@effect/vitest";
 import {
   CommandId,
   EnvironmentId,
+  EventId,
   isProviderNativeSubagentThread,
   MessageId,
   type ModelSelection,
   OrchestratorMcpDelegateTaskResult,
   OrchestratorMcpThreadInterruptResult,
-  OrchestratorMcpThreadSendResult,
+  OrchestratorMcpRunThreadSendResult,
+  OrchestratorMcpQuietThreadSendResult,
   OrchestratorMcpThreadReadResult,
   ProjectId,
   ProviderDriverKind,
@@ -26,6 +28,7 @@ import {
 } from "@t3tools/provider-testing/replayTranscript";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import * as Effect from "effect/Effect";
+import * as DateTime from "effect/DateTime";
 import * as FileSystem from "effect/FileSystem";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
@@ -41,8 +44,12 @@ import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { CodexOrchestratorReplayHarness } from "../orchestration-v2/Adapters/CodexAdapter.testkit.ts";
+import { idleThreadProjection, liveThreadShell } from "./McpToolAccess.testkit.ts";
+import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
@@ -80,7 +87,8 @@ const decodeDelegateTaskResult = Schema.decodeUnknownEffect(OrchestratorMcpDeleg
 const decodeThreadInterruptResult = Schema.decodeUnknownEffect(
   OrchestratorMcpThreadInterruptResult,
 );
-const decodeThreadSendResult = Schema.decodeUnknownEffect(OrchestratorMcpThreadSendResult);
+const decodeStoredMessage = Schema.decodeUnknownEffect(OrchestratorMcpQuietThreadSendResult);
+const decodeThreadSendResult = Schema.decodeUnknownEffect(OrchestratorMcpRunThreadSendResult);
 
 const codexSelection = {
   instanceId: codexInstanceId,
@@ -145,6 +153,171 @@ const client = McpSchema.McpServerClient.of({
 });
 
 describe("orchestrator MCP toolkit", () => {
+  it.effect("delivers copies and broadcasts independently within the caller's access", () =>
+    Effect.gen(function* () {
+      const server = yield* McpServer.McpServer;
+      const sink = yield* EventSink.EventSinkV2;
+      const threads = yield* Orchestrator.OrchestratorV2;
+      const primary = ThreadId.make("primary");
+      const copy = ThreadId.make("copy");
+      const restricted = ThreadId.make("restricted");
+      const native = ThreadId.make("native");
+      const environmentId = EnvironmentId.make("local");
+      for (const id of [primary, copy, restricted, native]) {
+        const { thread } = idleThreadProjection(
+          liveThreadShell(id, {
+            runtimeMode: id === restricted ? "full-access" : "auto",
+            activeRunId: null,
+          }),
+        );
+        yield* sink.write({
+          events: [
+            {
+              type: "thread.created",
+              id: EventId.make(`seed:${id}`),
+              threadId: id,
+              occurredAt: DateTime.makeUnsafe(0),
+              payload:
+                id === native
+                  ? {
+                      ...thread,
+                      creationSource: "provider",
+                      lineage: {
+                        rootThreadId: primary,
+                        parentThreadId: primary,
+                        relationshipToParent: "subagent",
+                      },
+                    }
+                  : thread,
+            },
+          ],
+        });
+      }
+      const invoke = (name: string, args: Record<string, unknown>) =>
+        server.callTool({ name, arguments: args }).pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, {
+            environmentId,
+            requestNamespace: "client:test",
+            thread: undefined,
+            client: { sessionId: "test", label: "Test", access: "auto" },
+            capabilities: new Set(["orchestration"] as const),
+            issuedAt: 0,
+          }),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+      const note = {
+        threadId: primary,
+        message: "Check the build",
+        quiet: true,
+        clientRequestId: "note",
+        sender: { label: "Reviewer" },
+      };
+      const to = { threadId: copy, label: "Build" };
+      const denied = { threadId: restricted, label: "Private" };
+      const readOnly = { threadId: native };
+      for (const cc of [
+        [{ threadId: primary }],
+        [to, to],
+        [{ ...to, environmentId: "elsewhere" }],
+      ]) {
+        expect((yield* invoke("t3_thread_send", { ...note, cc })).isError).toBe(true);
+      }
+      expect(
+        (yield* invoke("t3_thread_send", { ...note, threadId: restricted, cc: [to] })).isError,
+      ).toBe(true);
+      expect((yield* threads.getThreadProjection(primary)).messages).toHaveLength(0);
+      expect((yield* threads.getThreadProjection(copy)).messages).toHaveLength(0);
+      const send = invoke("t3_thread_send", { ...note, cc: [denied, to, readOnly] });
+      const sent = (yield* send).structuredContent;
+      expect(sent).toMatchObject({
+        delivery: "stored",
+        wake: "next",
+        ccResults: [
+          { threadId: restricted, ok: false, error: { code: "runtime_mode_escalation_denied" } },
+          { threadId: copy, ok: true, result: { delivery: "stored", wake: "never" } },
+          { threadId: native, ok: false, error: { code: "thread_not_sendable" } },
+        ],
+      });
+      expect((yield* send).structuredContent).toEqual(sent);
+      const messages = (id: ThreadId) =>
+        threads.getThreadProjection(id).pipe(Effect.map((p) => p.messages.map((m) => m.delivery)));
+      expect(yield* messages(primary)).toEqual([
+        { wake: "next", sender: note.sender, recipients: [{ threadId: primary }] },
+      ]);
+      expect(yield* messages(copy)).toEqual([{ wake: "never", sender: note.sender, cc: [to] }]);
+      const batch = {
+        message: "Build ready",
+        recipients: [to, denied, readOnly, { threadId: primary, environmentId }],
+        clientRequestId: "batch",
+      };
+      for (const recipients of [
+        [to, to],
+        [to, { ...denied, environmentId: "other" }],
+      ]) {
+        expect((yield* invoke("t3_thread_broadcast", { ...batch, recipients })).isError).toBe(true);
+      }
+      const broadcast = invoke("t3_thread_broadcast", batch);
+      const result = (yield* broadcast).structuredContent;
+      expect(result).toMatchObject({
+        results: [
+          { threadId: copy, ok: true, result: { wake: "next", delivery: "stored" } },
+          { threadId: restricted, ok: false, error: { code: "runtime_mode_escalation_denied" } },
+          { threadId: native, ok: false, error: { code: "thread_not_sendable" } },
+          { threadId: primary, ok: true, result: { wake: "next", delivery: "stored" } },
+        ],
+      });
+      expect((yield* broadcast).structuredContent).toEqual(result);
+      expect(yield* messages(copy)).toEqual([
+        { wake: "never", sender: note.sender, cc: [to] },
+        { wake: "next", recipients: [to] },
+      ]);
+      for (const id of [primary, copy, restricted, native]) {
+        expect((yield* threads.getThreadProjection(id)).runs).toHaveLength(0);
+      }
+      expect(yield* messages(native)).toEqual([]);
+      expect(yield* messages(restricted)).toEqual([]);
+      const immediate = invoke("t3_thread_broadcast", {
+        ...batch,
+        wake: "now",
+        clientRequestId: "work",
+      });
+      const now = yield* immediate;
+      expect(now.structuredContent).toMatchObject({
+        results: [
+          { ok: true, result: { delivery: "started" } },
+          { ok: false },
+          { ok: false },
+          { ok: true, result: { delivery: "started" } },
+        ],
+      });
+      expect((yield* immediate).structuredContent).toEqual(now.structuredContent);
+      for (const id of [primary, copy])
+        expect((yield* threads.getThreadProjection(id)).runs).toHaveLength(1);
+    }).pipe(
+      Effect.provide(
+        McpHttpServer.layerOrchestratorToolkit.pipe(
+          Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+          Layer.provideMerge(
+            McpToolkitSupport.makeMcpTestBaseLayer({
+              name: "message-recipients",
+              adapterRegistry: ProviderAdapterRegistry.layerSingle(
+                McpToolkitSupport.makeScriptedProviderAdapter({
+                  instanceId: codexInstanceId,
+                  driver: ProviderDriverKind.make("codex"),
+                  model: "gpt-5",
+                  cwd: process.cwd(),
+                  capabilities: CodexProviderCapabilities,
+                  turns: [],
+                }),
+              ),
+              providerRegistry: ProviderRegistryMock.layer([codexProviderSnapshot]),
+            }),
+          ),
+        ),
+      ),
+    ),
+  );
+
   it.live("reports long child results", () =>
     Effect.gen(function* () {
       const result = longFollowupResult;
@@ -362,12 +535,32 @@ describe("orchestrator MCP toolkit", () => {
         );
         expect(delegatedChild.thread.lineage.relationshipToParent).toBe("subagent");
         expect(isProviderNativeSubagentThread(delegatedChild.thread)).toBe(false);
+        const note = {
+          threadId: localChild(delegated.childThreadId),
+          message: "Review complete",
+          sender: { label: "  Reviewer  " },
+          wake: "never" as const,
+          clientRequestId: "passive-note",
+        };
+        const stored = yield* decodeStoredMessage(
+          (yield* invoke("t3_thread_send", note)).structuredContent,
+        );
+        expect(stored.delivery).toBe("stored");
+        expect((yield* invoke("t3_thread_send", note)).structuredContent).toEqual(stored);
+        const afterNote = yield* orchestrator.getThreadProjection(note.threadId);
+        expect(afterNote.runs).toEqual(delegatedChild.runs);
+        expect(
+          afterNote.messages.filter((message) => message.id === stored.messageId),
+        ).toMatchObject([
+          { runId: null, delivery: { wake: "never", sender: { label: "Reviewer" } } },
+        ]);
         const followupStartSequence = yield* orchestrator.getThreadEventSequence(
           localChild(delegated.childThreadId),
         );
         const runningFollowupCall = yield* invoke("t3_thread_send", {
           threadId: localChild(delegated.childThreadId),
           message: cancellationPrompt,
+          replyToMessageId: stored.messageId,
           clientRequestId: "delegated-child-replay-running-1",
         });
         const runningFollowup = yield* decodeThreadSendResult(
@@ -682,6 +875,16 @@ describe("orchestrator MCP toolkit", () => {
         expect(read.isError).not.toBe(true);
         expect(transferReads.length).toBeGreaterThan(0);
         const firstPage = yield* decodeThreadRead(read.structuredContent);
+        expect(
+          firstPage.items.find((item) => item.messageId === stored.messageId)?.delivery,
+        ).toEqual({
+          wake: "never",
+          sender: { label: "Reviewer" },
+        });
+        expect(
+          firstPage.items.find((item) => item.messageId === runningFollowup.messageId)?.delivery
+            ?.replyToMessageId,
+        ).toBe(stored.messageId);
         const finalItem = firstPage.items.find((item) => item.text === result.slice(0, 500));
         expect(finalItem).toBeDefined();
         if (result.length > 500) {

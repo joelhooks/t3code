@@ -33,6 +33,8 @@ import {
   type GuestMessageId,
   isCompactionCommandMessage,
   isDeliveredProviderTurn,
+  isQuietMessage,
+  isQuietMessageDelivery,
   isDelegatedAppThread,
   isOrchestrationV2WorkActive,
   isProviderNativeSubagentThread,
@@ -800,6 +802,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.interaction-mode.set":
     case "thread.model-selection.set":
     case "provider-session.detach":
+    case "message.record":
     case "message.dispatch":
     case "notification.delivery.accept":
     case "prepared-run.release":
@@ -1926,8 +1929,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const nextTurnItemOrdinal = (
     projection: Pick<OrchestrationV2ThreadProjection, "thread"> &
       Partial<Pick<OrchestrationV2ThreadProjection, "turnItems">>,
+    placement?: "thread_tail",
   ) =>
-    projectionStore.getNextTurnItemOrdinal(projection.thread.id).pipe(
+    projectionStore.getNextTurnItemOrdinal(projection.thread.id, placement).pipe(
       Effect.mapError(
         (cause) => new OrchestratorProjectionError({ threadId: projection.thread.id, cause }),
       ),
@@ -3540,6 +3544,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ...(queuedMessage.linkedSender === undefined
             ? {}
             : { linkedSender: queuedMessage.linkedSender }),
+          ...(queuedMessage.delivery === undefined ? {} : { delivery: queuedMessage.delivery }),
           ...(queuedMessage.idleCompaction === undefined
             ? {}
             : { idleCompaction: queuedMessage.idleCompaction }),
@@ -4250,6 +4255,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           : { scheduledTaskId: message.scheduledTaskId }),
         ...(message.senderThreadId === undefined ? {} : { senderThreadId: message.senderThreadId }),
         ...(message.linkedSender === undefined ? {} : { linkedSender: message.linkedSender }),
+        ...(message.delivery === undefined ? {} : { delivery: message.delivery }),
       } as const;
       yield* dispatchWithReceiptEffect(followUp).pipe(
         // Older servers recorded planning failures permanently. Only a confirmed
@@ -7372,8 +7378,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const ensureWithinTurnInputLimit = Effect.fn("Orchestrator.ensureWithinTurnInputLimit")(
     function* (
       command: Extract<
-        OrchestrationV2Command,
-        { readonly type: "message.dispatch" | "queued-message.promote-to-steer" }
+        OrchestrationV2ServerCommand,
+        { readonly type: "message.record" | "message.dispatch" | "queued-message.promote-to-steer" }
       >,
       text: string,
     ) {
@@ -7487,6 +7493,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     readonly scheduledTaskId?: OrchestrationV2ConversationMessage["scheduledTaskId"];
     readonly senderThreadId?: OrchestrationV2ConversationMessage["senderThreadId"];
     readonly linkedSender?: OrchestrationV2ConversationMessage["linkedSender"];
+    readonly delivery?: OrchestrationV2ConversationMessage["delivery"];
     readonly idleCompaction?: OrchestrationV2ConversationMessage["idleCompaction"];
     readonly delegatedCompletion?: OrchestrationV2ConversationMessage["delegatedCompletion"];
     readonly notification?: OrchestrationV2ConversationMessage["notification"];
@@ -7642,6 +7649,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             : { scheduledTaskId: input.scheduledTaskId }),
           ...(input.senderThreadId === undefined ? {} : { senderThreadId: input.senderThreadId }),
           ...(input.linkedSender === undefined ? {} : { linkedSender: input.linkedSender }),
+          ...(input.delivery === undefined ? {} : { delivery: input.delivery }),
           ...(input.idleCompaction === undefined ? {} : { idleCompaction: input.idleCompaction }),
           id: input.messageId,
           threadId: input.command.threadId,
@@ -7663,6 +7671,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             : { scheduledTaskId: input.scheduledTaskId }),
           ...(input.senderThreadId === undefined ? {} : { senderThreadId: input.senderThreadId }),
           ...(input.linkedSender === undefined ? {} : { linkedSender: input.linkedSender }),
+          ...(input.delivery === undefined ? {} : { delivery: input.delivery }),
           ...(input.idleCompaction === undefined ? {} : { idleCompaction: input.idleCompaction }),
           id: idAllocator.derive.userTurnItem({ messageId: input.messageId }),
           threadId: input.command.threadId,
@@ -8325,6 +8334,89 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
   });
 
+  const validateReply = Effect.fn("Orchestrator.validateReply")(function* (
+    command: Extract<OrchestrationV2ServerCommand, { type: "message.record" | "message.dispatch" }>,
+  ) {
+    const reply = command.delivery?.replyToMessageId;
+    if (
+      reply !== undefined &&
+      !(yield* projectionStore
+        .hasVisibleMessage(command.threadId, reply)
+        .pipe(mapDispatchError(command)))
+    ) {
+      return yield* new OrchestratorCommandRejectedError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "The reply must reference a visible message in this thread.",
+      });
+    }
+  });
+
+  const recordMessage = Effect.fn("Orchestrator.recordMessage")(function* (
+    command: Extract<OrchestrationV2InternalCommand, { type: "message.record" }>,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+  ) {
+    const thread = yield* refuseNativeSubagentMessage(command);
+    yield* refuseMovedThread(command, thread.handoff);
+    if (
+      thread.archivedAt !== null ||
+      thread.deletedAt !== null ||
+      !command.text.trim() ||
+      !isQuietMessageDelivery(command.delivery)
+    ) {
+      return yield* new OrchestratorCommandRejectedError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "Recording a note requires an active thread, nonempty text and quiet delivery.",
+      });
+    }
+    yield* ensureWithinTurnInputLimit(command, command.text);
+    yield* validateReply(command);
+    const { threadId, messageId, senderThreadId, linkedSender, delivery, text } = command;
+    const now = yield* DateTime.now;
+    const fields = {
+      threadId,
+      runId: null,
+      nodeId: null,
+      createdBy: "agent",
+      creationSource: "mcp",
+      senderThreadId,
+      linkedSender,
+      delivery,
+      text,
+      attachments: [],
+      updatedAt: now,
+    } as const;
+    const emitEvent = emit(events, command);
+    yield* emitEvent({
+      type: "message.updated",
+      threadId,
+      occurredAt: now,
+      payload: { ...fields, id: messageId, role: "user", streaming: false, createdAt: now },
+    });
+    yield* emitEvent({
+      type: "turn-item.updated",
+      threadId,
+      occurredAt: now,
+      payload: {
+        ...fields,
+        type: "user_message",
+        messageId,
+        id: idAllocator.derive.userTurnItem({ messageId }),
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: yield* nextTurnItemOrdinal({ thread }, "thread_tail"),
+        status: "completed",
+        title: null,
+        startedAt: now,
+        completedAt: now,
+        inputIntent: "turn_start",
+      },
+    });
+  });
+
   const dispatchMessage = Effect.fn("Orchestrator.dispatchMessage")(function* (
     command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
@@ -8632,12 +8724,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
       projection = applyToProjection(projection, event);
     }
-    const userMessages = projection.messages.filter((message) => message.role === "user");
+    const userMessages = projection.messages.filter(
+      (message) => message.role === "user" && !isQuietMessage(message),
+    );
     // The recent runs can hold only a `/compact` while an older prompt
     // exists, so when every loaded prompt is one, every user message is checked.
     const onlyMaintenanceHistory = [
       ...userMessages,
-      ...projection.turnItems.flatMap((item) => (item.type === "user_message" ? [item] : [])),
+      ...projection.turnItems.flatMap((item) =>
+        item.type === "user_message" && !isQuietMessage(item) ? [item] : [],
+      ),
     ].every(isNativeMaintenanceCommand)
       ? projectionStore
           .getThreadRecords(command.threadId, ["messages"], { messageRoles: ["user"] })
@@ -8646,7 +8742,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             Effect.catchTags({
               ProjectionStoreThreadNotFoundError: () => Effect.succeed({ messages: [] }),
             }),
-            Effect.map(({ messages }) => [...messages, ...userMessages]),
+            Effect.map(({ messages }) => [
+              ...messages.filter((message) => !isQuietMessage(message)),
+              ...userMessages,
+            ]),
             Effect.map((all) => all.length > 0 && all.every(isNativeMaintenanceCommand)),
             mapDispatchError(command),
           )
@@ -8655,8 +8754,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // keeps that name instead of a title generated from a terse prompt such as "work on this".
     const seedsUntitledThread =
       command.titleSeed !== undefined &&
-      (yield* projectionStore.getMessageCount(command.threadId).pipe(mapDispatchError(command))) ===
-        0 &&
+      !(yield* projectionStore
+        .hasConversationMessage(command.threadId)
+        .pipe(mapDispatchError(command))) &&
       !hasTitleSetBeforeFirstMessage(projection.thread, command.titleSeed);
     if (
       !isNativeMaintenanceCommand(command) &&
@@ -9161,6 +9261,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           : { scheduledTaskId: command.scheduledTaskId }),
         ...(command.senderThreadId === undefined ? {} : { senderThreadId: command.senderThreadId }),
         ...(command.linkedSender === undefined ? {} : { linkedSender: command.linkedSender }),
+        ...(command.delivery === undefined ? {} : { delivery: command.delivery }),
         ...(command.idleCompaction === undefined ? {} : { idleCompaction: command.idleCompaction }),
         forceRestart: dispatchMode.type === "restart_active",
       });
@@ -9496,6 +9597,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           : { scheduledTaskId: command.scheduledTaskId }),
         ...(command.senderThreadId === undefined ? {} : { senderThreadId: command.senderThreadId }),
         ...(command.linkedSender === undefined ? {} : { linkedSender: command.linkedSender }),
+        ...(command.delivery === undefined ? {} : { delivery: command.delivery }),
         ...(command.idleCompaction === undefined ? {} : { idleCompaction: command.idleCompaction }),
         ...(followsThreadSelection ? { followsThreadSelection: true as const } : {}),
         id: command.messageId,
@@ -9918,6 +10020,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           : { scheduledTaskId: command.scheduledTaskId }),
         ...(command.senderThreadId === undefined ? {} : { senderThreadId: command.senderThreadId }),
         ...(command.linkedSender === undefined ? {} : { linkedSender: command.linkedSender }),
+        ...(command.delivery === undefined ? {} : { delivery: command.delivery }),
         ...(command.idleCompaction === undefined ? {} : { idleCompaction: command.idleCompaction }),
         ...(followsThreadSelection ? { followsThreadSelection: true as const } : {}),
         id: command.messageId,
@@ -9942,6 +10045,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           : { scheduledTaskId: command.scheduledTaskId }),
         ...(command.senderThreadId === undefined ? {} : { senderThreadId: command.senderThreadId }),
         ...(command.linkedSender === undefined ? {} : { linkedSender: command.linkedSender }),
+        ...(command.delivery === undefined ? {} : { delivery: command.delivery }),
         ...(command.idleCompaction === undefined ? {} : { idleCompaction: command.idleCompaction }),
         id: idAllocator.derive.userTurnItem({ messageId: command.messageId }),
         threadId: command.threadId,
@@ -10786,6 +10890,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         : { scheduledTaskId: command.scheduledTaskId }),
       ...(command.senderThreadId === undefined ? {} : { senderThreadId: command.senderThreadId }),
       ...(command.linkedSender === undefined ? {} : { linkedSender: command.linkedSender }),
+      ...(command.delivery === undefined ? {} : { delivery: command.delivery }),
       ...(command.idleCompaction === undefined ? {} : { idleCompaction: command.idleCompaction }),
       id: command.messageId,
       threadId: command.threadId,
@@ -10809,6 +10914,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         : { scheduledTaskId: command.scheduledTaskId }),
       ...(command.senderThreadId === undefined ? {} : { senderThreadId: command.senderThreadId }),
       ...(command.linkedSender === undefined ? {} : { linkedSender: command.linkedSender }),
+      ...(command.delivery === undefined ? {} : { delivery: command.delivery }),
       ...(command.idleCompaction === undefined ? {} : { idleCompaction: command.idleCompaction }),
       id: idAllocator.derive.userTurnItem({ messageId: command.messageId }),
       threadId: command.threadId,
@@ -14047,6 +14153,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...(queuedMessage.linkedSender === undefined
         ? {}
         : { linkedSender: queuedMessage.linkedSender }),
+      ...(queuedMessage.delivery === undefined ? {} : { delivery: queuedMessage.delivery }),
       ...(queuedMessage.idleCompaction === undefined
         ? {}
         : { idleCompaction: queuedMessage.idleCompaction }),
@@ -18626,6 +18733,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.project.adopt-folder":
         yield* dispatchThreadProjectAdoptFolder(command, events);
         break;
+      case "message.record":
+        yield* recordMessage(command, events);
+        break;
       case "message.dispatch": {
         const thread = yield* refuseNativeSubagentMessage(command);
         yield* refuseMovedThread(command, thread.handoff);
@@ -19040,6 +19150,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         .getThreadShell(threadId)
         .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
       if (shell !== null) yield* refuseAboveDispatchModeLimit(command, threadId, shell);
+    }
+
+    if (command.type === "message.dispatch" && command.delivery !== undefined) {
+      if (isQuietMessageDelivery(command.delivery)) {
+        return yield* new OrchestratorCommandRejectedError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "Quiet messages cannot start or steer a run.",
+        });
+      }
+      yield* validateReply(command);
     }
 
     // The run-end release can lag behind a new send; start the queue first so the send waits behind it.

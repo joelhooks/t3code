@@ -1106,7 +1106,15 @@ describe("buildThreadFeed", () => {
       messageId: MessageId.make("message-middle"),
       text: "Needle found in the build config.",
     };
-    const items = [userMessage(), command(), middle, assistantMessage()];
+    const note = {
+      ...userMessage(),
+      id: TurnItemId.make("item-note"),
+      messageId: MessageId.make("message-note"),
+      runId: null,
+      createdBy: "agent" as const,
+      delivery: { wake: "next" as const },
+    };
+    const items = [userMessage(), command(), note, middle, assistantMessage()];
     for (const runless of [false, true]) {
       const feed = buildThreadFeed(
         items.map((item, position) =>
@@ -1120,6 +1128,10 @@ describe("buildThreadFeed", () => {
         "message-middle",
         deriveThreadFeedPresentation(feed, null, new Set()),
       );
+      expect(feed.find((entry) => entry.id === note.messageId)).toMatchObject({
+        message: { delivery: note.delivery },
+      });
+      expect(ids(new Set())).toContain(note.messageId);
       expect(foldRunId, String(runless)).toBe(runless ? "runless:message-user" : runId);
       expect(ids(new Set())).not.toContain("message-middle");
       expect(ids(new Set([foldRunId!]))).toContain("message-middle");

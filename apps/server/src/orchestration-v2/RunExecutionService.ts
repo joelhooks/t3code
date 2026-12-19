@@ -1,3 +1,7 @@
+import {
+  CLAUDE_PROVIDER,
+  CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL,
+} from "./Adapters/ClaudeAdapterSupport.ts";
 import { makeAssistantStreamingFilter } from "./assistantStreaming.ts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
@@ -667,6 +671,31 @@ export class RunExecutionStartError extends Schema.TaggedError<RunExecutionStart
     return `Failed to start orchestration V2 run execution ${this.runId}.`;
   }
 }
+
+const isProviderAdapterProtocolError = Schema.is(ProviderAdapter.ProviderAdapterProtocolError);
+const isProviderAdapterTurnStartError = Schema.is(ProviderAdapter.ProviderAdapterTurnStartError);
+
+/**
+ * Claude refuses these before it reads the prompt: replacing a process running background work,
+ * launch arguments whose appended system prompt or settings cannot be read, or MCP registration
+ * that never answers while the query opens. A query that ends before the turn attaches (such as a
+ * rejected resume point) never received the prompt either.
+ */
+const PROMPT_REFUSAL_TAGS = [
+  "ClaudeBackgroundWorkBlocksQueryReplacementError",
+  "ClaudeAppendSystemPromptFileError",
+  "ClaudeAppendSystemPromptMissingValueError",
+  "ClaudeSettingsLaunchArgError",
+  "ClaudeMcpRegistrationTimeoutError",
+] as const;
+
+export const refusedBeforePrompt = (error: unknown): boolean =>
+  PROMPT_REFUSAL_TAGS.some((tag) => Predicate.isTagged(error, tag)) ||
+  (isProviderAdapterTurnStartError(error) && error.refusedBeforePrompt === true) ||
+  (isProviderAdapterProtocolError(error) &&
+    error.driver === CLAUDE_PROVIDER &&
+    error.detail === CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL) ||
+  (Predicate.hasProperty(error, "cause") && refusedBeforePrompt(error.cause));
 
 const isProviderEventStreamError = Schema.is(ProviderAdapter.ProviderAdapterEventStreamError);
 
@@ -2729,37 +2758,49 @@ export const layer: Layer.Layer<
             }).pipe(
               Effect.andThen(launches.finish(input.attempt.id, false)),
               Effect.andThen(Fiber.interrupt(providerEventFiber)),
-              Effect.andThen(Ref.get(latestProviderThread)),
-              Effect.flatMap((providerThread) =>
-                Ref.get(latestTurnItemOrdinal).pipe(
-                  Effect.flatMap((latestItemOrdinal) =>
-                    Ref.get(openRunOwnedSubagents).pipe(
-                      Effect.flatMap((openSubagents) =>
-                        writeFinalRunEvents({
-                          run: input.run,
-                          rootNode: input.rootNode,
-                          checkpointScope: input.checkpointScope,
-                          providerThread,
-                          attempt: input.attempt,
-                          writeIfRunCurrent: {
-                            activeAttemptId: input.attempt.id,
-                            expectedStatus: "running",
+              Effect.andThen(
+                Effect.gen(function* () {
+                  const failure = Cause.squash(cause);
+                  const turn = yield* Ref.get(latestRootProviderTurn);
+                  // Some adapters announce a turn before accepting the prompt.
+                  const dropped =
+                    turn !== null &&
+                    !isTerminalProviderTurnStatus(turn.status) &&
+                    refusedBeforePrompt(failure);
+                  const completedAt = yield* DateTime.now;
+                  yield* writeFinalRunEvents({
+                    run: input.run,
+                    rootNode: input.rootNode,
+                    checkpointScope: input.checkpointScope,
+                    providerThread: yield* Ref.get(latestProviderThread),
+                    attempt: input.attempt,
+                    completedAt,
+                    ...(dropped
+                      ? {
+                          abandonedProviderTurn: {
+                            ...turn,
+                            status: "failed" as const,
+                            promptDropped: true as const,
+                            completedAt,
                           },
-                          openRunOwnedSubagents: openSubagents,
-                          terminal: makeFailedTerminalEvent(
-                            makeProviderFailure({
-                              cause: Cause.squash(cause),
-                              class: Exit.isFailure(shouldStart) ? "unknown" : "provider_error",
-                            }),
-                            latestItemOrdinal + 1,
-                          ),
-                          failureItemPersisted: false,
-                          refreshAfterTurn,
-                        }),
-                      ),
+                        }
+                      : {}),
+                    writeIfRunCurrent: {
+                      activeAttemptId: input.attempt.id,
+                      expectedStatus: "running",
+                    },
+                    openRunOwnedSubagents: yield* Ref.get(openRunOwnedSubagents),
+                    terminal: makeFailedTerminalEvent(
+                      makeProviderFailure({
+                        cause: failure,
+                        class: Exit.isFailure(shouldStart) ? "unknown" : "provider_error",
+                      }),
+                      (yield* Ref.get(latestTurnItemOrdinal)) + 1,
                     ),
-                  ),
-                ),
+                    failureItemPersisted: false,
+                    refreshAfterTurn,
+                  });
+                }),
               ),
               Effect.mapError(
                 (writeCause) =>

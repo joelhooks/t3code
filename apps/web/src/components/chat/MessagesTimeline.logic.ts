@@ -9,7 +9,10 @@ import {
   worktreeSetupAgentStarted,
   worktreeSetupSettledTurn,
 } from "@t3tools/client-runtime/worktree-setup";
-import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
+import {
+  isUserPromptMessage,
+  resolveUserMessagePresentation,
+} from "@t3tools/client-runtime/user-message";
 import {
   isLiveSubagentTurnItem,
   countLiveSubagentTurnItems,
@@ -66,6 +69,7 @@ import { type ChatMessage, type ProposedPlan, type TurnDiffSummary } from "../..
 import {
   idleCompactionOf,
   isCompactionCommandMessage,
+  isQuietMessageDelivery,
   isOrchestrationV2WorkActive,
   type MessageId,
   type OrchestrationV2IdleCompaction,
@@ -830,7 +834,7 @@ function deriveTerminalAssistantMessageIds(timelineEntries: ReadonlyArray<Timeli
     }
     const { message } = timelineEntry;
     if (message.role === "user") {
-      nullTurnResponseIndex += 1;
+      if (!isQuietMessageDelivery(message.delivery)) nullTurnResponseIndex += 1;
       continue;
     }
     if (
@@ -1059,7 +1063,9 @@ function timelineEntryIsSteer(entry: TimelineEntry): boolean {
 
 export function timelineEntryStartsResponse(entry: TimelineEntry): boolean {
   return (
-    (entry.kind === "message" && entry.message.role === "user" && !timelineEntryIsSteer(entry)) ||
+    (entry.kind === "message" &&
+      isUserPromptMessage(entry.message) &&
+      !timelineEntryIsSteer(entry)) ||
     (entry.kind === "work" && entry.entry.itemType === "notification")
   );
 }
@@ -1797,6 +1803,7 @@ function deriveInFlightSteerAnswerIds(entries: ReadonlyArray<TimelineEntry>): Re
   let candidate: string | null = null;
   for (const entry of entries) {
     if (entry.kind === "work" && entry.entry.itemType === "reasoning") continue;
+    if (entry.kind === "message" && isQuietMessageDelivery(entry.message.delivery)) continue;
     const reply = entry.kind === "message" && entry.message.role === "assistant" ? entry : null;
     if (candidate !== null && reply !== null) ids.add(candidate);
     candidate = null;
@@ -2848,7 +2855,7 @@ export function deriveMessagesTimelineRows(
       embedded: setupHandedOff,
     } as const;
     const userRows = nextRows.flatMap((row, index) =>
-      row.kind === "message" && row.message.role === "user"
+      row.kind === "message" && isUserPromptMessage(row.message)
         ? [{ index, sentAt: row.createdAt }]
         : [],
     );

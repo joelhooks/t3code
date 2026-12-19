@@ -76,7 +76,15 @@ describe("Spec: Provider Event Ingestion", () => {
         Story.emit(Provider.approvalRequest(t1, { id: "approval" })),
         Story.emit(Provider.userInputRequest(t1, { id: "q-live" })),
         Story.emit(Provider.userInputRequest(t1, { id: "q-message", responseMode: "message" })),
+        Story.when(Thread.record(t1, "approve", "next")),
+        Story.projection(t1, ({ runtimeRequests }) => {
+          assert.deepEqual(
+            runtimeRequests.map((request) => request.status),
+            ["pending", "pending", "pending"],
+          );
+        }),
         Story.emit(Provider.turnCompleted(t1)),
+        Story.when(Thread.record(t1, "answer", "never")),
         Story.runs(t1, ["completed"]),
         Story.projection(t1, (p) => {
           const status = (id: string) =>

@@ -2,6 +2,7 @@ import { applyThreadPullRequestLinkUpdate } from "../threadPullRequests.ts";
 import {
   applyOrchestrationV2ThreadVisit,
   isQueuedProviderThreadPlaceholder,
+  isQuietMessage,
 } from "@t3tools/contracts";
 import type {
   MessageId,
@@ -176,6 +177,12 @@ function shouldDropMissingPartialTurnItem(
     return false;
   }
   if (item.runId === null) {
+    // A rollback can leave the watermark above the live tail. Notes append to
+    // that tail, while older notes inside gaps still belong to history pages.
+    if (isQuietMessage(item)) {
+      const tail = projection.visibleTurnItems.findLast((row) => row.visibility === "local");
+      return tail !== undefined && item.ordinal <= tail.item.ordinal;
+    }
     return isBelowPartialWindow(projection, item, latestLocalTurnOrdinal);
   }
   // A queued run keeps the ordinal it got when queued, so a steer sent later

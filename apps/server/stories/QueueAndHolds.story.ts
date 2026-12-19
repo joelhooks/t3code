@@ -26,11 +26,14 @@ describe("Spec: Queue and Holds", () => {
         ),
         ...(failureClass === "provider_error"
           ? [
+              Story.when(Thread.record(t1, "queued context", "next")),
               Story.runs(t1, ["failed", "queued:held"]),
               Story.when(Thread.resumeQueue(t1)),
-              Story.turnStarts(t1, "queued"),
+              Story.turnStarts(t1, /queued context[\s\S]*queued$/),
               Story.emit(Provider.turnCompleted(t1)),
               Story.runs(t1, ["failed", "completed"]),
+              Story.when(Thread.send(t1, "after")),
+              Story.turnStarts(t1, "after"),
             ]
           : [
               Story.resumeQueuedRuns(),

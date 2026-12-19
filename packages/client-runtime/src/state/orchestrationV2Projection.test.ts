@@ -26,6 +26,7 @@ import {
   applyOrchestrationV2ProjectionEvent,
   applyOrchestrationV2ThreadTextDelta,
   getProjectionArrayReplacementIndex,
+  restoreCachedProjectionVisibility,
 } from "./orchestrationV2Projection.ts";
 
 const now = DateTime.makeUnsafe("2026-06-20T00:00:00.000Z");
@@ -372,6 +373,47 @@ describe("applyOrchestrationV2ProjectionEvent", () => {
         occurredAt: now,
         payload,
       }) as OrchestrationV2DomainEvent;
+
+    it("shows a new quiet note below a rolled-back watermark without reopening older history", () => {
+      const first = runItem("first", runId, 1_000_001);
+      const second = runItem("second", queuedRunId, 2_000_001);
+      const partial = { partialTimeline: true, latestLocalTurnOrdinal: second.ordinal };
+      const rolledBack = applyOrchestrationV2ProjectionEvent(
+        windowOf([run, { ...queuedRun, status: "completed" }], [first, second]),
+        runEvent({ ...queuedRun, status: "rolled_back" }),
+        partial,
+      );
+      const note = {
+        id: TurnItemId.make("note"),
+        threadId,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 1_000_002,
+        status: "completed",
+        title: null,
+        startedAt: now,
+        completedAt: now,
+        updatedAt: now,
+        type: "user_message",
+        runId: null,
+        messageId: MessageId.make("message-note"),
+        createdBy: "agent",
+        creationSource: "mcp",
+        inputIntent: "turn_start",
+        text: "New context",
+        attachments: [],
+        delivery: { wake: "next" },
+      } as const;
+      const next = applyOrchestrationV2ProjectionEvent(rolledBack, itemEvent(note), partial);
+      expect(next?.turnItems).toContainEqual(note);
+      expect(next?.visibleTurnItems.map((row) => row.item.id)).toEqual([first.id, note.id]);
+
+      const older = { ...note, id: TurnItemId.make("earlier"), ordinal: 1 };
+      expect(applyOrchestrationV2ProjectionEvent(next, itemEvent(older), partial)).toBe(next);
+    });
 
     it("shows a queued run that starts after a newer steer raised the watermark", () => {
       const steerItems = [
@@ -744,6 +786,49 @@ it("restores deduped bodies from the records it already holds, also in a partial
     );
     expect(withReply?.turnItems).toEqual([reply]);
     expect(withReply?.visibleTurnItems.map((row) => row.item)).toEqual([reply]);
+    const note = {
+      ...projection.messages[0]!,
+      id: MessageId.make("note"),
+      role: "user",
+      creationSource: "mcp",
+      text: "Build finished",
+      runId: null,
+      delivery: { wake: "never", cc: [{ threadId }] },
+    } as const;
+    const withNote = applyOrchestrationV2ProjectionEvent(
+      withReply,
+      event("message.updated", note),
+      options,
+    );
+    const updated = applyOrchestrationV2ProjectionEvent(
+      withNote,
+      event("turn-item.updated", {
+        ...commandItem("item-note", "", 401),
+        type: "user_message",
+        messageId: note.id,
+        createdBy: note.createdBy,
+        creationSource: note.creationSource,
+        runId: null,
+        inputIntent: "turn_start",
+        text: "",
+        textOmitted: true,
+        attachments: [],
+        delivery: note.delivery,
+      }),
+      options,
+    );
+    expect(updated?.messages.at(-1)).toEqual(note);
+    expect(
+      restoreCachedProjectionVisibility({
+        ...updated!,
+        runs: [{ ...run, status: "queued" }],
+      }).visibleTurnItems.at(-1)?.item,
+    ).toMatchObject({
+      type: "user_message",
+      text: note.text,
+      delivery: note.delivery,
+      runId: null,
+    });
   }
   const progressed = applyOrchestrationV2ProjectionEvent(
     projection,

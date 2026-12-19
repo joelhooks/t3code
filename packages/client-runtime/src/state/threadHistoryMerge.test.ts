@@ -7,7 +7,7 @@ import type {
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 
-import { v2Projection, v2ThreadId } from "./orchestrationV2TestFixtures.ts";
+import { v2MessageRow, v2Projection, v2ThreadId } from "./orchestrationV2TestFixtures.ts";
 import {
   INITIAL_THREAD_HISTORY_AUTO_LOAD_STATE,
   resolveThreadHistoryPrefetchDistance,
@@ -70,6 +70,27 @@ function row(index: number) {
 }
 
 describe("threadHistoryMerge", () => {
+  it("restores a quiet note from history and keeps paging for the preceding prompt", () => {
+    const source = v2MessageRow("Build finished", 8);
+    if (source.item.type !== "user_message") throw new Error("Expected a user message");
+    const delivery = { wake: "next", sender: { label: "Build" } } as const;
+    const items = [
+      {
+        ...source,
+        item: { ...source.item, createdBy: "agent", creationSource: "mcp", delivery },
+      },
+    ] satisfies OrchestrationV2ProjectedTurnItem[];
+    expect(mergeRestoredHistoryMessagesIntoProjection(v2Projection, items).messages).toMatchObject([
+      { text: "Build finished", runId: null, delivery },
+    ]);
+    expect(
+      nextEarlierHistoryContinuationBudget(
+        { items, hasMoreHistory: true },
+        EMPTY_EARLIER_HISTORY_CONTINUATION_BUDGET,
+      ),
+    ).toMatchObject({ pages: 1 });
+  });
+
   it("keeps each seam at its canonical ordinal when rendered rows fold or disappear", () => {
     const visible = [row(10), row(20), row(30)];
     const history = {
