@@ -1,7 +1,15 @@
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { useGT, useMessages } from "gt-react-native";
-import type { ReactNode } from "react";
-import { Linking, Platform, Pressable, useWindowDimensions, View } from "react-native";
+import { useRef, type ReactNode } from "react";
+import {
+  Dimensions,
+  Linking,
+  Platform,
+  Pressable,
+  useWindowDimensions,
+  View,
+  type ViewInstance,
+} from "react-native";
 import Animated, { FadeIn, ReduceMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { FullWindowOverlay } from "react-native-screens";
@@ -10,9 +18,11 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
 import { CompactVoiceWaveform, ComposerDictationError } from "./ComposerDictationControl";
+import { MarkupPenIcon } from "../files/scrawl/DictationMarkupOverlay";
 import {
   dictationMarkupStore,
   useDictationMarkupState,
+  type DictationMarkupAnchor,
 } from "../files/scrawl/dictationMarkupStore";
 import { useGlobalVoiceInput } from "./VoiceInputProvider";
 import { resolveVoiceComposerPresentation } from "./voiceInputPresentation";
@@ -49,6 +59,7 @@ function EdgeDictationPill() {
   const { width } = useWindowDimensions();
   const { fabClearance } = useAndroidControlSizing();
   const gt = useGT();
+  const markupAnchorRef = useRef<ViewInstance>(null);
   const resolveMessage = useMessages();
   const presentation = resolveVoiceComposerPresentation(
     voice.state,
@@ -93,23 +104,41 @@ function EdgeDictationPill() {
         style={{ bottom, right: insets.right }}
       >
         {showMarkupButton ? (
-          <Pressable
-            accessibilityLabel={gt`Mark up screen`}
-            accessibilityRole="button"
-            hitSlop={4}
-            className="items-center justify-center rounded-full border border-border bg-card shadow-md shadow-black/10 active:opacity-70"
-            style={{ width: PILL_HEIGHT, height: PILL_HEIGHT }}
-            onPress={() => {
-              if (voice.ownerKey) dictationMarkupStore.openOverlay(voice.ownerKey);
-            }}
-          >
-            <SymbolView
-              name="pencil"
-              size={16}
-              tintColorClassName="accent-icon"
-              type="monochrome"
-            />
-          </Pressable>
+          <View ref={markupAnchorRef} collapsable={false}>
+            <Pressable
+              accessibilityLabel={gt`Mark up screen`}
+              accessibilityRole="button"
+              hitSlop={4}
+              className="items-center justify-center rounded-full border border-border bg-card shadow-md shadow-black/10 active:opacity-70"
+              style={{ width: 52, height: 52, borderRadius: 26 }}
+              onPress={() => {
+                const ownerKey = voice.ownerKey;
+                if (!ownerKey) return;
+                const launch = (anchor: DictationMarkupAnchor | null) => {
+                  dictationMarkupStore.openOverlay(ownerKey, anchor);
+                };
+                const node = markupAnchorRef.current;
+                if (!node) {
+                  launch(null);
+                  return;
+                }
+                node.measureInWindow((x, y, measuredWidth, measuredHeight) => {
+                  if (measuredWidth <= 0 || measuredHeight <= 0) {
+                    launch(null);
+                    return;
+                  }
+                  const win = Dimensions.get("window");
+                  launch({
+                    right: Math.max(0, win.width - (x + measuredWidth)),
+                    bottom: Math.max(0, win.height - (y + measuredHeight)),
+                    height: measuredHeight,
+                  });
+                });
+              }}
+            >
+              <MarkupPenIcon size={21} colorClassName="text-foreground" />
+            </Pressable>
+          </View>
         ) : null}
         <Animated.View
           entering={ENTERING}

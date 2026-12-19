@@ -148,6 +148,9 @@ export function ScrawlDocument(props: {
     if (mode === "pen") {
       startedAt.current = performance.now();
       setInk("empty");
+      if (voice.isAvailable && voice.state.errorAction !== "settings") {
+        voice.start();
+      }
     } else if (!voice.start()) {
       if (ink === "idle") release();
       setNotice(gt`Voice input is unavailable.`);
