@@ -20,9 +20,16 @@ export interface DictationMarkupMosaicJob {
   readonly reject: (error: unknown) => void;
 }
 
+export interface DictationMarkupAnchor {
+  readonly right: number;
+  readonly bottom: number;
+  readonly height: number;
+}
+
 export interface DictationMarkupState {
   readonly ownerKey: string | null;
   readonly overlayOpen: boolean;
+  readonly anchor: DictationMarkupAnchor | null;
   readonly canCapture: boolean;
   readonly screens: ReadonlyArray<DictationMarkupScreen>;
   readonly strokes: ReadonlyArray<DictationMarkupStroke>;
@@ -32,6 +39,7 @@ export interface DictationMarkupState {
 const INITIAL_STATE: DictationMarkupState = {
   ownerKey: null,
   overlayOpen: false,
+  anchor: null,
   canCapture: false,
   screens: [],
   strokes: [],
@@ -63,22 +71,23 @@ class DictationMarkupStore {
       ...this.state,
       ownerKey,
       overlayOpen: false,
+      anchor: null,
       screens: [],
       strokes: [],
       mosaicJob: null,
     });
   }
 
-  openOverlay(ownerKey: string): boolean {
+  openOverlay(ownerKey: string, anchor: DictationMarkupAnchor | null = null): boolean {
     if (this.state.ownerKey !== ownerKey || !this.state.canCapture) return false;
-    if (this.state.overlayOpen) return true;
-    this.publish({ ...this.state, overlayOpen: true });
+    if (this.state.overlayOpen && this.state.anchor === anchor) return true;
+    this.publish({ ...this.state, overlayOpen: true, anchor });
     return true;
   }
 
   closeOverlay(): void {
     if (!this.state.overlayOpen) return;
-    this.publish({ ...this.state, overlayOpen: false });
+    this.publish({ ...this.state, overlayOpen: false, anchor: null });
   }
 
   addScreen(screen: DictationMarkupScreen): void {
@@ -174,6 +183,7 @@ class DictationMarkupStore {
       ...this.state,
       ownerKey: null,
       overlayOpen: false,
+      anchor: null,
       screens: [],
       strokes: [],
       mosaicJob: null,

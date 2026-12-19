@@ -206,11 +206,15 @@ export function DictationMarkupMosaic(props: { readonly job: DictationMarkupMosa
                         },
                       ]}
                     >
-                      <Text style={styles.markBadgeText}>{String(badge.number)}</Text>
+                      <Text allowFontScaling={false} style={styles.markBadgeText}>
+                        {String(badge.number)}
+                      </Text>
                     </View>
                   ))}
                   <View style={styles.badge}>
-                    <Text style={styles.badgeText}>{tileBadgeText(tile)}</Text>
+                    <Text allowFontScaling={false} style={styles.badgeText}>
+                      {tileBadgeText(tile)}
+                    </Text>
                   </View>
                 </View>
               );
@@ -245,18 +249,18 @@ const styles = StyleSheet.create({
   },
   badge: {
     position: "absolute",
-    top: 8,
-    left: 8,
-    borderRadius: 8,
+    top: 6,
+    left: 6,
+    borderRadius: 6,
     backgroundColor: "rgba(12, 13, 18, 0.86)",
-    paddingHorizontal: 7,
-    paddingVertical: 3,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
     borderWidth: 1,
     borderColor: "rgba(255, 255, 255, 0.16)",
   },
   badgeText: {
     color: "#FFFFFF",
-    fontSize: 11,
+    fontSize: 10,
     fontWeight: "700",
     fontVariant: ["tabular-nums"],
   },

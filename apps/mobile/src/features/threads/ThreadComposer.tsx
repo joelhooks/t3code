@@ -41,7 +41,7 @@ import {
   useState,
   type RefObject,
 } from "react";
-import { Keyboard, Platform, Pressable, View } from "react-native";
+import { Dimensions, Keyboard, Platform, Pressable, View, type ViewInstance } from "react-native";
 import { composerImageGallery } from "../../lib/composerImageGallery";
 import { filePreviewGallery } from "../../lib/filePreviewGallery";
 import { FilePreviewModal, type FilePreviewSource } from "../../components/ui/FilePreviewModal";
@@ -105,9 +105,11 @@ import {
 } from "../../components/ComposerSurface";
 import { fileRoutePathSegments } from "../files/filePath";
 import { draftHasMarkupAttachment, isMarkupAttachment } from "../files/scrawl/dictationMarkup";
+import { MarkupPenIcon } from "../files/scrawl/DictationMarkupOverlay";
 import {
   dictationMarkupStore,
   useDictationMarkupState,
+  type DictationMarkupAnchor,
 } from "../files/scrawl/dictationMarkupStore";
 import { finalizeDictationMarkup } from "../files/scrawl/finalizeDictationMarkup";
 import { ComposerActionButton, ComposerInlineControl } from "../../components/ComposerToolbar";
@@ -615,11 +617,31 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     !voiceInput.rawAudio &&
     dictationMarkup.canCapture &&
     !dictationMarkup.overlayOpen;
+  const markupAnchorRef = useRef<ViewInstance>(null);
   const openDictationMarkup = () => {
-    if (dictationMarkup.ownerKey !== composerDraftKey) {
-      dictationMarkupStore.beginSession(composerDraftKey);
+    const launch = (anchor: DictationMarkupAnchor | null) => {
+      if (dictationMarkup.ownerKey !== composerDraftKey) {
+        dictationMarkupStore.beginSession(composerDraftKey);
+      }
+      dictationMarkupStore.openOverlay(composerDraftKey, anchor);
+    };
+    const node = markupAnchorRef.current;
+    if (!node) {
+      launch(null);
+      return;
     }
-    dictationMarkupStore.openOverlay(composerDraftKey);
+    node.measureInWindow((x, y, width, height) => {
+      if (width <= 0 || height <= 0) {
+        launch(null);
+        return;
+      }
+      const win = Dimensions.get("window");
+      launch({
+        right: Math.max(0, win.width - (x + width)),
+        bottom: Math.max(0, win.height - (y + height)),
+        height,
+      });
+    });
   };
   const showDictationLevel =
     isRecordingDictation ||
@@ -1049,32 +1071,30 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                   <ComposerDictationLevelPill audioLevels={voiceInput.audioLevels} />
                   {showDictationMarkupButton ? (
                     <View
+                      ref={markupAnchorRef}
+                      collapsable={false}
                       pointerEvents="box-none"
                       className="absolute right-0 items-center justify-center"
                     >
                       <Pressable
                         accessibilityRole="button"
                         accessibilityLabel={gt`Mark up screen`}
-                        className="size-[44px] items-center justify-center active:opacity-70"
+                        className="items-center justify-center active:opacity-70"
                         onPress={openDictationMarkup}
                       >
                         <ComposerSurface
                           animateLayout={false}
                           style={{
-                            width: 40,
-                            height: 40,
-                            borderRadius: 20,
+                            width: 52,
+                            height: 52,
+                            borderRadius: 26,
                             borderCurve: "circular",
+                            padding: 4,
                             alignItems: "center",
                             justifyContent: "center",
                           }}
                         >
-                          <SymbolView
-                            name="pencil"
-                            size={18}
-                            tintColorClassName="accent-icon"
-                            type="monochrome"
-                          />
+                          <MarkupPenIcon size={22} colorClassName="text-foreground" />
                         </ComposerSurface>
                       </Pressable>
                     </View>
