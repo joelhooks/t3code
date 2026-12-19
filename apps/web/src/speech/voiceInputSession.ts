@@ -24,11 +24,13 @@ import type {
   SpeechTranscriptionOptions,
 } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS, EnvironmentInternalError } from "@t3tools/contracts";
+import { speechCleanupStyle, speechCleanupPrompt } from "@t3tools/shared/speechCleanup";
 import { resolveSpeechVocabulary } from "@t3tools/shared/speech";
 import * as Schema from "effect/Schema";
 import { useEffect, useSyncExternalStore } from "react";
 
 import { toastManager } from "../components/ui/toast";
+import { getClientSettings } from "../hooks/useSettings";
 import { chooseRecordingMicrophone } from "./browserMicrophones";
 import {
   createAppleSpeechVoiceInputPlatform,
@@ -174,7 +176,8 @@ export class VoiceInputSession {
         const context = this.target?.readContext();
         if (!context) throw translatableError(msg("Voice input has no draft to record into."));
         const settings = context.clientSettings;
-        const cleanupGrant = context.cleanup ? readCleanupGrant() : null;
+        const style = context.cleanup ? speechCleanupStyle(settings) : "off";
+        const cleanupGrant = style === "off" ? null : readCleanupGrant();
         const cleanupEnabled = cleanupGrant !== null;
         const cue = cleanupEnabled && context.cleanupPrepared ? settings.speechCorrectionWord : "";
         const { speechCustomWords, speechHints } = resolveSpeechVocabulary({
@@ -188,7 +191,10 @@ export class VoiceInputSession {
           cleanup: cleanupEnabled
             ? {
                 speechCustomWords,
-                speechPostProcessingPrompt: settings.speechPostProcessingPrompt,
+                speechPostProcessingPrompt: speechCleanupPrompt(
+                  style,
+                  settings.speechPostProcessingPrompt,
+                ),
                 ...(cue.trim() ? { speechCorrectionWord: cue } : {}),
               }
             : null,
@@ -198,7 +204,8 @@ export class VoiceInputSession {
           speechTranslateToEnglish: settings.speechTranslateToEnglish,
           speechCustomWords,
           ...(speechHints.length > 0 ? { speechHints } : {}),
-          speechRemoveFillerWords: settings.speechRemoveFillerWords,
+          speechCleanupStyle: style,
+          speechRemoveFillerWords: style !== "off",
           ...(cue.trim() ? { speechCorrectionWord: cue } : {}),
           speechSilenceFiltering: settings.speechSilenceFiltering,
         };
@@ -236,12 +243,11 @@ export class VoiceInputSession {
       options,
     ) => {
       const preferences = recordingPreferences;
-      if (
-        !preferences?.cleanup ||
-        !hasAudioConsent() ||
-        preferences.cleanupGrant !== readCleanupGrant() ||
-        this.target?.ownerKey !== options.draft.ownerKey
-      )
+      const canSend = () =>
+        hasAudioConsent() &&
+        preferences?.cleanupGrant === readCleanupGrant() &&
+        speechCleanupStyle(getClientSettings()) !== "off";
+      if (!preferences?.cleanup || !canSend() || this.target?.ownerKey !== options.draft.ownerKey)
         return null;
       if (!preferences.cleanupPrepared)
         return Promise.reject(
@@ -253,7 +259,7 @@ export class VoiceInputSession {
           transcript,
           cleanupContext(options.draft),
           preferences.cleanup,
-          () => hasAudioConsent() && preferences.cleanupGrant === readCleanupGrant(),
+          canSend,
         ),
         options,
       ).then((result) => result.text);

@@ -119,6 +119,7 @@ export function ScrawlDocument(props: {
   };
 
   const voice = useScrawlDictation({
+    environmentId: props.thread.environmentId,
     ownerKey: scopedThreadKey(props.thread.environmentId, props.thread.threadId),
     label: props.name,
     finalizeTranscript: async (input) => {

@@ -1,4 +1,6 @@
+import type { EnvironmentId } from "@t3tools/contracts";
 import {
+  type prepareMobileSpeechCleanup,
   VoiceInputController,
   voiceInputBlocksSubmission,
   type VoiceDraftSnapshot,
@@ -24,6 +26,7 @@ export type VoiceTranscriptFinalizer = (input: {
 }) => Promise<string | null>;
 
 export type VoiceInputTarget = {
+  readonly environmentId?: EnvironmentId | undefined;
   readonly ownerKey: string;
   readonly label?: string;
   /** Brings the draft being dictated into back on screen. */
@@ -36,6 +39,7 @@ export type VoiceInputTarget = {
   readonly recordingHandler?: VoiceRecordingHandler | null;
   readonly onSegments?: (segments: ReadonlyArray<VoiceTranscriptSegment>) => void;
   readonly finalizeTranscript?: VoiceTranscriptFinalizer;
+  readonly hasMarkup?: () => boolean;
   readonly timeline?: {
     readonly maxDurationMs: number;
     readonly onSegments?: (segments: ReadonlyArray<VoiceTranscriptSegment>) => void;
@@ -67,9 +71,13 @@ export type VoiceInputSessionDependencies = Omit<
   | "commitDraft"
   | "onDraftCommitted"
   | "onStateChange"
+  | "postProcess"
   | "getRecordingHandler"
   | "canStart"
 > & {
+  readonly prepareCleanup?: (
+    environmentId?: EnvironmentId,
+  ) => ReturnType<typeof prepareMobileSpeechCleanup>;
   readonly canStart: (rawAudio: boolean) => boolean;
   /** Reads the live recorder, or null when it is not capturing. */
   readonly sampleRecording: () => VoiceRecordingSample | null;
@@ -139,6 +147,8 @@ export class VoiceInputSession {
 
   constructor(dependencies: VoiceInputSessionDependencies) {
     this.dependencies = dependencies;
+    let cleanup: ReturnType<typeof prepareMobileSpeechCleanup> | undefined;
+    let segments: readonly VoiceTranscriptSegment[] = [];
     this.controller = new VoiceInputController({
       ...dependencies,
       canStart: () => dependencies.canStart(this.snapshot.rawAudio),
@@ -147,109 +157,72 @@ export class VoiceInputSession {
         const target = this.target;
         const onSegments = target?.timeline?.onSegments ?? target?.onSegments;
         const finalize = target?.finalizeTranscript;
-        if (!transcriber || (!onSegments && !finalize)) return transcriber;
+        if (!transcriber) return null;
+        cleanup = dependencies.prepareCleanup?.(target?.environmentId);
+        segments = [];
+        const style = cleanup?.style ?? "clean";
         return {
           prepare: async (options) => {
-            let capturedSegments: ReadonlyArray<VoiceTranscriptSegment> = [];
-            const handleSegments = (segments: ReadonlyArray<VoiceTranscriptSegment>) => {
-              capturedSegments = segments;
-              onSegments?.(segments);
-            };
             const prepared = await transcriber.prepare({
               ...options,
-              onSegments: handleSegments,
+              cleanupStyle: style,
+              ...(onSegments || finalize
+                ? {
+                    onSegments: (captured) => {
+                      if (options.signal.aborted) return;
+                      segments = captured;
+                      onSegments?.(captured);
+                    },
+                  }
+                : {}),
             });
             if (!finalize) return prepared;
-            const applyFinalize = async (rawText: string, signal: AbortSignal): Promise<string> => {
-              const durationMs = Math.max(this.recordedMs, capturedSegments.at(-1)?.endMs ?? 0);
-              const finalized = await finalize({
-                transcript: rawText,
-                segments: capturedSegments,
-                durationMs,
-                signal,
-              });
-              return finalized ?? rawText;
+            // Silent recordings can still contain ink. All other errors remain transcription failures.
+            const recoverSilence = (error: unknown) => {
+              if (isNoSpeechTranscriptionError(error)) return "";
+              throw error;
             };
-            const recoverNoSpeech = async (
-              error: unknown,
-              signal: AbortSignal,
-            ): Promise<string | null> => {
-              if (!isNoSpeechTranscriptionError(error)) return null;
-              const durationMs = Math.max(this.recordedMs, capturedSegments.at(-1)?.endMs ?? 0);
-              return finalize({
-                transcript: "",
-                segments: capturedSegments,
-                durationMs,
-                signal,
-              });
-            };
-            let liveResult: { readonly text: string } | { readonly error: unknown } | null = null;
+            const { start, streaming } = prepared;
             return {
               get locale() {
                 return prepared.locale;
               },
-              ...(prepared.start
+              ...(start ? { start: (uri, input) => start(uri, input).catch(recoverSilence) } : {}),
+              ...(streaming
                 ? {
-                    start: async (uri, startOptions) => {
-                      try {
-                        const text = await prepared.start!(uri, startOptions);
-                        if (text === null) return null;
-                        // Defer finalizing until finishRecording so elapsedMs and markups are final.
-                        liveResult = { text };
-                        return null;
-                      } catch (error) {
-                        if (isNoSpeechTranscriptionError(error)) {
-                          liveResult = { error };
-                          return null;
-                        }
-                        throw error;
-                      }
-                    },
+                    streaming: { finish: (input) => streaming.finish(input).catch(recoverSilence) },
                   }
                 : {}),
-              ...(prepared.streaming
-                ? {
-                    streaming: {
-                      finish: async (finishOptions) => {
-                        try {
-                          const raw = await prepared.streaming!.finish(finishOptions);
-                          return await applyFinalize(raw, finishOptions.signal);
-                        } catch (error) {
-                          const recovered = await recoverNoSpeech(error, finishOptions.signal);
-                          if (recovered !== null) return recovered;
-                          throw error;
-                        }
-                      },
-                    },
-                  }
-                : {}),
-              transcribe: async (uri, transcribeOptions) => {
-                if (liveResult) {
-                  if ("error" in liveResult) {
-                    const recovered = await recoverNoSpeech(
-                      liveResult.error,
-                      transcribeOptions.signal,
-                    );
-                    if (recovered !== null) return recovered;
-                    throw liveResult.error;
-                  }
-                  return applyFinalize(liveResult.text, transcribeOptions.signal);
-                }
-                try {
-                  const raw = await prepared.transcribe(uri, transcribeOptions);
-                  return await applyFinalize(raw, transcribeOptions.signal);
-                } catch (error) {
-                  const recovered = await recoverNoSpeech(error, transcribeOptions.signal);
-                  if (recovered !== null) return recovered;
-                  throw error;
-                }
-              },
+              transcribe: (uri, input) => prepared.transcribe(uri, input).catch(recoverSilence),
+              finalize: (transcript, signal) =>
+                finalize({
+                  transcript,
+                  segments,
+                  durationMs: Math.max(this.recordedMs, segments.at(-1)?.endMs ?? 0),
+                  signal,
+                }),
             };
           },
         };
       },
+      postProcess: (text, options) => {
+        // The composer always collects timings, even when the speaker never drew a mark.
+        const narration = this.target?.hasMarkup?.() === false ? [] : segments;
+        const request = cleanup?.postProcess(text, options.signal, narration);
+        if (!request) return null;
+        return request.then((result) => {
+          if (!options.signal.aborted && narration.length > 0) segments = result.segments;
+          return result.text;
+        });
+      },
       getRecordingHandler: () => this.target?.recordingHandler ?? null,
-      onStateChange: (state) => this.handleStateChange(state),
+      onStateChange: (state) => {
+        if (state.phase === "idle" || state.phase === "error") {
+          segments = [];
+          cleanup = undefined;
+        }
+        this.handleStateChange(state);
+      },
       waitForDraft: (signal) => this.target?.waitForDraft?.(signal),
       readDraft: () => {
         const draft = this.target?.readDraft() ?? null;

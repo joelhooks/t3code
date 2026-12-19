@@ -685,11 +685,31 @@ it("sends audio to OpenRouter only under a device grant naming the exact model",
   expect(mocks.statusRequests).toEqual([]);
 });
 
+it("keeps model cleanup off for verbatim dictation even with a saved cleanup grant", async () => {
+  setup({ destination: "env-a" });
+  chooseTranscriptCleanup(true);
+  mocks.settings = { speechCleanupStyle: "off" };
+  await using _screen = await render(<Probe />);
+  await act(() => mocks.voice.start());
+  await act(() => mocks.voice.stop());
+  expect(mocks.recordingOptions[0]).toMatchObject({
+    speechCleanupStyle: "off",
+    speechRemoveFillerWords: false,
+  });
+  expect(mocks.cleanupCalls).toEqual([]);
+  mocks.settings = { speechCleanupStyle: "casual" };
+  await act(() => mocks.voice.start());
+  mocks.settings = { speechCleanupStyle: "off" };
+  await act(() => mocks.voice.stop());
+  expect(mocks.cleanupCalls).toEqual([]);
+});
+
 it("cleans text on a cloud-only draft environment only while cleanup is separately enabled", async () => {
   setup({ destination: "env-a" });
   mocks.voiceCapable.delete(THREAD_ENV);
   mocks.cloudVoiceCapable.add(THREAD_ENV);
   chooseTranscriptCleanup(true);
+  mocks.settings = { speechCleanupStyle: "casual" };
   const nearby = "x".repeat(1_024);
   mocks.draft = "unrelated private paragraph " + nearby;
   await using screen = await render(<Probe />);
@@ -697,6 +717,10 @@ it("cleans text on a cloud-only draft environment only while cleanup is separate
   await act(() => mocks.voice.stop());
   expect(mocks.transcribeCalls).toEqual(["env-a"]);
   expect(mocks.cleanupCalls).toEqual([THREAD_ENV]);
+  expect(mocks.cleanupOptions[0]?.speechPostProcessingPrompt).toMatchObject({
+    mode: "custom",
+    customInstructions: expect.stringContaining("lowercase"),
+  });
   expect(mocks.cleanupDraft).toHaveBeenCalledExactlyOnceWith({
     text: nearby,
     selection: { start: nearby.length, end: nearby.length },

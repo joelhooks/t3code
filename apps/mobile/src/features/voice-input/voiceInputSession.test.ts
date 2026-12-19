@@ -30,7 +30,7 @@ function createSession(
   overrides?: Partial<
     Pick<
       VoiceInputSessionDependencies,
-      "canStart" | "configureRecording" | "releaseRecording" | "sampleRecording"
+      "prepareCleanup" | "canStart" | "configureRecording" | "releaseRecording" | "sampleRecording"
     >
   >,
 ) {
@@ -635,6 +635,36 @@ describe("global voice input", () => {
     );
     expect(draft).toBe("spoken text");
     expect(sent).toHaveBeenCalledOnce();
+  });
+
+  it("runs optional cleanup before formatting markup and keeps local narration on failure", async () => {
+    const local = [{ startMs: 120, endMs: 520, text: "check this" }];
+    const postProcess = vi.fn(async (text: string) => ({
+      text: text + "!",
+      segments: [{ ...local[0]!, text: text + "!" }],
+    }));
+    const { session, prepare } = createSession({
+      prepareCleanup: () => ({ style: "casual", postProcess }),
+    });
+    prepare.mockImplementation(async (options) => ({
+      locale: "en-US",
+      transcribe: async () => {
+        options.onSegments?.(local);
+        return "check this";
+      },
+    }));
+    for (const failed of [false, true]) {
+      if (failed) postProcess.mockRejectedValueOnce(new Error("unavailable"));
+      const commit = vi.fn();
+      await session.start({
+        ...createVoiceInputTarget("draft", () => "", commit, { start: 0, end: 0 }),
+        finalizeTranscript: async ({ segments }) => "Markup: " + segments[0]?.text,
+      });
+      await session.controller.stop();
+      expect(prepare.mock.lastCall?.[0].cleanupStyle).toBe("casual");
+      expect(postProcess.mock.lastCall?.[0]).toBe("check this");
+      expect(commit.mock.lastCall?.[0]).toBe(failed ? "Markup: check this" : "Markup: check this!");
+    }
   });
 
   it("commits markup text via finalizeTranscript even when 0 words were spoken or native reports no-speech", async () => {

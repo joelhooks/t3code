@@ -99,6 +99,34 @@ afterEach(() => {
 });
 
 describe("getLocalVoiceTranscriber", () => {
+  it.each(["off", "casual", "clean"] as const)(
+    "applies %s on the device to plain speech and timed markup",
+    async (cleanupStyle) => {
+      mocks.prepare.mockResolvedValue("en-US");
+      const raw = [
+        { startMs: 10, endMs: 150, text: "Hmm," },
+        { startMs: 300, endMs: 950, text: "Uh, Check the the iOS API." },
+      ];
+      mocks.transcribeSegments.mockResolvedValue(raw);
+      mocks.transcribe.mockResolvedValue(raw.map((s) => s.text).join(" "));
+      const expected =
+        cleanupStyle === "off"
+          ? "Hmm, Uh, Check the the iOS API."
+          : cleanupStyle === "clean"
+            ? "Check the iOS API."
+            : "check the iOS API";
+      const transcriber = (await getLocalVoiceTranscriber())!;
+      const options = { cleanupStyle, signal: new AbortController().signal };
+      const plain = await transcriber.prepare(options);
+      expect(await plain.transcribe("file:///voice.m4a", options)).toBe(expected);
+      const onSegments = vi.fn();
+      const timed = await transcriber.prepare({ ...options, onSegments });
+      expect(await timed.transcribe("file:///walk.m4a", options)).toBe(expected);
+      expect(onSegments).toHaveBeenCalledWith(
+        cleanupStyle === "off" ? raw : [{ startMs: 300, endMs: 950, text: expected }],
+      );
+    },
+  );
   it.each([true, false])(
     "preserves the full Apple transcript with usable timing %s",
     async (timed) => {

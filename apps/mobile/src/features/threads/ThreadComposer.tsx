@@ -524,6 +524,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       ?.supportsAudioInput === true;
   const composerLocked = props.interactionLocked === true || queuedEdit?.saving === true;
   const voiceInput = useVoiceInputController({
+    environmentId: props.environmentId,
     disabled: composerLocked,
     ownerKey: composerDraftKey,
     recordingHandler:
@@ -548,6 +549,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     label: props.selectedThread.title || gt`Untitled thread`,
     ...(supportsDictationMarkup && !(acceptsAudio && rawAudioEnabled)
       ? {
+          hasMarkup: () => dictationMarkupStore.hasMarksForOwner(composerDraftKey),
           finalizeTranscript: (result) =>
             finalizeDictationMarkup({ draftKey: composerDraftKey, ...result }),
         }

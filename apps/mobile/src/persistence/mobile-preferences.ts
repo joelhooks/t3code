@@ -1,5 +1,5 @@
 import { ThreadSwipePreferences } from "@t3tools/client-runtime/state/thread-list";
-import { ReadAloudSettings } from "@t3tools/contracts";
+import { ReadAloudSettings, SpeechCleanupStyle } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -52,6 +52,7 @@ const PREFERENCES_FALLBACK_KEY = "t3code.preferences.fallback";
 const encodeJson = Schema.encodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 
 export { PullRequestListControls, PullRequestSavedView };
+const isSpeechCleanupStyle = Schema.is(SpeechCleanupStyle);
 const isThreadSwipePreferences = Schema.is(ThreadSwipePreferences);
 const isPullRequestSavedView = Schema.is(PullRequestSavedView);
 
@@ -190,6 +191,8 @@ export interface Preferences {
   readonly language?: string;
   readonly microphones?: ReadonlyArray<MicrophoneEntry>;
   readonly dictationEnabled?: boolean;
+  readonly speechCleanupStyle?: SpeechCleanupStyle;
+  readonly speechCleanupGrant?: string | null;
   readonly markupInkColor?: MarkupInkColorPreset | undefined;
   readonly markupStrokeWeight?: MarkupStrokeWeight | undefined;
   readonly markupHapticsEnabled?: boolean | undefined;
@@ -318,6 +321,8 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     language?: string;
     microphones?: ReadonlyArray<MicrophoneEntry>;
     dictationEnabled?: boolean;
+    speechCleanupStyle?: SpeechCleanupStyle;
+    speechCleanupGrant?: string | null;
     markupInkColor?: MarkupInkColorPreset | undefined;
     markupStrokeWeight?: MarkupStrokeWeight | undefined;
     markupHapticsEnabled?: boolean | undefined;
@@ -495,6 +500,12 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     preferences.resizeImageAttachments = parsed.resizeImageAttachments;
   }
   if (typeof parsed.language === "string") preferences.language = parsed.language;
+  if (isSpeechCleanupStyle(parsed.speechCleanupStyle)) {
+    preferences.speechCleanupStyle = parsed.speechCleanupStyle;
+  }
+  if (typeof parsed.speechCleanupGrant === "string") {
+    preferences.speechCleanupGrant = parsed.speechCleanupGrant;
+  }
   if (typeof parsed.dictationEnabled === "boolean") {
     preferences.dictationEnabled = parsed.dictationEnabled;
   }
