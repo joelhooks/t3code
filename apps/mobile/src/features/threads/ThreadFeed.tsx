@@ -1,3 +1,5 @@
+import { relayMailForMessage, type RelayMailView } from "@t3tools/client-runtime/relay-mail";
+import { RelayMailCards } from "./RelayMailCards";
 import { useAtomValue } from "@effect/atom-react";
 import { Atom } from "effect/reactivity";
 import { CollapsibleUserMessageBody } from "./CollapsibleUserMessageBody";
@@ -525,6 +527,7 @@ export interface ThreadFeedProps {
   readonly onIsAtEndChange?: (isAtEnd: boolean) => void;
   readonly skills?: ReadonlyArray<SelectableMarkdownSkill>;
   readonly onUseArtifactTemplate?: (template: CodexArtifactTemplate) => void;
+  readonly relayMail?: RelayMailView | undefined;
   readonly onCiteAssistantText?: (citation: AssistantCitation) => void;
   readonly onAttachPreviewFile?: AttachPreviewFile | undefined;
 }
@@ -2311,6 +2314,7 @@ function renderFeedEntry(
     | "environmentId"
     | "onOpenAgents"
     | "onUseArtifactTemplate"
+    | "relayMail"
     | "onCiteAssistantText"
     | "skills"
     | "dispatchingMessageId"
@@ -2764,6 +2768,12 @@ function renderFeedEntry(
       );
     }
     if (isUser) {
+      const batch =
+        presentation.attribution === "agent"
+          ? relayMailForMessage(message, presentation.delivery, props.relayMail?.rows)
+          : null;
+      if (batch)
+        return <RelayMailCards key={message.id} batch={batch} reply={props.relayMail?.reply} />;
       const enterAnimated = isFreshTimestamp(message.createdAt);
       const bubbleContentMaxWidth = props.userBubbleMaxWidth - USER_BUBBLE_HORIZONTAL_PADDING * 2;
       const foldRowId = presentation.attribution === "agent" ? `agent:${message.id}` : null;
@@ -4436,6 +4446,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     syncing: props.syncing,
     setupDetailsOpen,
     disclosureLayout,
+    relayMail: props.relayMail,
     reduceMotion,
     onCiteAssistantText: props.onCiteAssistantText,
     formatMessageTime,
@@ -5348,6 +5359,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             onOpenSetupDetails: openSetupDetails,
             onEditPendingMessage: props.onEditPendingMessage,
             onOpenAgents: props.onOpenAgents,
+            relayMail: props.relayMail,
             onUseArtifactTemplate: props.onUseArtifactTemplate,
             onCiteAssistantText: props.onCiteAssistantText,
             threadId: props.threadId,

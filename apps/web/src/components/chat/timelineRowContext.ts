@@ -1,3 +1,4 @@
+import type { RelayMailView } from "@t3tools/client-runtime/relay-mail";
 import type { ProviderMentionSkill } from "@t3tools/client-runtime/providerSkills";
 import type { ToolCallDiffTarget } from "../../diffPanelStore";
 import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
@@ -55,6 +56,7 @@ export interface TimelineRowSharedState {
     | undefined;
   citationRequest: AssistantCitationTarget | null;
   /** Absent hides "Reply", as in the guest view. */
+  relayMail?: RelayMailView | undefined;
   onReplyToResponse: ((response: ResponseContextRecord) => boolean) | undefined;
   listRef: React.RefObject<LegendListRef | null>;
   timestampFormat: TimestampFormat;

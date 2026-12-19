@@ -193,6 +193,7 @@ import {
 import { appAtomRegistry } from "../../state/atom-registry";
 import { threadStreamHaptics } from "./threadStreamHaptics";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { useEnvironmentQuery } from "../../state/query";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScopeDenied } from "../../state/session";
@@ -1782,6 +1783,27 @@ function ThreadDetailBody(
     feedTouchStartRef.current = null;
   };
 
+  const mail = useEnvironmentQuery(
+    props.serverConfig?.relayMailView
+      ? orchestrationEnvironment.relayMailView({
+          environmentId: props.environmentId,
+          input: {
+            threadId: props.selectedThread.id,
+            revision: props.selectedThread.latestUserMessageAt,
+          },
+        })
+      : null,
+  );
+  const replyToMail = (text: string) => {
+    if (props.composerDraftKey === null) return;
+    const draft = getComposerDraftSnapshot(props.composerDraftKey).text;
+    const next = draft ? draft + "\n" + text : text;
+    props.onChangeDraftMessage(next);
+    requestAnimationFrame(() => {
+      composerEditorRef.current?.focus();
+      composerEditorRef.current?.setSelection({ start: next.length, end: next.length });
+    });
+  };
   const feedProps = {
     toolCallVisibility,
     windowsHost: props.serverConfig?.environment.platform.os === "windows",
@@ -1847,6 +1869,10 @@ function ThreadDetailBody(
     onHeaderMaterialVisibilityChange: props.onHeaderMaterialVisibilityChange,
     onIsAtEndChange: setIsAtEnd,
     skills: selectedProviderSkills,
+    relayMail: {
+      rows: mail.data,
+      reply: canCiteAssistantText && canRunThreadCommand ? replyToMail : undefined,
+    },
     onCiteAssistantText: canCiteAssistantText ? handleCiteAssistantText : undefined,
     onAttachPreviewFile:
       props.canOperateThread &&

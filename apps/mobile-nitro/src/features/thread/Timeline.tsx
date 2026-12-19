@@ -1,3 +1,5 @@
+import { relayMailForMessage, type RelayMailView } from "@t3tools/client-runtime/relay-mail";
+import { RelayMailCards } from "./RelayMailCards.tsx";
 import { useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
@@ -140,6 +142,7 @@ export interface TimelineActions {
   readonly threadRef: ScopedThreadRef;
   readonly workspaceRoot: string | null;
   readonly canQuote: boolean;
+  readonly relayMail?: RelayMailView;
   readonly onQuote: (citation: AssistantCitation) => void;
   readonly copyWorkRow: (
     request: Omit<WorkRowCopyRequest, "fetchTurnItem">,
@@ -787,7 +790,7 @@ const UserMessage = memo(function UserMessage(props: {
   const theme = useTheme();
   const styles = getTimelineThemeStyles(theme);
   const m = useMessages();
-  const { threadRef } = useActions();
+  const { threadRef, relayMail } = useActions();
   const { message } = props.entry;
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
   // The column right of USER_OUTER_LAYOUT's 56 pt inset.
@@ -806,6 +809,11 @@ const UserMessage = memo(function UserMessage(props: {
       ? message.projectedItem.item.modelSwitch
       : undefined;
   const presentation = resolveUserMessagePresentation(message, threadRef);
+  const batch =
+    presentation.attribution === "agent"
+      ? relayMailForMessage(message, presentation.delivery, relayMail?.rows)
+      : null;
+  if (batch) return <RelayMailCards key={message.id} batch={batch} reply={relayMail?.reply} />;
   const body = splitUserMessageFileQuotes(
     withoutVoiceReferences(presentation.text, message.context, message.attachments ?? []),
     message.context?.records,
