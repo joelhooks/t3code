@@ -27,7 +27,7 @@ import {
 import { useGlobalVoiceInput } from "./VoiceInputProvider";
 import { resolveVoiceComposerPresentation } from "./voiceInputPresentation";
 
-const PILL_HEIGHT = 36;
+const PILL_HEIGHT = 44;
 const ERROR_MAX_WIDTH = 280;
 const IOS_BOTTOM_CHROME_CLEARANCE = 64;
 const ENTERING = FadeIn.duration(180).reduceMotion(ReduceMotion.System);
@@ -201,13 +201,13 @@ function EdgeDictationPill() {
                     accessibilityState={{ selected: activeMarkupTool === "pen" }}
                     className={
                       activeMarkupTool === "pen"
-                        ? "size-[30px] items-center justify-center rounded-full bg-primary active:opacity-70"
-                        : "size-[30px] items-center justify-center rounded-full active:opacity-70"
+                        ? "size-[34px] items-center justify-center rounded-full bg-primary active:opacity-70"
+                        : "size-[34px] items-center justify-center rounded-full active:opacity-70"
                     }
                     onPress={() => toggleMarkupTool("pen")}
                   >
                     <MarkupPenIcon
-                      size={15}
+                      size={16}
                       colorClassName={
                         activeMarkupTool === "pen" ? "accent-primary-foreground" : "accent-icon"
                       }
@@ -219,14 +219,14 @@ function EdgeDictationPill() {
                     accessibilityState={{ selected: activeMarkupTool === "arrow" }}
                     className={
                       activeMarkupTool === "arrow"
-                        ? "size-[30px] items-center justify-center rounded-full bg-primary active:opacity-70"
-                        : "size-[30px] items-center justify-center rounded-full active:opacity-70"
+                        ? "size-[34px] items-center justify-center rounded-full bg-primary active:opacity-70"
+                        : "size-[34px] items-center justify-center rounded-full active:opacity-70"
                     }
                     onPress={() => toggleMarkupTool("arrow")}
                   >
                     <SymbolView
                       name="arrow.up.right"
-                      size={15}
+                      size={16}
                       tintColorClassName={
                         activeMarkupTool === "arrow" ? "accent-primary-foreground" : "accent-icon"
                       }
