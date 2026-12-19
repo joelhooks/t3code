@@ -17,6 +17,7 @@ import {
   type useScrawlDictation,
 } from "../../voice-input/useScrawlDictation";
 import { resolveVoiceComposerPresentation } from "../../voice-input/voiceInputPresentation";
+import { MarkupPenIcon } from "./DictationMarkupOverlay";
 import type { ScrawlTool } from "./ScrawlCanvas";
 
 export function scrawlClock(ms: number) {
@@ -86,11 +87,11 @@ export function ScrawlControls(props: {
   return (
     <View
       pointerEvents="box-none"
-      className="absolute items-center gap-2"
+      className="absolute items-end gap-2"
       style={{
-        left: bounds.left + 10,
-        right: bounds.right + 10,
-        ...(controlsAtTop ? { top: top + 10 } : { bottom: Math.max(bounds.bottom, bottom) + 8 }),
+        left: bounds.left + 12,
+        right: bounds.right + 12,
+        ...(controlsAtTop ? { top: top + 10 } : { bottom: Math.max(bounds.bottom, bottom) + 10 }),
       }}
     >
       {note ? (
@@ -108,45 +109,28 @@ export function ScrawlControls(props: {
           ) : null}
         </View>
       ) : null}
-      <ComposerSurface animateLayout={false} style={{ borderRadius: 30, padding: 5 }}>
+      <ComposerSurface animateLayout={false} style={{ borderRadius: 30, padding: 4 }}>
         {!active ? (
-          <View className="max-w-full flex-row items-center">
+          <View className="flex-row items-center">
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={gt`Open Markup`}
-              accessibilityHint={gt`Draw on the page without recording.`}
+              accessibilityHint={gt`Draw and dictate on this page.`}
               onPress={() => {
                 setAtTop(false);
                 props.onDraw();
               }}
-              className="min-h-[44px] shrink flex-row items-center gap-2 rounded-full px-3 active:opacity-60"
+              className="size-11 items-center justify-center rounded-full active:opacity-60"
             >
-              <SymbolView name="pencil" size={21} tintColorClassName="accent-foreground" />
-              <AppText className="shrink font-t3-medium">
-                {gt({ context: "drawing and narration tool" })`Markup`}
-              </AppText>
+              <MarkupPenIcon size={18} colorClassName="accent-icon" />
             </Pressable>
-            <View className="mx-1 h-5 w-px bg-border" />
-            <Pressable
-              accessibilityRole="button"
+            <View className="mx-0.5 h-5 w-px bg-border" />
+            <IconButton
+              minimumSize={44}
+              icon={micIcon}
               accessibilityLabel={micLabel}
-              accessibilityHint={
-                !settings && voice.isAvailable
-                  ? gt`Dictate while scrolling and drawing. Review screenshots before sending.`
-                  : undefined
-              }
               onPress={start}
-              className="min-h-[44px] shrink flex-row items-center gap-2.5 rounded-full px-3 active:opacity-60"
-            >
-              <SymbolView name={micIcon} size={21} tintColorClassName="accent-foreground" />
-              <AppText className="shrink font-t3-medium">
-                {settings
-                  ? gt`Open settings`
-                  : !voice.isAvailable
-                    ? gt`Voice settings`
-                    : gt`Tap the mic to record`}
-              </AppText>
-            </Pressable>
+            />
           </View>
         ) : (
           <View className="max-w-full flex-row flex-wrap items-center justify-center gap-1">

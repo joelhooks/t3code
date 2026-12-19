@@ -2,7 +2,7 @@ import type { VoiceInputErrorCode, VoiceInputState } from "@t3tools/client-runti
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
 import { useGT } from "gt-react-native";
-import { memo, use, useEffect, useRef, useState } from "react";
+import { memo, use, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   AccessibilityInfo,
   Linking,
@@ -135,24 +135,43 @@ export const VoiceWaveform = memo(function VoiceWaveform(props: {
 });
 
 const LEVEL_PILL_WIDTH = 160;
+const LEVEL_PILL_COMPACT_WIDTH = 116;
 const LEVEL_PILL_BAR_HEIGHT = 20;
 
 export function ComposerDictationLevelPill(props: {
   readonly audioLevels: SharedValue<ReadonlyArray<number>>;
+  readonly accessory?: ReactNode;
 }) {
+  const hasAccessory = props.accessory !== undefined && props.accessory !== null;
   return (
     <View
-      accessibilityElementsHidden
-      importantForAccessibility="no-hide-descendants"
-      pointerEvents="none"
+      accessibilityElementsHidden={!hasAccessory}
+      importantForAccessibility={hasAccessory ? "auto" : "no-hide-descendants"}
+      pointerEvents={hasAccessory ? "box-none" : "none"}
       className="items-center"
     >
       <ComposerSurface
         animateLayout={false}
-        style={{ borderRadius: 18, borderCurve: "circular", paddingHorizontal: 12 }}
+        style={{
+          borderRadius: 18,
+          borderCurve: "circular",
+          paddingLeft: 12,
+          paddingRight: hasAccessory ? 4 : 12,
+        }}
       >
-        <View className="h-9 flex-row items-center" style={{ width: LEVEL_PILL_WIDTH }}>
-          <VoiceWaveform audioLevels={props.audioLevels} height={LEVEL_PILL_BAR_HEIGHT} />
+        <View className="h-9 flex-row items-center gap-1">
+          <View
+            className="h-9 flex-row items-center"
+            style={{ width: hasAccessory ? LEVEL_PILL_COMPACT_WIDTH : LEVEL_PILL_WIDTH }}
+          >
+            <VoiceWaveform audioLevels={props.audioLevels} height={LEVEL_PILL_BAR_HEIGHT} />
+          </View>
+          {hasAccessory ? (
+            <>
+              <View className="mx-1 h-4 w-px bg-border" />
+              {props.accessory}
+            </>
+          ) : null}
         </View>
       </ComposerSurface>
     </View>

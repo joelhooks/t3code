@@ -17,6 +17,7 @@ import {
 import type { DictationMarkupMosaicJob } from "./dictationMarkupStore";
 
 const DISPLAY_FALLBACK_MS = 1_500;
+const TILE_HEADER_HEIGHT = 18;
 
 function mosaicSnapshotSize(width: number, height: number) {
   const density = PixelRatio.get();
@@ -74,6 +75,7 @@ export function DictationMarkupMosaic(props: { readonly job: DictationMarkupMosa
       ? firstScreen.width / firstScreen.height
       : 9 / 19.5;
   const layout = resolveMosaicLayout(job.tiles.length, aspectRatio);
+  const totalHeight = layout.height + layout.rows * TILE_HEADER_HEIGHT;
 
   const markTileReady = (index: number) => {
     if (displayedIds.current.has(index)) return;
@@ -94,7 +96,7 @@ export function DictationMarkupMosaic(props: { readonly job: DictationMarkupMosa
         job.reject(new Error("Mosaic view unavailable"));
         return;
       }
-      await captureMosaicView(view, layout.width, layout.height, () => cancelled).then(
+      await captureMosaicView(view, layout.width, totalHeight, () => cancelled).then(
         (result) => {
           if (result && !cancelled) job.resolve(result);
         },
@@ -119,7 +121,7 @@ export function DictationMarkupMosaic(props: { readonly job: DictationMarkupMosa
       cancelled = true;
       clearTimeout(fallback);
     };
-  }, [job, layout.height, layout.width, readyCount]);
+  }, [job, layout.width, readyCount, totalHeight]);
 
   const rows: Array<ReadonlyArray<DictationMarkupTile>> = [];
   for (let i = 0; i < job.tiles.length; i += layout.columns) {
@@ -140,7 +142,7 @@ export function DictationMarkupMosaic(props: { readonly job: DictationMarkupMosa
           styles.canvas,
           {
             width: layout.width,
-            height: layout.height,
+            height: totalHeight,
             padding: layout.padding,
             gap: layout.gap,
           },
@@ -162,59 +164,65 @@ export function DictationMarkupMosaic(props: { readonly job: DictationMarkupMosa
                     styles.tile,
                     {
                       width: layout.tileWidth,
-                      height: layout.tileHeight,
+                      height: layout.tileHeight + TILE_HEADER_HEIGHT,
                     },
                   ]}
                 >
-                  <Image
-                    source={{ uri: tile.screen.uri }}
-                    style={StyleSheet.absoluteFill}
-                    contentFit="fill"
-                    cachePolicy="none"
-                    onDisplay={() => markTileReady(tile.index)}
-                    onError={() => markTileReady(tile.index)}
-                  />
-                  <Svg
-                    width="100%"
-                    height="100%"
-                    style={StyleSheet.absoluteFill}
-                    viewBox={`0 0 ${tile.screen.width} ${tile.screen.height}`}
-                    fill="none"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  >
-                    {tile.strokes.map((stroke) => (
-                      <Path
-                        key={stroke.id}
-                        d={stroke.path}
-                        stroke={MARKUP_INK_COLOR}
-                        strokeWidth={strokeWidth}
-                      />
-                    ))}
-                  </Svg>
-                  {markBadges.map((badge) => (
-                    <View
-                      key={badge.strokeId}
-                      style={[
-                        styles.markBadge,
-                        {
-                          left: badge.x - badge.radius,
-                          top: badge.y - badge.radius,
-                          width: badge.radius * 2,
-                          height: badge.radius * 2,
-                          borderRadius: badge.radius,
-                        },
-                      ]}
-                    >
-                      <Text allowFontScaling={false} style={styles.markBadgeText}>
-                        {String(badge.number)}
-                      </Text>
-                    </View>
-                  ))}
-                  <View style={styles.badge}>
+                  <View style={styles.tileHeader}>
                     <Text allowFontScaling={false} style={styles.badgeText}>
                       {tileBadgeText(tile)}
                     </Text>
+                  </View>
+                  <View style={{ width: layout.tileWidth, height: layout.tileHeight }}>
+                    <Image
+                      source={{ uri: tile.screen.uri }}
+                      style={StyleSheet.absoluteFill}
+                      contentFit="fill"
+                      cachePolicy="none"
+                      onDisplay={() => markTileReady(tile.index)}
+                      onError={() => markTileReady(tile.index)}
+                    />
+                    <Svg
+                      width="100%"
+                      height="100%"
+                      style={StyleSheet.absoluteFill}
+                      viewBox={`0 0 ${tile.screen.width} ${tile.screen.height}`}
+                      fill="none"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      {tile.strokes.map((stroke) =>
+                        stroke.fillPath ? (
+                          <Path key={stroke.id} d={stroke.fillPath} fill={MARKUP_INK_COLOR} />
+                        ) : (
+                          <Path
+                            key={stroke.id}
+                            d={stroke.path}
+                            stroke={MARKUP_INK_COLOR}
+                            strokeWidth={strokeWidth}
+                          />
+                        ),
+                      )}
+                    </Svg>
+                    {markBadges.map((badge) => (
+                      <View
+                        key={badge.strokeId}
+                        style={[
+                          styles.markBadge,
+                          {
+                            left: badge.x - badge.radius,
+                            top: badge.y - badge.radius,
+                            width: badge.radius * 2,
+                            height: badge.radius * 2,
+                            borderRadius: badge.radius,
+                          },
+                        ]}
+                      >
+                        <Text allowFontScaling={false} style={styles.markBadgeText}>
+                          {String(badge.number)}
+                        </Text>
+                      </View>
+                    ))}
                   </View>
                 </View>
               );
@@ -247,19 +255,16 @@ const styles = StyleSheet.create({
     borderColor: "rgba(255, 255, 255, 0.16)",
     backgroundColor: "#0B0C10",
   },
-  badge: {
-    position: "absolute",
-    top: 6,
-    left: 6,
-    borderRadius: 6,
-    backgroundColor: "rgba(12, 13, 18, 0.86)",
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderWidth: 1,
-    borderColor: "rgba(255, 255, 255, 0.16)",
+  tileHeader: {
+    height: TILE_HEADER_HEIGHT,
+    justifyContent: "center",
+    paddingHorizontal: 7,
+    backgroundColor: "#16181E",
+    borderBottomWidth: 1,
+    borderBottomColor: "rgba(255, 255, 255, 0.08)",
   },
   badgeText: {
-    color: "#FFFFFF",
+    color: "#E4E4E7",
     fontSize: 10,
     fontWeight: "700",
     fontVariant: ["tabular-nums"],

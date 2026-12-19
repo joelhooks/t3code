@@ -59,6 +59,7 @@ export interface DictationMarkupStroke {
   readonly t1Ms: number;
   readonly tool: MarkupInkTool;
   readonly path: string;
+  readonly fillPath?: string | undefined;
   readonly viewportWidth: number;
   readonly viewportHeight: number;
   readonly normalizedBounds: NormalizedScreenBounds;

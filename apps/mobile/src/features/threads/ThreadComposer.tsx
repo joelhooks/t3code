@@ -106,10 +106,10 @@ import {
 import { fileRoutePathSegments } from "../files/filePath";
 import { draftHasMarkupAttachment, isMarkupAttachment } from "../files/scrawl/dictationMarkup";
 import { MarkupPenIcon } from "../files/scrawl/DictationMarkupOverlay";
+import type { MarkupInkTool } from "../files/scrawl/dictationMarkup";
 import {
   dictationMarkupStore,
   useDictationMarkupState,
-  type DictationMarkupAnchor,
 } from "../files/scrawl/dictationMarkupStore";
 import { finalizeDictationMarkup } from "../files/scrawl/finalizeDictationMarkup";
 import { ComposerActionButton, ComposerInlineControl } from "../../components/ComposerToolbar";
@@ -611,36 +611,35 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     voiceInput.rawAudio,
   );
   const isRecordingDictation = voiceInput.state.phase === "recording";
-  const showDictationMarkupButton =
+  const showDictationMarkupControls =
     supportsDictationMarkup &&
     isRecordingDictation &&
     !voiceInput.rawAudio &&
-    dictationMarkup.canCapture &&
-    !dictationMarkup.overlayOpen;
-  const markupAnchorRef = useRef<ViewInstance>(null);
-  const openDictationMarkup = () => {
-    const launch = (anchor: DictationMarkupAnchor | null) => {
+    dictationMarkup.canCapture;
+  const activeMarkupTool =
+    showDictationMarkupControls && dictationMarkup.ownerKey === composerDraftKey
+      ? dictationMarkup.activeTool
+      : null;
+  const dictationPillRef = useRef<ViewInstance>(null);
+  const toggleDictationMarkupTool = (tool: MarkupInkTool) => {
+    const apply = (canvasBottom: number) => {
       if (dictationMarkup.ownerKey !== composerDraftKey) {
         dictationMarkupStore.beginSession(composerDraftKey);
       }
-      dictationMarkupStore.openOverlay(composerDraftKey, anchor);
+      dictationMarkupStore.toggleTool(composerDraftKey, tool, canvasBottom);
     };
-    const node = markupAnchorRef.current;
+    const node = dictationPillRef.current;
     if (!node) {
-      launch(null);
+      apply(0);
       return;
     }
-    node.measureInWindow((x, y, width, height) => {
-      if (width <= 0 || height <= 0) {
-        launch(null);
+    node.measureInWindow((_x, y, _width, height) => {
+      if (height <= 0) {
+        apply(0);
         return;
       }
       const win = Dimensions.get("window");
-      launch({
-        right: Math.max(0, win.width - (x + width)),
-        bottom: Math.max(0, win.height - (y + height)),
-        height,
-      });
+      apply(Math.max(0, win.height - y + 6));
     });
   };
   const showDictationLevel =
@@ -1026,7 +1025,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       >
         {props.draftControls}
         {showsCommandMenu || showDictationLevel ? (
-          <ComposerPopoverAnchor passthrough={!showsCommandMenu && !showDictationMarkupButton}>
+          <ComposerPopoverAnchor passthrough={!showsCommandMenu && !showDictationMarkupControls}>
             <Animated.View
               pointerEvents="box-none"
               className="gap-2"
@@ -1064,41 +1063,60 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                 />
               ) : null}
               {showDictationLevel ? (
-                <View
-                  pointerEvents="box-none"
-                  className="relative flex-row items-center justify-center"
-                >
-                  <ComposerDictationLevelPill audioLevels={voiceInput.audioLevels} />
-                  {showDictationMarkupButton ? (
-                    <View
-                      ref={markupAnchorRef}
-                      collapsable={false}
-                      pointerEvents="box-none"
-                      className="absolute right-0 items-center justify-center"
-                    >
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={gt`Mark up screen`}
-                        className="items-center justify-center active:opacity-70"
-                        onPress={openDictationMarkup}
-                      >
-                        <ComposerSurface
-                          animateLayout={false}
-                          style={{
-                            width: 52,
-                            height: 52,
-                            borderRadius: 26,
-                            borderCurve: "circular",
-                            padding: 4,
-                            alignItems: "center",
-                            justifyContent: "center",
-                          }}
-                        >
-                          <MarkupPenIcon size={22} colorClassName="text-foreground" />
-                        </ComposerSurface>
-                      </Pressable>
-                    </View>
-                  ) : null}
+                <View ref={dictationPillRef} collapsable={false} pointerEvents="box-none">
+                  <ComposerDictationLevelPill
+                    audioLevels={voiceInput.audioLevels}
+                    accessory={
+                      showDictationMarkupControls ? (
+                        <View className="flex-row items-center gap-0.5">
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={gt`Draw freehand`}
+                            accessibilityState={{ selected: activeMarkupTool === "pen" }}
+                            hitSlop={6}
+                            className={
+                              activeMarkupTool === "pen"
+                                ? "size-[30px] items-center justify-center rounded-full bg-primary active:opacity-70"
+                                : "size-[30px] items-center justify-center rounded-full active:opacity-70"
+                            }
+                            onPress={() => toggleDictationMarkupTool("pen")}
+                          >
+                            <MarkupPenIcon
+                              size={16}
+                              colorClassName={
+                                activeMarkupTool === "pen"
+                                  ? "accent-primary-foreground"
+                                  : "accent-icon"
+                              }
+                            />
+                          </Pressable>
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={gt`Draw an arrow`}
+                            accessibilityState={{ selected: activeMarkupTool === "arrow" }}
+                            hitSlop={6}
+                            className={
+                              activeMarkupTool === "arrow"
+                                ? "size-[30px] items-center justify-center rounded-full bg-primary active:opacity-70"
+                                : "size-[30px] items-center justify-center rounded-full active:opacity-70"
+                            }
+                            onPress={() => toggleDictationMarkupTool("arrow")}
+                          >
+                            <SymbolView
+                              name="arrow.up.right"
+                              size={16}
+                              tintColorClassName={
+                                activeMarkupTool === "arrow"
+                                  ? "accent-primary-foreground"
+                                  : "accent-icon"
+                              }
+                              type="monochrome"
+                            />
+                          </Pressable>
+                        </View>
+                      ) : undefined
+                    }
+                  />
                 </View>
               ) : null}
             </Animated.View>

@@ -1,15 +1,12 @@
-import { useGT } from "gt-react-native";
 import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   BackHandler,
-  Pressable,
   StyleSheet,
   useWindowDimensions,
   View,
   type GestureResponderEvent,
 } from "react-native";
 import Animated, {
-  FadeIn,
   ReduceMotion,
   runOnJS,
   useAnimatedStyle,
@@ -20,8 +17,6 @@ import Animated, {
 import Svg, { Path } from "react-native-svg";
 import { withUniwind } from "uniwind";
 
-import { ComposerSurface } from "../../../components/ComposerSurface";
-import { IconButton } from "../../../components/ui/IconButton";
 import { useStableCallback } from "../../../lib/useStableCallback";
 import { uuidv4 } from "../../../lib/uuid";
 import { useGlobalVoiceInput } from "../../voice-input/VoiceInputProvider";
@@ -37,37 +32,20 @@ import {
   type DictationMarkupStroke,
   type MarkupInkTool,
 } from "./dictationMarkup";
-import {
-  dictationMarkupStore,
-  useDictationMarkupState,
-  type DictationMarkupAnchor,
-} from "./dictationMarkupStore";
+import { dictationMarkupStore, useDictationMarkupState } from "./dictationMarkupStore";
 import { beginMark, MAX_MARKS, moveMark, pagePoint, type InkMark } from "./scrawlInk";
-import { useScrawlScreenInsets } from "./useScrawlScreenInsets";
 
-const PILL_ENTERING = FadeIn.duration(120).reduceMotion(ReduceMotion.System);
 const ThemedPath = withUniwind(Path);
 
 export function MarkupPenIcon(props: { readonly size?: number; readonly colorClassName?: string }) {
-  const size = props.size ?? 22;
-  const colorClassName = props.colorClassName ?? "text-foreground";
+  const size = props.size ?? 16;
+  const colorClassName = props.colorClassName ?? "accent-icon";
   return (
     <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
       <ThemedPath
-        d="M16.862 3.487a2.1 2.1 0 0 1 2.97 2.97L8.95 17.34a2 2 0 0 1-.89.51l-3.76 1.05 1.05-3.76a2 2 0 0 1 .51-.89L16.862 3.487Z"
+        d="M16.95 2.64a2.75 2.75 0 0 1 3.89 0l.52.52a2.75 2.75 0 0 1 0 3.89l-1.56 1.56-4.41-4.41 1.56-1.56ZM14.12 5.47l4.41 4.41-9.59 9.59a2.5 2.5 0 0 1-1.15.65l-4.53 1.13a.85.85 0 0 1-1.03-1.03l1.13-4.53a2.5 2.5 0 0 1 .65-1.15l9.59-9.59Z"
         colorClassName={colorClassName}
-        stroke="currentColor"
-        strokeWidth={2.2}
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      <ThemedPath
-        d="M14.2 6.15 17.85 9.8"
-        colorClassName={colorClassName}
-        stroke="currentColor"
-        strokeWidth={2.2}
-        strokeLinecap="round"
-        strokeLinejoin="round"
+        fill="currentColor"
       />
     </Svg>
   );
@@ -111,23 +89,25 @@ const FadingInkStroke = memo(function FadingInkStroke(props: {
         strokeLinecap="round"
         strokeLinejoin="round"
       >
-        <Path d={stroke.path} stroke={MARKUP_INK_COLOR} strokeWidth={3.5} />
+        {stroke.fillPath ? (
+          <Path d={stroke.fillPath} fill={MARKUP_INK_COLOR} />
+        ) : (
+          <Path d={stroke.path} stroke={MARKUP_INK_COLOR} strokeWidth={3.5} />
+        )}
       </Svg>
     </Animated.View>
   );
 });
 
 export function DictationMarkupOverlay(props: {
-  readonly anchor: DictationMarkupAnchor | null;
+  readonly tool: MarkupInkTool;
+  readonly canvasBottom: number;
   readonly capture: () => Promise<ScrawlCapture>;
   readonly onClose: () => void;
 }) {
-  const gt = useGT();
   const voice = useGlobalVoiceInput();
   const markup = useDictationMarkupState();
-  const bounds = useScrawlScreenInsets(true);
   const windowSize = useWindowDimensions();
-  const [tool, setTool] = useState<MarkupInkTool>("pen");
   const [viewportSize, setViewportSize] = useState<{
     readonly width: number;
     readonly height: number;
@@ -174,7 +154,7 @@ export function DictationMarkupOverlay(props: {
     };
   }, [captureScreen, voice.session]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Android hardware back closes Markup mode while keeping dictation running
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Android hardware back turns off drawing while keeping dictation running
   useLayoutEffect(() => {
     const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
       closeOverlay();
@@ -189,14 +169,20 @@ export function DictationMarkupOverlay(props: {
 
   const viewportWidth = viewportSize.width || windowSize.width || 1;
   const viewportHeight = viewportSize.height || windowSize.height || 1;
-  const pillRight = props.anchor ? props.anchor.right : bounds.right + 12;
-  const pillBottom = props.anchor ? props.anchor.bottom : bounds.bottom + 8;
 
   const pointFromEvent = (event: GestureResponderEvent) =>
     pagePoint(
       { x: 0, y: 0, width: viewportWidth, height: viewportHeight, zoom: 1 },
       { x: event.nativeEvent.locationX, y: event.nativeEvent.locationY },
     );
+
+  const sampleMetaFromEvent = (event: GestureResponderEvent) => {
+    const rawForce = (event.nativeEvent as { readonly force?: number }).force;
+    return {
+      t: event.nativeEvent.timestamp || performance.now(),
+      force: typeof rawForce === "number" && rawForce > 0 ? rawForce : undefined,
+    };
+  };
 
   const cancelActiveStroke = () => {
     activeMarkRef.current = null;
@@ -208,7 +194,13 @@ export function DictationMarkupOverlay(props: {
     if (markup.strokes.length >= MAX_MARKS) return;
     strokeCounter.current += 1;
     activeStartMsRef.current = voice.session.elapsedMs;
-    const next = beginMark(strokeCounter.current, tool, pointFromEvent(event), 1);
+    const next = beginMark(
+      strokeCounter.current,
+      props.tool,
+      pointFromEvent(event),
+      1,
+      sampleMetaFromEvent(event),
+    );
     activeMarkRef.current = next;
     setActiveMark(next);
   };
@@ -220,7 +212,7 @@ export function DictationMarkupOverlay(props: {
       cancelActiveStroke();
       return;
     }
-    const next = moveMark(current, pointFromEvent(event));
+    const next = moveMark(current, pointFromEvent(event), sampleMetaFromEvent(event));
     if (next === current) return;
     activeMarkRef.current = next;
     setActiveMark(next);
@@ -229,7 +221,7 @@ export function DictationMarkupOverlay(props: {
   const handleRelease = (event: GestureResponderEvent) => {
     const current = activeMarkRef.current;
     if (!current) return;
-    const finished = moveMark(current, pointFromEvent(event));
+    const finished = moveMark(current, pointFromEvent(event), sampleMetaFromEvent(event));
     activeMarkRef.current = null;
     setActiveMark(null);
     if (finished.tool === "arrow" && finished.samples === 1) return;
@@ -247,6 +239,7 @@ export function DictationMarkupOverlay(props: {
         t1Ms,
         tool: finished.tool,
         path: finished.path,
+        ...(finished.fillPath ? { fillPath: finished.fillPath } : {}),
         viewportWidth: viewport.width,
         viewportHeight: viewport.height,
         normalizedBounds,
@@ -268,6 +261,7 @@ export function DictationMarkupOverlay(props: {
       t1Ms,
       tool: finished.tool,
       path: finished.path,
+      ...(finished.fillPath ? { fillPath: finished.fillPath } : {}),
       viewportWidth: fullWidth,
       viewportHeight: fullHeight,
       normalizedBounds: normalizeScreenBounds(finished.bounds, {
@@ -299,7 +293,7 @@ export function DictationMarkupOverlay(props: {
         }
       }}
     >
-      {/* Ink stays rendered over the full viewport so coordinates match the full screen snapshot. */}
+      {/* Ink renders over the full viewport so coordinates match the full screen snapshot. */}
       <View pointerEvents="none" className="absolute inset-0">
         {fadingStrokes.map((stroke) => (
           <FadingInkStroke key={stroke.id} stroke={stroke} onFadeComplete={handleFadeComplete} />
@@ -315,15 +309,19 @@ export function DictationMarkupOverlay(props: {
             strokeLinecap="round"
             strokeLinejoin="round"
           >
-            <Path d={activeMark.path} stroke={MARKUP_INK_COLOR} strokeWidth={3.5} />
+            {activeMark.fillPath ? (
+              <Path d={activeMark.fillPath} fill={MARKUP_INK_COLOR} />
+            ) : (
+              <Path d={activeMark.path} stroke={MARKUP_INK_COLOR} strokeWidth={3.5} />
+            )}
           </Svg>
         ) : null}
       </View>
 
-      {/* Transparent drawing surface stops at the composer top so Stop/Send stay live below. */}
+      {/* Transparent drawing surface stops above the dictation pill so toggles and composer stay live. */}
       <View
         className="absolute inset-x-0 top-0"
-        style={{ bottom: props.anchor ? props.anchor.bottom : 0 }}
+        style={{ bottom: props.canvasBottom }}
         onStartShouldSetResponder={() => true}
         onResponderGrant={handleGrant}
         onResponderStart={(event) => {
@@ -333,57 +331,6 @@ export function DictationMarkupOverlay(props: {
         onResponderRelease={handleRelease}
         onResponderTerminate={cancelActiveStroke}
       />
-
-      {/* Pop-out pill anchored directly over the circular pencil button. */}
-      <Animated.View
-        entering={PILL_ENTERING}
-        pointerEvents="box-none"
-        className="absolute"
-        style={{ right: pillRight, bottom: pillBottom }}
-      >
-        <ComposerSurface
-          animateLayout={false}
-          style={{
-            borderRadius: 26,
-            borderCurve: "circular",
-            paddingHorizontal: 6,
-            paddingVertical: 4,
-          }}
-        >
-          <View className="flex-row items-center gap-1">
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={gt`Draw freehand`}
-              accessibilityState={{ selected: tool === "pen" }}
-              className={
-                tool === "pen"
-                  ? "size-[44px] items-center justify-center rounded-full bg-primary active:opacity-70"
-                  : "size-[44px] items-center justify-center rounded-full active:opacity-70"
-              }
-              onPress={() => setTool("pen")}
-            >
-              <MarkupPenIcon
-                size={21}
-                colorClassName={tool === "pen" ? "text-primary-foreground" : "text-foreground"}
-              />
-            </Pressable>
-            <IconButton
-              minimumSize={44}
-              icon="arrow.up.right"
-              accessibilityLabel={gt`Draw an arrow`}
-              selected={tool === "arrow"}
-              variant={tool === "arrow" ? "primary" : "standard"}
-              onPress={() => setTool("arrow")}
-            />
-            <IconButton
-              minimumSize={44}
-              icon="xmark"
-              accessibilityLabel={gt`Close markup`}
-              onPress={closeOverlay}
-            />
-          </View>
-        </ComposerSurface>
-      </Animated.View>
     </View>
   );
 }
