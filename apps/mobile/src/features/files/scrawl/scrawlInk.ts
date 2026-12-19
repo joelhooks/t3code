@@ -34,9 +34,9 @@ export type InkMark = {
 
 export const MAX_MARKS = 128;
 const MAX_SAMPLES = 2048;
-const PEN_MIN_WIDTH = 2.1;
-const PEN_BASE_WIDTH = 3.5;
-const PEN_MAX_WIDTH = 5.4;
+const PEN_MIN_WIDTH = 4.2;
+const PEN_BASE_WIDTH = 5.6;
+const PEN_MAX_WIDTH = 7.8;
 
 const coords = (p: Point) => `${p.x.toFixed(2)} ${p.y.toFixed(2)}`;
 

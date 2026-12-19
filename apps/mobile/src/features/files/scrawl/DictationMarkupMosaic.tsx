@@ -171,7 +171,7 @@ export function DictationMarkupMosaic(props: { readonly job: DictationMarkupMosa
         {rows.map((row) => (
           <View key={row[0]?.index ?? 0} style={[styles.row, { gap: layout.gap }]}>
             {row.map((tile) => {
-              const strokeWidth = Math.max(4, tile.screen.width * 0.011);
+              const strokeWidth = Math.max(5.5, tile.screen.width * 0.014);
               const contentBox = fitTileContentBox(
                 tile.screen.width,
                 tile.screen.height,
