@@ -81,6 +81,21 @@ export function VoiceScope({
 
     syncImmediate();
 
+    if (phase === "preparing" && !reduced) {
+      let lastTime = Date.now();
+      const breathe = () => {
+        const now = Date.now();
+        const dt = Math.min(50, Math.max(0, now - lastTime));
+        lastTime = now;
+        const nextPhase = animRef.current.toPhase + dt * 0.0024;
+        animRef.current.fromPhase = nextPhase;
+        animRef.current.toPhase = nextPhase;
+        setFrame({ history: animRef.current.toHistory, phase: nextPhase });
+        animRef.current.rafId = requestAnimationFrame(breathe);
+      };
+      animRef.current.rafId = requestAnimationFrame(breathe);
+    }
+
     const unsubscribe = audioLevels.subscribe(() => {
       const next = audioLevels.getSnapshot();
       if (reduced || phase !== "recording") {
@@ -204,14 +219,15 @@ export function VoiceClock({
       ? "#FF665B"
       : "#D43B31"
     : colors["--color-foreground-muted"];
-  if (phase === "preparing") return null;
+  const preparing = phase === "preparing";
   return (
     <View
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
       className="flex-row items-center gap-1"
+      style={preparing ? { opacity: 0.42 } : undefined}
     >
-      {phase === "recording" ? (
+      {phase === "recording" || preparing ? (
         <View className="size-[5px] rounded-full" style={{ backgroundColor: dot }} />
       ) : null}
       <AppText

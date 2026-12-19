@@ -116,7 +116,7 @@ export function projectVoiceRibbon(
 
   const live = len > 0 ? bounded(history[len - 1] ?? 0, 0, 1) : 0;
   const recentPeak = Math.max(live, sampleAt(len - 2), sampleAt(len - 3));
-  const activePhase = reducedMotion || preparing ? 0 : phase;
+  const activePhase = reducedMotion ? 0 : phase;
   const primary: VoiceRibbonPoint[] = [];
   const secondary: VoiceRibbonPoint[] = [];
 
@@ -133,7 +133,9 @@ export function projectVoiceRibbon(
     const sEnergy = Math.pow(secondaryLocal * 0.7 + recentPeak * 0.3, 1.05);
 
     const primaryScale = preparing
-      ? 0
+      ? reducedMotion
+        ? 0.16
+        : 0.24
       : processing
         ? 0.32
         : reducedMotion
@@ -143,7 +145,9 @@ export function projectVoiceRibbon(
             : pEnergy;
 
     const secondaryScale = preparing
-      ? 0
+      ? reducedMotion
+        ? 0
+        : 0.2
       : processing
         ? 0.28
         : reducedMotion
@@ -161,12 +165,18 @@ export function projectVoiceRibbon(
     secondary.push({ x, y: ySecondary });
   }
 
-  const visibleEnergy = preparing ? 0 : processing ? 0.62 : recentPeak;
+  const visibleEnergy = preparing ? 0.3 : processing ? 0.62 : recentPeak;
   return {
     primary,
     secondary,
-    primaryOpacity: 0.28 + 0.68 * visibleEnergy,
-    secondaryOpacity: preparing ? 0 : visibleEnergy < 0.03 ? 0 : 0.22 + 0.56 * visibleEnergy,
+    primaryOpacity: preparing ? 0.52 : 0.28 + 0.68 * visibleEnergy,
+    secondaryOpacity: preparing
+      ? reducedMotion
+        ? 0
+        : 0.36
+      : visibleEnergy < 0.03
+        ? 0
+        : 0.22 + 0.56 * visibleEnergy,
   };
 }
 
