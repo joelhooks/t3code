@@ -9,7 +9,12 @@ import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
-import { awaitCliNotarization, signMacArchiveContents } from "./build-cli-archive.ts";
+import {
+  awaitCliNotarization,
+  signMacArchiveContents,
+  verifyCliReleaseMetadata,
+} from "./build-cli-archive.ts";
+import { cliReleaseMetadataAsset } from "./lib/release-build-metadata.ts";
 
 const signedEnv = {
   T3CODE_CLI_MAC_SIGN_IDENTITY: "Developer ID Application: Test (TEAM)",
@@ -76,7 +81,36 @@ const makeContent = Effect.fn("test.makeContent")(function* () {
 const notarySubcommands = (calls: ReadonlyArray<ReadonlyArray<string>>) =>
   calls.filter((argv) => argv[1] === "notarytool").map((argv) => argv.slice(2));
 
-it.layer(NodeServices.layer)("build-cli-archive notarization", (it) => {
+it.layer(NodeServices.layer)("build-cli-archive", (it) => {
+  it.effect("requires the staged executable to contain the archive's exact release metadata", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { executablePath } = yield* makeContent();
+      const metadata = {
+        version: "0.1.17-ratcode.1",
+        upstreamBaseSha: "abcdef0",
+        databaseMigration: 70,
+      };
+      const missing = yield* Effect.flip(verifyCliReleaseMetadata(executablePath, metadata));
+      assert.include(missing.message, "Rebuild");
+      yield* fs.writeFileString(
+        executablePath,
+        `binary\0${cliReleaseMetadataAsset(metadata)}\0more`,
+      );
+      yield* verifyCliReleaseMetadata(executablePath, metadata);
+      for (const change of [
+        { version: "0.1.17" },
+        { upstreamBaseSha: "abcdef1" },
+        { databaseMigration: 71 },
+      ]) {
+        const mismatch = yield* Effect.flip(
+          verifyCliReleaseMetadata(executablePath, { ...metadata, ...change }),
+        );
+        assert.equal(mismatch._tag, "CliArchiveMetadataMismatchError");
+      }
+    }).pipe(Effect.scoped),
+  );
+
   it.effect("records a deferred submission without waiting, then gates on Accepted", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

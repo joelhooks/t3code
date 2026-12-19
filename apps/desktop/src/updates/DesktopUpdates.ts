@@ -521,7 +521,10 @@ export const make = Effect.gen(function* () {
       Effect.orElseSucceed(() => false),
     ));
 
+  const buildChannel = desktopUpdateChannelOf(environment.appVersion);
+  const forkDisabledReason = "Ratcode builds do not use upstream desktop updates.";
   const resolveDisabledReason = Effect.sync(() => {
+    if (buildChannel === null) return Option.some(forkDisabledReason);
     return Option.fromNullishOr(
       getAutoUpdateDisabledReason({
         policy,
@@ -550,13 +553,12 @@ export const make = Effect.gen(function* () {
   const offerable = (version: string, state: DesktopUpdateState) =>
     Ref.get(releaseFloorRef).pipe(
       Effect.map((floor) => {
-        if (desktopUpdateChannelOf(version) !== state.channel) return false;
+        if (buildChannel === null || desktopUpdateChannelOf(version) !== state.channel)
+          return false;
         if (Option.isSome(floor) && compareSemverVersions(version, floor.value) < 0) return false;
         // Manual checks follow the saved track without a reinstall or a downgrade.
         if (manualInstall) return compareSemverVersions(version, environment.appVersion) > 0;
-        return (
-          Option.isSome(floor) || desktopUpdateChannelOf(environment.appVersion) === state.channel
-        );
+        return Option.isSome(floor) || buildChannel === state.channel;
       }),
     );
 
@@ -564,8 +566,12 @@ export const make = Effect.gen(function* () {
   // A track the policy blocks is never named as the one to switch to.
   const noOfferState = (state: DesktopUpdateState, checkedAt: string) =>
     Effect.map(Ref.get(releaseFloorRef), (floor) => {
-      const buildChannel = desktopUpdateChannelOf(environment.appVersion);
-      if (manualInstall || Option.isSome(floor) || buildChannel === state.channel) {
+      if (
+        buildChannel === null ||
+        manualInstall ||
+        Option.isSome(floor) ||
+        buildChannel === state.channel
+      ) {
         return reduceDesktopUpdateStateOnNoUpdate(state, checkedAt);
       }
       const blocked = channelBlockedReason(buildChannel);
@@ -809,9 +815,7 @@ export const make = Effect.gen(function* () {
       if (source === "explicit") {
         // electron-updater downloads what its last check found, which can be hours old.
         yield* logUpdaterInfo("checking for updates", { reason: "download" });
-        const checked = yield* runUpdaterCheck(
-          offered.channel !== desktopUpdateChannelOf(environment.appVersion),
-        ).pipe(
+        const checked = yield* runUpdaterCheck(offered.channel !== buildChannel).pipe(
           Effect.as(true),
           // A failed check keeps electron-updater's earlier result, so the known offer still downloads.
           Effect.catchTags({
@@ -1514,6 +1518,12 @@ export const make = Effect.gen(function* () {
       Effect.flatMap((state) => resolveStateDisabledReason(state.channel)),
     ),
     configure: Effect.gen(function* () {
+      if (buildChannel === null) {
+        const { updateChannel } = yield* desktopSettings.get;
+        yield* Ref.set(desktopState.canInstallUpdates, false);
+        yield* setState(yield* baseUpdateState(updateChannel, Option.some(forkDisabledReason)));
+        return;
+      }
       const context = yield* Effect.context<never>();
       // Runs synchronously up to the first await, so a check's outcome is applied before the
       // check's promise resolves and wakes the actions waiting on it.
@@ -1632,10 +1642,13 @@ export const make = Effect.gen(function* () {
       options?: { readonly minimumVersion?: string | undefined },
     ) {
       yield* Effect.annotateCurrentSpan({ channel: nextChannel });
-      if (Option.isSome(channelBlockedReason(nextChannel))) {
+      if (buildChannel === null || Option.isSome(channelBlockedReason(nextChannel))) {
         return yield* new DesktopUpdateChannelManagedError({
           channel: nextChannel,
-          policyMessage: policy.message ?? "Your administrator manages T3 Code updates.",
+          policyMessage:
+            buildChannel === null
+              ? forkDisabledReason
+              : (policy.message ?? "Your administrator manages T3 Code updates."),
         });
       }
       // A background check holds the updater only briefly, so wait it out instead of refusing.
@@ -1664,7 +1677,7 @@ export const make = Effect.gen(function* () {
         // So does a retained offer below the new floor, which must not install.
         if (
           nextChannel === state.channel &&
-          nextChannel === desktopUpdateChannelOf(environment.appVersion) &&
+          nextChannel === buildChannel &&
           (retained === null || (yield* offerable(retained, state)))
         ) {
           return state;
@@ -1686,11 +1699,7 @@ export const make = Effect.gen(function* () {
 
         yield* applyAutoUpdaterChannel(nextChannel);
         // Only leaving the running build's track can need an older release.
-        yield* checkForUpdates(
-          "channel-change",
-          "held",
-          nextChannel !== desktopUpdateChannelOf(environment.appVersion),
-        );
+        yield* checkForUpdates("channel-change", "held", nextChannel !== buildChannel);
         return yield* Ref.get(updateStateRef);
       }).pipe(Effect.ensuring(finishUpdateAction("channel")));
     }),

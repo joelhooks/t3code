@@ -34,6 +34,7 @@ import {
   validateLinuxPackagedPayload,
   validateMacPackagedPayload,
   validateWindowsPackagedPayload,
+  verifyDesktopServerReleaseMetadata,
   verifyPackagedBundleIsSelfContained,
   WindowsPackagedPayloadValidationError,
   stageCursorSdkPlatformPackages,
@@ -50,6 +51,7 @@ import {
   ReleasePackageManifestError,
   releasePackageFiles,
 } from "./update-release-package-versions.ts";
+import { cliReleaseMetadataAsset } from "./lib/release-build-metadata.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 
@@ -249,7 +251,10 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
           "scripts": { "build:desktop": "node build.cjs" }
         }`;
         yield* fs.writeFileString(path.join(root, "package.json"), packageJson);
-        const version = "0.0.43-nightly.20260920.2018";
+        yield* fs.makeDirectory(path.join(root, "apps/server/src/persistence/Migrations"), {
+          recursive: true,
+        });
+        const version = "0.1.17-ratcode.1";
         const matchingPath = "packages/contracts/package.json";
         const originals = releasePackageFiles.map((relativePath, index) => ({
           relativePath,
@@ -271,6 +276,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
           path.join(root, "build.cjs"),
           `require("node:fs").writeFileSync("version.txt", [
             process.env.APP_VERSION,
+            process.env.T3CODE_UPSTREAM_BASE_SHA,
             require("./apps/web/package.json").version,
             require("./apps/server/package.json").version,
             require("./apps/desktop/package.json").version
@@ -279,10 +285,10 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
           manifest.description = "edited during compilation";
           require("node:fs").writeFileSync("${matchingPath}", JSON.stringify(manifest) + "\\n");`,
         );
-        yield* buildDesktopBundles(root, version, false);
+        yield* buildDesktopBundles(root, version, false, "ABCDEF0");
         assert.equal(
           yield* fs.readFileString(path.join(root, "version.txt")),
-          [version, version, version, version].join("\n"),
+          [version, "abcdef0", version, version, version].join("\n"),
         );
         for (const { relativePath, contents } of afterBuild) {
           assert.equal(yield* fs.readFileString(path.join(root, relativePath)), contents);
@@ -346,6 +352,16 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         undefined,
       );
 
+      const fork = yield* createBuildConfig(
+        "mac",
+        "dmg",
+        "0.1.17-ratcode.1",
+        false,
+        true,
+        undefined,
+        undefined,
+      );
+      assert.isNull(fork.publish);
       assert.isNull(preview.publish);
       assert.isNull(previewChannel.publish);
       assert.deepStrictEqual(release.publish, [
@@ -1163,6 +1179,40 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
           "libonnxruntime.1.dylib",
           "onnxruntime_binding.node",
         ]);
+      }),
+    ),
+  );
+
+  it.effect("verifies prebuilt server release metadata before packaging desktop artifacts", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const serverDist = yield* fs.makeTempDirectoryScoped({ prefix: "t3-desktop-meta-" });
+        const metadata = {
+          version: "0.1.17-ratcode.1",
+          upstreamBaseSha: "1234567890abcdef1234567890abcdef12345678",
+          databaseMigration: 163,
+        };
+
+        const missing = yield* Effect.flip(
+          verifyDesktopServerReleaseMetadata(serverDist, metadata),
+        );
+        assert.equal(missing._tag, "DesktopServerMetadataMismatchError");
+
+        yield* fs.writeFileString(
+          path.join(serverDist, "release-metadata.mjs"),
+          cliReleaseMetadataAsset(metadata),
+        );
+        yield* verifyDesktopServerReleaseMetadata(serverDist, metadata);
+
+        const mismatch = yield* Effect.flip(
+          verifyDesktopServerReleaseMetadata(serverDist, {
+            ...metadata,
+            upstreamBaseSha: "fedcba0987654321fedcba0987654321fedcba09",
+          }),
+        );
+        assert.equal(mismatch._tag, "DesktopServerMetadataMismatchError");
       }),
     ),
   );

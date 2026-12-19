@@ -3,6 +3,11 @@ import "vite-plus/test/config";
 import * as NodePath from "node:path";
 import { defineConfig, mergeConfig } from "vite-plus";
 
+import { isRatcodeReleaseVersion } from "@t3tools/shared/cliRelease";
+import {
+  cliReleaseMetadataAsset,
+  resolveReleaseBuildMetadata,
+} from "../../scripts/lib/release-build-metadata.ts";
 import baseConfig from "../../vite.config.ts";
 import { loadRepoEnv } from "../../scripts/lib/public-config.ts";
 import { resolveTaggedSourceVersion } from "../../scripts/lib/tagged-source-version.ts";
@@ -20,15 +25,25 @@ import {
 export { shouldBundleCliDependency };
 
 const repoEnv = loadRepoEnv();
+const repoRoot = NodePath.join(import.meta.dirname, "../..");
 const serverManifestPath = NodePath.join(import.meta.dirname, "package.json");
 // The desktop packager passes APP_VERSION; it can equal the manifest at a commit tagged otherwise.
 const buildVersion =
-  process.env.APP_VERSION?.trim() ||
-  resolveTaggedSourceVersion(NodePath.join(import.meta.dirname, "../.."), packageJson.version);
-const cliBuildChannel = /^[^-+]+-(?:nightly|preview)\./.test(buildVersion) ? "nightly" : "latest";
-// Official release workflows set the telemetry channel; local builds and forks use "dev".
-const TELEMETRY_CHANNELS = ["stable", "nightly", "preview", "dev"];
-const telemetryChannel = process.env.T3CODE_TELEMETRY_CHANNEL?.trim() || "dev";
+  process.env.APP_VERSION?.trim() || resolveTaggedSourceVersion(repoRoot, packageJson.version);
+const ratcode = isRatcodeReleaseVersion(buildVersion);
+const releaseMetadata = resolveReleaseBuildMetadata(repoRoot, { version: buildVersion });
+const { upstreamBaseSha, databaseMigration } = releaseMetadata;
+// Sign-in branding supports only upstream channels. An unset channel uses the dev brand.
+const cliBuildChannel = ratcode
+  ? undefined
+  : /^[^-+]+-(?:nightly|preview)\./.test(buildVersion)
+    ? "nightly"
+    : "latest";
+// Official release workflows set the telemetry channel.
+const TELEMETRY_CHANNELS = ["stable", "nightly", "preview", "ratcode", "dev"];
+const telemetryChannel = ratcode
+  ? "ratcode"
+  : process.env.T3CODE_TELEMETRY_CHANNEL?.trim() || "dev";
 if (!TELEMETRY_CHANNELS.includes(telemetryChannel)) {
   throw new Error(
     `T3CODE_TELEMETRY_CHANNEL must be one of ${TELEMETRY_CHANNELS.join(", ")}, got "${telemetryChannel}".`,
@@ -93,10 +108,22 @@ export default mergeConfig(
         {
           // Every server module reads its version from this manifest import.
           name: "t3code:build-version",
+          generateBundle() {
+            if (packBootstrap) return;
+            this.emitFile({
+              type: "asset",
+              fileName: "release-metadata.mjs",
+              source: cliReleaseMetadataAsset(releaseMetadata),
+            });
+          },
           load(id) {
             if (NodePath.resolve(id) !== serverManifestPath) return;
             return {
-              code: JSON.stringify({ ...packageJson, version: buildVersion }),
+              code: JSON.stringify({
+                ...packageJson,
+                version: buildVersion,
+                t3code: { databaseMigration, ...(upstreamBaseSha ? { upstreamBaseSha } : {}) },
+              }),
               moduleType: "json",
             };
           },
@@ -149,7 +176,7 @@ export default mergeConfig(
         js: "#!/usr/bin/env node\n",
       },
       define: {
-        __T3CODE_BUILD_CHANNEL__: JSON.stringify(cliBuildChannel),
+        __T3CODE_BUILD_CHANNEL__: JSON.stringify(cliBuildChannel) ?? "undefined",
         __T3CODE_TELEMETRY_CHANNEL__: JSON.stringify(telemetryChannel),
         __T3CODE_BUILD_RELAY_URL__: JSON.stringify(repoEnv.T3CODE_RELAY_URL?.trim() ?? ""),
         __T3CODE_BUILD_CLERK_PUBLISHABLE_KEY__: JSON.stringify(

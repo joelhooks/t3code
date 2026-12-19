@@ -40,18 +40,25 @@ import { Button } from "../ui/button";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 
 /** Moves this app and every connected machine to `channel`. */
-export function UpdateTrackSwitchDialog({
-  channel,
-  onClose,
-}: {
+interface UpdateTrackSwitchProps {
   readonly channel: DesktopUpdateChannel;
   readonly onClose: () => void;
-}) {
+}
+
+export function UpdateTrackSwitchDialog(props: UpdateTrackSwitchProps) {
+  return desktopUpdateChannelOf(APP_VERSION) === null ? null : <TrackRelease {...props} />;
+}
+
+function TrackRelease({ channel, onClose }: UpdateTrackSwitchProps) {
   const gt = useGT();
   const m = useMessages();
   // npm dist-tags match the desktop channel names.
   const release = useAtomValue(npmReleaseAtom(channel));
-  if (AsyncResult.isSuccess(release) && release.value !== null) {
+  if (
+    AsyncResult.isSuccess(release) &&
+    release.value !== null &&
+    desktopUpdateChannelOf(release.value.version) === channel
+  ) {
     return <SwitchPlan release={{ channel, ...release.value }} onClose={onClose} />;
   }
   const label = channelSwitchLabel(channel, m);

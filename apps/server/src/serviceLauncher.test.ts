@@ -546,6 +546,40 @@ process.exit(0);
     }),
   );
 
+  it.effect(
+    "recovers Ratcode ahead of its upstream base and rejects a child request for that base",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-service-fork-" });
+        const fork = "0.1.17-ratcode.1";
+        const reply = path.join(root, "reply");
+        for (const version of [fork, "0.1.17"]) {
+          yield* writeFakeRuntime(
+            fs,
+            path,
+            path.join(root, "runtime", "versions", version),
+            `
+import { writeFileSync } from "node:fs";
+if (JSON.parse(process.env.T3_SERVICE_LAUNCHER_CONTEXT).childVersion !== "${fork}") process.exit(1);
+process.once("message", (message) => {
+  writeFileSync(${JSON.stringify(reply)}, JSON.stringify(message));
+  process.exit(0);
+});
+process.send({ type: "request-update", targetVersion: "0.1.17", dbPath: ${JSON.stringify(path.join(root, "db"))} });
+`,
+          );
+        }
+        vi.stubEnv("HOME", root);
+        yield* Effect.promise(() =>
+          expect(runLauncher(root)).rejects.toThrow("Active child exited unexpectedly (0)."),
+        );
+        expect(yield* fs.readFileString(reply)).toContain("update-rejected");
+        expect(yield* fs.readFileString(reply)).toContain("upstream");
+      }),
+  );
+
   it.effect("refuses non-install legacy documents without rewriting or spawning", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

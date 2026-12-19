@@ -918,6 +918,31 @@ describe("DesktopUpdates", () => {
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
   });
 
+  it.effect(
+    "disables upstream checks and track switches on Ratcode even with a saved Nightly feed",
+    () => {
+      const harness = makeHarness({ appVersion: "1.2.3-ratcode.1", savedChannel: "nightly" });
+      return Effect.scoped(
+        Effect.gen(function* () {
+          const updates = yield* DesktopUpdates.DesktopUpdates;
+          yield* updates.configure;
+          yield* TestClock.adjust("10 minutes");
+          assert.isFalse((yield* updates.check("menu")).checked);
+          assert.include(
+            (yield* updates.setChannel("latest").pipe(Effect.flip)).message,
+            "Ratcode",
+          );
+          const state = yield* updates.getState;
+          assert.isFalse(state.enabled);
+          assert.isUndefined(state.trackMismatch);
+          assert.equal(state.channel, "nightly");
+          assert.equal(harness.checkCount(), 0);
+          assert.equal(harness.listenerCount(), 0);
+        }),
+      ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+    },
+  );
+
   it.effect("keeps a saved Nightly track across a restart without crossing on its own", () => {
     // A Stable build whose switch to Nightly was refused before the app quit; its floor is gone.
     const harness = makeHarness({ savedChannel: "nightly" });

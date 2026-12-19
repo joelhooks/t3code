@@ -9,6 +9,8 @@ it.effect("selects the latest earlier stable tag and ignores nightlies", () =>
       "v1.1.0",
       "v1.1.1-nightly.20260619.1",
       "v1.1.2",
+      "v1.2.0-ratcode.1",
+      "v1.2.0-rc.1-ratcode.2",
       "v1.2.0",
     ]);
 

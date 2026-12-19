@@ -197,6 +197,9 @@ export function normalizeDesktopUpdateReleaseNotes(
   channel: DesktopUpdateChannel,
   releaseDate?: string,
 ): NormalizedDesktopUpdateReleaseNotes {
+  if (desktopUpdateChannelOf(fallbackVersion) === null) {
+    return { releaseNotes: [], omittedReleaseCount: 0 };
+  }
   const rawNotes = (
     typeof releaseNotes === "string"
       ? [{ version: fallbackVersion, note: releaseNotes }]

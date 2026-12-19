@@ -1510,6 +1510,19 @@ const canBind = (port) =>
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 
+  it.live.skipIf(windowsHost)("keeps Ratcode even when the upstream helper would replace it", () =>
+    Effect.gen(function* () {
+      const fork = "0.1.17-ratcode.1";
+      const next = "0.1.17-ratcode.2";
+      const launch = yield* prepareLaunch([fork, "0.1.18", next]);
+      const pid = yield* launch.connect(fork);
+      assert.equal(yield* launch.connect("0.1.18"), pid);
+      assert.equal(yield* launch.readServerVersion, fork);
+      assert.notEqual(yield* launch.connect(next), pid);
+      assert.equal(yield* launch.readServerVersion, next);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.live.skipIf(windowsHost)("a newer client waits for the replacement server to migrate", () =>
     Effect.gen(function* () {
       const launch = yield* prepareLaunch(["0.1.5", "0.1.6"]);

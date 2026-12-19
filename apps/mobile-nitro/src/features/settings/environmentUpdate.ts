@@ -34,7 +34,9 @@ const get = (url: string, accept: string) =>
 const findEnvironmentUpdate = Effect.fn("NitroSettings.findEnvironmentUpdate")(function* (
   currentVersion: string,
 ) {
-  const stable = cliReleaseChannelOf(currentVersion) === "stable";
+  const channel = cliReleaseChannelOf(currentVersion);
+  if (channel === "ratcode") return null;
+  const stable = channel === "stable";
   const first = stable
     ? [
         yield* get(`${CLI_RELEASES_PAGE_URL}/latest`, "application/json").pipe(
@@ -55,7 +57,7 @@ const findEnvironmentUpdate = Effect.fn("NitroSettings.findEnvironmentUpdate")(f
     if (releases.length < 100) break;
   }
   if (result === undefined) {
-    return yield* new ReleaseNotFoundError({ channel: cliReleaseChannelOf(currentVersion) });
+    return yield* new ReleaseNotFoundError({ channel });
   }
   return result;
 });

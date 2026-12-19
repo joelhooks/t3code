@@ -132,6 +132,18 @@ function renderAction(props: Partial<Parameters<typeof ServerUpdateAction>[0]> =
 }
 
 describe("ServerUpdateAction", () => {
+  it("hides the manual npm update command for an upstream target on Ratcode", async () => {
+    using _state = setup();
+    testState.serverVersions.set("env-test", "0.1.17-ratcode.1");
+    await using screen = await renderAction({
+      selfUpdate: null,
+      installation: { kind: "npm-global", prefix: "/opt/node" },
+      targetVersion: "0.1.18",
+    });
+    expect(button(screen)).toBeUndefined();
+    expect(screen.container.textContent).toBe("");
+  });
+
   it.each([
     { serverUpdateScope: undefined, scopes: ["orchestration:operate"], allowed: true },
     {
@@ -189,6 +201,15 @@ describe("ServerUpdatesAction", () => {
   ];
 
   const mount = (batch = targets) => renderUpdate(<ServerUpdatesAction targets={batch} />);
+
+  it("excludes Ratcode even from an explicit upstream track switch", async () => {
+    using _state = setup();
+    testState.serverVersions.set("batch-a", "0.1.17-ratcode.1");
+    await using screen = await mount([
+      { ...targets[0]!, targetVersion: "0.1.18", channel: "latest" },
+    ]);
+    expect(button(screen, "Update all")!.disabled).toBe(true);
+  });
 
   it("names a failed machine while letting the other machine complete", async () => {
     using _state = setup();

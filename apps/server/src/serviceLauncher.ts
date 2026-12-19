@@ -9,6 +9,7 @@ import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
 import { acquireServiceSelectionLock } from "./cloud/serviceSelectionLock.ts";
 import { RESTORE_OOMD_WATCH_SCRIPT } from "./cloud/userManagerOom.ts";
+import { isRatcodeReleaseVersion, ratcodeUpdateBlockReason } from "@t3tools/shared/cliRelease";
 import { windowsSystem32Path } from "@t3tools/shared/windowsSystem";
 import { isNoCopyOnWrite, markNoCopyOnWrite, onBtrfs, setNoCopyOnWrite } from "./noCopyOnWrite.ts";
 
@@ -269,6 +270,15 @@ const SERVICE_UNIT_PROGRAMS = [
 const SERVICE_UNIT_LAUNCHER_COPY =
   /[\\/]runtime[\\/]launcher[\\/]t3<\/string>\s*<string>__service-launcher<\/string>/;
 
+// A stable build sorts above the fork of the same base. Keep the fork when reconciling
+// an installation or recovering its missing selection, even if upstream is newer.
+function compareInstalledVersions(left: string, right: string): number {
+  return (
+    Number(isRatcodeReleaseVersion(left)) - Number(isRatcodeReleaseVersion(right)) ||
+    compareExactServiceVersions(left, right)
+  );
+}
+
 /**
  * The unit contents with their program pointed at `version`'s runtime. A unit
  * already at that version or a newer one is returned unchanged: `t3 update`
@@ -279,7 +289,7 @@ function repointServiceUnit(contents: string, version: string): string {
     const match = program.exec(contents);
     if (match === null) continue;
     const [, prefix = "", current = "", suffix = ""] = match;
-    if (isExactServiceVersion(current) && compareExactServiceVersions(current, version) >= 0) {
+    if (isExactServiceVersion(current) && compareInstalledVersions(current, version) >= 0) {
       return contents;
     }
     return contents.replace(program, () => `${prefix}${version}${suffix}`);
@@ -297,7 +307,7 @@ function launcherCopyServiceUnit(contents: string, version: string): string | un
   const match = program.exec(contents);
   if (match === null) return SERVICE_UNIT_LAUNCHER_COPY.test(contents) ? contents : undefined;
   const [, prefix = "", current = "", suffix = ""] = match;
-  if (isExactServiceVersion(current) && compareExactServiceVersions(current, version) > 0) {
+  if (isExactServiceVersion(current) && compareInstalledVersions(current, version) > 0) {
     return undefined;
   }
   return contents.replace(
@@ -1152,7 +1162,7 @@ async function installedRuntimeVersion(
   for (const version of entries) {
     if (
       isExactServiceVersion(version) &&
-      (newest === undefined || compareExactServiceVersions(version, newest) > 0) &&
+      (newest === undefined || compareInstalledVersions(version, newest) > 0) &&
       (await runtimeExists(baseDir, version))
     ) {
       newest = version;
@@ -1290,7 +1300,7 @@ async function refreshServiceLauncher(baseDir: string, version: string): Promise
   const current = (
     await NodeFSP.readFile(NodePath.join(launcherDir, ".install-complete"), "utf8").catch(() => "")
   ).trim();
-  if (isExactServiceVersion(current) && compareExactServiceVersions(current, version) >= 0) return;
+  if (isExactServiceVersion(current) && compareInstalledVersions(current, version) >= 0) return;
   await publishServiceLauncher(launcherDir, runtimePaths(baseDir, version).entryPath, version);
 }
 
@@ -1710,6 +1720,11 @@ export class Launcher {
       await this.#returnToPrevious(update, "failed", "rollback-interrupted");
       return;
     }
+    const blocked = ratcodeUpdateBlockReason(update.fromVersion, update.targetVersion);
+    if (blocked !== null) {
+      await this.#returnToPrevious(update, "failed", blocked);
+      return;
+    }
     if (!(await runtimeExists(this.#baseDir, update.targetVersion))) {
       await this.#returnToPrevious(update, "failed", "target-runtime-missing");
       return;
@@ -1847,6 +1862,11 @@ export class Launcher {
     }
     if (!isExactServiceVersion(message.targetVersion)) {
       await reject("The requested target is not an exact version.");
+      return;
+    }
+    const blocked = ratcodeUpdateBlockReason(child.version, message.targetVersion);
+    if (blocked !== null) {
+      await reject(blocked);
       return;
     }
     if (compareExactServiceVersions(message.targetVersion, child.version) <= 0) {

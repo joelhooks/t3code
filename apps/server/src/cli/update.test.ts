@@ -15,6 +15,7 @@ import * as TestConsole from "effect/testing/TestConsole";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import packageJson from "../../package.json" with { type: "json" };
 import * as BootService from "../cloud/bootService.ts";
 import { SERVICE_LAUNCHER_PROTOCOL } from "../cloud/serviceProtocol.ts";
 import {
@@ -203,6 +204,22 @@ it.layer(NodeServices.layer)("t3 update under a managed policy", (it) => {
         ),
       ),
     );
+
+  it.effect("requires an exact fork version before consulting an upstream channel", () =>
+    Effect.gen(function* () {
+      const original = packageJson.version;
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          packageJson.version = original;
+        }),
+      );
+      packageJson.version = "0.1.17-ratcode.1";
+      for (const input of [{}, { channel: "nightly" }, { requestedVersion: "0.1.17" }] as const) {
+        const error = yield* runWithPolicy({ mode: "auto" }, input);
+        assert.include(error.message, "Ratcode");
+      }
+    }),
+  );
 
   it.effect("refuses to update when updates are off", () =>
     Effect.gen(function* () {

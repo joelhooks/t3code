@@ -670,6 +670,50 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
     }),
   );
 
+  it.effect(
+    "refuses upstream before stopping Ratcode and preflights upgrades against the installed fork",
+    () =>
+      Effect.gen(function* () {
+        const { makeService, commands, markersAtStop, fs, statePath } = yield* makeHarness();
+        const fork = yield* makeService(undefined, "0.1.17-ratcode.1");
+        yield* fork.install();
+        const upstream = yield* makeService(undefined, "0.1.17");
+        commands.length = 0;
+        const error = yield* Effect.flip(upstream.install({ allowDowngrade: true }));
+        expect(error.message).toContain("Ratcode");
+        expect(markersAtStop).toEqual([]);
+        expect(commands.some((command) => command.includes("__service-preflight"))).toBe(false);
+        expect((yield* fork.status).current).toBe(true);
+
+        // Even when the state file is missing, the installed unit still identifies the fork.
+        yield* fs.remove(statePath);
+        expect((yield* fork.status).installedVersion).toBe("0.1.17-ratcode.1");
+        const missingStateError = yield* Effect.flip(upstream.install({ allowDowngrade: true }));
+        expect(missingStateError.message).toContain("Ratcode");
+        expect(markersAtStop).toEqual([]);
+
+        const next = yield* makeService(undefined, "0.1.17-ratcode.2");
+        yield* next.install();
+        expect(
+          commands.some((command) => command.includes("--current-version 0.1.17-ratcode.1")),
+        ).toBe(true);
+        expect((yield* next.status).current).toBe(true);
+      }),
+  );
+
+  it.effect("rechecks for Ratcode under the lock when a remote update wins during stop", () =>
+    Effect.gen(function* () {
+      const { makeService, control, fs, statePath } = yield* makeHarness();
+      const upstream = yield* makeService(undefined, "0.1.17");
+      yield* upstream.install();
+      control.stateAfterStop = `{"protocol":${SERVICE_LAUNCHER_PROTOCOL},"activeVersion":"0.1.17-ratcode.1"}`;
+      const error = yield* Effect.flip(upstream.install({ allowDowngrade: true }));
+      expect(error.message).toContain("Ratcode");
+      expect(yield* fs.readFileString(statePath)).toBe(control.stateAfterStop);
+      expect(control.active).toBe(true);
+    }),
+  );
+
   it.effect("preserves a newer version that finishes updating during stop on linux", () =>
     Effect.gen(function* () {
       const { service, fs, statePath, commands, control } = yield* makeHarness();

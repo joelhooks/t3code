@@ -62,6 +62,13 @@ describe("environment release checks", () => {
         .join("")}</feed>`,
     );
 
+  it("never queries upstream for a Ratcode environment", async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    expect(await findEnvironmentUpdate("0.1.17-ratcode.1", signal)).toBeNull();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it("keeps nightly and preview hosts on their channel without using the anonymous API quota", async () => {
     vi.stubGlobal(
       "fetch",

@@ -5,6 +5,7 @@ import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
 import * as NodeNet from "node:net";
 
+import { ratcodeUpdateBlockReason } from "@t3tools/shared/cliRelease";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -149,17 +150,18 @@ const decodeRunningServer = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ pid: Schema.Number, serverVersion: Schema.String })),
 );
 
-/** True when the runtime file names `pid` and a server version at or above `ownVersion`. */
+/** Reconnects may upgrade the same release track, but upstream cannot replace Ratcode. */
 export const keepsRunningServer = (runtimeJson: string, pid: number, ownVersion: string) =>
   Option.match(decodeRunningServer(runtimeJson), {
     onNone: () => false,
     onSome: (runtime) =>
       runtime.pid === pid &&
       isExactServiceVersion(runtime.serverVersion) &&
-      compareExactServiceVersions(runtime.serverVersion, ownVersion) >= 0,
+      (ratcodeUpdateBlockReason(runtime.serverVersion, ownVersion) !== null ||
+        compareExactServiceVersions(runtime.serverVersion, ownVersion) >= 0),
   });
 
-/** Exits 0 when the managed server `pid` runs this version or a newer one, else 1. */
+/** Exits 0 when a reconnect should reuse the managed server. */
 const keepServer = Command.make("keep-server", {
   runtimeFile: Argument.String("runtime-file"),
   pid: Argument.Int("pid"),

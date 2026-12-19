@@ -39,7 +39,7 @@ import { useManagedPolicy } from "~/state/managedPolicy";
 import { environmentPresentations } from "~/state/presentation";
 import { ManagedControl } from "./ManagedPolicy";
 import { manualServerUpdateCommand } from "~/versionSkew";
-import { crossesReleaseTrack } from "@t3tools/shared/cliRelease";
+import { crossesReleaseTrack, ratcodeUpdateBlockReason } from "@t3tools/shared/cliRelease";
 import { Button } from "./ui/button";
 import { toastManager } from "./ui/toast";
 import { SharedTooltipTrigger } from "./ui/shared-tooltip";
@@ -58,16 +58,7 @@ export function serverUpdateStageLabel(
   return resolve(UPDATE_STAGE_LABELS[stage]);
 }
 
-/** Why the environment's policy refuses server updates, read outside render. */
-function readUpdatesDenial(environmentId: EnvironmentId, m: M): string | undefined {
-  return managedUpdatesDenial(
-    appAtomRegistry.get(environmentPresentations.serverConfigsAtom).get(environmentId)
-      ?.managedPolicy,
-    m,
-  );
-}
-
-/** Hosts refuse a Stable/Nightly crossing outside a track switch, which checks the database first. */
+/** A Stable/Nightly switch can check the database. Upstream can never replace Ratcode. */
 function refusedCrossing(
   target: {
     readonly selfUpdate: ServerSelfUpdateCapability | null;
@@ -75,13 +66,14 @@ function refusedCrossing(
     readonly channel?: DesktopUpdateChannel | undefined;
   },
   serverVersion: string | undefined,
-): boolean {
-  return (
-    target.channel === undefined &&
+): "ratcode" | "track" | null {
+  if (serverVersion === undefined) return null;
+  if (ratcodeUpdateBlockReason(serverVersion, target.targetVersion) !== null) return "ratcode";
+  return target.channel === undefined &&
     target.selfUpdate !== null &&
-    serverVersion !== undefined &&
     crossesReleaseTrack(serverVersion, target.targetVersion)
-  );
+    ? "track"
+    : null;
 }
 
 function CrossTrackNote() {
@@ -129,7 +121,13 @@ export function useServerUpdate() {
     { quiet = false }: { readonly quiet?: boolean } = {},
   ): Promise<ServerUpdateOutcome> => {
     const { environmentId, serverLabel, selfUpdate, targetVersion } = target;
-    const denial = readUpdatesDenial(environmentId, m);
+    const config = appAtomRegistry
+      .get(environmentPresentations.serverConfigsAtom)
+      .get(environmentId);
+    if (refusedCrossing(target, config?.environment.serverVersion) === "ratcode") {
+      return { status: "skipped" };
+    }
+    const denial = managedUpdatesDenial(config?.managedPolicy, m);
     if (denial !== undefined) {
       if (!quiet) {
         toastManager.add({
@@ -204,7 +202,10 @@ export function ServerUpdatesAction({
       (target.selfUpdate !== "desktop-managed" || target.desktopAppUpdate) &&
       managedUpdatesDenial(serverConfigs.get(target.environmentId)?.managedPolicy, messages) ===
         undefined &&
-      !refusedCrossing(target, serverConfigs.get(target.environmentId)?.environment.serverVersion),
+      refusedCrossing(
+        target,
+        serverConfigs.get(target.environmentId)?.environment.serverVersion,
+      ) === null,
   );
   const handleUpdate = async () => {
     if (pending.current) return;
@@ -357,6 +358,9 @@ export function ServerUpdateAction({
     });
   };
 
+  const crossing = refusedCrossing({ selfUpdate, targetVersion, channel }, serverVersion);
+  if (crossing === "ratcode") return null;
+
   if (updatesDenial !== undefined) {
     return appearance === "icon" ? (
       <ManagedControl reason={updatesDenial}>
@@ -377,7 +381,7 @@ export function ServerUpdateAction({
     );
   }
 
-  if (refusedCrossing({ selfUpdate, targetVersion, channel }, serverVersion)) {
+  if (crossing === "track") {
     return <CrossTrackNote />;
   }
 
@@ -472,6 +476,9 @@ export function OutdatedServerUpdateAction({
         : {}),
     });
   };
+  if (fromVersion !== undefined && ratcodeUpdateBlockReason(fromVersion, targetVersion) !== null) {
+    return null;
+  }
   if (fromVersion !== undefined && crossesReleaseTrack(fromVersion, targetVersion)) {
     return <CrossTrackNote />;
   }

@@ -202,7 +202,7 @@ export class DesktopAppSettings extends Context.Service<
 export function resolveDefaultDesktopSettings(appVersion: string): DesktopSettings {
   return {
     ...DEFAULT_DESKTOP_SETTINGS,
-    updateChannel: desktopUpdateChannelOf(appVersion),
+    updateChannel: desktopUpdateChannelOf(appVersion) ?? "latest",
   };
 }
 

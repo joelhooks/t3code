@@ -238,6 +238,26 @@ it.layer(NodeServices.layer)("server self update", (it) => {
     }),
   );
 
+  it.effect("a Ratcode host neither stages upstream nor accepts an explicit switch", () =>
+    Effect.gen(function* () {
+      const original = packageJson.version;
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          packageJson.version = original;
+        }),
+      );
+      packageJson.version = "0.1.17-ratcode.1";
+      const { selfUpdate, urls, order } = yield* makeHarness();
+      yield* TestClock.adjust("1 hour");
+      const refusal = yield* selfUpdate
+        .update({ targetVersion: "0.1.18", targetDatabaseMigration: 9999 })
+        .pipe(Effect.flip);
+      expect(refusal.reason).toContain("upstream");
+      expect(urls).toEqual([]);
+      expect(order).toEqual([]);
+    }),
+  );
+
   it.effect("refuses every update when the managed policy turns updates off", () =>
     Effect.gen(function* () {
       const policy: ManagedPolicyDocument = {

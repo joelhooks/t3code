@@ -15,7 +15,7 @@ import { CliError } from "effect/cli";
 import { HttpClient } from "effect/http";
 import * as Schema from "effect/Schema";
 
-import { CLI_RELEASE_BASE_URL_ENV } from "@t3tools/shared/cliRelease";
+import { CLI_RELEASE_BASE_URL_ENV, ratcodeUpdateBlockReason } from "@t3tools/shared/cliRelease";
 
 import * as ServerConfig from "../config.ts";
 import * as ProcessRunner from "../processRunner.ts";
@@ -37,7 +37,7 @@ import {
   pinnedRuntimePaths,
   pinnedRuntimeVersionsDir,
   type PinnedRuntimePaths,
-  type PinnedRuntimePreflightBlockedError,
+  PinnedRuntimePreflightBlockedError,
   type PinnedRuntimeProgress,
 } from "./pinnedRuntime.ts";
 import {
@@ -52,6 +52,7 @@ import {
   serviceTaskIsDisabled,
   serviceUnitBaseDirOf as bootServiceBaseDirOf,
   serviceUnitEnvironmentValueOf,
+  serviceUnitVersionOf,
   parseServiceState,
   serviceStateActiveVersion,
   serviceStateHasPendingUpdate,
@@ -726,6 +727,16 @@ export class BootServiceUpdatePendingError extends Schema.TaggedError<BootServic
   }
 }
 
+export const checkServiceReleaseTrack = Effect.fn("cloud.boot_service.check_release_track")(
+  function* (installedVersion: string | undefined, targetVersion: string) {
+    if (installedVersion === undefined) return;
+    const reason = ratcodeUpdateBlockReason(installedVersion, targetVersion);
+    if (reason !== null) {
+      return yield* new PinnedRuntimePreflightBlockedError({ version: targetVersion, reason });
+    }
+  },
+);
+
 export class BootServiceDowngradeRefusedError extends Schema.TaggedError<BootServiceDowngradeRefusedError>()(
   "BootServiceDowngradeRefusedError",
   {
@@ -1394,6 +1405,33 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
       }
     }
 
+    const readUnitInstalledVersion = Effect.fn("cloud.boot_service.read_unit_installed_version")(
+      function* (unit?: string) {
+        const contents =
+          unit !== undefined ? Option.some(unit) : yield* readUnit().pipe(Effect.option);
+        if (Option.isNone(contents)) return undefined;
+        const launcherSentinel = yield* fs
+          .readFileString(launcherPaths.sentinelPath)
+          .pipe(Effect.option);
+        return serviceUnitVersionOf(contents.value, Option.getOrUndefined(launcherSentinel));
+      },
+    );
+
+    const checkInstalledRelease = Effect.gen(function* () {
+      const installed = yield* fs.exists(unitPath);
+      const stateVersion =
+        installed && (yield* fs.exists(statePath))
+          ? serviceStateActiveVersion(yield* fs.readFileString(statePath))
+          : undefined;
+      const version = stateVersion ?? (installed ? yield* readUnitInstalledVersion() : undefined);
+      yield* checkServiceReleaseTrack(version, input.cliVersion);
+      return { installed, version };
+    }).pipe(
+      Effect.mapError((cause) =>
+        cause._tag === "PlatformError" ? new BootServiceInstallError({ cause }) : cause,
+      ),
+    );
+    const { version: currentVersion } = yield* checkInstalledRelease;
     yield* ensurePinnedRuntimeInstalled({
       ...(options?.onProgress === undefined ? {} : { onProgress: options.onProgress }),
       baseDir: input.baseDir,
@@ -1410,6 +1448,7 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
           runner,
           runtime,
           targetVersion: input.cliVersion,
+          ...(currentVersion === undefined ? {} : { currentVersion }),
           databasePath: dbPath,
         }),
     }).pipe(
@@ -1425,9 +1464,8 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
           : error,
       ),
     );
-    const installed = yield* fs
-      .exists(unitPath)
-      .pipe(Effect.mapError((cause) => new BootServiceInstallError({ cause })));
+    // A remote update may have completed while we staged the runtime.
+    const { installed } = yield* checkInstalledRelease;
     // Stop outside the selection lock: the launcher may be waiting to acquire it.
     const start = options?.start !== false;
     if (installed && start && runningInsideService && manager.kind === "systemd") {
@@ -1473,9 +1511,15 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
         unitPath,
         Effect.gen(function* () {
           const currentlyInstalled = yield* fs.exists(unitPath);
-          const previousStateText = yield* fs.readFileString(statePath).pipe(Effect.option);
+          const previousStateText = (yield* fs.exists(statePath))
+            ? Option.some(yield* fs.readFileString(statePath))
+            : Option.none<string>();
+          const lockedInstalledVersion =
+            (Option.isSome(previousStateText)
+              ? serviceStateActiveVersion(previousStateText.value)
+              : undefined) ?? (currentlyInstalled ? yield* readUnitInstalledVersion() : undefined);
           if (Option.isSome(previousStateText)) {
-            const installedVersion = serviceStateActiveVersion(previousStateText.value);
+            const installedVersion = lockedInstalledVersion;
             // Uninstall keeps the state file, so without a unit nothing can finish the update and
             // this install's preflight vouches for the database. An interrupted rollback is the
             // exception: only the old launcher finishes restoring the snapshot.
@@ -1503,19 +1547,22 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
                   : {},
               );
             }
-            // Read the final version after stopping the launcher; a remote update may finish after the status check.
-            // Uninstall keeps the state file, so without a unit there is no service to downgrade.
-            if (
-              currentlyInstalled &&
-              installedVersion !== undefined &&
-              options?.allowDowngrade !== true &&
-              compareExactServiceVersions(input.cliVersion, installedVersion) < 0
-            ) {
-              return yield* new BootServiceDowngradeRefusedError({
-                installedVersion,
-                targetVersion: input.cliVersion,
-              });
-            }
+          }
+          // Read the final version after stopping the launcher; a remote update may finish after the status check.
+          // Uninstall keeps the state file, so without a unit there is no service to downgrade.
+          if (currentlyInstalled) {
+            yield* checkServiceReleaseTrack(lockedInstalledVersion, input.cliVersion);
+          }
+          if (
+            currentlyInstalled &&
+            lockedInstalledVersion !== undefined &&
+            options?.allowDowngrade !== true &&
+            compareExactServiceVersions(input.cliVersion, lockedInstalledVersion) < 0
+          ) {
+            return yield* new BootServiceDowngradeRefusedError({
+              installedVersion: lockedInstalledVersion,
+              targetVersion: input.cliVersion,
+            });
           }
           yield* fs
             .makeDirectory(path.dirname(unitPath), { recursive: true })
@@ -1703,16 +1750,18 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
             entryExists && Option.isSome(sentinel) && sentinel.value.trim() === input.cliVersion,
         ),
       );
-    const [unit, runtimeIsCurrent, launcherIsCurrent, stateText] = yield* Effect.all([
-      readUnit(),
-      runtimeCurrent(runtimePaths),
-      runtimeCurrent(launcherPaths),
-      fs.readFileString(statePath).pipe(Effect.option),
-    ]);
+    const [unit, runtimeIsCurrent, launcherIsCurrent, stateText, launcherSentinel] =
+      yield* Effect.all([
+        readUnit(),
+        runtimeCurrent(runtimePaths),
+        runtimeCurrent(launcherPaths),
+        fs.readFileString(statePath).pipe(Effect.option),
+        fs.readFileString(launcherPaths.sentinelPath).pipe(Effect.option),
+      ]);
     const state = Option.isSome(stateText) ? parseServiceState(stateText.value) : undefined;
-    const installedVersion = Option.isSome(stateText)
-      ? serviceStateActiveVersion(stateText.value)
-      : undefined;
+    const installedVersion =
+      (Option.isSome(stateText) ? serviceStateActiveVersion(stateText.value) : undefined) ??
+      serviceUnitVersionOf(unit, Option.getOrUndefined(launcherSentinel));
     const installedBaseDir = bootServiceBaseDirOf(unit);
     const otherBaseDir = yield* otherBaseDirOf(unit);
     // Another spelling of this home is current; repairing it would flip the unit between spellings.
