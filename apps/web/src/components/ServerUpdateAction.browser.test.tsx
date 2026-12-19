@@ -228,17 +228,29 @@ describe("ServerUpdatesAction", () => {
   it("rechecks a selected upstream target when the server changes to Ratcode", async () => {
     using _state = setup();
     testState.serverVersions.set("batch-a", "0.0.30");
-    await using screen = await mount([{ ...targets[0]!, channel: "latest" }]);
+    testState.serverVersions.set("batch-b", "0.0.30");
+    await using screen = await mount([
+      { ...targets[0]!, channel: "latest" },
+      { ...targets[1]!, channel: "latest" },
+    ]);
     expect(button(screen, "Update all")!.disabled).toBe(false);
 
     // The selection is still on screen when the reconnected server publishes its new version.
     testState.configsAtom = Atom.make(
-      new Map([["batch-a", { environment: { serverVersion: "0.0.30-ratcode.1" } }]]),
+      new Map([
+        ["batch-a", { environment: { serverVersion: "0.0.30-ratcode.1" } }],
+        ["batch-b", { environment: { serverVersion: "0.0.30" } }],
+      ]),
     );
     testState.updateServer.mockResolvedValue(success());
     await click(screen, "Update all");
-    expect(testState.updateServer).not.toHaveBeenCalled();
-    expect(testState.toast).not.toHaveBeenCalled();
+    expect(testState.updateServer).toHaveBeenCalledTimes(1);
+    expect(testState.updateServer).toHaveBeenCalledWith(
+      expect.objectContaining({ environmentId: "batch-b" }),
+    );
+    expect(testState.toast).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "success", title: "Office updated" }),
+    );
   });
 
   it("names a failed machine while letting the other machine complete", async () => {

@@ -130,6 +130,7 @@ const makeTestInstallation = (
 
 const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
   options: {
+    readonly enabled?: boolean;
     readonly config?: Partial<AntigravitySettings>;
     /** Extra instance variables, such as ones a parent T3 turn already exported. */
     readonly environment?: ReadonlyArray<{ readonly name: string; readonly value: string }>;
@@ -336,7 +337,7 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
   const instance = yield* AntigravityDriver.create({
     instanceId,
     displayName: "Google test account",
-    enabled: true,
+    enabled: options.enabled ?? true,
     ...(options.usageAccess !== undefined ? { usageAccess: options.usageAccess } : {}),
     config: { ...AntigravityDriver.defaultConfig(), ...options.config },
     environment: [
@@ -824,6 +825,38 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         }
         yield* h.assertClosed;
       }),
+  );
+
+  it.effect.skipIf(windowsHost)(
+    "hides managed updates on a disabled Antigravity instance when fleet policy sets off",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness({
+          enabled: false,
+          installState: outdatedManagedRuntime,
+        });
+        yield* h.instance.snapshot.refresh;
+        const snapshot = yield* h.instance.snapshot.getSnapshot;
+        expect(snapshot.versionAdvisory).toMatchObject({
+          status: "behind_latest",
+          currentVersion: "1.5.17",
+          latestVersion: "1.5.18",
+          canUpdate: false,
+          updateCommand: null,
+          updateDisabledByPolicy: true,
+        });
+        expect(snapshot.versionAdvisory?.message).toContain("managed by the fleet");
+        const maintenance = yield* h.instance.snapshot.resolveMaintenance();
+        expect(maintenance.update).toBeNull();
+        expect(maintenance.managedUpdate).toBeUndefined();
+        expect(maintenance.updateDisabledMessage).toContain("managed by the fleet");
+        expect(h.launches).toEqual([]);
+        yield* h.assertClosed;
+      }).pipe(
+        Effect.provideService(HostProcess.Environment, {
+          T3CODE_PROVIDER_UPDATE_COMMAND_ANTIGRAVITY: "off",
+        }),
+      ),
   );
 
   it.effect.skipIf(windowsHost)(
