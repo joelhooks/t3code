@@ -110,6 +110,27 @@ export function serviceUnitProgramOf(contents: string): string | undefined {
   return task === undefined ? undefined : unquoteWindowsArgument(task);
 }
 
+/** The exact runtime version named by an installed service unit, falling back to a launcher sentinel. */
+export function serviceUnitVersionOf(
+  contents: string,
+  launcherSentinel?: string,
+): string | undefined {
+  const program = serviceUnitProgramOf(contents);
+  if (program === undefined) return undefined;
+  const versionMatch = /[\\/]runtime[\\/]versions[\\/]([^\\/]+)[\\/]t3(?:\.exe)?$/.exec(program);
+  if (versionMatch?.[1] !== undefined && isExactServiceVersion(versionMatch[1])) {
+    return versionMatch[1];
+  }
+  if (
+    /[\\/]runtime[\\/]launcher[\\/]t3(?:\.exe)?$/.test(program) &&
+    launcherSentinel !== undefined
+  ) {
+    const trimmed = launcherSentinel.trim();
+    if (isExactServiceVersion(trimmed)) return trimmed;
+  }
+  return undefined;
+}
+
 export interface PendingServiceUpdate {
   readonly id: string;
   readonly fromVersion: string;

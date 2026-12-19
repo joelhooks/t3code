@@ -108,6 +108,7 @@ const checkForUpdatesFromMenu = Effect.gen(function* () {
     updateState = result.state;
   }
 
+  if (updateState.channel === "ratcode") return;
   if (updateState.status === "up-to-date") {
     yield* electronDialog.showMessageBox({
       type: "info",

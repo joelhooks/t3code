@@ -16,7 +16,10 @@ import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import { withInstanceIdentity } from "@t3tools/provider-core/server/instanceIdentity";
-import { makeManualOnlyProviderMaintenanceCapabilities } from "@t3tools/provider-core/server/maintenanceResolver";
+import {
+  applyProviderUpdateCommandOverride,
+  makeManualOnlyProviderMaintenanceCapabilities,
+} from "@t3tools/provider-core/server/maintenanceResolver";
 import { makeManagedServerProvider } from "@t3tools/provider-core/server/managedProvider";
 import {
   haveProviderSnapshotSettingsChanged,
@@ -85,10 +88,9 @@ export const KiroDriver: ProviderDriver<KiroSettings, KiroDriverEnv> = {
   }) {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const crypto = yield* SecureRandom.SecureRandom;
-    const processEnv = yield* mergeProviderInstanceEnvironment(
-      environment,
-      yield* HostProcess.Environment,
-    );
+    const hostEnv = yield* HostProcess.Environment;
+    const hostPlatform = yield* HostProcess.Platform;
+    const processEnv = yield* mergeProviderInstanceEnvironment(environment, hostEnv);
     const continuationIdentity = defaultProviderContinuationIdentity({
       driverKind: DRIVER_KIND,
       instanceId,
@@ -107,7 +109,10 @@ export const KiroDriver: ProviderDriver<KiroSettings, KiroDriverEnv> = {
     } satisfies KiroSettings;
     const snapshotSettings = yield* makeProviderSnapshotSettingsSource(effectiveConfig);
     const snapshot = yield* makeManagedServerProvider<ProviderSnapshotSettings<KiroSettings>>({
-      resolveMaintenance: () => Effect.succeed(MAINTENANCE),
+      resolveMaintenance: () =>
+        Effect.succeed(
+          applyProviderUpdateCommandOverride(MAINTENANCE, processEnv, hostPlatform, hostEnv),
+        ),
       getSettings: snapshotSettings.getSettings,
       streamSettings: snapshotSettings.streamSettings,
       haveSettingsChanged: haveProviderSnapshotSettingsChanged,

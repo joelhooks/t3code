@@ -357,7 +357,11 @@ it.layer(layerTest)("CodexDriver", (it) => {
   );
 
   // regression: the sidebar Update button and "Check for updates" read versionAdvisory.
-  it.effect("an outdated managed Codex reports the offered release as an update", () =>
+  it.effect.each([
+    { override: "", canUpdate: true, updateCommand: null },
+    { override: "off", canUpdate: false, updateCommand: null },
+    { override: '["fleet", "codex"]', canUpdate: true, updateCommand: "fleet codex" },
+  ])("managed Codex update override '$override'", ({ override, canUpdate, updateCommand }) =>
     Effect.gen(function* () {
       const path = yield* Path.Path;
       const installation = yield* CodexInstallation.CodexInstallation;
@@ -385,7 +389,9 @@ it.layer(layerTest)("CodexDriver", (it) => {
         instanceId: ProviderInstanceId.make("outdated-managed"),
         displayName: "Codex (managed)",
         enabled: true,
-        environment: [],
+        environment: [
+          { name: "T3CODE_PROVIDER_UPDATE_COMMAND_CODEX", value: override, sensitive: false },
+        ],
         config: {
           ...CodexDriver.defaultConfig(),
           setupMode: "managed",
@@ -413,14 +419,19 @@ it.layer(layerTest)("CodexDriver", (it) => {
         status: "behind_latest",
         currentVersion: "0.166.0",
         latestVersion: "0.177.3",
-        canUpdate: true,
-        updateCommand: null,
+        canUpdate,
+        updateCommand,
       });
+      const maintenance = yield* instance.snapshot.resolveMaintenance();
+      expect(maintenance.update?.command ?? null).toBe(updateCommand);
+      expect(maintenance.managedUpdate !== undefined).toBe(override === "");
     }).pipe(
       Effect.provide(
         ServerSecretStore.layer.pipe(
           Layer.provide(
-            ServerConfig.layerTest(process.cwd(), { prefix: "t3-codex-driver-outdated-secrets-" }),
+            ServerConfig.layerTest(process.cwd(), {
+              prefix: "t3-codex-driver-outdated-secrets-",
+            }),
           ),
         ),
       ),

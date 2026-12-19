@@ -41,6 +41,7 @@ import {
   enrichProviderSnapshotWithVersionAdvisory,
   makeManualOnlyProviderMaintenanceCapabilities,
   makeProviderMaintenanceCapabilities,
+  resolveProviderMaintenanceCapabilitiesEffect,
   type ProviderMaintenanceCapabilities,
 } from "@t3tools/provider-core/server/maintenanceResolver";
 const isServerProviderUpdateError = Schema.is(ServerProviderUpdateError);
@@ -237,6 +238,7 @@ function makeRegistry(
         );
       },
       refreshWorkspaceSnapshot: () => Ref.get(providersRef),
+      rescanWorkspace: () => Effect.void,
       preloadAdapter: () => Effect.void,
       runtimeModeLimits: () => Effect.succeed([]),
       invalidateModelCaches: () => Effect.void,
@@ -303,6 +305,74 @@ function replaceServerEnv(values: Record<string, string | undefined>) {
 }
 
 describe("providerMaintenanceRunner", () => {
+  it.effect("refuses a disabled update with the provider's reason before queuing work", () =>
+    Effect.gen(function* () {
+      const { registry, updateStatesRef } = yield* makeRegistry();
+      const reason = "Updates for this provider are managed by the fleet.";
+      const runner = yield* makeTestRunner({
+        ...registry,
+        getProviderMaintenanceCapabilitiesForInstance: (_instanceId, provider) =>
+          Effect.succeed({
+            provider,
+            packageName: null,
+            update: null,
+            updateDisabledMessage: reason,
+          }),
+      });
+      const error = yield* runner.updateProvider(CODEX_DRIVER).pipe(Effect.flip);
+      assert.strictEqual(error.reason, reason);
+      assert.deepStrictEqual(yield* Ref.get(updateStatesRef), []);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          layerNonWindowsPlatform,
+          layerLatestVersionHttpClient("1.0.0"),
+          layerMockSpawner(() => assert.fail("Disabled updates cannot spawn a command")),
+        ),
+      ),
+    ),
+  );
+
+  it.live("executes the fleet argv verbatim and verifies the updated provider", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-fleet-update-" });
+      const receipt = path.join(root, "received argv.json");
+      const args = ["update", "two words", "", "$HOME", "@openai/codex@latest"];
+      const command = [
+        process.execPath,
+        "-e",
+        'require("node:fs").writeFileSync(process.argv[1], JSON.stringify([process.execPath, ...process.argv.slice(2)]))',
+        receipt,
+        ...args,
+      ];
+      const capabilities = yield* resolveProviderMaintenanceCapabilitiesEffect(
+        { resolve: () => Effect.succeed(lifecycleFor(CODEX_DRIVER)) },
+        { env: { T3CODE_PROVIDER_UPDATE_COMMAND_CODEX: JSON.stringify(command) } },
+      );
+      // A resolver regression must never run the real global npm install in this live test.
+      assert.strictEqual(capabilities.update?.executable, process.execPath);
+      const { registry } = yield* makeRegistry(baseProvider, {
+        installedVersionAfterUpdate: "1.0.0",
+      });
+      const runner = yield* makeTestRunner({
+        ...registry,
+        getProviderMaintenanceCapabilitiesForInstance: () => Effect.succeed(capabilities),
+      });
+      const result = yield* runner.updateProvider(CODEX_DRIVER);
+      assert.strictEqual(
+        yield* fs.readFileString(receipt),
+        JSON.stringify([process.execPath, ...args]),
+      );
+      assert.strictEqual(result.providers[0]?.version, "1.0.0");
+      assert.strictEqual(result.providers[0]?.updateState?.status, "succeeded");
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(Layer.mergeAll(NodeServices.layer, layerLatestVersionHttpClient("1.0.0"))),
+    ),
+  );
+
   it.effect("runs the allowlisted provider update command and records success", () => {
     const calls: Array<{ command: string; args: ReadonlyArray<string> }> = [];
     return Effect.gen(function* () {

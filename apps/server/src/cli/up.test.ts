@@ -161,6 +161,17 @@ it.layer(
     readonly envAfter: string;
   }>([
     {
+      label: "upstream refuses Ratcode before changing access settings",
+      installed: true,
+      status: { current: false, installedVersion: "0.1.17-ratcode.1" },
+      env: "T3CODE_LAN=false\n",
+      args: ["--lan"],
+      fails: true,
+      installs: 0,
+      restarts: 0,
+      envAfter: "T3CODE_LAN=false\n",
+    },
+    {
       label: "nothing changed",
       installed: true,
       env: "T3CODE_LAN=false\n",

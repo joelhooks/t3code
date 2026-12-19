@@ -546,6 +546,85 @@ process.exit(0);
     }),
   );
 
+  it.effect.each(["0.1.17", "0.1.18-nightly.20261201.1"])(
+    "recovers Ratcode ahead of its upstream base and rejects a child request for %s",
+    (targetVersion) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-service-fork-" });
+        const fork = "0.1.17-ratcode.1";
+        const reply = path.join(root, "reply");
+        for (const version of [fork, "0.1.17"]) {
+          yield* writeFakeRuntime(
+            fs,
+            path,
+            path.join(root, "runtime", "versions", version),
+            `
+import { writeFileSync } from "node:fs";
+if (JSON.parse(process.env.T3_SERVICE_LAUNCHER_CONTEXT).childVersion !== "${fork}") process.exit(1);
+process.once("message", (message) => {
+  writeFileSync(${JSON.stringify(reply)}, JSON.stringify(message));
+  process.exit(0);
+});
+process.send({ type: "request-update", targetVersion: ${JSON.stringify(targetVersion)}, dbPath: ${JSON.stringify(path.join(root, "db"))} });
+`,
+          );
+        }
+        vi.stubEnv("HOME", root);
+        yield* Effect.promise(() =>
+          expect(runLauncher(root)).rejects.toThrow("Active child exited unexpectedly (0)."),
+        );
+        expect(yield* fs.readFileString(reply)).toContain("update-rejected");
+        expect(yield* fs.readFileString(reply)).toContain("upstream");
+      }),
+  );
+
+  it.effect("rejects a persisted upstream update before starting a trial over Ratcode", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-service-resume-" });
+      const statePath = path.join(root, "runtime", "service-state.json");
+      const fork = "0.1.17-ratcode.1";
+      const targetVersion = "0.1.18";
+      for (const version of [fork, targetVersion]) {
+        yield* writeFakeRuntime(
+          fs,
+          path,
+          path.join(root, "runtime", "versions", version),
+          `import { writeFileSync } from "node:fs";
+writeFileSync(new URL("./started", import.meta.url), "");
+process.exit(0);`,
+        );
+      }
+      yield* Effect.promise(() =>
+        writeServiceState(statePath, {
+          protocol: SERVICE_LAUNCHER_PROTOCOL,
+          activeVersion: fork,
+          update: {
+            id: "resume",
+            fromVersion: fork,
+            targetVersion,
+            dbPath: path.join(root, "db"),
+            status: "pending",
+          },
+        }),
+      );
+      vi.stubEnv("HOME", root);
+      yield* Effect.promise(() =>
+        expect(runLauncher(root)).rejects.toThrow("Active child exited unexpectedly (0)."),
+      );
+      expect(yield* Effect.promise(() => readServiceState(statePath))).toMatchObject({
+        activeVersion: fork,
+        update: { status: "failed", reason: expect.stringContaining("Ratcode") },
+      });
+      assert.isFalse(
+        yield* fs.exists(path.join(root, "runtime", "versions", targetVersion, "started")),
+      );
+    }),
+  );
+
   it.effect("refuses non-install legacy documents without rewriting or spawning", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -850,6 +929,8 @@ process.exit(0);
     render = renderBootServiceUnit,
     missingUnit = false,
     legacyInstall = false,
+    fromVersion = "1.0.0",
+    targetVersion = "1.1.0",
   ) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -860,7 +941,7 @@ process.exit(0);
       const activatedPath = path.join(root, "activated");
       yield* fs.makeDirectory(path.dirname(databasePath), { recursive: true });
       yield* fs.writeFileString(databasePath, "before trial");
-      const unit = yield* fakeServiceUnit(fs, path, root, "1.0.0", render);
+      const unit = yield* fakeServiceUnit(fs, path, root, fromVersion, render);
       if (missingUnit) yield* fs.remove(unit.path);
       const childSource = `
 import assert from "node:assert/strict";
@@ -869,7 +950,7 @@ const context = JSON.parse(process.env.T3_SERVICE_LAUNCHER_CONTEXT);
 assert.equal(context.protocol, ${SERVICE_LAUNCHER_PROTOCOL});
 if (context.update?.status === "pending") {
   const state = JSON.parse(readFileSync(${JSON.stringify(statePath)}, "utf8"));
-  assert.equal(state.activeVersion, "1.0.0");
+  assert.equal(state.activeVersion, ${JSON.stringify(fromVersion)});
   assert.equal(state.update.status, "pending");
   ${
     missingUnit
@@ -880,7 +961,7 @@ if (context.update?.status === "pending") {
     if (message.type === "committed") {
       const state = JSON.parse(readFileSync(${JSON.stringify(statePath)}, "utf8"));
       assert.equal(state.protocol, ${SERVICE_LAUNCHER_PROTOCOL});
-      assert.equal(state.activeVersion, "1.1.0");
+      assert.equal(state.activeVersion, ${JSON.stringify(targetVersion)});
       assert.equal(state.update.status, "committed");
       writeFileSync(${JSON.stringify(activatedPath)}, message.updateId);
       process.exit(0);
@@ -888,13 +969,13 @@ if (context.update?.status === "pending") {
   });
   process.send({ type: "prepared", updateId: context.update.id });
 } else if (context.update === undefined) {
-  process.send({ type: "request-update", targetVersion: "1.1.0", dbPath: ${JSON.stringify(databasePath)} });
+  process.send({ type: "request-update", targetVersion: ${JSON.stringify(targetVersion)}, dbPath: ${JSON.stringify(databasePath)} });
   setInterval(() => {}, 1_000);
 } else {
   process.exit(0);
 }
 `;
-      for (const version of ["1.0.0", "1.1.0"]) {
+      for (const version of [fromVersion, targetVersion]) {
         yield* writeFakeRuntime(
           fs,
           path,
@@ -908,7 +989,7 @@ if (context.update?.status === "pending") {
         `${JSON.stringify(
           {
             protocol: legacyInstall ? 3 : SERVICE_LAUNCHER_PROTOCOL,
-            activeVersion: "1.0.0",
+            activeVersion: fromVersion,
           },
           null,
           2,
@@ -927,7 +1008,7 @@ if (context.update?.status === "pending") {
       );
       assert.include(failure, "Active child exited unexpectedly (0)");
       const state = yield* Effect.promise(() => readServiceState(statePath));
-      assert.equal(state.activeVersion, "1.1.0");
+      assert.equal(state.activeVersion, targetVersion);
       assert.equal(state.update?.status, "committed");
       assert.equal(yield* fs.readFileString(activatedPath), state.update?.id);
       const recover = () =>
@@ -943,6 +1024,10 @@ if (context.update?.status === "pending") {
         });
       return { fs, root, unit, recover };
     });
+
+  it.effect("accepts and commits a newer Ratcode build over Ratcode", () =>
+    commitUpdate(renderBootServiceUnit, false, false, "0.1.17-ratcode.1", "0.1.17-ratcode.2"),
+  );
 
   it.effect.each([
     {

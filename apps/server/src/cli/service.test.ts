@@ -72,6 +72,12 @@ it.layer(layerTest)("service commands", (it) => {
           targetVersion: packageJson.version,
         },
       },
+      {
+        command,
+        label: "an upstream replacement of Ratcode",
+        status: { ...status, current: false, installedVersion: "0.1.17-ratcode.1" },
+        error: { _tag: "PinnedRuntimePreflightBlockedError", version: packageJson.version },
+      },
       // This home's newer state must not ask for --allow-downgrade first.
       {
         command,

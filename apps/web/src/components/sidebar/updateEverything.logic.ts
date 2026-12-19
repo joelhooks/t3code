@@ -91,7 +91,8 @@ export function resolveFleetTargetVersion(
   appTarget: string,
   registryVersion: string | null,
 ): string {
-  return registryVersion !== null &&
+  return desktopUpdateChannelOf(appTarget) !== null &&
+    registryVersion !== null &&
     cliReleaseChannelOf(registryVersion) === cliReleaseChannelOf(appTarget) &&
     compareSemverVersions(registryVersion, appTarget) > 0
     ? registryVersion
@@ -149,9 +150,13 @@ export function collectServerUpdateTargets(
     const serverChannel = cliReleaseChannelOf(config.environment.serverVersion);
     // A desktop app installs its own track's newest release. Nightly builds run ahead of Stable, so a
     // Nightly host behind a Stable target has something newer; a Stable host may not.
+    const targetChannel = cliReleaseChannelOf(targetVersion);
     if (
-      serverChannel !== cliReleaseChannelOf(targetVersion) &&
-      (selfUpdate !== "desktop-managed" || serverChannel === "stable")
+      serverChannel !== targetChannel &&
+      (serverChannel === "ratcode" ||
+        targetChannel === "ratcode" ||
+        selfUpdate !== "desktop-managed" ||
+        serverChannel === "stable")
     ) {
       skip(resolve(msg`on the ${{ channel: serverChannel }} channel`));
       continue;
@@ -199,12 +204,14 @@ export interface ChannelSwitchRelease {
 
 /** Components pass `useMessages()` so labels follow a language switch. */
 export const channelSwitchLabel = (
-  channel: DesktopUpdateChannel,
+  channel: DesktopUpdateChannel | null,
   resolve: MessageResolver = mSource,
 ) =>
-  channel === "nightly"
-    ? resolve(msg({ context: "release track" })`Nightly`)
-    : resolve(msg({ context: "release track" })`Stable`);
+  channel === null
+    ? "Ratcode"
+    : channel === "nightly"
+      ? resolve(msg({ context: "release track" })`Nightly`)
+      : resolve(msg({ context: "release track" })`Stable`);
 
 /** Stable and Nightly each build their own commits, so either can hold migrations the other lacks.
  * Crossing tracks needs proof that the target release knows every migration the database holds. */
@@ -290,6 +297,11 @@ export function localSwitchBlockReason(
   localEnvironmentEnabled: boolean,
   resolve: MessageResolver = mSource,
 ): string | null {
+  if (
+    desktopUpdateChannelOf(appVersion) === null ||
+    desktopUpdateChannelOf(release.version) === null
+  )
+    return resolve(UPDATE_ON_THAT_MACHINE);
   if (!localEnvironmentEnabled || !crossesTrack(appVersion, release)) return null;
   if (
     hosted.length === 0 ||
@@ -360,6 +372,10 @@ export function collectChannelSwitchTargets(
         ? {}
         : { targetDatabaseMigration: release.databaseMigration }),
     });
+    if (desktopUpdateChannelOf(release.version) === null) {
+      skip(resolve(UPDATE_ON_THAT_MACHINE));
+      continue;
+    }
     const serverVersion = config?.environment.serverVersion;
     const sameTrack = serverVersion !== undefined && isOnTrack(serverVersion, release.channel);
     if (
@@ -445,7 +461,9 @@ function trackSwitchMove(
   sameTrack: boolean,
   resolve: MessageResolver,
 ): { readonly selfUpdate: ServerSelfUpdateCapability } | { readonly skip: string } {
-  if (cliReleaseChannelOf(config.environment.serverVersion) === "preview") {
+  const channel = cliReleaseChannelOf(config.environment.serverVersion);
+  if (channel === "ratcode") return { skip: resolve(msg`on the ${{ channel }} channel`) };
+  if (channel === "preview") {
     return { skip: resolve(msg("runs a preview build")) };
   }
   const selfUpdate = resolveServerSelfUpdateCapability(config);

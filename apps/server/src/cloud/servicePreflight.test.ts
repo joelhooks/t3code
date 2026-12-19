@@ -9,7 +9,7 @@ import * as Path from "effect/Path";
 import { databaseMigrationHead } from "../persistence/databaseMigrationHead.ts";
 import { BUILD_MIGRATION_HEAD, migrationManifest } from "../persistence/Migrations.ts";
 
-import { runServicePreflight } from "./servicePreflight.ts";
+import { runServicePreflight, runStagedServicePreflight } from "./servicePreflight.ts";
 import { SERVICE_LAUNCHER_PROTOCOL } from "./serviceProtocol.ts";
 
 // regression: #13239 a stale CLI shadowing the updated one kept "updating" to itself
@@ -41,11 +41,49 @@ it.each([3, SERVICE_LAUNCHER_PROTOCOL])(
         launcherProtocol,
         version: "9.8.7",
       }),
-    ).toEqual({ status: "ready", version: "9.8.7", launcherProtocol });
+    ).toEqual({
+      status: "ready",
+      version: "9.8.7",
+      launcherProtocol,
+      databaseMigration: BUILD_MIGRATION_HEAD,
+      upstreamBaseSha: null,
+    });
   },
 );
 
+it("rejects upstream even at the same base and admits the next Ratcode build", () => {
+  const input = {
+    currentVersion: "0.1.17-ratcode.1",
+    databasePath: "/missing/state.sqlite",
+    launcherProtocol: SERVICE_LAUNCHER_PROTOCOL,
+  };
+  expect(runServicePreflight({ ...input, version: "0.1.17" })).toMatchObject({
+    status: "blocked",
+    version: "0.1.17",
+    reason: expect.stringContaining("upstream"),
+    databaseMigration: BUILD_MIGRATION_HEAD,
+    upstreamBaseSha: null,
+  });
+  expect(runServicePreflight({ ...input, version: "0.1.17-ratcode.2" }).status).toBe("ready");
+});
+
 it.layer(NodeServices.layer)("service preflight database", (it) => {
+  it.effect("blocks an upstream binary before it can run its own older preflight", () =>
+    Effect.gen(function* () {
+      const error = yield* runStagedServicePreflight({
+        runner: { run: () => Effect.die("must not spawn upstream") },
+        runtime: {
+          versionDir: "/unused",
+          entryPath: "/unused/t3",
+          sentinelPath: "/unused/.install-complete",
+        },
+        currentVersion: "0.1.17-ratcode.1",
+        targetVersion: "0.1.18-nightly.20261218.1",
+        databasePath: "/missing/state.sqlite",
+      }).pipe(Effect.flip);
+      expect(error._tag).toBe("PinnedRuntimePreflightBlockedError");
+    }),
+  );
   it.effect("blocks a database that a newer build migrated", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

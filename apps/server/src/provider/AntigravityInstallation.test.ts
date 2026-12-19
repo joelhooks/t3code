@@ -96,6 +96,7 @@ interface HarnessOptions {
   readonly platform?: NodeJS.Platform;
   readonly arch?: NodeJS.Architecture;
   readonly path?: string;
+  readonly environment?: NodeJS.ProcessEnv;
   readonly previous?: boolean;
   readonly fileSystem?: FileSystem.FileSystem;
   readonly spawner?: ChildProcessSpawner.ChildProcessSpawner["Service"];
@@ -183,7 +184,10 @@ const makeHarness = Effect.fn("test.makeAntigravityInstallation")(function* (
     Effect.provideService(FileSystem.FileSystem, trackedFs),
     Effect.provideService(HostProcess.Platform, platform),
     Effect.provideService(HostProcess.Architecture, arch),
-    Effect.provideService(HostProcess.Environment, { PATH: options.path ?? "" }),
+    Effect.provideService(HostProcess.Environment, {
+      PATH: options.path ?? "",
+      ...options.environment,
+    }),
     Effect.provideService(ModelManifest.ModelManifest, {
       current: options.manifest ?? Effect.succeed(ModelManifest.BUNDLED_MODEL_MANIFEST),
       refresh: Effect.succeed(ModelManifest.BUNDLED_MODEL_MANIFEST),
@@ -630,6 +634,32 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("Antigravity inst
         version: previousVersion,
         canRemove: false,
       });
+    }),
+  );
+
+  it.effect("allows first setup but protects an existing runtime under update overrides", () =>
+    Effect.gen(function* () {
+      const first = yield* makeHarness({
+        environment: { T3CODE_PROVIDER_UPDATE_COMMAND_ANTIGRAVITY: "off" },
+      });
+      yield* first.installation.start;
+      expect((yield* terminalState(first.installation)).phase).toBe("succeeded");
+      const initial = yield* first.installation.resolve();
+      for (const [value, reason] of [
+        ["off", "managed by the fleet"],
+        ["invalid", "Invalid T3CODE_PROVIDER_UPDATE_COMMAND_ANTIGRAVITY"],
+        ['["fleet","update"]', "Use the provider update action"],
+      ] as const) {
+        const next = yield* makeHarness({
+          baseDir: first.baseDir,
+          environment: { T3CODE_PROVIDER_UPDATE_COMMAND_ANTIGRAVITY: value },
+          native: true,
+          nativeVersion: "1.5.8",
+        });
+        expect((yield* Effect.flip(next.installation.start)).detail).toContain(reason);
+        expect(next.requests).toEqual([]);
+        expect(yield* next.installation.resolve()).toEqual(initial);
+      }
     }),
   );
 

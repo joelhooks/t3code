@@ -10,6 +10,7 @@ import type {
 } from "@t3tools/provider-core/server/maintenance";
 import {
   ProviderDriverKind,
+  type ProviderInstanceEnvironment,
   type ServerProvider,
   type ServerProviderVersionAdvisory,
 } from "@t3tools/contracts";
@@ -20,7 +21,6 @@ import { causeErrorTag } from "@t3tools/shared/observability";
 import { resolveCommandPath, resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as Arr from "effect/Array";
 import * as Cache from "effect/Cache";
-import * as Config from "effect/Config";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -52,25 +52,6 @@ const WRAPPER_SCRIPT_MAX_BYTES = 16 * 1_024;
 const PROVIDER_UPDATE_ACTION_TOAST_MESSAGE = "Install the update now or review provider settings.";
 
 const MAINTENANCE_CAPABILITIES_CACHE_TTL = Duration.hours(1);
-
-const compactEnv = (input: Record<string, Option.Option<string>>): NodeJS.ProcessEnv =>
-  Object.fromEntries(
-    Object.entries(input).flatMap(([key, value]) =>
-      Option.match(value, {
-        onNone: () => [],
-        onSome: (resolved) => [[key, resolved]],
-      }),
-    ),
-  );
-
-const CommandLookupEnvConfig = Config.all({
-  PATH: Config.String("PATH").pipe(Config.option),
-  Path: Config.String("Path").pipe(Config.option),
-  path: Config.String("path").pipe(Config.option),
-  PATHEXT: Config.String("PATHEXT").pipe(Config.option),
-}).pipe(Config.map(compactEnv));
-
-const readCommandLookupEnv = CommandLookupEnvConfig.pipe(Effect.orElseSucceed(() => ({})));
 
 export interface ProviderMaintenanceResolutionContext {
   readonly binaryPath: string;
@@ -169,6 +150,85 @@ export function makeProviderMaintenanceCapabilities(input: {
     update,
     ...("latestVersion" in input ? { latestVersion: input.latestVersion } : {}),
     ...(input.lookupLatestVersion ? { lookupLatestVersion: input.lookupLatestVersion } : {}),
+  };
+}
+
+const decodeUpdateCommand = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.NonEmptyArray(Schema.String)),
+);
+
+function providerUpdateCommandEnvKey(provider: ProviderDriverKind) {
+  return `T3CODE_PROVIDER_UPDATE_COMMAND_${provider.toUpperCase().replaceAll("-", "_")}`;
+}
+
+export function withUnresolvedProviderUpdateCommandOverride(
+  provider: ProviderDriverKind,
+  environment: ProviderInstanceEnvironment | undefined,
+  env: NodeJS.ProcessEnv,
+  hostEnv: NodeJS.ProcessEnv,
+): NodeJS.ProcessEnv {
+  const key = providerUpdateCommandEnvKey(provider);
+  if (hostEnv[key]?.trim() || !environment || environment.length === 0) return env;
+  const unresolved = environment.some(
+    (variable) => variable.name.toUpperCase() === key && typeof variable.value !== "string",
+  );
+  return unresolved ? { ...env, [key]: "<unresolved-secret>" } : env;
+}
+
+export function readProviderUpdateCommandOverride(
+  provider: ProviderDriverKind,
+  env: NodeJS.ProcessEnv,
+  hostEnv?: NodeJS.ProcessEnv,
+) {
+  const key = providerUpdateCommandEnvKey(provider);
+  const value = hostEnv?.[key]?.trim() || env[key]?.trim();
+  if (!value) return null;
+
+  const disabled = value.toLowerCase() === "off";
+  const argv = disabled ? undefined : Option.getOrUndefined(decodeUpdateCommand(value));
+  if (!argv || !argv[0].trim()) {
+    return {
+      argv: null,
+      message: disabled
+        ? "Updates for this provider are managed by the fleet."
+        : `Invalid ${key}. Expected a JSON array of command arguments or "off".`,
+    };
+  }
+  return {
+    argv,
+    message: `Use the provider update action to run the command configured by ${key}.`,
+  };
+}
+
+export function applyProviderUpdateCommandOverride(
+  capabilities: ProviderMaintenanceCapabilities,
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+  hostEnv: NodeJS.ProcessEnv,
+): ProviderMaintenanceCapabilities {
+  const override = readProviderUpdateCommandOverride(capabilities.provider, env, hostEnv);
+  if (!override) return capabilities;
+
+  const {
+    managedUpdate: _managed,
+    manualCommand: _manual,
+    updateDisabledMessage: _disabled,
+    ...base
+  } = capabilities;
+  const { argv, message } = override;
+  if (!argv) return { ...base, update: null, updateDisabledMessage: message };
+
+  return {
+    ...base,
+    ...makeProviderMaintenanceCapabilities({
+      provider: capabilities.provider,
+      packageName: capabilities.packageName,
+      updateExecutable: argv[0],
+      updateArgs: argv.slice(1),
+      updateLockKey: `provider-update-override:${capabilities.provider}`,
+      platform,
+      env,
+    }),
   };
 }
 
@@ -1241,7 +1301,7 @@ export const resolveHomebrewProviderMaintenance = Effect.fn("resolveHomebrewProv
 );
 
 /** The command's text when it is small enough to be a wrapper script, else "". */
-export const readWrapperScript = Effect.fn("readWrapperScript")(function* (commandPath: string) {
+const readWrapperScript = Effect.fn("readWrapperScript")(function* (commandPath: string) {
   const fileSystem = yield* FileSystem.FileSystem;
   const size = yield* fileSystem.stat(commandPath).pipe(
     Effect.map((info) => Number(info.size)),
@@ -1493,6 +1553,8 @@ export const resolveProviderMaintenanceCapabilitiesEffect = Effect.fn(
     options?: {
       readonly binaryPath?: string | null;
       readonly env?: NodeJS.ProcessEnv;
+      /** The host that created the instance. A refresh can supply a different lookup environment. */
+      readonly hostEnv?: NodeJS.ProcessEnv;
       /** Where configured npm lookups keep their npm cache, apart from the user's. */
       readonly npmCacheDir?: string;
     },
@@ -1502,7 +1564,7 @@ export const resolveProviderMaintenanceCapabilitiesEffect = Effect.fn(
       return yield* resolver.resolve(null);
     }
 
-    const env = options?.env ?? (yield* readCommandLookupEnv);
+    const env = options?.env ?? (yield* HostProcess.Environment);
     const resolvedCommandPath = yield* resolveCommandPath(binaryPath, { env });
     if (!resolvedCommandPath) {
       return yield* resolver.resolve(null);
@@ -1530,9 +1592,19 @@ export const resolveProviderMaintenanceCapabilitiesEffect = Effect.fn(
     };
   },
   (effect, _resolver, options) =>
-    Effect.flatMap(effect, (capabilities) =>
-      withConfiguredNpmVersionLookup(capabilities, options?.npmCacheDir),
-    ),
+    Effect.gen(function* () {
+      const capabilities = yield* withConfiguredNpmVersionLookup(
+        yield* effect,
+        options?.npmCacheDir,
+      );
+      const hostEnv = options?.hostEnv ?? (yield* HostProcess.Environment);
+      return applyProviderUpdateCommandOverride(
+        capabilities,
+        options?.env ?? stripAppImageRuntimeEnv(hostEnv),
+        yield* HostProcess.Platform,
+        hostEnv,
+      );
+    }),
 );
 
 export const makeCachedProviderMaintenanceResolution = Effect.fn(
@@ -1575,7 +1647,9 @@ function deriveVersionAdvisory(input: {
       status: "behind_latest",
       message:
         input.capabilities.update === null && !input.capabilities.managedUpdate
-          ? manualUpdateMessage(input.latestVersion, input.capabilities.installPath)
+          ? input.capabilities.updateDisabledMessage
+            ? `Version ${input.latestVersion} is out. ${input.capabilities.updateDisabledMessage}`
+            : manualUpdateMessage(input.latestVersion, input.capabilities.installPath)
           : PROVIDER_UPDATE_ACTION_TOAST_MESSAGE,
     };
   }
@@ -1610,6 +1684,7 @@ export function createProviderVersionAdvisory(input: {
     canInstallVersion: makeTargetedProviderUpdateAction(capabilities, "0.0.0") !== null,
     checkedAt: input.checkedAt ?? null,
     message: advisory.message,
+    ...(capabilities.updateDisabledMessage ? { updateDisabledByPolicy: true } : {}),
   };
 }
 

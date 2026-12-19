@@ -1,3 +1,4 @@
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as ConfigProvider from "effect/ConfigProvider";
@@ -5,11 +6,26 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
-import { awaitCliNotarization, signMacArchiveContents } from "./build-cli-archive.ts";
+import {
+  awaitCliNotarization,
+  cliArchiveFileName,
+  cliArchiveStem,
+  packCliArchiveDirectory,
+  signMacArchiveContents,
+  verifyCliReleaseMetadata,
+  writeCliArchiveReleaseMetadata,
+} from "./build-cli-archive.ts";
+import { SERVICE_LAUNCHER_PROTOCOL } from "../apps/server/src/cloud/serviceProtocol.ts";
+import { BUILD_MIGRATION_HEAD } from "../apps/server/src/persistence/Migrations.ts";
+import { cliReleaseMetadataAsset } from "./lib/release-build-metadata.ts";
+import { windowsSystemTar } from "./lib/windows-tar.ts";
+
+const decodePreflight = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown));
 
 const signedEnv = {
   T3CODE_CLI_MAC_SIGN_IDENTITY: "Developer ID Application: Test (TEAM)",
@@ -76,7 +92,132 @@ const makeContent = Effect.fn("test.makeContent")(function* () {
 const notarySubcommands = (calls: ReadonlyArray<ReadonlyArray<string>>) =>
   calls.filter((argv) => argv[1] === "notarytool").map((argv) => argv.slice(2));
 
-it.layer(NodeServices.layer)("build-cli-archive notarization", (it) => {
+it.layer(NodeServices.layer)("build-cli-archive", (it) => {
+  it.effect("packs a Ratcode executable whose archive metadata agrees with its preflight", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-pack-" });
+      const version = "0.1.17-ratcode.1";
+      const upstreamBaseSha = "abcdef0123456789abcdef0123456789abcdef01";
+      const serverDir = path.resolve(import.meta.dirname, "../apps/server");
+      const assets = path.join(root, "assets");
+      const outDir = path.join(root, "exe");
+      // Each pack reads its mode at config load. Keep both outputs out of the developer's dist.
+      for (const mode of ["bundle", "1"]) {
+        const code = yield* spawner.exitCode(
+          ChildProcess.make(
+            process.execPath,
+            [
+              "--input-type=module",
+              "-e",
+              `import { build } from "vite-plus/pack";
+import config from "./vite.config.ts";
+const { pack } = config;
+if (pack.exe) pack.exe.outDir = pack.outDir = process.argv[1];
+await build({ ...pack, config: false, logLevel: "error" });`,
+              outDir,
+            ],
+            {
+              cwd: serverDir,
+              env: {
+                APP_VERSION: version,
+                T3CODE_UPSTREAM_BASE_SHA: upstreamBaseSha,
+                T3CODE_CLI_ASSET_DIR: assets,
+                T3CODE_PACK_EXE: mode,
+                T3CODE_PACK_EXE_TARGET: "",
+              },
+              extendEnv: true,
+              stderr: "inherit",
+            },
+          ),
+        );
+        assert.equal(Number(code), 0);
+      }
+      const hostPlatform = yield* HostProcess.Platform;
+      const executableName = hostPlatform === "win32" ? "t3.exe" : "t3";
+      const executable = path.join(outDir, executableName);
+      const metadata = { version, upstreamBaseSha, databaseMigration: BUILD_MIGRATION_HEAD };
+      yield* verifyCliReleaseMetadata(executable, metadata);
+
+      const platform =
+        hostPlatform === "darwin" ? "mac" : hostPlatform === "win32" ? "win" : "linux";
+      const arch = (yield* HostProcess.Architecture) === "arm64" ? "arm64" : "x64";
+      const stageRoot = path.join(root, "stage");
+      const stem = cliArchiveStem(version, platform, arch);
+      const contentDir = path.join(stageRoot, stem);
+      yield* fs.makeDirectory(contentDir, { recursive: true });
+      yield* fs.copyFile(executable, path.join(contentDir, executableName));
+      yield* writeCliArchiveReleaseMetadata(contentDir, metadata);
+      const archivePath = path.join(root, cliArchiveFileName(version, platform, arch));
+      yield* packCliArchiveDirectory({ stageRoot, stem, archivePath, platform, hostPlatform });
+
+      const extracted = path.join(root, "extracted");
+      yield* fs.makeDirectory(extracted, { recursive: true });
+      const extractCode = yield* spawner.exitCode(
+        ChildProcess.make(
+          hostPlatform === "win32" ? windowsSystemTar() : "tar",
+          [hostPlatform === "win32" ? "-xf" : "-xzf", archivePath, "-C", extracted],
+          { stderr: "inherit" },
+        ),
+      );
+      assert.equal(Number(extractCode), 0);
+
+      const archivedMetadata = yield* decodePreflight(
+        yield* fs.readFileString(path.join(extracted, stem, "release-metadata.json")),
+      );
+      assert.deepStrictEqual(archivedMetadata, { ...metadata, channel: "ratcode" });
+
+      const extractedExecutable = path.join(extracted, stem, executableName);
+      yield* verifyCliReleaseMetadata(extractedExecutable, metadata);
+      const output = yield* spawner.string(
+        ChildProcess.make(extractedExecutable, [
+          "__service-preflight",
+          "--database-path",
+          path.join(root, "empty.sqlite"),
+          "--launcher-protocol",
+          String(SERVICE_LAUNCHER_PROTOCOL),
+        ]),
+      );
+      const preflight = yield* decodePreflight(output);
+      assert.deepStrictEqual(preflight, {
+        ...metadata,
+        status: "ready",
+        launcherProtocol: SERVICE_LAUNCHER_PROTOCOL,
+      });
+    }),
+  );
+
+  it.effect("requires the staged executable to contain the archive's exact release metadata", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { executablePath } = yield* makeContent();
+      const metadata = {
+        version: "0.1.17-ratcode.1",
+        upstreamBaseSha: "abcdef0",
+        databaseMigration: 70,
+      };
+      const missing = yield* Effect.flip(verifyCliReleaseMetadata(executablePath, metadata));
+      assert.include(missing.message, "Rebuild");
+      yield* fs.writeFileString(
+        executablePath,
+        `binary\0${cliReleaseMetadataAsset(metadata)}\0more`,
+      );
+      yield* verifyCliReleaseMetadata(executablePath, metadata);
+      for (const change of [
+        { version: "0.1.17" },
+        { upstreamBaseSha: "abcdef1" },
+        { databaseMigration: 71 },
+      ]) {
+        const mismatch = yield* Effect.flip(
+          verifyCliReleaseMetadata(executablePath, { ...metadata, ...change }),
+        );
+        assert.equal(mismatch._tag, "CliArchiveMetadataMismatchError");
+      }
+    }).pipe(Effect.scoped),
+  );
+
   it.effect("records a deferred submission without waiting, then gates on Accepted", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

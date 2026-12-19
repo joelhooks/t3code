@@ -439,7 +439,12 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                           {provider.versionAdvisory?.status === "behind_latest" &&
                           !provider.versionAdvisory.canUpdate ? (
                             <Text className="text-sm text-foreground-muted">
-                              <T>Update this provider on the environment's machine.</T>
+                              {provider.versionAdvisory.updateDisabledByPolicy &&
+                              provider.versionAdvisory.message ? (
+                                provider.versionAdvisory.message
+                              ) : (
+                                <T>Update this provider on the environment's machine.</T>
+                              )}
                             </Text>
                           ) : null}
                         </View>

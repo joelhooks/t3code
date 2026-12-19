@@ -119,6 +119,7 @@ export function getDesktopUpdateButtonTooltip(
   state: DesktopUpdateState,
   resolve: MessageResolver = mSource,
 ): string {
+  if (state.channel === "ratcode") return state.message ?? channelSwitchLabel(null, resolve);
   if (
     state.notAppliedVersion !== undefined &&
     (state.status === "available" || state.status === "downloaded") &&

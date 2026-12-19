@@ -7,11 +7,13 @@ import {
   type ServerProvider,
 } from "@t3tools/contracts";
 import {
+  applyProviderUpdateCommandOverride,
   createProviderVersionAdvisory,
   makeManualOnlyProviderMaintenanceCapabilities,
   type ProviderMaintenanceCapabilities,
 } from "@t3tools/provider-core/server/maintenanceResolver";
 import type { ProviderMaintenanceManagedAction } from "@t3tools/provider-core/server/maintenance";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -66,11 +68,14 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
   const path = yield* Path.Path;
   const host = yield* ProviderHost.ProviderHost;
   const providerScope = yield* Scope.Scope;
+  const hostEnv = yield* HostProcess.Environment;
+  const hostPlatform = yield* HostProcess.Platform;
+  const environment = yield* mergeProviderInstanceEnvironment(input.environment, hostEnv);
   const runtime = yield* makeCodexManagedRuntime({
     instanceId,
     enabled,
     config,
-    environment: yield* mergeProviderInstanceEnvironment(input.environment),
+    environment,
   });
   const continuationIdentity = codexContinuationIdentity(runtime.homeLayout);
   const stamp = withInstanceIdentity({
@@ -114,15 +119,20 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
   });
   // Only a managed install moves to the release the installation offers; a local Codex stays manual.
   const managedMaintenance = (state: ProviderInstallState): ProviderMaintenanceCapabilities =>
-    state.source === "managed" && state.installedVersion != null
-      ? {
-          ...manualMaintenance,
-          latestVersion: state.version,
-          managedUpdate: { lockKey: `${DRIVER}-managed`, run: updateManagedRuntime },
-        }
-      : state.source === "local" && state.executablePath
-        ? { ...manualMaintenance, installPath: state.executablePath }
-        : manualMaintenance;
+    applyProviderUpdateCommandOverride(
+      state.source === "managed" && state.installedVersion != null
+        ? {
+            ...manualMaintenance,
+            latestVersion: state.version,
+            managedUpdate: { lockKey: `${DRIVER}-managed`, run: updateManagedRuntime },
+          }
+        : state.source === "local" && state.executablePath
+          ? { ...manualMaintenance, installPath: state.executablePath }
+          : manualMaintenance,
+      environment,
+      hostPlatform,
+      hostEnv,
+    );
   const withVersionAdvisory =
     (executable: CodexExecutable) =>
     (snapshot: ServerProvider): Effect.Effect<ServerProvider> =>

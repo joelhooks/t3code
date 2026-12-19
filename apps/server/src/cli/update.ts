@@ -7,7 +7,8 @@ import {
   newestCliReleaseVersion,
   releaseAssetUrl,
   updateFeedFileName,
-  type CliReleaseChannel,
+  ratcodeUpdateBlockReason,
+  type UpstreamCliReleaseChannel,
 } from "@t3tools/shared/cliRelease";
 import * as Console from "effect/Console";
 import * as Duration from "effect/Duration";
@@ -86,7 +87,7 @@ const resolveGithubToken = (
 
 const buildAuthenticatedUpdateCommand = (input: {
   readonly requestedVersion?: string | undefined;
-  readonly channel?: CliReleaseChannel | undefined;
+  readonly channel?: UpstreamCliReleaseChannel | undefined;
   readonly allowDowngrade?: boolean;
   readonly assumeYes?: boolean;
 }): string => {
@@ -103,7 +104,7 @@ const buildAuthenticatedUpdateCommand = (input: {
 };
 
 export const resolveNewestVersion = Effect.fn("cli.update.resolve_newest")(function* (
-  channel: CliReleaseChannel,
+  channel: UpstreamCliReleaseChannel,
   explicitGithubToken?: string | undefined,
   retryCommand?: string | undefined,
 ) {
@@ -171,7 +172,7 @@ export const resolveNewestVersion = Effect.fn("cli.update.resolve_newest")(funct
 /** The version an update mirror's feed file for this platform offers on `channel`. */
 export const resolveMirrorVersion = Effect.fn("cli.update.resolve_mirror")(function* (
   mirror: { readonly organization: string; readonly feedUrl: string },
-  channel: CliReleaseChannel,
+  channel: UpstreamCliReleaseChannel,
 ) {
   if (channel === "preview") {
     return yield* new CliUpdateError({
@@ -449,7 +450,7 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
   readonly logsDir: string;
   readonly databasePath: string;
   readonly serverRuntimeStatePath: string;
-  readonly channel: CliReleaseChannel | undefined;
+  readonly channel: UpstreamCliReleaseChannel | undefined;
   readonly requestedVersion: string | undefined;
   readonly allowDowngrade: boolean;
   readonly assumeYes: boolean;
@@ -468,10 +469,16 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
   const githubToken = resolveGithubToken(input.githubToken, environment);
 
   const currentVersion = packageJson.version;
-  const channel = input.channel ?? cliReleaseChannelOf(currentVersion);
+  const currentChannel = cliReleaseChannelOf(currentVersion);
+  if (input.requestedVersion !== undefined) {
+    const blocked = ratcodeUpdateBlockReason(currentVersion, input.requestedVersion);
+    if (blocked !== null) return yield* new CliUpdateError({ reason: blocked });
+  }
   const refusal = managedUpdateRefusal(
     policy.document,
-    input.requestedVersion === undefined ? channel : cliReleaseChannelOf(input.requestedVersion),
+    input.requestedVersion === undefined
+      ? (input.channel ?? currentChannel)
+      : cliReleaseChannelOf(input.requestedVersion),
   );
   if (refusal !== undefined) {
     return yield* new CliUpdateError({ reason: refusal });
@@ -481,6 +488,18 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
       reason: `'${input.requestedVersion}' is not an exact t3 version.`,
     });
   }
+  const status = yield* service.status;
+  // Service names are per user, so another home's unit belongs to a different install.
+  const servesThisHome = status.installedBaseDir !== undefined && status.otherBaseDir === undefined;
+  const serviceInstalled = status.supported && status.installed && servesThisHome;
+  const serviceVersion = serviceInstalled ? status.installedVersion : undefined;
+  if (serviceVersion !== undefined) {
+    const blocked = ratcodeUpdateBlockReason(
+      serviceVersion,
+      input.requestedVersion ?? currentVersion,
+    );
+    if (blocked !== null) return yield* new CliUpdateError({ reason: blocked });
+  }
   const retryCommand = buildAuthenticatedUpdateCommand({
     requestedVersion: input.requestedVersion,
     channel: input.channel,
@@ -488,17 +507,24 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
     assumeYes: input.assumeYes,
   });
   const progress = createUpdateProgress();
-  progress.status("Checking for updates...");
-  const targetVersion = yield* (
-    input.requestedVersion !== undefined
-      ? Effect.succeed(input.requestedVersion)
-      : mirror === undefined
+  let targetVersion = input.requestedVersion;
+  if (targetVersion === undefined) {
+    if (currentChannel === "ratcode") {
+      return yield* new CliUpdateError({
+        reason:
+          "Ratcode does not follow upstream channels. Specify the exact -ratcode.<n> version to install.",
+      });
+    }
+    const channel = input.channel ?? currentChannel;
+    progress.status("Checking for updates...");
+    targetVersion = yield* (
+      mirror === undefined
         ? resolveNewestVersion(channel, githubToken, retryCommand)
         : resolveMirrorVersion(mirror, channel)
-  ).pipe(Effect.ensuring(Effect.sync(progress.finish)));
+    ).pipe(Effect.ensuring(Effect.sync(progress.finish)));
+  }
   const targetChannel = cliReleaseChannelOf(targetVersion);
 
-  const currentChannel = cliReleaseChannelOf(currentVersion);
   if (targetChannel === "preview" && currentChannel !== "preview") {
     yield* Console.log(
       [
@@ -523,15 +549,10 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
     }
   }
 
-  const status = yield* service.status;
-  // Service names are per user, so another home's unit belongs to a different install.
-  const servesThisHome = status.installedBaseDir !== undefined && status.otherBaseDir === undefined;
-  const serviceInstalled = status.supported && status.installed && servesThisHome;
   const foreground = yield* findForegroundServer({
     serverRuntimeStatePath: input.serverRuntimeStatePath,
     serviceInstalled,
   });
-  const serviceVersion = serviceInstalled ? status.installedVersion : undefined;
   const executableCurrent = targetVersion === currentVersion;
   const restartPending = status.problems?.includes("restart-pending") === true;
   const serviceCurrent =

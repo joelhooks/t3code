@@ -283,7 +283,7 @@ export interface DesktopUpdateState {
   /** In-app installation is enabled. Only status "disabled" rules out release checks too. */
   enabled: boolean;
   status: DesktopUpdateStatus;
-  channel: DesktopUpdateChannel;
+  channel: DesktopUpdateChannel | "ratcode";
   currentVersion: string;
   hostArch: DesktopRuntimeArch;
   appArch: DesktopRuntimeArch;
@@ -330,7 +330,7 @@ export const DesktopUpdateReleaseNoteSchema = Schema.Struct({
 export const DesktopUpdateStateSchema = Schema.Struct({
   enabled: Schema.Boolean,
   status: DesktopUpdateStatusSchema,
-  channel: DesktopUpdateChannelSchema,
+  channel: Schema.Union([DesktopUpdateChannelSchema, Schema.Literal("ratcode")]),
   currentVersion: Schema.String,
   hostArch: DesktopRuntimeArchSchema,
   appArch: DesktopRuntimeArchSchema,

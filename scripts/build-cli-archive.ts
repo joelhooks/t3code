@@ -16,6 +16,11 @@ import { Command, Flag } from "effect/cli";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { cliReleaseChannelOf } from "@t3tools/shared/cliRelease";
+import {
+  cliReleaseMetadataAsset,
+  resolveReleaseBuildMetadata,
+} from "./lib/release-build-metadata.ts";
 import { fromYaml } from "@t3tools/shared/schemaYaml";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import rootPackageJson from "../package.json" with { type: "json" };
@@ -598,10 +603,95 @@ const signWindowsExecutable = Effect.fn("signWindowsExecutable")(function* (
   yield* Effect.log("[cli-archive] Signed t3.exe (Azure Trusted Signing).");
 });
 
+class CliArchiveMetadataMismatchError extends Schema.TaggedError<CliArchiveMetadataMismatchError>()(
+  "CliArchiveMetadataMismatchError",
+  { expected: Schema.String },
+) {
+  override get message(): string {
+    return `The executable is missing the expected release metadata (${this.expected}). Rebuild it with the same APP_VERSION and T3CODE_UPSTREAM_BASE_SHA as the archive.`;
+  }
+}
+
+export const verifyCliReleaseMetadata = Effect.fn("verifyCliReleaseMetadata")(function* (
+  executablePath: string,
+  metadata: ReturnType<typeof resolveReleaseBuildMetadata>,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const bytes = yield* fs.readFile(executablePath);
+  const asset = cliReleaseMetadataAsset(metadata);
+  if (!Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).includes(asset)) {
+    return yield* new CliArchiveMetadataMismatchError({ expected: asset.trim() });
+  }
+});
+
+export const writeCliArchiveReleaseMetadata = Effect.fn("writeCliArchiveReleaseMetadata")(
+  function* (contentDir: string, metadata: ReturnType<typeof resolveReleaseBuildMetadata>) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    yield* fs.writeFileString(
+      path.join(contentDir, "release-metadata.json"),
+      `${yield* encodeJsonString({
+        ...metadata,
+        channel: cliReleaseChannelOf(metadata.version),
+      })}\n`,
+    );
+  },
+);
+
+export const packCliArchiveDirectory = Effect.fn("packCliArchiveDirectory")(function* (input: {
+  readonly stageRoot: string;
+  readonly stem: string;
+  readonly archivePath: string;
+  readonly platform: BuildPlatform;
+  readonly hostPlatform: NodeJS.Platform;
+}) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  yield* fs.remove(input.archivePath, { force: true });
+  if (input.platform === "win" && input.hostPlatform !== "win32") {
+    yield* runCommand(
+      ChildProcess.make("zip", ["-q", "-r", "-X", path.resolve(input.archivePath), input.stem], {
+        cwd: input.stageRoot,
+      }),
+      "zip",
+    );
+  } else if (input.platform === "win") {
+    // Windows ships bsdtar, which writes zip natively. Name it by path: under
+    // the Git Bash shell CI uses, a bare `tar` is GNU tar, which neither
+    // writes zip nor accepts a drive-letter path.
+    yield* runCommand(
+      ChildProcess.make(windowsSystemTar(), [
+        "-a",
+        "-c",
+        "-f",
+        input.archivePath,
+        "-C",
+        input.stageRoot,
+        input.stem,
+      ]),
+      "tar (zip)",
+    );
+  } else {
+    // npm rejects Linux hardlink entries; macOS pnpm clones and bsdtar lacks this flag.
+    yield* runCommand(
+      ChildProcess.make("tar", [
+        ...(input.platform === "linux" ? ["--hard-dereference"] : []),
+        "-czf",
+        input.archivePath,
+        "-C",
+        input.stageRoot,
+        input.stem,
+      ]),
+      "tar (gzip)",
+    );
+  }
+});
+
 const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
   readonly platform: BuildPlatform;
   readonly arch: BuildArch;
   readonly version: string;
+  readonly upstreamBaseSha: string;
   readonly outputDir: string;
   readonly resourceMonitorDir: Option.Option<string>;
   readonly notarySubmissionFile: Option.Option<string>;
@@ -609,6 +699,7 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const repoRoot = yield* RepoRoot;
+  const metadata = resolveReleaseBuildMetadata(repoRoot, input);
   const serverDir = path.join(repoRoot, "apps/server");
   const executableName = input.platform === "win" ? "t3.exe" : "t3";
   // tsdown suffixes cross-built executables; prefer the exact target over the plain host build.
@@ -647,7 +738,9 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
   yield* fs.makeDirectory(contentDir, { recursive: true });
 
   yield* Effect.log(`[cli-archive] Staging ${stem}...`);
-  yield* fs.copyFile(builtExecutable, path.join(contentDir, executableName));
+  const executablePath = path.join(contentDir, executableName);
+  yield* fs.copyFile(builtExecutable, executablePath);
+  yield* verifyCliReleaseMetadata(executablePath, metadata);
   yield* stageWebClient(webClient, path.join(contentDir, "client"));
   yield* fs.copy(resourceMonitorDir, path.join(contentDir, "resource-monitor"));
   yield* stageRuntimeExternals({
@@ -658,7 +751,7 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
     version: input.version,
   });
 
-  const executablePath = path.join(contentDir, executableName);
+  yield* writeCliArchiveReleaseMetadata(contentDir, metadata);
   if (input.platform === "linux") {
     yield* bundleLinuxLibatomic({ repoRoot, contentDir, executablePath });
   }
@@ -688,36 +781,13 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
     input.outputDir,
     cliArchiveFileName(input.version, input.platform, input.arch),
   );
-  yield* fs.remove(archivePath, { force: true });
-  if (input.platform === "win" && hostPlatform !== "win32") {
-    yield* runCommand(
-      ChildProcess.make("zip", ["-q", "-r", "-X", path.resolve(archivePath), stem], {
-        cwd: stageRoot,
-      }),
-      "zip",
-    );
-  } else if (input.platform === "win") {
-    // Windows ships bsdtar, which writes zip natively. Name it by path: under
-    // the Git Bash shell CI uses, a bare `tar` is GNU tar, which neither
-    // writes zip nor accepts a drive-letter path.
-    yield* runCommand(
-      ChildProcess.make(windowsSystemTar(), ["-a", "-c", "-f", archivePath, "-C", stageRoot, stem]),
-      "tar (zip)",
-    );
-  } else {
-    // npm rejects Linux hardlink entries; macOS pnpm clones and bsdtar lacks this flag.
-    yield* runCommand(
-      ChildProcess.make("tar", [
-        ...(input.platform === "linux" ? ["--hard-dereference"] : []),
-        "-czf",
-        archivePath,
-        "-C",
-        stageRoot,
-        stem,
-      ]),
-      "tar (gzip)",
-    );
-  }
+  yield* packCliArchiveDirectory({
+    stageRoot,
+    stem,
+    archivePath,
+    platform: input.platform,
+    hostPlatform,
+  });
   const stat = yield* fs.stat(archivePath);
   yield* Effect.log(`[cli-archive] Wrote ${archivePath} (${String(stat.size)} bytes).`);
   return archivePath;
@@ -731,6 +801,7 @@ const command = Command.make(
     version: Flag.String("version").pipe(
       Flag.withDescription("Release version for the archive name."),
     ),
+    upstreamBaseSha: Flag.String("upstream-base-sha").pipe(Flag.withDefault("")),
     outputDir: Flag.String("output-dir").pipe(Flag.withDefault("release-cli")),
     resourceMonitorDir: Flag.String("resource-monitor-dir").pipe(
       Flag.withDescription(

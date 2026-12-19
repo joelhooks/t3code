@@ -20,6 +20,12 @@ describe("newerRelease", () => {
     ["offers a newer release on the same channel", "0.0.28", [{ tag_name: "v0.0.29" }], "0.0.29"],
     ["is null when already on the newest release", "0.0.29", [{ tag_name: "v0.0.29" }], null],
     ["skips other channels", "0.0.28", [{ tag_name: "v0.0.30-nightly.20261126.1" }], undefined],
+    [
+      "never offers an upstream release to Ratcode",
+      "0.1.17-ratcode.1",
+      [{ tag_name: "v0.1.18" }],
+      null,
+    ],
     ["skips drafts", "0.0.28", [{ tag_name: "v0.0.29", draft: true }], undefined],
   ])("%s", (_name, current, releases, expected) => {
     expect(newerRelease(current, releases)).toBe(expected);

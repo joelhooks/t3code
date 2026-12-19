@@ -93,6 +93,23 @@ function terminalReports(reports: DesktopUpdateStatusReport[]): DesktopUpdateSta
 }
 
 describe("DesktopRemoteUpdates", () => {
+  it.effect("refuses a remote switch away from Ratcode before checking the feed", () => {
+    const harness = makeHarness({ appVersion: "1.2.3-ratcode.1" });
+    return runRemoteUpdatesTest(harness, ({ requests, takeTerminalReport }) =>
+      Effect.gen(function* () {
+        yield* Queue.offer(requests, {
+          ...request("fork"),
+          channel: "latest",
+          targetVersion: "1.2.3",
+        });
+        const result = yield* takeTerminalReport;
+        assert.equal(result.outcome, "failed");
+        assert.include(result.reason ?? "", "Ratcode");
+        assert.equal(harness.checkCount(), 0);
+      }),
+    );
+  });
+
   it.effect("drives check, download, and install with no local confirmation", () => {
     const harness = makeHarness();
 

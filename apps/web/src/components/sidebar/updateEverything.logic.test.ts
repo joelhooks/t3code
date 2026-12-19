@@ -75,6 +75,7 @@ describe("resolveFleetTargetVersion", () => {
     );
     expect(resolveFleetTargetVersion(offered, "0.1.14-nightly.20261201.5530")).toBe(offered);
     expect(resolveFleetTargetVersion(offered, "0.1.15")).toBe(offered);
+    expect(resolveFleetTargetVersion("0.1.17-ratcode.1", "0.1.18")).toBe("0.1.17-ratcode.1");
     expect(resolveFleetTargetVersion(offered, null)).toBe(offered);
   });
 });
@@ -86,6 +87,7 @@ describe("collectServerUpdateTargets", () => {
         machine("this-app", "0.0.40", "desktop-managed", { hostedByThisApp: true }),
         machine("service", "0.0.40", "boot-service"),
         machine("nightly-service", "0.0.49-nightly.20261001.3", "boot-service"),
+        machine("fork", "0.0.49-ratcode.1", "desktop-managed"),
         machine("other-desktop", "0.0.49-nightly.20261001.3", "desktop-managed"),
         machine("offline", "0.0.40", "boot-service", { connected: false }),
         machine("never-connected", "0.0.40", "boot-service", { serverConfig: null }),
@@ -155,6 +157,8 @@ describe("collectChannelSwitchTargets", () => {
         host(machine("new-service", NIGHTLY, "boot-service"), 72),
         host(machine("old-server", "0.1.2-nightly.20260901.3000", "boot-service"), undefined),
         host(machine("mac-desktop", OLD_NIGHTLY, "desktop-managed"), 69, "darwin"),
+        host(machine("fork", "0.1.2-ratcode.1", "boot-service"), 69),
+        host(machine("fork-desktop", "0.1.3-ratcode.1", "desktop-managed"), 69),
         host(machine("preview", "0.1.3-preview.20261026.3702", "boot-service"), 69),
         host(machine("stable", "0.1.3", "boot-service"), 69),
         host(machine("stable-desktop", "0.1.2", "desktop-managed"), 68),
@@ -186,6 +190,8 @@ describe("collectChannelSwitchTargets", () => {
       ],
       ["old-server", "its server predates database checks; update it on Nightly first"],
       ["mac-desktop", "switch the Mac app on that Mac"],
+      ["fork", "on the ratcode channel"],
+      ["fork-desktop", "on the ratcode channel"],
       ["preview", "runs a preview build"],
     ]);
   });

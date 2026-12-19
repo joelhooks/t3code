@@ -258,6 +258,7 @@ const setUp = Effect.fn("cli.up")(function* (flags: {
       baseDir,
     });
   }
+  yield* BootService.checkServiceReleaseTrack(before.service.installedVersion, packageJson.version);
   if (before.connect === null && Option.getOrElse(flags.connect, () => false)) {
     return yield* new CliError.UserError({
       cause: "connect",

@@ -8,7 +8,7 @@ import type {
   DesktopSshEnvironmentTarget,
 } from "@t3tools/contracts";
 import { waitForHttpReady as waitForHttpReadyShared } from "@t3tools/shared/httpReadiness";
-import { cliReleaseDownloadBaseUrl } from "@t3tools/shared/cliRelease";
+import { cliReleaseDownloadBaseUrl, isRatcodeReleaseVersion } from "@t3tools/shared/cliRelease";
 import {
   DATABASE_MIGRATION_PROGRESS_MESSAGE,
   DATABASE_MIGRATIONS_FINISHED_MESSAGE,
@@ -834,6 +834,11 @@ wait_for_new_server() {
 }
 # An older client replacing a same-or-newer server would run below the database's migrations.
 keeps_running_server() {
+  # Upstream helpers predate the fork guard, and archive hosts need no Node.
+  if [ "@@T3_RATCODE_RUNNER@@" = "0" ] && [ "$DEFAULT_RUNTIME_PID" = "$REMOTE_PID" ] &&
+    grep -Eq '"serverVersion"[[:space:]]*:[[:space:]]*"[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z.-]+)?-ratcode[.][0-9]+"' "$DEFAULT_RUNTIME_FILE"; then
+    return 0
+  fi
   [ "$T3_ARCHIVE_MODE" = "1" ] &&
     "$RUNNER_FILE" __ssh-helper keep-server "$DEFAULT_RUNTIME_FILE" "$REMOTE_PID" >/dev/null 2>&1
 }
@@ -1327,6 +1332,10 @@ export function buildRemoteLaunchScript(input?: RemoteT3RunnerOptions): string {
     T3_UPDATE_TTL_MS: String(DESKTOP_UPDATE_IN_PROGRESS_TTL_MS),
     T3_UPDATE_TTL_SECONDS: String(DESKTOP_UPDATE_IN_PROGRESS_TTL_MS / 1000),
     T3_ARCHIVE_MODE: isNodeScriptRunner(input) ? "0" : "1",
+    T3_RATCODE_RUNNER:
+      !isNodeScriptRunner(input) && isRatcodeReleaseVersion(input?.archiveVersion?.trim() ?? "")
+        ? "1"
+        : "0",
     T3_NODE_ENV_SCRIPT: buildRemoteNodeEnvScript(input),
     T3_RUNNER_SCRIPT: stripTrailingNewlines(buildRemoteT3RunnerScript(input)),
     T3_PICK_PORT_SCRIPT: stripTrailingNewlines(REMOTE_PICK_PORT_SCRIPT),

@@ -21,7 +21,9 @@ export function newerRelease(
   currentVersion: string,
   releases: ReadonlyArray<Release>,
 ): string | null | undefined {
-  const version = newestCliReleaseVersion(releases, cliReleaseChannelOf(currentVersion));
+  const channel = cliReleaseChannelOf(currentVersion);
+  if (channel === "ratcode") return null;
+  const version = newestCliReleaseVersion(releases, channel);
   if (version === undefined) return undefined;
   return compareSemverVersions(version, currentVersion) > 0 ? version : null;
 }

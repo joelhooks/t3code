@@ -1,4 +1,26 @@
+import type { ProviderDriverKind } from "@t3tools/contracts";
+import { readProviderUpdateCommandOverride } from "@t3tools/provider-core/server/maintenanceResolver";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { compareSemverVersions, parseSemver } from "@t3tools/shared/semver";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+
+// The installer is shared across instances. Only a setup request carries an instance environment.
+export const ManagedInstallEnvironment = Context.Reference<
+  { readonly env: NodeJS.ProcessEnv; readonly hostEnv: NodeJS.ProcessEnv } | undefined
+>("t3/provider/ManagedInstallEnvironment", { defaultValue: () => undefined });
+
+export const managedUpdateOverride = Effect.fn("managedUpdateOverride")(function* (
+  driver: ProviderDriverKind,
+  hostEnv: NodeJS.ProcessEnv,
+) {
+  const route = yield* ManagedInstallEnvironment;
+  return readProviderUpdateCommandOverride(
+    driver,
+    route?.env ?? (yield* HostProcess.Environment),
+    route?.hostEnv ?? hostEnv,
+  );
+});
 
 // A non-semver installed version counts any other release as an update.
 const isNewer = (candidate: string, current: string) =>

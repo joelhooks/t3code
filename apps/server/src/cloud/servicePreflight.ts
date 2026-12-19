@@ -1,10 +1,11 @@
+import { isRatcodeReleaseVersion, ratcodeUpdateBlockReason } from "@t3tools/shared/cliRelease";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import packageJson from "../../package.json" with { type: "json" };
 import { recordedMigrations } from "../persistence/databaseMigrationHead.ts";
-import { checkMigrationHistory } from "../persistence/Migrations.ts";
+import { BUILD_MIGRATION_HEAD, checkMigrationHistory } from "../persistence/Migrations.ts";
 import type * as ProcessRunner from "../processRunner.ts";
 import {
   pinnedRuntimeCommand,
@@ -23,7 +24,7 @@ import {
 const PREFLIGHT_TIMEOUT = Duration.minutes(3);
 const decodePreflightJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 
-export type ServicePreflightResult =
+type PreflightStatus =
   | {
       readonly status: "ready";
       readonly version: string;
@@ -36,13 +37,36 @@ export type ServicePreflightResult =
       readonly reason: string;
     };
 
+export type ServicePreflightResult = PreflightStatus & {
+  readonly databaseMigration: number;
+  readonly upstreamBaseSha: string | null;
+};
+
 export function runServicePreflight(input: {
   readonly databasePath: string;
   readonly launcherProtocol: number;
   readonly version?: string;
+  readonly currentVersion?: string | undefined;
 }): ServicePreflightResult {
   const version = input.version ?? packageJson.version;
-  const { launcherProtocol } = input;
+  const metadata = (packageJson as { t3code?: { upstreamBaseSha?: string } }).t3code;
+  return {
+    ...checkPreflight(input.databasePath, input.launcherProtocol, version, input.currentVersion),
+    databaseMigration: BUILD_MIGRATION_HEAD,
+    upstreamBaseSha: metadata?.upstreamBaseSha ?? null,
+  };
+}
+
+function checkPreflight(
+  databasePath: string,
+  launcherProtocol: number,
+  version: string,
+  currentVersion: string | undefined,
+): PreflightStatus {
+  if (currentVersion !== undefined) {
+    const reason = ratcodeUpdateBlockReason(currentVersion, version);
+    if (reason !== null) return { status: "blocked", version, reason };
+  }
   if (!isSupportedLauncherProtocol(launcherProtocol)) {
     return {
       status: "blocked",
@@ -58,7 +82,7 @@ export function runServicePreflight(input: {
     };
   }
 
-  const recorded = recordedMigrations(input.databasePath);
+  const recorded = recordedMigrations(databasePath);
   if (recorded === null) {
     return {
       status: "blocked",
@@ -76,7 +100,7 @@ export function runServicePreflight(input: {
 function decodeServicePreflightResult(
   value: unknown,
   launcherProtocol: SupportedLauncherProtocol,
-): ServicePreflightResult | undefined {
+): PreflightStatus | undefined {
   if (typeof value !== "object" || value === null) {
     return undefined;
   }
@@ -104,9 +128,18 @@ export const runStagedServicePreflight = Effect.fn("cloud.service_preflight.run_
     readonly runner: ProcessRunner.ProcessRunner["Service"];
     readonly runtime: PinnedRuntimePaths;
     readonly targetVersion: string;
+    readonly currentVersion?: string;
     readonly databasePath: string;
     readonly launcherProtocol?: SupportedLauncherProtocol;
   }) {
+    const currentVersion = input.currentVersion ?? packageJson.version;
+    const reason = ratcodeUpdateBlockReason(currentVersion, input.targetVersion);
+    if (reason !== null) {
+      return yield* new PinnedRuntimePreflightBlockedError({
+        version: input.targetVersion,
+        reason,
+      });
+    }
     // Local installs bring their own launcher. Older builds may predate protocol 4,
     // but every stable release since 0.0.43 accepts 3.
     const launcherProtocol =
@@ -126,6 +159,10 @@ export const runStagedServicePreflight = Effect.fn("cloud.service_preflight.run_
           input.databasePath,
           "--launcher-protocol",
           String(launcherProtocol),
+          // Older upstream binaries reject unknown flags.
+          ...(isRatcodeReleaseVersion(input.targetVersion)
+            ? ["--current-version", currentVersion]
+            : []),
         ],
         timeout: PREFLIGHT_TIMEOUT,
       })

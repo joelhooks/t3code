@@ -25,6 +25,7 @@ import {
   CLI_RELEASE_BASE_URL_ENV,
   cliReleaseChannelOf,
   crossesReleaseTrack,
+  ratcodeUpdateBlockReason,
 } from "@t3tools/shared/cliRelease";
 
 import packageJson from "../../package.json" with { type: "json" };
@@ -184,9 +185,12 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
   const update: ServerSelfUpdate["Service"]["update"] = Effect.fn(
     "cloud.server_self_update.update",
   )(function* (input, reportProgress = () => Effect.void, onHandoffAccepted = () => Effect.void) {
+    const targetVersion = input.targetVersion.trim();
+    const forkRefusal = ratcodeUpdateBlockReason(packageJson.version, targetVersion);
+    if (forkRefusal !== null) return yield* failWith(forkRefusal);
     const policyRefusal = managedUpdateRefusal(
       policy.document,
-      capability === "boot-service" ? cliReleaseChannelOf(input.targetVersion.trim()) : undefined,
+      capability === "boot-service" ? cliReleaseChannelOf(targetVersion) : undefined,
     );
     if (policyRefusal !== undefined) {
       return yield* failWith(policyRefusal);
@@ -214,7 +218,6 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
 
     const unsafeCrossing = crossesTrackUnsafely(input);
     if (unsafeCrossing !== null) return yield* failWith(unsafeCrossing);
-    const targetVersion = input.targetVersion.trim();
     if (!isExactServiceVersion(targetVersion)) {
       return yield* failWith(`'${targetVersion}' is not an exact t3 version.`);
     }
@@ -309,6 +312,7 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
     capability === "boot-service" &&
     launcher.protocol !== undefined &&
     serverConfig.devUrl === undefined &&
+    channel !== "ratcode" &&
     channel !== "preview" &&
     managedUpdateRefusal(policy.document, channel) === undefined
   ) {

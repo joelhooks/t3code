@@ -1,6 +1,4 @@
-import * as Option from "effect/Option";
-import * as Schema from "effect/Schema";
-
+// Keep imports independent of Effect so the launcher can recover a broken server installation.
 import { compareSemverVersions } from "./semver.ts";
 
 const CLI_RELEASE_REPOSITORY = "pingdotgg/t3code";
@@ -78,29 +76,39 @@ export function parseChecksums(text: string): ReadonlyMap<string, string> {
   return checksums;
 }
 
-export type CliReleaseChannel = "stable" | "nightly" | "preview";
-export const CLI_RELEASE_CHANNELS: ReadonlyArray<CliReleaseChannel> = [
-  "stable",
-  "nightly",
-  "preview",
-];
+export const CLI_RELEASE_CHANNELS = ["stable", "nightly", "preview"] as const;
+export type UpstreamCliReleaseChannel = (typeof CLI_RELEASE_CHANNELS)[number];
+export type CliReleaseChannel = UpstreamCliReleaseChannel | "ratcode";
+
+export function isRatcodeReleaseVersion(version: string): boolean {
+  return /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?-ratcode\.\d+$/.test(version);
+}
+
+export function ratcodeUpdateBlockReason(current: string, target: string): string | null {
+  return isRatcodeReleaseVersion(current) && !isRatcodeReleaseVersion(target)
+    ? `An upstream release cannot replace the Ratcode fork build t3@${current}. Choose an exact -ratcode.<n> version.`
+    : null;
+}
 
 export function cliReleaseChannelOf(version: string): CliReleaseChannel {
+  if (isRatcodeReleaseVersion(version)) return "ratcode";
   const channel = /^[^-+]+-(nightly|preview)\.\d{8}\.\d+$/.exec(version)?.[1];
   return channel === "nightly" || channel === "preview" ? channel : "stable";
 }
 
-/** Whether updating between these versions crosses Stable and Nightly. Preview builds cross nothing.
- * Hosts refuse a crossing outside a track switch, which checks the database first. */
+/** Forks never cross to upstream. Stable/Nightly crossings need a database check. */
 export function crossesReleaseTrack(fromVersion: string, toVersion: string): boolean {
   const from = cliReleaseChannelOf(fromVersion);
   const to = cliReleaseChannelOf(toVersion);
+  if (from === "ratcode" || to === "ratcode") return from !== to;
   return from !== to && from !== "preview" && to !== "preview";
 }
 
 /** The desktop update track a build belongs to. Preview builds have no feed and read as Stable. */
-export function desktopUpdateChannelOf(version: string): "latest" | "nightly" {
-  return cliReleaseChannelOf(version) === "nightly" ? "nightly" : "latest";
+export function desktopUpdateChannelOf(version: string): "latest" | "nightly" | null {
+  const channel = cliReleaseChannelOf(version);
+  if (channel === "ratcode") return null;
+  return channel === "nightly" ? "nightly" : "latest";
 }
 
 export function desktopDownloadPage(channel: "latest" | "nightly"): string {
@@ -132,6 +140,7 @@ export function acceptsTrackSwitchRelease(
   checked: string,
 ): boolean {
   return (
+    !isRatcodeReleaseVersion(checked) &&
     cliReleaseChannelOf(found) === (channel === "nightly" ? "nightly" : "stable") &&
     compareSemverVersions(found, checked) >= 0
   );
@@ -160,13 +169,13 @@ export function newestCliReleaseVersion(
   return undefined;
 }
 
-const NpmReleaseMigrationManifest = Schema.Struct({
-  t3code: Schema.Struct({ databaseMigration: Schema.Int }),
-});
-const decodeNpmReleaseMigrationManifest = Schema.decodeUnknownOption(NpmReleaseMigrationManifest);
-
 /** Highest database migration a release's server knows, from its npm `t3` manifest. */
 export function npmReleaseDatabaseMigration(manifest: unknown): number | undefined {
-  return Option.getOrUndefined(decodeNpmReleaseMigrationManifest(manifest))?.t3code
-    .databaseMigration;
+  if (!manifest || typeof manifest !== "object" || !("t3code" in manifest)) return undefined;
+  const { t3code } = manifest;
+  if (!t3code || typeof t3code !== "object" || !("databaseMigration" in t3code)) return undefined;
+  const { databaseMigration } = t3code;
+  return typeof databaseMigration === "number" && Number.isSafeInteger(databaseMigration)
+    ? databaseMigration
+    : undefined;
 }

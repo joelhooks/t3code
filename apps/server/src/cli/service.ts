@@ -135,6 +135,7 @@ export const reconcileService = Effect.fn("cli.service.reconcile")(function* (op
       baseDir,
     });
   }
+  yield* BootService.checkServiceReleaseTrack(status.installedVersion, packageJson.version);
   if (status.installed && status.current) {
     return { changed: false, status } satisfies ServiceReconcileResult;
   }

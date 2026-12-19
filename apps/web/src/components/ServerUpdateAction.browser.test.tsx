@@ -14,6 +14,7 @@ const testState = vi.hoisted(() => ({
   toast: vi.fn(),
   clipboard: vi.fn(),
   sessionAtom: null as unknown,
+  configsAtom: null as unknown,
   serverVersions: new Map<string, string>(),
 }));
 
@@ -34,6 +35,18 @@ vi.mock(import("~/state/session"), async (original) => {
     environmentSession: {
       ...actual.environmentSession,
       sessionStateAtom: (() => testState.sessionAtom) as never,
+    },
+  };
+});
+vi.mock(import("~/state/presentation"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    environmentPresentations: {
+      ...actual.environmentPresentations,
+      get serverConfigsAtom() {
+        return testState.configsAtom as typeof actual.environmentPresentations.serverConfigsAtom;
+      },
     },
   };
 });
@@ -96,6 +109,7 @@ function setup(): Disposable {
   testState.toast.mockReset();
   testState.clipboard.mockReset();
   testState.serverVersions.clear();
+  testState.configsAtom = Atom.make(new Map());
   sessionAtom = Atom.make<SessionResult>(AsyncResult.success(currentSession));
   testState.sessionAtom = sessionAtom;
   resetConfirmDialogForTests();
@@ -132,6 +146,18 @@ function renderAction(props: Partial<Parameters<typeof ServerUpdateAction>[0]> =
 }
 
 describe("ServerUpdateAction", () => {
+  it("hides the manual npm update command for an upstream target on Ratcode", async () => {
+    using _state = setup();
+    testState.serverVersions.set("env-test", "0.1.17-ratcode.1");
+    await using screen = await renderAction({
+      selfUpdate: null,
+      installation: { kind: "npm-global", prefix: "/opt/node" },
+      targetVersion: "0.1.18",
+    });
+    expect(button(screen)).toBeUndefined();
+    expect(screen.container.textContent).toBe("");
+  });
+
   it.each([
     { serverUpdateScope: undefined, scopes: ["orchestration:operate"], allowed: true },
     {
@@ -189,6 +215,31 @@ describe("ServerUpdatesAction", () => {
   ];
 
   const mount = (batch = targets) => renderUpdate(<ServerUpdatesAction targets={batch} />);
+
+  it("excludes Ratcode even from an explicit upstream track switch", async () => {
+    using _state = setup();
+    testState.serverVersions.set("batch-a", "0.1.17-ratcode.1");
+    await using screen = await mount([
+      { ...targets[0]!, targetVersion: "0.1.18", channel: "latest" },
+    ]);
+    expect(button(screen, "Update all")!.disabled).toBe(true);
+  });
+
+  it("rechecks a selected upstream target when the server changes to Ratcode", async () => {
+    using _state = setup();
+    testState.serverVersions.set("batch-a", "0.0.30");
+    await using screen = await mount([{ ...targets[0]!, channel: "latest" }]);
+    expect(button(screen, "Update all")!.disabled).toBe(false);
+
+    // The selection is still on screen when the reconnected server publishes its new version.
+    testState.configsAtom = Atom.make(
+      new Map([["batch-a", { environment: { serverVersion: "0.0.30-ratcode.1" } }]]),
+    );
+    testState.updateServer.mockResolvedValue(success());
+    await click(screen, "Update all");
+    expect(testState.updateServer).not.toHaveBeenCalled();
+    expect(testState.toast).not.toHaveBeenCalled();
+  });
 
   it("names a failed machine while letting the other machine complete", async () => {
     using _state = setup();

@@ -1,4 +1,9 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Effect has no incremental digest.
+import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
+import {
+  readProviderUpdateCommandOverride,
+  withUnresolvedProviderUpdateCommandOverride,
+} from "@t3tools/provider-core/server/maintenanceResolver";
 import {
   ProviderDriverKind,
   type ProviderInstallState,
@@ -29,13 +34,15 @@ import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as NodeCrypto from "node:crypto";
 import * as ServerConfig from "../config.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import {
   isLauncherExecutable,
   localBinaryFingerprint,
   makeLocalBinaryProbeCache,
 } from "./localBinaryProbe.ts";
-import { selectManagedRelease } from "./managedRelease.ts";
+import { managedUpdateOverride, selectManagedRelease } from "./managedRelease.ts";
 import * as ModelManifest from "./ModelManifest.ts";
+import { deriveProviderInstanceConfigMap } from "./ProviderInstanceRegistryHydration.ts";
 
 const DRIVER = ProviderDriverKind.make("codex");
 const STAGING_STALE_AFTER_MS = 24 * 60 * 60_000;
@@ -210,6 +217,13 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
       : options.releaseAsset;
   const managedDirectory = path.join(options.baseDir, "tools", "codex");
   const activePath = path.join(managedDirectory, "active.json");
+  // Setup may install a missing runtime, but only the maintenance runner can run a custom update.
+  const checkUpdatePolicy = Effect.gen(function* () {
+    const override = yield* managedUpdateOverride(DRIVER, environment);
+    if (override && (yield* fs.exists(activePath))) {
+      return yield* installationError("start", override.message);
+    }
+  });
   const localProbePath = path.join(options.baseDir, "caches", "codex-local-probe.json");
   const executableName = platform === "win32" ? "codex.exe" : "codex";
   const gate = yield* Semaphore.make(1);
@@ -630,6 +644,7 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
             flag: "wx",
           });
           yield* ensureEligible();
+          yield* checkUpdatePolicy;
           yield* fs.rename(pointer, activePath);
           yield* pruneInactiveReleases;
           yield* SubscriptionRef.update(
@@ -836,6 +851,7 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
         const current = yield* SubscriptionRef.get(state);
         if (isRunning(current)) return current;
         if (yield* reuseLocal()) return yield* SubscriptionRef.get(state);
+        yield* checkUpdatePolicy;
         const installedVersion = yield* keptInstall(managedVersion(current));
         const release = selectManagedRelease(installedVersion, asset, upstream);
         if (!release && installedVersion === null) {
@@ -995,9 +1011,43 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
           source: "managed",
         }) satisfies ProviderInstallState,
     );
-    // A supported older runtime still resolves, so a raised pin needs its own update.
-    if (asset && compareSemverVersions(installed.version, asset.version) < 0)
+    // Use the same policy gate as setup when a raised pin would replace a supported runtime,
+    // including instance-scoped overrides configured in server settings.
+    const hostEnv = yield* HostProcess.Environment;
+    const settingsService = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+    const hasInstanceUpdateOverride = yield* Option.match(settingsService, {
+      onNone: () => Effect.succeed(false),
+      onSome: (settings) =>
+        settings.getSettings.pipe(
+          Effect.flatMap((current) => {
+            const entries = Object.values(deriveProviderInstanceConfigMap(current)).filter(
+              (entry) => entry.driver === DRIVER,
+            );
+            return Effect.forEach(entries, (entry) =>
+              mergeProviderInstanceEnvironment(entry.environment, hostEnv).pipe(
+                Effect.map((env) => {
+                  const effectiveEnv = withUnresolvedProviderUpdateCommandOverride(
+                    DRIVER,
+                    entry.environment,
+                    env,
+                    hostEnv,
+                  );
+                  return readProviderUpdateCommandOverride(DRIVER, effectiveEnv, hostEnv) !== null;
+                }),
+              ),
+            ).pipe(Effect.map((matches) => matches.some(Boolean)));
+          }),
+          Effect.orElseSucceed(() => true),
+        ),
+    });
+    if (
+      !hasInstanceUpdateOverride &&
+      readProviderUpdateCommandOverride(DRIVER, hostEnv) === null &&
+      asset &&
+      compareSemverVersions(installed.version, asset.version) < 0
+    ) {
       yield* start.pipe(Effect.ignore);
+    }
   }).pipe(
     Effect.catch(() =>
       SubscriptionRef.update(

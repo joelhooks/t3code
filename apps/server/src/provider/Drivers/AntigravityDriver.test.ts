@@ -164,8 +164,9 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
   const requestLog = path.join(root, "requests.jsonl");
   const directories = yield* resolveAntigravityInstanceDirectories(config.stateDir, instanceId);
   const profileDirectory = directories.profile;
-  // Ends with the vendor CLI folder, so the driver appends nothing whatever the host PATH holds.
-  const instancePath = `${path.join(root, "instance-bin")}:${baseEnv.PATH ?? ""}:${baseEnv.HOME?.trim() || (yield* HostProcess.HomeDirectory)}/.local/bin`;
+  // A real ~/.gemini MCP config disables text generation even in the temporary profile.
+  const home = options.environment?.find((entry) => entry.name === "HOME")?.value ?? root;
+  const instancePath = `${path.join(root, "instance-bin")}:${baseEnv.PATH ?? ""}:${home}/.local/bin`;
 
   const agentExecutables = new Set<string>();
   const makeExecutable = Effect.fn("AntigravityDriverTest.makeExecutable")(function* (
@@ -340,6 +341,7 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     config: { ...AntigravityDriver.defaultConfig(), ...options.config },
     environment: [
       { name: "PATH", value: instancePath },
+      { name: "HOME", value: root },
       { name: "T3_ACP_ANTIGRAVITY", value: "1" },
       { name: "T3_ACP_REQUEST_LOG_PATH", value: requestLog },
       { name: "GEMINI_API_KEY", value: "must-not-be-used" },
@@ -617,6 +619,8 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
             h.profileDirectory,
             "--app-data-dir",
             "antigravity-acp",
+            "--log-file",
+            expect.stringMatching(/[/\\]antigravity-acp[/\\]log[/\\]acp-server-t3-[^/\\]+\.log$/),
           ]);
           expect(
             (yield* h.readRequests)
@@ -787,6 +791,37 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         expect((yield* h.instance.snapshot.getSnapshot).versionAdvisory?.status).toBe("current");
         yield* h.instance.invalidateCaches ?? Effect.void;
         expect(h.updateCheckInvalidations()).toBe(1);
+        yield* h.assertClosed;
+      }),
+  );
+
+  it.effect.skipIf(windowsHost)(
+    "keeps the fleet command in sync with the advisory when switching from managed to PATH",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness({
+          installState: outdatedManagedRuntime,
+          environment: [
+            { name: "T3CODE_PROVIDER_UPDATE_COMMAND_ANTIGRAVITY", value: '["fleet", "agy"]' },
+          ],
+        });
+        const managed = yield* h.makeExecutable("1.5.17", { agentVersion: "1.5.17" });
+        for (const executable of [
+          managed,
+          { ...managed, source: "path" as const, managedVersionDirectory: null },
+        ]) {
+          h.controls.selected = executable;
+          yield* h.instance.snapshot.refresh;
+          yield* Deferred.await(h.updateChecked);
+          expect((yield* h.instance.snapshot.getSnapshot).versionAdvisory).toMatchObject({
+            status: "behind_latest",
+            canUpdate: true,
+            updateCommand: "fleet agy",
+          });
+          const maintenance = yield* h.instance.snapshot.resolveMaintenance();
+          expect(maintenance.managedUpdate).toBeUndefined();
+          expect(maintenance.update).toMatchObject({ executable: "fleet", args: ["agy"] });
+        }
         yield* h.assertClosed;
       }),
   );

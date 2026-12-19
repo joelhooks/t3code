@@ -42,6 +42,13 @@ describe("versionSkew", () => {
     });
   });
 
+  it("suppresses upstream offers for Ratcode without hiding newer fork releases", () => {
+    const fork = "0.1.17-ratcode.1";
+    expect(resolveVersionMismatch(fork, "0.1.18")).toBeNull();
+    expect(resolveVersionMismatch(fork, "0.1.18-nightly.20261218.1")).toBeNull();
+    expect(resolveVersionMismatch(fork, "0.1.18-ratcode.1")).not.toBeNull();
+  });
+
   it("does not warn when the server is ahead of the client", () => {
     expect(resolveVersionMismatch("0.0.35")).toBeNull();
     expect(resolveVersionMismatch("9.9.9")).toBeNull();

@@ -15,6 +15,7 @@ import * as TestConsole from "effect/testing/TestConsole";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import packageJson from "../../package.json" with { type: "json" };
 import * as BootService from "../cloud/bootService.ts";
 import { SERVICE_LAUNCHER_PROTOCOL } from "../cloud/serviceProtocol.ts";
 import {
@@ -175,7 +176,11 @@ it.effect("reads the newest version from the update feed file a mirror publishes
 it.layer(NodeServices.layer)("t3 update under a managed policy", (it) => {
   const runWithPolicy = (
     updates: ManagedUpdatesPolicy,
-    input: { readonly channel?: "stable" | "nightly"; readonly requestedVersion?: string } = {},
+    input: {
+      readonly channel?: "stable" | "nightly";
+      readonly requestedVersion?: string;
+      readonly installedVersion?: string;
+    } = {},
     httpClient = HttpClient.make(() => Effect.die("unexpected release lookup")),
   ) =>
     runUpdate({
@@ -189,6 +194,21 @@ it.layer(NodeServices.layer)("t3 update under a managed policy", (it) => {
       assumeYes: true,
     }).pipe(
       Effect.flip,
+      Effect.updateService(BootService.BootService, (service) => ({
+        ...service,
+        status:
+          input.installedVersion === undefined
+            ? service.status
+            : Effect.succeed({
+                installed: true,
+                supported: true,
+                current: false,
+                installedBaseDir: "/unused",
+                installedVersion: input.installedVersion,
+                unitPath: "/unused",
+                logPath: "/unused",
+              }),
+      })),
       Effect.provide(
         Layer.mergeAll(
           ManagedPolicy.layerTest({
@@ -196,13 +216,40 @@ it.layer(NodeServices.layer)("t3 update under a managed policy", (it) => {
             organization: "Example Corp",
             limits: { updates },
           }),
-          // Refusals happen before the update touches the network, the service, or a process.
           emptyBootServiceLayer({ baseDir: "/unused", logsDir: "/unused" }),
           unusedProcessRunnerLayer,
           Layer.succeed(HttpClient.HttpClient, httpClient),
         ),
       ),
     );
+
+  it.effect("requires an exact fork version before consulting an upstream channel", () =>
+    Effect.gen(function* () {
+      const original = packageJson.version;
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          packageJson.version = original;
+        }),
+      );
+      packageJson.version = "0.1.17-ratcode.1";
+      for (const input of [{}, { channel: "nightly" }, { requestedVersion: "0.1.17" }] as const) {
+        const error = yield* runWithPolicy({ mode: "auto" }, input);
+        assert.include(error.message, "Ratcode");
+      }
+    }),
+  );
+
+  it.effect("refuses upstream lookup when the installed service is Ratcode", () =>
+    Effect.gen(function* () {
+      for (const updates of [
+        { mode: "auto" },
+        { mode: "auto", feedUrl: "https://updates.example.com/t3code" },
+      ] as const) {
+        const error = yield* runWithPolicy(updates, { installedVersion: "0.1.17-ratcode.1" });
+        assert.include(error.message, "Ratcode");
+      }
+    }),
+  );
 
   it.effect("refuses to update when updates are off", () =>
     Effect.gen(function* () {

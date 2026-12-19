@@ -10,6 +10,7 @@ import {
   settingsSecretLiteral,
 } from "@t3tools/contracts";
 import {
+  applyProviderUpdateCommandOverride,
   createProviderVersionAdvisory,
   homebrewOwnershipFromCommandPath,
   isNixStoreCommandPath,
@@ -319,7 +320,7 @@ function withVersionAdvisory(input: {
   readonly state: ProviderInstallState | undefined;
   readonly manifestLatestVersion: string | null;
   readonly activeObservation: AntigravityActiveObservation | undefined;
-  readonly runManagedUpdate: ProviderMaintenanceManagedAction["run"];
+  readonly maintenanceCapabilities: ProviderMaintenanceCapabilities;
 }): ServerProvider {
   const { snapshot, state, manifestLatestVersion, activeObservation } = input;
   if (state === undefined) return snapshot;
@@ -333,7 +334,7 @@ function withVersionAdvisory(input: {
         currentVersion,
         latestVersion: manifestLatestVersion,
         checkedAt: snapshot.checkedAt,
-        maintenanceCapabilities: activeObservation.pathMaintenance ?? manualAntigravityMaintenance,
+        maintenanceCapabilities: input.maintenanceCapabilities,
       }),
     };
   }
@@ -354,10 +355,7 @@ function withVersionAdvisory(input: {
       currentVersion: state.installedVersion,
       latestVersion: state.version,
       checkedAt: snapshot.checkedAt,
-      maintenanceCapabilities: antigravityManagedMaintenanceCapabilities(
-        state,
-        input.runManagedUpdate,
-      ),
+      maintenanceCapabilities: input.maintenanceCapabilities,
     }),
   };
 }
@@ -426,8 +424,9 @@ export const AntigravityDriver: ProviderDriver<
       gcpLocation: settings.gcpLocation,
     };
     const authConfigIssue = antigravityAuthConfigIssue(auth);
+    const hostEnv = yield* HostProcess.Environment;
     const processEnvironment = yield* withVendorCliInstallPath(
-      yield* mergeProviderInstanceEnvironment(environment),
+      yield* mergeProviderInstanceEnvironment(environment, hostEnv),
     );
     const hostPlatform = yield* HostProcess.Platform;
     const userHome = resolveAntigravityUserHome(
@@ -537,6 +536,8 @@ export const AntigravityDriver: ProviderDriver<
       }
     });
     let activeObservation: AntigravityActiveObservation | undefined;
+    const applyUpdateOverride = (capabilities: ProviderMaintenanceCapabilities) =>
+      applyProviderUpdateCommandOverride(capabilities, processEnvironment, hostPlatform, hostEnv);
     const resolveMaintenance = Effect.gen(function* () {
       const initial = yield* managedRuntimeState;
       if (initial === undefined) return manualAntigravityMaintenance;
@@ -570,7 +571,7 @@ export const AntigravityDriver: ProviderDriver<
         return manualAntigravityMaintenance;
       }
       return antigravityManagedMaintenanceCapabilities(state, updateManagedRuntime);
-    });
+    }).pipe(Effect.map(applyUpdateOverride));
     const classifyModels = (draft: ServerProviderDraft) =>
       Effect.all([
         currentCatalog,
@@ -606,7 +607,11 @@ export const AntigravityDriver: ProviderDriver<
             state: checksEnabled ? state : undefined,
             manifestLatestVersion: checksEnabled ? manifestLatestVersion : null,
             activeObservation: observation,
-            runManagedUpdate: updateManagedRuntime,
+            maintenanceCapabilities: applyUpdateOverride(
+              observation?.executable.source === "path"
+                ? (observation.pathMaintenance ?? manualAntigravityMaintenance)
+                : antigravityManagedMaintenanceCapabilities(state, updateManagedRuntime),
+            ),
           });
         }),
       );
@@ -682,7 +687,7 @@ export const AntigravityDriver: ProviderDriver<
         Effect.orElseSucceed((): ReadonlyArray<string> => []),
       );
       const logFile =
-        profileMcpLogFile === undefined || profileMcpNames.length === 0
+        profileMcpLogFile === undefined
           ? undefined
           : yield* fileSystem
               .makeDirectory(path.dirname(profileMcpLogFile), { recursive: true })

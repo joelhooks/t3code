@@ -288,6 +288,137 @@ it.layer(
     Layer.succeed(HostProcess.Environment, { PATH: "" }),
   ),
 )("providerMaintenance", (it) => {
+  it.effect("uses the instance argv unchanged even without a resolved binary", () =>
+    Effect.gen(function* () {
+      const env = {
+        PATH: "",
+        T3CODE_PROVIDER_UPDATE_COMMAND_CLAUDEAGENT: JSON.stringify([
+          "fleet tool",
+          "update",
+          "two words",
+          "",
+          "@example/tool@latest",
+        ]),
+      };
+      const capabilities = yield* resolveProviderMaintenanceCapabilitiesEffect(
+        {
+          resolve: (context) => {
+            expect(context).toBeNull();
+            return Effect.succeed({
+              provider: driver("claudeAgent"),
+              packageName: "@example/tool",
+              update: null,
+              manualCommand: "choco upgrade claude-code",
+              managedUpdate: { lockKey: "managed", run: () => Effect.void },
+            });
+          },
+        },
+        { binaryPath: "missing", env },
+      );
+      expect(capabilities.update).toEqual({
+        executable: "fleet tool",
+        args: ["update", "two words", "", "@example/tool@latest"],
+        command: "'fleet tool' update 'two words' '' @example/tool@latest",
+        lockKey: "provider-update-override:claudeAgent",
+        env,
+      });
+      expect(capabilities.managedUpdate).toBeUndefined();
+      expect(capabilities.manualCommand).toBeUndefined();
+      expect(makeTargetedProviderUpdateAction(capabilities, "1.2.3")).toBeNull();
+    }).pipe(Effect.provideService(HostProcess.Platform, "linux")),
+  );
+
+  it.effect.each(['["instance","update"]', "", "   "])(
+    "keeps managed updates off when the host disables them and the instance sets %j",
+    (value) =>
+      Effect.gen(function* () {
+        const provider = driver("acpRegistry");
+        const capabilities = yield* resolveProviderMaintenanceCapabilitiesEffect(
+          {
+            resolve: () =>
+              Effect.succeed({
+                provider,
+                packageName: null,
+                update: null,
+                managedUpdate: { lockKey: "managed", run: () => Effect.void },
+                manualCommand: "vendor upgrade",
+              }),
+          },
+          { env: { T3CODE_PROVIDER_UPDATE_COMMAND_ACPREGISTRY: value } },
+        );
+        expect(capabilities.update).toBeNull();
+        expect(capabilities.managedUpdate).toBeUndefined();
+        expect(
+          createProviderVersionAdvisory({
+            driver: provider,
+            currentVersion: "1.0.0",
+            latestVersion: "2.0.0",
+            maintenanceCapabilities: capabilities,
+          }),
+        ).toMatchObject({
+          status: "behind_latest",
+          canUpdate: false,
+          updateCommand: null,
+          updateDisabledByPolicy: true,
+          message: "Version 2.0.0 is out. Updates for this provider are managed by the fleet.",
+        });
+      }).pipe(
+        Effect.provideService(HostProcess.Environment, {
+          T3CODE_PROVIDER_UPDATE_COMMAND_ACPREGISTRY: " OfF ",
+        }),
+      ),
+  );
+
+  it.effect.each([
+    { host: '["host","update"]', expected: "host" },
+    { host: "  ", expected: "instance" },
+  ])("uses the $expected command when the host sets $host", ({ host, expected }) =>
+    Effect.gen(function* () {
+      const capabilities = yield* resolveProviderMaintenanceCapabilitiesEffect(
+        { resolve: () => Effect.succeed(manualPackageTool) },
+        { env: { T3CODE_PROVIDER_UPDATE_COMMAND_PACKAGETOOL: '["instance","update"]' } },
+      );
+      expect(capabilities.update?.executable).toBe(expected);
+    }).pipe(
+      Effect.provideService(HostProcess.Environment, {
+        T3CODE_PROVIDER_UPDATE_COMMAND_PACKAGETOOL: host,
+      }),
+    ),
+  );
+
+  it.effect("fails closed on malformed overrides without exposing the value", () =>
+    Effect.gen(function* () {
+      const upstream = makeProviderMaintenanceCapabilities({
+        provider: driver("pi"),
+        packageName: "pi",
+        updateExecutable: "npm",
+        updateArgs: ["install", "-g", "pi"],
+        updateLockKey: "npm-global:/prefix",
+      });
+      const resolver = { resolve: () => Effect.succeed(upstream) };
+      for (const value of ["[]", "{}", "[123]", '[""]', '["   "]', '["run", 1]', "not json"]) {
+        const capabilities = yield* resolveProviderMaintenanceCapabilitiesEffect(resolver, {
+          env: { T3CODE_PROVIDER_UPDATE_COMMAND_PI: value },
+        });
+        expect(capabilities.update).toBeNull();
+        expect(capabilities.updateDisabledMessage).toContain("T3CODE_PROVIDER_UPDATE_COMMAND_PI");
+        expect(capabilities.updateDisabledMessage).not.toContain(value);
+        expect(
+          createProviderVersionAdvisory({
+            driver: upstream.provider,
+            currentVersion: "1.0.0",
+            latestVersion: "2.0.0",
+            maintenanceCapabilities: capabilities,
+          }),
+        ).toMatchObject({ canUpdate: false, updateDisabledByPolicy: true });
+      }
+      const unchanged = yield* resolveProviderMaintenanceCapabilitiesEffect(resolver, {
+        env: { T3CODE_PROVIDER_UPDATE_COMMAND_PI: "  " },
+      });
+      expect(unchanged.update).toEqual(upstream.update);
+    }),
+  );
+
   it.effect("reads the latest version from the npm registry", () =>
     resolveLatestProviderVersion(manualPackageTool).pipe(
       Effect.provide(ProviderLatestVersions.layer),
@@ -404,17 +535,17 @@ it.layer(
   );
 
   it("names the install to update when it is behind but unowned", () => {
-    expect(
-      createProviderVersionAdvisory({
-        driver: driver("packageTool"),
-        currentVersion: "2.1.110",
-        latestVersion: "2.1.117",
-        maintenanceCapabilities: {
-          ...manualPackageTool,
-          installPath: "/Applications/Tool.app/Contents/Resources/bin/package-tool",
-        },
-      }),
-    ).toMatchObject({
+    const advisory = createProviderVersionAdvisory({
+      driver: driver("packageTool"),
+      currentVersion: "2.1.110",
+      latestVersion: "2.1.117",
+      maintenanceCapabilities: {
+        ...manualPackageTool,
+        installPath: "/Applications/Tool.app/Contents/Resources/bin/package-tool",
+      },
+    });
+    expect(advisory.updateDisabledByPolicy).toBeUndefined();
+    expect(advisory).toMatchObject({
       status: "behind_latest",
       latestVersion: "2.1.117",
       updateCommand: null,

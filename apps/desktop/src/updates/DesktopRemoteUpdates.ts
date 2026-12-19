@@ -172,6 +172,18 @@ export const listen: Effect.Effect<
         // One snapshot decides both clearing and reuse, so a replacement download landing between
         // two reads cannot report a stale preparation as busy.
         const state = yield* updates.getState;
+        if (
+          desktopUpdateChannelOf(state.currentVersion) === null ||
+          (request.targetVersion !== undefined &&
+            desktopUpdateChannelOf(request.targetVersion) === null)
+        ) {
+          yield* publishReport(
+            state,
+            { outcome: "failed", reason: "Ratcode builds do not use upstream desktop updates." },
+            request.requestId,
+          );
+          return;
+        }
         const prepared = yield* Ref.modify(preparedUpdateRef, (current) =>
           Option.isSome(current) &&
           current.value.status === "prepared" &&

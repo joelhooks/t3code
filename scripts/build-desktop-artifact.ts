@@ -16,6 +16,9 @@ import {
   type DirectoryRecord,
 } from "@electron/asar";
 
+import { desktopUpdateChannelOf } from "@t3tools/shared/cliRelease";
+import { resolveReleaseBuildMetadata } from "./lib/release-build-metadata.ts";
+import { SERVICE_LAUNCHER_PROTOCOL } from "../apps/server/src/cloud/serviceProtocol.ts";
 import { fromYaml } from "@t3tools/shared/schemaYaml";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { clerkFrontendApiHostnameFromPublishableKey } from "@t3tools/shared/relayAuth";
@@ -184,6 +187,7 @@ interface BuildCliInput {
   readonly target: Option.Option<string>;
   readonly arch: Option.Option<typeof BuildArch.Type>;
   readonly buildVersion: Option.Option<string>;
+  readonly upstreamBaseSha: string;
   readonly outputDir: Option.Option<string>;
   readonly skipBuild: Option.Option<boolean>;
   readonly keepStage: Option.Option<boolean>;
@@ -679,6 +683,59 @@ export class MissingDesktopBuildInputError extends Schema.TaggedError<MissingDes
   }
 }
 
+export class DesktopServerMetadataMismatchError extends Schema.TaggedError<DesktopServerMetadataMismatchError>()(
+  "DesktopServerMetadataMismatchError",
+  {
+    metadataPath: Schema.String,
+    expected: Schema.String,
+    actual: Schema.optional(Schema.String),
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {
+  override get message(): string {
+    return this.actual === undefined
+      ? `Server bundle at ${this.metadataPath} is missing expected release metadata (${this.expected}). Rebuild without --skip-build using the same APP_VERSION and T3CODE_UPSTREAM_BASE_SHA.`
+      : `Server bundle release metadata at ${this.metadataPath} (${this.actual}) does not match desktop artifact metadata (${this.expected}). Rebuild without --skip-build using the same APP_VERSION and T3CODE_UPSTREAM_BASE_SHA.`;
+  }
+}
+
+export const verifyDesktopServerReleaseMetadata = Effect.fn("verifyDesktopServerReleaseMetadata")(
+  function* (serverDistDir: string, metadata: ReturnType<typeof resolveReleaseBuildMetadata>) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const metadataPath = path.join(serverDistDir, "bin.mjs");
+    const expected = yield* encodeJsonString(metadata);
+    // Preflight reads the bundled manifest and the migration registry the server actually runs.
+    const scratch = yield* fs.makeTempDirectoryScoped({ prefix: "t3-desktop-preflight-" });
+    const result = yield* spawnAndCollectOutput(
+      ChildProcess.make(process.execPath, [
+        metadataPath,
+        "__service-preflight",
+        "--database-path",
+        path.join(scratch, "empty.sqlite"),
+        "--launcher-protocol",
+        String(SERVICE_LAUNCHER_PROTOCOL),
+      ]),
+    );
+    const actual = result.stdout.trim();
+    const manifest = yield* decodeReleasePackageManifest(actual).pipe(
+      Effect.mapError(
+        (cause) => new DesktopServerMetadataMismatchError({ metadataPath, expected, cause }),
+      ),
+    );
+    if (
+      result.exitCode !== 0 ||
+      manifest.status !== "ready" ||
+      manifest.version !== metadata.version ||
+      manifest.upstreamBaseSha !== metadata.upstreamBaseSha ||
+      manifest.databaseMigration !== metadata.databaseMigration
+    ) {
+      return yield* new DesktopServerMetadataMismatchError({ metadataPath, expected, actual });
+    }
+  },
+  Effect.scoped,
+);
+
 export class MacProvisioningProfileNotFoundError extends Schema.TaggedError<MacProvisioningProfileNotFoundError>()(
   "MacProvisioningProfileNotFoundError",
   {
@@ -969,6 +1026,7 @@ interface ResolvedBuildOptions {
   readonly target: string;
   readonly arch: typeof BuildArch.Type;
   readonly version: string | undefined;
+  readonly upstreamBaseSha?: string;
   readonly outputDir: string;
   readonly skipBuild: boolean;
   readonly keepStage: boolean;
@@ -984,6 +1042,8 @@ interface StagePackageJson {
   readonly version: string;
   readonly buildVersion: string;
   readonly t3codeCommitHash: string;
+  readonly t3codeUpstreamBaseSha?: string;
+  readonly t3codeDatabaseMigration: number;
   readonly t3codeWebAuthn?: MacWebAuthnEntitlements;
   readonly private: true;
   readonly packageManager: string;
@@ -1861,6 +1921,7 @@ export const resolveBuildOptions = Effect.fn("resolveBuildOptions")(function* (
     target,
     arch,
     version,
+    upstreamBaseSha: input.upstreamBaseSha,
     outputDir,
     skipBuild,
     keepStage,
@@ -1945,6 +2006,7 @@ const buildDesktopBundlesUnlocked = Effect.fn("buildDesktopBundlesUnlocked")(fun
   repoRoot: string,
   appVersion: string,
   verbose: boolean,
+  upstreamBaseSha: string | null,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -1970,7 +2032,10 @@ const buildDesktopBundlesUnlocked = Effect.fn("buildDesktopBundlesUnlocked")(fun
           ChildProcess.make(spawnCommand.command, spawnCommand.args, {
             cwd: repoRoot,
             shell: spawnCommand.shell,
-            env: { APP_VERSION: appVersion },
+            env: {
+              APP_VERSION: appVersion,
+              ...(upstreamBaseSha ? { T3CODE_UPSTREAM_BASE_SHA: upstreamBaseSha } : {}),
+            },
             extendEnv: true,
           }),
           { label: "vp run build:desktop", verbose },
@@ -2002,10 +2067,21 @@ const buildDesktopBundlesUnlocked = Effect.fn("buildDesktopBundlesUnlocked")(fun
   );
 });
 
-export const buildDesktopBundles = Effect.fn("buildDesktopBundles")(
-  (repoRoot: string, appVersion: string, verbose: boolean) =>
-    withDesktopBuildLock(repoRoot, buildDesktopBundlesUnlocked(repoRoot, appVersion, verbose)),
-);
+export const buildDesktopBundles = Effect.fn("buildDesktopBundles")((
+  repoRoot: string,
+  appVersion: string,
+  verbose: boolean,
+  explicitSha?: string,
+) => {
+  const { upstreamBaseSha } = resolveReleaseBuildMetadata(repoRoot, {
+    version: appVersion,
+    upstreamBaseSha: explicitSha,
+  });
+  return withDesktopBuildLock(
+    repoRoot,
+    buildDesktopBundlesUnlocked(repoRoot, appVersion, verbose, upstreamBaseSha),
+  );
+});
 
 const desktopBuildProbeSucceeds = Effect.fn("desktopBuildProbeSucceeds")(function* (
   command: ChildProcess.Command,
@@ -2858,16 +2934,14 @@ export const resolveGitHubPublishConfig = Effect.fn("resolveGitHubPublishConfig"
   };
 });
 
-export function resolveDesktopUpdateChannel(version: string): "latest" | "nightly" {
-  return /-nightly\.\d{8}\.\d+$/.test(version) ? "nightly" : "latest";
-}
+export const resolveDesktopUpdateChannel = desktopUpdateChannelOf;
 
 export function isDesktopPreviewVersion(version: string): boolean {
   return /-pr\./.test(version) || /-preview\.\d{8}\.\d+$/.test(version);
 }
 
 export function resolveDesktopWebAssetBrand(version: string): WebAssetBrand {
-  return resolveWebAssetBrandForChannel(resolveDesktopUpdateChannel(version));
+  return resolveWebAssetBrandForChannel(resolveDesktopUpdateChannel(version) ?? "latest");
 }
 
 export function resolveDesktopBuildIconAssets(version: string): DesktopBuildIconAssets {
@@ -2972,7 +3046,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   const updateChannel = resolveDesktopUpdateChannel(version);
   // Missing publish config infers a GitHub feed from tokens; staging has no repository, so manifest generation would crash.
   buildConfig.publish = null;
-  if (!isDesktopPreviewVersion(version)) {
+  if (updateChannel !== null && !isDesktopPreviewVersion(version)) {
     const publishConfig = yield* resolveGitHubPublishConfig(updateChannel);
     if (publishConfig) {
       buildConfig.publish = [publishConfig];
@@ -3051,7 +3125,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     buildConfig.dmg = {
       // Finder caches DMG backgrounds by volume name; give each installer its own.
       title: `${resolveDesktopProductName(version)} ${version} Installer`,
-      background: `dmg/dmg-background-${updateChannel}.png`,
+      background: `dmg/dmg-background-${updateChannel ?? "latest"}.png`,
       window: {
         width: 640,
         // DMG bounds include Finder's 32px title bar; keep that artwork strip clear.
@@ -3969,6 +4043,11 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     options.version ?? resolveTaggedSourceVersion(repoRoot, serverPackageJson.version);
   const iconAssets = resolveDesktopBuildIconAssets(appVersion);
   const commitHash = yield* resolveGitCommitHash(repoRoot);
+  const releaseMetadata = resolveReleaseBuildMetadata(repoRoot, {
+    version: appVersion,
+    upstreamBaseSha: options.upstreamBaseSha,
+  });
+  const { upstreamBaseSha, databaseMigration } = releaseMetadata;
   const mkdir = options.keepStage ? fs.makeTempDirectory : fs.makeTempDirectoryScoped;
   const stageRoot = yield* mkdir({
     prefix: `t3code-desktop-${options.platform}-stage-`,
@@ -3985,7 +4064,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
 
   if (!options.skipBuild) {
     yield* Effect.log("[desktop-artifact] Building desktop/server/web artifacts...");
-    yield* buildDesktopBundlesUnlocked(repoRoot, appVersion, options.verbose);
+    yield* buildDesktopBundlesUnlocked(repoRoot, appVersion, options.verbose, upstreamBaseSha);
   }
 
   const requiredBuildInputs = [
@@ -4001,6 +4080,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       });
     }
   }
+  yield* verifyDesktopServerReleaseMetadata(distDirs.serverDist, releaseMetadata);
 
   // Inlined native loaders resolve relative to the bundle and can silently fall back to slower JS; reject them.
   {
@@ -4083,7 +4163,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   if (options.platform === "mac" && options.target === "dmg") {
     yield* stageDesktopDmgBackground(
       stageResourcesDir,
-      resolveDesktopUpdateChannel(appVersion),
+      resolveDesktopUpdateChannel(appVersion) ?? "latest",
       options.verbose,
     );
   }
@@ -4199,6 +4279,8 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     version: appVersion,
     buildVersion: appVersion,
     t3codeCommitHash: commitHash,
+    t3codeDatabaseMigration: databaseMigration,
+    ...(upstreamBaseSha ? { t3codeUpstreamBaseSha: upstreamBaseSha } : {}),
     // Read by apps/desktop/src/preview/Passkeys.ts; must match the signed entitlements.
     ...(macWebAuthn ? { t3codeWebAuthn: macWebAuthn } : {}),
     private: true,
@@ -4485,6 +4567,7 @@ const buildDesktopArtifactCli = Command.make("build-desktop-artifact", {
     Flag.withDescription("Build arch, for example arm64/x64/universal (env: T3CODE_DESKTOP_ARCH)."),
     Flag.optional,
   ),
+  upstreamBaseSha: Flag.String("upstream-base-sha").pipe(Flag.withDefault("")),
   buildVersion: Flag.String("build-version").pipe(
     Flag.withDescription(
       "Compiled bundle and desktop package version (env: T3CODE_DESKTOP_VERSION).",
