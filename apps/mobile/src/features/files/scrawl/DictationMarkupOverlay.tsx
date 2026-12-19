@@ -1,3 +1,5 @@
+import { useAtomValue } from "@effect/atom-react";
+import { AsyncResult } from "effect/reactivity";
 import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   BackHandler,
@@ -17,14 +19,15 @@ import Animated, {
 import Svg, { Path } from "react-native-svg";
 import { withUniwind } from "uniwind";
 
+import { useControlTheme } from "../../../components/ui/useControlTheme";
+import { resolveMarkupPreferences } from "../../../lib/markupPreferences";
+import { mobilePreferencesAtom } from "../../../state/preferences";
 import { useStableCallback } from "../../../lib/useStableCallback";
 import { uuidv4 } from "../../../lib/uuid";
 import { useGlobalVoiceInput } from "../../voice-input/VoiceInputProvider";
 import { releaseScrawlCapture, type ScrawlCapture } from "./ScrawlCanvas";
 import {
   MARKUP_FADE_DURATION_MS,
-  MARKUP_FADE_HOLD_MS,
-  MARKUP_INK_COLOR,
   normalizeScreenBounds,
   normalizeScreenPoint,
   screenRegionForBounds,
@@ -38,8 +41,11 @@ import {
   type DictationMarkupStore,
 } from "./dictationMarkupStore";
 import { beginMark, MAX_MARKS, moveMark, pagePoint, type InkMark } from "./scrawlInk";
+import { getTactileInkSurfaceView, type TactileInkStrokeEventPayload } from "./tactileInkNative";
+import { normalizeTouchPressure } from "./tactileInkPressure";
 
 const ThemedPath = withUniwind(Path);
+const TactileInkSurfaceView = getTactileInkSurfaceView();
 
 export function MarkupPenIcon(props: { readonly size?: number; readonly colorClassName?: string }) {
   const size = props.size ?? 16;
@@ -57,9 +63,13 @@ export function MarkupPenIcon(props: { readonly size?: number; readonly colorCla
 
 const FadingInkStroke = memo(function FadingInkStroke(props: {
   readonly stroke: DictationMarkupStroke;
+  readonly fadeHoldMs: number;
+  readonly fallbackColor: string;
+  readonly fallbackStrokeWidth: number;
   readonly onFadeComplete: (id: number) => void;
 }) {
-  const { stroke, onFadeComplete } = props;
+  const { stroke, fadeHoldMs, onFadeComplete } = props;
+  const color = stroke.color ?? props.fallbackColor;
   const opacity = useSharedValue(1);
   const finish = useStableCallback(() => onFadeComplete(stroke.id));
 
@@ -67,7 +77,7 @@ const FadingInkStroke = memo(function FadingInkStroke(props: {
   useEffect(() => {
     opacity.set(
       withDelay(
-        MARKUP_FADE_HOLD_MS,
+        fadeHoldMs,
         withTiming(
           0,
           { duration: MARKUP_FADE_DURATION_MS, reduceMotion: ReduceMotion.System },
@@ -75,9 +85,10 @@ const FadingInkStroke = memo(function FadingInkStroke(props: {
             if (finished) runOnJS(finish)();
           },
         ),
+        ReduceMotion.Never,
       ),
     );
-  }, [finish, opacity]);
+  }, [fadeHoldMs, finish, opacity]);
 
   const animatedStyle = useAnimatedStyle(() => ({
     opacity: opacity.value,
@@ -94,9 +105,13 @@ const FadingInkStroke = memo(function FadingInkStroke(props: {
         strokeLinejoin="round"
       >
         {stroke.fillPath ? (
-          <Path d={stroke.fillPath} fill={MARKUP_INK_COLOR} />
+          <Path d={stroke.fillPath} fill={color} />
         ) : (
-          <Path d={stroke.path} stroke={MARKUP_INK_COLOR} strokeWidth={5.6} />
+          <Path
+            d={stroke.path}
+            stroke={color}
+            strokeWidth={stroke.strokeWidth ?? props.fallbackStrokeWidth}
+          />
         )}
       </Svg>
     </Animated.View>
@@ -112,6 +127,12 @@ export function DictationMarkupOverlay(props: {
   readonly onCaptureError?: () => void;
 }) {
   const voice = useGlobalVoiceInput();
+  const preferences = useAtomValue(mobilePreferencesAtom);
+  const { colors } = useControlTheme();
+  const markupPrefs = resolveMarkupPreferences(
+    AsyncResult.isSuccess(preferences) ? preferences.value : undefined,
+    colors["--color-primary"],
+  );
   const store = props.store ?? dictationMarkupStore;
   const markup = useDictationMarkupState(store);
   const windowSize = useWindowDimensions();
@@ -191,58 +212,75 @@ export function DictationMarkupOverlay(props: {
   const viewportWidth = viewportSize.width || windowSize.width || 1;
   const viewportHeight = viewportSize.height || windowSize.height || 1;
 
+  const pointFromCoords = (x: number, y: number) =>
+    pagePoint({ x: 0, y: 0, width: viewportWidth, height: viewportHeight, zoom: 1 }, { x, y });
+
   const pointFromEvent = (event: GestureResponderEvent) =>
-    pagePoint(
-      { x: 0, y: 0, width: viewportWidth, height: viewportHeight, zoom: 1 },
-      { x: event.nativeEvent.locationX, y: event.nativeEvent.locationY },
-    );
+    pointFromCoords(event.nativeEvent.locationX, event.nativeEvent.locationY);
 
   const sampleMetaFromEvent = (event: GestureResponderEvent) => {
     const rawForce = (event.nativeEvent as { readonly force?: number }).force;
     return {
       t: event.nativeEvent.timestamp || performance.now(),
-      force: typeof rawForce === "number" && rawForce > 0 ? rawForce : undefined,
+      force: normalizeTouchPressure({ force: rawForce, isPencil: true }),
     };
   };
+
+  const sampleMetaFromNative = (payload: TactileInkStrokeEventPayload) => ({
+    t: payload.timestamp || performance.now(),
+    force:
+      typeof payload.pressure === "number" &&
+      Number.isFinite(payload.pressure) &&
+      payload.pressure > 0
+        ? payload.pressure
+        : undefined,
+  });
 
   const cancelActiveStroke = () => {
     activeMarkRef.current = null;
     setActiveMark(null);
   };
 
-  const handleGrant = (event: GestureResponderEvent) => {
-    if (event.nativeEvent.touches.length !== 1) return;
-    if (markup.strokes.length >= MAX_MARKS) return;
+  const atStrokeLimit = markup.strokes.length >= MAX_MARKS;
+
+  const beginStrokeAt = (
+    point: { readonly x: number; readonly y: number },
+    meta: { readonly t: number; readonly force?: number | undefined },
+  ) => {
+    if (markup.strokes.length + pendingStrokeCountRef.current >= MAX_MARKS) return;
     strokeCounter.current += 1;
     activeStartMsRef.current = voice.session.elapsedMs;
     const next = beginMark(
       strokeCounter.current,
       props.tool,
-      pointFromEvent(event),
+      point,
       1,
-      sampleMetaFromEvent(event),
+      meta,
+      markupPrefs.strokeWidths,
     );
     activeMarkRef.current = next;
     setActiveMark(next);
   };
 
-  const handleMove = (event: GestureResponderEvent) => {
+  const moveStrokeTo = (
+    point: { readonly x: number; readonly y: number },
+    meta: { readonly t: number; readonly force?: number | undefined },
+  ) => {
     const current = activeMarkRef.current;
     if (!current) return;
-    if (event.nativeEvent.touches.length !== 1) {
-      cancelActiveStroke();
-      return;
-    }
-    const next = moveMark(current, pointFromEvent(event), sampleMetaFromEvent(event));
+    const next = moveMark(current, point, meta);
     if (next === current) return;
     activeMarkRef.current = next;
     setActiveMark(next);
   };
 
-  const handleRelease = (event: GestureResponderEvent) => {
+  const finishStrokeAt = (
+    point: { readonly x: number; readonly y: number },
+    meta: { readonly t: number; readonly force?: number | undefined },
+  ) => {
     const current = activeMarkRef.current;
     if (!current) return;
-    const finished = moveMark(current, pointFromEvent(event), sampleMetaFromEvent(event));
+    const finished = moveMark(current, point, meta);
     activeMarkRef.current = null;
     setActiveMark(null);
     if (finished.tool === "arrow" && finished.samples === 1) return;
@@ -251,6 +289,15 @@ export function DictationMarkupOverlay(props: {
     const fullWidth = viewportWidth;
     const fullHeight = viewportHeight;
     const ownerKey = sessionOwnerRef.current;
+    const stroke = {
+      t0Ms,
+      t1Ms,
+      tool: finished.tool,
+      path: finished.path,
+      ...(finished.fillPath ? { fillPath: finished.fillPath } : {}),
+      color: markupPrefs.inkColor,
+      strokeWidth: markupPrefs.strokeWidths.base,
+    };
     const recordOnScreen = (screen: DictationMarkupScreen) => {
       const viewport = { width: screen.width || fullWidth, height: screen.height || fullHeight };
       const normalizedBounds = normalizeScreenBounds(finished.bounds, viewport);
@@ -258,11 +305,7 @@ export function DictationMarkupOverlay(props: {
       return store.addStroke(
         {
           screenId: screen.id,
-          t0Ms,
-          t1Ms,
-          tool: finished.tool,
-          path: finished.path,
-          ...(finished.fillPath ? { fillPath: finished.fillPath } : {}),
+          ...stroke,
           viewportWidth: viewport.width,
           viewportHeight: viewport.height,
           normalizedBounds,
@@ -282,11 +325,7 @@ export function DictationMarkupOverlay(props: {
     const previewStroke: DictationMarkupStroke = {
       id: -finished.id,
       screenId: "pending",
-      t0Ms,
-      t1Ms,
-      tool: finished.tool,
-      path: finished.path,
-      ...(finished.fillPath ? { fillPath: finished.fillPath } : {}),
+      ...stroke,
       viewportWidth: fullWidth,
       viewportHeight: fullHeight,
       normalizedBounds: normalizeScreenBounds(finished.bounds, {
@@ -300,10 +339,32 @@ export function DictationMarkupOverlay(props: {
     const pendingScreen = screenPromiseRef.current;
     if (!pendingScreen) return;
     pendingStrokeCountRef.current += 1;
-    const attachStroke = pendingScreen.then((captured) => {
-      if (captured) recordOnScreen(captured);
-    });
+    const attachStroke = pendingScreen
+      .then((captured) => {
+        if (captured) recordOnScreen(captured);
+      })
+      .finally(() => {
+        pendingStrokeCountRef.current = Math.max(0, pendingStrokeCountRef.current - 1);
+      });
     if (ownerKey) store.trackPendingCapture(ownerKey, attachStroke);
+  };
+
+  const handleGrant = (event: GestureResponderEvent) => {
+    if (event.nativeEvent.touches.length !== 1) return;
+    beginStrokeAt(pointFromEvent(event), sampleMetaFromEvent(event));
+  };
+
+  const handleMove = (event: GestureResponderEvent) => {
+    if (!activeMarkRef.current) return;
+    if (event.nativeEvent.touches.length !== 1) {
+      cancelActiveStroke();
+      return;
+    }
+    moveStrokeTo(pointFromEvent(event), sampleMetaFromEvent(event));
+  };
+
+  const handleRelease = (event: GestureResponderEvent) => {
+    finishStrokeAt(pointFromEvent(event), sampleMetaFromEvent(event));
   };
 
   return (
@@ -325,7 +386,14 @@ export function DictationMarkupOverlay(props: {
       {/* Ink renders over the full viewport so coordinates match the full screen snapshot. */}
       <View pointerEvents="none" className="absolute inset-0">
         {fadingStrokes.map((stroke) => (
-          <FadingInkStroke key={stroke.id} stroke={stroke} onFadeComplete={handleFadeComplete} />
+          <FadingInkStroke
+            key={stroke.id}
+            stroke={stroke}
+            fadeHoldMs={markupPrefs.fadeHoldMs}
+            fallbackColor={markupPrefs.inkColor}
+            fallbackStrokeWidth={markupPrefs.strokeWidths.base}
+            onFadeComplete={handleFadeComplete}
+          />
         ))}
         {activeMark ? (
           <Svg
@@ -339,27 +407,58 @@ export function DictationMarkupOverlay(props: {
             strokeLinejoin="round"
           >
             {activeMark.fillPath ? (
-              <Path d={activeMark.fillPath} fill={MARKUP_INK_COLOR} />
+              <Path d={activeMark.fillPath} fill={markupPrefs.inkColor} />
             ) : (
-              <Path d={activeMark.path} stroke={MARKUP_INK_COLOR} strokeWidth={5.6} />
+              <Path
+                d={activeMark.path}
+                stroke={markupPrefs.inkColor}
+                strokeWidth={markupPrefs.strokeWidths.base}
+              />
             )}
           </Svg>
         ) : null}
       </View>
 
       {/* Transparent drawing surface stops above the dictation pill so toggles and composer stay live. */}
-      <View
-        className="absolute inset-x-0 top-0"
-        style={{ bottom: props.canvasBottom }}
-        onStartShouldSetResponder={() => true}
-        onResponderGrant={handleGrant}
-        onResponderStart={(event) => {
-          if (event.nativeEvent.touches.length > 1) cancelActiveStroke();
-        }}
-        onResponderMove={handleMove}
-        onResponderRelease={handleRelease}
-        onResponderTerminate={cancelActiveStroke}
-      />
+      {TactileInkSurfaceView ? (
+        <TactileInkSurfaceView
+          enabled
+          hapticsEnabled={markupPrefs.hapticsEnabled && !atStrokeLimit}
+          style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: props.canvasBottom }}
+          onStrokeBegin={({ nativeEvent }) => {
+            beginStrokeAt(
+              pointFromCoords(nativeEvent.x, nativeEvent.y),
+              sampleMetaFromNative(nativeEvent),
+            );
+          }}
+          onStrokeMove={({ nativeEvent }) => {
+            moveStrokeTo(
+              pointFromCoords(nativeEvent.x, nativeEvent.y),
+              sampleMetaFromNative(nativeEvent),
+            );
+          }}
+          onStrokeEnd={({ nativeEvent }) => {
+            finishStrokeAt(
+              pointFromCoords(nativeEvent.x, nativeEvent.y),
+              sampleMetaFromNative(nativeEvent),
+            );
+          }}
+          onStrokeCancel={cancelActiveStroke}
+        />
+      ) : (
+        <View
+          className="absolute inset-x-0 top-0"
+          style={{ bottom: props.canvasBottom }}
+          onStartShouldSetResponder={() => true}
+          onResponderGrant={handleGrant}
+          onResponderStart={(event) => {
+            if (event.nativeEvent.touches.length > 1) cancelActiveStroke();
+          }}
+          onResponderMove={handleMove}
+          onResponderRelease={handleRelease}
+          onResponderTerminate={cancelActiveStroke}
+        />
+      )}
     </View>
   );
 }

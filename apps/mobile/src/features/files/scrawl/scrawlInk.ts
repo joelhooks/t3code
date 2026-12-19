@@ -1,3 +1,9 @@
+import {
+  DEFAULT_MARKUP_STROKE_WEIGHT,
+  MARKUP_STROKE_WEIGHT_WIDTHS,
+  type MarkupStrokeWidths,
+} from "../../../lib/markupPreferences";
+
 export type ScrawlTool = "scroll" | "pen" | "arrow";
 type ScrawlViewport = {
   readonly x: number;
@@ -29,14 +35,13 @@ export type InkMark = {
   readonly bounds: Bounds;
   readonly zoom: number;
   readonly samples: number;
+  readonly widths: MarkupStrokeWidths;
   readonly points?: ReadonlyArray<InkSample> | undefined;
 };
 
 export const MAX_MARKS = 128;
 const MAX_SAMPLES = 2048;
-const PEN_MIN_WIDTH = 4.2;
-const PEN_BASE_WIDTH = 5.6;
-const PEN_MAX_WIDTH = 7.8;
+const DEFAULT_WIDTHS = MARKUP_STROKE_WEIGHT_WIDTHS[DEFAULT_MARKUP_STROKE_WEIGHT];
 
 const coords = (p: Point) => `${p.x.toFixed(2)} ${p.y.toFixed(2)}`;
 
@@ -48,13 +53,17 @@ function clamp01(value: number): number {
  * Builds a single filled SVG ribbon path with subtle pressure/velocity width variation.
  * Uses hardware touch force when available and falls back to smooth inverse-velocity pressure.
  */
-function buildPressureRibbonPath(samples: ReadonlyArray<InkSample>, zoom = 1): string {
+export function buildPressureRibbonPath(
+  samples: ReadonlyArray<InkSample>,
+  zoom = 1,
+  widths: MarkupStrokeWidths = DEFAULT_WIDTHS,
+): string {
   const safeZoom = zoom > 0 ? zoom : 1;
   const count = samples.length;
   if (count === 0) return "";
-  const minR = (PEN_MIN_WIDTH * 0.5) / safeZoom;
-  const baseR = (PEN_BASE_WIDTH * 0.5) / safeZoom;
-  const maxR = (PEN_MAX_WIDTH * 0.5) / safeZoom;
+  const minR = (widths.min * 0.5) / safeZoom;
+  const baseR = (widths.base * 0.5) / safeZoom;
+  const maxR = (widths.max * 0.5) / safeZoom;
 
   if (count === 1) {
     const p = samples[0]!;
@@ -117,12 +126,13 @@ function buildPressureRibbonPath(samples: ReadonlyArray<InkSample>, zoom = 1): s
     parts.push(`L${coords(left[i]!)}`);
   }
   const endR = radii[count - 1]!;
-  parts.push(`A${endR.toFixed(2)} ${endR.toFixed(2)} 0 0 1 ${coords(right[count - 1]!)}`);
+  // With normal (-dy, dx), left->right at the tip sweeps CCW (flag 0) in screen coords for a convex cap.
+  parts.push(`A${endR.toFixed(2)} ${endR.toFixed(2)} 0 0 0 ${coords(right[count - 1]!)}`);
   for (let i = right.length - 2; i >= 0; i -= 1) {
     parts.push(`L${coords(right[i]!)}`);
   }
   const startR = radii[0]!;
-  parts.push(`A${startR.toFixed(2)} ${startR.toFixed(2)} 0 0 1 ${coords(left[0]!)}Z`);
+  parts.push(`A${startR.toFixed(2)} ${startR.toFixed(2)} 0 0 0 ${coords(left[0]!)}Z`);
   return parts.join("");
 }
 
@@ -158,6 +168,7 @@ export function beginMark(
   start: Point,
   zoom: number,
   sampleMeta?: { readonly t: number; readonly force?: number | undefined },
+  widths: MarkupStrokeWidths = DEFAULT_WIDTHS,
 ): InkMark {
   const points =
     tool === "pen" && sampleMeta
@@ -169,10 +180,11 @@ export function beginMark(
     start,
     end: start,
     zoom,
+    widths,
     bounds: bounds(start, start),
     samples: 1,
     path: `M${coords(start)}l0.01 0`,
-    ...(points ? { points, fillPath: buildPressureRibbonPath(points, zoom) } : {}),
+    ...(points ? { points, fillPath: buildPressureRibbonPath(points, zoom, widths) } : {}),
   };
 }
 
@@ -181,7 +193,7 @@ export function moveMark(
   end: Point,
   sampleMeta?: { readonly t: number; readonly force?: number | undefined },
 ): InkMark {
-  const { start, zoom } = mark;
+  const { start, zoom, widths } = mark;
   if (mark.tool === "pen") {
     if (
       mark.samples >= MAX_SAMPLES ||
@@ -196,7 +208,7 @@ export function moveMark(
       ...mark,
       end,
       path: `${mark.path}L${coords(end)}`,
-      ...(points ? { points, fillPath: buildPressureRibbonPath(points, zoom) } : {}),
+      ...(points ? { points, fillPath: buildPressureRibbonPath(points, zoom, widths) } : {}),
       bounds: extend(mark.bounds, end),
       samples: mark.samples + 1,
     };
@@ -204,7 +216,7 @@ export function moveMark(
   const dx = end.x - start.x;
   const dy = end.y - start.y;
   const length = Math.hypot(dx, dy);
-  if (length * zoom < 5) return beginMark(mark.id, mark.tool, start, zoom);
+  if (length * zoom < 5) return beginMark(mark.id, mark.tool, start, zoom, undefined, widths);
   const scale = Math.min(18 / zoom / length, 0.45);
   const base = { x: end.x - dx * scale, y: end.y - dy * scale };
   const wing = (side: number) => ({

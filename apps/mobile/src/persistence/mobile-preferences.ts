@@ -33,6 +33,14 @@ import type { MobileFontId, MobileMonoFontId } from "../lib/fontFamilies";
 import type { ComposerEnterBehavior } from "../lib/composerEnterBehavior";
 import type { FollowUpBehavior } from "../lib/followUpBehavior";
 import type { ReviewDefaultSection } from "../features/review/reviewModel";
+import {
+  isMarkupFadeHoldPreset,
+  isMarkupInkColorPreset,
+  isMarkupStrokeWeight,
+  type MarkupFadeHoldPreset,
+  type MarkupInkColorPreset,
+  type MarkupStrokeWeight,
+} from "../lib/markupPreferences";
 import { isMicrophoneKind, type MicrophoneEntry } from "../lib/microphonePriority";
 import { MOBILE_THEME_IDS, type MobileThemeId, type MobileThemeMode } from "../lib/mobileTheme";
 import * as MobileDatabase from "./mobile-database";
@@ -182,6 +190,10 @@ export interface Preferences {
   readonly language?: string;
   readonly microphones?: ReadonlyArray<MicrophoneEntry>;
   readonly dictationEnabled?: boolean;
+  readonly markupInkColor?: MarkupInkColorPreset | undefined;
+  readonly markupStrokeWeight?: MarkupStrokeWeight | undefined;
+  readonly markupHapticsEnabled?: boolean | undefined;
+  readonly markupFadeHold?: MarkupFadeHoldPreset | undefined;
   readonly rawAudioEnabled?: boolean;
   readonly projectGroupingEnabled?: boolean;
   readonly projectGroupingMode?: SidebarProjectGroupingMode;
@@ -306,6 +318,10 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     language?: string;
     microphones?: ReadonlyArray<MicrophoneEntry>;
     dictationEnabled?: boolean;
+    markupInkColor?: MarkupInkColorPreset | undefined;
+    markupStrokeWeight?: MarkupStrokeWeight | undefined;
+    markupHapticsEnabled?: boolean | undefined;
+    markupFadeHold?: MarkupFadeHoldPreset | undefined;
     rawAudioEnabled?: boolean;
     projectGroupingEnabled?: boolean;
     projectGroupingMode?: SidebarProjectGroupingMode;
@@ -481,6 +497,18 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   if (typeof parsed.language === "string") preferences.language = parsed.language;
   if (typeof parsed.dictationEnabled === "boolean") {
     preferences.dictationEnabled = parsed.dictationEnabled;
+  }
+  if (isMarkupInkColorPreset(parsed.markupInkColor)) {
+    preferences.markupInkColor = parsed.markupInkColor;
+  }
+  if (isMarkupStrokeWeight(parsed.markupStrokeWeight)) {
+    preferences.markupStrokeWeight = parsed.markupStrokeWeight;
+  }
+  if (typeof parsed.markupHapticsEnabled === "boolean") {
+    preferences.markupHapticsEnabled = parsed.markupHapticsEnabled;
+  }
+  if (isMarkupFadeHoldPreset(parsed.markupFadeHold)) {
+    preferences.markupFadeHold = parsed.markupFadeHold;
   }
   if (typeof parsed.rawAudioEnabled === "boolean") {
     preferences.rawAudioEnabled = parsed.rawAudioEnabled;
