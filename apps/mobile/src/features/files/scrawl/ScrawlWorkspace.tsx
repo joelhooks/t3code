@@ -50,17 +50,17 @@ export function ScrawlWorkspace(props: {
       dictationMarkupStore.clearSession(markup.ownerKey);
       return;
     }
-    if (phase !== "recording" && markup.overlayOpen) {
+    if (phase !== "recording" && markup.activeTool !== null) {
       dictationMarkupStore.closeOverlay();
     }
-  }, [markup.overlayOpen, markup.ownerKey, voice.ownerKey, voice.rawAudio, voice.state]);
+  }, [markup.activeTool, markup.ownerKey, voice.ownerKey, voice.rawAudio, voice.state]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- close the drawing overlay if the user leaves foreground or enters an uncapturable route
   useEffect(() => {
-    if (markup.overlayOpen && !canCapture) {
+    if (markup.activeTool !== null && !canCapture) {
       dictationMarkupStore.closeOverlay();
     }
-  }, [canCapture, markup.overlayOpen]);
+  }, [canCapture, markup.activeTool]);
 
   const capture = useStableCallback(async (): Promise<ScrawlCapture> => {
     const location = currentRef.current;
@@ -77,13 +77,14 @@ export function ScrawlWorkspace(props: {
     return captureScrawlScreen(node, measured, stale);
   });
 
-  const showOverlay =
-    markup.overlayOpen &&
+  const activeTool =
     canCapture &&
     voice.state.phase === "recording" &&
     !voice.rawAudio &&
     voice.ownerKey !== null &&
-    voice.ownerKey === markup.ownerKey;
+    voice.ownerKey === markup.ownerKey
+      ? markup.activeTool
+      : null;
 
   return (
     <View className="flex-1">
@@ -99,9 +100,10 @@ export function ScrawlWorkspace(props: {
       >
         <ScrawlMaskContext value={false}>{props.children}</ScrawlMaskContext>
       </View>
-      {showOverlay ? (
+      {activeTool !== null ? (
         <DictationMarkupOverlay
-          anchor={markup.anchor}
+          tool={activeTool}
+          canvasBottom={markup.canvasBottom}
           capture={capture}
           onClose={() => dictationMarkupStore.closeOverlay()}
         />

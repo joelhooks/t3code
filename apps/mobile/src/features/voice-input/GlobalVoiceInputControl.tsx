@@ -19,10 +19,10 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
 import { CompactVoiceWaveform, ComposerDictationError } from "./ComposerDictationControl";
 import { MarkupPenIcon } from "../files/scrawl/DictationMarkupOverlay";
+import type { MarkupInkTool } from "../files/scrawl/dictationMarkup";
 import {
   dictationMarkupStore,
   useDictationMarkupState,
-  type DictationMarkupAnchor,
 } from "../files/scrawl/dictationMarkupStore";
 import { useGlobalVoiceInput } from "./VoiceInputProvider";
 import { resolveVoiceComposerPresentation } from "./voiceInputPresentation";
@@ -70,13 +70,30 @@ function EdgeDictationPill() {
   const isError = phase === "error";
   const openSettings = isError && voice.state.errorAction === "settings";
   const label = voice.label ?? gt({ context: "noun, the draft being dictated into" })`Draft`;
-  const showMarkupButton =
+  const showMarkupControls =
     phase === "recording" &&
     !voice.rawAudio &&
     voice.ownerKey !== null &&
     markup.ownerKey === voice.ownerKey &&
-    markup.canCapture &&
-    !markup.overlayOpen;
+    markup.canCapture;
+  const activeMarkupTool = showMarkupControls ? markup.activeTool : null;
+  const toggleMarkupTool = (tool: MarkupInkTool) => {
+    const ownerKey = voice.ownerKey;
+    if (!ownerKey) return;
+    const node = markupAnchorRef.current;
+    if (!node) {
+      dictationMarkupStore.toggleTool(ownerKey, tool, bottom + PILL_HEIGHT + 6);
+      return;
+    }
+    node.measureInWindow((_x, y, _w, h) => {
+      const win = Dimensions.get("window");
+      dictationMarkupStore.toggleTool(
+        ownerKey,
+        tool,
+        h > 0 ? Math.max(0, win.height - y + 6) : bottom + PILL_HEIGHT + 6,
+      );
+    });
+  };
 
   const bottom =
     Platform.OS === "android"
@@ -99,47 +116,12 @@ function EdgeDictationPill() {
   return (
     <View pointerEvents="box-none" className="absolute inset-0">
       <View
+        ref={markupAnchorRef}
+        collapsable={false}
         pointerEvents="box-none"
         className="absolute flex-row items-center gap-2"
         style={{ bottom, right: insets.right }}
       >
-        {showMarkupButton ? (
-          <View ref={markupAnchorRef} collapsable={false}>
-            <Pressable
-              accessibilityLabel={gt`Mark up screen`}
-              accessibilityRole="button"
-              hitSlop={4}
-              className="items-center justify-center rounded-full border border-border bg-card shadow-md shadow-black/10 active:opacity-70"
-              style={{ width: 52, height: 52, borderRadius: 26 }}
-              onPress={() => {
-                const ownerKey = voice.ownerKey;
-                if (!ownerKey) return;
-                const launch = (anchor: DictationMarkupAnchor | null) => {
-                  dictationMarkupStore.openOverlay(ownerKey, anchor);
-                };
-                const node = markupAnchorRef.current;
-                if (!node) {
-                  launch(null);
-                  return;
-                }
-                node.measureInWindow((x, y, measuredWidth, measuredHeight) => {
-                  if (measuredWidth <= 0 || measuredHeight <= 0) {
-                    launch(null);
-                    return;
-                  }
-                  const win = Dimensions.get("window");
-                  launch({
-                    right: Math.max(0, win.width - (x + measuredWidth)),
-                    bottom: Math.max(0, win.height - (y + measuredHeight)),
-                    height: measuredHeight,
-                  });
-                });
-              }}
-            >
-              <MarkupPenIcon size={21} colorClassName="text-foreground" />
-            </Pressable>
-          </View>
-        ) : null}
         <Animated.View
           entering={ENTERING}
           className="flex-row items-center gap-1 overflow-hidden rounded-l-full border border-r-0 border-border bg-card pl-1 pr-1.5 shadow-md shadow-black/10"
@@ -211,6 +193,48 @@ function EdgeDictationPill() {
               >
                 <CompactVoiceWaveform audioLevels={voice.audioLevels} />
               </Pressable>
+              {showMarkupControls ? (
+                <>
+                  <Pressable
+                    accessibilityLabel={gt`Draw freehand`}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: activeMarkupTool === "pen" }}
+                    className={
+                      activeMarkupTool === "pen"
+                        ? "size-[30px] items-center justify-center rounded-full bg-primary active:opacity-70"
+                        : "size-[30px] items-center justify-center rounded-full active:opacity-70"
+                    }
+                    onPress={() => toggleMarkupTool("pen")}
+                  >
+                    <MarkupPenIcon
+                      size={15}
+                      colorClassName={
+                        activeMarkupTool === "pen" ? "accent-primary-foreground" : "accent-icon"
+                      }
+                    />
+                  </Pressable>
+                  <Pressable
+                    accessibilityLabel={gt`Draw an arrow`}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: activeMarkupTool === "arrow" }}
+                    className={
+                      activeMarkupTool === "arrow"
+                        ? "size-[30px] items-center justify-center rounded-full bg-primary active:opacity-70"
+                        : "size-[30px] items-center justify-center rounded-full active:opacity-70"
+                    }
+                    onPress={() => toggleMarkupTool("arrow")}
+                  >
+                    <SymbolView
+                      name="arrow.up.right"
+                      size={15}
+                      tintColorClassName={
+                        activeMarkupTool === "arrow" ? "accent-primary-foreground" : "accent-icon"
+                      }
+                      type="monochrome"
+                    />
+                  </Pressable>
+                </>
+              ) : null}
               {phase === "recording" ? (
                 <Pressable
                   accessibilityLabel={gt`Stop voice input`}

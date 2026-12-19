@@ -6,6 +6,7 @@ import type {
   DictationMarkupScreen,
   DictationMarkupStroke,
   DictationMarkupTile,
+  MarkupInkTool,
 } from "./dictationMarkup";
 
 export interface DictationMarkupMosaicCapture {
@@ -20,16 +21,10 @@ export interface DictationMarkupMosaicJob {
   readonly reject: (error: unknown) => void;
 }
 
-export interface DictationMarkupAnchor {
-  readonly right: number;
-  readonly bottom: number;
-  readonly height: number;
-}
-
 export interface DictationMarkupState {
   readonly ownerKey: string | null;
-  readonly overlayOpen: boolean;
-  readonly anchor: DictationMarkupAnchor | null;
+  readonly activeTool: MarkupInkTool | null;
+  readonly canvasBottom: number;
   readonly canCapture: boolean;
   readonly screens: ReadonlyArray<DictationMarkupScreen>;
   readonly strokes: ReadonlyArray<DictationMarkupStroke>;
@@ -38,8 +33,8 @@ export interface DictationMarkupState {
 
 const INITIAL_STATE: DictationMarkupState = {
   ownerKey: null,
-  overlayOpen: false,
-  anchor: null,
+  activeTool: null,
+  canvasBottom: 0,
   canCapture: false,
   screens: [],
   strokes: [],
@@ -70,24 +65,31 @@ class DictationMarkupStore {
     this.publish({
       ...this.state,
       ownerKey,
-      overlayOpen: false,
-      anchor: null,
+      activeTool: null,
+      canvasBottom: 0,
       screens: [],
       strokes: [],
       mosaicJob: null,
     });
   }
 
-  openOverlay(ownerKey: string, anchor: DictationMarkupAnchor | null = null): boolean {
+  toggleTool(ownerKey: string, tool: MarkupInkTool, canvasBottom = 0): boolean {
     if (this.state.ownerKey !== ownerKey || !this.state.canCapture) return false;
-    if (this.state.overlayOpen && this.state.anchor === anchor) return true;
-    this.publish({ ...this.state, overlayOpen: true, anchor });
+    if (this.state.activeTool === tool) {
+      this.publish({ ...this.state, activeTool: null, canvasBottom: 0 });
+      return false;
+    }
+    this.publish({
+      ...this.state,
+      activeTool: tool,
+      canvasBottom: Math.max(0, canvasBottom),
+    });
     return true;
   }
 
   closeOverlay(): void {
-    if (!this.state.overlayOpen) return;
-    this.publish({ ...this.state, overlayOpen: false, anchor: null });
+    if (this.state.activeTool === null) return;
+    this.publish({ ...this.state, activeTool: null, canvasBottom: 0 });
   }
 
   addScreen(screen: DictationMarkupScreen): void {
@@ -170,7 +172,7 @@ class DictationMarkupStore {
     if (ownerKey !== undefined && this.state.ownerKey !== ownerKey) return;
     if (
       this.state.ownerKey === null &&
-      !this.state.overlayOpen &&
+      this.state.activeTool === null &&
       this.state.screens.length === 0 &&
       this.state.strokes.length === 0 &&
       this.state.mosaicJob === null
@@ -182,8 +184,8 @@ class DictationMarkupStore {
     this.publish({
       ...this.state,
       ownerKey: null,
-      overlayOpen: false,
-      anchor: null,
+      activeTool: null,
+      canvasBottom: 0,
       screens: [],
       strokes: [],
       mosaicJob: null,

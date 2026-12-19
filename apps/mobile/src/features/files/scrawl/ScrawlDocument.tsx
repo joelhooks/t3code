@@ -63,9 +63,7 @@ export function ScrawlDocument(props: {
     setTool("scroll");
   }
 
-  const review = useScrawlReview(props.thread, (sent) =>
-    reset(sent ? gt`Markup sent` : gt`Markup discarded`),
-  );
+  const review = useScrawlReview(props.thread, (sent) => reset(sent ? null : gt`Markup discarded`));
 
   const walkthroughTime = () =>
     startedAt.current === null ? 0 : Math.round(performance.now() - startedAt.current);
