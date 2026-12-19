@@ -80,9 +80,13 @@ function AlertDialogPopup({
   });
   return (
     <AlertDialogPortal container={portalContainer ?? inheritedContainer}>
-      <AlertDialogBackdrop />
+      {/* A confirmation opened from a media dialog must share its layer to receive clicks. */}
+      <AlertDialogBackdrop className="z-[60]" />
       <AlertDialogViewport
-        className={cn(bottomStickOnMobile && "max-sm:grid-rows-[1fr_auto] max-sm:p-0 max-sm:pt-12")}
+        className={cn(
+          "z-[60]",
+          bottomStickOnMobile && "max-sm:grid-rows-[1fr_auto] max-sm:p-0 max-sm:pt-12",
+        )}
       >
         {popup}
       </AlertDialogViewport>

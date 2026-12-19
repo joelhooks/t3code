@@ -1,5 +1,13 @@
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import {
+  AuthOrchestrationOperateScope,
+  isProviderNativeSubagentThread,
+  type EnvironmentId,
+  type ThreadId,
+  type ScopedThreadRef,
+} from "@t3tools/contracts";
+import {
+  createHtmlRenderReplyHandler,
+  readHtmlRenderReplyRequest,
   htmlRenderFileName,
   htmlRenderFrameHeight,
   htmlRenderThemeFragment,
@@ -14,6 +22,13 @@ import { Text, View } from "nitro-ui-renderer";
 
 import { useMessages } from "../../i18n/messages.ts";
 import type { DetailRoutes } from "../../routes.ts";
+import { readComposerDraft, waitForComposerDraftsLoaded } from "../../state/composerDrafts.ts";
+import { environmentPresentations } from "../../state/environments.ts";
+import { appAtomRegistry } from "../../state/registry.ts";
+import { readEnvironmentScope } from "../../state/server.ts";
+import { environmentThreadShells, sendMessage } from "../../state/threads.ts";
+import { confirmAlert } from "../../ui/uikit.ts";
+import { queueComposerDraft } from "./Composer.tsx";
 import { refreshAssetUrl, useAssetUrlState } from "../../state/assets.ts";
 import { ActivityIndicator } from "../../ui/ActivityIndicator.tsx";
 import { Icon } from "../../ui/Icon.tsx";
@@ -37,13 +52,15 @@ type Overflow = { readonly x: boolean; readonly y: boolean };
 
 const NO_OVERFLOW: Overflow = { x: false, y: false };
 
-function readOverflowMessage(data: string): Overflow | null {
-  let message: unknown;
+function parseMessage(data: string): unknown {
   try {
-    message = JSON.parse(data);
+    return JSON.parse(data);
   } catch {
     return null;
   }
+}
+
+function readOverflowMessage(message: unknown): Overflow | null {
   return typeof message === "object" &&
     message !== null &&
     "type" in message &&
@@ -71,11 +88,16 @@ function htmlRenderResource(attachmentId: string, title: string) {
  * to Safari. Theme changes reach the loaded page as host-context messages.
  */
 function HtmlRenderFrame(props: {
+  readonly thread: ScopedThreadRef;
+  readonly title: string;
   readonly uri: string;
   readonly nested: boolean;
   readonly onLoadError?: () => void;
 }) {
   const theme = useHtmlRenderTheme();
+  const m = useMessages();
+  const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
+  const [handleReply] = useState(createHtmlRenderReplyHandler);
   const [initialTheme] = useState(theme);
   const [generation, setGeneration] = useState(0);
   const [loaded, setLoaded] = useState(false);
@@ -130,7 +152,65 @@ function HtmlRenderFrame(props: {
         onLoadError={() => props.onLoadError?.()}
         onTerminate={restart}
         onMessage={(data) => {
-          const next = props.nested ? readOverflowMessage(data) : null;
+          const message = parseMessage(data);
+          const request = readHtmlRenderReplyRequest(message);
+          const send = post.current;
+          if (request && send) {
+            const { environmentId, threadId } = props.thread;
+            const { action, text } = request;
+            void handleReply(request, {
+              available: () => {
+                const shell = appAtomRegistry.get(
+                  environmentThreadShells.threadShellAtom(props.thread),
+                );
+                return (
+                  send === post.current &&
+                  navigation.isFocused() &&
+                  !!shell &&
+                  !isProviderNativeSubagentThread(shell.source) &&
+                  readEnvironmentScope(environmentId, AuthOrchestrationOperateScope) &&
+                  appAtomRegistry.get(
+                    environmentPresentations.connectionPhaseAtom(environmentId),
+                  ) === "connected"
+                );
+              },
+              confirm: async () => {
+                if (action !== "send") await waitForComposerDraftsLoaded();
+                return confirmAlert({
+                  title:
+                    action === "send"
+                      ? m(msg`Send this message from ${{ server: props.title }}?`)
+                      : m(msg("Draft")),
+                  message: text,
+                  confirmTitle:
+                    action === "send"
+                      ? m(msg({ context: "verb, sends the message" })`Send`)
+                      : action === "append"
+                        ? m(msg("Add to chat"))
+                        : m(msg({ context: "verb, replaces the draft" })`Replace`),
+                });
+              },
+              apply: async () => {
+                if (action === "send") {
+                  const result = await sendMessage({
+                    environmentId,
+                    threadId,
+                    text,
+                    followUp: "queue",
+                  });
+                  return result?._tag === "Success";
+                }
+                const key = `${environmentId}:${threadId}`;
+                const prefix = action === "append" ? readComposerDraft(key).text : "";
+                queueComposerDraft(props.thread, prefix + text, action);
+                return true;
+              },
+            }).then((reply) => {
+              if (post.current === send) send(reply);
+            });
+            return;
+          }
+          const next = props.nested ? readOverflowMessage(message) : null;
           if (next !== null) setOverflow(next);
         }}
       />
@@ -226,7 +306,9 @@ export function TimelineHtmlRender(props: {
       <View layout={{ height }}>
         {showing ? (
           <HtmlRenderFrame
-            key={`${uri}:${attempt}`}
+            key={JSON.stringify([props.environmentId, props.threadId, uri, attempt])}
+            thread={{ environmentId: props.environmentId, threadId: props.threadId }}
+            title={title}
             uri={uri}
             nested
             onLoadError={handleLoadError}
@@ -271,7 +353,13 @@ export function HtmlRenderScreen() {
   return (
     <View layout={{ flex: 1 }} style={{ background: theme.screen }}>
       {uri !== null && !failed ? (
-        <HtmlRenderFrame uri={uri} nested={false} onLoadError={() => setFailed(true)} />
+        <HtmlRenderFrame
+          thread={params}
+          title={params.title}
+          uri={uri}
+          nested={false}
+          onLoadError={() => setFailed(true)}
+        />
       ) : failed || asset._tag === "Failure" ? (
         <View layout={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
           <Text fontSize={14} color={theme.muted}>

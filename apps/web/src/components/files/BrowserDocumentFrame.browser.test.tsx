@@ -14,6 +14,8 @@ import "~/index.css";
 import { OwnerWindowContext } from "~/lib/ownerWindow";
 import { render } from "../../../test/render";
 
+import { ConfirmDialogHost } from "../ConfirmDialogHost";
+import { HtmlRenderThread } from "../chat/HtmlRenderThread";
 import { HtmlRenderDialog } from "../chat/HtmlRenderDialog";
 import { BrowserDocumentFrame, HtmlRenderDocument } from "./BrowserDocumentFrame";
 import { PreviewPositionKey } from "./previewPosition";
@@ -47,6 +49,57 @@ const sizeChanged = (height: number) => ({
 });
 
 describe("HtmlRenderDocument", () => {
+  it.each(["inline", "expanded"])(
+    "asks before sending a reply from the %s sandbox",
+    async (mode) => {
+      const reported = vi.fn();
+      const listener = new AbortController();
+      using _listener = { [Symbol.dispose]: () => listener.abort() };
+      window.addEventListener("message", (event) => reported(event.data), {
+        signal: listener.signal,
+      });
+      const html = injectHtmlRenderBootstrap(`
+        <button onclick="window.t3.send('Yes').then(r => parent.postMessage(r, '*'))">Reply</button>
+        <script>document.querySelector("button").click()</script>
+      `);
+      const src = URL.createObjectURL(new Blob([html], { type: "text/html" }));
+      using _url = { [Symbol.dispose]: () => URL.revokeObjectURL(src) };
+      const threadRef = scopeThreadRef(EnvironmentId.make("local"), ThreadId.make("thread"));
+      const apply = vi.fn(async () => true);
+      await using screen = await render(
+        <HtmlRenderThread value={{ available: () => true, apply }}>
+          <ConfirmDialogHost />
+          {mode === "inline" ? (
+            <HtmlRenderDocument src={src} title="Report" threadRef={threadRef} />
+          ) : (
+            <HtmlRenderDialog
+              src={src}
+              htmlRender={{ attachmentId: "report", title: "Report", height: 300 }}
+              threadRef={threadRef}
+              onClose={() => {}}
+            />
+          )}
+        </HtmlRenderThread>,
+      );
+      const frame =
+        mode === "inline"
+          ? screen.getByTitle("Report")
+          : page.getByRole("dialog").getByTitle("Report");
+      const button = page.frameLocator(frame).getByRole("button");
+      await vi.waitFor(() =>
+        expect(reported).toHaveBeenCalledWith({ ok: false, error: "user-gesture-required" }),
+      );
+      await button.click();
+      await expect
+        .element(page.getByRole("alertdialog").getByText("Yes", { exact: true }))
+        .toBeVisible();
+      expect(apply).not.toHaveBeenCalled();
+      await page.getByRole("button", { name: "Confirm", exact: true }).click();
+      await vi.waitFor(() => expect(reported).toHaveBeenCalledWith({ ok: true }));
+      expect(apply).toHaveBeenCalledWith(expect.objectContaining({ action: "send", text: "Yes" }));
+    },
+  );
+
   it("focuses the fullscreen document and closes on an unhandled Escape", async () => {
     const reported = vi.fn();
     const listener = new AbortController();

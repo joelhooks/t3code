@@ -433,6 +433,7 @@ export interface ChatComposerHandle {
   ) => Promise<boolean> | null;
   addDroppedFolders: (folders: File[]) => void;
   hasPendingAttachments: () => boolean;
+  setDraftText: (text: string, mode: "replace" | "append") => boolean;
   insertTextAtEnd: (
     text: string,
     options?: { ensureLeadingBoundary?: boolean; clipboardPaste?: PastedComposerClipboard },
@@ -4445,6 +4446,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       hasPendingAttachments: () =>
         countPreparingComposerImages(attachmentTargetKey) > 0 ||
         pendingDraftWork.has(attachmentTargetKey),
+      setDraftText: (text, mode) => {
+        if (!canInsertComposerText || isEditingQueuedMessage || pendingUserInputs.length > 0)
+          return false;
+        if (mode === "append") return insertComposerTextAtEndStable(text);
+        return applyPromptReplacementStable(0, promptRef.current.length, text);
+      },
       insertTextAtEnd: insertComposerTextAtEndStable,
       pasteTextAtEnd: (clipboardData, options) => {
         if (!canInsertComposerText) return false;

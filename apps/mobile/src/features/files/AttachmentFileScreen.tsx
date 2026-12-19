@@ -293,6 +293,7 @@ export function AttachmentFileScreen(props: AttachmentFileScreenProps) {
             document={document}
             name={params.name}
             environmentId={environmentId}
+            threadId={params.threadId ? ThreadId.make(params.threadId) : undefined}
             htmlRender={params.htmlRender === "1"}
             nativeViewer={nativeViewer}
             nativeError={nativeError}

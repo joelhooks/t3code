@@ -13,3 +13,10 @@ export const CONTAIN_SCROLL_FRAGMENT_KEY = "t3-contain-scroll";
 export const FILE_PREVIEW_SCROLL_METHOD = "t3/notifications/file-preview-scroll";
 export const FILE_PREVIEW_RESTORE_SCROLL_METHOD = "t3/file-preview/restore-scroll";
 export const FILE_PREVIEW_SCROLL_RESTORED_METHOD = "t3/notifications/file-preview-scroll-restored";
+
+export const SEND_MESSAGE_METHOD = "t3/html-render/send-message";
+export const SET_DRAFT_METHOD = "t3/html-render/set-draft";
+
+export function validReplyText(text: unknown): text is string {
+  return typeof text === "string" && text.length <= 16_000 && text.trim().length > 0;
+}
