@@ -76,7 +76,11 @@ export {
   advanceVoiceScope,
   formatVoiceElapsed,
   INITIAL_VOICE_SCOPE_LEVEL,
+  projectVoiceRibbon,
   projectVoiceScope,
+  voiceRibbonSvgPath,
+  type VoiceRibbonGeometry,
+  type VoiceRibbonPoint,
   type VoiceScopeGeometry,
   type VoiceScopeLevel,
 } from "./scope.ts";
