@@ -1,14 +1,12 @@
-import { formatVoiceElapsed, type VoiceInputPhase } from "@t3tools/client-runtime/voice-input";
-import { memo, useEffect, useState, useSyncExternalStore } from "react";
+import {
+  formatVoiceElapsed,
+  projectVoiceRibbon,
+  voiceRibbonSvgPath,
+  type VoiceInputPhase,
+} from "@t3tools/client-runtime/voice-input";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { View } from "react-native";
-import Animated, {
-  Easing,
-  ReduceMotion,
-  useAnimatedStyle,
-  useSharedValue,
-  withTiming,
-  type SharedValue,
-} from "react-native-reanimated";
+import Svg, { Path } from "react-native-svg";
 
 import { AppText } from "../../components/ui/AppText";
 import { useControlTheme } from "../../components/ui/useControlTheme";
@@ -20,107 +18,173 @@ export type VoiceWaveformProps = {
   readonly phase: VoiceInputPhase;
 };
 
-const MIN_BAR_HEIGHT = 2;
-const BAR_SPACING = 5;
-const COMPACT_BAR_COUNT = 8;
-const BAR_TIMING = {
-  duration: 100,
-  easing: Easing.out(Easing.quad),
-  reduceMotion: ReduceMotion.System,
-} as const;
+const COMPACT_WIDTH = 38;
+const TWEEN_DURATION_MS = 85;
+const PHASE_STEP_PER_SAMPLE = 0.28;
 
-const WaveformBar = memo(function WaveformBar(props: {
-  readonly levels: SharedValue<readonly number[]>;
-  readonly sampleIndex: number;
-  readonly height: number;
-  readonly color: string;
-  readonly scaleFactor: number;
-  readonly reduced: boolean;
-}) {
-  const { levels, sampleIndex, height, color, scaleFactor, reduced } = props;
-  const animatedStyle = useAnimatedStyle(() => {
-    const raw = levels.value[sampleIndex] ?? 0;
-    const level = reduced ? Math.min(0.45, raw * 0.5) : raw * scaleFactor;
-    const targetOpacity = 0.22 + level * 0.78;
-    const targetScaleY = (MIN_BAR_HEIGHT + level * (height - MIN_BAR_HEIGHT)) / height;
-    return {
-      opacity: reduced ? targetOpacity : withTiming(targetOpacity, BAR_TIMING),
-      transform: [{ scaleY: reduced ? targetScaleY : withTiming(targetScaleY, BAR_TIMING) }],
-    };
-  }, [height, reduced, sampleIndex, scaleFactor]);
+type RibbonFrame = {
+  readonly history: readonly number[];
+  readonly phase: number;
+};
 
-  return (
-    <Animated.View
-      className="w-0.5 rounded-full"
-      style={[{ height, backgroundColor: color }, animatedStyle]}
-    />
-  );
-});
+function lerpHistory(from: readonly number[], to: readonly number[], t: number): readonly number[] {
+  const clamped = Math.min(1, Math.max(0, t));
+  if (clamped >= 1 || from.length !== to.length) return to;
+  return to.map((value, index) => {
+    const start = from[index] ?? 0;
+    return start + (value - start) * clamped;
+  });
+}
 
 export function VoiceScope({
   audioLevels,
   phase,
   compact,
 }: VoiceWaveformProps & { readonly compact?: boolean }) {
-  const [width, setWidth] = useState(0);
+  const [measuredWidth, setMeasuredWidth] = useState(0);
   const reduced = useReduceMotionEnabled();
   const { colorScheme, colors } = useControlTheme();
   const dark = colorScheme === "dark";
+  const preparing = phase === "preparing";
   const processing = phase === "transcribing" || phase === "post-processing";
-  const levels = useSharedValue<readonly number[]>(audioLevels.getSnapshot());
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors meter snapshots into a Reanimated shared value so bars animate on the UI thread without React re-renders
+  const [frame, setFrame] = useState<RibbonFrame>(() => ({
+    history: audioLevels.getSnapshot(),
+    phase: 0,
+  }));
+  const animRef = useRef({
+    fromHistory: audioLevels.getSnapshot(),
+    toHistory: audioLevels.getSnapshot(),
+    fromPhase: 0,
+    toPhase: 0,
+    startTime: 0,
+    rafId: null as number | null,
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to external VoiceInputMeter ticks and runs a bounded 85ms interpolation only while new audio arrives
   useEffect(() => {
-    levels.set(audioLevels.getSnapshot());
+    const stopRaf = () => {
+      if (animRef.current.rafId !== null) {
+        cancelAnimationFrame(animRef.current.rafId);
+        animRef.current.rafId = null;
+      }
+    };
+
+    const syncImmediate = () => {
+      stopRaf();
+      const snapshot = audioLevels.getSnapshot();
+      animRef.current.fromHistory = snapshot;
+      animRef.current.toHistory = snapshot;
+      animRef.current.fromPhase = animRef.current.toPhase;
+      setFrame({ history: snapshot, phase: animRef.current.toPhase });
+    };
+
+    syncImmediate();
+
     const unsubscribe = audioLevels.subscribe(() => {
-      levels.set(audioLevels.getSnapshot());
+      const next = audioLevels.getSnapshot();
+      if (reduced || phase !== "recording") {
+        syncImmediate();
+        return;
+      }
+
+      const now = Date.now();
+      const state = animRef.current;
+      const elapsed =
+        state.startTime > 0 ? Math.min(1, (now - state.startTime) / TWEEN_DURATION_MS) : 1;
+      const currentHistory = lerpHistory(state.fromHistory, state.toHistory, elapsed);
+      const currentPhase = state.fromPhase + (state.toPhase - state.fromPhase) * elapsed;
+
+      state.fromHistory = currentHistory;
+      state.toHistory = next;
+      state.fromPhase = currentPhase;
+      state.toPhase = currentPhase + PHASE_STEP_PER_SAMPLE;
+      state.startTime = now;
+
+      if (state.rafId === null) {
+        const tick = () => {
+          const t = Math.min(1, (Date.now() - state.startTime) / TWEEN_DURATION_MS);
+          const eased = 1 - (1 - t) * (1 - t);
+          setFrame({
+            history: lerpHistory(state.fromHistory, state.toHistory, eased),
+            phase: state.fromPhase + (state.toPhase - state.fromPhase) * t,
+          });
+          if (t < 1) {
+            state.rafId = requestAnimationFrame(tick);
+          } else {
+            state.rafId = null;
+          }
+        };
+        state.rafId = requestAnimationFrame(tick);
+      }
     });
+
     return () => {
+      stopRaf();
       unsubscribe();
     };
-  }, [audioLevels, levels]);
+  }, [audioLevels, phase, reduced]);
 
-  const color =
-    phase === "preparing"
-      ? colors["--color-foreground-muted"]
-      : processing
-        ? dark
-          ? "#C7DBF7"
-          : "#326499"
-        : colors["--color-foreground"];
-  const height = compact ? 14 : 20;
-  const scaleFactor = phase === "preparing" ? 0 : processing ? 0.42 : 1;
-  const sampleCount = audioLevels.getSnapshot().length;
-  const barCount = compact
-    ? COMPACT_BAR_COUNT
-    : width > 0
-      ? Math.max(1, Math.min(sampleCount, Math.floor(width / BAR_SPACING)))
-      : 0;
+  const width = compact ? COMPACT_WIDTH : measuredWidth;
+  const height = compact ? 14 : 22;
+
+  const primaryColor = preparing
+    ? colors["--color-foreground-muted"]
+    : processing
+      ? dark
+        ? "#C7DBF7"
+        : "#326499"
+      : dark
+        ? "#F5F0E3"
+        : "#403B32";
+
+  const secondaryColor = dark ? "#60A5FA" : "#2563EB";
+  const primaryStroke = compact ? 1.35 : 1.65;
+  const secondaryStroke = compact ? 1.15 : 1.45;
+
+  const ribbon =
+    width > 0
+      ? projectVoiceRibbon(frame.history, width, height, frame.phase, {
+          reducedMotion: reduced,
+          processing,
+          preparing,
+          compact: Boolean(compact),
+        })
+      : null;
 
   return (
     <View
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
       pointerEvents="none"
-      className={
-        compact
-          ? "flex-row items-center gap-0.5"
-          : "min-w-0 flex-1 flex-row items-center justify-between overflow-hidden"
-      }
-      style={{ height }}
-      onLayout={compact ? undefined : (event) => setWidth(event.nativeEvent.layout.width)}
+      className={compact ? "justify-center" : "min-w-0 flex-1 justify-center overflow-hidden"}
+      style={compact ? { width, height } : { height }}
+      onLayout={compact ? undefined : (event) => setMeasuredWidth(event.nativeEvent.layout.width)}
     >
-      {Array.from({ length: barCount }, (_, index) => (
-        <WaveformBar
-          key={index}
-          levels={levels}
-          sampleIndex={sampleCount - barCount + index}
-          height={height}
-          color={color}
-          scaleFactor={scaleFactor}
-          reduced={reduced}
-        />
-      ))}
+      {ribbon && width > 0 ? (
+        <Svg width={width} height={height}>
+          {ribbon.secondaryOpacity > 0 ? (
+            <Path
+              d={voiceRibbonSvgPath(ribbon.secondary)}
+              stroke={secondaryColor}
+              strokeOpacity={ribbon.secondaryOpacity}
+              strokeWidth={secondaryStroke}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              fill="none"
+            />
+          ) : null}
+          <Path
+            d={voiceRibbonSvgPath(ribbon.primary)}
+            stroke={primaryColor}
+            strokeOpacity={ribbon.primaryOpacity}
+            strokeWidth={primaryStroke}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            fill="none"
+          />
+        </Svg>
+      ) : null}
     </View>
   );
 }

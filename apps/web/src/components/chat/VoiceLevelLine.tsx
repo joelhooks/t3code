@@ -1,10 +1,42 @@
-import { projectVoiceScope, type VoiceInputPhase } from "@t3tools/client-runtime/voice-input";
+import {
+  projectVoiceRibbon,
+  type VoiceInputPhase,
+  type VoiceRibbonPoint,
+} from "@t3tools/client-runtime/voice-input";
 import { useEffect, useRef } from "react";
 
 import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { observeResize } from "~/lib/observeResize";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import { cn } from "~/lib/utils";
+
+const PHASE_STEP_PER_SAMPLE = 0.22;
+
+function strokeRibbon(
+  context: CanvasRenderingContext2D,
+  points: readonly VoiceRibbonPoint[],
+  color: string,
+  opacity: number,
+  lineWidth: number,
+) {
+  const first = points[0];
+  if (!first || opacity <= 0) return;
+  context.strokeStyle = color;
+  context.globalAlpha = opacity;
+  context.lineWidth = lineWidth;
+  context.lineCap = "round";
+  context.lineJoin = "round";
+  context.beginPath();
+  context.moveTo(first.x, first.y);
+  for (let i = 1; i < points.length - 1; i++) {
+    const cur = points[i]!;
+    const next = points[i + 1]!;
+    context.quadraticCurveTo(cur.x, cur.y, (cur.x + next.x) / 2, (cur.y + next.y) / 2);
+  }
+  const last = points[points.length - 1]!;
+  context.lineTo(last.x, last.y);
+  context.stroke();
+}
 
 export function VoiceLevelLine(props: {
   subscribe?: ((listener: () => void) => () => void) | undefined;
@@ -23,10 +55,14 @@ export function VoiceLevelLine(props: {
     const canvas = canvasRef.current;
     const context = canvas?.getContext("2d");
     if (!canvas || !context) return;
+    const preparing = phase === "preparing";
     const processing = phase === "transcribing" || phase === "post-processing";
-    const rows = compact ? 5 : 7;
-    const radius = compact ? 0.9 : 1.05;
-    let color = view.getComputedStyle(canvas).color;
+    let primaryColor = view.getComputedStyle(canvas).color;
+    let accentColor = canvas.ownerDocument.documentElement.classList.contains("dark")
+      ? "#60A5FA"
+      : "#2563EB";
+    let wavePhase = 0;
+
     const draw = () => {
       const width = canvas.clientWidth;
       const height = canvas.clientHeight;
@@ -40,41 +76,53 @@ export function VoiceLevelLine(props: {
       }
       context.setTransform(scale, 0, 0, scale, 0, 0);
       context.clearRect(0, 0, width, height);
-      context.fillStyle = color;
-      const geometry = projectVoiceScope(
-        history,
-        width / (compact ? 3 : 3.5),
-        rows,
-        reduced,
+      const ribbon = projectVoiceRibbon(history, width, height, wavePhase, {
+        reducedMotion: reduced,
         processing,
+        preparing,
+        compact: Boolean(compact),
+      });
+      strokeRibbon(
+        context,
+        ribbon.secondary,
+        accentColor,
+        ribbon.secondaryOpacity,
+        compact ? 1.2 : 1.45,
       );
-      const trace = (points: readonly number[], opacity: number) => {
-        context.globalAlpha = geometry.opacity * opacity;
-        context.beginPath();
-        for (const [index, row] of points.entries()) {
-          const x = ((index + 0.5) * width) / points.length;
-          const y = radius + (row * (height - 2 * radius)) / (rows - 1);
-          context.moveTo(x + radius, y);
-          context.arc(x, y, radius, 0, 2 * Math.PI);
-        }
-        context.fill();
-      };
-      trace(geometry.secondary, 0.42);
-      trace(geometry.primary, 1);
+      strokeRibbon(
+        context,
+        ribbon.primary,
+        primaryColor,
+        ribbon.primaryOpacity,
+        compact ? 1.35 : 1.65,
+      );
+      context.globalAlpha = 1;
     };
+
+    const onSample = () => {
+      if (phase === "recording" && !reduced) {
+        wavePhase += PHASE_STEP_PER_SAMPLE;
+      }
+      draw();
+    };
+
     draw();
     const unobserve = observeResize(canvas, draw);
     const theme = new MutationObserver(() => {
-      const next = view.getComputedStyle(canvas).color;
-      if (color === next) return;
-      color = next;
+      const nextPrimary = view.getComputedStyle(canvas).color;
+      const nextAccent = canvas.ownerDocument.documentElement.classList.contains("dark")
+        ? "#60A5FA"
+        : "#2563EB";
+      if (primaryColor === nextPrimary && accentColor === nextAccent) return;
+      primaryColor = nextPrimary;
+      accentColor = nextAccent;
       draw();
     });
     theme.observe(canvas.ownerDocument.documentElement, {
       attributes: true,
       attributeFilter: ["class", "data-theme-id"],
     });
-    const unsubscribe = subscribe?.(draw);
+    const unsubscribe = subscribe?.(onSample);
     return () => {
       unsubscribe?.();
       unobserve();
