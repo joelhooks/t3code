@@ -4,7 +4,7 @@ import { useNavigation } from "@react-navigation/native";
 import { useGT } from "gt-react-native";
 import { use, useEffect, useRef, type ReactNode } from "react";
 import { AccessibilityInfo, Linking, Platform, Pressable, View } from "react-native";
-import Animated, { FadeIn, ReduceMotion } from "react-native-reanimated";
+import Animated, { FadeIn, FadeOut, ReduceMotion } from "react-native-reanimated";
 
 import { ComposerSurface } from "../../components/ComposerSurface";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -15,7 +15,8 @@ import { InspectorSheetContext } from "../layout/workspace-inspector-sheet";
 import { VoiceClock, VoiceScope, type VoiceWaveformProps } from "./VoiceScope";
 import { voiceInputAtom } from "./VoiceInputProvider";
 
-const ENTERING = FadeIn.duration(160).reduceMotion(ReduceMotion.System);
+const ENTERING = FadeIn.duration(200).reduceMotion(ReduceMotion.System);
+const EXITING = FadeOut.duration(140).reduceMotion(ReduceMotion.System);
 
 export function CompactVoiceWaveform(props: VoiceWaveformProps) {
   return <VoiceScope {...props} compact />;
@@ -36,10 +37,13 @@ export function ComposerDictationLevelPill(
   const gt = useGT();
   const hasAccessory = props.accessory !== undefined && props.accessory !== null;
   const interactive = hasAccessory || !!props.onCancel;
-  const recording = props.phase === "recording";
+  const preparing = props.phase === "preparing";
+  const processing = props.phase === "transcribing" || props.phase === "post-processing";
+  const showStatusLabel = processing && !!props.statusLabel;
   return (
     <Animated.View
       entering={ENTERING}
+      exiting={EXITING}
       pointerEvents={interactive ? "box-none" : "none"}
       className="items-center"
     >
@@ -73,7 +77,7 @@ export function ComposerDictationLevelPill(
           <View
             pointerEvents="none"
             className="flex-row items-center gap-1.5"
-            style={{ height: 44, width: hasAccessory ? 148 : recording ? 184 : 228 }}
+            style={{ height: 44, width: hasAccessory ? 148 : showStatusLabel ? 210 : 184 }}
           >
             <VoiceClock
               audioLevels={props.audioLevels}
@@ -81,20 +85,24 @@ export function ComposerDictationLevelPill(
               captureConfirmed={props.captureConfirmed}
             />
             <VoiceWaveform audioLevels={props.audioLevels} phase={props.phase} />
-            {!recording ? (
-              <Text numberOfLines={1} className="max-w-[132px] text-xs">
+            {showStatusLabel ? (
+              <Text numberOfLines={1} className="max-w-[118px] text-xs">
                 {props.statusLabel}
               </Text>
             ) : null}
           </View>
           {hasAccessory ? (
-            <>
+            <View
+              pointerEvents={preparing ? "none" : "auto"}
+              className="flex-row items-center"
+              style={preparing ? { opacity: 0.42 } : undefined}
+            >
               <View
                 className="w-px bg-border"
                 style={{ height: 16, marginLeft: 12, marginRight: 8 }}
               />
               {props.accessory}
-            </>
+            </View>
           ) : null}
         </View>
       </ComposerSurface>

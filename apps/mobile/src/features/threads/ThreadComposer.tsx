@@ -611,9 +611,11 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     voiceInput.rawAudio,
   );
   const isRecordingDictation = voiceInput.state.phase === "recording";
+  const isStartingOrRecordingDictation =
+    voiceInput.state.phase === "preparing" || isRecordingDictation;
   const showDictationMarkupControls =
     supportsDictationMarkup &&
-    isRecordingDictation &&
+    isStartingOrRecordingDictation &&
     !voiceInput.rawAudio &&
     dictationMarkup.canCapture;
   const activeMarkupTool =
