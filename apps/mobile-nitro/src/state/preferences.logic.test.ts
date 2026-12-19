@@ -12,8 +12,10 @@ describe("decodePreferences", () => {
   it("defaults a missing or unreadable file", () => {
     expect(DEFAULT_PREFERENCES.streamingHapticsEnabled).toBe(false);
     expect(DEFAULT_PREFERENCES.resizeImageAttachments).toBe(true);
+    expect(DEFAULT_PREFERENCES.codeWordBreak).toBe(true);
     expect(decodePreferences(undefined)).toEqual(DEFAULT_PREFERENCES);
     expect(decodePreferences(JSON.stringify({})).streamingHapticsEnabled).toBe(false);
+    expect(decodePreferences(JSON.stringify({})).codeWordBreak).toBe(true);
     expect(decodePreferences("{not json")).toEqual(DEFAULT_PREFERENCES);
     expect(decodePreferences("[1,2]")).toEqual(DEFAULT_PREFERENCES);
   });
@@ -27,7 +29,7 @@ describe("decodePreferences", () => {
           projectGroupingMode: "separate",
           toolCallVisibility: "zen",
           baseFontSize: 99,
-          codeWordBreak: true,
+          codeWordBreak: false,
           usageLimitsShowUsed: true,
         }),
       ),
@@ -38,7 +40,7 @@ describe("decodePreferences", () => {
       projectGroupingMode: "separate",
       toolCallVisibility: "zen",
       baseFontSize: 22,
-      codeWordBreak: true,
+      codeWordBreak: false,
       usageLimitsShowUsed: true,
     });
   });

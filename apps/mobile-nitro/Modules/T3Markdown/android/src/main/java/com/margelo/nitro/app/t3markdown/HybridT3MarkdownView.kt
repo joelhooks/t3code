@@ -180,7 +180,11 @@ private constructor(
               val segWidth = (widthPx - segment.quoteDepth * quoteIndent).coerceAtLeast(1)
               segment.layoutFor(segWidth, textSizePx, style.bodyColor, style.linkColor, density, exact = false)
             }
-            is CodeSegment -> segment.layout
+            is CodeSegment -> if (widthPx > 0) {
+              val codeInset = ceil((style.codeBlockPadding + style.blockBorderWidth) * density).toInt()
+              val segWidth = (widthPx - segment.quoteDepth * quoteIndent - codeInset * 2).coerceAtLeast(1)
+              segment.layoutFor(segWidth)
+            }
             is TableSegment -> segment.grid
           }
         }

@@ -327,7 +327,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   monoFontId: "system",
   baseFontSize: DEFAULT_BASE_FONT_SIZE,
   codeFontSize: null,
-  codeWordBreak: false,
+  codeWordBreak: true,
   terminalFontSize: null,
   followUpBehavior: "steer",
   reviewDefaultSection: "branch-range",

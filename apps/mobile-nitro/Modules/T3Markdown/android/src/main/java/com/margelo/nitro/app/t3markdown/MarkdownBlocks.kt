@@ -149,7 +149,7 @@ internal class TextSegment(
     other is TextSegment && TextUtils.equals(text, other.text)
 }
 
-/** A code block. Its lines never wrap, so the layout is built once and shared by every view of it. */
+/** A code block whose layout wraps to the available width and caches by width. */
 internal class CodeSegment(
   val code: String,
   val language: String,
@@ -158,18 +158,35 @@ internal class CodeSegment(
   private val fontSizePx: Float,
   private val color: Int,
 ) : MarkdownSegment() {
-  val layout: StaticLayout by lazy {
-    val paint = TextPaint(Paint.ANTI_ALIAS_FLAG)
-    paint.typeface = Typeface.MONOSPACE
-    paint.textSize = fontSizePx
-    paint.color = color
-    val width = ceil(Layout.getDesiredWidth(text, paint)).toInt().coerceAtLeast(1)
-    StaticLayout.Builder.obtain(text, 0, text.length, paint, width)
-      .setIncludePad(false)
-      .setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE)
-      .setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE)
-      .setTextDirection(TextDirectionHeuristics.LTR)
-      .build()
+  @Volatile private var cachedLayout: StaticLayout? = null
+  @Volatile private var cachedWidthPx = Int.MIN_VALUE
+
+  fun layoutFor(availablePx: Int): StaticLayout {
+    val keyWidth = if (availablePx > 0) availablePx else 0
+    val existing = cachedLayout
+    if (existing != null && cachedWidthPx == keyWidth) return existing
+    synchronized(this) {
+      val recheck = cachedLayout
+      if (recheck != null && cachedWidthPx == keyWidth) return recheck
+      val paint = TextPaint(Paint.ANTI_ALIAS_FLAG)
+      paint.typeface = Typeface.MONOSPACE
+      paint.textSize = fontSizePx
+      paint.color = color
+      val width = if (keyWidth > 0) {
+        keyWidth
+      } else {
+        ceil(Layout.getDesiredWidth(text, paint)).toInt().coerceAtLeast(1)
+      }
+      val built = StaticLayout.Builder.obtain(text, 0, text.length, paint, width)
+        .setIncludePad(false)
+        .setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE)
+        .setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE)
+        .setTextDirection(TextDirectionHeuristics.LTR)
+        .build()
+      cachedWidthPx = keyWidth
+      cachedLayout = built
+      return built
+    }
   }
 
   override fun sameContent(other: MarkdownSegment): Boolean =
@@ -414,7 +431,7 @@ private class CopyButtonView(context: Context) : View(context) {
 
 /**
  * A fenced code block as the enriched-markdown renderer draws it on iOS: a header with the language
- * and a copy button, a divider, and the code below, scrolling sideways instead of wrapping.
+ * and a copy button, a divider, and the code below, wrapping lines to the block width.
  */
 internal class CodeBlockView(context: Context) : ViewGroup(context) {
   private val density = resources.displayMetrics.density
@@ -463,7 +480,7 @@ internal class CodeBlockView(context: Context) : ViewGroup(context) {
       copyButton.iconSize = fontSize * HEADER_ICON_SCALE
     }
     segment = next
-    codeView.codeLayout = next.layout
+    codeView.codeLayout = null
     codeView.contentDescription = next.code
     codeView.requestLayout()
     codeView.invalidate()
@@ -487,10 +504,13 @@ internal class CodeBlockView(context: Context) : ViewGroup(context) {
   }
 
   override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-    val shown = segment?.layout
-    val natural = (shown?.width ?: 0) + inset * 2
     val available = MeasureSpec.getSize(widthMeasureSpec)
-    val width = when (MeasureSpec.getMode(widthMeasureSpec)) {
+    val mode = MeasureSpec.getMode(widthMeasureSpec)
+    val maxTextWidth = if (mode == MeasureSpec.UNSPECIFIED) 0 else (available - inset * 2).coerceAtLeast(1)
+    val shown = segment?.layoutFor(maxTextWidth)
+    codeView.codeLayout = shown
+    val natural = (shown?.width ?: 0) + inset * 2
+    val width = when (mode) {
       MeasureSpec.EXACTLY -> available
       MeasureSpec.AT_MOST -> min(available, natural)
       else -> natural
@@ -981,7 +1001,9 @@ internal class MarkdownContainerView(context: Context) : ViewGroup(context) {
         val child = getChildAt(index) as? CodeBlockView ?: continue
         val fill = (width - insetOf(segments[index])).coerceAtLeast(0)
         if (child.measuredWidth != fill) {
+          val previousHeight = child.measuredHeight
           child.measure(MeasureSpec.makeMeasureSpec(fill, MeasureSpec.EXACTLY), unbounded)
+          height += child.measuredHeight - previousHeight
         }
       }
     }
