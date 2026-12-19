@@ -151,7 +151,7 @@ export function useVoiceInputController(input: {
     isAvailable,
     state,
     audioLevels: global.audioLevels,
-    elapsedSeconds: global.elapsedSeconds,
+    captureConfirmed: owns && global.captureConfirmed,
     draftHadText: owns && global.draftHadText,
     rawAudio: owns && global.rawAudio,
     isBusy,

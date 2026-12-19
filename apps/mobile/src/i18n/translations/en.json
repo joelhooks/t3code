@@ -13226,6 +13226,8 @@
   "6cd19936ba9f9f89": "Retry dictation",
   "136e886dfbe5951a": "The voice recorder isn’t ready. Try again.",
   "8aa3e3ac3bbc5255": "Update T3 Code to transcribe on an environment.",
+  "50fbd8d1734a2f2a": "Transcribing…",
+  "bcf43ae7b6c16ae5": "Cleaning up…",
   "60fbd9ca94b40a70": ["Reason for ", ["title"]],
   "5609160185fd6322": [
     "asked",

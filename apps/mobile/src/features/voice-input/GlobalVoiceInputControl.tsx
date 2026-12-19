@@ -1,7 +1,7 @@
-import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { useGT, useMessages } from "gt-react-native";
-import { useRef, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import {
+  AccessibilityInfo,
   Dimensions,
   Linking,
   Platform,
@@ -24,21 +24,33 @@ import {
   dictationMarkupStore,
   useDictationMarkupState,
 } from "../files/scrawl/dictationMarkupStore";
+import { VoiceClock } from "./VoiceScope";
 import { useGlobalVoiceInput } from "./VoiceInputProvider";
 import { resolveVoiceComposerPresentation } from "./voiceInputPresentation";
 
-const PILL_HEIGHT = 36;
+const PILL_HEIGHT = 44;
 const ERROR_MAX_WIDTH = 280;
 const IOS_BOTTOM_CHROME_CLEARANCE = 64;
-const ENTERING = FadeIn.duration(180).reduceMotion(ReduceMotion.System);
+const ENTERING = FadeIn.duration(160).reduceMotion(ReduceMotion.System);
 
 export function GlobalVoiceInputControl(props: { readonly children: ReactNode }) {
   const voice = useGlobalVoiceInput();
   const resolveMessage = useMessages();
-  const visible =
-    resolveVoiceComposerPresentation(voice.state, resolveMessage).statusLabel !== null &&
-    !voice.ownerFocused;
-  const pill = visible ? <EdgeDictationPill /> : null;
+  const { statusLabel } = resolveVoiceComposerPresentation(
+    voice.state,
+    resolveMessage,
+    voice.rawAudio,
+  );
+  const visible = statusLabel !== null && !voice.ownerFocused;
+  const announcement =
+    voice.isBusy && (voice.state.phase !== "recording" || voice.captureConfirmed)
+      ? statusLabel
+      : null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- announce each phase once across composer and edge transitions
+  useEffect(() => {
+    if (announcement) AccessibilityInfo.announceForAccessibility(announcement);
+  }, [announcement]);
+  const pill = visible ? <EdgeDictationPill statusLabel={statusLabel} /> : null;
   return (
     <>
       <View className="flex-1">{props.children}</View>
@@ -48,11 +60,11 @@ export function GlobalVoiceInputControl(props: { readonly children: ReactNode })
 }
 
 /**
- * While the draft being dictated into is off screen: its level and Stop, or a spinner while the
+ * While the draft being dictated into is off screen: its level and Stop, or the status while the
  * transcript is on its way. Tapping the level returns to the draft. An error names the draft and
  * offers retry and dismiss.
  */
-function EdgeDictationPill() {
+function EdgeDictationPill({ statusLabel }: { readonly statusLabel: string }) {
   const voice = useGlobalVoiceInput();
   const markup = useDictationMarkupState();
   const insets = useSafeAreaInsets();
@@ -60,12 +72,6 @@ function EdgeDictationPill() {
   const { fabClearance } = useAndroidControlSizing();
   const gt = useGT();
   const markupAnchorRef = useRef<ViewInstance>(null);
-  const resolveMessage = useMessages();
-  const presentation = resolveVoiceComposerPresentation(
-    voice.state,
-    resolveMessage,
-    voice.rawAudio,
-  );
   const phase = voice.state.phase;
   const isError = phase === "error";
   const openSettings = isError && voice.state.errorAction === "settings";
@@ -124,9 +130,12 @@ function EdgeDictationPill() {
       >
         <Animated.View
           entering={ENTERING}
-          className="flex-row items-center gap-1 overflow-hidden rounded-l-full border border-r-0 border-border bg-card pl-1 pr-1.5 shadow-md shadow-black/10"
+          className="flex-row items-center gap-1 overflow-hidden rounded-l-full border border-r-0 border-border bg-card shadow-md shadow-black/10"
           style={{
             height: PILL_HEIGHT,
+            paddingLeft: 7,
+            paddingRight: 7,
+            maxWidth: width - insets.left - insets.right - 16,
             ...(isError
               ? { width: Math.min(width - insets.left - insets.right - 32, ERROR_MAX_WIDTH) }
               : null),
@@ -135,7 +144,9 @@ function EdgeDictationPill() {
           <Pressable
             accessibilityLabel={isError ? gt`Dismiss voice input error` : gt`Cancel dictation`}
             accessibilityRole="button"
-            className="size-[30px] items-center justify-center active:opacity-70"
+            className="items-center justify-center rounded-full active:opacity-70"
+            hitSlop={{ top: 7, bottom: 7, left: 7, right: 2 }}
+            style={{ width: 30, height: 30 }}
             onPress={voice.cancel}
           >
             <SymbolView
@@ -148,13 +159,13 @@ function EdgeDictationPill() {
           {isError ? (
             <>
               <Pressable
-                accessibilityLabel={presentation.statusLabel ?? label}
+                accessibilityLabel={statusLabel}
                 accessibilityRole="button"
                 className="min-w-0 flex-1 justify-center self-stretch active:opacity-70"
                 onPress={() => voice.session.openDraft()}
               >
                 <Text className="text-xs text-danger-foreground" numberOfLines={1}>
-                  {presentation.statusLabel}
+                  {statusLabel}
                 </Text>
               </Pressable>
               {voice.canRetry || openSettings ? (
@@ -187,70 +198,54 @@ function EdgeDictationPill() {
               <Pressable
                 accessibilityLabel={label}
                 accessibilityRole="button"
-                className="h-[30px] justify-center px-2 active:opacity-70"
-                hitSlop={{ top: 6, bottom: 6, left: 6 }}
+                className="h-[30px] min-w-0 shrink flex-row items-center gap-1.5 px-1 active:opacity-70"
+                hitSlop={{ top: 6, bottom: 6 }}
                 onPress={() => voice.session.openDraft()}
               >
-                <CompactVoiceWaveform audioLevels={voice.audioLevels} />
+                <VoiceClock
+                  audioLevels={voice.audioLevels}
+                  phase={phase}
+                  captureConfirmed={voice.captureConfirmed}
+                />
+                <CompactVoiceWaveform audioLevels={voice.audioLevels} phase={phase} />
               </Pressable>
               {showMarkupControls ? (
-                <>
-                  <Pressable
-                    accessibilityLabel={gt`Draw freehand`}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: activeMarkupTool === "pen" }}
-                    className={
-                      activeMarkupTool === "pen"
-                        ? "size-[30px] items-center justify-center rounded-full bg-primary active:opacity-70"
-                        : "size-[30px] items-center justify-center rounded-full active:opacity-70"
+                <Pressable
+                  accessibilityLabel={gt`Draw freehand`}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: activeMarkupTool === "pen" }}
+                  hitSlop={{ top: 7, bottom: 7, left: 4, right: 2 }}
+                  className={
+                    activeMarkupTool === "pen"
+                      ? "items-center justify-center rounded-full bg-primary active:opacity-70"
+                      : "items-center justify-center rounded-full active:opacity-70"
+                  }
+                  style={{ width: 30, height: 30 }}
+                  onPress={() => toggleMarkupTool("pen")}
+                >
+                  <MarkupPenIcon
+                    size={14}
+                    colorClassName={
+                      activeMarkupTool === "pen" ? "accent-primary-foreground" : "accent-icon"
                     }
-                    onPress={() => toggleMarkupTool("pen")}
-                  >
-                    <MarkupPenIcon
-                      size={15}
-                      colorClassName={
-                        activeMarkupTool === "pen" ? "accent-primary-foreground" : "accent-icon"
-                      }
-                    />
-                  </Pressable>
-                  <Pressable
-                    accessibilityLabel={gt`Draw an arrow`}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: activeMarkupTool === "arrow" }}
-                    className={
-                      activeMarkupTool === "arrow"
-                        ? "size-[30px] items-center justify-center rounded-full bg-primary active:opacity-70"
-                        : "size-[30px] items-center justify-center rounded-full active:opacity-70"
-                    }
-                    onPress={() => toggleMarkupTool("arrow")}
-                  >
-                    <SymbolView
-                      name="arrow.up.right"
-                      size={15}
-                      tintColorClassName={
-                        activeMarkupTool === "arrow" ? "accent-primary-foreground" : "accent-icon"
-                      }
-                      type="monochrome"
-                    />
-                  </Pressable>
-                </>
+                  />
+                </Pressable>
               ) : null}
               {phase === "recording" ? (
                 <Pressable
                   accessibilityLabel={gt`Stop voice input`}
                   accessibilityRole="button"
-                  className="size-[30px] items-center justify-center active:opacity-70"
+                  hitSlop={{ top: 7, bottom: 7, left: 2, right: 7 }}
+                  className="items-center justify-center rounded-full active:opacity-70"
+                  style={{ width: 30, height: 30 }}
                   onPress={voice.stop}
                 >
                   <SymbolView name="stop.fill" size={14} tintColorClassName="accent-icon" />
                 </Pressable>
               ) : (
-                <View
-                  accessibilityLabel={presentation.statusLabel ?? undefined}
-                  className="size-[30px] items-center justify-center"
-                >
-                  <AppActivityIndicator size="small" colorClassName="accent-icon-muted" />
-                </View>
+                <Text className="shrink pr-2 text-xs" numberOfLines={1}>
+                  {statusLabel}
+                </Text>
               )}
             </>
           )}

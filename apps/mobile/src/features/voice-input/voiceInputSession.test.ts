@@ -36,7 +36,7 @@ function createSession(
 ) {
   const releaseKeepAwake = vi.fn();
   const keepAwake = vi.fn(() => releaseKeepAwake);
-  const publishAudioLevels = vi.fn();
+  const onCaptureConfirmed = vi.fn();
   const recorder = {
     uri: "file:///voice.m4a",
     prepareToRecordAsync: vi.fn(async () => {}),
@@ -56,11 +56,11 @@ function createSession(
     releaseRecording: vi.fn(async () => {}),
     deleteRecording: vi.fn(),
     sampleRecording: () => null,
-    publishAudioLevels,
+    onCaptureConfirmed,
     keepAwake,
     ...overrides,
   });
-  return { session, recorder, prepare, keepAwake, releaseKeepAwake, publishAudioLevels };
+  return { session, recorder, prepare, keepAwake, releaseKeepAwake, onCaptureConfirmed };
 }
 
 describe("global voice input", () => {
@@ -536,11 +536,14 @@ describe("global voice input", () => {
     vi.useFakeTimers();
     try {
       let sample: VoiceRecordingSample = { durationMillis: 0, metering: -100 };
-      const { session, keepAwake, releaseKeepAwake, publishAudioLevels } = createSession({
+      const { session, keepAwake, releaseKeepAwake, onCaptureConfirmed } = createSession({
         sampleRecording: () => sample,
       });
-      const snapshots: number[] = [];
-      session.subscribe(() => snapshots.push(session.getSnapshot().elapsedSeconds));
+      const { audioLevels } = session;
+      const levelChanged = vi.fn();
+      const sessionChanged = vi.fn();
+      audioLevels.subscribe(levelChanged);
+      session.subscribe(sessionChanged);
 
       await session.start(
         createVoiceInputTarget("first", () => "first", vi.fn(), { start: 5, end: 5 }),
@@ -548,30 +551,45 @@ describe("global voice input", () => {
       expect(session.getSnapshot().state.phase).toBe("recording");
       expect(keepAwake).toHaveBeenCalledTimes(1);
       // Silence on a silent history publishes nothing.
-      expect(publishAudioLevels).not.toHaveBeenCalled();
+      expect(levelChanged).not.toHaveBeenCalled();
+      expect(onCaptureConfirmed).not.toHaveBeenCalled();
+      sample = { durationMillis: 80, metering: undefined };
+      vi.advanceTimersByTime(80);
+      expect(onCaptureConfirmed).toHaveBeenCalledOnce();
+      expect(session.getSnapshot().captureConfirmed).toBe(true);
+      sessionChanged.mockClear();
 
       sample = { durationMillis: 2_400, metering: 0 };
       vi.advanceTimersByTime(80);
-      expect(session.getSnapshot().elapsedSeconds).toBe(2);
-      expect(publishAudioLevels).toHaveBeenLastCalledWith(expect.arrayContaining([1]));
+      expect(audioLevels.getSeconds()).toBe(2);
+      expect(audioLevels.getSnapshot().at(-1)).toBe(1);
+      expect(sessionChanged).not.toHaveBeenCalled();
+      expect(onCaptureConfirmed).toHaveBeenCalledOnce();
 
       await session.controller.stop();
       expect(releaseKeepAwake).toHaveBeenCalledTimes(1);
-      const publishedLevels = publishAudioLevels.mock.calls.length;
-      const publishedSnapshots = snapshots.length;
+      levelChanged.mockClear();
+      sessionChanged.mockClear();
       vi.advanceTimersByTime(800);
-      expect(publishAudioLevels).toHaveBeenCalledTimes(publishedLevels);
-      expect(snapshots).toHaveLength(publishedSnapshots);
+      expect(levelChanged).not.toHaveBeenCalled();
+      expect(sessionChanged).not.toHaveBeenCalled();
       // The finished recording's time stays readable until the next one starts.
-      expect(session.getSnapshot().elapsedSeconds).toBe(2);
+      expect(audioLevels.getSeconds()).toBe(2);
 
       sample = { durationMillis: 0, metering: -100 };
       await session.start(
         createVoiceInputTarget("first", () => "first", vi.fn(), { start: 5, end: 5 }),
       );
-      expect(session.getSnapshot().elapsedSeconds).toBe(0);
-      expect(publishAudioLevels).toHaveBeenLastCalledWith(expect.not.arrayContaining([1]));
+      expect(audioLevels.getSeconds()).toBe(0);
+      expect(audioLevels.getSnapshot().every((level) => level === 0)).toBe(true);
+      expect(session.getSnapshot().captureConfirmed).toBe(false);
       expect(keepAwake).toHaveBeenCalledTimes(2);
+      session.cancel("first");
+      sample = { durationMillis: 160, metering: 0 };
+      levelChanged.mockClear();
+      vi.advanceTimersByTime(160);
+      expect(levelChanged).not.toHaveBeenCalled();
+      expect(onCaptureConfirmed).toHaveBeenCalledOnce();
       session.dispose();
       expect(releaseKeepAwake).toHaveBeenCalledTimes(2);
     } finally {

@@ -9,13 +9,12 @@ import {
   type VoiceTranscriptSegment,
 } from "@t3tools/client-runtime/voice-input";
 
-import { normalizeVoiceInputDecibels, VOICE_WAVEFORM_SAMPLE_COUNT } from "./voiceInputMetering";
+import { VoiceInputMeter } from "./voiceInputMetering";
 import { resolvePendingDictationSend } from "./voiceInputPresentation";
 
 const VOICE_METERING_INTERVAL_MS = 80;
 const NO_SPEECH_NOTE_MS = 2_500;
 const IDLE_STATE: VoiceInputState = { phase: "idle", error: null, errorAction: null };
-const SILENT_LEVELS: ReadonlyArray<number> = Array<number>(VOICE_WAVEFORM_SAMPLE_COUNT).fill(0);
 
 export type VoiceTranscriptFinalizer = (input: {
   readonly transcript: string;
@@ -47,7 +46,7 @@ export type VoiceInputSnapshot = {
   readonly state: VoiceInputState;
   readonly ownerKey: string | null;
   readonly label: string | null;
-  readonly elapsedSeconds: number;
+  readonly captureConfirmed: boolean;
   readonly focusedOwners: ReadonlySet<string>;
   /** The owner waiting for a transcript or recording before sending. */
   readonly pendingSendOwnerKey: string | null;
@@ -74,8 +73,7 @@ export type VoiceInputSessionDependencies = Omit<
   readonly canStart: (rawAudio: boolean) => boolean;
   /** Reads the live recorder, or null when it is not capturing. */
   readonly sampleRecording: () => VoiceRecordingSample | null;
-  /** Levels change every metering tick, so they bypass React state. */
-  readonly publishAudioLevels: (levels: ReadonlyArray<number>) => void;
+  readonly onCaptureConfirmed: () => void;
   /** Holds the screen awake while recording; returns the release. */
   readonly keepAwake: () => () => void;
 };
@@ -125,14 +123,14 @@ export class VoiceInputSession {
     state: IDLE_STATE,
     ownerKey: null,
     label: null,
-    elapsedSeconds: 0,
+    captureConfirmed: false,
     focusedOwners: new Set(),
     pendingSendOwnerKey: null,
     draftHadText: false,
     rawAudio: false,
   };
   private readonly listeners = new Set<() => void>();
-  private audioLevels = SILENT_LEVELS;
+  readonly audioLevels = new VoiceInputMeter();
   private releaseKeepAwake: (() => void) | null = null;
   private meteringInterval: ReturnType<typeof setInterval> | null = null;
   private silenceTimer: ReturnType<typeof setTimeout> | undefined;
@@ -422,13 +420,13 @@ export class VoiceInputSession {
       this.silenceTimer = undefined;
     }
     const previousPhase = this.snapshot.state.phase;
-    let elapsedSeconds = this.snapshot.elapsedSeconds;
+    let captureConfirmed = this.snapshot.captureConfirmed;
     if (state.phase !== previousPhase) {
       if (previousPhase === "recording") this.stopRecordingActivity();
       if (capturesAudio(state.phase)) {
-        if (this.audioLevels.some((level) => level !== 0)) this.setAudioLevels(SILENT_LEVELS);
+        this.audioLevels.reset();
         this.recordedMs = 0;
-        elapsedSeconds = 0;
+        captureConfirmed = false;
       }
     }
     const pendingSend = this.pendingSend;
@@ -448,7 +446,7 @@ export class VoiceInputSession {
       rawAudio: Boolean(this.target?.recordingHandler),
       ownerKey: this.ownerKey,
       label: this.label,
-      elapsedSeconds,
+      captureConfirmed,
       pendingSendOwnerKey: this.pendingSend?.ownerKey ?? null,
     });
     if (sendStep === "send") pendingSend?.send();
@@ -492,21 +490,12 @@ export class VoiceInputSession {
       return;
     }
 
-    const level = normalizeVoiceInputDecibels(sample.metering);
-    if (level !== 0 || this.audioLevels.some((sample) => sample !== 0)) {
-      this.setAudioLevels([...this.audioLevels.slice(1), level]);
-    }
-
     this.recordedMs = Math.max(0, Math.floor(sample.durationMillis));
-    const elapsedSeconds = Math.floor(this.recordedMs / 1_000);
-    if (elapsedSeconds !== this.snapshot.elapsedSeconds) {
-      this.publish({ ...this.snapshot, elapsedSeconds });
+    this.audioLevels.sample(sample.metering, VOICE_METERING_INTERVAL_MS, this.recordedMs);
+    if (!this.snapshot.captureConfirmed && sample.durationMillis > 0) {
+      this.publish({ ...this.snapshot, captureConfirmed: true });
+      this.dependencies.onCaptureConfirmed();
     }
-  }
-
-  private setAudioLevels(levels: ReadonlyArray<number>): void {
-    this.audioLevels = levels;
-    this.dependencies.publishAudioLevels(levels);
   }
 
   private publish(snapshot: VoiceInputSnapshot): void {
