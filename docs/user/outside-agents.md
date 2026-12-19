@@ -73,3 +73,34 @@ t3 thread broadcast --to "$id" --to "$reviewer" "The staging database is ready"
 Repeat `--cc` for history-only copies. T3 sends them only after the primary message succeeds. A broadcast takes 1–32 distinct threads in one environment and defaults to `--wake next`. Add `--wake now` to start or steer work immediately, or `--environment <id>` to reach a linked environment. Check each result with `--json`. A failed recipient leaves other deliveries intact.
 
 The MCP tools `t3_thread_send` and `t3_thread_broadcast` accept the same wake values and an optional `sender` with a `label`. Pass `cc` or `recipients` as a list of objects with a `threadId` each.
+
+## Relay mail in a thread
+
+An outside agent can send a batch of quoted messages with a JSON header for each one. Send a batch like this one through `t3_thread_send` or `t3 thread send`.
+
+```text
+Relay batch
+> {"id":"review-7","sender":"Design","summary":"Ready to ship?","askState":"open"}
+> Please confirm the release date.
+>
+> {"id":"notes-2","sender":"Docs","summary":"Release notes updated","role":"copy"}
+> The notes include the new keyboard shortcuts.
+```
+
+Open a card to read the full message. Copies and quiet updates stay folded together until you expand them. **Reply to sender** and **Reply all** add the original mail ID as `replyTo`, the sender and the reply scope to your draft. Add your response and send it when ready. Your thread's agent handles delivery.
+
+For live status, set `T3CODE_RELAY_MAIL_VIEW_COMMAND` on the server to a trusted read-only executable path or JSON argument array such as `["mail-view","--json"]`. Restart the server. The command runs with the server's permissions and receives `T3CODE_THREAD_ID`. It must only read mail, without claiming messages or taking a delivery lease. Print a JSON array to standard output.
+
+```json
+[
+  {
+    "threadId": "thread-1",
+    "mailId": "review-7",
+    "sender": "Design",
+    "verdict": "Now",
+    "askState": "answered"
+  }
+]
+```
+
+Use the requested thread ID and match `mailId` to the quoted header's `id`. To identify an individual agent message without a header, include its `messageId` or `runId`. The verdict can be `Now`, `Next`, `Later` or `Never`. Without the command, T3 Code uses the quoted headers and the thread's delivery settings.

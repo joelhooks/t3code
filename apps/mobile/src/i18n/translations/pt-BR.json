@@ -1,4 +1,10 @@
 {
+  "3cbcc608fcfe93f6": "Solicitação pendente",
+  "3b920b9d4a91546f": "Expirada",
+  "8add4081e25298b3": "Respondida",
+  "62ff8aefa773eb6f": "Responder ao remetente",
+  "0949a9d281903f9d": "Responder a todos",
+  "11f92f4fe8b9e5b4": ["Atualizações silenciosas / CC (", ["count"], ")"],
   "50b334d6f70f8d11": "Áudio original",
   "e5b62c3f63ffccc9": "Anexe a gravação sem transcrevê-la quando o modelo aceitar áudio.",
   "a412efdadf33bfca": "Este modelo aceita áudio. Você pode ativar o áudio original nas configurações de voz.",

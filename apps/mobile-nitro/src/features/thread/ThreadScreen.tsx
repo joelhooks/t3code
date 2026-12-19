@@ -64,7 +64,7 @@ import { voiceMessageDuration } from "@t3tools/shared/speech";
 import { videoMimeType } from "@t3tools/shared/video";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
-import { AsyncResult } from "effect/reactivity";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { msg, part, plural } from "gt-i18n";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Platform } from "nitro-ui-core";
@@ -144,7 +144,12 @@ import { settingsTargetsAtom } from "../settings/EnvironmentPicker.tsx";
 import { ThreadTerminalScreen } from "../terminal/ThreadTerminalScreen.tsx";
 import { useThreadTerminalMenu } from "../terminal/useThreadTerminalMenu.ts";
 import { ChildThreadApprovals } from "./ChildThreadApprovals.tsx";
-import { Composer, insertComposerCitation, useComposerQuoteLocked } from "./Composer.tsx";
+import {
+  appendRelayReply,
+  Composer,
+  insertComposerCitation,
+  useComposerQuoteLocked,
+} from "./Composer.tsx";
 import { useThreadContentInsets, useTimelineEmbedWidth } from "./embedWidth.ts";
 import { GitOverviewScreen } from "./git/GitOverviewScreen.tsx";
 import { useThreadGitMenu } from "./git/useThreadGitMenu.ts";
@@ -1464,6 +1469,8 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
   );
 }
 
+const noMail = Atom.make(AsyncResult.initial<never, never>(false));
+
 interface ThreadTimelinePaneProps {
   readonly threadRef: ScopedThreadRef;
   readonly projection: ThreadStructure | null;
@@ -1963,11 +1970,29 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
   const quoteLocked = useComposerQuoteLocked(threadRef);
   const canQuote = canQuoteBase && !quoteLocked;
 
+  const mailEnabled = useAtomValue(
+    serverEnvironment.configValueAtom(environmentId),
+    (config) => config?.relayMailView,
+  );
+  const revision = useAtomValue(
+    environmentThreadShells.quietThreadShellAtom(threadRef),
+    (shell) => shell?.latestUserMessageAt ?? null,
+  );
+  const mail = useAtomValue(
+    mailEnabled
+      ? orchestrationEnvironment.relayMailView({ environmentId, input: { threadId, revision } })
+      : noMail,
+  );
+  const mailRows = AsyncResult.getOrElse(mail, () => null);
   const actions = useMemo<TimelineActions>(
     () => ({
       threadRef,
       workspaceRoot: cwd,
       canQuote,
+      relayMail: {
+        rows: mailRows,
+        reply: canQuote ? (text) => appendRelayReply(threadRef, text) : undefined,
+      },
       onQuote: (citation) => insertComposerCitation(threadRef, citation),
       copyWorkRow: (request, onCopied) => {
         let coordinator = workRowCopyRef.current;
@@ -2007,7 +2032,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
           input: { threadId },
         }),
     }),
-    [canQuote, cwd, environmentId, foldExpansion, openAgents, threadId, threadRef],
+    [canQuote, cwd, environmentId, foldExpansion, openAgents, mailRows, threadId, threadRef],
   );
 
   const timeline = useMemo(

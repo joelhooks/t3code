@@ -84,6 +84,20 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
     });
   };
   return {
+    relayMailView: createEnvironmentQueryAtomFamily(runtime, {
+      label: "environment-data:orchestration:relay-mail",
+      idleTtlMs: 0,
+      staleTimeMs: 0,
+      refreshIntervalMs: 60_000,
+      execute: Effect.fn("orchestration.relayMailView")(function* (input: {
+        readonly threadId: ThreadId;
+        readonly revision: string | null;
+      }) {
+        return yield* request(ORCHESTRATION_V2_WS_METHODS.relayMailView, {
+          threadId: input.threadId,
+        });
+      }),
+    }),
     threadTitles: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:orchestration:thread-titles",
       tag: ORCHESTRATION_V2_WS_METHODS.getThreadTitles,

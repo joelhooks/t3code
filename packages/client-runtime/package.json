@@ -136,6 +136,14 @@
       "types": "./src/projectContentSearch.ts",
       "default": "./src/projectContentSearch.ts"
     },
+    "./relay-mail": {
+      "types": "./src/relayMail.ts",
+      "default": "./src/relayMail.ts"
+    },
+    "./relay-icons": {
+      "types": "./src/relayIcons.ts",
+      "default": "./src/relayIcons.ts"
+    },
     "./user-message": {
       "types": "./src/userMessage.ts",
       "default": "./src/userMessage.ts"

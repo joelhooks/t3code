@@ -552,6 +552,14 @@ export function queueComposerDraft(
   else setComposerDraftText(key, text);
 }
 
+export function appendRelayReply(ref: ScopedThreadRef, text: string) {
+  const key = draftKeyOf(ref);
+  if (hasQueuedDictationSend(key) || composerDraftKey(ref) !== key) return;
+  const current = readComposerDraft(key).text;
+  queueComposerDraft(ref, current ? current + "\n" + text : text, "append");
+  draftLoaders.get(key)?.editor.current?.focus();
+}
+
 /** Inserts an assistant citation chip into the thread's composer and focuses it. */
 export function insertComposerCitation(ref: ScopedThreadRef, citation: AssistantCitation): void {
   const key = draftKeyOf(ref);

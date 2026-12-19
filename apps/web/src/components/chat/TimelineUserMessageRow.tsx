@@ -1,3 +1,5 @@
+import { relayMailForMessage } from "@t3tools/client-runtime/relay-mail";
+import { RelayMailCards } from "./RelayMailCards";
 import type { ProviderMentionSkill } from "@t3tools/client-runtime/providerSkills";
 import { copySnapshot as copySnapshotToClipboard } from "./copySnapshot";
 import { InlineAudioPreview } from "../files/InlineAudioPreview";
@@ -400,6 +402,11 @@ export function UserMessageRow({ row }: { row: Extract<TimelineRow, { kind: "mes
   const item = row.projectedItem?.item;
   const modelSwitch = item?.type === "user_message" ? item.modelSwitch : undefined;
   const note = useModelSwitchNote(ctx.activeThreadEnvironmentId, modelSwitch);
+  const presentation = resolveUserMessagePresentation(row.message, ctx.threadRef);
+  const batch =
+    presentation.attribution === "agent" && ctx.relayMail
+      ? relayMailForMessage(row.message, presentation.delivery, ctx.relayMail.rows)
+      : null;
   const specialRow =
     ctx.workflowOpening?.messageId === row.message.id ? (
       <WorkflowOpeningBlock
@@ -414,6 +421,8 @@ export function UserMessageRow({ row }: { row: Extract<TimelineRow, { kind: "mes
         fromEnvironmentId={row.message.linkedSender?.environmentId ?? null}
         toEnvironmentId={ctx.activeThreadEnvironmentId}
       />
+    ) : batch ? (
+      <RelayMailCards key={row.message.id} batch={batch} reply={ctx.relayMail?.reply} />
     ) : null;
   return (
     <>
@@ -423,7 +432,7 @@ export function UserMessageRow({ row }: { row: Extract<TimelineRow, { kind: "mes
           {specialRow}
           {note ? <div className="flex justify-end pe-1 pt-1">{note}</div> : null}
         </>
-      ) : resolveUserMessagePresentation(row.message).attribution === "automation" ? (
+      ) : presentation.attribution === "automation" ? (
         <AutomationMessageRow row={row} note={note} />
       ) : (
         <UserTimelineRow row={row} note={note} />

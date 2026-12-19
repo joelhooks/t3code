@@ -4527,6 +4527,7 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   getArchivedShellSnapshot: "orchestration.getArchivedShellSnapshot",
   getThreadFamily: "orchestration.getThreadFamily",
   getThreadTitles: "orchestration.getThreadTitles",
+  relayMailView: "orchestration.relayMailView",
   getThreadLinkMetadata: "orchestration.getThreadLinkMetadata",
   getWorktreeThreadIds: "orchestration.getWorktreeThreadIds",
   getOlderSettledThreads: "orchestration.getOlderSettledThreads",
@@ -4746,6 +4747,24 @@ export const OrchestrationV2GetThreadTitlesInput = Schema.Struct({
 
 /** Titles of the requested threads that exist, archived ones included. Deleted and unknown ids are absent. */
 export const OrchestrationV2ThreadTitles = Schema.Record(ThreadId, Schema.String);
+
+export const RelayMail = Schema.Struct({
+  threadId: ThreadId,
+  runId: Schema.optional(RunId),
+  messageId: Schema.optional(MessageId),
+  mailId: NonBlankString,
+  sender: NonBlankString,
+  role: Schema.optional(Schema.Literals(["to", "copy"])),
+  quiet: Schema.optional(Schema.Boolean),
+  verdict: Schema.Literals(["Now", "Next", "Later", "Never"]),
+  reason: Schema.optional(Schema.String),
+  digestDueAt: Schema.optional(Schema.String),
+  summary: Schema.optional(Schema.String),
+  replyScope: Schema.optional(Schema.String),
+  askState: Schema.optional(Schema.Literals(["open", "expired", "answered"])),
+  acceptedAt: Schema.optional(Schema.String),
+});
+export type RelayMail = typeof RelayMail.Type;
 
 export const OrchestrationV2ThreadLinkMetadata = Schema.Struct({
   title: Schema.String,
@@ -5371,6 +5390,10 @@ export const OrchestrationV2RpcSchemas = {
   getThreadTitles: {
     input: OrchestrationV2GetThreadTitlesInput,
     output: OrchestrationV2ThreadTitles,
+  },
+  relayMailView: {
+    input: Schema.Struct({ threadId: ThreadId }),
+    output: Schema.Array(RelayMail),
   },
   getThreadLinkMetadata: {
     input: OrchestrationV2GetThreadTitlesInput,

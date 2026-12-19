@@ -1,4 +1,10 @@
 {
+  "3cbcc608fcfe93f6": "Öppen fråga",
+  "3b920b9d4a91546f": "Utgången",
+  "8add4081e25298b3": "Besvarad",
+  "62ff8aefa773eb6f": "Svara avsändaren",
+  "0949a9d281903f9d": "Svara alla",
+  "11f92f4fe8b9e5b4": ["Tysta uppdateringar / kopior (", ["count"], ")"],
   "50b334d6f70f8d11": "Originalljud",
   "e5b62c3f63ffccc9": "Bifoga inspelningen utan att transkribera den när modellen stöder ljud.",
   "a412efdadf33bfca": "Den här modellen stöder ljud. Du kan aktivera originalljud i röstinställningarna.",
