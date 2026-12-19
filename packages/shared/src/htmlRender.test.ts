@@ -1,6 +1,9 @@
+import * as NodeVM from "node:vm";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  createHtmlRenderReplyHandler,
+  readHtmlRenderReplyRequest,
   htmlRenderFrameHeight,
   injectHtmlRenderBootstrap,
   readHtmlRenderImageRequest,
@@ -62,6 +65,157 @@ describe("injectHtmlRenderBootstrap", () => {
       expect(injected.match(/name="viewport"/g)).toHaveLength(1);
     },
   );
+});
+
+describe("HTML render replies", () => {
+  it("decodes only bounded, nonblank thread requests with an id and a known mode", () => {
+    const send = {
+      jsonrpc: "2.0",
+      id: 7,
+      method: "t3/html-render/send-message",
+      params: { text: " yes " },
+    };
+    const draft = { ...send, method: "t3/html-render/set-draft" };
+    expect(readHtmlRenderReplyRequest(send)).toEqual({ id: 7, action: "send", text: "yes" });
+    expect(readHtmlRenderReplyRequest(draft)).toEqual({ id: 7, action: "replace", text: " yes " });
+    for (const invalid of [
+      { ...send, jsonrpc: "1.0" },
+      { ...send, id: null },
+      { ...send, method: "ui/message" },
+      { ...draft, params: { text: "x", mode: "send" } },
+      ...[null, 42, "  ", "a".repeat(16001)].map((text) => ({ ...send, params: { text } })),
+    ])
+      expect(readHtmlRenderReplyRequest(invalid)).toBeUndefined();
+  });
+
+  it("rechecks the host after confirmation and rejects overlapping or declined requests", async () => {
+    const handle = createHtmlRenderReplyHandler();
+    const request = { id: 1, action: "send", text: "answer" } as const;
+    const approval = Promise.withResolvers<boolean>();
+    let available = true;
+    let sent = 0;
+    const host = {
+      available: () => available,
+      confirm: () => approval.promise,
+      apply: async () => {
+        sent++;
+        return true;
+      },
+    };
+    const first = handle(request, host);
+    expect((await handle(request, host)).result).toEqual({ ok: false, error: "busy" });
+    available = false;
+    approval.resolve(true);
+    expect((await first).result).toEqual({ ok: false, error: "unavailable" });
+    available = true;
+    expect((await handle(request, { ...host, confirm: async () => false })).result).toEqual({
+      ok: false,
+      error: "declined",
+    });
+    expect(sent).toBe(0);
+  });
+
+  function loadPage(native: boolean) {
+    const listeners = new Map<string, Array<(event: unknown) => void>>();
+    const emit = (type: string, event: unknown) => {
+      for (const listener of listeners.get(type) ?? []) listener(event);
+    };
+    const requests: unknown[] = [];
+    const activation = { isActive: true };
+    const postMessage = (message: { id: string }) => {
+      requests.push(message);
+      emit("message", {
+        source: {},
+        data: { jsonrpc: "2.0", id: message.id, result: { ok: false } },
+      });
+      emit("message", {
+        source: page.parent,
+        data: { jsonrpc: "2.0", id: message.id, result: { ok: true } },
+      });
+    };
+    const page = {
+      parent: {} as unknown,
+      ReactNativeWebView: { postMessage: (data: string) => postMessage(JSON.parse(data)) },
+      addEventListener(type: string, listener: (event: unknown) => void) {
+        listeners.set(type, [...(listeners.get(type) ?? []), listener]);
+      },
+    };
+    page.parent = native ? page : { postMessage };
+    const script = injectHtmlRenderBootstrap("").match(/<script>(.*?)<\/script>/s)![1]!;
+    NodeVM.runInNewContext(script, {
+      window: page,
+      document: { getElementById: () => ({}), addEventListener: () => {} },
+      location: { hash: "" },
+      navigator: native ? {} : { userActivation: activation },
+      performance,
+      setTimeout,
+      clearTimeout,
+    });
+    const api = (
+      page as typeof page & {
+        t3: {
+          send: (text: string) => Promise<unknown>;
+          draft: (text: string, options?: { mode: string }) => Promise<unknown>;
+        };
+      }
+    ).t3;
+    function click(isTrusted: boolean, attributes: Record<string, string> = {}) {
+      const control = {
+        matches: () => Object.keys(attributes).length > 0,
+        textContent: "  yes  ",
+        getAttribute: (key: string) => attributes[key] ?? null,
+      };
+      const event = {
+        isTrusted,
+        eventPhase: 1,
+        composedPath: () => [control],
+        preventDefault: () => {},
+      };
+      emit("click", event);
+      return event;
+    }
+    return { api, requests, activation, click };
+  }
+
+  it.each([false, true])(
+    "guards script calls and settles only the parent's reply (native=%s)",
+    async (native) => {
+      const { api, requests, activation, click } = loadPage(native);
+      const denied = { ok: false, error: "user-gesture-required" };
+      expect(Object.isFrozen(api)).toBe(true);
+      await expect(api.send("on load")).resolves.toEqual(denied);
+      click(false, { "data-t3-send": "synthetic" });
+      await expect(api.draft("synthetic")).resolves.toEqual(denied);
+      const event = click(true);
+      await expect(api.send(" ")).resolves.toEqual({ ok: false, error: "invalid-text" });
+      await expect(api.send("x".repeat(16001))).resolves.toEqual({
+        ok: false,
+        error: "invalid-text",
+      });
+      await expect(api.draft(" more", { mode: "append" })).resolves.toEqual({ ok: true });
+      activation.isActive = false;
+      if (!native) await expect(api.send("inactive")).resolves.toEqual(denied);
+      event.eventPhase = 0;
+      activation.isActive = true;
+      await expect(api.send("timer")).resolves.toEqual(denied);
+      expect(requests.map(readHtmlRenderReplyRequest)).toEqual([
+        { id: "t3-reply-1", action: "append", text: " more" },
+      ]);
+    },
+  );
+
+  it("routes declarative clicks, falling back to the trimmed label only for send", () => {
+    const { requests, click } = loadPage(true);
+    click(true, { "data-t3-send": "" });
+    click(true, { "data-t3-send": "choose" });
+    click(true, { "data-t3-draft": "review" });
+    click(true, { "data-t3-draft": "" });
+    expect(requests.map(readHtmlRenderReplyRequest)).toEqual([
+      { id: "t3-reply-1", action: "send", text: "yes" },
+      { id: "t3-reply-2", action: "send", text: "choose" },
+      { id: "t3-reply-3", action: "replace", text: "review" },
+    ]);
+  });
 });
 
 describe("readHtmlRenderLinkRequest", () => {

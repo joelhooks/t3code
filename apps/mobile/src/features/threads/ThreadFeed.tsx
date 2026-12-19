@@ -2490,8 +2490,7 @@ function renderFeedEntry(
   if (entry.type === "html-render") {
     return (
       <ThreadHtmlRender
-        environmentId={props.environmentId}
-        threadId={props.threadId}
+        thread={{ environmentId: props.environmentId, threadId: props.threadId }}
         render={entry.render}
         frameWidth={props.contentWidth}
         iconColor={iconSubtleColor}

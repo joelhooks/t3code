@@ -1,3 +1,4 @@
+import { installReplies } from "./replies.js";
 import { listenForImages } from "./openImage.js";
 import { containedScrollIntoView } from "./scrollIntoView.js";
 import { listenForShortcuts } from "./shortcuts.js";
@@ -47,7 +48,7 @@ function listenForLinks() {
   document.addEventListener(
     "click",
     (event) => {
-      if (!event.isTrusted) return;
+      if (!event.isTrusted || event.defaultPrevented) return;
       const link = event.composedPath().find((node) => node.matches?.("a[href]"));
       if (!link) return;
       let url;
@@ -108,6 +109,7 @@ const sheet = document.getElementById("t3-theme");
 if (sheet) {
   const containScroll = new RegExp(`[#&]${CONTAIN_SCROLL_FRAGMENT_KEY}(?:&|$)`).test(location.hash);
   installTheme(sheet);
+  installReplies();
   listenForLinks();
   document.addEventListener(
     "click",

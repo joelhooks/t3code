@@ -272,8 +272,8 @@ vi.mock("react-native-safe-area-context", () => ({
 vi.mock("expo-haptics", () => ({ selectionAsync: async () => {} }));
 vi.mock("expo-image", () => ({ Image: () => null }));
 vi.mock("expo/fetch", () => ({}));
-vi.mock("react-native-svg", () => ({}));
-vi.mock("uniwind", () => ({}));
+vi.mock("react-native-svg", () => ({ default: () => null }));
+vi.mock("uniwind", () => ({ withUniwind: (component: unknown) => component }));
 vi.mock("../components/ui/Dialog", () => ({}));
 vi.mock("../components/ui/Sheet", () => ({
   Sheet: ({ children }: { children?: ReactNode }) => children,

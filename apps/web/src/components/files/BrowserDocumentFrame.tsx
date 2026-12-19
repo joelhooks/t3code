@@ -7,6 +7,9 @@ import {
   THREAD_JUMP_KEYBINDING_COMMANDS,
 } from "@t3tools/contracts";
 import {
+  createHtmlRenderReplyHandler,
+  htmlRenderReplyResult,
+  readHtmlRenderReplyRequest,
   type FilePreviewScroll,
   filePreviewRestoreScrollMessage,
   isFilePreviewScrollRestored,
@@ -39,6 +42,9 @@ import {
   useRef,
   useState,
 } from "react";
+import { msg, useMessages } from "gt-react";
+import { HtmlRenderThread } from "~/components/chat/HtmlRenderThread";
+import { requestConfirmDialog } from "~/confirmDialog";
 import { isElectron } from "~/env";
 import { FileSurfaceLoading } from "./fileSurfaceChrome";
 import { createPositionMemory, PreviewPositionKey } from "./previewPosition";
@@ -360,6 +366,9 @@ export function HtmlRenderDocument(props: {
   readonly onFullscreenChange?: ((fullscreen: boolean) => void) | undefined;
 }) {
   const theme = useHtmlRenderTheme();
+  const m = useMessages();
+  const thread = useContext(HtmlRenderThread);
+  const [handleReply] = useState(createHtmlRenderReplyHandler);
   const internalFrameRef = useRef<HTMLIFrameElement>(null);
   const frameRef = props.frameRef ?? internalFrameRef;
   const [src] = useState(
@@ -470,6 +479,39 @@ export function HtmlRenderDocument(props: {
       props.onContentHeight?.(followHeight(height, event.timeStamp));
       return;
     }
+    const view = frame.ownerDocument.defaultView ?? window;
+    const request = readHtmlRenderReplyRequest(event.data);
+    const page = frame.contentWindow;
+    if (request && page) {
+      const ref = props.threadRef;
+      const active =
+        frame.ownerDocument.activeElement === frame &&
+        view.navigator.userActivation?.isActive === true;
+      const reply = (message: unknown) => postMessageFrom(view, page, message);
+      if (!active || !ref || !thread) {
+        reply(htmlRenderReplyResult(request.id, active ? "unavailable" : "user-gesture-required"));
+        return;
+      }
+      void handleReply(request, {
+        available: () =>
+          frameRef.current === frame && frame.contentWindow === page && thread.available(ref),
+        confirm: () => {
+          const title =
+            request.action === "send"
+              ? m(msg`Send this message from ${{ server: "HTML" }}?`)
+              : request.action === "replace"
+                ? m(msg("Replace draft"))
+                : m(msg("Add to chat"));
+          return requestConfirmDialog(
+            `${title}\n${request.text}`,
+            { initialFocus: "cancel" },
+            view,
+          );
+        },
+        apply: () => thread.apply(request),
+      }).then(reply);
+      return;
+    }
     if (frame.ownerDocument.activeElement !== frame) return;
     const key = readHtmlRenderKeyDown(event.data);
     // Escape does not grant transient user activation.
@@ -477,7 +519,6 @@ export function HtmlRenderDocument(props: {
       if (expandedImage === null) props.onUnhandledEscape?.();
       return;
     }
-    const view = frame.ownerDocument.defaultView ?? window;
     if (view.navigator.userActivation?.isActive === false) return;
     const linkRequest = readHtmlRenderLinkRequest(event.data);
     if (linkRequest !== undefined) {

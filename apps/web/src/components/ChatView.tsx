@@ -46,6 +46,8 @@ import { useRightPanelActions } from "./chat/useRightPanelActions";
 import { type TerminalLaunchContext, useChatTerminalActions } from "./chat/useChatTerminalActions";
 import { useComposerSend } from "./chat/useComposerSend";
 import { useComposerResume } from "./chat/useComposerResume";
+import { HtmlRenderThread } from "./chat/HtmlRenderThread";
+import type { HtmlRenderReplyRequest } from "@t3tools/shared/htmlRender";
 import { ThreadFind, ThreadFindCanvas } from "./chat/ThreadFindProvider";
 import { closeThreadFindIn, openThreadFind, useThreadFindOpen } from "./chat/threadFindStore";
 import { THREAD_FIND_BAR_RESERVED_HEIGHT } from "./chat/ThreadFindBar";
@@ -2379,6 +2381,23 @@ export default function ChatView(props: ChatViewProps) {
     }
   };
   const sendAppMessageStable = useStableCallback(sendAppMessage);
+  const canReplyFromHtml = useStableCallback(
+    (thread: ScopedThreadRef) =>
+      isServerThread &&
+      !backgroundThread &&
+      !isProviderSubagent &&
+      thread.threadId === activeThreadId &&
+      thread.environmentId === environmentId &&
+      activeEnvironment?.connection.phase === "connected" &&
+      readEnvironmentScope(environmentId, AuthOrchestrationOperateScope),
+  );
+  const applyHtmlReply = useStableCallback(async ({ action, text }: HtmlRenderReplyRequest) => {
+    if (action === "send") {
+      await sendAppMessage(text);
+      return true;
+    }
+    return composerRef.current?.setDraftText(text, action) ?? false;
+  });
   const queuedRunsControlRef = useRef<QueuedRunsControlHandle>(null);
   const steerNextQueuedMessage = (repeat = false) =>
     routeKind !== "draft" && queuedRunsControlRef.current?.steerNext(repeat) === true;
@@ -4998,7 +5017,9 @@ export default function ChatView(props: ChatViewProps) {
       checkpoints={serverProjection?.checkpoints}
       checkpointScopes={serverProjection?.checkpointScopes}
     >
-      {content}
+      <HtmlRenderThread value={{ available: canReplyFromHtml, apply: applyHtmlReply }}>
+        {content}
+      </HtmlRenderThread>
     </FileMetadataThreadProvider>
   );
 }

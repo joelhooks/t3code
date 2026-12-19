@@ -1,7 +1,15 @@
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { useNavigation } from "@react-navigation/native";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import {
+  AuthOrchestrationOperateScope,
+  CommandId,
+  isProviderNativeSubagentThread,
+  MessageId,
+  type ScopedThreadRef,
+} from "@t3tools/contracts";
+import {
+  createHtmlRenderReplyHandler,
+  readHtmlRenderReplyRequest,
   HTML_RENDER_NATIVE_OPEN_IMAGE_SCRIPT,
   htmlRenderFileName,
   htmlRenderFrameHeight,
@@ -11,11 +19,26 @@ import {
   type HtmlRenderReference,
   type HtmlRenderTheme,
 } from "@t3tools/shared/htmlRender";
-import { T, useGT } from "gt-react-native";
-import { useEffect, useRef, useState } from "react";
+import { msg, T, useGT, useMessages } from "gt-react-native";
+import { useContext, useEffect, useRef, useState } from "react";
 import { Platform, Pressable, View, type ColorValue } from "react-native";
 import type { WebView, WebViewMessageEvent } from "react-native-webview";
 
+import * as Dialog from "../../components/ui/Dialog";
+import { scopedThreadKey } from "../../lib/scopedEntities";
+import { useStableCallback } from "../../lib/useStableCallback";
+import { uuidv4 } from "../../lib/uuid";
+import { appAtomRegistry } from "../../state/atom-registry";
+import { readThreadShell } from "../../state/entities";
+import { environmentPresentations } from "../../state/presentation";
+import { readEnvironmentScope } from "../../state/session";
+import { enqueueThreadOutboxMessage } from "../../state/thread-outbox";
+import {
+  appendComposerDraftText,
+  setComposerDraftText,
+  waitForComposerDraftsLoaded,
+} from "../../state/use-composer-drafts";
+import { ScrawlMaskContext } from "../files/scrawl/ScrawlPrivacy";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { FilePreviewModal, type FilePreviewSource } from "../../components/ui/FilePreviewModal";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -47,10 +70,8 @@ export function useHtmlRenderTheme() {
   });
 }
 
-function postTheme(view: WebView<object> | null, theme: HtmlRenderTheme) {
-  view?.injectJavaScript(
-    `window.postMessage(${JSON.stringify(htmlRenderThemeMessage(theme))}, "*"); true;`,
-  );
+function postToPage(view: WebView<object> | null, message: unknown) {
+  view?.injectJavaScript(`window.postMessage(${JSON.stringify(message)}, "*"); true;`);
 }
 
 const OVERFLOW_MESSAGE_TYPE = "t3-html-render-overflow";
@@ -97,6 +118,7 @@ function imagePreviewSource(message: unknown): FilePreviewSource | null {
 const withoutFragment = (url: string) => url.split("#", 1)[0];
 
 export function HtmlRenderWebView(props: {
+  readonly thread: ScopedThreadRef | undefined;
   readonly uri: string;
   readonly title: string;
   readonly nested: boolean;
@@ -105,6 +127,17 @@ export function HtmlRenderWebView(props: {
 }) {
   const theme = useHtmlRenderTheme();
   const openLink = useOpenPullRequest();
+  const m = useMessages();
+  const navigation = useNavigation();
+  const masking = useContext(ScrawlMaskContext) || props.scrawl?.masking;
+  const [handleReply] = useState(createHtmlRenderReplyHandler);
+  const isCurrent = useStableCallback(
+    (thread: ScopedThreadRef) =>
+      !masking &&
+      navigation.isFocused() &&
+      props.thread?.threadId === thread.threadId &&
+      props.thread.environmentId === thread.environmentId,
+  );
   const [initialTheme] = useState(theme);
   const [generation, setGeneration] = useState(0);
   const [loaded, setLoaded] = useState(false);
@@ -118,7 +151,7 @@ export function HtmlRenderWebView(props: {
   useEffect(() => {
     if (shownTheme.current === null || shownTheme.current === theme) return;
     shownTheme.current = theme;
-    postTheme(webView.current, theme);
+    postToPage(webView.current, htmlRenderThemeMessage(theme));
   }, [theme]);
   const restart = () => {
     crashes.current += 1;
@@ -174,7 +207,7 @@ export function HtmlRenderWebView(props: {
         onLoadEnd={() => {
           setLoaded(true);
           shownTheme.current = theme;
-          if (theme !== initialTheme) postTheme(webView.current, theme);
+          if (theme !== initialTheme) postToPage(webView.current, htmlRenderThemeMessage(theme));
         }}
         onError={props.onLoadError}
         onHttpError={props.onLoadError}
@@ -187,6 +220,73 @@ export function HtmlRenderWebView(props: {
         }
         onMessage={(event: WebViewMessageEvent) => {
           const message = parseMessage(event.nativeEvent.data);
+          const request = readHtmlRenderReplyRequest(message);
+          if (request) {
+            const view = webView.current;
+            if (masking || !view) return;
+            const thread = props.thread;
+            const { action, text } = request;
+            void handleReply(request, {
+              available: () => {
+                if (!thread || webView.current !== view || !isCurrent(thread)) return false;
+                const shell = readThreadShell(thread);
+                return (
+                  !!shell &&
+                  !isProviderNativeSubagentThread(shell.source) &&
+                  readEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope) &&
+                  appAtomRegistry.get(
+                    environmentPresentations.connectionPhaseAtom(thread.environmentId),
+                  ) === "connected"
+                );
+              },
+              confirm: async () => {
+                if (action !== "send") await waitForComposerDraftsLoaded();
+                const title =
+                  action === "send"
+                    ? m(msg`Send this message from ${{ server: props.title }}?`)
+                    : m(msg("Draft"));
+                const confirmText =
+                  action === "send"
+                    ? m(msg({ context: "verb, sends the message" })`Send`)
+                    : action === "append"
+                      ? m(msg("Add to chat"))
+                      : m(msg({ context: "verb, replaces the draft" })`Replace`);
+                return new Promise<boolean>((resolve) => {
+                  void Dialog.confirm({
+                    title,
+                    message: text,
+                    confirmText,
+                    onConfirm: () => resolve(true),
+                    onCancel: () => resolve(false),
+                  });
+                });
+              },
+              apply: async () => {
+                if (!thread) return false;
+                const { environmentId, threadId } = thread;
+                if (action === "send") {
+                  await enqueueThreadOutboxMessage({
+                    environmentId,
+                    threadId,
+                    messageId: MessageId.make(uuidv4()),
+                    commandId: CommandId.make(uuidv4()),
+                    text,
+                    attachments: [],
+                    dispatchMode: "queue",
+                    createdAt: new Date().toISOString(),
+                  });
+                } else {
+                  const key = scopedThreadKey(environmentId, threadId);
+                  if (action === "append") appendComposerDraftText(key, text);
+                  else setComposerDraftText(key, text);
+                }
+                return true;
+              },
+            }).then((reply) => {
+              if (webView.current === view) postToPage(view, reply);
+            });
+            return;
+          }
           const image = imagePreviewSource(message);
           if (image !== null) {
             setPreview(image);
@@ -207,8 +307,7 @@ export function HtmlRenderWebView(props: {
 }
 
 export function ThreadHtmlRender(props: {
-  readonly environmentId: EnvironmentId;
-  readonly threadId: ThreadId;
+  readonly thread: ScopedThreadRef;
   readonly render: HtmlRenderReference;
   readonly frameWidth: number;
   readonly iconColor: ColorValue;
@@ -225,8 +324,8 @@ export function ThreadHtmlRender(props: {
     mimeType: "text/html",
     disposition: "inline" as const,
   };
-  const asset = useAssetUrlState(props.environmentId, resource);
-  const refresh = useRefreshAssetUrl(props.environmentId, resource);
+  const asset = useAssetUrlState(props.thread.environmentId, resource);
+  const refresh = useRefreshAssetUrl(props.thread.environmentId, resource);
   // Signed URLs are re-minted periodically; following them would reload the page.
   const [uri, setUri] = useState<string | null>(null);
   if (uri === null && asset._tag === "Success") setUri(asset.url);
@@ -257,8 +356,8 @@ export function ThreadHtmlRender(props: {
             className="h-7 w-7 items-center justify-center rounded-full border border-border/60 bg-card/80"
             onPress={() =>
               navigation.navigate("ThreadAttachment", {
-                environmentId: String(props.environmentId),
-                threadId: String(props.threadId),
+                environmentId: String(props.thread.environmentId),
+                threadId: String(props.thread.threadId),
                 attachmentId,
                 name: fileName,
                 mimeType: "text/html",
@@ -279,6 +378,7 @@ export function ThreadHtmlRender(props: {
       <View style={{ height }}>
         {uri !== null && !failed ? (
           <HtmlRenderWebView
+            thread={props.thread}
             key={`${uri}:${attempt}`}
             uri={uri}
             title={title}

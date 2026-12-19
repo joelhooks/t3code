@@ -6,6 +6,9 @@ import {
 } from "./themePalettes.ts";
 import { GENERIC_MIME_TYPES } from "./image.ts";
 import {
+  SEND_MESSAGE_METHOD,
+  SET_DRAFT_METHOD,
+  validReplyText,
   HOST_CONTEXT_CHANGED_METHOD,
   OPEN_LINK_METHOD,
   SIZE_CHANGED_METHOD,
@@ -331,6 +334,59 @@ export function htmlRenderHeightFollower() {
     if (next !== 0) direction = next;
     previous = height;
     return held ?? height;
+  };
+}
+
+export interface HtmlRenderReplyRequest {
+  readonly id: string | number;
+  readonly action: "send" | "replace" | "append";
+  readonly text: string;
+}
+
+export function readHtmlRenderReplyRequest(data: unknown): HtmlRenderReplyRequest | undefined {
+  if (typeof data !== "object" || data === null) return undefined;
+  const { jsonrpc, id, method, params } = data as Record<string, unknown>;
+  if (jsonrpc !== "2.0" || (method !== SEND_MESSAGE_METHOD && method !== SET_DRAFT_METHOD))
+    return undefined;
+  if (typeof id !== "string" && !(typeof id === "number" && Number.isSafeInteger(id)))
+    return undefined;
+  if (typeof params !== "object" || params === null) return undefined;
+  const { text, mode = "replace" } = params as Record<string, unknown>;
+  if (!validReplyText(text)) return undefined;
+  if (method === SEND_MESSAGE_METHOD) return { id, action: "send", text: text.trim() };
+  if (mode !== "replace" && mode !== "append") return undefined;
+  return { id, action: mode, text };
+}
+
+export function htmlRenderReplyResult(id: string | number, error?: string) {
+  return { jsonrpc: "2.0", id, result: error ? { ok: false, error } : { ok: true } };
+}
+
+// Page scripts can bypass window.t3. Require host approval of the exact text, then recheck
+// the document and thread because either can change while the prompt is open.
+export function createHtmlRenderReplyHandler() {
+  let busy = false;
+  return async (
+    request: HtmlRenderReplyRequest,
+    host: {
+      readonly available: () => boolean;
+      readonly confirm: () => Promise<boolean> | undefined;
+      readonly apply: () => Promise<boolean>;
+    },
+  ) => {
+    const reply = (error?: string) => htmlRenderReplyResult(request.id, error);
+    if (busy) return reply("busy");
+    busy = true;
+    try {
+      if (!host.available()) return reply("unavailable");
+      if (!(await host.confirm())) return reply("declined");
+      if (!host.available()) return reply("unavailable");
+      return (await host.apply()) ? reply() : reply("request-failed");
+    } catch {
+      return reply("request-failed");
+    } finally {
+      busy = false;
+    }
   };
 }
 

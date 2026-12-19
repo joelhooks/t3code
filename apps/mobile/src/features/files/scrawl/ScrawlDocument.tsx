@@ -217,6 +217,7 @@ export function ScrawlDocument(props: {
             />
           ) : props.htmlRender ? (
             <HtmlRenderWebView
+              thread={props.thread}
               uri={uri}
               title={props.name}
               nested={false}

@@ -6,10 +6,12 @@ import {
   htmlRenderFrameHeight,
   htmlRenderHeightFollower,
   htmlRenderResult,
+  htmlRenderReplyResult,
   htmlRenderThemeFragment,
   htmlRenderThemeMessage,
   readHtmlRenderContentHeight,
   readHtmlRenderLinkRequest,
+  readHtmlRenderReplyRequest,
 } from "@t3tools/shared/htmlRender";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
@@ -63,6 +65,11 @@ export function GuestHtmlRender({
       const height = readHtmlRenderContentHeight(event.data);
       if (height !== undefined) {
         setContentHeight(followHeight(height, event.timeStamp));
+        return;
+      }
+      const request = readHtmlRenderReplyRequest(event.data);
+      if (request) {
+        frame.contentWindow?.postMessage(htmlRenderReplyResult(request.id, "unavailable"), "*");
         return;
       }
       // Only while the reader is using this frame, so a page cannot open links on its own.
