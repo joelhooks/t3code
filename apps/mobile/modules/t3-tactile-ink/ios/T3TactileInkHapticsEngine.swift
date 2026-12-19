@@ -9,10 +9,8 @@ final class T3TactileInkHapticsEngine: NSObject {
   private nonisolated(unsafe) var engine: CHHapticEngine?
   private var engineGeneration: UInt64 = 0
   private nonisolated(unsafe) var savedRecordingHapticsPreference: Bool?
-  private var texture: (any CHHapticAdvancedPatternPlayer)?
   private var transient: (any CHHapticPatternPlayer)?
-  private var silence: DispatchWorkItem?
-  private var lastModulation: TimeInterval = 0
+  private var strokeActive = false
   private var lastGrain: TimeInterval = 0
   private var distance: Double = 0
 
@@ -51,76 +49,43 @@ final class T3TactileInkHapticsEngine: NSObject {
 
   func beginStroke() {
     cancelStroke()
-    guard let engine = startEngine() else { return }
-    tap(intensity: 0.22, sharpness: 0.28)
+    guard startEngine() != nil else { return }
+    strokeActive = true
     lastGrain = CACurrentMediaTime()
     distance = 0
-
-    do {
-      let event = CHHapticEvent(
-        eventType: .hapticContinuous,
-        parameters: [
-          CHHapticEventParameter(parameterID: .hapticIntensity, value: 1),
-          CHHapticEventParameter(parameterID: .hapticSharpness, value: 0),
-        ],
-        relativeTime: 0,
-        duration: 30
-      )
-      let pattern = try CHHapticPattern(events: [event], parameters: [])
-      let player = try engine.makeAdvancedPlayer(with: pattern)
-      player.loopEnabled = true
-      player.isMuted = true
-      try player.start(atTime: CHHapticTimeImmediate)
-      texture = player
-      muteTexture()
-    } catch {
-      stop()
-    }
+    tap(intensity: 0.10, sharpness: 0.18)
   }
 
   func updateMotion(speedPointsPerSecond speed: Double, travelDistancePoints travel: Double, pressure: Double?) {
-    guard texture != nil else { return }
-    let now = CACurrentMediaTime()
-    if speed < 12 {
-      if now - lastModulation >= 0.016 { muteTexture() }
-      return
-    }
+    guard strokeActive, engine != nil else { return }
+    guard speed >= 18 else { return }
 
     distance += travel
-    let amount = Float(0.8 * speed / (speed + 350) + 0.2 * (pressure ?? 0.5))
-    if distance >= 11 && now - lastGrain >= 0.028 {
-      distance.formTruncatingRemainder(dividingBy: 11)
-      lastGrain = now
-      tap(intensity: 0.14 + 0.08 * amount, sharpness: 0.26 + 0.10 * amount)
-    }
+    let now = CACurrentMediaTime()
+    guard distance >= 16 && now - lastGrain >= 0.042 else { return }
 
-    guard now - lastModulation >= 0.016 else { return }
-    modulate(intensity: 0.16 + 0.18 * amount, sharpness: 0.22 + 0.16 * amount)
-    // UIKit stops delivering moves when the finger rests on the glass.
-    silence?.cancel()
-    let silence = DispatchWorkItem { [weak self] in self?.muteTexture() }
-    self.silence = silence
-    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(55), execute: silence)
+    distance.formTruncatingRemainder(dividingBy: 16)
+    lastGrain = now
+    let speedFactor = Float(speed / (speed + 420))
+    let pressureFactor = Float(pressure ?? 0.35)
+    let weight = 0.55 * speedFactor + 0.45 * pressureFactor
+    tap(intensity: 0.06 + 0.06 * weight, sharpness: 0.14 + 0.08 * weight)
   }
 
   func endStroke() {
-    guard texture != nil else { return }
     cancelStroke()
-    tap(intensity: 0.16, sharpness: 0.24)
   }
 
   func cancelStroke() {
-    silence?.cancel()
-    silence = nil
-    try? texture?.stop(atTime: CHHapticTimeImmediate)
-    texture = nil
+    strokeActive = false
+    distance = 0
     try? transient?.stop(atTime: CHHapticTimeImmediate)
     transient = nil
   }
 
   func playPreviewTap() {
     guard startEngine() != nil else { return }
-    tap(intensity: 0.24, sharpness: 0.30)
+    tap(intensity: 0.12, sharpness: 0.20)
   }
 
   @objc private func suspendHaptics(_ notification: Notification) {
@@ -200,27 +165,6 @@ final class T3TactileInkHapticsEngine: NSObject {
       return nil
     }
     #endif
-  }
-
-  private func muteTexture() {
-    silence?.cancel()
-    modulate(intensity: 0, sharpness: 0)
-    silence = nil
-  }
-
-  private func modulate(intensity: Float, sharpness: Float) {
-    guard let texture else { return }
-    lastModulation = CACurrentMediaTime()
-    do {
-      // Core Haptics multiplies the event intensity and adds the sharpness offset.
-      try texture.sendParameters([
-        CHHapticDynamicParameter(parameterID: .hapticIntensityControl, value: intensity, relativeTime: 0),
-        CHHapticDynamicParameter(parameterID: .hapticSharpnessControl, value: sharpness, relativeTime: 0),
-      ], atTime: CHHapticTimeImmediate)
-      texture.isMuted = intensity == 0
-    } catch {
-      stop()
-    }
   }
 
   private func tap(intensity: Float, sharpness: Float) {
