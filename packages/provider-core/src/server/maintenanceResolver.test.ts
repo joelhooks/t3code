@@ -370,19 +370,43 @@ it.layer(
   );
 
   it.effect.each([
-    { host: '["host","update"]', expected: "host" },
-    { host: "  ", expected: "instance" },
-  ])("uses the $expected command when the host sets $host", ({ host, expected }) =>
+    {
+      label: "host argv",
+      hostEnv: { T3CODE_PROVIDER_UPDATE_COMMAND_PACKAGETOOL: '["host","--flag","arg"]' },
+      expected: { executable: "host", args: ["--flag", "arg"], command: "host --flag arg" },
+    },
+    {
+      label: "whitespace host value",
+      hostEnv: { T3CODE_PROVIDER_UPDATE_COMMAND_PACKAGETOOL: "  " },
+      expected: {
+        executable: "instance",
+        args: ["update", "--from-instance"],
+        command: "instance update --from-instance",
+      },
+    },
+    {
+      label: "absent host key",
+      hostEnv: {},
+      expected: {
+        executable: "instance",
+        args: ["update", "--from-instance"],
+        command: "instance update --from-instance",
+      },
+    },
+  ])("resolves the exact command argv for $label", ({ hostEnv, expected }) =>
     Effect.gen(function* () {
       const capabilities = yield* resolveProviderMaintenanceCapabilitiesEffect(
         { resolve: () => Effect.succeed(manualPackageTool) },
-        { env: { T3CODE_PROVIDER_UPDATE_COMMAND_PACKAGETOOL: '["instance","update"]' } },
+        {
+          env: {
+            T3CODE_PROVIDER_UPDATE_COMMAND_PACKAGETOOL: '["instance","update","--from-instance"]',
+          },
+        },
       );
-      expect(capabilities.update?.executable).toBe(expected);
+      expect(capabilities.update).toMatchObject(expected);
     }).pipe(
-      Effect.provideService(HostProcess.Environment, {
-        T3CODE_PROVIDER_UPDATE_COMMAND_PACKAGETOOL: host,
-      }),
+      Effect.provideService(HostProcess.Platform, "linux"),
+      Effect.provideService(HostProcess.Environment, hostEnv),
     ),
   );
 
