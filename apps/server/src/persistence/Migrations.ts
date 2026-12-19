@@ -489,7 +489,7 @@ const migrationEntries = [
   ],
   [167, "RemoteDelegatedTaskIndex", () => import("./Migrations/167_RemoteDelegatedTaskIndex.ts")],
   [168, "TurnPlanningIndexes", () => import("./Migrations/168_TurnPlanningIndexes.ts")],
-  [169, "QuietContextIndex", () => import("./Migrations/169_QuietContextIndex.ts")],
+  [169, "LiveWindowReadIndexes", () => import("./Migrations/169_LiveWindowReadIndexes.ts")],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
@@ -572,8 +572,11 @@ export function checkMigrationHistory(
   recorded: ReadonlyArray<MigrationRow>,
   throughId = BUILD_MIGRATION_HEAD,
 ) {
+  const trailingQuietIndex =
+    recorded.at(-1)?.name === "QuietContextIndex" ? recorded.at(-1) : undefined;
   const unknown = recorded.findLast(
-    ({ id }) => id >= FIRST_V2_MIGRATION_ID && !manifestNames.has(id),
+    (row) =>
+      row !== trailingQuietIndex && row.id >= FIRST_V2_MIGRATION_ID && !manifestNames.has(row.id),
   );
   if (unknown) {
     return {
@@ -652,6 +655,32 @@ export const checkDatabaseFile = Effect.fn("checkDatabaseFile")(function* (
   );
 });
 
+const ensureForkQuietContextIndexes = Effect.fn("ensureForkQuietContextIndexes")(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const existing = yield* sql<{ readonly name: string }>`
+    SELECT name FROM sqlite_master
+    WHERE type = 'index'
+      AND name IN (
+        'orchestration_v2_quiet_context_idx',
+        'orchestration_v2_quiet_context_attempts_idx'
+      )
+  `;
+  if (existing.length === 2) return;
+  const [queryOnly] = yield* sql<{ readonly query_only: number }>`PRAGMA query_only`;
+  if (queryOnly?.query_only) return;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS orchestration_v2_quiet_context_idx
+    ON orchestration_v2_projection_turn_items(thread_id, ordinal, turn_item_id)
+    WHERE type = 'user_message' AND run_id IS NULL AND json_valid(payload_json)
+      AND json_extract(payload_json, '$.delivery.wake') = 'next'
+  `;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS orchestration_v2_quiet_context_attempts_idx
+    ON orchestration_v2_projection_run_attempts(thread_id, run_id)
+    WHERE json_valid(payload_json) AND json_array_length(payload_json, '$.contextMessageIds') > 0
+  `;
+});
+
 const run = Migrator.make({});
 
 export interface RunMigrationsOptions {
@@ -704,6 +733,9 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
     Effect.scoped,
     Effect.ensuring(Option.isSome(progress) ? Ref.set(progress.value.current, null) : Effect.void),
   );
+  if (toMigrationInclusive === undefined) {
+    yield* ensureForkQuietContextIndexes();
+  }
   const migrations = executedMigrations.map(([id, name]) => `${id}_${name}`);
   yield* migrations.length === 0
     ? Effect.logDebug("Database schema is current")

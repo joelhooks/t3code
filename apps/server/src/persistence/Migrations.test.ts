@@ -70,6 +70,35 @@ describe("runMigrations", () => {
         migrationManifest.filter(([id]) => id >= 165),
       );
       assert.deepStrictEqual(yield* history, migrationManifest);
+      const quietIndexes = yield* sql<{ readonly name: string }>`
+        SELECT name FROM sqlite_master
+        WHERE type = 'index'
+          AND name IN (
+            'orchestration_v2_quiet_context_idx',
+            'orchestration_v2_quiet_context_attempts_idx'
+          )
+        ORDER BY name
+      `;
+      assert.deepStrictEqual(
+        quietIndexes.map((row) => row.name),
+        ["orchestration_v2_quiet_context_attempts_idx", "orchestration_v2_quiet_context_idx"],
+      );
+      assert.deepStrictEqual(yield* runMigrations(), []);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("retires a trailing QuietContextIndex marker at 169 so upstream 169 runs", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 168 });
+      yield* sql`
+        INSERT INTO effect_sql_migrations (migration_id, name) VALUES (169, 'QuietContextIndex')
+      `;
+      assert.deepStrictEqual(
+        yield* runMigrations(),
+        migrationManifest.filter(([id]) => id >= 169),
+      );
+      assert.deepStrictEqual(yield* history, migrationManifest);
       assert.deepStrictEqual(yield* runMigrations(), []);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

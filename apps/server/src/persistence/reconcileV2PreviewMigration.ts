@@ -27,10 +27,9 @@ export function reconciledV2PreviewHistory(
 ): ReadonlyArray<MigrationRow> | null {
   const previewId = v2PreviewId(history);
   if (previewId === undefined) {
-    // RATcode shipped this index at 165 before main claimed the id. Keep the index and
-    // retire only its old marker so main's migrations run before the idempotent 169.
+    // Retire any trailing fork QuietContextIndex marker so upstream migration ids run cleanly.
     const last = history.at(-1);
-    return last?.id === 165 && last.name === "QuietContextIndex" ? history.slice(0, -1) : history;
+    return last?.name === "QuietContextIndex" ? history.slice(0, -1) : history;
   }
   if (previewId === "invalid") return null;
   return [
@@ -53,15 +52,15 @@ export const reconcileV2PreviewMigration = Effect.fn("reconcileV2PreviewMigratio
       `;
       if (tables.length === 0) return [];
       const history = yield* sql<{ readonly migration_id: number; readonly name: string }>`
-        SELECT migration_id, name FROM effect_sql_migrations WHERE migration_id >= 53
+        SELECT migration_id, name FROM effect_sql_migrations WHERE migration_id >= 53 ORDER BY migration_id
       `;
       const previewId = v2PreviewId(
         history.map((row) => ({ id: row.migration_id, name: row.name })),
       );
       if (previewId === undefined) {
         yield* sql`DELETE FROM effect_sql_migrations
-          WHERE migration_id = 165 AND name = 'QuietContextIndex'
-            AND NOT EXISTS (SELECT 1 FROM effect_sql_migrations WHERE migration_id > 165)`;
+          WHERE name = 'QuietContextIndex'
+            AND migration_id = (SELECT MAX(migration_id) FROM effect_sql_migrations)`;
         return [];
       }
       if (previewId === "invalid") {

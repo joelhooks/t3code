@@ -830,7 +830,6 @@ export function threadCardLines(props: ThreadCardProps, theme: Theme, m: Message
   const { thread, context, live } = props;
   const card = threadCardStatus(thread, props.wokeAt, context);
   const pr = threadPrBadge(thread);
-  const outline = props.outline;
   const provider = threadCardProvider(thread, context);
   const fadeOpacity = card.fade ? FADE_OPACITY : 1;
   const fadeStyle = card.fade ? OPACITY_DIM_STYLE : OPACITY_FULL_STYLE;
@@ -877,7 +876,7 @@ export function threadCardLines(props: ThreadCardProps, theme: Theme, m: Message
               },
         environmentLabel: context.environmentLabel,
         environmentMachine: context.machine,
-        agents: provider && outline ? { ...provider, historyDrivers: [] } : provider,
+        agents: provider,
         subagents: thread.runningSubagentCount ?? 0,
         timeLabel: props.timeLabel,
       }}
