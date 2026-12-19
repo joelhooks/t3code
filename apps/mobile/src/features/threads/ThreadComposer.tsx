@@ -1068,7 +1068,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                     audioLevels={voiceInput.audioLevels}
                     accessory={
                       showDictationMarkupControls ? (
-                        <View className="flex-row items-center gap-0.5">
+                        <View className="flex-row items-center gap-1">
                           <Pressable
                             accessibilityRole="button"
                             accessibilityLabel={gt`Draw freehand`}
@@ -1076,8 +1076,8 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                             hitSlop={6}
                             className={
                               activeMarkupTool === "pen"
-                                ? "size-[30px] items-center justify-center rounded-full bg-primary active:opacity-70"
-                                : "size-[30px] items-center justify-center rounded-full active:opacity-70"
+                                ? "size-[34px] items-center justify-center rounded-full bg-primary active:opacity-70"
+                                : "size-[34px] items-center justify-center rounded-full active:opacity-70"
                             }
                             onPress={() => toggleDictationMarkupTool("pen")}
                           >
@@ -1097,8 +1097,8 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                             hitSlop={6}
                             className={
                               activeMarkupTool === "arrow"
-                                ? "size-[30px] items-center justify-center rounded-full bg-primary active:opacity-70"
-                                : "size-[30px] items-center justify-center rounded-full active:opacity-70"
+                                ? "size-[34px] items-center justify-center rounded-full bg-primary active:opacity-70"
+                                : "size-[34px] items-center justify-center rounded-full active:opacity-70"
                             }
                             onPress={() => toggleDictationMarkupTool("arrow")}
                           >

@@ -153,22 +153,22 @@ export function ComposerDictationLevelPill(props: {
       <ComposerSurface
         animateLayout={false}
         style={{
-          borderRadius: 18,
+          borderRadius: 22,
           borderCurve: "circular",
-          paddingLeft: 12,
-          paddingRight: hasAccessory ? 4 : 12,
+          paddingLeft: 14,
+          paddingRight: hasAccessory ? 5 : 14,
         }}
       >
-        <View className="h-9 flex-row items-center gap-1">
+        <View className="h-11 flex-row items-center gap-1.5">
           <View
-            className="h-9 flex-row items-center"
+            className="h-11 flex-row items-center"
             style={{ width: hasAccessory ? LEVEL_PILL_COMPACT_WIDTH : LEVEL_PILL_WIDTH }}
           >
             <VoiceWaveform audioLevels={props.audioLevels} height={LEVEL_PILL_BAR_HEIGHT} />
           </View>
           {hasAccessory ? (
             <>
-              <View className="mx-1 h-4 w-px bg-border" />
+              <View className="mx-1 h-5 w-px bg-border" />
               {props.accessory}
             </>
           ) : null}
