@@ -2,7 +2,7 @@ import { copySnapshot } from "./copySnapshot";
 import { composerRequiresModifier } from "@t3tools/client-runtime/composer-shortcut-context";
 import { voiceMessageDuration } from "@t3tools/shared/speech";
 import { recordingFile } from "../files/voiceWaveform";
-import { saveVoiceRecording } from "../../lib/voiceRecordingStore";
+import { readVoiceRecording, saveVoiceRecording } from "../../lib/voiceRecordingStore";
 import { VoiceInputSetup } from "./VoiceInputSetup";
 import { useComposerTypingGuard } from "./useComposerTypingGuard";
 import { insertAttachmentReferencesForDraft } from "./composerAttachmentReferences";
@@ -1156,6 +1156,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const replaceComposerDraftImageFile = useComposerDraftStore((store) => store.replaceImageFile);
   const addComposerDraftFiles = useComposerDraftStore((store) => store.addFiles);
   const removeComposerDraftFile = useComposerDraftStore((store) => store.removeFile);
+  const restoreComposerDraftFileBytes = useComposerDraftStore((store) => store.restoreFileBytes);
   const insertComposerDraftTerminalContext = useComposerDraftStore(
     (store) => store.insertTerminalContext,
   );
@@ -1178,10 +1179,22 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const setComposerDraftReplyTo = useComposerDraftStore((store) => store.setReplyTo);
   const navigate = useNavigate();
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- starts or releases server attachment uploads as upload capability, limits and draft attachments change
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- restores saved voice recordings from IndexedDB and starts or releases server attachment uploads as upload capability, limits and draft attachments change
   useEffect(() => {
+    let cancelled = false;
+    const cancel = () => {
+      cancelled = true;
+    };
+    // In-app recordings keep their bytes in IndexedDB, so a reload restores them instead of asking to reattach.
+    for (const file of composerFiles.filter(composerFileNeedsReattach)) {
+      void readVoiceRecording(file).then((recovered) => {
+        if (!cancelled && recovered) {
+          restoreComposerDraftFileBytes(attachmentDraftTarget, file.id, recovered);
+        }
+      });
+    }
     if (!attachmentUploadsCapabilityKnown) {
-      return;
+      return cancel;
     }
     if (!supportsAttachmentUploads) {
       // Reconnect or version skew can hide upload support; retain hydrated uploads.
@@ -1191,9 +1204,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       ])) {
         releaseAttachmentUpload(attachment.id);
       }
-      return;
+      return cancel;
     }
-    if (!canOperateThread) return;
+    if (!canOperateThread) return cancel;
     const fitsLimit = (file: ComposerFileAttachment) =>
       fileFitsUploadLimit(file, maxFileAttachmentBytes, environmentId);
     const invalidFiles = composerFiles.filter((file) => !fitsLimit(file));
@@ -1212,6 +1225,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         draftTarget: attachmentDraftTarget,
       });
     }
+    return cancel;
   }, [
     attachmentUploadsCapabilityKnown,
     attachmentDraftTarget,
@@ -1220,6 +1234,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     composerImages,
     environmentId,
     maxFileAttachmentBytes,
+    restoreComposerDraftFileBytes,
     supportsAttachmentUploads,
   ]);
 

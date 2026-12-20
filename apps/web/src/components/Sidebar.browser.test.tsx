@@ -6,7 +6,6 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
-import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection";
 import {
   scopedThreadKey,
   scopeProjectRef,
@@ -47,7 +46,7 @@ import {
   readThreadShell,
   useProjects,
   useQuietThreadShells,
-  useServerConfigs,
+  useServerConfigEnvironmentIds,
 } from "../state/entities";
 import { projectFaviconUrlAtom } from "../state/assets";
 import { useEnvironmentIdentities } from "../state/environments";
@@ -579,13 +578,8 @@ describe("sidebar render isolation", () => {
     vi.mocked(useProjects).mockReturnValue([activeProject]);
     vi.mocked(useQuietThreadShells).mockReturnValue(threads);
     vi.mocked(useThreadRouteTarget).mockReset();
-    vi.mocked(useServerConfigs).mockReturnValue(
-      new Map([
-        [
-          activeProject.environmentId,
-          { environment: { capabilities: {} } } as unknown as EnvironmentServerConfig,
-        ],
-      ]),
+    vi.mocked(useServerConfigEnvironmentIds).mockReturnValue(
+      new Set([activeProject.environmentId]),
     );
     vi.mocked(readEnvironmentServerConfigLoaded).mockReturnValue(true);
     vi.mocked(useOrchestrationCommand).mockReturnValue(settle);
@@ -598,7 +592,7 @@ describe("sidebar render isolation", () => {
       vi.mocked(useNowMinute).mockReset();
       vi.mocked(useProjects).mockReset();
       vi.mocked(useQuietThreadShells).mockReset();
-      vi.mocked(useServerConfigs).mockReset();
+      vi.mocked(useServerConfigEnvironmentIds).mockReset();
       vi.mocked(readEnvironmentServerConfigLoaded).mockReset();
       vi.mocked(useOrchestrationCommand).mockReset();
       vi.mocked(readThreadShell).mockReset();
@@ -682,20 +676,15 @@ describe("sidebar settle sweep", () => {
     const settle = vi.fn().mockResolvedValue(AsyncResult.success(undefined));
     vi.mocked(useProjects).mockReturnValue([activeProject]);
     vi.mocked(useQuietThreadShells).mockReturnValue(threads);
-    vi.mocked(useServerConfigs).mockReturnValue(
-      new Map([
-        [
-          activeProject.environmentId,
-          { environment: { capabilities: {} } } as unknown as EnvironmentServerConfig,
-        ],
-      ]),
+    vi.mocked(useServerConfigEnvironmentIds).mockReturnValue(
+      new Set([activeProject.environmentId]),
     );
     vi.mocked(readEnvironmentServerConfigLoaded).mockReturnValue(true);
     vi.mocked(useOrchestrationCommand).mockReturnValue(settle);
     stack.defer(() => {
       vi.mocked(useProjects).mockReset();
       vi.mocked(useQuietThreadShells).mockReset();
-      vi.mocked(useServerConfigs).mockReset();
+      vi.mocked(useServerConfigEnvironmentIds).mockReset();
       vi.mocked(readEnvironmentServerConfigLoaded).mockReset();
       vi.mocked(useOrchestrationCommand).mockReset();
     });
@@ -820,16 +809,8 @@ describe("sidebar settled pagination", () => {
     );
     vi.mocked(useProjects).mockReturnValue([activeProject]);
     vi.mocked(useQuietThreadShells).mockReturnValue(threads);
-    vi.mocked(useServerConfigs).mockReturnValue(
-      new Map([
-        [
-          activeProject.environmentId,
-          {
-            scratchWorkspaceRoot: null,
-            shellThreadFamilies: false,
-          } as unknown as EnvironmentServerConfig,
-        ],
-      ]),
+    vi.mocked(useServerConfigEnvironmentIds).mockReturnValue(
+      new Set([activeProject.environmentId]),
     );
     await using screen = await render(
       <SidebarProvider>
@@ -884,16 +865,8 @@ describe("sidebar settled pagination", () => {
     );
     vi.mocked(useProjects).mockReturnValue([activeProject]);
     vi.mocked(useQuietThreadShells).mockReturnValue(threads);
-    vi.mocked(useServerConfigs).mockReturnValue(
-      new Map([
-        [
-          activeProject.environmentId,
-          {
-            scratchWorkspaceRoot: null,
-            shellThreadFamilies: false,
-          } as unknown as EnvironmentServerConfig,
-        ],
-      ]),
+    vi.mocked(useServerConfigEnvironmentIds).mockReturnValue(
+      new Set([activeProject.environmentId]),
     );
     await using screen = await render(
       <SidebarProvider>
@@ -934,7 +907,7 @@ describe("sidebar settled placement", () => {
         settledAt: "2026-01-01T00:00:00.000Z",
       }),
     ]);
-    vi.mocked(useServerConfigs).mockReturnValue(new Map());
+    vi.mocked(useServerConfigEnvironmentIds).mockReturnValue(new Set());
     await using screen = await render(
       <SidebarProvider>
         <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
@@ -1257,15 +1230,7 @@ describe("sidebar thread card layout", () => {
     );
     stack.defer(() => vi.mocked(useThreadRunningTerminalIds).mockRestore());
     // A server config is what lets rows show linked pull requests and issues.
-    const serverConfig = {
-      environment: { capabilities: {} },
-    } as unknown as EnvironmentServerConfig;
-    vi.mocked(useServerConfigs).mockReturnValue(
-      new Map([
-        [environmentId, serverConfig],
-        [remoteId, serverConfig],
-      ]),
-    );
+    vi.mocked(useServerConfigEnvironmentIds).mockReturnValue(new Set([environmentId, remoteId]));
     vi.mocked(useProjects).mockReturnValue([shortProject, longProject]);
     vi.mocked(useQuietThreadShells).mockReturnValue(states.map(thread));
     vi.mocked(useThreadRouteTarget).mockReturnValue(null);
@@ -1628,11 +1593,7 @@ describe("sidebar thread group collapse", () => {
       thread("snoozed-1", true),
       thread("snoozed-2", true),
     ]);
-    vi.mocked(useServerConfigs).mockReturnValue(
-      new Map([
-        [proj.environmentId, { environment: { environmentId: proj.environmentId } } as never],
-      ]),
-    );
+    vi.mocked(useServerConfigEnvironmentIds).mockReturnValue(new Set([proj.environmentId]));
     vi.mocked(useThreadRouteTarget).mockReturnValue(null);
     vi.mocked(useHandleNewThread).mockReturnValue({
       activeDraftThread: null,
