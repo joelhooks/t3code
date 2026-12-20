@@ -21,6 +21,7 @@ import { getLocalVoiceTranscriber } from "../../native/voiceTranscription";
 import { jexParakeet } from "../../native/jexParakeet";
 import { createVoiceRecorder } from "../../native/voiceRecorder";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
+import { startDictationTelemetryReporter } from "../diagnostics/dictationTelemetryReporter";
 import { getNativeShowcaseScene } from "../showcase/nativeShowcaseScene";
 import {
   prepareMobileSpeechCleanup,
@@ -145,6 +146,7 @@ export const voiceInputAvailableAtom = Atom.make((get) => {
  * lives for the registry's lifetime rather than any screen's.
  */
 export const voiceInputAtom = Atom.make((get) => {
+  startDictationTelemetryReporter();
   const registry = get.registry;
   // Mounted so the recorder can read known microphones synchronously.
   get.mount(mobilePreferencesAtom);
