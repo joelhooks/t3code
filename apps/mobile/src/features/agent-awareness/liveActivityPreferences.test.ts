@@ -1,5 +1,6 @@
 import { beforeEach, vi } from "vite-plus/test";
 import { describe, expect, it } from "@effect/vitest";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Effect from "effect/Effect";
@@ -70,6 +71,7 @@ const connection: SavedRemoteConnection = {
 
 const withRelayClient = Effect.provide(
   Layer.mergeAll(
+    FetchHttpClient.layer,
     Layer.succeed(ManagedRelay.ManagedRelayClient, null as never),
     Layer.succeed(MobileStorage, null as never),
     Layer.succeed(MobilePreferencesStore, null as never),

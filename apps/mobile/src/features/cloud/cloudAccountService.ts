@@ -25,7 +25,7 @@ import {
 } from "../agent-awareness/remoteRegistration";
 import { removeCloudEnvironments } from "./cloud-drafts";
 import { clearConnectOnboardingRequest, requestConnectOnboarding } from "./connectOnboarding";
-import { resolveRelayClerkTokenOptions } from "./publicConfig";
+import { resolveCloudPublicConfig, resolveRelayClerkTokenOptions } from "./publicConfig";
 
 type ClerkInstance = ReturnType<typeof getClerkInstance>;
 
@@ -66,7 +66,7 @@ const cleanUpCloudAccount = async (
         ManagedRelay.ManagedRelayClient.pipe(Effect.flatMap((client) => client.resetTokenCache)),
       ),
     ),
-    ...(wasActive
+    ...(wasActive && !resolveCloudPublicConfig().agentAwareness?.url
       ? [
           settleAsyncResult(() =>
             runtime.runPromiseExit(

@@ -22,6 +22,11 @@ export interface CloudPublicConfig {
   readonly relay: {
     readonly url: string | null;
   };
+  readonly agentAwareness: {
+    readonly url: string | null;
+    readonly token: string | null;
+    readonly allowPersonalTeamPush: boolean;
+  };
   readonly observability: {
     readonly tracesUrl: string | null;
     readonly tracesDataset: string | null;
@@ -56,6 +61,26 @@ function normalizeSecureUrl(value: unknown): string | null {
   }
 }
 
+function agentAwarenessUrl(value: unknown): string | null {
+  const raw = trimNonEmpty(value);
+  if (!raw) return null;
+  try {
+    const url = new URL(raw);
+    if (
+      !["http:", "https:"].includes(url.protocol) ||
+      url.username ||
+      url.password ||
+      url.search ||
+      url.hash
+    ) {
+      return null;
+    }
+    return url.href.replace(/\/+$/u, "");
+  } catch {
+    return null;
+  }
+}
+
 export function resolveCloudPublicConfig(extra: ExpoExtra = Constants.expoConfig?.extra) {
   return {
     clerk: {
@@ -64,6 +89,11 @@ export function resolveCloudPublicConfig(extra: ExpoExtra = Constants.expoConfig
     },
     relay: {
       url: normalizeSecureRelayUrl(trimNonEmpty(extra?.relay?.url) ?? ""),
+    },
+    agentAwareness: {
+      url: agentAwarenessUrl(extra?.agentAwareness?.url),
+      token: trimNonEmpty(extra?.agentAwareness?.token),
+      allowPersonalTeamPush: extra?.agentAwareness?.allowPersonalTeamPush === true,
     },
     observability: {
       tracesUrl: normalizeSecureUrl(extra?.observability?.tracesUrl),

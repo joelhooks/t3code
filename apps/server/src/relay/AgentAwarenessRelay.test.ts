@@ -17,6 +17,7 @@ import {
   TurnItemId,
 } from "@t3tools/contracts";
 import { RelayAgentActivityState } from "@t3tools/contracts/relay";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -162,7 +163,8 @@ describe("startup agent activity", () => {
 
 const makeTestRelay = Effect.fnUntraced(function* (
   options: {
-    readonly respond?: (attempt: number) => Response;
+    readonly respond?: (attempt: number, url: string) => Response | Promise<Response>;
+    readonly env?: Record<string, string>;
     readonly linked?: boolean;
     readonly readShell?: (threadId: ThreadId) => Effect.Effect<OrchestrationV2ThreadShell | null>;
     readonly domainEvents?: Stream.Stream<OrchestrationV2DomainEvent>;
@@ -226,6 +228,8 @@ const makeTestRelay = Effect.fnUntraced(function* (
   const publications: Array<{
     readonly url: string;
     readonly authorization: string | null;
+    readonly method: string | undefined;
+    readonly body: unknown;
     readonly state: RelayAgentActivityState | null;
   }> = [];
   const fetch: typeof globalThis.fetch = Object.assign(
@@ -242,12 +246,17 @@ const makeTestRelay = Effect.fnUntraced(function* (
       );
       publications.push({
         url: String(input),
+        method: init?.method,
+        body: JSON.parse(
+          typeof body === "string" ? body : new TextDecoder().decode(body),
+        ) as unknown,
         authorization: new Headers(init?.headers).get("authorization"),
         state: payload.state,
       });
       try {
         return Promise.resolve(
-          options.respond?.(publications.length) ?? Response.json({ ok: true, deliveries: [] }),
+          options.respond?.(publications.length, String(input)) ??
+            Response.json({ ok: true, deliveries: [] }),
         );
       } catch (error) {
         return Promise.reject(error);
@@ -278,6 +287,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
         EnvironmentKeys.layer,
         ServerEnvironment.layerIdentity,
         FetchHttpClient.layer,
+        ConfigProvider.layer(ConfigProvider.fromEnv({ env: options.env ?? {} })),
       ).pipe(
         Layer.provideMerge(layerSecrets),
         Layer.provide(layerConfig),
@@ -300,6 +310,101 @@ const makeTestRelay = Effect.fnUntraced(function* (
 });
 
 describe("AgentAwarenessRelay", () => {
+  it.effect.each([true, false])(
+    "mirrors domain changes and confirmed clears with Connect publishing off (linked=%s)",
+    (linked) =>
+      Effect.gen(function* () {
+        const events = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+        const pulls = yield* Queue.unbounded<void>();
+        const { relay, secrets, currentShell, publications } = yield* makeTestRelay({
+          linked,
+          env: {
+            T3CODE_AGENT_AWARENESS_MIRROR_URL: " https://mirror.example.test/hooks/ ",
+            T3CODE_AGENT_AWARENESS_MIRROR_TOKEN: " test-token ",
+          },
+          domainEvents: Stream.fromEffectRepeat(
+            Queue.offer(pulls, undefined).pipe(Effect.andThen(Queue.take(events))),
+          ),
+        });
+        if (linked) {
+          yield* secrets.set(PUBLISH_AGENT_ACTIVITY_SECRET, new TextEncoder().encode("false"));
+        }
+        yield* relay.start();
+        yield* Queue.take(pulls);
+        const publish = (thread: OrchestrationV2ThreadShell) =>
+          Effect.gen(function* () {
+            yield* Ref.set(currentShell, thread);
+            yield* Queue.offer(events, {
+              id: EventId.make("event:activity"),
+              type: "thread.metadata-updated",
+              threadId: THREAD_ID,
+              occurredAt: thread.updatedAt,
+              payload: { ...thread, lastVisitedAt: null },
+            });
+            yield* Queue.take(pulls);
+            yield* relay.drain;
+          });
+        yield* publish(shell());
+        yield* publish(shell());
+        assert.equal(publications.length, 1);
+        const first = publications[0]!;
+        assert.equal(first.state?.phase, "running");
+        const environmentId = first.state?.environmentId;
+        assert.equal(first.method, "POST");
+        assert.equal(
+          first.url,
+          `https://mirror.example.test/hooks/v1/environments/${environmentId}/threads/${THREAD_ID}/agent-activity`,
+        );
+        assert.equal(first.authorization, "Bearer test-token");
+        assert.deepStrictEqual(first.body, {
+          environmentId,
+          threadId: THREAD_ID,
+          state: first.state,
+        });
+        yield* publish(shell({ archivedAt: DateTime.makeUnsafe(NOW) }));
+        yield* TestClock.adjust("5 seconds");
+        yield* relay.drain;
+        assert.equal(publications.length, 2);
+        assert.deepStrictEqual(publications[1]?.body, {
+          environmentId,
+          threadId: THREAD_ID,
+          state: null,
+        });
+      }),
+  );
+
+  it.effect("keeps Connect publishing during a mirror timeout and after HTTP errors", () =>
+    Effect.gen(function* () {
+      let attempts = 0;
+      const { relay, currentShell, publications } = yield* makeTestRelay({
+        env: { T3CODE_AGENT_AWARENESS_MIRROR_URL: "http://mirror.example.test" },
+        respond: (_, url) => {
+          if (!url.startsWith("http://mirror.example.test/")) {
+            return Response.json({ ok: true, deliveries: [] });
+          }
+          if (++attempts === 1) return new Promise<Response>(() => {});
+          return new Response(null, { status: 503 });
+        },
+      });
+      yield* relay.publishThread(THREAD_ID);
+      assert.equal(publications.find((p) => p.authorization !== null)?.state?.phase, "running");
+      yield* TestClock.adjust("5 seconds");
+      yield* relay.drain;
+      for (const title of ["Second", "Third"]) {
+        yield* Ref.set(currentShell, shell({ title }));
+        yield* relay.publishThread(THREAD_ID);
+        yield* relay.drain;
+      }
+      assert.equal(attempts, 3);
+      assert.deepStrictEqual(
+        publications
+          .filter((p) => p.authorization === "Bearer credential-1")
+          .map((p) => p.state?.threadTitle),
+        ["Thread", "Second", "Third"],
+      );
+    }),
+  );
+
   it.effect.each(["command", "user_input"] as const)(
     "publishes a second top-level %s wait that replaces the first",
     (kind) =>

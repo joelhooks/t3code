@@ -26,6 +26,7 @@ import { withRelayClientTracing } from "@t3tools/shared/relayTracing";
 import { normalizeRelayIssuer, RELAY_ACTIVITY_PUBLISH_TYP } from "@t3tools/shared/relayJwt";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
+import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
@@ -35,12 +36,14 @@ import * as Latch from "effect/Latch";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
+import * as Redacted from "effect/Redacted";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as HttpApiClient from "effect/http-api/HttpApiClient";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
@@ -452,11 +455,56 @@ export interface AgentAwarenessSource {
   readonly projects: Pick<ProjectService.ProjectService["Service"], "getById" | "snapshot">;
 }
 
-/** @public */
-export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(function* ({
-  threads,
-  projects,
-}: AgentAwarenessSource) {
+const readMirror = Effect.gen(function* () {
+  const raw = (yield* Config.String("T3CODE_AGENT_AWARENESS_MIRROR_URL").pipe(
+    Config.withDefault(""),
+  )).trim();
+  if (!raw) return null;
+  const url = URL.parse(raw);
+  if (
+    !url ||
+    !["https:", "http:"].includes(url.protocol) ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash
+  ) {
+    yield* Effect.logWarning("Ignoring invalid agent activity mirror URL");
+    return null;
+  }
+  const baseUrl = url.href.replace(/\/+$/u, "");
+  const token = yield* Config.Redacted("T3CODE_AGENT_AWARENESS_MIRROR_TOKEN").pipe(
+    Config.withDefault(Redacted.make("")),
+    Config.map((value) => Redacted.value(value).trim()),
+  );
+  const http = yield* HttpClient.HttpClient;
+  return Effect.fn("AgentAwarenessRelay.mirror")(function* (
+    environmentId: EnvironmentId,
+    threadId: ThreadId,
+    state: RelayAgentActivityState | null,
+  ) {
+    const path = `/v1/environments/${encodeURIComponent(environmentId)}/threads/${encodeURIComponent(threadId)}/agent-activity`;
+    const request = HttpClientRequest.post(baseUrl + path).pipe(
+      HttpClientRequest.bodyJsonUnsafe({ environmentId, threadId, state }),
+    );
+    yield* http.execute(token ? HttpClientRequest.bearerToken(request, token) : request).pipe(
+      Effect.flatMap(HttpClientResponse.filterStatusOk),
+      Effect.timeout("5 seconds"),
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.void
+          : Effect.logWarning("agent activity mirror publish failed", { environmentId, threadId }),
+      ),
+    );
+  });
+}).pipe(Effect.orElseSucceed(() => null));
+
+// Each destination owns its queue, confirmation windows and deduplication. A slow mirror
+// cannot hold up Connect, and a rejected or rate-limited Connect link cannot silence the mirror.
+const makePublisher = Effect.fn("AgentAwarenessRelay.makePublisher")(function* (
+  { threads, projects }: AgentAwarenessSource,
+  mirror: Effect.Success<typeof readMirror>,
+) {
   const secrets = yield* ServerSecretStore.ServerSecretStore;
   const serverEnvironment = yield* ServerEnvironment.ServerEnvironmentIdentity;
   const random = yield* SecureRandom.SecureRandom;
@@ -482,14 +530,19 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
   // the hold and retry timers, and nothing else re-sends them; the relay would show a live row
   // as running until its TTL.
   const pendingRemovals = new Set<ThreadId>(
-    yield* secrets.get(AGENT_ACTIVITY_PENDING_REMOVALS_SECRET).pipe(
-      Effect.map((bytes) =>
-        Option.isSome(bytes)
-          ? Option.getOrElse(decodePendingRemovals(new TextDecoder().decode(bytes.value)), () => [])
-          : [],
-      ),
-      Effect.orElseSucceed((): ReadonlyArray<ThreadId> => []),
-    ),
+    mirror
+      ? []
+      : yield* secrets.get(AGENT_ACTIVITY_PENDING_REMOVALS_SECRET).pipe(
+          Effect.map((bytes) =>
+            Option.isSome(bytes)
+              ? Option.getOrElse(
+                  decodePendingRemovals(new TextDecoder().decode(bytes.value)),
+                  () => [],
+                )
+              : [],
+          ),
+          Effect.orElseSucceed((): ReadonlyArray<ThreadId> => []),
+        ),
   );
   const savePendingRemovals = Effect.suspend(() =>
     encodePendingRemovals([...pendingRemovals]),
@@ -503,7 +556,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
   );
   const setPendingRemoval = (threadId: ThreadId, pending: boolean) =>
     Effect.suspend(() => {
-      if (pendingRemovals.has(threadId) === pending) return Effect.void;
+      if (mirror || pendingRemovals.has(threadId) === pending) return Effect.void;
       if (pending) pendingRemovals.add(threadId);
       else pendingRemovals.delete(threadId);
       return savePendingRemovals;
@@ -606,7 +659,9 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     yield* Ref.set(publishedStateByThreadRef, new Map());
   });
 
-  const publishThreadUnsafe = Effect.fn("publishThreadUnsafe")(function* (threadId: ThreadId) {
+  const prepareRelay = Effect.fn("AgentAwarenessRelay.prepareRelay")(function* (
+    threadId: ThreadId,
+  ) {
     const publishAgentActivity = yield* readPublishAgentActivityEnabled;
     if (!publishAgentActivity) {
       yield* cancelPublishRetries;
@@ -640,6 +695,12 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       yield* resetPublishedConnection;
       publishedRelayConfig = relayConfig;
     }
+    return relayConfig;
+  });
+
+  const publishThreadUnsafe = Effect.fn("publishThreadUnsafe")(function* (threadId: ThreadId) {
+    const relayConfig = mirror ? undefined : yield* prepareRelay(threadId);
+    if (!mirror && !relayConfig) return;
     const environmentId = yield* serverEnvironment.getEnvironmentId;
 
     const publishState = Effect.fn("relay.agent_activity.publish")(function* (input: {
@@ -647,6 +708,8 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       readonly state: RelayAgentActivityState | null;
       readonly reason: string;
     }) {
+      if (mirror) return yield* mirror(environmentId, threadId, input.state);
+      if (!relayConfig) return;
       if (cachedRelayClient === undefined) {
         cachedRelayClient = yield* makeRelayClient(relayConfig);
       }
@@ -989,8 +1052,6 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
   const enqueueThreadPublish = (threadId: ThreadId) =>
     cancelPublishRetry(threadId).pipe(Effect.andThen(worker.enqueue(threadId)));
   enqueueTopLevelPublish = enqueueThreadPublish;
-  const publishThread: AgentAwarenessRelay["Service"]["publishThread"] = (threadId) =>
-    enqueueThreadPublish(threadId).pipe(Effect.andThen(worker.drain));
 
   schedulePublishRetry = Effect.fnUntraced(function* (threadId: ThreadId) {
     const attempts = publishRetries.get(threadId)?.attempts ?? 0;
@@ -1026,7 +1087,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     }
   });
 
-  const publishActiveThreadsUnsafe = Effect.gen(function* () {
+  const relayAvailability = Effect.gen(function* () {
     const relayUrl = yield* readSecretString(RELAY_URL_SECRET).pipe(
       Effect.orElseSucceed(() => null),
     );
@@ -1045,6 +1106,14 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     if (!relayConfig) {
       yield* Effect.logDebug("agent activity snapshot skipped; relay link credentials unavailable");
       return "unlinked" as const;
+    }
+    return "ready" as const;
+  });
+
+  const publishActiveThreadsUnsafe = Effect.gen(function* () {
+    if (!mirror) {
+      const availability = yield* relayAvailability;
+      if (availability !== "ready") return availability;
     }
     const environmentId = yield* serverEnvironment.getEnvironmentId;
     const projectSnapshot = yield* projects.snapshot;
@@ -1125,84 +1194,113 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       scope,
     ).pipe(Effect.asVoid);
 
-  const start: AgentAwarenessRelay["Service"]["start"] = Effect.fn("AgentAwarenessRelay.start")(
-    function* () {
-      const [relayConfig, publishEnabled] = yield* Effect.all([
-        readRelayConfig.pipe(Effect.orElseSucceed(() => null)),
-        readPublishAgentActivityEnabled.pipe(Effect.orElseSucceed(() => false)),
-      ]);
-      const startupState = resolveAgentActivityPublishingStartupState({
-        relayConfigured: relayConfig !== null,
-        publishEnabled,
-      });
-      switch (startupState) {
-        case "waiting-for-link":
-          yield* Effect.logInfo(
-            "agent activity publishing standby; waiting for T3 Connect link reconciliation",
-          );
-          break;
-        case "disabled":
-          yield* Effect.logInfo("agent activity publishing disabled by T3 Connect configuration");
-          break;
-        case "enabled":
-          yield* Effect.logInfo("agent activity publishing enabled", {
-            relayUrl: relayConfig?.url,
-          });
-          break;
-      }
-      yield* forkParked(
-        Effect.sleep("1 second").pipe(
-          Effect.andThen(publishActiveThreadsWhenConfigured(startupState !== "enabled")),
-        ),
-      );
-      yield* forkParked(
-        Effect.forever(
-          Effect.sleep(RELAY_AGENT_ACTIVITY_HEARTBEAT_INTERVAL_MS).pipe(
-            Effect.andThen(
-              Effect.suspend(() => {
-                // Marked before any enqueue yields, so a thread that finishes meanwhile stays gone.
-                const threadIds = [...heartbeatDueByWorkingThread.keys()];
-                for (const threadId of threadIds) heartbeatDueByWorkingThread.set(threadId, true);
-                return Effect.forEach(
-                  [...threadIds, ...publishedWaitByThread.keys()],
-                  enqueueThreadPublish,
-                  {
-                    discard: true,
-                  },
-                );
-              }),
-            ),
-            Effect.catchCause((cause) =>
-              Effect.logWarning("agent activity heartbeat sweep failed", {
-                cause: Cause.pretty(cause),
-              }),
-            ),
+  const logRelayStartup = Effect.gen(function* () {
+    const [relayConfig, publishEnabled] = yield* Effect.all([
+      readRelayConfig.pipe(Effect.orElseSucceed(() => null)),
+      readPublishAgentActivityEnabled.pipe(Effect.orElseSucceed(() => false)),
+    ]);
+    const startupState = resolveAgentActivityPublishingStartupState({
+      relayConfigured: relayConfig !== null,
+      publishEnabled,
+    });
+    switch (startupState) {
+      case "waiting-for-link":
+        yield* Effect.logInfo(
+          "agent activity publishing standby; waiting for T3 Connect link reconciliation",
+        );
+        break;
+      case "disabled":
+        yield* Effect.logInfo("agent activity publishing disabled by T3 Connect configuration");
+        break;
+      case "enabled":
+        yield* Effect.logInfo("agent activity publishing enabled", {
+          relayUrl: relayConfig?.url,
+        });
+        break;
+    }
+    return startupState;
+  });
+
+  const start = Effect.fn("AgentAwarenessRelay.startPublisher")(function* () {
+    const startupState = mirror ? "enabled" : yield* logRelayStartup;
+    yield* forkParked(
+      Effect.sleep("1 second").pipe(
+        Effect.andThen(publishActiveThreadsWhenConfigured(startupState !== "enabled")),
+      ),
+    );
+    yield* forkParked(
+      Effect.forever(
+        Effect.sleep(RELAY_AGENT_ACTIVITY_HEARTBEAT_INTERVAL_MS).pipe(
+          Effect.andThen(
+            Effect.suspend(() => {
+              // Marked before any enqueue yields, so a thread that finishes meanwhile stays gone.
+              const threadIds = [...heartbeatDueByWorkingThread.keys()];
+              for (const threadId of threadIds) heartbeatDueByWorkingThread.set(threadId, true);
+              return Effect.forEach(
+                [...threadIds, ...publishedWaitByThread.keys()],
+                enqueueThreadPublish,
+                {
+                  discard: true,
+                },
+              );
+            }),
+          ),
+          Effect.catchCause((cause) =>
+            Effect.logWarning("agent activity heartbeat sweep failed", {
+              cause: Cause.pretty(cause),
+            }),
           ),
         ),
-      );
-      const isForegroundItem = makeForegroundWorkTracker();
-      yield* forkParked(
-        Stream.runForEach(threads.streamDomainEvents, (event) => {
-          const threadId = eventThreadId(event);
-          if (!shouldPublishAgentAwarenessEvent(event, isForegroundItem(event))) {
-            return Effect.void;
-          }
-          return Effect.logDebug("agent activity publishing queued thread publish", {
-            eventType: event.type,
-            threadId,
-          }).pipe(Effect.andThen(enqueueThreadPublish(threadId)));
-        }),
-      );
-    },
-  );
+      ),
+    );
+  });
 
-  return AgentAwarenessRelay.of({
-    publishThread,
+  return {
+    enqueueThreadPublish,
+    drainWorker: worker.drain,
     drain: catchUpIdle.await.pipe(Effect.andThen(worker.drain)),
     requestCatchUp: Effect.fn("AgentAwarenessRelay.requestCatchUp")(function () {
       return Queue.offer(catchUpRequests, undefined).pipe(Effect.asVoid);
     }),
     start,
+  };
+});
+
+/** @public */
+export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(function* (
+  source: AgentAwarenessSource,
+) {
+  const relay = yield* makePublisher(source, null);
+  const mirror = yield* readMirror;
+  const secondary = mirror ? yield* makePublisher(source, mirror) : null;
+  const enqueue = (threadId: ThreadId) =>
+    relay
+      .enqueueThreadPublish(threadId)
+      .pipe(Effect.andThen(secondary?.enqueueThreadPublish(threadId) ?? Effect.void));
+  const start = Effect.fn("AgentAwarenessRelay.start")(function* () {
+    yield* relay.start();
+    if (secondary) yield* secondary.start();
+    const isForegroundItem = makeForegroundWorkTracker();
+    yield* forkParked(
+      Stream.runForEach(source.threads.streamDomainEvents, (event) => {
+        const threadId = eventThreadId(event);
+        if (!shouldPublishAgentAwarenessEvent(event, isForegroundItem(event))) {
+          return Effect.void;
+        }
+        return Effect.logDebug("agent activity publishing queued thread publish", {
+          eventType: event.type,
+          threadId,
+        }).pipe(Effect.andThen(enqueue(threadId)));
+      }),
+    );
+  });
+  return AgentAwarenessRelay.of({
+    start,
+    publishThread: Effect.fn("AgentAwarenessRelay.publishThread")((threadId: ThreadId) =>
+      enqueue(threadId).pipe(Effect.andThen(relay.drainWorker)),
+    ),
+    drain: relay.drain.pipe(Effect.andThen(secondary?.drain ?? Effect.void)),
+    requestCatchUp: relay.requestCatchUp,
   });
 });
 

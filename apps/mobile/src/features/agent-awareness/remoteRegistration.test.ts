@@ -41,9 +41,13 @@ import {
   refreshAgentAwarenessRegistration,
   registerLiveActivityPushToken,
   setAgentAwarenessRelayTokenProvider,
+  startCustomAgentAwarenessRegistration,
+  unregisterAgentAwarenessDeviceForCurrentUser,
+  armAgentAwarenessLiveActivityForLocalWork,
   type AgentAwarenessRegistrationError,
   type AgentAwarenessRegistrationServices,
 } from "./remoteRegistration";
+import { supportsAgentAwarenessPush } from "./capabilities";
 import * as Notifications from "expo-notifications";
 import { Platform } from "react-native";
 
@@ -268,10 +272,13 @@ const layerPersistenceTest = Layer.merge(
   ),
 );
 
-const layerRelayTest = ManagedRelayLayer.layer("https://relay.example.test").pipe(
-  Layer.provide(Layer.mergeAll(FetchHttpClient.layer, Dpop.layer)),
-  Layer.merge(layerPersistenceTest),
-);
+const relayTestLayer = (url: string) =>
+  ManagedRelayLayer.layer(url).pipe(
+    Layer.provideMerge(Layer.mergeAll(FetchHttpClient.layer, Dpop.layer)),
+    Layer.merge(layerPersistenceTest),
+  );
+
+const layerRelayTest = relayTestLayer("https://relay.example.test");
 
 // A relay that issues a DPoP token and accepts every registration.
 const stubRelayFetch = () => {
@@ -355,6 +362,97 @@ describe("makeRelayDeviceRegistrationRequest", () => {
     publishWidgetMock.mockClear();
     widgetMocks.dismissEnded.mockReset();
     environmentConfigsMock.configs.clear();
+  });
+
+  it("requires explicit push opt-in on iOS personal team builds", () => {
+    expect(supportsAgentAwarenessPush()).toBe(true);
+    for (const allowPersonalTeamPush of [undefined, false, "true", true]) {
+      Constants.expoConfig!.extra = {
+        iosPersonalTeamBuild: true,
+        agentAwareness: { allowPersonalTeamPush },
+      };
+      expect(supportsAgentAwarenessPush()).toBe(allowPersonalTeamPush === true);
+    }
+  });
+
+  it.effect.each([true, false])(
+    "uses the custom endpoint for all four operations without Clerk (bearer=%s)",
+    (bearer) => {
+      Constants.expoConfig!.extra = {
+        agentAwareness: {
+          url: " https://push.example.test/custom/ ",
+          token: bearer ? " test-token " : " ",
+        },
+        ...(bearer ? { relay: { url: "https://relay.t3.codes" } } : {}),
+      };
+      const requests: Request[] = [];
+      vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+        const request = new Request(input, init);
+        requests.push(request);
+        return Promise.resolve(
+          Response.json(request.method === "GET" ? { aggregate: null } : { ok: true }),
+        );
+      });
+      const clerk = vi.fn(async () => null);
+      startCustomAgentAwarenessRegistration();
+      if (bearer) setAgentAwarenessRelayTokenProvider(clerk, "user-a");
+      return Effect.gen(function* () {
+        yield* runBackgroundOperations();
+        expect(agentAwarenessNotificationsReady()).toBe(true);
+        expect(publishWidgetMock).toHaveBeenLastCalledWith({ kind: "snapshot", aggregate: null });
+        setAgentAwarenessRelayTokenProvider(null);
+        expect(appStateMock.listeners).toHaveLength(1);
+        const activity = {
+          getId: () => "activity-1",
+          getPushToken: async () => "activity-token",
+          addPushTokenListener: vi.fn(),
+        };
+        expect(yield* registerLiveActivityPushToken({ activity: activity as never })).toBe(true);
+        yield* unregisterAgentAwarenessDeviceForCurrentUser(bearer ? clerk : undefined);
+        expect(agentAwarenessNotificationsReady()).toBe(false);
+        expect(registrationRecordStore.current).toBeNull();
+        expect(clerk).not.toHaveBeenCalled();
+        expect(requests.map((request) => [request.method, request.url])).toEqual([
+          ["POST", "https://push.example.test/custom/v1/mobile/devices"],
+          ["GET", "https://push.example.test/custom/v1/mobile/agent-activity"],
+          ["POST", "https://push.example.test/custom/v1/mobile/live-activities"],
+          ["DELETE", "https://push.example.test/custom/v1/mobile/devices/device-1"],
+        ]);
+        for (const request of requests) {
+          expect(request.headers.get("authorization")).toBe(bearer ? "Bearer test-token" : null);
+          expect(request.headers.has("dpop")).toBe(false);
+        }
+        expect(yield* Effect.promise(() => requests[0]!.json())).toMatchObject({
+          deviceId: "device-1",
+          pushToken: "apns-token",
+        });
+        expect(yield* Effect.promise(() => requests[2]!.json())).toEqual({
+          deviceId: "device-1",
+          activityPushToken: "activity-token",
+        });
+      }).pipe(Effect.provide(layerRelayTest));
+    },
+  );
+
+  it("arms direct work when Connect publishing is disabled", async () => {
+    Constants.expoConfig!.extra = { agentAwareness: { url: "https://push.example.test" } };
+    const environmentId = "direct" as EnvironmentId;
+    environmentConfigsMock.configs.set(environmentId, {
+      environment: { capabilities: { agentActivityPublishing: false } },
+    });
+    vi.mocked(loadPreferences).mockResolvedValue({ liveActivitiesEnabled: true });
+    const started = Promise.withResolvers<void>();
+    widgetMocks.start.mockImplementationOnce(() => {
+      started.resolve();
+      return {};
+    });
+    armAgentAwarenessLiveActivityForLocalWork({
+      environmentId,
+      projectTitle: "Project",
+      threadTitle: "Thread",
+    });
+    await started.promise;
+    expect(widgetMocks.start).toHaveBeenCalledOnce();
   });
 
   it.effect("registers a Live Activity push token that rotates after registration", () => {
@@ -485,7 +583,7 @@ describe("makeRelayDeviceRegistrationRequest", () => {
     const fetchMock = stubRelayFetch();
     Constants.expoConfig!.extra = {
       relay: {
-        url: "https://relay.example.test/",
+        url: "https://relay.t3.codes/",
       },
     };
 
@@ -505,7 +603,7 @@ describe("makeRelayDeviceRegistrationRequest", () => {
       const method = request instanceof Request ? request.method : init?.method;
       const headers = request instanceof Request ? request.headers : new Headers(init?.headers);
       const dpop = headers.get("dpop");
-      expect(url).toBe("https://relay.example.test/v1/mobile/devices");
+      expect(url).toBe("https://relay.t3.codes/v1/mobile/devices");
       expect(method).toBe("POST");
       expect(headers.get("authorization")).toBe("DPoP relay-dpop-token");
       expect(dpop).toEqual(expect.any(String));
@@ -516,13 +614,13 @@ describe("makeRelayDeviceRegistrationRequest", () => {
         verifyDpopProof({
           proof: dpop,
           method: "POST",
-          url: "https://relay.example.test/v1/mobile/devices",
+          url: "https://relay.t3.codes/v1/mobile/devices",
           expectedAccessToken: "relay-dpop-token",
           nowEpochSeconds: proofIat(dpop),
         }),
       ).toMatchObject({ ok: true });
       expect(getAgentAwarenessRegistrationStatus()).toBe("registered");
-    }).pipe(Effect.provide(layerRelayTest));
+    }).pipe(Effect.provide(relayTestLayer("https://relay.t3.codes")));
   });
 
   it.effect("keeps a registered status when a later refresh fails", () => {
@@ -798,7 +896,7 @@ describe("makeRelayDeviceRegistrationRequest", () => {
           getAgentActivitySnapshot,
           resetTokenCache: Effect.void,
         }),
-      ).pipe(Layer.merge(layerPersistenceTest));
+      ).pipe(Layer.merge(layerPersistenceTest), Layer.merge(FetchHttpClient.layer));
     }
 
     it.effect("registers an existing Live Activity before waiting on the widget read", () => {

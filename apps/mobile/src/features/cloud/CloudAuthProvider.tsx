@@ -3,12 +3,15 @@ import { resourceCache } from "@clerk/expo/resource-cache";
 import { tokenCache } from "@clerk/expo/token-cache";
 import type { ReactNode } from "react";
 
+import { startCustomAgentAwarenessRegistration } from "../agent-awareness/remoteRegistration";
 import { cloudAccountService, deactivateCloudRelayAccount } from "./cloudAccountService";
 import { resolveCloudPublicConfig } from "./publicConfig";
 
 const cloudConfig = resolveCloudPublicConfig();
 // Build-time constant: null when this build has no cloud config.
 const publishableKey = cloudConfig.relay.url ? cloudConfig.clerk.publishableKey : null;
+
+startCustomAgentAwarenessRegistration();
 
 if (publishableKey) {
   // The same native singleton ClerkProvider renders with, so the service

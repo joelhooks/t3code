@@ -56,7 +56,11 @@ import {
   updateLinkedEnvironmentLiveActivityPreference,
 } from "../cloud/linkEnvironment";
 import { refreshManagedRelayEnvironments } from "../cloud/managedRelayState";
-import { hasCloudPublicConfig, resolveRelayClerkTokenOptions } from "../cloud/publicConfig";
+import {
+  hasCloudPublicConfig,
+  resolveCloudPublicConfig,
+  resolveRelayClerkTokenOptions,
+} from "../cloud/publicConfig";
 import { makePermissionStatusAtom } from "../../lib/permissionStatusAtom";
 import { runtime } from "../../lib/runtime";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
@@ -192,6 +196,9 @@ function useNotificationsReady(): boolean {
 
 export function SettingsNotificationsRouteScreen() {
   const gt = useGT();
+  if (resolveCloudPublicConfig().agentAwareness.url) {
+    return <ConfiguredSettingsNotificationsRouteScreen />;
+  }
   if (!hasCloudPublicConfig()) {
     return (
       <SettingsScreen title={gt`Notifications`}>
@@ -207,10 +214,19 @@ export function SettingsNotificationsRouteScreen() {
     );
   }
 
-  return <ConfiguredSettingsNotificationsRouteScreen />;
+  return <ConnectNotificationsSettings />;
 }
 
-function ConfiguredSettingsNotificationsRouteScreen() {
+function ConnectNotificationsSettings() {
+  const auth = useAuth({ treatPendingAsSignedOut: false });
+  return <ConfiguredSettingsNotificationsRouteScreen auth={auth} />;
+}
+
+function ConfiguredSettingsNotificationsRouteScreen({
+  auth,
+}: {
+  readonly auth?: ReturnType<typeof useAuth>;
+}) {
   const gt = useGT();
   const m = useMessages();
   const preferencesResult = useAtomValue(mobilePreferencesAtom);
@@ -221,7 +237,9 @@ function ConfiguredSettingsNotificationsRouteScreen() {
       ? gt`Install a newer app build to enable notifications`
       : agentAwarenessPlatform.subtitle;
   const insets = useSafeAreaInsets();
-  const { getToken, isLoaded, isSignedIn } = useAuth({ treatPendingAsSignedOut: false });
+  const isLoaded = auth ? auth.isLoaded : true;
+  const isSignedIn = auth ? auth.isSignedIn : true;
+  const product = auth ? "T3 Connect" : "T3 Code";
   const { savedConnectionsById } = useSavedRemoteConnections();
   const notificationStatus = useAtomValue(notificationStatusAtom);
   const setNotificationStatus = useAtomSet(notificationStatusAtom);
@@ -287,7 +305,7 @@ function ConfiguredSettingsNotificationsRouteScreen() {
       if (!agentAwarenessNotificationsReady()) {
         Dialog.alert(
           gt`Couldn't finish enabling notifications`,
-          gt`Notification access was granted, but this device could not be registered with ${{ product: "T3 Connect" }}. Notifications will start once registration succeeds.`,
+          gt`Notification access was granted, but this device could not be registered with ${{ product }}. Notifications will start once registration succeeds.`,
         );
       }
       return;
@@ -325,7 +343,7 @@ function ConfiguredSettingsNotificationsRouteScreen() {
       if (Exit.isFailure(registered) && !Cause.hasInterruptsOnly(registered.cause)) {
         Dialog.alert(
           gt`Couldn't update notifications`,
-          gt`Your choice is saved, but this device could not reach ${{ product: "T3 Connect" }}. It will apply the next time you open the app.`,
+          gt`Your choice is saved, but this device could not reach ${{ product }}. It will apply the next time you open the app.`,
         );
       }
     }
@@ -382,7 +400,9 @@ function ConfiguredSettingsNotificationsRouteScreen() {
       }
       setNotificationStatus("enabled");
     }
-    const tokenResult = await settlePromise(() => getToken(resolveRelayClerkTokenOptions()));
+    const tokenResult = await settlePromise(() =>
+      auth ? auth.getToken(resolveRelayClerkTokenOptions()) : Promise.resolve(null),
+    );
     if (tokenResult._tag === "Failure") {
       setLiveActivityStatus("disabled");
       const error = squashAtomCommandFailure(tokenResult);
@@ -396,7 +416,7 @@ function ConfiguredSettingsNotificationsRouteScreen() {
       );
       return;
     }
-    if (!tokenResult.value) {
+    if (auth && !tokenResult.value) {
       promptSignIn();
       setLiveActivityStatus("signed-out");
       return;
@@ -436,7 +456,7 @@ function ConfiguredSettingsNotificationsRouteScreen() {
       return;
     }
 
-    refreshManagedRelayEnvironments();
+    if (auth) refreshManagedRelayEnvironments();
     setLiveActivityStatus("enabled");
     // Environment linking can precede device registration; only registered devices can receive Live Activities.
     if (updateResult.value) {
@@ -454,7 +474,7 @@ function ConfiguredSettingsNotificationsRouteScreen() {
     } else {
       Dialog.alert(
         gt`Couldn't finish enabling activity updates`,
-        gt`This device could not be registered with ${{ product: "T3 Connect" }}, so activity updates won't appear yet. They'll start once registration succeeds.`,
+        gt`This device could not be registered with ${{ product }}, so activity updates won't appear yet. They'll start once registration succeeds.`,
       );
     }
   };
@@ -481,8 +501,8 @@ function ConfiguredSettingsNotificationsRouteScreen() {
 
   async function disableLiveActivities() {
     let token: string | null = null;
-    if (isSignedIn) {
-      const tokenResult = await settlePromise(() => getToken(resolveRelayClerkTokenOptions()));
+    if (auth && isSignedIn) {
+      const tokenResult = await settlePromise(() => auth.getToken(resolveRelayClerkTokenOptions()));
       if (tokenResult._tag === "Failure") {
         setLiveActivityStatus("enabled");
         reportAtomCommandResult(tokenResult, {
@@ -526,7 +546,7 @@ function ConfiguredSettingsNotificationsRouteScreen() {
       );
       return;
     }
-    refreshManagedRelayEnvironments();
+    if (auth) refreshManagedRelayEnvironments();
     setLiveActivityStatus("disabled");
     if (updateResult.value) {
       Dialog.alert(
@@ -538,7 +558,7 @@ function ConfiguredSettingsNotificationsRouteScreen() {
 
   function reportPartialEnvironmentUpdate(error: unknown): boolean {
     if (!isLiveActivityEnvironmentUpdateError(error)) return false;
-    refreshManagedRelayEnvironments();
+    if (auth) refreshManagedRelayEnvironments();
     Dialog.alert(
       gt`Some environments were updated`,
       gt`The device setting was not saved. The new setting was applied to: ${{ environments: error.updatedEnvironments.join(", ") }}.`,
