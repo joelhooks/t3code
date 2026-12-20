@@ -160,7 +160,7 @@ export class VoiceInputSession {
         if (!transcriber) return null;
         cleanup = dependencies.prepareCleanup?.(target?.environmentId);
         segments = [];
-        const style = cleanup?.style ?? "clean";
+        const style = cleanup?.local ? "off" : (cleanup?.style ?? "clean");
         return {
           prepare: async (options) => {
             const prepared = await transcriber.prepare({
@@ -208,7 +208,10 @@ export class VoiceInputSession {
       postProcess: (text, options) => {
         // The composer always collects timings, even when the speaker never drew a mark.
         const narration = this.target?.hasMarkup?.() === false ? [] : segments;
-        const request = cleanup?.postProcess(text, options.signal, narration);
+        const request = cleanup?.local
+          ? cleanup.local(text, options.locale, narration, options.trace)
+          : cleanup?.postProcess(text, options.signal, narration);
+        if (request && !cleanup?.local) options.trace?.cleanup("server-cli");
         if (!request) return null;
         return request.then((result) => {
           if (!options.signal.aborted && narration.length > 0) segments = result.segments;

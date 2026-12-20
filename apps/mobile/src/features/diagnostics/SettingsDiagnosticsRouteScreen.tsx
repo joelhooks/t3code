@@ -32,6 +32,11 @@ import {
   type StartupCrashRecord,
 } from "./crash-log-model";
 import { feedScrollTrace } from "./feedScrollTrace";
+import {
+  dictationTrace,
+  summarizeDictationTrace,
+  formatDictationTraceReport,
+} from "@t3tools/client-runtime/voice-input";
 
 // expo-updates retains only seven days of logs.
 const LOG_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
@@ -109,6 +114,7 @@ export function SettingsDiagnosticsRouteScreen() {
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
       >
         {feedScrollTrace ? <ScrollDiagnostics trace={feedScrollTrace} /> : null}
+        <DictationDiagnostics />
         {crashReportingAvailable ? <CrashReportsSetting /> : null}
         {connectionTracesAvailable ? <ConnectionTracesSetting /> : null}
 
@@ -198,6 +204,72 @@ function ScrollDiagnostics({ trace }: { trace: NonNullable<typeof feedScrollTrac
           trace.clear();
           setCopied(false);
         }}
+      />
+    </SettingsSection>
+  );
+}
+
+function DictationDiagnostics() {
+  const gt = useGT();
+  const runs = useSyncExternalStore(dictationTrace.subscribe, dictationTrace.getSnapshot);
+  const summary = summarizeDictationTrace(runs);
+  const [copiedId, setCopiedId] = useState<number>();
+  const lastId = runs.at(-1)?.id;
+  const copied = lastId !== undefined && copiedId === lastId;
+  const copy = async () => {
+    if (
+      await tryCopyTextWithHaptic(formatDictationTraceReport(runs, appIdentity()), {
+        target: "dictation report",
+      })
+    ) {
+      setCopiedId(lastId);
+    }
+  };
+  const ms = (value: number | null) => (value === null ? "–" : `${value} ms`);
+  return (
+    <SettingsSection
+      title={gt`Dictation timing`}
+      footer={gt`The last 100 runs stay in memory until you close the app. Reports exclude audio and transcript text.`}
+    >
+      <View className="gap-1 px-4 py-3">
+        <Text textRole="body">{gt`Runs: ${{ count: summary.count }}`}</Text>
+        {summary.count > 0 ? (
+          <>
+            <Text textRole="footnote">{gt`After stop · p50 ${{ median: ms(summary.totalPostStopMs.p50) }} · p95 ${{ tail: ms(summary.totalPostStopMs.p95) }}`}</Text>
+            <Text textRole="footnote">{gt`Cleanup · p50 ${{ median: ms(summary.cleanupMs.p50) }}`}</Text>
+            <Text textRole="footnote" className="text-foreground-muted">
+              {Object.entries(summary.byCleanupPath)
+                .map(([path, count]) => `${path} × ${count}`)
+                .join(" · ")}
+            </Text>
+          </>
+        ) : null}
+      </View>
+      {runs
+        .slice(-5)
+        .reverse()
+        .map((run) => (
+          <View key={run.id} className="gap-1 border-t border-border-subtle px-4 py-2">
+            <Text textRole="footnote">
+              {new Date(run.startedAt).toLocaleTimeString()} · {run.engine} ·{" "}
+              {ms(run.totalPostStopMs)}
+            </Text>
+            <Text textRole="footnote" className="text-foreground-muted">
+              {run.cleanupPath} · {run.outcome}
+            </Text>
+          </View>
+        ))}
+      <SettingsActionRow
+        icon={copied ? "checkmark" : "doc.on.doc"}
+        label={copied ? gt`Copied` : gt`Copy dictation report`}
+        disabled={!runs.length}
+        onPress={() => void copy()}
+      />
+      <SettingsActionRow
+        icon="trash"
+        label={gt`Clear`}
+        disabled={!runs.length}
+        onPress={dictationTrace.clear}
       />
     </SettingsSection>
   );

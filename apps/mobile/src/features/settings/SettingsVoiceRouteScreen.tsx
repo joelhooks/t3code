@@ -7,7 +7,9 @@ import { useAtomSet, useAtomValue } from "@effect/atom-react";
 import { AsyncResult } from "effect/reactivity";
 import { getRecordingPermissionsAsync, requestRecordingPermissionsAsync } from "expo-audio";
 import { useNavigation } from "@react-navigation/native";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { jexCleanup } from "../../native/jexCleanup";
+import type { JexStatus } from "../../native/jexCleanupBridge";
 import { Linking, Platform, useWindowDimensions, View } from "react-native";
 import Reanimated, { ReduceMotion, useAnimatedStyle, withTiming } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -235,6 +237,87 @@ function useGrantEnvironment() {
   return { grant, environments, isReady, grantEnvironment };
 }
 
+function JexModelRow({ autoPrepare }: { autoPrepare: boolean }) {
+  const gt = useGT();
+  const [status, setStatus] = useState<JexStatus>();
+  const [changing, setChanging] = useState(false);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Opening Voice can start a native download outside React.
+  useEffect(() => {
+    let active = true;
+    async function refresh() {
+      try {
+        if (autoPrepare) await jexCleanup.prepare();
+        const next = await jexCleanup.getStatus();
+        if (active) setStatus(next);
+      } catch {
+        if (active) setStatus({ state: "error" });
+      }
+    }
+    void refresh();
+    return () => {
+      active = false;
+    };
+  }, [autoPrepare]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Follow the native installation only while it is active.
+  useEffect(() => {
+    if (status?.state !== "downloading" && status?.state !== "compiling") return;
+    let active = true;
+    const timer = setTimeout(() => {
+      void jexCleanup.getStatus().then(
+        (next) => {
+          if (active) setStatus(next);
+        },
+        () => {
+          if (active) setStatus({ state: "error" });
+        },
+      );
+    }, 500);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [status]);
+
+  const installed = status?.installed || status?.state === "ready";
+  const busy =
+    changing || !status || status.state === "downloading" || status.state === "compiling";
+  const change = async () => {
+    setChanging(true);
+    try {
+      if (installed) await jexCleanup.clearModel();
+      else await jexCleanup.download();
+      setStatus(await jexCleanup.getStatus());
+    } catch {
+      setStatus({ state: "error", installed: !!installed });
+    }
+    setChanging(false);
+  };
+  const description = !status
+    ? gt`Checking…`
+    : status.state === "ready"
+      ? gt`Ready`
+      : status.state === "downloading"
+        ? gt`Downloading…`
+        : status.state === "compiling"
+          ? gt`Preparing…`
+          : status.state === "error"
+            ? gt`Error`
+            : installed
+              ? gt`Downloaded`
+              : gt`Not downloaded`;
+  return (
+    <SettingsActionRow
+      label={gt`On-device cleanup model (${{ model: "Jex v3" }})`}
+      description={description}
+      loading={busy}
+      {...(!busy && { detail: installed ? gt`Clear` : gt`Download` })}
+      onPress={() => void change()}
+    />
+  );
+}
+
 export function SettingsVoiceRouteScreen() {
   const gt = useGT();
   const m = useMessages();
@@ -317,9 +400,12 @@ export function SettingsVoiceRouteScreen() {
             selected={style}
             onSelect={(speechCleanupStyle) => void savePreferences({ speechCleanupStyle })}
           />
+          {jexCleanup.available && prefs ? (
+            <JexModelRow autoPrepare={prefs.dictationEnabled !== false && style !== "off"} />
+          ) : null}
           <SettingsSwitchRow
             label={gt`Clean up transcripts`}
-            subtitle={gt`Send only dictated text to the cleanup model on the draft’s environment.`}
+            subtitle={gt`Send only dictated text to a slower cleanup model on the draft’s host.`}
             value={style !== "off" && Boolean(prefs?.speechCleanupGrant)}
             disabled={!prefs || preferences.waiting || style === "off"}
             onValueChange={(enabled) =>

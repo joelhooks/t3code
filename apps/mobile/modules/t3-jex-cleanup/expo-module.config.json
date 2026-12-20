@@ -1,0 +1,7 @@
+{
+  "platforms": ["apple"],
+  "apple": {
+    "modules": ["T3JexCleanupModule"],
+    "podspecPath": "ios/T3JexCleanup.podspec"
+  }
+}

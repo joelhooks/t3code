@@ -104,11 +104,12 @@ const appleTranscriber: VoiceTranscriber = {
         await model;
         return null;
       },
-      transcribe: async (path, { signal: transcribeSignal }) => {
+      transcribe: async (path, { signal: transcribeSignal, onRawTranscript }) => {
         const resolved = await model;
         try {
           const text = await voice.transcribeWithAppleSpeech(path, resolved);
           throwIfVoiceTranscriptionAborted(transcribeSignal);
+          onRawTranscript?.(text);
           return cleanSpeechTranscript(text, cleanupStyle, resolved);
         } catch (cause) {
           throwIfVoiceTranscriptionAborted(transcribeSignal);
@@ -306,6 +307,14 @@ class GlobalVoiceSession {
     let cleanup: ReturnType<typeof prepareMobileSpeechCleanup> | undefined;
     this.controller = new VoiceInputController({
       recorder: this.recorder,
+      getDictationContext: () =>
+        this.target?.recordingHandler
+          ? null
+          : {
+              surface: "nitro",
+              engine: appAtomRegistry.get(voiceRouteAtom) ? "server-speech" : "apple-speech",
+              cleanupStyle: readPreferences().speechCleanupStyle ?? "clean",
+            },
       canStart: () => canStartVoice(this.snapshot.rawAudio),
       getRecordingHandler: () => this.target?.recordingHandler ?? null,
       getTranscriber: () => {
@@ -327,8 +336,12 @@ class GlobalVoiceSession {
         const cleanupStyle = cleanup.style;
         return { prepare: (options) => transcriber.prepare({ ...options, cleanupStyle }) };
       },
-      postProcess: (text, { signal }) =>
-        cleanup?.postProcess(text, signal)?.then((result) => result.text) ?? null,
+      postProcess: (text, { signal, trace }) => {
+        const request = cleanup?.postProcess(text, signal);
+        if (!request) return null;
+        trace?.cleanup("server-cli");
+        return request.then((result) => result.text);
+      },
       requestPermission: async () => {
         const voice = getNativeVoice();
         const current = voice.microphonePermission();

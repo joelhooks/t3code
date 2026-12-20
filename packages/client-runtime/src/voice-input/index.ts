@@ -1,4 +1,17 @@
-export { prepareMobileSpeechCleanup } from "./mobileCleanup.ts";
+export {
+  dictationTrace,
+  summarizeDictationTrace,
+  formatDictationTraceReport,
+  type DictationRun,
+  type DictationContext,
+  type CleanupModelState,
+  type CleanupPath,
+} from "./dictationTrace.ts";
+export {
+  prepareMobileSpeechCleanup,
+  type JexCleanup,
+  type JexCleanupResult,
+} from "./mobileCleanup.ts";
 export {
   VoiceInputController,
   resolveVoiceInputState,

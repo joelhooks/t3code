@@ -215,7 +215,7 @@ export function createAppleSpeechVoiceInputPlatform(input: {
     const locale = prepared.value;
     return {
       locale,
-      transcribe: async (uri, { signal: transcriptionSignal }) => {
+      transcribe: async (uri, { signal: transcriptionSignal, onRawTranscript }) => {
         const response = await fetch(uri, { signal: transcriptionSignal });
         const pcm = new Uint8Array(await response.arrayBuffer());
         throwIfVoiceTranscriptionAborted(transcriptionSignal);
@@ -230,6 +230,7 @@ export function createAppleSpeechVoiceInputPlatform(input: {
         );
         throwIfVoiceTranscriptionAborted(transcriptionSignal);
         if (!result.ok) throw new Error("Apple Speech could not transcribe.");
+        onRawTranscript?.(result.value);
         return cleanSpeechTranscript(
           result.value,
           speechCleanupStyle(options),

@@ -99,6 +99,7 @@ async function prepareVoiceTranscription(
         options.signal,
         onSegments,
         cleanupStyle,
+        options.onRawTranscript,
       ),
   };
 }
@@ -154,12 +155,15 @@ async function transcribeVoiceRecording(
   signal: AbortSignal,
   onSegments: VoiceTranscriptionOptions["onSegments"],
   style: SpeechCleanupStyle,
+  onRawTranscript: VoiceTranscriptionOptions["onRawTranscript"],
 ): Promise<string> {
   try {
     throwIfVoiceTranscriptionAborted(signal);
     if (onSegments && native.transcribeAppleSpeechSegments) {
       const raw = await native.transcribeAppleSpeechSegments(uri, locale);
       throwIfVoiceTranscriptionAborted(signal);
+      const transcript = raw.map(({ text }) => text).join(" ");
+      if (style !== "off") onRawTranscript?.(transcript);
       const segments =
         style === "off"
           ? raw
@@ -176,10 +180,11 @@ async function transcribeVoiceRecording(
         )
       )
         onSegments(segments);
-      return cleanSpeechTranscript(raw.map(({ text }) => text).join(" "), style, locale);
+      return cleanSpeechTranscript(transcript, style, locale);
     }
     const text = await native.transcribeWithAppleSpeech(uri, locale);
     throwIfVoiceTranscriptionAborted(signal);
+    if (style !== "off") onRawTranscript?.(text);
     return cleanSpeechTranscript(text, style, locale);
   } catch (error) {
     throwIfVoiceTranscriptionAborted(signal);

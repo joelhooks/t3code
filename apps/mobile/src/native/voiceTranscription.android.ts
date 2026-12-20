@@ -53,11 +53,14 @@ export async function getLocalVoiceTranscriber(): Promise<VoiceTranscriber | nul
   if (!native || !(await native.checkAvailability())) return null;
   const module = native;
   return {
-    prepare: async ({ signal, cleanupStyle = "clean" }) => {
+    prepare: async ({ signal, cleanupStyle = "clean", onRawTranscript }) => {
       const prepared = await runOperation(module, signal, "preparation-failed", (id) =>
         module.prepare(id),
       );
-      const clean = (text: string) => cleanSpeechTranscript(text, cleanupStyle, prepared.locale);
+      const clean = (text: string) => {
+        onRawTranscript?.(text);
+        return cleanSpeechTranscript(text, cleanupStyle, prepared.locale);
+      };
       const startLive = module.startLive?.bind(module);
       return {
         locale: prepared.locale,
