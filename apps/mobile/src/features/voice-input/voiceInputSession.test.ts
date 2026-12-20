@@ -1,5 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import type { VoiceTranscriber } from "@t3tools/client-runtime/voice-input";
+import {
+  dictationTrace,
+  prepareMobileSpeechCleanup,
+  type JexCleanup,
+  type VoiceTranscriber,
+} from "@t3tools/client-runtime/voice-input";
+import { PrimaryConnectionTarget } from "@t3tools/client-runtime/connection";
+import { EnvironmentId } from "@t3tools/contracts";
 import { resetVoiceInputGlobalsForTests } from "../../../../../packages/client-runtime/src/voice-input/controller";
 import {
   acquireAudioSession,
@@ -30,7 +37,12 @@ function createSession(
   overrides?: Partial<
     Pick<
       VoiceInputSessionDependencies,
-      "prepareCleanup" | "canStart" | "configureRecording" | "releaseRecording" | "sampleRecording"
+      | "getDictationContext"
+      | "prepareCleanup"
+      | "canStart"
+      | "configureRecording"
+      | "releaseRecording"
+      | "sampleRecording"
     >
   >,
 ) {
@@ -65,6 +77,124 @@ function createSession(
 
 describe("global voice input", () => {
   beforeEach(() => resetVoiceInputGlobalsForTests());
+
+  it("keeps timed narration aligned when the native bridge misses the 350 ms deadline", async () => {
+    vi.useFakeTimers();
+    try {
+      const pending = Promise.withResolvers<Awaited<ReturnType<JexCleanup["clean"]>>>();
+      const cleanup = prepareMobileSpeechCleanup(
+        () => ({ speechCleanupStyle: "casual" }),
+        () => null,
+        vi.fn(),
+        { jex: { prepare: async () => {}, clean: () => pending.promise }, asr: "apple-speech" },
+      );
+      const trace = dictationTrace.begin({
+        surface: "ios",
+        engine: "apple-speech",
+        cleanupStyle: "casual",
+      });
+      trace.stop();
+      trace.recognized("Um check this. Move it.");
+      const result = cleanup.local!(
+        "Um check this. Move it.",
+        "en-GB",
+        [
+          { startMs: 0, endMs: 200, text: "Um check this." },
+          { startMs: 300, endMs: 600, text: "Move it." },
+        ],
+        trace,
+      );
+      await vi.advanceTimersByTimeAsync(350);
+      expect((await result).segments).toEqual([
+        { startMs: 0, endMs: 200, text: "check this" },
+        { startMs: 300, endMs: 600, text: "move it" },
+      ]);
+      pending.resolve({ path: "jex-cleanup-v3", durationMs: 351, text: "late result" });
+      trace.finish("committed");
+      expect(dictationTrace.getSnapshot().at(-1)).toMatchObject({
+        cleanupPath: "fallback-budget",
+        cleanupMs: 350,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    "jex-cleanup-v3",
+    "fallback-not-ready",
+    "fallback-budget",
+    "fallback-error",
+    "server-cli",
+  ] as const)("commits the right transcript and records only measurements for %s", async (path) => {
+    dictationTrace.clear();
+    const server = path === "server-cli";
+    const target = new PrimaryConnectionTarget({
+      environmentId: EnvironmentId.make("test"),
+      label: "Test",
+      httpBaseUrl: "https://example.test",
+      wsBaseUrl: "wss://example.test",
+    });
+    const connection = {
+      target,
+      environmentId: target.environmentId,
+      label: target.label,
+      httpBaseUrl: target.httpBaseUrl,
+      socketUrl: target.wsBaseUrl,
+      httpAuthorization: null,
+    };
+    const run = vi.fn(async () => ({ text: "Host result." }));
+    const clean = vi.fn<JexCleanup["clean"]>(async () => {
+      if (path === "fallback-error" || path === "server-cli") throw new Error("private text");
+      return { path, durationMs: 12.6, text: path === "jex-cleanup-v3" ? "Model result." : null };
+    });
+    const { session, prepare } = createSession({
+      getDictationContext: () => ({
+        surface: "ios",
+        engine: "apple-speech",
+        cleanupStyle: "clean",
+      }),
+      prepareCleanup: () =>
+        prepareMobileSpeechCleanup(
+          () => ({ speechCleanupGrant: server ? "granted" : null }),
+          () => connection,
+          run,
+          {
+            jex: { prepare: async () => {}, clean },
+            asr: "apple-speech",
+            protectedTerms: ["RATcode"],
+          },
+        ),
+    });
+    prepare.mockResolvedValue({ locale: "en-US", transcribe: async () => "um check this" });
+    const commit = vi.fn();
+    await session.start(createVoiceInputTarget("draft", () => "", commit, { start: 0, end: 0 }));
+    await session.controller.stop();
+    const expected = server
+      ? "Host result."
+      : path === "jex-cleanup-v3"
+        ? "Model result."
+        : "Check this.";
+    expect(commit.mock.calls[0]?.[0]).toBe(expected);
+    expect(run).toHaveBeenCalledTimes(server ? 1 : 0);
+    expect(clean).toHaveBeenCalledTimes(server ? 0 : 1);
+    if (!server)
+      expect(clean).toHaveBeenCalledWith("um check this", {
+        style: "clean",
+        asr: "apple-speech",
+        protectedTerms: ["RATcode"],
+      });
+    expect(dictationTrace.getSnapshot()).toMatchObject([
+      {
+        cleanupPath: path,
+        outcome: "committed",
+        rawWords: 3,
+        cleanChars: expected.length,
+        ...(path === "jex-cleanup-v3" && { cleanupMs: 13 }),
+      },
+    ]);
+    expect(JSON.stringify(dictationTrace.getSnapshot())).not.toContain("private");
+  });
 
   it.each(["complete"])(
     "protects recording from inline playback and releases its session after %s",

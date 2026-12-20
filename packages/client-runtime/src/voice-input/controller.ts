@@ -1,3 +1,4 @@
+import { dictationTrace, type DictationContext } from "./dictationTrace.ts";
 import {
   messageFromError,
   resolveMarkedText,
@@ -115,6 +116,7 @@ export type VoiceRecordingHandler = (
 
 export type VoiceInputControllerDependencies = {
   readonly recorder: VoiceRecorder;
+  readonly getDictationContext?: () => DictationContext | null;
   /** Chosen once per recording. A file attachment bypasses all transcription services. */
   readonly getRecordingHandler?: () => VoiceRecordingHandler | null;
   readonly canStart?: () => boolean;
@@ -135,7 +137,12 @@ export type VoiceInputControllerDependencies = {
   readonly postProcess?:
     | ((
         transcript: string,
-        options: { readonly signal: AbortSignal; readonly draft: VoiceDraftSnapshot },
+        options: {
+          readonly signal: AbortSignal;
+          readonly draft: VoiceDraftSnapshot;
+          readonly locale: string;
+          readonly trace: ReturnType<typeof dictationTrace.begin> | undefined;
+        },
       ) => Promise<string> | null)
     | undefined;
   readonly onPostProcessingError?: (error: unknown) => void;
@@ -380,6 +387,7 @@ export class VoiceInputController {
   private readonly dependencies: VoiceInputControllerDependencies;
   private state: VoiceInputState = IDLE_STATE;
   private operationToken = 0;
+  private trace: ReturnType<typeof dictationTrace.begin> | undefined;
   private sessionToken: VoiceInputSession | null = null;
   private transcription: PreparedVoiceTranscription | null = null;
   private recordingHandler: VoiceRecordingHandler | null = null;
@@ -408,6 +416,8 @@ export class VoiceInputController {
 
   async start(): Promise<void> {
     if (this.state.phase !== "idle" && this.state.phase !== "error") return;
+    const context = this.dependencies.getDictationContext?.();
+    this.trace = context ? dictationTrace.begin(context) : undefined;
     const initiatingDraft = this.dependencies.readDraft();
     if (!initiatingDraft) {
       this.setError(msg("This draft is no longer available."), "retry", "draft-unavailable");
@@ -476,7 +486,10 @@ export class VoiceInputController {
       try {
         if (transcriber)
           this.transcription = await runTranscriptionOperation(() =>
-            transcriber.prepare({ signal: abortController.signal }),
+            transcriber.prepare({
+              signal: abortController.signal,
+              ...(this.trace && { onRawTranscript: this.trace.localRules }),
+            }),
           );
       } catch (error) {
         if (this.isCurrent(operationToken)) this.setFailure(preparationFailure(error), "retry");
@@ -644,6 +657,8 @@ export class VoiceInputController {
     if (this.finishing || (this.state.phase !== "recording" && this.state.phase !== "preparing"))
       return;
     this.finishing = true;
+    const trace = this.trace;
+    trace?.stop();
     const operationToken = this.operationToken;
     this.setState({ phase: "transcribing", error: null, errorAction: null });
 
@@ -689,7 +704,10 @@ export class VoiceInputController {
           (await runTranscriptionOperation(() =>
             transcription.streaming
               ? transcription.streaming.finish({ signal })
-              : transcription.transcribe(recordingUri!, { signal }),
+              : transcription.transcribe(recordingUri!, {
+                  signal,
+                  ...(trace && { onRawTranscript: trace.localRules }),
+                }),
           ));
       } catch (error) {
         if (this.isCurrent(operationToken)) {
@@ -712,12 +730,15 @@ export class VoiceInputController {
       }
       if (!this.isCurrent(operationToken)) return;
 
+      trace?.recognized(transcript);
       const postProcessingAbortController = new AbortController();
       const cleanup =
         transcript.trim().length > 0
           ? this.dependencies.postProcess?.(transcript, {
               signal: postProcessingAbortController.signal,
               draft: capturedDraft,
+              locale: transcription.locale,
+              trace,
             })
           : null;
       if (cleanup) {
@@ -740,13 +761,16 @@ export class VoiceInputController {
           ]);
         } catch (error) {
           if (!this.skipPostProcessingRequested) {
+            trace?.cleanupFailed();
             this.dependencies.onPostProcessingError?.(error);
           }
         }
         if (!this.isCurrent(operationToken)) return;
       }
 
+      trace?.cleaned(transcript);
       if (transcription.finalize) {
+        trace?.markup();
         try {
           transcript = (await transcription.finalize(transcript, signal)) ?? transcript;
         } catch (error) {
@@ -756,6 +780,7 @@ export class VoiceInputController {
         if (!this.isCurrent(operationToken)) return;
       }
 
+      trace?.markedUp();
       const pendingInput = transcript.trim() ? this.dependencies.waitForDraft?.(signal) : undefined;
       if (pendingInput) {
         await pendingInput;
@@ -784,6 +809,7 @@ export class VoiceInputController {
       this.dependencies.commitDraft(result.text, result.selection, (draft, edit) =>
         resolveTranscriptCommit(capturedDraft, draft, transcript, locale, edit),
       );
+      trace?.finish("committed");
       this.dependencies.onDraftCommitted?.();
       this.setState(IDLE_STATE);
     } catch (error) {
@@ -890,6 +916,11 @@ export class VoiceInputController {
   private setState(state: VoiceInputState): void {
     if ((state.phase === "idle" || state.phase === "error") && this.sessionToken) {
       this.sessionToken.abandoned = true;
+    }
+    if (state.phase === "recording") this.trace?.recording();
+    if (state.phase === "idle" || state.phase === "error") {
+      this.trace?.finish(state.phase === "error" ? "error" : "cancelled", state.errorCode);
+      this.trace = undefined;
     }
     this.state = state;
     this.dependencies.onStateChange(state);

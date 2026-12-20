@@ -13,6 +13,7 @@ export type VoiceTranscriptSegment = {
 export type VoiceTranscriptionOptions = {
   readonly signal: AbortSignal;
   readonly cleanupStyle?: SpeechCleanupStyle;
+  readonly onRawTranscript?: (text: string) => void;
   /** Opt in at preparation. A text-only engine leaves this unset instead of estimating timings. */
   readonly onSegments?: (segments: ReadonlyArray<VoiceTranscriptSegment>) => void;
 };

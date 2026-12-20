@@ -249,6 +249,7 @@ export class VoiceInputSession {
         speechCleanupStyle(getClientSettings()) !== "off";
       if (!preferences?.cleanup || !canSend() || this.target?.ownerKey !== options.draft.ownerKey)
         return null;
+      options.trace?.cleanup("server-cli");
       if (!preferences.cleanupPrepared)
         return Promise.reject(
           translatableError(msg("The draft's environment is unavailable for transcript cleanup.")),
@@ -266,6 +267,15 @@ export class VoiceInputSession {
     };
     this.controller = new VoiceInputController({
       retryFailedRecording: true,
+      getDictationContext: () => {
+        if (this.target?.attachRecording) return null;
+        const context = this.target?.readContext();
+        return {
+          surface: window.desktopBridge ? "desktop" : "web",
+          engine: key.prepared ? "server-speech" : "apple-speech",
+          cleanupStyle: context?.cleanup ? speechCleanupStyle(context.clientSettings) : "off",
+        };
+      },
       recorder: platform.recorder,
       canStart: () => !this.target?.attachRecording || readRawAudioChoice() === true,
       getRecordingHandler: () => {

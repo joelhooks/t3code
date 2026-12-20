@@ -1,3 +1,4 @@
+import { jexCleanup } from "../../native/jexCleanup";
 import { useMessages } from "gt-react-native";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { useAtomValue } from "@effect/atom-react";
@@ -165,8 +166,25 @@ export const voiceInputAtom = Atom.make((get) => {
       return preferredMicrophoneInput(inputs, order);
     },
   });
+  const currentEngine = () =>
+    registry.get(voiceRouteAtom)
+      ? "server-speech"
+      : Platform.OS === "ios"
+        ? "apple-speech"
+        : "unknown";
   const session: VoiceInputSession = new VoiceInputSession({
     recorder,
+    getDictationContext: () => {
+      if (session.getSnapshot().rawAudio) return null;
+      const preferences = registry.get(mobilePreferencesAtom);
+      return {
+        surface: Platform.OS === "ios" ? "ios" : "android",
+        engine: currentEngine(),
+        cleanupStyle: AsyncResult.isSuccess(preferences)
+          ? (preferences.value.speechCleanupStyle ?? "clean")
+          : "clean",
+      };
+    },
     canStart: (rawAudio) =>
       rawAudio ? registry.get(rawAudioChoiceAtom) === true : registry.get(voiceInputAvailableAtom),
     prepareCleanup: (id) =>
@@ -174,6 +192,7 @@ export const voiceInputAtom = Atom.make((get) => {
         () => AsyncResult.getOrElse(registry.get(mobilePreferencesAtom), () => ({})),
         () => (id ? registry.get(cleanupConnectionAtom(id)) : null),
         runSpeech,
+        Platform.OS === "ios" ? { jex: jexCleanup, asr: currentEngine() } : undefined,
       ),
     getTranscriber: () => {
       const route = registry.get(voiceRouteAtom);
