@@ -1,9 +1,9 @@
 #if canImport(FluidAudio)
-import ExpoModulesCore
-import FluidAudio
-import Foundation
-import T3VoiceTranscription
-import UIKit
+internal import ExpoModulesCore
+internal import FluidAudio
+internal import Foundation
+internal import T3VoiceTranscription
+internal import UIKit
 
 @objc(T3JexParakeet)
 final class JexParakeetEngine: NSObject, JexParakeetProvider {
