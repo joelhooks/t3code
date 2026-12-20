@@ -383,6 +383,7 @@ function transcriptionFailure(error: unknown): VoiceInputFailure {
   }
   if (isVoiceTranscriptionError(error)) {
     const failure = messageFromError(error);
+    if (error.code === "preparation-failed") return { ...failure, code: "start-failed" };
     return error.code === "transcription-failed"
       ? { ...failure, code: "transcription-failed" }
       : failure;
@@ -472,8 +473,24 @@ export class VoiceInputController {
       if (this.retryRecording) {
         this.recordingUri = this.retryRecording.uri;
         this.capturedDraft = initiatingDraft;
-        this.transcription = this.retryRecording.transcription;
+        const retry = this.retryRecording;
         this.retryRecording = null;
+        const { transcription } = retry;
+        const { prepareRetry } = transcription;
+        try {
+          this.transcription = prepareRetry
+            ? await runTranscriptionOperation(() =>
+                prepareRetry({ signal: abortController.signal }),
+              )
+            : transcription;
+        } catch (error) {
+          if (this.isCurrent(operationToken)) {
+            this.retryRecording = retry;
+            this.setFailure(preparationFailure(error), "retry");
+          }
+          return;
+        }
+        if (!this.isCurrent(operationToken)) return;
         await this.finishRecording(true, this.recordingUri);
         return;
       }
@@ -723,13 +740,12 @@ export class VoiceInputController {
           ));
       } catch (error) {
         if (this.isCurrent(operationToken)) {
-          if (
-            this.dependencies.retryFailedRecording &&
-            errorCode(error) !== "preparation-failed" &&
-            !this.liveTranscription &&
-            !transcription.streaming &&
-            recordingUri
-          ) {
+          if (transcription.engine) trace?.engine(transcription.engine);
+          const code = errorCode(error);
+          const canRetry = transcription.prepareRetry
+            ? code === "transcription-failed" || code === "preparation-failed"
+            : this.dependencies.retryFailedRecording && code !== "preparation-failed";
+          if (canRetry && !this.liveTranscription && !transcription.streaming && recordingUri) {
             this.retryRecording = {
               uri: recordingUri,
               ownerKey: capturedDraft.ownerKey,

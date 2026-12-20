@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
+  dictationTrace,
   VoiceInputController,
+  VoiceTranscriptionError,
+  voiceInputBlocksSubmission,
   type VoiceTranscriptSegment,
 } from "@t3tools/client-runtime/voice-input";
 import { resetVoiceInputGlobalsForTests } from "../../../../packages/client-runtime/src/voice-input/controller";
@@ -37,6 +40,10 @@ vi.mock("expo", () => ({
 }));
 
 import { getLocalVoiceTranscriber } from "./voiceTranscription.ios";
+import {
+  createVoiceInputTarget,
+  VoiceInputSession,
+} from "../features/voice-input/voiceInputSession";
 
 function useLanguages(preferred: ReadonlyArray<string>, appLocale: string) {
   mocks.preferredLanguages = preferred;
@@ -103,6 +110,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -142,21 +150,155 @@ describe("getLocalVoiceTranscriber", () => {
     },
   );
 
-  it("does not replay a cancelled recording through Apple", async () => {
-    const abort = new AbortController();
+  it.each([
+    ["cached", 2_500],
+    ["ready", 15_000],
+  ] as const)("falls back to Apple when Parakeet stalls from %s", async (state, budget) => {
+    vi.useFakeTimers();
     mocks.supported.mockReturnValue(true);
-    mocks.status.mockResolvedValue({ state: "ready" });
-    mocks.parakeet.mockImplementation(async () => {
-      abort.abort();
-      throw new Error("unloaded");
-    });
+    mocks.status.mockResolvedValue({ state });
+    const load = Promise.withResolvers<void>();
+    mocks.load.mockReturnValue(load.promise);
+    mocks.parakeet.mockReturnValue(new Promise(() => {}));
+    const signal = new AbortController().signal;
     const transcriber = (await getLocalVoiceTranscriber("parakeet"))!;
-    const prepared = await transcriber.prepare({ signal: abort.signal });
-    await expect(
-      prepared.transcribe("file:///voice.wav", { signal: abort.signal }),
-    ).rejects.toMatchObject({ code: "cancelled" });
+    const prepared = await transcriber.prepare({ signal });
+    const result = prepared.transcribe("file:///voice.wav", { signal });
+    await vi.advanceTimersByTimeAsync(budget - 1);
     expect(mocks.prepare).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(mocks.transcribe).toHaveBeenCalledWith("file:///voice.wav", "sv-SE");
+    expect(await result).toBe("Hej världen.");
+    expect(prepared.engine).toBe("apple-speech");
+    expect(prepared.locale).toBe("sv-SE");
+    load.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.parakeet).toHaveBeenCalledTimes(state === "ready" ? 1 : 0);
+    expect(vi.getTimerCount()).toBe(0);
   });
+
+  it.each([
+    ["prepare", 10_000, "preparation-failed"],
+    ["transcribe", 25_000, "transcription-failed"],
+    ["transcribeSegments", 25_000, "transcription-failed"],
+  ] as const)("bounds Apple %s and respects cancellation", async (step, budget, code) => {
+    vi.useFakeTimers();
+    mocks[step].mockReturnValue(new Promise<never>(() => {}));
+    const transcriber = (await getLocalVoiceTranscriber())!;
+    for (const cancel of [false, true]) {
+      const abort = new AbortController();
+      const options = {
+        signal: abort.signal,
+        ...(step === "transcribeSegments" && { onSegments: vi.fn() }),
+      };
+      const prepared = await transcriber.prepare(options);
+      const result = prepared
+        .transcribe("file:///voice.m4a", options)
+        .catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mocks[step]).toHaveBeenCalledTimes(cancel ? 2 : 1);
+      if (cancel) abort.abort();
+      else await vi.advanceTimersByTimeAsync(budget);
+      const error = await result;
+      expect(error).toBeInstanceOf(VoiceTranscriptionError);
+      expect(error).toMatchObject({ code: cancel ? "cancelled" : code });
+      expect(vi.getTimerCount()).toBe(0);
+    }
+  });
+
+  it.each(["prepare", "transcribeSegments"] as const)(
+    "unlocks Send after an Apple %s timeout and retries the same recording",
+    async (step) => {
+      vi.useFakeTimers();
+      mocks.supported.mockReturnValue(true);
+      mocks.status.mockResolvedValue({ state: "cached" });
+      mocks.load.mockReturnValue(new Promise(() => {}));
+      mocks[step].mockReturnValueOnce(new Promise<never>(() => {}));
+      const segments = [{ text: "Hej.", startMs: 0, endMs: 500 }];
+      mocks.transcribeSegments.mockResolvedValue(segments);
+      const fallback = step === "prepare";
+      const transcriber = await getLocalVoiceTranscriber(fallback ? "parakeet" : "apple");
+      const record = vi.fn();
+      const deleteRecording = vi.fn();
+      const session = new VoiceInputSession({
+        recorder: {
+          uri: "file:///voice.wav",
+          prepareToRecordAsync: async () => {},
+          record,
+          stop: async () => {},
+        },
+        getTranscriber: () => transcriber,
+        getDictationContext: () => ({
+          surface: "ios",
+          engine: fallback ? "jex-parakeet" : "apple-speech",
+          cleanupStyle: "clean",
+        }),
+        canStart: () => true,
+        requestPermission: async () => ({ granted: true, canAskAgain: true }),
+        configureRecording: async () => {},
+        releaseRecording: async () => {},
+        deleteRecording,
+        sampleRecording: () => null,
+        onCaptureConfirmed: vi.fn(),
+        keepAwake: () => vi.fn(),
+      });
+      const commit = vi.fn();
+      const send = vi.fn();
+      const finalizeTranscript = vi.fn(
+        async ({ transcript }: { transcript: string }) => transcript,
+      );
+      await session.start({
+        ...createVoiceInputTarget("draft", () => "", commit, { start: 0, end: 0 }),
+        finalizeTranscript,
+      });
+      expect(session.queueSend("draft", send)).toBe(true);
+      await vi.advanceTimersByTimeAsync(fallback ? 2_500 + 10_000 : 25_000);
+      const { state, pendingSendOwnerKey } = session.getSnapshot();
+      expect(state).toMatchObject({ phase: "error", errorAction: "retry" });
+      expect(pendingSendOwnerKey).toBeNull();
+      expect(voiceInputBlocksSubmission(state)).toBe(false);
+      expect(dictationTrace.getSnapshot().at(-1)).toMatchObject({
+        outcome: "error",
+        engine: "apple-speech",
+        error: step === "prepare" ? "start-failed" : "transcription-failed",
+      });
+      expect(deleteRecording).not.toHaveBeenCalled();
+      expect(commit).not.toHaveBeenCalled();
+      mocks.status.mockResolvedValue({ state: "loading" });
+      await session.retry();
+      expect(record).toHaveBeenCalledOnce();
+      expect(mocks.transcribeSegments).toHaveBeenLastCalledWith("file:///voice.wav", "sv-SE");
+      expect(finalizeTranscript).toHaveBeenCalledWith(expect.objectContaining({ segments }));
+      expect(commit).toHaveBeenCalledOnce();
+      expect(dictationTrace.getSnapshot().at(-1)).toMatchObject({
+        outcome: "committed",
+        engine: "apple-speech",
+      });
+      expect(deleteRecording).toHaveBeenCalledWith("file:///voice.wav");
+      expect(send).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it.each(["cached", "ready"])(
+    "stops waiting for %s Parakeet without replaying cancelled audio through Apple",
+    async (state) => {
+      vi.useFakeTimers();
+      const abort = new AbortController();
+      mocks.supported.mockReturnValue(true);
+      mocks.status.mockResolvedValue({ state });
+      mocks.load.mockReturnValue(new Promise(() => {}));
+      mocks.parakeet.mockReturnValue(new Promise(() => {}));
+      const transcriber = (await getLocalVoiceTranscriber("parakeet"))!;
+      const prepared = await transcriber.prepare({ signal: new AbortController().signal });
+      const pending = prepared.transcribe("file:///voice.wav", { signal: abort.signal });
+      await vi.advanceTimersByTimeAsync(0);
+      abort.abort();
+      await expect(pending).rejects.toMatchObject({ code: "cancelled" });
+      expect(mocks.prepare).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
   it.each(["off", "casual", "clean"] as const)(
     "applies %s on the device to plain speech and timed markup",
     async (cleanupStyle) => {

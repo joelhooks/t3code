@@ -1,6 +1,7 @@
 import type { EnvironmentId } from "@t3tools/contracts";
 import {
   type prepareMobileSpeechCleanup,
+  type VoiceTranscriber,
   VoiceInputController,
   VoiceInputMeter,
   voiceInputBlocksSubmission,
@@ -158,11 +159,11 @@ export class VoiceInputSession {
         const onSegments = target?.timeline?.onSegments ?? target?.onSegments;
         const finalize = target?.finalizeTranscript;
         if (!transcriber) return null;
-        cleanup = dependencies.prepareCleanup?.(target?.environmentId);
-        segments = [];
-        const style = cleanup?.local ? "off" : (cleanup?.style ?? "clean");
-        return {
+        const wrapped: VoiceTranscriber = {
           prepare: async (options) => {
+            cleanup = dependencies.prepareCleanup?.(target?.environmentId);
+            segments = [];
+            const style = cleanup?.local ? "off" : (cleanup?.style ?? "clean");
             const prepared = await transcriber.prepare({
               ...options,
               cleanupStyle: style,
@@ -176,14 +177,18 @@ export class VoiceInputSession {
                   }
                 : {}),
             });
-            if (!finalize) return prepared;
+            const retry =
+              !target?.timeline &&
+              (prepared.engine === "apple-speech" || prepared.engine === "jex-parakeet");
+            if (!finalize && !retry) return prepared;
             // Silent recordings can still contain ink. All other errors remain transcription failures.
             const recoverSilence = (error: unknown) => {
-              if (isNoSpeechTranscriptionError(error)) return "";
+              if (finalize && isNoSpeechTranscriptionError(error)) return "";
               throw error;
             };
             const { start, streaming } = prepared;
             return {
+              ...(retry && { prepareRetry: wrapped.prepare }),
               get locale() {
                 return prepared.locale;
               },
@@ -197,16 +202,19 @@ export class VoiceInputSession {
                   }
                 : {}),
               transcribe: (uri, input) => prepared.transcribe(uri, input).catch(recoverSilence),
-              finalize: (transcript, signal) =>
-                finalize({
-                  transcript,
-                  segments,
-                  durationMs: Math.max(this.recordedMs, segments.at(-1)?.endMs ?? 0),
-                  signal,
-                }),
+              ...(finalize && {
+                finalize: (transcript, signal) =>
+                  finalize({
+                    transcript,
+                    segments,
+                    durationMs: Math.max(this.recordedMs, segments.at(-1)?.endMs ?? 0),
+                    signal,
+                  }),
+              }),
             };
           },
         };
+        return wrapped;
       },
       postProcess: (text, options) => {
         // The composer always collects timings, even when the speaker never drew a mark.

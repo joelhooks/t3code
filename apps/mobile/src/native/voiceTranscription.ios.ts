@@ -28,6 +28,25 @@ interface AppleSpeechModule {
 const native = requireOptionalNativeModule<AppleSpeechModule>("T3VoiceTranscription");
 const isVoiceTranscriptionError = Schema.is(VoiceTranscriptionError);
 
+async function awaitWithSignalAndTimeout<T>(
+  promise: Promise<T>,
+  signal: AbortSignal,
+  timeoutMs: number,
+  onTimeout: () => Error,
+): Promise<T> {
+  const interrupted = Promise.withResolvers<never>();
+  const abort = () => interrupted.reject(signal.reason);
+  const timer = setTimeout(() => interrupted.reject(onTimeout()), timeoutMs);
+  signal.addEventListener("abort", abort);
+  try {
+    if (signal.aborted) abort();
+    return await Promise.race([promise, interrupted.promise]);
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", abort);
+  }
+}
+
 function wrapError(
   code: "preparation-failed" | "transcription-failed",
   message: string,
@@ -52,7 +71,8 @@ export async function getLocalVoiceTranscriber(
   ];
   return {
     prepare: (options) => {
-      const apple = () => prepareVoiceTranscription(native, locales, options);
+      const apple = (signal = options.signal) =>
+        prepareVoiceTranscription(native, locales, { ...options, signal });
       return parakeet ? prepareParakeet(options, apple) : apple();
     },
   };
@@ -60,10 +80,15 @@ export async function getLocalVoiceTranscriber(
 
 async function prepareParakeet(
   options: VoiceTranscriptionOptions,
-  apple: () => Promise<PreparedVoiceTranscription>,
+  apple: (signal?: AbortSignal) => Promise<PreparedVoiceTranscription>,
 ): Promise<PreparedVoiceTranscription> {
   throwIfVoiceTranscriptionAborted(options.signal);
-  const status = await jexParakeet.getStatus().catch(() => null);
+  const status = await awaitWithSignalAndTimeout(
+    jexParakeet.getStatus(),
+    options.signal,
+    2_500,
+    () => new Error("Parakeet status timed out"),
+  ).catch(() => null);
   throwIfVoiceTranscriptionAborted(options.signal);
   if (status?.state !== "ready" && status?.state !== "cached") return apple();
 
@@ -82,9 +107,19 @@ async function prepareParakeet(
     transcribe: async (uri, input) => {
       let result;
       try {
-        await ready;
+        await awaitWithSignalAndTimeout(
+          ready,
+          input.signal,
+          2_500,
+          () => new Error("Parakeet load timed out"),
+        );
         throwIfVoiceTranscriptionAborted(input.signal);
-        result = await jexParakeet.transcribeFile(uri);
+        result = await awaitWithSignalAndTimeout(
+          jexParakeet.transcribeFile(uri),
+          input.signal,
+          15_000,
+          () => new Error("Parakeet transcription timed out"),
+        );
       } catch (error) {
         throwIfVoiceTranscriptionAborted(input.signal);
         if (
@@ -95,8 +130,8 @@ async function prepareParakeet(
         ) {
           return "";
         }
-        const fallback = await apple();
         engine = "apple-speech";
+        const fallback = await apple(input.signal);
         const text = await fallback.transcribe(uri, input);
         locale = fallback.locale;
         return text;
@@ -129,7 +164,7 @@ async function prepareVoiceTranscription(
   const model = prepareLocales(native, locales, signal).then((supported) => {
     locale = supported;
   });
-  // Recorder setup can fail before either consumer observes the model.
+  // Warm during capture, but observe failures only once the file can be retried.
   void model.catch(() => {});
 
   async function ready(signal: AbortSignal) {
@@ -150,10 +185,6 @@ async function prepareVoiceTranscription(
       return locale;
     },
     engine: "apple-speech",
-    start: async (_uri, { signal }) => {
-      await ready(signal);
-      return null;
-    },
     transcribe: async (uri, options) =>
       transcribeVoiceRecording(
         native,
@@ -192,7 +223,12 @@ async function prepareLocale(
 ): Promise<string> {
   let supportedLocale: string | null;
   try {
-    supportedLocale = await native.prepareAppleSpeech(locale);
+    supportedLocale = await awaitWithSignalAndTimeout(
+      native.prepareAppleSpeech(locale),
+      signal,
+      10_000,
+      () => new Error("Apple Speech preparation timed out"),
+    );
   } catch (error) {
     throwIfVoiceTranscriptionAborted(signal);
     throw wrapError(
@@ -244,17 +280,24 @@ async function transcribeVoiceRecording(
   style: SpeechCleanupStyle,
   onRawTranscript: VoiceTranscriptionOptions["onRawTranscript"],
 ): Promise<string> {
+  const recognize = <T>(promise: Promise<T>) =>
+    awaitWithSignalAndTimeout(
+      promise,
+      signal,
+      25_000,
+      () => new Error("Apple Speech transcription timed out"),
+    );
   try {
     throwIfVoiceTranscriptionAborted(signal);
     if (onSegments && native.transcribeAppleSpeechSegments) {
-      const raw = await native.transcribeAppleSpeechSegments(uri, locale);
+      const raw = await recognize(native.transcribeAppleSpeechSegments(uri, locale));
       throwIfVoiceTranscriptionAborted(signal);
       const transcript = raw.map(({ text }) => text).join(" ");
       if (style !== "off") onRawTranscript?.(transcript);
       publishSegments(raw, style, locale, onSegments);
       return cleanSpeechTranscript(transcript, style, locale);
     }
-    const text = await native.transcribeWithAppleSpeech(uri, locale);
+    const text = await recognize(native.transcribeWithAppleSpeech(uri, locale));
     throwIfVoiceTranscriptionAborted(signal);
     if (style !== "off") onRawTranscript?.(text);
     return cleanSpeechTranscript(text, style, locale);
