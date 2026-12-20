@@ -143,7 +143,10 @@ export type VoiceInputControllerDependencies = {
           readonly locale: string;
           readonly trace: ReturnType<typeof dictationTrace.begin> | undefined;
         },
-      ) => Promise<string> | null)
+      ) =>
+        | Promise<string>
+        | { readonly promise: Promise<string>; readonly showPhase?: boolean }
+        | null)
     | undefined;
   readonly onPostProcessingError?: (error: unknown) => void;
   /** An editor with uncommitted input can defer the final draft read until that input settles. */
@@ -730,9 +733,10 @@ export class VoiceInputController {
       }
       if (!this.isCurrent(operationToken)) return;
 
+      if (transcription.engine) trace?.engine(transcription.engine);
       trace?.recognized(transcript);
       const postProcessingAbortController = new AbortController();
-      const cleanup =
+      const cleanupResult =
         transcript.trim().length > 0
           ? this.dependencies.postProcess?.(transcript, {
               signal: postProcessingAbortController.signal,
@@ -741,8 +745,14 @@ export class VoiceInputController {
               trace,
             })
           : null;
+      const cleanup =
+        cleanupResult && "promise" in cleanupResult ? cleanupResult.promise : cleanupResult;
+      const showCleanupPhase =
+        cleanupResult && "promise" in cleanupResult ? cleanupResult.showPhase !== false : true;
       if (cleanup) {
-        this.setState({ phase: "post-processing", error: null, errorAction: null });
+        if (showCleanupPhase) {
+          this.setState({ phase: "post-processing", error: null, errorAction: null });
+        }
         this.postProcessingAbortController = postProcessingAbortController;
         this.skipPostProcessingRequested = false;
         const rawTranscript = transcript;

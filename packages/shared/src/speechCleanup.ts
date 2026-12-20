@@ -84,6 +84,7 @@ export function cleanSpeechTranscript(
     // Older clients requested filler removal only and expect the recognizer's casing.
     if (!style || !english) return result;
     if (!cue) result = result.replace(stutter, "$1");
+    if (style === "casual") return result;
     return result.replace(/(?<!\S)i(?=\s|[’']|[,.!?](?:\s|$)|$)/g, "I");
   }
   const filtered = text.includes("`")
@@ -97,11 +98,7 @@ export function cleanSpeechTranscript(
   if (!style || !english || !result) return result;
   const first = opening.exec(result)?.[0];
   if (style === "casual") {
-    if (result.length > 120 || /[.!?]\s|[\r\n]/.test(result)) return result;
-    if (first && /^[A-Z][a-z]*$/.test(first))
-      result = first.toLowerCase() + result.slice(first.length);
-    if (/(?:\b[A-Za-z]\.){2,}$/.test(result)) return result;
-    return result.replace(/(?<=[^\s.])\.$/, "");
+    return formatCasualMessage(result);
   }
   if (first && /^[a-z]+$/.test(first)) result = result[0]!.toUpperCase() + result.slice(1);
   if ((first || result.startsWith("I ")) && / [a-z]+$/.test(result) && !result.includes("\n"))
@@ -109,4 +106,87 @@ export function cleanSpeechTranscript(
       ? "?"
       : ".";
   return result;
+}
+
+const casualInterjections = new Set([
+  "yeah",
+  "ya",
+  "yes",
+  "ok",
+  "okay",
+  "well",
+  "so",
+  "hey",
+  "hi",
+  "yo",
+  "oh",
+  "nah",
+  "nope",
+  "yep",
+  "yup",
+  "alright",
+  "sure",
+  "right",
+  "honestly",
+  "actually",
+  "basically",
+  "wait",
+]);
+
+function keepsCasualCapital(word: string): boolean {
+  if (word === "OK") return false;
+  const letters = word.replace(/[^A-Za-z]/g, "");
+  if (letters.length >= 2 && letters === letters.toUpperCase()) return true;
+  return /[A-Z]/.test(letters.slice(1));
+}
+
+function formatCasualSegment(text: string): string {
+  // Drop comma after sentence-start interjections ("Yeah, sounds good" -> "Yeah sounds good").
+  let result = text.replace(
+    /(^|(?:[.!?]\s+|\n))((?:All right|[A-Za-z]+)),(?=\s+\S)/gi,
+    (match, prefix: string, word: string) =>
+      word.toLowerCase() === "all right" || casualInterjections.has(word.toLowerCase())
+        ? `${prefix}${word}`
+        : match,
+  );
+
+  // Lowercase sentence starts unless the word is an acronym, mixed-case, email, or list item.
+  result = result.replace(
+    /(^|(?:[.!?]\s+|\n))([A-Za-z][A-Za-z'’@.]*)/g,
+    (match, prefix: string, token: string, offset: number, source: string) => {
+      // Preserve list items ("- Item", "1. Item")
+      const lineStart = source.lastIndexOf("\n", offset) + 1;
+      const before = source.slice(lineStart, offset + prefix.length);
+      if (/^(?:[-•]|\d{1,2}\.)\s+$/.test(before)) return match;
+      if (token.includes("@") || token.includes(".")) return match;
+      if (keepsCasualCapital(token)) return match;
+      const lowered = token === "OK" ? "ok" : token[0]!.toLowerCase() + token.slice(1);
+      return `${prefix}${lowered}`;
+    },
+  );
+
+  // Lowercase standalone "I" / "I'm" / "I've" / "I'll" / "I'd" and "OK".
+  result = result
+    .replace(/(?<!\S)I(?=\s|[’'](?:m|ve|ll|d)\b|[,.!?](?:\s|$)|$)/g, "i")
+    .replace(/\bOK\b/g, "ok");
+
+  return result;
+}
+
+function formatCasualMessage(text: string): string {
+  let result = text.includes("`")
+    ? text
+        .split(/(`[^`]*`)/)
+        .map((part, index) => (index % 2 === 0 ? formatCasualSegment(part) : part))
+        .join("")
+    : formatCasualSegment(text);
+
+  if (
+    !result.includes("\n") &&
+    !/(?:\b[A-Za-z]\.){2,}$/.test(result) &&
+    (result.match(/[.!?](?:\s|$)/g)?.length ?? 0) <= 3
+  ) {
+    result = result.replace(/(?<=[^\s.])\.$/, "");
+  }
+  return result.trim();
 }

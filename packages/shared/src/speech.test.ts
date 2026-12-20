@@ -229,13 +229,18 @@ describe("recommendSpeechModels", () => {
 
 describe("dictation cleanup", () => {
   it.each([
-    ["Um, uh, uhm, erm, hmm, I I like C.", "I like C"],
+    ["Um, uh, uhm, erm, hmm, I I like C.", "i like C"],
     ["Uh, Can you, um, check the API, hmm.", "can you check the API"],
     ["Please please keep this very very fast!", "please please keep this very very fast!"],
-    ["I, I really really like it.", "I really really like it"],
+    ["I, I really really like it.", "i really really like it"],
     ["We we need the the iOS SDK.", "we need the iOS SDK"],
     ["What about HTTP/2?", "what about HTTP/2?"],
-    ["I’m using C++. Is that OK?", "I’m using C++. Is that OK?"],
+    ["I’m using C++. Is that OK?", "i’m using C++. is that ok?"],
+    [
+      "All right, this is a quick test, without cleanup.",
+      "all right this is a quick test, without cleanup",
+    ],
+    ["Yeah, sounds good. I'll check the PR.", "yeah sounds good. i'll check the PR"],
     [
       "Check https://example.com/um?q=uh and foo_uh.ts.",
       "check https://example.com/um?q=uh and foo_uh.ts",
@@ -245,7 +250,7 @@ describe("dictation cleanup", () => {
     ["TypeScript, iOS, NASA and C#.", "TypeScript, iOS, NASA and C#"],
     ["Hmm, um, uh.", ""],
     ["Well...", "Well..."],
-    ["I-I like C and I really really do.", "I like C and I really really do"],
+    ["I-I like C and I really really do.", "i like C and i really really do"],
     ["Um, Run git add .", "run git add ."],
     ["Uh, Can can we use `i  um` here?", "can we use `i  um` here?"],
     ["Check i.js and the U.S.", "check i.js and the U.S."],

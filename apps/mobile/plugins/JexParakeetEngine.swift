@@ -26,6 +26,8 @@ private actor ParakeetModel: JexParakeetModel {
   private var unloadRequested = false
   private var lowMemory = false
   private var loadFailed = false
+  private var compileDone = 0
+  private var lastError = ""
   private var warnings: NSObjectProtocol?
   private let defaults = UserDefaults.standard
   private let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
@@ -51,6 +53,8 @@ private actor ParakeetModel: JexParakeetModel {
     else if manager != nil { state = "ready" }
     else { state = cached ? "cached" : "missing" }
     return ["state": state, "percent": downloading ?? 0,
+            "compileDone": compileDone,
+            "error": lastError,
             "hasFiles": FileManager.default.fileExists(atPath: directory.path)]
   }
 
@@ -73,6 +77,8 @@ private actor ParakeetModel: JexParakeetModel {
     }
     lowMemory = false
     loadFailed = false
+    compileDone = 0
+    lastError = ""
     defaults.removeObject(forKey: "jex.loadAttempts")
   }
 
@@ -89,6 +95,8 @@ private actor ParakeetModel: JexParakeetModel {
     preparing = true
     lowMemory = false
     loadFailed = false
+    compileDone = 0
+    lastError = ""
     unloadRequested = false
     defer { preparing = false }
 
@@ -97,6 +105,7 @@ private actor ParakeetModel: JexParakeetModel {
       do {
         try await download()
       } catch {
+        lastError = error.localizedDescription
         throw failure("download_failed")
       }
     }
@@ -113,7 +122,14 @@ private actor ParakeetModel: JexParakeetModel {
     defaults.set(defaults.integer(forKey: "jex.loadAttempts") + 1, forKey: "jex.loadAttempts")
     defer { defaults.removeObject(forKey: "jex.loadAttempts") }
     do {
-      let models = try await AsrModels.load(from: directory, version: .v2)
+      let models = try await AsrModels.load(
+        from: directory,
+        version: .v2,
+        progressHandler: { event in
+          guard case .compiling(let name) = event.phase, name.isEmpty else { return }
+          Task { await self.bumpCompileDone() }
+        }
+      )
       guard !lowMemory else { throw failure("low_memory") }
       guard !unloadRequested else { return }
       let loaded = AsrManager(config: .default)
@@ -122,8 +138,13 @@ private actor ParakeetModel: JexParakeetModel {
       if !unloadRequested { manager = loaded }
     } catch {
       loadFailed = true
+      lastError = error.localizedDescription
       throw failure(lowMemory ? "low_memory" : "not_prepared")
     }
+  }
+
+  private func bumpCompileDone() {
+    compileDone += 1
   }
 
   private func download() async throws {

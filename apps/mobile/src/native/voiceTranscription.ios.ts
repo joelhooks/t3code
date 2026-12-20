@@ -71,9 +71,13 @@ async function prepareParakeet(
   const ready = status.state === "cached" ? jexParakeet.prepare(false) : Promise.resolve();
   void ready.catch(() => {});
   let locale = "en-US";
+  let engine: "jex-parakeet" | "apple-speech" = "jex-parakeet";
   return {
     get locale() {
       return locale;
+    },
+    get engine() {
+      return engine;
     },
     transcribe: async (uri, input) => {
       let result;
@@ -92,6 +96,7 @@ async function prepareParakeet(
           return "";
         }
         const fallback = await apple();
+        engine = "apple-speech";
         const text = await fallback.transcribe(uri, input);
         locale = fallback.locale;
         return text;
@@ -144,6 +149,7 @@ async function prepareVoiceTranscription(
     get locale() {
       return locale;
     },
+    engine: "apple-speech",
     start: async (_uri, { signal }) => {
       await ready(signal);
       return null;

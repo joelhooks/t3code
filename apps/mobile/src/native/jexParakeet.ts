@@ -11,6 +11,8 @@ export type ParakeetStatus = {
     | "low_memory"
     | "not_prepared";
   readonly percent: number;
+  readonly compileDone?: number;
+  readonly error?: string;
   readonly hasFiles: boolean;
 };
 

@@ -61,6 +61,7 @@ export function ParakeetSection(props: {
       );
     }
     setPending(null);
+    void jexParakeet.getStatus().then(setStatus, () => setStatus(null));
   };
 
   const retry = status?.state === "low_memory" || status?.state === "not_prepared";
@@ -69,13 +70,17 @@ export function ParakeetSection(props: {
     : status.state === "downloading"
       ? gt`Downloading ${{ percent: status.percent }}%`
       : status.state === "loading"
-        ? gt`Loading…`
+        ? status.compileDone && status.compileDone > 0
+          ? `${gt`Loading…`} (${status.compileDone}/4)`
+          : gt`Loading…`
         : status.state === "low_memory"
           ? gt`Low memory`
           : status.state === "missing"
             ? gt`Not downloaded`
             : status.state === "not_prepared"
-              ? gt`Unavailable`
+              ? status.error
+                ? `${gt`Unavailable`} (${status.error.slice(0, 60)})`
+                : gt`Unavailable`
               : gt`Ready`;
 
   return (

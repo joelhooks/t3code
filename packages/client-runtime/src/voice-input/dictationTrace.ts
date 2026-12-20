@@ -54,7 +54,8 @@ function publish(next: readonly DictationRun[]) {
   }
 }
 
-function begin({ surface, engine, cleanupStyle }: DictationContext) {
+function begin({ surface, engine: initialEngine, cleanupStyle }: DictationContext) {
+  let engine = initialEngine;
   const id = ++sequence;
   const startedAt = DateTime.formatIso(DateTime.nowUnsafe());
   const times: Record<Phase, number | null> = {
@@ -105,6 +106,9 @@ function begin({ surface, engine, cleanupStyle }: DictationContext) {
       if (cleanupStyle !== "off") advance("cleanupMs");
     },
     recognized: recognize,
+    engine(actual: DictationContext["engine"]) {
+      engine = actual;
+    },
     cleanup(path: CleanupPath, state?: CleanupModelState, durationMs?: number) {
       cleanupPath = path;
       modelState = state;

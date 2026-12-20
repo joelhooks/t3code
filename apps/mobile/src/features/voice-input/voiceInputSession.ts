@@ -187,6 +187,9 @@ export class VoiceInputSession {
               get locale() {
                 return prepared.locale;
               },
+              get engine() {
+                return prepared.engine;
+              },
               ...(start ? { start: (uri, input) => start(uri, input).catch(recoverSilence) } : {}),
               ...(streaming
                 ? {
@@ -213,10 +216,11 @@ export class VoiceInputSession {
           : cleanup?.postProcess(text, options.signal, narration);
         if (request && !cleanup?.local) options.trace?.cleanup("server-cli");
         if (!request) return null;
-        return request.then((result) => {
+        const promise = request.then((result) => {
           if (!options.signal.aborted && narration.length > 0) segments = result.segments;
           return result.text;
         });
+        return cleanup?.local ? { promise, showPhase: false } : promise;
       },
       getRecordingHandler: () => this.target?.recordingHandler ?? null,
       onStateChange: (state) => {

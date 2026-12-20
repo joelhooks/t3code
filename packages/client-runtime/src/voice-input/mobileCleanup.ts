@@ -85,7 +85,12 @@ function localCleanup(device: DeviceCleanup, style: Exclude<SpeechCleanupStyle, 
             : null;
         if (cleaned) {
           trace?.cleanup("jex-cleanup-v3", "ready", result.durationMs);
-          return cleaned;
+          return {
+            text: cleanSpeechTranscript(cleaned.text, style, locale),
+            segments: cleaned.segments
+              .map((s) => ({ ...s, text: cleanSpeechTranscript(s.text, style, locale) }))
+              .filter((s) => s.text.length > 0),
+          };
         }
         if (result.path === "fallback-not-ready") {
           const state =
