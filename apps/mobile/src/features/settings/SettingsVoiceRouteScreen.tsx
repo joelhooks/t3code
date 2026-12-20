@@ -1,6 +1,8 @@
 import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { uuidv4 } from "../../lib/uuid";
 import { ReadAloudSection } from "./ReadAloudSection";
+import { ParakeetSection } from "./ParakeetSection";
+import { jexParakeet } from "../../native/jexParakeet";
 import { type M, msg, useGT, useMessages, type Msg } from "gt-react-native";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
@@ -447,6 +449,12 @@ export function SettingsVoiceRouteScreen() {
             />
           ) : null}
         </SettingsSection>
+        {!destination && prefs && jexParakeet.isSupported() ? (
+          <ParakeetSection
+            engine={prefs.iosSpeechEngine ?? "apple"}
+            onSelect={(iosSpeechEngine) => void savePreferences({ iosSpeechEngine })}
+          />
+        ) : null}
         {status ? (
           <SettingsSection
             footer={!grant && transcriber === null ? m(UNAVAILABLE_EXPLANATION) : undefined}

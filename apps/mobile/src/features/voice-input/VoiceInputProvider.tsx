@@ -2,7 +2,7 @@ import { jexCleanup } from "../../native/jexCleanup";
 import { useMessages } from "gt-react-native";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { useAtomValue } from "@effect/atom-react";
-import { AudioModule, RecordingPresets, type RecordingStatus } from "expo-audio";
+import { AudioModule, IOSOutputFormat, RecordingPresets, type RecordingStatus } from "expo-audio";
 import { File } from "expo-file-system";
 import * as Haptics from "expo-haptics";
 import { activateKeepAwakeAsync, deactivateKeepAwake } from "expo-keep-awake";
@@ -18,6 +18,7 @@ import {
   rememberMicrophones,
 } from "../../lib/microphonePriority";
 import { getLocalVoiceTranscriber } from "../../native/voiceTranscription";
+import { jexParakeet } from "../../native/jexParakeet";
 import { createVoiceRecorder } from "../../native/voiceRecorder";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
 import { getNativeShowcaseScene } from "../showcase/nativeShowcaseScene";
@@ -58,6 +59,14 @@ const VOICE_RECORDING_OPTIONS = {
   isMeteringEnabled: true,
   ...(Platform.OS === "ios" ? IOS_RECORDING_OPTIONS : ANDROID_RECORDING_OPTIONS),
 };
+const PARAKEET_RECORDING_OPTIONS = {
+  ...VOICE_RECORDING_OPTIONS,
+  extension: ".wav",
+  outputFormat: IOSOutputFormat.LINEARPCM,
+  sampleRate: 16_000,
+  numberOfChannels: 1,
+  bitRate: 256_000,
+};
 
 function keepScreenAwake(tag: string): () => void {
   const activation = activateKeepAwakeAsync(tag);
@@ -73,15 +82,25 @@ export const deviceMicrophoneOrder = (saved?: ReadonlyArray<MicrophoneEntry>) =>
  * "checking" until the first availability probe settles; re-probed on foreground. The Android
  * probe binds Google's speech service, so it waits until the launch splash is gone.
  */
-export const localVoiceTranscriberAtom = makePermissionStatusAtom<
-  VoiceTranscriber | null | "checking"
->({
-  label: "mobile:voice-input:transcriber",
-  initial: "checking",
-  read: async () => {
-    if (Platform.OS === "android") await whenLaunchSettled();
-    return getLocalVoiceTranscriber().catch(() => null);
-  },
+const deviceTranscriberAtom = Atom.family((engine: "apple" | "parakeet") =>
+  makePermissionStatusAtom<VoiceTranscriber | null | "checking">({
+    label: "mobile:voice-input:transcriber",
+    initial: "checking",
+    read: async () => {
+      if (Platform.OS === "android") await whenLaunchSettled();
+      return getLocalVoiceTranscriber(engine).catch(() => null);
+    },
+  }),
+);
+
+const localEngineAtom = Atom.make((get) => {
+  const preferences = get(mobilePreferencesAtom);
+  const engine = AsyncResult.isSuccess(preferences) ? preferences.value.iosSpeechEngine : undefined;
+  return engine === "parakeet" && jexParakeet.isSupported() ? "parakeet" : "apple";
+});
+
+export const localVoiceTranscriberAtom = Atom.make((get) => {
+  return get(deviceTranscriberAtom(get(localEngineAtom)));
 }).pipe(Atom.keepAlive);
 
 export const rawAudioChoiceAtom = Atom.make((get) => {
@@ -136,14 +155,18 @@ export const voiceInputAtom = Atom.make((get) => {
     void session.controller.appMovedToBackground();
   });
   const recorder = createLazyVoiceRecorder({
-    getDestination: () =>
-      session.getSnapshot().rawAudio || registry.get(voiceRouteAtom) !== null
-        ? "environment"
-        : "local",
-    create: (destination) =>
-      destination === "local"
-        ? createVoiceRecorder(VOICE_RECORDING_OPTIONS)
-        : new AudioModule.AudioRecorder(VOICE_RECORDING_OPTIONS),
+    getDestination: () => {
+      if (session.getSnapshot().rawAudio || registry.get(voiceRouteAtom) !== null)
+        return "environment";
+      return registry.get(localEngineAtom) === "parakeet" ? "parakeet" : "local";
+    },
+    create: (destination) => {
+      if (destination === "environment")
+        return new AudioModule.AudioRecorder(VOICE_RECORDING_OPTIONS);
+      return createVoiceRecorder(
+        destination === "parakeet" ? PARAKEET_RECORDING_OPTIONS : VOICE_RECORDING_OPTIONS,
+      );
+    },
     onStatus: (status: RecordingStatus) => {
       session.controller.handleRecorderStatus({
         isFinished: status.isFinished,
@@ -170,7 +193,9 @@ export const voiceInputAtom = Atom.make((get) => {
     registry.get(voiceRouteAtom)
       ? "server-speech"
       : Platform.OS === "ios"
-        ? "apple-speech"
+        ? registry.get(localEngineAtom) === "parakeet"
+          ? "jex-parakeet"
+          : "apple-speech"
         : "unknown";
   const session: VoiceInputSession = new VoiceInputSession({
     recorder,
