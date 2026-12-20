@@ -1,6 +1,9 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import { MobileDatabase, type StoredPreferencesJson } from "../persistence/mobile-database";
+import { MobileSecureStorage } from "../persistence/mobile-secure-storage";
 import { Atom, AtomRegistry } from "effect/reactivity";
 import { vi } from "vite-plus/test";
 import { ProviderInstanceId } from "@t3tools/contracts";
@@ -53,6 +56,48 @@ function makePreferencesState(
 }
 
 describe("mobile preferences state", () => {
+  it.effect("persists the local iOS speech engine and ignores unknown engines", () =>
+    Effect.gen(function* () {
+      let stored: StoredPreferencesJson = {
+        payload: '{"iosSpeechEngine":"unknown"}',
+        updatedAt: 1,
+      };
+      const database = MobileDatabase.of({
+        loadPreferencesJson: Effect.sync(() => Option.some(stored)),
+        savePreferencesJson: (payload, updatedAt) =>
+          Effect.sync(() => {
+            stored = { payload, updatedAt };
+          }),
+        loadCache: vi.fn(),
+        listCache: vi.fn(),
+        saveCache: vi.fn(),
+        removeCache: vi.fn(),
+        clearCacheKind: vi.fn(),
+        clearEnvironmentCache: vi.fn(),
+        clearAllCaches: Effect.void,
+        inspectCaches: Effect.succeed([]),
+      });
+      const layer = MobilePreferences.layer.pipe(
+        Layer.provide(
+          Layer.merge(
+            Layer.succeed(MobileDatabase, database),
+            Layer.succeed(MobileSecureStorage, {
+              getItem: () => Effect.succeed(null),
+              setItem: () => Effect.void,
+              removeItem: () => Effect.void,
+            }),
+          ),
+        ),
+      );
+      const store = yield* MobilePreferences.MobilePreferencesStore.pipe(Effect.provide(layer));
+      expect((yield* store.load).iosSpeechEngine).toBeUndefined();
+      for (const iosSpeechEngine of ["parakeet", "apple"] as const) {
+        yield* store.savePatch({ iosSpeechEngine });
+        yield* store.savePatch({ dictationEnabled: true });
+        expect((yield* store.load).iosSpeechEngine).toBe(iosSpeechEngine);
+      }
+    }),
+  );
   it.effect("keeps both favorites when the React command sends updates before a render", () =>
     Effect.gen(function* () {
       let persisted: MobilePreferences.Preferences = { modelFavorites: [] };

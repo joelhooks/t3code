@@ -2,9 +2,47 @@ import AudioToolbox
 import ExpoModulesCore
 import Foundation
 
+// Only the opt-in app target links SwiftPM. The pod can run without that class.
+public protocol JexParakeetProvider {
+  static var isSupported: Bool { get }
+  static var model: any JexParakeetModel { get }
+}
+
+public protocol JexParakeetModel: Actor {
+  func status() -> [String: any Sendable]
+  func prepare(downloadAllowed: Bool) async throws
+  func unload()
+  func clear() throws
+  func transcribe(_ file: URL) async throws -> [String: any Sendable]
+}
+
 public class T3VoiceTranscriptionModule: Module {
+  private static let provider = NSClassFromString("T3JexParakeet") as? JexParakeetProvider.Type
+
+  private static func parakeet() throws -> any JexParakeetModel {
+    guard let provider, provider.isSupported else { throw CocoaError(.featureUnsupported) }
+    return provider.model
+  }
+
   public func definition() -> ModuleDefinition {
     Name("T3VoiceTranscription")
+
+    Function("isParakeetSupported") { Self.provider?.isSupported ?? false }
+    AsyncFunction("getParakeetStatus") { () async throws -> [String: Any] in
+      try await Self.parakeet().status()
+    }
+    AsyncFunction("prepareParakeet") { (downloadAllowed: Bool) async throws in
+      try await Self.parakeet().prepare(downloadAllowed: downloadAllowed)
+    }
+    AsyncFunction("unloadParakeet") { () async throws in
+      try await Self.parakeet().unload()
+    }
+    AsyncFunction("clearParakeetModel") { () async throws in
+      try await Self.parakeet().clear()
+    }
+    AsyncFunction("transcribeParakeetFile") { (file: URL) async throws -> [String: Any] in
+      try await Self.parakeet().transcribe(file)
+    }
 
     Function("isAppleSpeechAvailable") {
       if #available(iOS 26, *) { return AppleSpeechEngine.isAvailable }

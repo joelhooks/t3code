@@ -191,6 +191,7 @@ export interface Preferences {
   readonly language?: string;
   readonly microphones?: ReadonlyArray<MicrophoneEntry>;
   readonly dictationEnabled?: boolean;
+  readonly iosSpeechEngine?: "apple" | "parakeet";
   readonly speechCleanupStyle?: SpeechCleanupStyle;
   readonly speechCleanupGrant?: string | null;
   readonly markupInkColor?: MarkupInkColorPreset | undefined;
@@ -321,6 +322,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     language?: string;
     microphones?: ReadonlyArray<MicrophoneEntry>;
     dictationEnabled?: boolean;
+    iosSpeechEngine?: "apple" | "parakeet";
     speechCleanupStyle?: SpeechCleanupStyle;
     speechCleanupGrant?: string | null;
     markupInkColor?: MarkupInkColorPreset | undefined;
@@ -500,6 +502,9 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     preferences.resizeImageAttachments = parsed.resizeImageAttachments;
   }
   if (typeof parsed.language === "string") preferences.language = parsed.language;
+  if (parsed.iosSpeechEngine === "apple" || parsed.iosSpeechEngine === "parakeet") {
+    preferences.iosSpeechEngine = parsed.iosSpeechEngine;
+  }
   if (isSpeechCleanupStyle(parsed.speechCleanupStyle)) {
     preferences.speechCleanupStyle = parsed.speechCleanupStyle;
   }

@@ -8,6 +8,10 @@ import { resetVoiceInputGlobalsForTests } from "../../../../packages/client-runt
 
 const mocks = vi.hoisted(() => ({
   isAvailable: vi.fn<() => boolean>(),
+  supported: vi.fn<() => boolean>(),
+  status: vi.fn<() => Promise<{ state: string }>>(),
+  load: vi.fn<() => Promise<void>>(),
+  parakeet: vi.fn<() => Promise<{ text: string; segments: readonly VoiceTranscriptSegment[] }>>(),
   prepare: vi.fn<(locale: string) => Promise<string | null>>(),
   transcribe: vi.fn<(uri: string, locale: string) => Promise<string>>(),
   transcribeSegments: vi.fn<() => Promise<ReadonlyArray<VoiceTranscriptSegment>>>(),
@@ -22,6 +26,10 @@ vi.mock("gt-react-native", async (importOriginal) => ({
 vi.mock("expo", () => ({
   requireOptionalNativeModule: () => ({
     isAppleSpeechAvailable: mocks.isAvailable,
+    isParakeetSupported: mocks.supported,
+    getParakeetStatus: mocks.status,
+    prepareParakeet: mocks.load,
+    transcribeParakeetFile: mocks.parakeet,
     prepareAppleSpeech: mocks.prepare,
     transcribeWithAppleSpeech: mocks.transcribe,
     transcribeAppleSpeechSegments: mocks.transcribeSegments,
@@ -99,6 +107,56 @@ afterEach(() => {
 });
 
 describe("getLocalVoiceTranscriber", () => {
+  it("keeps Apple as the default and uses a cached V2 model for timed dictation after restart", async () => {
+    mocks.supported.mockReturnValue(true);
+    mocks.status.mockResolvedValue({ state: "cached" });
+    mocks.load.mockResolvedValue(undefined);
+    const segments = [{ text: "Hello.", startMs: 80, endMs: 360 }];
+    mocks.parakeet.mockResolvedValue({ text: "Hello.", segments });
+    expect(await transcribeOnce()).toEqual({ text: "Hej världen.", locale: "sv-SE" });
+    expect(mocks.status).not.toHaveBeenCalled();
+    mocks.isAvailable.mockReturnValue(false);
+    const signal = new AbortController().signal;
+    const onSegments = vi.fn();
+    const transcriber = (await getLocalVoiceTranscriber("parakeet"))!;
+    const prepared = await transcriber.prepare({ signal, onSegments });
+    expect(await prepared.transcribe("file:///walk.m4a", { signal })).toBe("Hello.");
+    expect(prepared.locale).toBe("en-US");
+    expect(onSegments).toHaveBeenCalledWith(segments);
+    expect(mocks.load).toHaveBeenCalledWith(false);
+  });
+
+  it.each(["unsupported", "missing", "downloading", "low_memory", "ready"])(
+    "uses the same file with Apple if Parakeet cannot finish from %s",
+    async (state) => {
+      mocks.supported.mockReturnValue(state !== "unsupported");
+      mocks.status.mockResolvedValue({ state });
+      mocks.parakeet.mockRejectedValue({ code: "low_memory" });
+      const signal = new AbortController().signal;
+      const transcriber = (await getLocalVoiceTranscriber("parakeet"))!;
+      const prepared = await transcriber.prepare({ signal });
+      expect(await prepared.transcribe("file:///voice.m4a", { signal })).toBe("Hej världen.");
+      expect(mocks.transcribe).toHaveBeenCalledWith("file:///voice.m4a", "sv-SE");
+      expect(mocks.parakeet).toHaveBeenCalledTimes(state === "ready" ? 1 : 0);
+      expect(mocks.load).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not replay a cancelled recording through Apple", async () => {
+    const abort = new AbortController();
+    mocks.supported.mockReturnValue(true);
+    mocks.status.mockResolvedValue({ state: "ready" });
+    mocks.parakeet.mockImplementation(async () => {
+      abort.abort();
+      throw new Error("unloaded");
+    });
+    const transcriber = (await getLocalVoiceTranscriber("parakeet"))!;
+    const prepared = await transcriber.prepare({ signal: abort.signal });
+    await expect(
+      prepared.transcribe("file:///voice.wav", { signal: abort.signal }),
+    ).rejects.toMatchObject({ code: "cancelled" });
+    expect(mocks.prepare).not.toHaveBeenCalled();
+  });
   it.each(["off", "casual", "clean"] as const)(
     "applies %s on the device to plain speech and timed markup",
     async (cleanupStyle) => {
