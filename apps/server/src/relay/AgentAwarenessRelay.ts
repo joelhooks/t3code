@@ -859,6 +859,7 @@ const makePublisher = Effect.fn("AgentAwarenessRelay.makePublisher")(function* (
           : null;
       if (unsettled?.state?.phase === "completed") {
         const completion = unsettled.state;
+        yield* setPendingRemoval(threadId, true);
         yield* publishState({
           projectId: unsettled.projectId,
           state: completion,
