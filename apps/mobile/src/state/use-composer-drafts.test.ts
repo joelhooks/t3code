@@ -191,7 +191,9 @@ import {
   clearComposerDraftContentState,
   subscribeComposerDraftModelReconciliation,
   clearComposerDraftsEnvironment,
+  clearComposerFocusRequest,
   composerDraftsAtom,
+  composerFocusRequestAtom,
   composerCloudDraftsAtom,
   createNewTaskDraft,
   createComposerDraftContextHistory,
@@ -216,6 +218,7 @@ import {
   cutComposerDraftImageIds,
   insertComposerDraftContext,
   rememberComposerDraftSelection,
+  requestComposerFocus,
   setComposerDraftAttachmentUpload,
   waitForComposerDraftsLoaded,
   stickyComposerModelSelectionAtom,
@@ -1885,5 +1888,25 @@ describe("mobile composer drafts", () => {
       },
     });
     expect(composerAttachmentCleanupMocks.remove).not.toHaveBeenCalled();
+  });
+
+  it("tracks and clears thread-scoped composer focus requests independently", () => {
+    const firstKey = "environment-1:thread-a";
+    const secondKey = "environment-1:thread-b";
+    clearComposerFocusRequest(firstKey);
+    clearComposerFocusRequest(secondKey);
+
+    expect(appAtomRegistry.get(composerFocusRequestAtom(firstKey))).toBe(0);
+    expect(appAtomRegistry.get(composerFocusRequestAtom(secondKey))).toBe(0);
+
+    requestComposerFocus(firstKey);
+    expect(appAtomRegistry.get(composerFocusRequestAtom(firstKey))).toBe(1);
+    expect(appAtomRegistry.get(composerFocusRequestAtom(secondKey))).toBe(0);
+
+    requestComposerFocus(firstKey);
+    expect(appAtomRegistry.get(composerFocusRequestAtom(firstKey))).toBe(2);
+
+    clearComposerFocusRequest(firstKey);
+    expect(appAtomRegistry.get(composerFocusRequestAtom(firstKey))).toBe(0);
   });
 });

@@ -364,6 +364,8 @@ export function HtmlRenderDocument(props: {
   readonly containScroll?: boolean | undefined;
   /** Reports fullscreen changes so virtualized rows can stay mounted. */
   readonly onFullscreenChange?: ((fullscreen: boolean) => void) | undefined;
+  /** Runs after a draft reply is accepted so fullscreen viewers can close into the composer. */
+  readonly onDraftApplied?: (() => void) | undefined;
 }) {
   const theme = useHtmlRenderTheme();
   const m = useMessages();
@@ -509,7 +511,13 @@ export function HtmlRenderDocument(props: {
           );
         },
         apply: () => thread.apply(request),
-      }).then(reply);
+      }).then((result) => {
+        reply(result);
+        if (result.result.ok && request.action !== "send") {
+          props.onDraftApplied?.();
+          thread.focusComposer?.();
+        }
+      });
       return;
     }
     if (frame.ownerDocument.activeElement !== frame) return;

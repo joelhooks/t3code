@@ -1,4 +1,40 @@
-import { SEND_MESSAGE_METHOD, SET_DRAFT_METHOD, validReplyText } from "./protocol.ts";
+import {
+  SEND_MESSAGE_METHOD,
+  SET_DRAFT_METHOD,
+  validActionKind,
+  validDraftText,
+  validOpaqueCardId,
+  validReplyText,
+} from "./protocol.ts";
+
+function findCardContainer(control, path) {
+  if (typeof control.closest === "function") {
+    const match = control.closest("[data-t3-card-id]");
+    if (match) return match;
+  }
+  const start = Array.isArray(path) ? path.indexOf(control) : -1;
+  if (start >= 0) {
+    for (let index = start; index < path.length; index += 1) {
+      const node = path[index];
+      if (
+        typeof node?.getAttribute === "function" &&
+        node.getAttribute("data-t3-card-id") !== null
+      ) {
+        return node;
+      }
+    }
+  } else if (control.getAttribute?.("data-t3-card-id") !== null) {
+    return control;
+  }
+  return null;
+}
+
+function dispatchReplyResult(control, detail) {
+  if (typeof control.dispatchEvent !== "function") return;
+  const EventCtor = window.CustomEvent ?? globalThis.CustomEvent;
+  if (typeof EventCtor !== "function") return;
+  control.dispatchEvent(new EventCtor("t3:reply-result", { bubbles: true, detail }));
+}
 
 export function installReplies() {
   let gesture;
@@ -26,7 +62,7 @@ export function installReplies() {
     else if (data.error) finish({ ok: false, error: "request-failed" });
   });
 
-  async function request(method, text, mode) {
+  async function request(method, text, mode, options) {
     // Activation outlives dispatch. A timer or a nested synthetic click must not inherit it.
     if (
       !gesture?.eventPhase ||
@@ -35,12 +71,24 @@ export function installReplies() {
     ) {
       return { ok: false, error: "user-gesture-required" };
     }
-    if (!validReplyText(text)) return { ok: false, error: "invalid-text" };
-    if (method === SET_DRAFT_METHOD && mode !== "append" && mode !== "replace") {
-      return { ok: false, error: "invalid-mode" };
+    if (method === SET_DRAFT_METHOD) {
+      if (mode !== "append" && mode !== "replace") return { ok: false, error: "invalid-mode" };
+      if (!validDraftText(text, mode)) return { ok: false, error: "invalid-text" };
+    } else if (!validReplyText(text)) {
+      return { ok: false, error: "invalid-text" };
     }
+    const cardId = validOpaqueCardId(options?.cardId);
+    const actionId = validOpaqueCardId(options?.actionId);
+    const actionKind = validActionKind(options?.actionKind);
+    const params = {
+      text,
+      ...(mode ? { mode } : {}),
+      ...(cardId ? { cardId } : {}),
+      ...(actionId ? { actionId } : {}),
+      ...(actionKind ? { actionKind } : {}),
+    };
     const id = "t3-reply-" + ++nextId;
-    const message = { jsonrpc: "2.0", id, method, params: mode ? { text, mode } : { text } };
+    const message = { jsonrpc: "2.0", id, method, params };
     return new Promise((resolve) => {
       const finish = (result) => {
         clearTimeout(timeout);
@@ -61,21 +109,59 @@ export function installReplies() {
     });
   }
 
-  const send = (text) => request(SEND_MESSAGE_METHOD, text);
-  const draft = (text, options) => request(SET_DRAFT_METHOD, text, options?.mode ?? "replace");
+  const send = (text, options) => request(SEND_MESSAGE_METHOD, text, undefined, options);
+  const draft = (text, options) =>
+    request(SET_DRAFT_METHOD, text, options?.mode ?? "replace", options);
   Object.defineProperty(window, "t3", { value: Object.freeze({ send, draft }) });
   window.addEventListener(
     "click",
     (event) => {
       if (!event.isTrusted || event.defaultPrevented) return;
-      const control = event
-        .composedPath()
-        .find((node) => node.matches?.("[data-t3-send],[data-t3-draft]"));
+      const path = event.composedPath();
+      const control = path.find((node) => node.matches?.("[data-t3-send],[data-t3-draft]"));
       if (!control) return;
       event.preventDefault();
-      const value = control.getAttribute("data-t3-send");
-      if (value !== null) void send(value || control.textContent.trim());
-      else void draft(control.getAttribute("data-t3-draft"));
+      if (control.getAttribute("data-t3-state") === "pending") return;
+      const sendValue = control.getAttribute("data-t3-send");
+      const isSend = sendValue !== null;
+      const draftMode = isSend
+        ? undefined
+        : control.getAttribute("data-t3-draft-mode") || "replace";
+      const cardContainer = findCardContainer(control, path);
+      const cardId = validOpaqueCardId(cardContainer?.getAttribute("data-t3-card-id"));
+      const actionId = validOpaqueCardId(control.getAttribute("data-t3-action-id"));
+      const actionKind = validActionKind(control.getAttribute("data-t3-action-kind"));
+      const options = {
+        ...(draftMode ? { mode: draftMode } : {}),
+        ...(cardId ? { cardId } : {}),
+        ...(actionId ? { actionId } : {}),
+        ...(actionKind ? { actionKind } : {}),
+      };
+      control.setAttribute?.("data-t3-state", "pending");
+      control.setAttribute?.("aria-busy", "true");
+      const pendingReply = isSend
+        ? send(sendValue || control.textContent.trim(), options)
+        : draft(control.getAttribute("data-t3-draft"), options);
+      void pendingReply.then((result) => {
+        const ok = result?.ok === true;
+        control.removeAttribute?.("aria-busy");
+        if (ok) {
+          control.setAttribute?.("data-t3-state", isSend ? "sent" : "drafted");
+          if (isSend && cardContainer) {
+            cardContainer.setAttribute?.("data-t3-card-state", "responded");
+          }
+        } else {
+          control.removeAttribute?.("data-t3-state");
+        }
+        dispatchReplyResult(control, {
+          ok,
+          action: isSend ? "send" : draftMode,
+          ...(cardId ? { cardId } : {}),
+          ...(actionId ? { actionId } : {}),
+          ...(actionKind ? { actionKind } : {}),
+          ...(!ok && result?.error ? { error: result.error } : {}),
+        });
+      });
     },
     true,
   );

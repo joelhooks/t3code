@@ -6,4 +6,5 @@ import { createContext } from "react";
 export const HtmlRenderThread = createContext<{
   readonly available: (thread: ScopedThreadRef) => boolean;
   readonly apply: (request: HtmlRenderReplyRequest) => Promise<boolean>;
+  readonly focusComposer?: () => void;
 } | null>(null);

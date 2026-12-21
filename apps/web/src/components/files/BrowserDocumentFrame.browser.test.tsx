@@ -100,6 +100,107 @@ describe("HtmlRenderDocument", () => {
     },
   );
 
+  it.each(["inline", "expanded"])(
+    "focuses the composer on empty-append draft without confirmation and closes %s dialogs",
+    async (mode) => {
+      const reported = vi.fn();
+      const listener = new AbortController();
+      using _listener = { [Symbol.dispose]: () => listener.abort() };
+      window.addEventListener("message", (event) => reported(event.data), {
+        signal: listener.signal,
+      });
+      const html = injectHtmlRenderBootstrap(`
+        <div data-t3-card-id="card-1">
+          <button
+            data-t3-draft=""
+            data-t3-draft-mode="append"
+            data-t3-action-id="dictate"
+            data-t3-action-kind="draft"
+          >Dictate reply</button>
+          <button
+            data-t3-draft="Draft text"
+            data-t3-draft-mode="replace"
+            data-t3-action-id="replace-btn"
+            data-t3-action-kind="draft"
+          >Replace draft</button>
+        </div>
+        <script>
+          document.addEventListener("t3:reply-result", (event) => {
+            parent.postMessage({
+              detail: event.detail,
+              state: event.target.getAttribute("data-t3-state"),
+            }, "*");
+          });
+        </script>
+      `);
+      const src = URL.createObjectURL(new Blob([html], { type: "text/html" }));
+      using _url = { [Symbol.dispose]: () => URL.revokeObjectURL(src) };
+      const threadRef = scopeThreadRef(EnvironmentId.make("local"), ThreadId.make("thread"));
+      const apply = vi.fn(async () => true);
+      const focusComposer = vi.fn();
+      const onClose = vi.fn();
+      await using screen = await render(
+        <HtmlRenderThread value={{ available: () => true, apply, focusComposer }}>
+          <ConfirmDialogHost />
+          {mode === "inline" ? (
+            <HtmlRenderDocument src={src} title="Card" threadRef={threadRef} />
+          ) : (
+            <HtmlRenderDialog
+              src={src}
+              htmlRender={{ attachmentId: "card", title: "Card", height: 300 }}
+              threadRef={threadRef}
+              onClose={onClose}
+            />
+          )}
+        </HtmlRenderThread>,
+      );
+      const frame =
+        mode === "inline" ? screen.getByTitle("Card") : page.getByRole("dialog").getByTitle("Card");
+      const dictateButton = page.frameLocator(frame).getByRole("button", { name: "Dictate reply" });
+      await dictateButton.click();
+      await vi.waitFor(() =>
+        expect(reported).toHaveBeenCalledWith({
+          detail: {
+            ok: true,
+            action: "append",
+            cardId: "card-1",
+            actionId: "dictate",
+            actionKind: "draft",
+          },
+          state: "drafted",
+        }),
+      );
+      expect(page.getByRole("alertdialog").query()).toBeNull();
+      expect(apply).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: "append",
+          text: "",
+          cardId: "card-1",
+          actionId: "dictate",
+          actionKind: "draft",
+        }),
+      );
+      expect(focusComposer).toHaveBeenCalledOnce();
+      if (mode === "expanded") expect(onClose).toHaveBeenCalledOnce();
+
+      const replaceButton = page.frameLocator(frame).getByRole("button", { name: "Replace draft" });
+      await replaceButton.click();
+      await expect.element(page.getByRole("alertdialog").getByText(/Draft text/)).toBeVisible();
+      await page.getByRole("button", { name: "Confirm", exact: true }).click();
+      await vi.waitFor(() => expect(apply).toHaveBeenCalledTimes(2));
+      expect(apply).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          action: "replace",
+          text: "Draft text",
+          cardId: "card-1",
+          actionId: "replace-btn",
+          actionKind: "draft",
+        }),
+      );
+      expect(focusComposer).toHaveBeenCalledTimes(2);
+    },
+  );
+
   it("focuses the fullscreen document and closes on an unhandled Escape", async () => {
     const reported = vi.fn();
     const listener = new AbortController();

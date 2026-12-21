@@ -4597,7 +4597,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       setDraftText: (text, mode) => {
         if (!canInsertComposerText || isEditingQueuedMessage || pendingUserInputs.length > 0)
           return false;
-        if (mode === "append") return insertComposerTextAtEndStable(text);
+        if (mode === "append") {
+          if (text.length === 0) {
+            if (isComposerCollapsedMobile) expandMobileComposer();
+            return true;
+          }
+          return insertComposerTextAtEndStable(text);
+        }
         return applyPromptReplacementStable(0, promptRef.current.length, text);
       },
       insertTextAtEnd: insertComposerTextAtEndStable,

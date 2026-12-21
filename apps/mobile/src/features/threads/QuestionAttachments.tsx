@@ -18,10 +18,12 @@ import { ComposerAttachmentButton } from "./ComposerAttachmentButton";
 import { ComposerAttachmentStrip } from "../../components/ComposerAttachmentStrip";
 import { useThreadSelection } from "../../state/use-thread-selection";
 import { useNavigation } from "@react-navigation/native";
-import { useMessages, useGT } from "gt-react-native";
+import { msg, useMessages, useGT } from "gt-react-native";
 
+import type { ComposerEditorSelection } from "../../components/ComposerEditor";
 import { FilePreviewModal, type FilePreviewSource } from "../../components/ui/FilePreviewModal";
 import { VideoPreviewModal, type VideoPreviewSource } from "../../components/ui/VideoPreviewModal";
+import { cn } from "../../lib/cn";
 import { useServerConfigs } from "../../state/entities";
 import { appAtomRegistry } from "../../state/atom-registry";
 import {
@@ -34,12 +36,21 @@ import {
   pickQuestionAttachments,
   startQuestionImagePreparation,
 } from "../../state/question-attachment-preparation";
+import {
+  ComposerDictationButton,
+  ComposerDictationError,
+  ComposerDictationLevelPill,
+  VoiceWaveform,
+} from "../voice-input/ComposerDictationControl";
+import { useVoiceInputController } from "../voice-input/useVoiceInputController";
+import { resolveVoiceComposerPresentation } from "../voice-input/voiceInputPresentation";
 
 export function QuestionAttachments(props: {
   requestId: string;
   question: UserInputQuestion;
   questions: ReadonlyArray<UserInputQuestion>;
   disabled: boolean;
+  hidden?: boolean;
   value: string;
   onChangeText: (value: string) => void;
   onInputFocusChange?: ((focused: boolean) => void) | undefined;
@@ -72,11 +83,43 @@ export function QuestionAttachments(props: {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- releases keyboard ownership on unmount, since an unmounted native input never emits blur
   useEffect(() => () => releaseFocus(), []);
   // A controlled value makes Fabric rebuild the native text on every keystroke, which discards
-  // iOS's pending autocorrection. The input owns its text; the only outside write is an option
-  // selection clearing the draft.
+  // iOS's pending autocorrection. The input owns its text; external writes only come from an
+  // option clearing the draft or a finished voice dictation landing.
   const inputRef = useRef<TextInputInstance>(null);
-  const [initialText] = useState(props.value);
+  const [inputSeed, setInputSeed] = useState({ text: props.value, revision: 0 });
+  const [selection, setSelection] = useState<ComposerEditorSelection>({
+    start: props.value.length,
+    end: props.value.length,
+  });
   const nativeText = useRef(props.value);
+  const voiceOwnerKey =
+    selectedThread && props.question.allowCustomAnswer !== false
+      ? questionAttachmentDraftKey(
+          selectedThread.environmentId,
+          selectedThread.id,
+          props.requestId,
+          props.question.id,
+        )
+      : null;
+  const voiceInput = useVoiceInputController({
+    ownerKey: voiceOwnerKey,
+    environmentId: selectedThread?.environmentId,
+    label: props.question.header.trim() || props.question.question.trim() || m(msg("Thread")),
+    readDraftMessage: () => nativeText.current,
+    selection,
+    disabled: props.disabled,
+    hidden: props.hidden === true || voiceOwnerKey === null,
+    onChangeDraftMessage: (text, nextSelection) => {
+      nativeText.current = text;
+      setSelection(nextSelection);
+      setInputSeed((current) => ({ text, revision: current.revision + 1 }));
+      props.onChangeText(text);
+    },
+    onChangeSelection: setSelection,
+  });
+  const discardDictation = voiceInput.discard;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- releases this question's dictation session if the card unmounts or switches questions
+  useEffect(() => discardDictation, [discardDictation]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pushes an option selection's cleared draft into the uncontrolled native input
   useEffect(() => {
     if (props.value !== "" || nativeText.current === "") return;
@@ -162,16 +205,17 @@ export function QuestionAttachments(props: {
       Dialog.alert(gt`Could not attach file`, errorDisplayMessage(error, m) ?? gt`Try again.`);
     }
   };
+  const voicePresentation = resolveVoiceComposerPresentation(voiceInput.state, m);
+  const voicePhase = voiceInput.state.phase;
+  const dictationCoversDraft =
+    !voiceInput.draftHadText &&
+    (voicePhase === "recording" ||
+      voicePhase === "transcribing" ||
+      voicePhase === "post-processing");
+  const dictationLevelFloats =
+    voiceInput.draftHadText && (voicePhase === "recording" || voicePhase === "transcribing");
   return (
     <View className="gap-2">
-      {canAttach ? (
-        <ComposerAttachmentButton
-          disabled={props.disabled}
-          supportsFiles={capabilities.fileAttachments !== undefined}
-          onPickMedia={pick}
-          onPickFiles={() => pick("files")}
-        />
-      ) : null}
       <ComposerAttachmentStrip
         environmentId={environmentId}
         attachments={attachments}
@@ -196,29 +240,90 @@ export function QuestionAttachments(props: {
       />
       <FilePreviewModal source={previewFile} onRequestClose={() => setPreviewFile(null)} />
       <VideoPreviewModal source={previewVideo} onRequestClose={() => setPreviewVideo(null)} />
-      <TextInputWrapper onPaste={paste}>
-        <TextInput
-          ref={inputRef}
-          defaultValue={initialText}
-          multiline={props.question.initialAnswer !== undefined}
-          submitBehavior={props.question.initialAnswer !== undefined ? "newline" : undefined}
-          editable={!props.disabled}
-          onChangeText={(text) => {
-            nativeText.current = text;
-            props.onChangeText(text);
-          }}
-          onFocus={() => {
-            focusedRef.current = true;
-            onInputFocusChange?.(true);
-          }}
-          onBlur={() => {
-            focusedRef.current = false;
-            onInputFocusChange?.(false);
-          }}
-          placeholder={gt`Or type a custom answer`}
-          className="min-h-[54px] rounded-2xl border border-input-border bg-input px-3.5 py-3 font-sans text-base text-foreground"
+      {dictationLevelFloats ? (
+        <ComposerDictationLevelPill
+          audioLevels={voiceInput.audioLevels}
+          phase={voicePhase}
+          captureConfirmed={voiceInput.captureConfirmed}
+          statusLabel={voicePresentation.statusLabel}
+          onCancel={voiceInput.cancel}
         />
-      </TextInputWrapper>
+      ) : null}
+      <View className="min-h-[54px] flex-row items-center rounded-2xl border border-input-border bg-input px-1.5 py-1">
+        {canAttach ? (
+          <ComposerAttachmentButton
+            disabled={props.disabled || voiceInput.isBusy}
+            supportsFiles={capabilities.fileAttachments !== undefined}
+            onPickMedia={pick}
+            onPickFiles={() => pick("files")}
+          />
+        ) : null}
+        <View className="min-w-0 flex-1">
+          <View
+            collapsable={false}
+            accessibilityElementsHidden={dictationCoversDraft}
+            importantForAccessibility={dictationCoversDraft ? "no-hide-descendants" : "auto"}
+            pointerEvents={dictationCoversDraft ? "none" : "auto"}
+            style={{ opacity: dictationCoversDraft ? 0 : 1 }}
+          >
+            <TextInputWrapper onPaste={paste}>
+              <TextInput
+                key={inputSeed.revision}
+                ref={inputRef}
+                defaultValue={inputSeed.text}
+                multiline={props.question.initialAnswer !== undefined}
+                submitBehavior={props.question.initialAnswer !== undefined ? "newline" : undefined}
+                editable={!props.disabled && !voiceInput.freezesEditor}
+                onChangeText={(text) => {
+                  nativeText.current = text;
+                  props.onChangeText(text);
+                }}
+                onSelectionChange={({ nativeEvent }) => setSelection(nativeEvent.selection)}
+                onFocus={() => {
+                  focusedRef.current = true;
+                  onInputFocusChange?.(true);
+                }}
+                onBlur={() => {
+                  focusedRef.current = false;
+                  onInputFocusChange?.(false);
+                }}
+                placeholder={gt`Or type a custom answer`}
+                className={cn(
+                  "min-h-[44px] border-0 bg-transparent py-2 font-sans text-base text-foreground",
+                  canAttach ? "px-1.5" : "pl-2.5 pr-1.5",
+                )}
+              />
+            </TextInputWrapper>
+          </View>
+          {dictationCoversDraft ? (
+            <View
+              accessibilityElementsHidden
+              importantForAccessibility="no-hide-descendants"
+              pointerEvents="none"
+              className={cn(
+                "absolute inset-0 flex-row items-center",
+                canAttach ? "px-1.5" : "pl-2.5 pr-1.5",
+              )}
+            >
+              <VoiceWaveform audioLevels={voiceInput.audioLevels} phase={voicePhase} />
+            </View>
+          ) : null}
+        </View>
+        <ComposerDictationButton
+          state={voiceInput.state}
+          statusLabel={voicePresentation.statusLabel}
+          isAvailable={voiceInput.isAvailable}
+          disabled={props.disabled}
+          onStart={voiceInput.start}
+          onStop={voiceInput.stop}
+          onCancel={voiceInput.cancel}
+        />
+      </View>
+      <ComposerDictationError
+        error={voicePhase === "error" ? voiceInput.state.error : null}
+        code={voiceInput.state.errorCode}
+        onDismiss={voiceInput.cancel}
+      />
     </View>
   );
 }

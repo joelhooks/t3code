@@ -5,6 +5,32 @@ import type { AtomCommand } from "../state/runtime.ts";
 import { scopedThreadKey } from "../environment/scoped.ts";
 
 type UsageAction = "send" | "append" | "replace";
+
+const OPAQUE_CARD_IDENTIFIER = /^[A-Za-z0-9._:-]{1,64}$/;
+const HTML_CARD_ACTION_KINDS: ReadonlySet<string> = new Set([
+  "tap",
+  "skip",
+  "approve",
+  "reject",
+  "later",
+  "draft",
+  "send",
+]);
+
+export interface HtmlCardActionMeta {
+  readonly cardId?: string | undefined;
+  readonly actionId?: string | undefined;
+  readonly actionKind?: string | undefined;
+}
+
+function readOpaqueCardIdentifier(value: unknown): string | undefined {
+  return typeof value === "string" && OPAQUE_CARD_IDENTIFIER.test(value) ? value : undefined;
+}
+
+function readHtmlCardActionKind(value: unknown): string | undefined {
+  return typeof value === "string" && HTML_CARD_ACTION_KINDS.has(value) ? value : undefined;
+}
+
 export interface UsageTelemetryEvent {
   readonly id: number;
   readonly at: string;
@@ -23,6 +49,9 @@ export interface UsageTelemetryEvent {
   readonly threadId?: string;
   readonly isHomeThread?: boolean;
   readonly actionDetail?: UsageAction;
+  readonly cardId?: string;
+  readonly actionId?: string;
+  readonly actionKind?: string;
 }
 
 interface UsageOptions {
@@ -96,6 +125,7 @@ export function createUsageTelemetryBuffer(options: UsageOptions) {
     event: UsageTelemetryEvent["event"],
     ref?: ScopedThreadRef,
     action?: UsageAction,
+    meta?: HtmlCardActionMeta,
   ) {
     if (!url || stopped) return;
     try {
@@ -107,6 +137,12 @@ export function createUsageTelemetryBuffer(options: UsageOptions) {
       const home = ref ? options.homeThreadId() : null;
       const isHomeThread = !!ref && (ref.threadId === home || scopedThreadKey(ref) === home);
       const now = new Date();
+      const cardId =
+        event === "html_card_action" ? readOpaqueCardIdentifier(meta?.cardId) : undefined;
+      const actionId =
+        event === "html_card_action" ? readOpaqueCardIdentifier(meta?.actionId) : undefined;
+      const actionKind =
+        event === "html_card_action" ? readHtmlCardActionKind(meta?.actionKind) : undefined;
       pending.push({
         id: ++nextId,
         at: now.toISOString(),
@@ -120,6 +156,9 @@ export function createUsageTelemetryBuffer(options: UsageOptions) {
         (action === "send" || action === "append" || action === "replace")
           ? { actionDetail: action }
           : {}),
+        ...(cardId ? { cardId } : {}),
+        ...(actionId ? { actionId } : {}),
+        ...(actionKind ? { actionKind } : {}),
       });
       if (pending.length > 100) pending.shift();
       schedule(batchDelay);
@@ -163,8 +202,12 @@ export function recordThreadOpen(ref: ScopedThreadRef) {
   reporter?.record("thread_open", ref);
 }
 
-export function recordHtmlCardAction(ref: ScopedThreadRef, action: UsageAction) {
-  reporter?.record("html_card_action", ref, action);
+export function recordHtmlCardAction(
+  ref: ScopedThreadRef,
+  action: UsageAction,
+  meta?: HtmlCardActionMeta,
+) {
+  reporter?.record("html_card_action", ref, action, meta);
 }
 
 export function withUsageTelemetry<

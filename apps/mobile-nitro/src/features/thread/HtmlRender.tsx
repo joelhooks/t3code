@@ -29,7 +29,7 @@ import { appAtomRegistry } from "../../state/registry.ts";
 import { readEnvironmentScope } from "../../state/server.ts";
 import { environmentThreadShells, sendMessage } from "../../state/threads.ts";
 import { confirmAlert } from "../../ui/uikit.ts";
-import { queueComposerDraft } from "./Composer.tsx";
+import { focusComposer, queueComposerDraft } from "./Composer.tsx";
 import { refreshAssetUrl, useAssetUrlState } from "../../state/assets.ts";
 import { ActivityIndicator } from "../../ui/ActivityIndicator.tsx";
 import { Icon } from "../../ui/Icon.tsx";
@@ -200,17 +200,31 @@ function HtmlRenderFrame(props: {
                     followUp: "queue",
                   });
                   if (result?._tag !== "Success") return false;
-                  recordHtmlCardAction({ environmentId, threadId }, action);
+                  recordHtmlCardAction({ environmentId, threadId }, action, {
+                    cardId: request.cardId,
+                    actionId: request.actionId,
+                    actionKind: request.actionKind,
+                  });
                   return true;
                 }
-                const key = `${environmentId}:${threadId}`;
-                const prefix = action === "append" ? readComposerDraft(key).text : "";
-                queueComposerDraft(props.thread, prefix + text, action);
-                recordHtmlCardAction({ environmentId, threadId }, action);
+                if (action === "replace" || text !== "") {
+                  const key = `${environmentId}:${threadId}`;
+                  const prefix = action === "append" ? readComposerDraft(key).text : "";
+                  queueComposerDraft(props.thread, prefix + text, action);
+                }
+                focusComposer(props.thread);
+                recordHtmlCardAction({ environmentId, threadId }, action, {
+                  cardId: request.cardId,
+                  actionId: request.actionId,
+                  actionKind: request.actionKind,
+                });
                 return true;
               },
             }).then((reply) => {
               if (post.current === send) send(reply);
+              if (reply.result.ok && action !== "send" && !props.nested && navigation.canGoBack()) {
+                navigation.goBack();
+              }
             });
             return;
           }

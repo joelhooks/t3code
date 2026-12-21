@@ -78,12 +78,44 @@ describe("HTML render replies", () => {
     const draft = { ...send, method: "t3/html-render/set-draft" };
     expect(readHtmlRenderReplyRequest(send)).toEqual({ id: 7, action: "send", text: "yes" });
     expect(readHtmlRenderReplyRequest(draft)).toEqual({ id: 7, action: "replace", text: " yes " });
+    expect(
+      readHtmlRenderReplyRequest({
+        ...draft,
+        params: {
+          text: "",
+          mode: "append",
+          cardId: "card_1:a.b-2",
+          actionId: "act-1",
+          actionKind: "draft",
+        },
+      }),
+    ).toEqual({
+      id: 7,
+      action: "append",
+      text: "",
+      cardId: "card_1:a.b-2",
+      actionId: "act-1",
+      actionKind: "draft",
+    });
+    expect(
+      readHtmlRenderReplyRequest({
+        ...send,
+        params: {
+          text: "Ship it",
+          cardId: "free text prose not allowed",
+          actionId: "a".repeat(65),
+          actionKind: "approve everything",
+        },
+      }),
+    ).toEqual({ id: 7, action: "send", text: "Ship it" });
     for (const invalid of [
       { ...send, jsonrpc: "1.0" },
       { ...send, id: null },
       { ...send, method: "ui/message" },
       { ...draft, params: { text: "x", mode: "send" } },
-      ...[null, 42, "  ", "a".repeat(16001)].map((text) => ({ ...send, params: { text } })),
+      { ...draft, params: { text: "", mode: "replace" } },
+      { ...draft, params: { text: "   ", mode: "append" } },
+      ...[null, 42, "", "  ", "a".repeat(16001)].map((text) => ({ ...send, params: { text } })),
     ])
       expect(readHtmlRenderReplyRequest(invalid)).toBeUndefined();
   });
@@ -115,27 +147,69 @@ describe("HTML render replies", () => {
     expect(sent).toBe(0);
   });
 
-  function loadPage(native: boolean) {
+  it("skips confirmation for empty-append composer focus while keeping confirmation for non-empty replies", async () => {
+    const handle = createHtmlRenderReplyHandler();
+    let confirms = 0;
+    let applied = 0;
+    const host = {
+      available: () => true,
+      confirm: async () => {
+        confirms++;
+        return true;
+      },
+      apply: async () => {
+        applied++;
+        return true;
+      },
+    };
+    expect((await handle({ id: 1, action: "append", text: "" }, host)).result).toEqual({
+      ok: true,
+    });
+    expect(confirms).toBe(0);
+    expect(applied).toBe(1);
+
+    expect((await handle({ id: 2, action: "append", text: "more" }, host)).result).toEqual({
+      ok: true,
+    });
+    expect((await handle({ id: 3, action: "replace", text: "new" }, host)).result).toEqual({
+      ok: true,
+    });
+    expect((await handle({ id: 4, action: "send", text: "go" }, host)).result).toEqual({
+      ok: true,
+    });
+    expect(confirms).toBe(3);
+    expect(applied).toBe(4);
+  });
+
+  function loadPage(native: boolean, options?: { readonly deferResponses?: boolean }) {
     const listeners = new Map<string, Array<(event: unknown) => void>>();
     const emit = (type: string, event: unknown) => {
       for (const listener of listeners.get(type) ?? []) listener(event);
     };
-    const requests: unknown[] = [];
+    const requests: Array<{ id: string; method: string; params: Record<string, unknown> }> = [];
     const activation = { isActive: true };
-    const postMessage = (message: { id: string }) => {
-      requests.push(message);
+    const respond = (id: string, result: { ok: boolean; error?: string }) => {
       emit("message", {
         source: {},
-        data: { jsonrpc: "2.0", id: message.id, result: { ok: false } },
+        data: { jsonrpc: "2.0", id, result: { ok: false } },
       });
       emit("message", {
         source: page.parent,
-        data: { jsonrpc: "2.0", id: message.id, result: { ok: true } },
+        data: { jsonrpc: "2.0", id, result },
       });
+    };
+    const postMessage = (message: {
+      id: string;
+      method: string;
+      params: Record<string, unknown>;
+    }) => {
+      requests.push(message);
+      if (!options?.deferResponses) respond(message.id, { ok: true });
     };
     const page = {
       parent: {} as unknown,
       ReactNativeWebView: { postMessage: (data: string) => postMessage(JSON.parse(data)) },
+      CustomEvent,
       addEventListener(type: string, listener: (event: unknown) => void) {
         listeners.set(type, [...(listeners.get(type) ?? []), listener]);
       },
@@ -147,6 +221,7 @@ describe("HTML render replies", () => {
       document: { getElementById: () => ({}), addEventListener: () => {} },
       location: { hash: "" },
       navigator: native ? {} : { userActivation: activation },
+      CustomEvent,
       performance,
       setTimeout,
       clearTimeout,
@@ -154,27 +229,82 @@ describe("HTML render replies", () => {
     const api = (
       page as typeof page & {
         t3: {
-          send: (text: string) => Promise<unknown>;
-          draft: (text: string, options?: { mode: string }) => Promise<unknown>;
+          send: (text: string, options?: Record<string, unknown>) => Promise<unknown>;
+          draft: (text: string, options?: Record<string, unknown>) => Promise<unknown>;
         };
       }
     ).t3;
-    function click(isTrusted: boolean, attributes: Record<string, string> = {}) {
-      const control = {
-        matches: () => Object.keys(attributes).length > 0,
+    interface MockElement {
+      readonly attrs: Record<string, string>;
+      readonly events: CustomEvent[];
+      readonly matches: (selector: string) => boolean;
+      readonly closest: (selector: string) => MockElement | null;
+      readonly textContent: string;
+      readonly getAttribute: (key: string) => string | null;
+      readonly setAttribute: (key: string, value: string) => void;
+      readonly removeAttribute: (key: string) => void;
+      readonly dispatchEvent: (event: CustomEvent) => boolean;
+    }
+    function makeElement(attributes: Record<string, string>, parent?: MockElement): MockElement {
+      const attrs = { ...attributes };
+      const events: CustomEvent[] = [];
+      const element: MockElement = {
+        attrs,
+        events,
+        matches: (selector: string) => {
+          if (selector === "[data-t3-card-id]") return "data-t3-card-id" in attrs;
+          return "data-t3-send" in attrs || "data-t3-draft" in attrs;
+        },
+        closest: (selector: string) => {
+          if (element.matches(selector)) return element;
+          return parent?.closest(selector) ?? null;
+        },
         textContent: "  yes  ",
-        getAttribute: (key: string) => attributes[key] ?? null,
+        getAttribute: (key: string) => (key in attrs ? attrs[key]! : null),
+        setAttribute: (key: string, value: string) => {
+          attrs[key] = value;
+        },
+        removeAttribute: (key: string) => {
+          delete attrs[key];
+        },
+        dispatchEvent: (event: CustomEvent) => {
+          events.push(event);
+          return true;
+        },
       };
+      return element;
+    }
+    function click(
+      isTrusted: boolean,
+      attributes: Record<string, string> = {},
+      parentAttributes?: Record<string, string>,
+    ) {
+      const card = parentAttributes ? makeElement(parentAttributes) : undefined;
+      const control = makeElement(attributes, card);
       const event = {
         isTrusted,
         eventPhase: 1,
-        composedPath: () => [control],
+        composedPath: () => (card ? [control, card] : [control]),
+        preventDefault: () => {},
+      };
+      emit("click", event);
+      return Object.assign(event, { control, card });
+    }
+    function clickControl(
+      isTrusted: boolean,
+      control: ReturnType<typeof makeElement>,
+      card?: ReturnType<typeof makeElement>,
+    ) {
+      const event = {
+        isTrusted,
+        eventPhase: 1,
+        composedPath: () => (card ? [control, card] : [control]),
         preventDefault: () => {},
       };
       emit("click", event);
       return event;
     }
-    return { api, requests, activation, click };
+    return { api, requests, activation, click, clickControl, makeElement, respond };
   }
 
   it.each([false, true])(
@@ -192,29 +322,167 @@ describe("HTML render replies", () => {
         ok: false,
         error: "invalid-text",
       });
-      await expect(api.draft(" more", { mode: "append" })).resolves.toEqual({ ok: true });
+      await expect(
+        api.draft(" more", {
+          mode: "append",
+          cardId: "card-1",
+          actionId: "opt:a",
+          actionKind: "draft",
+        }),
+      ).resolves.toEqual({ ok: true });
+      await expect(
+        api.send("go", {
+          cardId: "free prose should be dropped",
+          actionId: "bad id",
+          actionKind: "unknown",
+        }),
+      ).resolves.toEqual({ ok: true });
       activation.isActive = false;
       if (!native) await expect(api.send("inactive")).resolves.toEqual(denied);
       event.eventPhase = 0;
       activation.isActive = true;
       await expect(api.send("timer")).resolves.toEqual(denied);
       expect(requests.map(readHtmlRenderReplyRequest)).toEqual([
-        { id: "t3-reply-1", action: "append", text: " more" },
+        {
+          id: "t3-reply-1",
+          action: "append",
+          text: " more",
+          cardId: "card-1",
+          actionId: "opt:a",
+          actionKind: "draft",
+        },
+        { id: "t3-reply-2", action: "send", text: "go" },
       ]);
     },
   );
 
-  it("routes declarative clicks, falling back to the trimmed label only for send", () => {
+  it("routes declarative clicks with ancestor card metadata, draft mode, and empty-append focus", () => {
     const { requests, click } = loadPage(true);
     click(true, { "data-t3-send": "" });
-    click(true, { "data-t3-send": "choose" });
+    click(
+      true,
+      {
+        "data-t3-send": "choose",
+        "data-t3-action-id": "opt.1",
+        "data-t3-action-kind": "approve",
+      },
+      { "data-t3-card-id": "card_42" },
+    );
     click(true, { "data-t3-draft": "review" });
     click(true, { "data-t3-draft": "" });
+    click(
+      true,
+      {
+        "data-t3-draft": "",
+        "data-t3-draft-mode": "append",
+        "data-t3-action-id": "focus-composer",
+        "data-t3-action-kind": "draft",
+      },
+      { "data-t3-card-id": "card_42" },
+    );
     expect(requests.map(readHtmlRenderReplyRequest)).toEqual([
       { id: "t3-reply-1", action: "send", text: "yes" },
-      { id: "t3-reply-2", action: "send", text: "choose" },
+      {
+        id: "t3-reply-2",
+        action: "send",
+        text: "choose",
+        cardId: "card_42",
+        actionId: "opt.1",
+        actionKind: "approve",
+      },
       { id: "t3-reply-3", action: "replace", text: "review" },
+      {
+        id: "t3-reply-4",
+        action: "append",
+        text: "",
+        cardId: "card_42",
+        actionId: "focus-composer",
+        actionKind: "draft",
+      },
     ]);
+  });
+
+  it("tracks pending, sent/drafted, and card responded states, guards duplicate clicks, and cleans up on failure", async () => {
+    const { requests, clickControl, makeElement, respond } = loadPage(false, {
+      deferResponses: true,
+    });
+    const card = makeElement({ "data-t3-card-id": "triage:1" });
+    const sendButton = makeElement(
+      {
+        "data-t3-send": "Approve",
+        "data-t3-action-id": "approve-btn",
+        "data-t3-action-kind": "approve",
+      },
+      card,
+    );
+    clickControl(true, sendButton, card);
+    expect(sendButton.getAttribute("data-t3-state")).toBe("pending");
+    expect(sendButton.getAttribute("aria-busy")).toBe("true");
+    // Duplicate click while pending must be ignored.
+    clickControl(true, sendButton, card);
+    expect(requests).toHaveLength(1);
+
+    const flushMicrotasks = async () => {
+      for (let tick = 0; tick < 4; tick += 1) await Promise.resolve();
+    };
+
+    // Decline clears pending state so user can retry.
+    respond(requests[0]!.id, { ok: false, error: "declined" });
+    await flushMicrotasks();
+    expect(sendButton.getAttribute("data-t3-state")).toBeNull();
+    expect(sendButton.getAttribute("aria-busy")).toBeNull();
+    expect(card.getAttribute("data-t3-card-state")).toBeNull();
+    expect(sendButton.events.at(-1)?.type).toBe("t3:reply-result");
+    expect(sendButton.events.at(-1)?.detail).toEqual({
+      ok: false,
+      action: "send",
+      cardId: "triage:1",
+      actionId: "approve-btn",
+      actionKind: "approve",
+      error: "declined",
+    });
+
+    // Retry succeeds -> sent + card responded.
+    clickControl(true, sendButton, card);
+    expect(requests).toHaveLength(2);
+    respond(requests[1]!.id, { ok: true });
+    await flushMicrotasks();
+    expect(sendButton.getAttribute("data-t3-state")).toBe("sent");
+    expect(sendButton.getAttribute("aria-busy")).toBeNull();
+    expect(card.getAttribute("data-t3-card-state")).toBe("responded");
+    expect(sendButton.events.at(-1)?.detail).toEqual({
+      ok: true,
+      action: "send",
+      cardId: "triage:1",
+      actionId: "approve-btn",
+      actionKind: "approve",
+    });
+
+    // Draft button marks drafted and does not mark the card responded.
+    const draftCard = makeElement({ "data-t3-card-id": "triage:2" });
+    const draftButton = makeElement(
+      {
+        "data-t3-draft": "",
+        "data-t3-draft-mode": "append",
+        "data-t3-action-id": "dictate",
+        "data-t3-action-kind": "draft",
+      },
+      draftCard,
+    );
+    clickControl(true, draftButton, draftCard);
+    expect(draftButton.getAttribute("data-t3-state")).toBe("pending");
+    respond(requests[2]!.id, { ok: true });
+    await flushMicrotasks();
+    expect(draftButton.getAttribute("data-t3-state")).toBe("drafted");
+    expect(draftButton.getAttribute("aria-busy")).toBeNull();
+    expect(draftCard.getAttribute("data-t3-card-state")).toBeNull();
+    expect(draftButton.events.at(-1)?.detail).toEqual({
+      ok: true,
+      action: "append",
+      cardId: "triage:2",
+      actionId: "dictate",
+      actionKind: "draft",
+    });
   });
 });
 

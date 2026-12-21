@@ -71,6 +71,7 @@ export function HtmlRenderDialog(props: {
                   className="block size-full outline-none"
                   onContentHeight={setContentHeight}
                   onUnhandledEscape={props.onClose}
+                  onDraftApplied={props.onClose}
                 />
               </div>
             </div>

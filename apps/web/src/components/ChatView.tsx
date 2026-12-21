@@ -2396,13 +2396,18 @@ export default function ChatView(props: ChatViewProps) {
       activeEnvironment?.connection.phase === "connected" &&
       readEnvironmentScope(environmentId, AuthOrchestrationOperateScope),
   );
-  const applyHtmlReply = useStableCallback(async ({ action, text }: HtmlRenderReplyRequest) => {
-    if (action === "send") {
-      await sendAppMessage(text);
-    } else if (!composerRef.current?.setDraftText(text, action)) return false;
-    recordHtmlCardAction(routeThreadRef, action);
-    return true;
-  });
+  const applyHtmlReply = useStableCallback(
+    async ({ action, text, cardId, actionId, actionKind }: HtmlRenderReplyRequest) => {
+      if (action === "send") {
+        await sendAppMessage(text);
+      } else {
+        if (!composerRef.current?.setDraftText(text, action)) return false;
+        scheduleComposerFocusStable();
+      }
+      recordHtmlCardAction(routeThreadRef, action, { cardId, actionId, actionKind });
+      return true;
+    },
+  );
   const queuedRunsControlRef = useRef<QueuedRunsControlHandle>(null);
   const steerNextQueuedMessage = (repeat = false) =>
     routeKind !== "draft" && queuedRunsControlRef.current?.steerNext(repeat) === true;
@@ -5028,7 +5033,13 @@ export default function ChatView(props: ChatViewProps) {
       checkpoints={serverProjection?.checkpoints}
       checkpointScopes={serverProjection?.checkpointScopes}
     >
-      <HtmlRenderThread value={{ available: canReplyFromHtml, apply: applyHtmlReply }}>
+      <HtmlRenderThread
+        value={{
+          available: canReplyFromHtml,
+          apply: applyHtmlReply,
+          focusComposer: scheduleComposerFocusStable,
+        }}
+      >
         {content}
       </HtmlRenderThread>
     </FileMetadataThreadProvider>

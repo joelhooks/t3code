@@ -84,6 +84,7 @@ import { Text, View } from "nitro-ui-renderer";
 
 import { useIsSplitExpanded } from "../../navigation/splitView.ts";
 import { openAppLink } from "../../navigation/rootNavigation.ts";
+import { useIsFocused } from "../../lib/screenState.ts";
 import { useIOSChromePosture, usesLargeIOSComposerControls } from "../../ui/chromePosture.ts";
 
 import { openModelPicker, useModelSummary, useThreadPicks } from "../modelPicker/ModelPicker.tsx";
@@ -511,9 +512,11 @@ const draftLoaders = new Map<
     readonly replace: (text: string, start?: number, end?: number) => void;
     readonly selection: RefObject<Selection | null>;
     readonly editor: RefObject<ComposerEditorHandle | null>;
+    readonly isFocused: () => boolean;
   }
 >();
 const citationInserters = new Map<string, (citation: AssistantCitation) => void>();
+const pendingComposerFocusKeys = new Set<string>();
 
 const draftKeyOf = (ref: ScopedThreadRef) => `${ref.environmentId}:${ref.threadId}`;
 
@@ -542,6 +545,18 @@ export function queueComposerDraft(
   const loader = draftLoaders.get(key);
   if (loader) loader.replace(text);
   else setComposerDraftText(key, text);
+}
+
+/** Focuses the thread's composer now if its screen is active, else when it regains focus. */
+export function focusComposer(ref: ScopedThreadRef): void {
+  const key = draftKeyOf(ref);
+  if (composerDraftKey(ref) !== key) return;
+  const loader = draftLoaders.get(key);
+  if (loader?.isFocused()) {
+    loader.editor.current?.focus();
+    return;
+  }
+  pendingComposerFocusKeys.add(key);
 }
 
 /** Inserts an assistant citation chip into the thread's composer and focuses it. */
@@ -1573,6 +1588,12 @@ export const Composer = memo(function Composer(props: {
   useLayoutEffect(() => {
     latestInsertCitation.current = insertCitation;
   });
+  const screenFocused = useIsFocused();
+  useEffect(() => {
+    if (screenFocused && pendingComposerFocusKeys.delete(composerKey)) {
+      editor.current?.focus();
+    }
+  }, [composerKey, screenFocused]);
 
   // A citation chip opens AssistantCitationSheet; file/thread chips open their target.
   const openChip = (source: string, start: number, end: number) => {
@@ -1775,7 +1796,12 @@ export const Composer = memo(function Composer(props: {
     <View
       ref={(view) => {
         if (view === null) return;
-        draftLoaders.set(composerKey, { replace: replaceDraft, selection, editor });
+        draftLoaders.set(composerKey, {
+          replace: replaceDraft,
+          selection,
+          editor,
+          isFocused: () => navigation.isFocused(),
+        });
         citationInserters.set(composerKey, (citation) => latestInsertCitation.current(citation));
         return () => {
           draftLoaders.delete(composerKey);

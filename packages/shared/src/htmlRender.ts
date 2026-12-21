@@ -8,7 +8,11 @@ import { GENERIC_MIME_TYPES } from "./image.ts";
 import {
   SEND_MESSAGE_METHOD,
   SET_DRAFT_METHOD,
+  validActionKind,
+  validDraftText,
+  validOpaqueCardId,
   validReplyText,
+  type HtmlRenderActionKind,
   HOST_CONTEXT_CHANGED_METHOD,
   OPEN_LINK_METHOD,
   SIZE_CHANGED_METHOD,
@@ -337,10 +341,19 @@ export function htmlRenderHeightFollower() {
   };
 }
 
+export type { HtmlRenderActionKind } from "./htmlRender/protocol.ts";
+
 export interface HtmlRenderReplyRequest {
   readonly id: string | number;
   readonly action: "send" | "replace" | "append";
   readonly text: string;
+  readonly cardId?: string;
+  readonly actionId?: string;
+  readonly actionKind?: HtmlRenderActionKind;
+}
+
+function isHtmlRenderComposerFocusRequest(request: HtmlRenderReplyRequest): boolean {
+  return request.action === "append" && request.text === "";
 }
 
 export function readHtmlRenderReplyRequest(data: unknown): HtmlRenderReplyRequest | undefined {
@@ -351,11 +364,28 @@ export function readHtmlRenderReplyRequest(data: unknown): HtmlRenderReplyReques
   if (typeof id !== "string" && !(typeof id === "number" && Number.isSafeInteger(id)))
     return undefined;
   if (typeof params !== "object" || params === null) return undefined;
-  const { text, mode = "replace" } = params as Record<string, unknown>;
-  if (!validReplyText(text)) return undefined;
-  if (method === SEND_MESSAGE_METHOD) return { id, action: "send", text: text.trim() };
+  const {
+    text,
+    mode = "replace",
+    cardId: rawCardId,
+    actionId: rawActionId,
+    actionKind: rawActionKind,
+  } = params as Record<string, unknown>;
+  const cardId = validOpaqueCardId(rawCardId);
+  const actionId = validOpaqueCardId(rawActionId);
+  const actionKind = validActionKind(rawActionKind);
+  const metadata = {
+    ...(cardId ? { cardId } : {}),
+    ...(actionId ? { actionId } : {}),
+    ...(actionKind ? { actionKind } : {}),
+  };
+  if (method === SEND_MESSAGE_METHOD) {
+    if (!validReplyText(text)) return undefined;
+    return { id, action: "send", text: text.trim(), ...metadata };
+  }
   if (mode !== "replace" && mode !== "append") return undefined;
-  return { id, action: mode, text };
+  if (!validDraftText(text, mode)) return undefined;
+  return { id, action: mode, text, ...metadata };
 }
 
 export function htmlRenderReplyResult(id: string | number, error?: string) {
@@ -379,8 +409,10 @@ export function createHtmlRenderReplyHandler() {
     busy = true;
     try {
       if (!host.available()) return reply("unavailable");
-      if (!(await host.confirm())) return reply("declined");
-      if (!host.available()) return reply("unavailable");
+      if (!isHtmlRenderComposerFocusRequest(request)) {
+        if (!(await host.confirm())) return reply("declined");
+        if (!host.available()) return reply("unavailable");
+      }
       return (await host.apply()) ? reply() : reply("request-failed");
     } catch {
       return reply("request-failed");

@@ -36,6 +36,7 @@ import { readEnvironmentScope } from "../../state/session";
 import { enqueueThreadOutboxMessage } from "../../state/thread-outbox";
 import {
   appendComposerDraftText,
+  requestComposerFocus,
   setComposerDraftText,
   waitForComposerDraftsLoaded,
 } from "../../state/use-composer-drafts";
@@ -278,14 +279,25 @@ export function HtmlRenderWebView(props: {
                   });
                 } else {
                   const key = scopedThreadKey(environmentId, threadId);
-                  if (action === "append") appendComposerDraftText(key, text);
-                  else setComposerDraftText(key, text);
+                  if (action === "append") {
+                    if (text !== "") appendComposerDraftText(key, text);
+                  } else {
+                    setComposerDraftText(key, text);
+                  }
+                  requestComposerFocus(key);
                 }
-                recordHtmlCardAction(thread, action);
+                recordHtmlCardAction(thread, action, {
+                  cardId: request.cardId,
+                  actionId: request.actionId,
+                  actionKind: request.actionKind,
+                });
                 return true;
               },
             }).then((reply) => {
               if (webView.current === view) postToPage(view, reply);
+              if (reply.result.ok && action !== "send" && !props.nested && navigation.canGoBack()) {
+                navigation.goBack();
+              }
             });
             return;
           }

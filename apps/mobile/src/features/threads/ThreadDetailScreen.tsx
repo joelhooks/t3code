@@ -155,9 +155,11 @@ import type { ComposerEditorHandle } from "../../components/ComposerEditor";
 import type { StatusTone } from "../../components/StatusPill";
 import {
   captureComposerDraftInsertion,
+  clearComposerFocusRequest,
   getComposerDraftSnapshot,
   setFreshSessionPending,
   insertComposerDraftText,
+  useComposerFocusRequest,
 } from "../../state/use-composer-drafts";
 import { assistantCitationDraftWithinLimit } from "../../lib/composerContext";
 import type { AttachPreviewFile } from "../../lib/mediaActionsSource";
@@ -1221,6 +1223,31 @@ function ThreadDetailBody(
     activeUserInputRequestId !== null ||
     props.creationState?.kind === "failed" ||
     threadHandoffClosesComposer(props.selectedThread.handoff);
+  const threadScreenFocused = useIsFocused();
+  const composerFocusRequest = useComposerFocusRequest(props.composerDraftKey);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- focuses the composer editor when an HTML card draft requests focus and this thread screen is active
+  useEffect(() => {
+    if (
+      props.composerDraftKey === null ||
+      composerFocusRequest === 0 ||
+      !threadScreenFocused ||
+      composerSlotHidden
+    ) {
+      return;
+    }
+    const draftKey = props.composerDraftKey;
+    const frame = requestAnimationFrame(() => {
+      clearComposerFocusRequest(draftKey);
+      composerEditorRef.current?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [
+    composerFocusRequest,
+    composerSlotHidden,
+    composerEditorRef,
+    props.composerDraftKey,
+    threadScreenFocused,
+  ]);
   const pendingMessageEditBlocked =
     composerSlotHidden ||
     queuedRunEditBlockedReason(

@@ -138,6 +138,26 @@ const composerDraftResetAtom = Atom.family((_draftKey: string) =>
 );
 const NO_COMPOSER_DRAFT_RESET_ATOM = Atom.make(0);
 
+export const composerFocusRequestAtom = Atom.family((_draftKey: string) =>
+  Atom.make(0).pipe(Atom.keepAlive, Atom.withLabel("mobile:composer-focus-request")),
+);
+const NO_COMPOSER_FOCUS_REQUEST_ATOM = Atom.make(0);
+
+export function requestComposerFocus(draftKey: string): void {
+  const atom = composerFocusRequestAtom(draftKey);
+  appAtomRegistry.set(atom, appAtomRegistry.get(atom) + 1);
+}
+
+export function clearComposerFocusRequest(draftKey: string): void {
+  appAtomRegistry.set(composerFocusRequestAtom(draftKey), 0);
+}
+
+export function useComposerFocusRequest(draftKey: string | null): number {
+  return useAtomValue(
+    draftKey === null ? NO_COMPOSER_FOCUS_REQUEST_ATOM : composerFocusRequestAtom(draftKey),
+  );
+}
+
 function nextComposerDraftReset(): number {
   lastComposerDraftReset += 1;
   return lastComposerDraftReset;

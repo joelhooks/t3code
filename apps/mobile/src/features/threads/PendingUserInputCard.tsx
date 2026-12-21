@@ -280,82 +280,84 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
                   <T>Select all that apply</T>
                 </Text>
               ) : null}
-              <ListSection>
-                {question.options.map((option, index) => {
-                  const optionValue = option.value ?? option.label.trim();
-                  const selected = isPendingUserInputOptionSelected(question, draft, optionValue);
-                  const description =
-                    option.description !== option.label ? option.description : undefined;
-                  return (
-                    <View
-                      key={optionValue}
-                      className={index > 0 ? "border-t border-border-subtle" : undefined}
-                    >
-                      <Pressable
-                        accessibilityRole={question.multiSelect ? "checkbox" : "radio"}
-                        accessibilityState={{ checked: selected, disabled: responseDisabled }}
-                        disabled={responseDisabled}
-                        className={cn(
-                          "min-h-14 flex-row items-center gap-3 px-4 py-3 active:bg-subtle",
-                          responseDisabled && "opacity-45",
-                        )}
-                        onPress={() =>
-                          props.onSelectOption(
-                            props.pendingUserInput.requestId,
-                            question,
-                            optionValue,
-                          )
-                        }
+              {question.options.length > 0 ? (
+                <ListSection>
+                  {question.options.map((option, index) => {
+                    const optionValue = option.value ?? option.label.trim();
+                    const selected = isPendingUserInputOptionSelected(question, draft, optionValue);
+                    const description =
+                      option.description !== option.label ? option.description : undefined;
+                    return (
+                      <View
+                        key={optionValue}
+                        className={index > 0 ? "border-t border-border-subtle" : undefined}
                       >
-                        <View className="min-w-0 flex-1 gap-0.5">
-                          <Text
-                            textRole="body"
-                            style={proseDirectionStyle(option.label, setDirection)}
-                          >
-                            {option.label}
-                          </Text>
-                          {description ? (
-                            <Text
-                              textRole="footnote"
-                              className="text-foreground-secondary"
-                              style={proseDirectionStyle(description, setDirection)}
-                            >
-                              {description}
-                            </Text>
-                          ) : null}
-                        </View>
-                        <View
-                          accessibilityElementsHidden
-                          importantForAccessibility="no-hide-descendants"
-                          className="size-6 items-center justify-center"
+                        <Pressable
+                          accessibilityRole={question.multiSelect ? "checkbox" : "radio"}
+                          accessibilityState={{ checked: selected, disabled: responseDisabled }}
+                          disabled={responseDisabled}
+                          className={cn(
+                            "min-h-14 flex-row items-center gap-3 px-4 py-3 active:bg-subtle",
+                            responseDisabled && "opacity-45",
+                          )}
+                          onPress={() =>
+                            props.onSelectOption(
+                              props.pendingUserInput.requestId,
+                              question,
+                              optionValue,
+                            )
+                          }
                         >
-                          {selected ? (
-                            <SymbolView
-                              name="checkmark"
-                              size={18}
-                              tintColorClassName="accent-primary-text"
-                              type="monochrome"
-                              weight="semibold"
+                          <View className="min-w-0 flex-1 gap-0.5">
+                            <Text
+                              textRole="body"
+                              style={proseDirectionStyle(option.label, setDirection)}
+                            >
+                              {option.label}
+                            </Text>
+                            {description ? (
+                              <Text
+                                textRole="footnote"
+                                className="text-foreground-secondary"
+                                style={proseDirectionStyle(description, setDirection)}
+                              >
+                                {description}
+                              </Text>
+                            ) : null}
+                          </View>
+                          <View
+                            accessibilityElementsHidden
+                            importantForAccessibility="no-hide-descendants"
+                            className="size-6 items-center justify-center"
+                          >
+                            {selected ? (
+                              <SymbolView
+                                name="checkmark"
+                                size={18}
+                                tintColorClassName="accent-primary-text"
+                                type="monochrome"
+                                weight="semibold"
+                              />
+                            ) : null}
+                          </View>
+                        </Pressable>
+                        {option.preview ? (
+                          <View className="px-4 pb-3">
+                            <QuestionText
+                              markdown={option.preview}
+                              environmentId={props.environmentId}
+                              threadId={props.threadId}
+                              workspaceRoot={props.workspaceRoot}
+                              setDirection={setDirection}
+                              preserveSoftBreaks
                             />
-                          ) : null}
-                        </View>
-                      </Pressable>
-                      {option.preview ? (
-                        <View className="px-4 pb-3">
-                          <QuestionText
-                            markdown={option.preview}
-                            environmentId={props.environmentId}
-                            threadId={props.threadId}
-                            workspaceRoot={props.workspaceRoot}
-                            setDirection={setDirection}
-                            preserveSoftBreaks
-                          />
-                        </View>
-                      ) : null}
-                    </View>
-                  );
-                })}
-              </ListSection>
+                          </View>
+                        ) : null}
+                      </View>
+                    );
+                  })}
+                </ListSection>
+              ) : null}
               {question.allowCustomAnswer !== false ? (
                 <QuestionAttachments
                   key={`${props.pendingUserInput.requestId}:${question.id}`}
@@ -363,6 +365,7 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
                   question={question}
                   questions={props.pendingUserInput.questions}
                   disabled={responseDisabled}
+                  hidden={props.collapsed}
                   value={draft?.customAnswer ?? ""}
                   onChangeText={(value) =>
                     props.onChangeCustomAnswer(props.pendingUserInput.requestId, question.id, value)

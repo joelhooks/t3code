@@ -1,6 +1,10 @@
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
-import { createUsageTelemetryBuffer, startUsageTelemetry } from "./usageTelemetry.ts";
+import {
+  createUsageTelemetryBuffer,
+  recordHtmlCardAction,
+  startUsageTelemetry,
+} from "./usageTelemetry.ts";
 
 const options = {
   url: "https://example.invalid/usage",
@@ -121,5 +125,54 @@ describe("private usage telemetry", () => {
       { id: 102, event: "approval_respond" },
     ]);
     buffer.stop();
+  });
+
+  it("emits opaque card metadata on html_card_action and drops invalid or prose identifiers", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(new Response());
+    vi.stubGlobal("fetch", fetch);
+    const stop = startUsageTelemetry(options, () => () => {});
+    recordHtmlCardAction(ref, "send", {
+      cardId: "card_1:v2.a-b",
+      actionId: "opt-approve",
+      actionKind: "approve",
+    });
+    recordHtmlCardAction(ref, "append", {
+      cardId: "free text prose that must never leak",
+      actionId: "x".repeat(65),
+      actionKind: "not-a-kind",
+    });
+    const buffer = createUsageTelemetryBuffer(options);
+    buffer.record("html_card_action", ref, "replace", {
+      cardId: "card_2",
+      actionId: "edit:1",
+      actionKind: "draft",
+    });
+    buffer.record("html_card_action", ref, "send", {
+      cardId: "has spaces",
+      actionId: "bad/slash",
+      actionKind: "send prose",
+    });
+    await buffer.flush();
+    const raw = String(fetch.mock.calls[0]![1]!.body);
+    expect(raw).not.toContain("has spaces");
+    expect(raw).not.toContain("bad/slash");
+    expect(raw).not.toContain("send prose");
+    const parsed = JSON.parse(raw) as { events: Array<Record<string, unknown>> };
+    expect(parsed.events[0]).toMatchObject({
+      event: "html_card_action",
+      actionDetail: "replace",
+      cardId: "card_2",
+      actionId: "edit:1",
+      actionKind: "draft",
+    });
+    expect(parsed.events[1]).toMatchObject({
+      event: "html_card_action",
+      actionDetail: "send",
+    });
+    expect(parsed.events[1]).not.toHaveProperty("cardId");
+    expect(parsed.events[1]).not.toHaveProperty("actionId");
+    expect(parsed.events[1]).not.toHaveProperty("actionKind");
+    buffer.stop();
+    stop();
   });
 });
