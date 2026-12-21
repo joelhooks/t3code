@@ -940,7 +940,10 @@ function isOptimisticDropReleased(input: {
 }
 
 // Build maps in a hook so the compiler can prove they are frozen and cache them.
-function useSidebarLookups(excludedEnvironmentIds: ReadonlySet<EnvironmentId>) {
+function useSidebarLookups(
+  excludedEnvironmentIds: ReadonlySet<EnvironmentId>,
+  homeThreadId: string | null,
+) {
   const projects = useProjects();
   const environments = useEnvironmentIdentities();
   const allServerConfigs = useServerConfigEnvironmentIds();
@@ -949,7 +952,7 @@ function useSidebarLookups(excludedEnvironmentIds: ReadonlySet<EnvironmentId>) {
       ? allServerConfigs
       : new Set([...allServerConfigs].filter((id) => !excludedEnvironmentIds.has(id)));
   const providerEntriesByEnvironment = useAtomValue(sidebarProviderEntriesAtom);
-  const projectGroups = useSidebarProjectGroups(excludedEnvironmentIds);
+  const projectGroups = useSidebarProjectGroups(excludedEnvironmentIds, homeThreadId);
   const groupingSettings = useClientSettings(selectProjectGroupingSettings);
   const projectIconFallbacksByKey = useAtomValue(projectIconFallbacksByKeyAtom(groupingSettings));
   const environmentLabelById = new Map(
@@ -1040,6 +1043,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const excludedIds = useUiStateStore((store) => store.sidebarExcludedEnvironmentIds);
   const excludedEnvironmentIds = new Set(excludedIds);
   const {
+    homeThreadId,
+    anchoredThreadIds,
+    visualConfig: homeVisualConfig,
+    setHomeThread,
+  } = useHomeThread();
+  const {
     environments,
     projects,
     serverConfigs,
@@ -1049,7 +1058,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     projectByKey,
     projectDisplayNameByKey,
     projectIconFallbacksByKey,
-  } = useSidebarLookups(excludedEnvironmentIds);
+  } = useSidebarLookups(excludedEnvironmentIds, homeThreadId);
   const delegatedUnderParent = useDelegatedUnderParent();
   const router = useRouter();
   const { isMobile, setOpenMobile } = useSidebarMobile();
@@ -1260,7 +1269,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const showRecentSearches = searchFocused && !isSearchingThreads && recentSearches.length > 0;
   const showThreadList = !isSearchingThreads && !showRecentSearches;
   const allThreads = useQuietThreadShells(isSearchingThreads);
-  const { anchoredThreadIds, visualConfig: homeVisualConfig, setHomeThread } = useHomeThread();
   const homeDockParents =
     anchoredThreadIds && anchoredThreadIds.size > 0
       ? filterVisibleThreadListThreads(allThreads, { delegatedUnderParent }).filter((candidate) =>

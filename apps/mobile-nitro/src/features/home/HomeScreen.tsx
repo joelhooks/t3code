@@ -1,5 +1,6 @@
 import { HomeThreadDock } from "./HomeThreadDock.tsx";
 import { useHomeThread } from "./homeThread.ts";
+import { excludeAnchoredHomeThreads } from "@t3tools/client-runtime/cartridges";
 import { foldSearchText } from "@t3tools/shared/path";
 import { useAtomValue } from "@effect/atom-react";
 import type {
@@ -682,17 +683,22 @@ function ChatsContent() {
       ),
     [projects, environmentFilter, projectGroupingMode, m],
   );
+  const homeThread = useHomeThread(preferences.homeThreadId);
+  const nonHomeThreads = useMemo(
+    () => excludeAnchoredHomeThreads(threads, homeThread.anchoredThreadIds),
+    [threads, homeThread.anchoredThreadIds],
+  );
   const projectOptions = useMemo(
     () =>
       pickableProjectGroups(
         sortHomeProjectScopes({
           scopes: projectScopes,
-          threads,
+          threads: nonHomeThreads,
           pendingTasks: [],
           projectSortOrder: "updated_at",
         }),
       ),
-    [projectScopes, threads],
+    [projectScopes, nonHomeThreads],
   );
   const projectScope = resolveHomeProjectFilterScope(projectScopes, projects, {
     selectedProjectKey: savedFilters.projectKey,
@@ -798,7 +804,6 @@ function ChatsContent() {
 
   const now = useThreadListNow(threads, focused);
   const layoutTime = threadListLayoutTime({ threads, now, searchQuery: query });
-  const homeThread = useHomeThread(preferences.homeThreadId);
   const workingShelfEnabled = preferences.workingShelfEnabled;
   const boringSidebarEnabled = preferences.boringSidebarEnabled;
   const activeReorderDisabled = workingShelfEnabled || boringSidebarEnabled;
@@ -809,7 +814,7 @@ function ChatsContent() {
     }
     const scopes = buildBoringProjectFolderScopes({
       projectScopes,
-      threads,
+      threads: nonHomeThreads,
       filterScope: projectScope,
     });
     return {
@@ -823,7 +828,7 @@ function ChatsContent() {
   }, [
     boringSidebarEnabled,
     projectScopes,
-    threads,
+    nonHomeThreads,
     projectScope,
     preferences.threadListCollapsedProjectFolders,
     showAllFolderKeys,
@@ -1375,7 +1380,7 @@ function ChatsContent() {
   );
 
   const hasAnyThreads =
-    threads.some((thread) => thread.archivedAt === null) ||
+    nonHomeThreads.some((thread) => thread.archivedAt === null) ||
     allPendingTasks.length > 0 ||
     layout.settledCount > 0 ||
     (boringSidebarEnabled &&

@@ -1,4 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
+import { excludeAnchoredHomeThreads, homeThreadIds } from "@t3tools/client-runtime/cartridges";
+import { AsyncResult } from "effect/reactivity";
 import { uuidv4 } from "../../lib/uuid";
 import { use } from "react";
 import { NativePrimaryColumnContext } from "../../native/v5-workspace-context";
@@ -18,6 +20,7 @@ import {
 import { useRememberThreadSearch } from "./useThreadSearchHistory";
 
 import { useProjects } from "../../state/entities";
+import { mobilePreferencesAtom } from "../../state/preferences";
 import { threadListEnvironmentsAtom } from "../../state/presentation";
 import {
   searchThreadShellsAtom,
@@ -31,6 +34,7 @@ import {
   useWorkspacePaneState,
 } from "../layout/AdaptiveWorkspaceLayout";
 import { HomeScreen } from "./HomeScreen";
+import { mobileHomeThreadId } from "../threads/homeThread";
 import { useHomeListOptions } from "./home-list-options";
 import {
   runWhenHomeCovered,
@@ -164,12 +168,24 @@ export function HomeRouteScreen() {
       ),
     [listOptions.projectGroupingMode, projects, selectedEnvironmentId, m],
   );
+  const preferencesResult = useAtomValue(mobilePreferencesAtom);
+  const anchoredThreadIds = useMemo(
+    () =>
+      homeThreadIds(
+        mobileHomeThreadId(
+          AsyncResult.isSuccess(preferencesResult)
+            ? preferencesResult.value.homeThreadId
+            : undefined,
+        ),
+      ),
+    [preferencesResult],
+  );
   const projectFilterOptions = useMemo(
     () =>
       pickableProjectGroups(
         sortHomeProjectScopes({
           scopes: projectScopes,
-          threads,
+          threads: excludeAnchoredHomeThreads(threads, anchoredThreadIds),
           pendingTasks: [],
           projectSortOrder: "updated_at",
         }),
@@ -177,7 +193,7 @@ export function HomeRouteScreen() {
         key: scope.key,
         label: scope.title,
       })),
-    [projectScopes, threads],
+    [projectScopes, threads, anchoredThreadIds],
   );
   const selectedProjectKey =
     resolveHomeProjectFilterScope(projectScopes, projects, listOptions)?.key ?? null;

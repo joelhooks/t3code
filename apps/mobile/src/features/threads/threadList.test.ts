@@ -414,6 +414,42 @@ describe("buildThreadListItems", () => {
       const rows = buildThreadListRowItems({ ...layout, pendingTasks: [] });
       expect(rows).toMatchObject([{ type: "list-thread", item: { thread: pinned, pinned: true } }]);
     }
+
+    // Before the Home parent shell hydrates (and with empty delegatedUnderParent), children stay out of list items.
+    const orphanDelegated = makeThread({
+      id: ThreadId.make("orphan-delegated"),
+      title: "Orphan Delegated",
+      remoteWorking: true,
+      delegatedFrom: {
+        environmentId: pinned.environmentId,
+        threadId: ThreadId.make("home"),
+        title: "Home",
+      },
+    });
+    const orphanNested = makeThread({
+      id: ThreadId.make("orphan-nested"),
+      title: "Orphan Nested",
+      delegatedFrom: {
+        environmentId: orphanDelegated.environmentId,
+        threadId: orphanDelegated.id,
+        title: orphanDelegated.title,
+      },
+    });
+    const hydratingLayout = buildThreadListItems({
+      threads: [pinned, orphanDelegated, orphanNested],
+      homeThreadShells: [orphanDelegated, orphanNested],
+      anchoredThreadIds: new Set([`${pinned.environmentId}:home`]),
+      delegatedUnderParent: new Set(),
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+      workingShelfEnabled: true,
+      isWorking: (thread) => thread.remoteWorking === true,
+    });
+    expect(hydratingLayout.anchoredThreads).toEqual([]);
+    expect(hydratingLayout.anchoredChildren).toEqual([orphanDelegated, orphanNested]);
+    expect(hydratingLayout.workingCount).toBe(0);
+    expect(hydratingLayout.items.map((item) => item.thread.id)).toEqual([pinned.id]);
   });
 
   it("hides snoozed threads and counts them — visibility parity with web", () => {

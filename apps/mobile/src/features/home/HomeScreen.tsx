@@ -1,3 +1,4 @@
+import { excludeAnchoredHomeThreads } from "@t3tools/client-runtime/cartridges";
 import { createListedThreadGroupsCache } from "@t3tools/client-runtime/state/thread-groups";
 import { threadGroupHeadingPermissions } from "@t3tools/client-runtime/state/thread-list";
 import { useGT, useMessages } from "gt-react-native";
@@ -493,8 +494,12 @@ export function HomeScreen(props: HomeScreenProps) {
     toggleWorkingShelf,
     toggleProjectFolder,
   } = useThreadListShelfPreferences();
+  const nonHomeThreads = useMemo(
+    () => excludeAnchoredHomeThreads(props.threads, homeThread.anchoredThreadIds),
+    [props.threads, homeThread.anchoredThreadIds],
+  );
   const [readListedThreadGroups] = useState(createListedThreadGroupsCache);
-  const listedThreadGroups = readListedThreadGroups(props.threads);
+  const listedThreadGroups = readListedThreadGroups(nonHomeThreads);
   const {
     projectFolders,
     scopeByKey: folderScopeByKey,
@@ -504,7 +509,8 @@ export function HomeScreen(props: HomeScreenProps) {
   } = useThreadListProjectFolders({
     enabled: boringSidebarEnabled,
     projectScopes,
-    threads: props.threads,
+    threads: nonHomeThreads,
+    anchoredThreadIds: homeThread.anchoredThreadIds,
     filterScope: scopedProjectGroup,
     collapsedKeys: collapsedProjectFolderKeys,
     selectedThreadKey,
@@ -609,7 +615,7 @@ export function HomeScreen(props: HomeScreenProps) {
   });
   const homeListItems = insertThreadListShelfSpacer(threadListItems);
   const hasAnyThreads =
-    props.threads.some((thread) => thread.archivedAt === null) ||
+    nonHomeThreads.some((thread) => thread.archivedAt === null) ||
     props.pendingTasks.length > 0 ||
     threadListLayout.settledCount > 0 ||
     (boringSidebarEnabled &&
@@ -1041,7 +1047,7 @@ export function HomeScreen(props: HomeScreenProps) {
           projects={pickableProjectGroups(
             sortHomeProjectScopes({
               scopes: projectScopes,
-              threads: props.threads,
+              threads: nonHomeThreads,
               pendingTasks: [],
               projectSortOrder: "updated_at",
             }),

@@ -72,23 +72,97 @@ export function matchesAnchoredThread(
   );
 }
 
-export function isHomeThreadChild(
-  child: Pick<EnvironmentThreadShell, "archivedAt" | "environmentId" | "id" | "lineage"> & {
-    readonly delegatedFrom?: EnvironmentThreadShell["delegatedFrom"];
-  },
-  parent: Pick<EnvironmentThreadShell, "environmentId" | "id">,
+export type HomeThreadCandidate = Pick<
+  EnvironmentThreadShell,
+  "archivedAt" | "environmentId" | "id" | "lineage"
+> & {
+  readonly delegatedFrom?: EnvironmentThreadShell["delegatedFrom"];
+};
+
+export function isHomeThreadChildOfIds(
+  candidate: HomeThreadCandidate,
+  anchoredIds: ReadonlySet<string>,
 ): boolean {
-  if (child.archivedAt !== null || child.lineage.sideChat) return false;
-  if (child.environmentId === parent.environmentId && child.id === parent.id) return false;
-  if (child.lineage.relationshipToParent === "subagent") {
-    return (
-      child.environmentId === parent.environmentId && child.lineage.parentThreadId === parent.id
-    );
+  if (anchoredIds.size === 0) return false;
+  if (candidate.archivedAt !== null || candidate.lineage.sideChat) return false;
+  if (matchesAnchoredThread(candidate, anchoredIds)) return false;
+  if (candidate.lineage.relationshipToParent === "subagent") {
+    if (
+      candidate.lineage.parentThreadId !== null &&
+      matchesAnchoredThread(
+        { environmentId: candidate.environmentId, id: candidate.lineage.parentThreadId },
+        anchoredIds,
+      )
+    ) {
+      return true;
+    }
+    if (
+      matchesAnchoredThread(
+        { environmentId: candidate.environmentId, id: candidate.lineage.rootThreadId },
+        anchoredIds,
+      )
+    ) {
+      return true;
+    }
   }
   return (
-    child.delegatedFrom?.environmentId === parent.environmentId &&
-    child.delegatedFrom.threadId === parent.id
+    candidate.delegatedFrom != null &&
+    matchesAnchoredThread(
+      {
+        environmentId: candidate.delegatedFrom.environmentId,
+        id: candidate.delegatedFrom.threadId,
+      },
+      anchoredIds,
+    )
   );
+}
+
+export function collectAnchoredHomeChildren<T extends HomeThreadCandidate>(
+  threads: readonly T[],
+  anchoredIds: ReadonlySet<string> | null | undefined,
+): T[] {
+  if (!anchoredIds || anchoredIds.size === 0 || threads.length === 0) return [];
+  const ancestorIds = new Set<string>(anchoredIds);
+  const childKeys = new Set<string>();
+  const children: T[] = [];
+
+  for (const thread of threads) {
+    if (thread.archivedAt === null && matchesAnchoredThread(thread, anchoredIds)) {
+      ancestorIds.add(scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)));
+    }
+  }
+
+  let added = true;
+  while (added) {
+    added = false;
+    for (const candidate of threads) {
+      const candidateKey = scopedThreadKey(scopeThreadRef(candidate.environmentId, candidate.id));
+      if (childKeys.has(candidateKey) || matchesAnchoredThread(candidate, anchoredIds)) continue;
+      if (!isHomeThreadChildOfIds(candidate, ancestorIds)) continue;
+      children.push(candidate);
+      childKeys.add(candidateKey);
+      ancestorIds.add(candidateKey);
+      added = true;
+    }
+  }
+
+  return children;
+}
+
+export function excludeAnchoredHomeThreads<T extends HomeThreadCandidate>(
+  threads: readonly T[],
+  anchoredIds: ReadonlySet<string> | null | undefined,
+): readonly T[] {
+  if (!anchoredIds || anchoredIds.size === 0 || threads.length === 0) return threads;
+  const excludedKeys = new Set<string>();
+  for (const child of collectAnchoredHomeChildren(threads, anchoredIds)) {
+    excludedKeys.add(scopedThreadKey(scopeThreadRef(child.environmentId, child.id)));
+  }
+  const filtered = threads.filter((thread) => {
+    if (matchesAnchoredThread(thread, anchoredIds)) return false;
+    return !excludedKeys.has(scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)));
+  });
+  return filtered.length === threads.length ? threads : filtered;
 }
 
 // Mobile navigation shells have already dropped children. Read the underlying
@@ -97,7 +171,10 @@ export function homeThreadChildren(
   parent: EnvironmentThreadShell,
   shells: readonly EnvironmentThreadShell[],
 ): EnvironmentThreadShell[] {
-  return shells.filter((child) => isHomeThreadChild(child, parent));
+  return collectAnchoredHomeChildren(
+    shells,
+    new Set([scopedThreadKey(scopeThreadRef(parent.environmentId, parent.id))]),
+  );
 }
 
 // A stream elsewhere must not wake a mobile list that has settled its rows.
@@ -107,11 +184,7 @@ export function homeChildrenAtom(
 ) {
   return Atom.make((get): readonly EnvironmentThreadShell[] => {
     if (!id) return [];
-    const all = get(shells);
-    const ids = new Set([id]);
-    return all
-      .filter((thread) => thread.archivedAt === null && matchesAnchoredThread(thread, ids))
-      .flatMap((parent) => homeThreadChildren(parent, all));
+    return collectAnchoredHomeChildren(get(shells), new Set([id]));
   }).pipe(Atom.withEquality(arrayElementsEqual<EnvironmentThreadShell>));
 }
 

@@ -1,3 +1,4 @@
+import { excludeAnchoredHomeThreads } from "@t3tools/client-runtime/cartridges";
 import { createListedThreadGroupsCache } from "@t3tools/client-runtime/state/thread-groups";
 import { threadGroupHeadingPermissions } from "@t3tools/client-runtime/state/thread-list";
 import { useGT, useMessages } from "gt-react-native";
@@ -250,10 +251,30 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
       ),
     [projects, options.selectedEnvironmentId, options.projectGroupingMode, messages],
   );
+  const {
+    loaded: shelfPreferencesLoaded,
+    homeThread,
+    settledShelfExpanded,
+    snoozedShelfExpanded,
+    workingShelfEnabled,
+    workingShelfExpanded,
+    boringSidebarEnabled,
+    collapsedProjectFolderKeys,
+    toggledGroupKeys,
+    toggleThreadGroup,
+    toggleSettledShelf,
+    toggleSnoozedShelf,
+    toggleWorkingShelf,
+    toggleProjectFolder,
+  } = useThreadListShelfPreferences();
+  const nonHomeThreads = useMemo(
+    () => excludeAnchoredHomeThreads(launchingThreads, homeThread.anchoredThreadIds),
+    [launchingThreads, homeThread.anchoredThreadIds],
+  );
   const projectFilterOptions = pickableProjectGroups(
     sortHomeProjectScopes({
       scopes: projectScopes,
-      threads,
+      threads: nonHomeThreads,
       pendingTasks: [],
       projectSortOrder: "updated_at",
     }),
@@ -322,24 +343,8 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   }
   const showMoreSettled = () =>
     setSettledVisibleCount((count) => count + THREAD_LIST_SETTLED_PAGE_COUNT);
-  const {
-    loaded: shelfPreferencesLoaded,
-    homeThread,
-    settledShelfExpanded,
-    snoozedShelfExpanded,
-    workingShelfEnabled,
-    workingShelfExpanded,
-    boringSidebarEnabled,
-    collapsedProjectFolderKeys,
-    toggledGroupKeys,
-    toggleThreadGroup,
-    toggleSettledShelf,
-    toggleSnoozedShelf,
-    toggleWorkingShelf,
-    toggleProjectFolder,
-  } = useThreadListShelfPreferences();
   const [readListedThreadGroups] = useState(createListedThreadGroupsCache);
-  const listedThreadGroups = readListedThreadGroups(launchingThreads);
+  const listedThreadGroups = readListedThreadGroups(nonHomeThreads);
   const {
     projectFolders,
     scopeByKey: folderScopeByKey,
@@ -349,7 +354,8 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   } = useThreadListProjectFolders({
     enabled: boringSidebarEnabled,
     projectScopes,
-    threads: launchingThreads,
+    threads: nonHomeThreads,
+    anchoredThreadIds: homeThread.anchoredThreadIds,
     filterScope: selectedProjectScope,
     collapsedKeys: collapsedProjectFolderKeys,
     selectedThreadKey,

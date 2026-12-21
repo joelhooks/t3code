@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { excludeAnchoredHomeThreads, homeThreadIds } from "@t3tools/client-runtime/cartridges";
 import {
   getProjectOrderKey,
   selectProjectGroupingSettings,
@@ -51,11 +52,13 @@ function sameProjectSortRanks(previous: ProjectSortRanks, next: ProjectSortRanks
 
 // Project lists only depend on relative timestamp order, so ranking prevents non-reordering thread updates from re-rendering consumers.
 const projectSortRanksAtomFamily = Atom.family(
-  (key: `${Exclude<SidebarProjectSortOrder, "manual">}:${"visible" | "all"}`) => {
-    const [sortOrder, scope] = key.split(":") as [
-      Exclude<SidebarProjectSortOrder, "manual">,
-      "visible" | "all",
-    ];
+  (key: `${Exclude<SidebarProjectSortOrder, "manual">}:${"visible" | "all"}:${string}`) => {
+    const firstColon = key.indexOf(":");
+    const secondColon = key.indexOf(":", firstColon + 1);
+    const sortOrder = key.slice(0, firstColon) as Exclude<SidebarProjectSortOrder, "manual">;
+    const scope = key.slice(firstColon + 1, secondColon) as "visible" | "all";
+    const homeThreadId = key.slice(secondColon + 1) || null;
+    const anchoredIds = homeThreadIds(homeThreadId);
     return Atom.make((get): ProjectSortRanks => {
       const projects = get(environmentProjects.projectsAtom);
       const fallbackTimestampByKey = new Map<string, number>();
@@ -74,7 +77,7 @@ const projectSortRanksAtomFamily = Atom.family(
       const rawThreads = get(environmentThreadShells.quietThreadShellsAtom);
       const threads =
         scope === "visible"
-          ? filterVisibleThreadListThreads(rawThreads, {
+          ? filterVisibleThreadListThreads(excludeAnchoredHomeThreads(rawThreads, anchoredIds), {
               delegatedUnderParent: get(environmentThreadShells.delegatedUnderParentAtom),
             })
           : rawThreads;
@@ -119,11 +122,12 @@ const projectSortRanksAtomFamily = Atom.family(
 export function useProjectSortRanks(
   sortOrder: SidebarProjectSortOrder,
   scope: "visible" | "all",
+  homeThreadId?: string | null,
 ): ProjectSortRanks {
   return useAtomValue(
     sortOrder === "manual"
       ? EMPTY_PROJECT_SORT_RANKS_ATOM
-      : projectSortRanksAtomFamily(`${sortOrder}:${scope}`),
+      : projectSortRanksAtomFamily(`${sortOrder}:${scope}:${homeThreadId ?? ""}`),
   );
 }
 
@@ -165,11 +169,14 @@ export function sortLogicalProjectsByRanks<
     .map(({ project }) => project);
 }
 
-export function useSidebarProjectGroups(excludedEnvironmentIds?: ReadonlySet<EnvironmentId>) {
+export function useSidebarProjectGroups(
+  excludedEnvironmentIds?: ReadonlySet<EnvironmentId>,
+  homeThreadId?: string | null,
+) {
   const projects = useProjects();
   const projectOrder = useUiStateStore((store) => store.projectOrder);
   const sortOrder = useClientSettings((s) => s.sidebarProjectSortOrder);
-  const ranks = useProjectSortRanks(sortOrder, "visible");
+  const ranks = useProjectSortRanks(sortOrder, "visible", homeThreadId);
   const groupingSettings = useClientSettings(selectProjectGroupingSettings);
   const environments = useEnvironmentIdentities();
   const primaryEnvironmentId = usePrimaryEnvironmentId();

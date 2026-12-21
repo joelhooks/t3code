@@ -2,7 +2,7 @@ import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
 import { SheetHeader } from "../../components/ui/SheetHeader";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { useAtomValue } from "@effect/atom-react";
-import { isHomeThreadChild, matchesAnchoredThread } from "@t3tools/client-runtime/cartridges";
+import { excludeAnchoredHomeThreads } from "@t3tools/client-runtime/cartridges";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
 import {
@@ -232,15 +232,8 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
   }, [threads, now, queuedThreadKeys, pendingOrder]);
   const sections = useMemo(() => {
     // Keep the docked thread and its children out of arrangement shelves without mutating planner order.
-    const anchoredParents = anchoredThreadIds?.size
-      ? threads.filter(
-          (thread) =>
-            thread.archivedAt === null && matchesAnchoredThread(thread, anchoredThreadIds),
-        )
-      : [];
-    const listed = (thread: EnvironmentThreadShell) =>
-      (!anchoredThreadIds || !matchesAnchoredThread(thread, anchoredThreadIds)) &&
-      !anchoredParents.some((parent) => isHomeThreadChild(thread, parent));
+    const nonHomeKeys = new Set(excludeAnchoredHomeThreads(threads, anchoredThreadIds).map(keyOf));
+    const listed = (thread: EnvironmentThreadShell) => nonHomeKeys.has(keyOf(thread));
     const pinned = ordered.pinned.filter(listed);
     const active = ordered.active.filter(listed);
     const visible = new Set([...pinned, ...active].map(keyOf));

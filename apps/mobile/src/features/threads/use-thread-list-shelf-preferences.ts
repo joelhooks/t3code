@@ -12,7 +12,7 @@ export function useThreadListShelfPreferences() {
   const preferencesResult = useAtomValue(mobilePreferencesAtom);
   const savePreferences = useAtomCommand(saveMobilePreferences);
   const loaded = AsyncResult.isSuccess(preferencesResult);
-  const homeThread = useHomeThread(loaded ? preferencesResult.value.homeThreadId : null);
+  const homeThread = useHomeThread(loaded ? preferencesResult.value.homeThreadId : undefined);
   const snoozedShelfExpanded =
     loaded && preferencesResult.value.threadListSnoozedShelfExpanded === true;
   const settledShelfExpanded =

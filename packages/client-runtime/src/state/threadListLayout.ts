@@ -1,4 +1,4 @@
-import { homeThreadChildren, type HomeThreadRow } from "../cartridges/homeThread.ts";
+import { collectAnchoredHomeChildren, type HomeThreadRow } from "../cartridges/homeThread.ts";
 // oxlint-disable effecttsgo/global-date -- list rows read the wall clock for labels and snooze menus.
 import {
   threadGroupRows,
@@ -1327,27 +1327,14 @@ export function buildThreadListItems(input: {
     sortSettled: sortSettledThreadsReusingLast,
   });
 
-  const anchoredChildren =
-    partition.anchoredThreads.length === 0
-      ? []
-      : input.homeThreadShells === undefined
-        ? partition.anchoredChildren
-        : (() => {
-            const seen = new Set<string>();
-            const merged: EnvironmentThreadShell[] = [];
-            for (const child of [
-              ...partition.anchoredChildren,
-              ...partition.anchoredThreads.flatMap((parent) =>
-                homeThreadChildren(parent, input.homeThreadShells!),
-              ),
-            ]) {
-              const key = `${child.environmentId}:${child.id}`;
-              if (seen.has(key)) continue;
-              seen.add(key);
-              merged.push(child);
-            }
-            return merged;
-          })();
+  const anchoredChildren = !input.anchoredThreadIds?.size
+    ? []
+    : input.homeThreadShells === undefined
+      ? partition.anchoredChildren
+      : collectAnchoredHomeChildren(
+          [...partition.anchoredChildren, ...input.homeThreadShells],
+          input.anchoredThreadIds,
+        );
 
   if (foldSearchQuery(input.searchQuery).length > 0) {
     // Searching lists every match by rank across shelves, as the palette and

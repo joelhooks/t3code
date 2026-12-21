@@ -1,9 +1,14 @@
 import { EnvironmentId, ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import { Atom, AtomRegistry } from "effect/reactivity";
 import { describe, expect, it } from "vite-plus/test";
 import type { EnvironmentThreadShell } from "../state/models.ts";
 import {
+  collectAnchoredHomeChildren,
+  excludeAnchoredHomeThreads,
   formatHomeDockSummary,
+  homeChildrenAtom,
   homeThreadIds,
+  isHomeThreadChildOfIds,
   matchesAnchoredThread,
   normalizeHomeThreadVisualConfig,
   orderHomeThreadChildren,
@@ -92,6 +97,124 @@ describe("Home thread", () => {
     expect(
       orderHomeThreadChildren([idleOld, running, idleNew, input, approval]).map((t) => t.id),
     ).toEqual(["approval", "input", "running", "idle-new", "idle-old"]);
+  });
+
+  it("matches direct and multi-hop Home children by anchored ID before the parent shell hydrates", () => {
+    const anchoredIds = new Set(["env-a:home"]);
+    const directSubagent = makeShell("sub-1", {
+      lineage: {
+        parentThreadId: ThreadId.make("home"),
+        relationshipToParent: "subagent",
+        rootThreadId: ThreadId.make("home"),
+      },
+    });
+    const deepSubagentByRoot = makeShell("sub-deep", {
+      lineage: {
+        parentThreadId: ThreadId.make("unloaded-mid"),
+        relationshipToParent: "subagent",
+        rootThreadId: ThreadId.make("home"),
+      },
+    });
+    const delegatedChild = makeShell("del-1", {
+      environmentId: EnvironmentId.make("env-b"),
+      delegatedFrom: {
+        environmentId: EnvironmentId.make("env-a"),
+        threadId: ThreadId.make("home"),
+        title: "Home",
+      },
+    });
+    const nestedSubagent = makeShell("del-1-sub", {
+      environmentId: EnvironmentId.make("env-b"),
+      lineage: {
+        parentThreadId: ThreadId.make("del-1"),
+        relationshipToParent: "subagent",
+        rootThreadId: ThreadId.make("del-1"),
+      },
+    });
+    const nestedDelegated = makeShell("del-2", {
+      environmentId: EnvironmentId.make("env-c"),
+      delegatedFrom: {
+        environmentId: EnvironmentId.make("env-b"),
+        threadId: ThreadId.make("del-1"),
+        title: "Delegated",
+      },
+    });
+    const regularFork = makeShell("fork-1", {
+      lineage: {
+        parentThreadId: ThreadId.make("home"),
+        relationshipToParent: "fork",
+        rootThreadId: ThreadId.make("home"),
+      },
+    });
+    const sideChat = makeShell("side-1", {
+      lineage: {
+        parentThreadId: ThreadId.make("home"),
+        relationshipToParent: "subagent",
+        rootThreadId: ThreadId.make("home"),
+        sideChat: true,
+      },
+    });
+    const archivedChild = makeShell("archived-del", {
+      archivedAt: "2026-04-10T01:00:00.000Z",
+      delegatedFrom: {
+        environmentId: EnvironmentId.make("env-a"),
+        threadId: ThreadId.make("home"),
+        title: "Home",
+      },
+    });
+    const unrelated = makeShell("normal");
+
+    expect(isHomeThreadChildOfIds(directSubagent, anchoredIds)).toBe(true);
+    expect(isHomeThreadChildOfIds(deepSubagentByRoot, anchoredIds)).toBe(true);
+    expect(isHomeThreadChildOfIds(delegatedChild, anchoredIds)).toBe(true);
+    expect(isHomeThreadChildOfIds(regularFork, anchoredIds)).toBe(false);
+    expect(isHomeThreadChildOfIds(sideChat, anchoredIds)).toBe(false);
+    expect(isHomeThreadChildOfIds(archivedChild, anchoredIds)).toBe(false);
+    expect(isHomeThreadChildOfIds(unrelated, anchoredIds)).toBe(false);
+
+    // Home parent shell is absent from shells (cold load / reconnect hydration).
+    const shells = [
+      nestedDelegated,
+      nestedSubagent,
+      directSubagent,
+      deepSubagentByRoot,
+      delegatedChild,
+      regularFork,
+      sideChat,
+      archivedChild,
+      unrelated,
+    ];
+    expect(collectAnchoredHomeChildren(shells, anchoredIds).map((t) => t.id)).toEqual([
+      "sub-1",
+      "sub-deep",
+      "del-1",
+      "del-2",
+      "del-1-sub",
+    ]);
+    expect(excludeAnchoredHomeThreads(shells, anchoredIds).map((t) => t.id)).toEqual([
+      "fork-1",
+      "side-1",
+      "archived-del",
+      "normal",
+    ]);
+    expect(excludeAnchoredHomeThreads([unrelated], anchoredIds)).toEqual([unrelated]);
+    expect(excludeAnchoredHomeThreads(shells, null)).toBe(shells);
+
+    const registry = AtomRegistry.make();
+    try {
+      const shellsAtom = Atom.make<readonly EnvironmentThreadShell[]>(shells);
+      const childrenAtom = homeChildrenAtom("env-a:home", shellsAtom);
+      expect(registry.get(childrenAtom).map((t) => t.id)).toEqual([
+        "sub-1",
+        "sub-deep",
+        "del-1",
+        "del-2",
+        "del-1-sub",
+      ]);
+      expect(registry.get(homeChildrenAtom(null, shellsAtom))).toEqual([]);
+    } finally {
+      registry.dispose();
+    }
   });
 });
 

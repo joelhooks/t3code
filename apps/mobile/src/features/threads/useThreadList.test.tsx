@@ -5,22 +5,53 @@ import type { OlderSettledShelfEnvironment } from "@t3tools/client-runtime/state
 import { presentThreadShell } from "@t3tools/client-runtime/state/shell";
 import * as DateTime from "effect/DateTime";
 import { EnvironmentId, ProjectId, ThreadId, type ServerConfig } from "@t3tools/contracts";
-import { Atom, AtomRegistry } from "effect/reactivity";
+import * as Layer from "effect/Layer";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 
+import type { Preferences } from "../../persistence/mobile-preferences";
+import { mobilePreferencesAtom } from "../../state/preferences";
 import { createThreadListEnvironmentsAtom } from "../../state/thread-list-environments";
 import { olderSettledThreads } from "../../state/threads";
 import { makeRawThreadShell } from "../../test-fixtures";
+import { resolveCloudPublicConfig } from "../cloud/publicConfig";
 import { useThreadRowProviderInstanceResolver } from "./thread-provider-instance";
 import { buildThreadListRowItems, threadListRowsAreEqual } from "./threadList";
 import { isSimpleActiveInsertion } from "./thread-list-scroll-anchor";
+import { useThreadListShelfPreferences } from "./use-thread-list-shelf-preferences";
 import { useThreadList, useThreadListSnoozePresets } from "./useThreadList";
 
+vi.mock("react-native", () => ({
+  AppState: { addEventListener: vi.fn(() => ({ remove: vi.fn() })) },
+}));
+vi.mock("../../connection/runtime", () => ({
+  connectionAtomRuntime: Atom.runtime(Layer.empty),
+}));
 vi.mock("../../state/threads", () => ({
+  environmentThreadShells: { quietThreadShellsAtom: Atom.make([]) },
   olderSettledThreads: { shelfAtom: vi.fn() },
   threadFamilies: { mountRows: () => () => {} },
 }));
 vi.mock("../../state/atom-registry", () => ({ appAtomRegistry: undefined }));
+vi.mock("../../state/preferences", () => ({
+  mobilePreferencesAtom: Atom.make<AsyncResult.AsyncResult<Preferences, never>>(
+    AsyncResult.initial(),
+  ),
+  saveMobilePreferences: Atom.fn(() => {
+    throw new Error("unexpected save");
+  }),
+}));
+vi.mock("../cloud/publicConfig", () => ({
+  resolveCloudPublicConfig: vi.fn(() => ({
+    homeThread: {
+      threadId: null,
+      label: null,
+      iconSvgPath: null,
+      iconViewBox: null,
+      iconFillRule: null,
+    },
+  })),
+}));
 
 it("reuses a large thread list across tab renders and updates when its inputs change", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -731,4 +762,86 @@ it("anchors a scrolled thread list only when new active chats are inserted", () 
     isSimpleActiveInsertion(base, list([pinned, row("p2", "card", true), a1, a2, settled])),
   ).toBe(false);
   expect(isSimpleActiveInsertion(base, list([pinned, row("n1"), a2, a1, settled]))).toBe(false);
+});
+
+it("keeps build-default Home thread active before mobilePreferencesAtom resolves and honors explicit null disable", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  using _globals = { [Symbol.dispose]: () => vi.unstubAllGlobals() };
+  const buildDefaultHomeId = "env-a:home";
+  vi.mocked(resolveCloudPublicConfig).mockReturnValue({
+    homeThread: {
+      threadId: buildDefaultHomeId,
+      label: "HQ",
+      iconSvgPath: null,
+      iconViewBox: null,
+      iconFillRule: null,
+    },
+    clerk: { publishableKey: null, jwtTemplate: null },
+    relay: { url: null },
+    agentAwareness: { url: null, token: null, allowPersonalTeamPush: false },
+    observability: { tracesUrl: null, tracesDataset: null, tracesToken: null },
+  });
+  const registry = AtomRegistry.make();
+  using _registry = { [Symbol.dispose]: () => registry.dispose() };
+
+  let latest: ReturnType<typeof useThreadListShelfPreferences> | undefined;
+  function Probe() {
+    const result = useThreadListShelfPreferences();
+    useLayoutEffect(() => {
+      latest = result;
+    });
+    return null;
+  }
+
+  const root = createRoot(document.createElement("div"));
+  using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
+
+  // Frame 0: Initial (unloaded) must resolve to buildDefault, not disable Home with null.
+  registry.set(
+    mobilePreferencesAtom as Atom.Writable<AsyncResult.AsyncResult<Preferences, never>>,
+    AsyncResult.initial(),
+  );
+  await act(async () =>
+    root.render(
+      <RegistryContext value={registry}>
+        <Probe />
+      </RegistryContext>,
+    ),
+  );
+  expect(latest!.loaded).toBe(false);
+  expect(latest!.homeThread.homeThreadId).toBe(buildDefaultHomeId);
+  expect(latest!.homeThread.anchoredThreadIds).toEqual(new Set([buildDefaultHomeId]));
+
+  // Waiting state while storage loads still keeps buildDefault active.
+  await act(async () =>
+    registry.set(
+      mobilePreferencesAtom as Atom.Writable<AsyncResult.AsyncResult<Preferences, never>>,
+      AsyncResult.initial(true),
+    ),
+  );
+  expect(latest!.loaded).toBe(false);
+  expect(latest!.homeThread.homeThreadId).toBe(buildDefaultHomeId);
+  expect(latest!.homeThread.anchoredThreadIds).toEqual(new Set([buildDefaultHomeId]));
+
+  // Loaded without override keeps buildDefault.
+  await act(async () =>
+    registry.set(
+      mobilePreferencesAtom as Atom.Writable<AsyncResult.AsyncResult<Preferences, never>>,
+      AsyncResult.success({}),
+    ),
+  );
+  expect(latest!.loaded).toBe(true);
+  expect(latest!.homeThread.homeThreadId).toBe(buildDefaultHomeId);
+  expect(latest!.homeThread.anchoredThreadIds).toEqual(new Set([buildDefaultHomeId]));
+
+  // Loaded with explicit null disables Home cleanly.
+  await act(async () =>
+    registry.set(
+      mobilePreferencesAtom as Atom.Writable<AsyncResult.AsyncResult<Preferences, never>>,
+      AsyncResult.success({ homeThreadId: null }),
+    ),
+  );
+  expect(latest!.loaded).toBe(true);
+  expect(latest!.homeThread.homeThreadId).toBeNull();
+  expect(latest!.homeThread.anchoredThreadIds).toBeNull();
 });

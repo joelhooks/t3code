@@ -1,7 +1,7 @@
 import { ProjectId, type EnvironmentId, type ThreadId } from "@t3tools/contracts";
 import { foldSearchQuery, rankSearchItems, scoreThreadSearch } from "@t3tools/shared/paletteSearch";
 
-import { isHomeThreadChild, matchesAnchoredThread } from "../cartridges/homeThread.ts";
+import { collectAnchoredHomeChildren, matchesAnchoredThread } from "../cartridges/homeThread.ts";
 import { scopeThreadRef, scopedThreadKey } from "../environment/scoped.ts";
 import { threadKey as threadEntityKey } from "./entities.ts";
 import type { EnvironmentThreadShell } from "./models.ts";
@@ -223,15 +223,11 @@ export function partitionThreadList<T extends PartitionableThread>(
         anchoredKeySet.add(scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)));
       }
     }
-    if (anchoredThreads.length > 0) {
-      for (const candidate of input.threads) {
-        const candidateKey = scopedThreadKey(scopeThreadRef(candidate.environmentId, candidate.id));
-        if (anchoredKeySet.has(candidateKey) || anchoredChildKeys.has(candidateKey)) continue;
-        if (anchoredThreads.some((parent) => isHomeThreadChild(candidate, parent))) {
-          anchoredChildren.push(candidate);
-          anchoredChildKeys.add(candidateKey);
-        }
-      }
+    for (const candidate of collectAnchoredHomeChildren(input.threads, input.anchoredThreadIds)) {
+      const candidateKey = scopedThreadKey(scopeThreadRef(candidate.environmentId, candidate.id));
+      if (anchoredKeySet.has(candidateKey) || anchoredChildKeys.has(candidateKey)) continue;
+      anchoredChildren.push(candidate);
+      anchoredChildKeys.add(candidateKey);
     }
   }
   const visibleThreads = filterVisibleThreadListThreads(input.threads, {
