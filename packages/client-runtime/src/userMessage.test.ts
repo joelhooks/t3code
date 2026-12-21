@@ -11,6 +11,7 @@ import {
 import { mSource } from "gt-i18n";
 import { v2MessageRow } from "./state/orchestrationV2TestFixtures.ts";
 import {
+  formatReplyPreviewText,
   messageDeliveryLines,
   resolveUserMessageFileCards,
   resolveUserMessagePresentation,
@@ -176,5 +177,44 @@ describe("resolveUserMessagePresentation", () => {
         },
       }),
     ).toEqual({ text: "Why?", attribution: "guest", scheduledTaskId: undefined, guestName: "Sam" });
+  });
+
+  it("exposes delivery reply context on user-authored messages while keeping attribution null", () => {
+    const thread = {
+      threadId: ThreadId.make("chat"),
+      environmentId: EnvironmentId.make("local"),
+    };
+    const replyToMessageId = MessageId.make("msg-1");
+    const presented = resolveUserMessagePresentation(
+      {
+        role: "user",
+        createdBy: "user",
+        creationSource: "mobile",
+        text: "Sounds good!",
+        delivery: { wake: "now", replyToMessageId },
+      },
+      thread,
+    );
+
+    expect(presented.attribution).toBeNull();
+    expect(presented.text).toBe("Sounds good!");
+    expect(presented.delivery).toMatchObject({
+      wake: "now",
+      replyToMessageId,
+      isQuiet: false,
+      isCopy: false,
+      badge: null,
+    });
+    expect(
+      messageDeliveryLines(presented.delivery!, mSource, thread.environmentId, () => null, [
+        v2MessageRow("msg-1", 1),
+      ]),
+    ).toEqual(["Reply to “msg-1”"]);
+    expect(
+      messageDeliveryLines(presented.delivery!, mSource, thread.environmentId, () => null, []),
+    ).toEqual(["Reply to message"]);
+    expect(formatReplyPreviewText("  Check   [spec.md](t3-context://v1/file/spec)\n\tsoon  ")).toBe(
+      "Check spec.md soon",
+    );
   });
 });

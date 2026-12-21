@@ -3,6 +3,7 @@ import {
   COMPOSER_CONTEXT_MAX_RECORDS,
   type ComposerContextRecord,
   EnvironmentId,
+  type MessageId,
   ModelSelection,
   OrchestrationMessageContext,
   ProjectId,
@@ -261,7 +262,34 @@ export function composerDraftContext(
   return readComposerDraft(key).records.filter((record) => named.has(record.contextId));
 }
 
+export interface ComposerReplyTarget {
+  readonly messageId: MessageId;
+  readonly role: "user" | "assistant";
+  readonly preview: string;
+}
+
+const replyTargetFamily = Atom.family((_key: string) =>
+  Atom.make<ComposerReplyTarget | null>(null).pipe(Atom.keepAlive),
+);
+
+export function replyTargetAtom(key: string) {
+  return replyTargetFamily(key);
+}
+
+export function readComposerReplyTarget(key: string): ComposerReplyTarget | null {
+  return appAtomRegistry.get(replyTargetFamily(key));
+}
+
+export function setComposerReplyTarget(key: string, target: ComposerReplyTarget | null): void {
+  appAtomRegistry.set(replyTargetFamily(key), target);
+}
+
+export function clearComposerReplyTarget(key: string): void {
+  appAtomRegistry.set(replyTargetFamily(key), null);
+}
+
 export function clearComposerDraft(key: string): void {
+  clearComposerReplyTarget(key);
   const draft = readComposerDraft(key);
   if (draft.text === "" && draft.records.length === 0) return;
   update(key, ({ text: _text, records: _records, ...newChat }) => ({ ...EMPTY_DRAFT, ...newChat }));

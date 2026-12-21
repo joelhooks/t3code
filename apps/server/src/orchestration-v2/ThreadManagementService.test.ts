@@ -145,6 +145,41 @@ it("stamps authoritative provenance on commands that create threads or messages"
   expect(stamped).not.toHaveProperty("workflowRun");
 });
 
+it("withCreationProvenance preserves user replyToMessageId while stripping forged agent delivery fields", () => {
+  const replyToMessageId = MessageId.make("message:thread-management:earlier");
+  const command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }> = {
+    type: "message.dispatch",
+    createdBy: "agent",
+    creationSource: "mcp",
+    commandId: CommandId.make("command:thread-management:dispatch"),
+    threadId: ThreadId.make("thread:thread-management:dispatch"),
+    messageId: MessageId.make("message:thread-management:reply"),
+    text: "Following up",
+    attachments: [],
+    dispatchMode: { type: "start_immediately" },
+    senderThreadId: ThreadId.make("thread:forged-sender"),
+    delivery: {
+      wake: "now",
+      sender: { label: "Forged" },
+      recipients: [{ threadId: ThreadId.make("thread:forged-recipient") }],
+      cc: [{ threadId: ThreadId.make("thread:forged-cc") }],
+      replyToMessageId,
+    },
+  };
+
+  const stamped = ThreadManagementService.withCreationProvenance(command, {
+    createdBy: "user",
+    creationSource: "web",
+  });
+  expect(stamped).toMatchObject({
+    createdBy: "user",
+    creationSource: "web",
+    delivery: { wake: "now", replyToMessageId },
+  });
+  expect(stamped).not.toHaveProperty("senderThreadId");
+  expect(stamped).not.toHaveProperty("linkedSender");
+});
+
 it.effect(
   "refuses continuation dispatch on a project-disabled instance but allows replaying an accepted command",
   () => {

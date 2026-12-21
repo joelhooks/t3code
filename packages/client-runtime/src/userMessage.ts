@@ -189,6 +189,13 @@ export const deliveryBadgeLabels = {
   cc: msg({ context: "Copy of a message sent to another thread" })`CC`,
 };
 
+export function formatReplyPreviewText(text: string, maxLength = 96): string {
+  const preview = replaceComposerContextReferences(text, (ref) => ref.label || ref.kind)
+    .replace(/\s+/gu, " ")
+    .trim();
+  return truncate(preview, maxLength);
+}
+
 function messageReplyPreview(
   rows: readonly OrchestrationV2ProjectedTurnItem[],
   id: string | undefined,
@@ -208,10 +215,7 @@ function messageReplyPreview(
     item.type === "user_message"
       ? resolveUserMessagePresentation({ ...item, role: "user" }).text
       : item.text;
-  const preview = replaceComposerContextReferences(text, (ref) => ref.label || ref.kind)
-    .replace(/\s+/gu, " ")
-    .trim();
-  return truncate(preview, 96);
+  return formatReplyPreviewText(text);
 }
 
 export function messageDeliveryLines(
@@ -313,6 +317,7 @@ export function resolveUserMessagePresentation(
         : message.creationSource === "server"
           ? "t3code"
           : "agent",
+    ...(message.delivery ? { delivery: presentDelivery(message.delivery, thread) } : {}),
     scheduledTaskId: undefined,
   };
 }

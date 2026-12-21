@@ -9615,6 +9615,9 @@
   "62a79f2a27bb1017": ["Réponse à ", ["titles"]],
   "4735b9b3b4d00deb": "En réponse à",
   "10f20fe7ed18a8e2": "Annuler la réponse",
+  "d988f15f95243a89": "Réponse à l’assistant",
+  "d0d1a54e0d134046": "Réponse à vous",
+  "239e02315a53e240": "Message",
   "c2ed9fa66ed5d5c6": ["Impossible d’obtenir le chemin de « ", ["name"], " »"],
   "b5971dabf86941ef": "Saisissez plutôt le chemin du dossier avec @.",
   "bbe74fb72b580e54": "Impossible d’ajouter le dossier",
@@ -11114,6 +11117,7 @@
   "bec2ae5558e973aa": "depuis une autre machine",
   "071df873d735b899": "Agent",
   "a15d535be88d2ed9": "L’instantané est trop volumineux pour être copié.",
+  "936c4ae43772d524": "Répondre à ce message",
   "dfcaa7a8efd41b6e": "Vous",
   "62ded9fcbceb5b7b": [["name"], " (invité)"],
   "2f61fd8d7d7dc60d": "En attente de lecture par l’agent. Il lit les réorientations entre deux étapes, une fois la commande en cours terminée.",
@@ -11130,6 +11134,7 @@
       "v": "v"
     }
   ],
+  "8dd1af28f77c440a": "Répondre",
   "31c5a7eb89641aba": "Modifier à partir d’ici",
   "918cd5477d0c0e9b": "Afficher le message complet",
   "b11d48e47593e6a3": ["Entrée de l’outil\n", ["input"]],

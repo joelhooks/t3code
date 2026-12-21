@@ -156,7 +156,10 @@ import type { StatusTone } from "../../components/StatusPill";
 import {
   captureComposerDraftInsertion,
   clearComposerFocusRequest,
+  type ComposerReplyTarget,
   getComposerDraftSnapshot,
+  requestComposerFocus,
+  setComposerReplyTarget,
   setFreshSessionPending,
   insertComposerDraftText,
   useComposerFocusRequest,
@@ -1738,6 +1741,13 @@ function ThreadDetailBody(
     composerEditorRef.current?.focus();
   });
 
+  const handleReplyToMessage = useStableCallback((target: ComposerReplyTarget) => {
+    if (!canCiteAssistantText || props.composerDraftKey === null) return;
+    void Haptics.selectionAsync();
+    setComposerReplyTarget(props.composerDraftKey, target);
+    requestComposerFocus(props.composerDraftKey);
+  });
+
   const handleUseArtifactTemplate = useStableCallback((template: CodexArtifactTemplate) => {
     const draftMessage =
       props.composerDraftKey === null ? "" : getComposerDraftSnapshot(props.composerDraftKey).text;
@@ -1904,6 +1914,7 @@ function ThreadDetailBody(
     skills: selectedProviderSkills,
     relayMail: { rows: mail.data },
     onCiteAssistantText: canCiteAssistantText ? handleCiteAssistantText : undefined,
+    onReplyToMessage: canCiteAssistantText ? handleReplyToMessage : undefined,
     onAttachPreviewFile:
       props.canOperateThread &&
       !isProviderSubagent &&

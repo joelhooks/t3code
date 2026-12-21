@@ -23,6 +23,7 @@ import {
   DEFAULT_MODEL_BY_PROVIDER,
   defaultInstanceIdForDriver,
   EnvironmentId,
+  type MessageId,
   ModelSelection,
   ProjectId,
   ProviderInstanceId,
@@ -538,6 +539,12 @@ export type ComposerContextInsertionHandler = (
 ) => boolean;
 const contextInsertionHandlers = new Map<string, ComposerContextInsertionHandler>();
 
+export interface ComposerReplyTarget {
+  readonly messageId: MessageId;
+  readonly role: "user" | "assistant";
+  readonly preview: string;
+}
+
 export interface ComposerThreadDraftState {
   prompt: string;
   images: ComposerImageAttachment[];
@@ -656,6 +663,7 @@ interface ComposerDraftStoreState {
   promotedDraftRedirects: Record<string, ScopedThreadRef>;
   /** Content cleared by a send that is still uploading, saved in place of an empty draft until then. */
   sendingDraftsByThreadKey: Record<string, ComposerThreadDraftState>;
+  replyToMessageByThreadKey: Record<string, ComposerReplyTarget>;
   rewindingThreadKeys: ReadonlySet<string>;
   stickyModelSelectionByProvider: Partial<Record<ProviderInstanceId, ModelSelection>>;
   stickyOptionsByModelByProvider: Partial<
@@ -833,6 +841,8 @@ interface ComposerDraftStoreState {
   ) => void;
   removePreviewAnnotation: (threadRef: ComposerThreadTarget, annotationId: string) => void;
   setReplyTo: (threadRef: ComposerThreadTarget, response: ResponseContextRecord | null) => void;
+  getReplyToMessage: (threadRef: ComposerThreadTarget) => ComposerReplyTarget | null;
+  setReplyToMessage: (threadRef: ComposerThreadTarget, reply: ComposerReplyTarget | null) => void;
   addReviewComment: (
     threadRef: ComposerThreadTarget,
     comment: ReviewCommentContext,
@@ -3045,6 +3055,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
         backgroundSubmissionThreadKeys: {},
         promotedDraftRedirects: {},
         sendingDraftsByThreadKey: {},
+        replyToMessageByThreadKey: {},
         rewindingThreadKeys: new Set<string>(),
         stickyModelSelectionByProvider: {},
         stickyOptionsByModelByProvider: {},
@@ -4431,7 +4442,44 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             const nextDraftsByThreadKey = { ...state.draftsByThreadKey };
             if (shouldRemoveDraft(nextDraft)) delete nextDraftsByThreadKey[threadKey];
             else nextDraftsByThreadKey[threadKey] = nextDraft;
+            if (response !== null && threadKey in state.replyToMessageByThreadKey) {
+              const { [threadKey]: _cleared, ...nextReplies } = state.replyToMessageByThreadKey;
+              return {
+                draftsByThreadKey: nextDraftsByThreadKey,
+                replyToMessageByThreadKey: nextReplies,
+              };
+            }
             return { draftsByThreadKey: nextDraftsByThreadKey };
+          });
+        },
+        getReplyToMessage: (threadRef) => {
+          const threadKey = resolveComposerDraftKey(get(), threadRef);
+          if (!threadKey) return null;
+          return get().replyToMessageByThreadKey[threadKey] ?? null;
+        },
+        setReplyToMessage: (threadRef, reply) => {
+          const threadKey = resolveComposerDraftKey(get(), threadRef);
+          if (!threadKey) return;
+          set((state) => {
+            const nextReplies = { ...state.replyToMessageByThreadKey };
+            if (reply === null) {
+              if (!(threadKey in nextReplies)) return state;
+              delete nextReplies[threadKey];
+              return { replyToMessageByThreadKey: nextReplies };
+            }
+            nextReplies[threadKey] = reply;
+            const existing = state.draftsByThreadKey[threadKey];
+            if (existing?.replyTo) {
+              const nextDraft = { ...existing, replyTo: null };
+              const nextDraftsByThreadKey = { ...state.draftsByThreadKey };
+              if (shouldRemoveDraft(nextDraft)) delete nextDraftsByThreadKey[threadKey];
+              else nextDraftsByThreadKey[threadKey] = nextDraft;
+              return {
+                draftsByThreadKey: nextDraftsByThreadKey,
+                replyToMessageByThreadKey: nextReplies,
+              };
+            }
+            return { replyToMessageByThreadKey: nextReplies };
           });
         },
         removePreviewAnnotation: (threadRef, annotationId) => {
@@ -4786,7 +4834,15 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
           forgetComposerDraftEditorState(threadKey);
           forgetComposerDraftEditorState(composerTargetKey(threadRef));
           const current = get().draftsByThreadKey[threadKey];
+          const hasReplyTarget = threadKey in get().replyToMessageByThreadKey;
+          if (!current && !hasReplyTarget) {
+            return;
+          }
           if (!current) {
+            set((state) => {
+              const { [threadKey]: _cleared, ...nextReplies } = state.replyToMessageByThreadKey;
+              return { replyToMessageByThreadKey: nextReplies };
+            });
             return;
           }
           composerDraftClearedKeys.add(threadKey);
@@ -4801,8 +4857,17 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             } else {
               nextDraftsByThreadKey[threadKey] = nextDraft;
             }
+            const nextReplies =
+              threadKey in state.replyToMessageByThreadKey
+                ? Object.fromEntries(
+                    Object.entries(state.replyToMessageByThreadKey).filter(
+                      ([key]) => key !== threadKey,
+                    ),
+                  )
+                : state.replyToMessageByThreadKey;
             return {
               draftsByThreadKey: nextDraftsByThreadKey,
+              replyToMessageByThreadKey: nextReplies,
               ...(options?.keepSavedUntil && {
                 sendingDraftsByThreadKey: {
                   ...state.sendingDraftsByThreadKey,

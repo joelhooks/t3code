@@ -9509,6 +9509,9 @@
   "62a79f2a27bb1017": ["Svarar på ", ["titles"]],
   "4735b9b3b4d00deb": "Svarar på",
   "10f20fe7ed18a8e2": "Avbryt svar",
+  "d988f15f95243a89": "Svarar assistenten",
+  "d0d1a54e0d134046": "Svarar dig",
+  "239e02315a53e240": "Meddelande",
   "c2ed9fa66ed5d5c6": ["Kunde inte hämta sökvägen till ”", ["name"], "”"],
   "b5971dabf86941ef": "Skriv mappens sökväg med @ i stället.",
   "bbe74fb72b580e54": "Det gick inte att lägga till mappen",
@@ -11002,6 +11005,7 @@
   "bec2ae5558e973aa": "från en annan dator",
   "071df873d735b899": "Agent",
   "a15d535be88d2ed9": "Ögonblicksbilden är för stor för att kopieras.",
+  "936c4ae43772d524": "Svara på det här meddelandet",
   "dfcaa7a8efd41b6e": "Du",
   "62ded9fcbceb5b7b": [["name"], " (gäst)"],
   "2f61fd8d7d7dc60d": "Väntar på att agenten ska läsa det här. Den läser omstyrningar mellan stegen, efter att ett körande kommando är klart.",
@@ -11018,6 +11022,7 @@
       "v": "v"
     }
   ],
+  "8dd1af28f77c440a": "Svara",
   "31c5a7eb89641aba": "Redigera härifrån",
   "918cd5477d0c0e9b": "Visa hela meddelandet",
   "b11d48e47593e6a3": ["Verktygsindata\n", ["input"]],

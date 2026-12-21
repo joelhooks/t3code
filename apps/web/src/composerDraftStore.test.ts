@@ -22,6 +22,7 @@ import {
   defaultInstanceIdForDriver,
   DEFAULT_MODEL_BY_PROVIDER,
   EnvironmentId,
+  MessageId,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -2153,5 +2154,45 @@ describe("composerDraftStore checkout pull request", () => {
     liveBranchSync("main");
 
     expect(toLink()).toBeNull();
+  });
+});
+
+describe("composerDraftStore quote-reply target", () => {
+  const firstThread = scopeThreadRef(TEST_ENVIRONMENT_ID, ThreadId.make("thread-reply-a"));
+  const secondThread = scopeThreadRef(TEST_ENVIRONMENT_ID, ThreadId.make("thread-reply-b"));
+
+  beforeEach(() => {
+    resetComposerDraftStore();
+  });
+
+  it("isolates reply targets per thread and clears on draft clear", () => {
+    const store = useComposerDraftStore.getState();
+    const target = {
+      messageId: MessageId.make("msg-1"),
+      role: "assistant" as const,
+      preview: "Ship the migration first",
+    };
+
+    store.setReplyToMessage(firstThread, target);
+    expect(useComposerDraftStore.getState().getReplyToMessage(firstThread)).toEqual(target);
+    expect(useComposerDraftStore.getState().getReplyToMessage(secondThread)).toBeNull();
+
+    useComposerDraftStore.getState().clearComposerContent(firstThread);
+    expect(useComposerDraftStore.getState().getReplyToMessage(firstThread)).toBeNull();
+  });
+
+  it("replaces a response reply target cleanly and dismisses with null", () => {
+    const store = useComposerDraftStore.getState();
+    const target = {
+      messageId: MessageId.make("msg-user-2"),
+      role: "user" as const,
+      preview: "Can we deploy tonight?",
+    };
+
+    store.setReplyToMessage(firstThread, target);
+    expect(useComposerDraftStore.getState().getReplyToMessage(firstThread)).toEqual(target);
+
+    store.setReplyToMessage(firstThread, null);
+    expect(useComposerDraftStore.getState().getReplyToMessage(firstThread)).toBeNull();
   });
 });

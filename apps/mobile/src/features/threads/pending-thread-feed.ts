@@ -187,6 +187,14 @@ export function appendPendingThreadMessages(
           text: pendingMessage.text,
           attachments: [],
           context: pendingMessage.context,
+          ...(pendingMessage.replyToMessageId === undefined
+            ? {}
+            : {
+                delivery: {
+                  wake: "now" as const,
+                  replyToMessageId: pendingMessage.replyToMessageId,
+                },
+              }),
           createdAt: pendingMessage.createdAt,
           updatedAt: pendingMessage.createdAt,
           runId: null,

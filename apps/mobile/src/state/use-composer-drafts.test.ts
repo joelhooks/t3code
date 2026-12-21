@@ -192,6 +192,7 @@ import {
   subscribeComposerDraftModelReconciliation,
   clearComposerDraftsEnvironment,
   clearComposerFocusRequest,
+  clearComposerReplyTarget,
   composerDraftsAtom,
   composerFocusRequestAtom,
   composerCloudDraftsAtom,
@@ -205,6 +206,7 @@ import {
   findNewTaskDraftKeys,
   flushComposerDrafts,
   getComposerDraftSnapshot,
+  getComposerReplyTarget,
   mergeComposerDraftContentState,
   migrateLegacyNewTaskDraft,
   modelOptionMemoryAtom,
@@ -215,6 +217,7 @@ import {
   restoreCloudComposerDrafts,
   retargetNewTaskDraft,
   setComposerDraftText,
+  setComposerReplyTarget,
   cutComposerDraftImageIds,
   insertComposerDraftContext,
   rememberComposerDraftSelection,
@@ -1908,5 +1911,25 @@ describe("mobile composer drafts", () => {
 
     clearComposerFocusRequest(firstKey);
     expect(appAtomRegistry.get(composerFocusRequestAtom(firstKey))).toBe(0);
+  });
+
+  it("isolates reply targets per thread and clears them with draft content", () => {
+    const firstKey = "environment-1:thread-reply-a";
+    const secondKey = "environment-1:thread-reply-b";
+    clearComposerReplyTarget(firstKey);
+    clearComposerReplyTarget(secondKey);
+
+    const target = {
+      messageId: MessageId.make("msg-assistant-1"),
+      role: "assistant" as const,
+      preview: "Ship the migration first",
+    };
+    setComposerReplyTarget(firstKey, target);
+
+    expect(getComposerReplyTarget(firstKey)).toEqual(target);
+    expect(getComposerReplyTarget(secondKey)).toBeNull();
+
+    clearComposerDraftContent(firstKey);
+    expect(getComposerReplyTarget(firstKey)).toBeNull();
   });
 });

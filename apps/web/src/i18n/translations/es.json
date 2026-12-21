@@ -9553,6 +9553,9 @@
   "62a79f2a27bb1017": ["Respondiendo a ", ["titles"]],
   "4735b9b3b4d00deb": "Respondiendo a",
   "10f20fe7ed18a8e2": "Cancelar respuesta",
+  "d988f15f95243a89": "Respondiendo al asistente",
+  "d0d1a54e0d134046": "Respondiendo a ti",
+  "239e02315a53e240": "Mensaje",
   "c2ed9fa66ed5d5c6": ["No se pudo obtener la ruta de \"", ["name"], "\""],
   "b5971dabf86941ef": "Escribe la ruta de la carpeta con @ en su lugar.",
   "bbe74fb72b580e54": "No se puede añadir la carpeta",
@@ -11033,6 +11036,7 @@
   "bec2ae5558e973aa": "desde otra máquina",
   "071df873d735b899": "Agente",
   "a15d535be88d2ed9": "La instantánea es demasiado grande para copiarla.",
+  "936c4ae43772d524": "Responder a este mensaje",
   "dfcaa7a8efd41b6e": "Tú",
   "62ded9fcbceb5b7b": [["name"], " (invitado)"],
   "2f61fd8d7d7dc60d": "Esperando a que el agente lea esto. Lee las redirecciones entre pasos, cuando termina un comando en ejecución.",
@@ -11049,6 +11053,7 @@
       "v": "v"
     }
   ],
+  "8dd1af28f77c440a": "Responder",
   "31c5a7eb89641aba": "Editar desde aquí",
   "918cd5477d0c0e9b": "Mostrar el mensaje completo",
   "b11d48e47593e6a3": ["Entrada de la herramienta\n", ["input"]],

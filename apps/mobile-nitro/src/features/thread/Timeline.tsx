@@ -18,12 +18,14 @@ import {
 import {
   resolveUserMessageFileCards,
   deliveryBadgeLabels,
+  formatReplyPreviewText,
   messageDeliveryLines,
   type MessageDeliveryPresentation,
   resolveUserMessagePresentation,
   splitUserMessageFileQuotes,
   withoutVoiceReferences,
 } from "@t3tools/client-runtime/user-message";
+import type { ComposerReplyTarget } from "../../state/composerDrafts.ts";
 import {
   isJsonToolText,
   threadReadTarget,
@@ -146,6 +148,7 @@ export interface TimelineActions {
   readonly canQuote: boolean;
   readonly relayMail?: RelayMailView;
   readonly onQuote: (citation: AssistantCitation) => void;
+  readonly onReply?: (target: ComposerReplyTarget) => void;
   readonly copyWorkRow: (
     request: Omit<WorkRowCopyRequest, "fetchTurnItem">,
     onCopied?: (rowId: string) => void,
@@ -790,13 +793,55 @@ function AgentMessageHeader({
   );
 }
 
+function UserReplyHeader({ delivery }: { delivery: MessageDeliveryPresentation }) {
+  const { threadRef } = useActions();
+  const theme = useTheme();
+  const m = useMessages();
+  const rows = useAtomValue(
+    delivery.replyToMessageId
+      ? environmentThreadDetails.isolatedTimelineVisibleTurnItemsAtom(threadRef)
+      : noReplies,
+  );
+  const lines = messageDeliveryLines(
+    delivery,
+    m,
+    threadRef.environmentId,
+    (ref) => appAtomRegistry.get(environmentThreadShells.threadShellAtom(ref)),
+    rows,
+  );
+  const line = lines.at(-1);
+  if (!line) return null;
+  return (
+    <View
+      layout={{
+        flexDirection: "row",
+        alignItems: "stretch",
+        gap: 8,
+      }}
+    >
+      <View
+        layout={{ width: 2 }}
+        style={{ background: theme.userBubbleForegroundMuted, cornerRadius: 1 }}
+      />
+      <Text
+        fontSize={12}
+        color={theme.userBubbleForegroundMuted}
+        numberOfLines={2}
+        layout={FLEX_SHRINK_MIN_ZERO}
+      >
+        {line}
+      </Text>
+    </View>
+  );
+}
+
 const UserMessage = memo(function UserMessage(props: {
   readonly entry: Extract<TimelineRow["entry"], { type: "message" }>;
 }) {
   const theme = useTheme();
   const styles = getTimelineThemeStyles(theme);
   const m = useMessages();
-  const { threadRef, relayMail } = useActions();
+  const { threadRef, relayMail, canQuote, onReply } = useActions();
   const { message } = props.entry;
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
   // The column right of USER_OUTER_LAYOUT's 56 pt inset.
@@ -916,6 +961,8 @@ const UserMessage = memo(function UserMessage(props: {
             {presentation.attribution === "guest" ? <GuestBubbleTint /> : null}
             {presentation.attribution === "agent" ? (
               <AgentMessageHeader message={message} delivery={presentation.delivery} />
+            ) : presentation.delivery?.replyToMessageId ? (
+              <UserReplyHeader delivery={presentation.delivery} />
             ) : null}
             {props.entry.pendingFileLabel ? (
               <Text
@@ -972,6 +1019,20 @@ const UserMessage = memo(function UserMessage(props: {
           <Text fontSize={12} fontWeight="medium" color={theme.secondary}>
             {formatMessageTime(message.createdAt)}
           </Text>
+          {canQuote && onReply && presentation.attribution !== "agent" ? (
+            <Pressable
+              onPress={() =>
+                onReply({
+                  messageId: message.id,
+                  role: "user",
+                  preview: formatReplyPreviewText(copied),
+                })
+              }
+              layout={COPY_LAYOUT_28}
+            >
+              <Icon name="arrowshape.turn.up.left" size={13} color={theme.iconSubtle} />
+            </Pressable>
+          ) : null}
           {copied.trim().length > 0 ? <CopyButton text={copied} /> : null}
         </View>
       </View>
@@ -986,7 +1047,7 @@ const AssistantMessage = memo(function AssistantMessage(props: {
   readonly showMeta: boolean;
 }) {
   const theme = useTheme();
-  const { threadRef, workspaceRoot, canQuote, onQuote } = useActions();
+  const { threadRef, workspaceRoot, canQuote, onQuote, onReply } = useActions();
   const { message } = props.entry;
   const embedWidth = useTimelineEmbedWidth();
   const views = useState(() => new Map<string, NativeView>())[0];
@@ -1038,6 +1099,20 @@ const AssistantMessage = memo(function AssistantMessage(props: {
       {props.showMeta ? (
         <View layout={ASSISTANT_META_LAYOUT}>
           <CopyButton text={text} size={30} />
+          {canQuote && onReply ? (
+            <Pressable
+              onPress={() =>
+                onReply({
+                  messageId: message.id,
+                  role: "assistant",
+                  preview: formatReplyPreviewText(text),
+                })
+              }
+              layout={COPY_LAYOUT_30}
+            >
+              <Icon name="arrowshape.turn.up.left" size={13} color={theme.iconSubtle} />
+            </Pressable>
+          ) : null}
           {canQuote && hasText ? (
             <Pressable
               onPress={() =>

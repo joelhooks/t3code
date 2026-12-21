@@ -58,6 +58,7 @@ import Animated, {
   type SharedValue,
   useAnimatedReaction,
 } from "react-native-reanimated";
+import * as Haptics from "expo-haptics";
 import { useUniwindTheme } from "../../lib/useUniwindTheme";
 import { themeColorWithAlpha } from "../../lib/mobileTheme";
 import { armAgentAwarenessLiveActivityForLocalWork } from "../agent-awareness/remoteRegistration";
@@ -65,6 +66,7 @@ import { scopedThreadKey } from "../../lib/scopedEntities";
 import {
   type ComposerDraftInsertion,
   captureComposerDraftInsertion,
+  clearComposerReplyTarget,
   insertComposerDraftText,
   getComposerDraftSnapshot,
   rememberComposerDraftSelection,
@@ -73,6 +75,7 @@ import {
   getComposerDraftAfterSelection,
   useComposerDraft,
   useComposerDraftResetGeneration,
+  useComposerReplyTarget,
   waitForComposerContextImport,
 } from "../../state/use-composer-drafts";
 import { appAtomRegistry } from "../../state/atom-registry";
@@ -1051,6 +1054,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       />
     ) : null;
 
+  const replyTarget = useComposerReplyTarget(composerDraftKey);
   return (
     <Animated.View
       onLayout={(event) => props.onHeightChange?.(event.nativeEvent.layout.height)}
@@ -1204,6 +1208,46 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
             paddingVertical: surfacePaddingVertical,
           }}
         >
+          {replyTarget !== null ? (
+            <Animated.View
+              entering={FadeIn.duration(140)}
+              exiting={FadeOut.duration(100)}
+              className="mx-3 mb-1 flex-row items-center gap-2 rounded-2xl bg-background/60 py-1.5 pl-2.5 pr-1.5"
+            >
+              <View className="w-0.5 self-stretch rounded-full bg-primary" />
+              <View className="min-w-0 flex-1 gap-0.5">
+                <Text
+                  numberOfLines={1}
+                  className="font-t3-medium text-2xs text-foreground-secondary"
+                >
+                  {replyTarget.role === "assistant"
+                    ? gt`Replying to Assistant`
+                    : gt`Replying to You`}
+                </Text>
+                <Text numberOfLines={2} className="text-xs leading-4 text-foreground">
+                  {replyTarget.preview || gt`Message`}
+                </Text>
+              </View>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={gt`Cancel reply`}
+                hitSlop={10}
+                className="size-8 shrink-0 items-center justify-center rounded-full active:opacity-60"
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  clearComposerReplyTarget(composerDraftKey);
+                }}
+              >
+                <SymbolView
+                  name="xmark"
+                  size={13}
+                  weight="semibold"
+                  tintColorClassName="accent-foreground-secondary"
+                  type="monochrome"
+                />
+              </Pressable>
+            </Animated.View>
+          ) : null}
           {showsCommandMenu ? dictationError : null}
           {showAttachmentStrip ? editingAttachments : null}
           {attachmentBlockReason !== null ? (

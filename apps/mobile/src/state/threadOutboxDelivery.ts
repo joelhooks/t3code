@@ -1050,6 +1050,9 @@ export function createThreadOutboxDelivery(): {
               prepared.attachments,
             ),
           ),
+          ...(queuedMessage.replyToMessageId === undefined
+            ? {}
+            : { replyToMessageId: queuedMessage.replyToMessageId }),
           attachments: prepared.attachments,
         },
         modelSelection: sendSettings.modelSelection,

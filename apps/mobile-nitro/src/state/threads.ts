@@ -369,6 +369,8 @@ export function sendMessage(
     readonly attachments?: ReadonlyArray<ChatAttachment>;
     /** Records the text's context chips name, such as review comments. */
     readonly context?: OrchestrationMessageContext;
+    /** Earlier message in the thread that this message replies to. */
+    readonly replyToMessageId?: MessageId;
     /** The send-mode menu's pick while a turn runs; else the follow-up setting. */
     readonly followUp?: ActiveTurnComposerAction;
     readonly canSteer?: boolean;
@@ -433,6 +435,9 @@ export function sendMessage(
           ),
           attachments: input.attachments ?? [],
           ...(input.context === undefined ? {} : { context: input.context }),
+          ...(input.replyToMessageId === undefined
+            ? {}
+            : { replyToMessageId: input.replyToMessageId }),
         },
         ...(modelSelection ? { modelSelection } : {}),
         runtimeMode,
