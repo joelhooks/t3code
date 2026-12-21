@@ -87,12 +87,16 @@ export const withReplyContext = Effect.fn("orchestrationV2.withReplyContext")(fu
   readonly message: {
     readonly id?: MessageId | TurnItemId;
     readonly messageId?: MessageId;
+    readonly createdBy?: OrchestrationV2ConversationMessage["createdBy"];
     readonly text: string;
     readonly context?: OrchestrationV2ConversationMessage["context"];
     readonly delivery?: OrchestrationV2MessageDelivery | undefined;
   };
   readonly text: string;
 }) {
+  if (input.message.createdBy !== undefined && input.message.createdBy !== "user") {
+    return input.text;
+  }
   const replyToMessageId = input.message.delivery?.replyToMessageId;
   if (replyToMessageId === undefined) return input.text;
   const selfId = input.message.messageId ?? input.message.id;
