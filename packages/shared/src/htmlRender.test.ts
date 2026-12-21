@@ -147,7 +147,7 @@ describe("HTML render replies", () => {
     expect(sent).toBe(0);
   });
 
-  it("skips confirmation for empty-append composer focus while keeping confirmation for non-empty replies", async () => {
+  it("skips confirmation for empty-append focus and card sends/appends while keeping confirmation for untagged replies and draft replaces", async () => {
     const handle = createHtmlRenderReplyHandler();
     let confirms = 0;
     let applied = 0;
@@ -165,20 +165,44 @@ describe("HTML render replies", () => {
     expect((await handle({ id: 1, action: "append", text: "" }, host)).result).toEqual({
       ok: true,
     });
+    expect(
+      (
+        await handle(
+          { id: 2, action: "send", text: "Ship now", cardId: "dec-1", actionId: "ship" },
+          host,
+        )
+      ).result,
+    ).toEqual({ ok: true });
+    expect(
+      (
+        await handle(
+          { id: 3, action: "append", text: "Note: ", cardId: "dec-1", actionId: "note" },
+          host,
+        )
+      ).result,
+    ).toEqual({ ok: true });
     expect(confirms).toBe(0);
-    expect(applied).toBe(1);
+    expect(applied).toBe(3);
 
-    expect((await handle({ id: 2, action: "append", text: "more" }, host)).result).toEqual({
+    expect(
+      (
+        await handle(
+          { id: 4, action: "replace", text: "overwrite", cardId: "dec-1", actionId: "replace" },
+          host,
+        )
+      ).result,
+    ).toEqual({ ok: true });
+    expect((await handle({ id: 5, action: "append", text: "more" }, host)).result).toEqual({
       ok: true,
     });
-    expect((await handle({ id: 3, action: "replace", text: "new" }, host)).result).toEqual({
+    expect((await handle({ id: 6, action: "replace", text: "new" }, host)).result).toEqual({
       ok: true,
     });
-    expect((await handle({ id: 4, action: "send", text: "go" }, host)).result).toEqual({
+    expect((await handle({ id: 7, action: "send", text: "go" }, host)).result).toEqual({
       ok: true,
     });
-    expect(confirms).toBe(3);
-    expect(applied).toBe(4);
+    expect(confirms).toBe(4);
+    expect(applied).toBe(7);
   });
 
   function loadPage(native: boolean, options?: { readonly deferResponses?: boolean }) {

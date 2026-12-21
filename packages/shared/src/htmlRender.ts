@@ -352,8 +352,11 @@ export interface HtmlRenderReplyRequest {
   readonly actionKind?: HtmlRenderActionKind;
 }
 
-function isHtmlRenderComposerFocusRequest(request: HtmlRenderReplyRequest): boolean {
-  return request.action === "append" && request.text === "";
+function shouldSkipHtmlRenderConfirm(request: HtmlRenderReplyRequest): boolean {
+  if (request.action === "append" && request.text === "") return true;
+  // Interactive cards with an opaque cardId act as 1-tap controls for sending choices
+  // and appending drafts; destructive draft replacements and untagged pages still confirm.
+  return request.cardId !== undefined && request.action !== "replace";
 }
 
 export function readHtmlRenderReplyRequest(data: unknown): HtmlRenderReplyRequest | undefined {
@@ -409,7 +412,7 @@ export function createHtmlRenderReplyHandler() {
     busy = true;
     try {
       if (!host.available()) return reply("unavailable");
-      if (!isHtmlRenderComposerFocusRequest(request)) {
+      if (!shouldSkipHtmlRenderConfirm(request)) {
         if (!(await host.confirm())) return reply("declined");
         if (!host.available()) return reply("unavailable");
       }

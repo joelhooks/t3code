@@ -112,6 +112,11 @@ describe("HtmlRenderDocument", () => {
       const html = injectHtmlRenderBootstrap(`
         <div data-t3-card-id="card-1">
           <button
+            data-t3-send="Ship now"
+            data-t3-action-id="ship-now"
+            data-t3-action-kind="tap"
+          >Ship now</button>
+          <button
             data-t3-draft=""
             data-t3-draft-mode="append"
             data-t3-action-id="dictate"
@@ -156,6 +161,31 @@ describe("HtmlRenderDocument", () => {
       );
       const frame =
         mode === "inline" ? screen.getByTitle("Card") : page.getByRole("dialog").getByTitle("Card");
+      const sendButton = page.frameLocator(frame).getByRole("button", { name: "Ship now" });
+      await sendButton.click();
+      await vi.waitFor(() =>
+        expect(reported).toHaveBeenCalledWith({
+          detail: {
+            ok: true,
+            action: "send",
+            cardId: "card-1",
+            actionId: "ship-now",
+            actionKind: "tap",
+          },
+          state: "sent",
+        }),
+      );
+      expect(page.getByRole("alertdialog").query()).toBeNull();
+      expect(apply).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: "send",
+          text: "Ship now",
+          cardId: "card-1",
+          actionId: "ship-now",
+          actionKind: "tap",
+        }),
+      );
+
       const dictateButton = page.frameLocator(frame).getByRole("button", { name: "Dictate reply" });
       await dictateButton.click();
       await vi.waitFor(() =>
@@ -187,7 +217,7 @@ describe("HtmlRenderDocument", () => {
       await replaceButton.click();
       await expect.element(page.getByRole("alertdialog").getByText(/Draft text/)).toBeVisible();
       await page.getByRole("button", { name: "Confirm", exact: true }).click();
-      await vi.waitFor(() => expect(apply).toHaveBeenCalledTimes(2));
+      await vi.waitFor(() => expect(apply).toHaveBeenCalledTimes(3));
       expect(apply).toHaveBeenLastCalledWith(
         expect.objectContaining({
           action: "replace",
