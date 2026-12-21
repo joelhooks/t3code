@@ -30,6 +30,7 @@ function ScrollArea({
   observeContent = false,
   radius = "inherit",
   viewportTabIndex,
+  onViewportScroll,
   focusRing = true,
   ...props
 }: ScrollAreaPrimitive.Root.Props & {
@@ -41,6 +42,7 @@ function ScrollArea({
   observeContent?: boolean;
   radius?: "inherit" | "none";
   viewportTabIndex?: number;
+  onViewportScroll?: React.UIEventHandler<HTMLDivElement> | undefined;
   /**
    * Off for a pane whose own contents take the keys, where a ring would only outline the
    * whole pane, clipped at its edges. Such a pane is then no Tab stop either, so Tab never
@@ -77,6 +79,7 @@ function ScrollArea({
             "[-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
         )}
         data-slot="scroll-area-viewport"
+        onScroll={onViewportScroll}
       >
         {observeContent ? (
           // Base UI only observes content resizes through Content; minWidth overrides its fit-content default.

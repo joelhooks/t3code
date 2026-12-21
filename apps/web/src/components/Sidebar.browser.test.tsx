@@ -384,7 +384,7 @@ it("keeps a working Home fixed in the header, never dimmed, with a collapsed chi
   expect(trayToggle).not.toBeNull();
   await userEvent.click(trayToggle);
   const childItems = Array.from(
-    screen.container.querySelectorAll("[data-home-child-item]"),
+    screen.container.querySelectorAll("[data-home-child-title]"),
     (node) => node.textContent?.trim(),
   );
   expect(childItems).toEqual(["Worker Approval", "Worker Running"]);
@@ -403,7 +403,7 @@ it("keeps a working Home fixed in the header, never dimmed, with a collapsed chi
   expect(localStorage.getItem(key)).toBe(JSON.stringify({ homeThreadId: "local:thread-2" }));
 });
 
-it("shows a 1-tap Home return button in ChatHeader when the sidebar is hidden and another thread is open", async () => {
+it("keeps ChatHeader clean without a Home return button when viewing another thread", async () => {
   using stack = new DisposableStack();
   const local = project("active");
   const home = threadShell(local.id, 1);
@@ -437,25 +437,7 @@ it("shows a 1-tap Home return button in ChatHeader when the sidebar is hidden an
       />
     </SidebarProvider>,
   );
-  await expect
-    .element(hiddenScreen.getByRole("button", { name: "Return to HQ" }))
-    .toBeInTheDocument();
-
-  await using onHomeScreen = await render(
-    <SidebarProvider defaultOpen={false}>
-      <ChatHeader
-        activeThreadEnvironmentId={home.environmentId}
-        activeThreadId={home.id}
-        activeThreadTitle={home.title}
-        isServerThread={true}
-        activeProject={local}
-        parentThreadLink={null}
-        onOpenThread={() => {}}
-        rightPanelOpen={false}
-      />
-    </SidebarProvider>,
-  );
-  expect(onHomeScreen.container.querySelector("[data-home-return-button]")).toBeNull();
+  expect(hiddenScreen.container.querySelector("[data-home-return-button]")).toBeNull();
 });
 
 describe("sidebar render isolation", () => {

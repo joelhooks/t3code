@@ -1799,6 +1799,7 @@ function ChatsContent() {
           visualConfig={homeThread.visualConfig}
           selectedThreadKey={selectedThreadKey}
           sidebarPane={inSidebar}
+          nowMs={Date.parse(now)}
           onOpenThread={(target) =>
             selectSplitDetail<DetailRoutes, "Thread">(stackNavigation, splitRole, "Thread", {
               environmentId: target.environmentId,

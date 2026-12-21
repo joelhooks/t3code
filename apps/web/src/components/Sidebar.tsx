@@ -48,7 +48,10 @@ import {
   THREAD_LIST_SETTLED_INITIAL_COUNT,
   THREAD_LIST_SETTLED_PAGE_COUNT,
 } from "@t3tools/client-runtime/state/thread-list";
-import { matchesAnchoredThread } from "@t3tools/client-runtime/cartridges";
+import {
+  matchesAnchoredThread,
+  nextHomeDockCompactState,
+} from "@t3tools/client-runtime/cartridges";
 import { activeSortKeys, sortSettledThreads } from "@t3tools/client-runtime/state/thread-sort";
 import {
   pinnedThreadsByGroup,
@@ -3810,6 +3813,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     openCommandPalette({ open: "new-thread-in" });
   };
 
+  const [homeDockCompact, setHomeDockCompact] = useState(false);
   const newThreadShortcutLabel =
     shortcutLabelForCommand(keybindings, "chat.new") ??
     (canReuseCurrentProject ? shortcutLabelForCommand(keybindings, "chat.newLocal") : undefined);
@@ -3819,6 +3823,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       <SidebarChromeHeader isElectron={isElectron} />
       <SidebarContent
         ref={sidebarContentRef}
+        onViewportScroll={(event) => {
+          const scrollY = Math.max(0, event.currentTarget.scrollTop);
+          setHomeDockCompact((current) => nextHomeDockCompactState(current, scrollY));
+        }}
         className={cn(
           "min-h-full",
           // dnd-kit scrolls by the labels that open above the lifted row; a short list must have that room.
@@ -3884,6 +3892,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               allThreads={allThreads}
               activeThreadKey={routeThreadKey}
               visualConfig={homeVisualConfig}
+              compact={homeDockCompact}
               onOpenThread={navigateToThread}
               onContextMenu={handleThreadContextMenu}
             />

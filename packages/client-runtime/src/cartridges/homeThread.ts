@@ -364,22 +364,90 @@ export function formatHomeDockSummary(
   return parts.length > 0 ? parts.join(" · ") : resolve(msg("All clear"));
 }
 
+export interface HomeDockSummarySegments {
+  readonly accentPrefix: string | null;
+  readonly rest: string;
+}
+
+export function splitHomeDockSummaryAccent(summary: string): HomeDockSummarySegments {
+  const trimmed = summary.trim();
+  const separatorIndex = trimmed.indexOf(" · ");
+  const head = separatorIndex === -1 ? trimmed : trimmed.slice(0, separatorIndex);
+  if (/^\d+\s+(?:urgent|approvals?(?:\s+waiting)?|waiting\b)/iu.test(head)) {
+    return {
+      accentPrefix: head,
+      rest: separatorIndex === -1 ? "" : trimmed.slice(separatorIndex),
+    };
+  }
+  return { accentPrefix: null, rest: trimmed };
+}
+
+export function formatHomeDockCompactSummary(summary: string): string {
+  const trimmed = summary.trim();
+  const separatorIndex = trimmed.indexOf(" · ");
+  return separatorIndex === -1 ? trimmed : trimmed.slice(0, separatorIndex);
+}
+
+export type HomeChildTrayState = "running" | "waiting" | "done";
+
+export interface HomeChildTrayStatus {
+  readonly state: HomeChildTrayState;
+  readonly label: string;
+}
+
+function formatCompactElapsed(
+  timestampIso: string | null | undefined,
+  nowMs: number,
+): string | null {
+  if (!timestampIso) return null;
+  const parsed = Date.parse(timestampIso);
+  if (!Number.isFinite(parsed)) return null;
+  const diffSeconds = Math.max(0, Math.floor((nowMs - parsed) / 1000));
+  if (diffSeconds < 60) return "1m";
+  const minutes = Math.floor(diffSeconds / 60);
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h`;
+  return `${Math.floor(hours / 24)}d`;
+}
+
+export function formatHomeChildTrayStatus(
+  child: EnvironmentThreadShell,
+  nowMs: number,
+  resolve: M = mSource,
+): HomeChildTrayStatus {
+  const request = resolveThreadRequest(child);
+  const status = resolveThreadListStatus(child);
+  let state: HomeChildTrayState;
+  let baseLabel: string;
+  if (request !== null) {
+    state = "waiting";
+    baseLabel = resolve(msg("Waiting"));
+  } else if (isStatusWorking(status)) {
+    state = "running";
+    baseLabel = resolve(msg("Running"));
+  } else {
+    state = "done";
+    baseLabel = resolve(msg("Done"));
+  }
+  const elapsed = formatCompactElapsed(child.updatedAt ?? child.createdAt, nowMs);
+  return {
+    state,
+    label: elapsed ? `${baseLabel} · ${elapsed}` : baseLabel,
+  };
+}
+
+export function nextHomeDockCompactState(currentCompact: boolean, offsetY: number): boolean {
+  if (!currentCompact && offsetY > 28) return true;
+  if (currentCompact && offsetY < 8) return false;
+  return currentCompact;
+}
+
 export function formatHomeTrayBadgeLabel(
   summary: HomeDockStatusSummary,
   resolve: M = mSource,
 ): string | null {
   if (summary.totalCount === 0) return null;
-  if (summary.pendingCount > 0 && summary.runningCount > 0) {
-    return resolve(
-      msg`${{ waiting: summary.pendingCount }} waiting · ${{ running: summary.runningCount }} running`,
-    );
-  }
-  if (summary.pendingCount > 0) {
-    return resolve(msg`${{ count: summary.pendingCount }} waiting`);
-  }
-  if (summary.runningCount > 0) {
-    return resolve(msg`${{ count: summary.runningCount }} running`);
-  }
   return resolve(
     msg`${plural(
       { count: summary.totalCount },

@@ -35,19 +35,12 @@ import { toastManager } from "../ui/toast";
 import { useThreadActionMenu } from "~/hooks/useThreadActionMenu";
 import { readLocalApi } from "~/localApi";
 import { useAtomValue } from "@effect/atom-react";
-import { useProjects, useQuietThreadShells } from "../../state/entities";
-import { resolveHomeDisplayLabel, useHomeThread } from "../../lib/homeThread";
-import { buildThreadRouteParams } from "../../threadRoutes";
-import { HomeThreadIcon } from "../sidebar/HomeThreadDock";
-import { useSidebarVisibility } from "../ui/sidebar";
+import { useProjects } from "../../state/entities";
 import { useProjectIconFallbacks } from "../../state/projects";
 import { threadEnvironment } from "../../state/threads";
 import { canShareWithGuestAtom } from "./guestShareAvailability";
 import { shortcutLabelForCommand } from "../../keybindings";
 import { primaryServerKeybindingsAtom } from "../../state/server";
-import { useNavigate } from "@tanstack/react-router";
-import { matchesAnchoredThread } from "@t3tools/client-runtime/cartridges";
-import { filterVisibleThreadListThreads } from "@t3tools/client-runtime/state/thread-list";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 import { ProjectFavicon } from "../ProjectFavicon";
@@ -106,22 +99,6 @@ export const ChatHeader = memo(function ChatHeader({
 }: ChatHeaderProps) {
   const gt = useGT();
   const m = useMessages();
-  const navigate = useNavigate();
-  const isSidebarVisible = useSidebarVisibility();
-  const { anchoredThreadIds, visualConfig } = useHomeThread();
-  const allQuietThreads = useQuietThreadShells(false);
-  const homeThread =
-    anchoredThreadIds && anchoredThreadIds.size > 0
-      ? (filterVisibleThreadListThreads(allQuietThreads).find((candidate) =>
-          matchesAnchoredThread(candidate, anchoredThreadIds),
-        ) ?? null)
-      : null;
-  const isViewingHome =
-    homeThread !== null &&
-    homeThread.environmentId === activeThreadEnvironmentId &&
-    homeThread.id === activeThreadId;
-  const showHomeReturnButton = !isSidebarVisible && homeThread !== null && !isViewingHome;
-  const homeReturnLabel = homeThread ? resolveHomeDisplayLabel(homeThread, visualConfig) : null;
   const projects = useProjects();
   const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
   const iconFallbacks = useProjectIconFallbacks(activeProject, projectGroupingSettings);
@@ -325,31 +302,6 @@ export const ChatHeader = memo(function ChatHeader({
       )}
       onContextMenu={handleHeaderContextMenu}
     >
-      {showHomeReturnButton && homeThread ? (
-        <SharedTooltipTrigger
-          render={
-            <button
-              type="button"
-              data-home-return-button=""
-              aria-label={
-                homeReturnLabel ? gt`Return to ${{ label: homeReturnLabel }}` : gt`Return to Home`
-              }
-              onClick={() => {
-                void navigate({
-                  to: "/$environmentId/$threadId",
-                  params: buildThreadRouteParams(
-                    scopeThreadRef(homeThread.environmentId, homeThread.id),
-                  ),
-                });
-              }}
-              className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-foreground transition-colors hover:bg-accent focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-            />
-          }
-          label={homeReturnLabel ? gt`Return to ${{ label: homeReturnLabel }}` : gt`Return to Home`}
-        >
-          <HomeThreadIcon config={visualConfig} className="size-4 shrink-0" />
-        </SharedTooltipTrigger>
-      ) : null}
       <WorkspaceBreadcrumb
         ariaLabel={gt`Thread breadcrumb`}
         className="flex-1 overflow-clip [overflow-clip-margin:2px]"

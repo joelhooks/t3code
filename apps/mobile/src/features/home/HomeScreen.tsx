@@ -1,4 +1,7 @@
-import { excludeAnchoredHomeThreads } from "@t3tools/client-runtime/cartridges";
+import {
+  excludeAnchoredHomeThreads,
+  nextHomeDockCompactState,
+} from "@t3tools/client-runtime/cartridges";
 import { createListedThreadGroupsCache } from "@t3tools/client-runtime/state/thread-groups";
 import { threadGroupHeadingPermissions } from "@t3tools/client-runtime/state/thread-list";
 import { useGT, useMessages } from "gt-react-native";
@@ -368,9 +371,12 @@ export function HomeScreen(props: HomeScreenProps) {
   const activationTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears the row activation timer on unmount
   useEffect(() => () => clearTimeout(activationTimerRef.current), []);
+  const [homeDockCompact, setHomeDockCompact] = useState(false);
   const hasSearchQuery = props.searchQuery.trim().length > 0;
   const handleListScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
     onFabScroll?.(event);
+    const scrollY = Math.max(0, event.nativeEvent.contentOffset.y);
+    setHomeDockCompact((current) => nextHomeDockCompactState(current, scrollY));
     // A shrinking result list clamps the offset; keep the pre-search position for the list's remount.
     if (!hasSearchQuery) {
       workspace?.recordScrollOffset(
@@ -1020,6 +1026,7 @@ export function HomeScreen(props: HomeScreenProps) {
         selectedThreadKey={selectedThreadKey}
         topInset={Platform.OS === "ios" && !hoistIosFiltersAboveHomeDock ? contentTopInset : 0}
         surface={sidebarSurface ? "sidebar" : "screen"}
+        compact={homeDockCompact}
         onOpenThread={props.onSelectThread}
       />
     </>

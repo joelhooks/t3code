@@ -1,4 +1,7 @@
-import { excludeAnchoredHomeThreads } from "@t3tools/client-runtime/cartridges";
+import {
+  excludeAnchoredHomeThreads,
+  nextHomeDockCompactState,
+} from "@t3tools/client-runtime/cartridges";
 import { createListedThreadGroupsCache } from "@t3tools/client-runtime/state/thread-groups";
 import { threadGroupHeadingPermissions } from "@t3tools/client-runtime/state/thread-list";
 import { useGT, useMessages } from "gt-react-native";
@@ -514,9 +517,15 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   const handleScrollBeginDrag = () => {
     openSwipeableRef.current?.close();
   };
+  const [homeDockCompact, setHomeDockCompact] = useState(false);
   const onFabScroll = useFabScroll();
+  const handleSidebarScroll = (event: Parameters<NonNullable<typeof onFabScroll>>[0]) => {
+    onFabScroll?.(event);
+    const scrollY = Math.max(0, event.nativeEvent.contentOffset.y);
+    setHomeDockCompact((current) => nextHomeDockCompactState(current, scrollY));
+  };
   const { swipeEnabled, scrollGateHandlers } = useSwipeableScrollGate({
-    onScroll: onFabScroll,
+    onScroll: handleSidebarScroll,
     onScrollBeginDrag: handleScrollBeginDrag,
   });
   // Recycle equality needs project/search data for titles and favicons; keep reorder support and the minute clock on items to limit updates.
@@ -885,6 +894,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
       selectedThreadKey={selectedThreadKey}
       topInset={Platform.OS === "ios" ? barInset : 0}
       surface="sidebar"
+      compact={homeDockCompact}
       onOpenThread={openHomeThread}
     />
   ) : null;

@@ -5,14 +5,20 @@ import type { EnvironmentThreadShell } from "../state/models.ts";
 import {
   collectAnchoredHomeChildren,
   excludeAnchoredHomeThreads,
+  formatHomeChildTrayStatus,
+  formatHomeDockCompactSummary,
   formatHomeDockSummary,
+  formatHomeTrayBadgeLabel,
   homeChildrenAtom,
   homeThreadIds,
   isHomeThreadChildOfIds,
   matchesAnchoredThread,
+  nextHomeDockCompactState,
   normalizeHomeThreadVisualConfig,
   orderHomeThreadChildren,
   resolveEffectiveHomeThreadId,
+  splitHomeDockSummaryAccent,
+  summarizeHomeDockStatus,
 } from "./homeThread.ts";
 
 function makeShell(
@@ -294,5 +300,55 @@ describe("formatHomeDockSummary", () => {
         children: [],
       }),
     ).toBe("All clear");
+  });
+
+  it("splits urgent/approval prefixes, formats compact summary, child tray status, and scroll hysteresis", () => {
+    expect(splitHomeDockSummaryAccent("2 urgent · AWS CAPTCHA, Buyback cap")).toEqual({
+      accentPrefix: "2 urgent",
+      rest: " · AWS CAPTCHA, Buyback cap",
+    });
+    expect(splitHomeDockSummaryAccent("1 approval waiting · 2 running")).toEqual({
+      accentPrefix: "1 approval waiting",
+      rest: " · 2 running",
+    });
+    expect(splitHomeDockSummaryAccent("All clear · 2 running")).toEqual({
+      accentPrefix: null,
+      rest: "All clear · 2 running",
+    });
+    expect(formatHomeDockCompactSummary("2 urgent · AWS CAPTCHA, Buyback cap")).toBe("2 urgent");
+    expect(formatHomeDockCompactSummary("All clear")).toBe("All clear");
+
+    const nowMs = Date.parse("2026-04-10T01:03:00.000Z");
+    const running = makeShell("r1", {
+      remoteWorking: true,
+      updatedAt: "2026-04-10T01:02:00.000Z",
+    });
+    const waiting = makeShell("w1", {
+      hasPendingApprovals: true,
+      updatedAt: "2026-04-10T01:01:00.000Z",
+    });
+    const done = makeShell("d1", {
+      updatedAt: "2026-04-10T01:00:00.000Z",
+    });
+    expect(formatHomeChildTrayStatus(running, nowMs)).toEqual({
+      state: "running",
+      label: "Running · 1m",
+    });
+    expect(formatHomeChildTrayStatus(waiting, nowMs)).toEqual({
+      state: "waiting",
+      label: "Waiting · 2m",
+    });
+    expect(formatHomeChildTrayStatus(done, nowMs)).toEqual({
+      state: "done",
+      label: "Done · 3m",
+    });
+
+    const summary = summarizeHomeDockStatus(makeShell("home"), [running, done]);
+    expect(formatHomeTrayBadgeLabel(summary)).toBe("2 agents");
+
+    expect(nextHomeDockCompactState(false, 20)).toBe(false);
+    expect(nextHomeDockCompactState(false, 32)).toBe(true);
+    expect(nextHomeDockCompactState(true, 16)).toBe(true);
+    expect(nextHomeDockCompactState(true, 4)).toBe(false);
   });
 });

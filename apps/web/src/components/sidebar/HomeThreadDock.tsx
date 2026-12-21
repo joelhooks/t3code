@@ -1,23 +1,23 @@
 import type { ContextMenuSource, ScopedThreadRef } from "@t3tools/contracts";
 import {
+  formatHomeChildTrayStatus,
+  formatHomeDockCompactSummary,
   formatHomeDockSummary,
   formatHomeTrayBadgeLabel,
   homeThreadChildren,
   orderHomeThreadChildren,
+  splitHomeDockSummaryAccent,
   summarizeHomeDockStatus,
   type HomeThreadVisualConfig,
 } from "@t3tools/client-runtime/cartridges";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import {
-  resolveThreadListStatus,
-  resolveThreadRequest,
-} from "@t3tools/client-runtime/state/thread-status";
 import { useGT, useMessages } from "gt-react";
-import { ChevronDownIcon, ChevronRightIcon, HomeIcon } from "lucide-react";
+import { CheckCircle2Icon, ChevronDownIcon, ChevronRightIcon, CrownIcon } from "lucide-react";
 import { useState, type MouseEvent as ReactMouseEvent } from "react";
 
 import { contextMenuSourceOf } from "~/contextMenuSource";
+import { useNowMinute } from "../../hooks/useNowMinute";
 import { resolveHomeDisplayLabel, useHomeSummary } from "../../lib/homeThread";
 import { cn } from "../../lib/utils";
 
@@ -40,16 +40,7 @@ export function HomeThreadIcon(props: {
       </svg>
     );
   }
-  return <HomeIcon aria-hidden="true" className={cn("size-4 shrink-0", props.className)} />;
-}
-
-function childStatusDotClass(child: EnvironmentThreadShell): string {
-  if (resolveThreadRequest(child) !== null) return "bg-warning";
-  const status = resolveThreadListStatus(child);
-  if (status === "working" || status === "preparing" || status === "waiting") {
-    return "bg-success";
-  }
-  return "bg-muted-foreground/45";
+  return <CrownIcon aria-hidden="true" className={cn("size-4 shrink-0", props.className)} />;
 }
 
 function HomeThreadDockEntry(props: {
@@ -57,6 +48,7 @@ function HomeThreadDockEntry(props: {
   readonly allThreads: readonly EnvironmentThreadShell[];
   readonly activeThreadKey: string | null;
   readonly visualConfig: HomeThreadVisualConfig;
+  readonly compact?: boolean | undefined;
   readonly onOpenThread: (threadRef: ScopedThreadRef) => void;
   readonly onContextMenu?:
     | ((
@@ -69,6 +61,8 @@ function HomeThreadDockEntry(props: {
   const gt = useGT();
   const m = useMessages();
   const [expanded, setExpanded] = useState(false);
+  const nowMinute = useNowMinute();
+  const nowMs = Date.parse(nowMinute);
 
   const parentRef = scopeThreadRef(props.parent.environmentId, props.parent.id);
   const parentKey = scopedThreadKey(parentRef);
@@ -85,8 +79,14 @@ function HomeThreadDockEntry(props: {
     },
     m,
   );
+  const summarySegments = splitHomeDockSummaryAccent(summaryLine);
+  const compactSummary = formatHomeDockCompactSummary(summaryLine);
   const trayLabel = formatHomeTrayBadgeLabel(statusSummary, m);
   const displayLabel = resolveHomeDisplayLabel(props.parent, props.visualConfig);
+  const hasFreshServerSummary = serverSummary != null && !serverSummary.stale;
+  const showLiveDot =
+    statusSummary.parentNeedsAttention || statusSummary.tone === "working" || hasFreshServerSummary;
+  const isCompact = Boolean(props.compact) && !expanded;
 
   const handleContextMenu = (event: ReactMouseEvent) => {
     if (!props.onContextMenu) return;
@@ -102,12 +102,14 @@ function HomeThreadDockEntry(props: {
     <div
       data-home-thread=""
       data-home-status={statusSummary.tone}
+      data-home-compact={isCompact ? "true" : "false"}
       data-thread-item={parentKey}
       className={cn(
-        "rounded-xl border px-3 py-2.5 opacity-100 transition-colors",
+        "border opacity-100 transition-colors",
+        isCompact ? "rounded-lg px-2.5 py-1.5" : "rounded-xl px-3 py-3",
         isActive
-          ? "border-sidebar-border bg-sidebar-row-active text-foreground"
-          : "border-sidebar-border/80 bg-sidebar-control-surface/55 text-foreground hover:bg-sidebar-row-hover",
+          ? "border-success/55 bg-sidebar-row-active text-foreground ring-1 ring-success/20"
+          : "border-sidebar-border/80 bg-sidebar-control-surface/65 text-foreground hover:bg-sidebar-row-hover",
       )}
       onContextMenu={handleContextMenu}
     >
@@ -115,37 +117,92 @@ function HomeThreadDockEntry(props: {
         <button
           type="button"
           onClick={() => props.onOpenThread(parentRef)}
-          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-sm text-left opacity-100 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          className={cn(
+            "flex min-w-0 flex-1 cursor-pointer items-center rounded-sm text-left opacity-100 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+            isCompact ? "gap-2" : "gap-2.5",
+          )}
         >
-          <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-sidebar-border/80 bg-sidebar text-foreground">
-            <HomeThreadIcon config={props.visualConfig} className="size-5 shrink-0" />
+          <span
+            className={cn(
+              "flex shrink-0 items-center justify-center border bg-sidebar text-foreground",
+              isCompact ? "size-6 rounded-md" : "size-9 rounded-lg",
+              isActive ? "border-success/35" : "border-sidebar-border/80",
+            )}
+          >
+            <HomeThreadIcon
+              config={props.visualConfig}
+              className={cn("shrink-0", isCompact ? "size-3.5" : "size-5")}
+            />
           </span>
-          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <span className="flex min-w-0 items-center gap-1.5">
-              <span className="truncate text-sm font-semibold leading-tight text-foreground">
+          {isCompact ? (
+            <span className="flex min-w-0 flex-1 items-center gap-1.5">
+              <span className="shrink-0 text-xs font-semibold leading-tight text-foreground">
                 {displayLabel}
               </span>
-              {statusSummary.tone === "attention" ? (
+              {showLiveDot ? (
                 <span
-                  data-home-status-dot="attention"
-                  aria-label={gt`Needs attention`}
-                  className="size-2 shrink-0 rounded-full bg-warning"
-                />
-              ) : statusSummary.tone === "working" ? (
-                <span
-                  data-home-status-dot="working"
-                  aria-label={gt`Working`}
-                  className="size-2 shrink-0 rounded-full bg-success"
+                  data-home-status-dot={
+                    statusSummary.parentNeedsAttention ? "attention" : "working"
+                  }
+                  aria-label={
+                    statusSummary.parentNeedsAttention ? gt`Needs attention` : gt`Working`
+                  }
+                  className={cn(
+                    "size-1.5 shrink-0 rounded-full",
+                    statusSummary.parentNeedsAttention ? "bg-warning" : "bg-success",
+                  )}
                 />
               ) : null}
+              <span
+                data-home-summary=""
+                className="min-w-0 truncate text-xs leading-tight text-muted-foreground"
+              >
+                {"· "}
+                <span
+                  className={cn(
+                    summarySegments.accentPrefix ? "font-medium text-warning" : undefined,
+                  )}
+                >
+                  {compactSummary}
+                </span>
+              </span>
             </span>
-            <span
-              data-home-summary=""
-              className="line-clamp-2 text-xs leading-snug text-muted-foreground"
-            >
-              {summaryLine}
+          ) : (
+            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <span className="flex min-w-0 items-center gap-1.5">
+                <span className="truncate text-sm font-semibold leading-tight text-foreground">
+                  {displayLabel}
+                </span>
+                {showLiveDot ? (
+                  <span
+                    data-home-status-dot={
+                      statusSummary.parentNeedsAttention ? "attention" : "working"
+                    }
+                    aria-label={
+                      statusSummary.parentNeedsAttention ? gt`Needs attention` : gt`Working`
+                    }
+                    className={cn(
+                      "size-2 shrink-0 rounded-full",
+                      statusSummary.parentNeedsAttention ? "bg-warning" : "bg-success",
+                    )}
+                  />
+                ) : null}
+              </span>
+              <span
+                data-home-summary=""
+                className="line-clamp-2 text-xs leading-snug text-muted-foreground"
+              >
+                {summarySegments.accentPrefix ? (
+                  <>
+                    <span className="font-medium text-warning">{summarySegments.accentPrefix}</span>
+                    {summarySegments.rest}
+                  </>
+                ) : (
+                  summarySegments.rest
+                )}
+              </span>
             </span>
-          </span>
+          )}
         </button>
 
         {trayLabel !== null ? (
@@ -156,19 +213,22 @@ function HomeThreadDockEntry(props: {
             aria-label={expanded ? gt`Collapse Home agents` : gt`Expand Home agents`}
             onClick={() => setExpanded((current) => !current)}
             className={cn(
-              "inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-sidebar-border/80 px-2 py-1 text-2xs font-medium leading-none transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-              statusSummary.pendingCount > 0
-                ? "bg-warning-surface text-warning-foreground hover:bg-warning/20"
-                : statusSummary.runningCount > 0
-                  ? "bg-success/15 text-success-foreground hover:bg-success/25"
-                  : "bg-sidebar text-muted-foreground hover:text-foreground",
+              "inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-sidebar-border/80 bg-sidebar font-medium leading-none transition-colors hover:bg-sidebar-row-hover focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+              isCompact ? "px-2 py-1 text-2xs" : "px-2.5 py-1.5 text-xs",
+              statusSummary.pendingCount > 0 ? "text-warning" : "text-foreground",
             )}
           >
             <span>{trayLabel}</span>
             {expanded ? (
-              <ChevronDownIcon className="size-3 shrink-0" aria-hidden="true" />
+              <ChevronDownIcon
+                className="size-3 shrink-0 text-muted-foreground"
+                aria-hidden="true"
+              />
             ) : (
-              <ChevronRightIcon className="size-3 shrink-0" aria-hidden="true" />
+              <ChevronRightIcon
+                className="size-3 shrink-0 text-muted-foreground"
+                aria-hidden="true"
+              />
             )}
           </button>
         ) : null}
@@ -178,12 +238,13 @@ function HomeThreadDockEntry(props: {
         <ul
           data-home-thread-tray=""
           aria-label={gt`Home agents`}
-          className="mt-2.5 flex max-h-48 flex-col gap-0.5 overflow-y-auto border-t border-sidebar-border/70 pt-2"
+          className="mt-2.5 flex max-h-48 flex-col gap-1 overflow-y-auto border-t border-sidebar-border/70 pt-2"
         >
           {children.map((child) => {
             const childRef = scopeThreadRef(child.environmentId, child.id);
             const childKey = scopedThreadKey(childRef);
             const childActive = props.activeThreadKey === childKey;
+            const childStatus = formatHomeChildTrayStatus(child, nowMs, m);
             return (
               <li key={childKey} data-home-child-item={childKey}>
                 <button
@@ -196,11 +257,25 @@ function HomeThreadDockEntry(props: {
                       : "text-foreground/90 hover:bg-sidebar-row-hover hover:text-foreground",
                   )}
                 >
-                  <span
-                    aria-hidden="true"
-                    className={cn("size-1.5 shrink-0 rounded-full", childStatusDotClass(child))}
-                  />
-                  <span className="truncate">{child.title}</span>
+                  {childStatus.state === "done" ? (
+                    <CheckCircle2Icon
+                      aria-hidden="true"
+                      className="size-3.5 shrink-0 text-success"
+                    />
+                  ) : (
+                    <span
+                      aria-hidden="true"
+                      className="inline-flex size-3.5 shrink-0 items-center justify-center rounded-full bg-warning/20"
+                    >
+                      <span className="size-1.5 rounded-full bg-warning" />
+                    </span>
+                  )}
+                  <span data-home-child-title="" className="min-w-0 flex-1 truncate">
+                    {child.title}
+                  </span>
+                  <span className="shrink-0 text-2xs tabular-nums text-muted-foreground">
+                    {childStatus.label}
+                  </span>
                 </button>
               </li>
             );
@@ -216,6 +291,7 @@ export function HomeThreadDock(props: {
   readonly allThreads: readonly EnvironmentThreadShell[];
   readonly activeThreadKey: string | null;
   readonly visualConfig: HomeThreadVisualConfig;
+  readonly compact?: boolean | undefined;
   readonly onOpenThread: (threadRef: ScopedThreadRef) => void;
   readonly onContextMenu?:
     | ((
@@ -235,6 +311,7 @@ export function HomeThreadDock(props: {
           allThreads={props.allThreads}
           activeThreadKey={props.activeThreadKey}
           visualConfig={props.visualConfig}
+          compact={props.compact}
           onOpenThread={props.onOpenThread}
           onContextMenu={props.onContextMenu}
         />

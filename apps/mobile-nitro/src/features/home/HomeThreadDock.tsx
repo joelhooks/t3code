@@ -1,39 +1,26 @@
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
-import { useAtomValue } from "@effect/atom-react";
 import {
+  formatHomeChildTrayStatus,
+  formatHomeDockCompactSummary,
   formatHomeDockSummary,
   formatHomeTrayBadgeLabel,
   orderHomeThreadChildren,
+  splitHomeDockSummaryAccent,
   summarizeHomeDockStatus,
   type HomeThreadVisualConfig,
 } from "@t3tools/client-runtime/cartridges";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import {
-  resolveThreadListStatus,
-  resolveThreadRequest,
-} from "@t3tools/client-runtime/state/thread-status";
 import { useState } from "react";
 import { ScrollView, ScrollViewContent, Text, View } from "nitro-ui-renderer";
 
 import { useMessages } from "../../i18n/messages.ts";
-import { useIsSplitExpanded } from "../../navigation/splitView.ts";
-import { preferencesAtom } from "../../state/preferences.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useTheme } from "../../ui/theme.ts";
-import { resolveHomeDisplayLabel, useHomeSummary, useHomeThread } from "./homeThread.ts";
+import { resolveHomeDisplayLabel, useHomeSummary } from "./homeThread.ts";
 
-function childStatusColor(
-  child: EnvironmentThreadShell,
-  colors: { readonly warning: string; readonly working: string; readonly muted: string },
-): string {
-  if (resolveThreadRequest(child) !== null) return colors.warning;
-  const status = resolveThreadListStatus(child);
-  if (status === "working" || status === "preparing" || status === "waiting") {
-    return colors.working;
-  }
-  return colors.muted;
-}
+const AMBER_HALO = "rgba(245, 158, 11, 0.22)";
+const EMERALD_CARD_BORDER = "rgba(16, 185, 129, 0.55)";
+const EMERALD_BADGE_BORDER = "rgba(16, 185, 129, 0.35)";
 
 export function HomeThreadDock(props: {
   readonly parent: EnvironmentThreadShell | null;
@@ -41,6 +28,8 @@ export function HomeThreadDock(props: {
   readonly visualConfig: HomeThreadVisualConfig;
   readonly selectedThreadKey?: string | null | undefined;
   readonly sidebarPane?: boolean | undefined;
+  readonly compact?: boolean | undefined;
+  readonly nowMs: number;
   readonly onOpenThread: (thread: EnvironmentThreadShell) => void;
 }) {
   const m = useMessages();
@@ -64,276 +53,263 @@ export function HomeThreadDock(props: {
     },
     m,
   );
+  const summarySegments = splitHomeDockSummaryAccent(summaryLine);
+  const compactSummary = formatHomeDockCompactSummary(summaryLine);
   const trayLabel = formatHomeTrayBadgeLabel(statusSummary, m);
   const displayLabel = resolveHomeDisplayLabel(parent, props.visualConfig);
   const titleColor = props.sidebarPane ? theme.drawerForeground : theme.foreground;
   const mutedColor = props.sidebarPane ? theme.drawerForegroundMuted : theme.muted;
-  const dotColors = {
-    warning: theme.warning,
-    working: theme.online,
-    muted: mutedColor,
-  };
+  const borderColor = props.sidebarPane ? theme.drawerBorder : theme.borderSubtle;
+  const hasFreshServerSummary = serverSummary != null && !serverSummary.stale;
+  const showLiveDot =
+    statusSummary.parentNeedsAttention || statusSummary.tone === "working" || hasFreshServerSummary;
+  const liveDotColor = statusSummary.parentNeedsAttention ? theme.warning : theme.online;
+  const isCompact = Boolean(props.compact) && !expanded;
+  const nowMs = props.nowMs;
 
   return (
     <View style={{ opacity: 1 }}>
       <View
         layout={{
-          paddingLeft: props.sidebarPane ? 10 : 12,
-          paddingRight: props.sidebarPane ? 10 : 12,
-          paddingTop: 6,
-          paddingBottom: 8,
-          gap: 4,
+          paddingLeft: props.sidebarPane ? 10 : 16,
+          paddingRight: props.sidebarPane ? 10 : 16,
+          paddingTop: isCompact ? 2 : 6,
+          paddingBottom: 10,
         }}
         style={{ opacity: 1 }}
       >
         <View
           layout={{
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 10,
-            paddingLeft: 14,
-            paddingRight: 14,
-            paddingTop: 14,
-            paddingBottom: 14,
+            paddingLeft: isCompact ? 12 : 14,
+            paddingRight: isCompact ? 12 : 14,
+            paddingTop: isCompact ? 8 : 14,
+            paddingBottom: isCompact ? 8 : 14,
+            borderWidth: 1,
           }}
           style={{
-            cornerRadius: 14,
-            background: isSelected ? theme.threadSelected : theme.card,
+            cornerRadius: isCompact ? 12 : 14,
+            background: theme.card,
+            borderColor: isSelected ? EMERALD_CARD_BORDER : borderColor,
             opacity: 1,
           }}
         >
-          <Pressable
-            onPress={() => props.onOpenThread(parent)}
+          <View
             layout={{
-              flex: 1,
               flexDirection: "row",
               alignItems: "center",
-              gap: 12,
+              gap: 10,
             }}
           >
-            <View
-              layout={{
-                width: 36,
-                height: 36,
-                alignItems: "center",
-                justifyContent: "center",
-              }}
-              style={{ cornerRadius: 10, background: theme.screen }}
-            >
-              <Icon name="crown.fill" size={20} color={titleColor} />
-            </View>
-            <View layout={{ flex: 1, gap: 2 }}>
-              <View layout={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                <Text
-                  fontSize={16}
-                  fontWeight="semibold"
-                  color={titleColor}
-                  numberOfLines={1}
-                  iosRenderer="core-text"
-                >
-                  {displayLabel}
-                </Text>
-                {statusSummary.tone === "attention" ? (
-                  <View
-                    layout={{ width: 8, height: 8 }}
-                    style={{ cornerRadius: 4, background: theme.warning }}
-                  />
-                ) : statusSummary.tone === "working" ? (
-                  <View
-                    layout={{ width: 8, height: 8 }}
-                    style={{ cornerRadius: 4, background: theme.online }}
-                  />
-                ) : null}
-              </View>
-              <Text fontSize={12} lineHeight={16} color={mutedColor} numberOfLines={2}>
-                {summaryLine}
-              </Text>
-            </View>
-          </Pressable>
-
-          {trayLabel !== null ? (
             <Pressable
-              onPress={() => setExpanded((current) => !current)}
+              onPress={() => props.onOpenThread(parent)}
               layout={{
+                flex: 1,
                 flexDirection: "row",
                 alignItems: "center",
-                gap: 4,
-                paddingLeft: 8,
-                paddingRight: 8,
-                paddingTop: 4,
-                paddingBottom: 4,
-              }}
-              style={{
-                cornerRadius: 999,
-                background: theme.card,
+                gap: isCompact ? 8 : 12,
               }}
             >
-              <Text
-                fontSize={11}
-                fontWeight="medium"
-                color={
-                  statusSummary.pendingCount > 0
-                    ? theme.warning
-                    : statusSummary.runningCount > 0
-                      ? theme.online
-                      : mutedColor
-                }
-                numberOfLines={1}
-                iosRenderer="core-text"
+              <View
+                layout={{
+                  width: isCompact ? 24 : 36,
+                  height: isCompact ? 24 : 36,
+                  alignItems: "center",
+                  justifyContent: "center",
+                  borderWidth: 1,
+                }}
+                style={{
+                  cornerRadius: isCompact ? 7 : 10,
+                  background: theme.screen,
+                  borderColor: isSelected ? EMERALD_BADGE_BORDER : borderColor,
+                }}
               >
-                {trayLabel}
-              </Text>
-              <Icon
-                name={expanded ? "chevron.down" : "chevron.right"}
-                size={10}
-                color={
-                  statusSummary.pendingCount > 0
-                    ? theme.warning
-                    : statusSummary.runningCount > 0
-                      ? theme.online
-                      : mutedColor
-                }
-              />
-            </Pressable>
-          ) : null}
-        </View>
-
-        {expanded && orderedChildren.length > 0 ? (
-          <ScrollView layout={{ maxHeight: 192 }} showsVerticalScrollIndicator={false}>
-            <ScrollViewContent
-              layout={{
-                paddingLeft: 28,
-                paddingRight: 4,
-                paddingTop: 2,
-                gap: 2,
-              }}
-            >
-              {orderedChildren.map((child) => {
-                const childKey = `${child.environmentId}:${child.id}`;
-                const childSelected = props.selectedThreadKey === childKey;
-                return (
-                  <Pressable
-                    key={childKey}
-                    onPress={() => props.onOpenThread(child)}
-                    layout={{
-                      flexDirection: "row",
-                      alignItems: "center",
-                      gap: 8,
-                      paddingLeft: 10,
-                      paddingRight: 10,
-                      paddingTop: 6,
-                      paddingBottom: 6,
-                    }}
-                    style={{
-                      cornerRadius: 8,
-                      ...(childSelected ? { background: theme.threadSelected } : {}),
-                    }}
+                <Icon name="crown.fill" size={isCompact ? 14 : 20} color={titleColor} />
+              </View>
+              {isCompact ? (
+                <View layout={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 6 }}>
+                  <Text
+                    fontSize={14}
+                    fontWeight="semibold"
+                    color={titleColor}
+                    numberOfLines={1}
+                    iosRenderer="core-text"
                   >
+                    {displayLabel}
+                  </Text>
+                  {showLiveDot ? (
                     <View
-                      layout={{ width: 6, height: 6 }}
-                      style={{
-                        cornerRadius: 3,
-                        background: childStatusColor(child, dotColors),
-                      }}
+                      layout={{ width: 7, height: 7 }}
+                      style={{ cornerRadius: 3.5, background: liveDotColor }}
                     />
+                  ) : null}
+                  <Text
+                    fontSize={13}
+                    color={summarySegments.accentPrefix ? theme.warning : mutedColor}
+                    numberOfLines={1}
+                    layout={{ flex: 1 }}
+                  >
+                    {`· ${compactSummary}`}
+                  </Text>
+                </View>
+              ) : (
+                <View layout={{ flex: 1, gap: 2 }}>
+                  <View layout={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
                     <Text
-                      fontSize={13}
+                      fontSize={16}
+                      fontWeight="semibold"
                       color={titleColor}
                       numberOfLines={1}
                       iosRenderer="core-text"
-                      layout={{ flex: 1 }}
                     >
-                      {child.title}
+                      {displayLabel}
                     </Text>
-                  </Pressable>
-                );
-              })}
-            </ScrollViewContent>
-          </ScrollView>
-        ) : null}
-      </View>
-      <View
-        layout={{ height: 1 }}
-        style={{ background: props.sidebarPane ? theme.drawerBorder : theme.borderSubtle }}
-      />
-    </View>
-  );
-}
+                    {showLiveDot ? (
+                      <View
+                        layout={{ width: 8, height: 8 }}
+                        style={{ cornerRadius: 4, background: liveDotColor }}
+                      />
+                    ) : null}
+                  </View>
+                  {summarySegments.accentPrefix ? (
+                    <View layout={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center" }}>
+                      <Text
+                        fontSize={13}
+                        lineHeight={18}
+                        fontWeight="medium"
+                        color={theme.warning}
+                        numberOfLines={1}
+                      >
+                        {summarySegments.accentPrefix}
+                      </Text>
+                      {summarySegments.rest ? (
+                        <Text
+                          fontSize={13}
+                          lineHeight={18}
+                          color={mutedColor}
+                          numberOfLines={2}
+                          layout={{ flex: 1 }}
+                        >
+                          {summarySegments.rest}
+                        </Text>
+                      ) : null}
+                    </View>
+                  ) : (
+                    <Text fontSize={13} lineHeight={18} color={mutedColor} numberOfLines={2}>
+                      {summarySegments.rest}
+                    </Text>
+                  )}
+                </View>
+              )}
+            </Pressable>
 
-export function HomeReturnBar(props: {
-  readonly activeEnvironmentId: EnvironmentId;
-  readonly activeThreadId: ThreadId;
-  readonly onOpenThread: (thread: EnvironmentThreadShell) => void;
-}) {
-  const theme = useTheme();
-  const splitExpanded = useIsSplitExpanded();
-  const homePreference = useAtomValue(preferencesAtom, (preferences) => preferences.homeThreadId);
-  const homeThread = useHomeThread(homePreference);
+            {trayLabel !== null ? (
+              <Pressable
+                onPress={() => setExpanded((current) => !current)}
+                layout={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 4,
+                  paddingLeft: isCompact ? 8 : 10,
+                  paddingRight: isCompact ? 8 : 10,
+                  paddingTop: isCompact ? 4 : 6,
+                  paddingBottom: isCompact ? 4 : 6,
+                  borderWidth: 1,
+                }}
+                style={{
+                  cornerRadius: isCompact ? 8 : 9,
+                  background: theme.screen,
+                  borderColor,
+                }}
+              >
+                <Text
+                  fontSize={isCompact ? 12 : 13}
+                  fontWeight="medium"
+                  color={statusSummary.pendingCount > 0 ? theme.warning : titleColor}
+                  numberOfLines={1}
+                  iosRenderer="core-text"
+                >
+                  {trayLabel}
+                </Text>
+                <Icon
+                  name={expanded ? "chevron.down" : "chevron.right"}
+                  size={10}
+                  color={statusSummary.pendingCount > 0 ? theme.warning : mutedColor}
+                />
+              </Pressable>
+            ) : null}
+          </View>
 
-  const homeParent = homeThread.homeParent;
-  if (splitExpanded || homeParent === null) return null;
-  if (
-    homeParent.environmentId === props.activeEnvironmentId &&
-    homeParent.id === props.activeThreadId
-  ) {
-    return null;
-  }
-
-  const displayLabel = resolveHomeDisplayLabel(homeParent, homeThread.visualConfig);
-  const statusSummary = summarizeHomeDockStatus(homeParent, homeThread.homeThreadShells);
-
-  return (
-    <View style={{ background: theme.screen }}>
-      <View
-        layout={{
-          flexDirection: "row",
-          alignItems: "center",
-          paddingLeft: 12,
-          paddingRight: 12,
-          paddingTop: 6,
-          paddingBottom: 6,
-        }}
-      >
-        <Pressable
-          onPress={() => props.onOpenThread(homeParent)}
-          layout={{
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 6,
-            paddingLeft: 10,
-            paddingRight: 10,
-            paddingTop: 5,
-            paddingBottom: 5,
-          }}
-          style={{
-            cornerRadius: 999,
-            background: theme.card,
-          }}
-        >
-          <Icon name="house.fill" size={14} color={theme.foreground} />
-          <Text
-            fontSize={13}
-            fontWeight="medium"
-            color={theme.foreground}
-            numberOfLines={1}
-            iosRenderer="core-text"
-          >
-            {displayLabel}
-          </Text>
-          {statusSummary.tone === "attention" ? (
-            <View
-              layout={{ width: 7, height: 7 }}
-              style={{ cornerRadius: 3.5, background: theme.warning }}
-            />
-          ) : statusSummary.tone === "working" ? (
-            <View
-              layout={{ width: 7, height: 7 }}
-              style={{ cornerRadius: 3.5, background: theme.online }}
-            />
+          {expanded && orderedChildren.length > 0 ? (
+            <View layout={{ marginTop: 12 }}>
+              <View layout={{ height: 1, marginBottom: 8 }} style={{ background: borderColor }} />
+              <ScrollView layout={{ maxHeight: 196 }} showsVerticalScrollIndicator={false}>
+                <ScrollViewContent layout={{ gap: 4 }}>
+                  {orderedChildren.map((child) => {
+                    const childKey = `${child.environmentId}:${child.id}`;
+                    const childSelected = props.selectedThreadKey === childKey;
+                    const childStatus = formatHomeChildTrayStatus(child, nowMs, m);
+                    return (
+                      <Pressable
+                        key={childKey}
+                        onPress={() => props.onOpenThread(child)}
+                        layout={{
+                          flexDirection: "row",
+                          alignItems: "center",
+                          gap: 10,
+                          paddingLeft: 8,
+                          paddingRight: 8,
+                          paddingTop: 6,
+                          paddingBottom: 6,
+                        }}
+                        style={{
+                          cornerRadius: 8,
+                          ...(childSelected ? { background: theme.threadSelected } : {}),
+                        }}
+                      >
+                        {childStatus.state === "done" ? (
+                          <Icon name="checkmark.circle.fill" size={15} color={theme.online} />
+                        ) : (
+                          <View
+                            layout={{
+                              width: 15,
+                              height: 15,
+                              alignItems: "center",
+                              justifyContent: "center",
+                            }}
+                            style={{ cornerRadius: 7.5, background: AMBER_HALO }}
+                          >
+                            <View
+                              layout={{ width: 7, height: 7 }}
+                              style={{ cornerRadius: 3.5, background: theme.warning }}
+                            />
+                          </View>
+                        )}
+                        <Text
+                          fontSize={13}
+                          color={titleColor}
+                          numberOfLines={1}
+                          iosRenderer="core-text"
+                          layout={{ flex: 1 }}
+                        >
+                          {child.title}
+                        </Text>
+                        <Text
+                          fontSize={12}
+                          color={mutedColor}
+                          numberOfLines={1}
+                          iosRenderer="core-text"
+                        >
+                          {childStatus.label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </ScrollViewContent>
+              </ScrollView>
+            </View>
           ) : null}
-        </Pressable>
+        </View>
       </View>
-      <View layout={{ height: 1 }} style={{ background: theme.borderSubtle }} />
     </View>
   );
 }
