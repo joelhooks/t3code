@@ -2,6 +2,7 @@ import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
 import { SheetHeader } from "../../components/ui/SheetHeader";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { useAtomValue } from "@effect/atom-react";
+import { matchesAnchoredThread } from "@t3tools/client-runtime/cartridges";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
 import {
@@ -9,9 +10,15 @@ import {
   sortWorkingThreadsBySend,
 } from "@t3tools/client-runtime/state/thread-inbox";
 import { msg, T, useGT, useMessages, plural, part } from "gt-react-native";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import { Animated, Modal, Pressable, useWindowDimensions, View } from "react-native";
-import { Gesture, GestureDetector, GestureHandlerRootView } from "react-native-gesture-handler";
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Animated, Modal, Pressable, ScrollView, useWindowDimensions, View } from "react-native";
+import {
+  GestureDetector,
+  GestureHandlerRootView,
+  type NativeGesture,
+  useNativeGesture,
+  usePanGesture,
+} from "react-native-gesture-handler";
 import Reanimated, { ReduceMotion, useAnimatedStyle, withTiming } from "react-native-reanimated";
 import { threadDragGapOffset } from "./threadDragGap";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
@@ -24,7 +31,7 @@ import { environmentServerConfigsAtom } from "../../state/server";
 import { threadListEnvironmentsAtom } from "../../state/presentation";
 import {
   steadyNavigationThreadShellsAtom,
-  steadyShellsHoldingAtom,
+  steadyShellsHoldingEnvironmentIdsAtom,
   useLiveThreadRows,
 } from "../../state/threads";
 import { sortSettledThreads } from "@t3tools/client-runtime/state/thread-sort";
@@ -42,7 +49,11 @@ import { queuedThreadKeysAtom } from "../../state/use-thread-outbox";
 import { useThreadListActions } from "../home/useThreadListActions";
 import {
   createThreadMovePlanner,
+  findThreadDragSource,
   threadDragAction,
+  threadDragDisabled,
+  threadDropDestination,
+  type ThreadDragSection as Section,
   type ThreadMoveDestination,
 } from "./threadOrder";
 import {
@@ -56,7 +67,6 @@ import { useThreadListShelfPreferences } from "./use-thread-list-shelf-preferenc
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 
 const keyOf = (thread: EnvironmentThreadShell) => scopedThreadKey(thread.environmentId, thread.id);
-type Section = "pinned" | "active" | "snoozed" | "settled";
 type Destination = Exclude<ThreadMoveDestination, string>;
 type Row = {
   key: string;
@@ -68,7 +78,6 @@ type Row = {
   height: number;
 };
 type Drag = {
-  orderVersion: string;
   sourceSection: Section;
   thread: EnvironmentThreadShell;
   startY: number;
@@ -112,6 +121,7 @@ function ArrangementRow(props: {
 }
 
 function DragHandle(props: {
+  scrollGesture: NativeGesture;
   title: string;
   disabled: boolean;
   onStart: () => void;
@@ -124,24 +134,19 @@ function DragHandle(props: {
   canMoveDown: boolean;
 }) {
   const gt = useGT();
-  const latest = useRef(props);
-  /* oxlint-disable react/refs -- The pan gesture captures its callbacks once per `disabled` change; they read the latest handlers when native gesture events fire. */
-  latest.current = props;
-  const gesture = useMemo(
-    () =>
-      // oxlint-disable-next-line react/capitalized-calls -- Gesture.Pan is a gesture factory, not a React component.
-      Gesture.Pan()
-        .enabled(!props.disabled)
-        .minDistance(0)
-        .shouldCancelWhenOutside(false)
-        .runOnJS(true)
-        .onStart(() => latest.current.onStart())
-        .onUpdate((event) => latest.current.onMove(event.translationY))
-        .onEnd((event) => latest.current.onMove(event.translationY))
-        .onFinalize((_, success) => latest.current.onEnd(!success)),
-    [props.disabled, latest],
-  );
-  /* oxlint-enable react/refs */
+  const gesture = usePanGesture({
+    enabled: !props.disabled,
+    block: props.scrollGesture,
+    minDistance: 0,
+    shouldCancelWhenOutside: false,
+    runOnJS: true,
+    onActivate: props.onStart,
+    onUpdate: (event) => props.onMove(event.translationY),
+    onDeactivate: (event) => {
+      if (!event.canceled) props.onMove(event.translationY);
+      props.onEnd(event.canceled);
+    },
+  });
   return (
     <GestureDetector gesture={gesture}>
       <View
@@ -200,9 +205,11 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
   const dropBusy = useAtomValue(threadDropBusyAtom);
   // Moves plan from the server's rows, so the sheet lists them as they come.
   useLiveThreadRows();
-  const holdingRows = useAtomValue(steadyShellsHoldingAtom);
+  const holdingRows = useAtomValue(steadyShellsHoldingEnvironmentIdsAtom);
   const { moveThread } = useThreadListActions();
-  const { workingShelfEnabled, boringSidebarEnabled } = useThreadListShelfPreferences();
+  const { workingShelfEnabled, boringSidebarEnabled, homeThread } = useThreadListShelfPreferences();
+  const { anchoredThreadIds } = homeThread;
+  const scrollGesture = useNativeGesture();
   const now = useThreadListNow(threads);
   const [expanded, setExpanded] = useState({ snoozed: false, settled: false });
   const [settledVisibleCount, setSettledVisibleCount] = useState(THREAD_LIST_SETTLED_INITIAL_COUNT);
@@ -212,7 +219,7 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
     expanded: expanded.settled,
     visibleCount: settledVisibleCount,
   });
-  const sections = useMemo(() => {
+  const ordered = useMemo(() => {
     const shared = {
       threads,
       now,
@@ -221,9 +228,17 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
     };
     const pinned = getThreadListOrderedSection({ ...shared, section: "pinned" });
     const active = getThreadListOrderedSection({ ...shared, section: "active" });
+    return { pinned, active };
+  }, [threads, now, queuedThreadKeys, pendingOrder]);
+  const sections = useMemo(() => {
+    // Keep the docked thread in the planner's full order, just as in moveThread.
+    const listed = (thread: EnvironmentThreadShell) =>
+      !anchoredThreadIds || !matchesAnchoredThread(thread, anchoredThreadIds);
+    const pinned = ordered.pinned.filter(listed);
+    const active = ordered.active.filter(listed);
     const visible = new Set([...pinned, ...active].map(keyOf));
     const parked = threads.filter(
-      (thread) => thread.archivedAt === null && !visible.has(keyOf(thread)),
+      (thread) => thread.archivedAt === null && !visible.has(keyOf(thread)) && listed(thread),
     );
     return {
       pinned,
@@ -235,27 +250,30 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
       snoozed: parked.filter((thread) => effectiveSnoozed(thread, { now })),
       settled: sortSettledThreads(parked.filter((thread) => !effectiveSnoozed(thread, { now }))),
     };
-  }, [threads, now, queuedThreadKeys, pendingOrder, workingShelfEnabled, boringSidebarEnabled]);
+  }, [threads, now, ordered, anchoredThreadIds, workingShelfEnabled, boringSidebarEnabled]);
   const listedSettled = sections.settled.filter(olderSettledShelf.isListed);
   const olderSettledFailed = useOlderSettledShelfGrowth(olderSettledShelf, listedSettled);
   const visibleSettled = listedSettled.slice(0, settledVisibleCount);
   const settledCount = sections.settled.length + olderSettledShelf.unloadedCount(threads);
   const activeAutoSorted = workingShelfEnabled || boringSidebarEnabled;
   const planners = useMemo(() => {
-    const planner = (section: "pinned" | "active") =>
-      createThreadMovePlanner({
-        ordered: sections[section],
+    const planner = (section: "pinned" | "active") => {
+      const reorderable =
+        section === "pinned"
+          ? listEnvironments.pinReorderEnvironmentIds
+          : listEnvironments.activeReorderEnvironmentIds;
+      return createThreadMovePlanner({
+        ordered: ordered[section],
         allThreads: threads,
         section,
         reorderableEnvironmentIds:
-          section === "pinned"
-            ? listEnvironments.pinReorderEnvironmentIds
-            : activeAutoSorted
-              ? new Set()
-              : listEnvironments.activeReorderEnvironmentIds,
+          section === "active" && activeAutoSorted
+            ? new Set()
+            : new Set([...reorderable].filter((id) => !holdingRows.has(id))),
       });
+    };
     return { pinned: planner("pinned"), active: planner("active") };
-  }, [sections, threads, listEnvironments, activeAutoSorted]);
+  }, [ordered, threads, listEnvironments, activeAutoSorted, holdingRows]);
   const rows = useMemo(() => {
     const result: Row[] = [];
     let offset = 0;
@@ -281,9 +299,16 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
   const frame = useRef<number | null>(null);
   const [preview, setPreview] = useState<Drag | null>(null);
   const [translateY] = useState(() => new Animated.Value(0));
-  const latest = useRef({ rows, planners, configs, moveThread, activeAutoSorted });
-  // oxlint-disable-next-line react/refs -- The autoscroll rAF loop started at drag start reads the current rows and planners on every frame.
-  latest.current = { rows, planners, configs, moveThread, activeAutoSorted };
+  const sourceRow = preview
+    ? findThreadDragSource(rows, keyOf(preview.thread), preview.sourceSection)
+    : undefined;
+  const visiblePreview = sourceRow ? preview : null;
+  const sourceMissing = preview !== null && !sourceRow;
+  const latest = useRef({ rows, planners, configs, activeAutoSorted, sourceMissing });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Native events and autoscroll read the latest committed rows and drop rules.
+  useLayoutEffect(() => {
+    latest.current = { rows, planners, configs, activeAutoSorted, sourceMissing };
+  });
 
   function stop() {
     if (frame.current !== null) cancelAnimationFrame(frame.current);
@@ -291,16 +316,6 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
     drag.current = null;
     setPreview(null);
   }
-  const orderVersion = rows
-    .map(
-      (row) => `${row.key}:${row.height}:${row.thread?.pinOrderKey}:${row.thread?.activeOrderKey}`,
-    )
-    .join("|");
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cancels the in-progress drag gesture when the thread order changes underneath it
-  useEffect(() => {
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies, react/set-state-in-effect -- A changed thread order cancels the in-progress drag and clears its preview; stop only touches refs and state setters.
-    stop();
-  }, [orderVersion]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cancels the pending drag animation frame on unmount
   useEffect(
     () => () => {
@@ -312,6 +327,7 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
   function update(translation: number) {
     const current = drag.current;
     if (current === null) return;
+    if (latest.current.sourceMissing) return stop();
     current.translation = translation;
     const { height, offset } = geometry.current;
     const y = current.startY + translation;
@@ -327,23 +343,19 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
       y <= height &&
       (target.section === "pinned" || target.section === "active" || target.section === "settled")
     ) {
-      const candidate: Destination = {
-        section: target.section,
-        targetId: target.thread ? target.key : null,
-        placement:
-          !target.thread || contentY < target.offset + target.height / 2 ? "before" : "after",
-      };
-      if (
-        target.section === "settled" ||
-        (target.section === "active" && latest.current.activeAutoSorted)
-      ) {
-        if (
-          current.sourceSection !== target.section &&
-          latest.current.configs.has(current.thread.environmentId)
-        )
-          destination = { section: target.section, targetId: null, placement: "before" };
-      } else if (latest.current.planners[target.section](keyOf(current.thread), candidate) !== null)
-        destination = candidate;
+      destination = threadDropDestination({
+        source: current.sourceSection,
+        key: keyOf(current.thread),
+        candidate: {
+          section: target.section,
+          targetId: target.thread ? target.key : null,
+          placement:
+            !target.thread || contentY < target.offset + target.height / 2 ? "before" : "after",
+        },
+        activeAutoSorted: latest.current.activeAutoSorted,
+        configLoaded: latest.current.configs.has(current.thread.environmentId),
+        planners: latest.current.planners,
+      });
     }
     if (
       current.destination?.targetId !== destination?.targetId ||
@@ -357,7 +369,6 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
   function start(row: Row) {
     if (!row.thread || preview !== null) return;
     drag.current = {
-      orderVersion,
       sourceSection: row.section,
       thread: row.thread,
       startY: row.offset + row.height / 2 - geometry.current.offset,
@@ -368,6 +379,7 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
     update(0);
     // oxlint-disable-next-line react/purity -- runs in an event handler (oxc#27309)
     let last = performance.now();
+    let lastRows = rows;
     const tick = () => {
       const current = drag.current;
       if (!current) return;
@@ -385,19 +397,17 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
       const tail = latest.current.rows.at(-1);
       const maximum = Math.max(0, (tail ? tail.offset + tail.height : 0) - bounds.height);
       const offset = Math.max(0, Math.min(maximum, bounds.offset + speed * dt * 0.5));
-      if (offset !== bounds.offset) {
+      const scrolled = offset !== bounds.offset;
+      if (scrolled) {
         bounds.offset = offset;
         list.current?.scrollToOffset({ offset, animated: false });
-        update(current.translation);
       }
-      frame.current = requestAnimationFrame(tick);
+      if (scrolled || lastRows !== latest.current.rows) update(current.translation);
+      lastRows = latest.current.rows;
+      if (drag.current) frame.current = requestAnimationFrame(tick);
     };
     frame.current = requestAnimationFrame(tick);
   }
-  const visiblePreview = preview?.orderVersion === orderVersion ? preview : null;
-  const sourceRow = visiblePreview
-    ? rows.find((row) => row.key === keyOf(visiblePreview.thread))
-    : undefined;
   const destination = visiblePreview?.destination;
   const targetRow = destination
     ? rows.find(
@@ -410,6 +420,7 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
     ? targetRow.offset +
       (!targetRow.thread || destination?.placement === "after" ? targetRow.height : 0)
     : sourceRow?.offset;
+  const dragState = { dropBusy, pendingOrder, holdingRows, listEnvironments };
   return (
     <Modal
       visible
@@ -430,7 +441,14 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
                 accessibilityLabel={gt`Close arrange threads`}
               />
               <Text className="px-5 pb-3 text-sm text-foreground-muted">
-                <T>Drag to reorder, pin, or settle. Changes save when you drop.</T>
+                {activeAutoSorted ? (
+                  <T>
+                    Drag to reorder pinned threads or move between sections. Active threads sort
+                    automatically.
+                  </T>
+                ) : (
+                  <T>Drag to reorder, pin, or settle. Changes save when you drop.</T>
+                )}
               </Text>
               <View
                 onLayout={(event) => {
@@ -439,7 +457,6 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
                 className="flex-1"
                 style={{ overflow: "hidden" }}
               >
-                {/* oxlint-disable-next-line t3code/require-registered-list-scroll -- A full-screen Modal with an inline header; there is no navigation header to register with. */}
                 <LegendList
                   ref={list}
                   data={rows}
@@ -447,15 +464,18 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
                   extraData={{
                     visiblePreview,
                     insertionOffset,
-                    dropBusy,
-                    pendingOrder,
-                    listEnvironments,
+                    ...dragState,
                     planners,
                     configs,
                     activeAutoSorted,
                   }}
                   // Rows hold their drag gesture, so each keeps its own view.
                   recycleItems={false}
+                  renderScrollComponent={(scrollProps) => (
+                    <GestureDetector gesture={scrollGesture}>
+                      <ScrollView {...scrollProps} />
+                    </GestureDetector>
+                  )}
                   scrollEnabled={visiblePreview === null}
                   onScroll={(event) => {
                     geometry.current.offset = event.nativeEvent.contentOffset.y;
@@ -517,17 +537,8 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
                             </Text>
                             <DragHandle
                               title={thread.title}
-                              disabled={
-                                dropBusy ||
-                                pendingOrder !== null ||
-                                holdingRows ||
-                                (!listEnvironments.pinReorderEnvironmentIds.has(
-                                  thread.environmentId,
-                                ) &&
-                                  !listEnvironments.activeReorderEnvironmentIds.has(
-                                    thread.environmentId,
-                                  ))
-                              }
+                              scrollGesture={scrollGesture}
+                              disabled={threadDragDisabled(thread.environmentId, dragState)}
                               sectionActions={sectionActions}
                               onSectionMove={(section) => {
                                 void moveThread(

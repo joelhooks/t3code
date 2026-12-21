@@ -12818,6 +12818,7 @@
   "9f8dd2a1ed8088ef": ["Reorder ", ["title"]],
   "dc00611d101531f3": "Move up and Move down reorder within this section. Other actions move between sections.",
   "667bf02685203ecc": "Close arrange threads",
+  "737444b3868d5e8d": "Drag to reorder pinned threads or move between sections. Active threads sort automatically.",
   "7f26d39b2e4645a9": "Loading",
   "b655b62eded46c1a": "Could not load older threads. Retry",
   "aa485acaeb072b16": "Drag to reorder, pin, or settle. Changes save when you drop.",

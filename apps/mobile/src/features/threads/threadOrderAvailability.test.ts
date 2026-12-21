@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vite-plus/test";
-import type { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts";
 
 import {
   computeThreadMoveAvailability,
   createThreadMovePlanner,
+  findThreadDragSource,
+  threadDragDisabled,
+  threadDropDestination,
   type OrderRow,
 } from "./threadOrder";
 
@@ -152,5 +155,69 @@ describe("computeThreadMoveAvailability matches the reference planner", () => {
       pendingOrder: pending,
     });
     expect(batch.size).toBe(0);
+  });
+});
+
+describe("Arrange threads", () => {
+  it("unlocks each handle as its own replay completes while keeping busy and offline rows locked", () => {
+    const first = EnvironmentId.make("first");
+    const second = EnvironmentId.make("second");
+    const connected = new Set([first, second]);
+    const initial = {
+      holdingRows: connected,
+      dropBusy: false,
+      pendingOrder: null,
+      listEnvironments: {
+        pinReorderEnvironmentIds: connected,
+        activeReorderEnvironmentIds: connected,
+      },
+    };
+    expect(threadDragDisabled(first, initial)).toBe(true);
+    const resumed = { ...initial, holdingRows: new Set([second]) };
+    expect(threadDragDisabled(first, resumed)).toBe(false);
+    expect(threadDragDisabled(second, resumed)).toBe(true);
+    expect(threadDragDisabled(first, { ...resumed, dropBusy: true })).toBe(true);
+    expect(threadDragDisabled(EnvironmentId.make("offline"), resumed)).toBe(true);
+  });
+
+  it("follows the scoped source through row changes until it disappears or changes sections", () => {
+    const source = { key: "one:t", section: "active", offset: 50 } as const;
+    const other = { key: "two:t", section: "active", offset: 50 } as const;
+    const shifted = { ...source, offset: 100 };
+    const moved = { ...source, section: "pinned" } as const;
+    expect(findThreadDragSource([other, shifted], source.key, "active")).toBe(shifted);
+    expect(findThreadDragSource([other], source.key, "active")).toBeUndefined();
+    expect(findThreadDragSource([other, moved], source.key, "active")).toBeUndefined();
+  });
+
+  it("auto-sorts Active without blocking moves between sections or a pinned reorder", () => {
+    const pinned = [makeRow("p1", "env-w", "a", true), makeRow("p2", "env-w", "c", true)];
+    const active = [makeRow("a1", "env-w", "a", false), makeRow("a2", "env-w", "c", false)];
+    const planner = (section: "pinned" | "active") =>
+      createThreadMovePlanner({
+        section,
+        ordered: section === "pinned" ? pinned : active,
+        allThreads: [...pinned, ...active],
+        reorderableEnvironmentIds: WRITABLE,
+      });
+    const drop = {
+      planners: { pinned: planner("pinned"), active: planner("active") },
+      source: "active",
+      key: "env-w:a2",
+      configLoaded: true,
+      activeAutoSorted: true,
+      candidate: { section: "active", targetId: "env-w:a1", placement: "before" },
+    } as const;
+    expect(threadDropDestination(drop)).toBeNull();
+    expect(threadDropDestination({ ...drop, activeAutoSorted: false })).toEqual(drop.candidate);
+    const fromPinned = { ...drop, source: "pinned", key: "env-w:p2" } as const;
+    expect(threadDropDestination(fromPinned)).toEqual({
+      section: "active",
+      targetId: null,
+      placement: "before",
+    });
+    const pin = { section: "pinned", targetId: "env-w:p1", placement: "before" } as const;
+    expect(threadDropDestination({ ...drop, candidate: pin })).toEqual(pin);
+    expect(threadDropDestination({ ...fromPinned, candidate: pin })).toEqual(pin);
   });
 });

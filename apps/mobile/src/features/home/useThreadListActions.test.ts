@@ -17,9 +17,9 @@ const state = vi.hoisted(() => ({
   connectedEnvironmentIds: [] as EnvironmentId[],
   pendingOrder: null as object | null,
   dropBusy: false,
-  holdingRows: false,
+  holdingRows: new Set<EnvironmentId>(),
   /** Rows a replay keeps held after the latest rows show. */
-  heldReplay: false,
+  heldReplay: new Set<EnvironmentId>(),
   failedAction: null as string | null,
   failedMessage: "Server rejected action",
   titleOutcome: null as ThreadTitleRegenerationOutcome | null,
@@ -97,7 +97,7 @@ vi.mock("../../state/atom-registry", async () => {
         ? state.connectedEnvironmentIds
         : atom === "thread-drop-busy"
           ? state.dropBusy
-          : atom === "steady-shells-holding"
+          : atom === "held-environments"
             ? state.holdingRows
             : atom === "thread-shells"
               ? state.shells
@@ -160,7 +160,7 @@ vi.mock("../../state/threads", () => ({
     state.holdingRows = state.heldReplay;
   },
   steadyNavigationThreadShellsAtom: "thread-shells",
-  steadyShellsHoldingAtom: "steady-shells-holding",
+  steadyShellsHoldingEnvironmentIdsAtom: "held-environments",
   threadEnvironment: {
     pendingSyncAtom: () => "pending-sync",
     ...Object.fromEntries(
@@ -246,8 +246,8 @@ beforeEach(() => {
   state.onArchivedRefresh = undefined;
   state.pendingOrder = null;
   state.dropBusy = false;
-  state.holdingRows = false;
-  state.heldReplay = false;
+  state.holdingRows = new Set();
+  state.heldReplay = new Set();
   state.scopes = new Map([
     [primaryEnvironmentId, new Set([AuthOrchestrationOperateScope])],
     [otherEnvironmentId, new Set<string>()],
@@ -314,12 +314,12 @@ describe("pinned thread operation permissions", () => {
     ];
 
     // Held rows can carry order keys the server has replaced. A move shows the latest rows
-    // first, and waits while a replay still holds some back.
-    state.holdingRows = true;
-    state.heldReplay = true;
+    // first and waits only while its own environment is replaying.
+    state.holdingRows = new Set([primaryEnvironmentId, otherEnvironmentId]);
+    state.heldReplay = new Set([primaryEnvironmentId, otherEnvironmentId]);
     expect(await useThreadListActions().moveThread(moved, "up")).toBe(false);
     expect(state.requests).toEqual([]);
-    state.heldReplay = false;
+    state.heldReplay = new Set([otherEnvironmentId]);
 
     expect(await useThreadListActions().moveThread(moved, "up")).toBe(true);
     expect(state.requests).toEqual([
@@ -353,7 +353,12 @@ describe("thread reorder connection availability", () => {
     expect(state.requests).toEqual([]);
 
     state.connectedEnvironmentIds = [primaryEnvironmentId, otherEnvironmentId];
+    state.holdingRows = new Set([otherEnvironmentId]);
+    state.heldReplay = new Set([otherEnvironmentId]);
+    expect(await moveThread(moved, "up")).toBe(false);
+    expect(state.requests).toEqual([]);
 
+    state.heldReplay = new Set();
     expect(await moveThread(moved, "up")).toBe(true);
     expect(state.requests).toHaveLength(2);
     expect(new Set(state.requests.map(({ environmentId }) => environmentId))).toEqual(

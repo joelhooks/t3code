@@ -24,7 +24,7 @@ import {
   environmentThreadShells,
   showLatestThreadRows,
   steadyNavigationThreadShellsAtom,
-  steadyShellsHoldingAtom,
+  steadyShellsHoldingEnvironmentIdsAtom,
   threadEnvironment,
 } from "../../state/threads";
 import { queuedThreadKeysAtom } from "../../state/use-thread-outbox";
@@ -833,9 +833,10 @@ export function useThreadListActions(): {
     if (!checkThreadOperationPermission(m, thread, m(msg("Could not move thread")))) return false;
     if (getPendingThreadOrder() !== null || appAtomRegistry.get(threadDropBusyAtom)) return false;
     // Held rows could carry a pin or an order key that the server has replaced, so a move
-    // first shows the latest rows. A replay still holds rows until it is live; then it waits.
-    if (appAtomRegistry.get(steadyShellsHoldingAtom)) showLatestThreadRows();
-    if (appAtomRegistry.get(steadyShellsHoldingAtom)) return false;
+    // first shows the latest rows. Leave any environment still replaying untouched.
+    if (appAtomRegistry.get(steadyShellsHoldingEnvironmentIdsAtom).size) showLatestThreadRows();
+    const holdingRows = appAtomRegistry.get(steadyShellsHoldingEnvironmentIdsAtom);
+    if (holdingRows.has(thread.environmentId)) return false;
     const shells = appAtomRegistry.get(steadyNavigationThreadShellsAtom);
     const current = shells.find(
       (row) => row.id === thread.id && row.environmentId === thread.environmentId,
@@ -894,7 +895,7 @@ export function useThreadListActions(): {
       ordered,
       section,
       reorderableEnvironmentIds: new Set(
-        [...configs.keys()].filter((environmentId) => connectedEnvironmentIds.has(environmentId)),
+        [...configs.keys()].filter((id) => connectedEnvironmentIds.has(id) && !holdingRows.has(id)),
       ),
     })(scopedThreadKey(thread.environmentId, thread.id), direction);
     if (assignments === null) return false;

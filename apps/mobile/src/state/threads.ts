@@ -89,11 +89,11 @@ const steadyShells = createSteadyShellAtoms({
   onScreenAtom: Atom.make((get) => get(threadListOnScreen.flag) && !get(liveThreadRowView.flag)),
 });
 /**
- * True while lists show older rows than the client holds. After the app returns or an
+ * Environments where lists show older rows than the client holds. After the app returns or an
  * environment reconnects, rows wait so that a list changes in one update, and once more for
  * environments that miss it, not once per environment. Requests and removals do not wait.
  */
-export const steadyShellsHoldingAtom = steadyShells.holdingAtom;
+export const steadyShellsHoldingEnvironmentIdsAtom = steadyShells.holdingEnvironmentIdsAtom;
 /** Environments whose listed rows may be out of date, after a short delay; see client-runtime. */
 export const staleThreadRowEnvironmentIdsAtom = steadyShells.staleRowEnvironmentIdsAtom;
 /** The same, for hosts checking in rather than retrying: the header's syncing status. */
