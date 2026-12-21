@@ -40,6 +40,8 @@ import {
   type ThreadGroup,
 } from "@t3tools/contracts";
 import { toServerClock } from "@t3tools/client-runtime/clock";
+import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
 import { canMarkThreadUnread } from "@t3tools/client-runtime/state/thread-selection";
 import { canSnooze, type SnoozePreset } from "@t3tools/client-runtime/state/thread-settled";
@@ -85,7 +87,7 @@ import { Menu } from "../../components/ui/Menu";
 import { EnvironmentMachineSymbol } from "../../components/EnvironmentMachineSymbol";
 import { ThreadGroupIcon, ThreadGroupTint } from "./ThreadGroupEditSheet";
 import { ProjectFavicon } from "../../components/ProjectFavicon";
-import { groupIconFallbacks } from "@t3tools/client-runtime/state/project-grouping";
+import { groupIconFallbacks, sameProjects } from "@t3tools/client-runtime/state/project-grouping";
 import type {
   ProjectFolderDot,
   ThreadListGroupHeading,
@@ -1186,6 +1188,23 @@ const DRAFT_TASK_MENU_ACTIONS: UnresolvedMenuAction[] = [
   },
 ];
 
+// Fallback lists are rebuilt whenever any project changes; their projects are not.
+function rowPropsEqual<
+  TProps extends { readonly projectIconFallbacks: ReadonlyArray<EnvironmentProject> | undefined },
+>(left: TProps, right: TProps) {
+  const keys = Object.keys(left) as Array<keyof TProps>;
+  return (
+    keys.length === Object.keys(right).length &&
+    keys.every(
+      (key) =>
+        Object.hasOwn(right, key) &&
+        (key === "projectIconFallbacks"
+          ? sameProjects(left.projectIconFallbacks, right.projectIconFallbacks)
+          : Object.is(left[key], right[key])),
+    )
+  );
+}
+
 export const ThreadListPendingRow = memo(function ThreadListPendingRow(props: {
   readonly pendingTask: PendingNewTask;
   readonly rowLayout: SidebarRowLayout;
@@ -1412,7 +1431,7 @@ export const ThreadListPendingRow = memo(function ThreadListPendingRow(props: {
       </ThreadSwipeable>
     </>
   );
-});
+}, rowPropsEqual);
 
 export const ThreadListRow = memo(function ThreadListRow(props: {
   readonly anchored?: boolean | undefined;
@@ -2091,6 +2110,14 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
         void markThreadUnread({
           environmentId: thread.environmentId,
           input: { threadId: thread.id },
+        }).then((result) => {
+          if (result._tag === "Success") return;
+          const error = squashAtomCommandFailure(result);
+          Dialog.alert(
+            m(msg("Could not mark thread unread")),
+            (error instanceof Error ? errorDisplayMessage(error, m) : null) ??
+              m(msg("The thread could not be marked unread.")),
+          );
         });
       }
       if (nativeEvent.event === "copy-thread") {
@@ -2850,7 +2877,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       )}
     </View>
   );
-});
+}, rowPropsEqual);
 
 export type ThreadRowMetrics = ReturnType<typeof useThreadRowMetrics>;
 
