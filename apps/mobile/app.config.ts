@@ -118,6 +118,19 @@ const iosBundleIdentifier = isIosPersonalTeamBuild
   ? personalTeamBundleIdentifier!
   : variant.iosBundleIdentifier;
 
+const geistFonts = {
+  regular: "./assets/fonts/Geist-Regular.ttf",
+  medium: "./assets/fonts/Geist-Medium.ttf",
+  semibold: "./assets/fonts/Geist-SemiBold.ttf",
+  bold: "./assets/fonts/Geist-Bold.ttf",
+} as const;
+
+const geistMonoFonts = {
+  regular: "./assets/fonts/GeistMono-Regular.ttf",
+  medium: "./assets/fonts/GeistMono-Medium.ttf",
+  bold: "./assets/fonts/GeistMono-Bold.ttf",
+} as const;
+
 const dmSansFonts = {
   regular: "@expo-google-fonts/dm-sans/400Regular/DMSans_400Regular.ttf",
   medium: "@expo-google-fonts/dm-sans/500Medium/DMSans_500Medium.ttf",
@@ -338,6 +351,13 @@ const config: ExpoConfig = {
       {
         ios: {
           fonts: [
+            geistFonts.regular,
+            geistFonts.medium,
+            geistFonts.semibold,
+            geistFonts.bold,
+            geistMonoFonts.regular,
+            geistMonoFonts.medium,
+            geistMonoFonts.bold,
             dmSansFonts.regular,
             dmSansFonts.medium,
             dmSansFonts.bold,
@@ -347,6 +367,53 @@ const config: ExpoConfig = {
         },
         android: {
           fonts: [
+            {
+              fontFamily: "Geist-Regular",
+              fontDefinitions: [{ path: geistFonts.regular, weight: 400 }],
+            },
+            {
+              fontFamily: "Geist-Medium",
+              fontDefinitions: [
+                { path: geistFonts.medium, weight: 400 },
+                { path: geistFonts.medium, weight: 500 },
+              ],
+            },
+            {
+              fontFamily: "Geist-SemiBold",
+              fontDefinitions: [
+                { path: geistFonts.semibold, weight: 400 },
+                { path: geistFonts.semibold, weight: 600 },
+              ],
+            },
+            {
+              fontFamily: "Geist-Bold",
+              fontDefinitions: [
+                { path: geistFonts.bold, weight: 400 },
+                { path: geistFonts.bold, weight: 700 },
+              ],
+            },
+            {
+              fontFamily: "GeistMono-Regular",
+              fontDefinitions: [
+                { path: geistMonoFonts.regular, weight: 400 },
+                { path: geistMonoFonts.medium, weight: 500 },
+                { path: geistMonoFonts.bold, weight: 700 },
+              ],
+            },
+            {
+              fontFamily: "GeistMono-Medium",
+              fontDefinitions: [
+                { path: geistMonoFonts.medium, weight: 400 },
+                { path: geistMonoFonts.medium, weight: 500 },
+              ],
+            },
+            {
+              fontFamily: "GeistMono-Bold",
+              fontDefinitions: [
+                { path: geistMonoFonts.bold, weight: 400 },
+                { path: geistMonoFonts.bold, weight: 700 },
+              ],
+            },
             {
               fontFamily: "DMSans-Regular",
               fontDefinitions: [{ path: dmSansFonts.regular, weight: 400 }],

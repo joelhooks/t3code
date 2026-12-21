@@ -162,17 +162,17 @@ export type ThemePreference = typeof ThemePreference.Type;
 export const ThemeId = Schema.Literals(MOBILE_THEME_IDS);
 export type ThemeId = MobileThemeId;
 
-export const MobileFontId = Schema.Literals(["system", "dm-sans"]);
+export const MobileFontId = Schema.Literals(["geist", "system", "dm-sans"]);
 export type MobileFontId = typeof MobileFontId.Type;
 
-export const MobileMonoFontId = Schema.Literals(["system", "meslo"]);
+export const MobileMonoFontId = Schema.Literals(["geist-mono", "system", "meslo"]);
 export type MobileMonoFontId = typeof MobileMonoFontId.Type;
 
 export function resolveMobileFontId(
   preference: MobileFontId | null | undefined,
-  platformOs: string,
+  _platformOs?: string,
 ): MobileFontId {
-  return preference ?? (platformOs === "android" ? "dm-sans" : "system");
+  return preference ?? "geist";
 }
 
 export const FollowUpBehavior = Schema.Literals(["queue", "steer"]);
@@ -248,7 +248,7 @@ const Preferences = Schema.Struct({
   lightThemeId: ThemeId,
   darkThemeId: ThemeId,
   toolCallVisibility: ToolCallVisibility,
-  /** `null` follows the platform default (`system` on iOS, `dm-sans` on Android). */
+  /** `null` follows the default (`geist`). */
   fontId: Schema.NullOr(MobileFontId),
   monoFontId: MobileMonoFontId,
   baseFontSize: Schema.Number,
@@ -328,7 +328,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   darkThemeId: "t3-code",
   toolCallVisibility: "showAll",
   fontId: null,
-  monoFontId: "system",
+  monoFontId: "geist-mono",
   baseFontSize: DEFAULT_BASE_FONT_SIZE,
   codeFontSize: null,
   codeWordBreak: true,

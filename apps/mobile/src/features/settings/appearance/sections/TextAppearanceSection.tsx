@@ -26,6 +26,7 @@ interface FontChoice<Id extends string> {
 }
 
 const FONT_CHOICES: ReadonlyArray<FontChoice<MobileFontId>> = [
+  { id: "geist", label: msg({ context: "font choice: the Geist typeface name" })`Geist` },
   {
     id: "system",
     label: msg({ context: "font choice: the device's own system font" })`System`,
@@ -36,6 +37,10 @@ const FONT_CHOICES: ReadonlyArray<FontChoice<MobileFontId>> = [
 ];
 
 const MONO_FONT_CHOICES: ReadonlyArray<FontChoice<MobileMonoFontId>> = [
+  {
+    id: "geist-mono",
+    label: msg({ context: "font choice: the Geist Mono typeface name" })`Geist Mono`,
+  },
   {
     id: "system",
     label: msg({ context: "font choice: the device's own system font" })`System`,

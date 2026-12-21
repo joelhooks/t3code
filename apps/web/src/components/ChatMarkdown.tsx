@@ -259,6 +259,7 @@ import {
   extractFenceLanguage,
   extractFenceTitle,
   extractPreCodeMeta,
+  hasExplicitFenceLanguage,
   isClosedCodeFence,
   nodeToPlainText,
 } from "./chat/MarkdownCodeBlock.logic";
@@ -2204,19 +2205,28 @@ const CHAT_MARKDOWN_COMPONENTS = {
     const text = use(ChatMarkdownTextContext);
     const codeBlock = extractCodeBlock(children);
     if (!codeBlock) {
-      return <pre {...props}>{children}</pre>;
+      return (
+        <pre {...props} data-unhighlighted-code="true">
+          {children}
+        </pre>
+      );
     }
 
     const language = extractFenceLanguage(codeBlock.className);
+    const untagged = !hasExplicitFenceLanguage(codeBlock.className);
     const fenceTitle = extractFenceTitle(extractPreCodeMeta(node));
     const highlightedCode = (
       <RenderErrorBoundary
         resetKeys={[codeBlock.code, language, diffThemeName, isStreaming]}
-        fallback={<pre {...props}>{children}</pre>}
+        fallback={
+          <pre {...props} data-unhighlighted-code="true">
+            {children}
+          </pre>
+        }
       >
         <Suspense
           fallback={
-            <pre {...props} className="invisible" aria-hidden>
+            <pre {...props} className="invisible" aria-hidden data-unhighlighted-code="true">
               {children}
             </pre>
           }
@@ -2264,6 +2274,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
       <MarkdownCodeBlock
         code={codeBlock.code}
         language={language}
+        untagged={untagged}
         fenceTitle={fenceTitle}
         theme={resolvedTheme}
         onRunShellCommand={

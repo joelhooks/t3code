@@ -1,7 +1,7 @@
 import { Platform } from "react-native";
 
-export type MobileFontId = "system" | "dm-sans";
-export type MobileMonoFontId = "system" | "meslo";
+export type MobileFontId = "geist" | "system" | "dm-sans";
+export type MobileMonoFontId = "geist-mono" | "system" | "meslo";
 
 export interface MobileFontFamilies {
   readonly regular: string;
@@ -16,8 +16,14 @@ const SYSTEM_SEMIBOLD_FAMILY = Platform.OS === "ios" ? "System" : "sans-serif-me
 const SYSTEM_MONO_FAMILY = Platform.OS === "ios" ? "ui-monospace" : "monospace";
 
 // A system family has one name for every weight, so text picks its weight with fontWeight;
-// MesloLGS NF does too (app.config.ts maps its weights). Keep bundled names aligned with app.config.ts.
+// Geist Mono and MesloLGS NF do too (app.config.ts maps their weights). Keep bundled names aligned with app.config.ts.
 export const MOBILE_FONT_FAMILIES: Readonly<Record<MobileFontId, MobileFontFamilies>> = {
+  geist: {
+    regular: "Geist-Regular",
+    medium: "Geist-Medium",
+    semibold: "Geist-SemiBold",
+    bold: "Geist-Bold",
+  },
   system: {
     regular: SYSTEM_FAMILY,
     medium: SYSTEM_FAMILY,
@@ -33,19 +39,24 @@ export const MOBILE_FONT_FAMILIES: Readonly<Record<MobileFontId, MobileFontFamil
 };
 
 export const MOBILE_MONO_FONT_FAMILIES: Readonly<Record<MobileMonoFontId, string>> = {
+  "geist-mono": "GeistMono-Regular",
   system: SYSTEM_MONO_FAMILY,
   meslo: "MesloLGS-NF-Regular",
 };
 
-export const DEFAULT_MOBILE_FONT_ID: MobileFontId = Platform.OS === "ios" ? "system" : "dm-sans";
-export const DEFAULT_MOBILE_MONO_FONT_ID: MobileMonoFontId = "system";
+export const DEFAULT_MOBILE_FONT_ID: MobileFontId = "geist";
+export const DEFAULT_MOBILE_MONO_FONT_ID: MobileMonoFontId = "geist-mono";
 
 export function resolveMobileFontId(value: unknown): MobileFontId {
-  return value === "system" || value === "dm-sans" ? value : DEFAULT_MOBILE_FONT_ID;
+  return value === "geist" || value === "system" || value === "dm-sans"
+    ? value
+    : DEFAULT_MOBILE_FONT_ID;
 }
 
 export function resolveMobileMonoFontId(value: unknown): MobileMonoFontId {
-  return value === "system" || value === "meslo" ? value : DEFAULT_MOBILE_MONO_FONT_ID;
+  return value === "geist-mono" || value === "system" || value === "meslo"
+    ? value
+    : DEFAULT_MOBILE_MONO_FONT_ID;
 }
 
 export function resolveFontFamilyVariables(

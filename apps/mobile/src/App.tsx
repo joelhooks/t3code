@@ -2,6 +2,7 @@ import { startUsageTelemetryReporter } from "./features/diagnostics/usageTelemet
 import { installPermissionUpdateNotice } from "./features/connection/permissionUpdateNotice";
 import { installComposerAttachmentUploads } from "./state/composer-attachment-uploads";
 import { installThreadOutboxDelivery } from "./state/threadOutboxDelivery";
+import { useFonts } from "expo-font";
 import * as Linking from "expo-linking";
 import * as SplashScreen from "expo-splash-screen";
 import { requireNativeModule } from "expo";
@@ -400,7 +401,18 @@ function QuickActionsLanguage() {
   return null;
 }
 
+const BUNDLED_GEIST_FONTS = {
+  "Geist-Regular": require("../assets/fonts/Geist-Regular.ttf"),
+  "Geist-Medium": require("../assets/fonts/Geist-Medium.ttf"),
+  "Geist-SemiBold": require("../assets/fonts/Geist-SemiBold.ttf"),
+  "Geist-Bold": require("../assets/fonts/Geist-Bold.ttf"),
+  "GeistMono-Regular": require("../assets/fonts/GeistMono-Regular.ttf"),
+  "GeistMono-Medium": require("../assets/fonts/GeistMono-Medium.ttf"),
+  "GeistMono-Bold": require("../assets/fonts/GeistMono-Bold.ttf"),
+};
+
 export default function App() {
+  useFonts(BUNDLED_GEIST_FONTS);
   return (
     <RegistryContext.Provider value={appAtomRegistry}>
       <CloudAuthProvider>

@@ -431,8 +431,14 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     preferences.androidNavigationStyle = parsed.androidNavigationStyle;
   }
   if (typeof parsed.baseFontSize === "number") preferences.baseFontSize = parsed.baseFontSize;
-  if (parsed.fontId === "system" || parsed.fontId === "dm-sans") preferences.fontId = parsed.fontId;
-  if (parsed.monoFontId === "system" || parsed.monoFontId === "meslo") {
+  if (parsed.fontId === "geist" || parsed.fontId === "system" || parsed.fontId === "dm-sans") {
+    preferences.fontId = parsed.fontId;
+  }
+  if (
+    parsed.monoFontId === "geist-mono" ||
+    parsed.monoFontId === "system" ||
+    parsed.monoFontId === "meslo"
+  ) {
     preferences.monoFontId = parsed.monoFontId;
   }
   if (typeof parsed.terminalFontSize === "number" || parsed.terminalFontSize === null) {

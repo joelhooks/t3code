@@ -155,6 +155,14 @@ export const NITRO_LICENSES: ReadonlyArray<LicenseEntry> = [
     ].join("\n"),
   },
   {
+    key: "geist",
+    name: "Geist & Geist Mono",
+    version: "1.10.0",
+    license: "OFL-1.1",
+    source: "https://github.com/vercel/geist-font",
+    noticeText: oflNotice("Copyright 2026 The Geist Project Authors."),
+  },
+  {
     key: "dm-sans",
     name: "DM Sans",
     version: "Google Fonts",

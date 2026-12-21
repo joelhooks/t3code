@@ -257,6 +257,38 @@ function FontSmoothingRow() {
   );
 }
 
+function GeistMonoHighlightRow() {
+  const gt = useGT();
+  const searchableSetting = useSearchableSetting();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  return (
+    <SettingsRow
+      {...searchableSetting("geist-mono-highlight")}
+      description={gt`Highlight plain-text code, inline code, shell and tool outputs, untagged code fences, and monospace inputs using Geist Mono Highlight while keeping syntax highlighting on diffs and tagged code blocks.`}
+      resetAction={
+        settings.geistMonoHighlight !== DEFAULT_UNIFIED_SETTINGS.geistMonoHighlight ? (
+          <SettingResetButton
+            ariaLabel={gt`Reset Geist Mono Highlight to default`}
+            onClick={() =>
+              updateSettings({
+                geistMonoHighlight: DEFAULT_UNIFIED_SETTINGS.geistMonoHighlight,
+              })
+            }
+          />
+        ) : null
+      }
+      control={
+        <Switch
+          checked={settings.geistMonoHighlight}
+          onCheckedChange={(checked) => updateSettings({ geistMonoHighlight: Boolean(checked) })}
+          aria-label={gt`Geist Mono Highlight`}
+        />
+      }
+    />
+  );
+}
+
 function WordWrapRow() {
   const gt = useGT();
   const searchableSetting = useSearchableSetting();
@@ -374,6 +406,7 @@ export function TypographySection() {
     <SettingsSection id="typography" title={gt`Typography`}>
       {showAdvanced ? <FontSettingsGroup /> : <SimpleFontRows />}
       <WordWrapRow />
+      <GeistMonoHighlightRow />
       <AdvancedSettings
         targetIds={[searchableSetting("separate-fonts").id, searchableSetting("font-smoothing").id]}
       >

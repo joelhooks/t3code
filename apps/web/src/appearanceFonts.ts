@@ -10,12 +10,20 @@ import {
   MIN_PROMPT_FONT_SIZE,
 } from "@t3tools/contracts";
 
+const BUNDLED_SANS_FONT_FAMILY = "Geist";
+export const BUNDLED_MONO_FONT_FAMILY = "Geist Mono";
+export const BUNDLED_FONT_FAMILIES = [BUNDLED_SANS_FONT_FAMILY, BUNDLED_MONO_FONT_FAMILY] as const;
+
+export const GEIST_MONO_HIGHLIGHT_FONT_FAMILY = "Geist Mono Highlight";
+export const GEIST_MONO_HIGHLIGHT_STYLE_ID = "t3-geist-mono-highlight-font";
+const GEIST_MONO_HIGHLIGHT_FONT_PATH = "/fonts/GeistMonoHighlight.woff2";
+
 export const DEFAULT_SANS_FONT_STACK =
-  '-apple-system, BlinkMacSystemFont, "Inter Variable", "Segoe UI", system-ui, sans-serif';
+  '"Geist", -apple-system, BlinkMacSystemFont, "Inter Variable", "Segoe UI", system-ui, sans-serif';
 
 // Some engines map `ui-monospace` to a proportional font, so prefer concrete names.
 export const DEFAULT_CODE_FONT_STACK =
-  '"SF Mono", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace';
+  '"Geist Mono", "SF Mono", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace';
 
 export const TYPOGRAPHY_ADVANCED_STORAGE_KEY = "t3code:typography-advanced";
 
@@ -67,6 +75,27 @@ export interface AppearanceFontPreferences {
   readonly sizeCode: number;
   readonly smoothing: boolean;
   readonly separate: boolean;
+  readonly geistMonoHighlight?: boolean;
+}
+
+function applyGeistMonoHighlight(root: HTMLElement, enabled: boolean): void {
+  const doc = root.ownerDocument;
+  const existing = doc.getElementById(GEIST_MONO_HIGHLIGHT_STYLE_ID);
+  if (!enabled) {
+    delete root.dataset.geistMonoHighlight;
+    existing?.remove();
+    return;
+  }
+  root.dataset.geistMonoHighlight = "true";
+  if (existing !== null) return;
+  const style = doc.createElement("style");
+  style.id = GEIST_MONO_HIGHLIGHT_STYLE_ID;
+  // Resolve against the host document's baseURI so pop-out windows mirroring <style> keep a valid URL.
+  const fontUrl = new URL(GEIST_MONO_HIGHLIGHT_FONT_PATH, doc.baseURI).href;
+  style.textContent =
+    `@font-face { font-family: "${GEIST_MONO_HIGHLIGHT_FONT_FAMILY}"; ` +
+    `src: url("${fontUrl}") format("woff2"); font-weight: 100 900; font-style: normal; font-display: swap; }`;
+  doc.head.appendChild(style);
 }
 
 /** Interface size sets the root; prompt and code use pixels to avoid double scaling. */
@@ -112,6 +141,20 @@ export function applyAppearanceFontVariables(
   } else {
     root.style.removeProperty("-webkit-font-smoothing");
   }
+
+  const effectiveComposer = preferences.separate ? preferences.composer.trim() : "";
+  const effectiveInterface = preferences.sans.trim();
+  const composerUsesMono =
+    effectiveComposer.length > 0
+      ? isMonospaceFamily(effectiveComposer)
+      : effectiveInterface.length > 0 && isMonospaceFamily(effectiveInterface);
+  if (composerUsesMono) {
+    root.dataset.composerMonospace = "true";
+  } else {
+    delete root.dataset.composerMonospace;
+  }
+
+  applyGeistMonoHighlight(root, preferences.geistMonoHighlight === true);
 }
 
 function clampFontSize(value: number, minimum: number, maximum: number, fallback: number): number {
@@ -151,11 +194,31 @@ function probeWidth(fontList: string, text = FONT_PROBE_TEXT): number | null {
   return fontProbeContext.measureText(text).width;
 }
 
+function isBundledFontFamily(family: string): boolean {
+  const normalized = family
+    .trim()
+    .replace(/^(['"])(.*)\1$/, "$2")
+    .trim()
+    .toLowerCase();
+  return (
+    normalized === BUNDLED_SANS_FONT_FAMILY.toLowerCase() ||
+    normalized === BUNDLED_MONO_FONT_FAMILY.toLowerCase()
+  );
+}
+
 /** Probes canvas metrics because document.fonts.check() accepts uninstalled families. */
 export function isFontFamilyAvailable(family: string): boolean {
   const families = cssFontFamilies(family);
   if (families === null) return false;
   if (/^(system-ui|sans-serif|serif|monospace|ui-monospace)$/i.test(families)) return true;
+  if (
+    family
+      .split(",")
+      .map((entry) => entry.trim())
+      .some((entry) => entry.length > 0 && isBundledFontFamily(entry))
+  ) {
+    return true;
+  }
   try {
     for (const generic of ["monospace", "serif", "sans-serif"]) {
       const baseline = probeWidth(generic);
@@ -188,6 +251,14 @@ function areFontAdvancesMonospace(advances: readonly number[]): boolean {
 export function isMonospaceFamily(family: string): boolean {
   const families = cssFontFamilies(family);
   if (families === null) return true;
+  const first = family
+    .split(",")[0]
+    ?.trim()
+    .replace(/^(['"])(.*)\1$/, "$2")
+    .trim()
+    .toLowerCase();
+  if (first === BUNDLED_MONO_FONT_FAMILY.toLowerCase()) return true;
+  if (first === BUNDLED_SANS_FONT_FAMILY.toLowerCase()) return false;
   try {
     if (fontProbeContext === undefined) {
       fontProbeContext = document.createElement("canvas").getContext("2d");

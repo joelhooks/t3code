@@ -90,6 +90,7 @@ export function CommandOutputPanel(props: {
     <>
       <div
         ref={scrollRef}
+        data-geist-highlight-surface="output"
         onScroll={(event) => {
           const element = event.currentTarget;
           followRef.current =
@@ -113,7 +114,7 @@ export function CommandOutputPanel(props: {
           ) : (
             // Spans never reorder and are rebuilt on each update.
             // oxlint-disable-next-line react/no-array-index-key
-            <span key={index} style={span.style}>
+            <span key={index} data-ansi-styled="true" style={span.style}>
               {span.text}
             </span>
           ),

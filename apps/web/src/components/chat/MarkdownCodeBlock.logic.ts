@@ -5,6 +5,11 @@ import type { DiffThemeName } from "../../lib/diffRendering";
 
 const CODE_FENCE_LANGUAGE_REGEX = /(?:^|\s)language-([^\s]+)/;
 
+/** Whether the code fence carried an explicit language tag rather than defaulting to plain text. */
+export function hasExplicitFenceLanguage(className: string | undefined): boolean {
+  return className !== undefined && CODE_FENCE_LANGUAGE_REGEX.test(className);
+}
+
 /** The fence's own language, which the block's label names. */
 export function extractFenceLanguage(className: string | undefined): string {
   const match = className?.match(CODE_FENCE_LANGUAGE_REGEX);

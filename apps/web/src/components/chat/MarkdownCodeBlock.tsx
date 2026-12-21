@@ -44,6 +44,7 @@ const THREAD_FIND_IGNORE_PROPS = {
 export function MarkdownCodeBlockFrame({
   as: Wrapper = "div",
   language,
+  untagged = false,
   fenceTitle,
   theme,
   wrapped = true,
@@ -54,6 +55,7 @@ export function MarkdownCodeBlockFrame({
 }: {
   as?: React.ElementType;
   language: string;
+  untagged?: boolean;
   fenceTitle: string | null;
   theme: "light" | "dark";
   wrapped?: boolean;
@@ -67,6 +69,7 @@ export function MarkdownCodeBlockFrame({
       dir="ltr"
       className="chat-markdown-codeblock my-[0.65rem] text-start overflow-hidden rounded-lg border border-border/70 bg-secondary leading-snug dark:border-transparent dark:bg-input/32"
       data-language={language}
+      data-untagged-code={untagged ? "true" : undefined}
       data-wrap={wrapped ? "true" : "false"}
     >
       <div
@@ -133,6 +136,7 @@ function MarkdownCodeBlockTitleContent({
 export function MarkdownCodeBlock({
   code,
   language,
+  untagged = false,
   fenceTitle,
   theme,
   onRunShellCommand,
@@ -144,6 +148,7 @@ export function MarkdownCodeBlock({
 }: {
   code: string;
   language: string;
+  untagged?: boolean;
   fenceTitle: string | null;
   theme: "light" | "dark";
   onRunShellCommand?: ((command: string) => void) | undefined;
@@ -217,6 +222,7 @@ export function MarkdownCodeBlock({
   return (
     <MarkdownCodeBlockFrame
       language={language}
+      untagged={untagged}
       fenceTitle={fenceTitle}
       theme={theme}
       wrapped={canWrap && wrapped}

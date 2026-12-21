@@ -90,6 +90,7 @@ type TypographySettings = Pick<
   | "fontSizeCode"
   | "fontSizeTerminal"
   | "fontSmoothing"
+  | "geistMonoHighlight"
 >;
 
 export function getChangedTypographySettingLabels(
@@ -115,6 +116,9 @@ export function getChangedTypographySettingLabels(
       : []),
     ...(settings.fontSmoothing !== DEFAULT_UNIFIED_SETTINGS.fontSmoothing
       ? [resolve(msg("Font smoothing"))]
+      : []),
+    ...(settings.geistMonoHighlight !== DEFAULT_UNIFIED_SETTINGS.geistMonoHighlight
+      ? [resolve(msg("Geist Mono Highlight"))]
       : []),
   ];
 }

@@ -153,6 +153,38 @@
       "sourceUrl": "https://github.com/ryanoasis/nerd-fonts"
     },
     {
+      "bundles": ["android", "assets", "desktop", "ios", "mobile", "web"],
+      "license": "OFL-1.1",
+      "name": "Geist & Geist Mono",
+      "version": "1.10.0",
+      "sourceUrl": "https://github.com/vercel/geist-font",
+      "generatedNotices": [
+        {
+          "licenseId": "OFL-1.1",
+          "copyrights": ["Copyright 2026 The Geist Project Authors"]
+        }
+      ]
+    },
+    {
+      "bundles": ["assets", "desktop", "web"],
+      "license": "OFL-1.1 AND MIT",
+      "name": "Geist Mono Highlight",
+      "sourceUrl": "https://geist-mono-highlight.vercel.app/",
+      "generatedNotices": [
+        {
+          "licenseId": "OFL-1.1",
+          "copyrights": ["Copyright (c) 2023 Vercel, in collaboration with basement.studio"]
+        },
+        {
+          "licenseId": "MIT",
+          "copyrights": ["Copyright (c) 2026 Shu Ding"],
+          "preamble": [
+            "Embedded GSUB syntax-highlighting state machine derived from gpu-lexer (https://gpu-lexer.vercel.app/)."
+          ]
+        }
+      ]
+    },
+    {
       "bundles": ["android", "assets", "mobile"],
       "license": "Apache-2.0",
       "name": "MesloLGS NF",

@@ -162,6 +162,7 @@ export function clampHtmlRenderHeight(height: number): number {
 export interface HtmlRenderFonts {
   readonly sans: string;
   readonly mono: string;
+  readonly monoHighlight?: boolean | undefined;
 }
 
 export const HTML_RENDER_DEFAULT_FONTS: HtmlRenderFonts = {
@@ -280,6 +281,14 @@ export function htmlRenderTheme(
       "--radius": "0.625rem",
       "--font-sans": fonts.sans,
       "--font-mono": fonts.mono,
+      ...(fonts.monoHighlight
+        ? {
+            "--font-mono-ligatures": "contextual",
+            "--font-mono-kerning": "none",
+            "--font-mono-variation-settings": '"THME" 1',
+            "--font-mono-palette": appearance,
+          }
+        : {}),
     },
   };
 }

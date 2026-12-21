@@ -1,10 +1,15 @@
-import { HTML_RENDER_DEFAULT_FONTS, htmlRenderTheme } from "@t3tools/shared/htmlRender";
+import { htmlRenderTheme } from "@t3tools/shared/htmlRender";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 import { useSyncExternalStore } from "react";
 
-import { appearanceFontStack } from "../appearanceFonts";
+import {
+  appearanceFontStack,
+  DEFAULT_CODE_FONT_STACK,
+  DEFAULT_SANS_FONT_STACK,
+  GEIST_MONO_HIGHLIGHT_FONT_FAMILY,
+} from "../appearanceFonts";
 import { environmentPresentations } from "../state/presentation";
 import { previewEnvironment } from "../state/preview";
 import {
@@ -42,14 +47,19 @@ export function useHtmlRenderTheme() {
   );
   const sans = useClientSettings((settings) => settings.fontFamilySans);
   const mono = useClientSettings((settings) => settings.fontFamilyCode);
+  const geistMonoHighlight = useClientSettings((settings) => settings.geistMonoHighlight);
+  const monoFallback = geistMonoHighlight
+    ? `"${GEIST_MONO_HIGHLIGHT_FONT_FAMILY}", ${DEFAULT_CODE_FONT_STACK}`
+    : DEFAULT_CODE_FONT_STACK;
   return htmlRenderTheme(
     Object.fromEntries(
       Object.entries(colors).map(([role, color]) => [role, themeColorToHex(color) ?? color]),
     ) as typeof colors,
     resolvedTheme,
     {
-      sans: appearanceFontStack(sans, HTML_RENDER_DEFAULT_FONTS.sans),
-      mono: appearanceFontStack(mono, HTML_RENDER_DEFAULT_FONTS.mono),
+      sans: appearanceFontStack(sans, DEFAULT_SANS_FONT_STACK),
+      mono: appearanceFontStack(mono, monoFallback),
+      ...(geistMonoHighlight ? { monoHighlight: true } : {}),
     },
   );
 }

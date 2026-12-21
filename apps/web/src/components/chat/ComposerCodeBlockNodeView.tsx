@@ -41,6 +41,7 @@ export function ComposerCodeBlockNodeView({
     <MarkdownCodeBlockFrame
       as={NodeViewWrapper}
       language={language || "text"}
+      untagged={language.length === 0}
       fenceTitle={null}
       theme={resolvedTheme}
       headerProps={{ contentEditable: false }}

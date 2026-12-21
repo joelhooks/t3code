@@ -24,6 +24,10 @@ kbd,
 pre,
 samp {
   font-family: var(--font-mono);
+  font-variant-ligatures: var(--font-mono-ligatures, normal);
+  font-kerning: var(--font-mono-kerning, auto);
+  font-variation-settings: var(--font-mono-variation-settings, normal);
+  font-palette: var(--font-mono-palette, normal);
 }
 
 /* Draw focus outlines inside the element so the frame edge cannot clip them. */

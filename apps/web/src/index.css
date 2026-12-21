@@ -181,14 +181,48 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   );
 }
 
+/* Bundled variable Geist faces load offline in web and Electron without CDN requests. */
+@font-face {
+  font-family: "Geist";
+  src: url("/fonts/Geist-Variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Geist";
+  src: url("/fonts/Geist-VariableItalic.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: italic;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Geist Mono";
+  src: url("/fonts/GeistMono-Variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Geist Mono";
+  src: url("/fonts/GeistMono-VariableItalic.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: italic;
+  font-display: swap;
+}
+
 /* The font tokens are declared outside the inline theme so utilities reference
    the variables and Settings -> Appearance can override them at runtime. The
    default stacks are mirrored in `appearanceFonts.ts`. */
 @theme {
   --font-sans:
-    -apple-system, BlinkMacSystemFont, "Inter Variable", "Segoe UI", system-ui, sans-serif;
+    "Geist", -apple-system, BlinkMacSystemFont, "Inter Variable", "Segoe UI", system-ui, sans-serif;
   --font-mono:
-    ui-monospace, "SF Mono", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
+    "Geist Mono", ui-monospace, "SF Mono", "SFMono-Regular", Menlo, Consolas, "Liberation Mono",
+    monospace;
 }
 
 @theme inline {
@@ -1962,6 +1996,39 @@ body {
 pre,
 code {
   font-family: var(--font-mono);
+}
+
+/* Opt-in COLR/GSUB syntax highlighting for plain-text code and shell outputs only.
+   The @font-face rule is injected lazily by appearanceFonts.ts so zero bytes load while off;
+   Shiki-highlighted tagged code blocks and @pierre/diffs remain untouched. */
+html[data-geist-mono-highlight="true"]
+  :is(
+    .chat-markdown :not(pre) > code,
+    .composer-tiptap :not(pre) > code,
+    .chat-markdown-codeblock[data-untagged-code="true"] :is(pre, code),
+    [data-unhighlighted-code="true"],
+    [data-unhighlighted-code="true"] code,
+    [data-geist-highlight-surface="output"],
+    textarea.font-mono
+  ),
+html[data-geist-mono-highlight="true"][data-composer-monospace="true"] .composer-tiptap {
+  font-family: "Geist Mono Highlight", var(--font-mono);
+  font-variant-ligatures: contextual;
+  font-kerning: none;
+  font-variation-settings: "THME" 1;
+  font-palette: light;
+
+  @variant dark {
+    font-palette: dark;
+  }
+}
+
+html[data-geist-mono-highlight="true"]
+  [data-geist-highlight-surface="output"]
+  [data-ansi-styled="true"] {
+  font-family: var(--font-mono);
+  font-variation-settings: normal;
+  font-palette: normal;
 }
 
 /* Code blocks in chat carry the size preference. Scoped to chat markdown

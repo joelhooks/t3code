@@ -117,6 +117,7 @@ function StructuredValue({
   const Tag = inline ? "span" : "pre";
   return (
     <Tag
+      data-geist-highlight-surface={!inline && !syntax ? "output" : undefined}
       className={
         inline ? undefined : cn("max-h-80 overflow-auto text-muted-foreground", monoClassName)
       }
@@ -506,7 +507,10 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
       ) : null}
 
       {fileSearchFailure ? (
-        <pre className={cn("max-h-80 overflow-auto text-destructive", monoClassName)}>
+        <pre
+          data-geist-highlight-surface="output"
+          className={cn("max-h-80 overflow-auto text-destructive", monoClassName)}
+        >
           {fileSearchFailure}
         </pre>
       ) : item.type === "file_search" && item.results?.length ? (

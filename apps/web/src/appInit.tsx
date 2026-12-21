@@ -122,6 +122,7 @@ function startClientAppearance(): void {
       previous.fontSizePrompt !== settings.fontSizePrompt ||
       previous.fontSizeCode !== settings.fontSizeCode ||
       previous.fontSmoothing !== settings.fontSmoothing ||
+      previous.geistMonoHighlight !== settings.geistMonoHighlight ||
       previousSeparateFonts !== separateFonts
     ) {
       applyAppearanceFontVariables(root, {
@@ -133,6 +134,7 @@ function startClientAppearance(): void {
         sizeCode: settings.fontSizeCode,
         smoothing: settings.fontSmoothing,
         separate: separateFonts,
+        geistMonoHighlight: settings.geistMonoHighlight,
       });
     }
   };

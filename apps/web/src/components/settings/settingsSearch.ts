@@ -506,6 +506,14 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("long lines code blocks diffs file previews")],
   },
   {
+    id: "geist-mono-highlight",
+    title: msg("Geist Mono Highlight"),
+    to: "/settings/appearance",
+    searchTerms: [
+      msg("typography syntax highlight color font inline code shell output untagged monospace"),
+    ],
+  },
+  {
     id: "composer-context",
     title: msg("Composer context"),
     to: "/settings/appearance",
