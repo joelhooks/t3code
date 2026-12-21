@@ -178,7 +178,9 @@ export function WorkspaceNativeTabs(props: {
     layout.usesSplitView &&
     workspaceUsesColumns(workspace.state.selectedTab, workspace.settingsOpen) &&
     !panes.primarySidebarVisible;
-  const { colors } = useControlTheme();
+  const { colors, themeId } = useControlTheme();
+  const activeTabTintColor =
+    themeId === "catppuccin" ? colors["--color-focus"] : colors["--color-primary"];
   const selectedTab = workspace.state.selectedTab;
   const selectedSlot = workspace.settingsOpen ? -1 : primaryTabs.indexOf(selectedTab);
   const selectedScreenKey =
@@ -221,7 +223,7 @@ export function WorkspaceNativeTabs(props: {
           ios={{
             tabBarControllerMode: "tabBar",
             tabBarMinimizeBehavior: "never",
-            tabBarTintColor: colors["--color-primary"],
+            tabBarTintColor: activeTabTintColor,
           }}
           onTabSelectionRejected={({
             nativeEvent,

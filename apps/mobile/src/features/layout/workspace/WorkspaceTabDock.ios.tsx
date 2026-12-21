@@ -38,7 +38,9 @@ export function WorkspaceTabDock(props: { readonly placement: "column" | "window
   const hidden = useHiddenNavigationTabs();
   const tabs = [...visibleNavigationTabs(order, hidden), "settings" as const];
   const selectTab = useSelectWorkspaceTab();
-  const { colors, colorScheme } = useControlTheme();
+  const { colors, colorScheme, themeId } = useControlTheme();
+  const activeTabColor =
+    themeId === "catppuccin" ? colors["--color-focus"] : colors["--color-primary"];
   const compose = useWorkspaceCompose();
   // Floating tabs carry compose beside them, and keep its room when it's gone so the tabs hold still.
   const compact = useFloatingWorkspaceTabs();
@@ -76,7 +78,7 @@ export function WorkspaceTabDock(props: { readonly placement: "column" | "window
           workspace.settingsOpen,
           hidden,
         )}
-        selectedColor={colors["--color-primary"]}
+        selectedColor={activeTabColor}
         appearance={colorScheme}
         showsCompose={onCompose !== undefined}
         composeLabel={compose?.label ?? ""}

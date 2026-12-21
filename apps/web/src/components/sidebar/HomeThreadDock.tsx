@@ -102,6 +102,7 @@ function HomeThreadDockEntry(props: {
     <div
       data-home-thread=""
       data-home-status={statusSummary.tone}
+      data-home-active={isActive ? "true" : "false"}
       data-home-compact={isCompact ? "true" : "false"}
       data-thread-item={parentKey}
       className={cn(
@@ -123,6 +124,7 @@ function HomeThreadDockEntry(props: {
           )}
         >
           <span
+            data-home-badge=""
             className={cn(
               "flex shrink-0 items-center justify-center border bg-sidebar text-foreground",
               isCompact ? "size-6 rounded-md" : "size-9 rounded-lg",
@@ -159,6 +161,7 @@ function HomeThreadDockEntry(props: {
               >
                 {"· "}
                 <span
+                  data-home-summary-accent={summarySegments.accentPrefix ? "" : undefined}
                   className={cn(
                     summarySegments.accentPrefix ? "font-medium text-warning" : undefined,
                   )}
@@ -194,7 +197,9 @@ function HomeThreadDockEntry(props: {
               >
                 {summarySegments.accentPrefix ? (
                   <>
-                    <span className="font-medium text-warning">{summarySegments.accentPrefix}</span>
+                    <span data-home-summary-accent="" className="font-medium text-warning">
+                      {summarySegments.accentPrefix}
+                    </span>
                     {summarySegments.rest}
                   </>
                 ) : (
@@ -259,11 +264,13 @@ function HomeThreadDockEntry(props: {
                 >
                   {childStatus.state === "done" ? (
                     <CheckCircle2Icon
+                      data-home-child-done=""
                       aria-hidden="true"
                       className="size-3.5 shrink-0 text-success"
                     />
                   ) : (
                     <span
+                      data-home-child-running=""
                       aria-hidden="true"
                       className="inline-flex size-3.5 shrink-0 items-center justify-center rounded-full bg-warning/20"
                     >

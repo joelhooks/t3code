@@ -925,7 +925,7 @@ export const IRIS_THEME: ThemeDefinition = {
   sidebarArtwork: true,
 };
 
-const CATPPUCCIN_CSS = `/* Catppuccin Mocha / Latte + Geist */
+const CATPPUCCIN_CSS = `/* Catppuccin Mocha / Latte (Pink Hero + Mauve Composer + Geist) */
 :root {
   --font-sans: "Geist", -apple-system, BlinkMacSystemFont, system-ui, sans-serif !important;
   --font-mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, monospace !important;
@@ -934,41 +934,47 @@ const CATPPUCCIN_CSS = `/* Catppuccin Mocha / Latte + Geist */
 }
 
 .dark {
+  --ctp-pink: #f5c2e7;
+  --ctp-pink-strong: #eba8da;
+  --ctp-pink-badge: #2d1f30;
+  --ctp-pink-soft: rgba(245, 194, 231, 0.16);
+  --ctp-pink-ring: rgba(245, 194, 231, 0.42);
+  --ctp-pink-ring-active: rgba(245, 194, 231, 0.62);
   --ctp-mauve: #cba6f7;
   --ctp-mauve-strong: #b48ef0;
-  --ctp-mauve-soft: rgba(203, 166, 247, 0.14);
-  --ctp-pink: #f5c2e7;
-  --ctp-pink-soft: rgba(245, 194, 231, 0.14);
+  --ctp-mauve-soft: rgba(203, 166, 247, 0.16);
   --ctp-green: #a6e3a1;
-  --ctp-green-soft: rgba(166, 227, 161, 0.14);
   --ctp-peach: #fab387;
-  --ctp-peach-soft: rgba(250, 179, 135, 0.15);
+  --ctp-peach-soft: rgba(250, 179, 135, 0.22);
   --ctp-red: #f38ba8;
   --ctp-red-soft: rgba(243, 139, 168, 0.15);
   --ctp-blue: #89b4fa;
   --ctp-sapphire: #74c7ec;
-  --ctp-surface-border: rgba(203, 166, 247, 0.16);
+  --ctp-surface-border: rgba(245, 194, 231, 0.16);
   --ctp-code-bg: #232336;
-  --ctp-code-border: rgba(137, 180, 250, 0.16);
+  --ctp-code-border: rgba(137, 180, 250, 0.18);
 }
 
 :root:not(.dark) {
+  --ctp-pink: #ea76cb;
+  --ctp-pink-strong: #d65bb6;
+  --ctp-pink-badge: #f9e2f3;
+  --ctp-pink-soft: rgba(234, 118, 203, 0.14);
+  --ctp-pink-ring: rgba(234, 118, 203, 0.4);
+  --ctp-pink-ring-active: rgba(234, 118, 203, 0.62);
   --ctp-mauve: #8839ef;
   --ctp-mauve-strong: #7227d6;
-  --ctp-mauve-soft: rgba(136, 57, 239, 0.1);
-  --ctp-pink: #ea76cb;
-  --ctp-pink-soft: rgba(234, 118, 203, 0.12);
+  --ctp-mauve-soft: rgba(136, 57, 239, 0.12);
   --ctp-green: #40a02b;
-  --ctp-green-soft: rgba(64, 160, 43, 0.12);
   --ctp-peach: #fe640b;
-  --ctp-peach-soft: rgba(254, 100, 11, 0.12);
+  --ctp-peach-soft: rgba(254, 100, 11, 0.16);
   --ctp-red: #d20f39;
   --ctp-red-soft: rgba(210, 15, 57, 0.12);
   --ctp-blue: #1e66f5;
   --ctp-sapphire: #209fb5;
-  --ctp-surface-border: rgba(136, 57, 239, 0.16);
+  --ctp-surface-border: rgba(234, 118, 203, 0.22);
   --ctp-code-bg: #e6e9ef;
-  --ctp-code-border: rgba(30, 102, 245, 0.15);
+  --ctp-code-border: rgba(30, 102, 245, 0.16);
 }
 
 body, [data-slot="sidebar"], [data-workspace-area="conversation"] {
@@ -984,14 +990,58 @@ svg.lucide {
   stroke-linejoin: round;
 }
 
+/* Wordmark subtle pink suffix */
+[data-ratcode-wordmark-suffix] {
+  color: var(--ctp-pink);
+  opacity: 0.88;
+}
+
+/* Home dock card: Pink Hero badge, hairline ring, Peach urgent, Green live/done */
+[data-home-thread] {
+  border-color: var(--ctp-pink-ring) !important;
+  background-color: var(--app-theme-surface) !important;
+}
+[data-home-thread][data-home-active="true"] {
+  border-color: var(--ctp-pink-ring-active) !important;
+  box-shadow: 0 0 0 1px var(--ctp-pink-soft) !important;
+}
+[data-home-thread] [data-home-badge] {
+  background-color: var(--ctp-pink-badge) !important;
+  border-color: var(--ctp-pink-ring) !important;
+  color: var(--ctp-pink) !important;
+}
+[data-home-thread] [data-home-tray-toggle] {
+  border-color: var(--ctp-pink-ring) !important;
+}
+[data-home-thread] [data-home-tray-toggle][aria-expanded="true"] {
+  background-color: var(--ctp-pink-badge) !important;
+}
+[data-home-thread] [data-home-status-dot="working"],
+[data-home-thread] [data-home-child-done] {
+  color: var(--ctp-green) !important;
+}
+[data-home-thread] [data-home-status-dot="working"] {
+  background-color: var(--ctp-green) !important;
+}
+[data-home-thread] [data-home-summary-accent] {
+  color: var(--ctp-peach) !important;
+}
+[data-home-thread] [data-home-child-running] {
+  background-color: var(--ctp-peach-soft) !important;
+}
+[data-home-thread] [data-home-child-running] > span {
+  background-color: var(--ctp-peach) !important;
+}
+
 [data-user-message-bubble] {
   border: 1px solid var(--ctp-surface-border) !important;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
 }
 
 .chat-markdown :not(pre) > code,
 .composer-tiptap :not(pre) > code {
   background-color: var(--ctp-code-bg) !important;
+  color: var(--ctp-blue) !important;
   border: 1px solid var(--ctp-code-border);
   border-radius: 5px;
   padding: 0.1em 0.36em;
@@ -1003,7 +1053,7 @@ svg.lucide {
 }
 
 [data-slot="composer-host"] {
-  border: 1px solid var(--ctp-surface-border) !important;
+  border: 1px solid rgba(203, 166, 247, 0.24) !important;
   transition: border-color 140ms ease, box-shadow 140ms ease;
 }
 [data-slot="composer-host"]:focus-within {
@@ -1031,12 +1081,15 @@ svg.lucide {
 }
 .chat-markdown [data-markdown-alert="note" i] { border-left-color: var(--ctp-sapphire) !important; }
 .chat-markdown [data-markdown-alert="tip" i] { border-left-color: var(--ctp-green) !important; }
-.chat-markdown [data-markdown-alert="important" i] { border-left-color: var(--ctp-mauve) !important; }
+.chat-markdown [data-markdown-alert="important" i] { border-left-color: var(--ctp-pink) !important; }
 .chat-markdown [data-markdown-alert="warning" i] { border-left-color: var(--ctp-peach) !important; }
 .chat-markdown [data-markdown-alert="caution" i] { border-left-color: var(--ctp-red) !important; }
 
 [data-slot="switch"][data-checked] {
-  background-color: var(--ctp-mauve) !important;
+  background-color: var(--ctp-pink) !important;
+}
+:root:not(.dark) [data-slot="switch"][data-checked] {
+  background-color: var(--ctp-pink) !important;
 }
 
 :root:not([data-diff-color-scheme="blue-orange"]) {
@@ -1051,7 +1104,7 @@ svg.lucide {
 }
 ::-webkit-scrollbar-thumb:hover,
 [data-slot="scroll-area-thumb"]:hover {
-  background-color: rgba(203, 166, 247, 0.45) !important;
+  background-color: var(--ctp-pink-ring) !important;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1068,7 +1121,7 @@ export const CATPPUCCIN_THEME: ThemeDefinition = {
     toolbar: "#181825",
     toolbarForeground: "#cdd6f4",
     toolbarBorder: "#2b2b3d",
-    toolbarControl: "#26263a",
+    toolbarControl: "#1e1e2e",
     toolbarControlForeground: "#cdd6f4",
     toolbarControlHover: "#313244",
     surface: "#1e1e2e",
@@ -1077,9 +1130,9 @@ export const CATPPUCCIN_THEME: ThemeDefinition = {
     text: "#cdd6f4",
     textMuted: "#a6adc8",
     border: "#313244",
-    input: "#242436",
-    focus: "#cba6f7",
-    accent: "#cba6f7",
+    input: "#1e1e2e",
+    focus: "#f5c2e7",
+    accent: "#f5c2e7",
     accentForeground: "#11111b",
     secondary: "#313244",
     secondaryForeground: "#cdd6f4",
@@ -1096,16 +1149,16 @@ export const CATPPUCCIN_THEME: ThemeDefinition = {
     warningSurface: "#37261f",
     update: "#f5c2e7",
     updateForeground: "#f9d8f0",
-    updateSurface: "#362238",
-    accentSurface: "#2b2540",
-    accentSurfaceForeground: "#e6d4ff",
-    messageSurface: "#232336",
+    updateSurface: "#2d1f30",
+    accentSurface: "#2d1f30",
+    accentSurfaceForeground: "#f9d8f0",
+    messageSurface: "#1e1e2e",
     messageForeground: "#cdd6f4",
     messageAction: "#cba6f7",
     messageActionForeground: "#11111b",
     messageActionHover: "#d7b9fa",
-    codeBackground: "#242438",
-    codeForeground: "#cdd6f4",
+    codeBackground: "#232336",
+    codeForeground: "#89b4fa",
     searchMatchBackground: "#4a324d",
     searchMatchForeground: "#cdd6f4",
     searchMatchActiveBackground: "#f5c2e7",
@@ -1115,13 +1168,13 @@ export const CATPPUCCIN_THEME: ThemeDefinition = {
     sidebarMutedForeground: "#9399b2",
     sidebarControlSurface: "#181825",
     sidebarRowHover: "#1e1e2e",
-    sidebarRowActive: "#26233a",
-    sidebarRowSelected: "#2a2640",
+    sidebarRowActive: "#2d1f30",
+    sidebarRowSelected: "#2d1f30",
     sidebarBorder: "#262637",
     terminalBackground: "#11111b",
     terminalForeground: "#cdd6f4",
     terminalCursor: "#f5c2e7",
-    terminalSelection: "#453459",
+    terminalSelection: "#4a324d",
     terminalScrollbar: "#45475a",
     terminalScrollbarHover: "#6c7086",
   },
@@ -1142,8 +1195,8 @@ export const CATPPUCCIN_THEME: ThemeDefinition = {
       textMuted: "#6c6f85",
       border: "#ccd0da",
       input: "#ffffff",
-      focus: "#8839ef",
-      accent: "#8839ef",
+      focus: "#ea76cb",
+      accent: "#ea76cb",
       accentForeground: "#ffffff",
       secondary: "#ccd0da",
       secondaryForeground: "#4c4f69",
@@ -1161,15 +1214,15 @@ export const CATPPUCCIN_THEME: ThemeDefinition = {
       update: "#ea76cb",
       updateForeground: "#9e2f80",
       updateSurface: "#f9e2f3",
-      accentSurface: "#ede4fc",
-      accentSurfaceForeground: "#5b1fb8",
+      accentSurface: "#f9e2f3",
+      accentSurfaceForeground: "#9e2f80",
       messageSurface: "#e6e9ef",
       messageForeground: "#4c4f69",
       messageAction: "#8839ef",
       messageActionForeground: "#ffffff",
       messageActionHover: "#7227d6",
       codeBackground: "#e6e9ef",
-      codeForeground: "#4c4f69",
+      codeForeground: "#1752d6",
       searchMatchBackground: "#f6d6ee",
       searchMatchForeground: "#4c4f69",
       searchMatchActiveBackground: "#ea76cb",
@@ -1179,13 +1232,13 @@ export const CATPPUCCIN_THEME: ThemeDefinition = {
       sidebarMutedForeground: "#6c6f85",
       sidebarControlSurface: "#dce0e8",
       sidebarRowHover: "#dce0e8",
-      sidebarRowActive: "#e4dbf7",
-      sidebarRowSelected: "#dfd4f5",
+      sidebarRowActive: "#f5e0f0",
+      sidebarRowSelected: "#f5e0f0",
       sidebarBorder: "#ccd0da",
       terminalBackground: "#eff1f5",
       terminalForeground: "#4c4f69",
       terminalCursor: "#ea76cb",
-      terminalSelection: "#dfd4f5",
+      terminalSelection: "#f5e0f0",
       terminalScrollbar: "#bcc0cc",
       terminalScrollbarHover: "#9ca0b0",
     },

@@ -17,13 +17,50 @@ import { useResolveClassNames } from "uniwind";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { useNowMinuteMs } from "../../lib/clock";
+import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { resolveHomeDisplayLabel, useHomeSummary } from "./homeThread";
 
-const AMBER_ACCENT = "#f59e0b";
-const AMBER_HALO = "rgba(245, 158, 11, 0.22)";
-const EMERALD_ACCENT = "#10b981";
-const EMERALD_CARD_BORDER = "rgba(16, 185, 129, 0.55)";
-const EMERALD_BADGE_BORDER = "rgba(16, 185, 129, 0.35)";
+const DEFAULT_HOME_PALETTE = {
+  warning: "#f59e0b",
+  warningHalo: "rgba(245, 158, 11, 0.22)",
+  live: "#10b981",
+  cardBorder: undefined as string | undefined,
+  activeCardBorder: "rgba(16, 185, 129, 0.55)",
+  badgeBackground: undefined as string | undefined,
+  badgeBorder: undefined as string | undefined,
+  activeBadgeBorder: "rgba(16, 185, 129, 0.35)",
+  badgeIcon: undefined as string | undefined,
+  pillBorder: undefined as string | undefined,
+  pillExpandedBackground: undefined as string | undefined,
+};
+
+const CATPPUCCIN_DARK_HOME_PALETTE = {
+  warning: "#fab387",
+  warningHalo: "rgba(250, 179, 135, 0.22)",
+  live: "#a6e3a1",
+  cardBorder: "rgba(245, 194, 231, 0.38)",
+  activeCardBorder: "rgba(245, 194, 231, 0.68)",
+  badgeBackground: "#2d1f30",
+  badgeBorder: "rgba(245, 194, 231, 0.34)",
+  activeBadgeBorder: "rgba(245, 194, 231, 0.56)",
+  badgeIcon: "#f5c2e7",
+  pillBorder: "rgba(245, 194, 231, 0.38)",
+  pillExpandedBackground: "#2d1f30",
+};
+
+const CATPPUCCIN_LIGHT_HOME_PALETTE = {
+  warning: "#fe640b",
+  warningHalo: "rgba(254, 100, 11, 0.16)",
+  live: "#40a02b",
+  cardBorder: "rgba(234, 118, 203, 0.38)",
+  activeCardBorder: "rgba(234, 118, 203, 0.68)",
+  badgeBackground: "#f9e2f3",
+  badgeBorder: "rgba(234, 118, 203, 0.34)",
+  activeBadgeBorder: "rgba(234, 118, 203, 0.56)",
+  badgeIcon: "#ea76cb",
+  pillBorder: "rgba(234, 118, 203, 0.38)",
+  pillExpandedBackground: "#f9e2f3",
+};
 
 function resolvedColor(style: ReturnType<typeof useResolveClassNames>): string {
   return String((StyleSheet.flatten(style) as Record<string, unknown>).color ?? "#000000");
@@ -61,10 +98,17 @@ export function HomeThreadDock(props: {
 }) {
   const gt = useGT();
   const m = useMessages();
+  const { themeId, themeAppearance } = useAppearancePreferences();
   const foregroundColor = resolvedColor(useResolveClassNames("text-foreground"));
   const mutedForegroundColor = resolvedColor(useResolveClassNames("text-foreground-muted"));
   const [expanded, setExpanded] = useState(false);
   const nowMs = useNowMinuteMs(expanded);
+  const palette =
+    themeId === "catppuccin"
+      ? themeAppearance === "dark"
+        ? CATPPUCCIN_DARK_HOME_PALETTE
+        : CATPPUCCIN_LIGHT_HOME_PALETTE
+      : DEFAULT_HOME_PALETTE;
 
   const serverSummary = useHomeSummary(props.parent?.environmentId ?? null);
 
@@ -91,7 +135,10 @@ export function HomeThreadDock(props: {
   const hasFreshServerSummary = serverSummary != null && !serverSummary.stale;
   const showLiveDot =
     statusSummary.parentNeedsAttention || statusSummary.tone === "working" || hasFreshServerSummary;
-  const liveDotColor = statusSummary.parentNeedsAttention ? AMBER_ACCENT : EMERALD_ACCENT;
+  const liveDotColor = statusSummary.parentNeedsAttention ? palette.warning : palette.live;
+  const cardBorderColor = isSelected ? palette.activeCardBorder : palette.cardBorder;
+  const badgeBorderColor = isSelected ? palette.activeBadgeBorder : palette.badgeBorder;
+  const badgeIconColor = palette.badgeIcon ?? foregroundColor;
   const isCompact = Boolean(props.compact) && !expanded;
 
   return (
@@ -111,7 +158,7 @@ export function HomeThreadDock(props: {
         }
         style={{
           opacity: 1,
-          ...(isSelected ? { borderColor: EMERALD_CARD_BORDER } : {}),
+          ...(cardBorderColor ? { borderColor: cardBorderColor } : {}),
         }}
       >
         <View className="flex-row items-center gap-2.5" style={{ opacity: 1 }}>
@@ -133,12 +180,15 @@ export function HomeThreadDock(props: {
                   ? "h-6 w-6 shrink-0 items-center justify-center rounded-[7px] border border-border-subtle bg-surface"
                   : "h-9 w-9 shrink-0 items-center justify-center rounded-[10px] border border-border-subtle bg-surface"
               }
-              style={isSelected ? { borderColor: EMERALD_BADGE_BORDER } : undefined}
+              style={{
+                ...(palette.badgeBackground ? { backgroundColor: palette.badgeBackground } : {}),
+                ...(badgeBorderColor ? { borderColor: badgeBorderColor } : {}),
+              }}
             >
               <HomeThreadIcon
                 config={props.visualConfig}
                 size={isCompact ? 14 : 20}
-                color={foregroundColor}
+                color={badgeIconColor}
               />
             </View>
             {isCompact ? (
@@ -174,7 +224,7 @@ export function HomeThreadDock(props: {
                   <Text
                     style={
                       compactSummaryHasAccent
-                        ? { color: AMBER_ACCENT, fontWeight: "500" }
+                        ? { color: palette.warning, fontWeight: "500" }
                         : undefined
                     }
                   >
@@ -215,7 +265,7 @@ export function HomeThreadDock(props: {
                 >
                   {summarySegments.accentPrefix ? (
                     <>
-                      <Text style={{ color: AMBER_ACCENT, fontWeight: "500" }}>
+                      <Text style={{ color: palette.warning, fontWeight: "500" }}>
                         {summarySegments.accentPrefix}
                       </Text>
                       {summarySegments.rest}
@@ -241,11 +291,17 @@ export function HomeThreadDock(props: {
                   ? "flex-row items-center gap-1 rounded-[8px] border border-border-subtle bg-surface px-2 py-1"
                   : "flex-row items-center gap-1 rounded-[9px] border border-border-subtle bg-surface px-2.5 py-1.5"
               }
+              style={{
+                ...(palette.pillBorder ? { borderColor: palette.pillBorder } : {}),
+                ...(expanded && palette.pillExpandedBackground
+                  ? { backgroundColor: palette.pillExpandedBackground }
+                  : {}),
+              }}
             >
               <Text
                 className={isCompact ? "text-[12px] font-medium" : "text-[13px] font-medium"}
                 style={{
-                  color: statusSummary.pendingCount > 0 ? AMBER_ACCENT : foregroundColor,
+                  color: statusSummary.pendingCount > 0 ? palette.warning : foregroundColor,
                 }}
               >
                 {trayLabel}
@@ -253,7 +309,7 @@ export function HomeThreadDock(props: {
               <SymbolView
                 name={expanded ? "chevron.down" : "chevron.right"}
                 size={11}
-                tintColor={statusSummary.pendingCount > 0 ? AMBER_ACCENT : mutedForegroundColor}
+                tintColor={statusSummary.pendingCount > 0 ? palette.warning : mutedForegroundColor}
               />
             </Pressable>
           ) : null}
@@ -286,14 +342,14 @@ export function HomeThreadDock(props: {
                   }
                 >
                   {childStatus.state === "done" ? (
-                    <SymbolView name="checkmark.circle.fill" size={15} tintColor={EMERALD_ACCENT} />
+                    <SymbolView name="checkmark.circle.fill" size={15} tintColor={palette.live} />
                   ) : (
                     <View
                       style={{
                         width: 15,
                         height: 15,
                         borderRadius: 7.5,
-                        backgroundColor: AMBER_HALO,
+                        backgroundColor: palette.warningHalo,
                         alignItems: "center",
                         justifyContent: "center",
                       }}
@@ -303,7 +359,7 @@ export function HomeThreadDock(props: {
                           width: 7,
                           height: 7,
                           borderRadius: 3.5,
-                          backgroundColor: AMBER_ACCENT,
+                          backgroundColor: palette.warning,
                         }}
                       />
                     </View>

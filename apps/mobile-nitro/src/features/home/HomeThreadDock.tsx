@@ -9,10 +9,12 @@ import {
   type HomeThreadVisualConfig,
 } from "@t3tools/client-runtime/cartridges";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { useAtomValue } from "@effect/atom-react";
 import { useState } from "react";
 import { ScrollView, ScrollViewContent, Text, View } from "nitro-ui-renderer";
 
 import { useMessages } from "../../i18n/messages.ts";
+import { preferencesAtom } from "../../state/preferences.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useTheme } from "../../ui/theme.ts";
@@ -21,6 +23,10 @@ import { resolveHomeDisplayLabel, useHomeSummary } from "./homeThread.ts";
 const AMBER_HALO = "rgba(245, 158, 11, 0.22)";
 const EMERALD_CARD_BORDER = "rgba(16, 185, 129, 0.55)";
 const EMERALD_BADGE_BORDER = "rgba(16, 185, 129, 0.35)";
+const CATPPUCCIN_DARK_CARD_BORDER = "rgba(245, 194, 231, 0.38)";
+const CATPPUCCIN_DARK_ACTIVE_BORDER = "rgba(245, 194, 231, 0.68)";
+const CATPPUCCIN_LIGHT_CARD_BORDER = "rgba(234, 118, 203, 0.38)";
+const CATPPUCCIN_LIGHT_ACTIVE_BORDER = "rgba(234, 118, 203, 0.68)";
 
 export function HomeThreadDock(props: {
   readonly parent: EnvironmentThreadShell | null;
@@ -34,6 +40,11 @@ export function HomeThreadDock(props: {
 }) {
   const m = useMessages();
   const theme = useTheme();
+  const isDark = theme.appearance === "dark";
+  const activeThemeId = useAtomValue(preferencesAtom, (preferences) =>
+    isDark ? preferences.darkThemeId : preferences.lightThemeId,
+  );
+  const isCatppuccin = activeThemeId === "catppuccin";
   const [expanded, setExpanded] = useState(false);
 
   const serverSummary = useHomeSummary(props.parent?.environmentId ?? null);
@@ -63,7 +74,39 @@ export function HomeThreadDock(props: {
   const hasFreshServerSummary = serverSummary != null && !serverSummary.stale;
   const showLiveDot =
     statusSummary.parentNeedsAttention || statusSummary.tone === "working" || hasFreshServerSummary;
-  const liveDotColor = statusSummary.parentNeedsAttention ? theme.warning : theme.online;
+  const liveDotColor = statusSummary.parentNeedsAttention
+    ? isCatppuccin
+      ? isDark
+        ? "#fab387"
+        : "#fe640b"
+      : theme.warning
+    : isCatppuccin
+      ? isDark
+        ? "#a6e3a1"
+        : "#40a02b"
+      : theme.online;
+  const cardBorderColor = isCatppuccin
+    ? isSelected
+      ? isDark
+        ? CATPPUCCIN_DARK_ACTIVE_BORDER
+        : CATPPUCCIN_LIGHT_ACTIVE_BORDER
+      : isDark
+        ? CATPPUCCIN_DARK_CARD_BORDER
+        : CATPPUCCIN_LIGHT_CARD_BORDER
+    : isSelected
+      ? EMERALD_CARD_BORDER
+      : borderColor;
+  const badgeBackground = isCatppuccin ? (isDark ? "#2d1f30" : "#f9e2f3") : theme.screen;
+  const badgeIconColor = isCatppuccin ? (isDark ? "#f5c2e7" : "#ea76cb") : titleColor;
+  const badgeBorderColor = isCatppuccin
+    ? isDark
+      ? CATPPUCCIN_DARK_CARD_BORDER
+      : CATPPUCCIN_LIGHT_CARD_BORDER
+    : isSelected
+      ? EMERALD_BADGE_BORDER
+      : borderColor;
+  const warningTextColor = isCatppuccin ? (isDark ? "#fab387" : "#fe640b") : theme.warning;
+  const doneCheckColor = isCatppuccin ? (isDark ? "#a6e3a1" : "#40a02b") : theme.online;
   const isCompact = Boolean(props.compact) && !expanded;
   const nowMs = props.nowMs;
 
@@ -89,7 +132,7 @@ export function HomeThreadDock(props: {
           style={{
             cornerRadius: isCompact ? 12 : 14,
             background: theme.card,
-            borderColor: isSelected ? EMERALD_CARD_BORDER : borderColor,
+            borderColor: cardBorderColor,
             opacity: 1,
           }}
         >
@@ -119,11 +162,11 @@ export function HomeThreadDock(props: {
                 }}
                 style={{
                   cornerRadius: isCompact ? 7 : 10,
-                  background: theme.screen,
-                  borderColor: isSelected ? EMERALD_BADGE_BORDER : borderColor,
+                  background: badgeBackground,
+                  borderColor: badgeBorderColor,
                 }}
               >
-                <Icon name="crown.fill" size={isCompact ? 14 : 20} color={titleColor} />
+                <Icon name="crown.fill" size={isCompact ? 14 : 20} color={badgeIconColor} />
               </View>
               {isCompact ? (
                 <View layout={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 6 }}>
@@ -144,7 +187,7 @@ export function HomeThreadDock(props: {
                   ) : null}
                   <Text
                     fontSize={13}
-                    color={summarySegments.accentPrefix ? theme.warning : mutedColor}
+                    color={summarySegments.accentPrefix ? warningTextColor : mutedColor}
                     numberOfLines={1}
                     layout={{ flex: 1 }}
                   >
@@ -176,7 +219,7 @@ export function HomeThreadDock(props: {
                         fontSize={13}
                         lineHeight={18}
                         fontWeight="medium"
-                        color={theme.warning}
+                        color={warningTextColor}
                         numberOfLines={1}
                       >
                         {summarySegments.accentPrefix}
@@ -217,14 +260,14 @@ export function HomeThreadDock(props: {
                 }}
                 style={{
                   cornerRadius: isCompact ? 8 : 9,
-                  background: theme.screen,
-                  borderColor,
+                  background: expanded && isCatppuccin ? badgeBackground : theme.screen,
+                  borderColor: isCatppuccin ? badgeBorderColor : borderColor,
                 }}
               >
                 <Text
                   fontSize={isCompact ? 12 : 13}
                   fontWeight="medium"
-                  color={statusSummary.pendingCount > 0 ? theme.warning : titleColor}
+                  color={statusSummary.pendingCount > 0 ? warningTextColor : titleColor}
                   numberOfLines={1}
                   iosRenderer="core-text"
                 >
@@ -233,7 +276,7 @@ export function HomeThreadDock(props: {
                 <Icon
                   name={expanded ? "chevron.down" : "chevron.right"}
                   size={10}
-                  color={statusSummary.pendingCount > 0 ? theme.warning : mutedColor}
+                  color={statusSummary.pendingCount > 0 ? warningTextColor : mutedColor}
                 />
               </Pressable>
             ) : null}
@@ -267,7 +310,7 @@ export function HomeThreadDock(props: {
                         }}
                       >
                         {childStatus.state === "done" ? (
-                          <Icon name="checkmark.circle.fill" size={15} color={theme.online} />
+                          <Icon name="checkmark.circle.fill" size={15} color={doneCheckColor} />
                         ) : (
                           <View
                             layout={{
@@ -280,7 +323,7 @@ export function HomeThreadDock(props: {
                           >
                             <View
                               layout={{ width: 7, height: 7 }}
-                              style={{ cornerRadius: 3.5, background: theme.warning }}
+                              style={{ cornerRadius: 3.5, background: warningTextColor }}
                             />
                           </View>
                         )}
