@@ -3029,19 +3029,28 @@ function renderFeedEntry(
               : []),
           ]
         : [];
+      const hasFixedUserBubbleWidth =
+        bubbleBodyVisible && (hasReviewCommentContext || hasWideBlock || foldExpanded);
+      const userBubbleWidthStyle = {
+        maxWidth: props.duoColumns ? ("85%" as const) : props.userBubbleMaxWidth,
+        ...(hasFixedUserBubbleWidth
+          ? {
+              width: hasReviewCommentContext
+                ? props.reviewCommentBubbleWidth
+                : props.duoColumns
+                  ? ("85%" as const)
+                  : props.userBubbleMaxWidth,
+            }
+          : null),
+      };
       const userBubbleView = hasBubble ? (
         <View
           className="min-w-0 rounded-[20px]"
           style={{
             backgroundColor: voiceOnly ? undefined : userBubbleColor,
-            maxWidth: props.duoColumns ? "85%" : props.userBubbleMaxWidth,
-            ...(!bubbleBodyVisible
-              ? null
-              : hasReviewCommentContext
-                ? { width: props.reviewCommentBubbleWidth }
-                : hasWideBlock || foldExpanded
-                  ? { width: props.duoColumns ? "85%" : props.userBubbleMaxWidth }
-                  : null),
+            ...(userBubbleMenuActions.length > 0
+              ? { maxWidth: "100%", ...(hasFixedUserBubbleWidth ? { width: "100%" } : null) }
+              : userBubbleWidthStyle),
           }}
         >
           {presentation.attribution === "guest" ? <GuestBubbleTint /> : null}
@@ -3248,6 +3257,7 @@ function renderFeedEntry(
             userBubbleMenuActions.length > 0 ? (
               <Menu
                 shouldOpenOnLongPress
+                style={userBubbleWidthStyle}
                 actions={userBubbleMenuActions}
                 onPressAction={({ nativeEvent }) => {
                   if (nativeEvent.event === "reply") {
@@ -3266,7 +3276,11 @@ function renderFeedEntry(
                   }
                 }}
               >
-                <Pressable>{userBubbleView}</Pressable>
+                <Pressable
+                  style={hasFixedUserBubbleWidth ? { width: "100%" } : { maxWidth: "100%" }}
+                >
+                  {userBubbleView}
+                </Pressable>
               </Menu>
             ) : (
               userBubbleView

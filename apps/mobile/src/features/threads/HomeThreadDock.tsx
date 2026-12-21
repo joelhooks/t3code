@@ -4,6 +4,7 @@ import {
   formatHomeDockSummary,
   formatHomeTrayBadgeLabel,
   orderHomeThreadChildren,
+  resolveHomeDockIndicator,
   splitHomeDockSummaryAccent,
   summarizeHomeDockStatus,
   type HomeThreadVisualConfig,
@@ -18,47 +19,57 @@ import { useResolveClassNames } from "uniwind";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { useNowMinuteMs } from "../../lib/clock";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
-import { resolveHomeDisplayLabel, useHomeSummary } from "./homeThread";
+import { resolveHomeDisplayLabel } from "./homeThread";
+import { useHomeSummary } from "./useHomeSummary";
 
 const DEFAULT_HOME_PALETTE = {
   warning: "#f59e0b",
   warningHalo: "rgba(245, 158, 11, 0.22)",
+  attentionCardBorder: "rgba(245, 158, 11, 0.48)",
   live: "#10b981",
-  cardBorder: undefined as string | undefined,
+  unreadDot: "#346bf1",
+  unreadCardBorder: "rgba(52, 107, 241, 0.45)",
   activeCardBorder: "rgba(16, 185, 129, 0.55)",
   badgeBackground: undefined as string | undefined,
   badgeBorder: undefined as string | undefined,
   activeBadgeBorder: "rgba(16, 185, 129, 0.35)",
+  unreadBadgeBorder: "rgba(52, 107, 241, 0.35)",
   badgeIcon: undefined as string | undefined,
-  pillBorder: undefined as string | undefined,
+  pillExpandedBorder: undefined as string | undefined,
   pillExpandedBackground: undefined as string | undefined,
 };
 
 const CATPPUCCIN_DARK_HOME_PALETTE = {
   warning: "#fab387",
   warningHalo: "rgba(250, 179, 135, 0.22)",
+  attentionCardBorder: "rgba(250, 179, 135, 0.5)",
   live: "#a6e3a1",
-  cardBorder: "rgba(245, 194, 231, 0.38)",
+  unreadDot: "#f5c2e7",
+  unreadCardBorder: "rgba(245, 194, 231, 0.48)",
   activeCardBorder: "rgba(245, 194, 231, 0.68)",
   badgeBackground: "#2d1f30",
-  badgeBorder: "rgba(245, 194, 231, 0.34)",
+  badgeBorder: "rgba(245, 194, 231, 0.16)",
   activeBadgeBorder: "rgba(245, 194, 231, 0.56)",
+  unreadBadgeBorder: "rgba(245, 194, 231, 0.42)",
   badgeIcon: "#f5c2e7",
-  pillBorder: "rgba(245, 194, 231, 0.38)",
+  pillExpandedBorder: "rgba(245, 194, 231, 0.38)",
   pillExpandedBackground: "#2d1f30",
 };
 
 const CATPPUCCIN_LIGHT_HOME_PALETTE = {
   warning: "#fe640b",
   warningHalo: "rgba(254, 100, 11, 0.16)",
+  attentionCardBorder: "rgba(254, 100, 11, 0.45)",
   live: "#40a02b",
-  cardBorder: "rgba(234, 118, 203, 0.38)",
+  unreadDot: "#ea76cb",
+  unreadCardBorder: "rgba(234, 118, 203, 0.48)",
   activeCardBorder: "rgba(234, 118, 203, 0.68)",
   badgeBackground: "#f9e2f3",
-  badgeBorder: "rgba(234, 118, 203, 0.34)",
+  badgeBorder: "rgba(234, 118, 203, 0.22)",
   activeBadgeBorder: "rgba(234, 118, 203, 0.56)",
+  unreadBadgeBorder: "rgba(234, 118, 203, 0.42)",
   badgeIcon: "#ea76cb",
-  pillBorder: "rgba(234, 118, 203, 0.38)",
+  pillExpandedBorder: "rgba(234, 118, 203, 0.38)",
   pillExpandedBackground: "#f9e2f3",
 };
 
@@ -132,12 +143,33 @@ export function HomeThreadDock(props: {
   const compactSummaryHasAccent = summarySegments.accentPrefix !== null;
   const trayLabel = formatHomeTrayBadgeLabel(statusSummary, m);
   const displayLabel = resolveHomeDisplayLabel(parent, props.visualConfig);
-  const hasFreshServerSummary = serverSummary != null && !serverSummary.stale;
-  const showLiveDot =
-    statusSummary.parentNeedsAttention || statusSummary.tone === "working" || hasFreshServerSummary;
-  const liveDotColor = statusSummary.parentNeedsAttention ? palette.warning : palette.live;
-  const cardBorderColor = isSelected ? palette.activeCardBorder : palette.cardBorder;
-  const badgeBorderColor = isSelected ? palette.activeBadgeBorder : palette.badgeBorder;
+  const indicator = resolveHomeDockIndicator(statusSummary, { selected: isSelected });
+  const showStatusDot = indicator !== "idle";
+  const statusDotColor =
+    indicator === "attention"
+      ? palette.warning
+      : indicator === "unread"
+        ? palette.unreadDot
+        : mutedForegroundColor;
+  const statusDotOpacity = indicator === "working" ? 0.45 : 1;
+  const statusDotTestId =
+    indicator === "attention"
+      ? "home-dock-status-attention"
+      : indicator === "unread"
+        ? "home-dock-status-unread"
+        : "home-dock-status-working";
+  const cardBorderColor = isSelected
+    ? palette.activeCardBorder
+    : indicator === "attention"
+      ? palette.attentionCardBorder
+      : indicator === "unread"
+        ? palette.unreadCardBorder
+        : undefined;
+  const badgeBorderColor = isSelected
+    ? palette.activeBadgeBorder
+    : indicator === "unread"
+      ? palette.unreadBadgeBorder
+      : palette.badgeBorder;
   const badgeIconColor = palette.badgeIcon ?? foregroundColor;
   const isCompact = Boolean(props.compact) && !expanded;
 
@@ -200,18 +232,15 @@ export function HomeThreadDock(props: {
                 >
                   {displayLabel}
                 </Text>
-                {showLiveDot ? (
+                {showStatusDot ? (
                   <View
-                    testID={
-                      statusSummary.parentNeedsAttention
-                        ? "home-dock-status-attention"
-                        : "home-dock-status-working"
-                    }
+                    testID={statusDotTestId}
                     style={{
-                      width: 7,
-                      height: 7,
-                      borderRadius: 3.5,
-                      backgroundColor: liveDotColor,
+                      width: indicator === "working" ? 6 : 7,
+                      height: indicator === "working" ? 6 : 7,
+                      borderRadius: indicator === "working" ? 3 : 3.5,
+                      backgroundColor: statusDotColor,
+                      opacity: statusDotOpacity,
                     }}
                   />
                 ) : null}
@@ -242,18 +271,15 @@ export function HomeThreadDock(props: {
                   >
                     {displayLabel}
                   </Text>
-                  {showLiveDot ? (
+                  {showStatusDot ? (
                     <View
-                      testID={
-                        statusSummary.parentNeedsAttention
-                          ? "home-dock-status-attention"
-                          : "home-dock-status-working"
-                      }
+                      testID={statusDotTestId}
                       style={{
-                        width: 8,
-                        height: 8,
-                        borderRadius: 4,
-                        backgroundColor: liveDotColor,
+                        width: indicator === "working" ? 6 : 8,
+                        height: indicator === "working" ? 6 : 8,
+                        borderRadius: indicator === "working" ? 3 : 4,
+                        backgroundColor: statusDotColor,
+                        opacity: statusDotOpacity,
                       }}
                     />
                   ) : null}
@@ -292,7 +318,9 @@ export function HomeThreadDock(props: {
                   : "flex-row items-center gap-1 rounded-[9px] border border-border-subtle bg-surface px-2.5 py-1.5"
               }
               style={{
-                ...(palette.pillBorder ? { borderColor: palette.pillBorder } : {}),
+                ...(expanded && palette.pillExpandedBorder
+                  ? { borderColor: palette.pillExpandedBorder }
+                  : {}),
                 ...(expanded && palette.pillExpandedBackground
                   ? { backgroundColor: palette.pillExpandedBackground }
                   : {}),

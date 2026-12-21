@@ -3,7 +3,9 @@ import {
   createHomeSummaryEnvironmentCommand,
   homeThreadIds,
   matchesAnchoredThread,
+  parseCachedHomeSummary,
   resolveEffectiveHomeThreadId,
+  serializeCachedHomeSummary,
   type HomeThreadVisualConfig,
 } from "@t3tools/client-runtime/cartridges";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
@@ -18,15 +20,42 @@ import {
 import { connectionAtomRuntime } from "../connection/runtime";
 import { readLocalStorageValue, useLocalStorage } from "../hooks/useLocalStorage";
 import type { MessageResolver } from "../i18n/messages";
+import { useEnvironmentConnected } from "../state/environments";
 import { useAtomCommand } from "../state/use-atom-command";
 import { ratcodeConfig } from "./ratcodeConfig";
 
 // The local-storage helper removes bare null values. A nested null disables a build default.
 const preference = Schema.Struct({ homeThreadId: Schema.optional(Schema.NullOr(Schema.String)) });
 const key = "t3code:sidebar:home-thread";
+const summaryCachePrefix = "t3code:home-summary:";
 const HOME_SUMMARY_REFRESH_MS = 60_000;
 
 const homeSummaryCommand = createHomeSummaryEnvironmentCommand(connectionAtomRuntime);
+
+function readStoredHomeSummary(environmentId: EnvironmentId): HomeSummaryResponse | null {
+  try {
+    return parseCachedHomeSummary(
+      window.localStorage.getItem(`${summaryCachePrefix}${environmentId}`),
+      Date.now(),
+    );
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredHomeSummary(environmentId: EnvironmentId, summary: HomeSummaryResponse): void {
+  try {
+    const cacheKey = `${summaryCachePrefix}${environmentId}`;
+    const payload = serializeCachedHomeSummary(summary, Date.now());
+    if (payload === null) {
+      window.localStorage.removeItem(cacheKey);
+    } else {
+      window.localStorage.setItem(cacheKey, payload);
+    }
+  } catch {
+    // Ignore storage quota / private-browsing failures.
+  }
+}
 
 export function readHomeThreadId() {
   const value = readLocalStorageValue(key, {}, preference);
@@ -64,12 +93,13 @@ export function useHomeSummary(environmentId: EnvironmentId | null): HomeSummary
     reportFailure: false,
     reportDefect: false,
   });
+  const isConnected = useEnvironmentConnected(environmentId);
   const [state, setState] = useState<{
     readonly environmentId: EnvironmentId | null;
     readonly summary: HomeSummaryResponse | null;
   }>({ environmentId: null, summary: null });
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- polls the server home-summary endpoint on mount, window focus, and a 60s interval for the configured Home environment
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- polls the server home-summary endpoint on mount, reconnect, window focus, and a 60s interval for the configured Home environment
   useEffect(() => {
     if (environmentId === null) return;
     let cancelled = false;
@@ -79,14 +109,17 @@ export function useHomeSummary(environmentId: EnvironmentId | null): HomeSummary
       void fetchHomeSummary({ environmentId, input: undefined }, { signal: controller.signal })
         .then((result) => {
           if (cancelled || result._tag !== "Success") return;
+          writeStoredHomeSummary(environmentId, result.value);
           setState({ environmentId, summary: result.value });
         })
         .catch(() => {
-          // Silently fall back to live client status on older servers or transient errors.
+          // Silently fall back to cached or live client status on older servers or transient errors.
         });
     };
 
-    refresh();
+    if (isConnected) {
+      refresh();
+    }
     const onFocus = () => refresh();
     window.addEventListener("focus", onFocus);
     const timer = window.setInterval(refresh, HOME_SUMMARY_REFRESH_MS);
@@ -96,9 +129,11 @@ export function useHomeSummary(environmentId: EnvironmentId | null): HomeSummary
       window.removeEventListener("focus", onFocus);
       window.clearInterval(timer);
     };
-  }, [environmentId, fetchHomeSummary]);
+  }, [environmentId, fetchHomeSummary, isConnected]);
 
-  return environmentId !== null && state.environmentId === environmentId ? state.summary : null;
+  if (environmentId === null) return null;
+  if (state.environmentId === environmentId) return state.summary;
+  return readStoredHomeSummary(environmentId);
 }
 
 export function homeThreadMenu(

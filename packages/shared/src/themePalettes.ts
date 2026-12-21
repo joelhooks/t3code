@@ -996,10 +996,15 @@ svg.lucide {
   opacity: 0.88;
 }
 
-/* Home dock card: Pink Hero badge, hairline ring, Peach urgent, Green live/done */
+/* Home dock card: calm at rest, Pink Hero badge, status border/dot only when active, unread, or attention */
 [data-home-thread] {
-  border-color: var(--ctp-pink-ring) !important;
   background-color: var(--app-theme-surface) !important;
+}
+[data-home-thread][data-home-indicator="unread"] {
+  border-color: var(--ctp-pink-ring) !important;
+}
+[data-home-thread][data-home-indicator="attention"] {
+  border-color: var(--ctp-peach) !important;
 }
 [data-home-thread][data-home-active="true"] {
   border-color: var(--ctp-pink-ring-active) !important;
@@ -1007,21 +1012,25 @@ svg.lucide {
 }
 [data-home-thread] [data-home-badge] {
   background-color: var(--ctp-pink-badge) !important;
-  border-color: var(--ctp-pink-ring) !important;
+  border-color: var(--ctp-surface-border) !important;
   color: var(--ctp-pink) !important;
 }
-[data-home-thread] [data-home-tray-toggle] {
+[data-home-thread][data-home-active="true"] [data-home-badge],
+[data-home-thread][data-home-indicator="unread"] [data-home-badge] {
   border-color: var(--ctp-pink-ring) !important;
 }
 [data-home-thread] [data-home-tray-toggle][aria-expanded="true"] {
+  border-color: var(--ctp-pink-ring) !important;
   background-color: var(--ctp-pink-badge) !important;
 }
-[data-home-thread] [data-home-status-dot="working"],
+[data-home-thread] [data-home-status-dot="unread"] {
+  background-color: var(--ctp-pink) !important;
+}
+[data-home-thread] [data-home-status-dot="attention"] {
+  background-color: var(--ctp-peach) !important;
+}
 [data-home-thread] [data-home-child-done] {
   color: var(--ctp-green) !important;
-}
-[data-home-thread] [data-home-status-dot="working"] {
-  background-color: var(--ctp-green) !important;
 }
 [data-home-thread] [data-home-summary-accent] {
   color: var(--ctp-peach) !important;

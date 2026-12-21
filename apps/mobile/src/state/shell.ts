@@ -13,6 +13,8 @@ import { Atom } from "effect/reactivity";
 
 import { environmentCatalog } from "../connection/catalog";
 import { connectionAtomRuntime } from "../connection/runtime";
+import { homeSummaryCacheReadAtom } from "./home-summary-cache";
+import { serverEnvironment } from "./server";
 
 export const shellEnvironment = createShellEnvironmentAtoms(connectionAtomRuntime);
 export const environmentShell = createEnvironmentShellAtoms(connectionAtomRuntime);
@@ -32,8 +34,8 @@ const shellCacheReadAtom = Atom.family((environmentId: EnvironmentId) =>
 );
 
 /**
- * True once every enabled environment has read its cached shell. A list that paints before
- * then gets the cached rows of one environment at a time.
+ * True once every enabled environment has read its cached shell and cached server config.
+ * Waiting for both keeps thread groups and hidden tags applied on the first painted frame.
  */
 export const shellCachesReadAtom = Atom.make((get) => {
   const catalog = get(environmentCatalog.catalogValueAtom);
@@ -42,6 +44,8 @@ export const shellCachesReadAtom = Atom.make((get) => {
   let allRead = true;
   for (const environmentId of enabledEnvironmentIds(catalog)) {
     if (!get(shellCacheReadAtom(environmentId))) allRead = false;
+    if (!get(serverEnvironment.configCacheReadAtom(environmentId))) allRead = false;
+    if (!get(homeSummaryCacheReadAtom(environmentId))) allRead = false;
   }
   return allRead;
 }).pipe(Atom.withLabel("mobile-shell-caches-read"));

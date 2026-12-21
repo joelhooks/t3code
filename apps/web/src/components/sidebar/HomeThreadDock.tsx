@@ -6,6 +6,7 @@ import {
   formatHomeTrayBadgeLabel,
   homeThreadChildren,
   orderHomeThreadChildren,
+  resolveHomeDockIndicator,
   splitHomeDockSummaryAccent,
   summarizeHomeDockStatus,
   type HomeThreadVisualConfig,
@@ -20,6 +21,8 @@ import { contextMenuSourceOf } from "~/contextMenuSource";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { resolveHomeDisplayLabel, useHomeSummary } from "../../lib/homeThread";
 import { cn } from "../../lib/utils";
+import { useUiStateStore } from "../../uiStateStore";
+import { resolveThreadLastVisitedAt } from "../Sidebar.logic";
 
 function HomeThreadIcon(props: {
   readonly config: HomeThreadVisualConfig;
@@ -67,14 +70,23 @@ function HomeThreadDockEntry(props: {
   const parentRef = scopeThreadRef(props.parent.environmentId, props.parent.id);
   const parentKey = scopedThreadKey(parentRef);
   const isActive = props.activeThreadKey === parentKey;
+  const localLastVisitedAt = useUiStateStore((state) => state.threadLastVisitedAtById[parentKey]);
+  const resolvedLastVisitedAt = resolveThreadLastVisitedAt(
+    props.parent.lastVisitedAt,
+    localLastVisitedAt,
+  );
+  const parentWithVisit: EnvironmentThreadShell =
+    resolvedLastVisitedAt === undefined
+      ? props.parent
+      : { ...props.parent, lastVisitedAt: resolvedLastVisitedAt };
 
   const children = orderHomeThreadChildren(homeThreadChildren(props.parent, props.allThreads));
-  const statusSummary = summarizeHomeDockStatus(props.parent, children);
+  const statusSummary = summarizeHomeDockStatus(parentWithVisit, children);
   const serverSummary = useHomeSummary(props.parent.environmentId);
   const summaryLine = formatHomeDockSummary(
     {
       serverSummary,
-      parent: props.parent,
+      parent: parentWithVisit,
       children,
     },
     m,
@@ -83,9 +95,14 @@ function HomeThreadDockEntry(props: {
   const compactSummary = formatHomeDockCompactSummary(summaryLine);
   const trayLabel = formatHomeTrayBadgeLabel(statusSummary, m);
   const displayLabel = resolveHomeDisplayLabel(props.parent, props.visualConfig);
-  const hasFreshServerSummary = serverSummary != null && !serverSummary.stale;
-  const showLiveDot =
-    statusSummary.parentNeedsAttention || statusSummary.tone === "working" || hasFreshServerSummary;
+  const indicator = resolveHomeDockIndicator(statusSummary, { selected: isActive });
+  const showStatusDot = indicator !== "idle";
+  const statusDotLabel =
+    indicator === "attention"
+      ? gt`Needs attention`
+      : indicator === "unread"
+        ? gt`Done`
+        : gt`Working`;
   const isCompact = Boolean(props.compact) && !expanded;
 
   const handleContextMenu = (event: ReactMouseEvent) => {
@@ -102,6 +119,7 @@ function HomeThreadDockEntry(props: {
     <div
       data-home-thread=""
       data-home-status={statusSummary.tone}
+      data-home-indicator={indicator}
       data-home-active={isActive ? "true" : "false"}
       data-home-compact={isCompact ? "true" : "false"}
       data-thread-item={parentKey}
@@ -110,7 +128,11 @@ function HomeThreadDockEntry(props: {
         isCompact ? "rounded-lg px-2.5 py-1.5" : "rounded-xl px-3 py-3",
         isActive
           ? "border-success/55 bg-sidebar-row-active text-foreground ring-1 ring-success/20"
-          : "border-sidebar-border/80 bg-sidebar-control-surface/65 text-foreground hover:bg-sidebar-row-hover",
+          : indicator === "attention"
+            ? "border-warning/50 bg-sidebar-control-surface/65 text-foreground hover:bg-sidebar-row-hover"
+            : indicator === "unread"
+              ? "border-primary/45 bg-sidebar-control-surface/65 text-foreground hover:bg-sidebar-row-hover"
+              : "border-sidebar-border/80 bg-sidebar-control-surface/65 text-foreground hover:bg-sidebar-row-hover",
       )}
       onContextMenu={handleContextMenu}
     >
@@ -141,17 +163,17 @@ function HomeThreadDockEntry(props: {
               <span className="shrink-0 text-xs font-semibold leading-tight text-foreground">
                 {displayLabel}
               </span>
-              {showLiveDot ? (
+              {showStatusDot ? (
                 <span
-                  data-home-status-dot={
-                    statusSummary.parentNeedsAttention ? "attention" : "working"
-                  }
-                  aria-label={
-                    statusSummary.parentNeedsAttention ? gt`Needs attention` : gt`Working`
-                  }
+                  data-home-status-dot={indicator}
+                  aria-label={statusDotLabel}
                   className={cn(
-                    "size-1.5 shrink-0 rounded-full",
-                    statusSummary.parentNeedsAttention ? "bg-warning" : "bg-success",
+                    "shrink-0 rounded-full",
+                    indicator === "working"
+                      ? "size-1.5 bg-muted-foreground/45"
+                      : indicator === "attention"
+                        ? "size-1.5 bg-warning"
+                        : "size-1.5 bg-primary",
                   )}
                 />
               ) : null}
@@ -176,17 +198,17 @@ function HomeThreadDockEntry(props: {
                 <span className="truncate text-sm font-semibold leading-tight text-foreground">
                   {displayLabel}
                 </span>
-                {showLiveDot ? (
+                {showStatusDot ? (
                   <span
-                    data-home-status-dot={
-                      statusSummary.parentNeedsAttention ? "attention" : "working"
-                    }
-                    aria-label={
-                      statusSummary.parentNeedsAttention ? gt`Needs attention` : gt`Working`
-                    }
+                    data-home-status-dot={indicator}
+                    aria-label={statusDotLabel}
                     className={cn(
-                      "size-2 shrink-0 rounded-full",
-                      statusSummary.parentNeedsAttention ? "bg-warning" : "bg-success",
+                      "shrink-0 rounded-full",
+                      indicator === "working"
+                        ? "size-1.5 bg-muted-foreground/45"
+                        : indicator === "attention"
+                          ? "size-2 bg-warning"
+                          : "size-2 bg-primary",
                     )}
                   />
                 ) : null}

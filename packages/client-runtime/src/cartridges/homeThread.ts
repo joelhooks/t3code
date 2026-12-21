@@ -1,4 +1,5 @@
-import { ThreadId, type EnvironmentId, type HomeSummaryResponse } from "@t3tools/contracts";
+import { HomeSummaryResponse, ThreadId, type EnvironmentId } from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
 import type { HttpClient } from "effect/http";
 import { Atom } from "effect/reactivity";
 import { mSource, msg, part, plural, type M } from "gt-i18n";
@@ -9,9 +10,52 @@ import { arrayElementsEqual } from "../state/entities.ts";
 import { executeConnectedEnvironmentHttpRequest } from "../state/environmentHttpAuth.ts";
 import type { EnvironmentThreadShell } from "../state/models.ts";
 import { createEnvironmentCommand } from "../state/runtime.ts";
-import { resolveThreadListStatus, resolveThreadRequest } from "../state/threadStatus.ts";
+import {
+  hasUnseenCompletion,
+  resolveThreadListStatus,
+  resolveThreadRequest,
+} from "../state/threadStatus.ts";
 
 const HOME_SUMMARY_REQUEST_TIMEOUT_MS = 6_000;
+const HOME_SUMMARY_CACHE_MAX_AGE_MS = 30 * 60_000;
+
+const CachedHomeSummarySchema = Schema.Struct({
+  cachedAt: Schema.Number,
+  summary: HomeSummaryResponse,
+});
+const decodeCachedHomeSummary = Schema.decodeUnknownSync(
+  Schema.fromJsonString(CachedHomeSummarySchema),
+);
+const encodeCachedHomeSummary = Schema.encodeSync(Schema.fromJsonString(CachedHomeSummarySchema));
+
+export function parseCachedHomeSummary(
+  raw: string | null | undefined,
+  nowMs: number,
+): HomeSummaryResponse | null {
+  if (!raw) return null;
+  try {
+    const parsed = decodeCachedHomeSummary(raw);
+    if (
+      !Number.isFinite(parsed.cachedAt) ||
+      nowMs - parsed.cachedAt > HOME_SUMMARY_CACHE_MAX_AGE_MS
+    ) {
+      return null;
+    }
+    return parsed.summary.stale ? null : parsed.summary;
+  } catch {
+    return null;
+  }
+}
+
+export function serializeCachedHomeSummary(
+  summary: HomeSummaryResponse,
+  nowMs: number,
+): string | null {
+  if (summary.stale || summary.summary === null || summary.summary.trim().length === 0) {
+    return null;
+  }
+  return encodeCachedHomeSummary({ cachedAt: nowMs, summary });
+}
 
 export interface HomeThreadVisualConfig {
   readonly threadId: string | null;
@@ -209,10 +253,12 @@ export interface HomeThreadRow {
 }
 
 export type HomeDockStatusTone = "attention" | "working" | "idle";
+export type HomeDockIndicator = "attention" | "unread" | "working" | "idle";
 
 export interface HomeDockStatusSummary {
   readonly tone: HomeDockStatusTone;
   readonly parentNeedsAttention: boolean;
+  readonly parentUnread: boolean;
   readonly parentWorking: boolean;
   readonly pendingApprovalCount: number;
   readonly pendingInputCount: number;
@@ -256,7 +302,13 @@ export function summarizeHomeDockStatus(
 ): HomeDockStatusSummary {
   const parentRequest = resolveThreadRequest(parent);
   const parentNeedsAttention = parentRequest !== null;
-  const parentWorking = !parentNeedsAttention && isStatusWorking(resolveThreadListStatus(parent));
+  const parentStatus = resolveThreadListStatus(parent);
+  const parentWorking = !parentNeedsAttention && isStatusWorking(parentStatus);
+  const parentUnread =
+    !parentNeedsAttention &&
+    parentStatus === "ready" &&
+    parent.source?.latestRunBackgroundWake !== true &&
+    hasUnseenCompletion(parent);
 
   let pendingApprovalCount = 0;
   let pendingInputCount = 0;
@@ -284,6 +336,7 @@ export function summarizeHomeDockStatus(
   return {
     tone,
     parentNeedsAttention,
+    parentUnread,
     parentWorking,
     pendingApprovalCount,
     pendingInputCount,
@@ -291,6 +344,16 @@ export function summarizeHomeDockStatus(
     runningCount,
     totalCount: children.length,
   };
+}
+
+export function resolveHomeDockIndicator(
+  summary: HomeDockStatusSummary,
+  options?: { readonly selected?: boolean | undefined },
+): HomeDockIndicator {
+  if (summary.parentNeedsAttention || summary.pendingCount > 0) return "attention";
+  if (!options?.selected && summary.parentUnread) return "unread";
+  if (summary.parentWorking || summary.runningCount > 0) return "working";
+  return "idle";
 }
 
 export interface FormatHomeDockSummaryInput {

@@ -1073,6 +1073,11 @@ export function createServerEnvironmentAtoms<R, E>(
       );
     }).pipe(Atom.withLabel(`environment-data:server:config-projection:${environmentId}`)),
   );
+  const configCacheReadAtom = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make(
+      (get) => !AsyncResult.isInitial(get(configProjectionStreamFamily(environmentId))),
+    ).pipe(Atom.withLabel(`environment-data:server:config-cache-read:${environmentId}`)),
+  );
   const configProjection = (target: {
     readonly environmentId: EnvironmentId;
     readonly input: EnvironmentRpcInput<typeof WS_METHODS.subscribeServerConfig>;
@@ -1518,6 +1523,7 @@ export function createServerEnvironmentAtoms<R, E>(
       idleTtlMs: 0,
     }),
     updateStateAtom,
+    configCacheReadAtom,
     settingsValueAtom,
     hiddenThreadTagsAtom,
     threadGroupsEnabledAtom,

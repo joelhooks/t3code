@@ -6,22 +6,38 @@ import {
   homeParentAtom,
   homeThreadIds,
   matchesAnchoredThread,
+  parseCachedHomeSummary,
   resolveEffectiveHomeThreadId,
+  serializeCachedHomeSummary,
   type HomeThreadVisualConfig,
 } from "@t3tools/client-runtime/cartridges";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { Atom } from "effect/reactivity";
 import { useEffect, useMemo, useState } from "react";
 
 import { resolveCloudPublicConfig } from "../../cloud/publicConfig.ts";
 import { connectionAtomRuntime } from "../../connection/runtime.ts";
 import { onAppStateChange } from "../../platform/deviceSignals.ts";
+import { environmentPresentations } from "../../state/environments.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { environmentThreadShells } from "../../state/threads.ts";
 
 const HOME_SUMMARY_REFRESH_MS = 60_000;
+const NO_CONNECTION_PHASE_ATOM = Atom.make<string | undefined>(undefined);
+const memoryHomeSummaryCache = new Map<EnvironmentId, string>();
 
 const homeSummaryCommand = createHomeSummaryEnvironmentCommand(connectionAtomRuntime);
+
+function readCachedHomeSummary(environmentId: EnvironmentId): HomeSummaryResponse | null {
+  const raw = memoryHomeSummaryCache.get(environmentId);
+  if (raw === undefined) return null;
+  const parsed = parseCachedHomeSummary(raw, Date.now());
+  if (parsed === null) {
+    memoryHomeSummaryCache.delete(environmentId);
+  }
+  return parsed;
+}
 
 export function mobileHomeThreadId(preference: string | null | undefined) {
   return resolveEffectiveHomeThreadId(preference, resolveCloudPublicConfig().homeThread.threadId);
@@ -63,6 +79,11 @@ export function useHomeThread(preference: string | null | undefined) {
 }
 
 export function useHomeSummary(environmentId: EnvironmentId | null): HomeSummaryResponse | null {
+  const connectionPhase = useAtomValue(
+    environmentId === null
+      ? NO_CONNECTION_PHASE_ATOM
+      : environmentPresentations.connectionPhaseAtom(environmentId),
+  );
   const [state, setState] = useState<{
     readonly environmentId: EnvironmentId | null;
     readonly summary: HomeSummaryResponse | null;
@@ -82,14 +103,22 @@ export function useHomeSummary(environmentId: EnvironmentId | null): HomeSummary
       )
         .then((result) => {
           if (cancelled || result._tag !== "Success") return;
+          const payload = serializeCachedHomeSummary(result.value, Date.now());
+          if (payload === null) {
+            memoryHomeSummaryCache.delete(environmentId);
+          } else {
+            memoryHomeSummaryCache.set(environmentId, payload);
+          }
           setState({ environmentId, summary: result.value });
         })
         .catch(() => {
-          // Silently fall back to live client status on older servers or transient errors.
+          // Silently fall back to cached or live client status on older servers or transient errors.
         });
     };
 
-    refresh();
+    if (connectionPhase === "connected" || connectionPhase === undefined) {
+      refresh();
+    }
     const stopAppState = onAppStateChange((nextState) => {
       if (nextState === "active") refresh();
     });
@@ -100,7 +129,9 @@ export function useHomeSummary(environmentId: EnvironmentId | null): HomeSummary
       stopAppState();
       clearInterval(timer);
     };
-  }, [environmentId]);
+  }, [connectionPhase, environmentId]);
 
-  return environmentId !== null && state.environmentId === environmentId ? state.summary : null;
+  if (environmentId === null) return null;
+  if (state.environmentId === environmentId) return state.summary;
+  return readCachedHomeSummary(environmentId);
 }

@@ -4,6 +4,7 @@ import {
   formatHomeDockSummary,
   formatHomeTrayBadgeLabel,
   orderHomeThreadChildren,
+  resolveHomeDockIndicator,
   splitHomeDockSummaryAccent,
   summarizeHomeDockStatus,
   type HomeThreadVisualConfig,
@@ -21,12 +22,20 @@ import { useTheme } from "../../ui/theme.ts";
 import { resolveHomeDisplayLabel, useHomeSummary } from "./homeThread.ts";
 
 const AMBER_HALO = "rgba(245, 158, 11, 0.22)";
+const ATTENTION_CARD_BORDER = "rgba(245, 158, 11, 0.48)";
+const UNREAD_DOT = "#346bf1";
+const UNREAD_CARD_BORDER = "rgba(52, 107, 241, 0.45)";
+const UNREAD_BADGE_BORDER = "rgba(52, 107, 241, 0.35)";
 const EMERALD_CARD_BORDER = "rgba(16, 185, 129, 0.55)";
 const EMERALD_BADGE_BORDER = "rgba(16, 185, 129, 0.35)";
-const CATPPUCCIN_DARK_CARD_BORDER = "rgba(245, 194, 231, 0.38)";
+const CATPPUCCIN_DARK_BADGE_BORDER = "rgba(245, 194, 231, 0.16)";
+const CATPPUCCIN_DARK_UNREAD_BORDER = "rgba(245, 194, 231, 0.48)";
 const CATPPUCCIN_DARK_ACTIVE_BORDER = "rgba(245, 194, 231, 0.68)";
-const CATPPUCCIN_LIGHT_CARD_BORDER = "rgba(234, 118, 203, 0.38)";
+const CATPPUCCIN_DARK_ATTENTION_BORDER = "rgba(250, 179, 135, 0.5)";
+const CATPPUCCIN_LIGHT_BADGE_BORDER = "rgba(234, 118, 203, 0.22)";
+const CATPPUCCIN_LIGHT_UNREAD_BORDER = "rgba(234, 118, 203, 0.48)";
 const CATPPUCCIN_LIGHT_ACTIVE_BORDER = "rgba(234, 118, 203, 0.68)";
+const CATPPUCCIN_LIGHT_ATTENTION_BORDER = "rgba(254, 100, 11, 0.45)";
 
 export function HomeThreadDock(props: {
   readonly parent: EnvironmentThreadShell | null;
@@ -71,41 +80,55 @@ export function HomeThreadDock(props: {
   const titleColor = props.sidebarPane ? theme.drawerForeground : theme.foreground;
   const mutedColor = props.sidebarPane ? theme.drawerForegroundMuted : theme.muted;
   const borderColor = props.sidebarPane ? theme.drawerBorder : theme.borderSubtle;
-  const hasFreshServerSummary = serverSummary != null && !serverSummary.stale;
-  const showLiveDot =
-    statusSummary.parentNeedsAttention || statusSummary.tone === "working" || hasFreshServerSummary;
-  const liveDotColor = statusSummary.parentNeedsAttention
+  const indicator = resolveHomeDockIndicator(statusSummary, { selected: isSelected });
+  const showStatusDot = indicator !== "idle";
+  const warningTextColor = isCatppuccin ? (isDark ? "#fab387" : "#fe640b") : theme.warning;
+  const unreadDotColor = isCatppuccin ? (isDark ? "#f5c2e7" : "#ea76cb") : UNREAD_DOT;
+  const statusDotColor =
+    indicator === "attention"
+      ? warningTextColor
+      : indicator === "unread"
+        ? unreadDotColor
+        : mutedColor;
+  const statusDotOpacity = indicator === "working" ? 0.45 : 1;
+  const cardBorderColor = isSelected
     ? isCatppuccin
-      ? isDark
-        ? "#fab387"
-        : "#fe640b"
-      : theme.warning
-    : isCatppuccin
-      ? isDark
-        ? "#a6e3a1"
-        : "#40a02b"
-      : theme.online;
-  const cardBorderColor = isCatppuccin
-    ? isSelected
       ? isDark
         ? CATPPUCCIN_DARK_ACTIVE_BORDER
         : CATPPUCCIN_LIGHT_ACTIVE_BORDER
-      : isDark
-        ? CATPPUCCIN_DARK_CARD_BORDER
-        : CATPPUCCIN_LIGHT_CARD_BORDER
-    : isSelected
-      ? EMERALD_CARD_BORDER
-      : borderColor;
+      : EMERALD_CARD_BORDER
+    : indicator === "attention"
+      ? isCatppuccin
+        ? isDark
+          ? CATPPUCCIN_DARK_ATTENTION_BORDER
+          : CATPPUCCIN_LIGHT_ATTENTION_BORDER
+        : ATTENTION_CARD_BORDER
+      : indicator === "unread"
+        ? isCatppuccin
+          ? isDark
+            ? CATPPUCCIN_DARK_UNREAD_BORDER
+            : CATPPUCCIN_LIGHT_UNREAD_BORDER
+          : UNREAD_CARD_BORDER
+        : borderColor;
   const badgeBackground = isCatppuccin ? (isDark ? "#2d1f30" : "#f9e2f3") : theme.screen;
   const badgeIconColor = isCatppuccin ? (isDark ? "#f5c2e7" : "#ea76cb") : titleColor;
-  const badgeBorderColor = isCatppuccin
-    ? isDark
-      ? CATPPUCCIN_DARK_CARD_BORDER
-      : CATPPUCCIN_LIGHT_CARD_BORDER
-    : isSelected
-      ? EMERALD_BADGE_BORDER
-      : borderColor;
-  const warningTextColor = isCatppuccin ? (isDark ? "#fab387" : "#fe640b") : theme.warning;
+  const badgeBorderColor = isSelected
+    ? isCatppuccin
+      ? isDark
+        ? CATPPUCCIN_DARK_ACTIVE_BORDER
+        : CATPPUCCIN_LIGHT_ACTIVE_BORDER
+      : EMERALD_BADGE_BORDER
+    : indicator === "unread"
+      ? isCatppuccin
+        ? isDark
+          ? CATPPUCCIN_DARK_UNREAD_BORDER
+          : CATPPUCCIN_LIGHT_UNREAD_BORDER
+        : UNREAD_BADGE_BORDER
+      : isCatppuccin
+        ? isDark
+          ? CATPPUCCIN_DARK_BADGE_BORDER
+          : CATPPUCCIN_LIGHT_BADGE_BORDER
+        : borderColor;
   const doneCheckColor = isCatppuccin ? (isDark ? "#a6e3a1" : "#40a02b") : theme.online;
   const isCompact = Boolean(props.compact) && !expanded;
   const nowMs = props.nowMs;
@@ -179,10 +202,17 @@ export function HomeThreadDock(props: {
                   >
                     {displayLabel}
                   </Text>
-                  {showLiveDot ? (
+                  {showStatusDot ? (
                     <View
-                      layout={{ width: 7, height: 7 }}
-                      style={{ cornerRadius: 3.5, background: liveDotColor }}
+                      layout={{
+                        width: indicator === "working" ? 6 : 7,
+                        height: indicator === "working" ? 6 : 7,
+                      }}
+                      style={{
+                        cornerRadius: indicator === "working" ? 3 : 3.5,
+                        background: statusDotColor,
+                        opacity: statusDotOpacity,
+                      }}
                     />
                   ) : null}
                   <Text
@@ -206,10 +236,17 @@ export function HomeThreadDock(props: {
                     >
                       {displayLabel}
                     </Text>
-                    {showLiveDot ? (
+                    {showStatusDot ? (
                       <View
-                        layout={{ width: 8, height: 8 }}
-                        style={{ cornerRadius: 4, background: liveDotColor }}
+                        layout={{
+                          width: indicator === "working" ? 6 : 8,
+                          height: indicator === "working" ? 6 : 8,
+                        }}
+                        style={{
+                          cornerRadius: indicator === "working" ? 3 : 4,
+                          background: statusDotColor,
+                          opacity: statusDotOpacity,
+                        }}
                       />
                     ) : null}
                   </View>
@@ -261,7 +298,12 @@ export function HomeThreadDock(props: {
                 style={{
                   cornerRadius: isCompact ? 8 : 9,
                   background: expanded && isCatppuccin ? badgeBackground : theme.screen,
-                  borderColor: isCatppuccin ? badgeBorderColor : borderColor,
+                  borderColor:
+                    expanded && isCatppuccin
+                      ? isDark
+                        ? CATPPUCCIN_DARK_UNREAD_BORDER
+                        : CATPPUCCIN_LIGHT_UNREAD_BORDER
+                      : borderColor,
                 }}
               >
                 <Text

@@ -48,9 +48,8 @@ export function CompactBrandTitle(
       role="heading"
       className="flex-row items-center gap-1.5"
       style={[
-        { marginLeft: titleOffset },
+        { flexShrink: 0, marginLeft: titleOffset },
         Platform.OS === "android" && { gap: 5.25 * scale },
-        props.fit && { flexShrink: 0 },
       ]}
     >
       <T3Wordmark colorClassName="accent-icon" height={Math.round(15 * scale)} />
@@ -58,6 +57,7 @@ export function CompactBrandTitle(
       <Text
         allowFontScaling={props.allowFontScaling}
         maxFontSizeMultiplier={BRAND_MAX_FONT_SCALE}
+        numberOfLines={1}
         className="font-t3-medium text-foreground-muted"
         style={{ fontSize: 21 * scale, letterSpacing: -0.5 * scale }}
       >
@@ -85,14 +85,10 @@ export function CompactBrandTitle(
     </View>
   );
 
-  return props.fit ? (
+  return props.fit && stageLabel !== null ? (
     <View
       className="min-w-0 flex-1 flex-row items-center"
-      onLayout={
-        stageLabel !== null
-          ? (event) => setAvailableWidth(event.nativeEvent.layout.width)
-          : undefined
-      }
+      onLayout={(event) => setAvailableWidth(event.nativeEvent.layout.width)}
     >
       {title}
     </View>

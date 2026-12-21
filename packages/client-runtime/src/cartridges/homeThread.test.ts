@@ -16,7 +16,10 @@ import {
   nextHomeDockCompactState,
   normalizeHomeThreadVisualConfig,
   orderHomeThreadChildren,
+  parseCachedHomeSummary,
   resolveEffectiveHomeThreadId,
+  resolveHomeDockIndicator,
+  serializeCachedHomeSummary,
   splitHomeDockSummaryAccent,
   summarizeHomeDockStatus,
 } from "./homeThread.ts";
@@ -350,5 +353,80 @@ describe("formatHomeDockSummary", () => {
     expect(nextHomeDockCompactState(false, 32)).toBe(true);
     expect(nextHomeDockCompactState(true, 16)).toBe(true);
     expect(nextHomeDockCompactState(true, 4)).toBe(false);
+  });
+
+  it("distinguishes idle, working, unread, and attention Home dock indicators without false positives", () => {
+    const readParent = makeShell("home", {
+      lastVisitedAt: "2026-04-10T02:00:00.000Z",
+      latestRun: {
+        runId: "run-1" as never,
+        assistantMessageId: null,
+        status: "completed",
+        requestedAt: "2026-04-10T01:58:00.000Z",
+        startedAt: "2026-04-10T01:58:00.000Z",
+        completedAt: "2026-04-10T01:59:00.000Z",
+      },
+    });
+    expect(resolveHomeDockIndicator(summarizeHomeDockStatus(readParent, []))).toBe("idle");
+
+    const unreadParent = makeShell("home", {
+      lastVisitedAt: "2026-04-10T02:00:00.000Z",
+      latestRun: {
+        runId: "run-2" as never,
+        assistantMessageId: null,
+        status: "completed",
+        requestedAt: "2026-04-10T02:04:00.000Z",
+        startedAt: "2026-04-10T02:04:00.000Z",
+        completedAt: "2026-04-10T02:05:00.000Z",
+      },
+    });
+    const unreadStatus = summarizeHomeDockStatus(unreadParent, []);
+    expect(unreadStatus.parentUnread).toBe(true);
+    expect(resolveHomeDockIndicator(unreadStatus)).toBe("unread");
+    expect(resolveHomeDockIndicator(unreadStatus, { selected: true })).toBe("idle");
+
+    const quietScheduled = makeShell("home", {
+      ...unreadParent,
+      source: { latestRunQuiet: true } as EnvironmentThreadShell["source"],
+    });
+    expect(resolveHomeDockIndicator(summarizeHomeDockStatus(quietScheduled, []))).toBe("idle");
+
+    const backgroundWake = makeShell("home", {
+      ...unreadParent,
+      source: { latestRunBackgroundWake: true } as EnvironmentThreadShell["source"],
+    });
+    expect(resolveHomeDockIndicator(summarizeHomeDockStatus(backgroundWake, []))).toBe("idle");
+
+    const workingParent = makeShell("home", { remoteWorking: true });
+    expect(resolveHomeDockIndicator(summarizeHomeDockStatus(workingParent, []))).toBe("working");
+
+    const runningChild = makeShell("c1", { remoteWorking: true });
+    expect(resolveHomeDockIndicator(summarizeHomeDockStatus(readParent, [runningChild]))).toBe(
+      "working",
+    );
+
+    const approvalChild = makeShell("c2", { hasPendingApprovals: true });
+    expect(
+      resolveHomeDockIndicator(summarizeHomeDockStatus(readParent, [approvalChild]), {
+        selected: true,
+      }),
+    ).toBe("attention");
+  });
+
+  it("caches fresh home summaries and expires or drops stale payloads", () => {
+    const nowMs = Date.parse("2026-04-10T12:00:00.000Z");
+    const fresh = {
+      summary: "2 urgent · 6 waiting",
+      observedAt: "2026-04-10T11:55:00.000Z",
+      stale: false,
+      counts: { urgent: 2, waiting: 6 },
+    };
+    const serialized = serializeCachedHomeSummary(fresh, nowMs);
+    expect(serialized).not.toBeNull();
+    expect(parseCachedHomeSummary(serialized, nowMs + 10 * 60_000)).toEqual(fresh);
+    expect(parseCachedHomeSummary(serialized, nowMs + 31 * 60_000)).toBeNull();
+    expect(serializeCachedHomeSummary({ ...fresh, stale: true }, nowMs)).toBeNull();
+    expect(serializeCachedHomeSummary({ ...fresh, summary: null }, nowMs)).toBeNull();
+    expect(parseCachedHomeSummary("{not-json", nowMs)).toBeNull();
   });
 });
