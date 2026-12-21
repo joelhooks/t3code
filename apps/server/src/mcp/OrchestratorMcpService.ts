@@ -2866,13 +2866,35 @@ const make = Effect.gen(function* () {
                   "orchestration_error",
                   `Unable to send to thread ${input.threadId}: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
                 );
+        const rejectDifferentReplay = (
+          dispatch: ThreadManagementService.ThreadManagementSendResult["dispatch"],
+        ) => {
+          // The key alone names the send, so a replay under it would drop a different message unseen.
+          // Compare with what the first send stored, not the message a user may since have edited;
+          // with its events pruned, the replay stands.
+          const sent = dispatch.storedEvents.find(
+            ({ event }) => event.type === "message.updated" && event.payload.id === messageId,
+          )?.event;
+          if (
+            dispatch.replayed === true &&
+            sent?.type === "message.updated" &&
+            sent.payload.text !== input.message
+          ) {
+            return failure(
+              "invalid_request",
+              `clientRequestId ${input.clientRequestId ?? key} was already used for a different message, so this message was not sent. Use a new clientRequestId.`,
+            );
+          }
+          return Effect.void;
+        };
         if (execution.wake !== "now") {
-          yield* threadManagement
+          const dispatch = yield* threadManagement
             .recordThreadMessage({
               ...targetMessage,
               delivery: { ...attribution, wake: execution.wake },
             })
             .pipe(Effect.mapError(sendFailure));
+          yield* rejectDifferentReplay(dispatch);
           return {
             threadId: input.threadId,
             link: threadLinkFor(scope, input.threadId, target.title),
@@ -2899,6 +2921,7 @@ const make = Effect.gen(function* () {
             creationSource: "mcp",
           })
           .pipe(Effect.mapError(sendFailure));
+        yield* rejectDifferentReplay(result.dispatch);
         return {
           threadId: input.threadId,
           link: threadLinkFor(scope, input.threadId, target.title),
