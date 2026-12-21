@@ -85,7 +85,7 @@ import { Menu } from "../../components/ui/Menu";
 import { EnvironmentMachineSymbol } from "../../components/EnvironmentMachineSymbol";
 import { ThreadGroupIcon, ThreadGroupTint } from "./ThreadGroupEditSheet";
 import { ProjectFavicon } from "../../components/ProjectFavicon";
-import { groupIconFallbacks } from "@t3tools/client-runtime/state/project-grouping";
+import { groupIconFallbacks, sameProjects } from "@t3tools/client-runtime/state/project-grouping";
 import type {
   ProjectFolderDot,
   ThreadListGroupHeading,
@@ -1186,6 +1186,23 @@ const DRAFT_TASK_MENU_ACTIONS: UnresolvedMenuAction[] = [
   },
 ];
 
+// Fallback lists are rebuilt whenever any project changes; their projects are not.
+function rowPropsEqual<
+  TProps extends { readonly projectIconFallbacks: ReadonlyArray<EnvironmentProject> | undefined },
+>(left: TProps, right: TProps) {
+  const keys = Object.keys(left) as Array<keyof TProps>;
+  return (
+    keys.length === Object.keys(right).length &&
+    keys.every(
+      (key) =>
+        Object.hasOwn(right, key) &&
+        (key === "projectIconFallbacks"
+          ? sameProjects(left.projectIconFallbacks, right.projectIconFallbacks)
+          : Object.is(left[key], right[key])),
+    )
+  );
+}
+
 export const ThreadListPendingRow = memo(function ThreadListPendingRow(props: {
   readonly pendingTask: PendingNewTask;
   readonly rowLayout: SidebarRowLayout;
@@ -1412,7 +1429,7 @@ export const ThreadListPendingRow = memo(function ThreadListPendingRow(props: {
       </ThreadSwipeable>
     </>
   );
-});
+}, rowPropsEqual);
 
 export const ThreadListRow = memo(function ThreadListRow(props: {
   readonly anchored?: boolean | undefined;
@@ -2850,7 +2867,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       )}
     </View>
   );
-});
+}, rowPropsEqual);
 
 export type ThreadRowMetrics = ReturnType<typeof useThreadRowMetrics>;
 
