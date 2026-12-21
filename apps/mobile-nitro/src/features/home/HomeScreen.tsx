@@ -62,7 +62,10 @@ import {
   toProjectFolderGroups,
   type HomeProjectScope,
 } from "@t3tools/client-runtime/state/home-project-scopes";
-import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-grouping";
+import {
+  pickableProjectGroups,
+  sameProjects,
+} from "@t3tools/client-runtime/state/project-grouping";
 import { createThreadRowProviderInstanceResolver } from "@t3tools/client-runtime/state/thread-provider-instance";
 import { mobileThreadRowLayouts } from "@t3tools/client-runtime/thread-row-layout";
 import {
@@ -186,7 +189,6 @@ import {
 } from "./threadSearchHistory.ts";
 import {
   ENVIRONMENT_MACHINE_SYMBOLS,
-  sameProjects,
   ThreadListRow,
   threadRowsEqual,
   type ThreadRowContext,
