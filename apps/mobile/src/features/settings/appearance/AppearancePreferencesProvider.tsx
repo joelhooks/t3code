@@ -41,6 +41,7 @@ import type { MobileThemeVariables } from "../../../lib/mobileTheme";
 import {
   createMobileThemePairPatch,
   createMobileThemeSelectionPatch,
+  normalizeMobileThemeId,
   normalizeMobileThemeMode,
   resolveMobileThemeIds,
   type MobileThemeAppearance,
@@ -48,6 +49,7 @@ import {
   type MobileThemeIds,
   type MobileThemeMode,
 } from "../../../lib/mobileTheme";
+import { resolveCloudPublicConfig } from "../../cloud/publicConfig";
 import {
   createMobileThemeRuntimeOperations,
   getMobileUniwindThemeName,
@@ -221,9 +223,13 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
     manufacturer,
     process.env.EXPO_PUBLIC_T3_FLOATING_TABS === "1",
   );
+  const buildDefaultThemeId = useMemo(
+    () => normalizeMobileThemeId(resolveCloudPublicConfig().appearance.defaultThemeId),
+    [],
+  );
   const themeMode = normalizeMobileThemeMode(storedPreferences?.themeMode);
   const themeAppearance = themeMode === "system" ? systemColorScheme : themeMode;
-  const resolvedThemeIds = resolveMobileThemeIds(storedPreferences ?? {});
+  const resolvedThemeIds = resolveMobileThemeIds(storedPreferences ?? {}, buildDefaultThemeId);
   const themeIds = useMemo<MobileThemeIds>(
     () => ({ light: resolvedThemeIds.light, dark: resolvedThemeIds.dark }),
     [resolvedThemeIds.dark, resolvedThemeIds.light],
@@ -258,6 +264,7 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
     // the first one's optimistic write.
     const selected = resolveMobileThemeIds(
       storedPreferencesOf(appAtomRegistry.get(mobilePreferencesAtom)) ?? {},
+      buildDefaultThemeId,
     );
     updateThemePreferences(
       createMobileThemeSelectionPatch(selected, themeAppearance, appearance, value),

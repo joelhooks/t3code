@@ -20,6 +20,9 @@ export class CloudPublicConfigMissingError extends Schema.TaggedError<CloudPubli
 
 export interface CloudPublicConfig {
   readonly homeThread?: HomeThreadVisualConfig;
+  readonly appearance?: {
+    readonly defaultThemeId: string | null;
+  };
   readonly clerk: {
     readonly publishableKey: string | null;
     readonly jwtTemplate: string | null;
@@ -91,6 +94,9 @@ function agentAwarenessUrl(value: unknown): string | null {
 export function resolveCloudPublicConfig(extra: ExpoExtra = Constants.expoConfig?.extra) {
   return {
     homeThread: normalizeHomeThreadVisualConfig(extra?.homeThread),
+    appearance: {
+      defaultThemeId: trimNonEmpty(extra?.appearance?.defaultThemeId),
+    },
     clerk: {
       publishableKey: trimNonEmpty(extra?.clerk?.publishableKey),
       jwtTemplate: trimNonEmpty(extra?.clerk?.jwtTemplate),

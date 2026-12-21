@@ -22,7 +22,12 @@ import {
 import { ToolCallVisibility } from "@t3tools/contracts/settings";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { MOBILE_THEME_IDS, type MobileThemeId } from "@t3tools/shared/mobileTheme";
+import {
+  MOBILE_THEME_IDS,
+  normalizeMobileThemeId,
+  type MobileThemeId,
+} from "@t3tools/shared/mobileTheme";
+import { resolveCloudPublicConfig } from "../cloud/publicConfig.ts";
 
 import { NAVIGATION_TAB_ORDER, type NavigationTab } from "../navigation/navigationTabs.ts";
 
@@ -320,12 +325,16 @@ const Preferences = Schema.Struct({
 });
 export type Preferences = typeof Preferences.Type;
 
+function buildDefaultThemeId(): MobileThemeId {
+  return normalizeMobileThemeId(resolveCloudPublicConfig().appearance.defaultThemeId);
+}
+
 /** The RN app's defaults, so both clients start out alike. */
 export const DEFAULT_PREFERENCES: Preferences = {
   language: "en",
   theme: "auto",
-  lightThemeId: "t3-code",
-  darkThemeId: "t3-code",
+  lightThemeId: buildDefaultThemeId(),
+  darkThemeId: buildDefaultThemeId(),
   toolCallVisibility: "showAll",
   fontId: null,
   monoFontId: "geist-mono",
@@ -455,11 +464,12 @@ export function decodePreferences(raw: string | undefined): Preferences {
     typeof rawCodeSize === "number" && Number.isFinite(rawCodeSize)
       ? normalizeCodeFontSize(rawCodeSize)
       : null;
+  const fallbackThemeId = buildDefaultThemeId();
   return {
     language: stringOr(record.language, DEFAULT_PREFERENCES.language),
     theme: fieldOr(ThemePreference, record.theme, DEFAULT_PREFERENCES.theme),
-    lightThemeId: fieldOr(ThemeId, record.lightThemeId, DEFAULT_PREFERENCES.lightThemeId),
-    darkThemeId: fieldOr(ThemeId, record.darkThemeId, DEFAULT_PREFERENCES.darkThemeId),
+    lightThemeId: fieldOr(ThemeId, record.lightThemeId, fallbackThemeId),
+    darkThemeId: fieldOr(ThemeId, record.darkThemeId, fallbackThemeId),
     toolCallVisibility: fieldOr(
       ToolCallVisibility,
       record.toolCallVisibility,

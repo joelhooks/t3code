@@ -25,6 +25,7 @@ import {
   type ThemeHalves,
   type ThemePreferenceMode,
 } from "../themePalette";
+import { ratcodeConfig } from "../lib/ratcodeConfig";
 
 type Theme = ThemePreference;
 type ThemeSnapshot = {
@@ -142,8 +143,17 @@ function getSystemDark() {
   );
 }
 
+function buildDefaultThemePreference(): Theme {
+  const configured = ratcodeConfig().defaultThemeId;
+  if (configured && isKnownThemePreference(configured)) {
+    return canonicalThemePreference(configured);
+  }
+  return DEFAULT_THEME_SNAPSHOT.theme;
+}
+
 function readStoredFollowSystem(theme: Theme, onReadFailure?: () => void): boolean {
-  if (typeof window === "undefined") return theme === "system";
+  const fallbackTheme = buildDefaultThemePreference();
+  if (typeof window === "undefined") return theme === "system" || theme === fallbackTheme;
 
   try {
     const raw = window.localStorage.getItem(THEME_FOLLOW_SYSTEM_STORAGE_KEY);
@@ -153,7 +163,7 @@ function readStoredFollowSystem(theme: Theme, onReadFailure?: () => void): boole
     onReadFailure?.();
   }
 
-  return theme === "system";
+  return theme === "system" || (fallbackTheme !== "system" && theme === fallbackTheme);
 }
 
 function isThemePreferenceMode(value: string | null): value is ThemePreferenceMode {
@@ -191,7 +201,8 @@ function writeAppearanceModePreference(appearanceMode: ThemePreferenceMode): voi
 }
 
 export function readThemePreference(): Theme {
-  if (typeof window === "undefined") return DEFAULT_THEME_SNAPSHOT.theme;
+  const fallbackTheme = buildDefaultThemePreference();
+  if (typeof window === "undefined") return fallbackTheme;
   let raw: string | null;
   try {
     raw = window.localStorage.getItem(STORAGE_KEY);
@@ -205,7 +216,7 @@ export function readThemePreference(): Theme {
   if (raw !== null && isKnownThemePreference(raw)) {
     return canonicalThemePreference(raw);
   }
-  return DEFAULT_THEME_SNAPSHOT.theme;
+  return fallbackTheme;
 }
 
 function writeThemePreference(theme: Theme): void {

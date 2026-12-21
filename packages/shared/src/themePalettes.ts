@@ -1,4 +1,11 @@
-export const BUILT_IN_THEME_IDS = ["t3-chat", "grove", "ocean", "ember", "iris"] as const;
+export const BUILT_IN_THEME_IDS = [
+  "t3-chat",
+  "grove",
+  "ocean",
+  "ember",
+  "iris",
+  "catppuccin",
+] as const;
 
 export const MOBILE_DEFAULT_THEME_ID = "t3-code";
 
@@ -918,12 +925,316 @@ export const IRIS_THEME: ThemeDefinition = {
   sidebarArtwork: true,
 };
 
+const CATPPUCCIN_CSS = `/* Catppuccin Mocha / Latte + Geist */
+:root {
+  --font-sans: "Geist", -apple-system, BlinkMacSystemFont, system-ui, sans-serif !important;
+  --font-mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, monospace !important;
+  --diffs-font-family: var(--font-mono) !important;
+  --diffs-header-font-family: var(--font-sans) !important;
+}
+
+.dark {
+  --ctp-mauve: #cba6f7;
+  --ctp-mauve-strong: #b48ef0;
+  --ctp-mauve-soft: rgba(203, 166, 247, 0.14);
+  --ctp-pink: #f5c2e7;
+  --ctp-pink-soft: rgba(245, 194, 231, 0.14);
+  --ctp-green: #a6e3a1;
+  --ctp-green-soft: rgba(166, 227, 161, 0.14);
+  --ctp-peach: #fab387;
+  --ctp-peach-soft: rgba(250, 179, 135, 0.15);
+  --ctp-red: #f38ba8;
+  --ctp-red-soft: rgba(243, 139, 168, 0.15);
+  --ctp-blue: #89b4fa;
+  --ctp-sapphire: #74c7ec;
+  --ctp-surface-border: rgba(203, 166, 247, 0.16);
+  --ctp-code-bg: #232336;
+  --ctp-code-border: rgba(137, 180, 250, 0.16);
+}
+
+:root:not(.dark) {
+  --ctp-mauve: #8839ef;
+  --ctp-mauve-strong: #7227d6;
+  --ctp-mauve-soft: rgba(136, 57, 239, 0.1);
+  --ctp-pink: #ea76cb;
+  --ctp-pink-soft: rgba(234, 118, 203, 0.12);
+  --ctp-green: #40a02b;
+  --ctp-green-soft: rgba(64, 160, 43, 0.12);
+  --ctp-peach: #fe640b;
+  --ctp-peach-soft: rgba(254, 100, 11, 0.12);
+  --ctp-red: #d20f39;
+  --ctp-red-soft: rgba(210, 15, 57, 0.12);
+  --ctp-blue: #1e66f5;
+  --ctp-sapphire: #209fb5;
+  --ctp-surface-border: rgba(136, 57, 239, 0.16);
+  --ctp-code-bg: #e6e9ef;
+  --ctp-code-border: rgba(30, 102, 245, 0.15);
+}
+
+body, [data-slot="sidebar"], [data-workspace-area="conversation"] {
+  font-family: var(--font-sans) !important;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+}
+code, pre, .chat-markdown-codeblock {
+  font-family: var(--font-mono) !important;
+}
+svg.lucide {
+  stroke-width: 1.85;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+[data-user-message-bubble] {
+  border: 1px solid var(--ctp-surface-border) !important;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+
+.chat-markdown :not(pre) > code,
+.composer-tiptap :not(pre) > code {
+  background-color: var(--ctp-code-bg) !important;
+  border: 1px solid var(--ctp-code-border);
+  border-radius: 5px;
+  padding: 0.1em 0.36em;
+  font-size: 0.89em;
+}
+.chat-markdown-codeblock {
+  border: 1px solid var(--ctp-code-border) !important;
+  border-radius: 10px !important;
+}
+
+[data-slot="composer-host"] {
+  border: 1px solid var(--ctp-surface-border) !important;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+[data-slot="composer-host"]:focus-within {
+  border-color: var(--ctp-mauve) !important;
+  box-shadow: 0 0 0 2px var(--ctp-mauve-soft) !important;
+}
+[data-chat-composer-form] button[type="submit"]:not(:disabled) {
+  background-color: var(--ctp-mauve) !important;
+  color: #11111b !important;
+}
+:root:not(.dark) [data-chat-composer-form] button[type="submit"]:not(:disabled) {
+  color: #ffffff !important;
+}
+[data-chat-composer-form] button[type="submit"]:not(:disabled):hover {
+  background-color: var(--ctp-mauve-strong) !important;
+}
+[data-chat-composer-form] button[aria-label^="Stop"] {
+  background-color: var(--ctp-red-soft) !important;
+  color: var(--ctp-red) !important;
+  border-color: var(--ctp-red) !important;
+}
+
+.chat-markdown .chat-markdown-file-link * {
+  color: var(--ctp-blue) !important;
+}
+.chat-markdown [data-markdown-alert="note" i] { border-left-color: var(--ctp-sapphire) !important; }
+.chat-markdown [data-markdown-alert="tip" i] { border-left-color: var(--ctp-green) !important; }
+.chat-markdown [data-markdown-alert="important" i] { border-left-color: var(--ctp-mauve) !important; }
+.chat-markdown [data-markdown-alert="warning" i] { border-left-color: var(--ctp-peach) !important; }
+.chat-markdown [data-markdown-alert="caution" i] { border-left-color: var(--ctp-red) !important; }
+
+[data-slot="switch"][data-checked] {
+  background-color: var(--ctp-mauve) !important;
+}
+
+:root:not([data-diff-color-scheme="blue-orange"]) {
+  --diff-add: var(--ctp-green);
+  --diff-del: var(--ctp-red);
+}
+
+::-webkit-scrollbar-thumb,
+[data-slot="scroll-area-thumb"] {
+  background-color: rgba(166, 173, 200, 0.24) !important;
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover,
+[data-slot="scroll-area-thumb"]:hover {
+  background-color: rgba(203, 166, 247, 0.45) !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-slot="composer-host"] { transition: none !important; }
+}`;
+
+export const CATPPUCCIN_THEME: ThemeDefinition = {
+  id: "catppuccin",
+  label: "Catppuccin",
+  appearance: "dark",
+  colors: {
+    canvas: "#181825",
+    chrome: "#11111b",
+    toolbar: "#181825",
+    toolbarForeground: "#cdd6f4",
+    toolbarBorder: "#2b2b3d",
+    toolbarControl: "#26263a",
+    toolbarControlForeground: "#cdd6f4",
+    toolbarControlHover: "#313244",
+    surface: "#1e1e2e",
+    surfaceRaised: "#232336",
+    surfaceOverlay: "#26263a",
+    text: "#cdd6f4",
+    textMuted: "#a6adc8",
+    border: "#313244",
+    input: "#242436",
+    focus: "#cba6f7",
+    accent: "#cba6f7",
+    accentForeground: "#11111b",
+    secondary: "#313244",
+    secondaryForeground: "#cdd6f4",
+    muted: "#1e1e2e",
+    mutedForeground: "#a6adc8",
+    placeholder: "#7f849c",
+    secondaryLabel: "#a6adc8",
+    iconMuted: "#7f849c",
+    error: "#f38ba8",
+    errorForeground: "#f8b4c7",
+    errorSurface: "#351e29",
+    warning: "#fab387",
+    warningForeground: "#fcd0b4",
+    warningSurface: "#37261f",
+    update: "#f5c2e7",
+    updateForeground: "#f9d8f0",
+    updateSurface: "#362238",
+    accentSurface: "#2b2540",
+    accentSurfaceForeground: "#e6d4ff",
+    messageSurface: "#232336",
+    messageForeground: "#cdd6f4",
+    messageAction: "#cba6f7",
+    messageActionForeground: "#11111b",
+    messageActionHover: "#d7b9fa",
+    codeBackground: "#242438",
+    codeForeground: "#cdd6f4",
+    searchMatchBackground: "#4a324d",
+    searchMatchForeground: "#cdd6f4",
+    searchMatchActiveBackground: "#f5c2e7",
+    searchMatchActiveForeground: "#11111b",
+    sidebar: "#11111b",
+    sidebarForeground: "#cdd6f4",
+    sidebarMutedForeground: "#9399b2",
+    sidebarControlSurface: "#181825",
+    sidebarRowHover: "#1e1e2e",
+    sidebarRowActive: "#26233a",
+    sidebarRowSelected: "#2a2640",
+    sidebarBorder: "#262637",
+    terminalBackground: "#11111b",
+    terminalForeground: "#cdd6f4",
+    terminalCursor: "#f5c2e7",
+    terminalSelection: "#453459",
+    terminalScrollbar: "#45475a",
+    terminalScrollbarHover: "#6c7086",
+  },
+  variants: {
+    light: {
+      canvas: "#eff1f5",
+      chrome: "#dce0e8",
+      toolbar: "#e6e9ef",
+      toolbarForeground: "#4c4f69",
+      toolbarBorder: "#ccd0da",
+      toolbarControl: "#dce0e8",
+      toolbarControlForeground: "#4c4f69",
+      toolbarControlHover: "#ccd0da",
+      surface: "#eff1f5",
+      surfaceRaised: "#e6e9ef",
+      surfaceOverlay: "#ffffff",
+      text: "#4c4f69",
+      textMuted: "#6c6f85",
+      border: "#ccd0da",
+      input: "#ffffff",
+      focus: "#8839ef",
+      accent: "#8839ef",
+      accentForeground: "#ffffff",
+      secondary: "#ccd0da",
+      secondaryForeground: "#4c4f69",
+      muted: "#e6e9ef",
+      mutedForeground: "#6c6f85",
+      placeholder: "#8c8fa1",
+      secondaryLabel: "#6c6f85",
+      iconMuted: "#7c7f93",
+      error: "#d20f39",
+      errorForeground: "#a80b2d",
+      errorSurface: "#fbe4ea",
+      warning: "#fe640b",
+      warningForeground: "#b84504",
+      warningSurface: "#fde9dc",
+      update: "#ea76cb",
+      updateForeground: "#9e2f80",
+      updateSurface: "#f9e2f3",
+      accentSurface: "#ede4fc",
+      accentSurfaceForeground: "#5b1fb8",
+      messageSurface: "#e6e9ef",
+      messageForeground: "#4c4f69",
+      messageAction: "#8839ef",
+      messageActionForeground: "#ffffff",
+      messageActionHover: "#7227d6",
+      codeBackground: "#e6e9ef",
+      codeForeground: "#4c4f69",
+      searchMatchBackground: "#f6d6ee",
+      searchMatchForeground: "#4c4f69",
+      searchMatchActiveBackground: "#ea76cb",
+      searchMatchActiveForeground: "#ffffff",
+      sidebar: "#e6e9ef",
+      sidebarForeground: "#4c4f69",
+      sidebarMutedForeground: "#6c6f85",
+      sidebarControlSurface: "#dce0e8",
+      sidebarRowHover: "#dce0e8",
+      sidebarRowActive: "#e4dbf7",
+      sidebarRowSelected: "#dfd4f5",
+      sidebarBorder: "#ccd0da",
+      terminalBackground: "#eff1f5",
+      terminalForeground: "#4c4f69",
+      terminalCursor: "#ea76cb",
+      terminalSelection: "#dfd4f5",
+      terminalScrollbar: "#bcc0cc",
+      terminalScrollbarHover: "#9ca0b0",
+    },
+  },
+  syntax: {
+    dark: {
+      foreground: { color: "#cdd6f4" },
+      comment: { color: "#6c7086", font_style: "italic" },
+      keyword: { color: "#cba6f7" },
+      string: { color: "#a6e3a1" },
+      number: { color: "#fab387" },
+      constant: { color: "#fab387" },
+      function: { color: "#89b4fa" },
+      type: { color: "#f9e2af" },
+      variable: { color: "#cdd6f4" },
+      property: { color: "#89dceb" },
+      operator: { color: "#89dceb" },
+      tag: { color: "#f38ba8" },
+      attribute: { color: "#f9e2af" },
+      punctuation: { color: "#9399b2" },
+    },
+    light: {
+      foreground: { color: "#4c4f69" },
+      comment: { color: "#8c8fa1", font_style: "italic" },
+      keyword: { color: "#8839ef" },
+      string: { color: "#40a02b" },
+      number: { color: "#fe640b" },
+      constant: { color: "#fe640b" },
+      function: { color: "#1e66f5" },
+      type: { color: "#df8e1d" },
+      variable: { color: "#4c4f69" },
+      property: { color: "#04a5e5" },
+      operator: { color: "#04a5e5" },
+      tag: { color: "#d20f39" },
+      attribute: { color: "#df8e1d" },
+      punctuation: { color: "#6c6f85" },
+    },
+  },
+  css: CATPPUCCIN_CSS,
+  sidebarArtwork: false,
+};
+
 export const BUILT_IN_THEMES: ReadonlyArray<ThemeDefinition> = [
   T3_CHAT_THEME,
   GROVE_THEME,
   OCEAN_THEME,
   EMBER_THEME,
   IRIS_THEME,
+  CATPPUCCIN_THEME,
 ];
 
 export function getThemeColorsForAppearance(

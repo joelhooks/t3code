@@ -9,6 +9,7 @@ interface RatcodeConfig {
   readonly homeThreadIconSvgPath?: string;
   readonly homeThreadIconViewBox?: string;
   readonly homeThreadIconFillRule?: "evenodd" | "nonzero";
+  readonly defaultThemeId?: string;
   readonly telemetryUrl?: string;
   readonly telemetryToken?: string;
 }
@@ -16,6 +17,7 @@ interface RatcodeConfig {
 export function ratcodeConfig(): {
   readonly homeThreadId: string | undefined;
   readonly homeThread: HomeThreadVisualConfig;
+  readonly defaultThemeId: string | undefined;
   readonly telemetryUrl: string | undefined;
   readonly telemetryToken: string | undefined;
 } {
@@ -31,6 +33,7 @@ export function ratcodeConfig(): {
   return {
     homeThreadId: homeThread.threadId ?? undefined,
     homeThread,
+    defaultThemeId: config?.defaultThemeId?.trim() || undefined,
     telemetryUrl: config?.telemetryUrl?.trim(),
     telemetryToken: config?.telemetryToken?.trim(),
   };

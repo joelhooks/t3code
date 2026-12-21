@@ -206,5 +206,13 @@ describe("mobile themes", () => {
       light: DEFAULT_MOBILE_THEME_ID,
       dark: "grove",
     });
+    expect(resolveMobileThemeIds({}, "catppuccin")).toEqual({
+      light: "catppuccin",
+      dark: "catppuccin",
+    });
+    expect(resolveMobileThemeIds({ darkThemeId: "ocean" }, "catppuccin")).toEqual({
+      light: "catppuccin",
+      dark: "ocean",
+    });
   });
 });

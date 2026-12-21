@@ -1058,7 +1058,32 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
     }
   }
 
-  :is(html[data-theme-id="t3-chat"], html[data-theme-id="ocean"], html[data-theme-id="iris"]) {
+  html[data-theme-id="catppuccin"] {
+    --stage-art-top: #cba6f7;
+    --stage-art-mid: #8839ef;
+    --stage-art-bottom: #4c4f69;
+    --stage-art-highlight: #f5c2e7;
+    --stage-art-secondary: #89b4fa;
+    --stage-art-tertiary: #fab387;
+    --stage-art-line: #cdd6f4;
+
+    @variant dark {
+      --stage-art-top: #cba6f7;
+      --stage-art-mid: #453459;
+      --stage-art-bottom: #181825;
+      --stage-art-highlight: #f5c2e7;
+      --stage-art-secondary: #89b4fa;
+      --stage-art-tertiary: #a6e3a1;
+      --stage-art-line: #cdd6f4;
+    }
+  }
+
+  :is(
+    html[data-theme-id="t3-chat"],
+    html[data-theme-id="ocean"],
+    html[data-theme-id="iris"],
+    html[data-theme-id="catppuccin"]
+  ) {
     --stage-night-top: color-mix(in oklch, var(--stage-art-top) 38%, var(--stage-night-base-top));
     --stage-night-mid: color-mix(in oklch, var(--stage-art-mid) 38%, var(--stage-night-base-mid));
     --stage-night-bottom: color-mix(
@@ -1085,7 +1110,8 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
     html[data-theme-id="grove"],
     html[data-theme-id="ocean"],
     html[data-theme-id="ember"],
-    html[data-theme-id="iris"]
+    html[data-theme-id="iris"],
+    html[data-theme-id="catppuccin"]
   ) {
     --stage-art-celeste-highlight: var(--stage-art-highlight);
     --stage-art-celeste-secondary: var(--stage-art-secondary);
