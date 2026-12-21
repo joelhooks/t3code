@@ -575,7 +575,7 @@ type StatusThread = Parameters<typeof resolveThreadListRowStatus>[0] &
 function threadCardStatus(
   thread: StatusThread,
   wokeAt: string | null,
-  { selected, syncing = false, multiSelected }: CardContext,
+  { selected, syncing = false, multiSelected, anchored = false }: CardContext,
 ) {
   const status = resolveThreadListRowStatus(thread);
   const isUnread = status === "ready" && threadHasUnseenCompletion(thread);
@@ -587,6 +587,7 @@ function threadCardStatus(
     isWoke: showsWoke,
     isActive: false,
     isSelected: selected,
+    isAnchored: anchored,
   });
   return {
     status,
@@ -605,15 +606,16 @@ function threadCardStatus(
     showsTimer: busy,
     recede,
     muteTitle:
+      !anchored &&
       status === "ready" &&
       recede &&
       !multiSelected &&
       !syncing &&
       thread.titleRegeneration == null,
-    // The card dims while its thread is busy.
-    fade: busy && !selected,
+    // The card dims while its thread is busy, except an anchored Home row.
+    fade: !anchored && busy && !selected,
     // Busy rows already fade, and rows that ask for something stay clear.
-    syncDimmed: syncing && status === "ready",
+    syncDimmed: !anchored && syncing && status === "ready",
   };
 }
 
@@ -727,7 +729,7 @@ type CardContext = Pick<
   | "rowLayout"
   | "selected"
   | "syncing"
-> & { readonly multiSelected?: boolean };
+> & { readonly multiSelected?: boolean; readonly anchored?: boolean | undefined };
 
 type ThreadPrBadge = NonNullable<ReturnType<typeof threadPrBadge>>;
 

@@ -105,6 +105,7 @@ import {
   stagePendingTerminalLaunch,
 } from "../terminal/terminalLaunchContext";
 import type { ThreadDetailScreenProps } from "./ThreadDetailScreen";
+import { HomeReturnBanner } from "./HomeThreadDock";
 import { ThreadScreenBinding, ThreadScreenFallback, ThreadScreenHost } from "./ThreadScreenHost";
 import { draftRouteIdentity } from "./thread-route-state";
 import { NewTaskDraftRouteScreen, type NewTaskDraftRouteParams } from "./NewTaskDraftRouteScreen";
@@ -1627,6 +1628,18 @@ function ThreadRouteContent(
         onOpenPullRequest={openPullRequest}
       />
       <ThreadScreenBinding
+        topAccessory={
+          <HomeReturnBanner
+            activeEnvironmentId={selectedThread.environmentId}
+            activeThreadId={selectedThread.id}
+            isInspector={props.inspectorPresentation !== undefined}
+            onDismissPresentation={
+              props.inspectorPresentation && "onClose" in props.inspectorPresentation
+                ? props.inspectorPresentation.onClose
+                : undefined
+            }
+          />
+        }
         header={
           props.inspectorPresentation ? null : (
             <ThreadRouteHeader

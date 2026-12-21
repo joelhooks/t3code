@@ -1,8 +1,54 @@
-import { ThreadId, type EnvironmentId } from "@t3tools/contracts";
+import { ThreadId, type EnvironmentId, type HomeSummaryResponse } from "@t3tools/contracts";
+import type { HttpClient } from "effect/http";
 import { Atom } from "effect/reactivity";
-import { arrayElementsEqual } from "../state/entities.ts";
+import { mSource, msg, part, plural, type M } from "gt-i18n";
+
+import type { EnvironmentRegistry } from "../connection/registry.ts";
 import { scopeThreadRef, scopedThreadKey } from "../environment/scoped.ts";
+import { arrayElementsEqual } from "../state/entities.ts";
+import { executeConnectedEnvironmentHttpRequest } from "../state/environmentHttpAuth.ts";
 import type { EnvironmentThreadShell } from "../state/models.ts";
+import { createEnvironmentCommand } from "../state/runtime.ts";
+import { resolveThreadListStatus, resolveThreadRequest } from "../state/threadStatus.ts";
+
+const HOME_SUMMARY_REQUEST_TIMEOUT_MS = 6_000;
+
+export interface HomeThreadVisualConfig {
+  readonly threadId: string | null;
+  readonly label: string | null;
+  readonly iconSvgPath: string | null;
+  readonly iconViewBox: string | null;
+  readonly iconFillRule: "evenodd" | "nonzero" | null;
+}
+
+function trimNonEmptyString(value: unknown): string | null {
+  return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
+}
+
+function normalizeFillRule(value: unknown): "evenodd" | "nonzero" | null {
+  return value === "evenodd" || value === "nonzero" ? value : null;
+}
+
+export function normalizeHomeThreadVisualConfig(
+  raw:
+    | {
+        readonly threadId?: unknown;
+        readonly label?: unknown;
+        readonly iconSvgPath?: unknown;
+        readonly iconViewBox?: unknown;
+        readonly iconFillRule?: unknown;
+      }
+    | null
+    | undefined,
+): HomeThreadVisualConfig {
+  return {
+    threadId: trimNonEmptyString(raw?.threadId),
+    label: trimNonEmptyString(raw?.label),
+    iconSvgPath: trimNonEmptyString(raw?.iconSvgPath),
+    iconViewBox: trimNonEmptyString(raw?.iconViewBox),
+    iconFillRule: normalizeFillRule(raw?.iconFillRule),
+  };
+}
 
 export function resolveEffectiveHomeThreadId(
   preference: string | null | undefined,
@@ -26,24 +72,32 @@ export function matchesAnchoredThread(
   );
 }
 
+export function isHomeThreadChild(
+  child: Pick<EnvironmentThreadShell, "archivedAt" | "environmentId" | "id" | "lineage"> & {
+    readonly delegatedFrom?: EnvironmentThreadShell["delegatedFrom"];
+  },
+  parent: Pick<EnvironmentThreadShell, "environmentId" | "id">,
+): boolean {
+  if (child.archivedAt !== null || child.lineage.sideChat) return false;
+  if (child.environmentId === parent.environmentId && child.id === parent.id) return false;
+  if (child.lineage.relationshipToParent === "subagent") {
+    return (
+      child.environmentId === parent.environmentId && child.lineage.parentThreadId === parent.id
+    );
+  }
+  return (
+    child.delegatedFrom?.environmentId === parent.environmentId &&
+    child.delegatedFrom.threadId === parent.id
+  );
+}
+
 // Mobile navigation shells have already dropped children. Read the underlying
 // shells only for a configured dock, keeping side chats in their own tabs.
 export function homeThreadChildren(
   parent: EnvironmentThreadShell,
   shells: readonly EnvironmentThreadShell[],
-) {
-  return shells.filter((child) => {
-    if (child.archivedAt !== null || child === parent || child.lineage.sideChat) return false;
-    if (child.lineage.relationshipToParent === "subagent") {
-      return (
-        child.environmentId === parent.environmentId && child.lineage.parentThreadId === parent.id
-      );
-    }
-    return (
-      child.delegatedFrom?.environmentId === parent.environmentId &&
-      child.delegatedFrom.threadId === parent.id
-    );
-  });
+): EnvironmentThreadShell[] {
+  return shells.filter((child) => isHomeThreadChild(child, parent));
 }
 
 // A stream elsewhere must not wake a mobile list that has settled its rows.
@@ -56,9 +110,24 @@ export function homeChildrenAtom(
     const all = get(shells);
     const ids = new Set([id]);
     return all
-      .filter((thread) => matchesAnchoredThread(thread, ids))
+      .filter((thread) => thread.archivedAt === null && matchesAnchoredThread(thread, ids))
       .flatMap((parent) => homeThreadChildren(parent, all));
   }).pipe(Atom.withEquality(arrayElementsEqual<EnvironmentThreadShell>));
+}
+
+export function homeParentAtom(
+  id: string | null,
+  shells: Atom.Atom<readonly EnvironmentThreadShell[]>,
+) {
+  return Atom.make((get): EnvironmentThreadShell | null => {
+    if (!id) return null;
+    const ids = new Set([id]);
+    return (
+      get(shells).find(
+        (thread) => thread.archivedAt === null && matchesAnchoredThread(thread, ids),
+      ) ?? null
+    );
+  });
 }
 
 export interface HomeThreadRow {
@@ -66,18 +135,201 @@ export interface HomeThreadRow {
   readonly homeChild?: boolean | undefined;
 }
 
-export function homeThreadRows(
-  parents: readonly EnvironmentThreadShell[],
-  shells: readonly EnvironmentThreadShell[] = [],
+export type HomeDockStatusTone = "attention" | "working" | "idle";
+
+export interface HomeDockStatusSummary {
+  readonly tone: HomeDockStatusTone;
+  readonly parentNeedsAttention: boolean;
+  readonly parentWorking: boolean;
+  readonly pendingApprovalCount: number;
+  readonly pendingInputCount: number;
+  readonly pendingCount: number;
+  readonly runningCount: number;
+  readonly totalCount: number;
+}
+
+function isStatusWorking(status: ReturnType<typeof resolveThreadListStatus>): boolean {
+  return status === "working" || status === "preparing" || status === "waiting";
+}
+
+function isThreadApprovalPending(thread: EnvironmentThreadShell): boolean {
+  return thread.hasPendingApprovals || thread.pendingSubagentRequest === "approval";
+}
+
+function childPriorityRank(thread: EnvironmentThreadShell): number {
+  const request = resolveThreadRequest(thread);
+  if (request === "approval") return 0;
+  if (request !== null) return 1;
+  if (isStatusWorking(resolveThreadListStatus(thread))) return 2;
+  return 3;
+}
+
+export function orderHomeThreadChildren(
+  children: readonly EnvironmentThreadShell[],
+): EnvironmentThreadShell[] {
+  if (children.length < 2) return [...children];
+  return [...children].sort((left, right) => {
+    const rankDiff = childPriorityRank(left) - childPriorityRank(right);
+    if (rankDiff !== 0) return rankDiff;
+    const leftUpdated = Date.parse(left.updatedAt) || 0;
+    const rightUpdated = Date.parse(right.updatedAt) || 0;
+    return rightUpdated - leftUpdated;
+  });
+}
+
+export function summarizeHomeDockStatus(
+  parent: EnvironmentThreadShell,
+  children: readonly EnvironmentThreadShell[],
+): HomeDockStatusSummary {
+  const parentRequest = resolveThreadRequest(parent);
+  const parentNeedsAttention = parentRequest !== null;
+  const parentWorking = !parentNeedsAttention && isStatusWorking(resolveThreadListStatus(parent));
+
+  let pendingApprovalCount = 0;
+  let pendingInputCount = 0;
+  let runningCount = 0;
+
+  for (const child of children) {
+    const request = resolveThreadRequest(child);
+    if (request === "approval") {
+      pendingApprovalCount += 1;
+    } else if (request !== null) {
+      pendingInputCount += 1;
+    } else if (isStatusWorking(resolveThreadListStatus(child))) {
+      runningCount += 1;
+    }
+  }
+
+  const pendingCount = pendingApprovalCount + pendingInputCount;
+  const tone: HomeDockStatusTone =
+    parentNeedsAttention || pendingCount > 0
+      ? "attention"
+      : parentWorking || runningCount > 0
+        ? "working"
+        : "idle";
+
+  return {
+    tone,
+    parentNeedsAttention,
+    parentWorking,
+    pendingApprovalCount,
+    pendingInputCount,
+    pendingCount,
+    runningCount,
+    totalCount: children.length,
+  };
+}
+
+export interface FormatHomeDockSummaryInput {
+  readonly serverSummary?: HomeSummaryResponse | null | undefined;
+  readonly parent: EnvironmentThreadShell;
+  readonly children: readonly EnvironmentThreadShell[];
+}
+
+export function formatHomeDockSummary(
+  input: FormatHomeDockSummaryInput,
+  resolve: M = mSource,
+): string {
+  const status = summarizeHomeDockStatus(input.parent, input.children);
+  const parentApproval = isThreadApprovalPending(input.parent);
+  const parentOtherRequest = !parentApproval && status.parentNeedsAttention;
+  const totalApprovals = (parentApproval ? 1 : 0) + status.pendingApprovalCount;
+  const totalInputs = (parentOtherRequest ? 1 : 0) + status.pendingInputCount;
+
+  const approvalText =
+    totalApprovals > 0
+      ? resolve(
+          msg`${plural(
+            { count: totalApprovals },
+            {
+              one: part`${{ count: totalApprovals }} approval waiting`,
+              other: part`${{ count: totalApprovals }} approvals waiting`,
+            },
+          )}`,
+        )
+      : null;
+  const inputText =
+    totalInputs > 0 ? resolve(msg`${{ count: totalInputs }} waiting for input`) : null;
+  const runningText =
+    status.runningCount > 0 ? resolve(msg`${{ count: status.runningCount }} running`) : null;
+
+  const server = input.serverSummary;
+  const freshServerText =
+    server != null && !server.stale && server.summary !== null && server.summary.trim().length > 0
+      ? server.summary.trim()
+      : null;
+
+  if (freshServerText !== null) {
+    const parts = [freshServerText];
+    const serverApprovals = server?.counts?.pendingApprovals ?? 0;
+    if (
+      approvalText !== null &&
+      serverApprovals === 0 &&
+      !/\bapprovals?\b/iu.test(freshServerText)
+    ) {
+      parts.push(approvalText);
+    }
+    const serverRunning = server?.counts?.running ?? 0;
+    if (runningText !== null && serverRunning === 0 && !/\brunning\b/iu.test(freshServerText)) {
+      parts.push(runningText);
+    }
+    return parts.join(" · ");
+  }
+
+  const parts: string[] = [];
+  if (approvalText !== null) {
+    parts.push(approvalText);
+  } else if (inputText !== null) {
+    parts.push(inputText);
+  }
+  if (status.parentWorking && parts.length === 0) {
+    parts.push(resolve(msg("Working")));
+  }
+  if (runningText !== null) {
+    parts.push(runningText);
+  }
+  return parts.length > 0 ? parts.join(" · ") : resolve(msg("All clear"));
+}
+
+export function formatHomeTrayBadgeLabel(
+  summary: HomeDockStatusSummary,
+  resolve: M = mSource,
+): string | null {
+  if (summary.totalCount === 0) return null;
+  if (summary.pendingCount > 0 && summary.runningCount > 0) {
+    return resolve(
+      msg`${{ waiting: summary.pendingCount }} waiting · ${{ running: summary.runningCount }} running`,
+    );
+  }
+  if (summary.pendingCount > 0) {
+    return resolve(msg`${{ count: summary.pendingCount }} waiting`);
+  }
+  if (summary.runningCount > 0) {
+    return resolve(msg`${{ count: summary.runningCount }} running`);
+  }
+  return resolve(
+    msg`${plural(
+      { count: summary.totalCount },
+      {
+        one: part`${{ count: summary.totalCount }} agent`,
+        other: part`${{ count: summary.totalCount }} agents`,
+      },
+    )}`,
+  );
+}
+
+export function createHomeSummaryEnvironmentCommand<R, E>(
+  runtime: Atom.AtomRuntime<EnvironmentRegistry | HttpClient.HttpClient | R, E>,
 ) {
-  const card = { pinned: false, snoozed: false, wokeAt: null, isLast: false };
-  return parents.flatMap((thread) => [
-    { ...card, thread, variant: "card" as const, anchored: true },
-    ...homeThreadChildren(thread, shells).map((child) => ({
-      ...card,
-      thread: child,
-      variant: "slim" as const,
-      homeChild: true,
-    })),
-  ]);
+  return createEnvironmentCommand(runtime, {
+    label: "environment-data:server:home-summary",
+    execute: () =>
+      executeConnectedEnvironmentHttpRequest({
+        group: "homeSummary",
+        method: "GET",
+        url: (urls) => urls.get(),
+        timeoutMs: HOME_SUMMARY_REQUEST_TIMEOUT_MS,
+        request: ({ client, headers }) => client.get({ headers }),
+      }),
+  });
 }

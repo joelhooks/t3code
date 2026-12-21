@@ -40,6 +40,7 @@ import {
 import {
   createMemoizedSettledThreadSorter,
   deriveThreadListShelves,
+  filterVisibleThreadListThreads,
   partitionThreadList,
   PROJECT_FOLDER_PREVIEW_COUNT,
   resolveOlderSettledScopes,
@@ -47,6 +48,7 @@ import {
   THREAD_LIST_SETTLED_INITIAL_COUNT,
   THREAD_LIST_SETTLED_PAGE_COUNT,
 } from "@t3tools/client-runtime/state/thread-list";
+import { matchesAnchoredThread } from "@t3tools/client-runtime/cartridges";
 import { activeSortKeys, sortSettledThreads } from "@t3tools/client-runtime/state/thread-sort";
 import {
   pinnedThreadsByGroup,
@@ -528,6 +530,7 @@ function routeThreadOnly(
 
 // Separate hooks cache maps independently of later Sidebar hooks and preserve dnd-kit inputs.
 function useSidebarThreads(input: {
+  readonly anchoredThreadIds: ReadonlySet<string> | null;
   readonly projectScopeKey: string | null;
   readonly scopedProjectKeys: ReadonlySet<string> | null;
   readonly serverConfigs: ReadonlySet<EnvironmentId>;
@@ -543,6 +546,7 @@ function useSidebarThreads(input: {
   readonly keepEmptyFolders: (group: SidebarProjectSnapshot) => boolean;
 }) {
   const {
+    anchoredThreadIds,
     projectScopeKey,
     scopedProjectKeys,
     serverConfigs,
@@ -596,7 +600,6 @@ function useSidebarThreads(input: {
       ? settledTail.count
       : THREAD_LIST_SETTLED_INITIAL_COUNT;
 
-  const { anchoredThreadIds, setHomeThread } = useHomeThread();
   const partition = partitionSidebarThreads({
     anchoredThreadIds,
     threads,
@@ -700,7 +703,6 @@ function useSidebarThreads(input: {
   }
   return {
     ...partition,
-    setHomeThread,
     workingShelfEnabled,
     threads,
     searchableThreads:
@@ -1258,6 +1260,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const showRecentSearches = searchFocused && !isSearchingThreads && recentSearches.length > 0;
   const showThreadList = !isSearchingThreads && !showRecentSearches;
   const allThreads = useQuietThreadShells(isSearchingThreads);
+  const { anchoredThreadIds, visualConfig: homeVisualConfig, setHomeThread } = useHomeThread();
+  const homeDockParents =
+    anchoredThreadIds && anchoredThreadIds.size > 0
+      ? filterVisibleThreadListThreads(allThreads, { delegatedUnderParent }).filter((candidate) =>
+          matchesAnchoredThread(candidate, anchoredThreadIds),
+        )
+      : EMPTY_THREADS;
+  const homeDockKeys =
+    homeDockParents.length === 0 ? null : new Set(homeDockParents.map(threadShellKey));
   const threads =
     excludedEnvironmentIds.size === 0
       ? allThreads
@@ -1293,19 +1304,23 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   // scrolled away; a remount starts at the top, so each mount scrolls to the open
   // thread once. Render decides the widening, so the first frame of the new route
   // already lists the row; the active row's ref callback scrolls to it.
-  const { widensScope: revealWidensScope } = resolveSidebarRouteReveal({
-    reveal: routeReveal,
-    routeKey: routeRevealKey,
-    routeKeyInPlace,
-    isSearching: !showThreadList,
-    scopedProjectKeys: chosenScopeProjectKeys,
-    delegatedUnderParent,
-    // An unsent draft's key names no thread, so it never scans the list.
-    findThread: (key) =>
-      key === routeRowThreadKey
-        ? threads.find((candidate) => threadShellKey(candidate) === key)
-        : undefined,
-  });
+  const routeIsHomeDock =
+    routeRowThreadKey !== null && homeDockKeys?.has(routeRowThreadKey) === true;
+  const { widensScope: revealWidensScope } = routeIsHomeDock
+    ? { widensScope: false }
+    : resolveSidebarRouteReveal({
+        reveal: routeReveal,
+        routeKey: routeRevealKey,
+        routeKeyInPlace,
+        isSearching: !showThreadList,
+        scopedProjectKeys: chosenScopeProjectKeys,
+        delegatedUnderParent,
+        // An unsent draft's key names no thread, so it never scans the list.
+        findThread: (key) =>
+          key === routeRowThreadKey
+            ? threads.find((candidate) => threadShellKey(candidate) === key)
+            : undefined,
+      });
   const projectScopeKeys = revealWidensScope ? [] : chosenProjectScopeKeys;
   const projectScopeKey = JSON.stringify([projectScopeKeys, excludedIds]);
   const changeEnvironmentFilter = useStableCallback((next: ReadonlySet<EnvironmentId>) => {
@@ -1480,7 +1495,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
 
   const {
     anchoredThreads,
-    setHomeThread,
     pinnedThreads,
     draggableThreadKeys,
     attentionCount,
@@ -1519,6 +1533,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     pinnedKeys,
     activeKeys,
   } = useSidebarThreads({
+    anchoredThreadIds,
     projectScopeKey,
     scopedProjectKeys,
     serverConfigs,
@@ -1563,9 +1578,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   // Ranked across environments as the palette ranks them, so one
   // environment's list does not sit above another's better matches; rows
   // lock in place once multi-environment responses settle or the user navigates.
+  const searchCandidatesBase =
+    homeDockParents.length === 0
+      ? searchableThreads
+      : (() => {
+          const seen = new Set(searchableThreads.map(threadShellKey));
+          const missing = homeDockParents.filter((parent) => !seen.has(threadShellKey(parent)));
+          return missing.length === 0 ? searchableThreads : [...missing, ...searchableThreads];
+        })();
   const searchCandidates = isSearchingThreads
-    ? filterSearchableThreads(searchableThreads)
-    : searchableThreads;
+    ? filterSearchableThreads(searchCandidatesBase)
+    : searchCandidatesBase;
   const searchProjectTitleOf = (thread: EnvironmentThreadShell) => {
     const project = projectByKey.get(`${thread.environmentId}:${thread.projectId}`);
     return project && !project.isScratch ? project.title : null;
@@ -1625,7 +1648,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       // Keep the unvirtualized sidebar search list bounded when a query matches a large project name.
       titleLimit: 50,
     });
-  const threadSearchResults = [...threadTitleResults, ...threadContentResults];
+  // Keep message-content hits for Home so search jumps to the matched message,
+  // while avoiding a duplicate plain title row when Home is already docked in fixedHeader.
+  const dedupedTitleResults =
+    homeDockKeys === null
+      ? threadTitleResults
+      : threadTitleResults.filter((thread) => !homeDockKeys.has(threadShellKey(thread)));
+  const threadSearchResults = [...dedupedTitleResults, ...threadContentResults];
   // Only rows listed for their messages show one, and open find on it.
   const threadSearchMatchByKey = new Map(
     threadContentResults.flatMap((thread) => {
@@ -3394,6 +3423,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         // Search results also reach threads in collapsed shelves, which are not rendered rows.
         const thread =
           threadByKeyRef.current.get(threadKey) ??
+          homeDockParents.find((candidate) => threadShellKey(candidate) === threadKey) ??
           searchableThreads.find((candidate) => threadShellKey(candidate) === threadKey);
         if (!thread) return;
         const threadWorkspacePath =
@@ -3413,7 +3443,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         );
         // The menu item the user reads decides the action, also when the pop-out closes meanwhile.
         const wasPoppedOut = isThreadPoppedOut(threadRef);
-        const isHome = anchoredThreads.includes(thread);
+        const isHome = homeDockKeys?.has(threadKey) === true || anchoredThreads.includes(thread);
         const clicked = await settlePromise(() =>
           api.contextMenu.show(
             homeThreadMenu(
@@ -3841,6 +3871,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               activeSearchResultIndex={activeSearchResultIndex}
               onClearSearch={clearThreadSearch}
             />
+            <HomeThreadDock
+              parents={homeDockParents}
+              allThreads={allThreads}
+              activeThreadKey={routeThreadKey}
+              visualConfig={homeVisualConfig}
+              onOpenThread={navigateToThread}
+              onContextMenu={handleThreadContextMenu}
+            />
           </SidebarGroup>
         }
       >
@@ -4241,14 +4279,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     const from =
                       isContextDrag || draggedOutline ? null : (dragState?.activeSection ?? null);
                     const items: ReactNode[] = [
-                      anchoredThreads.length > 0 && (
-                        <HomeThreadDock
-                          key="home"
-                          parents={anchoredThreads}
-                          threads={threads}
-                          renderRow={(thread) => renderThreadRow(thread, "active", undefined, true)}
-                        />
-                      ),
                       <SidebarDraftBlock
                         key="draft-sessions"
                         draftIds={draftIds}

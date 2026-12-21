@@ -628,6 +628,9 @@
   "d9f2653c30769c69": "Skapa en uppgift för att starta en ny kodsession.",
   "8b479a8cc85ec5d8": "Sök trådar",
   "151bdbc3fd1566aa": "Lägg till miljö",
+  "84c59da1f6282830": "Fäll ihop Home-agenter",
+  "4ab83a4905f969fb": "Expandera Home-agenter",
+  "2c7fe65395ed2094": ["Tillbaka till ", ["label"]],
   "48fd5559566d388a": "Avfärda meddelandet",
   "0f504cbe523e5f00": "Tills det släpper",
   "51bc0e376d49308f": "1 timme",
@@ -7306,6 +7309,17 @@
   "84d2e00915e85ac4": "Kunde inte skapa miljöns auktoriseringsbevis.",
   "bb92b468263bf828": "Kunde inte läsa in miljöns auktoriseringsnyckel.",
   "10a08bee0ec77b65": "Tidsgränsen nåddes när miljöns autentiseringsuppgift skulle förnyas.",
+  "a80e77047dbdfc01": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " godkännande väntar"],
+        "other": [["count"], " godkännanden väntar"]
+      }
+    ]
+  ],
+  "e007b5f6b81a168d": [["count"], " väntar på svar"],
   "9c707077ee352c90": [
     "Den här klienten stöds inte av servern. Uppdatera appen eller använd en kompatibel version för att ansluta till ",
     ["host"],
@@ -8092,6 +8106,9 @@
     ]
   ],
   "f5655e9e3559a718": "Arbetar",
+  "0b8ebb2d7116b139": "Allt klart",
+  "5f46659532897f76": [["waiting"], " väntar · ", ["running"], " kör"],
+  "eea200a1bede92b3": [["count"], " väntar"],
   "8f87dd57633cf866": "Behöver godkännande",
   "775c4a4f12684201": "Behöver din input",
   "7648cd8201317d85": "Misslyckades",

@@ -2,6 +2,7 @@ import { createListedThreadGroupsCache } from "@t3tools/client-runtime/state/thr
 import { threadGroupHeadingPermissions } from "@t3tools/client-runtime/state/thread-list";
 import { useGT, useMessages } from "gt-react-native";
 import { useActiveNewTask } from "../../state/active-new-task";
+import { HomeThreadDock } from "./HomeThreadDock";
 import { ThreadUndoNotice } from "../home/ThreadUndoNotice";
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
 import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-grouping";
@@ -864,10 +865,29 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     />
   );
 
+  const homeDockParent = homeThread.homeParent;
+  const hasHomeDock = homeDockParent !== null && !searching;
+  const openHomeThread = (thread: EnvironmentThreadShell) => {
+    props.onSelectThread(thread);
+    openSwipeableRef.current?.close();
+  };
+  const homeDockElement = hasHomeDock ? (
+    <HomeThreadDock
+      parent={homeDockParent}
+      childThreads={homeThread.homeThreadShells}
+      visualConfig={homeThread.visualConfig}
+      selectedThreadKey={selectedThreadKey}
+      topInset={Platform.OS === "ios" ? barInset : 0}
+      surface="sidebar"
+      onOpenThread={openHomeThread}
+    />
+  ) : null;
+
   if (Platform.OS === "ios") {
     return (
       <>
         {header}
+        {homeDockElement}
         <View ref={bindContainer} className="flex-1">
           <SwipeableScrollGateProvider enabled={swipeEnabled}>
             <GestureDetector gesture={sidebarScrollGesture}>
@@ -888,9 +908,9 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
                 itemsAreEqual={sidebarItemsAreEqual}
                 keyExtractor={(item) => item.key}
                 renderItem={renderListItem}
-                automaticallyAdjustsScrollIndicatorInsets
-                // The column lays the list under its bar, glass or solid; UIKit insets it past both.
-                contentInsetAdjustmentBehavior="automatic"
+                automaticallyAdjustsScrollIndicatorInsets={!hasHomeDock}
+                // The column lays the list under its bar, glass or solid; UIKit insets it past both unless the fixed Home dock clears it.
+                contentInsetAdjustmentBehavior={hasHomeDock ? "never" : "automatic"}
                 contentContainerStyle={[
                   styles.threadListContent,
                   {
@@ -936,6 +956,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
           overflow: "hidden",
         }}
       >
+        {homeDockElement}
         {listItems.length === 0 ? (
           <View className="flex-1 items-center justify-center">{listEmpty}</View>
         ) : (

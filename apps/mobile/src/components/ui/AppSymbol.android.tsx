@@ -250,6 +250,7 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   "hand.raised": IconHandMove,
   headphones: IconHeadphones,
   house: IconHome,
+  "house.fill": IconHome,
   "info.circle": IconInfoCircle,
   internaldrive: IconDatabase,
   iphone: IconDeviceMobile,

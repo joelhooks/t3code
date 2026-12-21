@@ -625,6 +625,9 @@
   "d9f2653c30769c69": "Crie uma tarefa para iniciar uma nova sessão de programação.",
   "8b479a8cc85ec5d8": "Pesquisar threads",
   "151bdbc3fd1566aa": "Adicionar ambiente",
+  "84c59da1f6282830": "Recolher agentes do Home",
+  "4ab83a4905f969fb": "Expandir agentes do Home",
+  "2c7fe65395ed2094": ["Voltar para ", ["label"]],
   "48fd5559566d388a": "Dispensar aviso",
   "0f504cbe523e5f00": "Até resolver",
   "51bc0e376d49308f": "1 hora",
@@ -7335,6 +7338,17 @@
   "84d2e00915e85ac4": "Não foi possível criar a prova de autorização do ambiente.",
   "bb92b468263bf828": "Não foi possível carregar a chave de autorização do ambiente.",
   "10a08bee0ec77b65": "Tempo esgotado ao renovar a credencial do ambiente.",
+  "a80e77047dbdfc01": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " aprovação pendente"],
+        "other": [["count"], " aprovações pendentes"]
+      }
+    ]
+  ],
+  "e007b5f6b81a168d": [["count"], " aguardando entrada"],
   "9c707077ee352c90": [
     "Este cliente não é compatível com este servidor. Atualize o app ou use uma versão compatível para se conectar a ",
     ["host"],
@@ -8159,6 +8173,9 @@
     ]
   ],
   "f5655e9e3559a718": "Trabalhando",
+  "0b8ebb2d7116b139": "Tudo certo",
+  "5f46659532897f76": [["waiting"], " aguardando · ", ["running"], " em execução"],
+  "eea200a1bede92b3": [["count"], " aguardando"],
   "8f87dd57633cf866": "Precisa de aprovação",
   "775c4a4f12684201": "Precisa da sua resposta",
   "7648cd8201317d85": "Falhou",

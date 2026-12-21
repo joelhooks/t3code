@@ -133,6 +133,7 @@ import {
 import { ThreadListFilters } from "./ThreadListFilters";
 import { deriveHomeEmptyState } from "./home-empty-state";
 import type { OpenThread } from "./HostPressurePill";
+import { HomeThreadDock } from "../threads/HomeThreadDock";
 import { ThreadUndoNotice } from "./ThreadUndoNotice";
 import {
   useThreadListSelection,
@@ -960,11 +961,27 @@ export function HomeScreen(props: HomeScreenProps) {
     />
   );
 
+  const homeDockParent = homeThread.homeParent;
+  const hasHomeDock = homeDockParent !== null && props.searchQuery.trim().length === 0;
+  const effectiveListTopInset = hasHomeDock ? 0 : contentTopInset;
+  const homeDockElement = hasHomeDock ? (
+    <HomeThreadDock
+      parent={homeDockParent}
+      childThreads={homeThread.homeThreadShells}
+      visualConfig={homeThread.visualConfig}
+      selectedThreadKey={selectedThreadKey}
+      topInset={Platform.OS === "ios" ? contentTopInset : 0}
+      surface={sidebarSurface ? "sidebar" : "screen"}
+      onOpenThread={props.onSelectThread}
+    />
+  ) : null;
+
   if (!hasAnyThreads) {
     return (
       <View className={containerClassName}>
         <ScreenContent surface={sidebarSurface ? "drawer" : "screen"}>
           <View className="flex-1">
+            {homeDockElement}
             <View
               className={cn(
                 "flex-1 items-center justify-center px-8",
@@ -1091,6 +1108,7 @@ export function HomeScreen(props: HomeScreenProps) {
       <View className={containerClassName}>
         <ScreenContent surface="screen">
           <View className="flex-1">
+            {homeDockElement}
             <View
               className="flex-1 items-center justify-center px-4"
               style={{ paddingBottom: insets.bottom }}
@@ -1112,6 +1130,7 @@ export function HomeScreen(props: HomeScreenProps) {
           ref={bindContainer}
           className={cn("flex-1", Platform.OS !== "android" && contentBackground)}
         >
+          {homeDockElement}
           <SwipeableScrollGateProvider enabled={swipeEnabled} activation={swipeRowActivation}>
             <GestureDetector gesture={homeScrollGesture}>
               <AnimatedLegendList
@@ -1165,11 +1184,11 @@ export function HomeScreen(props: HomeScreenProps) {
                 style={{ flex: 1 }}
                 automaticallyAdjustsScrollIndicatorInsets={Platform.OS === "ios"}
                 contentInsetAdjustmentBehavior="never"
-                contentInset={Platform.OS === "ios" ? { top: contentTopInset } : undefined}
+                contentInset={Platform.OS === "ios" ? { top: effectiveListTopInset } : undefined}
                 initialScrollIndex={remountScrollIndex}
                 initialScrollOffset={
                   remountScrollIndex === undefined && initialScrollOffset > 0
-                    ? initialScrollOffset - contentTopInset
+                    ? initialScrollOffset - effectiveListTopInset
                     : undefined
                 }
                 showsVerticalScrollIndicator={false}

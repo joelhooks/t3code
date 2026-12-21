@@ -2775,6 +2775,17 @@
   "84d2e00915e85ac4": "Impossible de créer la preuve d’autorisation de l’environnement.",
   "bb92b468263bf828": "Impossible de charger la clé d’autorisation de l’environnement.",
   "10a08bee0ec77b65": "Délai dépassé lors du renouvellement des identifiants de l’environnement.",
+  "a80e77047dbdfc01": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " approbation en attente"],
+        "other": [["count"], " approbations en attente"]
+      }
+    ]
+  ],
+  "e007b5f6b81a168d": [["count"], " en attente de saisie"],
   "9c707077ee352c90": [
     "Ce client n’est pas pris en charge par ce serveur. Mettez à jour votre app ou utilisez une version compatible pour vous connecter à ",
     ["host"],
@@ -3616,6 +3627,8 @@
     ]
   ],
   "f5655e9e3559a718": "En cours",
+  "0b8ebb2d7116b139": "Tout est calme",
+  "5f46659532897f76": [["waiting"], " en attente · ", ["running"], " en cours"],
   "8f87dd57633cf866": "Approbation requise",
   "775c4a4f12684201": "Attend votre réponse",
   "0a85b907cb9dc873": "Terminé",
@@ -9653,6 +9666,8 @@
   ],
   "bb5a5ea74c0d66a4": "Fast et Ultrafast ne sont pas disponibles avec cette connexion ChatGPT. Utilisez une connexion Codex CLI existante pour les options de vitesse prises en charge par votre compte.",
   "5c0eb4217bb673bd": "Forfait ChatGPT utilisé",
+  "2c7fe65395ed2094": ["Revenir à ", ["label"]],
+  "3e49655e1b5cde7c": "Revenir à Home",
   "5ccdfad88d67abce": "Fil d’Ariane du fil",
   "e250dd3ecc9f364a": ["Ouvrir le fil parent : ", ["title"]],
   "8db02b98d4297404": ["Actions du fil ", ["title"]],
@@ -21691,6 +21706,9 @@
   "a294d1740aa48375": "Appuyez sur le raccourci…",
   "9648647691fbd9e4": "Changer le raccourci",
   "5d79960ab601b701": "Choisir un raccourci",
+  "84c59da1f6282830": "Réduire les agents Home",
+  "4ab83a4905f969fb": "Développer les agents Home",
+  "38f96545af0ecf54": "Agents Home",
   "2fbd421139ce3c29": "Revenir en arrière",
   "c4828c33d09ed09c": "Avancer",
   "18600b36873c0a35": "Accueil T3 Code",

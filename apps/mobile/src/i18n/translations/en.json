@@ -617,6 +617,9 @@
   "d9f2653c30769c69": "Create a task to start a new coding session.",
   "8b479a8cc85ec5d8": "Search threads",
   "151bdbc3fd1566aa": "Add environment",
+  "84c59da1f6282830": "Collapse Home agents",
+  "4ab83a4905f969fb": "Expand Home agents",
+  "2c7fe65395ed2094": ["Return to ", ["label"]],
   "48fd5559566d388a": "Dismiss notice",
   "0f504cbe523e5f00": "Until it clears",
   "51bc0e376d49308f": "1 hour",
@@ -7241,6 +7244,17 @@
   "84d2e00915e85ac4": "Could not create the environment authorization proof.",
   "bb92b468263bf828": "Could not load the environment authorization key.",
   "10a08bee0ec77b65": "Timed out renewing the environment credential.",
+  "a80e77047dbdfc01": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " approval waiting"],
+        "other": [["count"], " approvals waiting"]
+      }
+    ]
+  ],
+  "e007b5f6b81a168d": [["count"], " waiting for input"],
   "9c707077ee352c90": [
     "This client is not supported by this server. Update your app or use a compatible release to connect to ",
     ["host"],
@@ -8008,6 +8022,9 @@
     ]
   ],
   "f5655e9e3559a718": "Working",
+  "0b8ebb2d7116b139": "All clear",
+  "5f46659532897f76": [["waiting"], " waiting · ", ["running"], " running"],
+  "eea200a1bede92b3": [["count"], " waiting"],
   "8f87dd57633cf866": "Needs approval",
   "775c4a4f12684201": "Needs your input",
   "7648cd8201317d85": "Failed",

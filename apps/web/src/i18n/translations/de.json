@@ -2787,6 +2787,17 @@
   "84d2e00915e85ac4": "Der Autorisierungsnachweis für die Umgebung konnte nicht erstellt werden.",
   "bb92b468263bf828": "Der Autorisierungsschlüssel der Umgebung konnte nicht geladen werden.",
   "10a08bee0ec77b65": "Zeitüberschreitung beim Erneuern der Zugangsdaten der Umgebung.",
+  "a80e77047dbdfc01": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " Genehmigung ausstehend"],
+        "other": [["count"], " Genehmigungen ausstehend"]
+      }
+    ]
+  ],
+  "e007b5f6b81a168d": [["count"], " wartet auf Eingabe"],
   "9c707077ee352c90": [
     "Dieser Client wird von diesem Server nicht unterstützt. Aktualisiere deine App oder verwende eine kompatible Version, um dich mit ",
     ["host"],
@@ -3634,6 +3645,8 @@
     ]
   ],
   "f5655e9e3559a718": "Arbeitet",
+  "0b8ebb2d7116b139": "Alles klar",
+  "5f46659532897f76": [["waiting"], " wartend · ", ["running"], " aktiv"],
   "8f87dd57633cf866": "Genehmigung nötig",
   "775c4a4f12684201": "Braucht deine Eingabe",
   "0a85b907cb9dc873": "Fertig",
@@ -9683,6 +9696,8 @@
   ],
   "bb5a5ea74c0d66a4": "Fast und Ultrafast sind mit dieser ChatGPT-Verbindung nicht verfügbar. Verwende ein vorhandenes Codex-CLI-Login für die Geschwindigkeitsoptionen, die dein Konto unterstützt.",
   "5c0eb4217bb673bd": "ChatGPT-Abo wird verwendet",
+  "2c7fe65395ed2094": ["Zurück zu ", ["label"]],
+  "3e49655e1b5cde7c": "Zurück zu Home",
   "5ccdfad88d67abce": "Thread-Pfad",
   "e250dd3ecc9f364a": ["Übergeordneten Thread öffnen: ", ["title"]],
   "8db02b98d4297404": ["Thread-Aktionen für ", ["title"]],
@@ -21661,6 +21676,9 @@
   "a294d1740aa48375": "Tastenkürzel drücken…",
   "9648647691fbd9e4": "Tastenkürzel ändern",
   "5d79960ab601b701": "Tastenkürzel wählen",
+  "84c59da1f6282830": "Home-Agenten einklappen",
+  "4ab83a4905f969fb": "Home-Agenten ausklappen",
+  "38f96545af0ecf54": "Home-Agenten",
   "2fbd421139ce3c29": "Zurück",
   "c4828c33d09ed09c": "Vorwärts",
   "18600b36873c0a35": "T3-Code-Startseite",

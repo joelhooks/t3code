@@ -1,4 +1,8 @@
 import Constants from "expo-constants";
+import {
+  normalizeHomeThreadVisualConfig,
+  type HomeThreadVisualConfig,
+} from "@t3tools/client-runtime/cartridges";
 import { relayClerkTokenOptions } from "@t3tools/shared/relayAuth";
 import { normalizeSecureRelayUrl } from "@t3tools/shared/relayUrl";
 import * as Schema from "effect/Schema";
@@ -15,7 +19,7 @@ export class CloudPublicConfigMissingError extends Schema.TaggedError<CloudPubli
 }
 
 export interface CloudPublicConfig {
-  readonly homeThread?: { readonly threadId: string | null };
+  readonly homeThread?: HomeThreadVisualConfig;
   readonly clerk: {
     readonly publishableKey: string | null;
     readonly jwtTemplate: string | null;
@@ -86,7 +90,7 @@ function agentAwarenessUrl(value: unknown): string | null {
 
 export function resolveCloudPublicConfig(extra: ExpoExtra = Constants.expoConfig?.extra) {
   return {
-    homeThread: { threadId: trimNonEmpty(extra?.homeThread?.threadId) },
+    homeThread: normalizeHomeThreadVisualConfig(extra?.homeThread),
     clerk: {
       publishableKey: trimNonEmpty(extra?.clerk?.publishableKey),
       jwtTemplate: trimNonEmpty(extra?.clerk?.jwtTemplate),

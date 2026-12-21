@@ -1,3 +1,4 @@
+import { HomeReturnBar } from "../home/HomeThreadDock.tsx";
 import { recordThreadOpen } from "@t3tools/client-runtime/cartridges";
 import { resolveThreadRequest } from "@t3tools/client-runtime/state/thread-status";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
@@ -1373,6 +1374,18 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
                   },
                 },
               })}
+        />
+        <HomeReturnBar
+          activeEnvironmentId={environmentId}
+          activeThreadId={threadId}
+          onOpenThread={(target) => {
+            navigation.navigate("Thread", {
+              environmentId: target.environmentId,
+              threadId: target.id,
+              title: target.title,
+              subtitle: "",
+            });
+          }}
         />
         <ThreadTimelinePane
           threadRef={threadRef}

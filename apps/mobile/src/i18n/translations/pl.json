@@ -653,6 +653,9 @@
   "d9f2653c30769c69": "Utwórz zadanie, aby rozpocząć nową sesję kodowania.",
   "8b479a8cc85ec5d8": "Szukaj wątków",
   "151bdbc3fd1566aa": "Dodaj środowisko",
+  "84c59da1f6282830": "Zwiń agentów Home",
+  "4ab83a4905f969fb": "Rozwiń agentów Home",
+  "2c7fe65395ed2094": ["Wróć do ", ["label"]],
   "48fd5559566d388a": "Odrzuć powiadomienie",
   "0f504cbe523e5f00": "Do ustąpienia problemu",
   "51bc0e376d49308f": "1 godzina",
@@ -8076,6 +8079,17 @@
   "84d2e00915e85ac4": "Nie udało się utworzyć dowodu autoryzacji środowiska.",
   "bb92b468263bf828": "Nie udało się wczytać klucza autoryzacji środowiska.",
   "10a08bee0ec77b65": "Przekroczono limit czasu odnawiania poświadczenia środowiska.",
+  "a80e77047dbdfc01": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " oczekujące zatwierdzenie"],
+        "other": [["count"], " oczekujące zatwierdzenia"]
+      }
+    ]
+  ],
+  "e007b5f6b81a168d": [["count"], " czeka na odpowiedź"],
   "9c707077ee352c90": [
     "Ten serwer nie obsługuje tego klienta. Zaktualizuj aplikację lub użyj zgodnego wydania, aby połączyć się z ",
     ["host"],
@@ -8905,6 +8919,9 @@
     ]
   ],
   "f5655e9e3559a718": "Pracuje",
+  "0b8ebb2d7116b139": "Wszystko w porządku",
+  "5f46659532897f76": [["waiting"], " czeka · ", ["running"], " działa"],
+  "eea200a1bede92b3": [["count"], " czeka"],
   "8f87dd57633cf866": "Wymaga zatwierdzenia",
   "775c4a4f12684201": "Wymaga Twojego wkładu",
   "7648cd8201317d85": "Nieudane",

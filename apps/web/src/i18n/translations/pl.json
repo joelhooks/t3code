@@ -3418,6 +3418,17 @@
   "84d2e00915e85ac4": "Nie udało się utworzyć dowodu autoryzacji środowiska.",
   "bb92b468263bf828": "Nie udało się załadować klucza autoryzacji środowiska.",
   "10a08bee0ec77b65": "Minął limit czasu podczas odnawiania poświadczenia środowiska.",
+  "a80e77047dbdfc01": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " oczekujące zatwierdzenie"],
+        "other": [["count"], " oczekujące zatwierdzenia"]
+      }
+    ]
+  ],
+  "e007b5f6b81a168d": [["count"], " czeka na odpowiedź"],
   "9c707077ee352c90": [
     "Ten klient nie jest obsługiwany przez ten serwer. Zaktualizuj aplikację lub użyj zgodnego wydania, aby połączyć się z ",
     ["host"],
@@ -4261,6 +4272,8 @@
     ]
   ],
   "f5655e9e3559a718": "W toku",
+  "0b8ebb2d7116b139": "Wszystko w porządku",
+  "5f46659532897f76": [["waiting"], " czeka · ", ["running"], " działa"],
   "8f87dd57633cf866": "Wymaga zatwierdzenia",
   "775c4a4f12684201": "Wymaga Twojej odpowiedzi",
   "0a85b907cb9dc873": "Gotowe",
@@ -10585,6 +10598,8 @@
   ],
   "bb5a5ea74c0d66a4": "Opcje Fast i Ultrafast są niedostępne przy tym połączeniu ChatGPT. Użyj istniejącego loginu Codex CLI, aby korzystać z opcji prędkości obsługiwanych przez Twoje konto.",
   "5c0eb4217bb673bd": "Użycie planu ChatGPT",
+  "2c7fe65395ed2094": ["Wróć do ", ["label"]],
+  "3e49655e1b5cde7c": "Wróć do Home",
   "5ccdfad88d67abce": "Ścieżka nawigacyjna wątku",
   "e250dd3ecc9f364a": ["Otwórz nadrzędny wątek: ", ["title"]],
   "8db02b98d4297404": ["Działania wątku dla ", ["title"]],
@@ -23137,6 +23152,9 @@
   "a294d1740aa48375": "Naciśnij skrót…",
   "9648647691fbd9e4": "Zmień skrót",
   "5d79960ab601b701": "Wybierz skrót",
+  "84c59da1f6282830": "Zwiń agentów Home",
+  "4ab83a4905f969fb": "Rozwiń agentów Home",
+  "38f96545af0ecf54": "Agenci Home",
   "2fbd421139ce3c29": "Wstecz",
   "c4828c33d09ed09c": "Do przodu",
   "18600b36873c0a35": "Strona główna T3 Code",
@@ -24304,7 +24322,7 @@
     ]
   ],
   "6e273cbecdaed47a": [["count"], " czeka na ciebie"],
-  "eea200a1bede92b3": [["count"], " oczekuje"],
+  "eea200a1bede92b3": [["count"], " czeka"],
   "417e75621733422e": [["count"], " z odpowiedzią"],
   "63b544ca065ab8d5": "Ukryj pominięte",
   "8ee0c7ef7b01eb58": ["Pokaż ", ["count"], " pominiętych"],

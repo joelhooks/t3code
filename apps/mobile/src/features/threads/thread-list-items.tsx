@@ -1591,8 +1591,9 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     isWoke: showsWoke,
     isActive: false,
     isSelected: selected,
+    isAnchored: props.anchored,
   });
-  const fadeCard = shouldFadeThreadRow({ status, selected });
+  const fadeCard = !props.anchored && shouldFadeThreadRow({ status, selected });
   const livePendingSync = useAtomValue(
     threadEnvironment.pendingSyncAtom(thread.environmentId),
     (threads) => threads.has(thread.id),

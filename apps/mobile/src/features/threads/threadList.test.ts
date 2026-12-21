@@ -374,41 +374,45 @@ describe("getThreadListOrderedSection", () => {
 });
 
 describe("buildThreadListItems", () => {
-  it("keeps the Home card first with a divider while its working state changes", () => {
+  it("excludes Home and its sub-agents/delegated children from scrollable list items and exposes them for the fixed dock", () => {
     const pinned = makeThread({ id: ThreadId.make("pinned"), title: "Pinned", pinnedAt: NOW });
     for (const running of [false, true]) {
       const home = makeThread({ id: ThreadId.make("home"), title: "Home", remoteWorking: running });
-      const child = makeThread({
+      const subagentChild = makeThread({
         id: ThreadId.make("child"),
         title: "Child",
+        remoteWorking: true,
         lineage: {
           relationshipToParent: "subagent",
           parentThreadId: home.id,
           rootThreadId: home.id,
         },
       });
+      const delegatedChild = makeThread({
+        id: ThreadId.make("delegated-child"),
+        title: "Delegated Child",
+        remoteWorking: true,
+        delegatedFrom: {
+          environmentId: home.environmentId,
+          threadId: home.id,
+          title: home.title,
+        },
+      });
       const layout = buildThreadListItems({
-        threads: [pinned, home],
-        homeThreadShells: [home, child],
+        threads: [pinned, delegatedChild, home],
+        homeThreadShells: [home, subagentChild, delegatedChild],
         anchoredThreadIds: new Set([home.id]),
         environmentId: null,
         searchQuery: "",
         now: NOW,
         workingShelfEnabled: true,
-        isWorking: () => running,
+        isWorking: (thread) => thread.remoteWorking === true,
       });
       expect(layout.workingCount).toBe(0);
+      expect(layout.anchoredThreads).toEqual([home]);
+      expect(layout.anchoredChildren).toEqual([delegatedChild, subagentChild]);
       const rows = buildThreadListRowItems({ ...layout, pendingTasks: [] });
-      expect(rows).toMatchObject([
-        {
-          type: "list-thread",
-          showTrailingDivider: true,
-          reorderSupported: false,
-          item: { thread: home, anchored: true, variant: "card", pinned: false, snoozed: false },
-        },
-        { type: "list-thread", item: { thread: child, homeChild: true } },
-        { type: "list-thread", item: { thread: pinned, pinned: true } },
-      ]);
+      expect(rows).toMatchObject([{ type: "list-thread", item: { thread: pinned, pinned: true } }]);
     }
   });
 

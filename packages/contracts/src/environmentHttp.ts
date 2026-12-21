@@ -1302,8 +1302,33 @@ class EnvironmentWebhooksHttpApi extends HttpApiGroup.make("webhooks")
   .add(HttpApiEndpoint.get("webhookGet", WEBHOOK_PATH, webhookEndpoint))
   .annotate(HttpApi.RedactedNames, { params: ["token"] }) {}
 
+export const HomeSummaryCounts = Schema.Struct({
+  urgent: Schema.optionalKey(Schema.Number),
+  pendingApprovals: Schema.optionalKey(Schema.Number),
+  waiting: Schema.optionalKey(Schema.Number),
+  running: Schema.optionalKey(Schema.Number),
+});
+export type HomeSummaryCounts = typeof HomeSummaryCounts.Type;
+
+export const HomeSummaryResponse = Schema.Struct({
+  summary: Schema.NullOr(Schema.String),
+  observedAt: Schema.NullOr(Schema.String),
+  stale: Schema.Boolean,
+  counts: Schema.optionalKey(HomeSummaryCounts),
+});
+export type HomeSummaryResponse = typeof HomeSummaryResponse.Type;
+
+class EnvironmentHomeSummaryHttpApi extends HttpApiGroup.make("homeSummary").add(
+  HttpApiEndpoint.get("get", "/api/home-summary", {
+    headers: OptionalBearerHeaders,
+    success: HomeSummaryResponse,
+    error: EnvironmentScopedOperationErrors,
+  }).middleware(EnvironmentAuthenticatedAuth),
+) {}
+
 export class EnvironmentHttpApi extends HttpApi.make("environment")
   .add(EnvironmentMetadataHttpApi)
+  .add(EnvironmentHomeSummaryHttpApi)
   .add(EnvironmentAuthHttpApi)
   .add(EnvironmentMcpOAuthHttpApi)
   .add(EnvironmentOrchestrationHttpApi)

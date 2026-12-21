@@ -12,8 +12,16 @@ import { ScreenContent } from "../../components/ui/ScreenContent";
 import { ThreadDetailScreen, type ThreadDetailScreenProps } from "./ThreadDetailScreen";
 
 type ThreadScreenContent =
-  | { readonly props: ThreadDetailScreenProps; readonly header?: ReactNode }
-  | { readonly fallback: ReactNode; readonly header?: ReactNode };
+  | {
+      readonly props: ThreadDetailScreenProps;
+      readonly header?: ReactNode;
+      readonly topAccessory?: ReactNode;
+    }
+  | {
+      readonly fallback: ReactNode;
+      readonly header?: ReactNode;
+      readonly topAccessory?: ReactNode;
+    };
 
 type Handler = (...args: never[]) => unknown;
 
@@ -68,8 +76,17 @@ function createThreadScreenStore() {
         ) as unknown as ThreadDetailScreenProps;
         const sameProps = shown !== null && shallowEqual(shown.props, props);
         // Unchanged props keep their identity, so only the header re-renders when it alone changed.
-        if (sameProps && shown.header === content.header) return;
-        next = { props: sameProps ? shown.props : props, header: content.header };
+        if (
+          sameProps &&
+          shown.header === content.header &&
+          shown.topAccessory === content.topAccessory
+        )
+          return;
+        next = {
+          props: sameProps ? shown.props : props,
+          header: content.header,
+          topAccessory: content.topAccessory,
+        };
       }
       current = next;
       for (const listener of listeners) listener();
@@ -121,6 +138,7 @@ function ThreadScreenOutlet() {
     <>
       {content.header}
       <ScreenContent surface="canvas">
+        {content.topAccessory}
         {screenProps === null ? fallback : <ThreadDetailScreen {...screenProps} />}
       </ScreenContent>
     </>
@@ -144,12 +162,16 @@ export function ThreadScreenHost({ children }: { readonly children: ReactNode })
 /** Handler props reach the screen as stable functions; call them from handlers and effects only. */
 export function ThreadScreenBinding({
   header,
+  topAccessory,
   ...props
-}: ThreadDetailScreenProps & { readonly header?: ReactNode }) {
+}: ThreadDetailScreenProps & {
+  readonly header?: ReactNode;
+  readonly topAccessory?: ReactNode;
+}) {
   const store = useContext(ThreadScreenContext)!;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes the route's thread screen props to the external store the outlet reads
   useLayoutEffect(() => {
-    store.publish({ props, header });
+    store.publish({ props, header, topAccessory });
   });
   return null;
 }

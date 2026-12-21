@@ -3,7 +3,6 @@ import { describe, expect, it } from "vite-plus/test";
 
 import type { EnvironmentThreadShell } from "./models.ts";
 import { homeThreadChildren } from "../cartridges/homeThread.ts";
-import { threadKey } from "./entities.ts";
 import { buildThreadListItems, partitionThreadList } from "./threadList.ts";
 
 function shell(id: string, snoozedUntil: string | null): EnvironmentThreadShell {
@@ -29,17 +28,24 @@ describe("partitionThreadList", () => {
     const working = shell("working", null);
     const group = { id: "group", name: "Group" };
     const active = { ...shell("active", null), group };
-    const child = {
+    const delegatedChild = {
       ...shell("child", null),
+      remoteWorking: true,
       delegatedFrom: {
         environmentId: active.environmentId,
         threadId: ThreadId.make("home"),
         title: "Home",
       },
     };
-    const delegatedUnderParent = new Set([
-      threadKey({ environmentId: child.environmentId, threadId: child.id }),
-    ]);
+    const subagentChild = {
+      ...shell("subagent-child", null),
+      remoteWorking: true,
+      lineage: {
+        parentThreadId: ThreadId.make("home"),
+        relationshipToParent: "subagent" as const,
+        rootThreadId: ThreadId.make("home"),
+      },
+    };
     for (const state of [
       {},
       { pinnedAt: now },
@@ -49,8 +55,7 @@ describe("partitionThreadList", () => {
     ]) {
       const home = { ...shell("home", null), group, ...state };
       const input = {
-        threads: [working, active, pinned, child, home],
-        delegatedUnderParent,
+        threads: [working, active, pinned, delegatedChild, subagentChild, home],
         now,
         workingShelfEnabled: true,
         anchoredThreadIds: new Set(["home"]),
@@ -59,23 +64,34 @@ describe("partitionThreadList", () => {
       };
       const list = partitionThreadList(input);
       expect(list.anchoredThreads).toEqual([home]);
-      expect(list.searchableThreads).toEqual([home, pinned, active, working]);
+      expect(list.anchoredChildren).toEqual([delegatedChild, subagentChild]);
       expect(list.workingThreads).toEqual([working]);
-      expect(homeThreadChildren(home, input.threads)).toEqual([child]);
+      expect(list.pinnedThreads).toEqual([pinned]);
+      expect(list.activeThreads).toEqual([active]);
+      expect(list.searchableThreads).toEqual([
+        home,
+        delegatedChild,
+        subagentChild,
+        pinned,
+        active,
+        working,
+      ]);
+      expect(homeThreadChildren(home, input.threads)).toEqual([delegatedChild, subagentChild]);
       const layout = buildThreadListItems({
         ...input,
         environmentId: null,
         searchQuery: "",
         homeThreadShells: input.threads,
       });
-      expect(layout.items.slice(0, 2)).toMatchObject([
-        { anchored: true, thread: home },
-        { homeChild: true, thread: child },
-      ]);
+      // Home and Home's children are excluded from scrollable list items and exposed for the fixed dock.
+      expect(layout.anchoredThreads).toEqual([home]);
+      expect(layout.anchoredChildren).toEqual([delegatedChild, subagentChild]);
+      expect(layout.items.map((item) => item.thread.id)).toEqual(["pin", "active"]);
+      // Anchored Home stays resolved even when a project scope filter excludes Home's project.
       expect(
         partitionThreadList({ ...input, scopedProjectKeys: new Set(["env-a:other"]) })
           .anchoredThreads,
-      ).toEqual([]);
+      ).toEqual([home]);
     }
   });
 

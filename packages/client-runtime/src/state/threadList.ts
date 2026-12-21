@@ -1,7 +1,7 @@
 import { ProjectId, type EnvironmentId, type ThreadId } from "@t3tools/contracts";
 import { foldSearchQuery, rankSearchItems, scoreThreadSearch } from "@t3tools/shared/paletteSearch";
 
-import { matchesAnchoredThread } from "../cartridges/homeThread.ts";
+import { isHomeThreadChild, matchesAnchoredThread } from "../cartridges/homeThread.ts";
 import { scopeThreadRef, scopedThreadKey } from "../environment/scoped.ts";
 import { threadKey as threadEntityKey } from "./entities.ts";
 import type { EnvironmentThreadShell } from "./models.ts";
@@ -164,6 +164,7 @@ export type PartitionableThread = Pick<
   | "activeOrderKey"
 > & {
   readonly source?: Pick<EnvironmentThreadShell["source"], "pendingRuntimeRequest">;
+  readonly delegatedFrom?: EnvironmentThreadShell["delegatedFrom"];
 };
 
 export interface PartitionThreadListInput<T extends PartitionableThread> {
@@ -191,6 +192,7 @@ export interface PartitionThreadListInput<T extends PartitionableThread> {
 
 export interface ThreadListPartition<T> {
   readonly anchoredThreads: readonly T[];
+  readonly anchoredChildren: readonly T[];
   readonly visibleThreads: readonly T[];
   readonly pinnedThreads: readonly T[];
   readonly activeThreads: readonly T[];
@@ -206,6 +208,32 @@ export interface ThreadListPartition<T> {
 export function partitionThreadList<T extends PartitionableThread>(
   input: PartitionThreadListInput<T>,
 ): ThreadListPartition<T> {
+  const anchoredThreads: T[] = [];
+  const anchoredChildren: T[] = [];
+  const anchoredChildKeys = new Set<string>();
+  const anchoredKeySet = new Set<string>();
+  if (input.anchoredThreadIds?.size) {
+    // Resolve the Home thread against eligible threads before ordinary project/environment filters.
+    const eligibleForAnchor = filterVisibleThreadListThreads(input.threads, {
+      delegatedUnderParent: input.delegatedUnderParent,
+    });
+    for (const thread of eligibleForAnchor) {
+      if (matchesAnchoredThread(thread, input.anchoredThreadIds)) {
+        anchoredThreads.push(thread);
+        anchoredKeySet.add(scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)));
+      }
+    }
+    if (anchoredThreads.length > 0) {
+      for (const candidate of input.threads) {
+        const candidateKey = scopedThreadKey(scopeThreadRef(candidate.environmentId, candidate.id));
+        if (anchoredKeySet.has(candidateKey) || anchoredChildKeys.has(candidateKey)) continue;
+        if (anchoredThreads.some((parent) => isHomeThreadChild(candidate, parent))) {
+          anchoredChildren.push(candidate);
+          anchoredChildKeys.add(candidateKey);
+        }
+      }
+    }
+  }
   const visibleThreads = filterVisibleThreadListThreads(input.threads, {
     environmentId: input.environmentId,
     scopedProjectKeys: input.scopedProjectKeys,
@@ -214,7 +242,6 @@ export function partitionThreadList<T extends PartitionableThread>(
   const workingShelfEnabled = input.workingShelfEnabled === true;
   const checkWorking = input.isWorking ?? isThreadWorking;
   const queuedThreadKeys = input.queuedThreadKeys?.size ? input.queuedThreadKeys : undefined;
-  const anchoredThreads: T[] = [];
   const pinned: T[] = [];
   const active: T[] = [];
   const working: T[] = [];
@@ -222,11 +249,10 @@ export function partitionThreadList<T extends PartitionableThread>(
   const settled: T[] = [];
 
   for (const thread of visibleThreads) {
-    if (input.anchoredThreadIds?.size && matchesAnchoredThread(thread, input.anchoredThreadIds)) {
-      anchoredThreads.push(thread);
+    const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
+    if (anchoredKeySet.has(key) || anchoredChildKeys.has(key)) {
       continue;
     }
-    const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
     const overridden = input.overrideThread?.(thread, key) ?? null;
     if (overridden !== null) {
       pushToSection(
@@ -294,6 +320,7 @@ export function partitionThreadList<T extends PartitionableThread>(
   return {
     visibleThreads,
     anchoredThreads,
+    anchoredChildren,
     pinnedThreads,
     activeThreads,
     attentionCount,
@@ -302,6 +329,7 @@ export function partitionThreadList<T extends PartitionableThread>(
     settledThreads,
     searchableThreads: [
       ...anchoredThreads,
+      ...anchoredChildren,
       ...pinnedThreads,
       ...activeThreads,
       ...workingThreads,

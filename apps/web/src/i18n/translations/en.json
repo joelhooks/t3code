@@ -2730,6 +2730,17 @@
   "84d2e00915e85ac4": "Could not create the environment authorization proof.",
   "bb92b468263bf828": "Could not load the environment authorization key.",
   "10a08bee0ec77b65": "Timed out renewing the environment credential.",
+  "a80e77047dbdfc01": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " approval waiting"],
+        "other": [["count"], " approvals waiting"]
+      }
+    ]
+  ],
+  "e007b5f6b81a168d": [["count"], " waiting for input"],
   "9c707077ee352c90": [
     "This client is not supported by this server. Update your app or use a compatible release to connect to ",
     ["host"],
@@ -3506,6 +3517,8 @@
     ]
   ],
   "f5655e9e3559a718": "Working",
+  "0b8ebb2d7116b139": "All clear",
+  "5f46659532897f76": [["waiting"], " waiting · ", ["running"], " running"],
   "8f87dd57633cf866": "Needs approval",
   "775c4a4f12684201": "Needs your input",
   "0a85b907cb9dc873": "Done",
@@ -9448,6 +9461,8 @@
   ],
   "bb5a5ea74c0d66a4": "Fast and Ultrafast are unavailable with this ChatGPT connection. Use an existing Codex CLI login for speed options your account supports.",
   "5c0eb4217bb673bd": "Using ChatGPT plan",
+  "2c7fe65395ed2094": ["Return to ", ["label"]],
+  "3e49655e1b5cde7c": "Return to Home",
   "5ccdfad88d67abce": "Thread breadcrumb",
   "e250dd3ecc9f364a": ["Open parent thread: ", ["title"]],
   "8db02b98d4297404": ["Thread actions for ", ["title"]],
@@ -21307,6 +21322,9 @@
   "a294d1740aa48375": "Press shortcut…",
   "9648647691fbd9e4": "Change shortcut",
   "5d79960ab601b701": "Choose shortcut",
+  "84c59da1f6282830": "Collapse Home agents",
+  "4ab83a4905f969fb": "Expand Home agents",
+  "38f96545af0ecf54": "Home agents",
   "2fbd421139ce3c29": "Go back",
   "c4828c33d09ed09c": "Go forward",
   "18600b36873c0a35": "T3 Code home",

@@ -134,8 +134,10 @@ export function shouldRecedeThreadListRow(input: {
   readonly isWoke: boolean;
   readonly isActive: boolean;
   readonly isSelected: boolean;
+  readonly isAnchored?: boolean | undefined;
 }): boolean {
   if (
+    input.isAnchored === true ||
     input.isActive ||
     input.isSelected ||
     input.status === "input" ||

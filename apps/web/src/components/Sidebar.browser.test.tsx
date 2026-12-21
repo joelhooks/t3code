@@ -59,6 +59,7 @@ import { useThreadSelectionStore } from "../threadSelectionStore";
 import { useUiStateStore } from "../uiStateStore";
 import type { Project } from "../types";
 import Sidebar from "./Sidebar";
+import { ChatHeader } from "./chat/ChatHeader";
 import { THREAD_JUMP_HINT_SHOW_DELAY_MS } from "./Sidebar.logic";
 import { SortableThreadRow } from "./sidebar/SidebarThreadRow";
 import { SharedTooltipProvider } from "./ui/shared-tooltip";
@@ -318,19 +319,45 @@ function threadShell(projectId: ProjectId, index: number): EnvironmentThreadShel
   });
 }
 
-it("keeps a working Home above pinned rows and restores the normal shelves when removed", async () => {
+it("keeps a working Home fixed in the header, never dimmed, with a collapsed child tray and 1-tap return", async () => {
   using stack = new DisposableStack();
   const local = project("active");
   const home = { ...threadShell(local.id, 1), remoteWorking: true };
   const pin = { ...threadShell(local.id, 2), pinnedAt: "2026-01-01T00:00:00.000Z" };
+  const childRunning = {
+    ...threadShell(local.id, 3),
+    title: "Worker Running",
+    remoteWorking: true,
+    delegatedFrom: {
+      environmentId: home.environmentId,
+      threadId: home.id,
+      title: home.title,
+    },
+  };
+  const childApproval = {
+    ...threadShell(local.id, 4),
+    title: "Worker Approval",
+    hasPendingApprovals: true,
+    lineage: {
+      parentThreadId: home.id,
+      relationshipToParent: "subagent" as const,
+      rootThreadId: home.id,
+    },
+  };
   const key = "t3code:sidebar:home-thread";
   const previous = localStorage.getItem(key);
   stack.defer(() =>
     previous === null ? localStorage.removeItem(key) : localStorage.setItem(key, previous),
   );
-  using _config = stubGlobal("__RATCODE_CONFIG__", { homeThreadId: home.id });
+  using _config = stubGlobal("__RATCODE_CONFIG__", {
+    homeThreadId: home.id,
+    homeThreadLabel: "HQ",
+    homeThreadIconSvgPath: "M2 2h20v20H2z",
+    homeThreadIconViewBox: "0 0 24 24",
+    homeThreadIconFillRule: "evenodd",
+  });
   vi.mocked(useProjects).mockReturnValue([local]);
-  vi.mocked(useQuietThreadShells).mockReturnValue([pin, home]);
+  vi.mocked(useQuietThreadShells).mockReturnValue([pin, childRunning, childApproval, home]);
   stack.defer(() => vi.mocked(useProjects).mockRestore());
   stack.defer(() => vi.mocked(useQuietThreadShells).mockRestore());
   await using screen = await render(
@@ -342,14 +369,30 @@ it("keeps a working Home above pinned rows and restores the normal shelves when 
     Array.from(screen.container.querySelectorAll("[data-thread-item]"), (row) =>
       row.getAttribute("data-thread-item"),
     );
-  await expect.element(screen.getByText("Thread 1").first()).toBeInTheDocument();
+  await expect.element(screen.getByText("HQ").first()).toBeInTheDocument();
+  // Home is in fixedHeader, outside the scrollable viewport, and its children are hidden from top-level rows.
+  const homeDock = screen.container.querySelector("[data-home-thread]") as HTMLElement | null;
+  expect(homeDock).not.toBeNull();
+  expect(homeDock?.closest('[data-slot="scroll-area-viewport"]')).toBeNull();
+  expect(homeDock?.querySelector("svg path")?.getAttribute("d")).toBe("M2 2h20v20H2z");
+  expect(homeDock?.querySelector("svg path")?.getAttribute("fill-rule")).toBe("evenodd");
+  expect(getComputedStyle(homeDock!).opacity).toBe("1");
   expect(rows()).toEqual(["local:thread-1", "local:thread-2"]);
-  expect(screen.container.querySelector("[data-home-thread]")?.textContent).toContain("Thread 1");
+  // Child tray is collapsed by default and reveals ordered children (approval before running) on toggle.
+  expect(screen.container.querySelector("[data-home-thread-tray]")).toBeNull();
+  const trayToggle = screen.container.querySelector("[data-home-tray-toggle]") as HTMLButtonElement;
+  expect(trayToggle).not.toBeNull();
+  await userEvent.click(trayToggle);
+  const childItems = Array.from(
+    screen.container.querySelectorAll("[data-home-child-item]"),
+    (node) => node.textContent?.trim(),
+  );
+  expect(childItems).toEqual(["Worker Approval", "Worker Running"]);
   const choose = async (thread: string, name: string) => {
     await screen.getByText(thread, { exact: true }).first().click({ button: "right" });
     await page.getByRole("menuitem", { name, exact: true }).click();
   };
-  await choose("Thread 1", "Remove Home thread");
+  await choose("HQ", "Remove Home thread");
   expect(localStorage.getItem(key)).toBe(JSON.stringify({ homeThreadId: null }));
   expect(screen.container.querySelector("[data-home-thread]:not([inert])")).toBeNull();
   expect(rows()[0]).toBe("local:thread-2");
@@ -358,6 +401,61 @@ it("keeps a working Home above pinned rows and restores the normal shelves when 
     "Thread 2",
   );
   expect(localStorage.getItem(key)).toBe(JSON.stringify({ homeThreadId: "local:thread-2" }));
+});
+
+it("shows a 1-tap Home return button in ChatHeader when the sidebar is hidden and another thread is open", async () => {
+  using stack = new DisposableStack();
+  const local = project("active");
+  const home = threadShell(local.id, 1);
+  const other = threadShell(local.id, 2);
+  const key = "t3code:sidebar:home-thread";
+  const previous = localStorage.getItem(key);
+  localStorage.removeItem(key);
+  stack.defer(() =>
+    previous === null ? localStorage.removeItem(key) : localStorage.setItem(key, previous),
+  );
+  using _config = stubGlobal("__RATCODE_CONFIG__", {
+    homeThreadId: home.id,
+    homeThreadLabel: "HQ",
+  });
+  vi.mocked(useProjects).mockReturnValue([local]);
+  vi.mocked(useQuietThreadShells).mockReturnValue([other, home]);
+  stack.defer(() => vi.mocked(useProjects).mockRestore());
+  stack.defer(() => vi.mocked(useQuietThreadShells).mockRestore());
+
+  await using hiddenScreen = await render(
+    <SidebarProvider defaultOpen={false}>
+      <ChatHeader
+        activeThreadEnvironmentId={other.environmentId}
+        activeThreadId={other.id}
+        activeThreadTitle={other.title}
+        isServerThread={true}
+        activeProject={local}
+        parentThreadLink={null}
+        onOpenThread={() => {}}
+        rightPanelOpen={false}
+      />
+    </SidebarProvider>,
+  );
+  await expect
+    .element(hiddenScreen.getByRole("button", { name: "Return to HQ" }))
+    .toBeInTheDocument();
+
+  await using onHomeScreen = await render(
+    <SidebarProvider defaultOpen={false}>
+      <ChatHeader
+        activeThreadEnvironmentId={home.environmentId}
+        activeThreadId={home.id}
+        activeThreadTitle={home.title}
+        isServerThread={true}
+        activeProject={local}
+        parentThreadLink={null}
+        onOpenThread={() => {}}
+        rightPanelOpen={false}
+      />
+    </SidebarProvider>,
+  );
+  expect(onHomeScreen.container.querySelector("[data-home-return-button]")).toBeNull();
 });
 
 describe("sidebar render isolation", () => {

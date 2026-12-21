@@ -1,3 +1,4 @@
+import { HomeThreadDock } from "./HomeThreadDock.tsx";
 import { useHomeThread } from "./homeThread.ts";
 import { foldSearchText } from "@t3tools/shared/path";
 import { useAtomValue } from "@effect/atom-react";
@@ -1775,6 +1776,23 @@ function ChatsContent() {
           : {})}
         railCompose
       />
+      {!searching && homeThread.homeParent !== null ? (
+        <HomeThreadDock
+          parent={homeThread.homeParent}
+          childThreads={homeThread.homeThreadShells}
+          visualConfig={homeThread.visualConfig}
+          selectedThreadKey={selectedThreadKey}
+          sidebarPane={inSidebar}
+          onOpenThread={(target) =>
+            selectSplitDetail<DetailRoutes, "Thread">(stackNavigation, splitRole, "Thread", {
+              environmentId: target.environmentId,
+              threadId: target.id,
+              title: target.title,
+              subtitle: "",
+            })
+          }
+        />
+      ) : null}
       {hasAnyThreads ? (
         chatsList
       ) : (

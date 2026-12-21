@@ -1,4 +1,4 @@
-import { homeThreadRows, type HomeThreadRow } from "@t3tools/client-runtime/cartridges";
+import { homeThreadChildren, type HomeThreadRow } from "@t3tools/client-runtime/cartridges";
 import {
   adjacentGroupMembers,
   threadGroupIcons,
@@ -343,6 +343,8 @@ export interface ThreadListItem extends HomeThreadRow {
 }
 
 export interface ThreadListLayout {
+  readonly anchoredThreads?: ReadonlyArray<EnvironmentThreadShell> | undefined;
+  readonly anchoredChildren?: ReadonlyArray<EnvironmentThreadShell> | undefined;
   readonly items: ThreadListItem[];
   readonly projectFolders?: ReadonlyArray<ThreadListProjectFolder> | null;
   readonly hiddenSettledCount: number;
@@ -733,6 +735,28 @@ export function buildThreadListItems(input: {
     sortSettled: sortSettledThreadsReusingLast,
   });
 
+  const anchoredChildren =
+    partition.anchoredThreads.length === 0
+      ? []
+      : input.homeThreadShells === undefined
+        ? partition.anchoredChildren
+        : (() => {
+            const seen = new Set<string>();
+            const merged: EnvironmentThreadShell[] = [];
+            for (const child of [
+              ...partition.anchoredChildren,
+              ...partition.anchoredThreads.flatMap((parent) =>
+                homeThreadChildren(parent, input.homeThreadShells!),
+              ),
+            ]) {
+              const key = `${child.environmentId}:${child.id}`;
+              if (seen.has(key)) continue;
+              seen.add(key);
+              merged.push(child);
+            }
+            return merged;
+          })();
+
   if (foldSearchQuery(input.searchQuery).length > 0) {
     // Searching lists every match by rank across shelves, as the palette and
     // the web sidebar do, then threads listed for their messages in the
@@ -767,6 +791,8 @@ export function buildThreadListItems(input: {
     const pinnedThreads = new Set(partition.pinnedThreads);
     const results = [...titleMatches, ...contentMatches];
     return {
+      anchoredThreads: partition.anchoredThreads,
+      anchoredChildren,
       items: results.map((thread, index) => ({
         thread,
         variant: slim.has(thread) ? "slim" : "card",
@@ -815,7 +841,7 @@ export function buildThreadListItems(input: {
     unloadedSettledCount: input.unloadedSettledCount,
   });
 
-  const items: ThreadListItem[] = homeThreadRows(partition.anchoredThreads, input.homeThreadShells);
+  const items: ThreadListItem[] = [];
   const groupHeadings: ThreadListGroupHeadingPlacement[] = [];
   const groupIcons = threadGroupIcons(input.threads);
   const push = (
@@ -897,6 +923,8 @@ export function buildThreadListItems(input: {
     items[items.length - 1] = { ...last, isLast: true };
   }
   return {
+    anchoredThreads: partition.anchoredThreads,
+    anchoredChildren,
     items,
     projectFolders: builtFolders?.folders ?? null,
     hiddenSettledCount: shelves.hiddenSettledCount,

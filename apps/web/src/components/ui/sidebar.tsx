@@ -113,8 +113,9 @@ function useSidebarMobile() {
 }
 
 function useSidebarVisibility() {
-  const { isMobile, open, openMobile } = useSidebar();
-  return isMobile ? openMobile : open;
+  const context = React.use(SidebarContext);
+  if (!context) return false;
+  return context.isMobile ? context.openMobile : context.open;
 }
 
 /** Whether the mobile sidebar sheet covers the page; false outside a SidebarProvider. */
