@@ -103,28 +103,26 @@ function HomeThreadDockEntry(props: {
       data-home-thread=""
       data-home-status={statusSummary.tone}
       data-thread-item={parentKey}
-      className="border-b border-sidebar-border pb-1.5"
+      className={cn(
+        "rounded-xl border px-3 py-2.5 opacity-100 transition-colors",
+        isActive
+          ? "border-sidebar-border bg-sidebar-row-active text-foreground"
+          : "border-sidebar-border/80 bg-sidebar-control-surface/55 text-foreground hover:bg-sidebar-row-hover",
+      )}
+      onContextMenu={handleContextMenu}
     >
-      <div
-        className={cn(
-          "flex min-w-0 items-start gap-1 rounded-md px-1.5 py-1.5 opacity-100 transition-colors",
-          isActive
-            ? "bg-sidebar-row-active text-foreground"
-            : "text-foreground hover:bg-sidebar-row-hover",
-        )}
-        onContextMenu={handleContextMenu}
-      >
+      <div className="flex min-w-0 items-center gap-2 opacity-100">
         <button
           type="button"
           onClick={() => props.onOpenThread(parentRef)}
-          className="flex min-w-0 flex-1 cursor-pointer items-start gap-2 rounded-sm text-left opacity-100 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-sm text-left opacity-100 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         >
-          <span className="mt-0.5 flex shrink-0 items-center text-foreground">
-            <HomeThreadIcon config={props.visualConfig} className="size-4 shrink-0" />
+          <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-sidebar-border/80 bg-sidebar text-foreground">
+            <HomeThreadIcon config={props.visualConfig} className="size-5 shrink-0" />
           </span>
           <span className="flex min-w-0 flex-1 flex-col gap-0.5">
             <span className="flex min-w-0 items-center gap-1.5">
-              <span className="truncate text-sm font-medium leading-tight text-foreground">
+              <span className="truncate text-sm font-semibold leading-tight text-foreground">
                 {displayLabel}
               </span>
               {statusSummary.tone === "attention" ? (
@@ -143,7 +141,7 @@ function HomeThreadDockEntry(props: {
             </span>
             <span
               data-home-summary=""
-              className="line-clamp-2 text-2xs leading-snug text-muted-foreground"
+              className="line-clamp-2 text-xs leading-snug text-muted-foreground"
             >
               {summaryLine}
             </span>
@@ -158,12 +156,12 @@ function HomeThreadDockEntry(props: {
             aria-label={expanded ? gt`Collapse Home agents` : gt`Expand Home agents`}
             onClick={() => setExpanded((current) => !current)}
             className={cn(
-              "mt-0.5 inline-flex shrink-0 cursor-pointer items-center gap-0.5 rounded-full px-1.5 py-0.5 text-2xs font-medium leading-none transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+              "inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-sidebar-border/80 px-2 py-1 text-2xs font-medium leading-none transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
               statusSummary.pendingCount > 0
                 ? "bg-warning-surface text-warning-foreground hover:bg-warning/20"
                 : statusSummary.runningCount > 0
                   ? "bg-success/15 text-success-foreground hover:bg-success/25"
-                  : "bg-sidebar-control-surface text-muted-foreground hover:text-foreground",
+                  : "bg-sidebar text-muted-foreground hover:text-foreground",
             )}
           >
             <span>{trayLabel}</span>
@@ -180,7 +178,7 @@ function HomeThreadDockEntry(props: {
         <ul
           data-home-thread-tray=""
           aria-label={gt`Home agents`}
-          className="mt-1 flex max-h-48 flex-col gap-0.5 overflow-y-auto pl-6 pr-1"
+          className="mt-2.5 flex max-h-48 flex-col gap-0.5 overflow-y-auto border-t border-sidebar-border/70 pt-2"
         >
           {children.map((child) => {
             const childRef = scopeThreadRef(child.environmentId, child.id);
@@ -192,7 +190,7 @@ function HomeThreadDockEntry(props: {
                   type="button"
                   onClick={() => props.onOpenThread(childRef)}
                   className={cn(
-                    "flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-sm px-2 py-1 text-left text-xs transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                    "flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-left text-xs transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                     childActive
                       ? "bg-sidebar-row-active font-medium text-foreground"
                       : "text-foreground/90 hover:bg-sidebar-row-hover hover:text-foreground",

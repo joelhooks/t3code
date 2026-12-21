@@ -89,16 +89,16 @@ export function HomeThreadDock(props: {
         <View
           layout={{
             flexDirection: "row",
-            alignItems: "flex-start",
-            gap: 8,
-            paddingLeft: 10,
-            paddingRight: 10,
-            paddingTop: 8,
-            paddingBottom: 8,
+            alignItems: "center",
+            gap: 10,
+            paddingLeft: 14,
+            paddingRight: 14,
+            paddingTop: 14,
+            paddingBottom: 14,
           }}
           style={{
-            cornerRadius: 12,
-            ...(isSelected ? { background: theme.threadSelected } : {}),
+            cornerRadius: 14,
+            background: isSelected ? theme.threadSelected : theme.card,
             opacity: 1,
           }}
         >
@@ -107,17 +107,25 @@ export function HomeThreadDock(props: {
             layout={{
               flex: 1,
               flexDirection: "row",
-              alignItems: "flex-start",
-              gap: 10,
+              alignItems: "center",
+              gap: 12,
             }}
           >
-            <View layout={{ paddingTop: 2 }}>
-              <Icon name="house.fill" size={18} color={titleColor} />
+            <View
+              layout={{
+                width: 36,
+                height: 36,
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+              style={{ cornerRadius: 10, background: theme.screen }}
+            >
+              <Icon name="crown.fill" size={20} color={titleColor} />
             </View>
             <View layout={{ flex: 1, gap: 2 }}>
               <View layout={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
                 <Text
-                  fontSize={15}
+                  fontSize={16}
                   fontWeight="semibold"
                   color={titleColor}
                   numberOfLines={1}

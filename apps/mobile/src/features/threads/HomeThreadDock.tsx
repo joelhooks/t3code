@@ -99,154 +99,153 @@ export function HomeThreadDock(props: {
   return (
     <View
       testID="home-thread-dock"
-      className={
-        props.surface === "sidebar"
-          ? "border-b border-border-subtle px-2 pb-2"
-          : "border-b border-border-subtle px-3 pb-2"
-      }
+      className={props.surface === "sidebar" ? "px-2.5 pb-2.5" : "px-4 pb-2.5"}
       style={{
-        paddingTop: (props.topInset ?? 0) + 6,
+        paddingTop: props.topInset ? props.topInset + 6 : 4,
         opacity: 1,
       }}
     >
       <View
         className={
           isSelected
-            ? "flex-row items-start gap-2 rounded-xl bg-surface-elevated px-2.5 py-2"
-            : "flex-row items-start gap-2 rounded-xl px-2.5 py-2"
+            ? "rounded-[14px] border border-border bg-surface-elevated px-3.5 py-3.5"
+            : "rounded-[14px] border border-border-subtle bg-surface-elevated px-3.5 py-3.5"
         }
         style={{ opacity: 1 }}
       >
-        <Pressable
-          testID="home-thread-dock-row"
-          accessibilityRole="button"
-          accessibilityLabel={displayLabel}
-          onPress={() => props.onOpenThread(parent)}
-          className="min-w-0 flex-1 flex-row items-start gap-2.5"
-          style={{ opacity: 1 }}
-        >
-          <View className="mt-0.5 shrink-0">
-            <HomeThreadIcon config={props.visualConfig} size={18} color={foregroundColor} />
-          </View>
-          <View className="min-w-0 flex-1 gap-0.5">
-            <View className="flex-row items-center gap-1.5">
-              <Text
-                numberOfLines={1}
-                className="shrink text-[15px] font-semibold text-foreground"
-                style={{ opacity: 1 }}
-              >
-                {displayLabel}
-              </Text>
-              {statusSummary.tone === "attention" ? (
-                <View
-                  testID="home-dock-status-attention"
-                  style={{
-                    width: 8,
-                    height: 8,
-                    borderRadius: 4,
-                    backgroundColor: AMBER_ACCENT,
-                  }}
-                />
-              ) : statusSummary.tone === "working" ? (
-                <View
-                  testID="home-dock-status-working"
-                  style={{
-                    width: 8,
-                    height: 8,
-                    borderRadius: 4,
-                    backgroundColor: EMERALD_ACCENT,
-                  }}
-                />
-              ) : null}
-            </View>
-            <Text
-              testID="home-thread-dock-summary"
-              numberOfLines={2}
-              className="text-[12px] leading-4 text-foreground-muted"
-            >
-              {summaryLine}
-            </Text>
-          </View>
-        </Pressable>
-
-        {trayLabel !== null ? (
+        <View className="flex-row items-center gap-2.5" style={{ opacity: 1 }}>
           <Pressable
-            testID="home-thread-dock-tray-toggle"
+            testID="home-thread-dock-row"
             accessibilityRole="button"
-            accessibilityState={{ expanded }}
-            accessibilityLabel={expanded ? gt`Collapse Home agents` : gt`Expand Home agents`}
-            hitSlop={8}
-            onPress={() => setExpanded((current) => !current)}
-            className="mt-0.5 flex-row items-center gap-1 rounded-full bg-surface-elevated px-2 py-1"
+            accessibilityLabel={displayLabel}
+            onPress={() => props.onOpenThread(parent)}
+            className="min-w-0 flex-1 flex-row items-center gap-3"
+            style={{ opacity: 1 }}
           >
-            <Text
-              className="text-[11px] font-medium"
-              style={{
-                color:
+            <View className="h-9 w-9 shrink-0 items-center justify-center rounded-[10px] border border-border-subtle bg-surface">
+              <HomeThreadIcon config={props.visualConfig} size={22} color={foregroundColor} />
+            </View>
+            <View className="min-w-0 flex-1 gap-0.5">
+              <View className="flex-row items-center gap-1.5">
+                <Text
+                  numberOfLines={1}
+                  className="shrink text-[16px] font-semibold leading-5 text-foreground"
+                  style={{ opacity: 1 }}
+                >
+                  {displayLabel}
+                </Text>
+                {statusSummary.tone === "attention" ? (
+                  <View
+                    testID="home-dock-status-attention"
+                    style={{
+                      width: 8,
+                      height: 8,
+                      borderRadius: 4,
+                      backgroundColor: AMBER_ACCENT,
+                    }}
+                  />
+                ) : statusSummary.tone === "working" ? (
+                  <View
+                    testID="home-dock-status-working"
+                    style={{
+                      width: 8,
+                      height: 8,
+                      borderRadius: 4,
+                      backgroundColor: EMERALD_ACCENT,
+                    }}
+                  />
+                ) : null}
+              </View>
+              <Text
+                testID="home-thread-dock-summary"
+                numberOfLines={2}
+                className="text-[13px] leading-[18px] text-foreground-muted"
+              >
+                {summaryLine}
+              </Text>
+            </View>
+          </Pressable>
+
+          {trayLabel !== null ? (
+            <Pressable
+              testID="home-thread-dock-tray-toggle"
+              accessibilityRole="button"
+              accessibilityState={{ expanded }}
+              accessibilityLabel={expanded ? gt`Collapse Home agents` : gt`Expand Home agents`}
+              hitSlop={8}
+              onPress={() => setExpanded((current) => !current)}
+              className="flex-row items-center gap-1 rounded-full border border-border-subtle bg-surface px-2.5 py-1.5"
+            >
+              <Text
+                className="text-[12px] font-medium"
+                style={{
+                  color:
+                    statusSummary.pendingCount > 0
+                      ? AMBER_ACCENT
+                      : statusSummary.runningCount > 0
+                        ? EMERALD_ACCENT
+                        : mutedForegroundColor,
+                }}
+              >
+                {trayLabel}
+              </Text>
+              <SymbolView
+                name={expanded ? "chevron.down" : "chevron.right"}
+                size={11}
+                tintColor={
                   statusSummary.pendingCount > 0
                     ? AMBER_ACCENT
                     : statusSummary.runningCount > 0
                       ? EMERALD_ACCENT
-                      : mutedForegroundColor,
-              }}
-            >
-              {trayLabel}
-            </Text>
-            <SymbolView
-              name={expanded ? "chevron.down" : "chevron.right"}
-              size={10}
-              tintColor={
-                statusSummary.pendingCount > 0
-                  ? AMBER_ACCENT
-                  : statusSummary.runningCount > 0
-                    ? EMERALD_ACCENT
-                    : mutedForegroundColor
-              }
-            />
-          </Pressable>
+                      : mutedForegroundColor
+                }
+              />
+            </Pressable>
+          ) : null}
+        </View>
+
+        {expanded && orderedChildren.length > 0 ? (
+          <ScrollView
+            testID="home-thread-dock-tray"
+            nestedScrollEnabled
+            showsVerticalScrollIndicator={false}
+            className="mt-3 border-t border-border-subtle"
+            style={{ maxHeight: 192 }}
+            contentContainerStyle={{ paddingTop: 8, gap: 2 }}
+          >
+            {orderedChildren.map((child) => {
+              const childKey = `${child.environmentId}:${child.id}`;
+              const childSelected = props.selectedThreadKey === childKey;
+              return (
+                <Pressable
+                  key={childKey}
+                  testID={`home-thread-child:${childKey}`}
+                  accessibilityRole="button"
+                  accessibilityLabel={child.title}
+                  onPress={() => props.onOpenThread(child)}
+                  className={
+                    childSelected
+                      ? "flex-row items-center gap-2 rounded-lg bg-surface px-2.5 py-1.5"
+                      : "flex-row items-center gap-2 rounded-lg px-2.5 py-1.5"
+                  }
+                >
+                  <View
+                    style={{
+                      width: 6,
+                      height: 6,
+                      borderRadius: 3,
+                      backgroundColor: childDotColor(child),
+                    }}
+                  />
+                  <Text numberOfLines={1} className="min-w-0 flex-1 text-[13px] text-foreground">
+                    {child.title}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
         ) : null}
       </View>
-
-      {expanded && orderedChildren.length > 0 ? (
-        <ScrollView
-          testID="home-thread-dock-tray"
-          nestedScrollEnabled
-          showsVerticalScrollIndicator={false}
-          style={{ maxHeight: 192 }}
-          contentContainerStyle={{ paddingTop: 4, paddingLeft: 28, paddingRight: 4, gap: 2 }}
-        >
-          {orderedChildren.map((child) => {
-            const childKey = `${child.environmentId}:${child.id}`;
-            const childSelected = props.selectedThreadKey === childKey;
-            return (
-              <Pressable
-                key={childKey}
-                testID={`home-thread-child:${childKey}`}
-                accessibilityRole="button"
-                accessibilityLabel={child.title}
-                onPress={() => props.onOpenThread(child)}
-                className={
-                  childSelected
-                    ? "flex-row items-center gap-2 rounded-lg bg-surface-elevated px-2.5 py-1.5"
-                    : "flex-row items-center gap-2 rounded-lg px-2.5 py-1.5"
-                }
-              >
-                <View
-                  style={{
-                    width: 6,
-                    height: 6,
-                    borderRadius: 3,
-                    backgroundColor: childDotColor(child),
-                  }}
-                />
-                <Text numberOfLines={1} className="min-w-0 flex-1 text-[13px] text-foreground">
-                  {child.title}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </ScrollView>
-      ) : null}
     </View>
   );
 }

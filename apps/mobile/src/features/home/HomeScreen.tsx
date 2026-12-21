@@ -969,17 +969,60 @@ export function HomeScreen(props: HomeScreenProps) {
 
   const homeDockParent = homeThread.homeParent;
   const hasHomeDock = homeDockParent !== null && props.searchQuery.trim().length === 0;
+  const hoistIosFiltersAboveHomeDock = hasHomeDock && Platform.OS === "ios" && Boolean(workspace);
   const effectiveListTopInset = hasHomeDock ? 0 : contentTopInset;
+  const iosThreadFiltersElement =
+    Platform.OS === "ios" && workspace ? (
+      <ThreadListFilters
+        gutter={sidebarSurface ? 8 : 0}
+        environments={props.environments}
+        projects={pickableProjectGroups(
+          sortHomeProjectScopes({
+            scopes: projectScopes,
+            threads: nonHomeThreads,
+            pendingTasks: [],
+            projectSortOrder: "updated_at",
+          }),
+        ).map((scope) => ({
+          key: scope.key,
+          label: scope.title,
+        }))}
+        selectedEnvironmentId={props.selectedEnvironmentId}
+        selectedProjectKey={props.selectedProjectKey}
+        onEnvironmentChange={props.onEnvironmentChange}
+        onProjectChange={props.onProjectChange}
+        selectionActive={selectionMode}
+        onToggleSelectionMode={
+          visibleThreads.length > 0 || selectionMode
+            ? () => (selectionMode ? cancelSelection() : startSelection())
+            : undefined
+        }
+      />
+    ) : null;
   const homeDockElement = hasHomeDock ? (
-    <HomeThreadDock
-      parent={homeDockParent}
-      childThreads={homeThread.homeThreadShells}
-      visualConfig={homeThread.visualConfig}
-      selectedThreadKey={selectedThreadKey}
-      topInset={Platform.OS === "ios" ? contentTopInset : 0}
-      surface={sidebarSurface ? "sidebar" : "screen"}
-      onOpenThread={props.onSelectThread}
-    />
+    <>
+      {hoistIosFiltersAboveHomeDock ? (
+        <View
+          style={{
+            paddingTop: contentTopInset,
+            paddingLeft: (contentSideInsets?.left ?? 0) + (sidebarSurface ? 8 : 0),
+            paddingRight: (contentSideInsets?.right ?? 0) + (sidebarSurface ? 8 : 0),
+            zIndex: 2,
+          }}
+        >
+          {iosThreadFiltersElement}
+        </View>
+      ) : null}
+      <HomeThreadDock
+        parent={homeDockParent}
+        childThreads={homeThread.homeThreadShells}
+        visualConfig={homeThread.visualConfig}
+        selectedThreadKey={selectedThreadKey}
+        topInset={Platform.OS === "ios" && !hoistIosFiltersAboveHomeDock ? contentTopInset : 0}
+        surface={sidebarSurface ? "sidebar" : "screen"}
+        onOpenThread={props.onSelectThread}
+      />
+    </>
   ) : null;
 
   if (!hasAnyThreads) {
@@ -1040,33 +1083,7 @@ export function HomeScreen(props: HomeScreenProps) {
   const listHeader = (
     <>
       {topSpacer}
-      {Platform.OS === "ios" && workspace ? (
-        <ThreadListFilters
-          gutter={sidebarSurface ? 8 : 0}
-          environments={props.environments}
-          projects={pickableProjectGroups(
-            sortHomeProjectScopes({
-              scopes: projectScopes,
-              threads: nonHomeThreads,
-              pendingTasks: [],
-              projectSortOrder: "updated_at",
-            }),
-          ).map((scope) => ({
-            key: scope.key,
-            label: scope.title,
-          }))}
-          selectedEnvironmentId={props.selectedEnvironmentId}
-          selectedProjectKey={props.selectedProjectKey}
-          onEnvironmentChange={props.onEnvironmentChange}
-          onProjectChange={props.onProjectChange}
-          selectionActive={selectionMode}
-          onToggleSelectionMode={
-            visibleThreads.length > 0 || selectionMode
-              ? () => (selectionMode ? cancelSelection() : startSelection())
-              : undefined
-          }
-        />
-      ) : null}
+      {hoistIosFiltersAboveHomeDock ? null : iosThreadFiltersElement}
     </>
   );
 
