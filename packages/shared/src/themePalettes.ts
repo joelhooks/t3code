@@ -1111,7 +1111,7 @@ svg.lucide {
   [data-slot="composer-host"] { transition: none !important; }
 }`;
 
-export const CATPPUCCIN_THEME: ThemeDefinition = {
+const CATPPUCCIN_THEME: ThemeDefinition = {
   id: "catppuccin",
   label: "Catppuccin",
   appearance: "dark",

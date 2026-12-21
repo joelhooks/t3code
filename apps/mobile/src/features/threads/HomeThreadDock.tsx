@@ -66,7 +66,7 @@ function resolvedColor(style: ReturnType<typeof useResolveClassNames>): string {
   return String((StyleSheet.flatten(style) as Record<string, unknown>).color ?? "#000000");
 }
 
-export function HomeThreadIcon(props: {
+function HomeThreadIcon(props: {
   readonly config: HomeThreadVisualConfig;
   readonly size?: number;
   readonly color: string;

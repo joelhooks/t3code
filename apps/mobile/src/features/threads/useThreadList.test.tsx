@@ -776,6 +776,7 @@ it("keeps build-default Home thread active before mobilePreferencesAtom resolves
       iconViewBox: null,
       iconFillRule: null,
     },
+    appearance: { defaultThemeId: null },
     clerk: { publishableKey: null, jwtTemplate: null },
     relay: { url: null },
     agentAwareness: { url: null, token: null, allowPersonalTeamPush: false },

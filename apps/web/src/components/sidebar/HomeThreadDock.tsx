@@ -21,7 +21,7 @@ import { useNowMinute } from "../../hooks/useNowMinute";
 import { resolveHomeDisplayLabel, useHomeSummary } from "../../lib/homeThread";
 import { cn } from "../../lib/utils";
 
-export function HomeThreadIcon(props: {
+function HomeThreadIcon(props: {
   readonly config: HomeThreadVisualConfig;
   readonly className?: string;
 }) {
