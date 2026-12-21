@@ -1,3 +1,4 @@
+import { homeThreadRows, type HomeThreadRow } from "@t3tools/client-runtime/cartridges";
 import {
   adjacentGroupMembers,
   threadGroupIcons,
@@ -327,7 +328,7 @@ export function getThreadListOrderedSection(input: {
   ];
 }
 
-export interface ThreadListItem {
+export interface ThreadListItem extends HomeThreadRow {
   readonly outline?: ThreadGroupRow | undefined;
   /** The last row its group's heading lists. */
   readonly groupEnd?: boolean;
@@ -448,6 +449,8 @@ export function threadListRowsAreEqual(
         previous.item.groupActive === item.item.groupActive &&
         previous.item.variant === item.item.variant &&
         previous.item.snoozed === item.item.snoozed &&
+        previous.item.anchored === item.item.anchored &&
+        previous.item.homeChild === item.item.homeChild &&
         previous.item.pinned === item.item.pinned &&
         previous.item.wokeAt === item.item.wokeAt &&
         previous.snoozeWakeLabelText === item.snoozeWakeLabelText &&
@@ -549,10 +552,12 @@ export function buildThreadListRowItems(input: {
         ? input.snoozeLabelNow
         : undefined;
     const move =
-      item.variant === "card"
+      !item.anchored && item.variant === "card"
         ? input.moveAvailability?.get(`${item.thread.environmentId}:${item.thread.id}`)
         : undefined;
     const reorderSupported =
+      !item.anchored &&
+      !item.homeChild &&
       !item.snoozed &&
       (item.pinned
         ? input.pinReorderEnvironmentIds?.has(item.thread.environmentId) === true
@@ -605,7 +610,6 @@ export function buildThreadListRowItems(input: {
   // Folders list only the active section, whose rows have no headings.
   const pinnedEnd = folders?.[0]?.startIndex ?? activeEnd;
   const result: ThreadListRowItem[] = [
-    ...pendingItems,
     ...(folders != null
       ? [
           ...section(0, pinnedEnd, ["pinned"]),
@@ -645,11 +649,17 @@ export function buildThreadListRowItems(input: {
     });
     result.push(...section(settledShelfHeaderIndex, threadItems.length, ["settled"]));
   }
+  if (pendingItems.length > 0) {
+    const firstRegular = input.items.findIndex((item) => !item.anchored && !item.homeChild);
+    result.splice(firstRegular < 0 ? input.items.length : firstRegular, 0, ...pendingItems);
+  }
   return result.map((entry, index) => {
     if (entry.type !== "list-thread" && entry.type !== "list-pending") return entry;
     const next = result[index + 1];
     const showTrailingDivider =
-      next?.type === "list-thread" || (next?.type === "list-pending" && !next.showPendingDivider);
+      (entry.type === "list-thread" && entry.item.anchored === true) ||
+      next?.type === "list-thread" ||
+      (next?.type === "list-pending" && !next.showPendingDivider);
     return showTrailingDivider === entry.showTrailingDivider
       ? entry
       : { ...entry, showTrailingDivider };
@@ -659,6 +669,8 @@ export function buildThreadListRowItems(input: {
 const sortSettledThreadsReusingLast = createMemoizedSettledThreadSorter<EnvironmentThreadShell>();
 
 export function buildThreadListItems(input: {
+  readonly anchoredThreadIds?: ReadonlySet<string> | null | undefined;
+  readonly homeThreadShells?: readonly EnvironmentThreadShell[] | undefined;
   readonly pendingOrder?: PendingThreadOrder | null;
   readonly threads: ReadonlyArray<EnvironmentThreadShell>;
   readonly environmentId: EnvironmentId | null;
@@ -707,6 +719,7 @@ export function buildThreadListItems(input: {
   const projectFolders = input.projectFolders ?? null;
   const workingShelfEnabled = input.workingShelfEnabled === true && projectFolders === null;
   const partition = partitionThreadList({
+    anchoredThreadIds: input.anchoredThreadIds,
     threads: input.threads,
     now,
     environmentId: input.environmentId,
@@ -759,6 +772,7 @@ export function buildThreadListItems(input: {
         variant: slim.has(thread) ? "slim" : "card",
         snoozed: snoozedThreads.has(thread),
         pinned: pinnedThreads.has(thread),
+        ...(partition.anchoredThreads.includes(thread) ? { anchored: true } : {}),
         wokeAt: slim.has(thread) ? null : resolveThreadListWokeAt(thread, { now }),
         isLast: index === results.length - 1,
       })),
@@ -801,7 +815,7 @@ export function buildThreadListItems(input: {
     unloadedSettledCount: input.unloadedSettledCount,
   });
 
-  const items: ThreadListItem[] = [];
+  const items: ThreadListItem[] = homeThreadRows(partition.anchoredThreads, input.homeThreadShells);
   const groupHeadings: ThreadListGroupHeadingPlacement[] = [];
   const groupIcons = threadGroupIcons(input.threads);
   const push = (

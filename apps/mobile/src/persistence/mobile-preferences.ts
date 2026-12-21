@@ -212,6 +212,7 @@ export interface Preferences {
   /** When `threadRowLayout` was last set here or by an agent; only newer agent sets apply. */
   readonly threadRowLayoutSetAt?: string;
   readonly sidebarThreadGroupTint?: boolean;
+  readonly homeThreadId?: string | null;
   readonly workingShelfEnabled?: boolean;
   readonly boringSidebarEnabled?: boolean;
   /** Set once the Labs page's unstable-features warning is accepted. */
@@ -340,6 +341,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     groupedThreadRowsUseLayout?: boolean;
     threadRowLayoutSetAt?: string;
     sidebarThreadGroupTint?: boolean;
+    homeThreadId?: string | null;
     workingShelfEnabled?: boolean;
     boringSidebarEnabled?: boolean;
     labsWarningAccepted?: boolean;
@@ -574,6 +576,9 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   }
   if (typeof parsed.sidebarThreadGroupTint === "boolean") {
     preferences.sidebarThreadGroupTint = parsed.sidebarThreadGroupTint;
+  }
+  if (parsed.homeThreadId === null || typeof parsed.homeThreadId === "string") {
+    preferences.homeThreadId = parsed.homeThreadId;
   }
   if (typeof parsed.workingShelfEnabled === "boolean") {
     preferences.workingShelfEnabled = parsed.workingShelfEnabled;

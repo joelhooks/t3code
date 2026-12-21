@@ -1,3 +1,4 @@
+import { recordThreadOpen } from "@t3tools/client-runtime/cartridges";
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
 import { useFormattingLocale } from "../../i18n/formattingLocale";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -399,6 +400,12 @@ function ThreadViewEffects(props: { readonly threadRef: ScopedThreadRef | null }
   const screenIsFocused = useIsFocused();
   const appIsActive = useAppActive();
   const threadRef = screenIsFocused && appIsActive ? props.threadRef : null;
+  const environmentId = props.threadRef?.environmentId;
+  const threadId = props.threadRef?.threadId;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- report navigation when a retained screen gains focus
+  useEffect(() => {
+    if (screenIsFocused && environmentId && threadId) recordThreadOpen({ environmentId, threadId });
+  }, [screenIsFocused, environmentId, threadId]);
   const config = useEnvironmentServerConfig(threadRef?.environmentId ?? null);
   const theme = useHtmlRenderTheme();
   useAtomMount(threadStreamHaptics(threadRef));

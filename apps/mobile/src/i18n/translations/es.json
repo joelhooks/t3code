@@ -727,6 +727,8 @@
   "94b8ad6efba40687": "Agente:",
   "3b5b5a99c61ce092": "Reactivado",
   "1afc6188772d29dd": "No se pudo posponer el hilo",
+  "064a925e2dcdbcf2": "Quitar como hilo de inicio",
+  "a7d8e7e05effdbe0": "Establecer como hilo de inicio",
   "feb74aaaa671c005": "Esa hora para posponer ya pasó. Elige otra.",
   "ac0e7f48d9a9bd7e": "Posponer",
   "b457763e63509c34": ["Elige hasta cuándo posponer ", ["title"]],

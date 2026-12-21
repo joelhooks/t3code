@@ -318,6 +318,48 @@ function threadShell(projectId: ProjectId, index: number): EnvironmentThreadShel
   });
 }
 
+it("keeps a working Home above pinned rows and restores the normal shelves when removed", async () => {
+  using stack = new DisposableStack();
+  const local = project("active");
+  const home = { ...threadShell(local.id, 1), remoteWorking: true };
+  const pin = { ...threadShell(local.id, 2), pinnedAt: "2026-01-01T00:00:00.000Z" };
+  const key = "t3code:sidebar:home-thread";
+  const previous = localStorage.getItem(key);
+  stack.defer(() =>
+    previous === null ? localStorage.removeItem(key) : localStorage.setItem(key, previous),
+  );
+  using _config = stubGlobal("__RATCODE_CONFIG__", { homeThreadId: home.id });
+  vi.mocked(useProjects).mockReturnValue([local]);
+  vi.mocked(useQuietThreadShells).mockReturnValue([pin, home]);
+  stack.defer(() => vi.mocked(useProjects).mockRestore());
+  stack.defer(() => vi.mocked(useQuietThreadShells).mockRestore());
+  await using screen = await render(
+    <SidebarProvider>
+      <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+    </SidebarProvider>,
+  );
+  const rows = () =>
+    Array.from(screen.container.querySelectorAll("[data-thread-item]"), (row) =>
+      row.getAttribute("data-thread-item"),
+    );
+  await expect.element(screen.getByText("Thread 1").first()).toBeInTheDocument();
+  expect(rows()).toEqual(["local:thread-1", "local:thread-2"]);
+  expect(screen.container.querySelector("[data-home-thread]")?.textContent).toContain("Thread 1");
+  const choose = async (thread: string, name: string) => {
+    await screen.getByText(thread, { exact: true }).first().click({ button: "right" });
+    await page.getByRole("menuitem", { name, exact: true }).click();
+  };
+  await choose("Thread 1", "Remove Home thread");
+  expect(localStorage.getItem(key)).toBe(JSON.stringify({ homeThreadId: null }));
+  expect(screen.container.querySelector("[data-home-thread]:not([inert])")).toBeNull();
+  expect(rows()[0]).toBe("local:thread-2");
+  await choose("Thread 2", "Set as Home thread");
+  expect(screen.container.querySelector("[data-home-thread]:not([inert])")?.textContent).toContain(
+    "Thread 2",
+  );
+  expect(localStorage.getItem(key)).toBe(JSON.stringify({ homeThreadId: "local:thread-2" }));
+});
+
 describe("sidebar render isolation", () => {
   // regression: #33100 Cmd+J re-rendered every sidebar row, which took hundreds of ms with many threads
   it("does not re-render thread rows when a quick Mod shortcut opens and focuses the terminal", async () => {

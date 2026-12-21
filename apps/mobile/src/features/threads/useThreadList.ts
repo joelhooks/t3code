@@ -166,6 +166,8 @@ function observeInbox(
  * its own memo boundary to preserve the list's identity during unrelated navigation renders.
  */
 export function useThreadList(input: {
+  readonly anchoredThreadIds?: ReadonlySet<string> | null | undefined;
+  readonly homeThreadShells?: readonly EnvironmentThreadShell[] | undefined;
   readonly threads: LayoutInput["threads"];
   readonly pendingTasks: ReadonlyArray<PendingNewTask>;
   readonly environmentId: EnvironmentId | null;
@@ -292,6 +294,8 @@ export function useThreadList(input: {
   const layout = useMemo(
     () =>
       buildThreadListItems({
+        anchoredThreadIds: input.anchoredThreadIds,
+        homeThreadShells: input.homeThreadShells,
         pendingOrder: input.pendingOrder,
         threads: threads.filter((thread) => thread.archivedAt === null),
         environmentId: input.environmentId,
@@ -331,6 +335,8 @@ export function useThreadList(input: {
       }),
     [
       input.pendingOrder,
+      input.anchoredThreadIds,
+      input.homeThreadShells,
       threads,
       input.environmentId,
       input.projectRefs,

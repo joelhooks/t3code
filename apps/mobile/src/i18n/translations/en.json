@@ -718,6 +718,8 @@
   "94b8ad6efba40687": "Agent:",
   "3b5b5a99c61ce092": "Woke",
   "1afc6188772d29dd": "Could not snooze thread",
+  "064a925e2dcdbcf2": "Remove Home thread",
+  "a7d8e7e05effdbe0": "Set as Home thread",
   "feb74aaaa671c005": "That snooze time has passed. Choose another time.",
   "ac0e7f48d9a9bd7e": "Snooze",
   "b457763e63509c34": ["Choose when to snooze ", ["title"]],

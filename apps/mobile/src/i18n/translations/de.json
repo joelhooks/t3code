@@ -742,6 +742,8 @@
   "94b8ad6efba40687": "Agent:",
   "3b5b5a99c61ce092": "Aufgeweckt",
   "1afc6188772d29dd": "Thread konnte nicht zurückgestellt werden",
+  "064a925e2dcdbcf2": "Home-Thread entfernen",
+  "a7d8e7e05effdbe0": "Als Home-Thread festlegen",
   "feb74aaaa671c005": "Dieser Zeitpunkt ist bereits vorbei. Wähle einen anderen.",
   "ac0e7f48d9a9bd7e": "Zurückstellen",
   "b457763e63509c34": ["Wählen, wann ", ["title"], " zurückgestellt wird"],

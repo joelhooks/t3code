@@ -323,6 +323,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     setSettledVisibleCount((count) => count + THREAD_LIST_SETTLED_PAGE_COUNT);
   const {
     loaded: shelfPreferencesLoaded,
+    homeThread,
     settledShelfExpanded,
     snoozedShelfExpanded,
     workingShelfEnabled,
@@ -377,6 +378,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     olderSettledShelf,
     olderSettledFailed,
   } = useThreadList({
+    ...homeThread,
     threads: launchingThreads,
     pendingTasks,
     environmentId: options.selectedEnvironmentId,
@@ -616,6 +618,9 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             hasQueuedMessages={item.hasQueuedMessages}
             snoozed={item.item.snoozed}
             pinned={item.item.pinned}
+            anchored={item.item.anchored}
+            homeChild={item.item.homeChild}
+            showTrailingDivider={item.showTrailingDivider}
             wokeAt={item.item.wokeAt}
             snoozePresetMinute={item.snoozePresetMinute}
             resolvedSnoozePresets={

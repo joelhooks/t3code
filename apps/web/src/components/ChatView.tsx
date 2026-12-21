@@ -46,6 +46,7 @@ import { useRightPanelActions } from "./chat/useRightPanelActions";
 import { type TerminalLaunchContext, useChatTerminalActions } from "./chat/useChatTerminalActions";
 import { useComposerSend } from "./chat/useComposerSend";
 import { useComposerResume } from "./chat/useComposerResume";
+import { recordHtmlCardAction } from "@t3tools/client-runtime/cartridges";
 import { HtmlRenderThread } from "./chat/HtmlRenderThread";
 import type { HtmlRenderReplyRequest } from "@t3tools/shared/htmlRender";
 import { ThreadFind, ThreadFindCanvas } from "./chat/ThreadFindProvider";
@@ -2398,9 +2399,9 @@ export default function ChatView(props: ChatViewProps) {
   const applyHtmlReply = useStableCallback(async ({ action, text }: HtmlRenderReplyRequest) => {
     if (action === "send") {
       await sendAppMessage(text);
-      return true;
-    }
-    return composerRef.current?.setDraftText(text, action) ?? false;
+    } else if (!composerRef.current?.setDraftText(text, action)) return false;
+    recordHtmlCardAction(routeThreadRef, action);
+    return true;
   });
   const queuedRunsControlRef = useRef<QueuedRunsControlHandle>(null);
   const steerNextQueuedMessage = (repeat = false) =>

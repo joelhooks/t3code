@@ -1,3 +1,4 @@
+import { recordHtmlCardAction } from "@t3tools/client-runtime/cartridges";
 import {
   AuthOrchestrationOperateScope,
   isProviderNativeSubagentThread,
@@ -198,11 +199,14 @@ function HtmlRenderFrame(props: {
                     text,
                     followUp: "queue",
                   });
-                  return result?._tag === "Success";
+                  if (result?._tag !== "Success") return false;
+                  recordHtmlCardAction({ environmentId, threadId }, action);
+                  return true;
                 }
                 const key = `${environmentId}:${threadId}`;
                 const prefix = action === "append" ? readComposerDraft(key).text : "";
                 queueComposerDraft(props.thread, prefix + text, action);
+                recordHtmlCardAction({ environmentId, threadId }, action);
                 return true;
               },
             }).then((reply) => {

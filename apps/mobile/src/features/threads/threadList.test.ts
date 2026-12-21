@@ -374,6 +374,44 @@ describe("getThreadListOrderedSection", () => {
 });
 
 describe("buildThreadListItems", () => {
+  it("keeps the Home card first with a divider while its working state changes", () => {
+    const pinned = makeThread({ id: ThreadId.make("pinned"), title: "Pinned", pinnedAt: NOW });
+    for (const running of [false, true]) {
+      const home = makeThread({ id: ThreadId.make("home"), title: "Home", remoteWorking: running });
+      const child = makeThread({
+        id: ThreadId.make("child"),
+        title: "Child",
+        lineage: {
+          relationshipToParent: "subagent",
+          parentThreadId: home.id,
+          rootThreadId: home.id,
+        },
+      });
+      const layout = buildThreadListItems({
+        threads: [pinned, home],
+        homeThreadShells: [home, child],
+        anchoredThreadIds: new Set([home.id]),
+        environmentId: null,
+        searchQuery: "",
+        now: NOW,
+        workingShelfEnabled: true,
+        isWorking: () => running,
+      });
+      expect(layout.workingCount).toBe(0);
+      const rows = buildThreadListRowItems({ ...layout, pendingTasks: [] });
+      expect(rows).toMatchObject([
+        {
+          type: "list-thread",
+          showTrailingDivider: true,
+          reorderSupported: false,
+          item: { thread: home, anchored: true, variant: "card", pinned: false, snoozed: false },
+        },
+        { type: "list-thread", item: { thread: child, homeChild: true } },
+        { type: "list-thread", item: { thread: pinned, pinned: true } },
+      ]);
+    }
+  });
+
   it("hides snoozed threads and counts them — visibility parity with web", () => {
     const layout = buildThreadListItems({
       threads: [

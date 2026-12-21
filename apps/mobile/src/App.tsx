@@ -1,3 +1,4 @@
+import { startUsageTelemetryReporter } from "./features/diagnostics/usageTelemetryReporter";
 import { installPermissionUpdateNotice } from "./features/connection/permissionUpdateNotice";
 import { installComposerAttachmentUploads } from "./state/composer-attachment-uploads";
 import { installThreadOutboxDelivery } from "./state/threadOutboxDelivery";
@@ -288,6 +289,7 @@ const appServiceDisposers = [
   installAgentThreadRowLayout(),
   installSubscriptionUsageRefresh(),
   installPermissionUpdateNotice(),
+  startUsageTelemetryReporter(),
   installThreadOutboxDelivery(),
   installIdleThreadPages(),
   installComposerAttachmentUploads(),

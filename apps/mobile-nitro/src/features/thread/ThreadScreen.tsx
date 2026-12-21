@@ -1,3 +1,4 @@
+import { recordThreadOpen } from "@t3tools/client-runtime/cartridges";
 import { resolveThreadRequest } from "@t3tools/client-runtime/state/thread-status";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import {
@@ -521,6 +522,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
     useAtomValue(environmentProjects.projectsAtom, selectProjectTitle) ?? params.subtitle;
 
   useEffect(() => {
+    recordThreadOpen(threadRef);
     void visitThread(threadRef);
   }, [threadRef]);
 

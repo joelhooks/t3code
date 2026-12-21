@@ -56,7 +56,7 @@ function makePreferencesState(
 }
 
 describe("mobile preferences state", () => {
-  it.effect("persists the local iOS speech engine and ignores unknown engines", () =>
+  it.effect("round-trips the Home override and speech engine, ignoring unknown engines", () =>
     Effect.gen(function* () {
       let stored: StoredPreferencesJson = {
         payload: '{"iosSpeechEngine":"unknown"}',
@@ -91,6 +91,11 @@ describe("mobile preferences state", () => {
       );
       const store = yield* MobilePreferences.MobilePreferencesStore.pipe(Effect.provide(layer));
       expect((yield* store.load).iosSpeechEngine).toBeUndefined();
+      expect((yield* store.load).homeThreadId).toBeUndefined();
+      for (const homeThreadId of ["local:chosen", null]) {
+        yield* store.savePatch({ homeThreadId });
+        expect((yield* store.load).homeThreadId).toBe(homeThreadId);
+      }
       for (const iosSpeechEngine of ["parakeet", "apple"] as const) {
         yield* store.savePatch({ iosSpeechEngine });
         yield* store.savePatch({ dictationEnabled: true });

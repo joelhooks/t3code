@@ -19,6 +19,8 @@ import { CustomSnoozeSheet } from "./CustomSnoozeSheet";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { threadArrangementOpenAtom } from "../../state/thread-order";
 import { staleThreadRowEnvironmentIdsAtom, threadEnvironment } from "../../state/threads";
+import { scopedThreadKey } from "../../lib/scopedEntities";
+import { saveMobilePreferences } from "../../state/preferences";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useVisibleSecondClock } from "./use-visible-second-clock";
 import type { ThreadMoveDestination } from "./threadOrder";
@@ -1413,6 +1415,8 @@ export const ThreadListPendingRow = memo(function ThreadListPendingRow(props: {
 });
 
 export const ThreadListRow = memo(function ThreadListRow(props: {
+  readonly anchored?: boolean | undefined;
+  readonly homeChild?: boolean | undefined;
   readonly outline?: ThreadGroupRow | undefined;
   /** The last row under its group's heading: the connector ends here. */
   readonly groupEnd?: boolean;
@@ -1640,6 +1644,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       ? baseAccessibilityLabel
       : `${baseAccessibilityLabel}, ${hostPressure.title}`;
 
+  const savePreferences = useAtomCommand(saveMobilePreferences);
   const visitThread = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
   const markThreadUnread = useAtomCommand(threadEnvironment.markUnread, { reportFailure: false });
   const handleAcknowledgeWoke = useCallback(() => {
@@ -2050,6 +2055,12 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   ]);
   const handleMenuAction = useCallback(
     ({ nativeEvent }: { readonly nativeEvent: { readonly event: string } }) => {
+      if (nativeEvent.event === "home-thread") {
+        void savePreferences({
+          homeThreadId: props.anchored ? null : scopedThreadKey(thread.environmentId, thread.id),
+        });
+        return;
+      }
       if (nativeEvent.event === "select") {
         onStartMultiSelect?.(thread);
         return;
@@ -2140,6 +2151,8 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     [
       gt,
       m,
+      props.anchored,
+      savePreferences,
       onNewThreadOnBranch,
       onStartMultiSelect,
       thread,
@@ -2257,10 +2270,13 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       onPress: () => handleMenuAction({ nativeEvent: { event: id } }),
     };
   }
-  const primaryAction = swipeButton(buttons.primary ?? buttons.secondary);
-  const secondaryAction = buttons.primary === null ? null : swipeButton(buttons.secondary);
   const canUseMenu =
     canOperateThread || (triageOnly && TRIAGE_MENU_ACTION_IDS.has(swipeActions.primary));
+  const primaryAction =
+    !canUseMenu || props.anchored || props.homeChild
+      ? null
+      : swipeButton(buttons.primary ?? buttons.secondary);
+  const secondaryAction = buttons.primary === null ? null : swipeButton(buttons.secondary);
   const swipeAccessibilityHint =
     !canUseMenu || !primaryAction
       ? gt`Opens the thread`
@@ -2592,11 +2608,14 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
           />
         ) : null}
         {sidebarPane ? (
-          selectableCardContent
+          <>
+            {selectableCardContent}
+            {props.anchored && <View className="mt-1 h-px bg-border-subtle" />}
+          </>
         ) : (
           <View>
             <View className={THREAD_LIST_ROW_CONTENT_CLASS_NAME}>{selectableCardContent}</View>
-            {THREAD_LIST_ROW_DIVIDERS &&
+            {(THREAD_LIST_ROW_DIVIDERS || props.anchored) &&
             props.showTrailingDivider !== false &&
             (!grouped || props.groupEnd) ? (
               <View className="ml-5 h-px bg-border-subtle" />
@@ -2773,17 +2792,25 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       </RowPressable>
     );
 
-  if (props.preview || selectionMode || !canUseMenu)
+  if (props.homeChild) return <View className="pl-5">{rowContent(() => {})}</View>;
+  if (props.preview || selectionMode)
     return <View style={swipeContainerStyle}>{rowContent(() => {})}</View>;
 
   const withMenu = (close: () => void) => (
     <Menu
       accessibilityLabel={rowAccessibilityLabel}
-      actions={
-        triageOnly
-          ? menuActions.filter((action) => TRIAGE_MENU_ACTION_IDS.has(action.id ?? ""))
-          : menuActions
-      }
+      actions={[
+        {
+          id: "home-thread",
+          title: props.anchored ? gt`Remove Home thread` : gt`Set as Home thread`,
+          image: "house",
+        },
+        ...(!canUseMenu
+          ? []
+          : triageOnly
+            ? menuActions.filter((action) => TRIAGE_MENU_ACTION_IDS.has(action.id ?? ""))
+            : menuActions),
+      ]}
       onPressAction={handleMenuAction}
       shouldOpenOnLongPress
     >

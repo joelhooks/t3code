@@ -1,3 +1,4 @@
+import { withUsageTelemetry } from "../cartridges/usageTelemetry.ts";
 import { CommandId, type ModelSelection, type RunId, type ThreadId } from "@t3tools/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -291,9 +292,12 @@ export function createThreadEnvironmentAtoms<R, E>(
     setInteractionMode: threadCommand("set-interaction-mode", setThreadInteractionMode),
     setToolOverrides: threadCommand("set-tool-overrides", setThreadToolOverrides),
     confirmSideChatTurn: threadCommand("confirm-side-chat-turn", confirmSideChatTurn),
-    startTurn: threadCommand("start-turn", startThreadTurn),
+    startTurn: withUsageTelemetry("turn_send", threadCommand("start-turn", startThreadTurn)),
     interruptTurn: threadCommand("interrupt-turn", interruptTurn),
-    respondToApproval: threadCommand("respond-to-approval", respondToThreadApproval),
+    respondToApproval: withUsageTelemetry(
+      "approval_respond",
+      threadCommand("respond-to-approval", respondToThreadApproval),
+    ),
     respondToUserInput: threadCommand("respond-to-user-input", respondToThreadUserInput),
     dismissUserInput: threadCommand("dismiss-user-input", dismissThreadUserInput),
     revertCheckpoint: threadCommand("revert-checkpoint", revertThreadCheckpoint),

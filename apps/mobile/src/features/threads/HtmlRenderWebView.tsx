@@ -1,3 +1,4 @@
+import { recordHtmlCardAction } from "@t3tools/client-runtime/cartridges";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { useNavigation } from "@react-navigation/native";
 import {
@@ -280,6 +281,7 @@ export function HtmlRenderWebView(props: {
                   if (action === "append") appendComposerDraftText(key, text);
                   else setComposerDraftText(key, text);
                 }
+                recordHtmlCardAction(thread, action);
                 return true;
               },
             }).then((reply) => {

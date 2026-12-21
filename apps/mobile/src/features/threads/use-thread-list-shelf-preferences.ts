@@ -1,3 +1,4 @@
+import { useHomeThread } from "./homeThread";
 import { useAtomValue } from "@effect/atom-react";
 import { toggleThreadGroupCollapse } from "@t3tools/client-runtime/state/thread-groups";
 import type { ThreadListGroupHeading } from "@t3tools/client-runtime/state/thread-list";
@@ -11,6 +12,7 @@ export function useThreadListShelfPreferences() {
   const preferencesResult = useAtomValue(mobilePreferencesAtom);
   const savePreferences = useAtomCommand(saveMobilePreferences);
   const loaded = AsyncResult.isSuccess(preferencesResult);
+  const homeThread = useHomeThread(loaded ? preferencesResult.value.homeThreadId : null);
   const snoozedShelfExpanded =
     loaded && preferencesResult.value.threadListSnoozedShelfExpanded === true;
   const settledShelfExpanded =
@@ -86,6 +88,7 @@ export function useThreadListShelfPreferences() {
 
   return {
     loaded,
+    homeThread,
     settledShelfExpanded,
     snoozedShelfExpanded,
     workingShelfEnabled,

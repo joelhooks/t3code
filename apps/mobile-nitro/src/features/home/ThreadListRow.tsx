@@ -1,3 +1,4 @@
+import { savePreferences } from "../../state/preferences.ts";
 import { ThreadGroupTint } from "./ThreadGroupEditSheet.tsx";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { offersLinkedEnvironments } from "@t3tools/client-runtime/link-request";
@@ -1306,6 +1307,11 @@ function ThreadListRowView(props: ThreadRowData) {
 
   const handleAction = (id: string): void | Promise<boolean> => {
     switch (id) {
+      case "home-thread":
+        void savePreferences({
+          homeThreadId: item.item.anchored ? null : `${thread.environmentId}:${thread.id}`,
+        });
+        return;
       case "select":
         context.onStartMultiSelect(thread);
         return;
@@ -1498,7 +1504,15 @@ function ThreadListRowView(props: ThreadRowData) {
       threadGroups,
       resolve: m,
     });
-    return triageOnly ? filterMenu(menu, (id) => TRIAGE_ACTION_IDS.has(id)) : menu;
+    const actions = triageOnly ? filterMenu(menu, (id) => TRIAGE_ACTION_IDS.has(id)) : menu;
+    return [
+      {
+        id: "home-thread",
+        title: item.item.anchored ? m(msg("Remove Home thread")) : m(msg("Set as Home thread")),
+        systemImage: "house",
+      },
+      ...actions,
+    ];
   };
 
   const customButtons = hasDefaultThreadSwipes(context.threadSwipes)
@@ -1511,6 +1525,8 @@ function ThreadListRowView(props: ThreadRowData) {
         context.pinningSupported,
       );
   const canSwipe =
+    !item.item.anchored &&
+    !item.item.homeChild &&
     (customButtons?.primary !== null || customButtons.secondary !== null) &&
     (canOperate || (triageOnly && TRIAGE_ACTION_IDS.has(resolveSwipeActions().actions.primary)));
   const swipeActionSpecs = (): SwipeActionSpec[] => {
@@ -1864,7 +1880,7 @@ function ThreadListRowView(props: ThreadRowData) {
       {bodyWithSelection}
       {((variant === "card" && !grouped) || item.item.groupEnd === true) &&
       item.showTrailingDivider &&
-      !sidebarPane ? (
+      (!sidebarPane || item.item.anchored) ? (
         <View layout={DIVIDER_LAYOUT} style={rowStyles.dividerBg} />
       ) : null}
     </>
@@ -1892,6 +1908,7 @@ function ThreadListRowView(props: ThreadRowData) {
     </Pressable>
   );
 
+  if (item.item.homeChild) return <View layout={{ paddingLeft: 20 }}>{row}</View>;
   // The swipe view stays mounted while the row cannot swipe: swiping becomes available once the
   // host answers, and a row whose root changed then would be built a second time.
   return (

@@ -1,6 +1,7 @@
 import { ProjectId, type EnvironmentId, type ThreadId } from "@t3tools/contracts";
 import { foldSearchQuery, rankSearchItems, scoreThreadSearch } from "@t3tools/shared/paletteSearch";
 
+import { matchesAnchoredThread } from "../cartridges/homeThread.ts";
 import { scopeThreadRef, scopedThreadKey } from "../environment/scoped.ts";
 import { threadKey as threadEntityKey } from "./entities.ts";
 import type { EnvironmentThreadShell } from "./models.ts";
@@ -166,6 +167,7 @@ export type PartitionableThread = Pick<
 };
 
 export interface PartitionThreadListInput<T extends PartitionableThread> {
+  readonly anchoredThreadIds?: ReadonlySet<string> | null | undefined;
   readonly threads: readonly T[];
   readonly now: string;
   readonly environmentId?: EnvironmentId | null | undefined;
@@ -188,6 +190,7 @@ export interface PartitionThreadListInput<T extends PartitionableThread> {
 }
 
 export interface ThreadListPartition<T> {
+  readonly anchoredThreads: readonly T[];
   readonly visibleThreads: readonly T[];
   readonly pinnedThreads: readonly T[];
   readonly activeThreads: readonly T[];
@@ -211,6 +214,7 @@ export function partitionThreadList<T extends PartitionableThread>(
   const workingShelfEnabled = input.workingShelfEnabled === true;
   const checkWorking = input.isWorking ?? isThreadWorking;
   const queuedThreadKeys = input.queuedThreadKeys?.size ? input.queuedThreadKeys : undefined;
+  const anchoredThreads: T[] = [];
   const pinned: T[] = [];
   const active: T[] = [];
   const working: T[] = [];
@@ -218,6 +222,10 @@ export function partitionThreadList<T extends PartitionableThread>(
   const settled: T[] = [];
 
   for (const thread of visibleThreads) {
+    if (input.anchoredThreadIds?.size && matchesAnchoredThread(thread, input.anchoredThreadIds)) {
+      anchoredThreads.push(thread);
+      continue;
+    }
     const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
     const overridden = input.overrideThread?.(thread, key) ?? null;
     if (overridden !== null) {
@@ -285,6 +293,7 @@ export function partitionThreadList<T extends PartitionableThread>(
 
   return {
     visibleThreads,
+    anchoredThreads,
     pinnedThreads,
     activeThreads,
     attentionCount,
@@ -292,6 +301,7 @@ export function partitionThreadList<T extends PartitionableThread>(
     snoozedThreads,
     settledThreads,
     searchableThreads: [
+      ...anchoredThreads,
       ...pinnedThreads,
       ...activeThreads,
       ...workingThreads,

@@ -801,6 +801,8 @@
   "94b8ad6efba40687": "Agent:",
   "3b5b5a99c61ce092": "Obudzony",
   "1afc6188772d29dd": "Nie udało się uśpić wątku",
+  "064a925e2dcdbcf2": "Usuń oznaczenie wątku głównego",
+  "a7d8e7e05effdbe0": "Ustaw jako wątek główny",
   "feb74aaaa671c005": "Ten czas uśpienia już minął. Wybierz inny czas.",
   "ac0e7f48d9a9bd7e": "Uśpij",
   "b457763e63509c34": ["Wybierz, kiedy uśpić ", ["title"]],

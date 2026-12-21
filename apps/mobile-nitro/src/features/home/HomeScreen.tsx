@@ -1,3 +1,4 @@
+import { useHomeThread } from "./homeThread.ts";
 import { foldSearchText } from "@t3tools/shared/path";
 import { useAtomValue } from "@effect/atom-react";
 import type {
@@ -796,6 +797,7 @@ function ChatsContent() {
 
   const now = useThreadListNow(threads, focused);
   const layoutTime = threadListLayoutTime({ threads, now, searchQuery: query });
+  const homeThread = useHomeThread(preferences.homeThreadId);
   const workingShelfEnabled = preferences.workingShelfEnabled;
   const boringSidebarEnabled = preferences.boringSidebarEnabled;
   const activeReorderDisabled = workingShelfEnabled || boringSidebarEnabled;
@@ -916,6 +918,7 @@ function ChatsContent() {
   const layout = useMemo(
     () =>
       buildThreadListItems({
+        ...homeThread,
         pendingOrder,
         threads,
         environmentId: environmentFilter === "all" ? null : environmentFilter,
@@ -942,6 +945,7 @@ function ChatsContent() {
       }),
     [
       pendingOrder,
+      homeThread,
       threads,
       environmentFilter,
       projectRefs,
@@ -1194,9 +1198,12 @@ function ChatsContent() {
           listEnvironments.autoSettleOptOutEnvironmentIds.has(environmentId),
         titleRegenerationSupported:
           listEnvironments.titleRegenerationEnvironmentIds.has(environmentId),
-        reorderSupported: pinned
-          ? pinReorderEnvironmentIds.has(environmentId)
-          : !activeReorderDisabled && activeReorderEnvironmentIds.has(environmentId),
+        reorderSupported:
+          item.item.anchored || item.item.homeChild
+            ? false
+            : pinned
+              ? pinReorderEnvironmentIds.has(environmentId)
+              : !activeReorderDisabled && activeReorderEnvironmentIds.has(environmentId),
         // Only rows listed for their messages show one.
         searchMatch: layout.contentOnlyThreadKeys.has(matchKey)
           ? searchMatches.get(matchKey)

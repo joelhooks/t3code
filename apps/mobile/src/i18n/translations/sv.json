@@ -725,6 +725,8 @@
   "94b8ad6efba40687": "Agent:",
   "3b5b5a99c61ce092": "Väckt",
   "1afc6188772d29dd": "Kunde inte snooza tråden",
+  "064a925e2dcdbcf2": "Ta bort som hemtråd",
+  "a7d8e7e05effdbe0": "Ange som hemtråd",
   "feb74aaaa671c005": "Den snooze-tiden har passerat. Välj en annan tid.",
   "ac0e7f48d9a9bd7e": "Snooza",
   "b457763e63509c34": ["Välj när ", ["title"], " ska snoozas"],

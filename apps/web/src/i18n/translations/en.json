@@ -7843,6 +7843,8 @@
   ],
   "fda0450ccea561e4": "This permanently clears conversation history for these threads.",
   "2f1902bea5d4da3c": "Failed to delete threads",
+  "064a925e2dcdbcf2": "Remove Home thread",
+  "a7d8e7e05effdbe0": "Set as Home thread",
   "d8110806b37e275e": "Could not create thread",
   "d83ad0e030e11756": "Project created",
   "34a59f5a86403a52": "Could not turn thread into a project",

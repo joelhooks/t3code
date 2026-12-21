@@ -269,6 +269,7 @@ const Preferences = Schema.Struct({
   pullRequestSavedViews: Schema.Array(PullRequestSavedView),
   issueSavedViews: Schema.Array(IssueSavedView),
   sidebarThreadGroupTint: Schema.Boolean,
+  homeThreadId: Schema.optional(Schema.NullOr(Schema.String)),
   workingShelfEnabled: Schema.Boolean,
   boringSidebarEnabled: Schema.Boolean,
   /** Set once the Labs page's unstable-features warning is accepted. */
@@ -521,6 +522,9 @@ export function decodePreferences(raw: string | undefined): Preferences {
       record.sidebarThreadGroupTint,
       DEFAULT_PREFERENCES.sidebarThreadGroupTint,
     ),
+    ...(record.homeThreadId === null || typeof record.homeThreadId === "string"
+      ? { homeThreadId: record.homeThreadId }
+      : {}),
     workingShelfEnabled: boolOr(
       record.workingShelfEnabled,
       DEFAULT_PREFERENCES.workingShelfEnabled,
