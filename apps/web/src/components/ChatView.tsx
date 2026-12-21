@@ -891,6 +891,19 @@ export default function ChatView(props: ChatViewProps) {
     }
     return accepted;
   });
+  const replyToMessageStable = useStableCallback(
+    (target: Parameters<ChatComposerHandle["replyToMessage"]>[0]) => {
+      const accepted = composerRef.current?.replyToMessage(target) ?? false;
+      if (!accepted) {
+        toastManager.add({
+          type: "warning",
+          title: gt`The composer is not ready`,
+          description: gt`Try replying after the connection or pending input is resolved.`,
+        });
+      }
+      return accepted;
+    },
+  );
   const [isWorkspaceFileDragActive, setIsWorkspaceFileDragActive] = useState(false);
   const [optimisticBlobPreviews] = useState(createOptimisticBlobPreviews);
   const [heldOptimisticUserMessages, setHeldOptimisticUserMessages] = useState(() =>
@@ -4342,6 +4355,7 @@ export default function ChatView(props: ChatViewProps) {
                     : {})}
                   relayMail={{ rows: mail.data }}
                   onReplyToResponse={replyToResponseStable}
+                  onReplyToMessage={replyToMessageStable}
                   {...(activeProject && !runsOutsideHostCheckout
                     ? { onRunShellCommand: parentPanel?.runShellCommand ?? runShellCommandStable }
                     : {})}

@@ -67,6 +67,7 @@ export const QueuedThreadMessageSchema = Schema.Struct({
   text: Schema.String,
   restoreToDraft: Schema.optional(Schema.Boolean),
   context: Schema.optional(OrchestrationMessageContext),
+  replyToMessageId: Schema.optional(MessageId),
   attachments: Schema.Array(DraftComposerAttachmentSchema),
   modelSelection: Schema.optional(ModelSelection),
   dispatchMode: Schema.optional(Schema.Literals(["auto", "queue", "steer", "restart"])),
@@ -104,6 +105,7 @@ export interface QueuedThreadMessage {
   readonly text: string;
   readonly restoreToDraft?: boolean;
   readonly context?: OrchestrationMessageContext;
+  readonly replyToMessageId?: MessageId;
   readonly attachments: ReadonlyArray<DraftComposerAttachment>;
   readonly modelSelection?: ModelSelectionType;
   readonly runtimeMode?: RuntimeModeType;

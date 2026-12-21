@@ -117,13 +117,15 @@ export function withCreationProvenance(
       return { ...rest, ...provenance };
     }
     case "message.dispatch": {
-      const {
-        delivery: _delivery,
-        senderThreadId: _sender,
-        linkedSender: _linked,
-        ...rest
-      } = command;
-      return { ...rest, ...provenance };
+      const { delivery, senderThreadId: _sender, linkedSender: _linked, ...rest } = command;
+      const replyToMessageId = delivery?.replyToMessageId;
+      return {
+        ...rest,
+        ...provenance,
+        ...(replyToMessageId === undefined
+          ? {}
+          : { delivery: { wake: "now" as const, replyToMessageId } }),
+      };
     }
     case "runtime-request.respond":
     case "thread.fork":

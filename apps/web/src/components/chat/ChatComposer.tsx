@@ -153,6 +153,7 @@ import {
   composerTargetKey,
   readComposerDraftPrompt,
   resolveLiveComposerDraftTarget,
+  type ComposerReplyTarget,
   useComposerDraftStore,
   useComposerThreadDraft,
 } from "../../composerDraftStore";
@@ -460,6 +461,7 @@ export interface ChatComposerHandle {
     sourceAnchor: AssistantCitationSourceAnchor,
   ) => boolean;
   replyToResponse: (response: ResponseContextRecord) => boolean;
+  replyToMessage: (target: ComposerReplyTarget) => boolean;
   openModelPicker: () => void;
   stepReasoningEffort: (direction: 1 | -1) => void;
   toggleModelPicker: () => void;
@@ -1211,6 +1213,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   );
   const getComposerDraft = useComposerDraftStore((store) => store.getComposerDraft);
   const setComposerDraftReplyTo = useComposerDraftStore((store) => store.setReplyTo);
+  const setComposerDraftReplyToMessage = useComposerDraftStore((store) => store.setReplyToMessage);
+  const replyToMessage = useComposerDraftStore(
+    (store) => store.replyToMessageByThreadKey[composerDraftTargetKey] ?? null,
+  );
   const navigate = useNavigate();
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- restores saved voice recordings from IndexedDB and starts or releases server attachment uploads as upload capability, limits and draft attachments change
@@ -3282,6 +3288,21 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       cancelHeldSend();
       return true;
     }
+    if (
+      key === "Escape" &&
+      !event.isComposing &&
+      !speechInput.freezesEditor &&
+      composerMenuItemsRef.current.length === 0
+    ) {
+      if (replyToMessage !== null) {
+        setComposerDraftReplyToMessage(composerDraftTarget, null);
+        return true;
+      }
+      if (replyTo !== null) {
+        setComposerDraftReplyTo(composerDraftTarget, null);
+        return true;
+      }
+    }
     return composerCommandKeyHandler({
       keybindings,
       getShortcutContext,
@@ -3533,7 +3554,24 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           }),
         },
       ]
-    : [];
+    : replyToMessage
+      ? [
+          {
+            id: "reply-to-message",
+            variant: "default",
+            icon: <ReplyIcon />,
+            title:
+              replyToMessage.role === "assistant" ? gt`Replying to Assistant` : gt`Replying to You`,
+            description: (
+              <span className="line-clamp-2">{replyToMessage.preview || gt`Message`}</span>
+            ),
+            dismissLabel: gt`Cancel reply`,
+            ...(!speechInput.freezesEditor && {
+              onDismiss: () => setComposerDraftReplyToMessage(composerDraftTarget, null),
+            }),
+          },
+        ]
+      : [];
   const bannerItems: readonly ComposerBannerStackItem[] =
     runtimeModeCeilingDenial === undefined || activePendingProgress
       ? [...props.bannerItems, ...replyBannerItems]
@@ -4648,6 +4686,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         if (speechInput.freezesEditor || pendingUserInputs.length > 0 || projectSelectionRequired)
           return false;
         setComposerDraftReplyTo(composerDraftTarget, response);
+        focusComposer();
+        return true;
+      },
+      replyToMessage: (target) => {
+        if (speechInput.freezesEditor || pendingUserInputs.length > 0 || projectSelectionRequired)
+          return false;
+        setComposerDraftReplyToMessage(composerDraftTarget, target);
         focusComposer();
         return true;
       },

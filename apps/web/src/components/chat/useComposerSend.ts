@@ -901,6 +901,8 @@ export function useComposerSend(input: ComposerSendInput) {
       : promptAtSend;
     const replyTo =
       useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.replyTo ?? null;
+    const replyToMessage = useComposerDraftStore.getState().getReplyToMessage(composerDraftTarget);
+    const replyToMessageId = replyToMessage?.messageId ?? replyTo?.citation.messageId;
     const promptForSend = withReplyReference(draftPrompt, replyTo);
     if (warnStrandedThreadContext(promptForSend, composerThreadContexts)) return;
     if (queuedRunEdit.isEditing) {
@@ -1557,6 +1559,9 @@ export function useComposerSend(input: ComposerSendInput) {
       text: outgoingMessageText,
       ...(optimisticAttachments.length > 0 ? { attachments: optimisticAttachments } : {}),
       ...(outgoingMessageContext !== undefined ? { context: outgoingMessageContext } : {}),
+      ...(replyToMessageId === undefined
+        ? {}
+        : { delivery: { wake: "now" as const, replyToMessageId } }),
       runId: null,
       createdAt: messageCreatedAt,
       updatedAt: messageCreatedAt,
@@ -1732,6 +1737,7 @@ export function useComposerSend(input: ComposerSendInput) {
             messageId: messageIdForSend,
             role: "user",
             attachments: turnAttachmentsResult.value,
+            ...(replyToMessageId === undefined ? {} : { replyToMessageId }),
             ...withMessageContext({
               text: outgoingMessageText,
               context: buildOutgoingMessageContext(
@@ -1963,6 +1969,12 @@ export function useComposerSend(input: ComposerSendInput) {
         );
       } else {
         const retryComposerImages = restoreComposerDraft(composerDraftTarget, sendSnapshot);
+        if (
+          replyToMessage &&
+          useComposerDraftStore.getState().getReplyToMessage(composerDraftTarget) === null
+        ) {
+          useComposerDraftStore.getState().setReplyToMessage(composerDraftTarget, replyToMessage);
+        }
         if (currentRouteThreadKeyRef.current === routeThreadKey) {
           promptRef.current = sendSnapshot.draftText;
           composerImagesRef.current = retryComposerImages;

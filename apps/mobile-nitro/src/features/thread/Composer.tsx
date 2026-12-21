@@ -117,13 +117,17 @@ import {
 import { discardAttachmentFiles } from "../../state/attachmentCache.ts";
 import {
   clearComposerDraft,
+  clearComposerReplyTarget,
   composerDraftContext,
   freshSessionAtom,
   queuedEditDraftKey,
   readComposerDraft,
+  readComposerReplyTarget,
+  replyTargetAtom,
   restoreComposerDraft,
   sentOverSuggestionAtom,
   setComposerDraftText,
+  setComposerReplyTarget,
   setFreshSessionPending,
   setKeepFullHistory,
   setSentOverSuggestion,
@@ -822,6 +826,7 @@ export const Composer = memo(function Composer(props: {
   }, [draftKey]);
   const environmentId = props.threadRef.environmentId;
   const freshSession = useAtomValue(freshSessionAtom(composerKey));
+  const replyTarget = useAtomValue(replyTargetAtom(composerKey));
   const sentOverSuggestionRunId = useAtomValue(sentOverSuggestionAtom(composerKey));
   const connected = useAtomValue(
     environmentPresentations.presentationAtom(environmentId),
@@ -1287,6 +1292,8 @@ export const Composer = memo(function Composer(props: {
       }
       references = uploaded.references;
     }
+    const replyTargetForSend =
+      approvals.length === 0 && !sideChat ? readComposerReplyTarget(composerKey) : null;
     const release = takeDraftAttachments(draftKey, environmentId, sending);
     const settle = (failure: string | null, restoreReviewComments?: () => void) => {
       release();
@@ -1296,6 +1303,9 @@ export const Composer = memo(function Composer(props: {
       }
       setError(failure);
       restoreDraft(text, records, sending, restoreReviewComments);
+      if (replyTargetForSend !== null && readComposerReplyTarget(composerKey) === null) {
+        setComposerReplyTarget(composerKey, replyTargetForSend);
+      }
     };
     const context: OrchestrationMessageContext | undefined =
       records.length > 0 ? { version: 1, records } : undefined;
@@ -1388,11 +1398,13 @@ export const Composer = memo(function Composer(props: {
       followUp === undefined &&
       compaction.compactsOnSend(reviewComments.text);
     setSentOverSuggestion(composerKey, props.run?.promptSuggestion?.runId ?? null);
+    if (replyTargetForSend !== null) clearComposerReplyTarget(composerKey);
     const result = await sendMessage({
       ...props.threadRef,
       text: reviewComments.text,
       attachments: references,
       ...(mergedRecords.length > 0 ? { context: { version: 1, records: mergedRecords } } : {}),
+      ...(replyTargetForSend !== null ? { replyToMessageId: replyTargetForSend.messageId } : {}),
       ...(approvals.length > 0 ? { followUp: "steer" as const } : followUp ? { followUp } : {}),
       ...(controls ? { canSteer: controls.canSteer } : {}),
       ...(freshContext ? { freshContext: true } : {}),
@@ -1938,6 +1950,40 @@ export const Composer = memo(function Composer(props: {
         </Text>
       )}
       <ComposerSurface radius={pillRadius}>
+        {replyTarget !== null && queuedEdit === null ? (
+          <View
+            layout={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 8,
+              paddingLeft: 14,
+              paddingRight: 8,
+              paddingTop: 10,
+              paddingBottom: 2,
+            }}
+          >
+            <View
+              layout={{ width: 2, alignSelf: "stretch" }}
+              style={{ background: theme.primaryText, cornerRadius: 1 }}
+            />
+            <View layout={{ flex: 1, gap: 2 }}>
+              <Text fontSize={11} fontWeight="medium" color={theme.secondary} numberOfLines={1}>
+                {replyTarget.role === "assistant"
+                  ? m(msg("Replying to Assistant"))
+                  : m(msg("Replying to You"))}
+              </Text>
+              <Text fontSize={12} color={theme.foreground} numberOfLines={2}>
+                {replyTarget.preview || m(msg("Message"))}
+              </Text>
+            </View>
+            <Pressable
+              onPress={() => clearComposerReplyTarget(composerKey)}
+              layout={{ width: 32, height: 32, alignItems: "center", justifyContent: "center" }}
+            >
+              <Icon name="xmark" size={13} color={theme.iconSubtle} />
+            </Pressable>
+          </View>
+        ) : null}
         {showAttachmentStrip ? (
           <View layout={{ paddingLeft: 14, paddingRight: 14, paddingTop: 12, paddingBottom: 2 }}>
             <AttachmentStrip

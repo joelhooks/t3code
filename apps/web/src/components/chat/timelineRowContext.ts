@@ -1,6 +1,7 @@
 import type { RelayMailView } from "@t3tools/client-runtime/relay-mail";
 import type { ProviderMentionSkill } from "@t3tools/client-runtime/providerSkills";
 import type { ToolCallDiffTarget } from "../../diffPanelStore";
+import type { ComposerReplyTarget } from "../../composerDraftStore";
 import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
 import type { ThreadRunSummary } from "@t3tools/client-runtime/state/models";
 import type {
@@ -58,6 +59,7 @@ export interface TimelineRowSharedState {
   /** Absent hides "Reply", as in the guest view. */
   relayMail?: RelayMailView | undefined;
   onReplyToResponse: ((response: ResponseContextRecord) => boolean) | undefined;
+  onReplyToMessage?: ((target: ComposerReplyTarget) => boolean) | undefined;
   listRef: React.RefObject<LegendListRef | null>;
   timestampFormat: TimestampFormat;
   routeThreadKey: string;

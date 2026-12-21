@@ -228,6 +228,7 @@ export interface StartThreadTurnInput extends ThreadCommandInput {
     readonly attachments: ReadonlyArray<ChatAttachment | UploadChatAttachment>;
     readonly context?: import("@t3tools/contracts").OrchestrationMessageContext;
     readonly idleCompaction?: import("@t3tools/contracts").OrchestrationV2IdleCompaction;
+    readonly replyToMessageId?: MessageId;
   };
   readonly modelSelection?: ModelSelection;
   readonly titleSeed?: string;
@@ -989,6 +990,14 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
         ...(input.message.idleCompaction === undefined
           ? {}
           : { idleCompaction: input.message.idleCompaction }),
+        ...(input.message.replyToMessageId === undefined
+          ? {}
+          : {
+              delivery: {
+                wake: "now" as const,
+                replyToMessageId: input.message.replyToMessageId,
+              },
+            }),
         attachments,
         ...(input.titleSeed === undefined ? {} : { titleSeed: input.titleSeed }),
         ...(input.modelSelection === undefined ? {} : { modelSelection: input.modelSelection }),
@@ -1019,6 +1028,14 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
       ...(input.message.idleCompaction === undefined
         ? {}
         : { idleCompaction: input.message.idleCompaction }),
+      ...(input.message.replyToMessageId === undefined
+        ? {}
+        : {
+            delivery: {
+              wake: "now" as const,
+              replyToMessageId: input.message.replyToMessageId,
+            },
+          }),
       attachments,
       ...(input.titleSeed === undefined ? {} : { titleSeed: input.titleSeed }),
       ...(input.modelSelection === undefined ? {} : { modelSelection: input.modelSelection }),

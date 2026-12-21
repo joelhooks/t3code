@@ -96,11 +96,13 @@ import {
   clearComposerDraftContent,
   composerContextImportsAtom,
   getComposerDraftSnapshot,
+  getComposerReplyTarget,
   isFreshSessionPending,
   mergeComposerDraftContent,
   removeComposerDraftAttachment,
   scheduleUnusedComposerAttachmentCleanup,
   setComposerDraftText,
+  setComposerReplyTarget,
   setFreshSessionPending,
   useComposerDraft,
   useComposerDraftSettings,
@@ -929,6 +931,7 @@ export function useThreadComposerState(input: {
 
     // A redirect belongs to the approval it answers; the armed session waits for the next message.
     const freshContext = beforeDispatch === undefined && isFreshSessionPending(threadKey);
+    const replyTarget = beforeDispatch === undefined ? getComposerReplyTarget(threadKey) : null;
     const metadata = makeQueuedMessageMetadata();
     // A fresh session drops the context a compaction would summarize. Only a send the notice
     // announced compacts, since the notice's minute clock can trail the exact deadline.
@@ -949,6 +952,7 @@ export function useThreadComposerState(input: {
       text,
       attachments,
       context: draft.context,
+      ...(replyTarget ? { replyToMessageId: replyTarget.messageId } : {}),
       modelSelection,
       runtimeMode: draft.runtimeMode ?? thread.runtimeMode,
       interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
@@ -976,6 +980,9 @@ export function useThreadComposerState(input: {
         });
         appendComposerDraftAttachments(threadKey, attachments, { restore: true });
         if (freshContext) setFreshSessionPending(threadKey, true);
+        if (replyTarget && getComposerReplyTarget(threadKey) === null) {
+          setComposerReplyTarget(threadKey, replyTarget);
+        }
         setThreadComposerError(
           threadKey,
           errorDisplayMessage(error, resolve) ?? resolve(msg("Failed to save the queued message.")),

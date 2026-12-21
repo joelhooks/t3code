@@ -17,6 +17,7 @@ import {
   ProviderOptionSelection as ProviderOptionSelectionSchema,
   RuntimeMode as RuntimeModeSchema,
   type EnvironmentId,
+  type MessageId,
   type ModelSelection,
   type ProjectId,
   type ProviderInteractionMode,
@@ -137,6 +138,38 @@ const composerDraftResetAtom = Atom.family((_draftKey: string) =>
   Atom.make(0).pipe(Atom.keepAlive, Atom.withLabel("mobile:composer-draft-reset")),
 );
 const NO_COMPOSER_DRAFT_RESET_ATOM = Atom.make(0);
+
+export interface ComposerReplyTarget {
+  readonly messageId: MessageId;
+  readonly role: "user" | "assistant";
+  readonly preview: string;
+}
+
+const composerReplyTargetAtom = Atom.family((_draftKey: string) =>
+  Atom.make<ComposerReplyTarget | null>(null).pipe(
+    Atom.keepAlive,
+    Atom.withLabel("mobile:composer-reply-target"),
+  ),
+);
+const NO_COMPOSER_REPLY_TARGET_ATOM = Atom.make<ComposerReplyTarget | null>(null);
+
+export function getComposerReplyTarget(draftKey: string): ComposerReplyTarget | null {
+  return appAtomRegistry.get(composerReplyTargetAtom(draftKey));
+}
+
+export function setComposerReplyTarget(draftKey: string, target: ComposerReplyTarget | null): void {
+  appAtomRegistry.set(composerReplyTargetAtom(draftKey), target);
+}
+
+export function clearComposerReplyTarget(draftKey: string): void {
+  setComposerReplyTarget(draftKey, null);
+}
+
+export function useComposerReplyTarget(draftKey: string | null): ComposerReplyTarget | null {
+  return useAtomValue(
+    draftKey === null ? NO_COMPOSER_REPLY_TARGET_ATOM : composerReplyTargetAtom(draftKey),
+  );
+}
 
 export const composerFocusRequestAtom = Atom.family((_draftKey: string) =>
   Atom.make(0).pipe(Atom.keepAlive, Atom.withLabel("mobile:composer-focus-request")),
@@ -2135,6 +2168,7 @@ export function clearComposerDraftContent(
 ): void {
   const previousAttachments = getComposerDraftSnapshot(draftKey).attachments;
   markComposerDraftReset(draftKey);
+  clearComposerReplyTarget(draftKey);
   updateComposerDrafts((current) => clearComposerDraftContentState(current, draftKey, options));
   if (!options?.deferAttachmentCleanup) {
     scheduleUnusedComposerAttachmentCleanup(previousAttachments);
@@ -2147,6 +2181,7 @@ export function clearComposerDraft(
 ): void {
   abortComposerDraftOperations(draftKey);
   markComposerDraftReset(draftKey);
+  clearComposerReplyTarget(draftKey);
   const previousAttachments = getComposerDraftSnapshot(draftKey).attachments;
   updateComposerDrafts((current) => {
     if (!current[draftKey]) {

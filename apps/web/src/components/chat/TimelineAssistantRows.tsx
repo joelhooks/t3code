@@ -16,6 +16,7 @@ import { T, useGT, useMessages } from "gt-react";
 import { use, useState } from "react";
 import { type ChatMessage } from "../../types";
 import ChatMarkdown from "../ChatMarkdown";
+import { formatReplyPreviewText } from "@t3tools/client-runtime/user-message";
 import { GitForkIcon, LayoutGridIcon, ReplyIcon } from "lucide-react";
 import { captureAssistantMessageOpening } from "~/lib/assistantTextSelection";
 import { responseContextRecord } from "~/lib/composerContextRecords";
@@ -295,8 +296,8 @@ function AssistantMessageMeta({
       {projectedItem?.item.type === "assistant_message" ? (
         <AssistantForkButton projectedItem={projectedItem} />
       ) : null}
-      {!message.streaming && projectedItem ? (
-        <AssistantReplyButton message={message} itemId={projectedItem.sourceItemId} />
+      {!message.streaming && (projectedItem || ctx.onReplyToMessage) ? (
+        <AssistantReplyButton message={message} itemId={projectedItem?.sourceItemId} />
       ) : null}
       {!copyStreaming && message.text?.trim() && (
         <ReadAloudButton
@@ -317,31 +318,48 @@ function AssistantMessageMeta({
   );
 }
 
-function AssistantReplyButton({ message, itemId }: { message: ChatMessage; itemId: TurnItemId }) {
+function AssistantReplyButton({
+  message,
+  itemId,
+}: {
+  message: ChatMessage;
+  itemId?: TurnItemId | undefined;
+}) {
   const ctx = use(TimelineRowCtx);
   const gt = useGT();
-  const { threadRef, onReplyToResponse } = ctx;
-  if (!threadRef || !onReplyToResponse || !message.text.trim()) return null;
+  const { threadRef, onReplyToResponse, onReplyToMessage } = ctx;
+  if (!message.text.trim()) return null;
+  const useResponseContext = Boolean(threadRef && onReplyToResponse && itemId);
+  if (!useResponseContext && !onReplyToMessage) return null;
 
   const reply = (ownerDocument: Document) => {
-    // The meta row can sit below trailing tool rows, so the message may be virtualized away.
-    const source = [
-      ...ownerDocument.querySelectorAll<HTMLElement>("[data-assistant-citation-source]"),
-    ].find(
-      (element) =>
-        element.dataset.assistantCitationSource === message.id &&
-        element.dataset.assistantCitationThread === threadRef.threadId &&
-        element.dataset.assistantCitationEnvironment === threadRef.environmentId,
-    );
-    const opening = captureAssistantMessageOpening(source ?? null, message.text);
-    if (!opening) return;
-    onReplyToResponse(
-      responseContextRecord({
-        citation: { version: 1, ...threadRef, messageId: message.id, ...opening },
-        itemId,
-        subagents: readResponseSubagents(threadRef, itemId),
-      }),
-    );
+    if (useResponseContext && threadRef && onReplyToResponse && itemId) {
+      // The meta row can sit below trailing tool rows, so the message may be virtualized away.
+      const source = [
+        ...ownerDocument.querySelectorAll<HTMLElement>("[data-assistant-citation-source]"),
+      ].find(
+        (element) =>
+          element.dataset.assistantCitationSource === message.id &&
+          element.dataset.assistantCitationThread === threadRef.threadId &&
+          element.dataset.assistantCitationEnvironment === threadRef.environmentId,
+      );
+      const opening = captureAssistantMessageOpening(source ?? null, message.text);
+      if (opening) {
+        onReplyToResponse(
+          responseContextRecord({
+            citation: { version: 1, ...threadRef, messageId: message.id, ...opening },
+            itemId,
+            subagents: readResponseSubagents(threadRef, itemId),
+          }),
+        );
+        return;
+      }
+    }
+    onReplyToMessage?.({
+      messageId: message.id,
+      role: "assistant",
+      preview: formatReplyPreviewText(message.text),
+    });
   };
 
   return (

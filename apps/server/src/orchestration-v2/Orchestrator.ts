@@ -19558,7 +19558,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause: "Quiet messages cannot start or steer a run.",
         });
       }
-      yield* validateReply(command);
+      if (command.createdBy !== "user") {
+        yield* validateReply(command);
+      }
     }
 
     // The run-end release can lag behind a new send; start the queue first so the send waits behind it.

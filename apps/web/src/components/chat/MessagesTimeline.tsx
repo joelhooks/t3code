@@ -281,6 +281,7 @@ interface MessagesTimelineProps {
   onAskAssistantTextInSideChat?: (citation: AssistantCitation) => boolean;
   relayMail?: TimelineRowSharedState["relayMail"];
   onReplyToResponse?: TimelineRowSharedState["onReplyToResponse"];
+  onReplyToMessage?: TimelineRowSharedState["onReplyToMessage"];
   isWorking: boolean;
   /** The thread is catching up from a cached copy, whose working state may be stale. */
   syncing?: boolean;
@@ -428,6 +429,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   onAskAssistantTextInSideChat,
   relayMail,
   onReplyToResponse,
+  onReplyToMessage,
   isWorking,
   syncing = false,
   runlessWorkActive = false,
@@ -1516,6 +1518,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     citationRequest: readyCitationRequest,
     relayMail,
     onReplyToResponse,
+    onReplyToMessage,
     listRef,
     timestampFormat,
     routeThreadKey,

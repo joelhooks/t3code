@@ -10545,6 +10545,9 @@
   "62a79f2a27bb1017": ["Odpowiadanie na ", ["titles"]],
   "4735b9b3b4d00deb": "Odpowiadanie na",
   "10f20fe7ed18a8e2": "Anuluj odpowiedź",
+  "d988f15f95243a89": "Odpowiedź do asystenta",
+  "d0d1a54e0d134046": "Odpowiedź do Ciebie",
+  "239e02315a53e240": "Wiadomość",
   "c2ed9fa66ed5d5c6": ["Nie udało się uzyskać ścieżki \\\"", ["name"], "\\\""],
   "b5971dabf86941ef": "Wpisz zamiast tego ścieżkę folderu ze znakiem @.",
   "bbe74fb72b580e54": "Nie udało się dodać folderu",
@@ -12071,6 +12074,7 @@
   "bec2ae5558e973aa": "z innego komputera",
   "071df873d735b899": "Agent",
   "a15d535be88d2ed9": "Migawka jest za duża, aby ją skopiować.",
+  "936c4ae43772d524": "Odpowiedz na tę wiadomość",
   "dfcaa7a8efd41b6e": "Ty",
   "62ded9fcbceb5b7b": [["name"], " (gość)"],
   "2f61fd8d7d7dc60d": "Czeka na odczytanie przez agenta. Agent czyta sterowania między krokami, po zakończeniu działającego polecenia.",
@@ -12087,6 +12091,7 @@
       "v": "v"
     }
   ],
+  "8dd1af28f77c440a": "Odpowiedz",
   "31c5a7eb89641aba": "Edytuj od tego miejsca",
   "918cd5477d0c0e9b": "Pokaż pełną wiadomość",
   "b11d48e47593e6a3": ["Wejście narzędzia\n", ["input"]],

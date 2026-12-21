@@ -10,6 +10,7 @@ import * as Effect from "effect/Effect";
 import { isSlashCommandMessage } from "./ContextHandoffDelivery.ts";
 import { withMessageReferences } from "./NotificationMailbox.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { withReplyContext } from "./replyContext.ts";
 import { isProviderCommand } from "./runOutput.ts";
 
 export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSteerPrompt")(
@@ -54,20 +55,24 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
             .toSorted((a, b) => a.ordinal - b.ordinal)
         : [];
     const promptMessages = [...carriedSteers, providerMessage];
-    const promptText = promptMessages
-      .map((part, index) => {
-        const text = withMessageSenderNote(
-          part,
-          projectComposerContextForProvider({
-            text: part.text,
-            records: part.context?.records ?? [],
-          }),
-        );
+    const promptParts = yield* Effect.forEach(promptMessages, (part, index) =>
+      Effect.gen(function* () {
+        const projected = projectComposerContextForProvider({
+          text: part.text,
+          records: part.context?.records ?? [],
+        });
+        const withReply = yield* withReplyContext({
+          threadId: providerMessage.threadId,
+          message: part,
+          text: projected,
+        });
+        const text = withMessageSenderNote(part, withReply);
         return part.createdBy === "user" && promptMessages[index - 1]?.createdBy === "agent"
           ? `User message:\n${text}`
           : text;
-      })
-      .join("\n\n");
+      }),
+    );
+    const promptText = promptParts.join("\n\n");
     const promptAttachments = promptMessages.flatMap((part) => part.attachments);
     return {
       promptText,

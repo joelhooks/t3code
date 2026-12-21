@@ -19,6 +19,7 @@ import {
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   deliveryBadgeLabels,
+  formatReplyPreviewText,
   messageDeliveryLines,
   type MessageDeliveryPresentation,
   resolveUserMessagePresentation,
@@ -58,6 +59,7 @@ import {
   MessagesSquareIcon,
   MonitorUpIcon,
   Redo2Icon,
+  ReplyIcon,
   PencilIcon,
   LinkIcon,
 } from "lucide-react";
@@ -672,16 +674,22 @@ function DeliveryDetails({ delivery }: { delivery: MessageDeliveryPresentation }
     readThreadShell,
     rows,
   );
-  return lines.length ? (
+  if (!lines.length) return null;
+  const replyLine = delivery.replyToMessageId ? lines.at(-1) : undefined;
+  const addressLines = delivery.replyToMessageId ? lines.slice(0, -1) : lines;
+  return (
     <div
       dir="auto"
-      className="mb-2 space-y-0.5 border-b border-border/60 pb-2 text-xs text-muted-foreground wrap-anywhere"
+      className="mb-2 space-y-1 border-b border-border/60 pb-2 text-xs text-muted-foreground wrap-anywhere"
     >
-      {lines.map((line) => (
+      {addressLines.map((line) => (
         <p key={line}>{line}</p>
       ))}
+      {replyLine ? (
+        <p className="line-clamp-2 border-l-2 border-muted-foreground/40 pl-2">{replyLine}</p>
+      ) : null}
     </div>
-  ) : null;
+  );
 }
 
 function UserTimelineRow({
@@ -1149,6 +1157,28 @@ function UserTimelineRow({
         {typeof revertTurnCount === "number" && (
           <RevertUserMessageButton turnCount={revertTurnCount} messageId={row.message.id} />
         )}
+        {ctx.onReplyToMessage && !folded ? (
+          <SharedTooltipTrigger
+            render={
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost-muted"
+                onClick={() =>
+                  ctx.onReplyToMessage?.({
+                    messageId: row.message.id,
+                    role: "user",
+                    preview: formatReplyPreviewText(plainText),
+                  })
+                }
+                aria-label={gt`Reply to this message`}
+              />
+            }
+            label={<T>Reply</T>}
+          >
+            <ReplyIcon className="size-3" />
+          </SharedTooltipTrigger>
+        ) : null}
         {copyText && (
           <MessageCopyButton
             text={contextClipboardFragment ? copyText : plainText}
@@ -1282,7 +1312,7 @@ function UserTimelineRow({
                 folded && !ctx.findActive && "max-h-96 overflow-auto",
               )}
             >
-              {delivery && expanded ? <DeliveryDetails delivery={delivery} /> : null}
+              {delivery && (expanded || !folded) ? <DeliveryDetails delivery={delivery} /> : null}
               {!mediaAboveText && mediaBlock}
               {userAudio.length > 0 ? (
                 <div className={cn("flex max-w-full flex-col gap-1", !audioOnly && "mb-2")}>
