@@ -212,6 +212,7 @@ export const voiceInputAtom = Atom.make((get) => {
           : "clean",
       };
     },
+    recordingDurationMillis: () => recorder.getStatus()?.durationMillis,
     canStart: (rawAudio) =>
       rawAudio ? registry.get(rawAudioChoiceAtom) === true : registry.get(voiceInputAvailableAtom),
     prepareCleanup: (id) =>

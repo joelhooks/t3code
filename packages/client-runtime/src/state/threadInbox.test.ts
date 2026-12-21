@@ -101,6 +101,7 @@ describe("createInboxReturnTracker", () => {
     { hasPendingApprovals: true },
     { hasPendingUserInput: true },
     { pendingGuestMessageCount: 1, remoteWorking: true },
+    { runtime: thread("a", true).runtime, pendingGuestMessageCount: 1 },
     { pinnedAt: "2026-06-01T00:00:01Z" },
   ])("ends a grace immediately for attention or manual placement: %j", (change) => {
     const tracker = createInboxReturnTracker();

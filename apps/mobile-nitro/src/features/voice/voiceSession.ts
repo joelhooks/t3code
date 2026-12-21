@@ -315,6 +315,7 @@ class GlobalVoiceSession {
               engine: appAtomRegistry.get(voiceRouteAtom) ? "server-speech" : "apple-speech",
               cleanupStyle: readPreferences().speechCleanupStyle ?? "clean",
             },
+      recordingDurationMillis: () => getNativeVoice().sampleRecording()?.durationMillis,
       canStart: () => canStartVoice(this.snapshot.rawAudio),
       getRecordingHandler: () => this.target?.recordingHandler ?? null,
       getTranscriber: () => {

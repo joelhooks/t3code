@@ -4,7 +4,7 @@ import {
   throwIfVoiceTranscriptionAborted,
   type VoiceTranscriber,
 } from "@t3tools/client-runtime/voice-input";
-import type { SpeechPcm } from "@t3tools/shared/speech";
+import type { SpeechUpload } from "@t3tools/shared/speech";
 import { msg } from "gt-i18n";
 
 import { translatableMessage } from "@t3tools/client-runtime/errors";
@@ -12,9 +12,10 @@ import { translatableMessage } from "@t3tools/client-runtime/errors";
 export function createEnvironmentTranscriber(input: {
   readonly canSend: () => boolean;
   readonly prepare: (signal: AbortSignal) => Promise<string>;
+  readonly readM4a?: ((path: string) => Promise<Uint8Array>) | undefined;
   readonly decode: (path: string) => Promise<Uint8Array>;
   readonly upload: (
-    pcm: SpeechPcm,
+    pcm: SpeechUpload,
     signal: AbortSignal,
     style: SpeechCleanupStyle,
   ) => Promise<string>;
@@ -49,15 +50,20 @@ export function createEnvironmentTranscriber(input: {
         async transcribe(path, { signal: transcribeSignal }) {
           await ready;
           check(transcribeSignal);
-          const decoded = await input.decode(path);
+          const m4a = path.endsWith(".m4a") ? input.readM4a : undefined;
+          const decoded = await (m4a ?? input.decode)(path);
           check(transcribeSignal);
-          if (!decoded.length || decoded.length % 2) {
+          if (!decoded.length || (!m4a && decoded.length % 2)) {
             throw new VoiceTranscriptionError({
               code: "transcription-failed",
               ...translatableMessage(msg("This recording couldn’t be read. Try recording again.")),
             });
           }
-          const text = await input.upload({ s16le: decoded }, transcribeSignal, cleanupStyle);
+          const text = await input.upload(
+            m4a ? { m4a: decoded } : { s16le: decoded },
+            transcribeSignal,
+            cleanupStyle,
+          );
           check(transcribeSignal);
           return text;
         },

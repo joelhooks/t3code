@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
+import { formatCompactRelativeTime } from "@t3tools/client-runtime/relative-time";
 import {
-  relativeTime,
   changeThreadSwipe,
   hasDefaultThreadSwipes,
   DEFAULT_THREAD_SWIPES,
@@ -457,10 +457,10 @@ export function ThreadRowsScreen() {
                     pinned: sample.pinned,
                     outline,
                     hasQueuedMessages: false,
-                    timeLabel: relativeTime(
+                    timeLabel: formatCompactRelativeTime(
                       resolveThreadActivityTimestamp(sample.thread) ?? sample.thread.createdAt,
-                      previewNow,
                       m,
+                      previewNow,
                     ),
                     context: {
                       project: sample.project,

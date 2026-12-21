@@ -8,7 +8,7 @@ import {
   type VoiceTranscriber,
   type VoiceTranscriptSegment,
 } from "@t3tools/client-runtime/voice-input";
-import type { SpeechPcm } from "@t3tools/shared/speech";
+import type { SpeechUpload } from "@t3tools/shared/speech";
 
 const PCM_BYTES_PER_MS = 32; // 16 kHz mono, signed 16-bit little-endian.
 
@@ -37,9 +37,10 @@ function nextWindowEnd(pcm: DataView, start: number) {
 export function createEnvironmentTranscriber(input: {
   readonly canSend: () => boolean;
   readonly prepare: (signal: AbortSignal) => Promise<string>;
+  readonly readM4a?: ((path: string) => Promise<Uint8Array>) | undefined;
   readonly decode: (uri: string) => Promise<Uint8Array>;
   readonly upload: (
-    pcm: SpeechPcm,
+    pcm: SpeechUpload,
     signal: AbortSignal,
     style: SpeechCleanupStyle,
   ) => Promise<string>;
@@ -74,16 +75,21 @@ export function createEnvironmentTranscriber(input: {
         async transcribe(uri, { signal }) {
           await ready;
           check(signal);
-          const decoded = await input.decode(uri);
+          const m4a = !onSegments && uri.endsWith(".m4a") ? input.readM4a : undefined;
+          const decoded = await (m4a ?? input.decode)(uri);
           check(signal);
-          if (!decoded.length || decoded.length % 2) {
+          if (!decoded.length || (!m4a && decoded.length % 2)) {
             throw new VoiceTranscriptionError({
               code: "transcription-failed",
               ...translatableMessage(msg("This recording couldn’t be read. Try recording again.")),
             });
           }
           if (!onSegments) {
-            const text = await input.upload({ s16le: decoded }, signal, cleanupStyle);
+            const text = await input.upload(
+              m4a ? { m4a: decoded } : { s16le: decoded },
+              signal,
+              cleanupStyle,
+            );
             check(signal);
             return text;
           }

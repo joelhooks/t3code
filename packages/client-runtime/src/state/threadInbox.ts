@@ -23,7 +23,10 @@ type WorkingThreadInput = Pick<
 >;
 
 export function threadNeedsAttention(thread: WorkingThreadInput): boolean {
-  if (resolveThreadRequest(thread) !== null) return true;
+  return resolveThreadRequest(thread) !== null || hasPendingPlan(thread);
+}
+
+function hasPendingPlan(thread: WorkingThreadInput): boolean {
   if (thread.interactionMode !== "plan" || !thread.hasActionableProposedPlan) return false;
   const run = thread.latestRun;
   return (
@@ -38,8 +41,16 @@ export function threadNeedsAttention(thread: WorkingThreadInput): boolean {
 }
 
 export function isThreadWorking(thread: WorkingThreadInput): boolean {
+  return (thread.pendingGuestMessageCount ?? 0) === 0 && isThreadRunWorking(thread);
+}
+
+/** A guest request changes placement but does not pause the run. */
+export function isThreadRunWorking(thread: WorkingThreadInput): boolean {
   return (
-    !threadNeedsAttention(thread) &&
+    !thread.hasPendingApprovals &&
+    !thread.hasPendingUserInput &&
+    thread.pendingSubagentRequest == null &&
+    !hasPendingPlan(thread) &&
     (thread.remoteWorking === true ||
       threadRuntimeIsActive(thread.runtime) ||
       thread.runtime?.status === "idle")

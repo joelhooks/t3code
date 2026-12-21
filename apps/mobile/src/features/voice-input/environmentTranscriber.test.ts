@@ -1,4 +1,4 @@
-import type { SpeechPcm } from "@t3tools/shared/speech";
+import type { SpeechUpload } from "@t3tools/shared/speech";
 import { expect, it, vi } from "vite-plus/test";
 import { createEnvironmentTranscriber } from "./environmentTranscriber";
 
@@ -27,7 +27,7 @@ it("never uploads a recording whose grant changed while the phone decoded it", a
 });
 
 it("uploads the decoded 16-bit samples only after the recording is finished", async () => {
-  const upload = vi.fn(async (pcm: SpeechPcm) => {
+  const upload = vi.fn(async (pcm: SpeechUpload) => {
     expect(pcm).toEqual({ s16le: new Uint8Array([0, 128, 0, 64]) });
     return "hello";
   });
@@ -58,6 +58,7 @@ it("preserves every sample and the gap between narrated views when cutting at a 
   const transcriber = createEnvironmentTranscriber({
     canSend: () => true,
     prepare: async () => "en",
+    readM4a: async () => new Uint8Array([1, 2, 3]),
     decode: async () => decoded,
     upload: async (pcm) => {
       if (!("s16le" in pcm)) throw new Error("Expected PCM16");
@@ -101,4 +102,32 @@ it("stops uploading later windows and withholds partial text when the grant is r
   });
   expect(upload).toHaveBeenCalledOnce();
   expect(onSegments).not.toHaveBeenCalled();
+});
+
+it("uploads an odd-length M4A intact and rechecks the grant after reading it", async () => {
+  const bytes = new Uint8Array([1, 2, 3]);
+  let granted = true;
+  const upload = vi.fn(async () => "hello");
+  const decode = vi.fn();
+  const readM4a = vi.fn(async () => bytes);
+  const transcriber = createEnvironmentTranscriber({
+    canSend: () => granted,
+    prepare: async () => "en",
+    readM4a,
+    decode,
+    upload,
+  });
+  const options = { signal: new AbortController().signal };
+  const recording = await transcriber.prepare(options);
+  await recording.transcribe("file:///voice.m4a", options);
+  expect(upload).toHaveBeenCalledWith({ m4a: bytes }, options.signal, "clean");
+  readM4a.mockImplementationOnce(async () => {
+    granted = false;
+    return bytes;
+  });
+  await expect(recording.transcribe("file:///voice.m4a", options)).rejects.toMatchObject({
+    code: "cancelled",
+  });
+  expect(upload).toHaveBeenCalledTimes(1);
+  expect(decode).not.toHaveBeenCalled();
 });

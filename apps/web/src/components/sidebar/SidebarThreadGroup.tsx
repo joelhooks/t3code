@@ -4,6 +4,7 @@ import {
   groupDifferences,
   showInCollapsedThreadGroup,
   threadGroupCollapsed,
+  threadGroupPinnable,
   threadGroupPullRequestCount,
   threadGroups,
   toggleThreadGroupCollapse,
@@ -284,8 +285,6 @@ export function SidebarThreadGroup(props: {
           ? gt({ context: "sidebar section" })`Settled`
           : null;
   const menuName = shelf ? `${group.name}, ${shelf}` : group.name;
-  // Pinning promotes snoozed and settled threads, so those sections do not offer it.
-  const pinnable = !settled && !snoozed;
   const m = useMessages();
   const [presets, setPresets] = useState<readonly SnoozePreset[]>([]);
   const [destinations, setDestinations] = useState<readonly ThreadGroupDestination[]>([]);
@@ -547,7 +546,7 @@ export function SidebarThreadGroup(props: {
             </MenuItem>
           )}
           <MenuSeparator />
-          {pinnable ? (
+          {threadGroupPinnable(section) ? (
             <MenuItem disabled={!props.canPin} onClick={() => props.onPin(id)}>
               {section === "pinned" ? <PinOffIcon /> : <PinIcon />}
               {section === "pinned" ? <T>Unpin group</T> : <T>Pin group</T>}
