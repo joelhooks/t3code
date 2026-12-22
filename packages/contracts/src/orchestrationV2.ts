@@ -699,6 +699,12 @@ export const OrchestrationV2AppThread = Schema.Struct({
   lastSnoozeWakeAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   limitRecovery: Schema.optional(Schema.NullOr(OrchestrationV2LimitRecovery)),
   guestShare: Schema.optional(Schema.NullOr(ThreadGuestShare)),
+  /** The last Stop. Wakes raised by then wait until a person resumes the thread. */
+  wakeStop: Schema.optional(
+    Schema.NullOr(
+      Schema.Struct({ stoppedAt: IsoDateTime, resumedAt: Schema.optional(IsoDateTime) }),
+    ),
+  ),
   pinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   pinOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
@@ -1014,6 +1020,22 @@ export const OrchestrationV2RunOutput = Schema.Struct({
 });
 export type OrchestrationV2RunOutput = typeof OrchestrationV2RunOutput.Type;
 
+/**
+ * Why a queued run waits. `stop` and `restart_limit` wait for a person, as does a hold with no
+ * reason, which an older server saved. `joined` marks a message that only arrived behind one.
+ */
+export const OrchestrationV2QueueHoldReason = Schema.Literals([
+  "stop",
+  "restart_limit",
+  "restart",
+  "provider_failure",
+  "provider_disabled",
+  "workspace",
+  "background_work",
+  "joined",
+]);
+export type OrchestrationV2QueueHoldReason = typeof OrchestrationV2QueueHoldReason.Type;
+
 export const OrchestrationV2Run = Schema.Struct({
   id: RunId,
   threadId: ThreadId,
@@ -1027,6 +1049,7 @@ export const OrchestrationV2Run = Schema.Struct({
   status: OrchestrationV2RunStatus,
   queuePosition: Schema.optional(Schema.NullOr(PositiveInt)),
   queueHeld: Schema.optional(Schema.Boolean),
+  queueHoldReason: Schema.optional(OrchestrationV2QueueHoldReason),
   /** The sender asked for a separate turn; it holds back later auto sends only once it has waited a while. */
   explicitQueue: Schema.optional(Schema.Literal(true)),
   steerWhenReadyRunId: Schema.optional(RunId),
@@ -3982,6 +4005,8 @@ export const OrchestrationV2Command = Schema.Union([
     usageLimitRecoveryRequestId: Schema.optional(CommandId),
     deliveryIntent: Schema.optional(Schema.Literals(["auto", "steer", "restart"])),
     explicitQueue: Schema.optional(Schema.Literal(true)),
+    /** When a watch raised this wake. A Stop since then that nobody resumed refuses it. */
+    wakeRaisedAt: Schema.optional(Schema.DateTimeUtc),
     delegatedCompletion: Schema.optional(
       Schema.Struct({
         parentRunId: RunId,
@@ -4218,6 +4243,13 @@ const OrchestrationV2InternalCommand = Schema.Union([
     threadId: ThreadId,
     runId: RunId,
     value: Schema.Json,
+  }),
+  /** Lets one wake try again after a hold that may end by itself, leaving the rest of the queue. */
+  Schema.Struct({
+    type: Schema.Literal("queued-run.release"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    runId: RunId,
   }),
   // Guest share commands the server issues after checking T3 Connect and the guest token.
   Schema.Struct({

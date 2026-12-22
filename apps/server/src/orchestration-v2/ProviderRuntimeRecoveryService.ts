@@ -9,6 +9,8 @@ import {
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
   isOrchestrationV2WorkActive,
+  type OrchestrationV2QueueHoldReason,
+  type RunId,
   ThreadId,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
@@ -19,6 +21,8 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import { isAwakesEnabled } from "../awakes/gate.ts";
+import { isWakeMessageId } from "../awakes/wakeMessage.ts";
 import * as DelegateLaunches from "./DelegateLaunches.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
@@ -32,6 +36,7 @@ import {
 } from "./RestartContinuation.ts";
 import { isBufferedProviderNotification, isUnreadSteer } from "./NotificationMailbox.ts";
 import { queuedRunsInDeliveryOrder } from "./QueuedRunOrder.ts";
+import { holdQueuedRun } from "./QueueHold.ts";
 import {
   endOrphanedNativeSubagent,
   endRunlessRootTurns,
@@ -444,34 +449,43 @@ export const make = Effect.gen(function* () {
           )
           .map((message) => message.id),
       );
-      const resendCandidates = continueAfterRestart
-        ? unstartedRuns.filter((run) => {
-            if (retryableMessageIds.has(run.userMessageId)) {
-              // Only the first send, before even a speculative start that recovery rewound.
-              return (
-                run.ordinal === 1 &&
-                stored.runs.length === 1 &&
-                stored.runs[0]?.status === "starting" &&
-                stored.runs[0].startedAt === null &&
-                run.queueHeld !== true &&
-                pendingRequests.length === 0
-              );
-            }
-            // Nobody reviews a delegated, agent-sent or scheduled prompt.
-            return queuedMessages.some(
-              (message) =>
-                message.id === run.userMessageId &&
-                message.notification === undefined &&
-                message.delegatedCompletion === undefined &&
-                (message.scheduledTaskId !== undefined || message.creationSource === "mcp"),
-            );
-          })
-        : [];
+      // A watch wakes its thread whatever the continue setting says, so its wakes are always kept.
+      const keepsWakes =
+        isAwakesEnabled() &&
+        projection.thread.archivedAt === null &&
+        projection.thread.deletedAt === null;
+      const isKeptWake = (run: { readonly userMessageId: string }) =>
+        keepsWakes && isWakeMessageId(run.userMessageId);
+      const requeuedWakes = new Map<RunId, OrchestrationV2QueueHoldReason>();
+      const resendCandidates = unstartedRuns.filter((run) => {
+        if (isKeptWake(run)) return true;
+        if (!continueAfterRestart) return false;
+        if (retryableMessageIds.has(run.userMessageId)) {
+          // Only the first send, before even a speculative start that recovery rewound.
+          return (
+            run.ordinal === 1 &&
+            stored.runs.length === 1 &&
+            stored.runs[0]?.status === "starting" &&
+            stored.runs[0].startedAt === null &&
+            run.queueHeld !== true &&
+            pendingRequests.length === 0
+          );
+        }
+        // Nobody reviews a delegated, agent-sent or scheduled prompt.
+        return queuedMessages.some(
+          (message) =>
+            message.id === run.userMessageId &&
+            message.notification === undefined &&
+            message.delegatedCompletion === undefined &&
+            (message.scheduledTaskId !== undefined || message.creationSource === "mcp"),
+        );
+      });
       const resentRuns: Array<OrchestrationV2ThreadProjection["runs"][number]> = [];
       const resends: Array<EffectOutbox.PendingOrchestrationEffectV2> = [];
       for (const run of resendCandidates) {
+        const isWake = isKeptWake(run);
         if (
-          restartContinuationBlocked(projection, run, now, false) ||
+          (!isWake && restartContinuationBlocked(projection, run, now, false)) ||
           (yield* restartStopRequested(projections.getThreadRecords, projection.thread, run).pipe(
             Effect.mapError(
               (cause) =>
@@ -482,8 +496,10 @@ export const make = Effect.gen(function* () {
                 }),
             ),
           ))
-        )
+        ) {
+          if (isWake) requeuedWakes.set(run.id, "stop");
           continue;
+        }
         const resendCommandId = CommandId.make(`command:restart-resend:${run.id}`);
         const earlierResends = yield* outbox.listByCommandId(resendCommandId).pipe(
           Effect.mapError(
@@ -514,6 +530,7 @@ export const make = Effect.gen(function* () {
             threadId: projection.thread.id,
             runId: run.id,
           });
+          if (isWake) requeuedWakes.set(run.id, "restart_limit");
           continue;
         }
         resentRuns.push(run);
@@ -536,7 +553,9 @@ export const make = Effect.gen(function* () {
         });
       }
       const retryableRuns = unstartedRuns.filter(
-        (run) => retryableMessageIds.has(run.userMessageId) && !resentRuns.includes(run),
+        (run) =>
+          (retryableMessageIds.has(run.userMessageId) && !resentRuns.includes(run)) ||
+          requeuedWakes.has(run.id),
       );
       const keptRuns = [...retryableRuns, ...resentRuns];
       for (const run of keptRuns) {
@@ -615,7 +634,10 @@ export const make = Effect.gen(function* () {
           runs.push(run);
           continue;
         }
-        if (run.queueHeld === true && retryableRuns.length === 0) continue;
+        const reason = requeuedWakes.get(run.id);
+        const staysUnheld = isKeptWake(run) && reason === undefined && run.queueHeld !== true;
+        if (retryableRuns.length === 0 && (run.queueHeld === true || staysUnheld)) continue;
+        const queued = { ...run, status: "queued" as const };
         events.push({
           id: yield* allocateEventId(),
           type: "run.updated",
@@ -624,10 +646,39 @@ export const make = Effect.gen(function* () {
           providerInstanceId: run.providerInstanceId,
           occurredAt: now,
           payload: {
-            ...run,
-            status: "queued",
-            queueHeld: true,
+            ...(staysUnheld ? queued : holdQueuedRun(queued, reason ?? "restart")),
             ...(retryableRuns.length === 0 ? {} : { queuePosition: index + 1 }),
+          },
+        });
+      }
+      for (const [runId, reason] of requeuedWakes) {
+        const run = unstartedRuns.find((candidate) => candidate.id === runId);
+        if (reason !== "restart_limit" || run === undefined) continue;
+        events.push({
+          id: yield* allocateEventId(),
+          type: "turn-item.updated",
+          threadId: projection.thread.id,
+          runId,
+          ...(run.rootNodeId === null ? {} : { nodeId: run.rootNodeId }),
+          providerInstanceId: run.providerInstanceId,
+          occurredAt: now,
+          payload: {
+            id: ids.derive.runSignalTurnItem({ runId, signal: "server-recovery" }),
+            threadId: projection.thread.id,
+            runId,
+            nodeId: run.rootNodeId,
+            providerThreadId: run.providerThreadId,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 0,
+            status: "completed",
+            title: "Wake paused",
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+            type: "system_notice",
+            message: `The server stopped ${MAX_RESENDS} times before this wake reached the agent, so it waits for you to resume the queue.`,
           },
         });
       }

@@ -1,0 +1,68 @@
+import { expect, it } from "@effect/vitest";
+import {
+  type OrchestrationV2Run,
+  type OrchestrationV2TurnItem,
+  RunAttemptId,
+  RunId,
+} from "@t3tools/contracts";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as DateTime from "effect/DateTime";
+
+import { idleMsSince, wakeProgress } from "./wakeProgress.ts";
+
+const at = (ms: number) => DateTime.makeUnsafe(ms);
+const active = RunAttemptId.make("attempt:2");
+const earlier = RunAttemptId.make("attempt:1");
+const run = (status: OrchestrationV2Run["status"]) =>
+  ({
+    id: RunId.make("run:1"),
+    status,
+    activeAttemptId: active,
+    requestedAt: at(1),
+    completedAt: at(2),
+  }) as OrchestrationV2Run;
+const progress = (
+  status: OrchestrationV2Run["status"],
+  providerTurns: Parameters<typeof wakeProgress>[0]["providerTurns"] = [],
+  turnItems: ReadonlyArray<Partial<OrchestrationV2TurnItem>> = [],
+) =>
+  wakeProgress({
+    run: run(status),
+    providerTurns,
+    turnItems: turnItems as ReadonlyArray<OrchestrationV2TurnItem>,
+  }).type;
+
+it("counts a wake as taken only when some attempt's prompt landed", () => {
+  expect(progress("running")).toBe("starting");
+  expect(progress("running", [{ runAttemptId: active }])).toBe("taken");
+  expect(progress("failed", [{ runAttemptId: active }])).toBe("taken");
+  expect(progress("failed")).toBe("failed");
+  expect(progress("failed", [{ runAttemptId: active, promptDropped: true }])).toBe("failed");
+  expect(progress("interrupted")).toBe("failed");
+  // A steer replaced the attempt that had the prompt, so sending again would repeat it.
+  expect(progress("failed", [{ runAttemptId: earlier }])).toBe("taken");
+});
+
+it("tells a person's cancel from a restart's, and a Stop from a failure", () => {
+  const recoveryNotice = {
+    id: IdAllocator.derive.runSignalTurnItem({
+      runId: RunId.make("run:1"),
+      signal: "server-recovery",
+    }),
+    type: "system_notice" as const,
+  };
+  expect(progress("cancelled")).toBe("dropped");
+  expect(progress("cancelled", [], [recoveryNotice])).toBe("missing");
+  expect(progress("interrupted", [], [{ type: "run_interrupt_request" }])).toBe("stopped");
+  expect(progress("rolled_back")).toBe("dropped");
+});
+
+it("adds up the gaps between turns, and counts none of a turn still running", () => {
+  const runs = [
+    { startedAt: at(0), completedAt: at(100) },
+    { startedAt: at(130), completedAt: at(200) },
+    { startedAt: at(240), completedAt: null },
+    { startedAt: null, completedAt: at(250) },
+  ];
+  expect(idleMsSince(runs, 100, 300)).toBe(70);
+});
