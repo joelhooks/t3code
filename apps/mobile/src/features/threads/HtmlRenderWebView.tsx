@@ -21,7 +21,7 @@ import {
   type HtmlRenderTheme,
 } from "@t3tools/shared/htmlRender";
 import { msg, T, useGT, useMessages } from "gt-react-native";
-import { useContext, useEffect, useRef, useState } from "react";
+import { memo, useContext, useEffect, useRef, useState } from "react";
 import { Platform, Pressable, View, type ColorValue } from "react-native";
 import type { WebView, WebViewMessageEvent } from "react-native-webview";
 
@@ -323,7 +323,7 @@ export function HtmlRenderWebView(props: {
   );
 }
 
-export function ThreadHtmlRender(props: {
+export const ThreadHtmlRender = memo(function ThreadHtmlRender(props: {
   readonly thread: ScopedThreadRef;
   readonly render: HtmlRenderReference;
   readonly frameWidth: number;
@@ -344,7 +344,9 @@ export function ThreadHtmlRender(props: {
   const asset = useAssetUrlState(props.thread.environmentId, resource);
   const refresh = useRefreshAssetUrl(props.thread.environmentId, resource);
   // Signed URLs are re-minted periodically; following them would reload the page.
-  const [uri, setUri] = useState<string | null>(null);
+  const [uri, setUri] = useState<string | null>(() =>
+    asset._tag === "Success" ? asset.url : null,
+  );
   if (uri === null && asset._tag === "Success") setUri(asset.url);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -425,4 +427,4 @@ export function ThreadHtmlRender(props: {
       </View>
     </View>
   );
-}
+});
