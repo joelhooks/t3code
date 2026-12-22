@@ -23,6 +23,15 @@ const IDLE_TTL_MS = 10 * 60_000;
 const NO_STATE = Atom.make<PolledState<never>>(EMPTY);
 const NO_POLL = Atom.make(undefined);
 
+function samePolledValue(left: unknown, right: unknown): boolean {
+  if (Object.is(left, right)) return true;
+  try {
+    return JSON.stringify(left) === JSON.stringify(right);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * An endpoint without a push channel, polled once per key however many components show it. It
  * reads on mount, on reconnect, when the app returns to the foreground, and on the interval.
@@ -52,6 +61,14 @@ export function createPolledResource<A, E>(options: {
     const result = await options.read(key);
     if (latestRead.get(key) !== read || isAtomCommandInterrupted(result)) return;
     if (result._tag === "Success") {
+      const current = appAtomRegistry.get(stateAtom(key));
+      if (
+        current.error === null &&
+        current.value !== null &&
+        samePolledValue(current.value, result.value)
+      ) {
+        return;
+      }
       appAtomRegistry.set(stateAtom(key), { value: result.value, error: null });
       options.onValue?.(key, result.value);
       return;

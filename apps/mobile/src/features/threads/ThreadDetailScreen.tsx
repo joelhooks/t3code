@@ -149,7 +149,7 @@ import Animated, {
   withTiming,
 } from "react-native-reanimated";
 import { scheduleOnUI } from "react-native-worklets";
-import { useBarOverlap } from "../../components/ui/useBarInset";
+import { useBarOverlap, usePreventHeaderMinimization } from "../../components/ui/useBarInset";
 import {
   useWorkspaceContentWidth,
   WorkspaceSettledContentWidthContext,
@@ -446,6 +446,11 @@ function ColumnWidth(props: { readonly width: number | null; readonly children: 
 }
 const HOME_TABS_PADDING = 8;
 const HOME_TABS_HEIGHT = 44 + HOME_TABS_PADDING * 2;
+
+function HomeHeaderMinimizationLock() {
+  usePreventHeaderMinimization();
+  return null;
+}
 const USAGE_LIMITS_PANEL_GAP = 12;
 const FEED_END_GAP = 12;
 const USAGE_LIMITS_PANEL_MIN_HEIGHT = 44;
@@ -1978,27 +1983,30 @@ function ThreadDetailBody(
       <ThreadViewEffects threadRef={props.selectedThreadDetailRef} />
       {!usesNativeWorkspaceColumns ? <NativeLayoutObserver onChange={setScreenMetrics} /> : null}
       {homeInbox ? (
-        <View
-          className="z-20 border-b border-border-subtle bg-screen"
-          onLayout={handleHomeTabsLayout}
-          style={{
-            paddingTop: barOverlap + HOME_TABS_PADDING,
-            paddingBottom: HOME_TABS_PADDING,
-            paddingLeft: contentSideInsets.left + 16,
-            paddingRight: contentSideInsets.right + 16,
-          }}
-        >
-          <View className="w-full max-w-120 self-center">
-            <HomeThreadTabs
-              selected={homeInbox.tab}
-              waitingCount={homeInbox.nowCount}
-              onSelect={(tab) => {
-                Keyboard.dismiss();
-                homeInbox.selectTab(tab);
-              }}
-            />
+        <>
+          <HomeHeaderMinimizationLock />
+          <View
+            className="z-20 border-b border-border-subtle bg-screen"
+            onLayout={handleHomeTabsLayout}
+            style={{
+              paddingTop: barOverlap + HOME_TABS_PADDING,
+              paddingBottom: HOME_TABS_PADDING,
+              paddingLeft: contentSideInsets.left + 16,
+              paddingRight: contentSideInsets.right + 16,
+            }}
+          >
+            <View className="w-full max-w-120 self-center">
+              <HomeThreadTabs
+                selected={homeInbox.tab}
+                waitingCount={homeInbox.nowCount}
+                onSelect={(tab) => {
+                  Keyboard.dismiss();
+                  homeInbox.selectTab(tab);
+                }}
+              />
+            </View>
           </View>
-        </View>
+        </>
       ) : null}
       {props.draftMode ? (
         props.draftMode.content(

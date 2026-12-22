@@ -166,7 +166,10 @@ export function HtmlRenderWebView(props: {
     setOverflow(NO_OVERFLOW);
     setGeneration((value) => value + 1);
   };
-  const scrollable = !props.nested || overflow.x || overflow.y;
+  // On iOS, a nested scrollable WKWebView steals vertical drags from the outer chat scroll view
+  // because nestedScrollEnabled is Android-only; full-screen mode keeps scrolling enabled.
+  const detectNestedOverflow = props.nested && Platform.OS !== "ios";
+  const scrollable = !props.nested || (detectNestedOverflow && (overflow.x || overflow.y));
   return (
     <View
       style={
@@ -216,7 +219,7 @@ export function HtmlRenderWebView(props: {
         onContentProcessDidTerminate={restart}
         onRenderProcessGone={restart}
         injectedJavaScript={
-          props.nested
+          detectNestedOverflow
             ? OVERFLOW_SCRIPT + HTML_RENDER_NATIVE_OPEN_IMAGE_SCRIPT
             : HTML_RENDER_NATIVE_OPEN_IMAGE_SCRIPT
         }
@@ -306,7 +309,7 @@ export function HtmlRenderWebView(props: {
             setPreview(image);
             return;
           }
-          const next = props.nested ? readOverflowMessage(message) : null;
+          const next = detectNestedOverflow ? readOverflowMessage(message) : null;
           if (next !== null) setOverflow(next);
         }}
       />
