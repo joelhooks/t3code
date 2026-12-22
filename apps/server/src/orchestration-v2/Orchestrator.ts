@@ -36,7 +36,6 @@ import {
   isCompactionCommandMessage,
   isDeliveredProviderTurn,
   isQuietMessage,
-  isQuietMessageDelivery,
   isDelegatedAppThread,
   isOrchestrationV2WorkActive,
   isProviderNativeSubagentThread,
@@ -263,6 +262,8 @@ import {
   wakesResumed,
   wakesStopped,
 } from "./QueueHold.ts";
+import { makeQuietMessageHandlers } from "./quietMessages.ts";
+import { makeWakeResumeHandlers } from "./wakeResume.ts";
 import { isRuntimePolicyAboveCeilingError, RuntimePolicyV2 } from "./RuntimePolicy.ts";
 import {
   endOrphanedNativeSubagent,
@@ -8604,87 +8605,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
   });
 
-  const validateReply = Effect.fn("Orchestrator.validateReply")(function* (
-    command: Extract<OrchestrationV2ServerCommand, { type: "message.record" | "message.dispatch" }>,
-  ) {
-    const reply = command.delivery?.replyToMessageId;
-    if (
-      reply !== undefined &&
-      !(yield* projectionStore
-        .hasVisibleMessage(command.threadId, reply)
-        .pipe(mapDispatchError(command)))
-    ) {
-      return yield* new OrchestratorCommandRejectedError({
+  const { recordMessage, validateMessageDispatchDelivery } = makeQuietMessageHandlers({
+    projectionStore,
+    idAllocator,
+    emit,
+    mapDispatchError,
+    rejectCommand: (command, cause) =>
+      new OrchestratorCommandRejectedError({
         commandId: command.commandId,
         commandType: command.type,
-        cause: "The reply must reference a visible message in this thread.",
-      });
-    }
-  });
-
-  const recordMessage = Effect.fn("Orchestrator.recordMessage")(function* (
-    command: Extract<OrchestrationV2InternalCommand, { type: "message.record" }>,
-    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
-  ) {
-    const thread = yield* refuseNativeSubagentMessage(command);
-    yield* refuseMovedThread(command, thread.handoff);
-    if (
-      thread.archivedAt !== null ||
-      thread.deletedAt !== null ||
-      !command.text.trim() ||
-      !isQuietMessageDelivery(command.delivery)
-    ) {
-      return yield* new OrchestratorCommandRejectedError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: "Recording a note requires an active thread, nonempty text and quiet delivery.",
-      });
-    }
-    yield* ensureWithinTurnInputLimit(command, command.text);
-    yield* validateReply(command);
-    const { threadId, messageId, senderThreadId, linkedSender, delivery, text } = command;
-    const now = yield* DateTime.now;
-    const fields = {
-      threadId,
-      runId: null,
-      nodeId: null,
-      createdBy: "agent",
-      creationSource: "mcp",
-      senderThreadId,
-      linkedSender,
-      delivery,
-      text,
-      attachments: [],
-      updatedAt: now,
-    } as const;
-    const emitEvent = emit(events, command);
-    yield* emitEvent({
-      type: "message.updated",
-      threadId,
-      occurredAt: now,
-      payload: { ...fields, id: messageId, role: "user", streaming: false, createdAt: now },
-    });
-    yield* emitEvent({
-      type: "turn-item.updated",
-      threadId,
-      occurredAt: now,
-      payload: {
-        ...fields,
-        type: "user_message",
-        messageId,
-        id: idAllocator.derive.userTurnItem({ messageId }),
-        providerThreadId: null,
-        providerTurnId: null,
-        nativeItemRef: null,
-        parentItemId: null,
-        ordinal: yield* nextTurnItemOrdinal({ thread }, "thread_tail"),
-        status: "completed",
-        title: null,
-        startedAt: now,
-        completedAt: now,
-        inputIntent: "turn_start",
-      },
-    });
+        cause,
+      }),
+    refuseNativeSubagentMessage,
+    refuseMovedThread,
+    ensureWithinTurnInputLimit,
+    nextTurnItemOrdinal,
   });
 
   const dispatchMessage = Effect.fn("Orchestrator.dispatchMessage")(function* (
@@ -14766,115 +14701,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     return queuedMessage?.delegatedCompletion?.parentRunId;
   });
 
-  /** Ends a Stop for the thread's wakes, in its queue or not. Other held messages stay held. */
-  const resumeWakes = Effect.fn("Orchestrator.resumeWakes")(function* (input: {
-    readonly command: OrchestrationV2ServerCommand;
-    readonly events: Ref.Ref<Array<OrchestrationV2DomainEvent>>;
-    readonly projection: Pick<OrchestrationV2ThreadProjection, "thread" | "runs">;
-    readonly now: DateTime.Utc;
-  }) {
-    const { projection, now } = input;
-    const emitEvent = emit(input.events, input.command);
-    const thread = wakesResumed(projection.thread, now);
-    if (thread !== projection.thread) {
-      yield* emitEvent({
-        type: "thread.metadata-updated",
-        threadId: thread.id,
-        occurredAt: now,
-        payload: thread,
-      });
-    }
-    const runs = projection.runs.map((run) =>
-      run.status === "queued" && run.queueHeld === true && isWakeMessageId(run.userMessageId)
-        ? releaseQueuedRun(run)
-        : run,
-    );
-    for (const [index, run] of runs.entries()) {
-      if (run === projection.runs[index]) continue;
-      yield* emitEvent({
-        type: "run.updated",
-        threadId: thread.id,
-        runId: run.id,
-        providerInstanceId: run.providerInstanceId,
-        occurredAt: now,
-        payload: run,
-      });
-    }
-    return { thread, runs };
-  });
-
-  const dispatchWakesResume = Effect.fn("Orchestrator.dispatchWakesResume")(function* (
-    command: Extract<OrchestrationV2InternalCommand, { readonly type: "thread.wakes.resume" }>,
-    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
-  ) {
-    const projection = yield* loadProjectionForCommand(command, ["runs"], {
-      runStatuses: ["queued", "failed", "interrupted"],
-    });
-    const refusal =
-      projection.thread.archivedAt !== null || projection.thread.deletedAt !== null
-        ? "Its thread is archived or deleted."
-        : worktreeSetupPending(projection)
-          ? "Retry worktree setup or choose a workspace before running it."
-          : undefined;
-    if (refusal !== undefined) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: refusal,
-      });
-    }
-    const now = yield* DateTime.now;
-    const { thread } = yield* resumeWakes({ command, events, projection, now });
-    if (thread === projection.thread) {
-      // A command without events ends before it starts the queue, which can be idle with a wake.
-      yield* emit(
-        events,
-        command,
-      )({
-        type: "thread.metadata-updated",
-        threadId: thread.id,
-        occurredAt: now,
-        payload: thread,
-      });
-    }
-  });
-
-  const dispatchQueuedRunRelease = Effect.fn("Orchestrator.dispatchQueuedRunRelease")(function* (
-    command: Extract<OrchestrationV2InternalCommand, { readonly type: "queued-run.release" }>,
-    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
-  ) {
-    const projection = yield* loadProjectionForCommand(command, ["runs"], {
-      runStatuses: ["queued", "failed", "interrupted"],
-    });
-    const run = projection.runs.find((candidate) => candidate.id === command.runId);
-    const refusal =
-      run?.status !== "queued"
-        ? `Run ${command.runId} is not queued.`
-        : run.queueHeld === true && !holdMayEndItself(run)
-          ? `Run ${command.runId} is held until a person resumes the queue.`
-          : worktreeSetupPending(projection)
-            ? "Retry worktree setup or choose a workspace before resuming the queue."
-            : undefined;
-    if (run === undefined || refusal !== undefined) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: refusal,
-      });
-    }
-    yield* emit(
-      events,
-      command,
-    )({
-      type: "run.updated",
-      threadId: command.threadId,
-      runId: run.id,
-      providerInstanceId: run.providerInstanceId,
-      occurredAt: yield* DateTime.now,
-      payload: releaseQueuedRun(run),
-    });
-  });
-
   const dispatchRunOutputSubmit = Effect.fn("Orchestrator.dispatchRunOutputSubmit")(function* (
     command: Extract<OrchestrationV2InternalCommand, { readonly type: "run.output.submit" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
@@ -17768,6 +17594,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const awaitsRestartContinuation = (run: OrchestrationV2Run) =>
     getRestartContinuation(run).pipe(Effect.map(Option.exists(isPendingRestartContinuation)));
 
+  const { resumeWakes, dispatchWakesResume, dispatchQueuedRunRelease, startQueueAfterWakeResume } =
+    makeWakeResumeHandlers({
+      projectionStore,
+      emit,
+      mapDispatchError,
+      failDispatch: (command, cause) =>
+        new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause,
+        }),
+      loadProjectionForCommand,
+      worktreeSetupPending,
+      awaitsRestartContinuation,
+      startNextQueuedRun,
+    });
+
   const restartBlocksAutoSettlement = Effect.fnUntraced(function* (run: OrchestrationV2Run) {
     const continuation = yield* getRestartContinuation(run);
     if (Option.isSome(continuation)) return isPendingRestartContinuation(continuation.value);
@@ -19805,16 +19648,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
 
     if (command.type === "message.dispatch" && command.delivery !== undefined) {
-      if (isQuietMessageDelivery(command.delivery)) {
-        return yield* new OrchestratorCommandRejectedError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: "Quiet messages cannot start or steer a run.",
-        });
-      }
-      if (command.createdBy !== "user") {
-        yield* validateReply(command);
-      }
+      yield* validateMessageDispatchDelivery(command);
     }
 
     // The run-end release can lag behind a new send; start the queue first so the send waits behind it.
@@ -20071,20 +19905,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
     }
     if (command.type === "queued-run.release" || command.type === "thread.wakes.resume") {
-      const { runs } = yield* projectionStore
-        .getThreadRecords(command.threadId, ["runs"], {
-          runStatuses: ["queued"],
-          includeLatestExecutedRun: true,
-        })
-        .pipe(mapDispatchError(command));
-      const latest = latestExecutedRun(runs);
-      // The continuation of a turn the restart cut goes first, and its end starts the queue.
-      if (
-        latest === null ||
-        !(yield* awaitsRestartContinuation(latest).pipe(mapDispatchError(command)))
-      ) {
-        yield* mapDispatchError(command)(startNextQueuedRun(command.threadId));
-      }
+      yield* startQueueAfterWakeResume(command);
     }
     if (
       command.type === "notification.delivery.accept" ||
