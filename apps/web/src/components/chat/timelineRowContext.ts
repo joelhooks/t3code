@@ -48,6 +48,11 @@ export interface TurnItemSource {
   }) => Atom.Atom<AsyncResult.AsyncResult<CommandOutputView, unknown>>;
 }
 
+export interface AutoOpenHtmlRenderRequest {
+  readonly attachmentId: string;
+  readonly requestKey: string;
+}
+
 export interface TimelineRowSharedState {
   pendingApprovals: ReadonlyMap<RuntimeRequestId, PendingApproval>;
   respondingRequestIds: ReadonlyArray<RuntimeRequestId>;
@@ -56,6 +61,8 @@ export interface TimelineRowSharedState {
     | ((requestId: RuntimeRequestId, decision: ProviderApprovalDecision) => Promise<unknown>)
     | undefined;
   citationRequest: AssistantCitationTarget | null;
+  autoOpenHtmlRender?: AutoOpenHtmlRenderRequest | null;
+  onAutoOpenHtmlRenderConsumed?: (requestKey: string) => void;
   /** Absent hides "Reply", as in the guest view. */
   relayMail?: RelayMailView | undefined;
   onReplyToResponse: ((response: ResponseContextRecord) => boolean) | undefined;

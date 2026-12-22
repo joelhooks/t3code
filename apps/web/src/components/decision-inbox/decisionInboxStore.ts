@@ -2,6 +2,7 @@ import {
   buildDecisionInboxQueue,
   decisionItemKey,
   decisionSideChatKeyForItem,
+  findDecisionQueueItemById,
   findDecisionSideChatForThread,
   isDecisionSideChatShellLive,
   removeDecisionSideChatByThreadFromMap,
@@ -39,15 +40,24 @@ type DecisionSubmission =
   | { readonly tag: "accepted"; readonly settlement: DecisionInboxSettlement }
   | { readonly tag: "failed"; readonly failure: DecisionInboxFailure };
 
+interface PendingDecisionItemTarget {
+  readonly id: number;
+  readonly itemId: string;
+}
+
 interface DecisionInboxStoreState {
   readonly byEnvironment: Readonly<Record<string, DecisionInboxSnapshot>>;
   readonly drafts: Readonly<Record<string, DecisionAnswerDraft>>;
   readonly submissionKeys: Readonly<Record<string, string>>;
   readonly selectedByEnvironment: Readonly<Record<string, DecisionQueueSelectionTarget | null>>;
+  readonly pendingItemByEnvironment: Readonly<Record<string, PendingDecisionItemTarget | null>>;
+  readonly missingItemNoticeByEnvironment: Readonly<Record<string, number | null>>;
   readonly waitingExpandedByEnvironment: Readonly<Record<string, boolean>>;
   readonly submissions: Readonly<Record<string, DecisionSubmission>>;
   readonly sideChatsByKey: Readonly<Record<string, DecisionSideChatLink>>;
 }
+
+let pendingDecisionItemSequence = 0;
 
 /** Never persisted: guard specifics can name money and signatures. */
 export const useDecisionInboxStore = create<DecisionInboxStoreState>()(() => ({
@@ -55,6 +65,8 @@ export const useDecisionInboxStore = create<DecisionInboxStoreState>()(() => ({
   drafts: {},
   submissionKeys: {},
   selectedByEnvironment: {},
+  pendingItemByEnvironment: {},
+  missingItemNoticeByEnvironment: {},
   waitingExpandedByEnvironment: {},
   submissions: {},
   sideChatsByKey: {},
@@ -111,13 +123,108 @@ export function setDecisionSubmission(key: string, submission: DecisionSubmissio
   });
 }
 
+export function requestPendingDecisionInboxItem(
+  environmentId: EnvironmentId,
+  itemId: string | null,
+): void {
+  const trimmed = itemId?.trim() ?? "";
+  if (trimmed.length === 0) {
+    useDecisionInboxStore.setState((state) => ({
+      pendingItemByEnvironment: { ...state.pendingItemByEnvironment, [environmentId]: null },
+    }));
+    return;
+  }
+
+  const existingResponse = useDecisionInboxStore.getState().byEnvironment[environmentId]?.response;
+  if (existingResponse != null) {
+    const match = findDecisionQueueItemById(
+      buildDecisionInboxQueue(existingResponse.items),
+      trimmed,
+    );
+    if (match !== null) {
+      useDecisionInboxStore.setState((state) => ({
+        selectedByEnvironment: {
+          ...state.selectedByEnvironment,
+          [environmentId]: {
+            section: match.section,
+            key: decisionItemKey(match.item),
+            index: match.index,
+          },
+        },
+        waitingExpandedByEnvironment:
+          match.section === "waiting"
+            ? { ...state.waitingExpandedByEnvironment, [environmentId]: true }
+            : state.waitingExpandedByEnvironment,
+        pendingItemByEnvironment: { ...state.pendingItemByEnvironment, [environmentId]: null },
+      }));
+      return;
+    }
+  }
+
+  pendingDecisionItemSequence += 1;
+  const id = pendingDecisionItemSequence;
+  useDecisionInboxStore.setState((state) => ({
+    pendingItemByEnvironment: {
+      ...state.pendingItemByEnvironment,
+      [environmentId]: { id, itemId: trimmed },
+    },
+  }));
+}
+
+export function clearMissingDecisionInboxNotice(environmentId: EnvironmentId, id: number): void {
+  useDecisionInboxStore.setState((state) => {
+    if (state.missingItemNoticeByEnvironment[environmentId] !== id) return state;
+    return {
+      missingItemNoticeByEnvironment: {
+        ...state.missingItemNoticeByEnvironment,
+        [environmentId]: null,
+      },
+    };
+  });
+}
+
 export function applyDecisionInboxResponse(
   environmentId: EnvironmentId,
   response: DecisionInboxListResponse,
 ): void {
-  useDecisionInboxStore.setState((state) => ({
-    byEnvironment: { ...state.byEnvironment, [environmentId]: { response, failure: null } },
-  }));
+  useDecisionInboxStore.setState((state) => {
+    const pending = state.pendingItemByEnvironment[environmentId] ?? null;
+    if (pending === null) {
+      return {
+        byEnvironment: { ...state.byEnvironment, [environmentId]: { response, failure: null } },
+      };
+    }
+    const match = findDecisionQueueItemById(
+      buildDecisionInboxQueue(response.items),
+      pending.itemId,
+    );
+    if (match !== null) {
+      return {
+        byEnvironment: { ...state.byEnvironment, [environmentId]: { response, failure: null } },
+        selectedByEnvironment: {
+          ...state.selectedByEnvironment,
+          [environmentId]: {
+            section: match.section,
+            key: decisionItemKey(match.item),
+            index: match.index,
+          },
+        },
+        waitingExpandedByEnvironment:
+          match.section === "waiting"
+            ? { ...state.waitingExpandedByEnvironment, [environmentId]: true }
+            : state.waitingExpandedByEnvironment,
+        pendingItemByEnvironment: { ...state.pendingItemByEnvironment, [environmentId]: null },
+      };
+    }
+    return {
+      byEnvironment: { ...state.byEnvironment, [environmentId]: { response, failure: null } },
+      pendingItemByEnvironment: { ...state.pendingItemByEnvironment, [environmentId]: null },
+      missingItemNoticeByEnvironment:
+        response.source !== null
+          ? { ...state.missingItemNoticeByEnvironment, [environmentId]: pending.id }
+          : state.missingItemNoticeByEnvironment,
+    };
+  });
 }
 
 export function applyDecisionInboxFailure(

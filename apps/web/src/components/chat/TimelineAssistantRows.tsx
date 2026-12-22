@@ -455,6 +455,11 @@ export function HtmlRenderTimelineRow({
   if (ctx.renderHtmlRender) {
     return <div className="min-w-0 px-1">{ctx.renderHtmlRender(row)}</div>;
   }
+  const autoOpenRequestKey =
+    ctx.autoOpenHtmlRender?.attachmentId === row.htmlRender.attachmentId
+      ? ctx.autoOpenHtmlRender.requestKey
+      : null;
+
   return (
     <div className="html-preview-lane min-w-0 px-1">
       <HtmlRenderFrame
@@ -463,6 +468,12 @@ export function HtmlRenderTimelineRow({
         htmlRender={row.htmlRender}
         threadRef={ctx.threadRef ?? undefined}
         onFullscreenChange={onFullscreenChange}
+        autoOpenRequestKey={autoOpenRequestKey}
+        onAutoOpenConsumed={
+          autoOpenRequestKey !== null && ctx.onAutoOpenHtmlRenderConsumed
+            ? () => ctx.onAutoOpenHtmlRenderConsumed?.(autoOpenRequestKey)
+            : undefined
+        }
       />
     </div>
   );

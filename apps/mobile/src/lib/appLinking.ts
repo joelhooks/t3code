@@ -1,4 +1,35 @@
 import type { NavigationState, PartialState } from "@react-navigation/native";
+import {
+  formatDeepLinkTarget,
+  normalizeUniversalLinkHost,
+  parseDeepLinkTarget,
+} from "@t3tools/client-runtime/deep-links";
+
+/** Returns `https://<host>` when a valid Universal Link host is configured, else null. */
+export function resolveUniversalLinkPrefix(host: string | undefined): string | null {
+  const normalized = normalizeUniversalLinkHost(host);
+  return normalized === null ? null : `https://${normalized}`;
+}
+
+/** Builds React Navigation linking prefixes, appending the optional configured Universal Link host. */
+export function buildAppLinkingPrefixes(input: {
+  readonly expoPrefix: string;
+  readonly hostedAppUrl: string;
+  readonly universalLinkHost?: string | undefined;
+}): string[] {
+  const prefixes = [
+    input.expoPrefix,
+    "t3code://",
+    "t3code-dev://",
+    "t3code-preview://",
+    input.hostedAppUrl,
+  ];
+  const universalPrefix = resolveUniversalLinkPrefix(input.universalLinkHost);
+  if (universalPrefix !== null && !prefixes.includes(universalPrefix)) {
+    prefixes.push(universalPrefix);
+  }
+  return prefixes;
+}
 
 /**
  * The Expo dev client launches the app via
@@ -12,7 +43,7 @@ export function shouldHandleAppLink(url: string, cloudConfigured: boolean): bool
   return (
     !route.includes("://expo-development-client") &&
     !route.includes("://expo-sharing") &&
-    !/^t3code(-dev|-preview)?:\/*$/.test(url) &&
+    !/^[a-z][\w+.-]*:\/*$/i.test(url) &&
     (cloudConfigured || !CLOUD_ONLY_LINK_PATH.test(route))
   );
 }
@@ -54,24 +85,18 @@ export async function consumeInitialAppURL(input: {
 const CLOUD_ONLY_LINK_PATH =
   /^[a-z][\w+.-]*:\/*(?:[^/]*\/--\/)?(?:connect-onboarding|settings\/(?:auth|waitlist))\/*$/i;
 
-/** Converts the cached Android notification URL to an app-relative thread path. */
+/** Converts the cached Android notification URL to an app-relative thread or inbox path. */
 export function takeCachedAndroidNotificationPath(
   linking: { getLinkingURL(): string | null; clearInitialURL(): void },
   receivedURL?: string,
 ): string | undefined {
   const url = linking.getLinkingURL();
   if (!url || (receivedURL !== undefined && receivedURL !== url)) return undefined;
-  const path = /^t3code(?:-dev|-preview)?:\/\/(threads\/[^/?#]+\/[^/?#]+(?:\?view=inbox)?)$/.exec(
-    url,
-  )?.[1];
-  if (!path) return undefined;
+  if (/^https?:/i.test(url)) return undefined;
+  const target = parseDeepLinkTarget(url, { strictQuery: true });
+  if (target === null) return undefined;
   linking.clearInitialURL();
-  try {
-    decodeURI(path);
-    return `/${path}`;
-  } catch {
-    return undefined;
-  }
+  return formatDeepLinkTarget(target);
 }
 
 /**

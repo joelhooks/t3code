@@ -3,10 +3,12 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import type { NavigationState } from "@react-navigation/native";
 import {
+  buildAppLinkingPrefixes,
   consumeInitialAppURL,
   FILE_PATH_LINK_PARAM,
   findLinkedRoute,
   findStackRoute,
+  resolveUniversalLinkPrefix,
   restoreDraftLinkState,
   shouldHandleAppLink,
   takeCachedAndroidNotificationPath,
@@ -14,19 +16,61 @@ import {
 } from "./appLinking";
 
 describe("shouldHandleAppLink", () => {
-  it.each(["t3code://"])("ignores scheme-only URL %s", (url) => {
+  it.each(["t3code://", "customapp://"])("ignores scheme-only URL %s", (url) => {
     expect(shouldHandleAppLink(url, true)).toBe(false);
   });
 
-  it.each(["t3code://threads/env-1/thread-1", "t3code://pair?pairingUrl=x"])(
-    "handles path-bearing URL %s",
-    (url) => {
-      expect(shouldHandleAppLink(url, true)).toBe(true);
-    },
-  );
+  it.each([
+    "t3code://threads/env-1/thread-1",
+    "t3code://threads/env-1/thread-1?message=msg-1",
+    "t3code://threads/env-1/thread-1?preview=att-1",
+    "t3code://inbox/env-1/dec-42",
+    "customapp://inbox/env-1/dec-42",
+    "https://app.example.com/inbox/env-1/dec-42",
+    "t3code://pair?pairingUrl=x",
+  ])("handles path-bearing URL %s", (url) => {
+    expect(shouldHandleAppLink(url, true)).toBe(true);
+  });
 
   it.each(["t3code://expo-sharing/anything"])("ignores lifecycle URL %s", (url) => {
     expect(shouldHandleAppLink(url, true)).toBe(false);
+  });
+});
+
+describe("universal link prefix configuration", () => {
+  it("normalizes optional universal link hosts and leaves prefixes unchanged when unset", () => {
+    expect(resolveUniversalLinkPrefix(undefined)).toBeNull();
+    expect(resolveUniversalLinkPrefix("   ")).toBeNull();
+    expect(resolveUniversalLinkPrefix("https://app.example.com")).toBeNull();
+    expect(resolveUniversalLinkPrefix("APP.Example.COM")).toBe("https://app.example.com");
+
+    const base = buildAppLinkingPrefixes({
+      expoPrefix: "exp://127.0.0.1:8081/--/",
+      hostedAppUrl: "https://app.t3.codes",
+    });
+    expect(base).toEqual([
+      "exp://127.0.0.1:8081/--/",
+      "t3code://",
+      "t3code-dev://",
+      "t3code-preview://",
+      "https://app.t3.codes",
+    ]);
+
+    expect(
+      buildAppLinkingPrefixes({
+        expoPrefix: "exp://127.0.0.1:8081/--/",
+        hostedAppUrl: "https://app.t3.codes",
+        universalLinkHost: "links.example.com",
+      }),
+    ).toEqual([...base, "https://links.example.com"]);
+
+    expect(
+      buildAppLinkingPrefixes({
+        expoPrefix: "exp://127.0.0.1:8081/--/",
+        hostedAppUrl: "https://app.t3.codes",
+        universalLinkHost: "app.t3.codes",
+      }),
+    ).toEqual(base);
   });
 });
 
@@ -145,6 +189,22 @@ describe("takeCachedAndroidNotificationPath", () => {
     expect(linking.clearInitialURL).toHaveBeenCalledTimes(1);
   });
 
+  it("opens inbox, message, and preview cached Android notification links once", () => {
+    const inboxLink = cachedLinking("t3code://inbox/env-1/dec-42");
+    expect(takeCachedAndroidNotificationPath(inboxLink)).toBe("/inbox/env-1/dec-42");
+    expect(takeCachedAndroidNotificationPath(inboxLink)).toBeUndefined();
+
+    const messageLink = cachedLinking("t3code://threads/env-1/thread-1?message=msg-9");
+    expect(takeCachedAndroidNotificationPath(messageLink)).toBe(
+      "/threads/env-1/thread-1?message=msg-9",
+    );
+
+    const previewLink = cachedLinking("customapp://threads/env-1/thread-1?preview=att-7");
+    expect(takeCachedAndroidNotificationPath(previewLink)).toBe(
+      "/threads/env-1/thread-1?preview=att-7",
+    );
+  });
+
   it("leaves other cached links and a newer cached tap alone", () => {
     const other = cachedLinking("t3code://pair?pairingUrl=x");
     expect(takeCachedAndroidNotificationPath(other)).toBeUndefined();
@@ -179,6 +239,42 @@ describe("file deep links", () => {
           threadId: "thread-1",
           path: decodeURIComponent(path),
         },
+      }),
+    ]);
+  });
+
+  it("maps /inbox/:environmentId and /inbox/:environmentId/:itemId onto Home aliases", () => {
+    const inboxScreens = {
+      Home: { path: "", alias: ["inbox/:environmentId/:itemId", "inbox/:environmentId"] },
+      Thread: { path: "threads/:environmentId?/:threadId?", alias: ["new/draft"] },
+      NotFound: "*",
+    };
+    expect(getStateFromPath("inbox/env-1/dec-42", { screens: inboxScreens })?.routes).toEqual([
+      expect.objectContaining({
+        name: "Home",
+        params: { environmentId: "env-1", itemId: "dec-42" },
+      }),
+    ]);
+    expect(getStateFromPath("inbox/env-1", { screens: inboxScreens })?.routes).toEqual([
+      expect.objectContaining({
+        name: "Home",
+        params: { environmentId: "env-1" },
+      }),
+    ]);
+    expect(
+      getStateFromPath("threads/env-1/thread-1?message=msg-1", { screens: inboxScreens })?.routes,
+    ).toEqual([
+      expect.objectContaining({
+        name: "Thread",
+        params: { environmentId: "env-1", threadId: "thread-1", message: "msg-1" },
+      }),
+    ]);
+    expect(
+      getStateFromPath("threads/env-1/thread-1?preview=att-9", { screens: inboxScreens })?.routes,
+    ).toEqual([
+      expect.objectContaining({
+        name: "Thread",
+        params: { environmentId: "env-1", threadId: "thread-1", preview: "att-9" },
       }),
     ]);
   });

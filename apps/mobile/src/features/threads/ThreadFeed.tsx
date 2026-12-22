@@ -233,7 +233,15 @@ import { ThreadInlineFilePreview } from "./ThreadInlineFilePreview";
 import { flattenThemeColor, themeColorWithContrast } from "../../lib/mobileTheme";
 import { PresentationSource } from "../../components/ui/NativePresentation";
 import { NativeScrollViewMarker } from "../../native/NativeScrollViewMarker";
-import Animated, { FadeIn, FadeInDown, type SharedValue } from "react-native-reanimated";
+import Animated, {
+  FadeIn,
+  FadeInDown,
+  useAnimatedStyle,
+  useSharedValue,
+  withSequence,
+  withTiming,
+  type SharedValue,
+} from "react-native-reanimated";
 import { useUniwindTheme } from "../../lib/useUniwindTheme";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import {
@@ -4023,6 +4031,37 @@ function PerfContentMark(props: { readonly probe: PerfProbe; readonly thread: st
   return null;
 }
 
+const JUMP_HIGHLIGHT_DURATION_MS = 1_500;
+
+function MessageJumpHighlight(props: { readonly reduceMotion: boolean }) {
+  const opacity = useSharedValue(props.reduceMotion ? 0.14 : 0);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- drives a one-shot 1.5s highlight pulse on the jumped message row
+  useEffect(() => {
+    if (props.reduceMotion) {
+      opacity.value = 0.14;
+      return;
+    }
+    opacity.value = withSequence(
+      withTiming(0.2, { duration: 180 }),
+      withTiming(0.2, { duration: 620 }),
+      withTiming(0, { duration: 700 }),
+    );
+  }, [opacity, props.reduceMotion]);
+
+  const animatedStyle = useAnimatedStyle(() => ({
+    opacity: opacity.value,
+  }));
+
+  return (
+    <Animated.View
+      pointerEvents="none"
+      className="absolute -inset-x-1 -inset-y-0.5 rounded-2xl bg-primary"
+      style={animatedStyle}
+    />
+  );
+}
+
 export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const gt = useGT();
   const locale = useLocale();
@@ -4102,6 +4141,18 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   >(null);
   const reflowFrameRef = useRef<number | null>(null);
   const reduceMotion = useReduceMotionEnabled();
+  const [highlightedJumpMessageId, setHighlightedJumpMessageId] = useState<MessageId | null>(null);
+  const jumpHighlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears any pending jump highlight timer on thread switch or unmount
+  useEffect(
+    () => () => {
+      if (jumpHighlightTimerRef.current !== null) {
+        clearTimeout(jumpHighlightTimerRef.current);
+        jumpHighlightTimerRef.current = null;
+      }
+    },
+    [],
+  );
   const [interactionState, setInteractionState] = useState<{
     readonly copiedRowId: string | null;
     readonly expandedWorkGroups: Record<string, boolean>;
@@ -5133,6 +5184,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     setupFoldRowId,
     gapRowsKey,
     gapLoading: gapSeamsByRow.size > 0 && historyLoading,
+    highlightedJumpMessageId,
   };
   const onLoadGap = props.historyControls?.onLoadGap;
   const gapControls = (rowId: string | null) =>
@@ -5182,7 +5234,21 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       if (jumpsToOpenAnchor) {
         setOpenAnchorMessageId(null);
         setLandedListKey(feedThreadKey);
-      } else props.onJumpedToMessage?.();
+      } else {
+        if (index !== -1 && jumpToMessageId !== null) {
+          if (jumpHighlightTimerRef.current !== null) {
+            clearTimeout(jumpHighlightTimerRef.current);
+          }
+          setHighlightedJumpMessageId(jumpToMessageId);
+          jumpHighlightTimerRef.current = setTimeout(() => {
+            jumpHighlightTimerRef.current = null;
+            setHighlightedJumpMessageId((current) =>
+              current === jumpToMessageId ? null : current,
+            );
+          }, JUMP_HIGHLIGHT_DURATION_MS);
+        }
+        props.onJumpedToMessage?.();
+      }
     });
     return () => {
       cancelled = true;
@@ -5917,6 +5983,13 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             rowContent
           )}
         </MessageImageGalleryScope>
+        {highlightedJumpMessageId !== null &&
+        threadFeedEntryMatchesSource(info.item, highlightedJumpMessageId) ? (
+          <MessageJumpHighlight
+            key={`jump-highlight:${info.item.id}:${highlightedJumpMessageId}`}
+            reduceMotion={reduceMotion}
+          />
+        ) : null}
         <ScrawlMask row={info.item} />
       </DisclosureRow>
     );

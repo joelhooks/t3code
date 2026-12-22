@@ -17,6 +17,8 @@ import {
 import { threadSelectionDeferral } from "./deferred-navigation";
 import { uuidv4 } from "../../lib/uuid";
 import { matchesAnchoredThread } from "@t3tools/client-runtime/cartridges";
+import { pendingDecisionInboxDeepLinkAtom } from "../decision-inbox/decisionInboxStore";
+import { dismissKeyboard } from "../../lib/dismissKeyboard";
 import { EnvironmentId, ThreadId, type SidebarProjectGroupingMode } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import {
@@ -654,6 +656,25 @@ function AdaptiveWorkspaceLayoutContent(
     return resolvedTab;
   };
   const handleOpenSettings = () => openWorkspaceTab("settings");
+  const pendingInboxDeepLink = useAtomValue(pendingDecisionInboxDeepLinkAtom);
+  const handledInboxDeepLinkIdRef = useRef<number | null>(null);
+  const openInboxForDeepLink = useEffectEvent(() => {
+    dismissKeyboard();
+    const resolved = openWorkspaceTab("inbox");
+    if (resolved !== "settings") workspace?.dispatch({ type: "select", tab: resolved });
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens the Inbox workspace tab when an /inbox deep link arrives on cold or warm launch
+  useEffect(() => {
+    if (
+      pendingInboxDeepLink === null ||
+      handledInboxDeepLinkIdRef.current === pendingInboxDeepLink.id ||
+      !enabledTabs.includes("inbox")
+    ) {
+      return;
+    }
+    handledInboxDeepLinkIdRef.current = pendingInboxDeepLink.id;
+    openInboxForDeepLink();
+  }, [enabledTabs, pendingInboxDeepLink]);
 
   /** The one way to show a page in the detail column; see `selectWorkspaceDetail`. */
   function handleSelectDetail(detail: WorkspaceDetail, sheet?: WorkspaceDetailSheet) {

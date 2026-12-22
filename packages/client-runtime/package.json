@@ -4,6 +4,7 @@
   "type": "module",
   "exports": {
     "./cartridges": "./src/cartridges/index.ts",
+    "./deep-links": "./src/deepLinks.ts",
     "./relay-mail": "./src/relayMail.ts",
     "./relay-icons": "./src/relayIcons.ts",
     "./mobile-terminal-input": "./src/mobileTerminalInput.ts",

@@ -110,7 +110,9 @@ import {
 } from "../terminal/terminalLaunchContext";
 import type { ThreadDetailScreenProps } from "./ThreadDetailScreen";
 import { DecisionSideChatBanner } from "../decision-inbox/DecisionSideChatBanner";
+import { requestDecisionInboxDeepLink } from "../decision-inbox/decisionInboxStore";
 import { useDecisionSideChatForThread } from "../decision-inbox/decisionSideChatStore";
+import { requestThreadMessageJump, requestThreadPreviewJump } from "./threadMessageJump";
 import { useDecisionSideChatActions } from "../decision-inbox/useDecisionSideChat";
 import { ThreadScreenBinding, ThreadScreenFallback, ThreadScreenHost } from "./ThreadScreenHost";
 import { draftRouteIdentity } from "./thread-route-state";
@@ -182,6 +184,19 @@ function firstRouteParam(value: string | string[] | undefined): string | null {
   return first === undefined || first.trim().length === 0 ? null : first;
 }
 
+const MAX_HANDLED_DEEP_LINK_KEYS = 200;
+const handledThreadDeepLinkKeys = new Set<string>();
+
+function claimThreadDeepLinkKey(key: string): boolean {
+  if (handledThreadDeepLinkKeys.has(key)) return false;
+  if (handledThreadDeepLinkKeys.size >= MAX_HANDLED_DEEP_LINK_KEYS) {
+    const oldest = handledThreadDeepLinkKeys.values().next().value;
+    if (oldest !== undefined) handledThreadDeepLinkKeys.delete(oldest);
+  }
+  handledThreadDeepLinkKeys.add(key);
+  return true;
+}
+
 const RECONNECT_ERROR_DELAY_MS = 5_000;
 const NO_ENVIRONMENT_ATOM = Atom.make(false);
 const AVAILABLE_CONNECTION_STATE_ATOM: Atom.Atom<{
@@ -246,6 +261,8 @@ type ThreadRouteScreenRouteProps = StaticScreenProps<{
   readonly inspector?: ThreadInspectorTarget;
   readonly prompt?: string | string[];
   readonly view?: string | string[];
+  readonly message?: string | string[];
+  readonly preview?: string | string[];
 }>;
 
 interface ThreadRouteScreenProps extends ThreadRouteScreenRouteProps {
@@ -501,22 +518,61 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
   const environmentIdRaw = firstRouteParam(params.environmentId);
   const threadIdRaw = firstRouteParam(params.threadId);
   const requestedView = firstRouteParam(params.view);
+  const requestedMessageId = firstRouteParam(params.message);
+  const requestedPreviewId = firstRouteParam(params.preview);
   const route = useRoute();
   const routeName = route.name;
   const selectTab = useSelectWorkspaceTab();
-  const handledInboxViewRef = useRef<string | null>(null);
+  const environmentId = environmentIdRaw ? EnvironmentId.make(environmentIdRaw) : null;
+  const routeThreadKey =
+    environmentId !== null && threadIdRaw !== null
+      ? scopedThreadKey(environmentId, ThreadId.make(threadIdRaw))
+      : null;
   const inboxDeepLinkKey =
     requestedView === "inbox"
-      ? `${route.key}:${environmentIdRaw ?? ""}:${threadIdRaw ?? ""}`
+      ? `inbox:${route.key}:${environmentIdRaw ?? ""}:${threadIdRaw ?? ""}`
+      : null;
+  const messageDeepLinkKey =
+    routeThreadKey !== null && requestedMessageId !== null
+      ? `message:${route.key}:${routeThreadKey}:${requestedMessageId}`
+      : null;
+  const previewDeepLinkKey =
+    routeThreadKey !== null && requestedPreviewId !== null
+      ? `preview:${route.key}:${routeThreadKey}:${requestedPreviewId}`
       : null;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- routes the ?view=inbox deep link from a Live Activity or notification straight to the Inbox workspace tab
   useEffect(() => {
-    if (inboxDeepLinkKey === null || handledInboxViewRef.current === inboxDeepLinkKey) return;
-    handledInboxViewRef.current = inboxDeepLinkKey;
+    if (inboxDeepLinkKey === null || !claimThreadDeepLinkKey(inboxDeepLinkKey)) return;
     dismissKeyboard();
+    if (environmentId !== null) {
+      requestDecisionInboxDeepLink({ environmentId });
+    }
     selectTab("inbox");
-  }, [inboxDeepLinkKey, selectTab]);
-  const environmentId = environmentIdRaw ? EnvironmentId.make(environmentIdRaw) : null;
+  }, [environmentId, inboxDeepLinkKey, selectTab]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- jumps to the ?message= deep-link target once per route activation
+  useEffect(() => {
+    if (
+      messageDeepLinkKey === null ||
+      routeThreadKey === null ||
+      requestedMessageId === null ||
+      !claimThreadDeepLinkKey(messageDeepLinkKey)
+    ) {
+      return;
+    }
+    requestThreadMessageJump(routeThreadKey, MessageId.make(requestedMessageId));
+  }, [messageDeepLinkKey, requestedMessageId, routeThreadKey]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- requests scrolling to and opening the ?preview= html_render card once per route activation
+  useEffect(() => {
+    if (
+      previewDeepLinkKey === null ||
+      routeThreadKey === null ||
+      requestedPreviewId === null ||
+      !claimThreadDeepLinkKey(previewDeepLinkKey)
+    ) {
+      return;
+    }
+    requestThreadPreviewJump(routeThreadKey, requestedPreviewId, previewDeepLinkKey);
+  }, [previewDeepLinkKey, requestedPreviewId, routeThreadKey]);
   const { presentation: routeEnvironmentPresentation } = useEnvironmentPresentation(environmentId);
   const routeEnvironmentRuntime = useRemoteEnvironmentRuntime(environmentId);
   const routeEnvironmentShellState = useEnvironmentShellReadiness(environmentId);
@@ -526,10 +582,6 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
     environmentId,
     routeEnvironmentRuntime?.connectionState,
   );
-  const routeThreadKey =
-    environmentId !== null && threadIdRaw !== null
-      ? scopedThreadKey(environmentId, ThreadId.make(threadIdRaw))
-      : null;
   const selectedThreadKey =
     selectedThread === null
       ? null

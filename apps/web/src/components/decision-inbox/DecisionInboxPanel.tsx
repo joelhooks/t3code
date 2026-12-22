@@ -8,7 +8,7 @@ import {
 import type { DecisionInboxItem, EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
 import { part, plural, T, useGT, useMessages, Var } from "gt-react";
 import { CheckCircle2Icon, ChevronDownIcon, InboxIcon, TriangleAlertIcon } from "lucide-react";
-import { useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 
 import { RelativeTime } from "~/components/RelativeTime";
 import { Alert, AlertAction, AlertDescription } from "~/components/ui/alert";
@@ -24,11 +24,13 @@ import {
 } from "~/components/ui/empty";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import { Skeleton } from "~/components/ui/skeleton";
+import { toastManager } from "~/components/ui/toast";
 import { useHomeThread } from "~/lib/homeThread";
 import { cn } from "~/lib/utils";
 import { DecisionCard, type DecisionNotice } from "./DecisionCard";
 import { decisionFailureText, decisionSettledLabel } from "./decisionInbox.logic";
 import {
+  clearMissingDecisionInboxNotice,
   setDecisionSelection,
   setDecisionWaitingExpanded,
   useDecisionInboxStore,
@@ -61,10 +63,36 @@ export function DecisionInboxPanel(props: {
   const waitingExpanded = useDecisionInboxStore(
     (state) => state.waitingExpandedByEnvironment[environmentId] ?? false,
   );
+  const pendingDeepLinkItem = useDecisionInboxStore(
+    (state) => state.pendingItemByEnvironment[environmentId] ?? null,
+  );
+  const missingItemNoticeId = useDecisionInboxStore(
+    (state) => state.missingItemNoticeByEnvironment[environmentId] ?? null,
+  );
   const refresh = useRefreshDecisionInbox();
   const rootRef = useRef<HTMLDivElement>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [notice, setNotice] = useState<DecisionNotice | null>(null);
+  const refreshedPendingIdRef = useRef<number | null>(null);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refreshes the inbox when a deep link requests an item not yet in the current snapshot
+  useEffect(() => {
+    if (pendingDeepLinkItem === null || refreshedPendingIdRef.current === pendingDeepLinkItem.id) {
+      return;
+    }
+    refreshedPendingIdRef.current = pendingDeepLinkItem.id;
+    void refresh(environmentId);
+  }, [environmentId, pendingDeepLinkItem, refresh]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- surfaces a one-shot toast when a linked decision is no longer waiting in the inbox
+  useEffect(() => {
+    if (missingItemNoticeId === null) return;
+    clearMissingDecisionInboxNotice(environmentId, missingItemNoticeId);
+    toastManager.add({
+      type: "info",
+      title: gt`Decision is no longer waiting`,
+    });
+  }, [environmentId, gt, missingItemNoticeId]);
 
   const response = snapshot?.response ?? null;
   const queue = buildDecisionInboxQueue(response?.items ?? []);

@@ -1,4 +1,4 @@
-import { DECISION_INBOX_LINK_SEARCH } from "@t3tools/shared/agentAwareness";
+import { formatDeepLinkTarget, parseDeepLinkTarget } from "@t3tools/client-runtime/deep-links";
 
 function dataFromNotificationResponse(response: unknown): Record<string, unknown> | null {
   if (typeof response !== "object" || response === null) {
@@ -50,32 +50,12 @@ function encodeThreadDeepLink(input: {
   }
 }
 
-function normalizeThreadDeepLink(link: string): string | null {
-  const search = link.endsWith(DECISION_INBOX_LINK_SEARCH) ? DECISION_INBOX_LINK_SEARCH : "";
-  const value = link.slice(0, link.length - search.length);
-  if (
-    value.trim() !== value ||
-    value.startsWith("//") ||
-    value.includes("?") ||
-    value.includes("#")
-  ) {
+function normalizeAgentNotificationDeepLink(link: string): string | null {
+  if (!link.startsWith("/") || link.startsWith("//")) {
     return null;
   }
-
-  const parts = value.split("/");
-  if (parts.length !== 4 || parts[0] !== "" || parts[1] !== "threads") {
-    return null;
-  }
-
-  try {
-    const path = encodeThreadDeepLink({
-      environmentId: decodeURIComponent(parts[2] ?? ""),
-      threadId: decodeURIComponent(parts[3] ?? ""),
-    });
-    return path && `${path}${search}`;
-  } catch {
-    return null;
-  }
+  const target = parseDeepLinkTarget(link, { strictQuery: true });
+  return target === null ? null : formatDeepLinkTarget(target);
 }
 
 export function threadDeepLinkOnScreen(pathname: string): string | null {
@@ -90,7 +70,7 @@ export function extractAgentNotificationDeepLink(response: unknown): string | nu
   const data = dataFromNotificationResponse(response);
   const deepLink = data?.deepLink;
   if (typeof deepLink === "string") {
-    const normalizedDeepLink = normalizeThreadDeepLink(deepLink);
+    const normalizedDeepLink = normalizeAgentNotificationDeepLink(deepLink);
     if (normalizedDeepLink) {
       return normalizedDeepLink;
     }

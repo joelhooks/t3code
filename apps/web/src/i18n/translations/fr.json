@@ -7862,6 +7862,7 @@
   "c38156a0cdcf6f21": "Plus tard",
   "19bd7f1d4dfc48e1": "Cette connexion ne peut pas répondre aux décisions.",
   "25f457f910ba96b7": "Recommandé",
+  "c3393427d8699b2a": "Decision is no longer waiting",
   "22c0a77dccd4a4b8": "Actualiser la boîte de réception",
   "f7538c7cbf21846f": [["count", "plural", { "one": [["count"], " lower-priority item"], "other": [["count"], " lower-priority items"] }]],
   "e99e59828d5a1624": "Moved to Waiting",

@@ -112,15 +112,75 @@ export const decisionInbox = createPolledResource({
     appAtomRegistry.set(persistInboxAtom, { environmentId: EnvironmentId.make(key), response }),
 });
 
+export interface MobileDecisionInboxState extends PolledState<DecisionInboxListResponse> {
+  /** True once a live server read has settled (either value or error), not just local SQLite cache. */
+  readonly liveLoaded: boolean;
+}
+
 export function useDecisionInbox(
   environmentId: EnvironmentId | null,
   visible: boolean,
-): PolledState<DecisionInboxListResponse> {
+): MobileDecisionInboxState {
   const live = decisionInbox.usePolled(environmentId, visible);
   const cached = useAtomValue(
     environmentId === null ? NO_CACHED_INBOX : cachedInboxAtom(environmentId),
   );
-  return live.value !== null ? live : { ...live, value: AsyncResult.getOrElse(cached, () => null) };
+  const liveLoaded = live.value !== null || live.error !== null;
+  return live.value !== null
+    ? { ...live, liveLoaded }
+    : { ...live, value: AsyncResult.getOrElse(cached, () => null), liveLoaded };
+}
+
+export interface PendingDecisionInboxDeepLink {
+  readonly id: number;
+  readonly environmentId: EnvironmentId;
+  readonly itemId: string | null;
+  readonly refreshed: boolean;
+}
+
+/** Pending `/inbox/:environmentId/:itemId` deep-link target waiting for Inbox to mount/load. */
+export const pendingDecisionInboxDeepLinkAtom = Atom.make<PendingDecisionInboxDeepLink | null>(
+  null,
+).pipe(Atom.keepAlive, Atom.withLabel("mobile:decision-inbox-pending-deep-link"));
+
+/** Optional environment override set when a deep link explicitly names an environment. */
+export const decisionInboxEnvironmentOverrideAtom = Atom.make<EnvironmentId | null>(null).pipe(
+  Atom.keepAlive,
+  Atom.withLabel("mobile:decision-inbox-environment-override"),
+);
+
+let pendingDeepLinkSequence = 0;
+
+export function requestDecisionInboxDeepLink(input: {
+  readonly environmentId: EnvironmentId;
+  readonly itemId?: string | null | undefined;
+}): number {
+  pendingDeepLinkSequence += 1;
+  const id = pendingDeepLinkSequence;
+  const itemId = input.itemId?.trim() || null;
+  appAtomRegistry.set(decisionInboxEnvironmentOverrideAtom, input.environmentId);
+  appAtomRegistry.set(pendingDecisionInboxDeepLinkAtom, {
+    id,
+    environmentId: input.environmentId,
+    itemId,
+    refreshed: itemId === null,
+  });
+  if (itemId !== null) {
+    void decisionInbox.refresh(input.environmentId).finally(() => {
+      const current = appAtomRegistry.get(pendingDecisionInboxDeepLinkAtom);
+      if (current?.id === id) {
+        appAtomRegistry.set(pendingDecisionInboxDeepLinkAtom, { ...current, refreshed: true });
+      }
+    });
+  }
+  return id;
+}
+
+export function clearPendingDecisionInboxDeepLink(id?: number): void {
+  const current = appAtomRegistry.get(pendingDecisionInboxDeepLinkAtom);
+  if (current === null) return;
+  if (id !== undefined && current.id !== id) return;
+  appAtomRegistry.set(pendingDecisionInboxDeepLinkAtom, null);
 }
 
 /** Resolves which environment and Home thread back the Inbox tab. */
@@ -131,13 +191,23 @@ export function useDecisionInboxTarget() {
     : undefined;
   const home = useHomeThread(homePreference);
   const environments = useWorkspaceEnvironments();
+  const environmentOverride = useAtomValue(decisionInboxEnvironmentOverrideAtom);
+  const overrideEnvironment =
+    environmentOverride === null
+      ? null
+      : (environments.find((environment) => environment.environmentId === environmentOverride) ??
+        null);
   const fallbackEnvironment =
     environments.find((environment) => environment.connectionState === "connected") ??
     environments.find((environment) => environment.isEnabled) ??
     environments[0] ??
     null;
   const environmentId =
-    home.homeParent?.environmentId ?? fallbackEnvironment?.environmentId ?? null;
+    overrideEnvironment?.environmentId ??
+    (environmentOverride !== null && environments.length === 0 ? environmentOverride : null) ??
+    home.homeParent?.environmentId ??
+    fallbackEnvironment?.environmentId ??
+    null;
   const activeEnvironment =
     environmentId === null
       ? null
@@ -297,7 +367,7 @@ export const decisionInboxToastAtom = Atom.make<DecisionInboxToast | null>(null)
 let toastSequence = 0;
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
-function showDecisionInboxToast(
+export function showDecisionInboxToast(
   message: string,
   tone: DecisionInboxToast["tone"] = "default",
 ): void {

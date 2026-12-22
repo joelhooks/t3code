@@ -114,6 +114,22 @@ function resolveAppVariant(value: string | undefined): AppVariant {
 const variant = VARIANT_CONFIG[APP_VARIANT];
 // Copied thread links open the app. app.t3.codes/.well-known lists every variant's identifiers.
 const HOSTED_APP_HOST = "app.t3.codes";
+const UNIVERSAL_LINK_HOST_PATTERN =
+  /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+
+function resolveUniversalLinkHost(value: string | undefined): string | null {
+  const normalized = value?.trim().toLowerCase() ?? "";
+  if (normalized.length === 0 || normalized.length > 253) return null;
+  return UNIVERSAL_LINK_HOST_PATTERN.test(normalized) ? normalized : null;
+}
+
+const configuredUniversalLinkHost = resolveUniversalLinkHost(
+  repoEnv.T3CODE_UNIVERSAL_LINK_HOST ?? process.env.T3CODE_UNIVERSAL_LINK_HOST,
+);
+const extraUniversalLinkHost =
+  configuredUniversalLinkHost !== null && configuredUniversalLinkHost !== HOSTED_APP_HOST
+    ? configuredUniversalLinkHost
+    : null;
 const iosBundleIdentifier = isIosPersonalTeamBuild
   ? personalTeamBundleIdentifier!
   : variant.iosBundleIdentifier;
@@ -279,6 +295,7 @@ const config: ExpoConfig = {
       `applinks:${variant.relyingParty}`,
       `webcredentials:${variant.relyingParty}`,
       `applinks:${HOSTED_APP_HOST}`,
+      ...(extraUniversalLinkHost !== null ? [`applinks:${extraUniversalLinkHost}`] : []),
     ],
     entitlements: {
       "keychain-access-groups": [`$(AppIdentifierPrefix)${iosBundleIdentifier}`],
@@ -339,6 +356,21 @@ const config: ExpoConfig = {
         data: [{ scheme: "https", host: HOSTED_APP_HOST, pathPrefix: "/threads/" }],
         category: ["BROWSABLE", "DEFAULT"],
       },
+      ...(extraUniversalLinkHost !== null
+        ? [
+            {
+              action: "VIEW",
+              autoVerify: true,
+              data: [
+                { scheme: "https", host: extraUniversalLinkHost, pathPrefix: "/inbox/" },
+                { scheme: "https", host: extraUniversalLinkHost, pathPrefix: "/threads/" },
+                { scheme: "https", host: extraUniversalLinkHost, pathPrefix: "/pull-requests/" },
+                { scheme: "https", host: extraUniversalLinkHost, pathPrefix: "/issues/" },
+              ],
+              category: ["BROWSABLE", "DEFAULT"],
+            },
+          ]
+        : []),
     ],
   },
   web: {

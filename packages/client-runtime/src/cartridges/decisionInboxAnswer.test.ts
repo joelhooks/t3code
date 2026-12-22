@@ -16,6 +16,7 @@ import {
   decisionAnswerSummaryLabel,
   decisionDraftKey,
   decisionItemKey,
+  findDecisionQueueItemById,
   formatDecisionDueDate,
   initialDecisionAnswerDraft,
   offersDecisionInbox,
@@ -369,5 +370,23 @@ describe("decision inbox state", () => {
     expect(decisionAgeWholeDays("2026-05-30T10:00:00.000Z", NOW_MS)).toBe(2);
     expect(decisionAgeWholeDays("2026-05-15T10:00:00.000Z", NOW_MS)).toBe(17);
     expect(decisionAgeWholeDays("not-a-date", NOW_MS)).toBeNull();
+  });
+
+  it("finds queued items by exact decisionItemKey or bare itemId across urgent and waiting sections", () => {
+    const urgentItem: DecisionInboxItem = { ...guarded, itemId: "dec-urgent", project: "alpha" };
+    const waitingItem: DecisionInboxItem = {
+      ...guarded,
+      itemId: "dec-waiting",
+      project: "beta",
+      urgency: "later",
+    };
+    const queue = buildDecisionInboxQueue([urgentItem, waitingItem]);
+
+    expect(findDecisionQueueItemById(queue, decisionItemKey(urgentItem))?.item.itemId).toBe(
+      "dec-urgent",
+    );
+    expect(findDecisionQueueItemById(queue, "dec-urgent")?.section).toBe("urgent");
+    expect(findDecisionQueueItemById(queue, "dec-waiting")?.section).toBe("waiting");
+    expect(findDecisionQueueItemById(queue, "missing")).toBeNull();
   });
 });

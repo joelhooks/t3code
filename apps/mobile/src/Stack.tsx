@@ -620,7 +620,10 @@ const RootStackConfig = createWorkspaceStackNavigator({
       : {}),
     Home: createNativeStackScreen({
       screen: WorkspaceRootScreen,
-      linking: "",
+      linking: {
+        path: "",
+        alias: ["inbox/:environmentId/:itemId", "inbox/:environmentId"],
+      },
       listeners: ({ navigation }) => ({
         transitionStart: ({ data }) => recordHomeTransitionStart(data.closing),
         transitionEnd: ({ data }) => recordHomeTransitionEnd(data.closing, navigation.isFocused()),

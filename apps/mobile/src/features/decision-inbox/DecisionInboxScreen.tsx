@@ -1,3 +1,9 @@
+import { useAtomValue } from "@effect/atom-react";
+import {
+  buildDecisionInboxQueue,
+  decisionItemKey,
+  findDecisionQueueItemById,
+} from "@t3tools/client-runtime/cartridges";
 import { useIsFocused } from "@react-navigation/native";
 import { useGT } from "gt-react-native";
 import { use, useEffect, useState } from "react";
@@ -14,8 +20,19 @@ import { useWorkspaceSettledContentWidth } from "../layout/workspace-content-wid
 import { useOverflowNavigationMenu } from "../layout/workspace/useOverflowNavigationMenu";
 import { useWorkspaceTabControls } from "../layout/workspace/WorkspaceTabsContext";
 import { DecisionInboxView } from "./DecisionInboxView";
-import { useDecisionInbox, useDecisionInboxTarget } from "./decisionInboxStore";
+import {
+  clearPendingDecisionInboxDeepLink,
+  decisionInbox,
+  pendingDecisionInboxDeepLinkAtom,
+  setDecisionOpenItemKey,
+  setDecisionWaitingExpanded,
+  showDecisionInboxToast,
+  useDecisionInbox,
+  useDecisionInboxTarget,
+} from "./decisionInboxStore";
 import { useDecisionSideChat } from "./useDecisionSideChat";
+
+const SPLIT_MIN_WIDTH = 600;
 
 export function DecisionInboxScreen() {
   const gt = useGT();
@@ -26,6 +43,7 @@ export function DecisionInboxScreen() {
   const visible = isFocused && tabActive && !headerOnly;
 
   const { environmentId, homeParent, homeLabel, connected } = useDecisionInboxTarget();
+  const pendingDeepLink = useAtomValue(pendingDecisionInboxDeepLinkAtom);
   const inbox = useDecisionInbox(environmentId, visible);
   const sideChat = useDecisionSideChat({ environmentId, homeParent });
   const workspaceControls = useWorkspaceTabControls();
@@ -44,10 +62,6 @@ export function DecisionInboxScreen() {
   useEffect(() => {
     if (visible) dismissKeyboard();
   }, [visible]);
-
-  if (headerOnly) {
-    return <NativeStackScreenOptions options={{ headerShown: false }} />;
-  }
 
   const width = settledWidth ?? (measuredWidth > 0 ? measuredWidth : windowWidth);
   const containerWidth = measuredWidth > 0 ? measuredWidth : (settledWidth ?? 0);
@@ -84,6 +98,56 @@ export function DecisionInboxScreen() {
       workspaceControls?.bottomClearance ?? 0,
     ),
   };
+  const split = width - effectiveInsets.left - effectiveInsets.right >= SPLIT_MIN_WIDTH;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- resolves a pending /inbox/:environmentId/:itemId deep link once the inbox snapshot is ready
+  useEffect(() => {
+    if (!visible || pendingDeepLink === null) return;
+    if (environmentId === null) return;
+    if (environmentId !== pendingDeepLink.environmentId) {
+      clearPendingDecisionInboxDeepLink(pendingDeepLink.id);
+      return;
+    }
+    if (pendingDeepLink.itemId === null) {
+      if (!split) setDecisionOpenItemKey(null);
+      clearPendingDecisionInboxDeepLink(pendingDeepLink.id);
+      return;
+    }
+
+    const queue = buildDecisionInboxQueue(inbox.value?.items ?? []);
+    const match = findDecisionQueueItemById(queue, pendingDeepLink.itemId);
+    if (match !== null) {
+      if (match.section === "waiting") setDecisionWaitingExpanded(true);
+      setDecisionOpenItemKey(decisionItemKey(match.item));
+      clearPendingDecisionInboxDeepLink(pendingDeepLink.id);
+      return;
+    }
+
+    if (connected && !inbox.liveLoaded && !pendingDeepLink.refreshed) {
+      void decisionInbox.refresh(environmentId);
+      return;
+    }
+
+    if (inbox.liveLoaded && pendingDeepLink.refreshed) {
+      clearPendingDecisionInboxDeepLink(pendingDeepLink.id);
+      if (inbox.value !== null && inbox.value.source !== null) {
+        showDecisionInboxToast(gt`Decision is no longer waiting`, "default");
+      }
+    }
+  }, [
+    connected,
+    environmentId,
+    gt,
+    inbox.liveLoaded,
+    inbox.value,
+    pendingDeepLink,
+    split,
+    visible,
+  ]);
+
+  if (headerOnly) {
+    return <NativeStackScreenOptions options={{ headerShown: false }} />;
+  }
 
   return (
     <View

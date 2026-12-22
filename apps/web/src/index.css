@@ -863,6 +863,27 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   body[data-citation-comment-highlights] ::highlight(t3-assistant-citation-comment) {
     background-color: color-mix(in oklab, var(--primary) 45%, transparent);
   }
+  [data-deep-link-highlighted="true"] {
+    border-radius: var(--radius-xl);
+    animation: deep-link-highlight-pulse 1500ms ease-out 1;
+  }
+  @keyframes deep-link-highlight-pulse {
+    0% {
+      background-color: color-mix(in oklab, var(--primary) 20%, transparent);
+    }
+    55% {
+      background-color: color-mix(in oklab, var(--primary) 16%, transparent);
+    }
+    100% {
+      background-color: transparent;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    [data-deep-link-highlighted="true"] {
+      animation: none;
+      background-color: color-mix(in oklab, var(--primary) 14%, transparent);
+    }
+  }
   :root {
     /* Keep the original T3 Code artwork palettes as the defaults. Built-in
        themes override them with their own pigments in the components layer. */

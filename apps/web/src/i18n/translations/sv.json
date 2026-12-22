@@ -7550,6 +7550,7 @@
   "c38156a0cdcf6f21": "Senare",
   "19bd7f1d4dfc48e1": "Den här anslutningen kan inte besvara beslut.",
   "25f457f910ba96b7": "Rekommenderas",
+  "c3393427d8699b2a": "Decision is no longer waiting",
   "22c0a77dccd4a4b8": "Uppdatera inkorgen",
   "f7538c7cbf21846f": [["count", "plural", { "one": [["count"], " lower-priority item"], "other": [["count"], " lower-priority items"] }]],
   "e99e59828d5a1624": "Moved to Waiting",

@@ -67,6 +67,34 @@ describe("extractAgentNotificationDeepLink", () => {
         }),
       ),
     ).toBe("/threads/env/home?view=inbox");
+    expect(
+      extractAgentNotificationDeepLink(
+        responseWithData({
+          deepLink: "/inbox/env-1/dec-42",
+        }),
+      ),
+    ).toBe("/inbox/env-1/dec-42");
+    expect(
+      extractAgentNotificationDeepLink(
+        responseWithData({
+          deepLink: "/inbox/env-1",
+        }),
+      ),
+    ).toBe("/inbox/env-1");
+    expect(
+      extractAgentNotificationDeepLink(
+        responseWithData({
+          deepLink: "/threads/env-1/thread-2?message=msg-9",
+        }),
+      ),
+    ).toBe("/threads/env-1/thread-2?message=msg-9");
+    expect(
+      extractAgentNotificationDeepLink(
+        responseWithData({
+          deepLink: "/threads/env-1/thread-2?preview=att-7",
+        }),
+      ),
+    ).toBe("/threads/env-1/thread-2?preview=att-7");
   });
 
   it("falls back to the thread route from environment and thread ids", () => {

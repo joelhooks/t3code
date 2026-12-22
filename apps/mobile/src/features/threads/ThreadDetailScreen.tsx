@@ -60,14 +60,14 @@ import {
   deriveContentSideInsets,
   type NativeLayoutMetrics,
 } from "../../lib/reserved-regions";
-import type {
-  EnvironmentId,
+import {
   MessageId,
-  RuntimeRequestId,
-  ScopedThreadRef,
-  ServerConfig as T3ServerConfig,
-  UsageLimitsReport,
-  RunId,
+  type EnvironmentId,
+  type RuntimeRequestId,
+  type ScopedThreadRef,
+  type ServerConfig as T3ServerConfig,
+  type UsageLimitsReport,
+  type RunId,
 } from "@t3tools/contracts";
 import {
   appendCodexArtifactTemplateUsePrompt,
@@ -189,9 +189,13 @@ import type { QueuedThreadMessage } from "../../state/thread-outbox-model";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import {
   finishThreadMessageJump,
+  finishThreadPreviewJump,
   pendingThreadMessageJump,
+  pendingThreadPreviewJump,
   subscribeThreadMessageJump,
 } from "./threadMessageJump";
+import { htmlRenderFileName, type HtmlRenderReference } from "@t3tools/shared/htmlRender";
+import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
 import {
   clearThreadComposerError,
   threadComposerErrorsAtom,
@@ -1120,10 +1124,13 @@ function ThreadDetailBody(
   const quietVisibleTurnItems = useQuietVisibleTurnItems(
     selectedThreadFeed === undefined ? props.selectedThreadDetailRef : null,
   );
-  // A palette message result opens the thread at that message: earlier
+  // A palette message result or ?message= link opens the thread at that message: earlier
   // history loads until the message is in the feed, which then scrolls to it.
   const jumpMessageId = useSyncExternalStore(subscribeThreadMessageJump, () =>
     pendingThreadMessageJump(selectedThreadKey),
+  );
+  const previewJump = useSyncExternalStore(subscribeThreadMessageJump, () =>
+    pendingThreadPreviewJump(selectedThreadKey),
   );
   const jumpMessageLoaded =
     jumpMessageId !== null &&
@@ -1136,11 +1143,50 @@ function ThreadDetailBody(
           }
           return item.type === "proposed_plan" && String(item.id) === String(jumpMessageId);
         }));
+  const matchedPreviewRender: HtmlRenderReference | null = (() => {
+    if (previewJump === null) return null;
+    if (selectedThreadFeed !== undefined) {
+      for (const entry of selectedThreadFeed) {
+        if (
+          entry.type === "html-render" &&
+          entry.render.attachmentId === previewJump.attachmentId
+        ) {
+          return entry.render;
+        }
+      }
+      return null;
+    }
+    for (const { item } of quietVisibleTurnItems) {
+      if (item.type !== "dynamic_tool" || item.status !== "completed") continue;
+      const render = htmlRenderFromToolItem(item);
+      if (render?.attachmentId === previewJump.attachmentId) return render;
+    }
+    return null;
+  })();
   const historyForJump = props.historyControls;
   // History down to the message in one request; another page if it is not
   // there yet.
   const loadEarlierForJump = useEffectEvent(() => {
     if (jumpMessageId !== null) historyForJump?.onLoadThrough(jumpMessageId);
+  });
+  const previewHistoryPagesRef = useRef<{ requestKey: string; pages: number }>({
+    requestKey: "",
+    pages: 0,
+  });
+  const loadEarlierForPreview = useEffectEvent(() => {
+    historyForJump?.onLoadEarlier();
+  });
+  const openedPreviewRequestKeyRef = useRef<string | null>(null);
+  const openLinkedHtmlPreview = useEffectEvent((render: HtmlRenderReference) => {
+    navigation.navigate("ThreadAttachment", {
+      environmentId: String(props.environmentId),
+      threadId: String(props.selectedThread.id),
+      attachmentId: render.attachmentId,
+      name: htmlRenderFileName(render.title),
+      mimeType: "text/html",
+      sizeBytes: "0",
+      htmlRender: "1",
+    });
   });
   // A message the feed lacks is above its top, in a gap an earlier jump left, or inside a deferred turn.
   const jumpHistoryUnloaded =
@@ -1164,6 +1210,42 @@ function ThreadDetailBody(
     jumpHistoryUnloaded,
     jumpMessageId,
     jumpMessageLoaded,
+    selectedThreadKey,
+  ]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pages earlier history until a ?preview= html_render card loads, or ends the preview jump
+  useEffect(() => {
+    if (
+      previewJump === null ||
+      matchedPreviewRender !== null ||
+      contentPresentationKind !== "ready"
+    ) {
+      return;
+    }
+    if (historyForJump?.loading) return;
+    const tracker = previewHistoryPagesRef.current;
+    if (tracker.requestKey !== previewJump.requestKey) {
+      previewHistoryPagesRef.current = { requestKey: previewJump.requestKey, pages: 0 };
+    }
+    if (
+      !jumpHistoryUnloaded ||
+      historyForJump?.error !== null ||
+      previewHistoryPagesRef.current.pages >= 10
+    ) {
+      finishThreadPreviewJump(selectedThreadKey, previewJump.requestKey);
+      return;
+    }
+    previewHistoryPagesRef.current = {
+      requestKey: previewJump.requestKey,
+      pages: previewHistoryPagesRef.current.pages + 1,
+    };
+    loadEarlierForPreview();
+  }, [
+    contentPresentationKind,
+    historyForJump?.error,
+    historyForJump?.loading,
+    jumpHistoryUnloaded,
+    matchedPreviewRender,
+    previewJump,
     selectedThreadKey,
   ]);
   const canRunThreadCommand =
@@ -1904,8 +1986,24 @@ function ThreadDetailBody(
     freeze,
     anchorMessageId,
     openAtLastUserMessage,
-    jumpToMessageId: jumpMessageLoaded ? jumpMessageId : null,
-    onJumpedToMessage: () => finishThreadMessageJump(selectedThreadKey),
+    jumpToMessageId: jumpMessageLoaded
+      ? jumpMessageId
+      : matchedPreviewRender !== null
+        ? MessageId.make(matchedPreviewRender.attachmentId)
+        : null,
+    onJumpedToMessage: () => {
+      if (jumpMessageLoaded) {
+        finishThreadMessageJump(selectedThreadKey);
+        return;
+      }
+      if (previewJump !== null && matchedPreviewRender !== null) {
+        finishThreadPreviewJump(selectedThreadKey, previewJump.requestKey);
+        if (openedPreviewRequestKeyRef.current !== previewJump.requestKey) {
+          openedPreviewRequestKeyRef.current = previewJump.requestKey;
+          openLinkedHtmlPreview(matchedPreviewRender);
+        }
+      }
+    },
     contentInsetEndAdjustment: combinedContentInsetEndAdjustment,
     keyboardOffset: composerKeyboardOffset,
     sendingWithKeyboard,

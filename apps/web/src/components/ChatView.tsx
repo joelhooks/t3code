@@ -47,7 +47,15 @@ import { useThreadLifecycle } from "./chat/useThreadLifecycle";
 import { useRightPanelActions } from "./chat/useRightPanelActions";
 import { useHomeThread } from "../lib/homeThread";
 import { AwakesPill } from "./awakes/AwakesPill";
-import { openDecisionInboxPanel } from "./decision-inbox/decisionInboxStore";
+import {
+  openDecisionInboxPanel,
+  requestPendingDecisionInboxItem,
+} from "./decision-inbox/decisionInboxStore";
+import {
+  readThreadDeepLinkSearch,
+  useThreadDeepLinkHistory,
+  type ThreadDeepLinkRequest,
+} from "./chat/threadDeepLink";
 import { useHomeDecisionInbox } from "./decision-inbox/useDecisionInbox";
 import { type TerminalLaunchContext, useChatTerminalActions } from "./chat/useChatTerminalActions";
 import { useComposerSend } from "./chat/useComposerSend";
@@ -846,6 +854,68 @@ export default function ChatView(props: ChatViewProps) {
     citationActivation,
   );
   const citationHistory = useCitedHistory(citationRequest);
+  const routeDeepLinkLocation = useLocation({
+    select: (location) => {
+      const searchStr = location.searchStr ?? "";
+      const parsed = readThreadDeepLinkSearch(searchStr);
+      if (parsed.messageId === null && parsed.previewAttachmentId === null && !parsed.openInbox) {
+        return null;
+      }
+      return {
+        key: location.state.__TSR_key ?? location.href,
+        pathname: location.pathname,
+        searchStr,
+      };
+    },
+    structuralSharing: true,
+  });
+  const routeDeepLinkSearch =
+    !embedded && !poppedOut && routeDeepLinkLocation !== null
+      ? readThreadDeepLinkSearch(routeDeepLinkLocation.searchStr)
+      : null;
+  const deepLinkActivationKey = routeDeepLinkLocation?.key ?? "";
+  const deepLinkRequest: ThreadDeepLinkRequest | null = (() => {
+    if (routeDeepLinkSearch === null || routeKind !== "server") return null;
+    if (routeDeepLinkSearch.previewAttachmentId !== null) {
+      return {
+        kind: "preview",
+        key: `${deepLinkActivationKey}:${routeThreadKey}:preview:${routeDeepLinkSearch.previewAttachmentId}`,
+        environmentId,
+        threadId,
+        attachmentId: routeDeepLinkSearch.previewAttachmentId,
+      };
+    }
+    if (routeDeepLinkSearch.messageId !== null) {
+      return {
+        kind: "message",
+        key: `${deepLinkActivationKey}:${routeThreadKey}:message:${routeDeepLinkSearch.messageId}`,
+        environmentId,
+        threadId,
+        messageId: routeDeepLinkSearch.messageId,
+      };
+    }
+    return null;
+  })();
+  const deepLinkHistory = useThreadDeepLinkHistory(deepLinkRequest);
+  const handledInboxQueryKeyRef = useRef<string | null>(null);
+  const inboxQueryActivationKey =
+    routeDeepLinkSearch?.openInbox === true && routeKind === "server"
+      ? `${deepLinkActivationKey}:${routeThreadKey}:${routeDeepLinkSearch.inboxItemId ?? ""}`
+      : null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens the Decision Inbox right panel once per ?view=inbox deep-link activation
+  useEffect(() => {
+    if (
+      inboxQueryActivationKey === null ||
+      handledInboxQueryKeyRef.current === inboxQueryActivationKey
+    ) {
+      return;
+    }
+    handledInboxQueryKeyRef.current = inboxQueryActivationKey;
+    if (routeDeepLinkSearch?.inboxItemId) {
+      requestPendingDecisionInboxItem(environmentId, routeDeepLinkSearch.inboxItemId);
+    }
+    openDecisionInboxPanel(routeThreadRef);
+  }, [environmentId, inboxQueryActivationKey, routeDeepLinkSearch?.inboxItemId, routeThreadRef]);
   const { resolvedTheme } = useTheme();
   const composerRuntimeMode = useComposerDraftStore(
     (store) => store.getComposerDraft(composerDraftTarget)?.runtimeMode ?? null,
@@ -4356,6 +4426,8 @@ export default function ChatView(props: ChatViewProps) {
                   detailLoading={threadDetailLoading}
                   citationRequest={citationRequest}
                   citationHistory={citationHistory}
+                  deepLinkRequest={deepLinkRequest}
+                  deepLinkHistory={deepLinkHistory}
                   onCiteAssistantText={citeAssistantTextStable}
                   getShortcutContext={getShortcutContextStable}
                   {...(sideChat.available && sideChatDisabledReason === null

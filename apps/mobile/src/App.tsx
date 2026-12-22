@@ -75,11 +75,14 @@ import { OverlayPortalHost } from "./components/ui/OverlayPortal";
 import { useControlTheme } from "./components/ui/useControlTheme";
 import { preloadWelcomeArt } from "./components/ui/WelcomeIntro";
 import {
+  buildAppLinkingPrefixes,
   consumeInitialAppURL,
   restoreDraftLinkState,
   shouldHandleAppLink,
   takeCachedAndroidNotificationPath,
 } from "./lib/appLinking";
+import { takeInboxDeepLink } from "./features/decision-inbox/decisionInboxDeepLink";
+import { requestDecisionInboxDeepLink } from "./features/decision-inbox/decisionInboxStore";
 import { consumeAndroidLaunchIntent } from "./native/androidLaunchIntent";
 import { hasCloudPublicConfig } from "./features/cloud/publicConfig";
 import { WelcomeAfterSignOut } from "./features/connection/WelcomeRouteScreen";
@@ -163,6 +166,7 @@ function getAppStateFromPath(path: string, options: Parameters<typeof getStateFr
     getStateFromPath(path, options),
     (state) => restoreDraftLinkState(state, path),
     (state) => restoreSettingsLinkState(state, settingsLinkPage()),
+    (state) => takeInboxDeepLink(state, requestDecisionInboxDeepLink),
     takeThreadPromptLink,
     takeNewTaskPromptLink,
     withoutPairingTarget,
@@ -172,13 +176,11 @@ function getAppStateFromPath(path: string, options: Parameters<typeof getStateFr
 }
 
 const appLinking = {
-  prefixes: [
-    Linking.createURL("/"),
-    "t3code://",
-    "t3code-dev://",
-    "t3code-preview://",
-    DEFAULT_HOSTED_APP_URL,
-  ],
+  prefixes: buildAppLinkingPrefixes({
+    expoPrefix: Linking.createURL("/"),
+    hostedAppUrl: DEFAULT_HOSTED_APP_URL,
+    universalLinkHost: process.env.EXPO_PUBLIC_T3_UNIVERSAL_LINK_HOST,
+  }),
   config: { initialRouteName: "Home" },
   filter: (url: string) => shouldHandleAppLink(url, hasCloudPublicConfig()),
   ...(Platform.OS === "android" && {

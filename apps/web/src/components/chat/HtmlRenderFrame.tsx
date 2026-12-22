@@ -8,7 +8,7 @@ import {
 } from "@t3tools/shared/htmlRender";
 import { T, useGT, Var } from "gt-react";
 import { Maximize2Icon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { useAssetUrlRefresh } from "~/assets/assetUrls";
 import { useLongLivedAssetUrl } from "~/assets/longLivedAssetUrls";
@@ -40,6 +40,8 @@ export function HtmlRenderFrame(props: {
   readonly htmlRender: HtmlRenderReference;
   readonly threadRef: ScopedThreadRef | undefined;
   readonly onFullscreenChange?: (fullscreen: boolean) => void;
+  readonly autoOpenRequestKey?: string | null;
+  readonly onAutoOpenConsumed?: (() => void) | undefined;
 }) {
   const gt = useGT();
   const { attachmentId, title } = props.htmlRender;
@@ -73,7 +75,8 @@ export function HtmlRenderFrame(props: {
   const failed = loaded === null && assetUrl._tag === "Failure";
   const refresh = useAssetUrlRefresh(props.environmentId, resource);
   const [expandedSrc, setExpandedSrc] = useState<string | null>(null);
-  const { onFullscreenChange } = props;
+  const autoOpenedKeyRef = useRef<string | null>(null);
+  const { autoOpenRequestKey = null, onAutoOpenConsumed, onFullscreenChange } = props;
   // Tied to the viewer's lifetime: unmounting while expanded must still release
   // the timeline's follow pin, which a close handler alone never reaches.
   const expanded = expandedSrc !== null;
@@ -83,6 +86,21 @@ export function HtmlRenderFrame(props: {
     onFullscreenChange?.(true);
     return () => onFullscreenChange?.(false);
   }, [expanded, onFullscreenChange]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens the linked ?preview= html_render card in its fullscreen dialog once per deep-link activation
+  useEffect(() => {
+    if (
+      autoOpenRequestKey === null ||
+      src === null ||
+      autoOpenedKeyRef.current === autoOpenRequestKey
+    ) {
+      return;
+    }
+    autoOpenedKeyRef.current = autoOpenRequestKey;
+    onAutoOpenConsumed?.();
+    const fullscreenUrl = new URL(src, window.location.href);
+    fullscreenUrl.searchParams.set(HTML_RENDER_FULLSCREEN_PARAM, "");
+    setExpandedSrc(fullscreenUrl.href);
+  }, [autoOpenRequestKey, onAutoOpenConsumed, src]);
 
   return (
     <div ref={observeBox} className="group/html-render relative" style={{ height }}>

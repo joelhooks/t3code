@@ -6847,6 +6847,7 @@
   "c38156a0cdcf6f21": "稍后",
   "19bd7f1d4dfc48e1": "此连接无法回复决定。",
   "25f457f910ba96b7": "推荐",
+  "c3393427d8699b2a": "Decision is no longer waiting",
   "22c0a77dccd4a4b8": "刷新收件箱",
   "f7538c7cbf21846f": [["count", "plural", { "one": [["count"], " lower-priority item"], "other": [["count"], " lower-priority items"] }]],
   "e99e59828d5a1624": "Moved to Waiting",

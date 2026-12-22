@@ -105,6 +105,12 @@ import { useAssistantCitationTarget } from "./useAssistantCitationTarget";
 import { worktreeSetupAgentStarted } from "@t3tools/client-runtime/worktree-setup";
 import { resolveCitationPhase, type CitedHistory } from "./citationProcedure";
 import {
+  timelineEntryMatchesDeepLink,
+  timelineRowMatchesDeepLink,
+  type ThreadDeepLinkHistory,
+  type ThreadDeepLinkRequest,
+} from "./threadDeepLink";
+import {
   resolveTimelineIsAtEnd,
   resolveTimelineMinimapHasPersistentGutter,
   resolveTimelineMinimapCurrentIndex,
@@ -131,6 +137,7 @@ import { TimelineSystemDivider } from "./TimelineSystemDivider";
 
 import { TimelineMinimap } from "./TimelineMinimap";
 import {
+  type AutoOpenHtmlRenderRequest,
   type TimelineRowSharedState,
   type TimelineRowActivityState,
   TimelineRowCtx,
@@ -274,6 +281,8 @@ interface MessagesTimelineProps {
   onRespondToApproval?: TimelineRowSharedState["onRespondToApproval"];
   citationRequest?: AssistantCitationRequest | null;
   citationHistory?: CitedHistory;
+  deepLinkRequest?: ThreadDeepLinkRequest | null;
+  deepLinkHistory?: ThreadDeepLinkHistory;
   onCiteAssistantText?: (
     citation: AssistantCitation,
     sourceAnchor: AssistantCitationSourceAnchor,
@@ -425,6 +434,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
   onRespondToApproval,
   citationRequest = null,
   citationHistory = CITED_HISTORY_LOADING,
+  deepLinkRequest = null,
+  deepLinkHistory = { _tag: "loading" },
   onCiteAssistantText,
   getShortcutContext,
   onAskAssistantTextInSideChat,
@@ -678,7 +689,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
   );
   const toolCallVisibility =
     findActive && preferredToolCallVisibility === "zen" ? "hideAll" : preferredToolCallVisibility;
-  const revealedMessageId = citationRequest?.citation.messageId ?? null;
+  const revealedMessageId =
+    citationRequest?.citation.messageId ??
+    (deepLinkRequest?.kind === "message" ? deepLinkRequest.messageId : null);
   // Imported turns and post-steer work fold under synthetic keys, not the entries' run ids.
   const findFoldRunIds = findActive
     ? timelineTurnFoldRunIdsByEntryId(
@@ -752,6 +765,43 @@ const ConversationTimeline = memo(function ConversationTimeline({
     if (citedAttempt?.status === "superseded") {
       setExpandedAttemptIds((previous) =>
         previous.has(citedAttempt.id) ? previous : new Set(previous).add(citedAttempt.id),
+      );
+    }
+  }
+  const [deepLinkExpandedFor, setDeepLinkExpandedFor] = useState<string | null>(null);
+  if (!deepLinkRequest && deepLinkExpandedFor !== null) setDeepLinkExpandedFor(null);
+  const deepLinkedEntry =
+    deepLinkRequest &&
+    deepLinkExpandedFor !== deepLinkRequest.key &&
+    deepLinkHistory._tag !== "exhausted"
+      ? timelineEntries.find((entry) => timelineEntryMatchesDeepLink(entry, deepLinkRequest))
+      : undefined;
+  if (deepLinkRequest && deepLinkedEntry) {
+    const deepLinkRunId = (
+      findFoldRunIds ??
+      timelineTurnFoldRunIdsByEntryId(
+        {
+          timelineEntries,
+          latestRun,
+          runningRunId,
+          isWorking,
+          runlessWorkActive,
+          toolCallVisibility,
+          revealedMessageId,
+        },
+        m,
+      )
+    ).get(deepLinkedEntry.id);
+    setDeepLinkExpandedFor(deepLinkRequest.key);
+    if (deepLinkRunId) {
+      setExpandedRunIds((previous) =>
+        previous.has(deepLinkRunId) ? previous : new Set(previous).add(deepLinkRunId),
+      );
+    }
+    const deepLinkedAttempt = deepLinkedEntry.attempt;
+    if (deepLinkedAttempt?.status === "superseded") {
+      setExpandedAttemptIds((previous) =>
+        previous.has(deepLinkedAttempt.id) ? previous : new Set(previous).add(deepLinkedAttempt.id),
       );
     }
   }
@@ -926,7 +976,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
     heldOpeningTarget &&
     (heldOpeningTarget.identity !== listIdentityKey ||
       anchorMessageId !== null ||
-      citationRequest !== null)
+      citationRequest !== null ||
+      deepLinkRequest !== null)
   ) {
     setHeldOpeningTarget(null);
   }
@@ -947,7 +998,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
       listOpenedOn,
       rememberedPosition,
       anchorLastUserMessage,
-      citationPending: citationRequest !== null,
+      citationPending: citationRequest !== null || deepLinkRequest !== null,
       releaseForFind: findOpenAtOpening,
       onLeftEnd: reportLeftEnd,
       onAnchored: (target) => setHeldOpeningTarget({ identity: listIdentityKey, target }),
@@ -958,6 +1009,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     anchorLastUserMessage,
     attachedViewport,
     citationRequest,
+    deepLinkRequest,
     findOpenAtOpening,
     listIdentityKey,
     listOpenedOn,
@@ -1007,6 +1059,83 @@ const ConversationTimeline = memo(function ConversationTimeline({
     onCitationListLoad();
     setFindListReady(true);
   };
+  const [settledDeepLinkKey, setSettledDeepLinkKey] = useState<string | null>(null);
+  const [highlightedDeepLinkRowId, setHighlightedDeepLinkRowId] = useState<string | null>(null);
+  const [autoOpenHtmlRender, setAutoOpenHtmlRender] = useState<AutoOpenHtmlRenderRequest | null>(
+    null,
+  );
+  const deepLinkHighlightTimerRef = useRef<number | null>(null);
+  const deepLinkRowIndex =
+    deepLinkRequest !== null && settledDeepLinkKey !== deepLinkRequest.key
+      ? rows.findIndex((row) => timelineRowMatchesDeepLink(row, deepLinkRequest))
+      : -1;
+  const deepLinkTargetRow = deepLinkRowIndex >= 0 ? (rows[deepLinkRowIndex] ?? null) : null;
+  const deepLinkPositioning =
+    deepLinkRequest !== null &&
+    settledDeepLinkKey !== deepLinkRequest.key &&
+    deepLinkHistory._tag !== "exhausted";
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears any pending deep-link highlight timer on unmount
+  useEffect(
+    () => () => {
+      if (deepLinkHighlightTimerRef.current !== null) {
+        window.clearTimeout(deepLinkHighlightTimerRef.current);
+        deepLinkHighlightTimerRef.current = null;
+      }
+    },
+    [],
+  );
+  const landDeepLinkJump = useEffectEvent(
+    (index: number, rowId: string, request: ThreadDeepLinkRequest) => {
+      const list = listRef.current;
+      if (!list) return;
+      let cancelled = false;
+      navigateTimeline();
+      const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      void Promise.resolve(
+        list.scrollToIndex({
+          index,
+          viewPosition: 0.2,
+          animated: !reducedMotion,
+        }),
+      ).then(() => {
+        if (cancelled || listRef.current !== list) return;
+        setSettledDeepLinkKey(request.key);
+        if (deepLinkHighlightTimerRef.current !== null) {
+          window.clearTimeout(deepLinkHighlightTimerRef.current);
+        }
+        setHighlightedDeepLinkRowId(rowId);
+        deepLinkHighlightTimerRef.current = window.setTimeout(() => {
+          deepLinkHighlightTimerRef.current = null;
+          setHighlightedDeepLinkRowId((current) => (current === rowId ? null : current));
+        }, 1_500);
+        if (request.kind === "preview") {
+          setAutoOpenHtmlRender({
+            attachmentId: request.attachmentId,
+            requestKey: request.key,
+          });
+        }
+      });
+      return () => {
+        cancelled = true;
+      };
+    },
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls to the ?message= or ?preview= target row once it mounts in LegendList
+  useEffect(() => {
+    if (
+      deepLinkRequest === null ||
+      settledDeepLinkKey === deepLinkRequest.key ||
+      !findListReady ||
+      deepLinkTargetRow === null ||
+      deepLinkRowIndex < 0
+    ) {
+      return;
+    }
+    return landDeepLinkJump(deepLinkRowIndex, deepLinkTargetRow.id, deepLinkRequest);
+  }, [deepLinkRequest, deepLinkRowIndex, deepLinkTargetRow, findListReady, settledDeepLinkKey]);
+  const onAutoOpenHtmlRenderConsumed = useStableCallback((requestKey: string) => {
+    setAutoOpenHtmlRender((current) => (current?.requestKey === requestKey ? null : current));
+  });
   const [minimapHasPersistentGutter, setMinimapHasPersistentGutter] = useState(false);
   // Every full-screen viewer reports false when it unmounts, so a row that leaves the list
   // while full screen releases its pin too.
@@ -1026,6 +1155,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     ...(firstMessageRow ? [firstMessageRow.id] : []),
     ...(lastMessageRow && lastMessageRow !== firstMessageRow ? [lastMessageRow.id] : []),
     ...(citationAlwaysRender?.keys ?? []),
+    ...(deepLinkPositioning && deepLinkTargetRow ? [deepLinkTargetRow.id] : []),
     ...(fullscreenAppRowId === null ? [] : [fullscreenAppRowId]),
     ...new Set(
       [...playingAudioRows].filter(([audio]) => audio.isConnected).map(([, rowId]) => rowId),
@@ -1518,6 +1648,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
     canOperateThread,
     onRespondToApproval,
     citationRequest: readyCitationRequest,
+    autoOpenHtmlRender,
+    onAutoOpenHtmlRenderConsumed,
     relayMail,
     onReplyToResponse,
     onReplyToMessage,
@@ -1657,6 +1789,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
       !anchoredEndSpace &&
       !findActive &&
       !citationPositioning &&
+      !deepLinkPositioning &&
       !restoringThreadPosition,
   );
   // Stable so the list attaches once per mount, not on every render.
@@ -1841,7 +1974,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
           data-timeline-root="true"
         >
           <AudioPreviewUnmountContext value={onAudioUnmount}>
-            <TimelineRowContent row={item} />
+            <TimelineRowContent row={item} highlighted={highlightedDeepLinkRowId === item.id} />
           </AudioPreviewUnmountContext>
         </div>
       </div>
@@ -1853,6 +1986,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     sharedState,
     gapRowsKey,
     gapLoading: gapSeamsByRow.size > 0 && historyLoading,
+    highlightedDeepLinkRowId,
   };
   const timelineListFooter = (
     <TimelineListFooter
@@ -1949,7 +2083,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
               getItemType={getItemType}
               renderItem={renderItem}
               estimatedItemSize={90}
-              initialScrollAtEnd={!findActive && citationRequest === null && !opensAwayFromEnd}
+              initialScrollAtEnd={
+                !findActive && citationRequest === null && !deepLinkPositioning && !opensAwayFromEnd
+              }
               // Legend needs a data refresh to mount new pins without a scroll event.
               dataVersion={`${readyCitationRequest?.key ?? listIdentityKey}:${alwaysRenderKeys.join(",")}`}
               {...(alwaysRender ? { alwaysRender } : {})}
@@ -1961,7 +2097,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
               // A restore owns the scroll position until it lands. Anchoring would
               // move it for the previous thread's header as the list swaps threads.
               maintainVisibleContentPosition={
-                findActive || citationPositioning || restoringThreadPosition
+                findActive || citationPositioning || deepLinkPositioning || restoringThreadPosition
                   ? false
                   : maintainVisibleContentPosition
               }
@@ -2159,7 +2295,13 @@ function getItemType(item: MessagesTimelineRow) {
     : `message:${item.message.id}`;
 }
 
-const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: TimelineRow }) {
+const TimelineRowContent = memo(function TimelineRowContent({
+  row,
+  highlighted,
+}: {
+  row: TimelineRow;
+  highlighted: boolean;
+}) {
   const isExpandedToolGroup = row.kind === "work" && row.isExpandedToolGroup;
   const isWorkLogEvent =
     row.kind === "event" &&
@@ -2204,6 +2346,7 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
       )}
       data-timeline-row-id={row.id}
       data-timeline-row-kind={row.kind}
+      data-deep-link-highlighted={highlighted ? "true" : undefined}
       data-message-id={
         row.kind === "message" || row.kind === "assistant-meta" ? row.message.id : undefined
       }

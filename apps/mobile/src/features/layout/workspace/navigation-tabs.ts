@@ -16,7 +16,11 @@ import {
 import type { AppSymbolName } from "../../../components/ui/AppSymbol";
 import type { MessageResolver } from "../../../i18n/messages";
 import { mobilePreferencesAtom } from "../../../state/preferences";
-import { useDecisionInbox, useDecisionInboxTarget } from "../../decision-inbox/decisionInboxStore";
+import {
+  pendingDecisionInboxDeepLinkAtom,
+  useDecisionInbox,
+  useDecisionInboxTarget,
+} from "../../decision-inbox/decisionInboxStore";
 import { PullRequestGlyph } from "../../pull-requests/pullRequestGlyphs";
 import { mobileHomeThreadId, useConfiguredHomeThread } from "../../threads/homeThread";
 import { resolveWorkspaceTabOrder } from "./workspace-tabs-state";
@@ -71,9 +75,12 @@ function useHomeTabConfigured(): boolean {
 }
 
 export function useInboxTabAvailable(): boolean {
+  const pendingDeepLink = useAtomValue(pendingDecisionInboxDeepLinkAtom);
   const { environmentId } = useDecisionInboxTarget();
   const inbox = useDecisionInbox(environmentId, true);
-  return offersDecisionInbox({ response: inbox.value, error: inbox.error });
+  return (
+    pendingDeepLink !== null || offersDecisionInbox({ response: inbox.value, error: inbox.error })
+  );
 }
 
 export function useNavigationTabOptions(): NavigationTabOptions {

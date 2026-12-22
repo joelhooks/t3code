@@ -407,6 +407,29 @@ export function resolveDecisionQueueSelection(
   return options?.fallbackToFirstUrgent ? selectionAt("urgent", queue.urgent, 0) : null;
 }
 
+/**
+ * Finds an open decision by exact `decisionItemKey` first, then by bare `itemId` across projects.
+ */
+export function findDecisionQueueItemById(
+  queue: Pick<DecisionInboxQueue, "urgent" | "waiting">,
+  itemIdOrKey: string,
+): DecisionQueueSelection | null {
+  const target = itemIdOrKey.trim();
+  if (target.length === 0) return null;
+
+  const urgentKeyIndex = queue.urgent.findIndex((item) => decisionItemKey(item) === target);
+  if (urgentKeyIndex >= 0) return selectionAt("urgent", queue.urgent, urgentKeyIndex);
+  const waitingKeyIndex = queue.waiting.findIndex((item) => decisionItemKey(item) === target);
+  if (waitingKeyIndex >= 0) return selectionAt("waiting", queue.waiting, waitingKeyIndex);
+
+  const urgentIdIndex = queue.urgent.findIndex((item) => item.itemId === target);
+  if (urgentIdIndex >= 0) return selectionAt("urgent", queue.urgent, urgentIdIndex);
+  const waitingIdIndex = queue.waiting.findIndex((item) => item.itemId === target);
+  if (waitingIdIndex >= 0) return selectionAt("waiting", queue.waiting, waitingIdIndex);
+
+  return null;
+}
+
 /** Next item inside the same queue section; returns null when the section is drained. */
 export function decisionAfterInSection(
   selection: DecisionQueueSelection,
