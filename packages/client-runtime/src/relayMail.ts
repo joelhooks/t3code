@@ -34,6 +34,7 @@ function parseBatch(text: string): RelayLetter[] {
   const ids = new Set<string>();
   let header: typeof Header.Type | undefined;
   let body: string[] = [];
+  let expectHeader = false;
   const finish = () => {
     if (!header) return;
     const { id, ...fields } = header;
@@ -47,6 +48,7 @@ function parseBatch(text: string): RelayLetter[] {
     if (!quoted && !line.trim()) continue;
     if (!quoted && !line.startsWith("{") && /(?:—|-) quoted mail\b/i.test(line)) {
       finish();
+      expectHeader = true;
       continue;
     }
     if (
@@ -55,20 +57,20 @@ function parseBatch(text: string): RelayLetter[] {
       (toolsNote.test(line) || (!quoted && !line.startsWith("{") && batchMarker.test(line)))
     )
       continue;
-    if (content.startsWith("{")) {
+    if (expectHeader && quoted && content.startsWith("{")) {
       const decoded = decodeHeader(content);
       if (Option.isSome(decoded)) {
         if (ids.has(decoded.value.id)) return [];
         ids.add(decoded.value.id);
-        finish();
         header = decoded.value;
+        expectHeader = false;
         continue;
       }
     }
     if (!header || !quoted) return [];
     body.push(content);
   }
-  if (!header) return [];
+  if (!header || expectHeader) return [];
   finish();
   return letters;
 }
