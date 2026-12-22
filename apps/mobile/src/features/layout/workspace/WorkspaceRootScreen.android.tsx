@@ -34,7 +34,7 @@ import { workspaceUsesColumns, type WorkspaceTab } from "./workspace-tabs-state"
 import { useSelectWorkspaceTab } from "./useSelectWorkspaceTab";
 import { useHardwareBack } from "../../../lib/backHandler";
 
-const TABS: readonly WorkspaceTab[] = NAVIGATION_TAB_ORDER;
+const TABS: readonly WorkspaceTab[] = NAVIGATION_TAB_ORDER.filter((tab) => tab !== "home");
 
 export function WorkspaceRootScreen() {
   return usePaneRole() === "sidebar" ? <AndroidWorkspaceSidebar /> : <WorkspaceRoot />;
@@ -77,7 +77,7 @@ function WorkspaceRoot() {
   );
 
   const renderPane = (tab: WorkspaceTab) =>
-    tab === "threads" ? (
+    tab === "threads" || tab === "home" ? (
       <HomeRouteScreen />
     ) : tab === "inbox" || tab === "usage" || tab === "workflows" ? (
       <WorkspacePageFrame width={workspacePageWidth ?? null}>
@@ -131,7 +131,7 @@ function WorkspaceRoot() {
             <SafeAreaInsetsContext value={paneInsets}>
               <WorkspaceTabPanes
                 tabs={TABS}
-                selected={tab}
+                selected={tab === "home" ? "threads" : tab}
                 renderTab={(tab) => (
                   <WorkspaceTabsContext value={paneContext}>
                     <AndroidHomeFabLayout

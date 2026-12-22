@@ -16,6 +16,7 @@ import {
 } from "./adaptive-workspace-context";
 import { threadSelectionDeferral } from "./deferred-navigation";
 import { uuidv4 } from "../../lib/uuid";
+import { matchesAnchoredThread } from "@t3tools/client-runtime/cartridges";
 import { EnvironmentId, ThreadId, type SidebarProjectGroupingMode } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import {
@@ -79,7 +80,9 @@ import {
   useHardwareKeyboardCommand,
 } from "../keyboard/hardwareKeyboardCommands";
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
+import { MOBILE_RAIL_PRIMARY_CAPACITY } from "./workspace/navigation-tab-order";
 import { useEnabledNavigationTabs } from "./workspace/navigation-tabs";
+import { useConfiguredHomeThread } from "../threads/homeThread";
 import { floatingTabsMetrics } from "./workspace/floating-workspace-tabs";
 import {
   AndroidWorkspaceNavigation,
@@ -296,9 +299,11 @@ function AdaptiveWorkspaceLayoutContent(
   const { width: viewportWidth, height } = nativeMetrics ?? windowDimensions;
   const pathname = props.pathname;
   const workspace = useWorkspaceTabControls();
+  const selectedTab = useWorkspaceTabsSelector((state) => state.selectedTab);
   const selectedTabUsesColumns = useWorkspaceTabsSelector((state) =>
     workspaceUsesColumns(state.selectedTab),
   );
+  const configuredHome = useConfiguredHomeThread();
   // Settings and Usage occupy the workspace rather than a list/detail pair.
   const androidSettingsOpen = useAndroidWorkspaceRoot()?.settingsOpen ?? false;
   const safeAreaInsets = useSafeAreaInsets();
@@ -364,7 +369,40 @@ function AdaptiveWorkspaceLayoutContent(
     Platform.OS === "android" && baseLayout.usesSplitView && !floatingTabsEnabled;
   const enabledTabs = useEnabledNavigationTabs();
   const { scale, fabSize } = useAndroidControlSizing();
-  const floatingTabs = floatingTabsMetrics(enabledTabs.length + 1, scale, fabSize);
+  const floatingTabs = floatingTabsMetrics(
+    Math.min(enabledTabs.length, MOBILE_RAIL_PRIMARY_CAPACITY) + 1,
+    scale,
+    fabSize,
+  );
+  const activeThreadPath =
+    props.workspaceRouteName === "Thread" ? parseActiveThreadPath(pathname) : null;
+  const viewingConfiguredHomeThread =
+    activeThreadPath !== null &&
+    configuredHome.anchoredThreadIds !== null &&
+    matchesAnchoredThread(
+      {
+        environmentId: EnvironmentId.make(activeThreadPath.environmentId),
+        id: activeThreadPath.threadId,
+      },
+      configuredHome.anchoredThreadIds,
+    );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reconciles the Home tab indicator with back pops and deep links to or from the configured Home thread
+  useEffect(() => {
+    if (!workspace || selectedTab === undefined) return;
+    if (viewingConfiguredHomeThread) {
+      if (selectedTab === "threads" && enabledTabs.includes("home")) {
+        workspace.dispatch({ type: "select", tab: "home" });
+      }
+      return;
+    }
+    if (
+      selectedTab === "home" &&
+      (props.workspaceRouteName === "Home" || props.workspaceRouteName === "Thread") &&
+      enabledTabs.includes("threads")
+    ) {
+      workspace.dispatch({ type: "select", tab: "threads" });
+    }
+  }, [enabledTabs, props.workspaceRouteName, selectedTab, viewingConfiguredHomeThread, workspace]);
   // The rail stays whether or not the sidebar shows; only the list pane comes and goes.
   const navigationRailWidth = shouldRenderNavigationRail ? ANDROID_WORKSPACE_RAIL_WIDTH : 0;
   const [hinge, setHinge] = useState<VerticalHinge | null>(null);
@@ -569,25 +607,39 @@ function AdaptiveWorkspaceLayoutContent(
   const openWorkspaceTab = (
     tab: WorkspaceTab | "settings",
     options?: { readonly columns?: boolean; readonly keepPages?: boolean },
-  ) => {
+  ): WorkspaceTab | "settings" => {
+    const resolvedTab: WorkspaceTab | "settings" =
+      tab === "home" && configuredHome.homeParent === null ? "threads" : tab;
     const state = rootStackState(navigation);
-    if (!state) return;
+    if (!state) return resolvedTab;
     const { workspace, overlays } = workspaceTabRoutesOf(
       state.routes.slice(0, state.index + 1),
       options?.keepPages,
     );
+    const homeThread =
+      resolvedTab === "home" && configuredHome.homeParent !== null
+        ? {
+            environmentId: String(configuredHome.homeParent.environmentId),
+            threadId: String(configuredHome.homeParent.id),
+          }
+        : undefined;
     const next = workspaceTabNavigationState(
       { ...state, routes: workspace },
-      tab,
+      resolvedTab,
       currentWorkspaceSelections(),
       {
-        columns: workspaceTabColumns(Platform.OS, tab, options?.columns ?? layout.usesSplitView),
+        columns: workspaceTabColumns(
+          Platform.OS,
+          resolvedTab,
+          options?.columns ?? layout.usesSplitView,
+        ),
         check: workspaceSelectionCheck,
         overlays,
         seedPullRequest: withKnownPullRequestSummary,
+        homeThread,
       },
     );
-    if (tab === "threads") {
+    if (resolvedTab === "threads") {
       const reopened = threadReopenedByTab(workspace, next.routes, currentWorkspaceSelections());
       if (reopened !== "unchanged") markWorkspaceThreadReopened(reopened);
     }
@@ -596,6 +648,7 @@ function AdaptiveWorkspaceLayoutContent(
       setOverlaySidebar((current) => ({ ...current, visible: true, keepOpenFor: opened }));
     }
     dispatchRootStackReset(navigation, state, next);
+    return resolvedTab;
   };
   const handleOpenSettings = () => openWorkspaceTab("settings");
 
@@ -606,7 +659,25 @@ function AdaptiveWorkspaceLayoutContent(
       setFileInspectorPreferredVisible(false);
       setInspectorSheetRoute(null);
       if (layout.variant === "medium") setPrimarySidebarVisible(false);
-      workspace?.dispatch({ type: "select", tab: workspaceTabOf(detail.name) });
+      const isHomeDetail =
+        detail.name === "Thread" &&
+        enabledTabs.includes("home") &&
+        configuredHome.anchoredThreadIds !== null &&
+        "environmentId" in detail.params &&
+        "threadId" in detail.params &&
+        typeof detail.params.environmentId === "string" &&
+        typeof detail.params.threadId === "string" &&
+        matchesAnchoredThread(
+          {
+            environmentId: EnvironmentId.make(detail.params.environmentId),
+            id: detail.params.threadId,
+          },
+          configuredHome.anchoredThreadIds,
+        );
+      workspace?.dispatch({
+        type: "select",
+        tab: isHomeDetail ? "home" : workspaceTabOf(detail.name),
+      });
       // A chat the user selects is theirs, also when the app had reopened that same chat.
       if (detail.name === "Thread") markWorkspaceThreadReopened(undefined);
       startOpeningDetail(detail);

@@ -160,14 +160,25 @@ function sameIssue(left: IssueSelection | undefined, right: Omit<IssueSelection,
 export function workspaceSelectionsIn(
   routes: readonly RouteLike[],
   previous: WorkspaceSelections,
+  options?: {
+    readonly isHomeThread?: (thread: {
+      readonly environmentId: string;
+      readonly threadId: string;
+    }) => boolean;
+  },
 ): WorkspaceSelections {
   let next = previous;
   const thread = routes.findLast((route) => route.name === "Thread");
   const environmentId = stringParam(thread?.params, "environmentId");
   const threadId = stringParam(thread?.params, "threadId");
+  const isHome =
+    environmentId !== undefined &&
+    threadId !== undefined &&
+    options?.isHomeThread?.({ environmentId, threadId }) === true;
   if (
     environmentId &&
     threadId &&
+    !isHome &&
     (next.threads?.environmentId !== environmentId ||
       next.threads.threadId !== threadId ||
       next.threads.key !== thread?.key ||
@@ -284,11 +295,23 @@ function detailRoute(
   );
 }
 
+function homeThreadRoute(
+  state: { readonly routes: readonly RouteLike[] },
+  homeThread: { readonly environmentId: string; readonly threadId: string } | undefined,
+): RouteLike | undefined {
+  if (!homeThread) return undefined;
+  return (
+    state.routes.find((route) => showsThread(route, homeThread)) ?? {
+      name: "Thread",
+      params: { environmentId: homeThread.environmentId, threadId: homeThread.threadId },
+    }
+  );
+}
+
 /**
- * The root stack for opening a workspace tab. With columns the detail column must show
- * something, so the tab reopens the page it last showed (Settings falls back to its default);
- * without columns the tab opens on its list. Routes already on screen keep their keys, and
- * `overlays` (open sheets) stay on top.
+ * Root stack for opening a workspace tab. Columns reopen the tab's last page (Settings falls back
+ * to its default); without columns, `home` opens the configured Home thread directly and other
+ * tabs open on their list. Existing routes keep their keys and `overlays` stay on top.
  */
 export function workspaceTabNavigationState<
   State extends { readonly routes: readonly RouteLike[] },
@@ -301,6 +324,7 @@ export function workspaceTabNavigationState<
     readonly check: WorkspaceSelectionCheck;
     readonly overlays?: readonly RouteLike[];
     readonly seedPullRequest?: (identity: Omit<PullRequestSelection, "key">) => object;
+    readonly homeThread?: { readonly environmentId: string; readonly threadId: string };
   },
 ) {
   const overlays = options.overlays ?? [];
@@ -322,9 +346,11 @@ export function workspaceTabNavigationState<
   }
   const home = state.routes.find((route) => route.name === "Home") ?? { name: "Home" };
   const detail =
-    options.columns && (tab === "threads" || tab === "pullRequests" || tab === "issues")
-      ? detailRoute(state, tab, selections, options.check, options.seedPullRequest)
-      : undefined;
+    tab === "home"
+      ? homeThreadRoute(state, options.homeThread)
+      : options.columns && (tab === "threads" || tab === "pullRequests" || tab === "issues")
+        ? detailRoute(state, tab, selections, options.check, options.seedPullRequest)
+        : undefined;
   const routes = [keyed(home), ...(detail ? [keyedPage(detail)] : []), ...overlays];
   return { ...state, index: routes.length - 1, routes };
 }

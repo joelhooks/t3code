@@ -26,6 +26,8 @@ import { WorkspaceTabPanes } from "./WorkspaceTabPanes";
 import { WorkspaceThreadSidebar } from "./WorkspaceThreadSidebar";
 import { WorkspaceAppBarScope } from "../../../components/ui/WorkspaceAppBar.android";
 
+const SIDEBAR_TABS = NAVIGATION_TAB_ORDER.filter((tab) => tab !== "home");
+
 /** The Home route in the sidebar column: the selected tab's list. */
 export function AndroidWorkspaceSidebar() {
   const floatingTabsEnabled = useAndroidFloatingTabs();
@@ -49,8 +51,8 @@ export function AndroidWorkspaceSidebar() {
     <AndroidHomeFabLayout sidebar disabled={coveredByPage} onStartNewTask={startNewTask}>
       <WorkspaceAppBarScope>
         <WorkspaceTabPanes
-          tabs={NAVIGATION_TAB_ORDER}
-          selected={selectedTab}
+          tabs={SIDEBAR_TABS}
+          selected={selectedTab === "home" ? "threads" : selectedTab}
           renderTab={(tab) =>
             tab === "threads" ? (
               <WorkspaceThreadSidebar />

@@ -48,6 +48,7 @@ import Animated, { FadeIn, ReduceMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { ProviderIcon } from "../../components/ProviderIcon";
+import type { AppBarMenu } from "../../components/ui/AppBar.types";
 import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { useReduceMotionEnabled } from "../../lib/appState";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -114,12 +115,14 @@ const providerLabel = (provider: UsageProviderKind) => PROVIDER_LABEL[provider];
 export function UsageRouteScreen(props: {
   readonly workspace?: boolean;
   readonly headerTrailing?: ReactNode;
+  readonly headerMenus?: ReadonlyArray<AppBarMenu>;
 }) {
   const route = useRoute<RouteProp<{ Usage: { tab?: string } | undefined }, "Usage">>();
   return (
     <UsageScreen
       workspace={props.workspace}
       headerTrailing={props.headerTrailing}
+      headerMenus={props.headerMenus}
       tabParam={route.params?.tab}
     />
   );
@@ -128,6 +131,7 @@ export function UsageRouteScreen(props: {
 function UsageScreen(props: {
   readonly workspace?: boolean;
   readonly headerTrailing?: ReactNode;
+  readonly headerMenus?: ReadonlyArray<AppBarMenu>;
   readonly tabParam: string | undefined;
 }) {
   const gt = useGT();
@@ -295,10 +299,12 @@ function UsageScreen(props: {
     ],
   };
 
+  const menus = [...(showEnvironmentFilter ? [filterMenu] : []), ...(props.headerMenus ?? [])];
+
   return (
     <SettingsScreen
       title={gt({ context: "screen title" })`Usage`}
-      menus={showEnvironmentFilter ? [filterMenu] : undefined}
+      menus={menus.length > 0 ? menus : undefined}
       trailing={props.headerTrailing}
       workspaceRoot={props.workspace}
     >

@@ -6,9 +6,10 @@ import { mobilePreferencesAtom, saveMobilePreferences } from "../../../state/pre
 import { useAtomCommand } from "../../../state/use-atom-command";
 import {
   isSharedSlotTab,
-  effectiveHiddenNavigationTabs,
+  resolveHiddenNavigationTabs,
   resolveSelectedNavigationTab,
 } from "./navigation-tab-order";
+import { mobileHomeThreadId } from "../../threads/homeThread";
 import {
   initialWorkspaceTabsState,
   resolveWorkspaceTabOrder,
@@ -64,13 +65,12 @@ function resolveWorkspaceTabsSelection(
   preferences: MobilePreferencesResult,
 ): WorkspaceTabsState {
   const saved = AsyncResult.isSuccess(preferences) ? preferences.value : undefined;
-  const order = resolveWorkspaceTabOrder(saved?.navigationTabOrder);
-  const hidden = effectiveHiddenNavigationTabs(
-    saved?.hiddenNavigationTabs,
-    state.selectedTab,
-    saved?.sharedSlotTab,
-  );
-  const selected = resolveSelectedNavigationTab(order, hidden, state.selectedTab);
+  const homeConfigured = mobileHomeThreadId(saved?.homeThreadId) !== null;
+  const order = resolveWorkspaceTabOrder(saved?.navigationTabOrder, { homeConfigured });
+  const hidden = resolveHiddenNavigationTabs(saved?.hiddenNavigationTabs, { homeConfigured });
+  const selected = resolveSelectedNavigationTab(order, hidden, state.selectedTab, {
+    homeConfigured,
+  });
   return selected && selected !== state.selectedTab
     ? workspaceTabsReducer(state, { type: "select", tab: selected })
     : state;
@@ -81,6 +81,7 @@ function resolveWorkspaceTabsSelection(
 function createWorkspaceTabsModel(selectedTab?: WorkspaceTab) {
   const stored = Atom.make(initialWorkspaceTabsState(selectedTab));
   const scrollOffsets: Record<WorkspaceSearchTab, number> = {
+    home: 0,
     threads: 0,
     inbox: 0,
     pullRequests: 0,

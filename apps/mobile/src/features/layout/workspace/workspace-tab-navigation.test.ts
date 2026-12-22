@@ -172,4 +172,31 @@ describe("opening a workspace tab", () => {
       ),
     ).toEqual(["Home", "Settings", "SettingsEnvironments"]);
   });
+
+  it("jumps straight to the configured Home thread even without columns, and falls back to Home when unloaded", () => {
+    const homeThread = { environmentId: "env", threadId: "thread-home" };
+    const opened = workspaceTabNavigationState(
+      { routes: [home, pullRequest] },
+      "home",
+      {},
+      { columns: false, check: available, homeThread },
+    );
+    expect(names(opened)).toEqual(["Home", "Thread"]);
+    expect(opened.routes.at(-1)).toMatchObject({ name: "Thread", params: homeThread });
+
+    const unloaded = workspaceTabNavigationState(
+      { routes: [home, pullRequest] },
+      "home",
+      {},
+      { columns: false, check: available },
+    );
+    expect(names(unloaded)).toEqual(["Home"]);
+
+    const withHomeVisited = workspaceSelectionsIn(
+      [home, { key: "home-thread", name: "Thread", params: homeThread }],
+      { threads: thread.params },
+      { isHomeThread: (candidate) => candidate.threadId === homeThread.threadId },
+    );
+    expect(withHomeVisited.threads).toEqual(thread.params);
+  });
 });

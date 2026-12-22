@@ -1,5 +1,9 @@
-import { selectedNavigationTab, visibleNavigationTabs } from "./navigation-tab-order";
-import { requireNativeView } from "expo";
+import {
+  MOBILE_RAIL_PRIMARY_CAPACITY,
+  selectedNavigationTab,
+  visibleNavigationTabs,
+} from "./navigation-tab-order";
+import { requireNativeView, requireOptionalNativeModule } from "expo";
 import { useGT, useMessages } from "gt-react-native";
 import {
   Pressable,
@@ -19,7 +23,9 @@ import { useDecisionInboxUrgentCount } from "../../decision-inbox/decisionInboxS
 import { useAccentPalette } from "../../settings/appearance/useAccentPalette";
 import {
   NAVIGATION_TAB_ICONS,
-  WORKSPACE_TAB_LABELS,
+  resolveNavigationTabLabel,
+  useHomeTabConfigured,
+  useHomeTabLabel,
   useNavigationTabOrder,
   useHiddenNavigationTabs,
 } from "./navigation-tabs";
@@ -34,6 +40,7 @@ const NativeSidebarTabBar = requireNativeView<
     tabs: readonly string[];
     selectedTab: string;
     tabLabels: Readonly<Record<string, string>>;
+    tabBadges?: Readonly<Record<string, string>>;
     selectedColor: string;
     appearance: string;
     showsCompose: boolean;
@@ -44,17 +51,24 @@ const NativeSidebarTabBar = requireNativeView<
   }
 >("T3NativeControls", "SidebarTabBar");
 
-const NATIVE_SIDEBAR_TABS = new Set([
-  "threads",
-  "pullRequests",
-  "issues",
-  "workflows",
-  "usage",
-  "settings",
-]);
+const nativeControlsModule = requireOptionalNativeModule<{
+  readonly supportedSidebarTabs?: readonly string[];
+}>("T3NativeControls");
+
+const NATIVE_SIDEBAR_TABS = new Set(
+  nativeControlsModule?.supportedSidebarTabs ?? [
+    "threads",
+    "pullRequests",
+    "issues",
+    "workflows",
+    "usage",
+    "settings",
+  ],
+);
 
 function dockTabIcon(tab: string, selected: boolean): AppSymbolName {
   if (tab === "settings") return "gearshape";
+  if (tab === "home" && selected) return "crown.fill";
   if (tab === "threads" && selected) return "text.bubble.fill";
   if (tab === "inbox" && selected) return "tray.fill";
   return NAVIGATION_TAB_ICONS[tab as keyof typeof NAVIGATION_TAB_ICONS] ?? "circle";
@@ -72,15 +86,26 @@ export function WorkspaceTabDock(props: { readonly placement: "column" | "window
   const deviceType = useDeviceType();
   const { width: windowWidth } = useWindowDimensions();
   const insets = useSafeAreaInsets();
+  const homeConfigured = useHomeTabConfigured();
+  const homeLabel = useHomeTabLabel();
   const order = useNavigationTabOrder();
   const hidden = useHiddenNavigationTabs();
-  const tabs = [...visibleNavigationTabs(order, hidden), "settings" as const];
+  const tabs = [
+    ...visibleNavigationTabs(order, hidden, MOBILE_RAIL_PRIMARY_CAPACITY, { homeConfigured }),
+    "settings" as const,
+  ];
   const selectTab = useSelectWorkspaceTab();
   const urgentInboxCount = useDecisionInboxUrgentCount();
+  const inboxBadge =
+    urgentInboxCount > 0 ? (urgentInboxCount > 99 ? "99+" : String(urgentInboxCount)) : undefined;
   const palette = useAccentPalette();
   const tabLabels = Object.fromEntries(
-    tabs.map((tab) => [tab, tab === "settings" ? gt`Settings` : m(WORKSPACE_TAB_LABELS[tab])]),
+    tabs.map((tab) => [
+      tab,
+      tab === "settings" ? gt`Settings` : resolveNavigationTabLabel(tab, homeLabel, m),
+    ]),
   );
+  const tabBadges: Readonly<Record<string, string>> = inboxBadge ? { inbox: inboxBadge } : {};
   const { colors, colorScheme, themeId } = useControlTheme();
   const activeTabColor =
     themeId === "catppuccin" ? colors["--color-focus"] : colors["--color-primary"];
@@ -105,6 +130,8 @@ export function WorkspaceTabDock(props: { readonly placement: "column" | "window
     workspace.state.selectedTab,
     workspace.settingsOpen,
     hidden,
+    MOBILE_RAIL_PRIMARY_CAPACITY,
+    { homeConfigured },
   );
   const usesJsGlassDock = tabs.some((tab) => !NATIVE_SIDEBAR_TABS.has(tab));
 
@@ -135,8 +162,9 @@ export function WorkspaceTabDock(props: { readonly placement: "column" | "window
           >
             {tabs.map((tab) => {
               const isSelected = selected === tab;
-              const label = tab === "settings" ? gt`Settings` : m(WORKSPACE_TAB_LABELS[tab]);
-              const showBadge = tab === "inbox" && urgentInboxCount > 0;
+              const label =
+                tab === "settings" ? gt`Settings` : resolveNavigationTabLabel(tab, homeLabel, m);
+              const showBadge = tab === "inbox" && inboxBadge !== undefined;
               return (
                 <Pressable
                   key={tab}
@@ -162,7 +190,7 @@ export function WorkspaceTabDock(props: { readonly placement: "column" | "window
                           className="text-[10px] font-t3-bold tabular-nums"
                           style={{ color: palette.onHero }}
                         >
-                          {urgentInboxCount > 99 ? "99+" : String(urgentInboxCount)}
+                          {inboxBadge}
                         </Text>
                       </View>
                     ) : null}
@@ -214,6 +242,7 @@ export function WorkspaceTabDock(props: { readonly placement: "column" | "window
         tabs={tabs}
         selectedTab={selected}
         tabLabels={tabLabels}
+        tabBadges={tabBadges}
         selectedColor={activeTabColor}
         appearance={colorScheme}
         showsCompose={onCompose !== undefined}
