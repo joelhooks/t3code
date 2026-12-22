@@ -2559,7 +2559,7 @@ export const ServerSettingsPatch = Schema.Struct({
     Schema.Struct({ projectId: ProjectId, name: McpServerName }),
   ),
   disabledSkills: Schema.optionalKey(DisabledSkills),
-  agentUiPreferences: Schema.optionalKey(AgentUiPreferencesState),
+  agentUiPreferences: ForwardCompatibleOptional(AgentUiPreferencesState),
 });
 export type ServerSettingsPatch = typeof ServerSettingsPatch.Type;
 
