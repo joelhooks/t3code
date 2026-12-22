@@ -166,6 +166,7 @@ import {
   type RunId,
   type ResolvedMcpServer,
   type ThreadId,
+  isHumanComposerCreationSource,
   resolveIdleCompaction,
 } from "@t3tools/contracts";
 
@@ -17351,8 +17352,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               direct:
                 turnInput.message.scheduledTaskId === undefined &&
                 turnInput.message.createdBy === "user" &&
-                (turnInput.message.creationSource === "web" ||
-                  turnInput.message.creationSource === "mobile"),
+                isHumanComposerCreationSource(turnInput.message.creationSource),
               liveQuery: existing,
               pdfReservation,
               appContextOffered,

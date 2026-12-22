@@ -278,6 +278,7 @@ export function HtmlRenderWebView(props: {
                     text,
                     attachments: [],
                     dispatchMode: "queue",
+                    creationSource: "html_card",
                     createdAt: new Date().toISOString(),
                   });
                 } else {

@@ -362,10 +362,11 @@ export interface HtmlRenderReplyRequest {
 }
 
 function shouldSkipHtmlRenderConfirm(request: HtmlRenderReplyRequest): boolean {
+  if (request.action === "send") return false;
   if (request.action === "append" && request.text === "") return true;
-  // Interactive cards with an opaque cardId act as 1-tap controls for sending choices
-  // and appending drafts; destructive draft replacements and untagged pages still confirm.
-  return request.cardId !== undefined && request.action !== "replace";
+  // Interactive cards with an opaque cardId may append to the draft without confirming because
+  // nothing is sent until the user submits the composer; sends and draft replaces always confirm.
+  return request.cardId !== undefined && request.action === "append";
 }
 
 export function readHtmlRenderReplyRequest(data: unknown): HtmlRenderReplyRequest | undefined {

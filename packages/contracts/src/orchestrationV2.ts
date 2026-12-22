@@ -113,11 +113,37 @@ export type OrchestrationV2Actor = typeof OrchestrationV2Actor.Type;
 export const OrchestrationV2CreationSource = Schema.Literals([
   "web",
   "mobile",
+  "html_card",
   "mcp",
   "provider",
   "server",
 ]);
 export type OrchestrationV2CreationSource = typeof OrchestrationV2CreationSource.Type;
+
+export function isHumanComposerCreationSource(
+  source: OrchestrationV2CreationSource | null | undefined,
+): source is "web" | "mobile" {
+  return source === "web" || source === "mobile";
+}
+
+export function isHtmlCardCreationSource(
+  source: OrchestrationV2CreationSource | null | undefined,
+): source is "html_card" {
+  return source === "html_card";
+}
+
+/** True only for messages typed directly in a native human composer, never HTML cards or automations. */
+export function isEligibleHumanRulingMessage(message: {
+  readonly createdBy?: OrchestrationV2Actor | null | undefined;
+  readonly creationSource?: OrchestrationV2CreationSource | null | undefined;
+  readonly scheduledTaskId?: ScheduledTaskId | null | undefined;
+}): boolean {
+  return (
+    message.createdBy === "user" &&
+    isHumanComposerCreationSource(message.creationSource) &&
+    message.scheduledTaskId == null
+  );
+}
 
 export const OrchestrationV2ThreadHistoryOrigin = Schema.Literals(["native", "v1_import"]);
 export type OrchestrationV2ThreadHistoryOrigin = typeof OrchestrationV2ThreadHistoryOrigin.Type;
@@ -820,7 +846,9 @@ export function withMessageSenderNote(
           ? `[T3 Code: scheduled task ${JSON.stringify(message.scheduledTaskId)} sent this prompt, not the user typing in this chat.]`
           : agent && message.creationSource === "mcp"
             ? "[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]"
-            : undefined;
+            : message.creationSource === "html_card"
+              ? "[T3 Code: this message was confirmed and sent from an embedded HTML card, not typed directly in the composer.]"
+              : undefined;
   if (note === undefined || LEADING_COMMAND.test(text)) return text;
   const delivery = agent ? message.delivery : undefined;
   const attribution = [

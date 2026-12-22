@@ -133,6 +133,7 @@ import {
   type PreviewAnnotationPayload,
   ProviderInstanceId,
   type ServerProvider,
+  type OrchestrationV2CreationSource,
   type OrchestrationV2ProjectedTurnItem,
   type ScopedThreadRef,
   type ThreadContextRecord,
@@ -2399,7 +2400,10 @@ export default function ChatView(props: ChatViewProps) {
   const openDecisionInboxStable = useStableCallback(() => {
     if (activeThreadRef) openDecisionInboxPanel(activeThreadRef);
   });
-  const sendAppMessage = async (text: string) => {
+  const sendAppMessage = async (
+    text: string,
+    options?: { readonly creationSource?: OrchestrationV2CreationSource },
+  ) => {
     if (!isServerThread || activeThreadId === null) {
       throw new Error(gt`Messages from apps need a started thread.`);
     }
@@ -2407,6 +2411,9 @@ export default function ChatView(props: ChatViewProps) {
       environmentId,
       input: {
         threadId: activeThreadId,
+        ...(options?.creationSource === undefined
+          ? {}
+          : { creationSource: options.creationSource }),
         message: { messageId: newMessageId(), role: "user", text, attachments: [] },
         runtimeMode,
         interactionMode: DEFAULT_INTERACTION_MODE,
@@ -2418,7 +2425,7 @@ export default function ChatView(props: ChatViewProps) {
       throw error instanceof Error ? error : new Error(gt`Could not send the app's message.`);
     }
   };
-  const sendAppMessageStable = useStableCallback(sendAppMessage);
+  const sendAppMessageStable = useStableCallback((text: string) => sendAppMessage(text));
   const canReplyFromHtml = useStableCallback(
     (thread: ScopedThreadRef) =>
       isServerThread &&
@@ -2432,7 +2439,7 @@ export default function ChatView(props: ChatViewProps) {
   const applyHtmlReply = useStableCallback(
     async ({ action, text, cardId, actionId, actionKind }: HtmlRenderReplyRequest) => {
       if (action === "send") {
-        await sendAppMessage(text);
+        await sendAppMessage(text, { creationSource: "html_card" });
       } else {
         if (!composerRef.current?.setDraftText(text, action)) return false;
         scheduleComposerFocusStable();

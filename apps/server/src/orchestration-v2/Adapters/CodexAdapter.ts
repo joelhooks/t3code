@@ -64,6 +64,7 @@ import {
   type ServerProviderCompatibilityAdvisory,
   type ServerProviderModel,
   isDelegatedAppThread,
+  isHumanComposerCreationSource,
   ThreadId,
   type TurnItemId,
 } from "@t3tools/contracts";
@@ -970,7 +971,7 @@ function codexTurnTrigger(
   }
   // T3's own notifications, such as pull request watch updates and delegated task results.
   if (createdBy === "agent" && creationSource === "server") return "automation";
-  if (createdBy === "user" && (creationSource === "web" || creationSource === "mobile")) {
+  if (createdBy === "user" && isHumanComposerCreationSource(creationSource)) {
     return "user";
   }
   return undefined;

@@ -190,6 +190,17 @@ it("withCreationProvenance preserves user replyToMessageId while stripping forge
   });
   expect(stamped).not.toHaveProperty("senderThreadId");
   expect(stamped).not.toHaveProperty("linkedSender");
+
+  const htmlCardStamped = ThreadManagementService.withCreationProvenance(command, {
+    createdBy: "user",
+    creationSource: "html_card",
+  });
+  expect(htmlCardStamped).toMatchObject({
+    createdBy: "user",
+    creationSource: "html_card",
+  });
+  expect(htmlCardStamped).not.toHaveProperty("senderThreadId");
+  expect(htmlCardStamped).not.toHaveProperty("linkedSender");
 });
 
 it.effect(

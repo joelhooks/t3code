@@ -32,6 +32,10 @@ import {
   OrchestrationV2ThreadHistoryPage,
   OrchestrationV2TurnItem,
   OrchestrationV2TurnItemJson,
+  isEligibleHumanRulingMessage,
+  isHtmlCardCreationSource,
+  isHumanComposerCreationSource,
+  OrchestrationV2CreationSource,
   withMessageSenderNote,
 } from "./orchestrationV2.ts";
 
@@ -710,9 +714,65 @@ describe("withMessageSenderNote", () => {
       "Hi",
       "[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]\n\nHi",
     ],
+    [
+      { createdBy: "user", creationSource: "html_card" },
+      "Approved",
+      "[T3 Code: this message was confirmed and sent from an embedded HTML card, not typed directly in the composer.]\n\nApproved",
+    ],
+    [{ createdBy: "user", creationSource: "html_card" }, "/compact", "/compact"],
     [{ createdBy: "user", creationSource: "web" }, "Hi", "Hi"],
   ] as const)("labels %j's message %j for the provider", (message, text, expected) => {
     expect(withMessageSenderNote(message, text)).toBe(expected);
+  });
+});
+
+describe("creationSource provenance helpers", () => {
+  const decodeSource = Schema.decodeUnknownSync(OrchestrationV2CreationSource);
+
+  it("decodes html_card and distinguishes human composer sources from HTML cards", () => {
+    expect(decodeSource("html_card")).toBe("html_card");
+
+    expect(isHumanComposerCreationSource("web")).toBe(true);
+    expect(isHumanComposerCreationSource("mobile")).toBe(true);
+    expect(isHumanComposerCreationSource("html_card")).toBe(false);
+    expect(isHumanComposerCreationSource("mcp")).toBe(false);
+    expect(isHumanComposerCreationSource("provider")).toBe(false);
+    expect(isHumanComposerCreationSource("server")).toBe(false);
+    expect(isHumanComposerCreationSource(undefined)).toBe(false);
+    expect(isHumanComposerCreationSource(null)).toBe(false);
+
+    expect(isHtmlCardCreationSource("html_card")).toBe(true);
+    expect(isHtmlCardCreationSource("web")).toBe(false);
+    expect(isHtmlCardCreationSource("mobile")).toBe(false);
+    expect(isHtmlCardCreationSource(undefined)).toBe(false);
+  });
+
+  it("allows only direct user composer messages in isEligibleHumanRulingMessage", () => {
+    expect(isEligibleHumanRulingMessage({ createdBy: "user", creationSource: "web" })).toBe(true);
+    expect(isEligibleHumanRulingMessage({ createdBy: "user", creationSource: "mobile" })).toBe(
+      true,
+    );
+    expect(isEligibleHumanRulingMessage({ createdBy: "user", creationSource: "html_card" })).toBe(
+      false,
+    );
+    expect(isEligibleHumanRulingMessage({ createdBy: "user", creationSource: "mcp" })).toBe(false);
+    expect(isEligibleHumanRulingMessage({ createdBy: "user", creationSource: "provider" })).toBe(
+      false,
+    );
+    expect(isEligibleHumanRulingMessage({ createdBy: "user", creationSource: "server" })).toBe(
+      false,
+    );
+    expect(isEligibleHumanRulingMessage({ createdBy: "agent", creationSource: "web" })).toBe(false);
+    expect(isEligibleHumanRulingMessage({ createdBy: "system", creationSource: "web" })).toBe(
+      false,
+    );
+    expect(
+      isEligibleHumanRulingMessage({
+        createdBy: "user",
+        creationSource: "web",
+        scheduledTaskId: ScheduledTaskId.make("task-1"),
+      }),
+    ).toBe(false);
   });
 });
 

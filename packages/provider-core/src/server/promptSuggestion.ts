@@ -1,4 +1,8 @@
-import { isCompactionCommandMessage, isDelegatedAppThread } from "@t3tools/contracts";
+import {
+  isCompactionCommandMessage,
+  isDelegatedAppThread,
+  isHumanComposerCreationSource,
+} from "@t3tools/contracts";
 import { ATTACHMENT_ONLY_BOOTSTRAP_PROMPT } from "@t3tools/shared/composerContextReferences";
 import { causeErrorTag } from "@t3tools/shared/observability";
 import * as Effect from "effect/Effect";
@@ -29,7 +33,7 @@ export function canSuggestPrompt(turn: {
     !turn.resume &&
     turn.restartContinuationOfRunId === undefined &&
     message.createdBy === "user" &&
-    (message.creationSource === "web" || message.creationSource === "mobile") &&
+    isHumanComposerCreationSource(message.creationSource) &&
     message.scheduledTaskId === undefined &&
     !isDelegatedAppThread(turn.appThread) &&
     !isCompactionCommandMessage({
