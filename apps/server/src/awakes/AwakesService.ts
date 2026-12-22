@@ -43,8 +43,10 @@ import * as ProcessRunner from "../processRunner.ts";
 import { forkParked, withoutParentSpan } from "../serverActivation.ts";
 import * as AwakesStore from "./AwakesStore.ts";
 import { killPoint } from "./faultInjection.ts";
-import { isAwakesActionAllowed, isAwakesAllowedForThread, isAwakesEnabled } from "./gate.ts";
+import { isAwakesEnabled } from "./gate.ts";
 import { machineProblem } from "./machineWatch.ts";
+import { awakesRefusal } from "./refusal.ts";
+import { dispatchWake } from "./sendFault.ts";
 import { wakeMessageId } from "./wakeMessage.ts";
 import { idleMsSince, type WakeProgress, wakeProgress } from "./wakeProgress.ts";
 import {
@@ -433,25 +435,23 @@ const make = Effect.gen(function* () {
     const commandId = CommandId.make(
       `server:awakes:${watch.id}:${delivery.key}${attempt === 0 ? "" : `:${attempt}`}`,
     );
-    const sent = yield* threads
-      .dispatch({
-        type: "message.dispatch",
-        commandId,
-        threadId: watch.threadId,
-        messageId: wakeMessageId(watch.id, delivery.key),
-        text: delivery.text,
-        notification: {
-          source: { kind: "monitor" },
-          outcome: delivery.outcome,
-          summary: delivery.summary,
-        },
-        attachments: [],
-        // Starts an idle thread's turn, and waits for a busy one.
-        dispatchMode: { type: "queue_after_active" },
-        createdBy: "agent",
-        creationSource: "server",
-      })
-      .pipe(Effect.result);
+    const sent = yield* dispatchWake(threads.dispatch, {
+      type: "message.dispatch",
+      commandId,
+      threadId: watch.threadId,
+      messageId: wakeMessageId(watch.id, delivery.key),
+      text: delivery.text,
+      notification: {
+        source: { kind: "monitor" },
+        outcome: delivery.outcome,
+        summary: delivery.summary,
+      },
+      attachments: [],
+      // Starts an idle thread's turn, and waits for a busy one.
+      dispatchMode: { type: "queue_after_active" },
+      createdBy: "agent",
+      creationSource: "server",
+    }).pipe(Effect.result);
     // An accepted send can still report a failure from the work after it.
     if (Result.isSuccess(sent) || (yield* threads.hasAcceptedReceipt(commandId))) {
       return yield* update(watch.id, noteAccepted);
@@ -904,17 +904,9 @@ const make = Effect.gen(function* () {
 
   const arm: AwakesService["Service"]["arm"] = Effect.fn("AwakesService.arm")(
     function* (threadId, input) {
-      if (!isAwakesAllowedForThread(threadId)) {
-        return yield* new AwakesArmRejectedError({
-          threadId,
-          problem: "Awakes is disabled on this server (set T3CODE_AWAKES_ENABLED=1 to enable).",
-        });
-      }
-      if (!isAwakesActionAllowed(input.action)) {
-        return yield* new AwakesArmRejectedError({
-          threadId,
-          problem: `Awakes action "${input.action}" is not allowed on this server.`,
-        });
+      const refusal = awakesRefusal(threadId, input.action);
+      if (refusal !== undefined) {
+        return yield* new AwakesArmRejectedError({ threadId, problem: refusal });
       }
       const thread = yield* readThread(threadId);
       if (thread === null || thread.deletedAt !== null || thread.archivedAt !== null) {

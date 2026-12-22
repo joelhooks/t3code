@@ -13,10 +13,8 @@ export type AwakesKillPoint =
  * Crash tests name one point and the server SIGKILLs itself there, as a power cut or the OOM killer
  * would: no finalizer runs. Needs both variables, so neither alone can stop a real server.
  */
-const armedPoint =
-  process.env.T3CODE_AWAKES_TEST_FAULT_INJECTION === "1"
-    ? process.env.T3CODE_AWAKES_TEST_KILL_AT
-    : undefined;
+export const faultsEnabled = process.env.T3CODE_AWAKES_TEST_FAULT_INJECTION === "1";
+const armedPoint = faultsEnabled ? process.env.T3CODE_AWAKES_TEST_KILL_AT : undefined;
 
 /** Tells the test this death from any other SIGKILL. */
 const marker = process.env.T3CODE_AWAKES_TEST_KILL_MARKER;

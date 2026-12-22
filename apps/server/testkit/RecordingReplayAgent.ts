@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// oxlint-disable effecttsgo/node-builtin-import -- A bare stdio relay the server launches as an agent.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- A bare stdio relay the server launches as an agent.
 /** The dev replay agent behind a relay that a test reads and steers through files in one folder. */
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
@@ -8,8 +8,10 @@ import * as NodeReadline from "node:readline";
 import * as NodeURL from "node:url";
 
 interface Frame {
+  readonly id?: string | number;
   readonly method?: string;
   readonly params?: {
+    readonly sessionId?: string;
     readonly mcpServers?: ReadonlyArray<{
       readonly name: string;
       readonly command: string;
@@ -22,11 +24,21 @@ interface Frame {
 const folder = process.argv[2] ?? "";
 /** One T3 Code tool call for the agent to make during its next turn. */
 const callPath = NodePath.join(folder, "call-tool.json");
-/** While this exists a prompt is recorded but never answered, which keeps its turn open. */
+/** While this exists a prompt is recorded but not answered, which keeps its turn open. */
 const holdPath = NodePath.join(folder, "hold-prompts");
+/** The next prompt asks for an approval, and goes on once it has one. */
+const approvalPath = NodePath.join(folder, "ask-approval");
+/** While this exists the agent exits, and does not start again. */
+const downPath = NodePath.join(folder, "agent-down");
+const APPROVAL_ID = "relay-approval";
 /** Frames count the prompts that reached the agent, whatever the server says of them. */
 const record = (entry: unknown) =>
   NodeFS.appendFileSync(NodePath.join(folder, "frames.ndjson"), `${JSON.stringify(entry)}\n`);
+
+if (NodeFS.existsSync(downPath)) {
+  record({ refusedStart: true });
+  process.exit(1);
+}
 
 const agent = NodeChildProcess.spawn(
   process.execPath,
@@ -64,6 +76,26 @@ const callTool = () => {
   record({ answer: `${stdout}${stderr}` });
 };
 
+/** The prompt whose turn stays open, and what it waits for. */
+let open:
+  | { readonly frame: Frame; readonly line: string; readonly on: "hold" | "approval" }
+  | undefined;
+
+const send = (message: object) =>
+  process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
+const letOpenGoOn = () => {
+  if (open !== undefined) agent.stdin.write(`${open.line}\n`);
+  open = undefined;
+};
+
+setInterval(() => {
+  if (NodeFS.existsSync(downPath)) {
+    agent.kill("SIGKILL");
+    process.exit(1);
+  }
+  if (open?.on === "hold" && !NodeFS.existsSync(holdPath)) letOpenGoOn();
+}, 20);
+
 const input = NodeReadline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 input.on("line", (line) => {
   const frame = JSON.parse(line) as Frame;
@@ -71,7 +103,30 @@ input.on("line", (line) => {
   t3 = frame.params?.mcpServers?.find(({ name }) => name === "t3-code") ?? t3;
   if (frame.method === "session/prompt") {
     callTool();
-    if (NodeFS.existsSync(holdPath)) return;
+    if (NodeFS.existsSync(approvalPath)) {
+      NodeFS.rmSync(approvalPath);
+      open = { frame, line, on: "approval" };
+      send({
+        id: APPROVAL_ID,
+        method: "session/request_permission",
+        params: {
+          sessionId: frame.params?.sessionId,
+          toolCall: { toolCallId: APPROVAL_ID, title: "Run a command", kind: "execute" },
+          options: [{ optionId: "allow-once", name: "Allow once", kind: "allow_once" }],
+        },
+      });
+      return;
+    }
+    if (NodeFS.existsSync(holdPath)) {
+      open = { frame, line, on: "hold" };
+      return;
+    }
+  }
+  if (frame.method === undefined && frame.id === APPROVAL_ID) return letOpenGoOn();
+  if (frame.method === "session/cancel" && open !== undefined) {
+    send({ id: open.frame.id, result: { stopReason: "cancelled" } });
+    open = undefined;
+    return;
   }
   agent.stdin.write(`${line}\n`);
 });

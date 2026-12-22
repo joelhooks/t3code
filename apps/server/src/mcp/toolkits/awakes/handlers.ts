@@ -2,7 +2,7 @@ import { type AwakesArmInput, OrchestratorMcpFailure } from "@t3tools/contracts"
 import * as Effect from "effect/Effect";
 
 import * as AwakesService from "../../../awakes/AwakesService.ts";
-import { isAwakesActionAllowed, isAwakesAllowedForThread } from "../../../awakes/gate.ts";
+import { awakesRefusal, commandsRefusal } from "../../../awakes/refusal.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { assertFullAccess, readCaller } from "../../threadAccess.ts";
@@ -30,24 +30,14 @@ const runsCommands = (input: AwakesArmInput) =>
 
 const requireAwakesAllowed = Effect.fnUntraced(function* (action: string) {
   const threadId = yield* currentThread;
-  if (!isAwakesAllowedForThread(threadId)) {
-    return yield* invalidRequest(
-      "Awakes is disabled on this server (set T3CODE_AWAKES_ENABLED=1 to enable).",
-    );
-  }
-  if (!isAwakesActionAllowed(action)) {
-    return yield* invalidRequest(`Awakes action "${action}" is not allowed on this server.`);
-  }
-  return threadId;
+  const refusal = awakesRefusal(threadId, action);
+  return refusal === undefined ? threadId : yield* invalidRequest(refusal);
 });
 
 const arm = Effect.fnUntraced(function* (input: AwakesArmInput) {
   const threadId = yield* requireAwakesAllowed(input.action);
   if (runsCommands(input)) {
-    yield* assertFullAccess(
-      yield* readCaller(),
-      "T3 Code runs a watch's commands without asking for approval, so arming one needs a full-access/default thread. A `repeat` watch without `command` works here.",
-    );
+    yield* assertFullAccess(yield* readCaller(), commandsRefusal());
   }
   const awakes = yield* AwakesService.AwakesService;
   return { watch: yield* awakes.arm(threadId, input).pipe(Effect.mapError(toFailure)) };
