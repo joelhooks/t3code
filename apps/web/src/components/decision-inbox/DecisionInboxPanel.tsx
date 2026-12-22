@@ -1,18 +1,12 @@
-import { groupDecisionInboxItems } from "@t3tools/client-runtime/cartridges";
-import type {
-  DecisionInboxItem,
-  DecisionInboxItemKind,
-  DecisionInboxUrgency,
-  EnvironmentId,
-} from "@t3tools/contracts";
-import { msg, T, useGT, useMessages, Var } from "gt-react";
-import { InboxIcon, TriangleAlertIcon } from "lucide-react";
+import type { DecisionInboxItem, EnvironmentId } from "@t3tools/contracts";
+import { part, plural, T, useGT, useMessages, Var } from "gt-react";
+import { CheckCircle2Icon, ChevronDownIcon, InboxIcon, TriangleAlertIcon } from "lucide-react";
 import { useRef, useState, type KeyboardEvent } from "react";
 
 import { RelativeTime } from "~/components/RelativeTime";
 import { Alert, AlertAction, AlertDescription } from "~/components/ui/alert";
-import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "~/components/ui/collapsible";
 import {
   Empty,
   EmptyContent,
@@ -23,75 +17,76 @@ import {
 } from "~/components/ui/empty";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import { Skeleton } from "~/components/ui/skeleton";
-import { Toggle, ToggleGroup } from "~/components/ui/toggle-group";
+import { useHomeThread } from "~/lib/homeThread";
 import { cn } from "~/lib/utils";
-import { DECISION_GUARD_LABELS, DecisionCard, type DecisionNotice } from "./DecisionCard";
+import { DecisionCard, type DecisionNotice } from "./DecisionCard";
 import {
-  DECISION_URGENCIES,
+  buildDecisionInboxQueue,
   decisionFailureText,
   decisionKey,
+  decisionSettledLabel,
   resolveDecisionSelection,
-  type DecisionSelection,
+  type DecisionSection,
+  type WaitingDecisionGroup,
 } from "./decisionInbox.logic";
-import { useDecisionInboxStore } from "./decisionInboxStore";
+import {
+  setDecisionSelection,
+  setDecisionWaitingExpanded,
+  useDecisionInboxStore,
+} from "./decisionInboxStore";
 import { useRefreshDecisionInbox } from "./useDecisionInbox";
 
-const URGENCY_LABELS = {
-  now: msg({ context: "decision urgency" })`Now`,
-  today: msg({ context: "decision urgency" })`Today`,
-  later: msg({ context: "decision urgency" })`Later`,
-} as const;
-
-const KIND_LABELS = {
-  decision: msg({ context: "inbox item kind" })`Decision`,
-  approval: msg({ context: "inbox item kind" })`Approval`,
-  blocked: msg({ context: "inbox item kind" })`Blocked`,
-  done: msg({ context: "inbox item kind" })`Done`,
-  fyi: msg({ context: "inbox item kind" })`FYI`,
-} as const satisfies Record<DecisionInboxItemKind, unknown>;
-
-const isUrgency = (value: unknown): value is DecisionInboxUrgency =>
-  DECISION_URGENCIES.some((urgency) => urgency === value);
-
 // Arrow keys already move between these controls' own options or text.
-const OWNS_ARROW_KEYS =
-  'input, textarea, select, [contenteditable="true"], [role="radio"], [data-slot="toggle-group"]';
+const OWNS_ARROW_KEYS = 'input, textarea, select, [contenteditable="true"], [role="radio"]';
 
 export function DecisionInboxPanel(props: {
   readonly environmentId: EnvironmentId;
+  readonly homeLabel?: string | undefined;
   readonly onPullIntoChat: (text: string) => void;
 }) {
-  const { environmentId, onPullIntoChat } = props;
+  const { environmentId, homeLabel, onPullIntoChat } = props;
   const gt = useGT();
   const messages = useMessages();
+  const { visualConfig: homeVisualConfig } = useHomeThread();
   const snapshot = useDecisionInboxStore((state) => state.byEnvironment[environmentId]);
+  const chosen = useDecisionInboxStore(
+    (state) => state.selectedByEnvironment[environmentId] ?? null,
+  );
+  const waitingExpanded = useDecisionInboxStore(
+    (state) => state.waitingExpandedByEnvironment[environmentId] ?? false,
+  );
   const refresh = useRefreshDecisionInbox();
   const rootRef = useRef<HTMLDivElement>(null);
   const [refreshing, setRefreshing] = useState(false);
-  const [chosen, setChosen] = useState<DecisionSelection | null>(null);
   const [notice, setNotice] = useState<DecisionNotice | null>(null);
 
   const response = snapshot?.response ?? null;
-  const groups = groupDecisionInboxItems(response?.items ?? []);
-  const selection = resolveDecisionSelection(groups, chosen);
-  const items = selection === null ? [] : groups[selection.urgency];
+  const queue = buildDecisionInboxQueue(response?.items ?? []);
+  const selection = resolveDecisionSelection(queue, chosen);
+  const sectionItems =
+    selection === null ? [] : selection.section === "urgent" ? queue.urgent : queue.waiting;
+  const resolvedHomeLabel = homeLabel?.trim() || homeVisualConfig.label || gt`Home`;
+  const hasAnyItems = queue.urgent.length > 0 || queue.waiting.length > 0;
 
   const reload = async () => {
     setRefreshing(true);
     await refresh(environmentId);
     setRefreshing(false);
   };
-  const choose = (urgency: DecisionInboxUrgency, index: number) => {
-    const item = groups[urgency][index];
-    if (item === undefined) return;
+  const choose = (section: DecisionSection, item: DecisionInboxItem) => {
+    const list = section === "urgent" ? queue.urgent : queue.waiting;
+    const index = list.findIndex((candidate) => decisionKey(candidate) === decisionKey(item));
+    if (index === -1) return;
     setNotice(null);
-    setChosen({ urgency, key: decisionKey(item), index });
+    setDecisionSelection(environmentId, { section, key: decisionKey(item), index });
   };
   const step = (direction: 1 | -1) => {
     if (selection === null) return;
+    const nextItem = sectionItems[selection.index + direction];
+    if (nextItem === undefined) return;
     // The pressed arrow button leaves with its card, and the arrow keys need focus in the panel.
     rootRef.current?.focus({ preventScroll: true });
-    choose(selection.urgency, selection.index + direction);
+    choose(selection.section, nextItem);
   };
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey)
@@ -138,6 +133,29 @@ export function DecisionInboxPanel(props: {
     );
   }
 
+  const waitingSummary = gt`${plural(
+    { count: queue.waiting.length },
+    {
+      one: part`${{ count: queue.waiting.length }} lower-priority item`,
+      other: part`${{ count: queue.waiting.length }} lower-priority items`,
+    },
+  )}`;
+
+  const noticeText =
+    notice === null
+      ? null
+      : notice.kind === "failure"
+        ? decisionFailureText(notice.failure, messages)
+        : notice.kind === "answered"
+          ? decisionSettledLabel(notice.settlement, messages)
+          : gt`Moved to Waiting`;
+
+  const waitingGroupTitle = (group: WaitingDecisionGroup): string => {
+    if (group.kind === "named" && group.name) return group.name;
+    if (group.kind === "deferred") return gt`Deferred`;
+    return gt`Other`;
+  };
+
   return (
     <div
       ref={rootRef}
@@ -147,23 +165,24 @@ export function DecisionInboxPanel(props: {
       aria-label={gt`Decision inbox`}
       tabIndex={0}
       onKeyDown={onKeyDown}
-      className="flex min-h-0 flex-1 flex-col outline-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset"
+      className="@container/decision-inbox flex min-h-0 flex-1 flex-col outline-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset"
     >
       <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-4 py-2">
-        <ToggleGroup
-          aria-label={gt`Decision urgency`}
-          value={selection === null ? [] : [selection.urgency]}
-          onValueChange={(next) => {
-            if (isUrgency(next[0])) choose(next[0], 0);
-          }}
-        >
-          {DECISION_URGENCIES.map((urgency) => (
-            <Toggle key={urgency} value={urgency} disabled={groups[urgency].length === 0}>
-              {messages(URGENCY_LABELS[urgency])}
-              <span className="tabular-nums opacity-70">{groups[urgency].length}</span>
-            </Toggle>
-          ))}
-        </ToggleGroup>
+        <div className="flex min-w-0 items-center gap-2 text-xs font-medium">
+          {queue.urgent.length > 0 ? (
+            <>
+              <span aria-hidden className="size-2 shrink-0 rounded-full bg-warning" />
+              <span className="truncate text-warning">
+                <T>Urgent</T>
+              </span>
+              <span className="tabular-nums text-muted-foreground">{queue.urgent.length}</span>
+            </>
+          ) : (
+            <span className="truncate text-muted-foreground">
+              <T>Inbox</T>
+            </span>
+          )}
+        </div>
         {refreshButton}
       </div>
 
@@ -198,25 +217,19 @@ export function DecisionInboxPanel(props: {
         </div>
       ) : null}
 
-      {notice ? (
+      {notice && noticeText ? (
         <div className="shrink-0 px-4 pt-3">
           <Alert
             size="compact"
             variant={notice.kind === "failure" ? "warning" : "success"}
             role={notice.kind === "failure" ? "alert" : "status"}
           >
-            <AlertDescription>
-              {notice.kind === "failure"
-                ? decisionFailureText(notice.failure, messages)
-                : notice.kind === "answered"
-                  ? gt`Answer signed.`
-                  : gt`Moved to Later. It is still unanswered.`}
-            </AlertDescription>
+            <AlertDescription>{noticeText}</AlertDescription>
           </Alert>
         </div>
       ) : null}
 
-      {selection === null ? (
+      {!hasAnyItems ? (
         <Empty size="compact">
           <EmptyMedia variant="icon">
             <InboxIcon />
@@ -232,31 +245,134 @@ export function DecisionInboxPanel(props: {
           </EmptyHeader>
         </Empty>
       ) : (
-        <>
-          {items.length > 1 ? (
-            <ul className="flex max-h-44 shrink-0 flex-col overflow-y-auto border-b border-border p-1.5">
-              {items.map((item, index) => (
-                <li key={decisionKey(item)}>
-                  <DecisionRow
-                    item={item}
-                    selected={index === selection.index}
-                    onSelect={() => choose(selection.urgency, index)}
-                  />
-                </li>
-              ))}
-            </ul>
-          ) : null}
-          <DecisionCard
-            key={selection.key}
-            environmentId={environmentId}
-            item={selection.item}
-            index={selection.index}
-            count={items.length}
-            onStep={step}
-            onNotice={setNotice}
-            onPullIntoChat={onPullIntoChat}
-          />
-        </>
+        <div className="flex min-h-0 flex-1 flex-col @[680px]/decision-inbox:flex-row">
+          <aside
+            aria-label={gt`Decision queue`}
+            className={cn(
+              "flex shrink-0 flex-col overflow-y-auto border-b border-border @[680px]/decision-inbox:w-72 @[680px]/decision-inbox:max-h-none @[680px]/decision-inbox:border-r @[680px]/decision-inbox:border-b-0",
+              selection !== null && "max-h-[45%]",
+            )}
+          >
+            {queue.urgent.length > 0 ? (
+              <section data-decision-urgent-section className="flex flex-col p-2">
+                <div className="flex items-center gap-1.5 px-2 pb-1 text-2xs font-semibold tracking-wide uppercase text-warning">
+                  <span>
+                    <T>Urgent</T>
+                  </span>
+                  <span aria-hidden>·</span>
+                  <span className="tabular-nums">{queue.urgent.length}</span>
+                </div>
+                <ul className="flex flex-col gap-0.5">
+                  {queue.urgent.map((item) => (
+                    <li key={decisionKey(item)}>
+                      <DecisionRow
+                        item={item}
+                        urgent
+                        selected={
+                          selection?.section === "urgent" && selection.key === decisionKey(item)
+                        }
+                        onSelect={() => choose("urgent", item)}
+                      />
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            ) : null}
+
+            {queue.waiting.length > 0 ? (
+              <Collapsible
+                open={waitingExpanded}
+                onOpenChange={(open) => setDecisionWaitingExpanded(environmentId, open)}
+              >
+                <div
+                  data-decision-waiting-section
+                  className={cn(queue.urgent.length > 0 && "border-t border-border")}
+                >
+                  <CollapsibleTrigger
+                    data-decision-waiting-toggle
+                    className="flex w-full items-center justify-between gap-2 px-4 py-2.5 text-left transition-colors hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                  >
+                    <span className="flex min-w-0 flex-col">
+                      <span className="text-xs font-semibold text-foreground">
+                        <T>Waiting</T>
+                      </span>
+                      <span className="truncate text-xs text-muted-foreground">
+                        {waitingSummary}
+                      </span>
+                    </span>
+                    <ChevronDownIcon
+                      aria-hidden
+                      className={cn(
+                        "size-4 shrink-0 text-muted-foreground transition-transform",
+                        !waitingExpanded && "-rotate-90",
+                      )}
+                    />
+                  </CollapsibleTrigger>
+                  <CollapsiblePanel>
+                    <div className="flex flex-col gap-3 px-2 pt-1 pb-3">
+                      {queue.waitingGroups.map((group) => (
+                        <section key={group.key} data-decision-waiting-group={group.key}>
+                          <div className="flex items-center justify-between gap-2 px-2 pb-1 text-2xs font-medium text-muted-foreground">
+                            <span className="truncate">{waitingGroupTitle(group)}</span>
+                            <span className="shrink-0 tabular-nums">{group.items.length}</span>
+                          </div>
+                          <ul className="flex flex-col gap-0.5">
+                            {group.items.map((item) => (
+                              <li key={decisionKey(item)}>
+                                <DecisionRow
+                                  item={item}
+                                  urgent={false}
+                                  selected={
+                                    selection?.section === "waiting" &&
+                                    selection.key === decisionKey(item)
+                                  }
+                                  onSelect={() => choose("waiting", item)}
+                                />
+                              </li>
+                            ))}
+                          </ul>
+                        </section>
+                      ))}
+                    </div>
+                  </CollapsiblePanel>
+                </div>
+              </Collapsible>
+            ) : null}
+          </aside>
+
+          {selection === null ? (
+            <div
+              data-decision-caught-up
+              className="flex min-h-0 flex-1 items-center justify-center"
+            >
+              <Empty size="compact">
+                <EmptyMedia variant="icon">
+                  <CheckCircle2Icon />
+                </EmptyMedia>
+                <EmptyHeader>
+                  <EmptyTitle>
+                    <T>All caught up</T>
+                  </EmptyTitle>
+                  <EmptyDescription>
+                    <T>No urgent decisions waiting.</T>
+                  </EmptyDescription>
+                </EmptyHeader>
+              </Empty>
+            </div>
+          ) : (
+            <DecisionCard
+              key={selection.key}
+              environmentId={environmentId}
+              item={selection.item}
+              index={selection.index}
+              count={sectionItems.length}
+              homeLabel={resolvedHomeLabel}
+              onStep={step}
+              onNotice={setNotice}
+              onPullIntoChat={onPullIntoChat}
+            />
+          )}
+        </div>
       )}
     </div>
   );
@@ -264,33 +380,35 @@ export function DecisionInboxPanel(props: {
 
 function DecisionRow(props: {
   readonly item: DecisionInboxItem;
+  readonly urgent: boolean;
   readonly selected: boolean;
   readonly onSelect: () => void;
 }) {
-  const { item, selected, onSelect } = props;
-  const messages = useMessages();
+  const { item, urgent, selected, onSelect } = props;
+  const originLabel = item.desk ?? item.project;
   return (
     <button
       type="button"
       aria-current={selected ? "true" : undefined}
       onClick={onSelect}
       className={cn(
-        "flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+        "flex w-full min-w-0 cursor-pointer items-start gap-2 rounded-md px-2.5 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
         selected ? "bg-accent" : "hover:bg-accent/50",
       )}
     >
-      <span className="flex min-w-0 flex-1 flex-col">
-        <span className="truncate text-sm text-foreground">{item.title}</span>
+      {urgent ? (
+        <span aria-hidden className="mt-1.5 size-2 shrink-0 rounded-full bg-warning" />
+      ) : null}
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="line-clamp-2 text-sm leading-snug font-medium wrap-anywhere text-foreground">
+          {item.title}
+        </span>
         <span className="truncate text-xs text-muted-foreground">
-          {item.project}
+          {originLabel}
           {" · "}
           <RelativeTime timestamp={item.createdAt} />
         </span>
       </span>
-      <Badge variant={item.guard ? "error" : "secondary"}>
-        {item.badgeLabel ??
-          messages(item.guard ? DECISION_GUARD_LABELS[item.guard.class] : KIND_LABELS[item.kind])}
-      </Badge>
     </button>
   );
 }

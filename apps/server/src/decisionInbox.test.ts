@@ -548,4 +548,136 @@ describe("DecisionInbox", () => {
       expect(accepted.status).toBe(200);
     }).pipe(Effect.provide(TestLayer)),
   );
+
+  it.effect(
+    "forwards file-backed answers to T3CODE_DECISION_INBOX_ANSWER_COMMAND, keeps defer local, and blocks stale or refused receipts",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dir = yield* fs.makeTempDirectoryScoped();
+        const file = path.join(dir, "inbox.json");
+        const answersFile = path.join(dir, "inbox.answers.jsonl");
+        yield* fs.writeFileString(
+          file,
+          encodeJson({
+            seed: "seed-42",
+            items: [{ ...openItem, desk: "Release Ops (weekly)" }],
+          }),
+        );
+        yield* TestClock.setTime(NOW_MS);
+
+        const hookInputs: Array<{ readonly command: string; readonly stdin: unknown }> = [];
+        let hookResponse: { readonly code?: number; readonly out: unknown } = {
+          out: { ok: false, stale: true, error: "snapshot outdated" },
+        };
+        const runner = ProcessRunner.ProcessRunner.of({
+          run: (input) =>
+            Effect.sync(() => {
+              hookInputs.push({ command: input.command, stdin: decodeJson(input.stdin) });
+              const { code = 0, out } = hookResponse;
+              return {
+                stdout: encodeJson(out),
+                stderr: "",
+                code: code as ProcessRunner.ProcessRunOutput["code"],
+                timedOut: false,
+                stdoutTruncated: false,
+                stderrTruncated: false,
+                stdoutInvalidUtf8: false,
+                stderrInvalidUtf8: false,
+              };
+            }),
+        });
+
+        const env: Record<string, string> = {
+          T3CODE_DECISION_INBOX_FILE: file,
+          T3CODE_DECISION_INBOX_ANSWER_COMMAND: "record-answer-hook",
+          T3CODE_HOME_THREAD_ID: "home-thread-7",
+        };
+        const service = yield* DecisionInbox.make({ readEnv: (name) => env[name] }).pipe(
+          Effect.provideService(ProcessRunner.ProcessRunner, runner),
+        );
+
+        // Defer stays 100% local and never invokes the answer hook.
+        const deferred = yield* service.defer({
+          itemId: "a",
+          project: "demo",
+          until: "2026-06-01T13:00:00.000Z",
+        });
+        expect(deferred).toEqual({
+          ok: true,
+          itemId: "a",
+          status: "deferred",
+          recordedAt: "2026-06-01T12:00:00.000Z",
+        });
+        expect(hookInputs).toEqual([]);
+        const logLinesAfterDefer = (yield* fs.readFileString(answersFile)).trimEnd().split("\n");
+        expect(logLinesAfterDefer).toHaveLength(1);
+
+        // Stale hook receipt fails cleanly without appending an answer line, and maps cleanly over HTTP.
+        const answerRequest = { itemId: "a", project: "demo", values: { plan: "ship" } };
+        expect(yield* Effect.flip(service.answer(answerRequest))).toMatchObject({
+          _tag: "DecisionInboxStaleError",
+          itemId: "a",
+        });
+        const operator = yield* acquireRoutes(service, [AuthOrchestrationOperateScope]);
+        const staleHttp = yield* Effect.promise(() => operator.handler(postAnswer(answerRequest)));
+        expect(staleHttp.status).toBe(400);
+        expect(yield* Effect.promise(() => staleHttp.json())).toMatchObject({
+          reason: "decision_specifics_hash_mismatch",
+        });
+
+        // Non-stale ok: false refuses without writing to the local answers log.
+        hookResponse = { out: { ok: false, error: "downstream busy" } };
+        expect(yield* Effect.flip(service.answer(answerRequest))).toMatchObject({
+          _tag: "DecisionInboxUnavailableError",
+          reason: "command_refused",
+        });
+        expect((yield* fs.readFileString(answersFile)).trimEnd().split("\n")).toHaveLength(1);
+        expect((yield* service.list()).items[0]?.status).toBe("deferred");
+
+        // Accepted hook receipt forwards rich context, records locally, and returns settlement: "recorded".
+        hookResponse = { out: { ok: true } };
+        const accepted = yield* service.answer(answerRequest);
+        expect(accepted).toMatchObject({
+          ok: true,
+          itemId: "a",
+          recordedAt: "2026-06-01T12:00:00.000Z",
+          settlement: "recorded",
+        });
+        expect(accepted.receiptId).toMatch(/^[0-9a-f-]{36}$/u);
+
+        const lastCall = hookInputs.at(-1);
+        expect(lastCall?.command).toBe("record-answer-hook");
+        expect(lastCall?.stdin).toEqual({
+          action: "answer",
+          recordedAt: "2026-06-01T12:00:00.000Z",
+          receiptId: accepted.receiptId,
+          seed: "seed-42",
+          homeThreadId: "home-thread-7",
+          item: {
+            itemId: "a",
+            project: "demo",
+            title: "Ship the release?",
+            desk: "Release Ops",
+          },
+          payload: {
+            ...answerRequest,
+            text: "### Q1. Ship the release?\nAnswer: Ship it (your recommendation)",
+          },
+        });
+
+        // Local JSONL closes the item immediately even before the upstream file rebuilds.
+        const linesAfterAnswer = (yield* fs.readFileString(answersFile)).trimEnd().split("\n");
+        expect(linesAfterAnswer).toHaveLength(2);
+        expect(decodeJson(linesAfterAnswer[1])).toMatchObject({
+          action: "answer",
+          receiptId: accepted.receiptId,
+          payload: { itemId: "a", project: "demo", values: { plan: "ship" } },
+        });
+        const afterAnswer = yield* service.list();
+        expect(afterAnswer.items[0]?.status).toBe("answered");
+        expect(afterAnswer.counts.total).toBe(0);
+      }).pipe(Effect.provide(TestLayer)),
+  );
 });
