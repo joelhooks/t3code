@@ -1,0 +1,260 @@
+import { describe, expect, it } from "@effect/vitest";
+import {
+  EnvironmentId,
+  type DecisionInboxItem,
+  type DecisionInboxListResponse,
+} from "@t3tools/contracts";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as SubscriptionRef from "effect/SubscriptionRef";
+import { HttpClient, HttpClientResponse } from "effect/http";
+import { Atom, AtomRegistry } from "effect/reactivity";
+import { vi } from "vite-plus/test";
+
+import {
+  AVAILABLE_CONNECTION_STATE,
+  PrimaryConnectionTarget,
+  type PreparedConnection,
+} from "../connection/model.ts";
+import * as EnvironmentRegistry from "../connection/registry.ts";
+import * as EnvironmentSupervisor from "../connection/supervisor.ts";
+import type * as RpcSession from "../rpc/session.ts";
+
+import {
+  computeDecisionSpecificsHash,
+  createDecisionInboxEnvironmentCommands,
+  formatAskHomeDecisionPrompt,
+  formatDecisionAnswerText,
+  groupDecisionInboxItems,
+  parseCachedDecisionInbox,
+  serializeCachedDecisionInbox,
+} from "./decisionInbox.ts";
+
+const NOW_MS = Date.parse("2026-06-01T12:00:00.000Z");
+
+const TARGET = new PrimaryConnectionTarget({
+  environmentId: EnvironmentId.make("inbox-environment"),
+  label: "Inbox",
+  httpBaseUrl: "https://inbox.example.test",
+  wsBaseUrl: "wss://inbox.example.test",
+});
+
+const makeRuntime = Effect.fn("test.makeRuntime")(function* (
+  respond: (method: string, path: string) => Effect.Effect<Response>,
+) {
+  const prepared: PreparedConnection = {
+    environmentId: TARGET.environmentId,
+    label: TARGET.label,
+    httpBaseUrl: TARGET.httpBaseUrl,
+    socketUrl: TARGET.wsBaseUrl,
+    httpAuthorization: null,
+    target: TARGET,
+  };
+  const supervisor = EnvironmentSupervisor.EnvironmentSupervisor.of({
+    target: TARGET,
+    state: yield* SubscriptionRef.make(AVAILABLE_CONNECTION_STATE),
+    session: yield* SubscriptionRef.make(Option.none<RpcSession.RpcSession>()),
+    prepared: yield* SubscriptionRef.make(Option.some(prepared)),
+    connect: Effect.void,
+    disconnect: Effect.void,
+    retryNow: Effect.void,
+  });
+  const run: EnvironmentRegistry.EnvironmentRegistry["Service"]["run"] = (_id, effect) =>
+    Effect.provideService(effect, EnvironmentSupervisor.EnvironmentSupervisor, supervisor);
+  return Atom.runtime(
+    Layer.mergeAll(
+      Layer.succeed(
+        EnvironmentRegistry.EnvironmentRegistry,
+        EnvironmentRegistry.EnvironmentRegistry.of({
+          run,
+        } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]),
+      ),
+      Layer.succeed(
+        HttpClient.HttpClient,
+        HttpClient.make((request, url) =>
+          Effect.map(respond(request.method, url.pathname), (response) =>
+            HttpClientResponse.fromWeb(request, response),
+          ),
+        ),
+      ),
+    ),
+  );
+});
+
+function makeItem(overrides: Partial<DecisionInboxItem> = {}): DecisionInboxItem {
+  return {
+    itemId: "a",
+    project: "demo",
+    kind: "decision",
+    title: "Ship the release?",
+    why: "Two fixes wait on it.",
+    body: "Tests pass.",
+    choices: [
+      {
+        key: "plan",
+        label: "Plan",
+        suggest: "ship",
+        options: [
+          { id: "ship", label: "Ship it", outcome: "Goes out today." },
+          { id: "hold", label: "Hold", outcome: "" },
+        ],
+      },
+    ],
+    refs: [],
+    createdAt: "2026-06-01T10:00:00.000Z",
+    urgency: "now",
+    status: "open",
+    ...overrides,
+  };
+}
+
+describe("Decision inbox", () => {
+  it("hashes specifics the same way with and without Web Crypto", async () => {
+    const decomposed = "Pay Cafe\u0301 Ltd $40 ";
+    const expected = "929e1d6dccc4680a3aebfd85102a2c3e8f97d0d9c4368b4ea3762c2f7235397e";
+    expect(await computeDecisionSpecificsHash(decomposed)).toBe(expected);
+    expect(await computeDecisionSpecificsHash("Pay \ud800")).toBeNull();
+    expect(await computeDecisionSpecificsHash("Pay 😀")).toMatch(/^[0-9a-f]{64}$/u);
+
+    vi.stubGlobal("crypto", {});
+    try {
+      expect(await computeDecisionSpecificsHash(decomposed)).toBe(expected);
+      expect(await computeDecisionSpecificsHash("Pay \ud800")).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("writes an answer an agent can read", () => {
+    const item = makeItem({
+      title: "Ship\nthe release?",
+      rows: {
+        key: "targets",
+        label: "Targets",
+        items: [
+          { v: "web", label: "Web", on: false },
+          { v: "ios", label: "iOS", on: false },
+        ],
+      },
+    });
+    const heading = "### Q1. Ship the release?";
+    expect(
+      formatDecisionAnswerText(item, {
+        values: { plan: "ship" },
+        rows: { targets: ["web", "ios"] },
+        note: " After lunch ",
+      }),
+    ).toBe(
+      `${heading}\nAnswer: Ship it (your recommendation)\nAnswer: Targets: Web, iOS\nNote: After lunch`,
+    );
+    expect(formatDecisionAnswerText(item, { values: {}, note: "Ask legal" })).toBe(
+      `${heading}\nOther: Ask legal`,
+    );
+    expect(formatDecisionAnswerText(item, { values: {} })).toBe(`${heading}\nSkipped`);
+  });
+
+  it("groups waiting items by urgency, soonest due then oldest first", () => {
+    const groups = groupDecisionInboxItems([
+      makeItem({ itemId: "new" }),
+      makeItem({ itemId: "old", createdAt: "2026-05-01T10:00:00.000Z" }),
+      makeItem({ itemId: "due", dueBy: "2026-06-02T10:00:00.000Z" }),
+      makeItem({ itemId: "today", urgency: "today" }),
+      makeItem({ itemId: "deferred", status: "deferred" }),
+      makeItem({ itemId: "answered", status: "answered" }),
+      makeItem({ itemId: "resolved", status: "resolved" }),
+    ]);
+    const ids = (items: ReadonlyArray<DecisionInboxItem>) => items.map((item) => item.itemId);
+    expect(ids(groups.now)).toEqual(["due", "old", "new"]);
+    expect(ids(groups.today)).toEqual(["today"]);
+    expect(ids(groups.later)).toEqual(["deferred"]);
+  });
+
+  it("carries guard specifics and irreversibility into the Home prompt", () => {
+    const prompt = formatAskHomeDecisionPrompt(
+      makeItem({
+        body: "x".repeat(5_000),
+        guard: { class: "money", specifics: "Pay $40\nto Example Ltd" },
+        reversible: { value: false, why: "the charge is final" },
+      }),
+    );
+    expect(prompt).toContain("## Ship the release?");
+    expect(prompt).toContain("Item: a (demo)");
+    expect(prompt).toContain("Reversible: no, the charge is final");
+    expect(prompt).toContain("- Ship it (recommended): Goes out today.\n- Hold");
+    expect(prompt).toContain("Exact money specifics:\nPay $40\nto Example Ltd");
+    expect(prompt.length).toBeLessThan(2_600);
+  });
+
+  it("drops cached inboxes that are stale, corrupt, or no longer configured", () => {
+    const response: DecisionInboxListResponse = {
+      items: [makeItem()],
+      counts: { now: 1, today: 0, later: 0, total: 1 },
+      observedAt: null,
+      source: "file",
+    };
+    const cached = serializeCachedDecisionInbox(response, NOW_MS);
+    expect(parseCachedDecisionInbox(cached, NOW_MS + 60_000)).toEqual(response);
+    expect(parseCachedDecisionInbox(cached, NOW_MS + 31 * 60_000)).toBeNull();
+    expect(parseCachedDecisionInbox("{bad", NOW_MS)).toBeNull();
+    expect(serializeCachedDecisionInbox({ ...response, source: null }, NOW_MS)).toBeNull();
+  });
+
+  it.effect("sends a repeated answer once and keeps the server's refusal reason", () =>
+    Effect.gen(function* () {
+      const requests: string[] = [];
+      const release = yield* Deferred.make<void>();
+      const runtime = yield* makeRuntime((method, path) => {
+        requests.push(`${method} ${path}`);
+        if (path.endsWith("/defer")) {
+          return Effect.succeed(
+            Response.json(
+              {
+                _tag: "EnvironmentRequestInvalidError",
+                code: "invalid_request",
+                reason: "decision_closed",
+                traceId: "trace",
+              },
+              { status: 400 },
+            ),
+          );
+        }
+        return Effect.as(
+          Deferred.await(release),
+          Response.json({ ok: true, itemId: "a", recordedAt: "2026-06-01T12:00:00.000Z" }),
+        );
+      });
+      const commands = createDecisionInboxEnvironmentCommands(runtime);
+      const registry = AtomRegistry.make();
+      yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
+      const target = {
+        environmentId: TARGET.environmentId,
+        input: { itemId: "a", project: "demo", values: { plan: "ship" } },
+      };
+
+      const first = yield* Effect.forkChild(commands.answer.run(registry, target), {
+        startImmediately: true,
+      });
+      const second = yield* Effect.forkChild(commands.answer.run(registry, target), {
+        startImmediately: true,
+      });
+      yield* Deferred.succeed(release, undefined);
+      expect(yield* Fiber.join(first)).toMatchObject({ ok: true });
+      expect(yield* Fiber.join(second)).toMatchObject({ ok: true });
+      expect(requests).toEqual(["POST /api/decision-inbox/answer"]);
+
+      const refused = yield* Effect.flip(
+        commands.defer.run(registry, {
+          environmentId: TARGET.environmentId,
+          input: { itemId: "a", project: "demo" },
+        }),
+      );
+      expect(refused).toMatchObject({
+        _tag: "EnvironmentRequestInvalidError",
+        reason: "decision_closed",
+      });
+    }),
+  );
+});

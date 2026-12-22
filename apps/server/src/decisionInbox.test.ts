@@ -1,0 +1,449 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { it } from "@effect/vitest";
+import {
+  AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
+  AuthSessionId,
+  EnvironmentAuthenticatedAuth,
+  EnvironmentAuthenticatedPrincipal,
+  EnvironmentHttpApi,
+  type AuthEnvironmentScope,
+} from "@t3tools/contracts";
+import { hashDecisionSpecifics } from "@t3tools/shared/decisionInbox";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
+import * as Etag from "effect/http/Etag";
+import * as HttpPlatform from "effect/http/HttpPlatform";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpApi from "effect/http-api/HttpApi";
+import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
+import * as TestClock from "effect/testing/TestClock";
+import { describe, expect } from "vite-plus/test";
+
+import * as DecisionInbox from "./decisionInbox.ts";
+import * as ProcessRunner from "./processRunner.ts";
+
+const NOW_MS = Date.parse("2026-06-01T12:00:00.000Z");
+const TestLayer = ProcessRunner.layer.pipe(
+  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+);
+
+const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
+
+const choice = {
+  key: "plan",
+  label: "Plan",
+  suggest: "ship",
+  options: [
+    { id: "ship", label: "Ship it", outcome: "Goes out today." },
+    { id: "hold", label: "Hold", outcome: "Nothing changes." },
+  ],
+};
+
+const openItem = {
+  itemId: "a",
+  project: "demo",
+  kind: "decision",
+  title: "Ship the release?",
+  why: "Two fixes wait on it.",
+  body: "",
+  choices: [choice],
+  refs: [],
+  createdAt: "2026-06-01T10:00:00.000Z",
+  urgency: "now",
+};
+
+const guardedItem = {
+  ...openItem,
+  itemId: "g",
+  title: "Pay the invoice?",
+  urgency: "today",
+  guard: { class: "money", specifics: "Pay Cafe\u0301 Ltd $40 " },
+};
+
+class DecisionInboxTestApi extends HttpApi.make("environment").add(
+  EnvironmentHttpApi.groups.decisionInbox,
+) {}
+
+const acquireRoutes = (
+  service: DecisionInbox.DecisionInbox["Service"],
+  scopes: ReadonlyArray<AuthEnvironmentScope>,
+) => {
+  const principal = {
+    sessionId: AuthSessionId.make("session"),
+    subject: "test",
+    method: "bearer-access-token" as const,
+    scopes: new Set(scopes),
+  };
+  const routes = HttpApiBuilder.layer(DecisionInboxTestApi).pipe(
+    Layer.provide(DecisionInbox.layerHttp),
+    Layer.provide(Layer.succeed(DecisionInbox.DecisionInbox, service)),
+    Layer.provide(
+      Layer.succeed(EnvironmentAuthenticatedAuth, (httpEffect) =>
+        Effect.provideService(httpEffect, EnvironmentAuthenticatedPrincipal, principal),
+      ),
+    ),
+    Layer.provide(HttpPlatform.layer),
+    Layer.provide(Etag.layerWeak),
+    Layer.provide(NodeServices.layer),
+  );
+  return Effect.acquireRelease(
+    Effect.sync(() => HttpRouter.toWebHandler(routes, { disableLogger: true })),
+    (handler) => Effect.promise(() => handler.dispose()),
+  );
+};
+
+const postAnswer = (body: unknown) =>
+  new Request("http://127.0.0.1/api/decision-inbox/answer", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: encodeJson(body),
+  });
+
+const setupFile = Effect.fn("test.setupFile")(function* (contents: unknown) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const dir = yield* fs.makeTempDirectoryScoped();
+  const file = path.join(dir, "inbox.json");
+  const answersFile = path.join(dir, "inbox.answers.jsonl");
+  yield* fs.writeFileString(file, encodeJson(contents));
+  yield* TestClock.setTime(NOW_MS);
+  const env: Record<string, string> = { T3CODE_DECISION_INBOX_FILE: file };
+  const service = yield* DecisionInbox.make({ readEnv: (name) => env[name] });
+  return { service, answersFile };
+});
+
+const setupCommand = Effect.fn("test.setupCommand")(function* (
+  respond: (input: { readonly action?: unknown }) => {
+    readonly code?: number;
+    readonly out: unknown;
+  },
+) {
+  const inputs: Array<{ readonly action?: unknown; readonly payload?: unknown }> = [];
+  const runner = ProcessRunner.ProcessRunner.of({
+    run: (input) =>
+      Effect.sync(() => {
+        const request = decodeJson(input.stdin) as { readonly action?: unknown };
+        inputs.push(request);
+        const { code = 0, out } = respond(request);
+        return {
+          stdout: encodeJson(out),
+          stderr: "",
+          code: code as ProcessRunner.ProcessRunOutput["code"],
+          timedOut: false,
+          stdoutTruncated: false,
+          stderrTruncated: false,
+          stdoutInvalidUtf8: false,
+          stderrInvalidUtf8: false,
+        };
+      }),
+  });
+  yield* TestClock.setTime(NOW_MS);
+  const service = yield* DecisionInbox.make({
+    readEnv: (name) => (name === "T3CODE_DECISION_INBOX_COMMAND" ? "inbox-tool" : undefined),
+  }).pipe(Effect.provideService(ProcessRunner.ProcessRunner, runner));
+  return { service, inputs };
+});
+
+describe("DecisionInbox", () => {
+  it.effect("is empty when unconfigured, but never hides a configured file it cannot read", () =>
+    Effect.gen(function* () {
+      const unset = yield* DecisionInbox.make({ readEnv: () => undefined });
+      expect(yield* unset.list()).toEqual({
+        items: [],
+        counts: { now: 0, today: 0, later: 0, total: 0 },
+        observedAt: null,
+        source: null,
+      });
+      const refused = yield* Effect.flip(
+        unset.answer({ itemId: "a", project: "demo", values: {} }),
+      );
+      expect(refused._tag).toBe("DecisionInboxNotConfiguredError");
+
+      const missing = yield* DecisionInbox.make({
+        readEnv: (name) =>
+          name === "T3CODE_DECISION_INBOX_FILE" ? "/nonexistent/inbox.json" : undefined,
+      });
+      expect(yield* Effect.flip(missing.list())).toMatchObject({ reason: "read_failed" });
+
+      const { service } = yield* setupFile({ unexpected: true });
+      expect(yield* Effect.flip(service.list())).toMatchObject({ reason: "invalid_output" });
+    }).pipe(Effect.provide(TestLayer)),
+  );
+
+  it.effect("reads desk reports into items", () =>
+    Effect.gen(function* () {
+      const { service } = yield* setupFile({
+        snapshot: "2026-06-01T11:00:00.000Z",
+        groups: [{ key: "ops", name: "operations", desc: "Running costs" }],
+        items: [
+          {
+            id: "r1",
+            extra_ids: ["r2"],
+            group: "ops",
+            kind: "approval",
+            age: "2d",
+            title: "Renew the domain?",
+            why: "It lapses soon.",
+            timeline: "Renewed yearly.",
+            shows: ["Traffic is steady"],
+            not_shows: ["Who owns it"],
+            choices: [
+              {
+                key: "renew",
+                label: "Renew",
+                suggest: "yes",
+                // oxlint-disable-next-line unicorn/no-thenable -- desk reports name an option's outcome `then`
+                options: [{ v: "yes", label: "Renew", then: "Charged once." }],
+              },
+            ],
+            rows: { key: "names", label: "Names", items: [["one", "one.test", true]] },
+            refs: [["Registrar thread", null]],
+          },
+        ],
+      });
+      const inbox = yield* service.list();
+      expect(inbox).toEqual({
+        observedAt: "2026-06-01T11:00:00.000Z",
+        source: "file",
+        counts: { now: 0, today: 1, later: 0, total: 1 },
+        items: [
+          {
+            itemId: "r1",
+            project: "ops",
+            kind: "approval",
+            title: "Renew the domain?",
+            why: "It lapses soon.",
+            body: "Renewed yearly.\n\nShows:\n- Traffic is steady\n\nDoes not show:\n- Who owns it",
+            choices: [
+              {
+                key: "renew",
+                label: "Renew",
+                suggest: "yes",
+                options: [{ id: "yes", label: "Renew", outcome: "Charged once." }],
+              },
+            ],
+            rows: {
+              key: "names",
+              label: "Names",
+              items: [{ v: "one", label: "one.test", on: true }],
+            },
+            refs: ["Registrar thread", "r2"],
+            createdAt: "2026-05-30T11:00:00.000Z",
+            urgency: "today",
+            badgeLabel: "operations",
+            status: "open",
+          },
+        ],
+      });
+    }).pipe(Effect.provide(TestLayer)),
+  );
+
+  it.effect("leaves out an item whose guard is malformed instead of showing it unguarded", () =>
+    Effect.gen(function* () {
+      const { service } = yield* setupFile([
+        openItem,
+        { ...openItem, itemId: "b", guard: { class: "cash", specifics: "Pay $40" } },
+        { ...openItem, itemId: "c", guard: { class: "money" } },
+      ]);
+      expect((yield* service.list()).items.map((item) => item.itemId)).toEqual(["a"]);
+    }).pipe(Effect.provide(TestLayer)),
+  );
+
+  it.effect("records an answer once, even when two arrive together", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { service, answersFile } = yield* setupFile({ items: [openItem] });
+      // A crash mid-append leaves a cut line with no newline.
+      yield* fs.writeFileString(answersFile, '{"action":"ans');
+
+      const answer = { itemId: "a", project: "demo", values: { plan: "ship" } };
+      const results = yield* Effect.all(
+        [Effect.result(service.answer(answer)), Effect.result(service.answer(answer))],
+        { concurrency: "unbounded" },
+      );
+      expect(results.map((result) => result._tag).sort()).toEqual(["Failure", "Success"]);
+      expect(yield* Effect.flip(service.answer(answer))).toMatchObject({
+        _tag: "DecisionInboxItemClosedError",
+        status: "answered",
+      });
+
+      const lines = (yield* fs.readFileString(answersFile)).trimEnd().split("\n");
+      expect(lines).toHaveLength(2);
+      expect(decodeJson(lines[1])).toMatchObject({
+        action: "answer",
+        recordedAt: "2026-06-01T12:00:00.000Z",
+        payload: {
+          ...answer,
+          text: "### Q1. Ship the release?\nAnswer: Ship it (your recommendation)",
+        },
+      });
+
+      const inbox = yield* service.list();
+      expect(inbox.items[0]?.status).toBe("answered");
+      expect(inbox.counts.total).toBe(0);
+    }).pipe(Effect.provide(TestLayer)),
+  );
+
+  it.effect("refuses answers the item does not offer and writes nothing", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { service, answersFile } = yield* setupFile({ items: [openItem] });
+      const base = { itemId: "a", project: "demo" };
+      const problems = yield* Effect.all([
+        Effect.flip(service.answer({ ...base, values: {} })),
+        Effect.flip(service.answer({ ...base, values: { plan: "sell" } })),
+        Effect.flip(service.answer({ ...base, values: { plan: "ship" }, rows: { x: [] } })),
+      ]);
+      expect(problems).toMatchObject([
+        { problem: "empty" },
+        { problem: "choice" },
+        { problem: "row" },
+      ]);
+      expect(
+        yield* Effect.flip(service.answer({ ...base, project: "other", values: { plan: "ship" } })),
+      ).toMatchObject({ _tag: "DecisionInboxItemNotFoundError" });
+      expect(yield* fs.exists(answersFile)).toBe(false);
+    }).pipe(Effect.provide(TestLayer)),
+  );
+
+  it.effect("accepts a guarded answer only with the hash of the exact specifics", () =>
+    Effect.gen(function* () {
+      const { service } = yield* setupFile({
+        items: [
+          guardedItem,
+          { ...guardedItem, itemId: "bad", guard: { class: "money", specifics: "\ud800" } },
+        ],
+      });
+      const answer = { itemId: "g", project: "demo", values: { plan: "ship" } };
+      // SHA-256 of "Pay Café Ltd $40 " with a composed é, computed outside this codebase.
+      const hash = "929e1d6dccc4680a3aebfd85102a2c3e8f97d0d9c4368b4ea3762c2f7235397e";
+      expect(hashDecisionSpecifics(guardedItem.guard.specifics)).toBe(hash);
+
+      expect(yield* Effect.flip(service.answer(answer))).toMatchObject({ problem: "missing" });
+      const trimmedHash = hashDecisionSpecifics(guardedItem.guard.specifics.trim())!;
+      expect(
+        yield* Effect.flip(service.answer({ ...answer, specificsHash: trimmedHash })),
+      ).toMatchObject({ problem: "mismatch" });
+      expect(
+        yield* Effect.flip(service.answer({ ...answer, itemId: "bad", specificsHash: hash })),
+      ).toMatchObject({ problem: "unhashable" });
+      expect((yield* service.list()).counts.total).toBe(2);
+
+      expect(yield* service.answer({ ...answer, specificsHash: hash })).toMatchObject({
+        ok: true,
+        itemId: "g",
+        specificsHash: hash,
+      });
+    }).pipe(Effect.provide(TestLayer)),
+  );
+
+  it.effect(
+    "returns a deferred item when its time comes, and lets it be answered before then",
+    () =>
+      Effect.gen(function* () {
+        const { service } = yield* setupFile({ items: [openItem] });
+        const target = { itemId: "a", project: "demo" };
+        expect(
+          yield* Effect.flip(service.defer({ ...target, until: "2026-06-01T11:00:00.000Z" })),
+        ).toMatchObject({ _tag: "DecisionInboxDeferInvalidError" });
+
+        yield* service.defer({ ...target, until: "2026-06-01T13:00:00.000Z" });
+        const deferred = yield* service.list();
+        expect(deferred.items[0]?.status).toBe("deferred");
+        expect(deferred.counts).toEqual({ now: 0, today: 0, later: 1, total: 1 });
+
+        yield* TestClock.adjust("1 hour");
+        expect((yield* service.list()).counts).toEqual({ now: 1, today: 0, later: 0, total: 1 });
+
+        yield* service.defer(target);
+        yield* service.answer({ ...target, values: { plan: "hold" } });
+        expect((yield* service.list()).items[0]?.status).toBe("answered");
+      }).pipe(Effect.provide(TestLayer)),
+  );
+
+  it.effect(
+    "checks the guard before a command sees the answer, and trusts only an ok receipt",
+    () =>
+      Effect.gen(function* () {
+        let ok = false;
+        const { service, inputs } = yield* setupCommand(({ action }) =>
+          action === "list"
+            ? { out: { items: [guardedItem], source: "desk" } }
+            : { out: { ok, receiptId: "r-1" } },
+        );
+        expect(yield* service.list()).toMatchObject({
+          source: "desk",
+          observedAt: "2026-06-01T12:00:00.000Z",
+        });
+
+        const answer = { itemId: "g", project: "demo", values: { plan: "ship" }, note: "Go" };
+        expect(yield* Effect.flip(service.answer(answer))).toMatchObject({ problem: "missing" });
+        expect(inputs.map((input) => input.action)).toEqual(["list", "list"]);
+
+        const signed = {
+          ...answer,
+          specificsHash: hashDecisionSpecifics(guardedItem.guard.specifics)!,
+        };
+        expect(yield* Effect.flip(service.answer(signed))).toMatchObject({
+          reason: "command_refused",
+        });
+        ok = true;
+        expect(yield* service.answer(signed)).toEqual({
+          ok: true,
+          itemId: "g",
+          recordedAt: "2026-06-01T12:00:00.000Z",
+          receiptId: "r-1",
+          specificsHash: signed.specificsHash,
+        });
+        expect(inputs.at(-1)).toMatchObject({ action: "answer", payload: signed });
+      }).pipe(Effect.provide(TestLayer)),
+  );
+
+  it.effect("reports a failing command instead of an empty inbox", () =>
+    Effect.gen(function* () {
+      const { service } = yield* setupCommand(() => ({ code: 3, out: { items: [] } }));
+      expect(yield* Effect.flip(service.list())).toMatchObject({
+        reason: "command_failed",
+        exitCode: 3,
+      });
+    }).pipe(Effect.provide(TestLayer)),
+  );
+
+  it.effect("lets read-only clients list but not answer, and names a guard refusal", () =>
+    Effect.gen(function* () {
+      const { service, answersFile } = yield* setupFile({ items: [guardedItem] });
+      const reader = yield* acquireRoutes(service, [AuthOrchestrationReadScope]);
+      const operator = yield* acquireRoutes(service, [AuthOrchestrationOperateScope]);
+      const answer = { itemId: "g", project: "demo", values: { plan: "ship" } };
+      const signed = {
+        ...answer,
+        specificsHash: hashDecisionSpecifics(guardedItem.guard.specifics),
+      };
+
+      const listed = yield* Effect.promise(() =>
+        reader.handler(new Request("http://127.0.0.1/api/decision-inbox")),
+      );
+      expect(listed.status).toBe(200);
+      expect(yield* Effect.promise(() => listed.json())).toMatchObject({ counts: { total: 1 } });
+
+      const forbidden = yield* Effect.promise(() => reader.handler(postAnswer(signed)));
+      expect(forbidden.status).toBe(403);
+      const unsigned = yield* Effect.promise(() => operator.handler(postAnswer(answer)));
+      expect(unsigned.status).toBe(400);
+      expect(yield* Effect.promise(() => unsigned.json())).toMatchObject({
+        reason: "decision_specifics_hash_required",
+      });
+      const fs = yield* FileSystem.FileSystem;
+      expect(yield* fs.exists(answersFile)).toBe(false);
+
+      const accepted = yield* Effect.promise(() => operator.handler(postAnswer(signed)));
+      expect(accepted.status).toBe(200);
+    }).pipe(Effect.provide(TestLayer)),
+  );
+});

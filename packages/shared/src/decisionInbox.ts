@@ -1,0 +1,58 @@
+import type {
+  DecisionInboxAnswerRequest,
+  DecisionInboxItem,
+  DecisionInboxUrgency,
+} from "@t3tools/contracts";
+import { sha256 } from "@noble/hashes/sha2";
+import { bytesToHex } from "@noble/hashes/utils";
+
+const LONE_SURROGATE = /[\uD800-\uDFFF]/u;
+
+/** Null when `specifics` holds a lone surrogate, which has no UTF-8 encoding to hash. */
+export function decisionSpecificsBytes(specifics: string): Uint8Array<ArrayBuffer> | null {
+  if (LONE_SURROGATE.test(specifics)) return null;
+  return new TextEncoder().encode(specifics.normalize("NFC"));
+}
+
+export function hashDecisionSpecifics(specifics: string): string | null {
+  const bytes = decisionSpecificsBytes(specifics);
+  return bytes === null ? null : bytesToHex(sha256(bytes));
+}
+
+/** Where a waiting item belongs, or null once it is closed. Counts and lists must agree on this. */
+export function decisionInboxBucket(
+  item: Pick<DecisionInboxItem, "status" | "urgency">,
+): DecisionInboxUrgency | null {
+  if (item.status === "open") return item.urgency;
+  return item.status === "deferred" ? "later" : null;
+}
+
+export type DecisionAnswerSelection = Pick<DecisionInboxAnswerRequest, "values" | "rows" | "note">;
+
+export function formatDecisionAnswerText(
+  item: DecisionInboxItem,
+  selection: DecisionAnswerSelection,
+): string {
+  const lines: string[] = [];
+  for (const choice of item.choices) {
+    const option = choice.options.find(
+      (candidate) => candidate.id === selection.values[choice.key],
+    );
+    if (option === undefined) continue;
+    const axis = item.choices.length > 1 ? `${choice.label}: ` : "";
+    const recommended = option.id === choice.suggest ? " (your recommendation)" : "";
+    lines.push(`Answer: ${axis}${option.label}${recommended}`);
+  }
+  const selectedRows = item.rows && selection.rows?.[item.rows.key];
+  if (item.rows && selectedRows) {
+    const labels = item.rows.items
+      .filter((row) => selectedRows.includes(row.v))
+      .map((row) => row.label);
+    lines.push(`Answer: ${item.rows.label}: ${labels.length > 0 ? labels.join(", ") : "none"}`);
+  }
+  const note = selection.note?.trim();
+  if (note)
+    lines.push(`${lines.length === 0 && item.choices.length > 0 ? "Other" : "Note"}: ${note}`);
+  if (lines.length === 0) lines.push("Skipped");
+  return [`### Q1. ${item.title.replace(/\s+/gu, " ").trim()}`, ...lines].join("\n");
+}
