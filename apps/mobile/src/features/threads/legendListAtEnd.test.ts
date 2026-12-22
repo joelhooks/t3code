@@ -6,9 +6,15 @@ import * as NodeVM from "node:vm";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  shouldReanchorThreadFeedToEndOnTabActivate,
   THREAD_FEED_MAINTAIN_SCROLL_AT_END,
   THREAD_FEED_MAINTAIN_SCROLL_AT_END_THRESHOLD,
 } from "./threadFeedEndFollow";
+import {
+  requestThreadScrollToEnd,
+  subscribeThreadMessageJump,
+  threadScrollToEndSeq,
+} from "./threadMessageJump";
 
 const require = NodeModule.createRequire(import.meta.url);
 
@@ -92,5 +98,70 @@ describe("patched LegendList end detection in the thread feed", () => {
       "a feed pulled to its start edge (scroll -116) is 77.8pt from its end",
     ).toBe(false);
     expect(isAtEnd(-114), "a feed just below its start edge is 75.8pt from its end").toBe(false);
+  });
+
+  it("re-anchors a retained tab feed to the end on activation only when it was at the end", () => {
+    expect(
+      shouldReanchorThreadFeedToEndOnTabActivate({
+        wasTabActive: false,
+        tabActive: true,
+        wasAtEndWhenActive: true,
+        hasExplicitJump: false,
+        listLoaded: true,
+      }),
+    ).toBe(true);
+    expect(
+      shouldReanchorThreadFeedToEndOnTabActivate({
+        wasTabActive: false,
+        tabActive: true,
+        wasAtEndWhenActive: false,
+        hasExplicitJump: false,
+        listLoaded: true,
+      }),
+    ).toBe(false);
+    expect(
+      shouldReanchorThreadFeedToEndOnTabActivate({
+        wasTabActive: true,
+        tabActive: true,
+        wasAtEndWhenActive: true,
+        hasExplicitJump: false,
+        listLoaded: true,
+      }),
+    ).toBe(false);
+    expect(
+      shouldReanchorThreadFeedToEndOnTabActivate({
+        wasTabActive: false,
+        tabActive: true,
+        wasAtEndWhenActive: true,
+        hasExplicitJump: true,
+        listLoaded: true,
+      }),
+    ).toBe(false);
+    expect(
+      shouldReanchorThreadFeedToEndOnTabActivate({
+        wasTabActive: false,
+        tabActive: true,
+        wasAtEndWhenActive: true,
+        hasExplicitJump: false,
+        listLoaded: false,
+      }),
+    ).toBe(false);
+  });
+
+  it("notifies listeners with a monotonic sequence when scroll-to-end is requested for a thread", () => {
+    const key = "env-1:home-thread";
+    let calls = 0;
+    const stop = subscribeThreadMessageJump(() => {
+      calls += 1;
+    });
+    const before = threadScrollToEndSeq(key);
+    requestThreadScrollToEnd(key);
+    const afterFirst = threadScrollToEndSeq(key);
+    requestThreadScrollToEnd(key);
+    const afterSecond = threadScrollToEndSeq(key);
+    stop();
+    expect(calls).toBe(2);
+    expect(afterFirst).toBeGreaterThan(before);
+    expect(afterSecond).toBeGreaterThan(afterFirst);
   });
 });

@@ -9,6 +9,7 @@ import {
 import { View } from "react-native";
 
 import { ScreenContent } from "../../components/ui/ScreenContent";
+import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
 import { ThreadDetailScreen, type ThreadDetailScreenProps } from "./ThreadDetailScreen";
 
 type ThreadScreenContent =
@@ -130,6 +131,7 @@ const ThreadScreenContext = createContext<ReturnType<typeof createThreadScreenSt
 
 function ThreadScreenOutlet() {
   const store = useContext(ThreadScreenContext)!;
+  const headerOnly = useContext(NativeWorkspaceTabActivityContext)?.headerOnly === true;
   const content = useSyncExternalStore(store.subscribe, store.getSnapshot);
   if (content === null) return null;
   const screenProps = "props" in content ? content.props : null;
@@ -137,10 +139,12 @@ function ThreadScreenOutlet() {
   return (
     <>
       {content.header}
-      <ScreenContent surface="canvas">
-        {content.topAccessory}
-        {screenProps === null ? fallback : <ThreadDetailScreen {...screenProps} />}
-      </ScreenContent>
+      {headerOnly ? null : (
+        <ScreenContent surface="canvas">
+          {content.topAccessory}
+          {screenProps === null ? fallback : <ThreadDetailScreen {...screenProps} />}
+        </ScreenContent>
+      )}
     </>
   );
 }

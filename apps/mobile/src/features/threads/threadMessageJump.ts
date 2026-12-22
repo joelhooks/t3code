@@ -17,6 +17,8 @@ let pendingPreview: {
   readonly at: number;
 } | null = null;
 const listeners = new Set<() => void>();
+let scrollToEndCounter = 0;
+const scrollToEndSeqByThread = new Map<string, number>();
 
 function notify() {
   for (const listener of listeners) listener();
@@ -66,6 +68,16 @@ export function finishThreadPreviewJump(threadKey: string, requestKey?: string):
   if (requestKey !== undefined && pendingPreview.requestKey !== requestKey) return;
   pendingPreview = null;
   notify();
+}
+
+export function requestThreadScrollToEnd(threadKey: string): void {
+  scrollToEndCounter += 1;
+  scrollToEndSeqByThread.set(threadKey, scrollToEndCounter);
+  notify();
+}
+
+export function threadScrollToEndSeq(threadKey: string): number {
+  return scrollToEndSeqByThread.get(threadKey) ?? 0;
 }
 
 export function subscribeThreadMessageJump(listener: () => void): () => void {

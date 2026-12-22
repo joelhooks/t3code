@@ -22,6 +22,7 @@ import {
   requestDecisionInboxPopToRoot,
 } from "../decision-inbox/decisionInboxStore";
 import { dismissKeyboard } from "../../lib/dismissKeyboard";
+import { scopedThreadKey } from "../../lib/scopedEntities";
 import { EnvironmentId, ThreadId, type SidebarProjectGroupingMode } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import {
@@ -88,6 +89,7 @@ import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSi
 import { MOBILE_RAIL_PRIMARY_CAPACITY } from "./workspace/navigation-tab-order";
 import { useEnabledNavigationTabs } from "./workspace/navigation-tabs";
 import { useConfiguredHomeThread } from "../threads/homeThread";
+import { requestThreadScrollToEnd } from "../threads/threadMessageJump";
 import { floatingTabsMetrics } from "./workspace/floating-workspace-tabs";
 import {
   AndroidWorkspaceNavigation,
@@ -643,6 +645,14 @@ function AdaptiveWorkspaceLayoutContent(
             threadId: String(configuredHome.homeParent.id),
           }
         : undefined;
+    if (resolvedTab === "home" && options?.repeated === true && homeThread !== undefined) {
+      requestThreadScrollToEnd(
+        scopedThreadKey(
+          EnvironmentId.make(homeThread.environmentId),
+          ThreadId.make(homeThread.threadId),
+        ),
+      );
+    }
     const next = workspaceTabNavigationState(
       { ...state, routes: workspace },
       resolvedTab,

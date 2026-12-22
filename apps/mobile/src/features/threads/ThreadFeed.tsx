@@ -14,7 +14,11 @@ import { readAloudController } from "../read-aloud/playback";
 import { alertReadAloudError, ReadAloudButton } from "../read-aloud/ReadAloudButton";
 import { ReadAloudMarkdownText } from "../read-aloud/ReadAloudMarkdownText";
 import { useReadAloudSettings } from "../read-aloud/useReadAloudSettings";
-import { requestThreadMessageJump } from "./threadMessageJump";
+import {
+  requestThreadMessageJump,
+  subscribeThreadMessageJump,
+  threadScrollToEndSeq,
+} from "./threadMessageJump";
 import type { ComposerReplyTarget } from "../../state/use-composer-drafts";
 import {
   markReadAloudUserScroll,
@@ -163,6 +167,7 @@ import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { textDirection } from "@t3tools/shared/textDirection";
 import { useFocusEffect, useIsFocused, useNavigation } from "@react-navigation/native";
 import { useNativeWorkspaceColumnsSupported } from "../../native/NativeWorkspaceColumns";
+import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
 import { useDeviceType } from "../../native/native-layout-metrics";
 import { useStableCallback } from "../../lib/useStableCallback";
 import { isDuoDevice } from "../../lib/device-type";
@@ -456,6 +461,7 @@ import { openSettings } from "../settings/settings-navigation";
 import { loopbackUrlForDevice } from "../browser/browserTabs";
 import { useOpenLocalPreview } from "../browser/useOpenLocalPreview";
 import {
+  shouldReanchorThreadFeedToEndOnTabActivate,
   THREAD_FEED_MAINTAIN_SCROLL_AT_END,
   THREAD_FEED_MAINTAIN_SCROLL_AT_END_THRESHOLD,
 } from "./threadFeedEndFollow";
@@ -4132,6 +4138,11 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const workRowCopyRef = useRef<WorkRowCopyCoordinator | null>(null);
   const headerMaterialVisibleRef = useRef(false);
   const isAtEndRef = useRef<boolean | null>(null);
+  const tabActive = useContext(NativeWorkspaceTabActivityContext)?.active ?? true;
+  const tabActiveRef = useRef(tabActive);
+  const previousTabActiveRef = useRef(tabActive);
+  const wasAtEndWhenActiveRef = useRef(true);
+  const tabReanchorFrameRef = useRef<number | null>(null);
   const threadRef = useMemo(
     () => scopeThreadRef(props.environmentId, props.threadId),
     [props.environmentId, props.threadId],
@@ -5057,6 +5068,9 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     // Offset 0 before the first positioning, and the gaps while rows measure in, are not the
     // user leaving the end; only a scroll away stops end following.
     const nextIsAtEnd = settling || state.isAtEnd || state.isFollowingEnd;
+    if (tabActiveRef.current) {
+      wasAtEndWhenActiveRef.current = nextIsAtEnd;
+    }
     if (isAtEndRef.current !== nextIsAtEnd) {
       isAtEndRef.current = nextIsAtEnd;
       onIsAtEndChange?.(nextIsAtEnd);
@@ -5322,6 +5336,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   );
   const contentTopInsetOffset = usesNativeAutomaticInsets ? anchorTopInset : 0;
   const historyAutoLoadSuppressed =
+    !tabActive ||
     settling ||
     loadedListKey !== feedThreadKey ||
     jumpToMessageId !== null ||
@@ -5476,6 +5491,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       if (autoLoadThreadKeyRef.current !== snapshot.threadKey) {
         autoLoadThreadKeyRef.current = snapshot.threadKey;
         isAtEndRef.current = null;
+        wasAtEndWhenActiveRef.current = true;
         isDraggingRef.current = false;
         reflowScrollPendingRef.current = false;
         if (autoLoadSettleFrameRef.current !== null) {
@@ -5539,6 +5555,75 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     });
   }, [props.latestRun, presentedFeed]);
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- re-anchors a retained tab feed to the end when returning to it so offscreen layout or message growth cannot drift into older history
+  useLayoutEffect(() => {
+    const wasTabActive = previousTabActiveRef.current;
+    previousTabActiveRef.current = tabActive;
+    tabActiveRef.current = tabActive;
+    if (!tabActive) {
+      if (tabReanchorFrameRef.current !== null) {
+        cancelAnimationFrame(tabReanchorFrameRef.current);
+        tabReanchorFrameRef.current = null;
+      }
+      return;
+    }
+    if (
+      !shouldReanchorThreadFeedToEndOnTabActivate({
+        wasTabActive,
+        tabActive,
+        wasAtEndWhenActive: wasAtEndWhenActiveRef.current,
+        hasExplicitJump: props.jumpToMessageId !== null && props.jumpToMessageId !== undefined,
+        listLoaded: loadedListKey === feedThreadKey,
+      })
+    ) {
+      return;
+    }
+    reflowAnchorRef.current = null;
+    const list = listRef.current;
+    if (!list) return;
+    void list.scrollToEnd({ animated: false });
+    if (tabReanchorFrameRef.current !== null) {
+      cancelAnimationFrame(tabReanchorFrameRef.current);
+    }
+    tabReanchorFrameRef.current = requestAnimationFrame(() => {
+      tabReanchorFrameRef.current = null;
+      if (!tabActiveRef.current || isDraggingRef.current || !wasAtEndWhenActiveRef.current) return;
+      const currentList = listRef.current;
+      const state = currentList?.getState();
+      if (!currentList || !state) return;
+      if (!state.isAtEnd || state.distanceFromEnd > 2) {
+        void currentList.scrollToEnd({ animated: false });
+      }
+    });
+  }, [tabActive, props.jumpToMessageId, loadedListKey, feedThreadKey, listRef]);
+
+  const requestedScrollToEndSeq = useSyncExternalStore(
+    subscribeThreadMessageJump,
+    () => threadScrollToEndSeq(feedThreadKey),
+    () => threadScrollToEndSeq(feedThreadKey),
+  );
+  const handledScrollToEndRef = useRef({ key: feedThreadKey, seq: requestedScrollToEndSeq });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls the active thread to the latest messages when its workspace tab icon is tapped again
+  useEffect(() => {
+    if (handledScrollToEndRef.current.key !== feedThreadKey) {
+      handledScrollToEndRef.current = { key: feedThreadKey, seq: requestedScrollToEndSeq };
+      return;
+    }
+    if (requestedScrollToEndSeq === handledScrollToEndRef.current.seq) return;
+    handledScrollToEndRef.current = { key: feedThreadKey, seq: requestedScrollToEndSeq };
+    if (!tabActive || props.jumpToMessageId) return;
+    wasAtEndWhenActiveRef.current = true;
+    reflowAnchorRef.current = null;
+    void listRef.current?.scrollToEnd({ animated: !reduceMotion });
+  }, [
+    feedThreadKey,
+    requestedScrollToEndSeq,
+    tabActive,
+    props.jumpToMessageId,
+    reduceMotion,
+    listRef,
+  ]);
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears copy feedback, pending copy fetches, disclosure animation timers, and disclosure and reflow frames on unmount
   useEffect(
     () => () => {
@@ -5552,6 +5637,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
         cancelAnimationFrame(disclosureSettleSecondFrameRef.current);
       }
       if (reflowFrameRef.current !== null) cancelAnimationFrame(reflowFrameRef.current);
+      if (tabReanchorFrameRef.current !== null) cancelAnimationFrame(tabReanchorFrameRef.current);
     },
     [],
   );
@@ -6120,6 +6206,10 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             onScroll={handleScroll}
             onScrollBeginDrag={(event) => {
               isDraggingRef.current = true;
+              if (tabReanchorFrameRef.current !== null) {
+                cancelAnimationFrame(tabReanchorFrameRef.current);
+                tabReanchorFrameRef.current = null;
+              }
               traceScroll("drag", { native: event.nativeEvent });
               keyboardDismissDragOriginRef.current =
                 Platform.OS === "ios" && KeyboardController.isVisible()
