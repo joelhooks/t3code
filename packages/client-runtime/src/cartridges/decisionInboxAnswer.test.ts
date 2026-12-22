@@ -112,6 +112,7 @@ describe("decision answers", () => {
   it("sends the picks, rows, note and hash the user confirmed", () => {
     const item: DecisionInboxItem = {
       ...guarded,
+      cardRevision: 7,
       rows: {
         key: "accounts",
         label: "Accounts",
@@ -143,6 +144,7 @@ describe("decision answers", () => {
       specificsHash: "abc123",
       choicesHash: "choices456",
       contentDigest: "digest789",
+      cardRevision: 7,
       submissionKey: "sub-1",
     });
   });
@@ -162,7 +164,11 @@ describe("decision answers", () => {
       reason: "specifics-unreadable",
     });
 
-    expect(await prepareDecisionAnswerRequest(guarded, held, { submissionKey: "sub-1" })).toEqual({
+    expect(
+      await prepareDecisionAnswerRequest({ ...guarded, cardRevision: 3 }, held, {
+        submissionKey: "sub-1",
+      }),
+    ).toEqual({
       ok: true,
       request: {
         itemId: "item-1",
@@ -172,6 +178,7 @@ describe("decision answers", () => {
         specificsHash: hashDecisionSpecifics("  Amount: $240\n"),
         choicesHash: hashDecisionChoices(guarded.choices),
         contentDigest: hashDecisionContent(guarded),
+        cardRevision: 3,
         submissionKey: "sub-1",
       },
     });
@@ -209,6 +216,8 @@ describe("decision inbox state", () => {
     [{ reason: "decision_specifics_unhashable" }, "specifics-unreadable"],
     [{ reason: "decision_closed" }, "closed"],
     [{ reason: "decision_not_found" }, "closed"],
+    [{ reason: "decision_undo_too_late" }, "closed"],
+    [{ reason: "decision_undo_unsupported" }, "unsupported"],
     [{ reason: "decision_inbox_unavailable" }, "unavailable"],
     [{ reason: "decision_inbox_not_configured" }, "unavailable"],
     [{ _tag: "RemoteEnvironmentAuthInvalidJsonError" }, "unsupported"],

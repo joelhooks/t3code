@@ -22,7 +22,7 @@ export const DECISION_SIDE_CHAT_OPENING_TEXT = "Walk me through this decision.";
 const DECISION_SIDE_CHAT_OPENING_INSTRUCTION =
   "Reply in 3–4 short lines: brief plain-English summary of what this is, what is actually waiting on me, and invite my question or decision.";
 const DECISION_SIDE_CHAT_NOTE_INSTRUCTION =
-  "Work on the user's note and feedback for this decision. Investigate or draft what they asked for, then reply concisely with what you found or recommend so they can decide.";
+  "Work on the user's note and feedback for this decision. Investigate or draft what they asked for, then reply concisely with what you found or recommend so they can decide. If decision annotation or wake tools are available, record your summary and wake the card once finished.";
 const MAX_PERSISTED_DECISION_SIDE_CHATS = 200;
 
 /**

@@ -158,6 +158,7 @@ export function buildDecisionAnswerRequest(
     ...(specificsHash === null ? {} : { specificsHash }),
     ...(choicesHash == null ? {} : { choicesHash }),
     ...(contentDigest == null ? {} : { contentDigest }),
+    ...(item.cardRevision === undefined ? {} : { cardRevision: item.cardRevision }),
     ...(submissionKey == null ? {} : { submissionKey }),
   };
 }
@@ -227,7 +228,10 @@ export function classifyDecisionInboxFailure(error: unknown): DecisionInboxFailu
       return "specifics-unreadable";
     case "decision_closed":
     case "decision_not_found":
+    case "decision_undo_too_late":
       return "closed";
+    case "decision_undo_unsupported":
+      return "unsupported";
     case "decision_answer_invalid":
       return "rejected";
     case "decision_inbox_unavailable":

@@ -456,6 +456,15 @@ const T3_MCP_TOOL_DEFINITIONS = {
     "environment-update",
   ),
   awakes_watch: tool(["Use", "Using", "Used", "thread watches"], "schedule-update"),
+  decision_GetDecision_ask: tool(["Read", "Reading", "Read", "a decision card"], "question-read"),
+  decision_AnnotateDecision_send: tool(
+    ["Annotate", "Annotating", "Annotated", "a decision card"],
+    "question-respond",
+  ),
+  decision_WakeDecision_send: tool(
+    ["Wake", "Waking", "Woke", "a decision card"],
+    "question-respond",
+  ),
   t3_theme_read: tool(["Read", "Reading", "Read", "themes"], "theme-read"),
   t3_theme_set: tool(["Set", "Setting", "Set", "the theme"], "theme-set"),
   t3_ui_preferences: tool(["Update", "Updating", "Updated", "UI preferences"], "theme-set"),

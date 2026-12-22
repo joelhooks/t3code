@@ -347,6 +347,67 @@ describe("Decision inbox", () => {
     }),
   );
 
+  it.effect("sends undo and sleep commands to their decision-inbox HTTP endpoints", () =>
+    Effect.gen(function* () {
+      const requests: string[] = [];
+      const runtime = yield* makeRuntime((method, path) => {
+        requests.push(`${method} ${path}`);
+        if (path.endsWith("/undo")) {
+          return Effect.succeed(
+            Response.json({
+              ok: true,
+              itemId: "a",
+              status: "open",
+              recordedAt: "2026-06-01T12:01:00.000Z",
+            }),
+          );
+        }
+        return Effect.succeed(
+          Response.json({
+            ok: true,
+            itemId: "a",
+            status: "deferred",
+            recordedAt: "2026-06-01T12:02:00.000Z",
+            snoozedUntil: "2026-06-02T12:02:00.000Z",
+          }),
+        );
+      });
+      const commands = createDecisionInboxEnvironmentCommands(runtime);
+      const registry = AtomRegistry.make();
+      yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
+
+      expect(
+        yield* commands.undo.run(registry, {
+          environmentId: TARGET.environmentId,
+          input: { itemId: "a", project: "demo", submissionKey: "sub-1" },
+        }),
+      ).toEqual({
+        ok: true,
+        itemId: "a",
+        status: "open",
+        recordedAt: "2026-06-01T12:01:00.000Z",
+      });
+      expect(
+        yield* commands.sleep.run(registry, {
+          environmentId: TARGET.environmentId,
+          input: {
+            itemId: "a",
+            project: "demo",
+            sideChatRef: { environmentId: "env-1", threadId: "thread-1" },
+            wakeBy: "2026-06-02T12:02:00.000Z",
+          },
+        }),
+      ).toEqual({
+        ok: true,
+        itemId: "a",
+        status: "deferred",
+        recordedAt: "2026-06-01T12:02:00.000Z",
+        snoozedUntil: "2026-06-02T12:02:00.000Z",
+      });
+      expect(requests).toEqual(["POST /api/decision-inbox/undo", "POST /api/decision-inbox/sleep"]);
+    }),
+  );
+
   it("prefers the live WS stream and falls back to HTTP polling when older servers reject decisionInbox.subscribe", () => {
     const cachedResponse: DecisionInboxListResponse = {
       items: [makeItem({ itemId: "cached" })],

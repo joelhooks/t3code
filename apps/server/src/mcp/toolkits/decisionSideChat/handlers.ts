@@ -1,0 +1,74 @@
+import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+
+import * as DecisionInbox from "../../../decisionInbox.ts";
+import type { DecisionInboxSideChatError } from "../../../decisionInbox.ts";
+import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import * as McpToolAccess from "../../McpToolAccess.ts";
+import { DecisionSideChatToolkit } from "./tools.ts";
+
+const toMcpFailure = (error: DecisionInboxSideChatError): OrchestratorMcpFailure => {
+  switch (error.code) {
+    case "unbound_thread":
+    case "decision_mismatch":
+      return new OrchestratorMcpFailure({ code: "capability_denied", message: error.message });
+    case "not_found":
+    case "closed":
+    case "invalid_request":
+      return new OrchestratorMcpFailure({ code: "invalid_request", message: error.message });
+    case "not_configured":
+    case "unavailable":
+      return new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message });
+  }
+};
+
+const callingThreadId = (operation: string) =>
+  McpInvocationContext.McpInvocationContext.pipe(
+    Effect.flatMap((scope) => McpInvocationContext.requireThreadScope(scope, operation)),
+    Effect.map(({ thread }) => thread.threadId),
+  );
+
+export const layer = McpToolAccess.toLayer(DecisionSideChatToolkit, {
+  decision_GetDecision_ask: McpToolAccess.readsAsCaller((input) =>
+    Effect.gen(function* () {
+      const threadId = yield* callingThreadId("decision_GetDecision_ask");
+      const inbox = yield* DecisionInbox.DecisionInbox;
+      const decision = yield* inbox
+        .sideChatGetDecision({
+          threadId,
+          ...(input.decisionId === undefined ? {} : { decisionId: input.decisionId }),
+        })
+        .pipe(Effect.mapError(toMcpFailure));
+      return { decision };
+    }),
+  ),
+  decision_AnnotateDecision_send: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const threadId = yield* callingThreadId("decision_AnnotateDecision_send");
+      const inbox = yield* DecisionInbox.DecisionInbox;
+      return yield* inbox
+        .sideChatAnnotateDecision({
+          threadId,
+          body: input.body,
+          ...(input.wake === undefined ? {} : { wake: input.wake }),
+          ...(input.idempotencyKey === undefined ? {} : { idempotencyKey: input.idempotencyKey }),
+          ...(input.decisionId === undefined ? {} : { decisionId: input.decisionId }),
+        })
+        .pipe(Effect.mapError(toMcpFailure));
+    }),
+  ),
+  decision_WakeDecision_send: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const threadId = yield* callingThreadId("decision_WakeDecision_send");
+      const inbox = yield* DecisionInbox.DecisionInbox;
+      return yield* inbox
+        .sideChatWakeDecision({
+          threadId,
+          ...(input.summary === undefined ? {} : { summary: input.summary }),
+          ...(input.idempotencyKey === undefined ? {} : { idempotencyKey: input.idempotencyKey }),
+          ...(input.decisionId === undefined ? {} : { decisionId: input.decisionId }),
+        })
+        .pipe(Effect.mapError(toMcpFailure));
+    }),
+  ),
+});

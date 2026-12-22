@@ -40,6 +40,7 @@ import * as PendingUploadOwners from "../assets/PendingUploadOwners.ts";
 import { parseBearerToken } from "../auth/EnvironmentAuth.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
 import * as ServerConfig from "../config.ts";
+import * as DecisionInbox from "../decisionInbox.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as DeviceService from "../device/DeviceService.ts";
 import * as HtmlRender from "../htmlRender/HtmlRender.ts";
@@ -95,6 +96,8 @@ import { UiPreferencesToolkit } from "./toolkits/uiPreferences/tools.ts";
 import * as UiPreferencesHandlers from "./toolkits/uiPreferences/handlers.ts";
 import { HomeWidgetToolkit } from "./toolkits/homeWidgets/tools.ts";
 import * as HomeWidgetHandlers from "./toolkits/homeWidgets/handlers.ts";
+import { DecisionSideChatToolkit } from "./toolkits/decisionSideChat/tools.ts";
+import * as DecisionSideChatHandlers from "./toolkits/decisionSideChat/handlers.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
 import * as ProjectHandlers from "./toolkits/project/handlers.ts";
 import { AttachmentToolkit } from "./toolkits/attachment/tools.ts";
@@ -1682,6 +1685,17 @@ const layerHomeWidgetToolkit = Layer.unwrap(
   ),
 );
 
+// Only advertise card-scoped side-chat tools when a remote decision store + signing secret is configured.
+export const layerDecisionSideChatToolkit = Layer.unwrap(
+  Effect.map(Effect.serviceOption(DecisionInbox.DecisionInbox), (inbox) =>
+    Option.isSome(inbox) && inbox.value.isRemoteSideChatConfigured()
+      ? servedToolkitRegistration(DecisionSideChatToolkit, DecisionSideChatHandlers.layer).pipe(
+          Layer.provide(Layer.succeed(DecisionInbox.DecisionInbox, inbox.value)),
+        )
+      : Layer.empty,
+  ),
+);
+
 export const layerProjectRegistration = servedToolkitRegistration(
   ProjectToolkit,
   ProjectHandlers.layer,
@@ -1770,6 +1784,7 @@ export const layerTools = Layer.mergeAll(
   layerThemeToolkit,
   layerUiPreferencesToolkit,
   layerHomeWidgetToolkit,
+  layerDecisionSideChatToolkit,
   layerPreviewControlsRegistration,
   layerWorktreeToolkitRegistration,
   layerPullRequestsToolkit,

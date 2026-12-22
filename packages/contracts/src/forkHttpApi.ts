@@ -21,6 +21,10 @@ import {
   DecisionInboxDeferRequest,
   DecisionInboxDeferResponse,
   DecisionInboxListResponse,
+  DecisionInboxSleepRequest,
+  DecisionInboxSleepResponse,
+  DecisionInboxUndoRequest,
+  DecisionInboxUndoResponse,
 } from "./decisionInbox.ts";
 import { EnvironmentScopeRequiredError } from "./environmentConnectHttp.ts";
 import type {
@@ -39,6 +43,8 @@ export const ForkEnvironmentRequestInvalidReasons = [
   "decision_specifics_hash_required",
   "decision_specifics_hash_mismatch",
   "decision_specifics_unhashable",
+  "decision_undo_too_late",
+  "decision_undo_unsupported",
 ] as const;
 
 export const ForkEnvironmentInternalErrorReasons = ["decision_inbox_unavailable"] as const;
@@ -154,6 +160,22 @@ export function makeForkEnvironmentHttpApi(shared: {
         headers: OptionalBearerHeaders,
         payload: DecisionInboxDeferRequest,
         success: DecisionInboxDeferResponse,
+        error: decisionInboxMutationErrors,
+      }).middleware(shared.auth),
+    )
+    .add(
+      HttpApiEndpoint.post("undo", "/api/decision-inbox/undo", {
+        headers: OptionalBearerHeaders,
+        payload: DecisionInboxUndoRequest,
+        success: DecisionInboxUndoResponse,
+        error: decisionInboxMutationErrors,
+      }).middleware(shared.auth),
+    )
+    .add(
+      HttpApiEndpoint.post("sleep", "/api/decision-inbox/sleep", {
+        headers: OptionalBearerHeaders,
+        payload: DecisionInboxSleepRequest,
+        success: DecisionInboxSleepResponse,
         error: decisionInboxMutationErrors,
       }).middleware(shared.auth),
     );

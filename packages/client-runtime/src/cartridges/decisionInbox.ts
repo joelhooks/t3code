@@ -4,6 +4,8 @@ import {
   type DecisionInboxChoice,
   type DecisionInboxDeferRequest,
   type DecisionInboxItem,
+  type DecisionInboxSleepRequest,
+  type DecisionInboxUndoRequest,
   type DecisionInboxUrgency,
   type EnvironmentId,
 } from "@t3tools/contracts";
@@ -315,6 +317,30 @@ export function createDecisionInboxEnvironmentCommands<R, E>(
           url: (urls) => urls.defer(),
           timeoutMs: MUTATION_REQUEST_TIMEOUT_MS,
           request: ({ client, headers }) => client.defer({ headers, payload }),
+        }),
+    }),
+    undo: createEnvironmentCommand(runtime, {
+      label: "environment-data:server:decision-inbox:undo",
+      concurrency: oncePerRequest,
+      execute: (payload: DecisionInboxUndoRequest) =>
+        executeConnectedEnvironmentHttpRequest({
+          group: "decisionInbox",
+          method: "POST",
+          url: (urls) => urls.undo(),
+          timeoutMs: MUTATION_REQUEST_TIMEOUT_MS,
+          request: ({ client, headers }) => client.undo({ headers, payload }),
+        }),
+    }),
+    sleep: createEnvironmentCommand(runtime, {
+      label: "environment-data:server:decision-inbox:sleep",
+      concurrency: oncePerRequest,
+      execute: (payload: DecisionInboxSleepRequest) =>
+        executeConnectedEnvironmentHttpRequest({
+          group: "decisionInbox",
+          method: "POST",
+          url: (urls) => urls.sleep(),
+          timeoutMs: MUTATION_REQUEST_TIMEOUT_MS,
+          request: ({ client, headers }) => client.sleep({ headers, payload }),
         }),
     }),
   };
