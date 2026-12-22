@@ -894,11 +894,13 @@ const UserMessage = memo(function UserMessage(props: {
   // Null for text that markdown would draw the same, which keeps its plain text node.
   const markdown = text.length > 0 ? userMessageMarkdown(body.text, shown) : null;
   const attachments = message.attachments ?? [];
-  // apps/mobile: media stands above the bubble, and a message of only files is file cards.
-  const standaloneMedia =
+  // apps/mobile: media stands above the bubble (including agent-sent media), and a user message
+  // of only files is file cards.
+  const standaloneMedia = presentation.attribution !== "guest";
+  const standaloneFiles =
     presentation.attribution !== "agent" && presentation.attribution !== "guest";
   const media = standaloneMedia ? attachments.filter(isMediaAttachment) : [];
-  const fileCards = standaloneMedia
+  const fileCards = standaloneFiles
     ? resolveUserMessageFileCards({
         text: presentation.text,
         attachments,
@@ -914,7 +916,7 @@ const UserMessage = memo(function UserMessage(props: {
   const recordings = props.entry.pendingRecordings ?? [];
   const hasAttachments = recordings.length > 0 || bubbleAttachments.length > 0;
   const voiceOnly =
-    standaloneMedia &&
+    standaloneFiles &&
     !props.entry.pendingFileLabel &&
     !body.text.trim() &&
     body.quotes.length === 0 &&

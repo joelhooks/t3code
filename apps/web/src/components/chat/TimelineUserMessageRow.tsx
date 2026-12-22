@@ -818,9 +818,8 @@ function UserTimelineRow({
     unchippedFiles.length === 0 &&
     unknownAttachments.length === 0 &&
     regularImages.length + userVideos.length > 0;
-  // Media sent with words sits above the bubble as its own shape, like a chat app.
+  // Media sent with words (or from an agent fold) sits above the bubble as its own shape.
   const mediaAboveText =
-    !folded &&
     userMessage.attribution !== "guest" &&
     !mediaOnly &&
     regularImages.length + userVideos.length > 0;
@@ -1242,7 +1241,7 @@ function UserTimelineRow({
       {mediaAboveText ? (
         <div className="flex max-w-[80%] justify-end">
           {/* The heading leads the media so screen readers reach it before the images. */}
-          <MessageAuthorHeading>{author}</MessageAuthorHeading>
+          <MessageAuthorHeading>{folded ? senderLabel : author}</MessageAuthorHeading>
           {mediaBlock}
         </div>
       ) : null}

@@ -1219,20 +1219,30 @@ function UserMessageMedia(props: {
     </View>
   ) : (
     <View className="items-end gap-2">
-      {media.map((item, index) => (
-        <View
-          // oxlint-disable-next-line react/no-array-index-key -- delivery re-ids attachments; a new key would remount the media
-          key={index}
-          className="overflow-hidden rounded-[20px]"
-          style={{ width: item.image ? undefined : 320, maxWidth: "100%" }}
-        >
-          {item.content}
+      {media.map((item, index) =>
+        item.image ? (
           <View
-            pointerEvents="none"
-            className="absolute inset-0 rounded-[20px] border border-border"
-          />
-        </View>
-      ))}
+            // oxlint-disable-next-line react/no-array-index-key -- delivery re-ids attachments; a new key would remount the media
+            key={index}
+            className="overflow-hidden rounded-[20px]"
+            style={{ maxWidth: "100%" }}
+          >
+            {item.content}
+            <View
+              pointerEvents="none"
+              className="absolute inset-0 rounded-[20px] border border-border"
+            />
+          </View>
+        ) : (
+          <View
+            // oxlint-disable-next-line react/no-array-index-key -- delivery re-ids attachments; a new key would remount the media
+            key={index}
+            style={{ width: 320, maxWidth: "100%" }}
+          >
+            {item.content}
+          </View>
+        ),
+      )}
     </View>
   );
 }
@@ -3112,7 +3122,10 @@ function renderFeedEntry(
             : [],
         ),
       );
-      const standaloneMedia = foldRowId === null && presentation.attribution !== "guest";
+      // Show image/video attachments inline even on folded agent messages (e.g. sent via MCP)
+      // while keeping verbose agent text and non-media file cards behind the fold header.
+      const standaloneMedia = presentation.attribution !== "guest";
+      const standaloneFiles = foldRowId === null && presentation.attribution !== "guest";
       const mediaAttachments = standaloneMedia ? attachments.filter(isMediaAttachment) : [];
       const visibleAttachments = attachments.filter(
         (attachment) =>
@@ -3126,7 +3139,7 @@ function renderFeedEntry(
               !isMediaAttachment(attachment) && !inlineAttachmentIds.has(attachment.id),
           )
         : pendingAttachments;
-      const fileCards = standaloneMedia
+      const fileCards = standaloneFiles
         ? resolveUserMessageFileCards({
             text: presentation.text,
             attachments: attachments.length > 0 ? attachments : pendingAttachments,
@@ -3134,7 +3147,7 @@ function renderFeedEntry(
           })
         : null;
       const voiceOnly =
-        standaloneMedia &&
+        standaloneFiles &&
         !renderedText.trim() &&
         visibleAttachments.every((attachment) => voiceMessageDuration(attachment) !== null) &&
         pendingBubbleAttachments.every((attachment) => voiceMessageDuration(attachment) !== null);
