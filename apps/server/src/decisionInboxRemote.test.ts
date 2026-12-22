@@ -1038,4 +1038,63 @@ describe("DecisionInbox remote adapter", () => {
       });
     }).pipe(Effect.provide(TestLayer)),
   );
+
+  it.live("refreshes list() from ListInbox whenever no live WebSocket stream is synced", () =>
+    Effect.gen(function* () {
+      const store = yield* Effect.acquireRelease(
+        Effect.promise(() => startFakeDecisionStore([makeCard({ id: "card-poll-1" })])),
+        (handle) => Effect.promise(() => handle.close()),
+      );
+      const env: Record<string, string> = {
+        T3CODE_DECISION_INBOX_URL: store.baseUrl,
+        T3CODE_DECISION_INBOX_TOKEN: BEARER_TOKEN,
+      };
+      const service = yield* DecisionInbox.make({
+        readEnv: (name) => env[name],
+        remote: { pingIntervalMs: 30, backoffScheduleMs: [30, 60] },
+      });
+
+      expect((yield* service.list()).items.map((item) => item.itemId)).toEqual(["card-poll-1"]);
+
+      // With zero subscribers connected, list() must pick up remote changes rather than serving a stale cache.
+      store.records.set("card-poll-2", makeCard({ id: "card-poll-2", title: "Added while idle" }));
+      expect((yield* service.list()).items.map((item) => item.itemId).sort()).toEqual([
+        "card-poll-1",
+        "card-poll-2",
+      ]);
+
+      // Once a live WS subscriber syncs, list() serves the live WS-maintained cache without hitting ListInbox.
+      const synced = yield* Deferred.make<void>();
+      const fiber = yield* service.subscribe().pipe(
+        Stream.runForEach((snapshot) =>
+          snapshot.items.length === 2
+            ? Deferred.succeed(synced, undefined).pipe(Effect.asVoid)
+            : Effect.void,
+        ),
+        Effect.forkScoped,
+      );
+      yield* Deferred.await(synced);
+      yield* Effect.promise(() => store.pingReceived);
+
+      const listCallsBefore = store.calls.filter(
+        (call) => call.path === "/person/ListInbox",
+      ).length;
+      expect((yield* service.list()).items.map((item) => item.itemId).sort()).toEqual([
+        "card-poll-1",
+        "card-poll-2",
+      ]);
+      expect(store.calls.filter((call) => call.path === "/person/ListInbox").length).toBe(
+        listCallsBefore,
+      );
+
+      // After the last subscriber leaves, list() refreshes live again.
+      yield* Fiber.interrupt(fiber);
+      store.records.set("card-poll-3", makeCard({ id: "card-poll-3", title: "After disconnect" }));
+      expect((yield* service.list()).items.map((item) => item.itemId).sort()).toEqual([
+        "card-poll-1",
+        "card-poll-2",
+        "card-poll-3",
+      ]);
+    }).pipe(Effect.provide(TestLayer)),
+  );
 });

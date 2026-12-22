@@ -666,6 +666,7 @@ export function createRemoteDecisionInboxClient(
   let lastCursor: string | null = null;
   let lastObservedAt: string | null = null;
   let hasSyncedSnapshot = false;
+  let liveStreamSynced = false;
   const liveListeners = new Set<(snapshot: DecisionInboxSnapshot) => void>();
 
   const currentIsoNow = Effect.map(DateTime.now, DateTime.formatIso);
@@ -866,7 +867,12 @@ export function createRemoteDecisionInboxClient(
 
   const load: RemoteDecisionInboxClient["load"] = Effect.fn("DecisionInboxRemote.load")(
     function* (operation, loadOptions) {
-      if (!loadOptions?.forceRefresh && hasSyncedSnapshot && lastObservedAt !== null) {
+      if (
+        !loadOptions?.forceRefresh &&
+        liveStreamSynced &&
+        hasSyncedSnapshot &&
+        lastObservedAt !== null
+      ) {
         return buildSnapshot(lastObservedAt);
       }
       return yield* refreshFromListInbox(operation);
@@ -1417,6 +1423,7 @@ export function createRemoteDecisionInboxClient(
       const finish = () => {
         if (settled) return;
         settled = true;
+        liveStreamSynced = false;
         resume(Effect.succeed({ opened }));
       };
 
@@ -1435,11 +1442,12 @@ export function createRemoteDecisionInboxClient(
                 : undefined;
         if (text === undefined || text === "pong" || text.trim().length === 0) return;
         const parsed = decodeJsonOption(text);
-        if (Option.isSome(parsed)) {
-          applyStreamFrame(parsed.value, nowIsoUnsafe());
+        if (Option.isSome(parsed) && applyStreamFrame(parsed.value, nowIsoUnsafe())) {
+          liveStreamSynced = true;
         }
       });
       ws.addEventListener("error", () => {
+        liveStreamSynced = false;
         try {
           ws.close();
         } catch {
@@ -1452,6 +1460,7 @@ export function createRemoteDecisionInboxClient(
       });
 
       return Effect.sync(() => {
+        liveStreamSynced = false;
         try {
           ws.close();
         } catch {
@@ -1511,14 +1520,15 @@ export function createRemoteDecisionInboxClient(
               const payload = dataLines.join("\n").trim();
               if (payload.length === 0) continue;
               const parsed = decodeJsonOption(payload);
-              if (Option.isSome(parsed)) {
-                applyStreamFrame(parsed.value, nowIsoUnsafe());
+              if (Option.isSome(parsed) && applyStreamFrame(parsed.value, nowIsoUnsafe())) {
+                liveStreamSynced = true;
               }
             }
           }
         } catch {
           // Stream aborted or disconnected.
         } finally {
+          liveStreamSynced = false;
           try {
             await reader.cancel();
           } catch {
@@ -1541,6 +1551,9 @@ export function createRemoteDecisionInboxClient(
       () =>
         Effect.sync(() => {
           liveListeners.delete(onSnapshot);
+          if (liveListeners.size === 0) {
+            liveStreamSynced = false;
+          }
         }),
     );
 
