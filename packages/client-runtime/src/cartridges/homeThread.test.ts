@@ -328,6 +328,14 @@ describe("formatHomeDockSummary", () => {
       accentPrefix: "1 approval waiting",
       rest: " · 2 running",
     });
+    expect(splitHomeDockSummaryAccent("1 waiting for input")).toEqual({
+      accentPrefix: "1 waiting for input",
+      rest: "",
+    });
+    expect(splitHomeDockSummaryAccent("16 waiting")).toEqual({
+      accentPrefix: null,
+      rest: "16 waiting",
+    });
     expect(splitHomeDockSummaryAccent("All clear · 2 running")).toEqual({
       accentPrefix: null,
       rest: "All clear · 2 running",

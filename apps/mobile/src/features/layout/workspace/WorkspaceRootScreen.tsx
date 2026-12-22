@@ -182,7 +182,7 @@ function WorkspaceRootContent() {
               : enabled.length
                 ? resolveNavigationTabLabel(state.selectedTab, homeLabel, m)
                 : gt({ context: "screen title when every navigation tab is hidden" })`Navigation`,
-            headerShown: true,
+            headerShown: settingsOpen || state.selectedTab !== "inbox",
             headerTransparent: NATIVE_LIQUID_GLASS_SUPPORTED,
             headerStyle: NATIVE_LIQUID_GLASS_SUPPORTED
               ? { backgroundColor: "transparent" }

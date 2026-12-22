@@ -482,7 +482,7 @@ export function splitHomeDockSummaryAccent(summary: string): HomeDockSummarySegm
   const trimmed = summary.trim();
   const separatorIndex = trimmed.indexOf(" · ");
   const head = separatorIndex === -1 ? trimmed : trimmed.slice(0, separatorIndex);
-  if (/^\d+\s+(?:urgent|approvals?(?:\s+waiting)?|waiting\b)/iu.test(head)) {
+  if (/^\d+\s+(?:urgent|approvals?(?:\s+waiting)?|waiting\s+for\s+input\b)/iu.test(head)) {
     return {
       accentPrefix: head,
       rest: separatorIndex === -1 ? "" : trimmed.slice(separatorIndex),
