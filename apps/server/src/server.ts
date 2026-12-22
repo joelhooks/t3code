@@ -45,6 +45,7 @@ import { withRootRequestSpans, withUntracedRequests } from "./http.ts";
 import * as AwakesHttp from "./awakes/http.ts";
 import * as DecisionInbox from "./decisionInbox.ts";
 import * as HomeSummary from "./homeSummary.ts";
+import * as Portfolio from "./portfolio.ts";
 import * as ServerHttp from "./http.ts";
 import {
   exemptLongUploadsFromRequestTimeout,
@@ -1016,6 +1017,7 @@ const layerMakeRoutes = Layer.mergeAll(
           Layer.provide(ProcessRunner.layer),
         ),
       ),
+      Layer.provide(Portfolio.layerHttp.pipe(Layer.provide(Portfolio.layer))),
       Layer.provide(WebhookRoute.layer.pipe(Layer.provide(RelayDeliveryProof.layer))),
       Layer.provide(AuthHttp.layerAuthenticatedAuth),
       Layer.provide(ServerHttp.layerApiBodyLimit),
