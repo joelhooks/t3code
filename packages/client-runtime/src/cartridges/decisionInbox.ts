@@ -29,6 +29,16 @@ const LIST_REQUEST_TIMEOUT_MS = 20_000;
 const MUTATION_REQUEST_TIMEOUT_MS = 35_000;
 const CACHE_MAX_AGE_MS = 30 * 60_000;
 const PROMPT_BODY_MAX_CHARS = 2_000;
+const SIDE_CHAT_TITLE_MAX_CHARS = 60;
+
+export function formatDecisionSideChatTitle(item: Pick<DecisionInboxItem, "title">): string {
+  const normalized = item.title.replace(/\s+/gu, " ").trim();
+  // oxlint-disable-next-line t3code/no-untranslated-copy -- stored on the server as the thread title, shared by every viewer
+  if (normalized.length === 0) return "Decision";
+  return normalized.length <= SIDE_CHAT_TITLE_MAX_CHARS
+    ? normalized
+    : truncate(normalized, SIDE_CHAT_TITLE_MAX_CHARS - 3);
+}
 
 export async function computeDecisionSpecificsHash(specifics: string): Promise<string | null> {
   const bytes = decisionSpecificsBytes(specifics);
@@ -65,15 +75,23 @@ function reversibleFact(reversible: DecisionInboxItem["reversible"]): string[] {
 }
 
 export function formatAskHomeDecisionPrompt(item: DecisionInboxItem): string {
+  const desk = item.desk?.trim();
+  const statusSummary = item.statusSummary?.trim();
   const facts = [
     `Item: ${item.itemId} (${item.project})`,
+    ...(desk ? [`Desk: ${desk}`] : []),
     `Kind: ${item.kind}, ${item.urgency}${item.dueBy ? `, due ${item.dueBy}` : ""}`,
+    ...(statusSummary ? [`Status: ${statusSummary}`] : []),
     ...(item.why ? [`Why: ${item.why}`] : []),
     ...(item.stakes ? [`Stakes: ${item.stakes}`] : []),
     ...reversibleFact(item.reversible),
     ...(item.assumes?.length ? [`Assumes: ${item.assumes.join("; ")}`] : []),
     ...(item.refs.length > 0 ? [`Refs: ${item.refs.join(", ")}`] : []),
   ];
+  const factRows =
+    item.facts && item.facts.length > 0
+      ? [`Facts:\n${item.facts.map((fact) => `- ${fact.k}: ${fact.v}`).join("\n")}`]
+      : [];
   const choices = item.choices.map((choice) => {
     const options = choice.options.map((option) => {
       const recommended = option.id === choice.suggest ? " (recommended)" : "";
@@ -88,6 +106,7 @@ export function formatAskHomeDecisionPrompt(item: DecisionInboxItem): string {
     "Help me think through this decision. Don't answer it or act on it for me.",
     `## ${item.title.replace(/\s+/gu, " ").trim()}`,
     facts.join("\n"),
+    ...factRows,
     ...(item.body.trim() ? [truncate(item.body, PROMPT_BODY_MAX_CHARS)] : []),
     ...choices,
     ...rows,

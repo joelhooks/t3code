@@ -108,6 +108,9 @@ import {
   stagePendingTerminalLaunch,
 } from "../terminal/terminalLaunchContext";
 import type { ThreadDetailScreenProps } from "./ThreadDetailScreen";
+import { DecisionSideChatBanner } from "../decision-inbox/DecisionSideChatBanner";
+import { useDecisionSideChatForThread } from "../decision-inbox/decisionSideChatStore";
+import { useDecisionSideChatActions } from "../decision-inbox/useDecisionSideChat";
 import { ThreadScreenBinding, ThreadScreenFallback, ThreadScreenHost } from "./ThreadScreenHost";
 import { draftRouteIdentity } from "./thread-route-state";
 import { NewTaskDraftRouteScreen, type NewTaskDraftRouteParams } from "./NewTaskDraftRouteScreen";
@@ -1537,6 +1540,11 @@ function ThreadRouteContent(
     contentPresentation.kind === "ready" &&
     !syncError;
   const sideChats = useSideChats(selectedThreadDetailRef);
+  const decisionSideChat = useDecisionSideChatForThread(
+    selectedThread?.environmentId ?? null,
+    selectedThread?.id ?? null,
+  );
+  const decisionSideChatActions = useDecisionSideChatActions();
   const pendingSideChats = sideChats.filter(resolveThreadRequest);
   const tasks = selectedThread?.pendingBackgroundTasks ?? [];
   const canShowActivity =
@@ -1688,6 +1696,15 @@ function ThreadRouteContent(
         canOperateThread={canOperateThread}
         selectedThread={selectedThreadWithDraftSettings ?? selectedThread}
         selectedThreadDetailRef={selectedThreadDetailRef}
+        topBanner={
+          decisionSideChat !== null ? (
+            <DecisionSideChatBanner
+              link={decisionSideChat}
+              onBackToInbox={() => decisionSideChatActions.backToInbox(decisionSideChat)}
+              onClose={() => decisionSideChatActions.closeSideChat(decisionSideChat)}
+            />
+          ) : null
+        }
         sideChats={activity?.kind === "side-chats" ? sideChats : pendingSideChats}
         onCloseSideChats={activity?.kind === "side-chats" ? hideActivity : undefined}
         onCloseBackground={activity?.kind === "background" ? hideActivity : undefined}

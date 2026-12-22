@@ -34,6 +34,7 @@ import {
   formatDecisionAge,
 } from "./decisionLabels";
 import { clearDecisionSubmission, type DecisionSubmission } from "./decisionInboxStore";
+import { useActiveDecisionSideChatForItem } from "./decisionSideChatStore";
 
 export function DecisionCard(props: {
   readonly item: DecisionInboxItem;
@@ -46,6 +47,7 @@ export function DecisionCard(props: {
   readonly onChangeDraft: (change: (draft: DecisionAnswerDraft) => DecisionAnswerDraft) => void;
   readonly canAnswer: boolean;
   readonly submission: DecisionSubmission | undefined;
+  readonly startingSideChat?: boolean;
   readonly scrollRef: RefObject<ScrollViewInstance | null>;
   readonly bottomInset: number;
   readonly sideInsets: { readonly left: number; readonly right: number };
@@ -61,6 +63,9 @@ export function DecisionCard(props: {
   const palette = useAccentPalette();
   const { colors, colorScheme } = useControlTheme();
   const { item, draft, submission } = props;
+  const activeSideChat = useActiveDecisionSideChatForItem(props.environmentId, item);
+  const hasActiveSideChat = activeSideChat !== null;
+  const startingSideChat = props.startingSideChat === true;
   const draftKey = decisionDraftKey(item);
   const autoExpandContext = shouldAutoExpandDecisionContext(item);
 
@@ -184,7 +189,13 @@ export function DecisionCard(props: {
               </Text>
               <Pressable
                 accessibilityRole="button"
-                accessibilityHint={gt`Adds this item to your draft in the chat`}
+                accessibilityHint={
+                  hasActiveSideChat
+                    ? gt`Opens the active side chat for this decision`
+                    : gt`Starts a side chat to discuss this decision`
+                }
+                accessibilityState={{ busy: startingSideChat, disabled: startingSideChat }}
+                disabled={startingSideChat}
                 onPress={() => {
                   dismissKeyboard();
                   closeNoteIfIdle();
@@ -192,16 +203,35 @@ export function DecisionCard(props: {
                 }}
                 hitSlop={6}
                 className="min-h-[44px] max-w-48 shrink-0 flex-row items-center gap-1.5 rounded-full border border-border bg-card px-3.5 active:opacity-70"
+                style={hasActiveSideChat ? { borderColor: palette.hero } : undefined}
               >
-                <SymbolView name="bubble.left" size={14} tintColor={palette.hero} />
+                {startingSideChat ? (
+                  <AppActivityIndicator size={13} color={palette.hero} />
+                ) : hasActiveSideChat ? (
+                  <View
+                    className="size-2 shrink-0 rounded-full"
+                    style={{ backgroundColor: palette.hero }}
+                  />
+                ) : (
+                  <SymbolView name="bubble.left" size={14} tintColor={palette.hero} />
+                )}
                 <Text
                   textRole="footnote"
                   maxFontSizeMultiplier={1.15}
                   className="shrink font-t3-medium text-foreground"
+                  style={hasActiveSideChat ? { color: palette.hero } : undefined}
                   numberOfLines={1}
                 >
-                  {gt`Ask ${{ name: props.homeLabel }}`}
+                  {hasActiveSideChat ? gt`Open chat` : gt`Ask ${{ name: props.homeLabel }}`}
                 </Text>
+                {hasActiveSideChat ? (
+                  <SymbolView
+                    name="chevron.right"
+                    size={11}
+                    tintColor={palette.hero}
+                    weight="semibold"
+                  />
+                ) : null}
               </Pressable>
             </View>
           ) : null}

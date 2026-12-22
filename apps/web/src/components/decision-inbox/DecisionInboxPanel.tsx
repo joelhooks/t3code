@@ -1,4 +1,4 @@
-import type { DecisionInboxItem, EnvironmentId } from "@t3tools/contracts";
+import type { DecisionInboxItem, EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
 import { part, plural, T, useGT, useMessages, Var } from "gt-react";
 import { CheckCircle2Icon, ChevronDownIcon, InboxIcon, TriangleAlertIcon } from "lucide-react";
 import { useRef, useState, type KeyboardEvent } from "react";
@@ -35,19 +35,26 @@ import {
   useDecisionInboxStore,
 } from "./decisionInboxStore";
 import { useRefreshDecisionInbox } from "./useDecisionInbox";
+import { useDecisionSideChat } from "./useDecisionSideChat";
 
 // Arrow keys already move between these controls' own options or text.
 const OWNS_ARROW_KEYS = 'input, textarea, select, [contenteditable="true"], [role="radio"]';
 
 export function DecisionInboxPanel(props: {
   readonly environmentId: EnvironmentId;
+  readonly homeThreadRef?: ScopedThreadRef | null | undefined;
   readonly homeLabel?: string | undefined;
   readonly onPullIntoChat: (text: string) => void;
 }) {
-  const { environmentId, homeLabel, onPullIntoChat } = props;
+  const { environmentId, homeThreadRef = null, homeLabel, onPullIntoChat } = props;
   const gt = useGT();
   const messages = useMessages();
   const { visualConfig: homeVisualConfig } = useHomeThread();
+  const sideChat = useDecisionSideChat({
+    environmentId,
+    homeThreadRef,
+    onFallbackPullIntoChat: onPullIntoChat,
+  });
   const snapshot = useDecisionInboxStore((state) => state.byEnvironment[environmentId]);
   const chosen = useDecisionInboxStore(
     (state) => state.selectedByEnvironment[environmentId] ?? null,
@@ -367,9 +374,10 @@ export function DecisionInboxPanel(props: {
               index={selection.index}
               count={sectionItems.length}
               homeLabel={resolvedHomeLabel}
+              startingSideChat={sideChat.startingItemKey === selection.key}
               onStep={step}
               onNotice={setNotice}
-              onPullIntoChat={onPullIntoChat}
+              onAskHome={() => void sideChat.openOrAsk(selection.item)}
             />
           )}
         </div>

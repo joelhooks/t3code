@@ -47,6 +47,41 @@ export const IDLE_COMPACTION_TITLES = {
 const LEGACY_AUTOMATION_PREFIX = /^\[Triggered by schedule task: [^\r\n]+\]\r?\n\r?\n/;
 const LEGACY_AUTOMATION_MESSAGE_ID = /^scheduled-task-message:(.+):\d+:(?:scheduled|manual)$/;
 
+/** A pinned decision context rides along on the first side-chat turn; hide its inline reference. */
+export function withoutDecisionReferences(
+  text: string,
+  context: { readonly records?: ReadonlyArray<ComposerContextRecord> | undefined } | undefined,
+): string {
+  const ids = context?.records?.flatMap((record) =>
+    record.kind === "decision" ? [record.contextId] : [],
+  );
+  if (!ids?.length) return text;
+  let result = "";
+  let cursor = 0;
+  for (const ref of collectComposerContextReferences(text)) {
+    if (ref.kind !== "decision" || !ids.includes(ref.contextId)) continue;
+    let start = ref.start;
+    let end = ref.end;
+    const before = text.slice(cursor, start);
+    if (result.length === 0 && before.length === 0) {
+      while (text[end] === "\r" || text[end] === "\n" || text[end] === " ") end++;
+    } else if (before.endsWith("\n\n")) {
+      start -= 2;
+    } else if (before.endsWith("\r\n\r\n")) {
+      start -= 4;
+    } else if (before.endsWith("\n")) {
+      start -= 1;
+    } else if (before.endsWith(" ")) {
+      start -= 1;
+    } else if (text[end] === " ") {
+      end += 1;
+    }
+    result += text.slice(cursor, start);
+    cursor = end;
+  }
+  return result + text.slice(cursor);
+}
+
 /** A recording shown as a player already has a visible attachment. Hide its inline file reference. */
 export function withoutVoiceReferences(
   text: string,
@@ -259,7 +294,12 @@ export function resolveUserMessagePresentation(
     readonly createdBy?: OrchestrationV2Actor;
     readonly creationSource?: OrchestrationV2CreationSource;
     readonly scheduledTaskId?: ScheduledTaskId | undefined;
-    readonly context?: { readonly guest?: GuestMessageAttribution | undefined } | undefined;
+    readonly context?:
+      | {
+          readonly guest?: GuestMessageAttribution | undefined;
+          readonly records?: ReadonlyArray<ComposerContextRecord> | undefined;
+        }
+      | undefined;
   },
   thread?: ScopedThreadRef | null,
 ): {
@@ -309,9 +349,10 @@ export function resolveUserMessagePresentation(
       scheduledTaskId: legacyTaskId === undefined ? undefined : ScheduledTaskId.make(legacyTaskId),
     };
   }
+  const cleanText = withoutDecisionReferences(message.text, message.context);
   return {
     // The agent needs words to start a turn; people sent only the attachments.
-    text: isAttachmentOnlyBootstrapPrompt(message.text) ? "" : message.text,
+    text: isAttachmentOnlyBootstrapPrompt(cleanText) ? "" : cleanText,
     attribution:
       message.createdBy !== "agent"
         ? null

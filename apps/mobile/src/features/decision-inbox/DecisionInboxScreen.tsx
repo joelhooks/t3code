@@ -1,5 +1,3 @@
-import { formatAskHomeDecisionPrompt } from "@t3tools/client-runtime/cartridges";
-import type { DecisionInboxItem } from "@t3tools/contracts";
 import { useIsFocused } from "@react-navigation/native";
 import { useGT } from "gt-react-native";
 import { use, useEffect, useState } from "react";
@@ -9,18 +7,14 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { dismissKeyboard } from "../../lib/dismissKeyboard";
 import { deriveBottomControlInsets, deriveContentSideInsets } from "../../lib/reserved-regions";
-import { scopedThreadKey } from "../../lib/scopedEntities";
-import { uuidv4 } from "../../lib/uuid";
 import { NativeStackScreenOptions } from "../../native/StackHeader";
 import { useNativeLayoutMetrics } from "../../native/native-layout-metrics";
 import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
-import { getComposerDraftSnapshot, setComposerDraftText } from "../../state/use-composer-drafts";
-import { useAdaptiveWorkspaceLayout } from "../layout/AdaptiveWorkspaceLayout";
 import { useWorkspaceSettledContentWidth } from "../layout/workspace-content-width";
-import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { useWorkspaceTabControls } from "../layout/workspace/WorkspaceTabsContext";
 import { DecisionInboxView } from "./DecisionInboxView";
 import { useDecisionInbox, useDecisionInboxTarget } from "./decisionInboxStore";
+import { useDecisionSideChat } from "./useDecisionSideChat";
 
 export function DecisionInboxScreen() {
   const gt = useGT();
@@ -32,8 +26,7 @@ export function DecisionInboxScreen() {
 
   const { environmentId, homeParent, homeLabel, connected } = useDecisionInboxTarget();
   const inbox = useDecisionInbox(environmentId, visible);
-  const selectDetail = useSelectWorkspaceDetail();
-  const { startNewTask } = useAdaptiveWorkspaceLayout();
+  const sideChat = useDecisionSideChat({ environmentId, homeParent });
   const workspaceControls = useWorkspaceTabControls();
 
   const { width: windowWidth } = useWindowDimensions();
@@ -48,39 +41,6 @@ export function DecisionInboxScreen() {
   useEffect(() => {
     if (visible) dismissKeyboard();
   }, [visible]);
-
-  const handleAskHome = (item: DecisionInboxItem) => {
-    dismissKeyboard();
-    const prompt = formatAskHomeDecisionPrompt(item);
-    if (homeParent !== null) {
-      const draftKey = scopedThreadKey(homeParent.environmentId, homeParent.id);
-      const current = getComposerDraftSnapshot(draftKey).text;
-      const nextDraft = current.trim() ? `${current.trimEnd()}\n\n${prompt}` : prompt;
-      setComposerDraftText(draftKey, nextDraft);
-      selectDetail({
-        name: "Thread",
-        params: {
-          environmentId: String(homeParent.environmentId),
-          threadId: String(homeParent.id),
-        },
-      });
-      return;
-    }
-    if (environmentId !== null) {
-      selectDetail({
-        name: "Thread",
-        params: {
-          draft: {
-            requestId: uuidv4(),
-            environmentId: String(environmentId),
-          },
-          prompt,
-        },
-      });
-      return;
-    }
-    startNewTask();
-  };
 
   if (headerOnly) {
     return <NativeStackScreenOptions options={{ headerShown: false }} />;
@@ -132,7 +92,8 @@ export function DecisionInboxScreen() {
           connected={connected}
           width={width}
           insets={effectiveInsets}
-          onAskHome={handleAskHome}
+          startingSideChatItemKey={sideChat.startingItemKey}
+          onAskHome={(item) => void sideChat.openOrAsk(item)}
         />
       )}
     </View>

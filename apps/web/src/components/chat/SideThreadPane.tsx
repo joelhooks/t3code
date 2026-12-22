@@ -52,6 +52,12 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { useThreadPopout } from "../../threadPopoutStore";
 import { textDirection } from "../../textDirection";
 import ChatView from "../ChatView";
+import { DecisionSideChatBanner } from "../decision-inbox/DecisionSideChatBanner";
+import {
+  clearDecisionSideChatLinkByThread,
+  useDecisionSideChatForThread,
+} from "../decision-inbox/decisionInboxStore";
+import { useDecisionSideChatActions } from "../decision-inbox/useDecisionSideChat";
 import { PoppedOutThreadState } from "../ThreadPopoutHost";
 import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
@@ -196,6 +202,8 @@ export default function SideThreadPane(props: {
   // A tab opens for side chats and subagents only, so an unloaded one is still one of them.
   const kind = sideThreadKindOf(threadMeta) ?? "subagent";
   const isSideChat = kind === "side-chat";
+  const decisionSideChat = useDecisionSideChatForThread(parentRef.environmentId, threadId);
+  const decisionSideChatActions = useDecisionSideChatActions(parentRef);
   const canOperate = useEnvironmentScope(parentRef.environmentId, AuthOrchestrationOperateScope);
   const canOperateWorkflow = useAtomValue(
     orchestrationEnvironment.stopWorkflow.permissionAtom(parentRef.environmentId),
@@ -242,6 +250,7 @@ export default function SideThreadPane(props: {
     });
     setDeleting(false);
     if (result._tag === "Success") {
+      clearDecisionSideChatLinkByThread(parentRef.environmentId, threadId);
       releaseComposerDraftUploads(threadRef);
       useComposerDraftStore.getState().clearDraftThread(threadRef);
       useRightPanelStore.getState().closeSurface(parentRef, surface.id);
@@ -477,6 +486,13 @@ export default function SideThreadPane(props: {
       ) : (
         <BackgroundThreadContext value>
           <ComposerHandleContext value={null}>
+            {isSideChat && decisionSideChat !== null ? (
+              <DecisionSideChatBanner
+                link={decisionSideChat}
+                onBackToInbox={() => decisionSideChatActions.backToInbox(decisionSideChat)}
+                onClose={() => decisionSideChatActions.closeSideChat(decisionSideChat, surface)}
+              />
+            ) : null}
             <ChatView
               environmentId={parentRef.environmentId}
               threadId={threadId}

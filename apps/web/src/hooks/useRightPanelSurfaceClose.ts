@@ -8,6 +8,7 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { getTerminalLabel } from "@t3tools/shared/terminalLabelsCopy";
 import { agentControlledBrowserCloseConfirmation } from "../components/ChatView.logic";
 import { useClosedViewStore } from "../closedViewStore";
+import { clearDecisionSideChatLinkByThread } from "../components/decision-inbox/decisionInboxStore";
 import { closePreviewSession } from "../components/preview/closePreviewSession";
 import { useThreadTerminalActions } from "../components/terminal/useThreadTerminalActions";
 import { useMessages } from "gt-react";
@@ -89,6 +90,7 @@ export function useRightPanelSurfaceClose(input: {
         input: { threadId: surface.threadId, onlyIfUnused: true },
       }).then(async (result) => {
         if (result._tag !== "Success" || !(await waitForThreadShellRemoval(sideChatRef))) return;
+        clearDecisionSideChatLinkByThread(ref.environmentId, surface.threadId);
         useClosedViewStore.getState().forget({ kind: "panel-tab", threadRef: ref, surface });
       });
     }

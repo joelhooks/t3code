@@ -418,6 +418,7 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
         <DecisionInboxPanel
           key={threadRef.environmentId}
           environmentId={threadRef.environmentId}
+          homeThreadRef={props.serverThreadRef}
           homeLabel={props.decisionInboxHomeLabel}
           onPullIntoChat={props.onPullDecisionIntoChat}
         />

@@ -1,4 +1,3 @@
-import { formatAskHomeDecisionPrompt } from "@t3tools/client-runtime/cartridges";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -14,7 +13,13 @@ import {
 } from "@t3tools/contracts";
 import { formatDayShort } from "@t3tools/shared/usageFormat";
 import { msg, T, useGT, useLocale, useMessages } from "gt-react";
-import { ArrowLeftIcon, ArrowRightIcon, ChevronDownIcon, MessageSquareIcon } from "lucide-react";
+import {
+  ArrowLeftIcon,
+  ArrowRightIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  MessageSquareIcon,
+} from "lucide-react";
 import { useId, useState } from "react";
 
 import ChatMarkdown from "~/components/ChatMarkdown";
@@ -24,6 +29,7 @@ import { Button } from "~/components/ui/button";
 import { Checkbox } from "~/components/ui/checkbox";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "~/components/ui/collapsible";
 import { Radio, RadioGroup } from "~/components/ui/radio-group";
+import { Spinner } from "~/components/ui/spinner";
 import { Textarea } from "~/components/ui/textarea";
 import { usePrimarySettings } from "~/hooks/useSettings";
 import { cn } from "~/lib/utils";
@@ -46,6 +52,7 @@ import {
   markDecisionSettled,
   saveDecisionDraft,
   setDecisionSubmission,
+  useActiveDecisionSideChatForItem,
   useDecisionInboxStore,
 } from "./decisionInboxStore";
 import { decisionInboxCommands, useRefreshDecisionInbox } from "./useDecisionInbox";
@@ -79,11 +86,22 @@ export function DecisionCard(props: {
   readonly index: number;
   readonly count: number;
   readonly homeLabel: string;
+  readonly startingSideChat?: boolean;
   readonly onStep: (direction: 1 | -1) => void;
   readonly onNotice: (notice: DecisionNotice | null) => void;
-  readonly onPullIntoChat: (text: string) => void;
+  readonly onAskHome: () => void;
 }) {
-  const { environmentId, item, index, count, homeLabel, onStep, onNotice, onPullIntoChat } = props;
+  const {
+    environmentId,
+    item,
+    index,
+    count,
+    homeLabel,
+    startingSideChat = false,
+    onStep,
+    onNotice,
+    onAskHome,
+  } = props;
   const gt = useGT();
   const messages = useMessages();
   const dueLabel = useDueLabel(item.dueBy);
@@ -91,6 +109,8 @@ export function DecisionCard(props: {
   const answer = useAtomCommand(decisionInboxCommands.answer, { reportFailure: false });
   const defer = useAtomCommand(decisionInboxCommands.defer, { reportFailure: false });
   const refresh = useRefreshDecisionInbox();
+  const activeSideChat = useActiveDecisionSideChatForItem(environmentId, item);
+  const hasActiveSideChat = activeSideChat !== null;
 
   const draftKey = decisionDraftKey(environmentId, item);
   const savedDraft = useDecisionInboxStore((state) => state.drafts[draftKey]);
@@ -384,13 +404,16 @@ export function DecisionCard(props: {
           >
             <T context="button, puts a decision off">Later</T>
           </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => onPullIntoChat(formatAskHomeDecisionPrompt(item))}
-          >
-            <MessageSquareIcon />
-            {gt`Ask ${{ name: homeLabel }}`}
+          <Button variant="outline" size="sm" disabled={startingSideChat} onClick={onAskHome}>
+            {startingSideChat ? (
+              <Spinner size="xs" />
+            ) : hasActiveSideChat ? (
+              <span aria-hidden className="size-1.5 rounded-full bg-primary" />
+            ) : (
+              <MessageSquareIcon />
+            )}
+            {hasActiveSideChat ? gt`Open chat` : gt`Ask ${{ name: homeLabel }}`}
+            {hasActiveSideChat ? <ChevronRightIcon /> : null}
           </Button>
           <div className="ms-auto">
             <Button

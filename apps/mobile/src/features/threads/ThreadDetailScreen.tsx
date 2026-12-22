@@ -298,6 +298,7 @@ export interface ThreadDetailScreenProps {
   /** Use this for detail reads; it stays null until queued creation reaches the server. */
   readonly selectedThreadDetailRef: ScopedThreadRef | null;
   readonly sideChats?: ReadonlyArray<EnvironmentThreadShell>;
+  readonly topBanner?: React.ReactNode;
   readonly onCloseSideChats?: (() => void) | undefined;
   readonly onCloseBackground?: (() => void) | undefined;
   readonly onOpenAgentsInspector?: () => void;
@@ -702,6 +703,8 @@ function ThreadDetailBody(
   // effects when shown, so each show arms a fresh scope.
   const threadScope = useRef(new AbortController());
   const [composerHeight, setComposerHeight] = useState<number | null>(null);
+  const [topBannerHeight, setTopBannerHeight] = useState(0);
+  const effectiveTopBannerHeight = props.topBanner ? topBannerHeight : 0;
   // The composer animates its height and reports a layout every frame. The feed follows those
   // frames on the UI thread through measureComposerOverlay; this is only an estimate, so committing
   // each frame would re-render the whole screen for the length of the animation.
@@ -1911,6 +1914,7 @@ function ThreadDetailBody(
       ? 0
       : estimatedOverlayHeight +
         (showFloatingStatus ? FLOATING_WORKING_CONTROL_COVERAGE : FEED_END_GAP),
+    extraTopInset: effectiveTopBannerHeight > 0 ? effectiveTopBannerHeight + 12 : undefined,
     contentMaxWidth,
     historyControls: props.historyControls,
     contentSideInsets,
@@ -2020,13 +2024,39 @@ function ThreadDetailBody(
         </View>
       ) : null}
 
+      {showContent && props.topBanner ? (
+        <View
+          pointerEvents="box-none"
+          onLayout={(event) => {
+            const nextHeight = Math.round(event.nativeEvent.layout.height);
+            if (nextHeight !== topBannerHeight) setTopBannerHeight(nextHeight);
+          }}
+          style={{
+            position: "absolute",
+            top: navigationHeaderHeight + 6,
+            left: contentSideInsets.left + 12,
+            right: contentSideInsets.right + 12,
+            zIndex: 15,
+            alignItems: "center",
+          }}
+        >
+          <View className="w-full" style={{ maxWidth: contentMaxWidth }}>
+            {props.topBanner}
+          </View>
+        </View>
+      ) : null}
+
       {showContent ? (
         <ThreadBrowserFloat
           key={selectedThreadKey}
           environmentId={props.environmentId}
           threadId={props.selectedThread.id}
           enabled={serverBrowserEnabled}
-          top={navigationHeaderHeight + 8}
+          top={
+            navigationHeaderHeight +
+            effectiveTopBannerHeight +
+            (effectiveTopBannerHeight > 0 ? 14 : 8)
+          }
           onOpen={openBrowserPreview}
         />
       ) : null}

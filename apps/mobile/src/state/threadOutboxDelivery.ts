@@ -15,6 +15,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { threadFamilyRead, type ThreadFamilyRead } from "@t3tools/client-runtime/state/threads";
 import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
+import { withoutDecisionReferences } from "@t3tools/client-runtime/user-message";
 import { managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-labels";
 import {
   AuthOrchestrationOperateScope,
@@ -50,6 +51,8 @@ import {
   forgetAcknowledgedThreadMessage,
 } from "./acknowledged-thread-messages";
 import { appAtomRegistry } from "./atom-registry";
+import { DECISION_CONTEXT_KIND } from "@t3tools/client-runtime/cartridges";
+import { markDecisionSideChatContextInjected } from "../features/decision-inbox/decisionSideChatStore";
 import { restoredNewTaskDraftKey } from "./new-task-draft-key";
 import {
   clearPendingThreadCreationOutcome,
@@ -525,11 +528,24 @@ export const restoreRejectedQueuedMessage = Effect.fn("ThreadOutbox.restoreRejec
         setThreadComposerError(threadKey, message, queuedMessage.messageId);
       }
       stampRecoveryDraftProject(queuedMessage, draftKey);
+      const hasDecisionContext =
+        queuedMessage.context?.records.some((record) => record.kind === DECISION_CONTEXT_KIND) ===
+        true;
+      const restoredText = hasDecisionContext
+        ? withoutDecisionReferences(queuedMessage.text, queuedMessage.context)
+        : queuedMessage.text;
+      const restoredContextRecords = hasDecisionContext
+        ? queuedMessage.context?.records.filter((record) => record.kind !== DECISION_CONTEXT_KIND)
+        : queuedMessage.context?.records;
+      const restoredContext =
+        restoredContextRecords && restoredContextRecords.length > 0 && queuedMessage.context
+          ? { ...queuedMessage.context, records: restoredContextRecords }
+          : undefined;
       // The merge publishes even when persisting it fails, so the rollback is captured either way.
       yield* storage("restore-to-draft", queuedMessage.messageId, () =>
         mergeComposerDraftContent(draftKey, {
-          text: queuedMessage.text,
-          context: queuedMessage.context,
+          text: restoredText,
+          context: restoredContext,
           attachments: queuedMessage.attachments,
         }),
       ).pipe(
@@ -576,6 +592,13 @@ export const restoreRejectedQueuedMessage = Effect.fn("ThreadOutbox.restoreRejec
       if (!removed) return yield* withdraw(restoredDraft);
       // After queue removal, the draft owns content and must never roll back.
       rollback = null;
+      if (hasDecisionContext) {
+        markDecisionSideChatContextInjected(
+          queuedMessage.environmentId,
+          queuedMessage.threadId,
+          false,
+        );
+      }
       if (queuedMessage.creation) {
         clearThreadComposerError(threadKey, queuedMessage.messageId);
         recordPendingThreadCreationOutcome({
@@ -1057,7 +1080,10 @@ export function createThreadOutboxDelivery(): {
         },
         modelSelection: sendSettings.modelSelection,
         titleSeed: deriveThreadTitleSeed(
-          { text: queuedMessage.text, attachments: queuedMessage.attachments },
+          {
+            text: withoutDecisionReferences(queuedMessage.text, queuedMessage.context),
+            attachments: queuedMessage.attachments,
+          },
           m,
         ),
         runtimeMode: sendSettings.runtimeMode,

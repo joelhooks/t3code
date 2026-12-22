@@ -1,3 +1,8 @@
+import {
+  buildDecisionSideChatMessagePayload,
+  shouldAttachDecisionSideChatContext,
+} from "@t3tools/client-runtime/cartridges";
+import { sideChatHasStarted } from "@t3tools/client-runtime/unconfirmed-side-chat-fork";
 import { useComposerAttachmentActions } from "./use-composer-attachment-actions";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import * as Effect from "effect/Effect";
@@ -143,6 +148,10 @@ import {
   useSelectedQuietVisibleTurnItems,
 } from "./use-thread-detail";
 import { useThreadSelection } from "./use-thread-selection";
+import {
+  getDecisionSideChatByThread,
+  markDecisionSideChatContextInjected,
+} from "../features/decision-inbox/decisionSideChatStore";
 import { enqueueThreadOutboxMessage } from "./thread-outbox";
 import { hasComposerDraftOperations } from "./composerDraftOperations";
 import { dispatchingQueuedMessageIdsAtom, useThreadOutboxMessages } from "./use-thread-outbox";
@@ -945,6 +954,33 @@ export function useThreadComposerState(input: {
       !keptFullHistory &&
       resumeCompactionTokens(modelSelection, text, metadata.createdAt) !== null;
     const messageId = MessageId.make(metadata.messageId);
+    const decisionSideChat = getDecisionSideChatByThread(
+      selectedThreadShell.environmentId,
+      selectedThreadShell.id,
+    );
+    const attachDecisionContext =
+      beforeDispatch === undefined &&
+      shouldAttachDecisionSideChatContext({
+        link: decisionSideChat,
+        text,
+        attachments,
+        hasStarted: sideChatHasStarted(selectedThreadShell),
+      });
+    const decisionPayload =
+      attachDecisionContext && decisionSideChat !== null
+        ? buildDecisionSideChatMessagePayload({
+            text,
+            context: draft.context,
+            item: decisionSideChat.item,
+          })
+        : null;
+    if (decisionPayload !== null) {
+      markDecisionSideChatContextInjected(
+        selectedThreadShell.environmentId,
+        selectedThreadShell.id,
+        true,
+      );
+    }
     onWillEnqueue?.();
     clearThreadComposerError(threadKey);
     const enqueuePromise = enqueueThreadOutboxMessage({
@@ -952,9 +988,9 @@ export function useThreadComposerState(input: {
       threadId: selectedThreadShell.id,
       messageId,
       commandId: CommandId.make(metadata.commandId),
-      text,
+      text: decisionPayload?.text ?? text,
       attachments,
-      context: draft.context,
+      context: decisionPayload?.context ?? draft.context,
       ...(replyTarget ? { replyToMessageId: replyTarget.messageId } : {}),
       modelSelection,
       runtimeMode: draft.runtimeMode ?? thread.runtimeMode,
@@ -976,6 +1012,13 @@ export function useThreadComposerState(input: {
         scheduleUnusedComposerAttachmentCleanup(attachments);
       },
       (error: unknown) => {
+        if (decisionPayload !== null) {
+          markDecisionSideChatContextInjected(
+            selectedThreadShell.environmentId,
+            selectedThreadShell.id,
+            false,
+          );
+        }
         // Restore with uncapped append; capped merge could drop attachments added during the failed write.
         void mergeComposerDraftContent(threadKey, {
           text,

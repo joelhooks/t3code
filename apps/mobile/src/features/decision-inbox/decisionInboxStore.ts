@@ -16,12 +16,18 @@ import {
   type DecisionInboxFailure,
   type DecisionQueueSelection,
 } from "@t3tools/client-runtime/cartridges";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   isAtomCommandInterrupted,
   runAtomCommand,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { EnvironmentId, type DecisionInboxListResponse } from "@t3tools/contracts";
+import { sideChatHasStarted } from "@t3tools/client-runtime/unconfirmed-side-chat-fork";
+import {
+  EnvironmentId,
+  type DecisionInboxItem,
+  type DecisionInboxListResponse,
+} from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -37,9 +43,11 @@ import * as MobileDatabase from "../../persistence/mobile-database";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { createPolledResource, type PolledState } from "../../state/polled-resource";
 import { mobilePreferencesAtom } from "../../state/preferences";
+import { environmentThreadShells, threadEnvironment } from "../../state/threads";
 import { useWorkspaceEnvironments } from "../../state/workspace";
 import { resolveCloudPublicConfig } from "../cloud/publicConfig";
 import { resolveHomeDisplayLabel, useHomeThread } from "../threads/homeThread";
+import { clearDecisionSideChatLink, getDecisionSideChatLinkForItem } from "./decisionSideChatStore";
 
 const CACHE_KEY = "latest";
 const CACHE_SCHEMA_VERSION = 1;
@@ -202,6 +210,26 @@ export function clearDecisionSubmission(itemKey: string): void {
   if (!(itemKey in current)) return;
   const { [itemKey]: _cleared, ...rest } = current;
   appAtomRegistry.set(decisionSubmissionsAtom, rest);
+}
+
+function cleanupDecisionSideChatAfterAnswer(
+  environmentId: EnvironmentId,
+  item: Pick<DecisionInboxItem, "project" | "itemId">,
+): void {
+  const link = getDecisionSideChatLinkForItem(environmentId, item);
+  if (link === null) return;
+  clearDecisionSideChatLink(environmentId, link.decisionKey);
+  const shell = appAtomRegistry.get(
+    environmentThreadShells.threadShellAtom(scopeThreadRef(environmentId, link.threadId)),
+  );
+  if (shell !== null && shell.archivedAt === null && !sideChatHasStarted(shell)) {
+    void runAtomCommand(
+      appAtomRegistry,
+      threadEnvironment.delete,
+      { environmentId, input: { threadId: link.threadId, onlyIfUnused: true } },
+      QUIET,
+    );
+  }
 }
 
 /** The currently open item key, persisted across tab switches and fold/unfold transitions. */
@@ -371,6 +399,7 @@ export async function submitDecisionAction(input: {
     if (failure === "closed") {
       clearDecisionSubmission(itemKey);
       clearDecisionDraft(draftKey);
+      cleanupDecisionSideChatAfterAnswer(environmentId, item);
       decisionInbox.update(environmentId, (response) =>
         withDecisionStatus(response, item, "answered"),
       );
@@ -412,6 +441,7 @@ export async function submitDecisionAction(input: {
   await waitMs(ACCEPTED_HOLD_MS);
 
   decisionInbox.update(environmentId, (response) => withDecisionStatus(response, item, "answered"));
+  cleanupDecisionSideChatAfterAnswer(environmentId, item);
   clearDecisionSubmission(itemKey);
   advanceIfStillOpen(itemKey, nextItemKey);
   void decisionInbox.refresh(environmentId);
@@ -458,6 +488,7 @@ export async function recheckUnknownDecisionSubmission(input: {
   if (closed) {
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     clearDecisionDraft(draftKey);
+    cleanupDecisionSideChatAfterAnswer(environmentId, item);
     clearDecisionSubmission(itemKey);
     showDecisionInboxToast(resolve(msg("Sent")), "success");
     advanceIfStillOpen(itemKey, nextItemKey);

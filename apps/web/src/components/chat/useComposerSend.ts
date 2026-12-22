@@ -1,6 +1,11 @@
 import * as Equal from "effect/Equal";
 import { type M, useMessages, msg } from "gt-react";
+import {
+  buildDecisionSideChatMessagePayload,
+  shouldAttachDecisionSideChatContext,
+} from "@t3tools/client-runtime/cartridges";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { sideChatHasStarted } from "@t3tools/client-runtime/unconfirmed-side-chat-fork";
 
 import {
   isClearComposerCommand,
@@ -126,6 +131,11 @@ import {
   referencedThreadContexts,
 } from "./composerSend.logic";
 import { useMultipleModelSend } from "./useMultipleModelSend";
+import {
+  getDecisionSideChatByThread,
+  markDecisionSideChatContextInjected,
+} from "../decision-inbox/decisionInboxStore";
+import { readThreadShell } from "../../state/entities";
 import type { SideChatMessage } from "./useSideChat";
 import {
   FORK_UNAVAILABLE,
@@ -1726,6 +1736,37 @@ export function useComposerSend(input: ComposerSendInput) {
         baseBranchForWorktree === undefined && !sendQueuesBehindSetup && isCurrentRouteThread()
           ? beginWorktreeSetup({ environmentId, threadId: threadIdForSend }, true)
           : undefined;
+      const outgoingTurnContext = buildOutgoingMessageContext(
+        boundAttachmentIds(turnAttachmentsResult.value, composerAttachmentsSnapshot),
+      );
+      const decisionSideChat = isServerThread
+        ? getDecisionSideChatByThread(environmentId, threadIdForSend)
+        : null;
+      const decisionSideChatShell = isServerThread
+        ? readThreadShell(scopeThreadRef(environmentId, threadIdForSend))
+        : null;
+      const attachDecisionContext =
+        isServerThread &&
+        shouldAttachDecisionSideChatContext({
+          link: decisionSideChat,
+          text: outgoingMessageText,
+          attachments: turnAttachmentsResult.value,
+          hasStarted:
+            decisionSideChatShell !== null
+              ? sideChatHasStarted(decisionSideChatShell)
+              : activeMessageCount > 0,
+        });
+      const decisionPayload =
+        attachDecisionContext && decisionSideChat !== null
+          ? buildDecisionSideChatMessagePayload({
+              text: outgoingMessageText,
+              context: outgoingTurnContext,
+              item: decisionSideChat.item,
+            })
+          : null;
+      if (decisionPayload !== null) {
+        markDecisionSideChatContextInjected(environmentId, threadIdForSend, true);
+      }
       const launch = startThreadTurn({
         environmentId,
         input: {
@@ -1736,10 +1777,8 @@ export function useComposerSend(input: ComposerSendInput) {
             attachments: turnAttachmentsResult.value,
             ...(replyToMessageId === undefined ? {} : { replyToMessageId }),
             ...withMessageContext({
-              text: outgoingMessageText,
-              context: buildOutgoingMessageContext(
-                boundAttachmentIds(turnAttachmentsResult.value, composerAttachmentsSnapshot),
-              ),
+              text: decisionPayload?.text ?? outgoingMessageText,
+              context: decisionPayload?.context ?? outgoingTurnContext,
             }),
           },
           modelSelection: ctxSelectedModelSelection,
@@ -1780,6 +1819,9 @@ export function useComposerSend(input: ComposerSendInput) {
       }
       const startResult = await startPromise;
       if (startResult._tag === "Failure") {
+        if (decisionPayload !== null) {
+          markDecisionSideChatContextInjected(environmentId, threadIdForSend, false);
+        }
         failure = startResult;
       } else {
         turnStartSucceeded = true;

@@ -19,6 +19,7 @@ import { useRef } from "react";
 import { Pressable, ScrollView, StyleSheet, View, type ScrollViewInstance } from "react-native";
 import Animated, { FadeIn, FadeInRight, ReduceMotion } from "react-native-reanimated";
 
+import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { EmptyState } from "../../components/ui/EmptyState";
@@ -51,6 +52,7 @@ import {
   setDecisionWaitingExpanded,
   submitDecisionAction,
 } from "./decisionInboxStore";
+import { useActiveDecisionSideChatForItem } from "./decisionSideChatStore";
 
 const SPLIT_MIN_WIDTH = 600;
 const WIDE_SPLIT_MIN_WIDTH = 760;
@@ -67,6 +69,7 @@ export function DecisionInboxView(props: {
     readonly right: number;
     readonly bottom: number;
   };
+  readonly startingSideChatItemKey?: string | null;
   readonly onAskHome: (item: DecisionInboxItem) => void;
 }) {
   const gt = useGT();
@@ -135,6 +138,7 @@ export function DecisionInboxView(props: {
           onChangeDraft={(change) => setDecisionDraft(draftKey, change(readDraft()))}
           canAnswer={canAnswer}
           submission={submissions[itemKey]}
+          startingSideChat={props.startingSideChatItemKey === itemKey}
           scrollRef={detailScrollRef}
           bottomInset={insets.bottom}
           sideInsets={
@@ -333,32 +337,16 @@ export function DecisionInboxView(props: {
             </GlassSurface>
           </Pressable>
 
-          <Pressable
-            accessibilityRole="button"
-            accessibilityHint={gt`Adds this item to your draft in the chat`}
+          <FoldedAskHomeButton
+            environmentId={environmentId}
+            item={selection.item}
+            homeLabel={props.homeLabel}
+            starting={props.startingSideChatItemKey === decisionItemKey(selection.item)}
             onPress={() => {
               dismissKeyboard();
               props.onAskHome(selection.item);
             }}
-            hitSlop={6}
-            className="max-w-[52%] shrink active:opacity-75"
-          >
-            <GlassSurface
-              className="min-h-[44px] flex-row items-center gap-1.5 rounded-full px-3.5"
-              fallbackColor={colors["--color-card"]}
-              style={{ borderRadius: 999 }}
-            >
-              <SymbolView name="bubble.left" size={14} tintColor={palette.hero} />
-              <Text
-                textRole="footnote"
-                maxFontSizeMultiplier={1.15}
-                numberOfLines={1}
-                className="shrink font-t3-medium text-foreground"
-              >
-                {gt`Ask ${{ name: props.homeLabel }}`}
-              </Text>
-            </GlassSurface>
-          </Pressable>
+          />
         </View>
         {renderDetail(selection, false)}
         {toastOverlay}
@@ -649,6 +637,65 @@ function QueueRow(props: {
       {props.showChevron ? (
         <SymbolView name="chevron.right" size={12} tintColorClassName="accent-chevron" />
       ) : null}
+    </Pressable>
+  );
+}
+
+function FoldedAskHomeButton(props: {
+  readonly environmentId: EnvironmentId;
+  readonly item: DecisionInboxItem;
+  readonly homeLabel: string;
+  readonly starting: boolean;
+  readonly onPress: () => void;
+}) {
+  const gt = useGT();
+  const palette = useAccentPalette();
+  const { colors } = useControlTheme();
+  const activeSideChat = useActiveDecisionSideChatForItem(props.environmentId, props.item);
+  const hasActive = activeSideChat !== null;
+
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityHint={
+        hasActive
+          ? gt`Opens the active side chat for this decision`
+          : gt`Starts a side chat to discuss this decision`
+      }
+      accessibilityState={{ busy: props.starting, disabled: props.starting }}
+      disabled={props.starting}
+      onPress={props.onPress}
+      hitSlop={6}
+      className="max-w-[52%] shrink active:opacity-75"
+    >
+      <GlassSurface
+        className="min-h-[44px] flex-row items-center gap-1.5 rounded-full px-3.5"
+        fallbackColor={colors["--color-card"]}
+        style={{ borderRadius: 999 }}
+      >
+        {props.starting ? (
+          <AppActivityIndicator size={13} color={palette.hero} />
+        ) : hasActive ? (
+          <View
+            className="size-2 shrink-0 rounded-full"
+            style={{ backgroundColor: palette.hero }}
+          />
+        ) : (
+          <SymbolView name="bubble.left" size={14} tintColor={palette.hero} />
+        )}
+        <Text
+          textRole="footnote"
+          maxFontSizeMultiplier={1.15}
+          numberOfLines={1}
+          className="shrink font-t3-medium text-foreground"
+          style={hasActive ? { color: palette.hero } : undefined}
+        >
+          {hasActive ? gt`Open chat` : gt`Ask ${{ name: props.homeLabel }}`}
+        </Text>
+        {hasActive ? (
+          <SymbolView name="chevron.right" size={11} tintColor={palette.hero} weight="semibold" />
+        ) : null}
+      </GlassSurface>
     </Pressable>
   );
 }
