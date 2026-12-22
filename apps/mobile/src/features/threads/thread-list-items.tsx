@@ -82,6 +82,7 @@ import type { SwipeableMethods } from "react-native-gesture-handler/ReanimatedSw
 
 import type { ThreadListProvider } from "../../state/thread-list-environments";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
+import { ThreadAwakesDot } from "../awakes/ThreadAwakesDot";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Menu } from "../../components/ui/Menu";
 import { EnvironmentMachineSymbol } from "../../components/EnvironmentMachineSymbol";
@@ -2449,6 +2450,13 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     </View>
   ) : null;
 
+  const awakesDot = props.preview ? null : (
+    <ThreadAwakesDot
+      environmentId={thread.environmentId}
+      threadId={thread.id}
+      lineHeight={metrics.titleLineHeight}
+    />
+  );
   const cardContent = (
     <ThreadRowLines
       content={rowItemContent}
@@ -2511,6 +2519,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   const dimmedCardContent = (
     <View style={fadeCard ? FADED_CARD_STYLE : syncDimmed ? SYNC_DIMMED_STYLE : undefined}>
       {cardContent}
+      {awakesDot}
     </View>
   );
 
@@ -2716,6 +2725,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
             </>
           )}
           <View className="min-w-0 flex-1">
+            {awakesDot}
             <Text
               className={cn(
                 "text-base",

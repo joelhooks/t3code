@@ -3,13 +3,16 @@ import {
   formatHomeDockCompactSummary,
   formatHomeDockSummary,
   formatHomeTrayBadgeLabel,
+  groupDecisionInboxItems,
   orderHomeThreadChildren,
   resolveHomeDockIndicator,
   splitHomeDockSummaryAccent,
   summarizeHomeDockStatus,
   type HomeThreadVisualConfig,
 } from "@t3tools/client-runtime/cartridges";
+import { threadKey } from "@t3tools/client-runtime/state/entities";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { useIsFocused } from "@react-navigation/native";
 import { useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
@@ -17,7 +20,9 @@ import Svg, { Path } from "react-native-svg";
 import { useResolveClassNames } from "uniwind";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
+import { usePaneRole } from "../../components/ui/Pane";
 import { useNowMinuteMs } from "../../lib/clock";
+import { setHomeThreadTab, useDecisionInbox } from "../decision-inbox/decisionInboxStore";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { resolveHomeDisplayLabel } from "./homeThread";
 import { useHomeSummary } from "./useHomeSummary";
@@ -121,7 +126,10 @@ export function HomeThreadDock(props: {
         : CATPPUCCIN_LIGHT_HOME_PALETTE
       : DEFAULT_HOME_PALETTE;
 
-  const serverSummary = useHomeSummary(props.parent?.environmentId ?? null);
+  const environmentId = props.parent?.environmentId ?? null;
+  const serverSummary = useHomeSummary(environmentId);
+  const focused = useIsFocused();
+  const inbox = useDecisionInbox(environmentId, usePaneRole() === "sidebar" || focused);
 
   if (props.parent === null) return null;
 
@@ -172,6 +180,13 @@ export function HomeThreadDock(props: {
       : palette.badgeBorder;
   const badgeIconColor = palette.badgeIcon ?? foregroundColor;
   const isCompact = Boolean(props.compact) && !expanded;
+  const waiting = groupDecisionInboxItems(inbox.value?.items ?? []);
+  const hasInboxItems = waiting.now.length + waiting.today.length + waiting.later.length > 0;
+  const openParent = (tab: "chat" | "inbox") => {
+    setHomeThreadTab(threadKey({ environmentId: parent.environmentId, threadId: parent.id }), tab);
+    props.onOpenThread(parent);
+  };
+  const openInboxLabel = gt`Open inbox`;
 
   return (
     <View
@@ -198,7 +213,14 @@ export function HomeThreadDock(props: {
             testID="home-thread-dock-row"
             accessibilityRole="button"
             accessibilityLabel={displayLabel}
-            onPress={() => props.onOpenThread(parent)}
+            // The nested inbox target is not reachable by a screen reader on its own.
+            accessibilityActions={
+              hasInboxItems ? [{ name: "openInbox", label: openInboxLabel }] : undefined
+            }
+            onAccessibilityAction={({ nativeEvent }) => {
+              if (nativeEvent.actionName === "openInbox") openParent("inbox");
+            }}
+            onPress={() => openParent("chat")}
             className={
               isCompact
                 ? "min-w-0 flex-1 flex-row items-center gap-2"
@@ -244,22 +266,29 @@ export function HomeThreadDock(props: {
                     }}
                   />
                 ) : null}
-                <Text
-                  testID="home-thread-dock-summary"
-                  numberOfLines={1}
-                  className="min-w-0 flex-1 text-[13px] leading-5 text-foreground-muted"
+                <Pressable
+                  className="min-w-0 shrink"
+                  disabled={!hasInboxItems}
+                  hitSlop={8}
+                  onPress={() => openParent("inbox")}
                 >
-                  {"· "}
                   <Text
-                    style={
-                      compactSummaryHasAccent
-                        ? { color: palette.warning, fontWeight: "500" }
-                        : undefined
-                    }
+                    testID="home-thread-dock-summary"
+                    numberOfLines={1}
+                    className="text-[13px] leading-5 text-foreground-muted"
                   >
-                    {compactSummary}
+                    {"· "}
+                    <Text
+                      style={
+                        compactSummaryHasAccent
+                          ? { color: palette.warning, fontWeight: "500" }
+                          : undefined
+                      }
+                    >
+                      {compactSummary}
+                    </Text>
                   </Text>
-                </Text>
+                </Pressable>
               </View>
             ) : (
               <View className="min-w-0 flex-1 gap-0.5">
@@ -284,22 +313,29 @@ export function HomeThreadDock(props: {
                     />
                   ) : null}
                 </View>
-                <Text
-                  testID="home-thread-dock-summary"
-                  numberOfLines={2}
-                  className="text-[13px] leading-[18px] text-foreground-muted"
+                <Pressable
+                  className="max-w-full self-start"
+                  disabled={!hasInboxItems}
+                  hitSlop={{ top: 2, bottom: 12, left: 4, right: 8 }}
+                  onPress={() => openParent("inbox")}
                 >
-                  {summarySegments.accentPrefix ? (
-                    <>
-                      <Text style={{ color: palette.warning, fontWeight: "500" }}>
-                        {summarySegments.accentPrefix}
-                      </Text>
-                      {summarySegments.rest}
-                    </>
-                  ) : (
-                    summarySegments.rest
-                  )}
-                </Text>
+                  <Text
+                    testID="home-thread-dock-summary"
+                    numberOfLines={2}
+                    className="text-[13px] leading-[18px] text-foreground-muted"
+                  >
+                    {summarySegments.accentPrefix ? (
+                      <>
+                        <Text style={{ color: palette.warning, fontWeight: "500" }}>
+                          {summarySegments.accentPrefix}
+                        </Text>
+                        {summarySegments.rest}
+                      </>
+                    ) : (
+                      summarySegments.rest
+                    )}
+                  </Text>
+                </Pressable>
               </View>
             )}
           </Pressable>

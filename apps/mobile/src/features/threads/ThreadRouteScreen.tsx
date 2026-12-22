@@ -71,6 +71,8 @@ import { cn } from "../../lib/cn";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { useDelayedStatus } from "../../lib/useDelayedStatus";
 import { useStableCallback } from "../../lib/useStableCallback";
+import { AwakesInspectorSheet } from "../awakes/AwakesInspectorSheet";
+import { useThreadHasAwakes } from "../awakes/awakesStore";
 import { connectionRetryLabel } from "./floating-working-status";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { useQuietThreadShell } from "../../state/entities";
@@ -1581,6 +1583,15 @@ function ThreadRouteContent(
       onPress: () => toggleActivity("background"),
     });
   }
+  const [awakesThread, setAwakesThread] = useState<string | null>(null);
+  if (useThreadHasAwakes(selectedThreadDetailRef)) {
+    activityItems.push({
+      id: "thread-awakes",
+      title: gt`Awakes`,
+      icon: "alarm",
+      onPress: () => setAwakesThread(routeThreadIdentity),
+    });
+  }
   const activityMenu: AppBarMenu | null = activityItems.length
     ? { title: gt`More actions`, icon: "ellipsis", items: activityItems }
     : null;
@@ -1626,7 +1637,16 @@ function ThreadRouteContent(
         onDismiss={() => dismissGitActionResult(gitActionThreadRef)}
         onOpenPullRequest={openPullRequest}
       />
+      {awakesThread !== null &&
+      awakesThread === routeThreadIdentity &&
+      selectedThreadDetailRef !== null ? (
+        <AwakesInspectorSheet
+          threadRef={selectedThreadDetailRef}
+          onClose={() => setAwakesThread(null)}
+        />
+      ) : null}
       <ThreadScreenBinding
+        onOpenAwakes={() => setAwakesThread(routeThreadIdentity)}
         header={
           props.inspectorPresentation ? null : (
             <ThreadRouteHeader

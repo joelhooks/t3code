@@ -16,6 +16,7 @@ import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import type * as RpcSession from "../rpc/session.ts";
 import {
+  awakeCountdownTick,
   awakesForThread,
   createAwakesEnvironmentCommands,
   filterActiveAwakes,
@@ -145,5 +146,8 @@ describe("awakes", () => {
     ["soon", null],
   ])("counts down to %s as %s", (target, expected) => {
     expect(formatAwakeCountdown(target, NOW)).toBe(expected);
+    if (target === null || expected === null) return;
+    const tick = awakeCountdownTick({ kind: "next", at: target, startedAtMs: 0 }, NOW);
+    expect(formatAwakeCountdown(target, tick)).toBe(expected);
   });
 });
