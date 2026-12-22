@@ -43,6 +43,7 @@ import * as ServerConfig from "./config.ts";
 import packageJson from "../package.json" with { type: "json" };
 import { withRootRequestSpans, withUntracedRequests } from "./http.ts";
 import * as HomeSummary from "./homeSummary.ts";
+import * as Portfolio from "./portfolio.ts";
 import * as ServerHttp from "./http.ts";
 import {
   exemptLongUploadsFromRequestTimeout,
@@ -1006,6 +1007,7 @@ const layerMakeRoutes = Layer.mergeAll(
       Layer.provide(speechHttpApiLayer),
       Layer.provide(ServerHttp.layerServerEnvironmentHttpApi),
       Layer.provide(HomeSummary.layerHttp.pipe(Layer.provide(HomeSummary.layer))),
+      Layer.provide(Portfolio.layerHttp.pipe(Layer.provide(Portfolio.layer))),
       Layer.provide(WebhookRoute.layer.pipe(Layer.provide(RelayDeliveryProof.layer))),
       Layer.provide(AuthHttp.layerAuthenticatedAuth),
       Layer.provide(ServerHttp.layerApiBodyLimit),

@@ -11,6 +11,7 @@ import {
   SpeechSynthesisTimings,
   SpeechSynthesisTimingsRequest,
 } from "./readAloud.ts";
+import { PortfolioSnapshotResponse } from "./portfolio.ts";
 import { BrowserLinkTarget } from "./settings.ts";
 import * as Context from "effect/Context";
 import type * as DateTime from "effect/DateTime";
@@ -1326,9 +1327,18 @@ class EnvironmentHomeSummaryHttpApi extends HttpApiGroup.make("homeSummary").add
   }).middleware(EnvironmentAuthenticatedAuth),
 ) {}
 
+class EnvironmentPortfolioHttpApi extends HttpApiGroup.make("portfolio").add(
+  HttpApiEndpoint.get("get", "/api/portfolio", {
+    headers: OptionalBearerHeaders,
+    success: PortfolioSnapshotResponse,
+    error: EnvironmentScopedOperationErrors,
+  }).middleware(EnvironmentAuthenticatedAuth),
+) {}
+
 export class EnvironmentHttpApi extends HttpApi.make("environment")
   .add(EnvironmentMetadataHttpApi)
   .add(EnvironmentHomeSummaryHttpApi)
+  .add(EnvironmentPortfolioHttpApi)
   .add(EnvironmentAuthHttpApi)
   .add(EnvironmentMcpOAuthHttpApi)
   .add(EnvironmentOrchestrationHttpApi)
