@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import {
   MessageId,
@@ -12,7 +13,6 @@ import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import {
-  makePersistenceLayers,
   makeRun,
   makeThread,
   runEvent,
@@ -21,12 +21,27 @@ import {
 } from "../../testkit/PersistenceFixtures.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as EventSink from "./EventSink.ts";
+import * as EventStore from "./EventStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 
 const layerTest = TurnItemPositionStore.layer.pipe(
   Layer.provideMerge(SqlitePersistence.layerMemory),
 );
+
+function makeNotesPersistenceLayer() {
+  const layerDatabase = SqlitePersistence.layerMemory;
+  const layerEventStore = EventStore.layer.pipe(Layer.provideMerge(layerDatabase));
+  const layerProjectionStore = ProjectionStore.layer.pipe(
+    Layer.provide(NodeCrypto.layerDigest),
+    Layer.provideMerge(layerDatabase),
+  );
+  const layerStores = Layer.mergeAll(layerDatabase, layerEventStore, layerProjectionStore);
+  const layerEventSink = EventSink.layer.pipe(Layer.provide(layerStores));
+  return Layer.mergeAll(layerStores, layerEventSink).pipe(
+    Layer.provide(NodeCrypto.layerSecureRandom),
+  );
+}
 
 const setupNotes = Effect.fn("setupNotes")(function* (status: "running" | "completed") {
   const sink = yield* EventSink.EventSinkV2;
@@ -96,7 +111,7 @@ it.effect("keeps a note before a later steer when a queued run is cancelled befo
         ],
       );
     }
-  }).pipe(Effect.provide(makePersistenceLayers().layerAll)),
+  }).pipe(Effect.provide(makeNotesPersistenceLayer())),
 );
 
 it.effect(
@@ -161,7 +176,7 @@ it.effect(
         tail.items.map(({ item }) => item.id),
         ["after", "after rollback"],
       );
-    }).pipe(Effect.provide(makePersistenceLayers().layerAll)),
+    }).pipe(Effect.provide(makeNotesPersistenceLayer())),
 );
 
 it.effect("reuses an item's position without attempting another allocation insert", () =>
