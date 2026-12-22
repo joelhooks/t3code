@@ -20,7 +20,9 @@ import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { ControlPill } from "../../components/ui/ControlPill";
+import { themeColorWithAlpha } from "../../lib/mobileTheme";
 import { NATIVE_LIQUID_GLASS_SUPPORTED } from "../../native/native-glass";
+import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { BrowserPreviewButton } from "../browser/browser-preview-button";
 import { DevicePreviewButton } from "../devices/device-preview-button";
 import type { FloatingStatusAction, FloatingWorkingStatus } from "./floating-working-status";
@@ -76,6 +78,7 @@ export function FloatingWorkingControl(props: {
 }) {
   const gt = useGT();
   const { width: windowWidth } = useWindowDimensions();
+  const { themeVariables } = useAppearancePreferences();
   const reducedMotion = useReducedMotion();
   const [overlayWidth, setOverlayWidth] = useState(windowWidth);
   const [queueWidth, setQueueWidth] = useState(0);
@@ -311,6 +314,12 @@ export function FloatingWorkingControl(props: {
     </View>
   );
 
+  const darkGlassTint =
+    props.colorScheme === "dark"
+      ? themeColorWithAlpha(themeVariables["--color-screen"], 0.84)
+      : undefined;
+  const darkGlassStyle = darkGlassTint ? { backgroundColor: darkGlassTint } : undefined;
+
   return (
     <Animated.View
       pointerEvents="box-none"
@@ -330,10 +339,11 @@ export function FloatingWorkingControl(props: {
           <AnimatedGlassView
             colorScheme={props.colorScheme}
             glassEffectStyle="regular"
+            tintColor={darkGlassTint}
             isInteractive={capsuleInteractive}
             pointerEvents={capsuleInteractive ? "box-none" : "none"}
             className="h-11 items-center justify-center rounded-full"
-            style={capsuleStyle}
+            style={[darkGlassStyle, capsuleStyle]}
           >
             {capsuleContent}
           </AnimatedGlassView>
@@ -341,6 +351,7 @@ export function FloatingWorkingControl(props: {
           <AnimatedGlassView
             colorScheme={props.colorScheme}
             glassEffectStyle={{ style: props.showScrollToEnd ? "regular" : "none", animate: true }}
+            tintColor={props.showScrollToEnd ? darkGlassTint : undefined}
             isInteractive
             pointerEvents={props.showScrollToEnd ? "auto" : "none"}
             accessibilityElementsHidden={!props.showScrollToEnd}
@@ -348,7 +359,10 @@ export function FloatingWorkingControl(props: {
             className="h-11 w-11 items-center justify-center rounded-full"
             style={arrowTransformStyle}
           >
-            <Animated.View style={arrowContentStyle}>
+            <Animated.View
+              className="h-11 w-11 items-center justify-center rounded-full"
+              style={[darkGlassStyle, arrowContentStyle]}
+            >
               <ScrollToEndButton disabled={!props.showScrollToEnd} onPress={props.onScrollToEnd} />
             </Animated.View>
           </AnimatedGlassView>
@@ -382,8 +396,10 @@ export function FloatingWorkingControl(props: {
         <UniwindGlassView
           colorScheme={props.colorScheme}
           glassEffectStyle="regular"
+          tintColor={darkGlassTint}
           isInteractive
           className="h-11 w-11 items-center justify-center rounded-full"
+          style={darkGlassStyle}
         >
           <ScrollToEndButton onPress={props.onScrollToEnd} />
         </UniwindGlassView>

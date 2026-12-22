@@ -61,6 +61,7 @@ import {
   replaceTextRange,
 } from "@t3tools/shared/composerTrigger";
 import { voiceMessageDuration } from "@t3tools/shared/speech";
+import { themeColorWithAlpha } from "@t3tools/shared/mobileTheme";
 import { isUsageLimitsCommand } from "@t3tools/shared/usageLimits";
 import { trimMessageText } from "@t3tools/shared/model";
 import { msg } from "gt-i18n";
@@ -358,9 +359,13 @@ function SendButton(props: {
   );
 }
 
-/** apps/mobile's surface: untinted glass on iOS; elevated card surface + border on Android. */
+/** apps/mobile's surface: dark-scrimmed glass on iOS dark mode, untinted in light mode, elevated card on Android. */
 function ComposerSurface(props: { readonly radius: number; readonly children: React.ReactNode }) {
   const theme = useTheme();
+  const darkGlassScrim =
+    Platform.OS !== "android" && theme.appearance === "dark"
+      ? themeColorWithAlpha(theme.screen, 0.84)
+      : undefined;
   return (
     <View
       style={{
@@ -383,10 +388,21 @@ function ComposerSurface(props: { readonly radius: number; readonly children: Re
           <LiquidGlassView
             interactive={false}
             isUserInteractionEnabled={false}
+            tintColor={darkGlassScrim}
             style={{ cornerRadius: props.radius }}
             layout={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0 }}
           />
         )}
+        {darkGlassScrim ? (
+          <View
+            isUserInteractionEnabled={false}
+            style={{
+              cornerRadius: props.radius,
+              background: darkGlassScrim,
+            }}
+            layout={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0 }}
+          />
+        ) : null}
         {props.children}
       </View>
     </View>

@@ -110,11 +110,13 @@ import {
   useCallback,
   useEffect,
   useEffectEvent,
+  useId,
   useRef,
   useState,
   useSyncExternalStore,
   type ComponentProps,
 } from "react";
+import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
 import { useGT, useLocale, useMessages, plural, part } from "gt-react-native";
 
 import {
@@ -1798,6 +1800,7 @@ function ThreadDetailBody(
   const showScrollToEndButton = !props.draftMode && contentPresentationKind === "ready" && !isAtEnd;
   const { themeAppearance, themeVariables } = useAppearancePreferences();
   const isDarkMode = themeAppearance === "dark";
+  const headerScrimId = useId();
 
   const clearFeedLongPress = () => {
     if (feedLongPressTimerRef.current !== null) clearTimeout(feedLongPressTimerRef.current);
@@ -2040,6 +2043,36 @@ function ThreadDetailBody(
       ) : (
         <View className="flex-1" />
       )}
+
+      {Platform.OS === "ios" && isDarkMode && barOverlap > 0 && !homeInbox ? (
+        <View
+          pointerEvents="none"
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+          style={{
+            position: "absolute",
+            top: 0,
+            left: 0,
+            right: 0,
+            height: barOverlap + 24,
+          }}
+        >
+          <Svg width="100%" height="100%">
+            <Defs>
+              <LinearGradient id={headerScrimId} x1="0%" x2="0%" y1="0%" y2="100%">
+                <Stop offset="0%" stopColor={themeVariables["--color-screen"]} stopOpacity={0.94} />
+                <Stop
+                  offset="68%"
+                  stopColor={themeVariables["--color-screen"]}
+                  stopOpacity={0.86}
+                />
+                <Stop offset="100%" stopColor={themeVariables["--color-screen"]} stopOpacity={0} />
+              </LinearGradient>
+            </Defs>
+            <Rect width="100%" height="100%" fill={`url(#${headerScrimId})`} />
+          </Svg>
+        </View>
+      ) : null}
 
       {showContent ? (
         <ThreadBrowserFloat

@@ -12,6 +12,7 @@ import { withUniwind } from "uniwind";
 
 import { MOBILE_SHAPE } from "../../lib/designTokens";
 import { cn } from "../../lib/cn";
+import { themeColorWithAlpha } from "../../lib/mobileTheme";
 import { useAppearancePreferences } from "../../features/settings/appearance/AppearancePreferencesProvider";
 import { GlassBackdrop } from "./GlassBackdrop";
 
@@ -46,13 +47,29 @@ export function GlassSurface({
   style,
   ...props
 }: GlassSurfaceProps) {
-  const { themeAppearance } = useAppearancePreferences();
+  const { themeAppearance, themeVariables } = useAppearancePreferences();
   const isDarkMode = themeAppearance === "dark";
   const supportsGlass = Platform.OS === "ios" && isGlassEffectAPIAvailable();
   const hasShadow = chrome !== "none" && Platform.OS !== "android";
+  const darkChromeScrim =
+    supportsGlass && isDarkMode && chrome !== "none"
+      ? themeColorWithAlpha(themeVariables["--color-screen"], 0.84)
+      : undefined;
+  const resolvedTintColor =
+    tintColor === null
+      ? undefined
+      : tintColor !== undefined
+        ? String(tintColor)
+        : tintColorClassName === undefined && darkChromeScrim
+          ? darkChromeScrim
+          : undefined;
+  const resolvedTintColorClassName =
+    tintColorClassName ??
+    (tintColor === undefined && !darkChromeScrim ? "accent-glass-tint" : undefined);
   const surfaceStyle: ViewStyle = {
     borderRadius: MOBILE_SHAPE.glass,
     overflow: "hidden",
+    ...(darkChromeScrim ? { backgroundColor: darkChromeScrim } : undefined),
     shadowColor: hasShadow ? "#000000" : "transparent",
     shadowOpacity: hasShadow ? (isDarkMode ? 0.22 : 0.08) : 0,
     shadowRadius: hasShadow ? 28 : 0,
@@ -72,10 +89,8 @@ export function GlassSurface({
           className,
         )}
         glassEffectStyle={glassEffectStyle}
-        tintColor={tintColor == null ? undefined : String(tintColor)}
-        tintColorClassName={
-          tintColorClassName ?? (tintColor === undefined ? "accent-glass-tint" : undefined)
-        }
+        tintColor={resolvedTintColor}
+        tintColorClassName={resolvedTintColorClassName}
         colorScheme={isDarkMode ? "dark" : "light"}
         style={[surfaceStyle, style]}
       >
