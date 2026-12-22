@@ -23,7 +23,6 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { WebSocket as UndiciWebSocket } from "undici";
 
 import {
   DecisionInboxAnswerInvalidError,
@@ -654,7 +653,10 @@ export function createRemoteDecisionInboxClient(
   const WebSocketCtor: RemoteWebSocketConstructor | undefined =
     options?.WebSocket === null
       ? undefined
-      : (options?.WebSocket ?? (UndiciWebSocket as unknown as RemoteWebSocketConstructor));
+      : (options?.WebSocket ??
+        (typeof globalThis.WebSocket === "function"
+          ? (globalThis.WebSocket as unknown as RemoteWebSocketConstructor)
+          : undefined));
   const pingIntervalMs = options?.pingIntervalMs ?? DEFAULT_PING_INTERVAL_MS;
   const backoffScheduleMs = options?.backoffScheduleMs ?? DEFAULT_BACKOFF_SCHEDULE_MS;
   const requestTimeoutMs = options?.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
