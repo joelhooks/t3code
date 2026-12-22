@@ -287,6 +287,10 @@
       "types": "./src/relaySigning.ts",
       "import": "./src/relaySigning.ts"
     },
+    "./decisionInbox": {
+      "types": "./src/decisionInbox.ts",
+      "import": "./src/decisionInbox.ts"
+    },
     "./dpop": {
       "types": "./src/dpop.ts",
       "import": "./src/dpop.ts"

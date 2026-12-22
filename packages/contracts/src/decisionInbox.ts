@@ -1,0 +1,156 @@
+import * as Schema from "effect/Schema";
+
+export const DecisionInboxItemKind = Schema.Literals([
+  "decision",
+  "approval",
+  "blocked",
+  "done",
+  "fyi",
+]);
+export type DecisionInboxItemKind = typeof DecisionInboxItemKind.Type;
+
+export const DecisionInboxUrgency = Schema.Literals(["now", "today", "later"]);
+export type DecisionInboxUrgency = typeof DecisionInboxUrgency.Type;
+
+export const DecisionInboxGuardClass = Schema.Literals(["money", "signature", "outward"]);
+export type DecisionInboxGuardClass = typeof DecisionInboxGuardClass.Type;
+
+export const DecisionInboxStatus = Schema.Literals(["open", "deferred", "answered", "resolved"]);
+export type DecisionInboxStatus = typeof DecisionInboxStatus.Type;
+
+export const DecisionInboxOption = Schema.Struct({
+  id: Schema.String,
+  label: Schema.String,
+  /** What happens when this option is chosen. */
+  outcome: Schema.String,
+});
+export type DecisionInboxOption = typeof DecisionInboxOption.Type;
+
+export const DecisionInboxChoice = Schema.Struct({
+  key: Schema.String,
+  label: Schema.String,
+  /** The recommended option id, or empty. A label only: never preselect or submit it. */
+  suggest: Schema.String,
+  options: Schema.Array(DecisionInboxOption),
+});
+export type DecisionInboxChoice = typeof DecisionInboxChoice.Type;
+
+export const DecisionInboxRowItem = Schema.Struct({
+  v: Schema.String,
+  label: Schema.String,
+  on: Schema.Boolean,
+});
+export type DecisionInboxRowItem = typeof DecisionInboxRowItem.Type;
+
+export const DecisionInboxRowGroup = Schema.Struct({
+  key: Schema.String,
+  label: Schema.String,
+  items: Schema.Array(DecisionInboxRowItem),
+});
+export type DecisionInboxRowGroup = typeof DecisionInboxRowGroup.Type;
+
+export const DecisionInboxAsker = Schema.Struct({
+  name: Schema.String,
+  messageId: Schema.String,
+});
+export type DecisionInboxAsker = typeof DecisionInboxAsker.Type;
+
+export const DecisionInboxGuard = Schema.Struct({
+  class: DecisionInboxGuardClass,
+  /** Show this verbatim before accepting an answer; the answer carries its hash. */
+  specifics: Schema.String,
+});
+export type DecisionInboxGuard = typeof DecisionInboxGuard.Type;
+
+export const DecisionInboxReversible = Schema.Struct({
+  value: Schema.Boolean,
+  why: Schema.String,
+});
+export type DecisionInboxReversible = typeof DecisionInboxReversible.Type;
+
+export const DecisionInboxItem = Schema.Struct({
+  itemId: Schema.String,
+  project: Schema.String,
+  kind: DecisionInboxItemKind,
+  title: Schema.String,
+  why: Schema.String,
+  body: Schema.String,
+  choices: Schema.Array(DecisionInboxChoice),
+  rows: Schema.optionalKey(DecisionInboxRowGroup),
+  refs: Schema.Array(Schema.String),
+  createdAt: Schema.String,
+  supersedes: Schema.optionalKey(Schema.String),
+  asker: Schema.optionalKey(DecisionInboxAsker),
+  dueBy: Schema.optionalKey(Schema.String),
+  urgency: DecisionInboxUrgency,
+  /** The option taken if the item lapses unanswered. Absent means it stays waiting. */
+  defaultOption: Schema.optionalKey(Schema.String),
+  guard: Schema.optionalKey(DecisionInboxGuard),
+  stakes: Schema.optionalKey(Schema.String),
+  reversible: Schema.optionalKey(DecisionInboxReversible),
+  assumes: Schema.optionalKey(Schema.Array(Schema.String)),
+  source: Schema.optionalKey(Schema.String),
+  signed: Schema.optionalKey(Schema.Boolean),
+  badgeLabel: Schema.optionalKey(Schema.String),
+  status: DecisionInboxStatus,
+});
+export type DecisionInboxItem = typeof DecisionInboxItem.Type;
+
+/** Items still waiting on the user. Deferred items count as `later`; closed ones do not count. */
+export const DecisionInboxCounts = Schema.Struct({
+  now: Schema.Number,
+  today: Schema.Number,
+  later: Schema.Number,
+  total: Schema.Number,
+});
+export type DecisionInboxCounts = typeof DecisionInboxCounts.Type;
+
+export const DecisionInboxListResponse = Schema.Struct({
+  items: Schema.Array(DecisionInboxItem),
+  counts: DecisionInboxCounts,
+  observedAt: Schema.NullOr(Schema.String),
+  /** Null when the environment has no decision inbox configured. */
+  source: Schema.NullOr(Schema.String),
+});
+export type DecisionInboxListResponse = typeof DecisionInboxListResponse.Type;
+
+export const DecisionInboxAnswerRequest = Schema.Struct({
+  itemId: Schema.String,
+  project: Schema.String,
+  inReplyTo: Schema.optionalKey(Schema.String),
+  /** Choice key to option id. */
+  values: Schema.Record(Schema.String, Schema.String),
+  /** Row group key to the selected row `v`s. */
+  rows: Schema.optionalKey(Schema.Record(Schema.String, Schema.Array(Schema.String))),
+  note: Schema.optionalKey(Schema.String),
+  /** Lowercase hex SHA-256 of the NFC-normalized `guard.specifics`. Required on guarded items. */
+  specificsHash: Schema.optionalKey(Schema.String),
+  /** The answer as agent-readable text. The server writes it when omitted. */
+  text: Schema.optionalKey(Schema.String),
+});
+export type DecisionInboxAnswerRequest = typeof DecisionInboxAnswerRequest.Type;
+
+export const DecisionInboxAnswerResponse = Schema.Struct({
+  ok: Schema.Boolean,
+  itemId: Schema.String,
+  recordedAt: Schema.String,
+  specificsHash: Schema.optionalKey(Schema.String),
+  receiptId: Schema.optionalKey(Schema.String),
+});
+export type DecisionInboxAnswerResponse = typeof DecisionInboxAnswerResponse.Type;
+
+export const DecisionInboxDeferRequest = Schema.Struct({
+  itemId: Schema.String,
+  project: Schema.String,
+  /** ISO time the item returns to open. Absent keeps it deferred until answered. */
+  until: Schema.optionalKey(Schema.String),
+});
+export type DecisionInboxDeferRequest = typeof DecisionInboxDeferRequest.Type;
+
+export const DecisionInboxDeferResponse = Schema.Struct({
+  ok: Schema.Boolean,
+  itemId: Schema.String,
+  status: Schema.Literal("deferred"),
+  recordedAt: Schema.String,
+});
+export type DecisionInboxDeferResponse = typeof DecisionInboxDeferResponse.Type;

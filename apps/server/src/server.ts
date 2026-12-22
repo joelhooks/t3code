@@ -43,6 +43,7 @@ import * as ServerConfig from "./config.ts";
 import packageJson from "../package.json" with { type: "json" };
 import { withRootRequestSpans, withUntracedRequests } from "./http.ts";
 import * as AwakesHttp from "./awakes/http.ts";
+import * as DecisionInbox from "./decisionInbox.ts";
 import * as HomeSummary from "./homeSummary.ts";
 import * as ServerHttp from "./http.ts";
 import {
@@ -1008,6 +1009,12 @@ const layerMakeRoutes = Layer.mergeAll(
       Layer.provide(ServerHttp.layerServerEnvironmentHttpApi),
       Layer.provide(
         Layer.merge(HomeSummary.layerHttp.pipe(Layer.provide(HomeSummary.layer)), AwakesHttp.layer),
+      ),
+      Layer.provide(
+        DecisionInbox.layerHttp.pipe(
+          Layer.provide(DecisionInbox.layer),
+          Layer.provide(ProcessRunner.layer),
+        ),
       ),
       Layer.provide(WebhookRoute.layer.pipe(Layer.provide(RelayDeliveryProof.layer))),
       Layer.provide(AuthHttp.layerAuthenticatedAuth),
