@@ -1270,6 +1270,9 @@ importers:
       undici:
         specifier: 8.12.4
         version: 8.12.4
+      xstate:
+        specifier: 6.0.0-beta.8
+        version: 6.0.0-beta.8
       yaml:
         specifier: ^2.9.0
         version: 2.9.0
@@ -15591,6 +15594,10 @@ packages:
   xmlchars@2.2.0:
     resolution: {integrity: sha512-JZnDKK8B0RCDw84FNdDAIpZK+JuJw+s7Lz8nksI7SIuU3UXJJslUthsi+uWBUYOwPFwW7W7PRLRfUKpxjtjFCw==}
 
+  xstate@6.0.0-beta.8:
+    resolution: {integrity: sha512-uYBP4iJIe9kwvRRMgAbdXeItaFEucJcnStBg2afj6Q25qdf4NwsnuIPRGn1Xz7fsvuQa2i4/YhHxHlpSywmGxw==}
+    hasBin: true
+
   xtend@4.0.2:
     resolution: {integrity: sha512-LKYU1iAXJXUgAXn9URjiu+MWhyUXHsvfp7mcuYm9dSUKK0/CjtrUwFAxD82/mCWbtLsGjFIad0wIsod4zrTAEQ==}
     engines: {node: '>=0.4'}
@@ -29510,6 +29517,8 @@ snapshots:
   xmlbuilder@15.1.1: {}
 
   xmlchars@2.2.0: {}
+
+  xstate@6.0.0-beta.8: {}
 
   xtend@4.0.2: {}
 

@@ -57,6 +57,15 @@ import {
   ServerAuthSessionMethod,
 } from "./auth.ts";
 import {
+  AwakesCancelRequest,
+  AwakesCompleteRequest,
+  AwakesListRequest,
+  AwakesListResponse,
+  AwakesMutationResponse,
+  AwakesWatchNotActiveError,
+  AwakesWatchNotFoundError,
+} from "./awakes.ts";
+import {
   ExecutionEnvironmentDescriptor,
   ORCHESTRATION_PROTOCOL_HEADER,
   ORCHESTRATION_PROTOCOL_VERSION_TEXT,
@@ -1326,9 +1335,42 @@ class EnvironmentHomeSummaryHttpApi extends HttpApiGroup.make("homeSummary").add
   }).middleware(EnvironmentAuthenticatedAuth),
 ) {}
 
+const EnvironmentAwakesMutationErrors = [
+  AwakesWatchNotFoundError,
+  AwakesWatchNotActiveError,
+  ...EnvironmentScopedOperationErrors,
+] as const;
+
+class EnvironmentAwakesHttpApi extends HttpApiGroup.make("awakes")
+  .add(
+    HttpApiEndpoint.get("list", "/api/awakes", {
+      headers: OptionalBearerHeaders,
+      query: AwakesListRequest,
+      success: AwakesListResponse,
+      error: EnvironmentScopedOperationErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("cancel", "/api/awakes/cancel", {
+      headers: OptionalBearerHeaders,
+      payload: AwakesCancelRequest,
+      success: AwakesMutationResponse,
+      error: EnvironmentAwakesMutationErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("complete", "/api/awakes/complete", {
+      headers: OptionalBearerHeaders,
+      payload: AwakesCompleteRequest,
+      success: AwakesMutationResponse,
+      error: EnvironmentAwakesMutationErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  ) {}
+
 export class EnvironmentHttpApi extends HttpApi.make("environment")
   .add(EnvironmentMetadataHttpApi)
   .add(EnvironmentHomeSummaryHttpApi)
+  .add(EnvironmentAwakesHttpApi)
   .add(EnvironmentAuthHttpApi)
   .add(EnvironmentMcpOAuthHttpApi)
   .add(EnvironmentOrchestrationHttpApi)

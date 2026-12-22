@@ -1,0 +1,220 @@
+import { expect, it } from "@effect/vitest";
+import { AwakesWatchRecord, EnvironmentId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import * as Schema from "effect/Schema";
+import { McpSchema, McpServer } from "effect/ai";
+
+import * as McpToolkitSupport from "../../../../testkit/McpToolkitSupport.ts";
+import * as AwakesService from "../../../awakes/AwakesService.ts";
+import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as ProcessRunner from "../../../processRunner.ts";
+import * as McpHttpServer from "../../McpHttpServer.ts";
+import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import * as McpToolAccessTestkit from "../../McpToolAccess.testkit.ts";
+
+const threadId = ThreadId.make("thread:awakes-mcp");
+const otherThreadId = ThreadId.make("thread:awakes-mcp-other");
+const supervisedThreadId = ThreadId.make("thread:awakes-mcp-supervised");
+
+const client = McpSchema.McpServerClient.of({
+  clientId: 1,
+  protocolVersion: "2025-06-18",
+  clientCapabilities: {},
+  clientInfo: { name: "awakes", version: "1" },
+  initializePayload: {
+    protocolVersion: "2025-06-18",
+    capabilities: {},
+    clientInfo: { name: "awakes", version: "1" },
+  },
+  getClient: Effect.die("unused"),
+});
+
+const call = (tool: string, args: Record<string, unknown>, caller: ThreadId = threadId) =>
+  Effect.flatMap(McpServer.McpServer, (server) =>
+    server.callTool({ name: tool, arguments: args }),
+  ).pipe(
+    Effect.provideService(McpInvocationContext.McpInvocationContext, {
+      environmentId: EnvironmentId.make("env-local"),
+      requestNamespace: "awakes-session",
+      thread: {
+        threadId: caller,
+        providerSessionId: "awakes-session",
+        providerInstanceId: ProviderInstanceId.make("codex"),
+      },
+      client: undefined,
+      issuedAt: 0,
+      capabilities: new Set(["orchestration"] as const),
+      toolExposure: "deferred-proxy",
+    }),
+    Effect.provideService(McpSchema.McpServerClient, client),
+  );
+
+const awakes = (args: Record<string, unknown>, caller?: ThreadId) =>
+  call("awakes_watch", args, caller);
+
+const failureText = (result: McpSchema.CallToolResult) => {
+  const [content] = result.content;
+  return result.isError === true && content?.type === "text" ? content.text : undefined;
+};
+
+const decodeWatch = Schema.decodeUnknownEffect(Schema.Struct({ watch: AwakesWatchRecord }));
+const watchOf = (result: McpSchema.CallToolResult) =>
+  decodeWatch(result.structuredContent).pipe(Effect.map(({ watch }) => watch));
+
+const layerThreads = Layer.effect(
+  ThreadManagementService.ThreadManagementService,
+  Effect.map(ThreadManagementService.ThreadManagementService, (real) =>
+    ThreadManagementService.ThreadManagementService.of({
+      ...real,
+      getThreadShell: (id) =>
+        Effect.succeed({
+          ...McpToolAccessTestkit.liveThreadShell(id, {
+            runtimeMode: id === supervisedThreadId ? "approval-required" : "full-access",
+          }),
+          worktreePath: import.meta.dirname,
+        }),
+    }),
+  ),
+);
+
+/** No command passes, so every watch stays armed until the test ends it. */
+const layerShell = Layer.succeed(ProcessRunner.ProcessRunner, {
+  run: () =>
+    Effect.succeed({
+      stdout: "",
+      stderr: "",
+      code: ChildProcessSpawner.ExitCode(1),
+      timedOut: false,
+      stdoutTruncated: false,
+      stderrTruncated: false,
+      stdoutInvalidUtf8: false,
+      stderrInvalidUtf8: false,
+    }),
+});
+
+const layerServer = Layer.mergeAll(
+  McpHttpServer.layerAwakesToolkit,
+  McpHttpServer.layerToolSearch,
+).pipe(
+  Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+  Layer.provide(AwakesService.layer),
+  Layer.provide(Layer.merge(layerThreads, layerShell)),
+  Layer.provide(McpToolkitSupport.makeMcpTestBaseLayer({ name: "awakes-mcp" })),
+);
+
+const until = { action: "start", label: "Build", command: "test -f ready" };
+const machine = {
+  initial: "building",
+  sensors: { built: { condition: "test -f built", intervalSeconds: 30 } },
+  states: {
+    building: { on: { built: "done" } },
+    done: { entry: [{ wake: "Ship it." }], final: true },
+  },
+};
+
+it.effect("arms, reads and ends watches through awakes_watch", () =>
+  Effect.gen(function* () {
+    const build = yield* watchOf(yield* awakes(until));
+    expect(build).toMatchObject({ kind: "until", status: "active", threadId, intervalMs: 30_000 });
+    const sweep = yield* watchOf(
+      yield* awakes({
+        action: "repeat",
+        label: "Sweep",
+        intervalMs: 600_000,
+        expiresInMs: 3_600_000,
+        instruction: "Sweep the queue.",
+      }),
+    );
+    const release = yield* watchOf(
+      yield* awakes({ action: "machine", label: "Release", machine }, otherThreadId),
+    );
+    expect(release).toMatchObject({ kind: "machine", currentState: "building" });
+
+    const labels = (result: McpSchema.CallToolResult) =>
+      (result.structuredContent as { watches: ReadonlyArray<{ label: string }> }).watches
+        .map(({ label }) => label)
+        .sort();
+    expect(labels(yield* awakes({ action: "list" }))).toEqual(["Build", "Sweep"]);
+    expect(labels(yield* awakes({ action: "list", allThreads: true }))).toEqual([
+      "Build",
+      "Release",
+      "Sweep",
+    ]);
+
+    // One thread's agent may look at another's watch, but not end it.
+    expect(yield* watchOf(yield* awakes({ action: "status", watchId: release.id }))).toMatchObject({
+      label: "Release",
+    });
+    expect(failureText(yield* awakes({ action: "cancel", watchId: release.id }))).toContain(
+      "Only that thread or the user can end it.",
+    );
+
+    expect(yield* watchOf(yield* awakes({ action: "cancel", watchId: build.id }))).toMatchObject({
+      status: "cancelled",
+      nextDueAt: null,
+    });
+    expect(yield* watchOf(yield* awakes({ action: "complete", watchId: sweep.id }))).toMatchObject({
+      status: "completed",
+    });
+    expect((yield* awakes({ action: "list" })).structuredContent).toMatchObject({
+      watches: [],
+      activeCount: 0,
+    });
+    expect(labels(yield* awakes({ action: "list", includeCompleted: true }))).toEqual([
+      "Build",
+      "Sweep",
+    ]);
+  }).pipe(Effect.provide(layerServer)),
+);
+
+it.effect("refuses commands from a thread without full access, and machines that cannot end", () =>
+  Effect.gen(function* () {
+    // The server runs these itself, so allowing them would bypass the thread's approvals.
+    for (const args of [
+      until,
+      { action: "machine", label: "Release", machine },
+      {
+        action: "repeat",
+        label: "Gated",
+        intervalMs: 600_000,
+        expiresInMs: 3_600_000,
+        instruction: "Look.",
+        command: "true",
+      },
+    ]) {
+      expect(failureText(yield* awakes(args, supervisedThreadId))).toContain("capability_denied");
+    }
+    const plain = yield* awakes(
+      {
+        action: "repeat",
+        label: "Plain",
+        intervalMs: 600_000,
+        expiresInMs: 3_600_000,
+        instruction: "Look.",
+      },
+      supervisedThreadId,
+    );
+    expect(yield* watchOf(plain)).toMatchObject({ status: "active" });
+
+    const endless = { ...machine, states: { building: { on: { built: "building" } } } };
+    expect(
+      failureText(yield* awakes({ action: "machine", label: "Release", machine: endless })),
+    ).toContain("no final state is reachable");
+    expect(failureText(yield* awakes({ ...until, cwd: "missing-folder" }))).toContain(
+      "is not a folder",
+    );
+  }).pipe(Effect.provide(layerServer)),
+);
+
+it.effect("is found by tool_search and runs through tool_call", () =>
+  Effect.gen(function* () {
+    const found = yield* call("tool_search", { query: "wait until a command passes" });
+    expect(found.structuredContent).toMatchObject({
+      tools: [{ name: "awakes_watch", inputSchema: { type: "object" } }],
+    });
+    const armed = yield* call("tool_call", { name: "awakes_watch", arguments: until });
+    expect(yield* watchOf(armed)).toMatchObject({ label: "Build", status: "active" });
+  }).pipe(Effect.provide(layerServer)),
+);

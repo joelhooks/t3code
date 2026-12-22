@@ -455,6 +455,7 @@ const T3_MCP_TOOL_DEFINITIONS = {
     ["Update", "Updating", "Updated", "environment preferences"],
     "environment-update",
   ),
+  awakes_watch: tool(["Use", "Using", "Used", "thread watches"], "schedule-update"),
   t3_theme_read: tool(["Read", "Reading", "Read", "themes"], "theme-read"),
   t3_theme_set: tool(["Set", "Setting", "Set", "the theme"], "theme-set"),
   t3_widget_set: tool(["Set", "Setting", "Set", "a Home Screen widget"], "widget-set"),
@@ -608,6 +609,12 @@ const ACTION_SUMMARIES: Readonly<
     modelSelection === undefined ? "thread-configuration" : "thread-configure",
   schedule_task: ({ scheduledTaskId }) =>
     scheduledTaskId === undefined ? "schedule-create" : "schedule-update",
+  awakes_watch: ({ action }) =>
+    action === "list" || action === "status"
+      ? "schedule-list"
+      : action === "complete" || action === "cancel"
+        ? "schedule-update"
+        : "schedule-create",
 };
 
 export function resolveT3McpSummaryAction(

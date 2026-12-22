@@ -1,0 +1,60 @@
+import {
+  AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
+  EnvironmentHttpApi,
+} from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
+
+import {
+  annotateEnvironmentRequest,
+  failEnvironmentInternal,
+  requireEnvironmentScope,
+} from "../auth/http.ts";
+import * as AwakesService from "./AwakesService.ts";
+
+export const layer = HttpApiBuilder.group(
+  EnvironmentHttpApi,
+  "awakes",
+  Effect.fnUntraced(function* (handlers) {
+    const awakes = yield* AwakesService.AwakesService;
+    return handlers
+      .handle(
+        "list",
+        Effect.fn("environment.awakes.list")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.identifier);
+          yield* requireEnvironmentScope(AuthOrchestrationReadScope);
+          return yield* awakes.list({
+            threadId: args.query.threadId,
+            includeCompleted: args.query.includeCompleted === "true",
+          });
+        }),
+      )
+      .handle(
+        "cancel",
+        Effect.fn("environment.awakes.cancel")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.identifier);
+          yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
+          const watch = yield* awakes.cancel(args.payload.watchId).pipe(
+            Effect.catchTags({
+              AwakesStoreError: (cause) => failEnvironmentInternal("internal_error", cause),
+            }),
+          );
+          return { watch };
+        }),
+      )
+      .handle(
+        "complete",
+        Effect.fn("environment.awakes.complete")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.identifier);
+          yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
+          const watch = yield* awakes.complete(args.payload.watchId).pipe(
+            Effect.catchTags({
+              AwakesStoreError: (cause) => failEnvironmentInternal("internal_error", cause),
+            }),
+          );
+          return { watch };
+        }),
+      );
+  }),
+);
