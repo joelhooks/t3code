@@ -24,60 +24,9 @@ import { useNowMinuteMs } from "../../lib/clock";
 import { dismissKeyboard } from "../../lib/dismissKeyboard";
 import { useDecisionInbox } from "../decision-inbox/decisionInboxStore";
 import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab";
-import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
+import { useAccentPalette } from "../settings/appearance/useAccentPalette";
 import { resolveHomeDisplayLabel } from "./homeThread";
 import { useHomeSummary } from "./useHomeSummary";
-
-const DEFAULT_HOME_PALETTE = {
-  warning: "#f59e0b",
-  warningHalo: "rgba(245, 158, 11, 0.22)",
-  attentionCardBorder: "rgba(245, 158, 11, 0.48)",
-  live: "#10b981",
-  unreadDot: "#346bf1",
-  unreadCardBorder: "rgba(52, 107, 241, 0.45)",
-  activeCardBorder: "rgba(16, 185, 129, 0.55)",
-  badgeBackground: undefined as string | undefined,
-  badgeBorder: undefined as string | undefined,
-  activeBadgeBorder: "rgba(16, 185, 129, 0.35)",
-  unreadBadgeBorder: "rgba(52, 107, 241, 0.35)",
-  badgeIcon: undefined as string | undefined,
-  pillExpandedBorder: undefined as string | undefined,
-  pillExpandedBackground: undefined as string | undefined,
-};
-
-const CATPPUCCIN_DARK_HOME_PALETTE = {
-  warning: "#fab387",
-  warningHalo: "rgba(250, 179, 135, 0.22)",
-  attentionCardBorder: "rgba(250, 179, 135, 0.5)",
-  live: "#a6e3a1",
-  unreadDot: "#f5c2e7",
-  unreadCardBorder: "rgba(245, 194, 231, 0.48)",
-  activeCardBorder: "rgba(245, 194, 231, 0.68)",
-  badgeBackground: "#2d1f30",
-  badgeBorder: "rgba(245, 194, 231, 0.16)",
-  activeBadgeBorder: "rgba(245, 194, 231, 0.56)",
-  unreadBadgeBorder: "rgba(245, 194, 231, 0.42)",
-  badgeIcon: "#f5c2e7",
-  pillExpandedBorder: "rgba(245, 194, 231, 0.38)",
-  pillExpandedBackground: "#2d1f30",
-};
-
-const CATPPUCCIN_LIGHT_HOME_PALETTE = {
-  warning: "#fe640b",
-  warningHalo: "rgba(254, 100, 11, 0.16)",
-  attentionCardBorder: "rgba(254, 100, 11, 0.45)",
-  live: "#40a02b",
-  unreadDot: "#ea76cb",
-  unreadCardBorder: "rgba(234, 118, 203, 0.48)",
-  activeCardBorder: "rgba(234, 118, 203, 0.68)",
-  badgeBackground: "#f9e2f3",
-  badgeBorder: "rgba(234, 118, 203, 0.22)",
-  activeBadgeBorder: "rgba(234, 118, 203, 0.56)",
-  unreadBadgeBorder: "rgba(234, 118, 203, 0.42)",
-  badgeIcon: "#ea76cb",
-  pillExpandedBorder: "rgba(234, 118, 203, 0.38)",
-  pillExpandedBackground: "#f9e2f3",
-};
 
 function resolvedColor(style: ReturnType<typeof useResolveClassNames>): string {
   return String((StyleSheet.flatten(style) as Record<string, unknown>).color ?? "#000000");
@@ -115,17 +64,11 @@ export function HomeThreadDock(props: {
 }) {
   const gt = useGT();
   const m = useMessages();
-  const { themeId, themeAppearance } = useAppearancePreferences();
+  const { homeDock: palette } = useAccentPalette();
   const foregroundColor = resolvedColor(useResolveClassNames("text-foreground"));
   const mutedForegroundColor = resolvedColor(useResolveClassNames("text-foreground-muted"));
   const [expanded, setExpanded] = useState(false);
   const nowMs = useNowMinuteMs(expanded);
-  const palette =
-    themeId === "catppuccin"
-      ? themeAppearance === "dark"
-        ? CATPPUCCIN_DARK_HOME_PALETTE
-        : CATPPUCCIN_LIGHT_HOME_PALETTE
-      : DEFAULT_HOME_PALETTE;
 
   const environmentId = props.parent?.environmentId ?? null;
   const serverSummary = useHomeSummary(environmentId);

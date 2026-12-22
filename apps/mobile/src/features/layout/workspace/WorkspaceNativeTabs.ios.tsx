@@ -33,12 +33,12 @@ import {
 } from "../../../native/v5-workspace-context";
 import type { NativeLayoutMetrics } from "../../../lib/reserved-regions";
 import { useCompactWorkspaceTabs, useSystemWorkspaceTabBar } from "./useSystemWorkspaceTabBar";
-import { useControlTheme } from "../../../components/ui/useControlTheme";
 import { useDeviceType } from "../../../native/native-layout-metrics";
 import { WorkspaceTabDock } from "./WorkspaceTabDock";
 import { useAdaptiveWorkspaceLayout, useWorkspacePaneState } from "../AdaptiveWorkspaceLayout";
 import { useSelectWorkspaceTab } from "./useSelectWorkspaceTab";
 import { useDecisionInboxUrgentCount } from "../../decision-inbox/decisionInboxStore";
+import { useAccentPalette } from "../../settings/appearance/useAccentPalette";
 
 const PULL_REQUEST_ICON = require("../../../../assets/icons/pull-request.png");
 const ISSUE_ICON = require("../../../../assets/icons/issue.png");
@@ -182,9 +182,7 @@ export function WorkspaceNativeTabs(props: {
     layout.usesSplitView &&
     workspaceUsesColumns(workspace.state.selectedTab, workspace.settingsOpen) &&
     !panes.primarySidebarVisible;
-  const { colors, themeId } = useControlTheme();
-  const activeTabTintColor =
-    themeId === "catppuccin" ? colors["--color-focus"] : colors["--color-primary"];
+  const { activeTab: activeTabTintColor } = useAccentPalette();
   const selectedTab = workspace.state.selectedTab;
   const selectedSlot = workspace.settingsOpen
     ? -1
