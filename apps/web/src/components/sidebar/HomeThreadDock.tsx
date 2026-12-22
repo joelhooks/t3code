@@ -23,7 +23,10 @@ import { useNowMinute } from "../../hooks/useNowMinute";
 import { useHomeSummary } from "../../lib/homeThread";
 import { cn } from "../../lib/utils";
 import { useUiStateStore } from "../../uiStateStore";
-import { openDecisionInboxPanel } from "../decision-inbox/decisionInboxStore";
+import {
+  openDecisionInboxPanel,
+  useDecisionInboxStore,
+} from "../decision-inbox/decisionInboxStore";
 import { resolveThreadLastVisitedAt } from "../Sidebar.logic";
 
 function HomeThreadIcon(props: {
@@ -86,9 +89,13 @@ function HomeThreadDockEntry(props: {
   const children = orderHomeThreadChildren(homeThreadChildren(props.parent, props.allThreads));
   const statusSummary = summarizeHomeDockStatus(parentWithVisit, children);
   const serverSummary = useHomeSummary(props.parent.environmentId);
+  const decisionInbox = useDecisionInboxStore(
+    (state) => state.byEnvironment[props.parent.environmentId]?.response ?? null,
+  );
   const summaryLine = formatHomeDockSummary(
     {
       serverSummary,
+      decisionInbox,
       parent: parentWithVisit,
       children,
     },

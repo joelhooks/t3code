@@ -8,7 +8,7 @@ import { EmptyState } from "../../components/ui/EmptyState";
 import { dismissKeyboard } from "../../lib/dismissKeyboard";
 import { deriveBottomControlInsets, deriveContentSideInsets } from "../../lib/reserved-regions";
 import { NativeStackScreenOptions } from "../../native/StackHeader";
-import { useNativeLayoutMetrics } from "../../native/native-layout-metrics";
+import { useDeviceType, useNativeLayoutMetrics } from "../../native/native-layout-metrics";
 import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
 import { useWorkspaceSettledContentWidth } from "../layout/workspace-content-width";
 import { useOverflowNavigationMenu } from "../layout/workspace/useOverflowNavigationMenu";
@@ -35,6 +35,7 @@ export function DecisionInboxScreen() {
   const settledWidth = useWorkspaceSettledContentWidth();
   const [measuredWidth, setMeasuredWidth] = useState(0);
   const insets = useSafeAreaInsets();
+  const deviceType = useDeviceType();
   const nativeMetrics = useNativeLayoutMetrics();
   const sideInsets = deriveContentSideInsets(nativeMetrics);
   const bottomControlInsets = deriveBottomControlInsets(nativeMetrics);
@@ -49,11 +50,34 @@ export function DecisionInboxScreen() {
   }
 
   const width = settledWidth ?? (measuredWidth > 0 ? measuredWidth : windowWidth);
+  const containerWidth = measuredWidth > 0 ? measuredWidth : (settledWidth ?? 0);
+  const rawLeft = Math.max(insets.left, sideInsets.left);
+  const rawRight = Math.max(insets.right, sideInsets.right);
+  // On iOS Folded Duo, the native tab container already excludes the vertical rail edge while
+  // window safe-area metrics still report it; subtract what the container already claimed.
+  const railShortfall =
+    Platform.OS === "ios" && nativeMetrics !== null
+      ? containerWidth > 0
+        ? Math.max(0, nativeMetrics.width - containerWidth)
+        : deviceType === "duo-folded"
+          ? Math.max(rawLeft, rawRight)
+          : 0
+      : 0;
   const effectiveInsets = {
     top:
       Platform.OS === "ios" ? Math.max(insets.top, nativeMetrics?.safeArea.top ?? 0) : insets.top,
-    left: Math.max(insets.left, sideInsets.left),
-    right: Math.max(insets.right, sideInsets.right),
+    left:
+      nativeMetrics?.verticalBarEdge === "left"
+        ? Math.max(0, rawLeft - railShortfall)
+        : nativeMetrics?.verticalBarEdge === "right"
+          ? 0
+          : rawLeft,
+    right:
+      nativeMetrics?.verticalBarEdge === "right"
+        ? Math.max(0, rawRight - railShortfall)
+        : nativeMetrics?.verticalBarEdge === "left"
+          ? 0
+          : rawRight,
     bottom: Math.max(
       insets.bottom,
       bottomControlInsets.bottom,

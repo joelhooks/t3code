@@ -6,10 +6,13 @@ import * as HomeSummary from "./homeSummary.ts";
 import * as Portfolio from "./portfolio.ts";
 import * as ProcessRunner from "./processRunner.ts";
 
-// Provide above orchestration so DecisionInbox resolves optional ThreadManagementService once.
+// Provide above orchestration so DecisionInbox resolves optional ThreadManagementService once,
+// and HomeSummary derives unified decision counts from the same DecisionInbox cartridge.
+const layerDecisionInbox = DecisionInbox.layer.pipe(Layer.provide(ProcessRunner.layer));
+
 export const layerServices = Layer.mergeAll(
-  HomeSummary.layer,
-  DecisionInbox.layer.pipe(Layer.provide(ProcessRunner.layer)),
+  HomeSummary.layer.pipe(Layer.provide(layerDecisionInbox)),
+  layerDecisionInbox,
   Portfolio.layer,
 );
 

@@ -3,7 +3,6 @@ import {
   formatHomeDockCompactSummary,
   formatHomeDockSummary,
   formatHomeTrayBadgeLabel,
-  groupDecisionInboxItems,
   orderHomeThreadChildren,
   resolveHomeDisplayLabel,
   resolveHomeDockIndicator,
@@ -22,9 +21,7 @@ import { useResolveClassNames } from "uniwind";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { usePaneRole } from "../../components/ui/Pane";
 import { useNowMinuteMs } from "../../lib/clock";
-import { dismissKeyboard } from "../../lib/dismissKeyboard";
 import { useDecisionInbox } from "../decision-inbox/decisionInboxStore";
-import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab";
 import { useAccentPalette } from "../settings/appearance/useAccentPalette";
 import { useHomeSummary } from "./useHomeSummary";
 
@@ -74,7 +71,6 @@ export function HomeThreadDock(props: {
   const serverSummary = useHomeSummary(environmentId);
   const focused = useIsFocused();
   const inbox = useDecisionInbox(environmentId, usePaneRole() === "sidebar" || focused);
-  const selectTab = useSelectWorkspaceTab();
 
   if (props.parent === null) return null;
 
@@ -86,6 +82,7 @@ export function HomeThreadDock(props: {
   const summaryLine = formatHomeDockSummary(
     {
       serverSummary,
+      decisionInbox: inbox.value,
       parent,
       children: orderedChildren,
     },
@@ -125,13 +122,6 @@ export function HomeThreadDock(props: {
       : palette.badgeBorder;
   const badgeIconColor = palette.badgeIcon ?? foregroundColor;
   const isCompact = Boolean(props.compact) && !expanded;
-  const waiting = groupDecisionInboxItems(inbox.value?.items ?? []);
-  const hasInboxItems = waiting.now.length + waiting.today.length + waiting.later.length > 0;
-  const openInbox = () => {
-    dismissKeyboard();
-    selectTab("inbox");
-  };
-  const openInboxLabel = gt`Open inbox`;
 
   return (
     <View
@@ -158,13 +148,6 @@ export function HomeThreadDock(props: {
             testID="home-thread-dock-row"
             accessibilityRole="button"
             accessibilityLabel={displayLabel}
-            // The nested inbox target is not reachable by a screen reader on its own.
-            accessibilityActions={
-              hasInboxItems ? [{ name: "openInbox", label: openInboxLabel }] : undefined
-            }
-            onAccessibilityAction={({ nativeEvent }) => {
-              if (nativeEvent.actionName === "openInbox") openInbox();
-            }}
             onPress={() => props.onOpenThread(parent)}
             className={
               isCompact
@@ -211,29 +194,22 @@ export function HomeThreadDock(props: {
                     }}
                   />
                 ) : null}
-                <Pressable
-                  className="min-w-0 shrink"
-                  disabled={!hasInboxItems}
-                  hitSlop={8}
-                  onPress={openInbox}
+                <Text
+                  testID="home-thread-dock-summary"
+                  numberOfLines={1}
+                  className="min-w-0 shrink text-[13px] leading-5 text-foreground-muted"
                 >
+                  {"· "}
                   <Text
-                    testID="home-thread-dock-summary"
-                    numberOfLines={1}
-                    className="text-[13px] leading-5 text-foreground-muted"
+                    style={
+                      compactSummaryHasAccent
+                        ? { color: palette.warning, fontWeight: "500" }
+                        : undefined
+                    }
                   >
-                    {"· "}
-                    <Text
-                      style={
-                        compactSummaryHasAccent
-                          ? { color: palette.warning, fontWeight: "500" }
-                          : undefined
-                      }
-                    >
-                      {compactSummary}
-                    </Text>
+                    {compactSummary}
                   </Text>
-                </Pressable>
+                </Text>
               </View>
             ) : (
               <View className="min-w-0 flex-1 gap-0.5">
@@ -258,29 +234,22 @@ export function HomeThreadDock(props: {
                     />
                   ) : null}
                 </View>
-                <Pressable
-                  className="max-w-full self-start"
-                  disabled={!hasInboxItems}
-                  hitSlop={{ top: 2, bottom: 12, left: 4, right: 8 }}
-                  onPress={openInbox}
+                <Text
+                  testID="home-thread-dock-summary"
+                  numberOfLines={2}
+                  className="text-[13px] leading-[18px] text-foreground-muted"
                 >
-                  <Text
-                    testID="home-thread-dock-summary"
-                    numberOfLines={2}
-                    className="text-[13px] leading-[18px] text-foreground-muted"
-                  >
-                    {summarySegments.accentPrefix ? (
-                      <>
-                        <Text style={{ color: palette.warning, fontWeight: "500" }}>
-                          {summarySegments.accentPrefix}
-                        </Text>
-                        {summarySegments.rest}
-                      </>
-                    ) : (
-                      summarySegments.rest
-                    )}
-                  </Text>
-                </Pressable>
+                  {summarySegments.accentPrefix ? (
+                    <>
+                      <Text style={{ color: palette.warning, fontWeight: "500" }}>
+                        {summarySegments.accentPrefix}
+                      </Text>
+                      {summarySegments.rest}
+                    </>
+                  ) : (
+                    summarySegments.rest
+                  )}
+                </Text>
               </View>
             )}
           </Pressable>

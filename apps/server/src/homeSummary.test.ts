@@ -1,12 +1,16 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as TestClock from "effect/testing/TestClock";
 import { describe, expect } from "vite-plus/test";
 
+import * as DecisionInbox from "./decisionInbox.ts";
 import * as HomeSummary from "./homeSummary.ts";
+import * as ProcessRunner from "./processRunner.ts";
 
 const NOW_ISO = "2026-06-01T12:00:00.000Z";
 const NOW_MS = Date.parse(NOW_ISO);
@@ -65,7 +69,7 @@ describe("HomeSummary", () => {
         file,
         JSON.stringify({
           updatedAt: "2026-06-01T11:45:00.000Z",
-          counts: { urgent: 2, hands: 4, t3Pending: 2 },
+          counts: { urgent: 2, waiting: 6 },
         }),
       );
       const service = yield* HomeSummary.make({ getFilePath: () => file });
@@ -138,5 +142,76 @@ describe("HomeSummary", () => {
       const oversize = yield* HomeSummary.make({ getFilePath: () => oversizePath });
       expect(yield* oversize.read()).toEqual({ summary: null, observedAt: null, stale: false });
     }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("derives urgent and waiting counts from DecisionInbox when configured", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const dir = yield* fs.makeTempDirectoryScoped();
+      const file = path.join(dir, "stale-summary.json");
+      const itemsFile = path.join(dir, "items.json");
+      yield* TestClock.setTime(NOW_MS);
+      yield* fs.writeFileString(
+        file,
+        JSON.stringify({
+          observedAt: "2026-06-01T11:30:00.000Z",
+          summary: "4 urgent · 9 waiting",
+          counts: { urgent: 4, waiting: 9, running: 2 },
+        }),
+      );
+      yield* fs.writeFileString(
+        itemsFile,
+        JSON.stringify({
+          project: "inbox",
+          source: "file",
+          items: [
+            {
+              id: "u1",
+              title: "Urgent item",
+              urgency: "now",
+              status: "open",
+              choices: [{ key: "go", options: [{ id: "yes", label: "Yes" }] }],
+            },
+            {
+              id: "w1",
+              title: "Waiting item 1",
+              urgency: "today",
+              status: "open",
+              choices: [{ key: "go", options: [{ id: "yes", label: "Yes" }] }],
+            },
+            {
+              id: "w2",
+              title: "Waiting item 2",
+              urgency: "later",
+              status: "open",
+              choices: [{ key: "go", options: [{ id: "yes", label: "Yes" }] }],
+            },
+          ],
+        }),
+      );
+
+      const realInboxLayer = Layer.effect(
+        DecisionInbox.DecisionInbox,
+        DecisionInbox.make({
+          readEnv: (name) => (name === "T3CODE_DECISION_INBOX_FILE" ? itemsFile : undefined),
+        }),
+      );
+
+      const service = yield* HomeSummary.make({ getFilePath: () => file }).pipe(
+        Effect.provide(realInboxLayer),
+      );
+      const result = yield* service.read();
+      expect(result.summary).toBe("1 urgent · 2 waiting · 2 running");
+      expect(result.stale).toBe(false);
+      expect(result.counts).toEqual({ urgent: 1, waiting: 2, running: 2 });
+    }).pipe(
+      Effect.provide(
+        ProcessRunner.layer.pipe(
+          Layer.provideMerge(NodeServices.layer),
+          Layer.provideMerge(NodeCrypto.layerSecureRandom),
+        ),
+      ),
+    ),
   );
 });

@@ -9,9 +9,11 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
 import { annotateEnvironmentRequest, requireEnvironmentScope } from "./auth/http.ts";
+import * as DecisionInbox from "./decisionInbox.ts";
 
 const HOME_SUMMARY_FILE_ENV = "T3CODE_HOME_SUMMARY_FILE";
 const HOME_SUMMARY_MAX_BYTES = 65_536;
@@ -61,15 +63,7 @@ function normalizeCounts(rawCounts: unknown): {
   }
   const urgent = readNonNegativeInt(rawCounts.urgent);
   const pendingApprovals = readNonNegativeInt(rawCounts.pendingApprovals);
-  const explicitWaiting = readNonNegativeInt(rawCounts.waiting);
-  const hands = readNonNegativeInt(rawCounts.hands);
-  const t3Pending = readNonNegativeInt(rawCounts.t3Pending);
-  const waiting =
-    explicitWaiting !== undefined
-      ? explicitWaiting
-      : hands !== undefined || t3Pending !== undefined
-        ? (hands ?? 0) + (t3Pending ?? 0)
-        : undefined;
+  const waiting = readNonNegativeInt(rawCounts.waiting);
   const running = readNonNegativeInt(rawCounts.running);
   const counts: HomeSummaryCounts = {
     ...(urgent === undefined ? {} : { urgent }),
@@ -136,12 +130,12 @@ export const make = Effect.fn("HomeSummary.make")(function* (options?: {
   readonly getFilePath?: () => string | undefined;
 }) {
   const fileSystem = yield* FileSystem.FileSystem;
+  const decisionInbox = yield* Effect.serviceOption(DecisionInbox.DecisionInbox);
   const getFilePath = options?.getFilePath ?? (() => process.env[HOME_SUMMARY_FILE_ENV]);
 
-  const read = Effect.fn("HomeSummary.read")(function* () {
+  const readFileSummary = Effect.fn("HomeSummary.readFileSummary")(function* (nowMs: number) {
     const filePath = getFilePath()?.trim();
     if (!filePath) return EMPTY_HOME_SUMMARY;
-    const nowMs = yield* Clock.currentTimeMillis;
     return yield* fileSystem.stat(filePath).pipe(
       Effect.flatMap((info) => {
         if (info.type !== "File" || Number(info.size) > HOME_SUMMARY_MAX_BYTES) {
@@ -153,6 +147,30 @@ export const make = Effect.fn("HomeSummary.make")(function* (options?: {
       }),
       Effect.orElseSucceed(() => EMPTY_HOME_SUMMARY),
     );
+  });
+
+  const read = Effect.fn("HomeSummary.read")(function* () {
+    const nowMs = yield* Clock.currentTimeMillis;
+    const fileSummary = yield* readFileSummary(nowMs);
+    if (Option.isNone(decisionInbox)) return fileSummary;
+
+    const inbox = yield* decisionInbox.value.list().pipe(Effect.orElseSucceed(() => null));
+    if (inbox === null || inbox.source === null) return fileSummary;
+
+    const urgent = inbox.counts.now;
+    const waiting = inbox.counts.today + inbox.counts.later;
+    const counts: HomeSummaryCounts = {
+      ...fileSummary.counts,
+      urgent,
+      waiting,
+    };
+    const observedAt = inbox.observedAt ?? fileSummary.observedAt;
+    return {
+      summary: synthesizeSummaryFromCounts(counts),
+      observedAt,
+      stale: false,
+      counts,
+    };
   });
 
   return HomeSummary.of({ read });

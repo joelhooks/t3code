@@ -1,8 +1,15 @@
-import { HomeSummaryResponse, ThreadId, type EnvironmentId } from "@t3tools/contracts";
+import {
+  HomeSummaryResponse,
+  ThreadId,
+  type DecisionInboxListResponse,
+  type EnvironmentId,
+} from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import type { HttpClient } from "effect/http";
 import { Atom } from "effect/reactivity";
 import { mSource, msg, part, plural, type M } from "gt-i18n";
+
+import { buildDecisionInboxQueue } from "./decisionInboxAnswer.ts";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import { scopeThreadRef, scopedThreadKey } from "../environment/scoped.ts";
@@ -372,6 +379,7 @@ export function resolveHomeDockIndicator(
 
 export interface FormatHomeDockSummaryInput {
   readonly serverSummary?: HomeSummaryResponse | null | undefined;
+  readonly decisionInbox?: DecisionInboxListResponse | null | undefined;
   readonly parent: EnvironmentThreadShell;
   readonly children: readonly EnvironmentThreadShell[];
 }
@@ -402,6 +410,30 @@ export function formatHomeDockSummary(
     totalInputs > 0 ? resolve(msg`${{ count: totalInputs }} waiting for input`) : null;
   const runningText =
     status.runningCount > 0 ? resolve(msg`${{ count: status.runningCount }} running`) : null;
+
+  const inbox = input.decisionInbox;
+  if (inbox != null && inbox.source !== null) {
+    const queue = buildDecisionInboxQueue(inbox.items);
+    const parts: string[] = [];
+    if (queue.urgent.length > 0) {
+      parts.push(resolve(msg`${{ count: queue.urgent.length }} urgent`));
+    }
+    if (approvalText !== null) {
+      parts.push(approvalText);
+    } else if (inputText !== null) {
+      parts.push(inputText);
+    }
+    if (queue.waiting.length > 0) {
+      parts.push(resolve(msg`${{ count: queue.waiting.length }} waiting`));
+    }
+    if (runningText !== null) {
+      parts.push(runningText);
+    }
+    if (status.parentWorking && parts.length === 0) {
+      parts.push(resolve(msg("Working")));
+    }
+    return parts.length > 0 ? parts.join(" · ") : resolve(msg("All clear"));
+  }
 
   const server = input.serverSummary;
   const freshServerText =
