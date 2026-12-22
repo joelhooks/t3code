@@ -445,40 +445,42 @@ function StandaloneImageMarkup(props: {
     saveAbortRef.current = controller;
     setSaving(true);
     setNotice(null);
-    try {
-      const message = await composeDictationMarkup({
-        transcript: "",
-        segments: [],
-        durationMs: 0,
-        signal: controller.signal,
-        ownerKey,
-        store,
-        ...(props.request.name ? { imageName: props.request.name } : {}),
-      });
-      const accepted = await attachMarkupToComposerDraft({
-        draftKey,
-        text: message.text,
-        attachment: message.attachment,
-        signal: controller.signal,
-      });
-      if (controller.signal.aborted) return;
-      if (!accepted) {
-        setNotice(gt`Could not attach markup to this draft.`);
-        store.beginSession(ownerKey);
-        setCaptureAttempt((count) => count + 1);
-        return;
-      }
-      onClose();
-    } catch {
-      if (!controller.signal.aborted) {
-        setNotice(gt`Could not save your markup. Try again.`);
-        store.beginSession(ownerKey);
-        setCaptureAttempt((count) => count + 1);
-      }
-    } finally {
+    const finishSaving = () => {
       if (saveAbortRef.current === controller) saveAbortRef.current = null;
       setSaving(false);
+    };
+    const composeInput = {
+      transcript: "",
+      segments: [],
+      durationMs: 0,
+      signal: controller.signal,
+      ownerKey,
+      store,
+      ...(props.request.name ? { imageName: props.request.name } : {}),
+    };
+    const outcome = await composeDictationMarkup(composeInput)
+      .then((message) =>
+        attachMarkupToComposerDraft({
+          draftKey,
+          text: message.text,
+          attachment: message.attachment,
+          signal: controller.signal,
+        }).then((accepted) => (accepted ? ("attached" as const) : ("rejected" as const))),
+      )
+      .catch(() => "error" as const);
+    finishSaving();
+    if (controller.signal.aborted) return;
+    if (outcome === "attached") {
+      onClose();
+      return;
     }
+    setNotice(
+      outcome === "rejected"
+        ? gt`Could not attach markup to this draft.`
+        : gt`Could not save your markup. Try again.`,
+    );
+    store.beginSession(ownerKey);
+    setCaptureAttempt((count) => count + 1);
   };
 
   const handleDismiss = () => {

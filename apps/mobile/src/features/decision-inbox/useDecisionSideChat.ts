@@ -147,7 +147,7 @@ export function useDecisionSideChat(input: {
 
     pendingKeyRef.current = itemKey;
     setStartingItemKey(itemKey);
-    try {
+    const run = async () => {
       const targetThreadId = ThreadId.make(uuidv4());
       const targetRef = scopeThreadRef(homeParent.environmentId, targetThreadId);
       const fork = await forkSideChat({
@@ -210,10 +210,11 @@ export function useDecisionSideChat(input: {
           threadId: String(targetThreadId),
         },
       });
-    } finally {
+    };
+    await run().finally(() => {
       pendingKeyRef.current = null;
       setStartingItemKey(null);
-    }
+    });
   };
 
   return {

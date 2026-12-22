@@ -36,7 +36,10 @@ import {
 import { clearDecisionSubmission, type DecisionSubmission } from "./decisionInboxStore";
 import { useActiveDecisionSideChatForItem } from "./decisionSideChatStore";
 
-export function DecisionCard(props: {
+export function DecisionCard({
+  scrollRef,
+  ...props
+}: {
   readonly item: DecisionInboxItem;
   readonly environmentId: EnvironmentId;
   readonly homeLabel: string;
@@ -143,7 +146,7 @@ export function DecisionCard(props: {
   return (
     <View className="flex-1">
       <ScrollView
-        ref={props.scrollRef}
+        ref={scrollRef}
         className="flex-1"
         keyboardDismissMode="on-drag"
         keyboardShouldPersistTaps="handled"

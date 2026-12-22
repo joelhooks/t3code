@@ -1,11 +1,4 @@
-import {
-  useEffectEvent,
-  useMemo,
-  useRef,
-  useState,
-  type ComponentProps,
-  type ReactNode,
-} from "react";
+import { useEffectEvent, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { Platform, Pressable, StyleSheet } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated, {
@@ -189,20 +182,16 @@ function IosZoomableImagePressable({
   const syncZoomed = useEffectEvent((next: boolean) => {
     setZoomed((current) => (current === next ? current : next));
   });
-  const gesture = useMemo(
-    () =>
-      createZoomGesture({
-        zoomed,
-        zoom,
-        size,
-        pinching,
-        pinchStart,
-        panStart,
-        onGestured: markGestured,
-        onZoomedChange: syncZoomed,
-      }),
-    [panStart, pinchStart, pinching, size, zoom, zoomed],
-  );
+  const gesture = createZoomGesture({
+    zoomed,
+    zoom,
+    size,
+    pinching,
+    pinchStart,
+    panStart,
+    onGestured: markGestured,
+    onZoomedChange: syncZoomed,
+  });
   const contentStyle = useAnimatedStyle(() => {
     const { scale, x, y } = zoom.get();
     return { transform: [{ translateX: x }, { translateY: y }, { scale }] };

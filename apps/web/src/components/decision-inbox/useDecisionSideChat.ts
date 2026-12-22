@@ -99,7 +99,7 @@ export function useDecisionSideChat(input: {
 
     pendingKeyRef.current = itemKey;
     setStartingItemKey(itemKey);
-    try {
+    const run = async () => {
       const targetThreadId = newThreadId();
       const targetRef = scopeThreadRef(homeThreadRef.environmentId, targetThreadId);
       const fork = await forkSideChat({
@@ -155,10 +155,11 @@ export function useDecisionSideChat(input: {
       });
 
       useRightPanelStore.getState().openThread(homeThreadRef, targetThreadId);
-    } finally {
+    };
+    await run().finally(() => {
       pendingKeyRef.current = null;
       setStartingItemKey(null);
-    }
+    });
   };
 
   return {
