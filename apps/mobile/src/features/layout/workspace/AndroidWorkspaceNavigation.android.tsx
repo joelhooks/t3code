@@ -28,6 +28,7 @@ import {
 } from "./android-workspace-tabs";
 import { useAppearancePreferences } from "../../settings/appearance/AppearancePreferencesProvider";
 import { useSoftKeyboardShowing } from "../../keyboard/useSoftKeyboardShowing";
+import { requestDecisionInboxPopToRoot } from "../../decision-inbox/decisionInboxStore";
 import { useConfiguredHomeThread } from "../../threads/homeThread";
 import { useAdaptiveWorkspaceLayout } from "../adaptive-workspace-context";
 import { useAndroidWorkspaceRoot } from "./AndroidWorkspaceTabsProvider";
@@ -200,6 +201,9 @@ export function AndroidWorkspaceNavigation(props: {
             tab !== "settings" &&
             rootState?.routes.length === 1 &&
             rootState.routes[0]?.name === "Home";
+          if (tab === "inbox" && selectedTab === "inbox" && alreadyHome) {
+            requestDecisionInboxPopToRoot();
+          }
           if (root && rootState && !alreadyHome) {
             navigation.dispatch({
               ...CommonActions.reset(

@@ -14,7 +14,7 @@ import {
 } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { part, plural, useGT, useMessages } from "gt-react-native";
-import { useRef } from "react";
+import { useEffect, useRef } from "react";
 import { Pressable, ScrollView, StyleSheet, View, type ScrollViewInstance } from "react-native";
 import Animated, { FadeIn, FadeInRight, ReduceMotion } from "react-native-reanimated";
 
@@ -47,6 +47,7 @@ import {
   decisionDraftsAtom,
   decisionDraftStoreKey,
   decisionInbox,
+  decisionInboxScrollToTopRequestAtom,
   decisionInboxToastAtom,
   decisionOpenItemKeyAtom,
   decisionSubmissionsAtom,
@@ -426,10 +427,21 @@ function DecisionQueueList(props: {
 }) {
   const gt = useGT();
   const palette = useAccentPalette();
+  const reduceMotion = useReduceMotionEnabled();
+  const scrollRef = useRef<ScrollViewInstance>(null);
+  const scrollToTopRequest = useAtomValue(decisionInboxScrollToTopRequestAtom);
+  const handledScrollToTopRef = useRef(scrollToTopRequest);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls the native Inbox queue ScrollView to top when the active Inbox tab is re-tapped
+  useEffect(() => {
+    if (scrollToTopRequest === handledScrollToTopRef.current) return;
+    handledScrollToTopRef.current = scrollToTopRequest;
+    scrollRef.current?.scrollTo({ y: 0, animated: !reduceMotion });
+  }, [reduceMotion, scrollToTopRequest]);
   const { queue } = props;
   const waitingCount = queue.waiting.length;
   return (
     <ScrollView
+      ref={scrollRef}
       className="flex-1"
       keyboardDismissMode="on-drag"
       keyboardShouldPersistTaps="handled"

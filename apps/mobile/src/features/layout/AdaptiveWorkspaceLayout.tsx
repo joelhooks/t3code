@@ -17,7 +17,10 @@ import {
 import { threadSelectionDeferral } from "./deferred-navigation";
 import { uuidv4 } from "../../lib/uuid";
 import { matchesAnchoredThread } from "@t3tools/client-runtime/cartridges";
-import { pendingDecisionInboxDeepLinkAtom } from "../decision-inbox/decisionInboxStore";
+import {
+  pendingDecisionInboxDeepLinkAtom,
+  requestDecisionInboxPopToRoot,
+} from "../decision-inbox/decisionInboxStore";
 import { dismissKeyboard } from "../../lib/dismissKeyboard";
 import { EnvironmentId, ThreadId, type SidebarProjectGroupingMode } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
@@ -608,7 +611,11 @@ function AdaptiveWorkspaceLayoutContent(
    */
   const openWorkspaceTab = (
     tab: WorkspaceTab | "settings",
-    options?: { readonly columns?: boolean; readonly keepPages?: boolean },
+    options?: {
+      readonly columns?: boolean;
+      readonly keepPages?: boolean;
+      readonly repeated?: boolean;
+    },
   ): WorkspaceTab | "settings" => {
     const resolvedTab: WorkspaceTab | "settings" =
       (tab === "home" && configuredHome.homeParent === null) ||
@@ -621,6 +628,14 @@ function AdaptiveWorkspaceLayoutContent(
       state.routes.slice(0, state.index + 1),
       options?.keepPages,
     );
+    const alreadyAtInboxRoot =
+      resolvedTab === "inbox" &&
+      options?.repeated === true &&
+      workspace.length === 1 &&
+      workspace[0]?.name === "Home";
+    if (alreadyAtInboxRoot) {
+      requestDecisionInboxPopToRoot();
+    }
     const homeThread =
       resolvedTab === "home" && configuredHome.homeParent !== null
         ? {

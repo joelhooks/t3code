@@ -96,6 +96,9 @@ export function WorkspaceTabDock(props: { readonly placement: "column" | "window
     MOBILE_RAIL_PRIMARY_CAPACITY,
     tabOptions,
   );
+  const handleSelectTab = (tab: (typeof tabs)[number]) => {
+    selectTab(tab, { repeated: tab === selected });
+  };
   if (usesJsGlassTabDock(tabs)) {
     return (
       <JsGlassTabDock
@@ -107,7 +110,7 @@ export function WorkspaceTabDock(props: { readonly placement: "column" | "window
         width={width}
         constrainMediumWidth={layout.variant === "medium" && !sidebarCompose}
         composeLabel={compose?.label}
-        onSelectTab={selectTab}
+        onSelectTab={handleSelectTab}
         onCompose={onCompose}
       />
     );
@@ -140,7 +143,7 @@ export function WorkspaceTabDock(props: { readonly placement: "column" | "window
         onCompose={() => onCompose?.()}
         onSelectionChange={({ nativeEvent }) => {
           const tab = tabs.find((candidate) => candidate === nativeEvent.tab);
-          if (tab) selectTab(tab);
+          if (tab) handleSelectTab(tab);
         }}
         // Keep the host stable while UIKit updates the bars' intrinsic size and safe area together.
         style={{

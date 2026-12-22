@@ -7,9 +7,11 @@ import type { WorkspaceTab } from "./workspace-tabs-state";
 export function useSelectWorkspaceTab() {
   const dispatch = useWorkspaceTabControls()?.dispatch;
   const { openWorkspaceTab } = useAdaptiveWorkspaceLayout();
-  return (tab: WorkspaceTab | "settings") => {
+  return (tab: WorkspaceTab | "settings", options?: { readonly repeated?: boolean }) => {
     dismissKeyboard();
-    const resolved = openWorkspaceTab(tab) ?? tab;
+    const resolved =
+      (options?.repeated ? openWorkspaceTab(tab, { repeated: true }) : openWorkspaceTab(tab)) ??
+      tab;
     if (resolved !== "settings") dispatch?.({ type: "select", tab: resolved });
   };
 }

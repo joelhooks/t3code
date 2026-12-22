@@ -62,7 +62,7 @@ export function WorkspaceTabToolbarButtons() {
                     : NAVIGATION_TAB_ICONS[tab]
           }
           tintColor={selected === tab ? selectedTint : undefined}
-          onPress={() => selectTab(tab)}
+          onPress={() => selectTab(tab, { repeated: selected === tab })}
         />
       ))}
       <Toolbar.Button

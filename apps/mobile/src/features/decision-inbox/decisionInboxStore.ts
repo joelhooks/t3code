@@ -425,6 +425,27 @@ export function setDecisionOpenItemKey(itemKey: string | null): void {
   appAtomRegistry.set(decisionOpenItemKeyAtom, itemKey);
 }
 
+/** Monotonic request counter for scrolling the Inbox queue list back to top on active-tab re-tap. */
+export const decisionInboxScrollToTopRequestAtom = Atom.make<number>(0).pipe(
+  Atom.keepAlive,
+  Atom.withLabel("mobile:decision-inbox-scroll-to-top"),
+);
+
+/**
+ * Standard iOS HIG active-tab re-tap for Inbox: pops an open decision card back to the root
+ * queue, or scrolls the root queue to the top when already at root.
+ */
+export function requestDecisionInboxPopToRoot(): void {
+  const open = appAtomRegistry.get(decisionOpenItemKeyAtom);
+  if (open !== null) {
+    setDecisionOpenItemKey(null);
+  }
+  appAtomRegistry.set(
+    decisionInboxScrollToTopRequestAtom,
+    appAtomRegistry.get(decisionInboxScrollToTopRequestAtom) + 1,
+  );
+}
+
 /** Whether the Waiting section is expanded in the queue. */
 export const decisionWaitingExpandedAtom = Atom.make<boolean>(false).pipe(
   Atom.keepAlive,
