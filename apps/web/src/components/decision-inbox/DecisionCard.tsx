@@ -1,11 +1,14 @@
 import {
   canConfirmDecision,
   classifyDecisionInboxFailure,
+  decisionAfterInSection,
+  decisionItemKey,
   prepareDecisionAnswerRequest,
   resolveDecisionAnswerDraft,
   shouldAutoExpandDecisionContext,
   type DecisionAnswerDraft,
   type DecisionInboxFailure,
+  type DecisionQueueSelection,
 } from "@t3tools/client-runtime/cartridges";
 import {
   isAtomCommandInterrupted,
@@ -15,7 +18,6 @@ import {
   AuthOrchestrationOperateScope,
   type DecisionInboxChoice,
   type DecisionInboxGuardClass,
-  type DecisionInboxItem,
   type DecisionInboxRowGroup,
   type DecisionInboxSettlement,
   type EnvironmentId,
@@ -25,6 +27,7 @@ import { msg, T, useGT, useLocale, useMessages } from "gt-react";
 import {
   ArrowLeftIcon,
   ArrowRightIcon,
+  ArrowUpIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   MessageSquareIcon,
@@ -40,6 +43,7 @@ import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "~/components/
 import { Radio, RadioGroup } from "~/components/ui/radio-group";
 import { Spinner } from "~/components/ui/spinner";
 import { Textarea } from "~/components/ui/textarea";
+import { toastManager } from "~/components/ui/toast";
 import { usePrimarySettings } from "~/hooks/useSettings";
 import { cn } from "~/lib/utils";
 import { useEnvironmentScope } from "~/state/session";
@@ -47,15 +51,18 @@ import { useAtomCommand } from "~/state/use-atom-command";
 import { formatUpcomingTimestamp } from "~/timestampFormat";
 import { decisionSettledLabel, hasDecisionContextPanel } from "./decisionInbox.logic";
 import {
+  clearDecisionDraftNote,
   decisionDraftStoreKey,
   getOrCreateDecisionSubmissionKey,
   markDecisionSettled,
   saveDecisionDraft,
+  setDecisionSelection,
   setDecisionSubmission,
-  useActiveDecisionSideChatForItem,
+  useActiveDecisionSideChatStatusForItem,
   useDecisionInboxStore,
 } from "./decisionInboxStore";
 import { decisionInboxCommands, useRefreshDecisionInbox } from "./useDecisionInbox";
+import type { DecisionSideChatNoteResult } from "./useDecisionSideChat";
 
 const DECISION_GUARD_LABELS: Record<DecisionInboxGuardClass, string> = {
   money: msg("Money guard"),
@@ -82,26 +89,28 @@ function useDueLabel(dueBy: string | undefined): string | null {
 
 export function DecisionCard(props: {
   readonly environmentId: EnvironmentId;
-  readonly item: DecisionInboxItem;
-  readonly index: number;
-  readonly count: number;
+  readonly selection: DecisionQueueSelection;
   readonly homeLabel: string;
   readonly startingSideChat?: boolean;
+  readonly sendingNote?: boolean;
   readonly onStep: (direction: 1 | -1) => void;
   readonly onNotice: (notice: DecisionNotice | null) => void;
   readonly onAskHome: () => void;
+  readonly onSendNote: (note: string) => Promise<DecisionSideChatNoteResult>;
 }) {
   const {
     environmentId,
-    item,
-    index,
-    count,
+    selection,
     homeLabel,
     startingSideChat = false,
+    sendingNote = false,
     onStep,
     onNotice,
     onAskHome,
+    onSendNote,
   } = props;
+  const { item, index } = selection;
+  const count = selection.items.length;
   const gt = useGT();
   const messages = useMessages();
   const dueLabel = useDueLabel(item.dueBy);
@@ -109,7 +118,8 @@ export function DecisionCard(props: {
   const answer = useAtomCommand(decisionInboxCommands.answer, { reportFailure: false });
   const defer = useAtomCommand(decisionInboxCommands.defer, { reportFailure: false });
   const refresh = useRefreshDecisionInbox();
-  const activeSideChat = useActiveDecisionSideChatForItem(environmentId, item);
+  const { link: activeSideChat, activity: sideChatActivity } =
+    useActiveDecisionSideChatStatusForItem(environmentId, item);
   const hasActiveSideChat = activeSideChat !== null;
 
   const draftKey = decisionDraftStoreKey(environmentId, item);
@@ -181,6 +191,77 @@ export function DecisionCard(props: {
           ? "unconfirmed"
           : classifyDecisionInboxFailure(squashAtomCommandFailure(result)),
       );
+    }
+    await refresh(environmentId);
+  };
+
+  const sendQuickNote = async () => {
+    const trimmed = draft.note.trim();
+    if (locked || sendingNote || trimmed.length === 0) return;
+    onNotice(null);
+    const sent = await onSendNote(trimmed);
+    if (!sent.ok) {
+      if (sent.reason !== "empty" && sent.reason !== "busy") {
+        toastManager.add({
+          type: "warning",
+          title: gt`Couldn't send note to chat`,
+        });
+      }
+      return;
+    }
+
+    clearDecisionDraftNote(draftKey);
+    const next = decisionAfterInSection(selection);
+    const advanceSelection = () => {
+      if (next !== null) {
+        setDecisionSelection(environmentId, {
+          section: selection.section,
+          key: decisionItemKey(next),
+          index: selection.index,
+        });
+      }
+    };
+
+    if (item.status === "deferred") {
+      toastManager.add({
+        type: "success",
+        title: gt`Note sent to chat`,
+      });
+      advanceSelection();
+      return;
+    }
+
+    const result = await defer({
+      environmentId,
+      input: { itemId: item.itemId, project: item.project },
+    });
+    if (result._tag === "Success") {
+      markDecisionSettled(environmentId, item, "deferred");
+      advanceSelection();
+      toastManager.add({
+        type: "success",
+        title: gt`Note sent to chat · Moved to Waiting`,
+      });
+    } else if (isAtomCommandInterrupted(result)) {
+      toastManager.add({
+        type: "info",
+        title: gt`Note sent to chat`,
+      });
+    } else {
+      const failure = classifyDecisionInboxFailure(squashAtomCommandFailure(result));
+      if (failure === "closed") {
+        markDecisionSettled(environmentId, item, "answered");
+        advanceSelection();
+        toastManager.add({
+          type: "warning",
+          title: gt`Note sent to chat · Answered elsewhere first`,
+        });
+      } else {
+        toastManager.add({
+          type: "warning",
+          title: gt`Note sent to chat · Couldn't move to Waiting`,
+        });
+      }
     }
     await refresh(environmentId);
   };
@@ -386,15 +467,30 @@ export function DecisionCard(props: {
             />
           ) : null}
 
-          <Textarea
-            size="sm"
-            rows={1}
-            aria-label={gt`Note`}
-            placeholder={gt`Add note...`}
-            value={draft.note}
-            disabled={locked}
-            onChange={(event) => updateDraft({ note: event.target.value })}
-          />
+          <div className="flex flex-col gap-2">
+            <Textarea
+              size="sm"
+              rows={1}
+              aria-label={gt`Note`}
+              placeholder={gt`Add note...`}
+              value={draft.note}
+              disabled={locked || sendingNote}
+              onChange={(event) => updateDraft({ note: event.target.value })}
+            />
+            {draft.note.trim().length > 0 ? (
+              <div className="flex items-center justify-end">
+                <Button
+                  size="xs"
+                  variant="secondary"
+                  disabled={locked || sendingNote}
+                  onClick={() => void sendQuickNote()}
+                >
+                  {sendingNote ? <Spinner size="xs" /> : <ArrowUpIcon />}
+                  <T>Send note</T>
+                </Button>
+              </div>
+            ) : null}
+          </div>
         </article>
       </div>
 
@@ -409,14 +505,26 @@ export function DecisionCard(props: {
             <T context="button, puts a decision off">Later</T>
           </Button>
           <Button variant="outline" size="sm" disabled={startingSideChat} onClick={onAskHome}>
-            {startingSideChat ? (
+            {startingSideChat || sideChatActivity === "working" ? (
               <Spinner size="xs" />
             ) : hasActiveSideChat ? (
-              <span aria-hidden className="size-1.5 rounded-full bg-primary" />
+              <span
+                aria-hidden
+                className={cn(
+                  "size-1.5 rounded-full",
+                  sideChatActivity === "replied" ? "bg-warning" : "bg-primary",
+                )}
+              />
             ) : (
               <MessageSquareIcon />
             )}
-            {hasActiveSideChat ? gt`Open chat` : gt`Ask ${{ name: homeLabel }}`}
+            {hasActiveSideChat
+              ? sideChatActivity === "replied"
+                ? gt`New reply`
+                : sideChatActivity === "working"
+                  ? gt`Working…`
+                  : gt`Open chat`
+              : gt`Ask ${{ name: homeLabel }}`}
             {hasActiveSideChat ? <ChevronRightIcon /> : null}
           </Button>
           <div className="ms-auto">

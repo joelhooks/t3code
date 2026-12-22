@@ -184,7 +184,9 @@ export function DecisionInboxScreen() {
           insets={effectiveInsets}
           moreMenu={moreMenu}
           startingSideChatItemKey={sideChat.startingItemKey}
+          sendingNoteItemKey={sideChat.sendingNoteItemKey}
           onAskHome={(item) => void sideChat.openOrAsk(item)}
+          onSendNote={(item, note) => sideChat.sendNote(item, note)}
         />
       )}
     </View>

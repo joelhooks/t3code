@@ -24,6 +24,7 @@ import {
 } from "~/components/ui/empty";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import { Skeleton } from "~/components/ui/skeleton";
+import { Spinner } from "~/components/ui/spinner";
 import { toastManager } from "~/components/ui/toast";
 import { useHomeThread } from "~/lib/homeThread";
 import { cn } from "~/lib/utils";
@@ -33,6 +34,7 @@ import {
   clearMissingDecisionInboxNotice,
   setDecisionSelection,
   setDecisionWaitingExpanded,
+  useActiveDecisionSideChatStatusForItem,
   useDecisionInboxStore,
 } from "./decisionInboxStore";
 import { useRefreshDecisionInbox } from "./useDecisionInbox";
@@ -300,6 +302,7 @@ export function DecisionInboxPanel(props: {
                   {queue.urgent.map((item) => (
                     <li key={decisionItemKey(item)}>
                       <DecisionRow
+                        environmentId={environmentId}
                         item={item}
                         urgent
                         selected={
@@ -354,6 +357,7 @@ export function DecisionInboxPanel(props: {
                             {group.items.map((item) => (
                               <li key={decisionItemKey(item)}>
                                 <DecisionRow
+                                  environmentId={environmentId}
                                   item={item}
                                   urgent={false}
                                   selected={
@@ -397,14 +401,14 @@ export function DecisionInboxPanel(props: {
             <DecisionCard
               key={selection.key}
               environmentId={environmentId}
-              item={selection.item}
-              index={selection.index}
-              count={sectionItems.length}
+              selection={selection}
               homeLabel={resolvedHomeLabel}
               startingSideChat={sideChat.startingItemKey === selection.key}
+              sendingNote={sideChat.sendingNoteItemKey === selection.key}
               onStep={step}
               onNotice={setNotice}
               onAskHome={() => void sideChat.openOrAsk(selection.item)}
+              onSendNote={(note) => sideChat.sendNote(selection.item, note)}
             />
           )}
         </div>
@@ -414,12 +418,16 @@ export function DecisionInboxPanel(props: {
 }
 
 function DecisionRow(props: {
+  readonly environmentId: EnvironmentId;
   readonly item: DecisionInboxItem;
   readonly urgent: boolean;
   readonly selected: boolean;
   readonly onSelect: () => void;
 }) {
-  const { item, urgent, selected, onSelect } = props;
+  const { environmentId, item, urgent, selected, onSelect } = props;
+  const gt = useGT();
+  const { link: activeSideChat, activity: sideChatActivity } =
+    useActiveDecisionSideChatStatusForItem(environmentId, item);
   const originLabel = item.desk ?? item.project;
   return (
     <button
@@ -438,10 +446,23 @@ function DecisionRow(props: {
         <span className="line-clamp-2 text-sm leading-snug font-medium wrap-anywhere text-foreground">
           {item.title}
         </span>
-        <span className="truncate text-xs text-muted-foreground">
-          {originLabel}
-          {" · "}
-          <RelativeTime timestamp={item.createdAt} />
+        <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <span className="min-w-0 truncate">
+            {originLabel}
+            {" · "}
+            <RelativeTime timestamp={item.createdAt} />
+          </span>
+          {activeSideChat !== null && sideChatActivity === "working" ? (
+            <span className="inline-flex shrink-0 items-center gap-1 text-2xs font-medium text-primary">
+              <Spinner size="xs" />
+              {gt`Working…`}
+            </span>
+          ) : activeSideChat !== null && sideChatActivity === "replied" ? (
+            <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-primary/10 px-1.5 py-0.5 text-2xs font-medium text-primary">
+              <span aria-hidden className="size-1.5 rounded-full bg-warning" />
+              {gt`New reply`}
+            </span>
+          ) : null}
         </span>
       </span>
     </button>

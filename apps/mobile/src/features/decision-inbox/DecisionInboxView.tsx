@@ -44,6 +44,7 @@ import { useAccentPalette } from "../settings/appearance/useAccentPalette";
 import { DecisionCard } from "./DecisionCard";
 import { decisionDeskLabel, formatDecisionAge } from "./decisionLabels";
 import {
+  completeDecisionNoteSend,
   decisionDraftsAtom,
   decisionDraftStoreKey,
   decisionInbox,
@@ -57,9 +58,11 @@ import {
   setDecisionDraft,
   setDecisionOpenItemKey,
   setDecisionWaitingExpanded,
+  showDecisionInboxToast,
   submitDecisionAction,
 } from "./decisionInboxStore";
-import { useActiveDecisionSideChatForItem } from "./decisionSideChatStore";
+import { useActiveDecisionSideChatStatusForItem } from "./decisionSideChatStore";
+import type { DecisionSideChatNoteResult } from "./useDecisionSideChat";
 
 const SPLIT_MIN_WIDTH = 600;
 const WIDE_SPLIT_MIN_WIDTH = 760;
@@ -78,7 +81,12 @@ export function DecisionInboxView(props: {
   };
   readonly moreMenu?: AppBarMenu | null;
   readonly startingSideChatItemKey?: string | null;
+  readonly sendingNoteItemKey?: string | null;
   readonly onAskHome: (item: DecisionInboxItem) => void;
+  readonly onSendNote: (
+    item: DecisionInboxItem,
+    note: string,
+  ) => Promise<DecisionSideChatNoteResult>;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -149,12 +157,28 @@ export function DecisionInboxView(props: {
           canAnswer={canAnswer}
           submission={submissions[itemKey]}
           startingSideChat={props.startingSideChatItemKey === itemKey}
+          sendingNote={props.sendingNoteItemKey === itemKey}
           scrollRef={detailScrollRef}
           bottomInset={insets.bottom}
           sideInsets={
             split ? { left: 8, right: insets.right } : { left: insets.left, right: insets.right }
           }
           onAskHome={() => props.onAskHome(item)}
+          onSendNote={async (note) => {
+            const result = await props.onSendNote(item, note);
+            if (!result.ok) {
+              if (result.reason !== "empty" && result.reason !== "busy") {
+                showDecisionInboxToast(gt`Couldn't send note to chat`, "warning");
+              }
+              return false;
+            }
+            await completeDecisionNoteSend({
+              environmentId,
+              selection: current,
+              resolve: m,
+            });
+            return true;
+          }}
           onDefer={() =>
             void submitDecisionAction({
               environmentId,
@@ -270,6 +294,7 @@ export function DecisionInboxView(props: {
             <InboxMoreMenuButton menu={moreMenu} />
           </View>
           <DecisionQueueList
+            environmentId={environmentId}
             queue={queue}
             nowMs={nowMs}
             selectedItemKey={selection ? decisionItemKey(selection.item) : null}
@@ -401,6 +426,7 @@ export function DecisionInboxView(props: {
         </View>
       ) : null}
       <DecisionQueueList
+        environmentId={environmentId}
         queue={queue}
         nowMs={nowMs}
         selectedItemKey={null}
@@ -416,6 +442,7 @@ export function DecisionInboxView(props: {
 }
 
 function DecisionQueueList(props: {
+  readonly environmentId: EnvironmentId;
   readonly queue: DecisionInboxQueue;
   readonly nowMs: number;
   readonly selectedItemKey: string | null;
@@ -476,6 +503,7 @@ function DecisionQueueList(props: {
                     />
                   ) : null}
                   <QueueRow
+                    environmentId={props.environmentId}
                     item={item}
                     nowMs={props.nowMs}
                     selected={selected}
@@ -598,6 +626,7 @@ function DecisionQueueList(props: {
                               />
                             ) : null}
                             <QueueRow
+                              environmentId={props.environmentId}
                               item={item}
                               nowMs={props.nowMs}
                               selected={selected}
@@ -622,6 +651,7 @@ function DecisionQueueList(props: {
 }
 
 function QueueRow(props: {
+  readonly environmentId: EnvironmentId;
   readonly item: DecisionInboxItem;
   readonly nowMs: number;
   readonly selected: boolean;
@@ -630,9 +660,12 @@ function QueueRow(props: {
   readonly showChevron: boolean;
   readonly onPress: () => void;
 }) {
+  const gt = useGT();
   const m = useMessages();
   const palette = useAccentPalette();
   const { item } = props;
+  const { link: activeSideChat, activity: sideChatActivity } =
+    useActiveDecisionSideChatStatusForItem(props.environmentId, item);
   const desk = decisionDeskLabel(item);
   const age = formatDecisionAge(item.createdAt, props.nowMs, m);
   const meta = [desk, item.asker?.name, age].filter(Boolean).join(" · ");
@@ -654,14 +687,46 @@ function QueueRow(props: {
         />
       ) : null}
       <View className="min-w-0 flex-1 gap-1">
-        <Text
-          textRole="caption"
-          maxFontSizeMultiplier={1.15}
-          numberOfLines={1}
-          className="text-foreground-muted"
-        >
-          {meta}
-        </Text>
+        <View className="flex-row items-center justify-between gap-2">
+          <Text
+            textRole="caption"
+            maxFontSizeMultiplier={1.15}
+            numberOfLines={1}
+            className="min-w-0 flex-1 text-foreground-muted"
+          >
+            {meta}
+          </Text>
+          {activeSideChat !== null && sideChatActivity === "working" ? (
+            <View className="shrink-0 flex-row items-center gap-1 rounded-full bg-subtle px-2 py-0.5">
+              <AppActivityIndicator size={10} color={palette.hero} />
+              <Text
+                textRole="caption"
+                maxFontSizeMultiplier={1.1}
+                numberOfLines={1}
+                className="font-t3-medium"
+                style={{ color: palette.hero }}
+              >
+                {gt`Working…`}
+              </Text>
+            </View>
+          ) : activeSideChat !== null && sideChatActivity === "replied" ? (
+            <View
+              className="shrink-0 flex-row items-center gap-1 rounded-full px-2 py-0.5"
+              style={{ backgroundColor: palette.heroFill }}
+            >
+              <View className="size-1.5 rounded-full" style={{ backgroundColor: palette.urgent }} />
+              <Text
+                textRole="caption"
+                maxFontSizeMultiplier={1.1}
+                numberOfLines={1}
+                className="font-t3-semibold"
+                style={{ color: palette.hero }}
+              >
+                {gt`New reply`}
+              </Text>
+            </View>
+          ) : null}
+        </View>
         <Text
           textRole="footnote"
           numberOfLines={props.titleLines}
@@ -692,7 +757,8 @@ function FoldedAskHomeButton(props: {
   const gt = useGT();
   const palette = useAccentPalette();
   const { colors } = useControlTheme();
-  const activeSideChat = useActiveDecisionSideChatForItem(props.environmentId, props.item);
+  const { link: activeSideChat, activity: sideChatActivity } =
+    useActiveDecisionSideChatStatusForItem(props.environmentId, props.item);
   const hasActive = activeSideChat !== null;
 
   return (
@@ -714,12 +780,14 @@ function FoldedAskHomeButton(props: {
         fallbackColor={colors["--color-card"]}
         style={{ borderRadius: 999 }}
       >
-        {props.starting ? (
+        {props.starting || sideChatActivity === "working" ? (
           <AppActivityIndicator size={13} color={palette.hero} />
         ) : hasActive ? (
           <View
             className="size-2 shrink-0 rounded-full"
-            style={{ backgroundColor: palette.hero }}
+            style={{
+              backgroundColor: sideChatActivity === "replied" ? palette.urgent : palette.hero,
+            }}
           />
         ) : (
           <SymbolView name="bubble.left" size={14} tintColor={palette.hero} />
@@ -731,7 +799,13 @@ function FoldedAskHomeButton(props: {
           className="shrink font-t3-medium text-foreground"
           style={hasActive ? { color: palette.hero } : undefined}
         >
-          {hasActive ? gt`Open chat` : gt`Ask ${{ name: props.homeLabel }}`}
+          {hasActive
+            ? sideChatActivity === "replied"
+              ? gt`New reply`
+              : sideChatActivity === "working"
+                ? gt`Working…`
+                : gt`Open chat`
+            : gt`Ask ${{ name: props.homeLabel }}`}
         </Text>
         {hasActive ? (
           <SymbolView name="chevron.right" size={11} tintColor={palette.hero} weight="semibold" />
