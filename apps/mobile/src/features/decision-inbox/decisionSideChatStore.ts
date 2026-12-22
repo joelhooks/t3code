@@ -7,10 +7,12 @@ import {
   parsePersistedDecisionSideChats,
   reconcileDecisionSideChatItemsInMap,
   removeDecisionSideChatLinkFromMap,
+  resolveDecisionSideChatActivity,
   resolveDecisionSideChatLink,
   serializePersistedDecisionSideChats,
   setDecisionSideChatLinkInMap,
   updateDecisionSideChatContextInjectedInMap,
+  type DecisionSideChatActivity,
   type DecisionSideChatLink,
   type DecisionSideChatRecord,
   type PersistedDecisionSideChatEntry,
@@ -277,10 +279,15 @@ export function getDecisionSideChatByThread(
   );
 }
 
-export function useActiveDecisionSideChatForItem(
+interface ActiveDecisionSideChatStatus {
+  readonly link: DecisionSideChatLink | null;
+  readonly activity: DecisionSideChatActivity;
+}
+
+export function useActiveDecisionSideChatStatusForItem(
   environmentId: EnvironmentId,
   item: DecisionInboxItem,
-): DecisionSideChatLink | null {
+): ActiveDecisionSideChatStatus {
   useAtomMount(persistedSideChatsLoadAtom(environmentId));
   const links = useAtomValue(decisionSideChatsAtom);
   const record = links[decisionSideChatKeyForItem(environmentId, item)] ?? null;
@@ -302,9 +309,13 @@ export function useActiveDecisionSideChatForItem(
     }
   }, [isDead, record]);
 
-  return record !== null && isDecisionSideChatShellLive(shell)
-    ? resolveDecisionSideChatLink(record, item)
-    : null;
+  if (record === null || !isDecisionSideChatShellLive(shell)) {
+    return { link: null, activity: "idle" };
+  }
+  return {
+    link: resolveDecisionSideChatLink(record, item),
+    activity: resolveDecisionSideChatActivity(shell, { wakeAfterAt: record.lastNoteSentAt }),
+  };
 }
 
 export function useDecisionSideChatForThread(

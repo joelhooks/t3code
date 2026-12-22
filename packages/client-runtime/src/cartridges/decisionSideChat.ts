@@ -13,6 +13,7 @@ import {
 import { isSlashCommand } from "@t3tools/shared/composerTrigger";
 import * as Schema from "effect/Schema";
 
+import type { ThreadRunSummary, ThreadRuntimeSummary } from "../state/models.ts";
 import { formatAskHomeDecisionPrompt } from "./decisionInbox.ts";
 import { decisionItemKey } from "./decisionInboxAnswer.ts";
 
@@ -20,6 +21,8 @@ export const DECISION_CONTEXT_KIND = "decision";
 export const DECISION_SIDE_CHAT_OPENING_TEXT = "Walk me through this decision.";
 const DECISION_SIDE_CHAT_OPENING_INSTRUCTION =
   "Reply in 3–4 short lines: brief plain-English summary of what this is, what is actually waiting on me, and invite my question or decision.";
+const DECISION_SIDE_CHAT_NOTE_INSTRUCTION =
+  "Work on the user's note and feedback for this decision. Investigate or draft what they asked for, then reply concisely with what you found or recommend so they can decide.";
 const MAX_PERSISTED_DECISION_SIDE_CHATS = 200;
 
 /**
@@ -36,16 +39,26 @@ export interface PersistedDecisionSideChatEntry {
 export interface DecisionSideChatRecord extends PersistedDecisionSideChatEntry {
   readonly item: DecisionInboxItem | null;
   readonly contextInjected: boolean;
+  readonly lastNoteSentAt?: string | null | undefined;
 }
 
 export interface DecisionSideChatLink extends PersistedDecisionSideChatEntry {
   readonly item: DecisionInboxItem;
   readonly contextInjected: boolean;
+  readonly lastNoteSentAt?: string | null | undefined;
 }
 
 export interface DecisionSideChatShellStatus {
   readonly archivedAt: string | null;
   readonly deletedAt?: string | null | undefined;
+}
+
+export type DecisionSideChatActivity = "idle" | "working" | "replied";
+
+export interface DecisionSideChatActivityShell extends DecisionSideChatShellStatus {
+  readonly runtime: Pick<ThreadRuntimeSummary, "status"> | null;
+  readonly latestRun: Pick<ThreadRunSummary, "status" | "completedAt"> | null;
+  readonly lastVisitedAt?: string | null | undefined;
 }
 
 const PersistedDecisionSideChatEntrySchema = Schema.Struct({
@@ -83,6 +96,39 @@ export function isDecisionSideChatShellLive(
   shell: DecisionSideChatShellStatus | null | undefined,
 ): boolean {
   return shell != null && shell.archivedAt === null && shell.deletedAt == null;
+}
+
+function isActiveSideChatStatus(status: ThreadRuntimeSummary["status"] | undefined): boolean {
+  return (
+    status === "preparing" ||
+    status === "queued" ||
+    status === "starting" ||
+    status === "running" ||
+    status === "waiting"
+  );
+}
+
+/**
+ * Observes a linked ticket side chat's live run/visit state so waiting cards can reflect active
+ * background work or a fresh unvisited reply (ready for domain-level wake events).
+ */
+export function resolveDecisionSideChatActivity(
+  shell: DecisionSideChatActivityShell | null | undefined,
+  options?: { readonly wakeAfterAt?: string | null | undefined },
+): DecisionSideChatActivity {
+  if (!isDecisionSideChatShellLive(shell) || shell == null) return "idle";
+  if (isActiveSideChatStatus(shell.runtime?.status)) return "working";
+  const completedAt = shell.latestRun?.completedAt;
+  if (completedAt == null || shell.latestRun?.status !== "completed") return "idle";
+  const completedMs = Date.parse(completedAt);
+  if (!Number.isFinite(completedMs)) return "idle";
+  if (shell.lastVisitedAt === undefined) {
+    const wakeAfterMs = options?.wakeAfterAt ? Date.parse(options.wakeAfterAt) : Number.NaN;
+    return Number.isFinite(wakeAfterMs) && completedMs > wakeAfterMs ? "replied" : "idle";
+  }
+  const visitedMs = shell.lastVisitedAt !== null ? Date.parse(shell.lastVisitedAt) : Number.NaN;
+  if (Number.isFinite(visitedMs) && visitedMs >= completedMs) return "idle";
+  return "replied";
 }
 
 function compareCreatedAtNewestFirst(left: string, right: string): number {
@@ -229,6 +275,7 @@ export function resolveDecisionSideChatLink(
     item,
     contextInjected: record.contextInjected,
     createdAt: record.createdAt,
+    ...(record.lastNoteSentAt !== undefined ? { lastNoteSentAt: record.lastNoteSentAt } : {}),
   };
 }
 
@@ -420,5 +467,24 @@ export function buildDecisionSideChatOpeningPayload(item: DecisionInboxItem): {
     text: DECISION_SIDE_CHAT_OPENING_TEXT,
     item,
     instruction: DECISION_SIDE_CHAT_OPENING_INSTRUCTION,
+  });
+}
+
+/**
+ * Builds the first-turn payload when a quick note from the inbox card lazily starts a ticket side
+ * chat: keeps the visible user bubble to the user's note while attaching the hidden decision
+ * context and concise work instruction for the agent.
+ */
+export function buildDecisionSideChatNotePayload(
+  item: DecisionInboxItem,
+  note: string,
+): {
+  readonly text: string;
+  readonly context: OrchestrationMessageContext;
+} {
+  return buildDecisionSideChatMessagePayload({
+    text: note.trim(),
+    item,
+    instruction: DECISION_SIDE_CHAT_NOTE_INSTRUCTION,
   });
 }

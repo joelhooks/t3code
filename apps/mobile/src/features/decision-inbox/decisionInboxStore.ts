@@ -352,6 +352,17 @@ function clearDecisionDraft(key: string): void {
   appAtomRegistry.set(decisionDraftsAtom, rest);
 }
 
+/** Clears only the card's unsent note draft once queued to side chat, keeping any selected choices. */
+export function clearDecisionDraftNote(key: string): void {
+  decisionSubmissionKeys.delete(key);
+  const current = appAtomRegistry.get(decisionDraftsAtom)[key];
+  if (current === undefined || current.note.length === 0) return;
+  appAtomRegistry.set(decisionDraftsAtom, {
+    ...appAtomRegistry.get(decisionDraftsAtom),
+    [key]: { ...current, note: "" },
+  });
+}
+
 /** Drops choices/rows when terms change while preserving any note the user already typed. */
 function resetDecisionDraftSelections(key: string): void {
   decisionSubmissionKeys.delete(key);
@@ -661,6 +672,73 @@ export async function submitDecisionAction(input: {
   decisionInbox.update(environmentId, (response) => withDecisionStatus(response, item, "answered"));
   cleanupDecisionSideChatAfterAnswer(environmentId, item);
   clearDecisionSubmission(itemKey);
+  advanceIfStillOpen(itemKey, nextItemKey);
+  if (!isLiveInboxStreamActive(environmentId)) void decisionInbox.refresh(environmentId);
+}
+
+/**
+ * Finishes a quick-note send to a ticket's side chat: clears the card's note draft, auto-sleeps
+ * (defers) open items out of urgent into Waiting, advances in the section, and surfaces a clear
+ * toast even if defer fails gracefully.
+ */
+export async function completeDecisionNoteSend(input: {
+  readonly environmentId: EnvironmentId;
+  readonly selection: DecisionQueueSelection;
+  readonly resolve: MessageResolver;
+}): Promise<void> {
+  const { environmentId, selection, resolve } = input;
+  const { item } = selection;
+  const itemKey = decisionItemKey(item);
+  const draftStoreKey = decisionDraftStoreKey(environmentId, item);
+  const next = decisionAfterInSection(selection);
+  const nextItemKey = next ? decisionItemKey(next) : null;
+
+  clearDecisionDraftNote(draftStoreKey);
+  dismissKeyboard();
+
+  if (item.status === "deferred") {
+    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    showDecisionInboxToast(resolve(msg("Note sent to chat")), "default");
+    advanceIfStillOpen(itemKey, nextItemKey);
+    return;
+  }
+
+  const result = await runAtomCommand(
+    appAtomRegistry,
+    decisionInboxCommands.defer,
+    { environmentId, input: { itemId: item.itemId, project: item.project } },
+    QUIET,
+  );
+  if (result._tag === "Failure") {
+    if (isAtomCommandInterrupted(result)) {
+      showDecisionInboxToast(resolve(msg("Note sent to chat")), "default");
+      return;
+    }
+    const failure = classifyDecisionInboxFailure(squashAtomCommandFailure(result));
+    if (failure === "closed") {
+      decisionInbox.update(environmentId, (response) =>
+        withDecisionStatus(response, item, "answered"),
+      );
+      showDecisionInboxToast(
+        resolve(msg("Note sent to chat · Answered elsewhere first")),
+        "warning",
+      );
+      advanceIfStillOpen(itemKey, nextItemKey);
+      void decisionInbox.refresh(environmentId);
+      return;
+    }
+    showDecisionInboxToast(resolve(msg("Note sent to chat · Couldn't move to Waiting")), "warning");
+    void decisionInbox.refresh(environmentId);
+    return;
+  }
+
+  void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+  decisionInbox.update(environmentId, (response) => {
+    const updated = withDecisionStatus(response, item, "deferred");
+    syncDecisionSideChatItems(environmentId, updated.items);
+    return updated;
+  });
+  showDecisionInboxToast(resolve(msg("Note sent to chat · Moved to Waiting")), "default");
   advanceIfStillOpen(itemKey, nextItemKey);
   if (!isLiveInboxStreamActive(environmentId)) void decisionInbox.refresh(environmentId);
 }

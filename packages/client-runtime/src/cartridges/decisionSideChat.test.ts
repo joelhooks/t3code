@@ -12,6 +12,7 @@ import { formatDecisionSideChatTitle } from "./decisionInbox.ts";
 import { decisionItemKey } from "./decisionInboxAnswer.ts";
 import {
   buildDecisionSideChatMessagePayload,
+  buildDecisionSideChatNotePayload,
   buildDecisionSideChatOpeningPayload,
   DECISION_SIDE_CHAT_OPENING_TEXT,
   decisionSideChatKeyForItem,
@@ -22,6 +23,7 @@ import {
   reconcileDecisionSideChatLinks,
   removeDecisionSideChatByThreadFromMap,
   removeDecisionSideChatLinkFromMap,
+  resolveDecisionSideChatActivity,
   resolveDecisionSideChatLink,
   serializePersistedDecisionSideChats,
   setDecisionSideChatLinkInMap,
@@ -233,6 +235,137 @@ describe("decisionSideChat", () => {
     );
   });
 
+  it("builds a quick-note first-turn payload with clean visible user note and hidden decision context", () => {
+    const item = makeItem({
+      guard: {
+        class: "money",
+        specifics: "Wire $1,200 to Vendor LLC acct 998877",
+      },
+    });
+    const payload = buildDecisionSideChatNotePayload(
+      item,
+      "  Check if we already negotiated a 20% discount last quarter.  ",
+    );
+
+    const decoded = decodeMessageContext(payload.context);
+    expect(decoded.records).toHaveLength(1);
+    expect(decoded.records[0]?.kind).toBe("decision");
+
+    expect(withoutDecisionReferences(payload.text, decoded)).toBe(
+      "Check if we already negotiated a 20% discount last quarter.",
+    );
+    expect(
+      resolveUserMessagePresentation({
+        role: "user",
+        text: payload.text,
+        context: decoded,
+      }).text,
+    ).toBe("Check if we already negotiated a 20% discount last quarter.");
+
+    const projected = projectComposerContextForProvider({
+      text: payload.text,
+      records: decoded.records,
+    });
+    expect(projected).toContain("Check if we already negotiated a 20% discount last quarter.");
+    expect(projected).toContain('<context kind="decision"');
+    expect(projected).toContain("Desk: Billing");
+    expect(projected).toContain("Wire $1,200 to Vendor LLC acct 998877");
+    expect(projected).toContain("Work on the user's note and feedback for this decision.");
+  });
+
+  it("derives side-chat working and fresh-reply activity from shell run and visit state", () => {
+    expect(resolveDecisionSideChatActivity(null)).toBe("idle");
+    expect(
+      resolveDecisionSideChatActivity({
+        archivedAt: "2026-06-01T10:05:00.000Z",
+        deletedAt: null,
+        runtime: { status: "running" },
+        latestRun: null,
+        lastVisitedAt: null,
+      }),
+    ).toBe("idle");
+
+    expect(
+      resolveDecisionSideChatActivity({
+        archivedAt: null,
+        deletedAt: null,
+        runtime: { status: "running" },
+        latestRun: { status: "running", completedAt: null },
+        lastVisitedAt: null,
+      }),
+    ).toBe("working");
+
+    // Completed run never visited -> replied.
+    expect(
+      resolveDecisionSideChatActivity({
+        archivedAt: null,
+        deletedAt: null,
+        runtime: { status: "idle" },
+        latestRun: { status: "completed", completedAt: "2026-06-01T10:05:00.000Z" },
+        lastVisitedAt: null,
+      }),
+    ).toBe("replied");
+
+    // Completed run newer than last visit -> replied.
+    expect(
+      resolveDecisionSideChatActivity({
+        archivedAt: null,
+        deletedAt: null,
+        runtime: { status: "idle" },
+        latestRun: { status: "completed", completedAt: "2026-06-01T10:05:00.000Z" },
+        lastVisitedAt: "2026-06-01T10:02:00.000Z",
+      }),
+    ).toBe("replied");
+
+    // Visited at or after completion -> idle.
+    expect(
+      resolveDecisionSideChatActivity({
+        archivedAt: null,
+        deletedAt: null,
+        runtime: { status: "idle" },
+        latestRun: { status: "completed", completedAt: "2026-06-01T10:05:00.000Z" },
+        lastVisitedAt: "2026-06-01T10:05:00.000Z",
+      }),
+    ).toBe("idle");
+
+    // Failed run is not reported as a fresh reply.
+    expect(
+      resolveDecisionSideChatActivity({
+        archivedAt: null,
+        deletedAt: null,
+        runtime: { status: "failed" },
+        latestRun: { status: "failed", completedAt: "2026-06-01T10:05:00.000Z" },
+        lastVisitedAt: null,
+      }),
+    ).toBe("idle");
+
+    // Legacy server without lastVisitedAt only reports replied when completed after wakeAfterAt.
+    expect(
+      resolveDecisionSideChatActivity(
+        {
+          archivedAt: null,
+          deletedAt: null,
+          runtime: { status: "idle" },
+          latestRun: { status: "completed", completedAt: "2026-06-01T10:05:00.000Z" },
+          lastVisitedAt: undefined,
+        },
+        { wakeAfterAt: "2026-06-01T10:04:00.000Z" },
+      ),
+    ).toBe("replied");
+    expect(
+      resolveDecisionSideChatActivity(
+        {
+          archivedAt: null,
+          deletedAt: null,
+          runtime: { status: "idle" },
+          latestRun: { status: "completed", completedAt: "2026-06-01T10:03:00.000Z" },
+          lastVisitedAt: undefined,
+        },
+        { wakeAfterAt: "2026-06-01T10:04:00.000Z" },
+      ),
+    ).toBe("idle");
+  });
+
   it("serializes and parses only minimal non-sensitive link entries and strips guarded specifics", () => {
     const sensitiveItem = makeItem({
       title: "Secret acquisition wire approval",
@@ -248,6 +381,7 @@ describe("decisionSideChat", () => {
       threadId: THREAD_A,
       item: sensitiveItem,
       contextInjected: true,
+      lastNoteSentAt: "2026-06-01T10:02:00.000Z",
       createdAt: "2026-06-01T10:00:00.000Z",
     };
 
@@ -257,6 +391,7 @@ describe("decisionSideChat", () => {
     expect(raw).not.toContain("Transfer $500,000");
     expect(raw).not.toContain("Routing 021000021");
     expect(raw).not.toContain("contextInjected");
+    expect(raw).not.toContain("lastNoteSentAt");
 
     const parsed = parsePersistedDecisionSideChats(raw);
     expect(parsed).toEqual([

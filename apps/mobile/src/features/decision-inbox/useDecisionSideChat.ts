@@ -1,9 +1,12 @@
 import {
+  buildDecisionSideChatNotePayload,
   buildDecisionSideChatOpeningPayload,
   decisionItemKey,
   formatAskHomeDecisionPrompt,
   formatDecisionSideChatTitle,
   isDecisionSideChatShellLive,
+  resolveDecisionSideChatLink,
+  shouldAttachDecisionSideChatContext,
   type DecisionSideChatLink,
 } from "@t3tools/client-runtime/cartridges";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
@@ -72,6 +75,10 @@ function canForkFromHomeThread(homeParent: EnvironmentThreadShell | null): boole
   return true;
 }
 
+export type DecisionSideChatNoteResult =
+  | { readonly ok: true; readonly threadId: ThreadId }
+  | { readonly ok: false; readonly reason: "empty" | "busy" | "unavailable" | "send-failed" };
+
 export function useDecisionSideChat(input: {
   readonly environmentId: EnvironmentId | null;
   readonly homeParent: EnvironmentThreadShell | null;
@@ -83,6 +90,60 @@ export function useDecisionSideChat(input: {
   const setRuntimeMode = useAtomCommand(threadEnvironment.setRuntimeMode, { reportFailure: false });
   const pendingKeyRef = useRef<string | null>(null);
   const [startingItemKey, setStartingItemKey] = useState<string | null>(null);
+  const [sendingNoteItemKey, setSendingNoteItemKey] = useState<string | null>(null);
+
+  const forkTicketSideChat = async (item: DecisionInboxItem) => {
+    if (homeParent === null || !canForkFromHomeThread(homeParent)) return null;
+    const targetThreadId = ThreadId.make(uuidv4());
+    const targetRef = scopeThreadRef(homeParent.environmentId, targetThreadId);
+    const fork = await forkSideChat({
+      environmentId: homeParent.environmentId,
+      input: {
+        commandId: CommandId.make(uuidv4()),
+        sourceThreadId: homeParent.id,
+        targetThreadId,
+        title: formatDecisionSideChatTitle(item),
+        creationSource: "mobile",
+      },
+    });
+    if (fork._tag === "Failure" || !(await waitForThreadShell(targetRef))) {
+      return null;
+    }
+
+    const sideChat = appAtomRegistry.get(environmentThreadShells.threadShellAtom(targetRef));
+    if (!isDecisionSideChatShellLive(sideChat) || sideChat === null) {
+      return null;
+    }
+
+    const homeDraft = getComposerDraftSnapshot(
+      scopedThreadKey(homeParent.environmentId, homeParent.id),
+    );
+    const targetDraftKey = scopedThreadKey(homeParent.environmentId, targetThreadId);
+    const inheritedRuntimeMode = homeDraft.runtimeMode ?? homeParent.runtimeMode;
+    if (inheritedRuntimeMode !== sideChat.runtimeMode) {
+      void setRuntimeMode({
+        environmentId: homeParent.environmentId,
+        input: {
+          threadId: targetThreadId,
+          runtimeMode: inheritedRuntimeMode,
+          createdAt: new Date().toISOString(),
+        },
+      });
+    }
+    const inheritedModelSelection = homeDraft.modelSelection ?? homeParent.modelSelection;
+    updateComposerDraftSettings(targetDraftKey, {
+      runtimeMode: inheritedRuntimeMode,
+      modelSelection: inheritedModelSelection,
+    });
+    clearComposerDraftContent(targetDraftKey);
+
+    return {
+      environmentId: homeParent.environmentId,
+      threadId: targetThreadId,
+      runtimeMode: inheritedRuntimeMode,
+      modelSelection: inheritedModelSelection,
+    };
+  };
 
   const openFallbackDraft = (item: DecisionInboxItem) => {
     const prompt = formatAskHomeDecisionPrompt(item);
@@ -136,7 +197,7 @@ export function useDecisionSideChat(input: {
         );
         if (isDecisionSideChatShellLive(existingShell)) {
           // Keep the stored card snapshot fresh when reopening an existing side chat; never resend.
-          setDecisionSideChatLink({ ...existing, item });
+          setDecisionSideChatLink({ ...existing, item, lastNoteSentAt: null });
           selectDetail({
             name: "Thread",
             params: {
@@ -158,84 +219,46 @@ export function useDecisionSideChat(input: {
     pendingKeyRef.current = itemKey;
     setStartingItemKey(itemKey);
     const run = async () => {
-      const targetThreadId = ThreadId.make(uuidv4());
-      const targetRef = scopeThreadRef(homeParent.environmentId, targetThreadId);
-      const fork = await forkSideChat({
-        environmentId: homeParent.environmentId,
-        input: {
-          commandId: CommandId.make(uuidv4()),
-          sourceThreadId: homeParent.id,
-          targetThreadId,
-          title: formatDecisionSideChatTitle(item),
-          creationSource: "mobile",
-        },
-      });
-      if (fork._tag === "Failure" || !(await waitForThreadShell(targetRef))) {
+      const forked = await forkTicketSideChat(item);
+      if (forked === null) {
         openFallbackDraft(item);
         return;
       }
-
-      const sideChat = appAtomRegistry.get(environmentThreadShells.threadShellAtom(targetRef));
-      if (!isDecisionSideChatShellLive(sideChat) || sideChat === null) {
-        openFallbackDraft(item);
-        return;
-      }
-
-      const homeDraft = getComposerDraftSnapshot(
-        scopedThreadKey(homeParent.environmentId, homeParent.id),
-      );
-      const targetDraftKey = scopedThreadKey(homeParent.environmentId, targetThreadId);
-      const inheritedRuntimeMode = homeDraft.runtimeMode ?? homeParent.runtimeMode;
-      if (inheritedRuntimeMode !== sideChat.runtimeMode) {
-        void setRuntimeMode({
-          environmentId: homeParent.environmentId,
-          input: {
-            threadId: targetThreadId,
-            runtimeMode: inheritedRuntimeMode,
-            createdAt: new Date().toISOString(),
-          },
-        });
-      }
-      const inheritedModelSelection = homeDraft.modelSelection ?? homeParent.modelSelection;
-      updateComposerDraftSettings(targetDraftKey, {
-        runtimeMode: inheritedRuntimeMode,
-        modelSelection: inheritedModelSelection,
-      });
-      clearComposerDraftContent(targetDraftKey);
 
       setDecisionSideChatLink({
-        environmentId: homeParent.environmentId,
+        environmentId: forked.environmentId,
         decisionKey: itemKey,
-        threadId: targetThreadId,
+        threadId: forked.threadId,
         item,
         contextInjected: true,
+        lastNoteSentAt: null,
         createdAt: new Date().toISOString(),
       });
 
       selectDetail({
         name: "Thread",
         params: {
-          environmentId: String(homeParent.environmentId),
-          threadId: String(targetThreadId),
+          environmentId: String(forked.environmentId),
+          threadId: String(forked.threadId),
         },
       });
 
       const openingPayload = buildDecisionSideChatOpeningPayload(item);
       void enqueueThreadOutboxMessage({
-        environmentId: homeParent.environmentId,
-        threadId: targetThreadId,
+        environmentId: forked.environmentId,
+        threadId: forked.threadId,
         messageId: MessageId.make(uuidv4()),
         commandId: CommandId.make(uuidv4()),
         text: openingPayload.text,
         context: openingPayload.context,
         attachments: [],
         restoreToDraft: false,
-        modelSelection: inheritedModelSelection,
-        runtimeMode: inheritedRuntimeMode,
+        modelSelection: forked.modelSelection,
+        runtimeMode: forked.runtimeMode,
         interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
         createdAt: new Date().toISOString(),
       }).catch(() => {
-        markDecisionSideChatContextInjected(homeParent.environmentId, targetThreadId, false);
+        markDecisionSideChatContextInjected(forked.environmentId, forked.threadId, false);
       });
     };
     await run().finally(() => {
@@ -244,9 +267,132 @@ export function useDecisionSideChat(input: {
     });
   };
 
+  const sendNote = async (
+    item: DecisionInboxItem,
+    note: string,
+  ): Promise<DecisionSideChatNoteResult> => {
+    const trimmed = note.trim();
+    if (trimmed.length === 0) return { ok: false, reason: "empty" };
+    const itemKey = decisionItemKey(item);
+    if (pendingKeyRef.current !== null) return { ok: false, reason: "busy" };
+
+    pendingKeyRef.current = itemKey;
+    setSendingNoteItemKey(itemKey);
+    const run = async (): Promise<DecisionSideChatNoteResult> => {
+      if (environmentId !== null) {
+        await awaitDecisionSideChatsHydrated(environmentId);
+        const existing = getDecisionSideChatLinkForItem(environmentId, item);
+        if (existing !== null) {
+          const existingShell = appAtomRegistry.get(
+            environmentThreadShells.threadShellAtom(
+              scopeThreadRef(existing.environmentId, existing.threadId),
+            ),
+          );
+          if (isDecisionSideChatShellLive(existingShell) && existingShell !== null) {
+            const hasStarted = sideChatHasStarted(existingShell);
+            const resolvedExisting = resolveDecisionSideChatLink(existing, item);
+            const attachContext = shouldAttachDecisionSideChatContext({
+              link: resolvedExisting,
+              text: trimmed,
+              hasStarted,
+            });
+            const sentAt = new Date().toISOString();
+            setDecisionSideChatLink({
+              ...existing,
+              item,
+              contextInjected: existing.contextInjected || attachContext,
+              lastNoteSentAt: sentAt,
+            });
+            const targetDraft = getComposerDraftSnapshot(
+              scopedThreadKey(existing.environmentId, existing.threadId),
+            );
+            const payload = attachContext
+              ? buildDecisionSideChatNotePayload(item, trimmed)
+              : { text: trimmed, context: undefined };
+            const queued = await enqueueThreadOutboxMessage({
+              environmentId: existing.environmentId,
+              threadId: existing.threadId,
+              messageId: MessageId.make(uuidv4()),
+              commandId: CommandId.make(uuidv4()),
+              text: payload.text,
+              ...(payload.context ? { context: payload.context } : {}),
+              attachments: [],
+              restoreToDraft: false,
+              modelSelection: targetDraft.modelSelection ?? existingShell.modelSelection,
+              runtimeMode: targetDraft.runtimeMode ?? existingShell.runtimeMode,
+              interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+              createdAt: sentAt,
+            }).then(
+              () => true,
+              () => false,
+            );
+            if (!queued) {
+              if (attachContext) {
+                markDecisionSideChatContextInjected(
+                  existing.environmentId,
+                  existing.threadId,
+                  false,
+                );
+              }
+              return { ok: false, reason: "send-failed" };
+            }
+            return { ok: true, threadId: existing.threadId };
+          }
+          clearDecisionSideChatLink(existing.environmentId, existing.decisionKey);
+        }
+      }
+
+      const forked = await forkTicketSideChat(item);
+      if (forked === null) {
+        return { ok: false, reason: "unavailable" };
+      }
+
+      const sentAt = new Date().toISOString();
+      setDecisionSideChatLink({
+        environmentId: forked.environmentId,
+        decisionKey: itemKey,
+        threadId: forked.threadId,
+        item,
+        contextInjected: true,
+        lastNoteSentAt: sentAt,
+        createdAt: sentAt,
+      });
+
+      const notePayload = buildDecisionSideChatNotePayload(item, trimmed);
+      const queued = await enqueueThreadOutboxMessage({
+        environmentId: forked.environmentId,
+        threadId: forked.threadId,
+        messageId: MessageId.make(uuidv4()),
+        commandId: CommandId.make(uuidv4()),
+        text: notePayload.text,
+        context: notePayload.context,
+        attachments: [],
+        restoreToDraft: false,
+        modelSelection: forked.modelSelection,
+        runtimeMode: forked.runtimeMode,
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        createdAt: sentAt,
+      }).then(
+        () => true,
+        () => false,
+      );
+      if (!queued) {
+        markDecisionSideChatContextInjected(forked.environmentId, forked.threadId, false);
+        return { ok: false, reason: "send-failed" };
+      }
+      return { ok: true, threadId: forked.threadId };
+    };
+    return await run().finally(() => {
+      pendingKeyRef.current = null;
+      setSendingNoteItemKey(null);
+    });
+  };
+
   return {
     startingItemKey,
+    sendingNoteItemKey,
     openOrAsk,
+    sendNote,
   };
 }
 

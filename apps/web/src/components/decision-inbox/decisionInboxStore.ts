@@ -12,6 +12,7 @@ import {
   removeDecisionSideChatByThreadFromMap,
   removeDecisionSideChatLinkFromMap,
   resolveDecisionInboxLiveState,
+  resolveDecisionSideChatActivity,
   resolveDecisionSideChatLink,
   serializePersistedDecisionSideChats,
   setDecisionSideChatLinkInMap,
@@ -21,6 +22,7 @@ import {
   type DecisionInboxFailure,
   type DecisionInboxLiveState,
   type DecisionQueueSelectionTarget,
+  type DecisionSideChatActivity,
   type DecisionSideChatLink,
   type DecisionSideChatRecord,
   type PersistedDecisionSideChatEntry,
@@ -142,6 +144,19 @@ export function saveDecisionDraft(key: string, draft: DecisionAnswerDraft | null
     const { [key]: _previousKey, ...submissionKeys } = state.submissionKeys;
     return {
       drafts: draft === null ? drafts : { ...drafts, [key]: draft },
+      submissionKeys,
+    };
+  });
+}
+
+/** Clears only the card's unsent note draft once queued to side chat, keeping selected choices. */
+export function clearDecisionDraftNote(key: string): void {
+  useDecisionInboxStore.setState((state) => {
+    const current = state.drafts[key];
+    if (current === undefined || current.note.length === 0) return state;
+    const { [key]: _previousKey, ...submissionKeys } = state.submissionKeys;
+    return {
+      drafts: { ...state.drafts, [key]: { ...current, note: "" } },
       submissionKeys,
     };
   });
@@ -398,10 +413,15 @@ export function getDecisionSideChatByThread(
   return resolveDecisionSideChatLink(record, fallbackItem);
 }
 
-export function useActiveDecisionSideChatForItem(
+interface ActiveDecisionSideChatStatus {
+  readonly link: DecisionSideChatLink | null;
+  readonly activity: DecisionSideChatActivity;
+}
+
+export function useActiveDecisionSideChatStatusForItem(
   environmentId: EnvironmentId,
   item: DecisionInboxItem,
-): DecisionSideChatLink | null {
+): ActiveDecisionSideChatStatus {
   const key = decisionSideChatKeyForItem(environmentId, item);
   const record = useDecisionInboxStore((state) => state.sideChatsByKey[key] ?? null);
   const shell = useQuietThreadShell(
@@ -419,9 +439,13 @@ export function useActiveDecisionSideChatForItem(
     }
   }, [isDead, record]);
 
-  return record !== null && isDecisionSideChatShellLive(shell)
-    ? resolveDecisionSideChatLink(record, item)
-    : null;
+  if (record === null || !isDecisionSideChatShellLive(shell)) {
+    return { link: null, activity: "idle" };
+  }
+  return {
+    link: resolveDecisionSideChatLink(record, item),
+    activity: resolveDecisionSideChatActivity(shell, { wakeAfterAt: record.lastNoteSentAt }),
+  };
 }
 
 export function useDecisionSideChatForThread(

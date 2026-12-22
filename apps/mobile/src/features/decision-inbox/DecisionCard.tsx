@@ -34,7 +34,7 @@ import {
   formatDecisionAge,
 } from "./decisionLabels";
 import { clearDecisionSubmission, type DecisionSubmission } from "./decisionInboxStore";
-import { useActiveDecisionSideChatForItem } from "./decisionSideChatStore";
+import { useActiveDecisionSideChatStatusForItem } from "./decisionSideChatStore";
 
 export function DecisionCard({
   scrollRef,
@@ -51,10 +51,12 @@ export function DecisionCard({
   readonly canAnswer: boolean;
   readonly submission: DecisionSubmission | undefined;
   readonly startingSideChat?: boolean;
+  readonly sendingNote?: boolean;
   readonly scrollRef: RefObject<ScrollViewInstance | null>;
   readonly bottomInset: number;
   readonly sideInsets: { readonly left: number; readonly right: number };
   readonly onAskHome: () => void;
+  readonly onSendNote: (note: string) => Promise<boolean>;
   readonly onDefer: () => void;
   readonly onConfirm: () => void;
   readonly onRecheckUnknown: () => void;
@@ -66,9 +68,11 @@ export function DecisionCard({
   const palette = useAccentPalette();
   const { colors, colorScheme } = useControlTheme();
   const { item, draft, submission } = props;
-  const activeSideChat = useActiveDecisionSideChatForItem(props.environmentId, item);
+  const { link: activeSideChat, activity: sideChatActivity } =
+    useActiveDecisionSideChatStatusForItem(props.environmentId, item);
   const hasActiveSideChat = activeSideChat !== null;
   const startingSideChat = props.startingSideChat === true;
+  const sendingNote = props.sendingNote === true;
   const itemKey = decisionItemKey(item);
   const draftKey = decisionDraftKey(item);
   const autoExpandContext = shouldAutoExpandDecisionContext(item);
@@ -89,10 +93,18 @@ export function DecisionCard({
     () => ({ key: itemKey, open: false }),
   );
   const [dictationBusy, setDictationBusy] = useState(false);
+  const [noteBarHeight, setNoteBarHeight] = useState(88);
   const noteOpen = (noteState.key === itemKey && noteState.open) || dictationBusy;
   const openNote = () => setNoteState({ key: itemKey, open: true });
   const closeNoteIfIdle = () => {
-    if (!dictationBusy) setNoteState({ key: itemKey, open: false });
+    if (!dictationBusy && !sendingNote) setNoteState({ key: itemKey, open: false });
+  };
+  const handleSendNote = () => {
+    const latestNote = props.readNote();
+    if (latestNote.trim().length === 0) return;
+    void props.onSendNote(latestNote).then((sent) => {
+      if (sent) setNoteState({ key: itemKey, open: false });
+    });
   };
 
   const isSubmitting = submission?.tag === "submitting";
@@ -156,7 +168,7 @@ export function DecisionCard({
         contentContainerClassName="gap-4"
         contentContainerStyle={{
           paddingTop: props.showAskHomeInline ? 14 : 8,
-          paddingBottom: 24,
+          paddingBottom: noteOpen ? noteBarHeight + 24 : 24,
           paddingLeft: props.sideInsets.left + 16,
           paddingRight: props.sideInsets.right + 16,
         }}
@@ -209,12 +221,15 @@ export function DecisionCard({
                 className="min-h-[44px] max-w-48 shrink-0 flex-row items-center gap-1.5 rounded-full border border-border bg-card px-3.5 active:opacity-70"
                 style={hasActiveSideChat ? { borderColor: palette.hero } : undefined}
               >
-                {startingSideChat ? (
+                {startingSideChat || sideChatActivity === "working" ? (
                   <AppActivityIndicator size={13} color={palette.hero} />
                 ) : hasActiveSideChat ? (
                   <View
                     className="size-2 shrink-0 rounded-full"
-                    style={{ backgroundColor: palette.hero }}
+                    style={{
+                      backgroundColor:
+                        sideChatActivity === "replied" ? palette.urgent : palette.hero,
+                    }}
                   />
                 ) : (
                   <SymbolView name="bubble.left" size={14} tintColor={palette.hero} />
@@ -226,7 +241,13 @@ export function DecisionCard({
                   style={hasActiveSideChat ? { color: palette.hero } : undefined}
                   numberOfLines={1}
                 >
-                  {hasActiveSideChat ? gt`Open chat` : gt`Ask ${{ name: props.homeLabel }}`}
+                  {hasActiveSideChat
+                    ? sideChatActivity === "replied"
+                      ? gt`New reply`
+                      : sideChatActivity === "working"
+                        ? gt`Working…`
+                        : gt`Open chat`
+                    : gt`Ask ${{ name: props.homeLabel }}`}
                 </Text>
                 {hasActiveSideChat ? (
                   <SymbolView
@@ -579,7 +600,13 @@ export function DecisionCard({
             </View>
           ) : null}
 
-          <DecisionNoteRow value={draft.note} disabled={locked} onPress={openNote} />
+          <DecisionNoteRow
+            value={draft.note}
+            disabled={locked}
+            sendingNote={sendingNote}
+            onPress={openNote}
+            onSendNote={handleSendNote}
+          />
         </View>
       </ScrollView>
 
@@ -592,11 +619,14 @@ export function DecisionCard({
           value={draft.note}
           readValue={props.readNote}
           disabled={locked}
+          sendingNote={sendingNote}
           bottomInset={props.bottomInset}
           sideInsets={props.sideInsets}
           onChange={(note) => props.onChangeDraft((current) => ({ ...current, note }))}
           onDone={() => setNoteState({ key: itemKey, open: false })}
+          onSendNote={handleSendNote}
           onDictationBusyChange={setDictationBusy}
+          onHeightChange={setNoteBarHeight}
         />
       ) : (
         <View

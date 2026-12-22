@@ -1,21 +1,26 @@
 import type { EnvironmentId } from "@t3tools/contracts";
 import { useGT, useMessages } from "gt-react-native";
 import { useEffect, useState } from "react";
-import { Pressable, TextInput, View } from "react-native";
+import { Platform, Pressable, TextInput, View } from "react-native";
 import { KeyboardStickyView } from "react-native-keyboard-controller";
 
 import type { ComposerEditorSelection } from "../../components/ComposerEditor";
+import {
+  COMPOSER_BOTTOM_GUTTER,
+  ComposerSurface,
+  useComposerChrome,
+} from "../../components/ComposerSurface";
+import { ComposerActionButton } from "../../components/ComposerToolbar";
+import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
-import { GlassSurface } from "../../components/ui/GlassSurface";
-import { useControlTheme } from "../../components/ui/useControlTheme";
 import { cn } from "../../lib/cn";
 import { dismissKeyboard } from "../../lib/dismissKeyboard";
 import { useAccentPalette } from "../settings/appearance/useAccentPalette";
 import {
   ComposerDictationButton,
   ComposerDictationError,
-  VoiceWaveform,
+  ComposerDictationLevelPill,
 } from "../voice-input/ComposerDictationControl";
 import { useVoiceInputController } from "../voice-input/useVoiceInputController";
 import { resolveVoiceComposerPresentation } from "../voice-input/voiceInputPresentation";
@@ -23,48 +28,96 @@ import { resolveVoiceComposerPresentation } from "../voice-input/voiceInputPrese
 export function DecisionNoteRow(props: {
   readonly value: string;
   readonly disabled: boolean;
+  readonly sendingNote?: boolean;
   readonly onPress: () => void;
+  readonly onSendNote: () => void;
 }) {
   const gt = useGT();
+  const palette = useAccentPalette();
   const trimmed = props.value.trim();
   const hasNote = trimmed.length > 0;
+  const sendingNote = props.sendingNote === true;
+
+  if (!hasNote) {
+    return (
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={gt`Add note or rule (optional)`}
+        accessibilityState={{ disabled: props.disabled }}
+        disabled={props.disabled}
+        onPress={props.onPress}
+        className={cn(
+          "min-h-[44px] flex-row items-center gap-2.5 rounded-[20px] bg-card px-4 py-3 active:opacity-75",
+          props.disabled && "opacity-60",
+        )}
+      >
+        <SymbolView
+          name="plus"
+          size={15}
+          tintColorClassName="accent-foreground-muted"
+          weight="medium"
+        />
+        <Text
+          textRole="footnote"
+          numberOfLines={1}
+          className="min-w-0 flex-1 text-foreground-secondary"
+        >
+          {gt`Add note or rule (optional)`}
+        </Text>
+        <SymbolView name="chevron.right" size={12} tintColorClassName="accent-chevron" />
+      </Pressable>
+    );
+  }
+
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={
-        hasNote ? gt`Edit note: ${{ note: trimmed }}` : gt`Add note or rule (optional)`
-      }
-      accessibilityState={{ disabled: props.disabled }}
-      disabled={props.disabled}
-      onPress={props.onPress}
+    <View
       className={cn(
-        "min-h-[44px] flex-row items-center gap-2.5 rounded-[20px] bg-card px-4 py-3 active:opacity-75",
+        "min-h-[48px] flex-row items-center gap-2 rounded-[20px] bg-card pl-4 pr-2 py-1.5",
         props.disabled && "opacity-60",
       )}
     >
-      {hasNote ? (
-        <Text textRole="footnote" numberOfLines={1} className="min-w-0 flex-1 text-foreground">
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={gt`Edit note: ${{ note: trimmed }}`}
+        accessibilityState={{ disabled: props.disabled || sendingNote }}
+        disabled={props.disabled || sendingNote}
+        onPress={props.onPress}
+        className="min-h-[40px] min-w-0 flex-1 justify-center py-1 active:opacity-75"
+      >
+        <Text textRole="footnote" numberOfLines={2} className="text-foreground">
           {gt`Note: ${{ note: trimmed }}`}
         </Text>
-      ) : (
-        <>
-          <SymbolView
-            name="plus"
-            size={15}
-            tintColorClassName="accent-foreground-muted"
-            weight="medium"
-          />
-          <Text
-            textRole="footnote"
-            numberOfLines={1}
-            className="min-w-0 flex-1 text-foreground-secondary"
-          >
-            {gt`Add note or rule (optional)`}
-          </Text>
-        </>
-      )}
-      <SymbolView name="chevron.right" size={12} tintColorClassName="accent-chevron" />
-    </Pressable>
+      </Pressable>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={gt`Send note`}
+        accessibilityHint={gt`Sends this note to the decision side chat and moves the card to Waiting`}
+        accessibilityState={{ busy: sendingNote, disabled: props.disabled || sendingNote }}
+        disabled={props.disabled || sendingNote}
+        onPress={() => {
+          dismissKeyboard();
+          props.onSendNote();
+        }}
+        hitSlop={4}
+        className="min-h-[38px] shrink-0 flex-row items-center gap-1.5 rounded-full px-3 active:opacity-80"
+        style={{ backgroundColor: palette.hero }}
+      >
+        {sendingNote ? (
+          <AppActivityIndicator size={13} color={palette.onHero} />
+        ) : (
+          <SymbolView name="arrow.up" size={12} tintColor={palette.onHero} weight="bold" />
+        )}
+        <Text
+          textRole="caption"
+          maxFontSizeMultiplier={1.15}
+          numberOfLines={1}
+          className="font-t3-semibold"
+          style={{ color: palette.onHero }}
+        >
+          {gt`Send note`}
+        </Text>
+      </Pressable>
+    </View>
   );
 }
 
@@ -76,16 +129,20 @@ export function DecisionNoteBar(props: {
   readonly value: string;
   readonly readValue: () => string;
   readonly disabled: boolean;
+  readonly sendingNote?: boolean;
   readonly bottomInset: number;
   readonly sideInsets: { readonly left: number; readonly right: number };
   readonly onChange: (value: string) => void;
   readonly onDone: () => void;
+  readonly onSendNote: () => void;
   readonly onDictationBusyChange: (busy: boolean) => void;
+  readonly onHeightChange?: (height: number) => void;
 }) {
   const gt = useGT();
   const m = useMessages();
   const palette = useAccentPalette();
-  const { colors } = useControlTheme();
+  const chrome = useComposerChrome();
+  const sendingNote = props.sendingNote === true;
   const [selection, setSelection] = useState<ComposerEditorSelection>({
     start: props.value.length,
     end: props.value.length,
@@ -96,91 +153,170 @@ export function DecisionNoteBar(props: {
     label: props.label,
     readDraftMessage: props.readValue,
     selection,
-    disabled: props.disabled,
+    disabled: props.disabled || sendingNote,
     onChangeDraftMessage: props.onChange,
     onChangeSelection: setSelection,
   });
   const { phase } = voice.state;
-  const dictating =
-    phase === "recording" || phase === "transcribing" || phase === "post-processing";
+  const dictating = voice.isBusy;
+  const voicePresentation = resolveVoiceComposerPresentation(voice.state, m);
+  const hasNote = props.value.trim().length > 0;
+  const canQueueDictationSend = phase === "recording" && !voice.sendPending;
+  const sendDisabled =
+    props.disabled || sendingNote || (dictating ? !canQueueDictationSend : !hasNote);
   const { onDictationBusyChange } = props;
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- informs the parent so dragging or tapping Done keeps the note bar mounted while dictation finishes
   useEffect(() => {
     onDictationBusyChange(dictating);
     return () => onDictationBusyChange(false);
   }, [dictating, onDictationBusyChange]);
 
+  const handleSendPress = () => {
+    if (sendDisabled) return;
+    if (phase === "recording") {
+      voice.queueSend(() => props.onSendNote());
+      return;
+    }
+    dismissKeyboard();
+    props.onSendNote();
+  };
+
   return (
-    <KeyboardStickyView offset={{ closed: 0, opened: 8 }}>
+    <KeyboardStickyView
+      pointerEvents="box-none"
+      style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0 }}
+      offset={{ closed: 0, opened: props.bottomInset }}
+    >
       <View
+        pointerEvents="box-none"
+        onLayout={(event) => props.onHeightChange?.(event.nativeEvent.layout.height)}
         style={{
-          paddingLeft: props.sideInsets.left + 16,
-          paddingRight: props.sideInsets.right + 16,
-          paddingBottom: Math.max(props.bottomInset, 10),
-          paddingTop: 8,
+          position: "absolute",
+          bottom: 0,
+          left: props.sideInsets.left,
+          right: props.sideInsets.right,
+          paddingHorizontal: 12,
+          paddingTop: 6,
+          paddingBottom: props.bottomInset + COMPOSER_BOTTOM_GUTTER,
         }}
       >
-        <ComposerDictationError
-          error={phase === "error" ? voice.state.error : null}
-          code={voice.state.errorCode}
-          onDismiss={voice.cancel}
+        <View
+          className={
+            Platform.OS === "android"
+              ? "hidden"
+              : "absolute inset-0 bg-linear-to-b from-screen/0 via-screen/60 to-screen/90"
+          }
+          pointerEvents="none"
         />
-        <GlassSurface
-          className="flex-row items-center gap-1.5 rounded-[24px] px-3 py-1.5"
-          fallbackColor={colors["--color-card"]}
-          style={{ borderRadius: 24 }}
-        >
-          <TextInput
-            autoFocus
-            accessibilityLabel={gt`Note`}
-            value={props.value}
-            onChangeText={props.onChange}
-            selection={selection}
-            onSelectionChange={({ nativeEvent }) => setSelection(nativeEvent.selection)}
-            readOnly={props.disabled || voice.freezesEditor}
-            multiline
-            placeholder={gt`Add note or rule…`}
-            placeholderTextColorClassName="accent-placeholder"
-            className="max-h-24 min-h-[44px] min-w-0 flex-1 py-2.5 font-sans text-base text-foreground"
-          />
+        <View pointerEvents="box-none" className="relative w-full">
           {dictating ? (
-            <View className="w-14">
-              <VoiceWaveform audioLevels={voice.audioLevels} phase={phase} />
+            <View pointerEvents="box-none" className="absolute inset-x-0 bottom-full z-10 pb-2">
+              <ComposerDictationLevelPill
+                audioLevels={voice.audioLevels}
+                phase={phase}
+                captureConfirmed={voice.captureConfirmed}
+                statusLabel={voicePresentation.statusLabel}
+                onCancel={voice.cancel}
+              />
+            </View>
+          ) : phase === "error" ? (
+            <View
+              pointerEvents={voice.state.errorCode === "no-speech" ? "none" : "box-none"}
+              className="absolute inset-x-0 bottom-full z-10 pb-2"
+            >
+              <ComposerDictationError
+                floating
+                error={voice.state.error}
+                code={voice.state.errorCode}
+                onDismiss={voice.cancel}
+              />
             </View>
           ) : null}
-          <ComposerDictationButton
-            state={voice.state}
-            statusLabel={resolveVoiceComposerPresentation(voice.state, m).statusLabel}
-            isAvailable={voice.isAvailable}
-            disabled={props.disabled}
-            onStart={voice.start}
-            onStop={voice.stop}
-            onCancel={voice.cancel}
-          />
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={gt`Done`}
-            disabled={dictating}
-            onPress={() => {
-              dismissKeyboard();
-              props.onDone();
+
+          <ComposerSurface
+            animateLayout={false}
+            style={{
+              borderRadius: chrome.borderRadius,
+              borderCurve: "circular",
+              overflow: "hidden",
+              paddingVertical: chrome.paddingVertical,
             }}
-            className={cn(
-              "min-h-[44px] items-center justify-center rounded-full px-3.5 active:opacity-75",
-              dictating && "opacity-50",
-            )}
-            style={{ backgroundColor: palette.hero }}
           >
-            <Text
-              textRole="footnote"
-              maxFontSizeMultiplier={1.15}
-              className="font-t3-semibold"
-              style={{ color: palette.onHero }}
-            >
-              {gt`Done`}
-            </Text>
-          </Pressable>
-        </GlassSurface>
+            <View className="flex-row items-end px-1">
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={gt`Done`}
+                accessibilityHint={gt`Keeps your note on this decision and closes the editor`}
+                accessibilityState={{ disabled: dictating || sendingNote }}
+                disabled={dictating || sendingNote}
+                onPress={() => {
+                  dismissKeyboard();
+                  props.onDone();
+                }}
+                className={cn(
+                  "size-[44px] shrink-0 items-center justify-center rounded-full active:opacity-70",
+                  (dictating || sendingNote) && "opacity-40",
+                )}
+              >
+                <SymbolView
+                  name="chevron.down"
+                  size={15}
+                  tintColorClassName="accent-icon-muted"
+                  weight="semibold"
+                />
+              </Pressable>
+
+              <TextInput
+                autoFocus
+                accessibilityLabel={gt`Note`}
+                value={props.value}
+                onChangeText={props.onChange}
+                selection={selection}
+                onSelectionChange={({ nativeEvent }) => setSelection(nativeEvent.selection)}
+                readOnly={props.disabled || sendingNote || voice.freezesEditor}
+                multiline
+                placeholder={gt`Add note or follow-up…`}
+                placeholderTextColorClassName="accent-placeholder"
+                className="max-h-24 min-h-[44px] min-w-0 flex-1 px-1.5 py-2.5 font-sans text-base text-foreground"
+              />
+
+              <ComposerDictationButton
+                size={chrome.controlSize}
+                state={voice.state}
+                statusLabel={voicePresentation.statusLabel}
+                isAvailable={voice.isAvailable}
+                disabled={props.disabled || sendingNote}
+                onStart={voice.start}
+                onStop={voice.stop}
+                onCancel={voice.cancel}
+              />
+
+              {sendingNote ? (
+                <View
+                  accessibilityLabel={gt`Sending note`}
+                  className="size-[44px] shrink-0 items-center justify-center"
+                >
+                  <View
+                    className="size-[30px] items-center justify-center rounded-full"
+                    style={{ backgroundColor: palette.hero }}
+                  >
+                    <AppActivityIndicator size={14} color={palette.onHero} />
+                  </View>
+                </View>
+              ) : (
+                <ComposerActionButton
+                  size={chrome.controlSize}
+                  accessibilityLabel={gt`Send note`}
+                  icon="arrow.up"
+                  variant="primary"
+                  disabled={sendDisabled}
+                  onPress={handleSendPress}
+                />
+              )}
+            </View>
+          </ComposerSurface>
+        </View>
       </View>
     </KeyboardStickyView>
   );
