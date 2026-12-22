@@ -31,6 +31,7 @@ import { UsageLimitRecoveryCard } from "./UsageLimitRecoveryCard";
 import { threadHandoffClosesComposer } from "@t3tools/client-runtime/state/peerLinks";
 import { ThreadHandoffCard } from "./ThreadHandoffCard";
 import { useFocusEffect, useIsFocused, useNavigation } from "@react-navigation/native";
+import { MOBILE_MOTION } from "../../lib/designTokens";
 import { useStableCallback } from "../../lib/useStableCallback";
 import { useAppActive } from "../../lib/appState";
 import {
@@ -709,7 +710,7 @@ function ThreadDetailBody(
   // effects when shown, so each show arms a fresh scope.
   const threadScope = useRef(new AbortController());
   const [composerHeight, setComposerHeight] = useState<number | null>(null);
-  const [topBannerHeight, setTopBannerHeight] = useState(0);
+  const [topBannerHeight, setTopBannerHeight] = useState(props.topBanner != null ? 84 : 0);
   const effectiveTopBannerHeight = props.topBanner ? topBannerHeight : 0;
   // The composer animates its height and reports a layout every frame. The feed follows those
   // frames on the UI thread through measureComposerOverlay; this is only an estimate, so committing
@@ -2277,8 +2278,12 @@ function ThreadDetailBody(
                     {props.queuedRunEdit !== null ? (
                       <Animated.View
                         className="shrink-0"
-                        entering={FadeInDown.duration(180)}
-                        exiting={FadeOut.duration(120)}
+                        entering={FadeInDown.duration(MOBILE_MOTION.enter).reduceMotion(
+                          ReduceMotion.System,
+                        )}
+                        exiting={FadeOut.duration(MOBILE_MOTION.exit).reduceMotion(
+                          ReduceMotion.System,
+                        )}
                       >
                         <ComposerQueuedEditBanner
                           saving={props.isSavingQueuedEdit}
@@ -2352,8 +2357,12 @@ function ThreadDetailBody(
                     {composerError !== null ? (
                       <Animated.View
                         className="shrink-0"
-                        entering={FadeInDown.duration(180)}
-                        exiting={FadeOut.duration(120)}
+                        entering={FadeInDown.duration(MOBILE_MOTION.enter).reduceMotion(
+                          ReduceMotion.System,
+                        )}
+                        exiting={FadeOut.duration(MOBILE_MOTION.exit).reduceMotion(
+                          ReduceMotion.System,
+                        )}
                       >
                         <ComposerErrorNotice
                           message={composerError}
@@ -2366,8 +2375,12 @@ function ThreadDetailBody(
                         className="shrink-0 px-4"
                         style={{ paddingBottom: USAGE_LIMITS_PANEL_GAP }}
                         onLayout={handleUsageLimitsLayout}
-                        entering={FadeInDown.duration(220)}
-                        exiting={FadeOut.duration(140)}
+                        entering={FadeInDown.duration(MOBILE_MOTION.enter).reduceMotion(
+                          ReduceMotion.System,
+                        )}
+                        exiting={FadeOut.duration(MOBILE_MOTION.exit).reduceMotion(
+                          ReduceMotion.System,
+                        )}
                       >
                         <ComposerUsageLimits
                           report={usageLimitsReport}
@@ -2381,8 +2394,12 @@ function ThreadDetailBody(
                       <Animated.View
                         className="shrink-0 px-4"
                         style={{ paddingBottom: composerBottomInset }}
-                        entering={FadeInDown.duration(220)}
-                        exiting={FadeOut.duration(140)}
+                        entering={FadeInDown.duration(MOBILE_MOTION.enter).reduceMotion(
+                          ReduceMotion.System,
+                        )}
+                        exiting={FadeOut.duration(MOBILE_MOTION.exit).reduceMotion(
+                          ReduceMotion.System,
+                        )}
                       >
                         <ThreadCreationFailedCard
                           reason={props.creationState.reason}
@@ -2416,8 +2433,12 @@ function ThreadDetailBody(
                             ? (event) => userInputPanelsTop.set(event.nativeEvent.layout.y)
                             : undefined
                         }
-                        entering={FadeInDown.duration(220)}
-                        exiting={FadeOut.duration(140)}
+                        entering={FadeInDown.duration(MOBILE_MOTION.enter).reduceMotion(
+                          ReduceMotion.System,
+                        )}
+                        exiting={FadeOut.duration(MOBILE_MOTION.exit).reduceMotion(
+                          ReduceMotion.System,
+                        )}
                       >
                         {props.activePendingApproval ? (
                           <Animated.ScrollView

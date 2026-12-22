@@ -14,9 +14,22 @@ import {
 } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { part, plural, useGT, useMessages } from "gt-react-native";
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, View, type ScrollViewInstance } from "react-native";
-import Animated, { FadeIn, FadeInRight, ReduceMotion } from "react-native-reanimated";
+import { GestureDetector, usePanGesture } from "react-native-gesture-handler";
+import Animated, {
+  cancelAnimation,
+  Easing,
+  Extrapolation,
+  FadeIn,
+  FadeOut,
+  interpolate,
+  ReduceMotion,
+  runOnJS,
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+} from "react-native-reanimated";
 
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import type { AppBarMenu } from "../../components/ui/AppBar.types";
@@ -41,6 +54,7 @@ import { appAtomRegistry } from "../../state/atom-registry";
 import type { PolledState } from "../../state/polled-resource";
 import { useEnvironmentScopeDenied } from "../../state/session";
 import { useAccentPalette } from "../settings/appearance/useAccentPalette";
+import { AnimatedDisclosure } from "./AnimatedDisclosure";
 import { DecisionCard } from "./DecisionCard";
 import { decisionDeskLabel, formatDecisionAge } from "./decisionLabels";
 import {
@@ -66,6 +80,41 @@ import type { DecisionSideChatNoteResult } from "./useDecisionSideChat";
 
 const SPLIT_MIN_WIDTH = 600;
 const WIDE_SPLIT_MIN_WIDTH = 760;
+const QUEUE_PARALLAX_RATIO = 0.22;
+const SWIPE_BACK_EDGE_WIDTH = 44;
+const SWIPE_BACK_THRESHOLD = 0.35;
+const SWIPE_BACK_VELOCITY = 600;
+
+const DETAIL_ENTER_TIMING = {
+  duration: MOBILE_MOTION.enter,
+  easing: Easing.out(Easing.cubic),
+  reduceMotion: ReduceMotion.System,
+};
+const DETAIL_EXIT_TIMING = {
+  duration: MOBILE_MOTION.exit,
+  easing: Easing.out(Easing.cubic),
+  reduceMotion: ReduceMotion.System,
+};
+const CARD_ENTERING = FadeIn.duration(MOBILE_MOTION.adjust).reduceMotion(ReduceMotion.System);
+const CARD_EXITING = FadeOut.duration(MOBILE_MOTION.exit).reduceMotion(ReduceMotion.System);
+const HIDE_BUTTON_ENTERING = FadeIn.duration(MOBILE_MOTION.adjust).reduceMotion(
+  ReduceMotion.System,
+);
+const HIDE_BUTTON_EXITING = FadeOut.duration(MOBILE_MOTION.exit).reduceMotion(ReduceMotion.System);
+
+function sameSelection(
+  a: DecisionQueueSelection | null,
+  b: DecisionQueueSelection | null,
+): boolean {
+  return (
+    a === b ||
+    (a !== null &&
+      b !== null &&
+      a.item === b.item &&
+      a.index === b.index &&
+      a.items.length === b.items.length)
+  );
+}
 
 export function DecisionInboxView(props: {
   readonly environmentId: EnvironmentId;
@@ -121,6 +170,60 @@ export function DecisionInboxView(props: {
       : null;
   const moreMenu = props.moreMenu ?? null;
 
+  const detailVisible = !split && totalOpen > 0 && selection !== null;
+  const [retainedSelection, setRetainedSelection] = useState<DecisionQueueSelection | null>(
+    detailVisible ? selection : null,
+  );
+  if (detailVisible && !sameSelection(selection, retainedSelection)) {
+    setRetainedSelection(selection);
+  } else if (
+    (split || totalOpen === 0 || reduceMotion) &&
+    !detailVisible &&
+    retainedSelection !== null
+  ) {
+    setRetainedSelection(null);
+  }
+  const foldedSelection = !split && totalOpen > 0 ? (selection ?? retainedSelection) : null;
+  const detailMounted = foldedSelection !== null;
+
+  const containerWidth = useSharedValue(props.width);
+  const detailProgress = useSharedValue(detailVisible ? 1 : 0);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cancels folded detail slide animation on unmount
+  useLayoutEffect(
+    () => () => {
+      cancelAnimation(detailProgress);
+    },
+    [detailProgress],
+  );
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the Reanimated width shared value aligned with container layout width
+  useEffect(() => {
+    containerWidth.set(props.width);
+  }, [containerWidth, props.width]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- drives folded detail overlay slide/parallax progress and unmounts after close completes
+  useEffect(() => {
+    if (split || totalOpen === 0) {
+      cancelAnimation(detailProgress);
+      detailProgress.set(0);
+      return;
+    }
+    if (detailVisible) {
+      detailProgress.set(reduceMotion ? 1 : withTiming(1, DETAIL_ENTER_TIMING));
+      return;
+    }
+    if (!detailMounted || reduceMotion) {
+      detailProgress.set(0);
+      return;
+    }
+    detailProgress.set(
+      withTiming(0, DETAIL_EXIT_TIMING, (finished) => {
+        if (finished) runOnJS(setRetainedSelection)(null);
+      }),
+    );
+  }, [detailMounted, detailProgress, detailVisible, reduceMotion, split, totalOpen]);
+
   const openItem = (item: DecisionInboxItem) => {
     dismissKeyboard();
     setDecisionOpenItemKey(decisionItemKey(item));
@@ -132,79 +235,153 @@ export function DecisionInboxView(props: {
     setDecisionOpenItemKey(null);
   };
 
+  const swipeBackGesture = usePanGesture({
+    enabled: detailVisible,
+    hitSlop: { left: 0, width: SWIPE_BACK_EDGE_WIDTH + insets.left },
+    activeOffsetX: 12,
+    failOffsetX: -12,
+    failOffsetY: [-14, 14],
+    onUpdate: (event) => {
+      if (reduceMotion) return;
+      const width = containerWidth.value;
+      if (width <= 0) return;
+      const clamped = Math.max(0, Math.min(width, event.translationX));
+      detailProgress.set(1 - clamped / width);
+    },
+    onDeactivate: (event) => {
+      const width = containerWidth.value;
+      const translation = Math.max(0, event.translationX);
+      const shouldClose =
+        !event.canceled &&
+        ((width > 0 && translation > width * SWIPE_BACK_THRESHOLD) ||
+          event.velocityX > SWIPE_BACK_VELOCITY);
+      if (shouldClose) {
+        detailProgress.set(reduceMotion ? 0 : withTiming(0, DETAIL_EXIT_TIMING));
+        runOnJS(closeDetail)();
+      } else {
+        detailProgress.set(reduceMotion ? 1 : withTiming(1, DETAIL_ENTER_TIMING));
+      }
+    },
+  });
+
+  const queueAnimatedStyle = useAnimatedStyle(() => {
+    const width = containerWidth.value;
+    if (reduceMotion || width <= 0) {
+      return { transform: [{ translateX: 0 }] };
+    }
+    return {
+      transform: [
+        {
+          translateX: interpolate(
+            detailProgress.value,
+            [0, 1],
+            [0, -width * QUEUE_PARALLAX_RATIO],
+            Extrapolation.CLAMP,
+          ),
+        },
+      ],
+    };
+  });
+
+  const queueScrimStyle = useAnimatedStyle(() => ({
+    opacity: reduceMotion
+      ? 0
+      : interpolate(detailProgress.value, [0, 1], [0, 0.08], Extrapolation.CLAMP),
+  }));
+
+  const detailOverlayStyle = useAnimatedStyle(() => {
+    const width = containerWidth.value;
+    if (reduceMotion) {
+      return {
+        opacity: detailProgress.value > 0 ? 1 : 0,
+        transform: [{ translateX: 0 }],
+      };
+    }
+    return {
+      opacity: 1,
+      transform: [
+        {
+          translateX: interpolate(detailProgress.value, [0, 1], [width, 0], Extrapolation.CLAMP),
+        },
+      ],
+    };
+  });
+
   const renderDetail = (current: DecisionQueueSelection, showAskHomeInline: boolean) => {
     const { item } = current;
     const itemKey = decisionItemKey(item);
     const draftStoreKey = decisionDraftStoreKey(environmentId, item);
     const readDraft = () =>
       resolveDecisionAnswerDraft(item, appAtomRegistry.get(decisionDraftsAtom)[draftStoreKey]);
-    const entering = reduceMotion
-      ? undefined
-      : split
-        ? FadeIn.duration(MOBILE_MOTION.enter).reduceMotion(ReduceMotion.System)
-        : FadeInRight.duration(MOBILE_MOTION.enter).reduceMotion(ReduceMotion.System);
     return (
-      <Animated.View key={itemKey} entering={entering} className="flex-1">
-        <DecisionCard
-          item={item}
-          environmentId={environmentId}
-          homeLabel={props.homeLabel}
-          nowMs={nowMs}
-          showAskHomeInline={showAskHomeInline}
-          draft={resolveDecisionAnswerDraft(item, drafts[draftStoreKey])}
-          readNote={() => readDraft().note}
-          onChangeDraft={(change) => setDecisionDraft(draftStoreKey, change(readDraft()))}
-          canAnswer={canAnswer}
-          submission={submissions[itemKey]}
-          startingSideChat={props.startingSideChatItemKey === itemKey}
-          sendingNote={props.sendingNoteItemKey === itemKey}
-          scrollRef={detailScrollRef}
-          bottomInset={insets.bottom}
-          sideInsets={
-            split ? { left: 8, right: insets.right } : { left: insets.left, right: insets.right }
-          }
-          onAskHome={() => props.onAskHome(item)}
-          onSendNote={async (note) => {
-            const result = await props.onSendNote(item, note);
-            if (!result.ok) {
-              if (result.reason !== "empty" && result.reason !== "busy") {
-                showDecisionInboxToast(gt`Couldn't send note to chat`, "warning");
-              }
-              return false;
+      <View className="flex-1">
+        <Animated.View
+          key={itemKey}
+          entering={reduceMotion ? undefined : CARD_ENTERING}
+          exiting={reduceMotion ? undefined : CARD_EXITING}
+          style={StyleSheet.absoluteFill}
+        >
+          <DecisionCard
+            item={item}
+            environmentId={environmentId}
+            homeLabel={props.homeLabel}
+            nowMs={nowMs}
+            showAskHomeInline={showAskHomeInline}
+            draft={resolveDecisionAnswerDraft(item, drafts[draftStoreKey])}
+            readNote={() => readDraft().note}
+            onChangeDraft={(change) => setDecisionDraft(draftStoreKey, change(readDraft()))}
+            canAnswer={canAnswer}
+            submission={submissions[itemKey]}
+            startingSideChat={props.startingSideChatItemKey === itemKey}
+            sendingNote={props.sendingNoteItemKey === itemKey}
+            scrollRef={detailScrollRef}
+            bottomInset={insets.bottom}
+            sideInsets={
+              split ? { left: 8, right: insets.right } : { left: insets.left, right: insets.right }
             }
-            await completeDecisionNoteSend({
-              environmentId,
-              selection: current,
-              resolve: m,
-            });
-            return true;
-          }}
-          onDefer={() =>
-            void submitDecisionAction({
-              environmentId,
-              selection: current,
-              action: "defer",
-              resolve: m,
-            })
-          }
-          onConfirm={() =>
-            void submitDecisionAction({
-              environmentId,
-              selection: current,
-              action: "answer",
-              resolve: m,
-            })
-          }
-          onRecheckUnknown={() =>
-            void recheckUnknownDecisionSubmission({
-              environmentId,
-              selection: current,
-              resolve: m,
-            })
-          }
-          outOfDateNotice={outOfDateNotice}
-        />
-      </Animated.View>
+            onAskHome={() => props.onAskHome(item)}
+            onSendNote={async (note) => {
+              const result = await props.onSendNote(item, note);
+              if (!result.ok) {
+                if (result.reason !== "empty" && result.reason !== "busy") {
+                  showDecisionInboxToast(gt`Couldn't send note to chat`, "warning");
+                }
+                return false;
+              }
+              await completeDecisionNoteSend({
+                environmentId,
+                selection: current,
+                resolve: m,
+              });
+              return true;
+            }}
+            onDefer={() =>
+              void submitDecisionAction({
+                environmentId,
+                selection: current,
+                action: "defer",
+                resolve: m,
+              })
+            }
+            onConfirm={() =>
+              void submitDecisionAction({
+                environmentId,
+                selection: current,
+                action: "answer",
+                resolve: m,
+              })
+            }
+            onRecheckUnknown={() =>
+              void recheckUnknownDecisionSubmission({
+                environmentId,
+                selection: current,
+                resolve: m,
+              })
+            }
+            outOfDateNotice={outOfDateNotice}
+          />
+        </Animated.View>
+      </View>
     );
   };
 
@@ -225,67 +402,23 @@ export function DecisionInboxView(props: {
       </View>
     );
 
-  if (totalOpen === 0) {
-    return (
-      <View
-        className="flex-1 bg-screen"
-        style={{
-          paddingTop: insets.top,
-          paddingLeft: insets.left,
-          paddingRight: insets.right,
-          paddingBottom: insets.bottom,
-        }}
-      >
-        <View className="flex-row items-center justify-between gap-2 px-4 pb-2 pt-3">
-          <Text
-            accessibilityRole="header"
-            textRole="largeTitle"
-            maxFontSizeMultiplier={1.15}
-            className="min-w-0 flex-1 font-t3-bold text-foreground"
-          >
-            {gt({ context: "screen title, decision inbox" })`Inbox`}
-          </Text>
-          <InboxMoreMenuButton menu={moreMenu} />
-        </View>
-        <View className="flex-1 justify-center">
-          {unconfigured ? (
-            <EmptyState
-              variant="plain"
-              title={gt`Decision inbox not configured`}
-              detail={gt`This environment does not have a decision inbox configured.`}
-            />
-          ) : outOfDate ? (
-            <EmptyState
-              variant="plain"
-              title={gt`Inbox unavailable`}
-              detail={gt`Something may still be waiting for you.`}
-              actionLabel={gt`Try again`}
-              onAction={() => void decisionInbox.refresh(environmentId)}
-            />
-          ) : (
-            <EmptyState
-              variant="plain"
-              title={gt`All caught up`}
-              detail={gt`Nothing is waiting for you.`}
-            />
-          )}
-        </View>
-        {toastOverlay}
-      </View>
-    );
-  }
-
-  if (split) {
-    return (
-      <View className="flex-1 flex-row bg-screen" style={{ paddingTop: insets.top }}>
+  // Keep one stable root View so toastOverlay never unmounts/replays across state transitions.
+  return (
+    <View className="flex-1 bg-screen">
+      {totalOpen === 0 ? (
         <View
-          className="border-r border-border-subtle"
-          style={{ width: listWidth + insets.left, paddingLeft: insets.left }}
+          className="flex-1"
+          style={{
+            paddingTop: insets.top,
+            paddingLeft: insets.left,
+            paddingRight: insets.right,
+            paddingBottom: insets.bottom,
+          }}
         >
           <View className="flex-row items-center justify-between gap-2 px-4 pb-2 pt-3">
             <Text
               accessibilityRole="header"
-              textRole="title"
+              textRole="largeTitle"
               maxFontSizeMultiplier={1.15}
               className="min-w-0 flex-1 font-t3-bold text-foreground"
             >
@@ -293,149 +426,211 @@ export function DecisionInboxView(props: {
             </Text>
             <InboxMoreMenuButton menu={moreMenu} />
           </View>
-          <DecisionQueueList
-            environmentId={environmentId}
-            queue={queue}
-            nowMs={nowMs}
-            selectedItemKey={selection ? decisionItemKey(selection.item) : null}
-            waitingExpanded={waitingExpanded}
-            bottomInset={insets.bottom}
-            compact
-            onToggleWaiting={() => setDecisionWaitingExpanded(!waitingExpanded)}
-            onSelect={openItem}
-          />
-        </View>
-        <View className="min-w-0 flex-1">
-          {selection !== null ? (
-            renderDetail(selection, true)
-          ) : (
-            <View
-              className="flex-1 justify-center px-6"
-              style={{ paddingRight: insets.right, paddingBottom: insets.bottom }}
-            >
+          <View className="flex-1 justify-center">
+            {unconfigured ? (
+              <EmptyState
+                variant="plain"
+                title={gt`Decision inbox not configured`}
+                detail={gt`This environment does not have a decision inbox configured.`}
+              />
+            ) : outOfDate ? (
+              <EmptyState
+                variant="plain"
+                title={gt`Inbox unavailable`}
+                detail={gt`Something may still be waiting for you.`}
+                actionLabel={gt`Try again`}
+                onAction={() => void decisionInbox.refresh(environmentId)}
+              />
+            ) : (
               <EmptyState
                 variant="plain"
                 title={gt`All caught up`}
-                detail={
-                  queue.waiting.length > 0
-                    ? gt`No urgent decisions waiting. Pick a lower-priority item from Waiting when ready.`
-                    : gt`Nothing is waiting for you.`
-                }
+                detail={gt`Nothing is waiting for you.`}
               />
-            </View>
-          )}
-        </View>
-        {toastOverlay}
-      </View>
-    );
-  }
-
-  // Folded layout: Detail replaces Queue with top `< Inbox` + `1 of N` + `Ask <Home>` bar.
-  if (selection !== null) {
-    return (
-      <View className="flex-1 bg-screen">
-        <View
-          className="flex-row items-center justify-between gap-2 pb-2"
-          style={{
-            paddingTop: insets.top + 8,
-            paddingLeft: insets.left + 16,
-            paddingRight: insets.right + 16,
-          }}
-        >
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={gt`Back to inbox`}
-            onPress={closeDetail}
-            hitSlop={6}
-            className="active:opacity-75"
-          >
-            <GlassSurface
-              className="min-h-[44px] flex-row items-center gap-1 rounded-full px-3.5"
-              fallbackColor={colors["--color-card"]}
-              style={{ borderRadius: 999 }}
-            >
-              <SymbolView
-                name="chevron.left"
-                size={14}
-                tintColor={palette.hero}
-                weight="semibold"
-              />
-              <Text
-                textRole="footnote"
-                maxFontSizeMultiplier={1.15}
-                className="font-t3-semibold"
-                style={{ color: palette.hero }}
-              >
-                {gt({ context: "back button label to decision inbox" })`Inbox`}
-              </Text>
-              {selection.items.length > 1 ? (
-                <Text
-                  textRole="caption"
-                  maxFontSizeMultiplier={1.15}
-                  className="ml-1 tabular-nums text-foreground-muted"
-                >
-                  {gt`${{ position: selection.index + 1 }} of ${{ count: selection.items.length }}`}
-                </Text>
-              ) : null}
-            </GlassSurface>
-          </Pressable>
-
-          <View className="min-w-0 flex-1 flex-row items-center justify-end gap-2">
-            <FoldedAskHomeButton
-              environmentId={environmentId}
-              item={selection.item}
-              homeLabel={props.homeLabel}
-              starting={props.startingSideChatItemKey === decisionItemKey(selection.item)}
-              onPress={() => {
-                dismissKeyboard();
-                props.onAskHome(selection.item);
-              }}
-            />
-            <InboxMoreMenuButton menu={moreMenu} />
+            )}
           </View>
         </View>
-        {renderDetail(selection, false)}
-        {toastOverlay}
-      </View>
-    );
-  }
-
-  return (
-    <View
-      className="flex-1 bg-screen"
-      style={{
-        paddingTop: insets.top,
-        paddingLeft: insets.left,
-        paddingRight: insets.right,
-      }}
-    >
-      <View className="flex-row items-center justify-between gap-2 px-4 pb-2 pt-3">
-        <Text
-          accessibilityRole="header"
-          textRole="largeTitle"
-          maxFontSizeMultiplier={1.15}
-          className="min-w-0 flex-1 font-t3-bold text-foreground"
-        >
-          {gt({ context: "screen title, decision inbox" })`Inbox`}
-        </Text>
-        <InboxMoreMenuButton menu={moreMenu} />
-      </View>
-      {outOfDateNotice ? (
-        <View className="px-4 pb-2">
-          <Notice message={outOfDateNotice} icon="exclamationmark.triangle" tone="default" />
+      ) : split ? (
+        <View className="flex-1 flex-row" style={{ paddingTop: insets.top }}>
+          <View
+            className="border-r border-border-subtle"
+            style={{ width: listWidth + insets.left, paddingLeft: insets.left }}
+          >
+            <View className="flex-row items-center justify-between gap-2 px-4 pb-2 pt-3">
+              <Text
+                accessibilityRole="header"
+                textRole="title"
+                maxFontSizeMultiplier={1.15}
+                className="min-w-0 flex-1 font-t3-bold text-foreground"
+              >
+                {gt({ context: "screen title, decision inbox" })`Inbox`}
+              </Text>
+              <InboxMoreMenuButton menu={moreMenu} />
+            </View>
+            <DecisionQueueList
+              environmentId={environmentId}
+              queue={queue}
+              nowMs={nowMs}
+              selectedItemKey={selection ? decisionItemKey(selection.item) : null}
+              waitingExpanded={waitingExpanded}
+              bottomInset={insets.bottom}
+              compact
+              onToggleWaiting={() => setDecisionWaitingExpanded(!waitingExpanded)}
+              onSelect={openItem}
+            />
+          </View>
+          <View className="min-w-0 flex-1">
+            {selection !== null ? (
+              renderDetail(selection, true)
+            ) : (
+              <View
+                className="flex-1 justify-center px-6"
+                style={{ paddingRight: insets.right, paddingBottom: insets.bottom }}
+              >
+                <EmptyState
+                  variant="plain"
+                  title={gt`All caught up`}
+                  detail={
+                    queue.waiting.length > 0
+                      ? gt`No urgent decisions waiting. Pick a lower-priority item from Waiting when ready.`
+                      : gt`Nothing is waiting for you.`
+                  }
+                />
+              </View>
+            )}
+          </View>
         </View>
-      ) : null}
-      <DecisionQueueList
-        environmentId={environmentId}
-        queue={queue}
-        nowMs={nowMs}
-        selectedItemKey={null}
-        waitingExpanded={waitingExpanded}
-        bottomInset={insets.bottom}
-        compact={false}
-        onToggleWaiting={() => setDecisionWaitingExpanded(!waitingExpanded)}
-        onSelect={openItem}
-      />
+      ) : (
+        <View className="flex-1 overflow-hidden">
+          <Animated.View
+            className="flex-1"
+            accessibilityElementsHidden={detailVisible}
+            importantForAccessibility={detailVisible ? "no-hide-descendants" : "auto"}
+            pointerEvents={detailVisible ? "none" : "auto"}
+            style={[
+              {
+                paddingTop: insets.top,
+                paddingLeft: insets.left,
+                paddingRight: insets.right,
+              },
+              queueAnimatedStyle,
+            ]}
+          >
+            <View className="flex-row items-center justify-between gap-2 px-4 pb-2 pt-3">
+              <Text
+                accessibilityRole="header"
+                textRole="largeTitle"
+                maxFontSizeMultiplier={1.15}
+                className="min-w-0 flex-1 font-t3-bold text-foreground"
+              >
+                {gt({ context: "screen title, decision inbox" })`Inbox`}
+              </Text>
+              <InboxMoreMenuButton menu={moreMenu} />
+            </View>
+            {outOfDateNotice ? (
+              <View className="px-4 pb-2">
+                <Notice message={outOfDateNotice} icon="exclamationmark.triangle" tone="default" />
+              </View>
+            ) : null}
+            <DecisionQueueList
+              environmentId={environmentId}
+              queue={queue}
+              nowMs={nowMs}
+              selectedItemKey={null}
+              waitingExpanded={waitingExpanded}
+              bottomInset={insets.bottom}
+              compact={false}
+              onToggleWaiting={() => setDecisionWaitingExpanded(!waitingExpanded)}
+              onSelect={openItem}
+            />
+          </Animated.View>
+
+          {detailMounted ? (
+            <Animated.View
+              pointerEvents="none"
+              style={[StyleSheet.absoluteFill, { backgroundColor: "#000000" }, queueScrimStyle]}
+            />
+          ) : null}
+
+          {foldedSelection !== null ? (
+            <GestureDetector gesture={swipeBackGesture}>
+              <Animated.View
+                collapsable={false}
+                accessibilityElementsHidden={!detailVisible}
+                importantForAccessibility={detailVisible ? "auto" : "no-hide-descendants"}
+                pointerEvents={detailVisible ? "auto" : "none"}
+                onAccessibilityEscape={closeDetail}
+                className="bg-screen"
+                style={[StyleSheet.absoluteFill, detailOverlayStyle]}
+              >
+                <View
+                  className="flex-row items-center justify-between gap-2 pb-2"
+                  style={{
+                    paddingTop: insets.top + 8,
+                    paddingLeft: insets.left + 16,
+                    paddingRight: insets.right + 16,
+                  }}
+                >
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={gt`Back to inbox`}
+                    onPress={closeDetail}
+                    hitSlop={6}
+                    className="active:opacity-75"
+                  >
+                    <GlassSurface
+                      className="min-h-[44px] flex-row items-center gap-1 rounded-full px-3.5"
+                      fallbackColor={colors["--color-card"]}
+                      style={{ borderRadius: 999 }}
+                    >
+                      <SymbolView
+                        name="chevron.left"
+                        size={14}
+                        tintColor={palette.hero}
+                        weight="semibold"
+                      />
+                      <Text
+                        textRole="footnote"
+                        maxFontSizeMultiplier={1.15}
+                        className="font-t3-semibold"
+                        style={{ color: palette.hero }}
+                      >
+                        {gt({ context: "back button label to decision inbox" })`Inbox`}
+                      </Text>
+                      {foldedSelection.items.length > 1 ? (
+                        <Text
+                          textRole="caption"
+                          maxFontSizeMultiplier={1.15}
+                          className="ml-1 tabular-nums text-foreground-muted"
+                        >
+                          {gt`${{ position: foldedSelection.index + 1 }} of ${{ count: foldedSelection.items.length }}`}
+                        </Text>
+                      ) : null}
+                    </GlassSurface>
+                  </Pressable>
+
+                  <View className="min-w-0 flex-1 flex-row items-center justify-end gap-2">
+                    <FoldedAskHomeButton
+                      environmentId={environmentId}
+                      item={foldedSelection.item}
+                      homeLabel={props.homeLabel}
+                      starting={
+                        props.startingSideChatItemKey === decisionItemKey(foldedSelection.item)
+                      }
+                      onPress={() => {
+                        dismissKeyboard();
+                        props.onAskHome(foldedSelection.item);
+                      }}
+                    />
+                    <InboxMoreMenuButton menu={moreMenu} />
+                  </View>
+                </View>
+                {renderDetail(foldedSelection, false)}
+              </Animated.View>
+            </GestureDetector>
+          ) : null}
+        </View>
+      )}
       {toastOverlay}
     </View>
   );
@@ -543,107 +738,116 @@ function DecisionQueueList(props: {
               {gt`Waiting · ${{ count: waitingCount }}`}
             </Text>
             {props.waitingExpanded ? (
-              <Pressable
-                accessibilityRole="button"
-                onPress={props.onToggleWaiting}
-                hitSlop={8}
-                className="min-h-[32px] justify-center px-1 active:opacity-70"
+              <Animated.View
+                entering={reduceMotion ? undefined : HIDE_BUTTON_ENTERING}
+                exiting={reduceMotion ? undefined : HIDE_BUTTON_EXITING}
               >
-                <Text
-                  textRole="caption"
-                  maxFontSizeMultiplier={1.15}
-                  className="font-t3-medium"
-                  style={{ color: palette.hero }}
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={props.onToggleWaiting}
+                  hitSlop={8}
+                  className="min-h-[32px] justify-center px-1 active:opacity-70"
                 >
-                  {gt`Hide`}
-                </Text>
-              </Pressable>
+                  <Text
+                    textRole="caption"
+                    maxFontSizeMultiplier={1.15}
+                    className="font-t3-medium"
+                    style={{ color: palette.hero }}
+                  >
+                    {gt`Hide`}
+                  </Text>
+                </Pressable>
+              </Animated.View>
             ) : null}
           </View>
 
-          {!props.waitingExpanded ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityState={{ expanded: false }}
-              onPress={props.onToggleWaiting}
-              className="min-h-[52px] flex-row items-center justify-between gap-3 rounded-[20px] bg-card px-4 py-3 active:opacity-75"
-            >
-              <Text
-                textRole="footnote"
-                numberOfLines={1}
-                className="min-w-0 flex-1 text-foreground"
+          <View>
+            <AnimatedDisclosure expanded={!props.waitingExpanded}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ expanded: false }}
+                onPress={props.onToggleWaiting}
+                className="min-h-[52px] flex-row items-center justify-between gap-3 rounded-[20px] bg-card px-4 py-3 active:opacity-75"
               >
-                {gt`${plural(
-                  { count: waitingCount },
-                  {
-                    one: part`${{ count: waitingCount }} lower-priority item`,
-                    other: part`${{ count: waitingCount }} lower-priority items`,
-                  },
-                )}`}
-              </Text>
-              <View className="shrink-0 flex-row items-center gap-1.5">
                 <Text
                   textRole="footnote"
-                  maxFontSizeMultiplier={1.15}
-                  className="font-t3-medium"
-                  style={{ color: palette.hero }}
+                  numberOfLines={1}
+                  className="min-w-0 flex-1 text-foreground"
                 >
-                  {gt`View all`}
+                  {gt`${plural(
+                    { count: waitingCount },
+                    {
+                      one: part`${{ count: waitingCount }} lower-priority item`,
+                      other: part`${{ count: waitingCount }} lower-priority items`,
+                    },
+                  )}`}
                 </Text>
-                <SymbolView name="chevron.right" size={12} tintColorClassName="accent-chevron" />
-              </View>
-            </Pressable>
-          ) : (
-            <View className="gap-3.5">
-              {queue.waitingGroups.map((group) => {
-                const groupTitle =
-                  group.kind === "named" && group.name
-                    ? group.name
-                    : group.kind === "deferred"
-                      ? gt`Deferred`
-                      : gt`Other`;
-                return (
-                  <View key={group.key} className="gap-1.5">
-                    {queue.waitingGroups.length > 1 || group.kind !== "other" ? (
-                      <Text
-                        textRole="caption"
-                        maxFontSizeMultiplier={1.15}
-                        className="px-1 font-t3-medium uppercase tracking-wide text-foreground-muted"
-                      >
-                        {`${groupTitle} · ${group.items.length}`}
-                      </Text>
-                    ) : null}
-                    <View className="overflow-hidden rounded-[20px] bg-card">
-                      {group.items.map((item, index) => {
-                        const itemKey = decisionItemKey(item);
-                        const selected = props.selectedItemKey === itemKey;
-                        return (
-                          <View key={itemKey}>
-                            {index > 0 ? (
-                              <View
-                                className="ml-4 bg-border-subtle"
-                                style={{ height: StyleSheet.hairlineWidth }}
+                <View className="shrink-0 flex-row items-center gap-1.5">
+                  <Text
+                    textRole="footnote"
+                    maxFontSizeMultiplier={1.15}
+                    className="font-t3-medium"
+                    style={{ color: palette.hero }}
+                  >
+                    {gt`View all`}
+                  </Text>
+                  <SymbolView name="chevron.right" size={12} tintColorClassName="accent-chevron" />
+                </View>
+              </Pressable>
+            </AnimatedDisclosure>
+
+            <AnimatedDisclosure expanded={props.waitingExpanded}>
+              <View className="gap-3.5">
+                {queue.waitingGroups.map((group) => {
+                  const groupTitle =
+                    group.kind === "named" && group.name
+                      ? group.name
+                      : group.kind === "deferred"
+                        ? gt`Deferred`
+                        : gt`Other`;
+                  return (
+                    <View key={group.key} className="gap-1.5">
+                      {queue.waitingGroups.length > 1 || group.kind !== "other" ? (
+                        <Text
+                          textRole="caption"
+                          maxFontSizeMultiplier={1.15}
+                          className="px-1 font-t3-medium uppercase tracking-wide text-foreground-muted"
+                        >
+                          {`${groupTitle} · ${group.items.length}`}
+                        </Text>
+                      ) : null}
+                      <View className="overflow-hidden rounded-[20px] bg-card">
+                        {group.items.map((item, index) => {
+                          const itemKey = decisionItemKey(item);
+                          const selected = props.selectedItemKey === itemKey;
+                          return (
+                            <View key={itemKey}>
+                              {index > 0 ? (
+                                <View
+                                  className="ml-4 bg-border-subtle"
+                                  style={{ height: StyleSheet.hairlineWidth }}
+                                />
+                              ) : null}
+                              <QueueRow
+                                environmentId={props.environmentId}
+                                item={item}
+                                nowMs={props.nowMs}
+                                selected={selected}
+                                titleLines={2}
+                                showSummary={false}
+                                showChevron={!props.compact}
+                                onPress={() => props.onSelect(item)}
                               />
-                            ) : null}
-                            <QueueRow
-                              environmentId={props.environmentId}
-                              item={item}
-                              nowMs={props.nowMs}
-                              selected={selected}
-                              titleLines={2}
-                              showSummary={false}
-                              showChevron={!props.compact}
-                              onPress={() => props.onSelect(item)}
-                            />
-                          </View>
-                        );
-                      })}
+                            </View>
+                          );
+                        })}
+                      </View>
                     </View>
-                  </View>
-                );
-              })}
-            </View>
-          )}
+                  );
+                })}
+              </View>
+            </AnimatedDisclosure>
+          </View>
         </View>
       ) : null}
     </ScrollView>

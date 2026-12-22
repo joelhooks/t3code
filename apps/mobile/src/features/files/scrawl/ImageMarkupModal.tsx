@@ -21,6 +21,8 @@ import { SymbolView } from "../../../components/ui/AppSymbol";
 import { AppText } from "../../../components/ui/AppText";
 import * as Dialog from "../../../components/ui/Dialog";
 import { IconButton } from "../../../components/ui/IconButton";
+import { useReduceMotionEnabled } from "../../../lib/appState";
+import { MOBILE_MOTION } from "../../../lib/designTokens";
 import { rootNavigationRef } from "../../../lib/rootNavigation";
 import { scopedThreadKey } from "../../../lib/scopedEntities";
 import { useStableCallback } from "../../../lib/useStableCallback";
@@ -129,6 +131,7 @@ function ImageMarkupSurface(props: {
   readonly onOverlayClose: () => void;
 }) {
   const windowSize = useWindowDimensions();
+  const reduceMotion = useReduceMotionEnabled();
   const frameRef = useRef<ViewInstance>(null);
   const [imageReady, setImageReady] = useState(false);
   const [naturalSize, setNaturalSize] = useState<{
@@ -162,6 +165,7 @@ function ImageMarkupSurface(props: {
           style={StyleSheet.absoluteFill}
           contentFit="fill"
           cachePolicy="none"
+          transition={reduceMotion ? 0 : MOBILE_MOTION.adjust}
           onLoad={(event) => {
             if (!props.request.isTempCapture && event.source.width > 0 && event.source.height > 0) {
               setNaturalSize({ width: event.source.width, height: event.source.height });
@@ -195,6 +199,7 @@ function JoinedDictationImageMarkup(props: {
   const gt = useGT();
   const m = useMessages();
   const insets = useSafeAreaInsets();
+  const reduceMotion = useReduceMotionEnabled();
   const voice = useGlobalVoiceInput();
   const markup = useDictationMarkupState(dictationMarkupStore);
   const controlsRef = useRef<ViewInstance>(null);
@@ -232,7 +237,7 @@ function JoinedDictationImageMarkup(props: {
   return (
     <Modal
       visible
-      animationType="none"
+      animationType={reduceMotion ? "none" : "fade"}
       presentationStyle="fullScreen"
       statusBarTranslucent
       navigationBarTranslucent
@@ -327,6 +332,7 @@ function StandaloneImageMarkup(props: {
   const gt = useGT();
   const m = useMessages();
   const insets = useSafeAreaInsets();
+  const reduceMotion = useReduceMotionEnabled();
   const voice = useGlobalVoiceInput();
   const draftKey = scopedThreadKey(props.thread.environmentId, props.thread.threadId);
   const ownerKey = `scrawl-image:${useId()}:${draftKey}`;
@@ -504,7 +510,7 @@ function StandaloneImageMarkup(props: {
   return (
     <Modal
       visible
-      animationType="none"
+      animationType={reduceMotion ? "none" : "fade"}
       presentationStyle="fullScreen"
       statusBarTranslucent
       navigationBarTranslucent

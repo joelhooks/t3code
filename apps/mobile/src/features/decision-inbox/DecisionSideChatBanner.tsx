@@ -7,6 +7,7 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { useControlTheme } from "../../components/ui/useControlTheme";
 import { useAccentPalette } from "../settings/appearance/useAccentPalette";
+import { AnimatedDisclosure, AnimatedDisclosureChevron } from "./AnimatedDisclosure";
 import { decisionDeskLabel } from "./decisionLabels";
 
 export function DecisionSideChatBanner(props: {
@@ -133,8 +134,9 @@ export function DecisionSideChatBanner(props: {
         </View>
         {hasDetails ? (
           <View className="pt-0.5">
-            <SymbolView
-              name={expanded ? "chevron.up" : "chevron.down"}
+            <AnimatedDisclosureChevron
+              expanded={expanded}
+              name="chevron.down"
               size={11}
               tintColorClassName="accent-chevron"
             />
@@ -142,52 +144,54 @@ export function DecisionSideChatBanner(props: {
         ) : null}
       </Pressable>
 
-      {expanded && hasDetails ? (
-        <View
-          className="gap-2 px-3 pb-3 pt-2"
-          style={{
-            borderTopWidth: StyleSheet.hairlineWidth,
-            borderTopColor: colors["--color-border-subtle"],
-          }}
-        >
-          {why ? (
-            <Text textRole="caption" className="text-foreground">
-              {why}
-            </Text>
-          ) : null}
-          {item.facts && item.facts.length > 0 ? (
-            <View className="gap-1">
-              {item.facts.slice(0, 5).map((fact) => (
-                <View
-                  key={`${fact.k}:${fact.v}`}
-                  className="flex-row items-baseline justify-between gap-2"
-                >
-                  <Text textRole="caption" className="shrink-0 text-foreground-muted">
-                    {fact.k}
-                  </Text>
-                  <Text
-                    textRole="caption"
-                    numberOfLines={2}
-                    className="min-w-0 flex-1 text-right font-t3-medium text-foreground"
+      {hasDetails ? (
+        <AnimatedDisclosure expanded={expanded}>
+          <View
+            className="gap-2 px-3 pb-3 pt-2"
+            style={{
+              borderTopWidth: StyleSheet.hairlineWidth,
+              borderTopColor: colors["--color-border-subtle"],
+            }}
+          >
+            {why ? (
+              <Text textRole="caption" className="text-foreground">
+                {why}
+              </Text>
+            ) : null}
+            {item.facts && item.facts.length > 0 ? (
+              <View className="gap-1">
+                {item.facts.slice(0, 5).map((fact) => (
+                  <View
+                    key={`${fact.k}:${fact.v}`}
+                    className="flex-row items-baseline justify-between gap-2"
                   >
-                    {fact.v}
-                  </Text>
-                </View>
-              ))}
-            </View>
-          ) : null}
-          {item.choices.length > 0 ? (
-            <Text textRole="caption" className="text-foreground-muted">
-              {item.choices
-                .flatMap((choice) =>
-                  choice.options.map((option) =>
-                    option.id === choice.suggest ? `${option.label} ★` : option.label,
-                  ),
-                )
-                .join(" · ")}
-            </Text>
-          ) : null}
-        </View>
+                    <Text textRole="caption" className="shrink-0 text-foreground-muted">
+                      {fact.k}
+                    </Text>
+                    <Text
+                      textRole="caption"
+                      numberOfLines={2}
+                      className="min-w-0 flex-1 text-right font-t3-medium text-foreground"
+                    >
+                      {fact.v}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+            ) : null}
+            {item.choices.length > 0 ? (
+              <Text textRole="caption" className="text-foreground-muted">
+                {item.choices
+                  .flatMap((choice) =>
+                    choice.options.map((option) =>
+                      option.id === choice.suggest ? `${option.label} ★` : option.label,
+                    ),
+                  )
+                  .join(" · ")}
+              </Text>
+            ) : null}
+          </View>
+        </AnimatedDisclosure>
       ) : null}
     </View>
   );
