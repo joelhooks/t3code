@@ -11,8 +11,8 @@ import { useControlTheme } from "../../../components/ui/useControlTheme";
 import {
   NAVIGATION_TAB_ICONS,
   resolveNavigationTabLabel,
-  useHomeTabConfigured,
   useHomeTabLabel,
+  useNavigationTabOptions,
   useNavigationTabOrder,
   useHiddenNavigationTabs,
 } from "./navigation-tabs";
@@ -28,7 +28,7 @@ const ISSUE_ICON = require("../../../../assets/icons/issue.png");
 export function WorkspaceTabToolbarButtons() {
   const gt = useGT();
   const m = useMessages();
-  const homeConfigured = useHomeTabConfigured();
+  const tabOptions = useNavigationTabOptions();
   const homeLabel = useHomeTabLabel();
   const order = useNavigationTabOrder();
   const hidden = useHiddenNavigationTabs();
@@ -40,33 +40,31 @@ export function WorkspaceTabToolbarButtons() {
     workspace.settingsOpen,
     hidden,
     MOBILE_RAIL_PRIMARY_CAPACITY,
-    { homeConfigured },
+    tabOptions,
   );
   const selectedTint = useControlTheme().colors["--color-primary"];
   return (
     <>
-      {visibleNavigationTabs(order, hidden, MOBILE_RAIL_PRIMARY_CAPACITY, { homeConfigured }).map(
-        (tab) => (
-          <Toolbar.Button
-            key={tab}
-            identifier={`workspace-tab-${tab}`}
-            accessibilityLabel={resolveNavigationTabLabel(tab, homeLabel, m)}
-            icon={
-              tab === "pullRequests"
-                ? { type: "image", source: PULL_REQUEST_ICON, tinted: true }
-                : tab === "issues"
-                  ? { type: "image", source: ISSUE_ICON, tinted: true }
-                  : tab === "home" && selected === "home"
-                    ? "crown.fill"
-                    : tab === "inbox" && selected === "inbox"
-                      ? "tray.fill"
-                      : NAVIGATION_TAB_ICONS[tab]
-            }
-            tintColor={selected === tab ? selectedTint : undefined}
-            onPress={() => selectTab(tab)}
-          />
-        ),
-      )}
+      {visibleNavigationTabs(order, hidden, MOBILE_RAIL_PRIMARY_CAPACITY, tabOptions).map((tab) => (
+        <Toolbar.Button
+          key={tab}
+          identifier={`workspace-tab-${tab}`}
+          accessibilityLabel={resolveNavigationTabLabel(tab, homeLabel, m)}
+          icon={
+            tab === "pullRequests"
+              ? { type: "image", source: PULL_REQUEST_ICON, tinted: true }
+              : tab === "issues"
+                ? { type: "image", source: ISSUE_ICON, tinted: true }
+                : tab === "home" && selected === "home"
+                  ? "crown.fill"
+                  : tab === "inbox" && selected === "inbox"
+                    ? "tray.fill"
+                    : NAVIGATION_TAB_ICONS[tab]
+          }
+          tintColor={selected === tab ? selectedTint : undefined}
+          onPress={() => selectTab(tab)}
+        />
+      ))}
       <Toolbar.Button
         identifier="workspace-tab-settings"
         accessibilityLabel={gt`Settings`}

@@ -1,3 +1,4 @@
+import { offersDecisionInbox } from "@t3tools/client-runtime/cartridges";
 import { useAtomValue } from "@effect/atom-react";
 import { msg } from "gt-react-native";
 import { AsyncResult } from "effect/reactivity";
@@ -10,10 +11,12 @@ import {
   overflowNavigationTabs,
   resolveHiddenNavigationTabs,
   type NavigationTab,
+  type NavigationTabOptions,
 } from "./navigation-tab-order";
 import type { AppSymbolName } from "../../../components/ui/AppSymbol";
 import type { MessageResolver } from "../../../i18n/messages";
 import { mobilePreferencesAtom } from "../../../state/preferences";
+import { useDecisionInbox, useDecisionInboxTarget } from "../../decision-inbox/decisionInboxStore";
 import { PullRequestGlyph } from "../../pull-requests/pullRequestGlyphs";
 import { mobileHomeThreadId, useConfiguredHomeThread } from "../../threads/homeThread";
 import { resolveWorkspaceTabOrder } from "./workspace-tabs-state";
@@ -59,12 +62,24 @@ export function resolveNavigationTabLabel(
   return resolve(style === "menu" ? NAVIGATION_TAB_MENU_LABELS[tab] : WORKSPACE_TAB_LABELS[tab]);
 }
 
-export function useHomeTabConfigured(): boolean {
+function useHomeTabConfigured(): boolean {
   const preferences = useAtomValue(mobilePreferencesAtom);
   const homePreference = AsyncResult.isSuccess(preferences)
     ? preferences.value.homeThreadId
     : undefined;
   return mobileHomeThreadId(homePreference) !== null;
+}
+
+export function useInboxTabAvailable(): boolean {
+  const { environmentId } = useDecisionInboxTarget();
+  const inbox = useDecisionInbox(environmentId, true);
+  return offersDecisionInbox({ response: inbox.value, error: inbox.error });
+}
+
+export function useNavigationTabOptions(): NavigationTabOptions {
+  const homeConfigured = useHomeTabConfigured();
+  const inboxAvailable = useInboxTabAvailable();
+  return { homeConfigured, inboxAvailable };
 }
 
 export function useHomeTabLabel(): string | null {
@@ -74,27 +89,27 @@ export function useHomeTabLabel(): string | null {
 export function useNavigationTabOrder() {
   const preferences = useAtomValue(mobilePreferencesAtom);
   const saved = AsyncResult.isSuccess(preferences) ? preferences.value : undefined;
-  const homeConfigured = mobileHomeThreadId(saved?.homeThreadId) !== null;
-  return resolveWorkspaceTabOrder(saved?.navigationTabOrder, { homeConfigured });
+  const options = useNavigationTabOptions();
+  return resolveWorkspaceTabOrder(saved?.navigationTabOrder, options);
 }
 
 export function useHiddenNavigationTabs() {
   const preferences = useAtomValue(mobilePreferencesAtom);
   const saved = AsyncResult.isSuccess(preferences) ? preferences.value : undefined;
-  const homeConfigured = mobileHomeThreadId(saved?.homeThreadId) !== null;
-  return resolveHiddenNavigationTabs(saved?.hiddenNavigationTabs, { homeConfigured });
+  const options = useNavigationTabOptions();
+  return resolveHiddenNavigationTabs(saved?.hiddenNavigationTabs, options);
 }
 
 export function useEnabledNavigationTabs() {
   const order = useNavigationTabOrder();
   const hidden = useHiddenNavigationTabs();
-  const homeConfigured = useHomeTabConfigured();
-  return enabledNavigationTabs(order, hidden, { homeConfigured });
+  const options = useNavigationTabOptions();
+  return enabledNavigationTabs(order, hidden, options);
 }
 
 export function useOverflowNavigationTabs(capacity = MOBILE_RAIL_PRIMARY_CAPACITY) {
   const order = useNavigationTabOrder();
   const hidden = useHiddenNavigationTabs();
-  const homeConfigured = useHomeTabConfigured();
-  return overflowNavigationTabs(order, hidden, capacity, { homeConfigured });
+  const options = useNavigationTabOptions();
+  return overflowNavigationTabs(order, hidden, capacity, options);
 }

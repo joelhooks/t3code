@@ -6,14 +6,15 @@ import {
   navigationCustomizationAvailable,
   overflowNavigationTabs,
   resolveNavigationTabOrder,
+  resolveSelectedNavigationTab,
   selectedNavigationTab,
   toggleNavigationTabVisibility,
   visibleNavigationTabs,
 } from "./navigation-tab-order";
 
 describe("navigation tab order", () => {
-  it("defaults to 3 primary slots + overflow with Home configured", () => {
-    const options = { homeConfigured: true };
+  it("defaults to 3 primary slots + overflow with Home and Inbox configured", () => {
+    const options = { homeConfigured: true, inboxAvailable: true };
     expect(resolveNavigationTabOrder(undefined, options)).toEqual([
       "home",
       "threads",
@@ -38,7 +39,7 @@ describe("navigation tab order", () => {
   });
 
   it("omits Home cleanly when no Home thread is configured", () => {
-    const options = { homeConfigured: false };
+    const options = { homeConfigured: false, inboxAvailable: true };
     expect(resolveNavigationTabOrder(undefined, options)).toEqual([
       "threads",
       "inbox",
@@ -60,27 +61,79 @@ describe("navigation tab order", () => {
     );
   });
 
+  it("omits Inbox cleanly when no environment offers a decision inbox", () => {
+    const withHome = { homeConfigured: true, inboxAvailable: false };
+    expect(resolveNavigationTabOrder(undefined, withHome)).toEqual([
+      "home",
+      "threads",
+      "pullRequests",
+      "usage",
+      "issues",
+    ]);
+    expect(visibleNavigationTabs(undefined, [], MOBILE_RAIL_PRIMARY_CAPACITY, withHome)).toEqual([
+      "home",
+      "threads",
+      "pullRequests",
+    ]);
+    expect(overflowNavigationTabs(undefined, [], MOBILE_RAIL_PRIMARY_CAPACITY, withHome)).toEqual([
+      "usage",
+      "issues",
+    ]);
+
+    const withoutHome = { homeConfigured: false, inboxAvailable: false };
+    expect(resolveNavigationTabOrder(undefined, withoutHome)).toEqual([
+      "threads",
+      "pullRequests",
+      "usage",
+      "issues",
+    ]);
+    expect(visibleNavigationTabs(undefined, [], MOBILE_RAIL_PRIMARY_CAPACITY, withoutHome)).toEqual(
+      ["threads", "pullRequests", "usage"],
+    );
+    expect(
+      overflowNavigationTabs(undefined, [], MOBILE_RAIL_PRIMARY_CAPACITY, withoutHome),
+    ).toEqual(["issues"]);
+    expect(navigationCustomizationAvailable(availableNavigationTabOrder(withoutHome).length)).toBe(
+      true,
+    );
+  });
+
+  it("falls back from Inbox to Threads when Inbox becomes unavailable", () => {
+    expect(
+      resolveSelectedNavigationTab(undefined, [], "inbox", {
+        homeConfigured: true,
+        inboxAvailable: false,
+      }),
+    ).toBe("threads");
+    expect(
+      resolveSelectedNavigationTab(undefined, [], "inbox", {
+        homeConfigured: false,
+        inboxAvailable: false,
+      }),
+    ).toBe("threads");
+    expect(
+      resolveSelectedNavigationTab(undefined, [], "inbox", {
+        homeConfigured: true,
+        inboxAvailable: true,
+      }),
+    ).toBe("inbox");
+  });
+
   it("migrates older saved preferences without scrambling explicit order", () => {
     const legacy = ["threads", "pullRequests", "inbox", "issues"];
-    expect(resolveNavigationTabOrder(legacy, { homeConfigured: true })).toEqual([
-      "threads",
-      "pullRequests",
-      "inbox",
-      "issues",
-      "home",
-      "usage",
-    ]);
-    expect(resolveNavigationTabOrder(legacy, { homeConfigured: false })).toEqual([
-      "threads",
-      "pullRequests",
-      "inbox",
-      "issues",
-      "usage",
-    ]);
+    expect(
+      resolveNavigationTabOrder(legacy, { homeConfigured: true, inboxAvailable: true }),
+    ).toEqual(["threads", "pullRequests", "inbox", "issues", "home", "usage"]);
+    expect(
+      resolveNavigationTabOrder(legacy, { homeConfigured: false, inboxAvailable: true }),
+    ).toEqual(["threads", "pullRequests", "inbox", "issues", "usage"]);
+    expect(
+      resolveNavigationTabOrder(legacy, { homeConfigured: true, inboxAvailable: false }),
+    ).toEqual(["threads", "pullRequests", "issues", "home", "usage"]);
   });
 
   it("moves displaced tabs automatically into More overflow when reordering", () => {
-    const options = { homeConfigured: true };
+    const options = { homeConfigured: true, inboxAvailable: true };
     let order = moveNavigationTab(undefined, "pullRequests", 0, options);
     order = moveNavigationTab(order, "usage", 1, options);
     expect(visibleNavigationTabs(order, [], MOBILE_RAIL_PRIMARY_CAPACITY, options)).toEqual([
@@ -96,7 +149,7 @@ describe("navigation tab order", () => {
   });
 
   it("toggles visibility, excludes hidden tabs from rail and More, and keeps at least one tab enabled", () => {
-    const options = { homeConfigured: true };
+    const options = { homeConfigured: true, inboxAvailable: true };
     const hiddenInbox = toggleNavigationTabVisibility([], "inbox", options);
     expect(hiddenInbox).toEqual(["inbox"]);
     expect(
@@ -121,7 +174,7 @@ describe("navigation tab order", () => {
   });
 
   it("highlights Home when visible and falls back to Threads when Home is in More", () => {
-    const options = { homeConfigured: true };
+    const options = { homeConfigured: true, inboxAvailable: true };
     expect(
       selectedNavigationTab(undefined, "home", false, [], MOBILE_RAIL_PRIMARY_CAPACITY, options),
     ).toBe("home");

@@ -6929,6 +6929,8 @@
   "d26414f7e62135f4": "Home",
   "975a8fbb8975a497": "受信箱を更新できませんでした。表示中の項目は最新でない可能性があります。",
   "3854929b6fb6b612": "Inbox",
+  "c570b6c6b3a54e87": "Decision inbox not configured",
+  "72d6dad87edeed08": "This environment does not have a decision inbox configured.",
   "89f4ff0cd9a2103b": "受信箱を利用できません",
   "83526344332bfa3d": "まだ対応待ちの項目があるかもしれません。",
   "274d58df44f692d0": "All caught up",

@@ -1,6 +1,14 @@
 import { RegistryContext, useAtomMount, useAtomValue } from "@effect/atom-react";
 import { AsyncResult, Atom } from "effect/reactivity";
-import { createContext, use, useMemo, useState, type Dispatch, type ReactNode } from "react";
+import {
+  createContext,
+  use,
+  useLayoutEffect,
+  useMemo,
+  useState,
+  type Dispatch,
+  type ReactNode,
+} from "react";
 
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../../state/preferences";
 import { useAtomCommand } from "../../../state/use-atom-command";
@@ -9,6 +17,7 @@ import {
   resolveHiddenNavigationTabs,
   resolveSelectedNavigationTab,
 } from "./navigation-tab-order";
+import { useInboxTabAvailable } from "./navigation-tabs";
 import { mobileHomeThreadId } from "../../threads/homeThread";
 import {
   initialWorkspaceTabsState,
@@ -63,14 +72,14 @@ type MobilePreferencesResult = Atom.Type<typeof mobilePreferencesAtom>;
 function resolveWorkspaceTabsSelection(
   state: WorkspaceTabsState,
   preferences: MobilePreferencesResult,
+  inboxAvailable: boolean,
 ): WorkspaceTabsState {
   const saved = AsyncResult.isSuccess(preferences) ? preferences.value : undefined;
   const homeConfigured = mobileHomeThreadId(saved?.homeThreadId) !== null;
-  const order = resolveWorkspaceTabOrder(saved?.navigationTabOrder, { homeConfigured });
-  const hidden = resolveHiddenNavigationTabs(saved?.hiddenNavigationTabs, { homeConfigured });
-  const selected = resolveSelectedNavigationTab(order, hidden, state.selectedTab, {
-    homeConfigured,
-  });
+  const options = { homeConfigured, inboxAvailable };
+  const order = resolveWorkspaceTabOrder(saved?.navigationTabOrder, options);
+  const hidden = resolveHiddenNavigationTabs(saved?.hiddenNavigationTabs, options);
+  const selected = resolveSelectedNavigationTab(order, hidden, state.selectedTab, options);
   return selected && selected !== state.selectedTab
     ? workspaceTabsReducer(state, { type: "select", tab: selected })
     : state;
@@ -80,6 +89,7 @@ function resolveWorkspaceTabsSelection(
 // they read the current selection from the registry at call time.
 function createWorkspaceTabsModel(selectedTab?: WorkspaceTab) {
   const stored = Atom.make(initialWorkspaceTabsState(selectedTab));
+  const inboxAvailable = Atom.make(false);
   const scrollOffsets: Record<WorkspaceSearchTab, number> = {
     home: 0,
     threads: 0,
@@ -92,14 +102,27 @@ function createWorkspaceTabsModel(selectedTab?: WorkspaceTab) {
   };
   return {
     stored,
+    inboxAvailable,
     resolved: Atom.make((get) =>
-      resolveWorkspaceTabsSelection(get(stored), get(mobilePreferencesAtom)),
+      resolveWorkspaceTabsSelection(get(stored), get(mobilePreferencesAtom), get(inboxAvailable)),
     ),
     getScrollOffset: (tab: WorkspaceSearchTab) => scrollOffsets[tab],
     recordScrollOffset: (tab: WorkspaceSearchTab, offset: number) => {
       scrollOffsets[tab] = offset;
     },
   };
+}
+
+function WorkspaceInboxAvailabilitySync(props: { readonly atom: Atom.Writable<boolean, boolean> }) {
+  const registry = use(RegistryContext);
+  const available = useInboxTabAvailable();
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes inbox availability into the workspace tab model atom without re-rendering the provider or its mounted tabs
+  useLayoutEffect(() => {
+    if (registry.get(props.atom) !== available) {
+      registry.set(props.atom, available);
+    }
+  }, [available, props.atom, registry]);
+  return null;
 }
 
 export function WorkspaceTabsProvider(props: {
@@ -130,5 +153,10 @@ export function WorkspaceTabsProvider(props: {
       dispatch({ type: "cancel", tab });
     },
   };
-  return <WorkspaceTabsContext value={context}>{props.children}</WorkspaceTabsContext>;
+  return (
+    <WorkspaceTabsContext value={context}>
+      <WorkspaceInboxAvailabilitySync atom={model.inboxAvailable} />
+      {props.children}
+    </WorkspaceTabsContext>
+  );
 }

@@ -22,8 +22,8 @@ import {
   resolveNavigationTabLabel,
   useEnabledNavigationTabs,
   useHiddenNavigationTabs,
-  useHomeTabConfigured,
   useHomeTabLabel,
+  useNavigationTabOptions,
   useNavigationTabOrder,
 } from "../layout/workspace/navigation-tabs";
 import { SettingsScreen } from "./components/SettingsScreen";
@@ -34,7 +34,7 @@ export function SettingsNavigationRouteScreen() {
   const gt = useGT();
   const m = useMessages();
   const insets = useSafeAreaInsets();
-  const homeConfigured = useHomeTabConfigured();
+  const tabOptions = useNavigationTabOptions();
   const homeLabel = useHomeTabLabel();
   const order = useNavigationTabOrder();
   const { layout } = useAdaptiveWorkspaceLayout();
@@ -90,7 +90,7 @@ export function SettingsNavigationRouteScreen() {
                         hiddenNavigationTabs: toggleNavigationTabVisibility(
                           current.hiddenNavigationTabs,
                           tab,
-                          { homeConfigured },
+                          tabOptions,
                         ),
                       }),
                     });
@@ -106,12 +106,10 @@ export function SettingsNavigationRouteScreen() {
                         void save({
                           transform: (current) => ({
                             navigationTabOrder: moveNavigationTab(
-                              resolveWorkspaceTabOrder(current.navigationTabOrder, {
-                                homeConfigured,
-                              }),
+                              resolveWorkspaceTabOrder(current.navigationTabOrder, tabOptions),
                               tab,
                               index - 1,
-                              { homeConfigured },
+                              tabOptions,
                             ),
                           }),
                         });
@@ -125,12 +123,10 @@ export function SettingsNavigationRouteScreen() {
                         void save({
                           transform: (current) => ({
                             navigationTabOrder: moveNavigationTab(
-                              resolveWorkspaceTabOrder(current.navigationTabOrder, {
-                                homeConfigured,
-                              }),
+                              resolveWorkspaceTabOrder(current.navigationTabOrder, tabOptions),
                               tab,
                               index + 1,
-                              { homeConfigured },
+                              tabOptions,
                             ),
                           }),
                         });

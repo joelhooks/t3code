@@ -11,6 +11,7 @@ import { NativeStackScreenOptions } from "../../native/StackHeader";
 import { useNativeLayoutMetrics } from "../../native/native-layout-metrics";
 import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
 import { useWorkspaceSettledContentWidth } from "../layout/workspace-content-width";
+import { useOverflowNavigationMenu } from "../layout/workspace/useOverflowNavigationMenu";
 import { useWorkspaceTabControls } from "../layout/workspace/WorkspaceTabsContext";
 import { DecisionInboxView } from "./DecisionInboxView";
 import { useDecisionInbox, useDecisionInboxTarget } from "./decisionInboxStore";
@@ -28,6 +29,7 @@ export function DecisionInboxScreen() {
   const inbox = useDecisionInbox(environmentId, visible);
   const sideChat = useDecisionSideChat({ environmentId, homeParent });
   const workspaceControls = useWorkspaceTabControls();
+  const { menu: moreMenu } = useOverflowNavigationMenu();
 
   const { width: windowWidth } = useWindowDimensions();
   const settledWidth = useWorkspaceSettledContentWidth();
@@ -92,6 +94,7 @@ export function DecisionInboxScreen() {
           connected={connected}
           width={width}
           insets={effectiveInsets}
+          moreMenu={moreMenu}
           startingSideChatItemKey={sideChat.startingItemKey}
           onAskHome={(item) => void sideChat.openOrAsk(item)}
         />

@@ -17,6 +17,7 @@ export const MOBILE_RAIL_PRIMARY_CAPACITY = 3;
 
 export interface NavigationTabOptions {
   readonly homeConfigured?: boolean;
+  readonly inboxAvailable?: boolean;
 }
 
 const SHARED_SLOT_TABS = ["pullRequests", "issues"] as const;
@@ -29,9 +30,11 @@ export function isSharedSlotTab(value: unknown): value is SharedSlotTab {
 export function availableNavigationTabOrder(
   options?: NavigationTabOptions,
 ): readonly NavigationTab[] {
-  return options?.homeConfigured
-    ? NAVIGATION_TAB_ORDER
-    : NAVIGATION_TAB_ORDER.filter((tab) => tab !== "home");
+  return NAVIGATION_TAB_ORDER.filter(
+    (tab) =>
+      (tab !== "home" || Boolean(options?.homeConfigured)) &&
+      (tab !== "inbox" || Boolean(options?.inboxAvailable)),
+  );
 }
 
 export function navigationCustomizationAvailable(
@@ -169,5 +172,7 @@ export function resolveSelectedNavigationTab(
   options?: NavigationTabOptions,
 ) {
   const enabled = enabledNavigationTabs(saved, hidden, options);
-  return enabled.includes(selected) ? selected : enabled[0];
+  if (enabled.includes(selected)) return selected;
+  if (selected === "inbox" && enabled.includes("threads")) return "threads";
+  return enabled[0];
 }

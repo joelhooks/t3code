@@ -6209,6 +6209,8 @@
   "d26414f7e62135f4": "Home",
   "975a8fbb8975a497": "받은 편지함을 새로 고칠 수 없습니다. 이 항목들은 최신 상태가 아닐 수 있습니다.",
   "3854929b6fb6b612": "Inbox",
+  "c570b6c6b3a54e87": "Decision inbox not configured",
+  "72d6dad87edeed08": "This environment does not have a decision inbox configured.",
   "89f4ff0cd9a2103b": "받은 편지함을 사용할 수 없음",
   "83526344332bfa3d": "아직 기다리는 항목이 있을 수 있습니다.",
   "274d58df44f692d0": "All caught up",
