@@ -16,6 +16,7 @@ import {
   type HtmlRenderReference,
   type HtmlRenderTheme,
 } from "@t3tools/shared/htmlRender";
+import { themeColorWithAlpha } from "@t3tools/shared/mobileTheme";
 import { msg } from "gt-i18n";
 import { useEffect, useRef, useState } from "react";
 import { type StackNavigationProp, useNavigation, useRoute } from "nitro-ui-navigation";
@@ -312,8 +313,8 @@ export function TimelineHtmlRender(props: {
               borderWidth: 1,
             }}
             style={{
-              background: `${theme.card}cc`,
-              borderColor: `${theme.border}99`,
+              background: themeColorWithAlpha(theme.card, 0.8),
+              borderColor: themeColorWithAlpha(theme.border, 0.6),
               cornerRadius: 14,
             }}
           >
