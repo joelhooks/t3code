@@ -190,7 +190,9 @@ function WorkspaceRootContent() {
             contentStyle: undefined,
             ...(enabled.length === 0
               ? { headerSearchBarOptions: undefined, unstable_headerRightItems: () => [] }
-              : {}),
+              : !settingsOpen && !workspaceUsesColumns(state.selectedTab)
+                ? { headerSearchBarOptions: undefined }
+                : {}),
             unstable_headerLeftItems: () => [],
             // Beside a detail column the tab bar names the tab and the detail header the page,
             // so the sidebar keeps the brand.
@@ -201,11 +203,8 @@ function WorkspaceRootContent() {
           }}
         />
         <SafeAreaInsetsContext value={compactTabs ? { ...insets, bottom: 0 } : insets}>
-          {/* Usage and Inbox draw their own headers and skip their bodies when prewarming. */}
-          {headerOnly &&
-          (settingsOpen ||
-            (state.selectedTab !== "usage" &&
-              state.selectedTab !== "inbox")) ? null : settingsOpen ? (
+          {/* Usage draws its own header and skips its body when prewarming. */}
+          {headerOnly && (settingsOpen || state.selectedTab !== "usage") ? null : settingsOpen ? (
             <WorkspaceSettingsList />
           ) : enabled.length === 0 ? (
             <WorkspaceNoTabs />

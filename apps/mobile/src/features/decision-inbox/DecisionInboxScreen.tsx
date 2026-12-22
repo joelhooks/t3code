@@ -13,8 +13,11 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { dismissKeyboard } from "../../lib/dismissKeyboard";
 import { deriveBottomControlInsets, deriveContentSideInsets } from "../../lib/reserved-regions";
-import { NativeStackScreenOptions } from "../../native/StackHeader";
-import { useDeviceType, useNativeLayoutMetrics } from "../../native/native-layout-metrics";
+import {
+  useDeviceType,
+  useNativeColumnLayoutMetrics,
+  useNativeLayoutMetrics,
+} from "../../native/native-layout-metrics";
 import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
 import { useWorkspaceSettledContentWidth } from "../layout/workspace-content-width";
 import { useOverflowNavigationMenu } from "../layout/workspace/useOverflowNavigationMenu";
@@ -51,6 +54,7 @@ export function DecisionInboxScreen() {
 
   const { width: windowWidth } = useWindowDimensions();
   const settledWidth = useWorkspaceSettledContentWidth();
+  const columnMetrics = useNativeColumnLayoutMetrics();
   const [measuredWidth, setMeasuredWidth] = useState(0);
   const insets = useSafeAreaInsets();
   const deviceType = useDeviceType();
@@ -63,8 +67,15 @@ export function DecisionInboxScreen() {
     if (visible) dismissKeyboard();
   }, [visible]);
 
-  const width = settledWidth ?? (measuredWidth > 0 ? measuredWidth : windowWidth);
-  const containerWidth = measuredWidth > 0 ? measuredWidth : (settledWidth ?? 0);
+  const columnWidth =
+    columnMetrics !== null && columnMetrics.width > 0 ? Math.round(columnMetrics.width) : 0;
+  const fallbackWidth =
+    deviceType === "duo-folded"
+      ? Math.max(0, windowWidth - Math.max(sideInsets.left, sideInsets.right))
+      : windowWidth;
+  const containerWidth =
+    measuredWidth > 0 ? measuredWidth : (settledWidth ?? (columnWidth > 0 ? columnWidth : 0));
+  const width = settledWidth ?? (containerWidth > 0 ? containerWidth : fallbackWidth);
   const rawLeft = Math.max(insets.left, sideInsets.left);
   const rawRight = Math.max(insets.right, sideInsets.right);
   // On iOS Folded Duo, the native tab container already excludes the vertical rail edge while
@@ -146,7 +157,7 @@ export function DecisionInboxScreen() {
   ]);
 
   if (headerOnly) {
-    return <NativeStackScreenOptions options={{ headerShown: false }} />;
+    return null;
   }
 
   return (
@@ -157,7 +168,6 @@ export function DecisionInboxScreen() {
         if (nextWidth > 0 && nextWidth !== measuredWidth) setMeasuredWidth(nextWidth);
       }}
     >
-      <NativeStackScreenOptions options={{ headerShown: false }} />
       {environmentId === null ? (
         <View
           className="flex-1 justify-center"

@@ -1,5 +1,5 @@
 import type { NavigationAction, NavigationState } from "@react-navigation/native";
-import { useEffect, useRef, type RefObject } from "react";
+import { useLayoutEffect, useRef, type RefObject } from "react";
 import type { SplitHostCommands } from "react-native-screens";
 import {
   collapsedSplitTransition,
@@ -32,7 +32,7 @@ export function useCollapsedSplitColumn(input: {
   // Every commit, not only when compactColumn changes: a thread picked while folded Back reveals
   // the list survives Back's pop, so the router keeps a detail while UIKit shows the list.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the native split host which column to show while collapsed
-  useEffect(showCompactColumn);
+  useLayoutEffect(showCompactColumn);
 
   return {
     followAppearance: (type: Appearance, key: string) => {

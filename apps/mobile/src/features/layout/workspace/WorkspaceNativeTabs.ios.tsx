@@ -6,6 +6,8 @@ import {
   useHomeTabLabel,
 } from "./navigation-tabs";
 import {
+  memo,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -43,6 +45,31 @@ import { useAccentPalette } from "../../settings/appearance/useAccentPalette";
 const PULL_REQUEST_ICON = require("../../../../assets/icons/pull-request.png");
 const ISSUE_ICON = require("../../../../assets/icons/issue.png");
 
+const RetainedTabBody = memo(
+  function RetainedTabBody(props: {
+    readonly active: boolean;
+    readonly headerOnly: boolean;
+    readonly workspace: SlotWorkspace;
+    readonly render: (workspace: SlotWorkspace, headerOnly: boolean) => ReactNode;
+  }) {
+    return (
+      <WorkspaceTabsContext value={props.workspace}>
+        {props.render(props.workspace, props.headerOnly)}
+      </WorkspaceTabsContext>
+    );
+  },
+  (prev, next) => {
+    // Keep a mounted inactive tab frozen on its own tree and workspace snapshot.
+    if (!next.active && !next.headerOnly && !prev.headerOnly) return true;
+    return (
+      prev.active === next.active &&
+      prev.headerOnly === next.headerOnly &&
+      prev.workspace === next.workspace &&
+      prev.render === next.render
+    );
+  },
+);
+
 /** Retain each native controller tree; removing its root can leave RNS's stack empty. */
 function RetainedWorkspaceTab(props: {
   readonly slot: string;
@@ -61,55 +88,52 @@ function RetainedWorkspaceTab(props: {
   useLayoutEffect(() => {
     activeRef.current = props.active;
   }, [props.active]);
-  const isActive = () => activeRef.current;
+  const isActive = useCallback(() => activeRef.current, []);
+  const [everMounted, setEverMounted] = useState(props.active);
+  if (props.active && !everMounted) setEverMounted(true);
+  const mounted = everMounted || props.active;
+  const headerOnly = !mounted && props.prewarm;
+  const rendered = mounted || headerOnly;
   // Bound to this slot's tab, so a hidden slot keeps the page it showed while its search state
   // stays live.
   const slotAtom = useMemo(
     () => pinnedWorkspaceTabsAtom(workspace.stateAtom, props.tab),
     [workspace.stateAtom, props.tab],
   );
-  const slotWorkspace = {
-    ...workspace,
-    // The settings slot also shows an overflow tab, which it does without Settings open.
-    settingsOpen: props.active ? workspace.settingsOpen : props.slot === "settings",
-    state: { ...workspace.state, selectedTab: props.tab },
-    stateAtom: slotAtom,
-  };
-  const [content, setContent] = useState(
-    props.active
-      ? { source: workspace, workspace: slotWorkspace, children: props.children, headerOnly: false }
-      : null,
+  // The settings slot also shows an overflow tab, which it does without Settings open.
+  const settingsOpen = props.active ? workspace.settingsOpen : props.slot === "settings";
+  const slotWorkspace = useMemo(
+    () => ({
+      ...workspace,
+      settingsOpen,
+      state: { ...workspace.state, selectedTab: props.tab },
+      stateAtom: slotAtom,
+    }),
+    [workspace, settingsOpen, props.tab, slotAtom],
   );
-  const stale = content?.source !== workspace || content?.children !== props.children;
-  if (props.active && (content?.headerOnly !== false || stale))
-    setContent({
-      source: workspace,
-      workspace: slotWorkspace,
-      children: props.children,
-      headerOnly: false,
-    });
-  // A slot not shown yet follows the workspace, so the page it opens with stays current.
-  else if (!props.active && props.prewarm && (content === null || (content.headerOnly && stale)))
-    setContent({
-      source: workspace,
-      workspace: slotWorkspace,
-      children: props.children,
-      headerOnly: true,
-    });
-  const activity = {
-    active: props.active,
-    isActive,
-    headerOnly: content?.headerOnly === true,
-  };
-  const [optionsByRoute, setOptionsByRoute] = useState<ReadonlyMap<string, object>>(new Map());
+  const activity = useMemo(
+    () => ({
+      active: props.active,
+      isActive,
+      headerOnly,
+    }),
+    [props.active, isActive, headerOnly],
+  );
+  const [optionsByRoute, setOptionsByRoute] = useState<ReadonlyMap<string, object>>(
+    () => new Map(),
+  );
   // Stable, so writers and the cleanups that depend on them don't re-run on every write.
-  const setRouteOptions = (routeKey: string, options: object) =>
-    setOptionsByRoute((current) =>
-      new Map(current).set(routeKey, { ...current.get(routeKey), ...options }),
-    );
-  const slotOptions = { byRoute: optionsByRoute, set: setRouteOptions };
-  const mounted = content !== null && !content.headerOnly;
-  const headerOnly = content?.headerOnly === true;
+  const setRouteOptions = useCallback(
+    (routeKey: string, options: object) =>
+      setOptionsByRoute((current) =>
+        new Map(current).set(routeKey, { ...current.get(routeKey), ...options }),
+      ),
+    [],
+  );
+  const slotOptions = useMemo(
+    () => ({ byRoute: optionsByRoute, set: setRouteOptions }),
+    [optionsByRoute, setRouteOptions],
+  );
   const { slot, setMountedSlots, setPrewarmRequests } = props;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reports the slot's mount to the host, which uncovers the tab then
   useEffect(() => {
@@ -141,12 +165,15 @@ function RetainedWorkspaceTab(props: {
     );
     return () => cancelAnimationFrame(frame);
   }, [headerOnly, optionsByRoute, slot, setPrewarmRequests]);
-  // Built apart from the providers: a header option write re-renders their readers, not the tab.
-  const body = content ? content.children(content.workspace, content.headerOnly) : null;
-  return content ? (
+  return rendered ? (
     <NativeWorkspaceTabActivityContext value={activity}>
       <WorkspaceSlotOptionsContext value={slotOptions}>
-        <WorkspaceTabsContext value={content.workspace}>{body}</WorkspaceTabsContext>
+        <RetainedTabBody
+          active={props.active}
+          headerOnly={headerOnly}
+          workspace={slotWorkspace}
+          render={props.children}
+        />
       </WorkspaceSlotOptionsContext>
     </NativeWorkspaceTabActivityContext>
   ) : null;
@@ -202,15 +229,22 @@ export function WorkspaceNativeTabs(props: {
   const [columnMetrics, setColumnMetrics] = useState<ReadonlyMap<string, NativeLayoutMetrics>>(
     () => new Map(),
   );
-  const sharedColumnMetrics = {
-    byColumn: columnMetrics,
-    publish: (column: string, metrics: NativeLayoutMetrics) =>
+  const publishColumnMetrics = useCallback(
+    (column: string, metrics: NativeLayoutMetrics) =>
       setColumnMetrics((current) =>
         JSON.stringify(current.get(column)) === JSON.stringify(metrics)
           ? current
           : new Map(current).set(column, metrics),
       ),
-  };
+    [],
+  );
+  const sharedColumnMetrics = useMemo(
+    () => ({
+      byColumn: columnMetrics,
+      publish: publishColumnMetrics,
+    }),
+    [columnMetrics, publishColumnMetrics],
+  );
   const [prewarmRequests, setPrewarmRequests] = useState<ReadonlyMap<string, number>>(
     () => new Map(),
   );
@@ -316,10 +350,8 @@ export function WorkspaceNativeTabs(props: {
         compactTabs ||
         (layout.variant === "medium" &&
           !workspaceUsesColumns(selectedTab, workspace.settingsOpen))) &&
-      !props.hidden &&
-      !props.tabsInSidebarColumn &&
-      !hiddenWithSidebar ? (
-        <WorkspaceTabDock placement="window" />
+      !props.tabsInSidebarColumn ? (
+        <WorkspaceTabDock placement="window" hidden={props.hidden || hiddenWithSidebar} />
       ) : null}
     </View>
   );

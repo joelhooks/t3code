@@ -41,6 +41,7 @@ import { NAVIGATION_TAB_ORDER } from "./workspace/navigation-tab-order";
 import { workspaceUsesColumns } from "./workspace/workspace-tabs-state";
 import { useWorkspaceCompose } from "./workspace/useWorkspaceCompose";
 import { selectedIssueKeyOf } from "../issues/issueParams";
+import { useConfiguredHomeThread } from "../threads/homeThread";
 import { ScrawlMask } from "../files/scrawl/ScrawlPrivacy";
 import { isSettingsRoute, settingsOpenIn } from "../settings/settings-navigation";
 import { workspaceRoutesOf } from "./workspace-overlay-routes";
@@ -494,6 +495,14 @@ function WorkspaceStackView(props: ViewProps & { readonly nativeColumns: boolean
   const { layout } = useAdaptiveWorkspaceLayout();
   const deviceType = useDeviceType();
   const workspace = useWorkspaceTabs()!;
+  const configuredHome = useConfiguredHomeThread();
+  const homeThread =
+    configuredHome.homeParent !== null
+      ? {
+          environmentId: String(configuredHome.homeParent.environmentId),
+          threadId: String(configuredHome.homeParent.id),
+        }
+      : undefined;
   // Native dismiss commits the route pop after the transition. Restore the dock
   // when the primary screen starts appearing, including interactive back gestures.
   const [primaryVisible, setPrimaryVisible] = useState(false);
@@ -543,6 +552,7 @@ function WorkspaceStackView(props: ViewProps & { readonly nativeColumns: boolean
                 columns: workspaceTabColumns(Platform.OS, tab, layout.usesSplitView),
                 check: workspaceSelectionCheck,
                 seedPullRequest: withKnownPullRequestSummary,
+                homeThread,
               }) as Route | undefined)
             : undefined;
           const detail = headerOnly ? (page ? [page] : []) : projection.detail;
@@ -561,6 +571,7 @@ function WorkspaceStackView(props: ViewProps & { readonly nativeColumns: boolean
           ) : (
             <V5CardStackView
               {...props}
+              rootColumn={layout.usesSplitView ? "workspace-page" : "primary"}
               onRootVisibilityChange={setPrimaryVisible}
               onNativePopChange={followNativeCardPop}
               descriptors={slotDescriptors}

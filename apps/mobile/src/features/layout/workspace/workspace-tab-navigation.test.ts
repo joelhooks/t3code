@@ -183,6 +183,14 @@ describe("opening a workspace tab", () => {
     );
     expect(names(opened)).toEqual(["Home", "Thread"]);
     expect(opened.routes.at(-1)).toMatchObject({ name: "Thread", params: homeThread });
+    expect(
+      workspaceTabPage(
+        { routes: [home, pullRequest] },
+        "home",
+        {},
+        { columns: false, check: available, homeThread },
+      ),
+    ).toEqual(opened.routes.at(-1));
 
     const unloaded = workspaceTabNavigationState(
       { routes: [home, pullRequest] },

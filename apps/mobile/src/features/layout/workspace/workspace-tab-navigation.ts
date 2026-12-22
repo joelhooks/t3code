@@ -364,6 +364,7 @@ export function workspaceTabPage(
     readonly columns: boolean;
     readonly check: WorkspaceSelectionCheck;
     readonly seedPullRequest?: (identity: Omit<PullRequestSelection, "key">) => object;
+    readonly homeThread?: { readonly environmentId: string; readonly threadId: string };
   },
 ) {
   const page = workspaceTabNavigationState(state, tab, selections, options).routes.find(

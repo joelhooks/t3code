@@ -45,7 +45,10 @@ const NativeSidebarTabBar = requireNativeView<
  * The workspace tab bar wherever it's drawn. A sidebar column hosts it so it slides with the
  * column; over a page the window hosts it at the column's width, so both draw the same bar.
  */
-export function WorkspaceTabDock(props: { readonly placement: "column" | "window" }) {
+export function WorkspaceTabDock(props: {
+  readonly placement: "column" | "window";
+  readonly hidden?: boolean;
+}) {
   const gt = useGT();
   const m = useMessages();
   const workspace = useWorkspaceTabs()!;
@@ -110,11 +113,13 @@ export function WorkspaceTabDock(props: { readonly placement: "column" | "window
         width={width}
         constrainMediumWidth={layout.variant === "medium" && !sidebarCompose}
         composeLabel={compose?.label}
+        hidden={props.hidden}
         onSelectTab={handleSelectTab}
         onCompose={onCompose}
       />
     );
   }
+  if (props.hidden) return null;
 
   // UIKit loses accessible names when updating nil-titled items in place.
   const tabBarKey = tabs.map((tab) => `${tab}=${tabLabels[tab]}`).join(":");
