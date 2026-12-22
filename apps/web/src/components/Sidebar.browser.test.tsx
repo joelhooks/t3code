@@ -38,6 +38,7 @@ import { openCommandPalette } from "../commandPaletteBus";
 import { DraftId, useComposerDraftStore } from "../composerDraftStore";
 import { makeThreadFixture } from "../test-fixtures";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
+import { selectActiveRightPanel, useRightPanelStore } from "../rightPanelStore";
 import { useNowMinute } from "../hooks/useNowMinute";
 import { __setClientSettingsForTests, getClientSettings } from "../hooks/useSettings";
 import { useThreadRouteTarget } from "../hooks/useThreadRouteTarget";
@@ -388,6 +389,15 @@ it("keeps a working Home fixed in the header, never dimmed, with a collapsed chi
     (node) => node.textContent?.trim(),
   );
   expect(childItems).toEqual(["Worker Approval", "Worker Running"]);
+  // The waiting count opens the Home thread's Inbox; the rest of the card only opens the thread.
+  const homeRef = scopeThreadRef(home.environmentId, home.id);
+  const homePanel = () =>
+    selectActiveRightPanel(useRightPanelStore.getState().byThreadKey, homeRef);
+  stack.defer(() => useRightPanelStore.getState().removeThread(homeRef));
+  await userEvent.click(screen.getByText("HQ").first());
+  expect(homePanel()).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "1 approval waiting" }));
+  expect(homePanel()).toBe("decision-inbox");
   const choose = async (thread: string, name: string) => {
     await screen.getByText(thread, { exact: true }).first().click({ button: "right" });
     await page.getByRole("menuitem", { name, exact: true }).click();

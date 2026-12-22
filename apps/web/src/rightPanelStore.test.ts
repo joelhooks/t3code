@@ -31,6 +31,25 @@ beforeEach(() => {
   });
 });
 
+describe("decision inbox tab", () => {
+  const panel = () => selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA);
+
+  it("is offered once without opening the panel, stays closed, and leaves with the inbox", () => {
+    const store = useRightPanelStore.getState();
+    store.reconcileDecisionInboxSurface(refA, true);
+    expect(panel()).toMatchObject({ isOpen: false, activeSurfaceId: "decision-inbox" });
+
+    store.closeSurface(refA, "decision-inbox");
+    store.reconcileDecisionInboxSurface(refA, true);
+    expect(panel().surfaces).toEqual([]);
+
+    store.open(refA, "decision-inbox");
+    store.reconcileDecisionInboxSurface(refA, false);
+    expect(panel()).toMatchObject({ isOpen: false, surfaces: [] });
+    expect(useRightPanelStore.getState().byThreadKey).toEqual({});
+  });
+});
+
 async function reloadRightPanelStore() {
   const { storage, name } = useRightPanelStore.persist.getOptions();
   const persisted = await storage!.getItem(name!);

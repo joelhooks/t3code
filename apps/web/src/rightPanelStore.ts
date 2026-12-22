@@ -33,6 +33,7 @@ const RIGHT_PANEL_KINDS = [
   "thread",
   "linked-thread",
   "workflow-run",
+  "decision-inbox",
 ] as const;
 export type RightPanelKind = (typeof RIGHT_PANEL_KINDS)[number];
 
@@ -93,6 +94,8 @@ export type RightPanelSurface =
     }
   | { id: "pull-requests"; kind: "pull-requests" }
   | { id: "subagents"; kind: "subagents" }
+  /** Decisions waiting on the user, offered only on the Home thread. */
+  | { id: "decision-inbox"; kind: "decision-inbox" }
   /**
    * An issue opened in the issues list's shared panel, or beside a thread. Like `pull-request`,
    * the reference lives in the id so several issues can stay open as peer tabs.
@@ -143,7 +146,7 @@ export function decodeThreadSurface(surface: object): ThreadSurface | null {
 }
 
 const RIGHT_PANEL_STORAGE_KEY = "t3code:right-panel-state:v2";
-const RIGHT_PANEL_STORAGE_VERSION = 17;
+const RIGHT_PANEL_STORAGE_VERSION = 18;
 
 export const PULL_REQUESTS_PANEL_REF = scopeThreadRef(
   EnvironmentId.make("pull-requests-panel"),
@@ -174,6 +177,8 @@ export interface ThreadRightPanelState {
   proactiveDiffTurnId?: RunId;
   proactiveSubagentsKey?: string;
   proactivePullRequestsKey?: string;
+  /** The Inbox tab was added once, so closing it lasts. */
+  decisionInboxOffered?: true;
 }
 
 export interface ThreadPanelVisibility {
@@ -304,6 +309,8 @@ interface RightPanelStoreState {
     openerTabIds?: ReadonlyMap<string, string>,
   ) => void;
   reconcileFileSurfaces: (ref: ScopedThreadRef, workspaceAvailable: boolean) => void;
+  /** Adds the Inbox tab once, without opening the panel, and drops it when there is no inbox. */
+  reconcileDecisionInboxSurface: (ref: ScopedThreadRef, available: boolean) => void;
   /** Drops panel terminals the server listed before, in the same snapshot, and no longer does. */
   reconcileTerminalSurfaces: (
     ref: ScopedThreadRef,
@@ -363,6 +370,8 @@ const singletonSurface = (
       return { id: "subagents", kind };
     case "device":
       return { id: "device", kind };
+    case "decision-inbox":
+      return { id: "decision-inbox", kind };
   }
 };
 
@@ -540,7 +549,8 @@ const updateThreadStateMap = (
     !next.dismissedDeviceSurfaceIds?.length &&
     next.proactiveDiffTurnId === undefined &&
     next.proactiveSubagentsKey === undefined &&
-    next.proactivePullRequestsKey === undefined
+    next.proactivePullRequestsKey === undefined &&
+    next.decisionInboxOffered === undefined
   ) {
     if (!(threadKey in byThreadKey)) return byThreadKey;
     const { [threadKey]: _removed, ...rest } = byThreadKey;
@@ -976,6 +986,9 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
                       }
                     : {}),
                   ...(validThreadState?.maximized === true ? { maximized: true as const } : {}),
+                  ...(validThreadState?.decisionInboxOffered === true
+                    ? { decisionInboxOffered: true as const }
+                    : {}),
                 },
               ];
             }),
@@ -1637,6 +1650,26 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             activeSurfaceId: activeStillExists
               ? current.activeSurfaceId
               : (surfaces.at(-1)?.id ?? null),
+          };
+        });
+        if (next.byThreadKey !== state.byThreadKey) set(next);
+      },
+      reconcileDecisionInboxSurface: (ref, available) => {
+        const state = get();
+        const next = automaticUpdate(state, scopedThreadKey(ref), (current) => {
+          const shown = current.surfaces.some((surface) => surface.kind === "decision-inbox");
+          if (!available) {
+            if (!shown && current.decisionInboxOffered === undefined) return current;
+            const { decisionInboxOffered: _offered, ...rest } = current;
+            return withoutSurfaces(rest, new Set(["decision-inbox"]));
+          }
+          if (current.decisionInboxOffered) return current;
+          const inbox = singletonSurface("decision-inbox");
+          return {
+            ...current,
+            decisionInboxOffered: true,
+            surfaces: shown ? current.surfaces : [inbox, ...current.surfaces],
+            activeSurfaceId: current.activeSurfaceId ?? inbox.id,
           };
         });
         if (next.byThreadKey !== state.byThreadKey) set(next);

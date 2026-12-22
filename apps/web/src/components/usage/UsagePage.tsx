@@ -89,6 +89,7 @@ import {
   WorkspaceBreadcrumbText,
 } from "../WorkspaceBreadcrumb";
 import { WorkspacePageContainer } from "../WorkspacePageContainer";
+import { PortfolioSection } from "../portfolio/PortfolioSection";
 import { UsageAccessQuestion, type UsageAccessPrompt } from "./UsageAccessDialog";
 import { UsageLimitsSection } from "./UsageLimits";
 import { UsagePriceOverrides } from "./UsagePriceOverrides";
@@ -547,6 +548,13 @@ export function UsagePage() {
 
         <ScrollArea className="min-h-0 flex-1" observeContent>
           <WorkspacePageContainer width="wide">
+            {selectedEnvironments.map((environment) => (
+              <PortfolioSection
+                key={environment.environmentId}
+                environmentId={environment.environmentId}
+                environmentLabel={selectedEnvironments.length > 1 ? environment.label : null}
+              />
+            ))}
             {accessPrompts.length > 0 ? (
               <UsageAccessQuestion prompts={accessPrompts} />
             ) : selectedEnvironments.length === 0 ? (
