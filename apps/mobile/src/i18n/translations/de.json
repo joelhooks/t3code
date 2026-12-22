@@ -1103,7 +1103,6 @@
   "e2899c8054fbb173": "Der Relay-Zugriff der Umgebung konnte nicht konfiguriert werden.",
   "c378c8beacc25fb8": ["Relay-Zugriff der Umgebung konnte nicht konfiguriert werden: ", ["detail"]],
   "69da2e5010a95425": "Agentenarbeit läuft",
-  "9d9c18268cdf1faf": "Verbindet",
   "ea5758af01cd62b9": "Starte eine Umgebung oder verbinde sie erneut, bevor du ein Projekt hinzufügst.",
   "5fc39e81d8249875": "Umgebungen",
   "feb51d2aa0bc4416": "Neues Projekt",

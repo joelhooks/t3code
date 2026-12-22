@@ -15,11 +15,15 @@ import {
   type RelayAgentActivityState,
 } from "@t3tools/contracts/relay";
 import {
+  type AgentAwarenessState,
+  DECISION_INBOX_ACTIVITY_THREAD_ID,
   type SubagentRequestAwareness,
+  projectDecisionInboxAwareness,
   projectThreadAwarenessV2,
   subagentUserWait,
   turnItemCanChangeUserWait,
 } from "@t3tools/shared/agentAwareness";
+import { decisionInboxBucket } from "@t3tools/shared/decisionInbox";
 import { turnItemUpdateCanEndBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { makeDrainableWorker } from "@t3tools/shared/DrainableWorker";
 import { withRelayClientTracing } from "@t3tools/shared/relayTracing";
@@ -56,6 +60,8 @@ import {
   RELAY_URL_SECRET,
 } from "../cloud/config.ts";
 import { EnvironmentSigningKey } from "../cloud/environmentKeys.ts";
+import * as DecisionInbox from "../decisionInbox.ts";
+import { decisionItemKey } from "../decisionInboxSource.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
@@ -216,6 +222,15 @@ function isWaitingPhase(phase: RelayAgentActivityState["phase"] | undefined): bo
 // The same wait reads the same apart from the project title, which a rename changes.
 function waitIdentity(state: RelayAgentActivityState, waitRequestId: string | null): string {
   return agentAwarenessPublishIdentity({ ...state, projectTitle: "" }, waitRequestId);
+}
+
+const HOME_THREAD_ID_ENV = "T3CODE_HOME_THREAD_ID";
+const DECISION_INBOX_POLL_INTERVAL = "30 seconds";
+
+/** The inbox row to publish, and the decisions behind it so new ones alert as a new wait. */
+interface DecisionInboxActivity {
+  readonly state: AgentAwarenessState | null;
+  readonly urgentKeys: ReadonlySet<string>;
 }
 
 const RELAY_AGENT_ACTIVITY_DETAIL_MAX_LENGTH = 160;
@@ -455,6 +470,7 @@ export interface AgentAwarenessSource {
     "getAgentAwarenessSnapshot" | "streamReactorEvents"
   >;
   readonly projects: Pick<ProjectService.ProjectService["Service"], "getById" | "snapshot">;
+  readonly decisionInbox: Pick<DecisionInbox.DecisionInbox["Service"], "list">;
 }
 
 const readMirror = Effect.gen(function* () {
@@ -506,6 +522,7 @@ const readMirror = Effect.gen(function* () {
 const makePublisher = Effect.fn("AgentAwarenessRelay.makePublisher")(function* (
   { threads, projects }: AgentAwarenessSource,
   mirror: Effect.Success<typeof readMirror>,
+  decisionInboxActivity: Ref.Ref<DecisionInboxActivity | null>,
 ) {
   const secrets = yield* ServerSecretStore.ServerSecretStore;
   const serverEnvironment = yield* ServerEnvironment.ServerEnvironmentIdentity;
@@ -779,9 +796,13 @@ const makePublisher = Effect.fn("AgentAwarenessRelay.makePublisher")(function* (
       });
     });
 
+    const isDecisionInbox = threadId === DECISION_INBOX_ACTIVITY_THREAD_ID;
+    const inboxActivity = isDecisionInbox ? yield* Ref.get(decisionInboxActivity) : null;
+    // A removal left over from the last run waits for the first inbox read.
+    if (isDecisionInbox && inboxActivity === null) return;
     // Read only this thread; full shell reads would make each activity event scale with all threads.
-    const threadShell = yield* readAwarenessThread(threadId);
-    yield* trackSubagentRequest(threadId, threadShell);
+    const threadShell = isDecisionInbox ? null : yield* readAwarenessThread(threadId);
+    if (!isDecisionInbox) yield* trackSubagentRequest(threadId, threadShell);
     const publishedStateByThread = yield* Ref.get(publishedStateByThreadRef);
     const relayMayHoldRow =
       hasLivePublishedState(publishedStateByThread, threadId) || pendingRemovals.has(threadId);
@@ -796,12 +817,21 @@ const makePublisher = Effect.fn("AgentAwarenessRelay.makePublisher")(function* (
     const project = Option.isSome(thread)
       ? yield* projects.getById(thread.value.projectId)
       : Option.none<Project>();
-    const snapshot = resolveAgentAwarenessRelayPublishSnapshot({
-      environmentId,
-      thread,
-      project,
-      pendingSubagentRequest: yield* currentSubagentRequestFor(threadId),
-    });
+    const snapshot =
+      inboxActivity === null
+        ? resolveAgentAwarenessRelayPublishSnapshot({
+            environmentId,
+            thread,
+            project,
+            pendingSubagentRequest: yield* currentSubagentRequestFor(threadId),
+          })
+        : {
+            projectId: null,
+            state: inboxActivity.state,
+            subagentWait: null,
+            waitRequestId: null,
+            reason: "snapshot" as const,
+          };
     const publishIdentity = agentAwarenessPublishIdentity(
       snapshot.state,
       snapshot.waitRequestId,
@@ -1294,6 +1324,9 @@ const makePublisher = Effect.fn("AgentAwarenessRelay.makePublisher")(function* (
 
   return {
     enqueueThreadPublish,
+    isPublishing: mirror
+      ? Effect.succeed(true)
+      : relayAvailability.pipe(Effect.map((availability) => availability === "ready")),
     drainWorker: worker.drain,
     drain: catchUpIdle.await.pipe(Effect.andThen(worker.drain)),
     requestCatchUp: Effect.fn("AgentAwarenessRelay.requestCatchUp")(function () {
@@ -1308,16 +1341,71 @@ const makePublisher = Effect.fn("AgentAwarenessRelay.makePublisher")(function* (
 export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(function* (
   source: AgentAwarenessSource,
 ) {
-  const relay = yield* makePublisher(source, null);
+  const decisionInboxActivity = yield* Ref.make<DecisionInboxActivity | null>(null);
+  const relay = yield* makePublisher(source, null, decisionInboxActivity);
   const mirror = yield* readMirror;
-  const secondary = mirror ? yield* makePublisher(source, mirror) : null;
+  const secondary = mirror ? yield* makePublisher(source, mirror, decisionInboxActivity) : null;
   const enqueue = (threadId: ThreadId) =>
     relay
       .enqueueThreadPublish(threadId)
       .pipe(Effect.andThen(secondary?.enqueueThreadPublish(threadId) ?? Effect.void));
+  const serverEnvironment = yield* ServerEnvironment.ServerEnvironmentIdentity;
+  const homeThreadId = (yield* Config.String(HOME_THREAD_ID_ENV).pipe(
+    Config.withDefault(""),
+    Effect.orElseSucceed(() => ""),
+  )).trim();
+
+  const refreshDecisionInbox = Effect.fn("AgentAwarenessRelay.refreshDecisionInbox")(function* () {
+    if (!secondary && !(yield* relay.isPublishing)) return;
+    const inbox = yield* source.decisionInbox.list();
+    if (inbox.source === null) return;
+    const environmentId = yield* serverEnvironment.getEnvironmentId;
+    const previous = yield* Ref.get(decisionInboxActivity);
+    const urgentKeys = new Set(
+      inbox.items.filter((item) => decisionInboxBucket(item) === "now").map(decisionItemKey),
+    );
+    // Answering one of several decisions must not alert again for the ones already announced.
+    const announced = [...urgentKeys].every((key) => previous?.urgentKeys.has(key));
+    const state = projectDecisionInboxAwareness({
+      environmentId,
+      // Clients also accept the Home thread as `environmentId:threadId`.
+      homeThreadId: ThreadId.make(
+        homeThreadId.startsWith(`${environmentId}:`)
+          ? homeThreadId.slice(environmentId.length + 1)
+          : homeThreadId,
+      ),
+      items: inbox.items,
+      updatedAt:
+        (announced ? previous?.state?.updatedAt : undefined) ??
+        DateTime.formatIso(yield* DateTime.now),
+    });
+    yield* Ref.set(decisionInboxActivity, { state, urgentKeys });
+    yield* enqueue(DECISION_INBOX_ACTIVITY_THREAD_ID);
+  });
+
+  const decisionInboxRefresh = yield* makeDrainableWorker(() =>
+    refreshDecisionInbox().pipe(
+      // Keep the last known row: an unreadable inbox does not mean nothing is urgent.
+      Effect.catchCause((cause) =>
+        Effect.logWarning("decision inbox read for agent activity failed", {
+          cause: Cause.pretty(cause),
+        }),
+      ),
+    ),
+  );
+
   const start = Effect.fn("AgentAwarenessRelay.start")(function* () {
     yield* relay.start();
     if (secondary) yield* secondary.start();
+    if (homeThreadId) {
+      yield* forkParked(
+        Effect.forever(
+          decisionInboxRefresh
+            .enqueue(undefined)
+            .pipe(Effect.andThen(Effect.sleep(DECISION_INBOX_POLL_INTERVAL))),
+        ),
+      );
+    }
     const isForegroundItem = makeForegroundWorkTracker();
     yield* forkParked(
       Stream.runForEach(source.threads.streamReactorEvents("withTurnItems"), (event) => {
@@ -1337,7 +1425,10 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     publishThread: Effect.fn("AgentAwarenessRelay.publishThread")((threadId: ThreadId) =>
       enqueue(threadId).pipe(Effect.andThen(relay.drainWorker)),
     ),
-    drain: relay.drain.pipe(Effect.andThen(secondary?.drain ?? Effect.void)),
+    drain: decisionInboxRefresh.drain.pipe(
+      Effect.andThen(relay.drain),
+      Effect.andThen(secondary?.drain ?? Effect.void),
+    ),
     requestCatchUp: relay.requestCatchUp,
     forgetLink: relay.forgetLink,
   });
@@ -1347,7 +1438,8 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
 export const make = Effect.gen(function* () {
   const threads = yield* ThreadManagement.ThreadManagementService;
   const projects = yield* ProjectService.ProjectService;
-  return yield* makeWithSource({ threads, projects });
+  const decisionInbox = yield* DecisionInbox.DecisionInbox;
+  return yield* makeWithSource({ threads, projects, decisionInbox });
 });
 
 export const layer = Layer.effect(AgentAwarenessRelay, make);

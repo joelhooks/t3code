@@ -1082,7 +1082,6 @@
   "e2899c8054fbb173": "Não foi possível configurar o acesso do ambiente ao relay.",
   "c378c8beacc25fb8": ["Não foi possível configurar o acesso do ambiente ao relay: ", ["detail"]],
   "69da2e5010a95425": "Trabalho de agentes em andamento",
-  "9d9c18268cdf1faf": "Conectando",
   "ea5758af01cd62b9": "Inicie ou reconecte um ambiente antes de adicionar um projeto.",
   "5fc39e81d8249875": "Ambientes",
   "feb51d2aa0bc4416": "Novo projeto",

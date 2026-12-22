@@ -43,7 +43,6 @@ import {
   setAgentAwarenessRelayTokenProvider,
   startCustomAgentAwarenessRegistration,
   unregisterAgentAwarenessDeviceForCurrentUser,
-  armAgentAwarenessLiveActivityForLocalWork,
   type AgentAwarenessRegistrationError,
   type AgentAwarenessRegistrationServices,
 } from "./remoteRegistration";
@@ -64,12 +63,6 @@ const widgetMocks = vi.hoisted(() => ({
   start: vi.fn(() => ({})),
 }));
 const publishWidgetMock = vi.hoisted(() => vi.fn((_source: unknown) => Promise.resolve()));
-const environmentConfigsMock = vi.hoisted(() => ({
-  configs: new Map<
-    string,
-    { environment: { capabilities: { agentActivityPublishing?: boolean } } }
-  >(),
-}));
 const backgroundRuntime = vi.hoisted(() => ({
   pending: [] as Array<{
     readonly operation: unknown;
@@ -108,17 +101,6 @@ vi.mock("./agentLiveActivity", () => ({
   dismissEndedAgentLiveActivities: widgetMocks.dismissEnded,
   getAgentLiveActivities: widgetMocks.getInstances,
   startAgentLiveActivity: widgetMocks.start,
-}));
-
-// Avoid importing the native connection stack; this gate only needs configs.
-vi.mock("../../state/atom-registry", () => ({
-  appAtomRegistry: {
-    get: () => environmentConfigsMock.configs,
-  },
-}));
-
-vi.mock("../../state/server", () => ({
-  environmentServerConfigsAtom: Symbol("environmentServerConfigsAtom"),
 }));
 
 vi.mock("expo-notifications", () => ({
@@ -361,7 +343,6 @@ describe("makeRelayDeviceRegistrationRequest", () => {
     widgetMocks.start.mockClear();
     publishWidgetMock.mockClear();
     widgetMocks.dismissEnded.mockReset();
-    environmentConfigsMock.configs.clear();
   });
 
   it("requires explicit push opt-in on iOS personal team builds", () => {
@@ -433,27 +414,6 @@ describe("makeRelayDeviceRegistrationRequest", () => {
       }).pipe(Effect.provide(layerRelayTest));
     },
   );
-
-  it("arms direct work when Connect publishing is disabled", async () => {
-    Constants.expoConfig!.extra = { agentAwareness: { url: "https://push.example.test" } };
-    const environmentId = "direct" as EnvironmentId;
-    environmentConfigsMock.configs.set(environmentId, {
-      environment: { capabilities: { agentActivityPublishing: false } },
-    });
-    vi.mocked(loadPreferences).mockResolvedValue({ liveActivitiesEnabled: true });
-    const started = Promise.withResolvers<void>();
-    widgetMocks.start.mockImplementationOnce(() => {
-      started.resolve();
-      return {};
-    });
-    armAgentAwarenessLiveActivityForLocalWork({
-      environmentId,
-      projectTitle: "Project",
-      threadTitle: "Thread",
-    });
-    await started.promise;
-    expect(widgetMocks.start).toHaveBeenCalledOnce();
-  });
 
   it.effect("registers a Live Activity push token that rotates after registration", () => {
     const registeredTokens: Array<string> = [];
@@ -926,6 +886,57 @@ describe("makeRelayDeviceRegistrationRequest", () => {
           kind: "snapshot",
           aggregate,
         });
+      }).pipe(Effect.provide(relay));
+    });
+
+    it.effect("starts a card only for waits, and ends one once nothing is waiting", () => {
+      vi.mocked(loadPreferences).mockResolvedValue({ liveActivitiesEnabled: true });
+      const waiting = {
+        ...aggregate,
+        activeCount: 2,
+        activities: [
+          ...aggregate.activities,
+          {
+            ...aggregate.activities[0]!,
+            threadId: "thread-2" as ThreadId,
+            threadTitle: "Deploy",
+            phase: "waiting_for_approval" as const,
+            status: "Approval",
+          },
+        ],
+      };
+      let current: RelayAgentActivityAggregateState = aggregate;
+      const relay = fakeRelay(() => Effect.sync(() => ({ aggregate: current })));
+      const activity = {
+        getId: () => "activity-1",
+        getPushToken: vi.fn(() => Promise.resolve(null)),
+        addPushTokenListener: vi.fn(),
+        end: vi.fn(() => Promise.resolve()),
+      };
+      widgetMocks.getInstances.mockReturnValue([]);
+      widgetMocks.start.mockReturnValue(activity);
+      setAgentAwarenessRelayTokenProvider(() => Promise.resolve("clerk-token"), "user-a");
+
+      return Effect.gen(function* () {
+        yield* refreshActiveLiveActivityRemoteRegistration();
+        expect(widgetMocks.start).not.toHaveBeenCalled();
+
+        current = waiting;
+        yield* refreshActiveLiveActivityRemoteRegistration();
+        expect(widgetMocks.start).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            subtitle: "Approval · Deploy",
+            activities: [waiting.activities[1]],
+          }),
+          expect.any(Date),
+        );
+
+        widgetMocks.getInstances.mockReturnValue([activity] as never);
+        yield* refreshActiveLiveActivityRemoteRegistration();
+        expect(activity.end).not.toHaveBeenCalled();
+        current = aggregate;
+        yield* refreshActiveLiveActivityRemoteRegistration();
+        expect(activity.end).toHaveBeenCalledExactlyOnceWith("immediate");
       }).pipe(Effect.provide(relay));
     });
 

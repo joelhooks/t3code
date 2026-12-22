@@ -1,5 +1,5 @@
 import {
-  makeAggregateState,
+  makeLiveActivityState,
   TERMINAL_AGENT_ACTIVITY_DISPLAY_TTL_MS,
 } from "./agentActivityAggregate.ts";
 import type {
@@ -13,8 +13,6 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-
-import { isTerminalPhase } from "./agentActivityPayloads.ts";
 
 export { isExpiredAgentActivityState } from "./agentActivityPayloads.ts";
 import * as AgentActivityRows from "./AgentActivityRows.ts";
@@ -88,9 +86,8 @@ const make = Effect.gen(function* () {
     const liveActivityAggregate =
       input.deliveryUser.liveActivitiesEnabled &&
       targets.some((target) => target.platform !== "android" && target.activity_push_token)
-        ? makeAggregateState({
+        ? makeLiveActivityState({
             activeStates: yield* rows.listForUser({ userId: input.deliveryUser.userId }),
-            terminalState: input.state && isTerminalPhase(input.state) ? input.state : null,
             nowMs: input.nowMs,
           })
         : null;
@@ -134,9 +131,8 @@ const make = Effect.gen(function* () {
         return yield* fcmDeliveries.enqueue({ target, state: null, replay: true });
       }
       const now = yield* DateTime.now;
-      const aggregate = makeAggregateState({
+      const aggregate = makeLiveActivityState({
         activeStates,
-        terminalState: null,
         nowMs: now.epochMilliseconds,
       });
       return yield* apnsDeliveries.sendForTarget({
@@ -160,9 +156,8 @@ const make = Effect.gen(function* () {
         ([userId, candidates]) =>
           Effect.gen(function* () {
             const activeStates = yield* rows.listForUser({ userId });
-            const aggregate = makeAggregateState({
+            const aggregate = makeLiveActivityState({
               activeStates,
-              terminalState: null,
               nowMs: now.epochMilliseconds,
             });
             if (aggregate !== null) return;

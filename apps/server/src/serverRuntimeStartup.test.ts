@@ -70,6 +70,8 @@ import * as RepositoryIdentityResolver from "./project/RepositoryIdentityResolve
 import * as WorktreeSetupTracker from "./project/WorktreeSetupTracker.ts";
 import * as ProviderInstallationGate from "./provider/ProviderInstallationGate.ts";
 import * as ProviderInstanceRegistry from "./provider/ProviderInstanceRegistry.ts";
+import * as DecisionInbox from "./decisionInbox.ts";
+import * as ProcessRunner from "./processRunner.ts";
 import * as AgentAwarenessRelay from "./relay/AgentAwarenessRelay.ts";
 import { ServerActivation } from "./serverActivation.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
@@ -385,6 +387,8 @@ const layerStartupDependencies = (options: {
       }),
     ),
     AgentAwarenessRelay.layer.pipe(
+      Layer.provide(DecisionInbox.layer),
+      Layer.provide(ProcessRunner.layer),
       Layer.provide(EnvironmentKeys.layer),
       Layer.provide(layerProjectService),
       Layer.provide(layerServerEnvironment),

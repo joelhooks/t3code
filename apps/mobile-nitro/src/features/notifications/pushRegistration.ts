@@ -1,15 +1,14 @@
 import { ManagedRelay } from "@t3tools/client-runtime/relay";
 import { createRuntimeCommand, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { resolveThreadAlertKinds } from "@t3tools/client-runtime/state/thread-alert-kinds";
-import type { EnvironmentId } from "@t3tools/contracts";
 import type {
   RelayAgentActivitySnapshotResponse,
   RelayDeviceRegistrationRequest,
   RelayLiveActivityRegistrationRequest,
 } from "@t3tools/contracts/relay";
+import { attentionOnlyActivity } from "@t3tools/shared/agentAwareness";
 import * as Effect from "effect/Effect";
 import { Atom } from "effect/reactivity";
-import { msg } from "gt-i18n";
 import { Platform } from "nitro-ui-core";
 
 import { loadDeviceId, loadOrCreateDeviceId } from "../../connection/backgroundActivity.ts";
@@ -20,7 +19,6 @@ import { t3Platform } from "../../platform/native.ts";
 import { markStartupPhase } from "../../platform/startupTrace.ts";
 import { loadPreferences, readPreferences } from "../../state/preferences.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
-import { serverEnvironment } from "../../state/server.ts";
 import {
   AGENT_ACTIVITY_WIDGET_STALE_AFTER_MS,
   agentActivityText,
@@ -347,7 +345,8 @@ async function reconcileAgentActivityAndLiveActivities(): Promise<void> {
   if (!hadActivities) {
     const snapshot = await refreshWidget();
     if (!isCurrent()) return;
-    if (isLiveActivitiesEnabled() && snapshot?.aggregate && snapshot.aggregate.activeCount > 0) {
+    const aggregate = attentionOnlyActivity(snapshot?.aggregate ?? null);
+    if (isLiveActivitiesEnabled() && aggregate) {
       let currentIds: string[] = [];
       try {
         currentIds = platform.getActiveAgentLiveActivityIds();
@@ -355,9 +354,8 @@ async function reconcileAgentActivityAndLiveActivities(): Promise<void> {
       if (currentIds.length > 0) {
         activeIds = currentIds;
       } else {
-        const { aggregate } = snapshot;
         const props = {
-          text: agentActivityText(Math.max(aggregate.activeCount, aggregate.activities.length), m),
+          text: agentActivityText(aggregate.activeCount, m),
           title: aggregate.title,
           subtitle: aggregate.subtitle,
           activeCount: aggregate.activeCount,
@@ -388,63 +386,12 @@ async function reconcileAgentActivityAndLiveActivities(): Promise<void> {
   if (needsRetry && isCurrent()) scheduleLiveActivityRetry();
 
   if (hadActivities && isCurrent()) {
-    await refreshWidget();
-  }
-}
-
-/**
- * Arms a Live Activity on iOS when the user starts local agent work, matching apps/mobile's
- * `armAgentAwarenessLiveActivityForLocalWork`. Never blocks send.
- */
-export function armLiveActivityForLocalWork(input: {
-  readonly environmentId: EnvironmentId;
-  readonly threadTitle: string;
-  readonly projectTitle: string;
-}): void {
-  if (Platform.OS !== "ios" || session === null || !isLiveActivitiesEnabled()) return;
-  const config = appAtomRegistry.get(serverEnvironment.configValueAtom(input.environmentId));
-  if (config?.environment.capabilities.agentActivityPublishing === false) return;
-
-  void (async () => {
-    try {
-      const platform = t3Platform();
-      if (platform.getActiveAgentLiveActivityIds().length > 0) return;
-      const nowIso = new Date().toISOString();
-      const props = {
-        text: agentActivityText(1, m),
-        title: "T3 Code",
-        subtitle: m(msg("Agent work in progress")),
-        activeCount: 1,
-        updatedAt: nowIso,
-        activities: [
-          {
-            environmentId: "",
-            threadId: "",
-            projectTitle: input.projectTitle,
-            threadTitle: input.threadTitle,
-            modelTitle: "",
-            phase: "starting" as const,
-            status: m(msg({ context: "agent status" })`Connecting`),
-            updatedAt: nowIso,
-            deepLink: "/",
-          },
-        ],
-      };
-      const activityId = await platform.startAgentLiveActivity(
-        JSON.stringify(props),
-        Date.now() + AGENT_ACTIVITY_WIDGET_STALE_AFTER_MS,
-      );
-      if (!activityId) return;
-      const token = platform.getAgentLiveActivityPushToken(activityId);
-      if (token) {
-        await registerLiveActivityTokenWithRelay(token);
-      } else {
-        scheduleLiveActivityRetry();
-      }
-    } catch {
-      // Non-fatal if Live Activities are disabled or unsupported.
+    const snapshot = await refreshWidget();
+    // Clears a card left by an older app or relay that also showed working agents.
+    if (snapshot && !attentionOnlyActivity(snapshot.aggregate)) {
+      await platform.endAllAgentLiveActivities();
     }
-  })();
+  }
 }
 
 /**

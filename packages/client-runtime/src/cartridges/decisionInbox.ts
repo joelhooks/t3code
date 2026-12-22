@@ -7,6 +7,7 @@ import {
   type EnvironmentId,
 } from "@t3tools/contracts";
 import {
+  compareWaitingDecisions,
   decisionInboxBucket,
   decisionSpecificsBytes,
   hashDecisionSpecifics,
@@ -38,17 +39,6 @@ export async function computeDecisionSpecificsHash(specifics: string): Promise<s
   return Hex.encode(new Uint8Array(await subtle.digest("SHA-256", bytes)));
 }
 
-function timeOr(iso: string | undefined, fallback: number): number {
-  const time = iso === undefined ? Number.NaN : Date.parse(iso);
-  return Number.isFinite(time) ? time : fallback;
-}
-
-function compareWaiting(left: DecisionInboxItem, right: DecisionInboxItem): number {
-  const leftDue = timeOr(left.dueBy, Number.MAX_SAFE_INTEGER);
-  const rightDue = timeOr(right.dueBy, Number.MAX_SAFE_INTEGER);
-  return leftDue - rightDue || timeOr(left.createdAt, 0) - timeOr(right.createdAt, 0);
-}
-
 /** Waiting items, soonest due then oldest first. Deferred items sit in `later`; closed ones drop out. */
 export function groupDecisionInboxItems(
   items: ReadonlyArray<DecisionInboxItem>,
@@ -62,9 +52,9 @@ export function groupDecisionInboxItems(
     const bucket = decisionInboxBucket(item);
     if (bucket !== null) groups[bucket].push(item);
   }
-  groups.now.sort(compareWaiting);
-  groups.today.sort(compareWaiting);
-  groups.later.sort(compareWaiting);
+  groups.now.sort(compareWaitingDecisions);
+  groups.today.sort(compareWaitingDecisions);
+  groups.later.sort(compareWaitingDecisions);
   return groups;
 }
 

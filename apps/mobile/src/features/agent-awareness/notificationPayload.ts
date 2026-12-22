@@ -1,3 +1,5 @@
+import { DECISION_INBOX_LINK_SEARCH } from "@t3tools/shared/agentAwareness";
+
 function dataFromNotificationResponse(response: unknown): Record<string, unknown> | null {
   if (typeof response !== "object" || response === null) {
     return null;
@@ -48,7 +50,9 @@ function encodeThreadDeepLink(input: {
   }
 }
 
-function normalizeThreadDeepLink(value: string): string | null {
+function normalizeThreadDeepLink(link: string): string | null {
+  const search = link.endsWith(DECISION_INBOX_LINK_SEARCH) ? DECISION_INBOX_LINK_SEARCH : "";
+  const value = link.slice(0, link.length - search.length);
   if (
     value.trim() !== value ||
     value.startsWith("//") ||
@@ -64,10 +68,11 @@ function normalizeThreadDeepLink(value: string): string | null {
   }
 
   try {
-    return encodeThreadDeepLink({
+    const path = encodeThreadDeepLink({
       environmentId: decodeURIComponent(parts[2] ?? ""),
       threadId: decodeURIComponent(parts[3] ?? ""),
     });
+    return path && `${path}${search}`;
   } catch {
     return null;
   }

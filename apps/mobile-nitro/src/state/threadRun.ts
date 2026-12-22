@@ -36,7 +36,6 @@ import { subscribeMovedThreadDrafts } from "@t3tools/client-runtime/state/peerLi
 import { Atom } from "effect/reactivity";
 import { msg } from "gt-i18n";
 
-import { armLiveActivityForLocalWork } from "../features/notifications/pushRegistration.ts";
 import { inlineReferencedAttachmentIds } from "../features/thread/userMessageText.ts";
 import { globalVoiceSession } from "../features/voice/voiceSession.ts";
 import { m as mNow } from "../i18n/messages.ts";
@@ -70,12 +69,7 @@ import {
   reviewCommentThreadKeysAtom,
   waitForReviewCommentsLoaded,
 } from "./reviewComments.ts";
-import {
-  environmentProjects,
-  environmentThreadDetails,
-  environmentThreadShells,
-  threadEnvironment,
-} from "./threads.ts";
+import { environmentThreadDetails, environmentThreadShells, threadEnvironment } from "./threads.ts";
 
 type ThreadRef = { readonly environmentId: EnvironmentId; readonly threadId: ThreadId };
 
@@ -143,21 +137,6 @@ export function readThreadCanSteer(ref: ThreadRef): boolean {
   );
 }
 
-/** Arms the iOS Live Activity for work just started on `ref`, titled from its shell and project. */
-export function armLiveActivityForThread(ref: ThreadRef, fallbackTitle = "") {
-  const shell = appAtomRegistry.get(environmentThreadShells.threadShellAtom(ref));
-  const project = shell
-    ? appAtomRegistry
-        .get(environmentProjects.projectsAtom)
-        .find((entry) => entry.environmentId === ref.environmentId && entry.id === shell.projectId)
-    : undefined;
-  armLiveActivityForLocalWork({
-    environmentId: ref.environmentId,
-    threadTitle: shell?.title || fallbackTitle,
-    projectTitle: project?.title ?? "",
-  });
-}
-
 export function stopThread(ref: ThreadRef, runId: RunId) {
   return runAtomCommand(appAtomRegistry, threadEnvironment.interruptTurn, {
     environmentId: ref.environmentId,
@@ -195,7 +174,6 @@ export async function resumeThreadRun(ref: ThreadRef, modelSelection: ModelSelec
     startTurn: command(threadEnvironment.startTurn),
     resumeQueue: command(threadEnvironment.resumeThreadQueue),
   });
-  if (result._tag === "Success") armLiveActivityForThread(ref);
   return result;
 }
 
@@ -204,7 +182,6 @@ export async function resumeQueue(ref: ThreadRef) {
     environmentId: ref.environmentId,
     input: { threadId: ref.threadId },
   });
-  if (result._tag === "Success") armLiveActivityForThread(ref);
   return result;
 }
 

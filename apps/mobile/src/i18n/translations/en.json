@@ -1069,7 +1069,6 @@
   "e2899c8054fbb173": "Could not configure environment relay access.",
   "c378c8beacc25fb8": ["Could not configure environment relay access: ", ["detail"]],
   "69da2e5010a95425": "Agent work in progress",
-  "9d9c18268cdf1faf": "Connecting",
   "ea5758af01cd62b9": "Start or reconnect an environment before adding a project.",
   "5fc39e81d8249875": "Environments",
   "feb51d2aa0bc4416": "New project",

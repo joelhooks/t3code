@@ -13,8 +13,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import { AppState, Platform } from "react-native";
-import { getMessages, msg } from "gt-react-native";
-import type { EnvironmentId } from "@t3tools/contracts";
+import { getMessages } from "gt-react-native";
 import {
   type RelayDeviceRegistrationRequest,
   RelayAgentActivitySnapshotResponse,
@@ -26,6 +25,7 @@ import {
 } from "@t3tools/contracts/relay";
 import { findErrorTraceId } from "@t3tools/client-runtime/errors";
 import { ManagedRelay } from "@t3tools/client-runtime/relay";
+import { attentionOnlyActivity } from "@t3tools/shared/agentAwareness";
 import {
   isAtomCommandInterrupted,
   settleAsyncResult,
@@ -33,14 +33,9 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 
 import { runtime } from "../../lib/runtime";
-import { appAtomRegistry } from "../../state/atom-registry";
-import { environmentServerConfigsAtom } from "../../state/server";
 import { MobilePreferencesStore, type Preferences } from "../../persistence/mobile-preferences";
 import * as MobileStorage from "../../persistence/mobile-storage";
-import {
-  clearAgentAwarenessRegistrationRecord,
-  loadPreferences,
-} from "../../persistence/imperative";
+import { clearAgentAwarenessRegistrationRecord } from "../../persistence/imperative";
 import type { AgentActivityProps } from "../../widgets/AgentActivity";
 import {
   agentActivityText,
@@ -544,82 +539,6 @@ const registerDeviceWithRelay = Effect.fn("remoteRegistration.registerDeviceWith
     ),
   );
 });
-
-function environmentPublishesAgentActivity(environmentId: EnvironmentId): boolean {
-  return (
-    appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId)?.environment.capabilities
-      .agentActivityPublishing !== false
-  );
-}
-
-export function armAgentAwarenessLiveActivityForLocalWork(input: {
-  readonly environmentId: EnvironmentId;
-  readonly threadTitle: string;
-  readonly projectTitle: string;
-}): void {
-  if (!canRegisterRemoteLiveActivities() || !hasRegistrationEndpoint()) {
-    return;
-  }
-  if (
-    !resolveCloudPublicConfig().agentAwareness.url &&
-    !environmentPublishesAgentActivity(input.environmentId)
-  ) {
-    return;
-  }
-  void loadPreferences()
-    .catch(() => null)
-    .then((preferences) => {
-      if (preferences?.liveActivitiesEnabled === false) {
-        return;
-      }
-      void armAgentAwarenessLiveActivityForLocalWorkNow(input);
-    });
-}
-
-async function armAgentAwarenessLiveActivityForLocalWorkNow(input: {
-  readonly threadTitle: string;
-  readonly projectTitle: string;
-}): Promise<void> {
-  try {
-    const m = await getMessages();
-    if (getAgentLiveActivities().length > 0) {
-      return;
-    }
-    const nowIso = new Date(Date.now()).toISOString();
-    const activity = startAgentLiveActivity(
-      {
-        text: agentActivityText(1, m),
-        title: "T3 Code",
-        subtitle: m(msg("Agent work in progress")),
-        activeCount: 1,
-        updatedAt: nowIso,
-        activities: [
-          {
-            environmentId: "",
-            threadId: "",
-            projectTitle: input.projectTitle,
-            threadTitle: input.threadTitle,
-            modelTitle: "",
-            phase: "starting",
-            status: m(msg({ context: "agent status" })`Connecting`),
-            updatedAt: nowIso,
-            deepLink: "/",
-          },
-        ],
-      },
-      liveActivityStaleDate(),
-    );
-    if (!activity) {
-      return;
-    }
-    runRegistrationInBackground(
-      registerLiveActivityPushToken({ activity }).pipe(Effect.asVoid),
-      "live activity arming after local task start failed",
-    );
-  } catch (error) {
-    logRegistrationError("live activity arming failed", error);
-  }
-}
 
 const readAgentActivitySnapshot: () => Effect.Effect<
   RelayAgentActivitySnapshotResponse | null,
@@ -1194,8 +1113,9 @@ export const refreshActiveLiveActivityRemoteRegistration = Effect.fn(
     if (!isNewestRead()) {
       return;
     }
+    const aggregate = attentionOnlyActivity(snapshot?.aggregate ?? null);
     if (preferences?.liveActivitiesEnabled !== false) {
-      // The snapshot and preference reads yield; an arm-on-send may have
+      // The snapshot and preference reads yield, so another refresh may have
       // created the card in the meantime. Re-check so two cards are never started.
       const armedMeanwhile = yield* Effect.try({
         try: () => getAgentLiveActivities(),
@@ -1203,16 +1123,12 @@ export const refreshActiveLiveActivityRemoteRegistration = Effect.fn(
       }).pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<LiveActivity<AgentActivityProps>>));
       if (armedMeanwhile.length > 0) {
         activities = [...armedMeanwhile];
-      } else if (snapshot?.aggregate && snapshot.aggregate.activeCount > 0) {
-        const aggregate = snapshot.aggregate;
+      } else if (aggregate) {
         const primed = yield* Effect.try({
           try: () =>
             startAgentLiveActivity(
               {
-                text: agentActivityText(
-                  Math.max(aggregate.activeCount, aggregate.activities.length),
-                  m,
-                ),
+                text: agentActivityText(aggregate.activeCount, m),
                 title: aggregate.title,
                 subtitle: aggregate.subtitle,
                 activeCount: aggregate.activeCount,
@@ -1260,6 +1176,10 @@ export const refreshActiveLiveActivityRemoteRegistration = Effect.fn(
   // An existing card keeps its push token registered without waiting on the
   // relay; the widget still repaints afterwards.
   if (hadActivities) {
-    yield* refreshWidget;
+    const widgetRead = yield* refreshWidget;
+    // Clears a card left by an older app or relay that also showed working agents.
+    if (widgetRead?.snapshot && !attentionOnlyActivity(widgetRead.snapshot.aggregate)) {
+      endLocalLiveActivities("live activity cleanup with nothing waiting failed");
+    }
   }
 });

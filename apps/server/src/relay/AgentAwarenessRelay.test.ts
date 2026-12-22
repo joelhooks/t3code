@@ -6,6 +6,7 @@ import {
   EventId,
   MessageId,
   NodeId,
+  type DecisionInboxItem,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ThreadShell,
   type Project,
@@ -172,6 +173,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
     readonly domainEvents?: Stream.Stream<OrchestrationV2DomainEvent>;
     readonly catchUpThreads?: ReadonlyArray<OrchestrationV2ThreadShell>;
     readonly sharedSecrets?: ServerSecretStore.ServerSecretStore["Service"];
+    readonly decisions?: Effect.Effect<ReadonlyArray<DecisionInboxItem>>;
   } = {},
 ) {
   const layerPlatform = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
@@ -283,7 +285,20 @@ const makeTestRelay = Effect.fnUntraced(function* (
     getById: () => Ref.get(currentProject).pipe(Effect.asSome),
   };
   const layerSecrets = Layer.succeed(ServerSecretStore.ServerSecretStore, secrets);
-  const relay = yield* AgentAwarenessRelay.makeWithSource({ threads, projects }).pipe(
+  const decisionInbox: AgentAwarenessRelay.AgentAwarenessSource["decisionInbox"] = {
+    list: () =>
+      Effect.map(options.decisions ?? Effect.succeed([]), (items) => ({
+        items,
+        counts: { now: 0, today: 0, later: 0, total: 0 },
+        observedAt: null,
+        source: options.decisions ? "test" : null,
+      })),
+  };
+  const relay = yield* AgentAwarenessRelay.makeWithSource({
+    threads,
+    projects,
+    decisionInbox,
+  }).pipe(
     Effect.provide(
       Layer.mergeAll(
         EnvironmentKeys.layer,
@@ -373,6 +388,66 @@ describe("AgentAwarenessRelay", () => {
           state: null,
         });
       }),
+  );
+
+  it.effect("publishes urgent decisions as one Home inbox row and clears it when answered", () =>
+    Effect.gen(function* () {
+      const decision = (
+        itemId: string,
+        title: string,
+        overrides: Partial<DecisionInboxItem> = {},
+      ): DecisionInboxItem => ({
+        itemId,
+        project: "Launch",
+        kind: "decision",
+        title,
+        why: "",
+        body: "",
+        choices: [],
+        refs: [],
+        createdAt: NOW,
+        urgency: "now",
+        status: "open",
+        ...overrides,
+      });
+      const later = decision("later", "Rename the docs", { urgency: "today" });
+      const first = decision("first", "Approve the vendor quote");
+      const second = decision("second", "Pick a launch date", {
+        createdAt: "2026-09-04T12:30:00.000Z",
+      });
+      const decisions = yield* Ref.make<ReadonlyArray<DecisionInboxItem>>([later]);
+      const { relay, publications } = yield* makeTestRelay({
+        env: { T3CODE_HOME_THREAD_ID: "home-1" },
+        decisions: Ref.get(decisions),
+      });
+      yield* relay.start();
+      const poll = Effect.fnUntraced(function* (items: ReadonlyArray<DecisionInboxItem>) {
+        yield* Ref.set(decisions, items);
+        yield* TestClock.adjust("30 seconds");
+        yield* relay.drain;
+        yield* TestClock.adjust("5 seconds");
+        yield* relay.drain;
+        return publications.filter((entry) => entry.url.includes("/threads/decision-inbox/"));
+      });
+
+      assert.isTrue((yield* poll([later])).every((entry) => entry.state === null));
+
+      const both = (yield* poll([later, second, first])).at(-1)?.state;
+      assert.equal(both?.phase, "waiting_for_input");
+      assert.equal(both?.headline, "2 urgent");
+      assert.equal(both?.threadTitle, "Approve the vendor quote");
+      assert.equal(both?.deepLink, `/threads/${both?.environmentId}/home-1?view=inbox`);
+
+      const one = (yield* poll([later, second])).at(-1)?.state;
+      assert.equal(one?.headline, "1 urgent");
+      assert.equal(one?.threadTitle, "Pick a launch date");
+      assert.equal(one?.updatedAt, both?.updatedAt);
+
+      const answered = yield* poll([later, { ...second, status: "answered" }]);
+      assert.isNull(answered.at(-1)?.state);
+      const count = answered.length;
+      assert.equal((yield* poll([later])).length, count);
+    }),
   );
 
   it.effect("keeps Connect publishing during a mirror timeout and after HTTP errors", () =>
