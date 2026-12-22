@@ -538,6 +538,45 @@ export function markDecisionSettled(
   applyDecisionInboxResponse(environmentId, withDecisionStatus(response, settled, status));
 }
 
+/** Optimistically marks an item as sleeping for investigation with its server-backed sideChatRef. */
+export function markDecisionSleepingForInvestigation(
+  environmentId: EnvironmentId,
+  item: DecisionInboxItem,
+  threadId: ThreadId,
+): void {
+  const response = useDecisionInboxStore.getState().byEnvironment[environmentId]?.response;
+  if (response == null) return;
+  const key = decisionItemKey(item);
+  const deferred = withDecisionStatus(response, item, "deferred");
+  applyDecisionInboxResponse(environmentId, {
+    ...deferred,
+    items: deferred.items.map((candidate) =>
+      decisionItemKey(candidate) === key
+        ? {
+            ...candidate,
+            snoozeReason: "investigating" as const,
+            sideChatRef: { environmentId, threadId },
+          }
+        : candidate,
+    ),
+  });
+}
+
+/** Restores an undone item back to open in the local snapshot without waiting for the next read. */
+export function markDecisionReopened(
+  environmentId: EnvironmentId,
+  reopened: DecisionInboxItem,
+): void {
+  const response = useDecisionInboxStore.getState().byEnvironment[environmentId]?.response;
+  if (response == null) return;
+  const key = decisionItemKey(reopened);
+  const hasItem = response.items.some((candidate) => decisionItemKey(candidate) === key);
+  const base = hasItem
+    ? response
+    : { ...response, items: [...response.items, { ...reopened, status: "open" as const }] };
+  applyDecisionInboxResponse(environmentId, withDecisionStatus(base, reopened, "open"));
+}
+
 const NO_LIVE_DECISION_INBOX = Atom.make(AsyncResult.initial<DecisionInboxListResponse, never>());
 
 const liveDecisionInboxAtom = Atom.family((environmentId: EnvironmentId) => {

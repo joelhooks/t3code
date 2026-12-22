@@ -462,6 +462,10 @@ function DecisionRow(props: {
               <span aria-hidden className="size-1.5 rounded-full bg-warning" />
               {gt`New reply`}
             </span>
+          ) : item.snoozeReason === "investigating" ? (
+            <span className="inline-flex shrink-0 items-center rounded-full bg-muted px-1.5 py-0.5 text-2xs font-medium text-muted-foreground">
+              {gt`Investigating`}
+            </span>
           ) : null}
         </span>
       </span>

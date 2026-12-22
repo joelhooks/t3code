@@ -348,7 +348,11 @@ describe("decision inbox state", () => {
     const multi: DecisionInboxItem = {
       ...guarded,
       choices: [
-        guarded.choices[0]!,
+        {
+          ...guarded.choices[0]!,
+          key: "choice",
+          label: "",
+        },
         {
           key: "timing",
           label: "Timing",
@@ -359,12 +363,19 @@ describe("decision inbox state", () => {
     };
     const draft = initialDecisionAnswerDraft(multi);
     expect(unansweredDecisionChoiceCount(multi, draft)).toBe(2);
-    expect(unansweredDecisionChoiceCount(multi, { ...draft, values: { direction: "pay" } })).toBe(
-      1,
+    expect(canConfirmDecision(multi, draft)).toBe(false);
+    expect(unansweredDecisionChoiceCount(multi, { ...draft, values: { choice: "pay" } })).toBe(1);
+    expect(canConfirmDecision(multi, { ...draft, values: { choice: "pay" } })).toBe(false);
+    expect(
+      unansweredDecisionChoiceCount(multi, {
+        ...draft,
+        values: { choice: "pay", timing: "now" },
+      }),
+    ).toBe(0);
+    expect(canConfirmDecision(multi, { ...draft, values: { choice: "pay", timing: "now" } })).toBe(
+      true,
     );
-    expect(decisionAnswerSummaryLabel(multi, { ...draft, values: { direction: "pay" } })).toBe(
-      "Pay",
-    );
+    expect(decisionAnswerSummaryLabel(multi, { ...draft, values: { choice: "pay" } })).toBe("Pay");
 
     expect(shouldAutoExpandDecisionContext(guarded)).toBe(false);
     expect(shouldAutoExpandDecisionContext({ ...guarded, kind: "approval" })).toBe(true);

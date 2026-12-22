@@ -351,6 +351,7 @@ export function DecisionInboxView(props: {
               await completeDecisionNoteSend({
                 environmentId,
                 selection: current,
+                threadId: result.threadId,
                 resolve: m,
               });
               return true;
@@ -398,6 +399,7 @@ export function DecisionInboxView(props: {
           singleLine
           dismissMode="swipe"
           onDismiss={dismissDecisionInboxToast}
+          {...(toast.action ? { action: toast.action } : {})}
         />
       </View>
     );
@@ -927,6 +929,17 @@ function QueueRow(props: {
                 style={{ color: palette.hero }}
               >
                 {gt`New reply`}
+              </Text>
+            </View>
+          ) : item.snoozeReason === "investigating" ? (
+            <View className="shrink-0 flex-row items-center gap-1 rounded-full bg-subtle px-2 py-0.5">
+              <Text
+                textRole="caption"
+                maxFontSizeMultiplier={1.1}
+                numberOfLines={1}
+                className="font-t3-medium text-foreground-muted"
+              >
+                {gt`Investigating`}
               </Text>
             </View>
           ) : null}

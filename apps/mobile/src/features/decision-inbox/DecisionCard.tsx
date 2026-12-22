@@ -238,6 +238,7 @@ export function DecisionCard({
                 {[
                   desk,
                   age,
+                  item.snoozeReason === "investigating" ? gt`Investigating` : null,
                   item.signed ? gt({ context: "the request carries a signature" })`Signed` : null,
                 ]
                   .filter(Boolean)
@@ -325,6 +326,11 @@ export function DecisionCard({
               className="text-foreground"
             >
               {leadLine}
+              {!props.showAskHomeInline && item.snoozeReason === "investigating" ? (
+                <Text textRole="footnote" className="text-foreground-muted">
+                  {` · ${gt`Investigating`}`}
+                </Text>
+              ) : null}
               {!props.showAskHomeInline && due ? (
                 <Text textRole="footnote" style={{ color: palette.danger }}>
                   {` · ${gt`due ${{ date: due }}`}`}
@@ -372,6 +378,58 @@ export function DecisionCard({
                   </View>
                 </View>
               ))}
+            </View>
+          ) : null}
+
+          {item.notes && item.notes.length > 0 ? (
+            <View className="gap-2">
+              <Text
+                accessibilityRole="header"
+                textRole="caption"
+                maxFontSizeMultiplier={1.15}
+                className="px-1 font-t3-medium uppercase tracking-wide text-foreground-muted"
+              >
+                {gt`Notes`}
+              </Text>
+              <View className="overflow-hidden rounded-[20px] bg-card">
+                {item.notes.map((note, index) => {
+                  const authorLabel = note.author === "side_chat" ? gt`Side chat` : gt`Update`;
+                  const noteAge = formatDecisionAge(note.at, props.nowMs, m);
+                  return (
+                    <View key={`${note.at}:${note.author}:${note.threadId ?? ""}:${note.body}`}>
+                      {index > 0 ? (
+                        <View
+                          className="ml-4 bg-border-subtle"
+                          style={{ height: StyleSheet.hairlineWidth }}
+                        />
+                      ) : null}
+                      <View className="gap-1 px-4 py-3">
+                        <View className="flex-row items-center justify-between gap-2">
+                          <Text
+                            textRole="caption"
+                            maxFontSizeMultiplier={1.15}
+                            className="font-t3-semibold text-foreground-muted"
+                          >
+                            {authorLabel}
+                          </Text>
+                          {noteAge ? (
+                            <Text
+                              textRole="caption"
+                              maxFontSizeMultiplier={1.15}
+                              className="shrink-0 text-foreground-muted"
+                            >
+                              {noteAge}
+                            </Text>
+                          ) : null}
+                        </View>
+                        <Text selectable textRole="footnote" className="text-foreground">
+                          {note.body}
+                        </Text>
+                      </View>
+                    </View>
+                  );
+                })}
+              </View>
             </View>
           ) : null}
 

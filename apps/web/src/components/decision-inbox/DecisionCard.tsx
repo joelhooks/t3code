@@ -2,6 +2,7 @@ import {
   canConfirmDecision,
   classifyDecisionInboxFailure,
   decisionAfterInSection,
+  decisionAnswerSummaryLabel,
   decisionItemKey,
   prepareDecisionAnswerRequest,
   resolveDecisionAnswerDraft,
@@ -54,8 +55,11 @@ import {
   clearDecisionDraftNote,
   decisionDraftStoreKey,
   getOrCreateDecisionSubmissionKey,
+  markDecisionReopened,
   markDecisionSettled,
+  markDecisionSleepingForInvestigation,
   saveDecisionDraft,
+  selectDecisionItem,
   setDecisionSelection,
   setDecisionSubmission,
   useActiveDecisionSideChatStatusForItem,
@@ -76,6 +80,14 @@ export type DecisionNotice =
   | { readonly kind: "failure"; readonly failure: DecisionInboxFailure };
 
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/u;
+
+function remainingDecisionUndoMs(undoUntil: string | undefined): number | null {
+  if (!undoUntil) return null;
+  const undoUntilMs = Date.parse(undoUntil);
+  if (!Number.isFinite(undoUntilMs)) return null;
+  const remaining = undoUntilMs - Date.now();
+  return remaining > 500 ? remaining : null;
+}
 
 function useDueLabel(dueBy: string | undefined): string | null {
   const locale = useLocale();
@@ -117,6 +129,8 @@ export function DecisionCard(props: {
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const answer = useAtomCommand(decisionInboxCommands.answer, { reportFailure: false });
   const defer = useAtomCommand(decisionInboxCommands.defer, { reportFailure: false });
+  const undo = useAtomCommand(decisionInboxCommands.undo, { reportFailure: false });
+  const sleep = useAtomCommand(decisionInboxCommands.sleep, { reportFailure: false });
   const refresh = useRefreshDecisionInbox();
   const { link: activeSideChat, activity: sideChatActivity } =
     useActiveDecisionSideChatStatusForItem(environmentId, item);
@@ -146,6 +160,32 @@ export function DecisionCard(props: {
     onNotice({ kind: "failure", failure });
   };
 
+  const undoAnswer = async (undoSubmissionKey: string) => {
+    const undoResult = await undo({
+      environmentId,
+      input: { itemId: item.itemId, project: item.project, submissionKey: undoSubmissionKey },
+    });
+    if (undoResult._tag === "Failure") {
+      if (isAtomCommandInterrupted(undoResult)) return;
+      const failure = classifyDecisionInboxFailure(squashAtomCommandFailure(undoResult));
+      toastManager.add({
+        type: "warning",
+        title: failure === "closed" ? gt`Too late to undo` : gt`Couldn't undo answer`,
+      });
+      await refresh(environmentId);
+      return;
+    }
+    setDecisionSubmission(draftKey, null);
+    onNotice(null);
+    markDecisionReopened(environmentId, item);
+    selectDecisionItem(environmentId, { ...item, status: "open" });
+    toastManager.add({
+      type: "success",
+      title: gt`Answer undone`,
+    });
+    await refresh(environmentId);
+  };
+
   const confirm = async () => {
     if (locked) return;
     setDecisionSubmission(draftKey, { tag: "submitting", action: "answer" });
@@ -159,10 +199,40 @@ export function DecisionCard(props: {
     const result = await answer({ environmentId, input: prepared.request });
     if (result._tag === "Success") {
       const settlement: DecisionInboxSettlement = result.value.settlement ?? "admitted";
+      const summary = decisionAnswerSummaryLabel(item, draft);
       setDecisionSubmission(draftKey, { tag: "accepted", settlement });
       onNotice({ kind: "answered", settlement });
       saveDecisionDraft(draftKey, null);
       markDecisionSettled(environmentId, item, "answered");
+
+      const resolvedSubmissionKey = result.value.submissionKey ?? submissionKey;
+      const remainingUndoMs = remainingDecisionUndoMs(result.value.undoUntil);
+      if (resolvedSubmissionKey.length > 0 && remainingUndoMs !== null) {
+        const title =
+          settlement === "recorded"
+            ? summary
+              ? gt`Recorded · ${{ option: summary }}`
+              : gt`Recorded`
+            : summary
+              ? gt`Sent · ${{ option: summary }}`
+              : gt`Sent`;
+        const timeout = Math.min(15_000, Math.max(4_000, remainingUndoMs));
+        let undoing = false;
+        const toastId = toastManager.add({
+          type: "success",
+          title,
+          timeout,
+          actionProps: {
+            children: gt`Undo`,
+            onClick: () => {
+              if (undoing) return;
+              undoing = true;
+              toastManager.close(toastId);
+              void undoAnswer(resolvedSubmissionKey);
+            },
+          },
+        });
+      }
     } else {
       fail(
         isAtomCommandInterrupted(result)
@@ -222,7 +292,13 @@ export function DecisionCard(props: {
       }
     };
 
-    if (item.status === "deferred") {
+    const wasAlreadyDeferred = item.status === "deferred";
+    if (
+      wasAlreadyDeferred &&
+      item.snoozeReason === "investigating" &&
+      item.sideChatRef?.environmentId === environmentId &&
+      item.sideChatRef.threadId === sent.threadId
+    ) {
       toastManager.add({
         type: "success",
         title: gt`Note sent to chat`,
@@ -231,16 +307,49 @@ export function DecisionCard(props: {
       return;
     }
 
-    const result = await defer({
+    const sleepResult = await sleep({
       environmentId,
-      input: { itemId: item.itemId, project: item.project },
+      input: {
+        itemId: item.itemId,
+        project: item.project,
+        sideChatRef: { environmentId, threadId: sent.threadId },
+      },
     });
+    let usedSleep = sleepResult._tag === "Success";
+    let result: typeof sleepResult | Awaited<ReturnType<typeof defer>> = sleepResult;
+
+    if (
+      sleepResult._tag === "Failure" &&
+      !isAtomCommandInterrupted(sleepResult) &&
+      classifyDecisionInboxFailure(squashAtomCommandFailure(sleepResult)) === "unsupported"
+    ) {
+      if (wasAlreadyDeferred) {
+        toastManager.add({
+          type: "success",
+          title: gt`Note sent to chat`,
+        });
+        advanceSelection();
+        return;
+      }
+      usedSleep = false;
+      result = await defer({
+        environmentId,
+        input: { itemId: item.itemId, project: item.project },
+      });
+    }
+
     if (result._tag === "Success") {
-      markDecisionSettled(environmentId, item, "deferred");
+      if (usedSleep) {
+        markDecisionSleepingForInvestigation(environmentId, item, sent.threadId);
+      } else {
+        markDecisionSettled(environmentId, item, "deferred");
+      }
       advanceSelection();
       toastManager.add({
         type: "success",
-        title: gt`Note sent to chat · Moved to Waiting`,
+        title: wasAlreadyDeferred
+          ? gt`Note sent to chat`
+          : gt`Note sent to chat · Moved to Waiting`,
       });
     } else if (isAtomCommandInterrupted(result)) {
       toastManager.add({
@@ -287,6 +396,14 @@ export function DecisionCard(props: {
               <span data-decision-origin>{originLabel}</span>
               <span aria-hidden>·</span>
               <RelativeTime timestamp={item.createdAt} />
+              {item.snoozeReason === "investigating" ? (
+                <>
+                  <span aria-hidden>·</span>
+                  <span data-decision-investigating>
+                    <T>Investigating</T>
+                  </span>
+                </>
+              ) : null}
               {item.signed ? (
                 <>
                   <span aria-hidden>·</span>
@@ -349,6 +466,32 @@ export function DecisionCard(props: {
                 </tbody>
               </table>
             </div>
+          ) : null}
+
+          {item.notes && item.notes.length > 0 ? (
+            <section data-decision-notes className="flex flex-col gap-2" aria-label={gt`Notes`}>
+              <h4 className="text-xs font-medium text-muted-foreground">
+                <T>Notes</T>
+              </h4>
+              <div className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card/50">
+                {item.notes.map((note) => (
+                  <div
+                    key={`${note.at}:${note.author}:${note.threadId ?? ""}:${note.body}`}
+                    className="flex flex-col gap-1 px-3 py-2.5"
+                  >
+                    <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                      <span className="font-medium">
+                        {note.author === "side_chat" ? gt`Side chat` : gt`Update`}
+                      </span>
+                      <RelativeTime timestamp={note.at} />
+                    </div>
+                    <p className="text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere text-foreground">
+                      {note.body}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </section>
           ) : null}
 
           {showContextPanel ? (
@@ -579,16 +722,18 @@ function DecisionChoice(props: {
 }) {
   const { choice, showLabel, value, disabled, onChange } = props;
   const labelId = useId();
+  const trimmedLabel = choice.label.trim();
+  const hasVisibleLabel = showLabel && trimmedLabel.length > 0;
   return (
     <section className="flex flex-col gap-2">
-      {showLabel ? (
+      {hasVisibleLabel ? (
         <h4 id={labelId} className="text-xs font-medium text-muted-foreground">
-          {choice.label}
+          {trimmedLabel}
         </h4>
       ) : null}
       <RadioGroup
-        aria-labelledby={showLabel ? labelId : undefined}
-        aria-label={showLabel ? undefined : choice.label}
+        aria-labelledby={hasVisibleLabel ? labelId : undefined}
+        aria-label={hasVisibleLabel ? undefined : trimmedLabel || undefined}
         value={value}
         disabled={disabled}
         onValueChange={(next) => {
