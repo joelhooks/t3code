@@ -147,7 +147,7 @@ describe("HTML render replies", () => {
     expect(sent).toBe(0);
   });
 
-  it("always requires confirmation for sends (even with cardId) while allowing card appends and empty-append focus", async () => {
+  it("requires confirmation for all non-empty sends and draft writes (even with cardId), skipping only empty-append focus", async () => {
     const handle = createHtmlRenderReplyHandler();
     let confirms = 0;
     let applied = 0;
@@ -165,15 +165,35 @@ describe("HTML render replies", () => {
     expect((await handle({ id: 1, action: "append", text: "" }, host)).result).toEqual({
       ok: true,
     });
+    expect(confirms).toBe(0);
+    expect(applied).toBe(1);
+
     expect(
       (
         await handle(
           { id: 2, action: "append", text: "Note: ", cardId: "dec-1", actionId: "note" },
+          {
+            ...host,
+            confirm: async () => {
+              confirms++;
+              return false;
+            },
+          },
+        )
+      ).result,
+    ).toEqual({ ok: false, error: "declined" });
+    expect(confirms).toBe(1);
+    expect(applied).toBe(1);
+
+    expect(
+      (
+        await handle(
+          { id: 21, action: "append", text: "Note: ", cardId: "dec-1", actionId: "note" },
           host,
         )
       ).result,
     ).toEqual({ ok: true });
-    expect(confirms).toBe(0);
+    expect(confirms).toBe(2);
     expect(applied).toBe(2);
 
     expect(
@@ -190,7 +210,7 @@ describe("HTML render replies", () => {
         )
       ).result,
     ).toEqual({ ok: false, error: "declined" });
-    expect(confirms).toBe(1);
+    expect(confirms).toBe(3);
     expect(applied).toBe(2);
 
     expect(
@@ -218,7 +238,7 @@ describe("HTML render replies", () => {
     expect((await handle({ id: 8, action: "send", text: "go" }, host)).result).toEqual({
       ok: true,
     });
-    expect(confirms).toBe(6);
+    expect(confirms).toBe(8);
     expect(applied).toBe(7);
   });
 

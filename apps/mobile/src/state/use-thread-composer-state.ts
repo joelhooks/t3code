@@ -102,7 +102,9 @@ import {
   composerContextImportsAtom,
   getComposerDraftSnapshot,
   getComposerReplyTarget,
+  isComposerDraftHtmlCardTainted,
   isFreshSessionPending,
+  markComposerDraftHtmlCardTainted,
   mergeComposerDraftContent,
   removeComposerDraftAttachment,
   scheduleUnusedComposerAttachmentCleanup,
@@ -983,6 +985,7 @@ export function useThreadComposerState(input: {
     }
     onWillEnqueue?.();
     clearThreadComposerError(threadKey);
+    const htmlCardTainted = isComposerDraftHtmlCardTainted(threadKey);
     const enqueuePromise = enqueueThreadOutboxMessage({
       environmentId: selectedThreadShell.environmentId,
       threadId: selectedThreadShell.id,
@@ -1001,6 +1004,7 @@ export function useThreadComposerState(input: {
           ? {}
           : { dispatchMode: followUpDispatchMode }),
       ...(freshContext ? { freshContext: true } : {}),
+      creationSource: htmlCardTainted ? "html_card" : "mobile",
       createdAt: metadata.createdAt,
     });
     clearComposerDraftContent(threadKey, { deferAttachmentCleanup: true });
@@ -1025,6 +1029,7 @@ export function useThreadComposerState(input: {
           context: draft.context,
           attachments: [],
         });
+        if (htmlCardTainted) markComposerDraftHtmlCardTainted(threadKey);
         appendComposerDraftAttachments(threadKey, attachments, { restore: true });
         if (freshContext) setFreshSessionPending(threadKey, true);
         if (replyTarget && getComposerReplyTarget(threadKey) === null) {

@@ -3559,6 +3559,9 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
         setPrompt: (threadRef, prompt) => {
           const current = get();
           const threadKey = resolveComposerDraftKey(current, threadRef);
+          if (threadKey && prompt.trim() === "") {
+            htmlCardTaintedDraftKeys.delete(threadKey);
+          }
           if (!threadKey || (current.draftsByThreadKey[threadKey]?.prompt ?? "") === prompt) {
             return;
           }
@@ -5438,4 +5441,25 @@ export function subscribeDraftThreadPromotion(input: {
     unsubscribeMilestones();
     unsubscribeDrafts();
   };
+}
+
+const htmlCardTaintedDraftKeys = new Set<string>();
+
+function resolveHtmlCardTaintKey(threadRef: ComposerThreadTarget): string | null {
+  return resolveComposerDraftKey(useComposerDraftStore.getState(), threadRef);
+}
+
+export function markComposerDraftHtmlCardTainted(threadRef: ComposerThreadTarget): void {
+  const key = resolveHtmlCardTaintKey(threadRef);
+  if (key) htmlCardTaintedDraftKeys.add(key);
+}
+
+export function isComposerDraftHtmlCardTainted(threadRef: ComposerThreadTarget): boolean {
+  const key = resolveHtmlCardTaintKey(threadRef);
+  return key !== null && htmlCardTaintedDraftKeys.has(key);
+}
+
+export function clearComposerDraftHtmlCardTaint(threadRef: ComposerThreadTarget): void {
+  const key = resolveHtmlCardTaintKey(threadRef);
+  if (key) htmlCardTaintedDraftKeys.delete(key);
 }

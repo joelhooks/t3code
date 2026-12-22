@@ -118,11 +118,14 @@ import {
 import { discardAttachmentFiles } from "../../state/attachmentCache.ts";
 import {
   clearComposerDraft,
+  clearComposerDraftHtmlCardTaint,
   clearComposerReplyTarget,
   composerDraftContext,
   flushComposerDrafts,
   freshSessionAtom,
+  isComposerDraftHtmlCardTainted,
   keepUnsentMessage,
+  markComposerDraftHtmlCardTainted,
   queuedEditDraftKey,
   readComposerDraft,
   readComposerReplyTarget,
@@ -1441,6 +1444,8 @@ export const Composer = memo(function Composer(props: {
       compaction.compactsOnSend(reviewComments.text, keptFullHistory);
     setSentOverSuggestion(composerKey, props.run?.promptSuggestion?.runId ?? null);
     if (replyTargetForSend !== null) clearComposerReplyTarget(composerKey);
+    const htmlCardTainted = isComposerDraftHtmlCardTainted(draftKey);
+    if (htmlCardTainted) clearComposerDraftHtmlCardTaint(draftKey);
     const result = await sendMessage({
       ...props.threadRef,
       text: reviewComments.text,
@@ -1451,6 +1456,7 @@ export const Composer = memo(function Composer(props: {
       ...(controls ? { canSteer: controls.canSteer } : {}),
       ...(freshContext ? { freshContext: true } : {}),
       ...(compactFirst ? { compactFirst: true } : {}),
+      creationSource: htmlCardTainted ? "html_card" : "mobile",
       modelSelection: picks.selection,
       onSent: messageSent,
     });
@@ -1462,6 +1468,7 @@ export const Composer = memo(function Composer(props: {
           : null;
     if (failure !== null) {
       setSentOverSuggestion(composerKey, null);
+      if (htmlCardTainted) markComposerDraftHtmlCardTainted(draftKey);
     } else {
       reviewComments.commit();
       if (freshContext) setFreshSessionPending(composerKey, false);

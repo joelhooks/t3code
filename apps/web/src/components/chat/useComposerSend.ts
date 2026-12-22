@@ -90,7 +90,10 @@ import { buildThreadRouteParams } from "../../threadRoutes";
 import {
   beginBackgroundDraftSubmissionByRef,
   clearBackgroundDraftSubmissionByRef,
+  clearComposerDraftHtmlCardTaint,
   finalizePromotedDraftThreadByRef,
+  isComposerDraftHtmlCardTainted,
+  markComposerDraftHtmlCardTainted,
   markPromotedDraftThreadByRef,
   restoreFailedDraftThread,
   checkoutPullRequestUrlToLink,
@@ -1767,10 +1770,14 @@ export function useComposerSend(input: ComposerSendInput) {
       if (decisionPayload !== null) {
         markDecisionSideChatContextInjected(environmentId, threadIdForSend, true);
       }
+      const sendThreadRef = scopeThreadRef(environmentId, threadIdForSend);
+      const htmlCardTainted = isComposerDraftHtmlCardTainted(sendThreadRef);
+      if (htmlCardTainted) clearComposerDraftHtmlCardTaint(sendThreadRef);
       const launch = startThreadTurn({
         environmentId,
         input: {
           threadId: threadIdForSend,
+          creationSource: htmlCardTainted ? "html_card" : "web",
           message: {
             messageId: messageIdForSend,
             role: "user",
@@ -1819,6 +1826,9 @@ export function useComposerSend(input: ComposerSendInput) {
       }
       const startResult = await startPromise;
       if (startResult._tag === "Failure") {
+        if (htmlCardTainted) {
+          markComposerDraftHtmlCardTainted(sendThreadRef);
+        }
         if (decisionPayload !== null) {
           markDecisionSideChatContextInjected(environmentId, threadIdForSend, false);
         }

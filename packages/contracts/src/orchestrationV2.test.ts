@@ -766,6 +766,9 @@ describe("creationSource provenance helpers", () => {
     expect(isEligibleHumanRulingMessage({ createdBy: "system", creationSource: "web" })).toBe(
       false,
     );
+    expect(isEligibleHumanRulingMessage({ createdBy: "user" })).toBe(false);
+    expect(isEligibleHumanRulingMessage({ createdBy: "user", creationSource: null })).toBe(false);
+    expect(isEligibleHumanRulingMessage({ creationSource: "web" })).toBe(false);
     expect(
       isEligibleHumanRulingMessage({
         createdBy: "user",

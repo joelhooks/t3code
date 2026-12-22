@@ -247,7 +247,22 @@ export function forgetNewChatTarget(key: string): void {
   update(key, ({ text, records }) => ({ text, records }));
 }
 
+const htmlCardTaintedDraftKeys = new Set<string>();
+
+export function markComposerDraftHtmlCardTainted(key: string): void {
+  htmlCardTaintedDraftKeys.add(key);
+}
+
+export function isComposerDraftHtmlCardTainted(key: string): boolean {
+  return htmlCardTaintedDraftKeys.has(key);
+}
+
+export function clearComposerDraftHtmlCardTaint(key: string): void {
+  htmlCardTaintedDraftKeys.delete(key);
+}
+
 export function setComposerDraftText(key: string, text: string): void {
+  if (text.trim() === "") htmlCardTaintedDraftKeys.delete(key);
   if (readComposerDraft(key).text === text) return;
   update(key, (draft) => ({ ...draft, text }));
 }

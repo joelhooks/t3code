@@ -422,6 +422,7 @@ export function ThreadMcpApp(props: {
           text,
           attachments: [],
           dispatchMode: "queue",
+          creationSource: "html_card",
           createdAt: new Date().toISOString(),
         });
       },

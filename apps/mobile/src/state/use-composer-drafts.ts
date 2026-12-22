@@ -1519,7 +1519,22 @@ export function setStickyComposerModelSelection(modelSelection: ModelSelection):
   schedulePersistComposerState();
 }
 
+const htmlCardTaintedDraftKeys = new Set<string>();
+
+export function markComposerDraftHtmlCardTainted(draftKey: string): void {
+  htmlCardTaintedDraftKeys.add(draftKey);
+}
+
+export function isComposerDraftHtmlCardTainted(draftKey: string): boolean {
+  return htmlCardTaintedDraftKeys.has(draftKey);
+}
+
+export function clearComposerDraftHtmlCardTaint(draftKey: string): void {
+  htmlCardTaintedDraftKeys.delete(draftKey);
+}
+
 export function setComposerDraftText(draftKey: string, value: string): void {
+  if (value.trim() === "") htmlCardTaintedDraftKeys.delete(draftKey);
   let removed: ReadonlyArray<DraftComposerAttachment> = [];
   updateComposerDrafts((current) => {
     const existing = normalizeDraft(current[draftKey]);
@@ -2169,6 +2184,7 @@ export function clearComposerDraftContent(
   const previousAttachments = getComposerDraftSnapshot(draftKey).attachments;
   markComposerDraftReset(draftKey);
   clearComposerReplyTarget(draftKey);
+  htmlCardTaintedDraftKeys.delete(draftKey);
   updateComposerDrafts((current) => clearComposerDraftContentState(current, draftKey, options));
   if (!options?.deferAttachmentCleanup) {
     scheduleUnusedComposerAttachmentCleanup(previousAttachments);
@@ -2182,6 +2198,7 @@ export function clearComposerDraft(
   abortComposerDraftOperations(draftKey);
   markComposerDraftReset(draftKey);
   clearComposerReplyTarget(draftKey);
+  htmlCardTaintedDraftKeys.delete(draftKey);
   const previousAttachments = getComposerDraftSnapshot(draftKey).attachments;
   updateComposerDrafts((current) => {
     if (!current[draftKey]) {

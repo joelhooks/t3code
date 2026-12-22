@@ -36,6 +36,7 @@ import { readEnvironmentScope } from "../../state/session";
 import { enqueueThreadOutboxMessage } from "../../state/thread-outbox";
 import {
   appendComposerDraftText,
+  markComposerDraftHtmlCardTainted,
   requestComposerFocus,
   setComposerDraftText,
   waitForComposerDraftsLoaded,
@@ -288,6 +289,7 @@ export function HtmlRenderWebView(props: {
                   } else {
                     setComposerDraftText(key, text);
                   }
+                  if (text.trim() !== "") markComposerDraftHtmlCardTainted(key);
                   requestComposerFocus(key);
                 }
                 recordHtmlCardAction(thread, action, {

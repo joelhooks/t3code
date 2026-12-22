@@ -24,7 +24,11 @@ import { Text, View } from "nitro-ui-renderer";
 
 import { useMessages } from "../../i18n/messages.ts";
 import type { DetailRoutes } from "../../routes.ts";
-import { readComposerDraft, waitForComposerDraftsLoaded } from "../../state/composerDrafts.ts";
+import {
+  markComposerDraftHtmlCardTainted,
+  readComposerDraft,
+  waitForComposerDraftsLoaded,
+} from "../../state/composerDrafts.ts";
 import { environmentPresentations } from "../../state/environments.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { readEnvironmentScope } from "../../state/server.ts";
@@ -213,6 +217,7 @@ function HtmlRenderFrame(props: {
                   const key = `${environmentId}:${threadId}`;
                   const prefix = action === "append" ? readComposerDraft(key).text : "";
                   queueComposerDraft(props.thread, prefix + text, action);
+                  if (text.trim() !== "") markComposerDraftHtmlCardTainted(key);
                 }
                 focusComposer(props.thread);
                 recordHtmlCardAction({ environmentId, threadId }, action, {

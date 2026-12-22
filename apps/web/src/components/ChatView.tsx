@@ -328,6 +328,7 @@ import {
   type ComposerImageAttachment,
   type DraftThreadEnvMode,
   composerTargetKey,
+  markComposerDraftHtmlCardTainted,
   useComposerDraftStore,
   DraftId,
 } from "../composerDraftStore";
@@ -2425,7 +2426,9 @@ export default function ChatView(props: ChatViewProps) {
       throw error instanceof Error ? error : new Error(gt`Could not send the app's message.`);
     }
   };
-  const sendAppMessageStable = useStableCallback((text: string) => sendAppMessage(text));
+  const sendAppMessageStable = useStableCallback((text: string) =>
+    sendAppMessage(text, { creationSource: "html_card" }),
+  );
   const canReplyFromHtml = useStableCallback(
     (thread: ScopedThreadRef) =>
       isServerThread &&
@@ -2442,6 +2445,7 @@ export default function ChatView(props: ChatViewProps) {
         await sendAppMessage(text, { creationSource: "html_card" });
       } else {
         if (!composerRef.current?.setDraftText(text, action)) return false;
+        if (text.trim() !== "") markComposerDraftHtmlCardTainted(routeThreadRef);
         scheduleComposerFocusStable();
       }
       recordHtmlCardAction(routeThreadRef, action, { cardId, actionId, actionKind });

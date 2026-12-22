@@ -362,11 +362,9 @@ export interface HtmlRenderReplyRequest {
 }
 
 function shouldSkipHtmlRenderConfirm(request: HtmlRenderReplyRequest): boolean {
-  if (request.action === "send") return false;
-  if (request.action === "append" && request.text === "") return true;
-  // Interactive cards with an opaque cardId may append to the draft without confirming because
-  // nothing is sent until the user submits the composer; sends and draft replaces always confirm.
-  return request.cardId !== undefined && request.action === "append";
+  // Empty append only focuses the composer without writing text; every non-empty send or draft
+  // write must be confirmed by the native host outside the HTML frame.
+  return request.action === "append" && request.text === "";
 }
 
 export function readHtmlRenderReplyRequest(data: unknown): HtmlRenderReplyRequest | undefined {
