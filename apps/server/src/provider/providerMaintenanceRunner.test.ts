@@ -308,7 +308,7 @@ describe("providerMaintenanceRunner", () => {
   it.effect("refuses a disabled update with the provider's reason before queuing work", () =>
     Effect.gen(function* () {
       const { registry, updateStatesRef } = yield* makeRegistry();
-      const reason = "Updates for this provider are managed by the fleet.";
+      const reason = "Updates for this provider are managed externally.";
       const runner = yield* makeTestRunner({
         ...registry,
         getProviderMaintenanceCapabilitiesForInstance: (_instanceId, provider) =>

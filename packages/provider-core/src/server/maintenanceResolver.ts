@@ -190,7 +190,7 @@ export function readProviderUpdateCommandOverride(
     return {
       argv: null,
       message: disabled
-        ? "Updates for this provider are managed by the fleet."
+        ? "Updates for this provider are managed externally."
         : `Invalid ${key}. Expected a JSON array of command arguments or "off".`,
     };
   }

@@ -401,18 +401,18 @@ describe("provider installation routing", () => {
   );
 
   it.effect.each([
-    { label: "instance off", host: "", value: "off" as const, expected: "managed by the fleet" },
+    { label: "instance off", host: "", value: "off" as const, expected: "managed externally" },
     {
       label: "host off + blank instance",
       host: "off",
       value: "   " as const,
-      expected: "managed by the fleet",
+      expected: "managed externally",
     },
     {
       label: "host off + instance argv",
       host: "off",
       value: '["instance","update"]' as const,
-      expected: "managed by the fleet",
+      expected: "managed externally",
     },
     {
       label: "unresolved secret reference",

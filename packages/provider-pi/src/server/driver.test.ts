@@ -249,7 +249,7 @@ it.layer(layerTest)("PiDriver maintenance", (it) => {
         .resolveMaintenance({ fresh: true })
         .pipe(Effect.provideService(HostProcess.Environment, { PATH: "" }));
       assert.isNull(capabilities.update);
-      assert.include(capabilities.updateDisabledMessage, "managed by the fleet");
+      assert.include(capabilities.updateDisabledMessage, "managed externally");
     }),
   );
 

@@ -845,11 +845,11 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
           updateCommand: null,
           updateDisabledByPolicy: true,
         });
-        expect(snapshot.versionAdvisory?.message).toContain("managed by the fleet");
+        expect(snapshot.versionAdvisory?.message).toContain("managed externally");
         const maintenance = yield* h.instance.snapshot.resolveMaintenance();
         expect(maintenance.update).toBeNull();
         expect(maintenance.managedUpdate).toBeUndefined();
-        expect(maintenance.updateDisabledMessage).toContain("managed by the fleet");
+        expect(maintenance.updateDisabledMessage).toContain("managed externally");
         expect(h.launches).toEqual([]);
         yield* h.assertClosed;
       }).pipe(

@@ -360,7 +360,7 @@ it.layer(
           canUpdate: false,
           updateCommand: null,
           updateDisabledByPolicy: true,
-          message: "Version 2.0.0 is out. Updates for this provider are managed by the fleet.",
+          message: "Version 2.0.0 is out. Updates for this provider are managed externally.",
         });
       }).pipe(
         Effect.provideService(HostProcess.Environment, {

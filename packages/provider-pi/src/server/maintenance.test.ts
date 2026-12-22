@@ -106,7 +106,7 @@ it.layer(NodeServices.layer)("PiMaintenanceResolver", (it) => {
           T3CODE_PROVIDER_UPDATE_COMMAND_PI: "off",
         });
         assert.isNull(disabled.update);
-        assert.include(disabled.updateDisabledMessage, "managed by the fleet");
+        assert.include(disabled.updateDisabledMessage, "managed externally");
       }).pipe(
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn),
         Effect.scoped,

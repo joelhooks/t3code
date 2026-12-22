@@ -632,7 +632,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("Antigravity inst
       expect((yield* terminalState(first.installation)).phase).toBe("succeeded");
       const initial = yield* first.installation.resolve();
       for (const [value, reason] of [
-        ["off", "managed by the fleet"],
+        ["off", "managed externally"],
         ["invalid", "Invalid T3CODE_PROVIDER_UPDATE_COMMAND_ANTIGRAVITY"],
         ['["fleet","update"]', "Use the provider update action"],
       ] as const) {

@@ -468,7 +468,7 @@ it.effect("allows first setup but respects update overrides on restart and reins
     yield* first.installation.start;
     expect((yield* terminalState(first.installation)).phase).toBe("succeeded");
     for (const [value, reason] of [
-      ["off", "managed by the fleet"],
+      ["off", "managed externally"],
       ["invalid", "Invalid T3CODE_PROVIDER_UPDATE_COMMAND_CODEX"],
       ['["fleet","update"]', "Use the provider update action"],
     ] as const) {
