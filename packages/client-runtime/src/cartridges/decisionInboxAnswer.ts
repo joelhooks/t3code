@@ -215,7 +215,10 @@ export function classifyDecisionInboxFailure(error: unknown): DecisionInboxFailu
   // Servers without this endpoint answer 404, or 200 with the web app's HTML, which fails to decode.
   if (tag === "RemoteEnvironmentAuthInvalidJsonError") return "unsupported";
   if (tag === "RemoteEnvironmentAuthUndeclaredStatusError" && status === 404) return "unsupported";
-  if (tag === "EnvironmentScopeRequiredError") return "denied";
+  if (tag === "EnvironmentScopeRequiredError" || tag === "EnvironmentAuthorizationError") {
+    return "denied";
+  }
+  if (tag === "DecisionInboxUnavailableError") return "unavailable";
   switch (reason) {
     case "decision_specifics_hash_mismatch":
     case "decision_specifics_hash_required":

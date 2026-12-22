@@ -1,5 +1,6 @@
 import {
   buildDecisionInboxQueue,
+  classifyDecisionInboxFailure,
   decisionItemKey,
   decisionSideChatKeyForItem,
   findDecisionQueueItemById,
@@ -7,16 +8,21 @@ import {
   isDecisionSideChatShellLive,
   removeDecisionSideChatByThreadFromMap,
   removeDecisionSideChatLinkFromMap,
+  resolveDecisionInboxLiveState,
   setDecisionSideChatLinkInMap,
   updateDecisionSideChatContextInjectedInMap,
   withDecisionStatus,
   type DecisionAnswerDraft,
   type DecisionInboxFailure,
+  type DecisionInboxLiveState,
   type DecisionQueueSelectionTarget,
   type DecisionSideChatLink,
 } from "@t3tools/client-runtime/cartridges";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import {
+  environmentSessionGenerationAtom,
+  runAtomCommand,
+} from "@t3tools/client-runtime/state/runtime";
 import { sideChatHasStarted } from "@t3tools/client-runtime/unconfirmed-side-chat-fork";
 import type {
   DecisionInboxItem,
@@ -26,12 +32,17 @@ import type {
   ScopedThreadRef,
   ThreadId,
 } from "@t3tools/contracts";
+import { useAtomValue } from "@effect/atom-react";
+import { AsyncResult, Atom } from "effect/reactivity";
+import { useEffect } from "react";
 import { create } from "zustand";
 
+import { connectionAtomRuntime } from "~/connection/runtime";
 import { randomUUID } from "~/lib/utils";
 import { useRightPanelStore } from "~/rightPanelStore";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { readThreadShell, useQuietThreadShell } from "~/state/entities";
+import { serverEnvironment } from "~/state/server";
 import { threadEnvironment } from "~/state/threads";
 import { decisionInboxAvailability, type DecisionInboxSnapshot } from "./decisionInbox.logic";
 
@@ -384,4 +395,56 @@ export function markDecisionSettled(
   const response = useDecisionInboxStore.getState().byEnvironment[environmentId]?.response;
   if (response == null) return;
   applyDecisionInboxResponse(environmentId, withDecisionStatus(response, settled, status));
+}
+
+const NO_LIVE_DECISION_INBOX = Atom.make(AsyncResult.initial<DecisionInboxListResponse, never>());
+
+const liveDecisionInboxAtom = Atom.family((environmentId: EnvironmentId) => {
+  const liveAtom = serverEnvironment.decisionInboxLive({ environmentId, input: undefined });
+  const sessionGenAtom = environmentSessionGenerationAtom(connectionAtomRuntime, environmentId);
+  let lastSessionGen: number | null = null;
+  return Atom.make((get) => {
+    const sessionGen = get(sessionGenAtom);
+    const result = get(liveAtom);
+    if (lastSessionGen !== null && lastSessionGen !== sessionGen && AsyncResult.isFailure(result)) {
+      lastSessionGen = sessionGen;
+      get.registry.schedulerAsync.makeDispatcher().scheduleTask(() => {
+        if (AsyncResult.isFailure(get.once(liveAtom))) get.refresh(liveAtom);
+      }, 0);
+      return result;
+    }
+    lastSessionGen = sessionGen;
+    return result;
+  }).pipe(Atom.withLabel(`web:decision-inbox-live:${environmentId}`));
+});
+
+export function retryLiveDecisionInboxStream(environmentId: EnvironmentId): void {
+  const liveAtom = serverEnvironment.decisionInboxLive({ environmentId, input: undefined });
+  // Unsupported stays unsupported for the life of the session; sessionGen retries on reconnect.
+  if (resolveDecisionInboxLiveState(appAtomRegistry.get(liveAtom)).status === "error") {
+    appAtomRegistry.refresh(liveAtom);
+  }
+}
+
+/** Subscribes to the live WS inbox stream and mirrors snapshots into the Zustand inbox store. */
+export function useLiveDecisionInboxSync(
+  environmentId: EnvironmentId | null,
+): DecisionInboxLiveState {
+  const liveResult = useAtomValue(
+    environmentId === null ? NO_LIVE_DECISION_INBOX : liveDecisionInboxAtom(environmentId),
+  );
+  const liveState = resolveDecisionInboxLiveState(liveResult);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors live WebSocket decision inbox snapshots into the Zustand store
+  useEffect(() => {
+    if (environmentId === null) return;
+    const state = resolveDecisionInboxLiveState(liveResult);
+    if (state.status === "live") {
+      applyDecisionInboxResponse(environmentId, state.response);
+    } else if (state.status === "error") {
+      applyDecisionInboxFailure(environmentId, classifyDecisionInboxFailure(state.error));
+    }
+  }, [environmentId, liveResult]);
+
+  return liveState;
 }

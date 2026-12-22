@@ -17,7 +17,9 @@ import { decisionInboxAvailability, dueDecisionCount } from "./decisionInbox.log
 import {
   applyDecisionInboxFailure,
   applyDecisionInboxResponse,
+  retryLiveDecisionInboxStream,
   useDecisionInboxStore,
+  useLiveDecisionInboxSync,
 } from "./decisionInboxStore";
 
 const DECISION_INBOX_REFRESH_MS = 60_000;
@@ -33,6 +35,7 @@ export function useRefreshDecisionInbox(): (environmentId: EnvironmentId) => Pro
     reportDefect: false,
   });
   return async (environmentId) => {
+    retryLiveDecisionInboxStream(environmentId);
     const read = Symbol("decision-inbox-read");
     latestReads.set(environmentId, read);
     const result = await list({ environmentId, input: undefined });
@@ -58,6 +61,7 @@ export function useHomeDecisionInbox(
 ): { readonly available: boolean; readonly dueCount: number } {
   const environmentId = isHome && threadRef !== null ? threadRef.environmentId : null;
   const isConnected = useEnvironmentConnected(environmentId);
+  const liveState = useLiveDecisionInboxSync(environmentId);
   const refresh = useRefreshDecisionInbox();
   const availability = useDecisionInboxStore((state) =>
     environmentId === null
@@ -68,9 +72,9 @@ export function useHomeDecisionInbox(
     environmentId === null ? 0 : dueDecisionCount(state.byEnvironment[environmentId]?.response),
   );
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- polls the server's decision inbox on mount, reconnect, window focus and an interval
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- falls back to HTTP polling only when connected to an older server without decisionInbox.subscribe
   useEffect(() => {
-    if (environmentId === null || !isConnected) return;
+    if (environmentId === null || !isConnected || liveState.status !== "unsupported") return;
     const read = () => void refresh(environmentId);
     read();
     window.addEventListener("focus", read);
@@ -81,7 +85,7 @@ export function useHomeDecisionInbox(
       window.removeEventListener("focus", read);
       window.clearInterval(timer);
     };
-  }, [environmentId, isConnected, refresh]);
+  }, [environmentId, isConnected, liveState.status, refresh]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors server inbox availability into the persisted right panel store, as its other reconcilers do
   useEffect(() => {

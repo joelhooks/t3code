@@ -6,9 +6,11 @@ import {
   decisionDraftKey,
   decisionItemKey,
   groupDecisionInboxItems,
+  mergeDecisionInboxState,
   parseCachedDecisionInbox,
   prepareDecisionAnswerRequest,
   resolveDecisionAnswerDraft,
+  resolveDecisionInboxLiveState,
   resolveHomeDisplayLabel,
   serializeCachedDecisionInbox,
   withDecisionStatus,
@@ -18,6 +20,7 @@ import {
 } from "@t3tools/client-runtime/cartridges";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
+  environmentSessionGenerationAtom,
   isAtomCommandInterrupted,
   runAtomCommand,
   squashAtomCommandFailure,
@@ -44,6 +47,7 @@ import * as MobileDatabase from "../../persistence/mobile-database";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { createPolledResource, type PolledState } from "../../state/polled-resource";
 import { mobilePreferencesAtom } from "../../state/preferences";
+import { serverEnvironment } from "../../state/server";
 import { environmentThreadShells, threadEnvironment } from "../../state/threads";
 import { useWorkspaceEnvironments } from "../../state/workspace";
 import { resolveCloudPublicConfig } from "../cloud/publicConfig";
@@ -71,6 +75,7 @@ const cachedInboxAtom = Atom.family((environmentId: EnvironmentId) =>
     .pipe(Atom.keepAlive, Atom.withLabel(`mobile:decision-inbox-cache:${environmentId}`)),
 );
 const NO_CACHED_INBOX = Atom.make(AsyncResult.success<DecisionInboxListResponse | null>(null));
+const NO_LIVE_INBOX = Atom.make(AsyncResult.initial<DecisionInboxListResponse, never>());
 
 const persistInboxAtom = connectionAtomRuntime
   .fn(
@@ -97,7 +102,34 @@ const persistInboxAtom = connectionAtomRuntime
   )
   .pipe(Atom.withLabel("mobile:decision-inbox-cache:persist"));
 
-export const decisionInbox = createPolledResource({
+const liveInboxAtom = Atom.family((environmentId: EnvironmentId) => {
+  const liveAtom = serverEnvironment.decisionInboxLive({ environmentId, input: undefined });
+  const sessionGenAtom = environmentSessionGenerationAtom(connectionAtomRuntime, environmentId);
+  let lastPersisted: DecisionInboxListResponse | null = null;
+  let lastSessionGen: number | null = null;
+  return Atom.make((get) => {
+    const sessionGen = get(sessionGenAtom);
+    const result = get(liveAtom);
+    if (lastSessionGen !== null && lastSessionGen !== sessionGen && AsyncResult.isFailure(result)) {
+      lastSessionGen = sessionGen;
+      get.registry.schedulerAsync.makeDispatcher().scheduleTask(() => {
+        if (AsyncResult.isFailure(get.once(liveAtom))) get.refresh(liveAtom);
+      }, 0);
+      return result;
+    }
+    lastSessionGen = sessionGen;
+    if (AsyncResult.isSuccess(result) && result.value !== lastPersisted) {
+      const response = result.value;
+      lastPersisted = response;
+      get.registry.schedulerAsync.makeDispatcher().scheduleTask(() => {
+        appAtomRegistry.set(persistInboxAtom, { environmentId, response });
+      }, 0);
+    }
+    return result;
+  }).pipe(Atom.withLabel(`mobile:decision-inbox-live:${environmentId}`));
+});
+
+const polledDecisionInbox = createPolledResource({
   label: "mobile:decision-inbox",
   intervalMs: 30_000,
   environmentId: EnvironmentId.make,
@@ -112,6 +144,28 @@ export const decisionInbox = createPolledResource({
     appAtomRegistry.set(persistInboxAtom, { environmentId: EnvironmentId.make(key), response }),
 });
 
+function retryLiveInboxIfFailed(environmentId: EnvironmentId): void {
+  const liveAtom = serverEnvironment.decisionInboxLive({ environmentId, input: undefined });
+  const current = appAtomRegistry.get(liveAtom);
+  // Unsupported stays unsupported for the life of the session; sessionGen retries on reconnect.
+  if (resolveDecisionInboxLiveState(current).status === "error") {
+    appAtomRegistry.refresh(liveAtom);
+  }
+}
+
+function isLiveInboxStreamActive(environmentId: EnvironmentId): boolean {
+  const liveAtom = serverEnvironment.decisionInboxLive({ environmentId, input: undefined });
+  return AsyncResult.isSuccess(appAtomRegistry.get(liveAtom));
+}
+
+export const decisionInbox = {
+  ...polledDecisionInbox,
+  refresh: (key: string): Promise<void> => {
+    retryLiveInboxIfFailed(EnvironmentId.make(key));
+    return polledDecisionInbox.refresh(key);
+  },
+};
+
 export interface MobileDecisionInboxState extends PolledState<DecisionInboxListResponse> {
   /** True once a live server read has settled (either value or error), not just local SQLite cache. */
   readonly liveLoaded: boolean;
@@ -121,14 +175,27 @@ export function useDecisionInbox(
   environmentId: EnvironmentId | null,
   visible: boolean,
 ): MobileDecisionInboxState {
-  const live = decisionInbox.usePolled(environmentId, visible);
+  const liveResult = useAtomValue(
+    environmentId === null ? NO_LIVE_INBOX : liveInboxAtom(environmentId),
+  );
+  const liveState = resolveDecisionInboxLiveState(liveResult);
+  const polled = decisionInbox.usePolled(
+    environmentId,
+    visible && liveState.status === "unsupported",
+  );
   const cached = useAtomValue(
     environmentId === null ? NO_CACHED_INBOX : cachedInboxAtom(environmentId),
   );
-  const liveLoaded = live.value !== null || live.error !== null;
-  return live.value !== null
-    ? { ...live, liveLoaded }
-    : { ...live, value: AsyncResult.getOrElse(cached, () => null), liveLoaded };
+  const merged = mergeDecisionInboxState({
+    live: liveState,
+    polled,
+    cached: AsyncResult.getOrElse(cached, () => null),
+  });
+  return {
+    value: merged.value,
+    error: merged.error,
+    liveLoaded: merged.liveLoaded,
+  };
 }
 
 export interface PendingDecisionInboxDeepLink {
@@ -477,7 +544,7 @@ export async function submitDecisionAction(input: {
     );
     showDecisionInboxToast(resolve(msg("Moved to Waiting")), "default");
     advanceIfStillOpen(itemKey, nextItemKey);
-    void decisionInbox.refresh(environmentId);
+    if (!isLiveInboxStreamActive(environmentId)) void decisionInbox.refresh(environmentId);
     return;
   }
 
@@ -557,7 +624,7 @@ export async function submitDecisionAction(input: {
   cleanupDecisionSideChatAfterAnswer(environmentId, item);
   clearDecisionSubmission(itemKey);
   advanceIfStillOpen(itemKey, nextItemKey);
-  void decisionInbox.refresh(environmentId);
+  if (!isLiveInboxStreamActive(environmentId)) void decisionInbox.refresh(environmentId);
 }
 
 /**

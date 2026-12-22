@@ -505,6 +505,7 @@ import {
   HomeWidgetListInput,
   HomeWidgetListResult,
 } from "./homeWidget.ts";
+import { DecisionInboxListResponse, DecisionInboxUnavailableError } from "./decisionInbox.ts";
 import {
   SecretRequestAnswerInput,
   SecretRequestError,
@@ -721,6 +722,7 @@ export const WS_METHODS = {
   workflowsDeleteDefinition: "workflows.deleteDefinition",
 
   scheduledTasksSubscribe: "scheduledTasks.subscribe",
+  decisionInboxSubscribe: "decisionInbox.subscribe",
   homeWidgetsSubscribe: "homeWidgets.subscribe",
   homeWidgetsDelete: "homeWidgets.delete",
   homeWidgetsApplyEdits: "homeWidgets.applyEdits",
@@ -2723,6 +2725,13 @@ const WsScheduledTasksRotateWebhookTokenRpc = Rpc.make(
   },
 );
 
+const WsDecisionInboxSubscribeRpc = Rpc.make(WS_METHODS.decisionInboxSubscribe, {
+  payload: Schema.Void,
+  success: DecisionInboxListResponse,
+  error: Schema.Union([DecisionInboxUnavailableError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
 const WsHomeWidgetsSubscribeRpc = Rpc.make(WS_METHODS.homeWidgetsSubscribe, {
   payload: HomeWidgetListInput,
   success: HomeWidgetListResult,
@@ -2904,6 +2913,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsWorkflowsSaveDefinitionRpc,
   WsWorkflowsDeleteDefinitionRpc,
   WsScheduledTasksSubscribeRpc,
+  WsDecisionInboxSubscribeRpc,
   WsHomeWidgetsSubscribeRpc,
   WsHomeWidgetsDeleteRpc,
   WsHomeWidgetsApplyEditsRpc,

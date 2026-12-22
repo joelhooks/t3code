@@ -1,9 +1,12 @@
 import { describe, expect, it } from "@effect/vitest";
 import {
+  DecisionInboxUnavailableError,
+  EnvironmentAuthorizationError,
   EnvironmentId,
   type DecisionInboxItem,
   type DecisionInboxListResponse,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -11,7 +14,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import { HttpClient, HttpClientResponse } from "effect/http";
-import { Atom, AtomRegistry } from "effect/reactivity";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { vi } from "vite-plus/test";
 
 import {
@@ -31,9 +34,13 @@ import {
   formatAskHomeDecisionPrompt,
   formatDecisionAnswerText,
   groupDecisionInboxItems,
+  isUnsupportedDecisionInboxStreamCause,
+  mergeDecisionInboxState,
   parseCachedDecisionInbox,
+  resolveDecisionInboxLiveState,
   serializeCachedDecisionInbox,
 } from "./decisionInbox.ts";
+import { classifyDecisionInboxFailure } from "./decisionInboxAnswer.ts";
 import { hashDecisionChoices, hashDecisionContent } from "@t3tools/shared/decisionInbox";
 
 const NOW_MS = Date.parse("2026-06-01T12:00:00.000Z");
@@ -339,4 +346,119 @@ describe("Decision inbox", () => {
       });
     }),
   );
+
+  it("prefers the live WS stream and falls back to HTTP polling when older servers reject decisionInbox.subscribe", () => {
+    const cachedResponse: DecisionInboxListResponse = {
+      items: [makeItem({ itemId: "cached" })],
+      counts: { now: 1, today: 0, later: 0, total: 1 },
+      observedAt: "2026-06-01T11:00:00.000Z",
+      source: "file",
+    };
+    const polledResponse: DecisionInboxListResponse = {
+      items: [makeItem({ itemId: "polled" })],
+      counts: { now: 1, today: 0, later: 0, total: 1 },
+      observedAt: "2026-06-01T11:30:00.000Z",
+      source: "file",
+    };
+    const liveResponse: DecisionInboxListResponse = {
+      items: [makeItem({ itemId: "live" })],
+      counts: { now: 1, today: 0, later: 0, total: 1 },
+      observedAt: "2026-06-01T12:00:00.000Z",
+      source: "file",
+    };
+
+    // Pending stream shows cached items without starting an HTTP poll race.
+    const pendingLive = resolveDecisionInboxLiveState(AsyncResult.initial());
+    expect(pendingLive).toEqual({ status: "pending" });
+    expect(
+      mergeDecisionInboxState({
+        live: pendingLive,
+        polled: { value: null, error: null },
+        cached: cachedResponse,
+      }),
+    ).toEqual({
+      value: cachedResponse,
+      error: null,
+      liveLoaded: false,
+      shouldPoll: false,
+    });
+
+    // Live WS stream takes precedence over polled/cached values and disables polling.
+    const liveState = resolveDecisionInboxLiveState(AsyncResult.success(liveResponse));
+    expect(liveState).toEqual({ status: "live", response: liveResponse });
+    expect(
+      mergeDecisionInboxState({
+        live: liveState,
+        polled: { value: polledResponse, error: new Error("stale poll error") },
+        cached: cachedResponse,
+      }),
+    ).toEqual({
+      value: liveResponse,
+      error: null,
+      liveLoaded: true,
+      shouldPoll: false,
+    });
+
+    // Older servers reject unknown RPC methods with an "Unknown request tag" defect.
+    const unsupportedCause = Cause.die("Unknown request tag: decisionInbox.subscribe");
+    expect(isUnsupportedDecisionInboxStreamCause(unsupportedCause)).toBe(true);
+    expect(
+      isUnsupportedDecisionInboxStreamCause(
+        Cause.die(new Error("Unknown request tag: decisionInbox.subscribe")),
+      ),
+    ).toBe(true);
+    const unsupportedState = resolveDecisionInboxLiveState(AsyncResult.failure(unsupportedCause));
+    expect(unsupportedState).toEqual({ status: "unsupported" });
+    expect(
+      mergeDecisionInboxState({
+        live: unsupportedState,
+        polled: { value: polledResponse, error: null },
+        cached: cachedResponse,
+      }),
+    ).toEqual({
+      value: polledResponse,
+      error: null,
+      liveLoaded: true,
+      shouldPoll: true,
+    });
+
+    // Typed server errors surface as errors without enabling polling, preserving last good data.
+    const unavailableError = new DecisionInboxUnavailableError({
+      operation: "list",
+      reason: "read_failed",
+    });
+    const unavailableCause = Cause.fail(unavailableError);
+    expect(isUnsupportedDecisionInboxStreamCause(unavailableCause)).toBe(false);
+    expect(classifyDecisionInboxFailure(unavailableError)).toBe("unavailable");
+    expect(
+      classifyDecisionInboxFailure(
+        new EnvironmentAuthorizationError({
+          message: "Missing scope",
+          requiredScope: "orchestration:read",
+        }),
+      ),
+    ).toBe("denied");
+    const errorState = resolveDecisionInboxLiveState(
+      AsyncResult.failure(unavailableCause, {
+        previousSuccess: Option.some(AsyncResult.success(liveResponse)),
+      }),
+    );
+    expect(errorState).toEqual({
+      status: "error",
+      error: unavailableError,
+      previousResponse: liveResponse,
+    });
+    expect(
+      mergeDecisionInboxState({
+        live: errorState,
+        polled: { value: polledResponse, error: null },
+        cached: cachedResponse,
+      }),
+    ).toEqual({
+      value: liveResponse,
+      error: unavailableError,
+      liveLoaded: true,
+      shouldPoll: false,
+    });
+  });
 });

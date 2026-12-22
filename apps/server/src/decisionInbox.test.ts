@@ -20,9 +20,12 @@ import {
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
+import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as Etag from "effect/http/Etag";
 import * as HttpPlatform from "effect/http/HttpPlatform";
 import * as HttpRouter from "effect/http/HttpRouter";
@@ -1441,6 +1444,113 @@ describe("DecisionInbox", () => {
           contentDigest: refreshed.contentDigest!,
         });
         expect(accepted).toMatchObject({ ok: true, itemId: "a" });
+      }).pipe(Effect.provide(TestLayer)),
+  );
+
+  it.effect(
+    "subscribe emits the initial snapshot immediately and pushes updates on defer and answer",
+    () =>
+      Effect.gen(function* () {
+        const { service } = yield* setupFile({ items: [openItem] });
+        const queue = yield* service.subscribe().pipe(Stream.toQueue({ capacity: 16 }));
+
+        const initial = yield* Queue.take(queue);
+        expect(initial.counts).toEqual({ now: 1, today: 0, later: 0, total: 1 });
+        expect(initial.items[0]?.status).toBe("open");
+
+        yield* service.defer({
+          itemId: "a",
+          project: "demo",
+          until: "2026-06-01T13:00:00.000Z",
+        });
+        const afterDefer = yield* Queue.take(queue);
+        expect(afterDefer.counts).toEqual({ now: 0, today: 0, later: 1, total: 1 });
+        expect(afterDefer.items[0]?.status).toBe("deferred");
+
+        yield* service.answer({
+          itemId: "a",
+          project: "demo",
+          values: { plan: "ship" },
+        });
+        const afterAnswer = yield* Queue.take(queue);
+        expect(afterAnswer.counts).toEqual({ now: 0, today: 0, later: 0, total: 0 });
+        expect(afterAnswer.items[0]?.status).toBe("answered");
+      }).pipe(Effect.provide(TestLayer)),
+  );
+
+  it.live(
+    "subscribe pushes atomic temp-file rename updates to shared subscribers and deduplicates identical rewrites",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dir = yield* fs.makeTempDirectoryScoped();
+        const file = path.join(dir, "items.json");
+        const writeAtomic = (contents: unknown, tempName: string) =>
+          Effect.gen(function* () {
+            const tmp = path.join(dir, tempName);
+            yield* fs.writeFileString(tmp, encodeJson(contents));
+            yield* fs.rename(tmp, file);
+          });
+
+        yield* writeAtomic({ items: [openItem] }, "items.tmp.0");
+        const service = yield* DecisionInbox.make({
+          readEnv: (name) => (name === "T3CODE_DECISION_INBOX_FILE" ? file : undefined),
+          watchDebounceMs: 25,
+        });
+
+        const firstSubscriber = yield* service.subscribe().pipe(Stream.toQueue({ capacity: 16 }));
+        const secondSubscriber = yield* service.subscribe().pipe(Stream.toQueue({ capacity: 16 }));
+
+        expect((yield* Queue.take(firstSubscriber)).counts.total).toBe(1);
+        expect((yield* Queue.take(secondSubscriber)).counts.total).toBe(1);
+
+        // Rewriting identical content via atomic rename must emit zero duplicate frames.
+        yield* writeAtomic({ items: [openItem] }, "items.tmp.same");
+        const duplicateFrame = yield* Queue.take(firstSubscriber).pipe(
+          Effect.timeoutOption("120 millis"),
+        );
+        expect(Option.isNone(duplicateFrame)).toBe(true);
+
+        // Replacing items.json atomically with a new item pushes immediately to all subscribers.
+        const secondItem = { ...openItem, itemId: "b", title: "Merge the docs?" };
+        yield* writeAtomic({ items: [openItem, secondItem] }, "items.tmp.2");
+
+        const [firstUpdate, secondUpdate] = yield* Effect.all([
+          Queue.take(firstSubscriber),
+          Queue.take(secondSubscriber),
+        ]).pipe(Effect.timeout("3 seconds"));
+        expect(firstUpdate.items.map((item) => item.itemId)).toEqual(["a", "b"]);
+        expect(firstUpdate.counts).toEqual({ now: 2, today: 0, later: 0, total: 2 });
+        expect(secondUpdate.items.map((item) => item.itemId)).toEqual(["a", "b"]);
+      }).pipe(Effect.provide(TestLayer)),
+  );
+
+  it.effect(
+    "subscribe emits an empty snapshot when unconfigured and handles missing watcher directories cleanly",
+    () =>
+      Effect.gen(function* () {
+        const unset = yield* DecisionInbox.make({ readEnv: () => undefined });
+        const snapshots = yield* unset.subscribe().pipe(Stream.take(1), Stream.runCollect);
+        expect([...snapshots]).toEqual([
+          {
+            items: [],
+            counts: { now: 0, today: 0, later: 0, total: 0 },
+            observedAt: null,
+            source: null,
+          },
+        ]);
+
+        // Missing parent directory does not crash startup; subscribe surfaces the typed read error.
+        const missing = yield* DecisionInbox.make({
+          readEnv: (name) =>
+            name === "T3CODE_DECISION_INBOX_FILE" ? "/nonexistent/inbox.json" : undefined,
+        });
+        const error = yield* Effect.flip(missing.subscribe().pipe(Stream.runHead));
+        expect(error).toMatchObject({
+          _tag: "DecisionInboxUnavailableError",
+          reason: "read_failed",
+        });
       }).pipe(Effect.provide(TestLayer)),
   );
 });

@@ -1,8 +1,12 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- parent directory watches need native filename filtering so atomic renames and null filenames are caught without stat churn
+import * as NodeFS from "node:fs";
+
 import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   CommandId,
   DecisionInboxSettlement,
+  DecisionInboxUnavailableError,
   EnvironmentHttpApi,
   MessageId,
   ThreadId,
@@ -26,14 +30,22 @@ import {
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as PubSub from "effect/PubSub";
+import * as Queue from "effect/Queue";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
+
+export { DecisionInboxUnavailableError } from "@t3tools/contracts";
 
 import {
   annotateEnvironmentRequest,
@@ -64,6 +76,7 @@ const HOME_THREAD_ID_ENV = "T3CODE_HOME_THREAD_ID";
 const COMMAND_TIMEOUT = "15 seconds";
 const ITEMS_MAX_BYTES = 4 * 1024 * 1024;
 const ANSWERS_MAX_BYTES = 32 * 1024 * 1024;
+const WATCH_DEBOUNCE_MS = 150;
 
 const EMPTY_DECISION_INBOX: DecisionInboxListResponse = {
   items: [],
@@ -88,41 +101,6 @@ const decodeCommandReceipt = Schema.decodeUnknownEffect(
     }),
   ),
 );
-
-const UNAVAILABLE_MESSAGES = {
-  read_failed: "The decision inbox file could not be read.",
-  write_failed: "The response could not be saved to the decision inbox.",
-  too_large: "The decision inbox file is too large to read.",
-  command_failed: "The decision inbox command failed.",
-  command_timed_out: "The decision inbox command took too long.",
-  command_refused: "The decision inbox command did not accept the request.",
-  invalid_output: "The decision inbox returned data T3 Code cannot read.",
-  answer_unconfirmed:
-    "A previous answer for this decision may already have been sent and could not be confirmed.",
-} as const;
-
-export class DecisionInboxUnavailableError extends Schema.TaggedError<DecisionInboxUnavailableError>()(
-  "DecisionInboxUnavailableError",
-  {
-    operation: Schema.Literals(["list", "answer", "defer"]),
-    reason: Schema.Literals([
-      "read_failed",
-      "write_failed",
-      "too_large",
-      "command_failed",
-      "command_timed_out",
-      "command_refused",
-      "invalid_output",
-      "answer_unconfirmed",
-    ]),
-    exitCode: Schema.optional(Schema.Number),
-    cause: Schema.optional(Schema.Defect()),
-  },
-) {
-  override get message(): string {
-    return UNAVAILABLE_MESSAGES[this.reason];
-  }
-}
 
 export class DecisionInboxNotConfiguredError extends Schema.TaggedError<DecisionInboxNotConfiguredError>()(
   "DecisionInboxNotConfiguredError",
@@ -210,6 +188,10 @@ export class DecisionInbox extends Context.Service<
   DecisionInbox,
   {
     readonly list: () => Effect.Effect<DecisionInboxListResponse, DecisionInboxUnavailableError>;
+    readonly subscribe: () => Stream.Stream<
+      DecisionInboxListResponse,
+      DecisionInboxUnavailableError
+    >;
     readonly answer: (
       request: DecisionInboxAnswerRequest,
     ) => Effect.Effect<
@@ -395,11 +377,27 @@ type GuardedReceiptRecorder = Pick<
   "getThreadShell" | "recordThreadMessage"
 >;
 
+function snapshotChangeDigest(response: DecisionInboxListResponse): string {
+  return JSON.stringify({
+    items: response.items,
+    counts: response.counts,
+    source: response.source,
+    seed: response.seed ?? null,
+  });
+}
+
+interface PublishedDecisionInboxSnapshot {
+  readonly response: DecisionInboxListResponse;
+  readonly digest: string;
+}
+
 export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
   readonly readEnv?: (name: string) => string | undefined;
   readonly threadManagement?: GuardedReceiptRecorder;
+  readonly watchDebounceMs?: number;
 }) {
   const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
   const processRunner = yield* ProcessRunner.ProcessRunner;
   const random = yield* SecureRandom.SecureRandom;
   const serviceThreadManagement = yield* Effect.serviceOption(
@@ -409,7 +407,12 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
     options?.threadManagement ?? Option.getOrUndefined(serviceThreadManagement);
   // Two answers to one item must not both pass the "still waiting" check.
   const mutationLock = yield* Semaphore.make(1);
+  const publishLock = yield* Semaphore.make(1);
+  const updates = yield* PubSub.sliding<PublishedDecisionInboxSnapshot>(16);
+  const lastPublished = yield* Ref.make<PublishedDecisionInboxSnapshot | null>(null);
+  let activeSubscribers = 0;
   const readEnv = options?.readEnv ?? ((name: string) => process.env[name]);
+  const watchDebounceMs = options?.watchDebounceMs ?? WATCH_DEBOUNCE_MS;
 
   const runCommand = Effect.fn("DecisionInbox.runCommand")(function* (
     command: string,
@@ -750,15 +753,26 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
     }),
   });
 
+  const configuredFilePaths = (): {
+    readonly itemsPath: string;
+    readonly answersPath: string;
+  } | null => {
+    const command = readEnv(COMMAND_ENV)?.trim();
+    if (command) return null;
+    const itemsPath = readEnv(FILE_ENV)?.trim();
+    if (!itemsPath) return null;
+    const answersPath =
+      readEnv(ANSWERS_FILE_ENV)?.trim() || `${itemsPath.replace(/\.json$/iu, "")}.answers.jsonl`;
+    return { itemsPath, answersPath };
+  };
+
   const configuredBackend = (): Backend | null => {
     const command = readEnv(COMMAND_ENV)?.trim();
     if (command) return commandBackend(command);
-    const path = readEnv(FILE_ENV)?.trim();
-    if (!path) return null;
-    const answersPath =
-      readEnv(ANSWERS_FILE_ENV)?.trim() || `${path.replace(/\.json$/iu, "")}.answers.jsonl`;
+    const filePaths = configuredFilePaths();
+    if (filePaths === null) return null;
     const answerCommand = readEnv(ANSWER_COMMAND_ENV)?.trim() || undefined;
-    return fileBackend(path, answersPath, answerCommand);
+    return fileBackend(filePaths.itemsPath, filePaths.answersPath, answerCommand);
   };
 
   const loadWaitingItem = Effect.fn("DecisionInbox.loadWaitingItem")(function* (
@@ -792,6 +806,118 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
       ...(snapshot.seed === undefined ? {} : { seed: snapshot.seed }),
     };
   });
+
+  const publishResponse = Effect.fn("DecisionInbox.publishResponse")(function* (
+    response: DecisionInboxListResponse,
+  ) {
+    const digest = snapshotChangeDigest(response);
+    const previous = yield* Ref.get(lastPublished);
+    if (previous !== null && previous.digest === digest) return false;
+    const next: PublishedDecisionInboxSnapshot = { response, digest };
+    yield* Ref.set(lastPublished, next);
+    yield* PubSub.publish(updates, next);
+    return true;
+  });
+
+  const refreshAndPublish = Effect.fn("DecisionInbox.refreshAndPublish")(function* () {
+    if (activeSubscribers === 0) {
+      yield* Ref.set(lastPublished, null);
+      return false;
+    }
+    const response = yield* list();
+    return yield* publishResponse(response);
+  }, publishLock.withPermits(1));
+
+  const watchTarget = configuredFilePaths();
+  if (watchTarget !== null) {
+    const watchQueue = yield* Queue.sliding<void>(1);
+    const watchedByDir = new Map<string, Set<string>>();
+    for (const target of [watchTarget.itemsPath, watchTarget.answersPath]) {
+      const resolved = path.resolve(target);
+      const directory = path.dirname(resolved);
+      const basename = path.basename(resolved);
+      let basenames = watchedByDir.get(directory);
+      if (basenames === undefined) {
+        basenames = new Set<string>();
+        watchedByDir.set(directory, basenames);
+      }
+      basenames.add(basename);
+    }
+
+    let watchedDirectories = 0;
+    for (const [directory, basenames] of watchedByDir) {
+      const watcher = yield* Effect.acquireRelease(
+        Effect.suspend(() => {
+          try {
+            const handle = NodeFS.watch(directory, (_event, filename) => {
+              if (filename !== null && !basenames.has(String(filename))) return;
+              Queue.offerUnsafe(watchQueue, undefined);
+            });
+            handle.on("error", () => {});
+            return Effect.succeed<NodeFS.FSWatcher | null>(handle);
+          } catch (cause) {
+            return Effect.logWarning("decision inbox watcher unavailable for directory", {
+              directory,
+              cause,
+            }).pipe(Effect.as<NodeFS.FSWatcher | null>(null));
+          }
+        }),
+        (handle) => (handle === null ? Effect.void : Effect.sync(() => handle.close())),
+      );
+      if (watcher !== null) watchedDirectories += 1;
+    }
+
+    if (watchedDirectories > 0) {
+      yield* Effect.addFinalizer(() => Queue.shutdown(watchQueue));
+      yield* Stream.fromQueue(watchQueue).pipe(
+        Stream.debounce(Duration.millis(watchDebounceMs)),
+        Stream.runForEach(() =>
+          refreshAndPublish().pipe(
+            Effect.catch((error) =>
+              Effect.logDebug("decision inbox watcher refresh skipped", {
+                reason: error.reason,
+              }),
+            ),
+          ),
+        ),
+        Effect.forkScoped,
+      );
+    }
+  }
+
+  const subscribe = (): Stream.Stream<DecisionInboxListResponse, DecisionInboxUnavailableError> =>
+    Stream.unwrap(
+      Effect.gen(function* () {
+        yield* Effect.acquireRelease(
+          Effect.sync(() => {
+            activeSubscribers += 1;
+          }),
+          () =>
+            Effect.sync(() => {
+              activeSubscribers = Math.max(0, activeSubscribers - 1);
+            }),
+        );
+        // Subscribe before reading so an update between the two cannot be missed.
+        const subscription = yield* PubSub.subscribe(updates);
+        const initial = yield* list();
+        const initialDigest = snapshotChangeDigest(initial);
+        yield* publishLock.withPermits(1)(
+          Ref.update(lastPublished, (current) =>
+            current === null ? { response: initial, digest: initialDigest } : current,
+          ),
+        );
+        let lastEmittedDigest = initialDigest;
+        const live = Stream.fromSubscription(subscription).pipe(
+          Stream.filter((entry) => {
+            if (entry.digest === lastEmittedDigest) return false;
+            lastEmittedDigest = entry.digest;
+            return true;
+          }),
+          Stream.map((entry) => entry.response),
+        );
+        return Stream.concat(Stream.succeed(initial), live);
+      }),
+    );
 
   const recordGuardedReceipt = Effect.fn("DecisionInbox.recordGuardedReceipt")(function* (input: {
     readonly item: DecisionInboxItem;
@@ -953,6 +1079,7 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
           : Effect.undefined,
       payload: { ...request, text },
     });
+    yield* refreshAndPublish().pipe(Effect.ignore);
     return {
       ok: true,
       itemId,
@@ -977,10 +1104,11 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
       project,
       ...(until === undefined ? {} : { until }),
     });
+    yield* refreshAndPublish().pipe(Effect.ignore);
     return { ok: true, itemId, status: "deferred" as const, recordedAt };
   }, mutationLock.withPermits(1));
 
-  return DecisionInbox.of({ list, answer, defer });
+  return DecisionInbox.of({ list, subscribe, answer, defer });
 });
 
 export const layer = Layer.effect(DecisionInbox, make());

@@ -183,3 +183,38 @@ export const DecisionInboxDeferResponse = Schema.Struct({
   recordedAt: Schema.String,
 });
 export type DecisionInboxDeferResponse = typeof DecisionInboxDeferResponse.Type;
+
+const DECISION_INBOX_UNAVAILABLE_MESSAGES = {
+  read_failed: "The decision inbox file could not be read.",
+  write_failed: "The response could not be saved to the decision inbox.",
+  too_large: "The decision inbox file is too large to read.",
+  command_failed: "The decision inbox command failed.",
+  command_timed_out: "The decision inbox command took too long.",
+  command_refused: "The decision inbox command did not accept the request.",
+  invalid_output: "The decision inbox returned data T3 Code cannot read.",
+  answer_unconfirmed:
+    "A previous answer for this decision may already have been sent and could not be confirmed.",
+} as const;
+
+export class DecisionInboxUnavailableError extends Schema.TaggedError<DecisionInboxUnavailableError>()(
+  "DecisionInboxUnavailableError",
+  {
+    operation: Schema.Literals(["list", "answer", "defer"]),
+    reason: Schema.Literals([
+      "read_failed",
+      "write_failed",
+      "too_large",
+      "command_failed",
+      "command_timed_out",
+      "command_refused",
+      "invalid_output",
+      "answer_unconfirmed",
+    ]),
+    exitCode: Schema.optional(Schema.Number),
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {
+  override get message(): string {
+    return DECISION_INBOX_UNAVAILABLE_MESSAGES[this.reason];
+  }
+}

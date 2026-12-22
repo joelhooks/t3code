@@ -19,14 +19,17 @@ import {
   type DecisionContentDigestInput,
 } from "@t3tools/shared/decisionInbox";
 import { truncate } from "@t3tools/shared/String";
+import * as Cause from "effect/Cause";
+import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as Hex from "effect/encoding/Hex";
 import type { HttpClient } from "effect/http";
-import type { Atom } from "effect/reactivity";
+import { AsyncResult, type Atom } from "effect/reactivity";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import { executeConnectedEnvironmentHttpRequest } from "../state/environmentHttpAuth.ts";
-import { createEnvironmentCommand } from "../state/runtime.ts";
+import { createEnvironmentCommand, squashAtomCommandFailure } from "../state/runtime.ts";
 
 export { formatDecisionAnswerText } from "@t3tools/shared/decisionInbox";
 
@@ -182,6 +185,91 @@ export function serializeCachedDecisionInbox(
     cachedAt: nowMs,
     response: stripGuardedDecisionItems(response),
   });
+}
+
+/** Older servers without `decisionInbox.subscribe` reject the RPC with an unknown-tag defect. */
+export function isUnsupportedDecisionInboxStreamCause(cause: Cause.Cause<unknown>): boolean {
+  return cause.reasons.some((reason) => {
+    if (!Cause.isDieReason(reason)) return false;
+    const defect = reason.defect;
+    const message = Predicate.hasProperty(defect, "message") ? defect.message : defect;
+    return typeof message === "string" && message.startsWith("Unknown request tag");
+  });
+}
+
+export type DecisionInboxLiveState =
+  | { readonly status: "pending" }
+  | { readonly status: "live"; readonly response: DecisionInboxListResponse }
+  | { readonly status: "unsupported" }
+  | {
+      readonly status: "error";
+      readonly error: unknown;
+      readonly previousResponse: DecisionInboxListResponse | null;
+    };
+
+export function resolveDecisionInboxLiveState(
+  result: AsyncResult.AsyncResult<DecisionInboxListResponse, unknown>,
+): DecisionInboxLiveState {
+  if (AsyncResult.isSuccess(result)) {
+    return { status: "live", response: result.value };
+  }
+  if (AsyncResult.isFailure(result)) {
+    if (isUnsupportedDecisionInboxStreamCause(result.cause)) {
+      return { status: "unsupported" };
+    }
+    return {
+      status: "error",
+      error: squashAtomCommandFailure(result),
+      previousResponse: Option.getOrNull(result.previousSuccess)?.value ?? null,
+    };
+  }
+  return { status: "pending" };
+}
+
+export function mergeDecisionInboxState(input: {
+  readonly live: DecisionInboxLiveState;
+  readonly polled: { readonly value: DecisionInboxListResponse | null; readonly error: unknown };
+  readonly cached: DecisionInboxListResponse | null;
+}): {
+  readonly value: DecisionInboxListResponse | null;
+  readonly error: unknown;
+  readonly liveLoaded: boolean;
+  readonly shouldPoll: boolean;
+} {
+  switch (input.live.status) {
+    case "live":
+      return {
+        value: input.live.response,
+        error: null,
+        liveLoaded: true,
+        shouldPoll: false,
+      };
+    case "unsupported": {
+      const liveLoaded = input.polled.value !== null || input.polled.error !== null;
+      return {
+        value: input.polled.value ?? input.cached,
+        error: input.polled.error,
+        liveLoaded,
+        shouldPoll: true,
+      };
+    }
+    case "error":
+      return {
+        value: input.live.previousResponse ?? input.polled.value ?? input.cached,
+        error: input.live.error,
+        liveLoaded: true,
+        shouldPoll: false,
+      };
+    case "pending": {
+      const liveLoaded = input.polled.value !== null || input.polled.error !== null;
+      return {
+        value: input.polled.value ?? input.cached,
+        error: input.polled.error,
+        liveLoaded,
+        shouldPoll: false,
+      };
+    }
+  }
 }
 
 const oncePerRequest = {
