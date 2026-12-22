@@ -1,16 +1,20 @@
 import type { NavigationState } from "@react-navigation/native";
-import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
+import { AuthOrchestrationOperateScope, type ScopedThreadRef } from "@t3tools/contracts";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { View, type ViewInstance } from "react-native";
 
 import { isAppActive, useAppForeground } from "../../../lib/appState";
 import { useStableCallback } from "../../../lib/useStableCallback";
+import { readEnvironmentScope } from "../../../state/session";
 import { workspaceRoutesOf } from "../../layout/workspace-overlay-routes";
 import { useGlobalVoiceInput } from "../../voice-input/VoiceInputProvider";
 import { DictationMarkupMosaic } from "./DictationMarkupMosaic";
 import { DictationMarkupOverlay } from "./DictationMarkupOverlay";
-import { captureScrawlScreen, type ScrawlCapture } from "./ScrawlCanvas";
+import { ImageMarkupModal } from "./ImageMarkupModal";
+import { captureScrawlScreen, releaseScrawlCapture, type ScrawlCapture } from "./ScrawlCanvas";
 import { ScrawlMaskContext } from "./ScrawlPrivacy";
 import { dictationMarkupStore, useDictationMarkupState } from "./dictationMarkupStore";
+import { ScrawlImageMarkupContext, type ImageMarkupRequest } from "./scrawlImageMarkupContext";
 import { useScrawlLocation } from "./useScrawlLocation";
 
 export function ScrawlWorkspace(props: {
@@ -23,6 +27,10 @@ export function ScrawlWorkspace(props: {
   const foreground = useAppForeground();
   const voice = useGlobalVoiceInput();
   const markup = useDictationMarkupState();
+  const [imageMarkup, setImageMarkup] = useState<{
+    readonly request: ImageMarkupRequest;
+    readonly joinedDictation: boolean;
+  } | null>(null);
   const view = useRef<ViewInstance>(null);
   const size = useRef({ width: 0, height: 0 });
   const currentRef = useRef(current);
@@ -77,7 +85,42 @@ export function ScrawlWorkspace(props: {
     return captureScrawlScreen(node, measured, stale);
   });
 
+  const joinedDictationActive =
+    foreground &&
+    voice.state.phase === "recording" &&
+    !voice.rawAudio &&
+    voice.ownerKey !== null &&
+    voice.ownerKey === markup.ownerKey;
+
+  const canMarkupThread = useStableCallback((thread: ScopedThreadRef) =>
+    readEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope),
+  );
+
+  const openImageMarkup = useStableCallback((request: ImageMarkupRequest) => {
+    const candidate = request.thread ?? currentRef.current?.thread ?? null;
+    const targetThread = candidate && canMarkupThread(candidate) ? candidate : null;
+    if (!joinedDictationActive && !targetThread) {
+      if (request.isTempCapture) releaseScrawlCapture(request.uri);
+      return;
+    }
+    setImageMarkup({
+      request: { ...request, thread: targetThread },
+      joinedDictation: joinedDictationActive,
+    });
+  });
+
+  const imageMarkupContext = useMemo(
+    () => ({
+      thread: current?.thread ?? null,
+      joinedDictationActive,
+      canMarkupThread,
+      openImageMarkup,
+    }),
+    [canMarkupThread, current?.thread, joinedDictationActive, openImageMarkup],
+  );
+
   const activeTool =
+    !imageMarkup &&
     canCapture &&
     voice.state.phase === "recording" &&
     !voice.rawAudio &&
@@ -87,30 +130,40 @@ export function ScrawlWorkspace(props: {
       : null;
 
   return (
-    <View className="flex-1">
-      <View
-        className="flex-1"
-        collapsable={false}
-        ref={view}
-        onLayout={({ nativeEvent: { layout } }) => {
-          if (layout.width !== size.current.width || layout.height !== size.current.height) {
-            size.current = { width: layout.width, height: layout.height };
-          }
-        }}
-      >
-        <ScrawlMaskContext value={false}>{props.children}</ScrawlMaskContext>
+    <ScrawlImageMarkupContext value={imageMarkupContext}>
+      <View className="flex-1">
+        <View
+          className="flex-1"
+          collapsable={false}
+          ref={view}
+          onLayout={({ nativeEvent: { layout } }) => {
+            if (layout.width !== size.current.width || layout.height !== size.current.height) {
+              size.current = { width: layout.width, height: layout.height };
+            }
+          }}
+        >
+          <ScrawlMaskContext value={false}>{props.children}</ScrawlMaskContext>
+        </View>
+        {activeTool !== null ? (
+          <DictationMarkupOverlay
+            tool={activeTool}
+            canvasBottom={markup.canvasBottom}
+            capture={capture}
+            onClose={() => dictationMarkupStore.closeOverlay()}
+          />
+        ) : null}
+        {markup.mosaicJob ? (
+          <DictationMarkupMosaic key={markup.mosaicJob.id} job={markup.mosaicJob} />
+        ) : null}
+        {imageMarkup ? (
+          <ImageMarkupModal
+            key={imageMarkup.request.uri}
+            request={imageMarkup.request}
+            joinedDictation={imageMarkup.joinedDictation}
+            onClose={() => setImageMarkup(null)}
+          />
+        ) : null}
       </View>
-      {activeTool !== null ? (
-        <DictationMarkupOverlay
-          tool={activeTool}
-          canvasBottom={markup.canvasBottom}
-          capture={capture}
-          onClose={() => dictationMarkupStore.closeOverlay()}
-        />
-      ) : null}
-      {markup.mosaicJob ? (
-        <DictationMarkupMosaic key={markup.mosaicJob.id} job={markup.mosaicJob} />
-      ) : null}
-    </View>
+    </ScrawlImageMarkupContext>
   );
 }

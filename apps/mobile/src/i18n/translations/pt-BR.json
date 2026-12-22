@@ -10843,6 +10843,7 @@
   "1dee05196915a0c0": "Mini PC",
   "e72aa4c8d6e56a06": "Estação de trabalho",
   "f24e1d71b62d1ed7": "Ações de mídia",
+  "40fceb5297e2a2a1": "Mark up image",
   "646ebaacca16926c": "Tentar o vídeo novamente",
   "9fb98cdaf4b1fde3": "Carregando o vídeo",
   "ea076b9ec2c7dd1b": ["Vídeo indisponível. ", ["detail"]],
@@ -13853,13 +13854,30 @@
     " precisa de um motivo."
   ],
   "9de4e24c9273b496": "Esta conexão pode ler execuções, mas não respondê-las.",
+  "c46f0f8596b7da04": "Done marking up image",
+  "e09fbba3e35c8115": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " mark"],
+        "other": [["count"], " marks"]
+      }
+    ]
+  ],
+  "0935fa8ac5921e68": "Could not save your markup. Try again.",
+  "506eea73dfc06339": "Could not attach markup to this draft.",
   "0682d9613b5f8ecf": "Gravar narração",
+  "4d15a7e6a6fe5b3f": "Attach markup to draft",
+  "7fa2203cb9ae6b09": "Attach",
   "045a3171281087cd": "Desenhar à mão livre",
   "10f20fe7ed18a8e2": "Cancelar resposta",
   "2f4572de7b4dbbfe": "Para enviar suas marcações, reconecte-se a uma thread em que você possa escrever.",
   "3a5de449256f436c": "A entrada de voz não está disponível.",
   "205c173f76453a95": "A página mudou. Suas marcações foram descartadas.",
   "8da2cb2319c96a81": "Descartar",
+  "6e92914b2a3c083e": "Couldn’t capture the image. Try again.",
+  "f0f64d966e153529": "Cancel markup",
   "03c7574d1ce20ac3": "Não foi possível capturar a página. Toque na caneta para tentar novamente.",
   "6c0d5a56d69331f3": "A entrega não foi confirmada. Confira esta thread antes de tentar novamente.",
   "60c9678baf374bbe": "Retome a fila pausada nesta thread antes de enviar.",

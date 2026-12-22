@@ -1,3 +1,4 @@
+import { useGT } from "gt-react-native";
 import { Pressable, View } from "react-native";
 
 import type { useMediaActions } from "../state/mediaActions";
@@ -12,13 +13,25 @@ export function MediaPreviewHeader(props: {
   readonly media: ReturnType<typeof useMediaActions>;
   readonly closeAccessibilityLabel: string;
   readonly onClose: () => void;
+  readonly onMarkup?: (() => void) | undefined;
 }) {
+  const gt = useGT();
   return (
     <>
       <View className="min-h-14 flex-row items-center gap-3 pl-4 pr-2">
         <AppText className="flex-1 font-t3-medium text-base text-white" numberOfLines={2}>
           {props.title}
         </AppText>
+        {props.onMarkup ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={gt`Mark up image`}
+            onPress={props.onMarkup}
+            className="size-12 items-center justify-center active:opacity-70"
+          >
+            <SymbolView name="pencil.tip" size={20} tintColor="#ffffff" type="monochrome" />
+          </Pressable>
+        ) : null}
         <MediaActionsMenu media={props.media} inModal />
         <Pressable
           accessibilityRole="button"

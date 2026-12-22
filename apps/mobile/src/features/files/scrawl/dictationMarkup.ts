@@ -394,19 +394,23 @@ function describeNarrationSegment(
 
 export function formatDictationMarkupText(input: {
   readonly htmlName?: string;
+  readonly imageName?: string;
   readonly tiles: ReadonlyArray<DictationMarkupTile>;
   readonly transcript: string;
   readonly segments: ReadonlyArray<VoiceTranscriptSegment>;
   readonly durationMs: number;
 }): string {
-  const { htmlName, tiles, durationMs } = input;
+  const { htmlName, imageName, tiles, durationMs } = input;
   const transcript = input.transcript.trim();
+  const namedImage = imageName !== undefined ? basename(imageName.split(/[?#]/, 1)[0] ?? "") : "";
   const title =
-    htmlName === undefined
-      ? "Screen Markup"
-      : `HTML Markup · ${JSON.stringify(basename(htmlName.split(/[?#]/, 1)[0] ?? ""))}`;
+    htmlName !== undefined
+      ? `HTML Markup · ${JSON.stringify(basename(htmlName.split(/[?#]/, 1)[0] ?? ""))}`
+      : namedImage.length > 0
+        ? `Image Markup · ${JSON.stringify(namedImage)}`
+        : "Screen Markup";
   if (tiles.length === 0) {
-    if (!transcript || htmlName === undefined) return transcript;
+    if (!transcript || (htmlName === undefined && namedImage.length === 0)) return transcript;
     return `${title}\n\n${transcript}`.slice(0, PROVIDER_SEND_TURN_MAX_INPUT_CHARS);
   }
 

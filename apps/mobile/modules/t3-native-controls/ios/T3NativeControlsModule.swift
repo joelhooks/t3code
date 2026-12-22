@@ -19,12 +19,13 @@ public final class T3NativeControlsModule: Module {
   public func definition() -> ModuleDefinition {
     Events("videoPlaybackChange")
     Constants {
+      var constants: [String: Any] = ["supportsImageViewerMarkup": true]
       if #available(iOS 26.0, *) {
-        return [
-          "supportsWorkspaceColumns": NSClassFromString("RNSSplitHostComponentView") != nil,
-        ]
+        constants["supportsWorkspaceColumns"] = NSClassFromString("RNSSplitHostComponentView") != nil
+      } else {
+        constants["supportsWorkspaceColumns"] = false
       }
-      return ["supportsWorkspaceColumns": false]
+      return constants
     }
     View(T3SegmentedControlView.self) {
       ViewName("SegmentedControl")
@@ -85,7 +86,7 @@ public final class T3NativeControlsModule: Module {
     }.runOnQueue(.main)
 
     // A nil URL is still resolving in JS and arrives later through updateFile.
-    AsyncFunction("presentFiles") { (urls: [URL?], titles: [String], selectedIndex: Int, sourceIdentifiers: [String], identifier: String, promise: Promise) in
+    AsyncFunction("presentFiles") { (urls: [URL?], titles: [String], selectedIndex: Int, sourceIdentifiers: [String], identifier: String, canMarkup: Bool?, promise: Promise) in
       guard !urls.isEmpty, urls.count == titles.count, urls.count == sourceIdentifiers.count,
         urls.indices.contains(selectedIndex)
       else {
@@ -98,10 +99,15 @@ public final class T3NativeControlsModule: Module {
       else { throw URLError(.cannotLoadFromNetwork) }
       let viewer = T3NativeImageViewer(
         identifier: identifier, sources: self.presentationSources, sourceIdentifiers: sourceIdentifiers,
+        canMarkup: canMarkup ?? false,
         onFinish: { [weak self] in self?.setFinishedFilePreview(identifier) },
-        completion: { [weak self] error in
+        completion: { [weak self] markup, error in
           if self?.imageViewer?.identifier == identifier { self?.imageViewer = nil }
-          if let error { promise.reject(error) } else { promise.resolve(nil) }
+          if let error {
+            promise.reject(error)
+          } else {
+            promise.resolve(markup?.dictionary)
+          }
         }
       )
       self.imageViewer = viewer

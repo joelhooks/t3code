@@ -6,7 +6,11 @@ import {
   type DraftComposerImageAttachment,
 } from "../../../lib/composerImages";
 import { uuidv4 } from "../../../lib/uuid";
-import { appendComposerDraftAttachments } from "../../../state/use-composer-drafts";
+import {
+  appendComposerDraftAttachments,
+  appendComposerDraftText,
+  getComposerDraftSnapshot,
+} from "../../../state/use-composer-drafts";
 import type { VoiceTranscriptFinalizer } from "../../voice-input/voiceInputSession";
 import { releaseScrawlCapture } from "./ScrawlCanvas";
 import {
@@ -23,6 +27,7 @@ export async function composeDictationMarkup(
     readonly store: DictationMarkupStore;
     readonly ownerKey: string;
     readonly htmlName?: string;
+    readonly imageName?: string;
   },
 ): Promise<{ text: string; attachment: DraftComposerImageAttachment | null }> {
   const { store, ownerKey, signal } = input;
@@ -66,6 +71,38 @@ export async function composeDictationMarkup(
     if (capturedUri) releaseScrawlCapture(capturedUri);
     store.clearSession(ownerKey);
   }
+}
+
+export async function attachMarkupToComposerDraft(input: {
+  readonly draftKey: string;
+  readonly text: string;
+  readonly attachment: DraftComposerImageAttachment | null;
+  readonly signal?: AbortSignal;
+}): Promise<boolean> {
+  const { draftKey, attachment, signal } = input;
+  const trimmed = input.text.trim();
+  if (!attachment && !trimmed) return false;
+  if (signal?.aborted) {
+    if (attachment?.fileUri) await removePersistedComposerAttachmentFile(attachment.fileUri);
+    throw new Error("Markup mosaic capture aborted");
+  }
+  if (attachment) {
+    let accepted = false;
+    try {
+      accepted = appendComposerDraftAttachments(draftKey, [attachment]) === 0;
+    } finally {
+      if (!accepted && attachment.fileUri) {
+        await removePersistedComposerAttachmentFile(attachment.fileUri);
+      }
+    }
+    if (!accepted) return false;
+  }
+  if (trimmed) {
+    const existing = getComposerDraftSnapshot(draftKey).text;
+    const separator = existing.trim().length > 0 ? "\n\n" : "";
+    appendComposerDraftText(draftKey, `${separator}${trimmed}`);
+  }
+  return true;
 }
 
 export async function finalizeDictationMarkup(

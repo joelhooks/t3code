@@ -10849,6 +10849,7 @@
   "1dee05196915a0c0": "Mini PC",
   "e72aa4c8d6e56a06": "Estación de trabajo",
   "f24e1d71b62d1ed7": "Acciones del contenido multimedia",
+  "40fceb5297e2a2a1": "Mark up image",
   "646ebaacca16926c": "Reintentar vídeo",
   "9fb98cdaf4b1fde3": "Cargando el vídeo",
   "ea076b9ec2c7dd1b": ["Vídeo no disponible. ", ["detail"]],
@@ -13861,13 +13862,30 @@
     " necesita un motivo."
   ],
   "9de4e24c9273b496": "Esta conexión puede leer ejecuciones, pero no responderlas.",
+  "c46f0f8596b7da04": "Done marking up image",
+  "e09fbba3e35c8115": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " mark"],
+        "other": [["count"], " marks"]
+      }
+    ]
+  ],
+  "0935fa8ac5921e68": "Could not save your markup. Try again.",
+  "506eea73dfc06339": "Could not attach markup to this draft.",
   "0682d9613b5f8ecf": "Grabar narración",
+  "4d15a7e6a6fe5b3f": "Attach markup to draft",
+  "7fa2203cb9ae6b09": "Attach",
   "045a3171281087cd": "Dibujar a mano alzada",
   "10f20fe7ed18a8e2": "Cancelar respuesta",
   "2f4572de7b4dbbfe": "Para enviar tus anotaciones, vuelve a conectarte a un hilo en el que puedas escribir.",
   "3a5de449256f436c": "La entrada de voz no está disponible.",
   "205c173f76453a95": "La página ha cambiado. Se han descartado tus anotaciones.",
   "8da2cb2319c96a81": "Descartar",
+  "6e92914b2a3c083e": "Couldn’t capture the image. Try again.",
+  "f0f64d966e153529": "Cancel markup",
   "03c7574d1ce20ac3": "No se pudo capturar la página. Toca el lápiz para volver a intentarlo.",
   "6c0d5a56d69331f3": "No se ha confirmado la entrega. Revisa este hilo antes de volver a intentarlo.",
   "60c9678baf374bbe": "Reanuda la cola en pausa de este hilo antes de enviar.",

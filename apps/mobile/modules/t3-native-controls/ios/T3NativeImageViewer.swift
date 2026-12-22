@@ -2,11 +2,31 @@ import ImageIO
 import Photos
 import UIKit
 
+struct T3ImageViewerMarkupCapture: Sendable {
+  let url: URL
+  let width: Double
+  let height: Double
+  let index: Int
+  let title: String
+
+  var dictionary: [String: Any] {
+    [
+      "action": "markup",
+      "uri": url.absoluteString,
+      "width": width,
+      "height": height,
+      "index": index,
+      "title": title,
+    ]
+  }
+}
+
 /// Full-screen image gallery modelled on Messages. It opens at once from the tapped thumbnail's
 /// own pixels and sharpens when the original arrives, so a slow or failed load never holds it back.
 final class T3NativeImageViewer: NSObject {
   let identifier: String
-  private let completion: (Error?) -> Void
+  private let canMarkup: Bool
+  private let completion: (T3ImageViewerMarkupCapture?, Error?) -> Void
   private let onFinish: () -> Void
   private weak var sources: T3PresentationSources?
   private let sourceIdentifiers: [String]
@@ -26,8 +46,10 @@ final class T3NativeImageViewer: NSObject {
   private var finished = false
 
   init(identifier: String, sources: T3PresentationSources, sourceIdentifiers: [String],
-       onFinish: @escaping () -> Void, completion: @escaping (Error?) -> Void) {
+       canMarkup: Bool = false,
+       onFinish: @escaping () -> Void, completion: @escaping (T3ImageViewerMarkupCapture?, Error?) -> Void) {
     self.identifier = identifier
+    self.canMarkup = canMarkup
     self.sources = sources
     self.sourceIdentifiers = sourceIdentifiers
     self.onFinish = onFinish
@@ -40,11 +62,12 @@ final class T3NativeImageViewer: NSObject {
     self.titles = titles
     files = Array(repeating: nil, count: urls.count)
     currentIndex = selectedIndex
-    let viewer = T3ImageViewerController(titles: titles, selectedIndex: selectedIndex)
+    let viewer = T3ImageViewerController(titles: titles, selectedIndex: selectedIndex, canMarkup: canMarkup)
     viewer.sourceView = { [weak self] index in self?.sourceView(index) }
     viewer.fileForPage = { [weak self] index in self?.file(at: index) }
     viewer.onRetry = { [weak self] index in self?.load(index, retry: true) }
     viewer.onDismissed = { [weak self] in self?.finish() }
+    viewer.onMarkup = { [weak self] capture in self?.finish(markup: capture) }
     viewer.onPageChange = { [weak self] index in self?.show(page: index) }
     controller = viewer
     viewer.loadViewIfNeeded()
@@ -164,8 +187,11 @@ final class T3NativeImageViewer: NSObject {
     decodeQueue = task
   }
 
-  private func finish() {
-    guard !finished else { return }
+  private func finish(markup: T3ImageViewerMarkupCapture? = nil) {
+    guard !finished else {
+      if let markup { try? FileManager.default.removeItem(at: markup.url) }
+      return
+    }
     finished = true
     for task in loads.values { task.cancel() }
     loads.removeAll()
@@ -175,7 +201,7 @@ final class T3NativeImageViewer: NSObject {
     for file in files.compactMap({ $0 }) { Self.remove(file) }
     files.removeAll()
     controller = nil
-    DispatchQueue.main.async { [completion] in completion(nil) }
+    DispatchQueue.main.async { [completion] in completion(markup, nil) }
     // After queueing the completion, so a new presentation JS starts on seeing this lands behind it.
     onFinish()
   }
@@ -437,6 +463,38 @@ private final class T3ImageViewerPage: UIView, UIScrollViewDelegate {
     scroll.zoom(to: CGRect(x: location.x - width / 2, y: location.y - height / 2, width: width, height: height),
                 animated: true)
   }
+
+  /// Renders the currently visible zoomed/panned image viewport to a temporary JPEG inside
+  /// `NSTemporaryDirectory()/ReactNative/` so JS markup cleanup can release it directly.
+  func captureVisibleViewport(displayScale: CGFloat) -> (url: URL, size: CGSize)? {
+    guard let source = imageView.image, bounds.width > 1, bounds.height > 1 else { return nil }
+    scroll.setContentOffset(scroll.contentOffset, animated: false)
+    let staticImage = source.images?.first ?? source
+    let viewportSize = bounds.size
+    let imageRect = imageView.convert(imageView.bounds, to: self)
+    let maxSide = max(viewportSize.width, viewportSize.height)
+    let safeScale = displayScale > 0 ? displayScale : 2
+    let cappedScale = maxSide > 0 ? min(safeScale, 2048 / maxSide) : safeScale
+    let format = UIGraphicsImageRendererFormat()
+    format.scale = max(1, cappedScale)
+    format.opaque = true
+    let rendered = UIGraphicsImageRenderer(size: viewportSize, format: format).image { ctx in
+      UIColor.black.setFill()
+      ctx.fill(CGRect(origin: .zero, size: viewportSize))
+      staticImage.draw(in: imageRect)
+    }
+    guard let data = rendered.jpegData(compressionQuality: 0.9) else { return nil }
+    let directory = FileManager.default.temporaryDirectory
+      .appendingPathComponent("ReactNative", isDirectory: true)
+    let url = directory.appendingPathComponent("t3-markup-\(UUID().uuidString).jpg")
+    do {
+      try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+      try data.write(to: url, options: .atomic)
+      return (url, viewportSize)
+    } catch {
+      return nil
+    }
+  }
 }
 
 /// System bars, so UIKit places Close, the title, Save and Share: at the top and bottom of an iPhone,
@@ -477,8 +535,10 @@ final class T3ImageViewerController: UIViewController, UIScrollViewDelegate, UIG
   var onRetry: (Int) -> Void = { _ in }
   var onPageChange: (Int) -> Void = { _ in }
   var onDismissed: () -> Void = {}
+  var onMarkup: (T3ImageViewerMarkupCapture) -> Void = { _ in }
 
   private let titles: [String]
+  private let canMarkup: Bool
   private var currentIndex: Int
   private let backdrop = UIView()
   private let pager = UIScrollView()
@@ -501,10 +561,14 @@ final class T3ImageViewerController: UIViewController, UIScrollViewDelegate, UIG
     primaryAction: UIAction { [weak self] _ in self?.save() })
   private lazy var shareItem = UIBarButtonItem(
     systemItem: .action, primaryAction: UIAction { [weak self] _ in self?.share() })
+  private lazy var markupItem = UIBarButtonItem(
+    title: "Mark up", image: UIImage(systemName: "pencil.tip.crop.circle"),
+    primaryAction: UIAction { [weak self] _ in self?.markup() })
   private static let pageGap: CGFloat = 20
 
-  init(titles: [String], selectedIndex: Int) {
+  init(titles: [String], selectedIndex: Int, canMarkup: Bool = false) {
     self.titles = titles
+    self.canMarkup = canMarkup
     currentIndex = selectedIndex
     super.init(nibName: nil, bundle: nil)
   }
@@ -557,6 +621,9 @@ final class T3ImageViewerController: UIViewController, UIScrollViewDelegate, UIG
   private func configureChrome() {
     navigationItem.leftBarButtonItem = UIBarButtonItem(
       systemItem: .close, primaryAction: UIAction { [weak self] _ in self?.close() })
+    if canMarkup {
+      navigationItem.rightBarButtonItem = markupItem
+    }
     if #unavailable(iOS 26.0) {
       // Before iOS 26 a navigation item has no subtitle, so the count sits under the title by hand.
       titleLabel.font = .preferredFont(forTextStyle: .headline)
@@ -632,11 +699,12 @@ final class T3ImageViewerController: UIViewController, UIScrollViewDelegate, UIG
     updateActions()
   }
 
-  /// Save and Share act on the original, so they wait until the current page shows it.
+  /// Save, Share and Mark up act on the decoded original, so they wait until the current page shows it.
   private func updateActions() {
     let ready = pages[safe: currentIndex]?.isFull == true
     saveItem.isEnabled = ready
     shareItem.isEnabled = ready
+    if canMarkup { markupItem.isEnabled = ready }
   }
 
   // MARK: Transitions
@@ -914,6 +982,29 @@ final class T3ImageViewerController: UIViewController, UIScrollViewDelegate, UIG
     let sheet = UIActivityViewController(activityItems: [item], applicationActivities: nil)
     sheet.popoverPresentationController?.sourceItem = shareItem
     present(sheet, animated: true)
+  }
+
+  private func markup() {
+    guard canMarkup, !transitioning, !closing,
+      let page = pages[safe: currentIndex], page.isFull
+    else { return }
+    let scale = view.window?.screen.scale
+      ?? (traitCollection.displayScale > 0 ? traitCollection.displayScale : 2)
+    guard let captured = page.captureVisibleViewport(displayScale: scale) else { return }
+    closing = true
+    transitioning = true
+    let payload = T3ImageViewerMarkupCapture(
+      url: captured.url,
+      width: Double(captured.size.width),
+      height: Double(captured.size.height),
+      index: currentIndex,
+      title: titles[safe: currentIndex] ?? ""
+    )
+    if let presentingViewController {
+      presentingViewController.dismiss(animated: false) { [onMarkup] in onMarkup(payload) }
+    } else {
+      onMarkup(payload)
+    }
   }
 
   override var canBecomeFirstResponder: Bool { true }

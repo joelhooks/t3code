@@ -2,11 +2,15 @@ import { T, useGT } from "gt-react-native";
 
 import { Button } from "./Button";
 import * as Dialog from "./Dialog";
-import { createContext, useContext, useEffect, useEffectEvent } from "react";
+import { createContext, use, useContext, useEffect, useEffectEvent } from "react";
 import { Modal, View } from "react-native";
 import ImageViewing from "react-native-image-viewing";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import {
+  ScrawlImageMarkupContext,
+  ScrawlMarkupThreadContext,
+} from "../../features/files/scrawl/scrawlImageMarkupContext";
 import { openAttachmentInViewer } from "../../lib/attachmentDownload";
 import { nativeSvgPreviewUri } from "../../lib/svgDataUrl";
 import { useRefreshAssetUrl } from "../../state/assets";
@@ -165,6 +169,9 @@ function DocumentPreview(props: {
 type ImagePreviewProps = Pick<FilePreviewViewerProps, "onAttachFile"> & {
   readonly source: FilePreviewImages;
   readonly onRequestClose: () => void;
+  readonly onMarkupImage?:
+    | ((image: { readonly uri: string; readonly name?: string }) => void)
+    | undefined;
 };
 
 const ImagePreviewContext = createContext<ImagePreviewProps | null>(null);
@@ -183,6 +190,7 @@ function ImagePreviewPageHeader(header: { readonly imageIndex: number }) {
     keepSavingAfterClose: true,
     onAttachFile: props.onAttachFile,
   });
+  const uri = source?.uri;
   return (
     <View className="bg-black/70" style={{ paddingTop: insets.top }}>
       <MediaPreviewHeader
@@ -190,6 +198,15 @@ function ImagePreviewPageHeader(header: { readonly imageIndex: number }) {
         media={mediaActions}
         closeAccessibilityLabel={gt`Close image`}
         onClose={props.onRequestClose}
+        onMarkup={
+          props.onMarkupImage && uri
+            ? () =>
+                props.onMarkupImage?.({
+                  uri: nativeSvgPreviewUri(uri),
+                  ...(source.name ? { name: source.name } : {}),
+                })
+            : undefined
+        }
       />
     </View>
   );
@@ -222,18 +239,39 @@ function ImagePreview(props: ImagePreviewProps) {
 }
 
 function AndroidFilePreview(props: FilePreviewViewerProps) {
+  const imageMarkup = use(ScrawlImageMarkupContext);
+  const threadOverride = use(ScrawlMarkupThreadContext);
   const { source } = props;
   if (source.kind === "pdf") return <PdfDocumentPreview {...props} source={source} />;
   if (source.kind !== "image") return <DocumentPreview {...props} source={source} />;
   const selected = source.images[source.selectedIndex]!;
   const images = source.images.filter((image) => !image.failed);
   const gallery = { ...source, images, selectedIndex: images.indexOf(selected) };
-  if (selected.actionsSource)
+  const markupThread = props.markupThread ?? threadOverride ?? imageMarkup?.thread ?? null;
+  const canMarkup =
+    imageMarkup !== null &&
+    (imageMarkup.joinedDictationActive ||
+      (markupThread !== null && (imageMarkup.canMarkupThread?.(markupThread) ?? true)));
+  const onMarkupImage = canMarkup
+    ? (image: { readonly uri: string; readonly name?: string }) => {
+        props.onRequestClose();
+        imageMarkup.openImageMarkup({
+          uri: image.uri,
+          width: 0,
+          height: 0,
+          name: image.name,
+          isTempCapture: false,
+          thread: markupThread,
+        });
+      }
+    : undefined;
+  if (selected.actionsSource || canMarkup)
     return (
       <ImagePreview
         source={gallery}
         onRequestClose={props.onRequestClose}
         onAttachFile={props.onAttachFile}
+        onMarkupImage={onMarkupImage}
       />
     );
   return (

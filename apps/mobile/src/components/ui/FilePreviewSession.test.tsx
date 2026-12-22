@@ -64,19 +64,33 @@ vi.mock("expo-file-system", () => ({
   FileMode: { ReadOnly: "r" },
 }));
 vi.mock("../MediaPreviewHeader", () => ({
-  MediaPreviewHeader: ({ media }: { media: ReturnType<typeof useMediaActions> }) =>
-    media.actions
-      .filter(({ id }) => id === "save" || id === "save-to-library")
-      .map(({ id, disabled, run, title }) => (
-        <button
-          key={id}
-          data-action={id === "save" ? "share" : id}
-          disabled={disabled}
-          onClick={run}
-        >
-          {title}
+  MediaPreviewHeader: ({
+    media,
+    onMarkup,
+  }: {
+    media: ReturnType<typeof useMediaActions>;
+    onMarkup?: () => void;
+  }) => (
+    <>
+      {onMarkup ? (
+        <button data-action="markup" onClick={onMarkup}>
+          Mark up image
         </button>
-      )),
+      ) : null}
+      {media.actions
+        .filter(({ id }) => id === "save" || id === "save-to-library")
+        .map(({ id, disabled, run, title }) => (
+          <button
+            key={id}
+            data-action={id === "save" ? "share" : id}
+            disabled={disabled}
+            onClick={run}
+          >
+            {title}
+          </button>
+        ))}
+    </>
+  ),
 }));
 vi.mock("@react-navigation/native", () => ({ useNavigation: () => ({ navigate: vi.fn() }) }));
 vi.mock("../../state/session", () => ({
@@ -124,6 +138,10 @@ vi.mock("react-native-image-viewing", () => ({
   },
 }));
 
+import {
+  ScrawlImageMarkupContext,
+  type ImageMarkupRequest,
+} from "../../features/files/scrawl/scrawlImageMarkupContext";
 import { FilePreviewModal as AndroidFilePreviewModal } from "./FilePreviewModal.android";
 import type { FilePreviewItem, FilePreviewViewerProps } from "./FilePreviewModal.types";
 import { FilePreviewSession } from "./FilePreviewSession";
@@ -291,4 +309,52 @@ it("loads a workspace PDF when retried after reconnecting through a new address"
   )!;
   await act(async () => retry.click());
   expect(preview.container.textContent).toBe("Project manual");
+});
+
+it("offers image markup on Android only when Scrawl markup context has a thread or active dictation", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  harness.refreshAssetUrl.mockResolvedValue("https://signed.test/shot.png");
+  const selected: FilePreviewItem = { ...image("https://github.com/shot.png"), name: "shot.png" };
+  const openImageMarkup = vi.fn<(request: ImageMarkupRequest) => void>();
+  const onRequestClose = vi.fn();
+  const thread = { environmentId, threadId: ThreadId.make("thread") };
+
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    // Non-thread preview without active dictation omits the markup button.
+    await act(async () =>
+      root.render(
+        <ScrawlImageMarkupContext
+          value={{ thread: null, joinedDictationActive: false, openImageMarkup }}
+        >
+          <AndroidFilePreviewModal source={selected} onRequestClose={onRequestClose} />
+        </ScrawlImageMarkupContext>,
+      ),
+    );
+    expect(container.querySelector('[data-action="markup"]')).toBeNull();
+
+    // Thread-scoped preview exposes markup and hands off the current image cleanly.
+    await act(async () =>
+      root.render(
+        <ScrawlImageMarkupContext value={{ thread, joinedDictationActive: false, openImageMarkup }}>
+          <AndroidFilePreviewModal source={selected} onRequestClose={onRequestClose} />
+        </ScrawlImageMarkupContext>,
+      ),
+    );
+    const button = container.querySelector<HTMLButtonElement>('[data-action="markup"]');
+    expect(button).not.toBeNull();
+    await act(async () => button!.click());
+    expect(onRequestClose).toHaveBeenCalledOnce();
+    expect(openImageMarkup).toHaveBeenCalledWith({
+      uri: "https://signed.test/shot.png",
+      width: 0,
+      height: 0,
+      name: "shot.png",
+      isTempCapture: false,
+      thread,
+    });
+  } finally {
+    await act(async () => root.unmount());
+  }
 });

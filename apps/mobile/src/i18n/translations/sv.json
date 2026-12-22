@@ -10764,6 +10764,7 @@
   "1dee05196915a0c0": "Mini-PC",
   "e72aa4c8d6e56a06": "Arbetsstation",
   "f24e1d71b62d1ed7": "Medieåtgärder",
+  "40fceb5297e2a2a1": "Mark up image",
   "646ebaacca16926c": "Försök med videon igen",
   "9fb98cdaf4b1fde3": "Läser in video",
   "ea076b9ec2c7dd1b": ["Videon är inte tillgänglig. ", ["detail"]],
@@ -13726,13 +13727,30 @@
     " kräver en anledning."
   ],
   "9de4e24c9273b496": "Den här anslutningen kan läsa körningar men inte svara på dem.",
+  "c46f0f8596b7da04": "Done marking up image",
+  "e09fbba3e35c8115": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " mark"],
+        "other": [["count"], " marks"]
+      }
+    ]
+  ],
+  "0935fa8ac5921e68": "Could not save your markup. Try again.",
+  "506eea73dfc06339": "Could not attach markup to this draft.",
   "0682d9613b5f8ecf": "Spela in en kommentar",
+  "4d15a7e6a6fe5b3f": "Attach markup to draft",
+  "7fa2203cb9ae6b09": "Attach",
   "045a3171281087cd": "Rita på fri hand",
   "10f20fe7ed18a8e2": "Avbryt svar",
   "2f4572de7b4dbbfe": "Anslut igen till en tråd där du kan skriva för att skicka dina markeringar.",
   "3a5de449256f436c": "Röstinmatning är inte tillgänglig.",
   "205c173f76453a95": "Sidan har ändrats. Dina markeringar har kastats.",
   "8da2cb2319c96a81": "Kasta",
+  "6e92914b2a3c083e": "Couldn’t capture the image. Try again.",
+  "f0f64d966e153529": "Cancel markup",
   "03c7574d1ce20ac3": "Det gick inte att ta en skärmbild av sidan. Tryck på pennan för att försöka igen.",
   "6c0d5a56d69331f3": "Leveransen har inte bekräftats. Kontrollera den här tråden innan du försöker igen.",
   "60c9678baf374bbe": "Återuppta den pausade kön i den här tråden innan du skickar.",
