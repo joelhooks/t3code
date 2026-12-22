@@ -496,6 +496,16 @@ export const restoreRejectedQueuedMessage = Effect.fn("ThreadOutbox.restoreRejec
           removeThreadOutboxMessage(queuedMessage, revision, () => !editing()),
         );
         if (!removed) return "deferred" as const;
+        if (
+          queuedMessage.context?.records.some((record) => record.kind === DECISION_CONTEXT_KIND) ===
+          true
+        ) {
+          markDecisionSideChatContextInjected(
+            queuedMessage.environmentId,
+            queuedMessage.threadId,
+            false,
+          );
+        }
         setThreadComposerError(threadKey, message, queuedMessage.messageId);
         return "restored" as const;
       }

@@ -12,15 +12,23 @@ import { formatDecisionSideChatTitle } from "./decisionInbox.ts";
 import { decisionItemKey } from "./decisionInboxAnswer.ts";
 import {
   buildDecisionSideChatMessagePayload,
+  buildDecisionSideChatOpeningPayload,
+  DECISION_SIDE_CHAT_OPENING_TEXT,
   decisionSideChatKeyForItem,
   findDecisionSideChatForThread,
+  hydratePersistedDecisionSideChatsInMap,
+  parsePersistedDecisionSideChats,
+  reconcileDecisionSideChatItemsInMap,
   reconcileDecisionSideChatLinks,
   removeDecisionSideChatByThreadFromMap,
   removeDecisionSideChatLinkFromMap,
+  resolveDecisionSideChatLink,
+  serializePersistedDecisionSideChats,
   setDecisionSideChatLinkInMap,
   shouldAttachDecisionSideChatContext,
   updateDecisionSideChatContextInjectedInMap,
   type DecisionSideChatLink,
+  type PersistedDecisionSideChatEntry,
 } from "./decisionSideChat.ts";
 import { resolveUserMessagePresentation, withoutDecisionReferences } from "../userMessage.ts";
 
@@ -186,5 +194,138 @@ describe("decisionSideChat", () => {
     expect(findDecisionSideChatForThread(links, ENV_ID, THREAD_B)).toEqual(linkB);
     links = removeDecisionSideChatLinkFromMap(links, ENV_ID, decisionItemKey(secondItem));
     expect(links).toEqual({});
+  });
+
+  it("builds a light auto-start opening payload with clean visible bubble and hidden context", () => {
+    const item = makeItem({
+      guard: {
+        class: "money",
+        specifics: "Wire $1,200 to Vendor LLC acct 998877",
+      },
+    });
+    const payload = buildDecisionSideChatOpeningPayload(item);
+
+    const decoded = decodeMessageContext(payload.context);
+    expect(decoded.records).toHaveLength(1);
+    expect(decoded.records[0]?.kind).toBe("decision");
+
+    // Visible user bubble stays short and never dumps raw card text or guarded specifics.
+    expect(withoutDecisionReferences(payload.text, decoded)).toBe(DECISION_SIDE_CHAT_OPENING_TEXT);
+    expect(
+      resolveUserMessagePresentation({
+        role: "user",
+        text: payload.text,
+        context: decoded,
+      }).text,
+    ).toBe("Walk me through this decision.");
+
+    // Provider projection gets the full card context plus the 3–4 line orientation instruction.
+    const projected = projectComposerContextForProvider({
+      text: payload.text,
+      records: decoded.records,
+    });
+    expect(projected).toContain("Walk me through this decision.");
+    expect(projected).toContain('<context kind="decision"');
+    expect(projected).toContain("Desk: Billing");
+    expect(projected).toContain("Wire $1,200 to Vendor LLC acct 998877");
+    expect(projected).toContain(
+      "Reply in 3–4 short lines: brief plain-English summary of what this is, what is actually waiting on me, and invite my question or decision.",
+    );
+  });
+
+  it("serializes and parses only minimal non-sensitive link entries and strips guarded specifics", () => {
+    const sensitiveItem = makeItem({
+      title: "Secret acquisition wire approval",
+      body: "Confidential merger body text",
+      guard: {
+        class: "money",
+        specifics: "Transfer $500,000 to Routing 021000021",
+      },
+    });
+    const fullLink: DecisionSideChatLink = {
+      environmentId: ENV_ID,
+      decisionKey: decisionItemKey(sensitiveItem),
+      threadId: THREAD_A,
+      item: sensitiveItem,
+      contextInjected: true,
+      createdAt: "2026-06-01T10:00:00.000Z",
+    };
+
+    const raw = serializePersistedDecisionSideChats([fullLink]);
+    expect(raw).not.toContain("Secret acquisition");
+    expect(raw).not.toContain("Confidential merger");
+    expect(raw).not.toContain("Transfer $500,000");
+    expect(raw).not.toContain("Routing 021000021");
+    expect(raw).not.toContain("contextInjected");
+
+    const parsed = parsePersistedDecisionSideChats(raw);
+    expect(parsed).toEqual([
+      {
+        environmentId: ENV_ID,
+        decisionKey: decisionItemKey(sensitiveItem),
+        threadId: THREAD_A,
+        createdAt: "2026-06-01T10:00:00.000Z",
+      },
+    ]);
+
+    // Corrupted or empty payloads fail safe to an empty list.
+    expect(parsePersistedDecisionSideChats(null)).toEqual([]);
+    expect(parsePersistedDecisionSideChats(undefined)).toEqual([]);
+    expect(parsePersistedDecisionSideChats("not json")).toEqual([]);
+    expect(parsePersistedDecisionSideChats('{"version":2,"entries":[]}')).toEqual([]);
+  });
+
+  it("deduplicates 1:1 and caps persisted entries to the 200 most recent", () => {
+    const entries: PersistedDecisionSideChatEntry[] = [];
+    for (let i = 0; i < 215; i += 1) {
+      const minute = String(i % 60).padStart(2, "0");
+      const hour = String(Math.floor(i / 60)).padStart(2, "0");
+      entries.push({
+        environmentId: ENV_ID,
+        decisionKey: `["demo","dec-${i}"]`,
+        threadId: ThreadId.make(`thread-${i}`),
+        createdAt: `2026-06-01T${hour}:${minute}:00.000Z`,
+      });
+    }
+    // Add an older duplicate for the newest decisionKey to verify newest wins.
+    entries.push({
+      environmentId: ENV_ID,
+      decisionKey: '["demo","dec-214"]',
+      threadId: ThreadId.make("thread-stale"),
+      createdAt: "2026-05-01T00:00:00.000Z",
+    });
+
+    const parsed = parsePersistedDecisionSideChats(serializePersistedDecisionSideChats(entries));
+    expect(parsed).toHaveLength(200);
+    expect(parsed[0]?.decisionKey).toBe('["demo","dec-214"]');
+    expect(parsed[0]?.threadId).toBe(ThreadId.make("thread-214"));
+    expect(parsed.at(-1)?.decisionKey).toBe('["demo","dec-15"]');
+  });
+
+  it("hydrates persisted entries without overwriting live records and reconciles fresh items", () => {
+    const item = makeItem();
+    const persisted: PersistedDecisionSideChatEntry = {
+      environmentId: ENV_ID,
+      decisionKey: decisionItemKey(item),
+      threadId: THREAD_A,
+      createdAt: "2026-06-01T10:00:00.000Z",
+    };
+
+    let records = hydratePersistedDecisionSideChatsInMap({}, [persisted]);
+    const key = decisionSideChatKeyForItem(ENV_ID, item);
+    expect(records[key]?.item).toBeNull();
+    expect(resolveDecisionSideChatLink(records[key])).toBeNull();
+    expect(resolveDecisionSideChatLink(records[key], item)?.item).toBe(item);
+
+    // Reconciling live inbox items populates `item` in memory.
+    records = reconcileDecisionSideChatItemsInMap(records, ENV_ID, [item]);
+    expect(resolveDecisionSideChatLink(records[key])?.item).toBe(item);
+
+    // Re-hydrating does not overwrite existing live records.
+    const untouched = hydratePersistedDecisionSideChatsInMap(records, [
+      { ...persisted, threadId: THREAD_B },
+    ]);
+    expect(untouched).toBe(records);
+    expect(untouched[key]?.threadId).toBe(THREAD_A);
   });
 });

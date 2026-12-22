@@ -1,4 +1,5 @@
 import {
+  buildDecisionSideChatOpeningPayload,
   decisionItemKey,
   formatAskHomeDecisionPrompt,
   formatDecisionSideChatTitle,
@@ -19,7 +20,7 @@ import { useRef, useState } from "react";
 import { useClosedViewStore } from "~/closedViewStore";
 import { useComposerDraftStore } from "~/composerDraftStore";
 import { releaseComposerDraftUploads } from "~/lib/composerDraftUploads";
-import { newThreadId, randomUUID } from "~/lib/utils";
+import { newMessageId, newThreadId, randomUUID } from "~/lib/utils";
 import { useRightPanelStore, type ThreadSurface } from "~/rightPanelStore";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { readThreadShell, waitForThreadShell } from "~/state/entities";
@@ -31,6 +32,7 @@ import { isThreadPoppedOut } from "~/threadPopoutStore";
 import {
   clearDecisionSideChatLink,
   getDecisionSideChatLinkForItem,
+  markDecisionSideChatContextInjected,
   openDecisionInboxPanel,
   selectDecisionItem,
   setDecisionSideChatLink,
@@ -64,6 +66,9 @@ export function useDecisionSideChat(input: {
   const { environmentId, homeThreadRef, onFallbackPullIntoChat } = input;
   const forkSideChat = useAtomCommand(threadEnvironment.forkSideChat, { reportFailure: false });
   const setThreadRuntimeMode = useOrchestrationCommand(threadEnvironment.setRuntimeMode, {
+    reportFailure: false,
+  });
+  const startThreadTurn = useOrchestrationCommand(threadEnvironment.startTurn, {
     reportFailure: false,
   });
   const pendingKeyRef = useRef<string | null>(null);
@@ -131,7 +136,7 @@ export function useDecisionSideChat(input: {
           : undefined) ?? homeShell.modelSelection;
 
       if (inheritedRuntimeMode !== sideChat.runtimeMode) {
-        void setThreadRuntimeMode({
+        await setThreadRuntimeMode({
           environmentId: homeThreadRef.environmentId,
           input: {
             threadId: targetThreadId,
@@ -142,7 +147,6 @@ export function useDecisionSideChat(input: {
       }
       drafts.setRuntimeMode(targetRef, inheritedRuntimeMode);
       drafts.setModelSelection(targetRef, inheritedModelSelection);
-      // Option 1: open with empty composer ready for the user's question.
       drafts.setPrompt(targetRef, "");
 
       setDecisionSideChatLink({
@@ -150,11 +154,37 @@ export function useDecisionSideChat(input: {
         decisionKey: itemKey,
         threadId: targetThreadId,
         item,
-        contextInjected: false,
+        contextInjected: true,
         createdAt: new Date().toISOString(),
       });
 
       useRightPanelStore.getState().openThread(homeThreadRef, targetThreadId);
+
+      const openingPayload = buildDecisionSideChatOpeningPayload(item);
+      void startThreadTurn({
+        environmentId: homeThreadRef.environmentId,
+        input: {
+          commandId: CommandId.make(randomUUID()),
+          threadId: targetThreadId,
+          message: {
+            messageId: newMessageId(),
+            role: "user",
+            attachments: [],
+            text: openingPayload.text,
+            context: openingPayload.context,
+          },
+          modelSelection: inheritedModelSelection,
+          titleSeed: formatDecisionSideChatTitle(item),
+          runtimeMode: inheritedRuntimeMode,
+          interactionMode: "default",
+          createdAt: new Date().toISOString(),
+          resendAfterSocketLoss: false,
+        },
+      }).then((turn) => {
+        if (turn._tag === "Failure") {
+          markDecisionSideChatContextInjected(homeThreadRef.environmentId, targetThreadId, false);
+        }
+      });
     };
     await run().finally(() => {
       pendingKeyRef.current = null;

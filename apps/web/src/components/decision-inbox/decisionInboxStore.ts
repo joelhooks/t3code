@@ -5,10 +5,15 @@ import {
   decisionSideChatKeyForItem,
   findDecisionQueueItemById,
   findDecisionSideChatForThread,
+  hydratePersistedDecisionSideChatsInMap,
   isDecisionSideChatShellLive,
+  parsePersistedDecisionSideChats,
+  reconcileDecisionSideChatItemsInMap,
   removeDecisionSideChatByThreadFromMap,
   removeDecisionSideChatLinkFromMap,
   resolveDecisionInboxLiveState,
+  resolveDecisionSideChatLink,
+  serializePersistedDecisionSideChats,
   setDecisionSideChatLinkInMap,
   updateDecisionSideChatContextInjectedInMap,
   withDecisionStatus,
@@ -17,6 +22,8 @@ import {
   type DecisionInboxLiveState,
   type DecisionQueueSelectionTarget,
   type DecisionSideChatLink,
+  type DecisionSideChatRecord,
+  type PersistedDecisionSideChatEntry,
 } from "@t3tools/client-runtime/cartridges";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
@@ -43,6 +50,7 @@ import { useRightPanelStore } from "~/rightPanelStore";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { readThreadShell, useQuietThreadShell } from "~/state/entities";
 import { serverEnvironment } from "~/state/server";
+import { environmentShell, useEnvironmentShellStatus } from "~/state/shell";
 import { threadEnvironment } from "~/state/threads";
 import { decisionInboxAvailability, type DecisionInboxSnapshot } from "./decisionInbox.logic";
 
@@ -65,12 +73,44 @@ interface DecisionInboxStoreState {
   readonly missingItemNoticeByEnvironment: Readonly<Record<string, number | null>>;
   readonly waitingExpandedByEnvironment: Readonly<Record<string, boolean>>;
   readonly submissions: Readonly<Record<string, DecisionSubmission>>;
-  readonly sideChatsByKey: Readonly<Record<string, DecisionSideChatLink>>;
+  readonly sideChatsByKey: Readonly<Record<string, DecisionSideChatRecord>>;
+}
+
+const DECISION_SIDE_CHATS_STORAGE_KEY = "t3code:decision-side-chats:v1";
+
+function readPersistedDecisionSideChats(): ReadonlyArray<PersistedDecisionSideChatEntry> {
+  if (typeof window === "undefined") return [];
+  try {
+    return parsePersistedDecisionSideChats(
+      window.localStorage.getItem(DECISION_SIDE_CHATS_STORAGE_KEY),
+    );
+  } catch {
+    return [];
+  }
+}
+
+function writePersistedDecisionSideChats(
+  records: Readonly<Record<string, DecisionSideChatRecord>>,
+): void {
+  if (typeof window === "undefined") return;
+  try {
+    const entries = Object.values(records);
+    if (entries.length === 0) {
+      window.localStorage.removeItem(DECISION_SIDE_CHATS_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(
+        DECISION_SIDE_CHATS_STORAGE_KEY,
+        serializePersistedDecisionSideChats(entries),
+      );
+    }
+  } catch {
+    // Ignore storage quota or restricted-mode errors.
+  }
 }
 
 let pendingDecisionItemSequence = 0;
 
-/** Never persisted: guard specifics can name money and signatures. */
+/** Never persisted: guard specifics can name money and signatures. Only the minimal side-chat link index is persisted. */
 export const useDecisionInboxStore = create<DecisionInboxStoreState>()(() => ({
   byEnvironment: {},
   drafts: {},
@@ -80,7 +120,7 @@ export const useDecisionInboxStore = create<DecisionInboxStoreState>()(() => ({
   missingItemNoticeByEnvironment: {},
   waitingExpandedByEnvironment: {},
   submissions: {},
-  sideChatsByKey: {},
+  sideChatsByKey: hydratePersistedDecisionSideChatsInMap({}, readPersistedDecisionSideChats()),
 }));
 
 export const decisionDraftStoreKey = (environmentId: EnvironmentId, item: DecisionInboxItem) =>
@@ -199,10 +239,16 @@ export function applyDecisionInboxResponse(
   response: DecisionInboxListResponse,
 ): void {
   useDecisionInboxStore.setState((state) => {
+    const sideChatsByKey = reconcileDecisionSideChatItemsInMap(
+      state.sideChatsByKey,
+      environmentId,
+      response.items,
+    );
     const pending = state.pendingItemByEnvironment[environmentId] ?? null;
     if (pending === null) {
       return {
         byEnvironment: { ...state.byEnvironment, [environmentId]: { response, failure: null } },
+        ...(sideChatsByKey === state.sideChatsByKey ? {} : { sideChatsByKey }),
       };
     }
     const match = findDecisionQueueItemById(
@@ -212,6 +258,7 @@ export function applyDecisionInboxResponse(
     if (match !== null) {
       return {
         byEnvironment: { ...state.byEnvironment, [environmentId]: { response, failure: null } },
+        ...(sideChatsByKey === state.sideChatsByKey ? {} : { sideChatsByKey }),
         selectedByEnvironment: {
           ...state.selectedByEnvironment,
           [environmentId]: {
@@ -229,6 +276,7 @@ export function applyDecisionInboxResponse(
     }
     return {
       byEnvironment: { ...state.byEnvironment, [environmentId]: { response, failure: null } },
+      ...(sideChatsByKey === state.sideChatsByKey ? {} : { sideChatsByKey }),
       pendingItemByEnvironment: { ...state.pendingItemByEnvironment, [environmentId]: null },
       missingItemNoticeByEnvironment:
         response.source !== null
@@ -250,31 +298,50 @@ export function applyDecisionInboxFailure(
   }));
 }
 
+function isThreadKnownDead(
+  environmentId: EnvironmentId,
+  shell: ReturnType<typeof readThreadShell>,
+): boolean {
+  if (shell !== null) return !isDecisionSideChatShellLive(shell);
+  return appAtomRegistry.get(environmentShell.statusAtom(environmentId)) === "live";
+}
+
 export function setDecisionSideChatLink(link: DecisionSideChatLink): void {
-  useDecisionInboxStore.setState((state) => ({
-    sideChatsByKey: setDecisionSideChatLinkInMap(state.sideChatsByKey, link),
-  }));
+  let nextRecords: Readonly<Record<string, DecisionSideChatRecord>> | null = null;
+  useDecisionInboxStore.setState((state) => {
+    nextRecords = setDecisionSideChatLinkInMap(state.sideChatsByKey, link);
+    return { sideChatsByKey: nextRecords };
+  });
+  if (nextRecords !== null) writePersistedDecisionSideChats(nextRecords);
 }
 
 export function clearDecisionSideChatLink(environmentId: EnvironmentId, key: string): void {
+  let nextRecords: Readonly<Record<string, DecisionSideChatRecord>> | null = null;
   useDecisionInboxStore.setState((state) => {
     const next = removeDecisionSideChatLinkFromMap(state.sideChatsByKey, environmentId, key);
-    return next === state.sideChatsByKey ? state : { sideChatsByKey: next };
+    if (next === state.sideChatsByKey) return state;
+    nextRecords = next;
+    return { sideChatsByKey: next };
   });
+  if (nextRecords !== null) writePersistedDecisionSideChats(nextRecords);
 }
 
 export function clearDecisionSideChatLinkByThread(
   environmentId: EnvironmentId,
   threadId: ThreadId,
 ): void {
+  let nextRecords: Readonly<Record<string, DecisionSideChatRecord>> | null = null;
   useDecisionInboxStore.setState((state) => {
     const next = removeDecisionSideChatByThreadFromMap(
       state.sideChatsByKey,
       environmentId,
       threadId,
     );
-    return next === state.sideChatsByKey ? state : { sideChatsByKey: next };
+    if (next === state.sideChatsByKey) return state;
+    nextRecords = next;
+    return { sideChatsByKey: next };
   });
+  if (nextRecords !== null) writePersistedDecisionSideChats(nextRecords);
 }
 
 export function markDecisionSideChatContextInjected(
@@ -296,50 +363,100 @@ export function markDecisionSideChatContextInjected(
 export function getDecisionSideChatLinkForItem(
   environmentId: EnvironmentId,
   item: Pick<DecisionInboxItem, "project" | "itemId">,
-): DecisionSideChatLink | null {
-  return (
+): DecisionSideChatRecord | null {
+  const record =
     useDecisionInboxStore.getState().sideChatsByKey[
       decisionSideChatKeyForItem(environmentId, item)
-    ] ?? null
-  );
+    ] ?? null;
+  if (record === null) return null;
+  const shell = readThreadShell(scopeThreadRef(record.environmentId, record.threadId));
+  if (isThreadKnownDead(record.environmentId, shell)) {
+    clearDecisionSideChatLink(record.environmentId, record.decisionKey);
+    return null;
+  }
+  return record;
 }
 
 export function getDecisionSideChatByThread(
   environmentId: EnvironmentId,
   threadId: ThreadId,
 ): DecisionSideChatLink | null {
-  return findDecisionSideChatForThread(
-    useDecisionInboxStore.getState().sideChatsByKey,
-    environmentId,
-    threadId,
-  );
+  const state = useDecisionInboxStore.getState();
+  const record = findDecisionSideChatForThread(state.sideChatsByKey, environmentId, threadId);
+  if (record === null) return null;
+  const shell = readThreadShell(scopeThreadRef(record.environmentId, record.threadId));
+  if (isThreadKnownDead(record.environmentId, shell)) {
+    clearDecisionSideChatLink(record.environmentId, record.decisionKey);
+    return null;
+  }
+  const fallbackItem =
+    record.item === null
+      ? (state.byEnvironment[environmentId]?.response?.items.find(
+          (candidate) => decisionItemKey(candidate) === record.decisionKey,
+        ) ?? null)
+      : null;
+  return resolveDecisionSideChatLink(record, fallbackItem);
 }
 
 export function useActiveDecisionSideChatForItem(
   environmentId: EnvironmentId,
-  item: Pick<DecisionInboxItem, "project" | "itemId">,
+  item: DecisionInboxItem,
 ): DecisionSideChatLink | null {
   const key = decisionSideChatKeyForItem(environmentId, item);
-  const link = useDecisionInboxStore((state) => state.sideChatsByKey[key] ?? null);
+  const record = useDecisionInboxStore((state) => state.sideChatsByKey[key] ?? null);
   const shell = useQuietThreadShell(
-    link === null ? null : scopeThreadRef(link.environmentId, link.threadId),
+    record === null ? null : scopeThreadRef(record.environmentId, record.threadId),
   );
-  return link !== null && isDecisionSideChatShellLive(shell) ? link : null;
+  const shellStatus = useEnvironmentShellStatus(environmentId);
+  const isDead =
+    record !== null &&
+    (shell !== null ? !isDecisionSideChatShellLive(shell) : shellStatus === "live");
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- prunes persisted decision side-chat links once the live thread shell confirms deletion or archival
+  useEffect(() => {
+    if (isDead && record !== null) {
+      clearDecisionSideChatLink(record.environmentId, record.decisionKey);
+    }
+  }, [isDead, record]);
+
+  return record !== null && isDecisionSideChatShellLive(shell)
+    ? resolveDecisionSideChatLink(record, item)
+    : null;
 }
 
 export function useDecisionSideChatForThread(
   environmentId: EnvironmentId | null,
   threadId: ThreadId | null,
 ): DecisionSideChatLink | null {
-  const link = useDecisionInboxStore((state) =>
+  const record = useDecisionInboxStore((state) =>
     environmentId !== null && threadId !== null
       ? findDecisionSideChatForThread(state.sideChatsByKey, environmentId, threadId)
       : null,
   );
-  const shell = useQuietThreadShell(
-    link === null ? null : scopeThreadRef(link.environmentId, link.threadId),
+  const liveItems = useDecisionInboxStore((state) =>
+    environmentId === null ? undefined : state.byEnvironment[environmentId]?.response?.items,
   );
-  return link !== null && isDecisionSideChatShellLive(shell) ? link : null;
+  const shell = useQuietThreadShell(
+    record === null ? null : scopeThreadRef(record.environmentId, record.threadId),
+  );
+  const shellStatus = useEnvironmentShellStatus(environmentId);
+  const isDead =
+    record !== null &&
+    (shell !== null ? !isDecisionSideChatShellLive(shell) : shellStatus === "live");
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- prunes persisted decision side-chat links once the live thread shell confirms deletion or archival
+  useEffect(() => {
+    if (isDead && record !== null) {
+      clearDecisionSideChatLink(record.environmentId, record.decisionKey);
+    }
+  }, [isDead, record]);
+
+  if (record === null || !isDecisionSideChatShellLive(shell)) return null;
+  const fallbackItem =
+    record.item === null && liveItems !== undefined
+      ? (liveItems.find((candidate) => decisionItemKey(candidate) === record.decisionKey) ?? null)
+      : null;
+  return resolveDecisionSideChatLink(record, fallbackItem);
 }
 
 /** Selects `item` in its live queue section, expanding Waiting when needed. */

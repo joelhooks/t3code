@@ -1,9 +1,9 @@
-import type {
-  DecisionInboxItem,
+import {
   EnvironmentId,
-  OrchestrationMessageContext,
   ThreadId,
-  UnknownContextRecord,
+  type DecisionInboxItem,
+  type OrchestrationMessageContext,
+  type UnknownContextRecord,
 } from "@t3tools/contracts";
 import {
   formatComposerContextReference,
@@ -11,25 +11,62 @@ import {
   toKindScopedComposerContextId,
 } from "@t3tools/shared/composerContextReferences";
 import { isSlashCommand } from "@t3tools/shared/composerTrigger";
+import * as Schema from "effect/Schema";
 
 import { formatAskHomeDecisionPrompt } from "./decisionInbox.ts";
 import { decisionItemKey } from "./decisionInboxAnswer.ts";
 
 export const DECISION_CONTEXT_KIND = "decision";
+export const DECISION_SIDE_CHAT_OPENING_TEXT = "Walk me through this decision.";
+const DECISION_SIDE_CHAT_OPENING_INSTRUCTION =
+  "Reply in 3–4 short lines: brief plain-English summary of what this is, what is actually waiting on me, and invite my question or decision.";
+const MAX_PERSISTED_DECISION_SIDE_CHATS = 200;
 
-export interface DecisionSideChatLink {
+/**
+ * Minimal non-sensitive link index safe to persist on disk (SQLite / localStorage).
+ * Never includes card bodies, titles, facts, or guarded specifics.
+ */
+export interface PersistedDecisionSideChatEntry {
   readonly environmentId: EnvironmentId;
   readonly decisionKey: string;
   readonly threadId: ThreadId;
+  readonly createdAt: string;
+}
+
+export interface DecisionSideChatRecord extends PersistedDecisionSideChatEntry {
+  readonly item: DecisionInboxItem | null;
+  readonly contextInjected: boolean;
+}
+
+export interface DecisionSideChatLink extends PersistedDecisionSideChatEntry {
   readonly item: DecisionInboxItem;
   readonly contextInjected: boolean;
-  readonly createdAt: string;
 }
 
 export interface DecisionSideChatShellStatus {
   readonly archivedAt: string | null;
   readonly deletedAt?: string | null | undefined;
 }
+
+const PersistedDecisionSideChatEntrySchema = Schema.Struct({
+  environmentId: EnvironmentId,
+  decisionKey: Schema.String,
+  threadId: ThreadId,
+  createdAt: Schema.String,
+});
+
+const PersistedDecisionSideChatStoreSchema = Schema.fromJsonString(
+  Schema.Struct({
+    version: Schema.Literal(1),
+    entries: Schema.Array(PersistedDecisionSideChatEntrySchema),
+  }),
+);
+const decodePersistedDecisionSideChatStore = Schema.decodeUnknownSync(
+  PersistedDecisionSideChatStoreSchema,
+);
+const encodePersistedDecisionSideChatStore = Schema.encodeSync(
+  PersistedDecisionSideChatStoreSchema,
+);
 
 function decisionSideChatStorageKey(environmentId: EnvironmentId, decisionKey: string): string {
   return `${environmentId}:${decisionKey}`;
@@ -48,11 +85,156 @@ export function isDecisionSideChatShellLive(
   return shell != null && shell.archivedAt === null && shell.deletedAt == null;
 }
 
-export function findDecisionSideChatForThread(
-  links: Readonly<Record<string, DecisionSideChatLink>>,
+function compareCreatedAtNewestFirst(left: string, right: string): number {
+  const leftMs = Date.parse(left);
+  const rightMs = Date.parse(right);
+  const leftValid = Number.isFinite(leftMs);
+  const rightValid = Number.isFinite(rightMs);
+  if (leftValid && rightValid && leftMs !== rightMs) {
+    return rightMs - leftMs;
+  }
+  if (leftValid !== rightValid) {
+    return leftValid ? -1 : 1;
+  }
+  return right.localeCompare(left);
+}
+
+function normalizePersistedDecisionSideChats(
+  entries: ReadonlyArray<PersistedDecisionSideChatEntry>,
+): ReadonlyArray<PersistedDecisionSideChatEntry> {
+  const sanitized: PersistedDecisionSideChatEntry[] = [];
+  for (const entry of entries) {
+    const decisionKey = entry.decisionKey.trim();
+    const createdAt = entry.createdAt.trim();
+    if (decisionKey.length === 0 || createdAt.length === 0) continue;
+    // Strip everything except the minimal non-sensitive link index.
+    sanitized.push({
+      environmentId: entry.environmentId,
+      decisionKey,
+      threadId: entry.threadId,
+      createdAt,
+    });
+  }
+  sanitized.sort((left, right) => compareCreatedAtNewestFirst(left.createdAt, right.createdAt));
+
+  const seenDecisionKeys = new Set<string>();
+  const seenThreads = new Set<string>();
+  const deduped: PersistedDecisionSideChatEntry[] = [];
+  for (const entry of sanitized) {
+    const decisionStorageKey = decisionSideChatStorageKey(entry.environmentId, entry.decisionKey);
+    const threadStorageKey = `${entry.environmentId}:${entry.threadId}`;
+    if (seenDecisionKeys.has(decisionStorageKey) || seenThreads.has(threadStorageKey)) {
+      continue;
+    }
+    seenDecisionKeys.add(decisionStorageKey);
+    seenThreads.add(threadStorageKey);
+    deduped.push(entry);
+    if (deduped.length >= MAX_PERSISTED_DECISION_SIDE_CHATS) break;
+  }
+  return deduped;
+}
+
+export function serializePersistedDecisionSideChats(
+  entries: ReadonlyArray<PersistedDecisionSideChatEntry>,
+): string {
+  return encodePersistedDecisionSideChatStore({
+    version: 1,
+    entries: normalizePersistedDecisionSideChats(entries),
+  });
+}
+
+export function parsePersistedDecisionSideChats(
+  raw: string | null | undefined,
+): ReadonlyArray<PersistedDecisionSideChatEntry> {
+  if (!raw) return [];
+  try {
+    const decoded = decodePersistedDecisionSideChatStore(raw);
+    return normalizePersistedDecisionSideChats(decoded.entries);
+  } catch {
+    return [];
+  }
+}
+
+export function hydratePersistedDecisionSideChatsInMap(
+  current: Readonly<Record<string, DecisionSideChatRecord>>,
+  entries: ReadonlyArray<PersistedDecisionSideChatEntry>,
+  liveItems?: ReadonlyArray<DecisionInboxItem> | undefined,
+): Readonly<Record<string, DecisionSideChatRecord>> {
+  if (entries.length === 0) return current;
+  let liveByKey: Map<string, DecisionInboxItem> | undefined;
+  if (liveItems && liveItems.length > 0) {
+    liveByKey = new Map();
+    for (const item of liveItems) {
+      liveByKey.set(decisionItemKey(item), item);
+    }
+  }
+  const existingThreads = new Set<string>();
+  for (const record of Object.values(current)) {
+    existingThreads.add(`${record.environmentId}:${record.threadId}`);
+  }
+  let changed = false;
+  const next: Record<string, DecisionSideChatRecord> = { ...current };
+  for (const entry of normalizePersistedDecisionSideChats(entries)) {
+    const key = decisionSideChatStorageKey(entry.environmentId, entry.decisionKey);
+    const threadKey = `${entry.environmentId}:${entry.threadId}`;
+    if (key in next || existingThreads.has(threadKey)) continue;
+    existingThreads.add(threadKey);
+    next[key] = {
+      ...entry,
+      item: liveByKey?.get(entry.decisionKey) ?? null,
+      contextInjected: false,
+    };
+    changed = true;
+  }
+  return changed ? next : current;
+}
+
+export function reconcileDecisionSideChatItemsInMap(
+  current: Readonly<Record<string, DecisionSideChatRecord>>,
   environmentId: EnvironmentId,
-  threadId: ThreadId,
+  items: ReadonlyArray<DecisionInboxItem>,
+): Readonly<Record<string, DecisionSideChatRecord>> {
+  if (items.length === 0) return current;
+  const byKey = new Map<string, DecisionInboxItem>();
+  for (const item of items) {
+    byKey.set(decisionItemKey(item), item);
+  }
+  let changed = false;
+  const next: Record<string, DecisionSideChatRecord> = {};
+  for (const [key, record] of Object.entries(current)) {
+    if (record.environmentId === environmentId) {
+      const fresh = byKey.get(record.decisionKey);
+      if (fresh !== undefined && fresh !== record.item) {
+        next[key] = { ...record, item: fresh };
+        changed = true;
+        continue;
+      }
+    }
+    next[key] = record;
+  }
+  return changed ? next : current;
+}
+
+export function resolveDecisionSideChatLink(
+  record: DecisionSideChatRecord | null | undefined,
+  fallbackItem?: DecisionInboxItem | null | undefined,
 ): DecisionSideChatLink | null {
+  if (record == null) return null;
+  const item = record.item ?? fallbackItem ?? null;
+  if (item === null) return null;
+  return {
+    environmentId: record.environmentId,
+    decisionKey: record.decisionKey,
+    threadId: record.threadId,
+    item,
+    contextInjected: record.contextInjected,
+    createdAt: record.createdAt,
+  };
+}
+
+export function findDecisionSideChatForThread<
+  T extends Pick<PersistedDecisionSideChatEntry, "environmentId" | "threadId">,
+>(links: Readonly<Record<string, T>>, environmentId: EnvironmentId, threadId: ThreadId): T | null {
   for (const link of Object.values(links)) {
     if (link.environmentId === environmentId && link.threadId === threadId) {
       return link;
@@ -61,15 +243,17 @@ export function findDecisionSideChatForThread(
   return null;
 }
 
-export function reconcileDecisionSideChatLinks(
-  links: Readonly<Record<string, DecisionSideChatLink>>,
+export function reconcileDecisionSideChatLinks<
+  T extends Pick<PersistedDecisionSideChatEntry, "environmentId" | "threadId">,
+>(
+  links: Readonly<Record<string, T>>,
   readShell: (
     environmentId: EnvironmentId,
     threadId: ThreadId,
   ) => DecisionSideChatShellStatus | null | undefined,
-): Readonly<Record<string, DecisionSideChatLink>> {
+): Readonly<Record<string, T>> {
   let changed = false;
-  const next: Record<string, DecisionSideChatLink> = {};
+  const next: Record<string, T> = {};
   for (const [key, link] of Object.entries(links)) {
     if (isDecisionSideChatShellLive(readShell(link.environmentId, link.threadId))) {
       next[key] = link;
@@ -80,12 +264,11 @@ export function reconcileDecisionSideChatLinks(
   return changed ? next : links;
 }
 
-export function setDecisionSideChatLinkInMap(
-  links: Readonly<Record<string, DecisionSideChatLink>>,
-  link: DecisionSideChatLink,
-): Readonly<Record<string, DecisionSideChatLink>> {
+export function setDecisionSideChatLinkInMap<
+  T extends Pick<PersistedDecisionSideChatEntry, "environmentId" | "decisionKey" | "threadId">,
+>(links: Readonly<Record<string, T>>, link: T): Readonly<Record<string, T>> {
   const key = decisionSideChatStorageKey(link.environmentId, link.decisionKey);
-  const next: Record<string, DecisionSideChatLink> = {};
+  const next: Record<string, T> = {};
   for (const [existingKey, existing] of Object.entries(links)) {
     // Keep a 1:1 link per thread and per (environment, decision).
     if (
@@ -100,24 +283,26 @@ export function setDecisionSideChatLinkInMap(
   return next;
 }
 
-export function removeDecisionSideChatLinkFromMap(
-  links: Readonly<Record<string, DecisionSideChatLink>>,
+export function removeDecisionSideChatLinkFromMap<T>(
+  links: Readonly<Record<string, T>>,
   environmentId: EnvironmentId,
   decisionKey: string,
-): Readonly<Record<string, DecisionSideChatLink>> {
+): Readonly<Record<string, T>> {
   const key = decisionSideChatStorageKey(environmentId, decisionKey);
   if (!(key in links)) return links;
   const { [key]: _removed, ...rest } = links;
   return rest;
 }
 
-export function removeDecisionSideChatByThreadFromMap(
-  links: Readonly<Record<string, DecisionSideChatLink>>,
+export function removeDecisionSideChatByThreadFromMap<
+  T extends Pick<PersistedDecisionSideChatEntry, "environmentId" | "threadId">,
+>(
+  links: Readonly<Record<string, T>>,
   environmentId: EnvironmentId,
   threadId: ThreadId,
-): Readonly<Record<string, DecisionSideChatLink>> {
+): Readonly<Record<string, T>> {
   let changed = false;
-  const next: Record<string, DecisionSideChatLink> = {};
+  const next: Record<string, T> = {};
   for (const [key, link] of Object.entries(links)) {
     if (link.environmentId === environmentId && link.threadId === threadId) {
       changed = true;
@@ -128,14 +313,18 @@ export function removeDecisionSideChatByThreadFromMap(
   return changed ? next : links;
 }
 
-export function updateDecisionSideChatContextInjectedInMap(
-  links: Readonly<Record<string, DecisionSideChatLink>>,
+export function updateDecisionSideChatContextInjectedInMap<
+  T extends Pick<PersistedDecisionSideChatEntry, "environmentId" | "threadId"> & {
+    readonly contextInjected: boolean;
+  },
+>(
+  links: Readonly<Record<string, T>>,
   environmentId: EnvironmentId,
   threadId: ThreadId,
   contextInjected: boolean,
-): Readonly<Record<string, DecisionSideChatLink>> {
+): Readonly<Record<string, T>> {
   let changed = false;
-  const next: Record<string, DecisionSideChatLink> = {};
+  const next: Record<string, T> = {};
   for (const [key, link] of Object.entries(links)) {
     if (
       link.environmentId === environmentId &&
@@ -161,9 +350,14 @@ export function shouldAttachDecisionSideChatContext(input: {
   return !isSlashCommand({ text: input.text, attachments: input.attachments ?? [] });
 }
 
-function decisionContextRecord(item: DecisionInboxItem): UnknownContextRecord {
+function decisionContextRecord(
+  item: DecisionInboxItem,
+  instruction?: string | undefined,
+): UnknownContextRecord {
   const desk = item.desk?.trim();
   const label = sanitizeComposerContextLabel(item.title, DECISION_CONTEXT_KIND);
+  const basePrompt = formatAskHomeDecisionPrompt(item);
+  const prompt = instruction ? `${basePrompt}\n\n${instruction}` : basePrompt;
   return {
     version: 1,
     kind: DECISION_CONTEXT_KIND,
@@ -177,7 +371,7 @@ function decisionContextRecord(item: DecisionInboxItem): UnknownContextRecord {
       project: item.project,
       title: item.title,
       ...(desk ? { desk } : {}),
-      prompt: formatAskHomeDecisionPrompt(item),
+      prompt,
     },
   };
 }
@@ -190,11 +384,12 @@ export function buildDecisionSideChatMessagePayload(input: {
   readonly text: string;
   readonly context?: OrchestrationMessageContext | undefined;
   readonly item: DecisionInboxItem;
+  readonly instruction?: string | undefined;
 }): {
   readonly text: string;
   readonly context: OrchestrationMessageContext;
 } {
-  const record = decisionContextRecord(input.item);
+  const record = decisionContextRecord(input.item, input.instruction);
   const reference = formatComposerContextReference({
     kind: record.kind,
     contextId: record.contextId,
@@ -211,4 +406,19 @@ export function buildDecisionSideChatMessagePayload(input: {
   const trimmed = input.text.trimEnd();
   const text = trimmed.length > 0 ? `${trimmed}\n\n${reference}` : reference;
   return { text, context };
+}
+
+/**
+ * Builds the light auto-start opening turn for a brand-new ticket side chat: short visible user
+ * prompt paired with the full hidden decision card context and concise orientation instruction.
+ */
+export function buildDecisionSideChatOpeningPayload(item: DecisionInboxItem): {
+  readonly text: string;
+  readonly context: OrchestrationMessageContext;
+} {
+  return buildDecisionSideChatMessagePayload({
+    text: DECISION_SIDE_CHAT_OPENING_TEXT,
+    item,
+    instruction: DECISION_SIDE_CHAT_OPENING_INSTRUCTION,
+  });
 }

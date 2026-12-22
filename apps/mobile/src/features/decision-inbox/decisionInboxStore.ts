@@ -52,7 +52,11 @@ import { environmentThreadShells, threadEnvironment } from "../../state/threads"
 import { useWorkspaceEnvironments } from "../../state/workspace";
 import { resolveCloudPublicConfig } from "../cloud/publicConfig";
 import { useHomeThread } from "../threads/homeThread";
-import { clearDecisionSideChatLink, getDecisionSideChatLinkForItem } from "./decisionSideChatStore";
+import {
+  clearDecisionSideChatLink,
+  getDecisionSideChatLinkForItem,
+  syncDecisionSideChatItems,
+} from "./decisionSideChatStore";
 
 const CACHE_KEY = "latest";
 const CACHE_SCHEMA_VERSION = 1;
@@ -69,7 +73,14 @@ const cachedInboxAtom = Atom.family((environmentId: EnvironmentId) =>
       Effect.gen(function* () {
         const database = yield* MobileDatabase.MobileDatabase;
         const raw = yield* database.loadCache(environmentId, "decision-inbox", CACHE_KEY);
-        return parseCachedDecisionInbox(Option.getOrNull(raw), yield* Clock.currentTimeMillis);
+        const parsed = parseCachedDecisionInbox(
+          Option.getOrNull(raw),
+          yield* Clock.currentTimeMillis,
+        );
+        if (parsed !== null) {
+          void Promise.resolve().then(() => syncDecisionSideChatItems(environmentId, parsed.items));
+        }
+        return parsed;
       }).pipe(Effect.orElseSucceed(() => null)),
     )
     .pipe(Atom.keepAlive, Atom.withLabel(`mobile:decision-inbox-cache:${environmentId}`)),
@@ -123,6 +134,7 @@ const liveInboxAtom = Atom.family((environmentId: EnvironmentId) => {
       lastPersisted = response;
       get.registry.schedulerAsync.makeDispatcher().scheduleTask(() => {
         appAtomRegistry.set(persistInboxAtom, { environmentId, response });
+        syncDecisionSideChatItems(environmentId, response.items);
       }, 0);
     }
     return result;
@@ -140,8 +152,11 @@ const polledDecisionInbox = createPolledResource({
       { environmentId: EnvironmentId.make(key), input: undefined },
       QUIET,
     ),
-  onValue: (key, response) =>
-    appAtomRegistry.set(persistInboxAtom, { environmentId: EnvironmentId.make(key), response }),
+  onValue: (key, response) => {
+    const envId = EnvironmentId.make(key);
+    appAtomRegistry.set(persistInboxAtom, { environmentId: envId, response });
+    syncDecisionSideChatItems(envId, response.items);
+  },
 });
 
 function retryLiveInboxIfFailed(environmentId: EnvironmentId): void {
@@ -539,9 +554,11 @@ export async function submitDecisionAction(input: {
     }
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     clearDecisionSubmission(itemKey);
-    decisionInbox.update(environmentId, (response) =>
-      withDecisionStatus(response, item, "deferred"),
-    );
+    decisionInbox.update(environmentId, (response) => {
+      const next = withDecisionStatus(response, item, "deferred");
+      syncDecisionSideChatItems(environmentId, next.items);
+      return next;
+    });
     showDecisionInboxToast(resolve(msg("Moved to Waiting")), "default");
     advanceIfStillOpen(itemKey, nextItemKey);
     if (!isLiveInboxStreamActive(environmentId)) void decisionInbox.refresh(environmentId);

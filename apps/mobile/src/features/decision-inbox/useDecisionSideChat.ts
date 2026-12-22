@@ -1,4 +1,5 @@
 import {
+  buildDecisionSideChatOpeningPayload,
   decisionItemKey,
   formatAskHomeDecisionPrompt,
   formatDecisionSideChatTitle,
@@ -10,6 +11,8 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell
 import { sideChatHasStarted } from "@t3tools/client-runtime/unconfirmed-side-chat-fork";
 import {
   CommandId,
+  DEFAULT_PROVIDER_INTERACTION_MODE,
+  MessageId,
   ThreadId,
   type DecisionInboxItem,
   type EnvironmentId,
@@ -22,6 +25,7 @@ import { scopedThreadKey } from "../../lib/scopedEntities";
 import { uuidv4 } from "../../lib/uuid";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { serverEnvironment } from "../../state/server";
+import { enqueueThreadOutboxMessage } from "../../state/thread-outbox";
 import {
   environmentThreadDetails,
   environmentThreadShells,
@@ -40,8 +44,10 @@ import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab
 import { waitForThreadShell } from "../threads/threadForkNavigation";
 import { setDecisionOpenItemKey, setDecisionWaitingExpanded } from "./decisionInboxStore";
 import {
+  awaitDecisionSideChatsHydrated,
   clearDecisionSideChatLink,
   getDecisionSideChatLinkForItem,
+  markDecisionSideChatContextInjected,
   setDecisionSideChatLink,
 } from "./decisionSideChatStore";
 
@@ -117,6 +123,10 @@ export function useDecisionSideChat(input: {
     if (pendingKeyRef.current !== null) return;
 
     if (environmentId !== null) {
+      pendingKeyRef.current = itemKey;
+      await awaitDecisionSideChatsHydrated(environmentId).finally(() => {
+        pendingKeyRef.current = null;
+      });
       const existing = getDecisionSideChatLinkForItem(environmentId, item);
       if (existing !== null) {
         const existingShell = appAtomRegistry.get(
@@ -125,7 +135,7 @@ export function useDecisionSideChat(input: {
           ),
         );
         if (isDecisionSideChatShellLive(existingShell)) {
-          // Keep the stored card snapshot fresh when reopening an existing side chat.
+          // Keep the stored card snapshot fresh when reopening an existing side chat; never resend.
           setDecisionSideChatLink({ ...existing, item });
           selectDetail({
             name: "Thread",
@@ -191,7 +201,6 @@ export function useDecisionSideChat(input: {
         runtimeMode: inheritedRuntimeMode,
         modelSelection: inheritedModelSelection,
       });
-      // Option 1: empty composer ready for the user's question or voice note.
       clearComposerDraftContent(targetDraftKey);
 
       setDecisionSideChatLink({
@@ -199,7 +208,7 @@ export function useDecisionSideChat(input: {
         decisionKey: itemKey,
         threadId: targetThreadId,
         item,
-        contextInjected: false,
+        contextInjected: true,
         createdAt: new Date().toISOString(),
       });
 
@@ -209,6 +218,24 @@ export function useDecisionSideChat(input: {
           environmentId: String(homeParent.environmentId),
           threadId: String(targetThreadId),
         },
+      });
+
+      const openingPayload = buildDecisionSideChatOpeningPayload(item);
+      void enqueueThreadOutboxMessage({
+        environmentId: homeParent.environmentId,
+        threadId: targetThreadId,
+        messageId: MessageId.make(uuidv4()),
+        commandId: CommandId.make(uuidv4()),
+        text: openingPayload.text,
+        context: openingPayload.context,
+        attachments: [],
+        restoreToDraft: false,
+        modelSelection: inheritedModelSelection,
+        runtimeMode: inheritedRuntimeMode,
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        createdAt: new Date().toISOString(),
+      }).catch(() => {
+        markDecisionSideChatContextInjected(homeParent.environmentId, targetThreadId, false);
       });
     };
     await run().finally(() => {
