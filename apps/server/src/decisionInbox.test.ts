@@ -215,11 +215,11 @@ describe("DecisionInbox", () => {
         items: [
           {
             itemId: "r1",
-            project: "ops",
+            project: "inbox",
             kind: "approval",
             title: "Renew the domain?",
             why: "It lapses soon.",
-            body: "Renewed yearly.\n\nShows:\n- Traffic is steady\n\nDoes not show:\n- Who owns it",
+            body: "**So far.** Renewed yearly.\n\nShows:\n- Traffic is steady\n\nDoes not show:\n- Who owns it",
             choices: [
               {
                 key: "renew",
@@ -236,6 +236,7 @@ describe("DecisionInbox", () => {
             refs: ["Registrar thread", "r2"],
             createdAt: "2026-05-30T11:00:00.000Z",
             urgency: "today",
+            group: { key: "ops", name: "operations" },
             badgeLabel: "operations",
             status: "open",
           },
@@ -245,51 +246,81 @@ describe("DecisionInbox", () => {
   );
 
   it.effect(
-    "unwraps redaction markers, promotes urgent group items to now, and reads since dates",
+    "unwraps redaction markers, promotes urgent group items to now, splits why, and keeps identity stable across desk/group edits",
     () =>
       Effect.gen(function* () {
-        const { service } = yield* setupFile({
-          groups: [{ key: "urgent", label: "Before the next deadline" }],
-          items: [
-            {
-              id: "u1",
-              group: "urgent",
-              desk: "{{billing}}",
-              source: "Email from {{Alex}}",
-              kind: "approval",
-              since: "2026-05-28",
-              title: "Approve {{Acme Corp}} invoice?",
-              why: "{{Alex}} asked before Friday.",
-              timeline: "Sent to {{Alex}} on Monday.",
-              choices: [
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dir = yield* fs.makeTempDirectoryScoped();
+        const file = path.join(dir, "inbox.json");
+        const writeBoard = (desk: string, group: string) =>
+          fs.writeFileString(
+            file,
+            encodeJson({
+              slug: "board-private",
+              seed: "seed-123",
+              groups: [
+                { key: "urgent", label: "Before the next deadline" },
+                { key: "small", label: "Replies and ownership" },
+              ],
+              items: [
                 {
-                  key: "action",
-                  label: "Action for {{Acme Corp}}",
-                  suggest: "approve",
-                  options: [
+                  id: "u1",
+                  group,
+                  desk,
+                  source: "Email from {{Alex}}",
+                  kind: "approval",
+                  since: "2026-05-28",
+                  status: "{{Alex}} is waiting on a price.",
+                  facts: [
+                    { k: "Prior order", v: "10 seats for {{Acme Corp}}" },
+                    { k: "Usage", v: "9 of 10 claimed" },
+                  ],
+                  title: "Approve {{Acme Corp}} invoice?",
+                  why: "{{Alex}} asked before Friday.\n\nSecond paragraph for {{Acme Corp}}.",
+                  timeline: "Sent to {{Alex}} on Monday.",
+                  choices: [
                     {
-                      id: "approve",
-                      label: "Pay {{Acme Corp}}",
-                      outcome: "Notifies {{Alex}}.",
+                      key: "action",
+                      label: "Action for {{Acme Corp}}",
+                      suggest: "approve",
+                      options: [
+                        {
+                          id: "approve",
+                          label: "Pay {{Acme Corp}}",
+                          outcome: "Notifies {{Alex}}.",
+                        },
+                      ],
                     },
                   ],
                 },
               ],
-            },
-          ],
+            }),
+          );
+        yield* writeBoard("{{Billing}} (quarterly review)", "urgent");
+        yield* TestClock.setTime(NOW_MS);
+        const service = yield* DecisionInbox.make({
+          readEnv: (name) => (name === "T3CODE_DECISION_INBOX_FILE" ? file : undefined),
         });
         const inbox = yield* service.list();
+        expect(inbox.seed).toBe("seed-123");
         expect(inbox.counts).toEqual({ now: 1, today: 0, later: 0, total: 1 });
         expect(inbox.items[0]).toMatchObject({
           itemId: "u1",
-          project: "billing",
+          project: "board-private",
+          desk: "Billing",
+          group: { key: "urgent", name: "Before the next deadline" },
           source: "Email from Alex",
+          statusSummary: "Alex is waiting on a price.",
+          facts: [
+            { k: "Prior order", v: "10 seats for Acme Corp" },
+            { k: "Usage", v: "9 of 10 claimed" },
+          ],
           urgency: "now",
-          createdAt: "2026-05-28T00:00:00.000Z",
           badgeLabel: "Before the next deadline",
           title: "Approve Acme Corp invoice?",
           why: "Alex asked before Friday.",
-          body: "Sent to Alex on Monday.",
+          body: "Second paragraph for Acme Corp.\n\n**So far.** Sent to Alex on Monday.",
           choices: [
             {
               key: "action",
@@ -299,6 +330,19 @@ describe("DecisionInbox", () => {
             },
           ],
         });
+
+        const answered = yield* service.answer({
+          itemId: "u1",
+          project: "board-private",
+          values: { action: "approve" },
+        });
+        expect(answered.settlement).toBe("admitted");
+
+        // Rewording desk or moving group must not reopen an already-answered item.
+        yield* writeBoard("Finance & Ops; updated", "small");
+        const afterEdit = yield* service.list();
+        expect(afterEdit.items[0]?.status).toBe("answered");
+        expect(afterEdit.counts.total).toBe(0);
       }).pipe(Effect.provide(TestLayer)),
   );
 

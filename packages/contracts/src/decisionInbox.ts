@@ -68,6 +68,21 @@ export const DecisionInboxReversible = Schema.Struct({
 });
 export type DecisionInboxReversible = typeof DecisionInboxReversible.Type;
 
+export const DecisionInboxGroup = Schema.Struct({
+  key: Schema.String,
+  name: Schema.String,
+});
+export type DecisionInboxGroup = typeof DecisionInboxGroup.Type;
+
+export const DecisionInboxFact = Schema.Struct({
+  k: Schema.String,
+  v: Schema.String,
+});
+export type DecisionInboxFact = typeof DecisionInboxFact.Type;
+
+export const DecisionInboxSettlement = Schema.Literals(["admitted", "recorded"]);
+export type DecisionInboxSettlement = typeof DecisionInboxSettlement.Type;
+
 export const DecisionInboxItem = Schema.Struct({
   itemId: Schema.String,
   project: Schema.String,
@@ -90,6 +105,10 @@ export const DecisionInboxItem = Schema.Struct({
   reversible: Schema.optionalKey(DecisionInboxReversible),
   assumes: Schema.optionalKey(Schema.Array(Schema.String)),
   source: Schema.optionalKey(Schema.String),
+  desk: Schema.optionalKey(Schema.String),
+  group: Schema.optionalKey(DecisionInboxGroup),
+  statusSummary: Schema.optionalKey(Schema.String),
+  facts: Schema.optionalKey(Schema.Array(DecisionInboxFact)),
   signed: Schema.optionalKey(Schema.Boolean),
   badgeLabel: Schema.optionalKey(Schema.String),
   status: DecisionInboxStatus,
@@ -111,6 +130,7 @@ export const DecisionInboxListResponse = Schema.Struct({
   observedAt: Schema.NullOr(Schema.String),
   /** Null when the environment has no decision inbox configured. */
   source: Schema.NullOr(Schema.String),
+  seed: Schema.optionalKey(Schema.String),
 });
 export type DecisionInboxListResponse = typeof DecisionInboxListResponse.Type;
 
@@ -136,6 +156,7 @@ export const DecisionInboxAnswerResponse = Schema.Struct({
   recordedAt: Schema.String,
   specificsHash: Schema.optionalKey(Schema.String),
   receiptId: Schema.optionalKey(Schema.String),
+  settlement: Schema.optionalKey(DecisionInboxSettlement),
 });
 export type DecisionInboxAnswerResponse = typeof DecisionInboxAnswerResponse.Type;
 

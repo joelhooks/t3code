@@ -434,13 +434,18 @@ describe("AgentAwarenessRelay", () => {
 
       const both = (yield* poll([later, second, first])).at(-1)?.state;
       assert.equal(both?.phase, "waiting_for_input");
+      assert.equal(both?.projectTitle, "Inbox");
       assert.equal(both?.headline, "2 urgent");
-      assert.equal(both?.threadTitle, "Approve the vendor quote");
+      assert.equal(both?.threadTitle, "2 decisions waiting");
+      assert.isFalse(JSON.stringify(both).includes("Approve the vendor quote"));
+      assert.isFalse(JSON.stringify(both).includes("Launch"));
       assert.equal(both?.deepLink, `/threads/${both?.environmentId}/home-1?view=inbox`);
 
       const one = (yield* poll([later, second])).at(-1)?.state;
+      assert.equal(one?.projectTitle, "Inbox");
       assert.equal(one?.headline, "1 urgent");
-      assert.equal(one?.threadTitle, "Pick a launch date");
+      assert.equal(one?.threadTitle, "1 decision waiting");
+      assert.isFalse(JSON.stringify(one).includes("Pick a launch date"));
       assert.equal(one?.updatedAt, both?.updatedAt);
 
       const answered = yield* poll([later, { ...second, status: "answered" }]);

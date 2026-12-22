@@ -14,6 +14,7 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { useFormattingLocale } from "../../i18n/formattingLocale";
 import { cn } from "../../lib/cn";
+import { dismissKeyboard } from "../../lib/dismissKeyboard";
 import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
 import { useOpenPullRequest } from "../../native/useOpenPullRequest";
 import { useMarkdownPreviewStyles } from "../files/FileMarkdownPreview";
@@ -152,12 +153,13 @@ export function DecisionCard(props: {
                 accessibilityHint={option.outcome || undefined}
                 accessibilityState={{ checked: selected, disabled: locked }}
                 disabled={locked}
-                onPress={() =>
+                onPress={() => {
+                  dismissKeyboard();
                   props.onChangeDraft((current) => ({
                     ...current,
                     values: { ...current.values, [choice.key]: option.id },
-                  }))
-                }
+                  }));
+                }}
                 className={cn(
                   "min-h-13 flex-row items-start gap-3 rounded-2xl border border-border bg-subtle px-3.5 py-3 active:opacity-70",
                   locked && "opacity-60",
@@ -214,7 +216,10 @@ export function DecisionCard(props: {
                 accessibilityRole="checkbox"
                 accessibilityState={{ checked, disabled: locked }}
                 disabled={locked}
-                onPress={() => props.onChangeDraft((current) => toggleDecisionRow(current, row.v))}
+                onPress={() => {
+                  dismissKeyboard();
+                  props.onChangeDraft((current) => toggleDecisionRow(current, row.v));
+                }}
                 className={cn(
                   "min-h-11 flex-row items-center gap-3 rounded-2xl border border-border bg-subtle px-3.5 py-2.5 active:opacity-70",
                   locked && "opacity-60",

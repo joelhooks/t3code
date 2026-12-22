@@ -36,6 +36,7 @@ import { threadHandoffClosesComposer } from "@t3tools/client-runtime/state/peerL
 import { ThreadHandoffCard } from "./ThreadHandoffCard";
 import { useFocusEffect, useIsFocused, useNavigation } from "@react-navigation/native";
 import { useStableCallback } from "../../lib/useStableCallback";
+import { dismissKeyboard } from "../../lib/dismissKeyboard";
 import { useAppActive } from "../../lib/appState";
 import {
   effectiveSnoozed,
@@ -686,6 +687,10 @@ function ThreadDetailBody(
       setHomeTabsHeight((current) => (current === nextHeight ? current : nextHeight));
     }
   };
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- closes the native composer keyboard however Inbox was opened: tab tap, Home dock, or notification
+  useEffect(() => {
+    if (showsInbox) dismissKeyboard();
+  }, [showsInbox]);
   const [screenMetrics, setScreenMetrics] = useState<NativeLayoutMetrics | null>(null);
   const columnMetrics = useNativeColumnLayoutMetrics();
   const nativeMetrics = usesNativeWorkspaceColumns ? columnMetrics : screenMetrics;
@@ -715,10 +720,10 @@ function ThreadDetailBody(
   const editingRunId = props.queuedRunEdit?.runId ?? null;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- focuses the composer editor on the next animation frame when a queued run edit starts
   useEffect(() => {
-    if (editingRunId === null) return;
+    if (editingRunId === null || showsInbox) return;
     const frame = requestAnimationFrame(() => composerEditorRef.current?.focus());
     return () => cancelAnimationFrame(frame);
-  }, [editingRunId, composerEditorRef]);
+  }, [editingRunId, composerEditorRef, showsInbox]);
   const listRef = useRef<LegendListRef>(null);
   const feedTouchStartRef = useRef<{ pageX: number; pageY: number; timestamp: number } | null>(
     null,
@@ -1266,7 +1271,8 @@ function ThreadDetailBody(
       props.composerDraftKey === null ||
       composerFocusRequest === 0 ||
       !threadScreenFocused ||
-      composerSlotHidden
+      composerSlotHidden ||
+      showsInbox
     ) {
       return;
     }
@@ -1281,6 +1287,7 @@ function ThreadDetailBody(
     composerSlotHidden,
     composerEditorRef,
     props.composerDraftKey,
+    showsInbox,
     threadScreenFocused,
   ]);
   const pendingMessageEditBlocked =
@@ -1740,6 +1747,7 @@ function ThreadDetailBody(
     if (
       edited.value &&
       !scope.aborted &&
+      !showsInbox &&
       selectedThreadKey === scopedThreadKey(message.environmentId, message.threadId)
     ) {
       composerEditorRef.current?.focus();
@@ -1775,6 +1783,7 @@ function ThreadDetailBody(
   });
 
   const handleAskHome = (item: DecisionInboxItem) => {
+    dismissKeyboard();
     const draft =
       props.composerDraftKey === null ? "" : getComposerDraftSnapshot(props.composerDraftKey).text;
     const prompt = formatAskHomeDecisionPrompt(item);
@@ -1782,7 +1791,6 @@ function ThreadDetailBody(
     props.onChangeDraftMessage(nextDraft);
     homeInbox?.selectTab("chat");
     requestAnimationFrame(() => {
-      composerEditorRef.current?.focus();
       composerEditorRef.current?.setSelection({ start: nextDraft.length, end: nextDraft.length });
     });
   };
@@ -2000,7 +2008,7 @@ function ThreadDetailBody(
                 selected={homeInbox.tab}
                 waitingCount={homeInbox.nowCount}
                 onSelect={(tab) => {
-                  Keyboard.dismiss();
+                  dismissKeyboard();
                   homeInbox.selectTab(tab);
                 }}
               />

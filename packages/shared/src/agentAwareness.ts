@@ -15,8 +15,7 @@ import {
   backgroundWorkNeedsUserAction,
   monitorHoldsWakeCompletion,
 } from "./orchestrationV2PendingBackgroundWork.ts";
-import { compareWaitingDecisions, decisionInboxBucket } from "./decisionInbox.ts";
-import { truncate } from "./String.ts";
+import { decisionInboxBucket } from "./decisionInbox.ts";
 
 export type AgentAwarenessPhase =
   | "starting"
@@ -32,8 +31,6 @@ export const DECISION_INBOX_ACTIVITY_THREAD_ID = ThreadId.make("decision-inbox")
 
 /** On a thread link, asks the client to open that thread's decision inbox. */
 export const DECISION_INBOX_LINK_SEARCH = "?view=inbox";
-
-const DECISION_TITLE_MAX_LENGTH = 60;
 
 export function isAttentionPhase(phase: AgentAwarenessPhase): boolean {
   return phase === "waiting_for_approval" || phase === "waiting_for_input";
@@ -149,25 +146,22 @@ function buildAgentAwarenessDeepLink(input: {
   return `/threads/${encodeURIComponent(input.environmentId)}/${encodeURIComponent(input.threadId)}`;
 }
 
-/** Urgent decisions as one row that opens the Home thread's inbox. Null when none are waiting. */
+/** Urgent decisions as one count-only row that opens the Home thread's inbox. Null when none are waiting. */
 export function projectDecisionInboxAwareness(input: {
   readonly environmentId: EnvironmentId;
   readonly homeThreadId: ThreadId;
   readonly items: ReadonlyArray<DecisionInboxItem>;
   readonly updatedAt: string;
 }): AgentAwarenessState | null {
-  const urgent = input.items
-    .filter((item) => decisionInboxBucket(item) === "now")
-    .sort(compareWaitingDecisions);
-  const top = urgent[0];
-  if (top === undefined) return null;
+  const urgentCount = input.items.filter((item) => decisionInboxBucket(item) === "now").length;
+  if (urgentCount === 0) return null;
   return {
     environmentId: input.environmentId,
     threadId: DECISION_INBOX_ACTIVITY_THREAD_ID,
-    projectTitle: top.project,
-    threadTitle: truncate(top.title.replace(/\s+/gu, " "), DECISION_TITLE_MAX_LENGTH),
+    projectTitle: "Inbox",
+    threadTitle: urgentCount === 1 ? "1 decision waiting" : `${urgentCount} decisions waiting`,
     phase: "waiting_for_input",
-    headline: `${urgent.length} urgent`,
+    headline: `${urgentCount} urgent`,
     modelTitle: "Decision inbox",
     updatedAt: input.updatedAt,
     deepLink: `${buildAgentAwarenessDeepLink({

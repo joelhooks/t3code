@@ -6,11 +6,13 @@ import {
   DecisionInboxStatus,
   DecisionInboxUrgency,
   type DecisionInboxChoice,
+  type DecisionInboxFact,
   type DecisionInboxGuard,
   type DecisionInboxItem,
   type DecisionInboxOption,
   type DecisionInboxRowGroup,
   type DecisionInboxRowItem,
+  type DecisionInboxUrgency as DecisionInboxUrgencyValue,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
@@ -20,6 +22,7 @@ export interface DecisionInboxSnapshot {
   readonly items: ReadonlyArray<DecisionInboxItem>;
   readonly observedAt: string;
   readonly source: string | null;
+  readonly seed?: string;
   /** Entries left out because they could not be shown or answered faithfully. */
   readonly rejectedCount: number;
 }
@@ -30,6 +33,7 @@ const isStatus = Schema.is(DecisionInboxStatus);
 const isGuardClass = Schema.is(DecisionInboxGuardClass);
 
 const INLINE_MARKER_PATTERN = /\{\{([^{}]+)\}\}/g;
+const DATE_ONLY_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/u;
 const AGE_PATTERN = /^(\d+)\s*(minutes?|mins?|m|hours?|hrs?|h|days?|d|weeks?|w)\b/iu;
 const AGE_UNIT_MS: Record<string, number> = {
   m: 60_000,
@@ -73,7 +77,65 @@ function readTextList(value: unknown): string[] {
 export function readIsoTime(value: unknown): string | undefined {
   const text = readText(value);
   if (text === undefined) return undefined;
+  const dateOnly = DATE_ONLY_PATTERN.exec(text);
+  if (dateOnly) {
+    return Option.getOrUndefined(
+      Option.map(
+        DateTime.makeZoned(
+          {
+            year: Number(dateOnly[1]),
+            month: Number(dateOnly[2]),
+            day: Number(dateOnly[3]),
+          },
+          { timeZone: DateTime.zoneMakeLocal() },
+        ),
+        DateTime.formatIso,
+      ),
+    );
+  }
   return Option.getOrUndefined(Option.map(DateTime.make(text), DateTime.formatIso));
+}
+
+function readShortDesk(value: unknown): string | undefined {
+  const full = readDisplayText(value);
+  if (full === undefined) return undefined;
+  const trimmed = full.split(/[;(,]/u, 1)[0]?.trim();
+  return trimmed && trimmed.length > 0 ? trimmed : full;
+}
+
+function splitLeadParagraph(text: string): { readonly lead: string; readonly rest: string } {
+  const match = /\r?\n\s*\r?\n/u.exec(text);
+  if (!match) return { lead: text, rest: "" };
+  return {
+    lead: text.slice(0, match.index).trim(),
+    rest: text.slice(match.index + match[0].length).trim(),
+  };
+}
+
+function normalizeFacts(raw: unknown): DecisionInboxFact[] {
+  if (!Array.isArray(raw)) return [];
+  const facts: DecisionInboxFact[] = [];
+  for (const entry of raw) {
+    if (!isRawRecord(entry)) continue;
+    const k = readDisplayText(entry.k, entry.key, entry.label);
+    const v = readDisplayText(entry.v, entry.value);
+    if (k !== undefined && v !== undefined) facts.push({ k, v });
+  }
+  return facts;
+}
+
+function normalizeUrgency(
+  rawUrgency: unknown,
+  kind: DecisionInboxItem["kind"],
+  group: string | undefined,
+): DecisionInboxUrgencyValue {
+  if (isUrgency(rawUrgency)) return rawUrgency;
+  const normalized = readText(rawUrgency)?.toLowerCase();
+  if (normalized === "urgent") return "now";
+  if (normalized === "soon") return "today";
+  if (normalized === "whenever") return "later";
+  if (kind === "done" || kind === "fyi") return "later";
+  return group?.toLowerCase() === "urgent" ? "now" : "today";
 }
 
 function subtractAge(iso: string, age: unknown): string {
@@ -159,7 +221,7 @@ function normalizeRefs(raw: unknown): string[] {
   );
 }
 
-function reportBody(raw: RawRecord): string {
+function reportBody(raw: RawRecord, whyOverflow = ""): string {
   const evidence = (heading: string, value: unknown) => {
     const lines = readDisplayTextList(value);
     return lines.length === 0
@@ -169,7 +231,8 @@ function reportBody(raw: RawRecord): string {
   const timeline = readDisplayText(raw.timeline);
   const drafts = Array.isArray(raw.drafts) ? raw.drafts.filter(isRawRecord) : [];
   return [
-    ...(timeline === undefined ? [] : [timeline]),
+    ...(whyOverflow ? [whyOverflow] : []),
+    ...(timeline === undefined ? [] : [`**So far.** ${timeline}`]),
     ...evidence("Shows", raw.shows),
     ...evidence("Does not show", raw.not_shows),
     ...drafts.flatMap((draft) => {
@@ -208,6 +271,7 @@ function normalizeItem(raw: unknown, defaults: ItemDefaults): DecisionInboxItem 
   }
 
   const group = readText(raw.group);
+  const groupName = group === undefined ? undefined : (defaults.groupNames.get(group) ?? group);
   const kind = isKind(raw.kind) ? raw.kind : "decision";
   const supersedes = readText(raw.supersedes);
   const dueBy = readIsoTime(raw.dueBy);
@@ -215,6 +279,12 @@ function normalizeItem(raw: unknown, defaults: ItemDefaults): DecisionInboxItem 
   const stakes = readDisplayText(raw.stakes);
   const assumes = readDisplayTextList(raw.assumes);
   const source = readDisplayText(raw.source);
+  const desk = readShortDesk(raw.desk);
+  const statusSummary = readDisplayText(
+    raw.statusSummary,
+    typeof raw.status === "string" && !isStatus(raw.status) ? raw.status : undefined,
+  );
+  const facts = normalizeFacts(raw.facts);
   const badgeLabel =
     readDisplayText(raw.badgeLabel) ??
     (group === undefined ? undefined : defaults.groupNames.get(group));
@@ -222,14 +292,22 @@ function normalizeItem(raw: unknown, defaults: ItemDefaults): DecisionInboxItem 
   const askerName = readDisplayText(asker.name);
   const messageId = readText(asker.messageId);
   const reversible = isRawRecord(raw.reversible) ? raw.reversible : {};
+  const rawWhy = readDisplayText(raw.why) ?? "";
+  const { lead: why, rest: whyOverflow } = splitLeadParagraph(rawWhy);
+  const explicitBody = typeof raw.body === "string" ? unwrapInlineMarkers(raw.body) : undefined;
+  const body =
+    explicitBody !== undefined
+      ? [whyOverflow, explicitBody].filter((part) => part.length > 0).join("\n\n")
+      : reportBody(raw, whyOverflow);
 
   return {
     itemId,
-    project: readDisplayText(raw.project, raw.desk) ?? defaults.project ?? group ?? "inbox",
+    // The answer log matches on [project, itemId], so project must not follow editable desk/group text.
+    project: readText(raw.project) ?? defaults.project ?? "inbox",
     kind,
     title,
-    why: readDisplayText(raw.why) ?? "",
-    body: typeof raw.body === "string" ? unwrapInlineMarkers(raw.body) : reportBody(raw),
+    why,
+    body,
     choices,
     ...(rows === undefined ? {} : { rows }),
     // A report card can stand for several entries; its other ids stay visible as refs.
@@ -244,13 +322,7 @@ function normalizeItem(raw: unknown, defaults: ItemDefaults): DecisionInboxItem 
       ? {}
       : { asker: { name: askerName, messageId } }),
     ...(dueBy === undefined ? {} : { dueBy }),
-    urgency: isUrgency(raw.urgency)
-      ? raw.urgency
-      : kind === "done" || kind === "fyi"
-        ? "later"
-        : group?.toLowerCase() === "urgent"
-          ? "now"
-          : "today",
+    urgency: normalizeUrgency(raw.urgency, kind, group),
     ...(defaultOption === undefined ? {} : { defaultOption }),
     ...(guard === undefined ? {} : { guard }),
     ...(stakes === undefined ? {} : { stakes }),
@@ -259,6 +331,12 @@ function normalizeItem(raw: unknown, defaults: ItemDefaults): DecisionInboxItem 
       : {}),
     ...(assumes.length === 0 ? {} : { assumes }),
     ...(source === undefined ? {} : { source }),
+    ...(desk === undefined ? {} : { desk }),
+    ...(group === undefined || groupName === undefined
+      ? {}
+      : { group: { key: group, name: groupName } }),
+    ...(statusSummary === undefined ? {} : { statusSummary }),
+    ...(facts.length === 0 ? {} : { facts }),
     ...(typeof raw.signed === "boolean" ? { signed: raw.signed } : {}),
     ...(badgeLabel === undefined ? {} : { badgeLabel }),
     status: isStatus(raw.status) ? raw.status : "open",
@@ -290,10 +368,12 @@ export function normalizeDecisionInbox(
     if (key !== undefined && name !== undefined) groupNames.set(key, name);
   }
 
+  const defaultProject = readText(envelope.project, envelope.slug);
+  const seed = readText(envelope.seed);
   const items = new Map<string, DecisionInboxItem>();
   for (const raw of envelope.items) {
     const item = normalizeItem(raw, {
-      project: readText(envelope.project),
+      project: defaultProject,
       observedAt,
       groupNames,
     });
@@ -303,6 +383,7 @@ export function normalizeDecisionInbox(
     items: [...items.values()],
     observedAt,
     source: readText(envelope.source) ?? null,
+    ...(seed === undefined ? {} : { seed }),
     rejectedCount: envelope.items.length - items.size,
   };
 }

@@ -20,6 +20,7 @@ export interface PolledState<A> {
 
 const EMPTY: PolledState<never> = { value: null, error: null };
 const IDLE_TTL_MS = 10 * 60_000;
+const CACHE_REFRESH_MS = 5 * 60_000;
 const NO_STATE = Atom.make<PolledState<never>>(EMPTY);
 const NO_POLL = Atom.make(undefined);
 
@@ -45,6 +46,7 @@ export function createPolledResource<A, E>(options: {
   readonly onValue?: (key: string, value: A) => void;
 }) {
   const latestRead = new Map<string, number>();
+  const lastPersistedAt = new Map<string, number>();
   const supersedeReads = (key: string) => {
     const read = (latestRead.get(key) ?? 0) + 1;
     latestRead.set(key, read);
@@ -62,13 +64,19 @@ export function createPolledResource<A, E>(options: {
     if (latestRead.get(key) !== read || isAtomCommandInterrupted(result)) return;
     if (result._tag === "Success") {
       const current = appAtomRegistry.get(stateAtom(key));
+      const now = Date.now();
       if (
         current.error === null &&
         current.value !== null &&
         samePolledValue(current.value, result.value)
       ) {
+        if (now - (lastPersistedAt.get(key) ?? 0) >= CACHE_REFRESH_MS) {
+          lastPersistedAt.set(key, now);
+          options.onValue?.(key, result.value);
+        }
         return;
       }
+      lastPersistedAt.set(key, now);
       appAtomRegistry.set(stateAtom(key), { value: result.value, error: null });
       options.onValue?.(key, result.value);
       return;

@@ -27,7 +27,7 @@ import { useAtomValue } from "@effect/atom-react";
 import * as Haptics from "expo-haptics";
 import { useGT, useMessages } from "gt-react-native";
 import { useRef, useState } from "react";
-import { Keyboard, Pressable, ScrollView, View, type ScrollViewInstance } from "react-native";
+import { Pressable, ScrollView, View, type ScrollViewInstance } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -37,6 +37,7 @@ import { Notice } from "../../components/ui/Notice";
 import { RelativeTime } from "../../components/RelativeTime";
 import { useNowMinuteMs } from "../../lib/clock";
 import { cn } from "../../lib/cn";
+import { dismissKeyboard } from "../../lib/dismissKeyboard";
 import { appAtomRegistry } from "../../state/atom-registry";
 import type { PolledState } from "../../state/polled-resource";
 import { useEnvironmentScopeDenied } from "../../state/session";
@@ -52,7 +53,7 @@ import {
   setDecisionDraft,
 } from "./decisionInboxStore";
 
-const SPLIT_MIN_WIDTH = 680;
+const SPLIT_MIN_WIDTH = 600;
 const QUIET = { reportFailure: false, reportDefect: false } as const;
 
 export function DecisionInboxView(props: {
@@ -89,7 +90,7 @@ export function DecisionInboxView(props: {
   const outOfDate = props.inbox.error !== null || !props.connected;
 
   const pick = (item: DecisionInboxItem, bucket: DecisionInboxUrgency) => {
-    Keyboard.dismiss();
+    dismissKeyboard();
     setFailure(null);
     setPicked({ bucket, itemKey: decisionItemKey(item) });
     scrollRef.current?.scrollTo({ y: 0, animated: false });
@@ -101,7 +102,7 @@ export function DecisionInboxView(props: {
     const draftKey = decisionDraftKey(item);
     const next = decisionAfter(current);
     if (pending !== null) return;
-    Keyboard.dismiss();
+    dismissKeyboard();
     setFailure(null);
     setPending({ itemKey, action });
     const send = async () => {
@@ -230,6 +231,8 @@ export function DecisionInboxView(props: {
       >
         <ScrollView
           className="w-[36%] max-w-88 grow-0 border-r border-border-subtle"
+          keyboardDismissMode="on-drag"
+          keyboardShouldPersistTaps="handled"
           contentInsetAdjustmentBehavior="never"
           contentContainerStyle={bottom}
         >
@@ -254,6 +257,7 @@ export function DecisionInboxView(props: {
             <ScrollView
               ref={scrollRef}
               automaticallyAdjustKeyboardInsets
+              keyboardDismissMode="on-drag"
               keyboardShouldPersistTaps="handled"
               contentInsetAdjustmentBehavior="never"
               contentContainerClassName="gap-3.5 px-6 pt-4"
@@ -274,6 +278,7 @@ export function DecisionInboxView(props: {
         ref={scrollRef}
         className="flex-1"
         automaticallyAdjustKeyboardInsets
+        keyboardDismissMode="on-drag"
         keyboardShouldPersistTaps="handled"
         contentInsetAdjustmentBehavior="never"
         contentContainerClassName="gap-3"

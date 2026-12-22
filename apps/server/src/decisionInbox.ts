@@ -1,6 +1,7 @@
 import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
+  DecisionInboxSettlement,
   EnvironmentHttpApi,
   type DecisionInboxAnswerRequest,
   type DecisionInboxAnswerResponse,
@@ -9,6 +10,7 @@ import {
   type DecisionInboxDeferResponse,
   type DecisionInboxItem,
   type DecisionInboxListResponse,
+  type DecisionInboxSettlement as DecisionInboxSettlementValue,
 } from "@t3tools/contracts";
 import {
   decisionInboxBucket,
@@ -68,6 +70,7 @@ const decodeCommandReceipt = Schema.decodeUnknownEffect(
       ok: Schema.Boolean,
       recordedAt: Schema.optionalKey(Schema.String),
       receiptId: Schema.optionalKey(Schema.String),
+      settlement: Schema.optionalKey(DecisionInboxSettlement),
     }),
   ),
 );
@@ -202,6 +205,7 @@ type Mutation =
 interface Receipt {
   readonly recordedAt: string;
   readonly receiptId?: string;
+  readonly settlement?: DecisionInboxSettlementValue;
 }
 
 interface Backend {
@@ -337,6 +341,7 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
       return {
         recordedAt: receipt.recordedAt ?? (yield* currentIsoTime),
         ...(receipt.receiptId === undefined ? {} : { receiptId: receipt.receiptId }),
+        ...(receipt.settlement === undefined ? {} : { settlement: receipt.settlement }),
       };
     }),
   });
@@ -420,7 +425,7 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
             new DecisionInboxUnavailableError({ operation, reason: "write_failed", cause }),
         ),
       );
-      return { recordedAt, receiptId };
+      return { recordedAt, receiptId, settlement: "admitted" };
     }),
   });
 
@@ -462,6 +467,7 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
       counts: countItems(snapshot.items),
       observedAt: snapshot.observedAt,
       source: snapshot.source ?? backend.name,
+      ...(snapshot.seed === undefined ? {} : { seed: snapshot.seed }),
     };
   });
 
