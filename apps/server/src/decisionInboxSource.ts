@@ -325,7 +325,7 @@ function normalizeItem(raw: unknown, defaults: ItemDefaults): DecisionInboxItem 
       ? {}
       : { asker: { name: askerName, messageId } }),
     ...(dueBy === undefined ? {} : { dueBy }),
-    urgency: normalizeUrgency(raw.urgency, kind, group),
+    urgency: normalizeUrgency(raw.tier ?? raw.urgency, kind, group),
     ...(defaultOption === undefined ? {} : { defaultOption }),
     ...(guard === undefined ? {} : { guard }),
     ...(stakes === undefined ? {} : { stakes }),
