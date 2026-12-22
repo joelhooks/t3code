@@ -1,0 +1,212 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { expect, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+
+import * as RealServer from "../../testkit/RealServer.ts";
+import type { AwakesKillPoint } from "./faultInjection.ts";
+
+type World = RealServer.RealServer["Service"];
+
+const LABEL = "marker file";
+const INSTRUCTION = "Read the marker and carry on.";
+const MATCHED: AwakesKillPoint = "after_match_before_send";
+const ACCEPTED: AwakesKillPoint = "after_send_before_provider_prompt";
+
+const startArmed = Effect.fnUntraced(function* (world: World) {
+  yield* world.restore("thread");
+  const server = yield* world.start({ threadId: world.threadId });
+  yield* world.ready(server);
+  yield* world.arm(world.threadId, {
+    action: "start",
+    label: LABEL,
+    command: `test -f '${world.marker}'`,
+    intervalMs: 1_000,
+    instruction: INSTRUCTION,
+  });
+  return server;
+});
+
+/** The files of a server killed after it armed a watch, before the marker exists. Made once. */
+const killArmed = Effect.fnUntraced(function* (world: World) {
+  if (yield* world.hasSaved("armed")) return yield* world.restore("armed");
+  const server = yield* startArmed(world);
+  yield* server.kill;
+  expect((yield* world.watch).status).toBe("active");
+  expect(yield* world.wakesTaken).toHaveLength(0);
+  yield* world.save("armed");
+});
+
+const createMarker = Effect.fnUntraced(function* (world: World) {
+  yield* (yield* FileSystem.FileSystem).writeFileString(world.marker, "");
+});
+
+/** The server ended itself at the point, rather than being killed by anything else. */
+const expectKilledAt = Effect.fnUntraced(function* (
+  world: World,
+  server: RealServer.Running,
+  point: AwakesKillPoint,
+) {
+  expect(yield* world.ended(server)).toEqual({ code: null, signal: "SIGKILL" });
+  const kills = yield* (yield* FileSystem.FileSystem).readFileString(world.killMarker);
+  expect(kills.trim().split("\n").at(-1)).toBe(`${point} ${server.pid}`);
+});
+
+/** The files of a server killed once it had saved the match and before it sent the wake. Made once. */
+const killMatched = Effect.fnUntraced(function* (world: World) {
+  if (yield* world.hasSaved("matched")) return yield* world.restore("matched");
+  yield* killArmed(world);
+  yield* createMarker(world);
+  const cut = yield* world.start({ threadId: world.threadId, killAt: MATCHED });
+  yield* expectKilledAt(world, cut, MATCHED);
+  expect((yield* world.watch).status).toBe("satisfied");
+  expect(yield* world.wakeRuns).toHaveLength(0);
+  yield* world.save("matched");
+});
+
+/** A power cut can lose the main database's last commits while the watch file keeps its own. */
+const loseTheSend = Effect.fnUntraced(function* (world: World) {
+  expect(yield* world.wakesTaken).toHaveLength(1);
+  yield* world.restoreMainDatabase("matched");
+  expect(yield* world.wakesTaken).toHaveLength(0);
+  expect(yield* world.wakeRuns).toHaveLength(0);
+  expect((yield* world.watch).facts).toMatchObject({ deliveries: 1, pending: [] });
+});
+
+/** Waits until nothing is owed, queued or running, so no second prompt is still to come. */
+const expectOneWake = Effect.fnUntraced(function* (world: World, server: RealServer.Running) {
+  yield* world.eventually(
+    server,
+    "the wake settled",
+    Effect.gen(function* () {
+      const { status, facts } = yield* world.watch;
+      const settled =
+        status === "satisfied" &&
+        facts.deliveries === 1 &&
+        facts.pending.length === 0 &&
+        facts.turn === null &&
+        (yield* world.openRuns) === 0 &&
+        // A watch whose wake the main database lost looks settled until the server notices.
+        (yield* world.wakesTaken).length > 0;
+      return settled ? true : undefined;
+    }),
+  );
+  const taken = yield* world.wakesTaken;
+  expect(taken).toHaveLength(1);
+  expect(taken[0]).toContain(LABEL);
+  expect(taken[0]).toContain(INSTRUCTION);
+});
+
+/** Real servers on real files, ended by SIGKILL. What counts is the prompts the provider took. */
+it.layer(RealServer.layer.pipe(Layer.provideMerge(NodeServices.layer)), {
+  excludeTestServices: true,
+})("awakes across a killed server", (it) => {
+  it.effect("wakes once when nothing goes wrong", () =>
+    Effect.gen(function* () {
+      const world = yield* RealServer.RealServer;
+      const server = yield* startArmed(world);
+      yield* createMarker(world);
+      yield* expectOneWake(world, server);
+      expect(yield* world.promptsAtAgent(INSTRUCTION)).toBe(1);
+    }),
+  );
+
+  it.effect("wakes once when killed before the match", () =>
+    Effect.gen(function* () {
+      const world = yield* RealServer.RealServer;
+      yield* killArmed(world);
+      const server = yield* world.start({ threadId: world.threadId });
+      yield* createMarker(world);
+      yield* expectOneWake(world, server);
+      expect(yield* world.promptsAtAgent(INSTRUCTION)).toBe(1);
+    }),
+  );
+
+  it.effect("wakes once when killed between the match and the send", () =>
+    Effect.gen(function* () {
+      const world = yield* RealServer.RealServer;
+      yield* killMatched(world);
+      yield* expectOneWake(world, yield* world.start({ threadId: world.threadId }));
+      expect(yield* world.promptsAtAgent(INSTRUCTION)).toBe(1);
+    }),
+  );
+
+  it.effect("wakes once when killed between the send and the prompt", () =>
+    Effect.gen(function* () {
+      const world = yield* RealServer.RealServer;
+      yield* killArmed(world);
+      yield* createMarker(world);
+      const cut = yield* world.start({ threadId: world.threadId, killAt: ACCEPTED });
+      yield* expectKilledAt(world, cut, ACCEPTED);
+      expect(yield* world.wakeRuns).toHaveLength(1);
+      expect(yield* world.wakesTaken).toHaveLength(0);
+
+      yield* expectOneWake(world, yield* world.start({ threadId: world.threadId }));
+      expect(yield* world.promptsAtAgent(INSTRUCTION)).toBe(1);
+    }),
+  );
+
+  it.effect("stops after three restarts that all cut the prompt, and says so", () =>
+    Effect.gen(function* () {
+      const world = yield* RealServer.RealServer;
+      yield* killArmed(world);
+      yield* createMarker(world);
+      const killed = { threadId: world.threadId, killAt: ACCEPTED };
+      yield* expectKilledAt(world, yield* world.start(killed), ACCEPTED);
+      for (const _restart of [1, 2, 3]) {
+        yield* expectKilledAt(world, yield* world.start(killed), ACCEPTED);
+        expect(yield* world.notices).toEqual([]);
+      }
+
+      // Still set to kill itself, so staying up proves it did not try the prompt again.
+      const server = yield* world.start(killed);
+      const notices = yield* world.eventually(
+        server,
+        "the thread said the wake is paused",
+        world.notices.pipe(Effect.map((all) => (all.length === 0 ? undefined : all))),
+      );
+      expect(notices).toHaveLength(1);
+      expect(notices[0]).toContain("stopped 3 times before this wake reached the agent");
+      yield* world.ready(server);
+      expect(yield* world.wakeRuns).toEqual([{ status: "queued", hold: "restart_limit" }]);
+      expect(yield* world.wakesTaken).toHaveLength(0);
+      expect(yield* world.promptsAtAgent(INSTRUCTION)).toBe(0);
+    }),
+  );
+
+  it.effect("wakes once when a power cut loses a wake whose turn had ended", () =>
+    Effect.gen(function* () {
+      const world = yield* RealServer.RealServer;
+      yield* killMatched(world);
+      const lost = yield* world.start({ threadId: world.threadId });
+      yield* expectOneWake(world, lost);
+      yield* lost.kill;
+      yield* loseTheSend(world);
+      // The engine leaves a thread idle this long between wakes.
+      yield* world.ageLastTurn(60_000);
+
+      yield* expectOneWake(world, yield* world.start({ threadId: world.threadId }));
+    }),
+  );
+
+  it.effect("wakes once when a power cut loses a wake in the middle of its turn", () =>
+    Effect.gen(function* () {
+      const world = yield* RealServer.RealServer;
+      const fs = yield* FileSystem.FileSystem;
+      yield* killMatched(world);
+      yield* fs.writeFileString(world.holdPath, "");
+      const lost = yield* world.start({ threadId: world.threadId });
+      yield* world.eventually(
+        lost,
+        "the watch noted the wake as taken",
+        world.watch.pipe(Effect.map(({ facts }) => (facts.turn === null ? undefined : true))),
+      );
+      yield* lost.kill;
+      yield* fs.remove(world.holdPath);
+      yield* loseTheSend(world);
+
+      yield* expectOneWake(world, yield* world.start({ threadId: world.threadId }));
+    }),
+  );
+});

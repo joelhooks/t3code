@@ -46,6 +46,8 @@ import * as Schema from "effect/Schema";
 import * as SqlError from "effect/sql/SqlError";
 import * as Stream from "effect/Stream";
 
+import { killPoint } from "../awakes/faultInjection.ts";
+import { isWakeMessageId } from "../awakes/wakeMessage.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
@@ -2741,6 +2743,9 @@ export const layer: Layer.Layer<
                             ),
                     ),
                   );
+        if (isWakeMessageId(input.message.messageId)) {
+          yield* killPoint("after_send_before_provider_prompt");
+        }
         yield* Effect.andThen(shouldStart, startTurn).pipe(
           Effect.tap(() => launches.accepted(input.attempt.id)),
           // Wait for acceptance so abandoned startup cannot leave a refresher

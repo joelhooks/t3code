@@ -39,6 +39,7 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import * as ProcessRunner from "../processRunner.ts";
 import { forkParked, withoutParentSpan } from "../serverActivation.ts";
 import * as AwakesStore from "./AwakesStore.ts";
+import { killPoint } from "./faultInjection.ts";
 import { isAwakesActionAllowed, isAwakesAllowedForThread, isAwakesEnabled } from "./gate.ts";
 import { machineProblem } from "./machineWatch.ts";
 import { wakeMessageId } from "./wakeMessage.ts";
@@ -388,6 +389,7 @@ const make = Effect.gen(function* () {
   });
 
   const send = Effect.fn("AwakesService.send")(function* (watch: StoredWatch, delivery: Delivery) {
+    yield* killPoint("after_match_before_send");
     const now = yield* Clock.currentTimeMillis;
     const attempt = delivery.attempt ?? 0;
     const commandId = CommandId.make(
