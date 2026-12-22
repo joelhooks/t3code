@@ -313,6 +313,33 @@ describe("formatDictationMarkupText", () => {
     expect(text).toContain("- #1");
     expect(text).not.toContain("Narration");
   });
+
+  it("names marked-up images without signed query strings and works silently or with narration", () => {
+    const input = {
+      imageName: "https://host.test/assets/screen-shot.png?token=secret#crop",
+      tiles,
+      transcript: "Fix the margin here.",
+      segments: [{ startMs: 800, endMs: 2_100, text: "Fix the margin here." }],
+      durationMs: 8_000,
+    };
+    const text = formatDictationMarkupText(input);
+    expect(text.split("\n")[0]).toBe(
+      'Image Markup · "screen-shot.png" (markup-mosaic.jpg · 2 tiles · 00:08.0)',
+    );
+    expect(text).toContain("[00:00.8–00:02.1 · #1] Fix the margin here.");
+    expect(formatDictationMarkupText({ ...input, transcript: "", segments: [] })).toBe(
+      text.split("\n\nNarration:")[0],
+    );
+    expect(
+      formatDictationMarkupText({
+        imageName: "assets/chart.png",
+        tiles: [],
+        transcript: "  Update the legend. ",
+        segments: [],
+        durationMs: 1_200,
+      }),
+    ).toBe('Image Markup · "chart.png"\n\nUpdate the legend.');
+  });
 });
 
 describe("resolveThreadComposerDispatch and markup attachment detection", () => {

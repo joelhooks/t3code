@@ -10272,6 +10272,7 @@
   "1dee05196915a0c0": "미니 PC",
   "e72aa4c8d6e56a06": "워크스테이션",
   "f24e1d71b62d1ed7": "미디어 작업",
+  "40fceb5297e2a2a1": "Mark up image",
   "646ebaacca16926c": "동영상 다시 시도",
   "9fb98cdaf4b1fde3": "동영상 불러오는 중",
   "ea076b9ec2c7dd1b": ["동영상을 사용할 수 없습니다. ", ["detail"]],
@@ -13082,13 +13083,30 @@
     "에는 이유가 필요합니다."
   ],
   "9de4e24c9273b496": "이 연결로는 실행을 볼 수 있지만 답변할 수는 없습니다.",
+  "c46f0f8596b7da04": "Done marking up image",
+  "e09fbba3e35c8115": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " mark"],
+        "other": [["count"], " marks"]
+      }
+    ]
+  ],
+  "0935fa8ac5921e68": "Could not save your markup. Try again.",
+  "506eea73dfc06339": "Could not attach markup to this draft.",
   "0682d9613b5f8ecf": "음성 설명 녹음",
+  "4d15a7e6a6fe5b3f": "Attach markup to draft",
+  "7fa2203cb9ae6b09": "Attach",
   "045a3171281087cd": "자유롭게 그리기",
   "10f20fe7ed18a8e2": "답장 취소",
   "2f4572de7b4dbbfe": "마크업을 보내려면 메시지를 쓸 수 있는 스레드에 다시 연결하세요.",
   "3a5de449256f436c": "음성 입력을 사용할 수 없습니다.",
   "205c173f76453a95": "페이지가 변경되어 마크업을 삭제했습니다.",
   "8da2cb2319c96a81": "삭제",
+  "6e92914b2a3c083e": "Couldn’t capture the image. Try again.",
+  "f0f64d966e153529": "Cancel markup",
   "03c7574d1ce20ac3": "페이지를 캡처하지 못했습니다. 펜을 눌러 다시 시도하세요.",
   "6c0d5a56d69331f3": "전송 여부를 확인할 수 없습니다. 다시 시도하기 전에 이 스레드를 확인하세요.",
   "60c9678baf374bbe": "보내기 전에 이 스레드에서 일시 중지된 대기열을 재개하세요.",

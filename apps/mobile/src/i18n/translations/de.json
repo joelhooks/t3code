@@ -10887,6 +10887,7 @@
   "1dee05196915a0c0": "Mini-PC",
   "e72aa4c8d6e56a06": "Workstation",
   "f24e1d71b62d1ed7": "Medienaktionen",
+  "40fceb5297e2a2a1": "Mark up image",
   "646ebaacca16926c": "Video erneut versuchen",
   "9fb98cdaf4b1fde3": "Video wird geladen",
   "ea076b9ec2c7dd1b": ["Video nicht verfügbar. ", ["detail"]],
@@ -13924,13 +13925,30 @@
     " braucht eine Begründung."
   ],
   "9de4e24c9273b496": "Diese Verbindung kann Ausführungen lesen, aber nicht beantworten.",
+  "c46f0f8596b7da04": "Done marking up image",
+  "e09fbba3e35c8115": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " mark"],
+        "other": [["count"], " marks"]
+      }
+    ]
+  ],
+  "0935fa8ac5921e68": "Could not save your markup. Try again.",
+  "506eea73dfc06339": "Could not attach markup to this draft.",
   "0682d9613b5f8ecf": "Kommentar aufnehmen",
+  "4d15a7e6a6fe5b3f": "Attach markup to draft",
+  "7fa2203cb9ae6b09": "Attach",
   "045a3171281087cd": "Freihändig zeichnen",
   "10f20fe7ed18a8e2": "Antwort abbrechen",
   "2f4572de7b4dbbfe": "Stelle die Verbindung zu einem Thread mit Schreibzugriff wieder her, um deine Markierungen zu senden.",
   "3a5de449256f436c": "Die Spracheingabe ist nicht verfügbar.",
   "205c173f76453a95": "Die Seite hat sich geändert. Deine Markierungen wurden verworfen.",
   "8da2cb2319c96a81": "Verwerfen",
+  "6e92914b2a3c083e": "Couldn’t capture the image. Try again.",
+  "f0f64d966e153529": "Cancel markup",
   "03c7574d1ce20ac3": "Die Seite konnte nicht aufgenommen werden. Tippe auf den Stift, um es erneut zu versuchen.",
   "6c0d5a56d69331f3": "Der Empfang wurde nicht bestätigt. Prüfe diesen Thread, bevor du es erneut versuchst.",
   "60c9678baf374bbe": "Setze vor dem Senden die pausierte Warteschlange in diesem Thread fort.",

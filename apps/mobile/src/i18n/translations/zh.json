@@ -10002,6 +10002,7 @@
   "1dee05196915a0c0": "迷你电脑",
   "e72aa4c8d6e56a06": "工作站",
   "f24e1d71b62d1ed7": "媒体操作",
+  "40fceb5297e2a2a1": "Mark up image",
   "646ebaacca16926c": "重试视频",
   "9fb98cdaf4b1fde3": "正在加载视频",
   "ea076b9ec2c7dd1b": ["视频不可用。", ["detail"]],
@@ -12772,13 +12773,30 @@
     "需要填写理由。"
   ],
   "9de4e24c9273b496": "此连接可以查看运行，但无法回答。",
+  "c46f0f8596b7da04": "Done marking up image",
+  "e09fbba3e35c8115": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " mark"],
+        "other": [["count"], " marks"]
+      }
+    ]
+  ],
+  "0935fa8ac5921e68": "Could not save your markup. Try again.",
+  "506eea73dfc06339": "Could not attach markup to this draft.",
   "0682d9613b5f8ecf": "录制旁白",
+  "4d15a7e6a6fe5b3f": "Attach markup to draft",
+  "7fa2203cb9ae6b09": "Attach",
   "045a3171281087cd": "自由绘制",
   "10f20fe7ed18a8e2": "取消回复",
   "2f4572de7b4dbbfe": "若要发送标记，请重新连接到你可以发消息的会话。",
   "3a5de449256f436c": "语音输入不可用。",
   "205c173f76453a95": "页面已更改，你的标记已丢弃。",
   "8da2cb2319c96a81": "丢弃",
+  "6e92914b2a3c083e": "Couldn’t capture the image. Try again.",
+  "f0f64d966e153529": "Cancel markup",
   "03c7574d1ce20ac3": "无法截取页面。请轻点画笔重试。",
   "6c0d5a56d69331f3": "尚未确认是否送达。请先检查此会话，然后再重试。",
   "60c9678baf374bbe": "请先恢复此会话中已暂停的队列，再发送讲解。",

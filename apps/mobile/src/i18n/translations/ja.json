@@ -10373,6 +10373,7 @@
   "1dee05196915a0c0": "ミニ PC",
   "e72aa4c8d6e56a06": "ワークステーション",
   "f24e1d71b62d1ed7": "メディアの操作",
+  "40fceb5297e2a2a1": "Mark up image",
   "646ebaacca16926c": "動画を再試行",
   "9fb98cdaf4b1fde3": "動画を読み込んでいます",
   "ea076b9ec2c7dd1b": ["動画を利用できません。", ["detail"]],
@@ -13183,13 +13184,30 @@
     "には理由が必要です。"
   ],
   "9de4e24c9273b496": "この接続では実行を閲覧できますが、回答はできません。",
+  "c46f0f8596b7da04": "Done marking up image",
+  "e09fbba3e35c8115": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " mark"],
+        "other": [["count"], " marks"]
+      }
+    ]
+  ],
+  "0935fa8ac5921e68": "Could not save your markup. Try again.",
+  "506eea73dfc06339": "Could not attach markup to this draft.",
   "0682d9613b5f8ecf": "ナレーションを録音",
+  "4d15a7e6a6fe5b3f": "Attach markup to draft",
+  "7fa2203cb9ae6b09": "Attach",
   "045a3171281087cd": "フリーハンドで描く",
   "10f20fe7ed18a8e2": "返信をキャンセル",
   "2f4572de7b4dbbfe": "マークアップを送信するには、書き込み可能なスレッドに再接続してください。",
   "3a5de449256f436c": "音声入力は利用できません。",
   "205c173f76453a95": "ページが変更されたため、マークアップを破棄しました。",
   "8da2cb2319c96a81": "破棄",
+  "6e92914b2a3c083e": "Couldn’t capture the image. Try again.",
+  "f0f64d966e153529": "Cancel markup",
   "03c7574d1ce20ac3": "ページをキャプチャできませんでした。ペンをタップしてもう一度お試しください。",
   "6c0d5a56d69331f3": "送信を確認できませんでした。再試行する前にこのスレッドを確認してください。",
   "60c9678baf374bbe": "送信する前に、このスレッドで一時停止中のキューを再開してください。",

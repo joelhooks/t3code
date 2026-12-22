@@ -26,6 +26,7 @@ import { useAppearancePreferences } from "../settings/appearance/AppearancePrefe
 import { isZipFile, ZipArchiveView } from "./ZipArchiveView";
 import { AttachmentDocumentBody, nativeViewerKind } from "./AttachmentDocumentBody";
 import { ScrawlDocument } from "./scrawl/ScrawlDocument";
+import { ScrawlMarkupThreadContext } from "./scrawl/scrawlImageMarkupContext";
 
 export type AttachmentFileRouteParams = {
   readonly environmentId?: string;
@@ -230,6 +231,10 @@ export function AttachmentFileScreen(props: AttachmentFileScreenProps) {
         : gt`Attachment`;
   const refresh = useRefreshAssetUrl(environmentId, resource);
   const capabilities = useEnvironmentServerConfig(environmentId)?.environment.capabilities;
+  const markupThread =
+    environmentId && params.threadId
+      ? { environmentId, threadId: ThreadId.make(params.threadId) }
+      : null;
 
   if (document.kind === "archive" && isZipFile(params) && !document.error) {
     const threadDraftKey =
@@ -269,48 +274,50 @@ export function AttachmentFileScreen(props: AttachmentFileScreenProps) {
   );
   const scopedHtml = document.activeMode === "html" && !document.error && !draftKey;
   return (
-    <View className="flex-1 bg-sheet">
-      {scopedHtml && environmentId && params.threadId && uri ? (
-        <ScrawlDocument
-          key={JSON.stringify([
-            environmentId,
-            params.threadId,
-            params.attachmentId,
-            document.revision,
-          ])}
-          thread={{ environmentId, threadId: ThreadId.make(params.threadId) }}
-          name={params.name}
-          uri={uri}
-          htmlRender={params.htmlRender === "1"}
-          header={header}
-          onBack={handleBack}
-          onRetry={document.retry}
-        />
-      ) : (
-        <>
-          {header}
-          <AttachmentDocumentBody
-            document={document}
+    <ScrawlMarkupThreadContext value={markupThread}>
+      <View className="flex-1 bg-sheet">
+        {scopedHtml && environmentId && params.threadId && uri ? (
+          <ScrawlDocument
+            key={JSON.stringify([
+              environmentId,
+              params.threadId,
+              params.attachmentId,
+              document.revision,
+            ])}
+            thread={{ environmentId, threadId: ThreadId.make(params.threadId) }}
             name={params.name}
-            environmentId={environmentId}
-            threadId={params.threadId ? ThreadId.make(params.threadId) : undefined}
+            uri={uri}
             htmlRender={params.htmlRender === "1"}
-            nativeViewer={nativeViewer}
-            nativeError={nativeError}
-            onOpenNative={() => {
-              setNativeViewer((current) => (current === null ? null : "open"));
-              setNativeOpen(true);
-            }}
+            header={header}
+            onBack={handleBack}
+            onRetry={document.retry}
           />
-        </>
-      )}
-      {nativeOpen && nativeSource ? (
-        <FilePreviewModal
-          source={nativeSource}
-          onRequestClose={handleNativeClose}
-          onOpenError={handleNativeOpenError}
-        />
-      ) : null}
-    </View>
+        ) : (
+          <>
+            {header}
+            <AttachmentDocumentBody
+              document={document}
+              name={params.name}
+              environmentId={environmentId}
+              threadId={params.threadId ? ThreadId.make(params.threadId) : undefined}
+              htmlRender={params.htmlRender === "1"}
+              nativeViewer={nativeViewer}
+              nativeError={nativeError}
+              onOpenNative={() => {
+                setNativeViewer((current) => (current === null ? null : "open"));
+                setNativeOpen(true);
+              }}
+            />
+          </>
+        )}
+        {nativeOpen && nativeSource ? (
+          <FilePreviewModal
+            source={nativeSource}
+            onRequestClose={handleNativeClose}
+            onOpenError={handleNativeOpenError}
+          />
+        ) : null}
+      </View>
+    </ScrawlMarkupThreadContext>
   );
 }
