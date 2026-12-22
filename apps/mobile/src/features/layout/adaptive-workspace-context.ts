@@ -36,7 +36,7 @@ export interface AdaptiveWorkspaceActions {
   readonly openWorkspaceTab: (
     tab: WorkspaceTab | "settings",
     options?: { readonly columns?: boolean; readonly keepPages?: boolean },
-  ) => void;
+  ) => WorkspaceTab | "settings" | void;
   readonly setAuxiliaryPaneWidth: (width: number) => void;
   readonly setNativeInspectorWidth: (width: number) => void;
 }

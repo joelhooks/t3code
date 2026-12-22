@@ -4,7 +4,7 @@ import type {
 } from "@react-navigation/native-stack";
 import { mSource, msg } from "gt-react-native";
 
-import type { AppBarMenuItem } from "../../../components/ui/AppBar.types";
+import type { AppBarMenu, AppBarMenuItem } from "../../../components/ui/AppBar.types";
 import type { MessageResolver } from "../../../i18n/messages";
 import { withNativeGlassHeaderItem } from "../native-glass-header-items";
 
@@ -42,6 +42,7 @@ export function createWorkspaceListHeaderItems(input: {
     readonly title: string;
     readonly items: ReadonlyArray<AppBarMenuItem>;
   };
+  readonly moreMenu?: AppBarMenu;
   readonly onOpenSettings?: () => void;
   readonly resolve?: MessageResolver;
 }): NativeStackHeaderItem[] {
@@ -58,6 +59,25 @@ export function createWorkspaceListHeaderItems(input: {
         items: toNativeHeaderMenuItems(input.filter.items),
       },
     }),
+    ...(input.moreMenu && input.moreMenu.items.length > 0
+      ? [
+          withNativeGlassHeaderItem({
+            type: "menu",
+            axisBehavior: "horizontalOnly",
+            label: "",
+            accessibilityLabel: input.moreMenu.title,
+            icon: sfSymbolIcon(
+              typeof input.moreMenu.icon === "string"
+                ? input.moreMenu.icon
+                : input.moreMenu.icon.ios,
+            ),
+            menu: {
+              title: input.moreMenu.title,
+              items: toNativeHeaderMenuItems(input.moreMenu.items),
+            },
+          }),
+        ]
+      : []),
     ...(input.onOpenSettings
       ? [
           withNativeGlassHeaderItem({

@@ -9,7 +9,7 @@ export function useSelectWorkspaceTab() {
   const { openWorkspaceTab } = useAdaptiveWorkspaceLayout();
   return (tab: WorkspaceTab | "settings") => {
     dismissKeyboard();
-    openWorkspaceTab(tab);
-    if (tab !== "settings") dispatch?.({ type: "select", tab });
+    const resolved = openWorkspaceTab(tab) ?? tab;
+    if (resolved !== "settings") dispatch?.({ type: "select", tab: resolved });
   };
 }

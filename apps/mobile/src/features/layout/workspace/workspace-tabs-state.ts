@@ -1,15 +1,20 @@
 import { Atom } from "effect/reactivity";
 import {
-  NAVIGATION_TAB_ORDER,
+  availableNavigationTabOrder,
   navigationCustomizationAvailable,
   resolveNavigationTabOrder,
   type NavigationTab,
+  type NavigationTabOptions,
 } from "./navigation-tab-order";
 
-export function resolveWorkspaceTabOrder(saved: readonly unknown[] | undefined) {
-  return navigationCustomizationAvailable()
-    ? resolveNavigationTabOrder(saved)
-    : NAVIGATION_TAB_ORDER;
+export function resolveWorkspaceTabOrder(
+  saved: readonly unknown[] | undefined,
+  options?: NavigationTabOptions,
+) {
+  const available = availableNavigationTabOrder(options);
+  return navigationCustomizationAvailable(available.length)
+    ? resolveNavigationTabOrder(saved, options)
+    : available;
 }
 
 export type WorkspaceTab = NavigationTab;
@@ -60,6 +65,7 @@ export function initialWorkspaceTabsState(
     selectedTab,
     selectionRevision: 0,
     tabs: {
+      home: emptyTab(),
       threads: emptyTab(),
       inbox: emptyTab(),
       pullRequests: emptyTab(),
@@ -167,13 +173,7 @@ export function workspaceToolbarHeight(mode: WorkspaceSearchMode): number {
     : WORKSPACE_TOOLBAR.height;
 }
 
-export const NATIVE_WORKSPACE_TAB_SLOTS = [
-  "first",
-  "second",
-  "third",
-  "fourth",
-  "settings",
-] as const;
+export const NATIVE_WORKSPACE_TAB_SLOTS = ["first", "second", "third", "settings"] as const;
 
 export function workspaceTabForNativeSlot(order: readonly WorkspaceTab[], slot: string) {
   if (slot === "settings") return "settings";

@@ -4,9 +4,11 @@ import { useNavigation, useNavigationState } from "@react-navigation/native";
 import { BackHandler, Keyboard, type TextInputInstance } from "react-native";
 
 import { AppBar } from "../../../components/ui/AppBar";
+import type { AppBarMenu } from "../../../components/ui/AppBar.types";
 import { useWorkspaceConnectionState } from "../../../state/workspace";
 import { useHardwareKeyboardCommand } from "../../keyboard/hardwareKeyboardCommands";
 import { WorkspaceBrandTitle } from "./WorkspaceBrandTitle";
+import { useOverflowNavigationMenu } from "./useOverflowNavigationMenu";
 import { useWorkspaceTabControls, useWorkspaceTabsSelector } from "./WorkspaceTabsContext";
 import { useRememberThreadSearch } from "../../home/useThreadSearchHistory";
 import {
@@ -23,6 +25,7 @@ export function WorkspaceListHeader(props: WorkspaceListHeaderProps) {
   const homeFocused = useNavigationState((state) => state.routes[state.index]?.name === "Home");
   const listFocused = homeFocused && (workspace === null || threadsSelected === true);
   const connectionState = useWorkspaceConnectionState();
+  const { menu: moreMenu } = useOverflowNavigationMenu();
   const { search, sidebar } = props;
   const onSearchQueryChange = search.onChangeText;
   const searchInputRef = useRef<TextInputInstance>(null);
@@ -64,6 +67,18 @@ export function WorkspaceListHeader(props: WorkspaceListHeaderProps) {
     return () => subscription.remove();
   }, [closeSearch, searching, listFocused, navigation, isTabActive]);
 
+  const menus: AppBarMenu[] = [];
+  if (connectionState.hasConnections) {
+    menus.push({
+      title: gt`Filter threads`,
+      icon: workspaceListFilterIcon(props.filter.customized),
+      items: props.filter.items,
+    });
+  }
+  if (moreMenu) {
+    menus.push(moreMenu);
+  }
+
   return (
     <AppBar
       title="T3 Code"
@@ -95,17 +110,7 @@ export function WorkspaceListHeader(props: WorkspaceListHeaderProps) {
           search.onActiveChange?.(true);
         },
       }}
-      menus={
-        connectionState.hasConnections
-          ? [
-              {
-                title: gt`Filter threads`,
-                icon: workspaceListFilterIcon(props.filter.customized),
-                items: props.filter.items,
-              },
-            ]
-          : undefined
-      }
+      menus={menus.length > 0 ? menus : undefined}
     />
   );
 }

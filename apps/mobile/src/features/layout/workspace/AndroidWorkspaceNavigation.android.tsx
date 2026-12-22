@@ -1,4 +1,5 @@
 import {
+  MOBILE_RAIL_PRIMARY_CAPACITY,
   NAVIGATION_TAB_LABELS,
   selectedNavigationTab,
   visibleNavigationTabs,
@@ -27,9 +28,15 @@ import {
 } from "./android-workspace-tabs";
 import { useAppearancePreferences } from "../../settings/appearance/AppearancePreferencesProvider";
 import { useSoftKeyboardShowing } from "../../keyboard/useSoftKeyboardShowing";
+import { useConfiguredHomeThread } from "../../threads/homeThread";
 import { useAdaptiveWorkspaceLayout } from "../adaptive-workspace-context";
 import { useAndroidWorkspaceRoot } from "./AndroidWorkspaceTabsProvider";
-import { useNavigationTabOrder, useHiddenNavigationTabs } from "./navigation-tabs";
+import {
+  useHomeTabConfigured,
+  useNavigationTabOrder,
+  useHiddenNavigationTabs,
+} from "./navigation-tabs";
+import { useSelectWorkspaceDetail } from "./useSelectWorkspaceDetail";
 import { useWorkspaceTabs } from "./WorkspaceTabsContext";
 import {
   FLOATING_TABS,
@@ -93,6 +100,9 @@ export function AndroidWorkspaceNavigation(props: {
   const workspace = useWorkspaceTabs()!;
   const gt = useGT();
   const m = useMessages();
+  const homeConfigured = useHomeTabConfigured();
+  const { homeParent, homeLabel } = useConfiguredHomeThread();
+  const selectDetail = useSelectWorkspaceDetail();
   const order = useNavigationTabOrder();
   const hidden = useHiddenNavigationTabs();
   const root = useAndroidWorkspaceRoot();
@@ -107,7 +117,11 @@ export function AndroidWorkspaceNavigation(props: {
   const window = useWindowDimensions();
   const rail = Boolean(props.rail);
   const floating = !rail && Boolean(props.floating);
-  const tabs = [...visibleNavigationTabs(order, hidden, rail ? 5 : 4), "settings" as const];
+  const capacity = rail ? 5 : MOBILE_RAIL_PRIMARY_CAPACITY;
+  const tabs = [
+    ...visibleNavigationTabs(order, hidden, capacity, { homeConfigured }),
+    "settings" as const,
+  ];
   const { containerColor, indicatorColor, selectedColor, unselectedColor } =
     androidWorkspaceNavigationColors(colors, rail, floating);
   const selectedTab = selectedNavigationTab(
@@ -115,7 +129,8 @@ export function AndroidWorkspaceNavigation(props: {
     workspace.state.selectedTab,
     root?.settingsOpen ?? false,
     hidden,
-    rail ? 5 : 4,
+    capacity,
+    { homeConfigured },
   );
   // FloatingWorkspaceTabs starts the bar at the left inset, so a cutout narrows the room.
   const barWidth = floatingTabsBarWidth(props.paneWidth ?? window.width, insets.left);
@@ -138,8 +153,13 @@ export function AndroidWorkspaceNavigation(props: {
         rail={rail}
         floating={floating}
         tabs={tabs}
-        tabTitles={Object.fromEntries(tabs.map((tab) => [tab, m(TAB_TITLES[tab])]))}
-        expandedTabTitles={{ pullRequests: gt`Pull requests` }}
+        tabTitles={Object.fromEntries(
+          tabs.map((tab) => [tab, tab === "home" && homeLabel ? homeLabel : m(TAB_TITLES[tab])]),
+        )}
+        expandedTabTitles={{
+          pullRequests: gt`Pull requests`,
+          ...(homeLabel ? { home: homeLabel } : {}),
+        }}
         newThreadTitle={gt`New thread`}
         selectedTab={selectedTab}
         dark={themeAppearance === "dark"}
@@ -157,7 +177,22 @@ export function AndroidWorkspaceNavigation(props: {
         onTabSelected={(event) => {
           dismissKeyboard();
           const tab = event.nativeEvent.tab;
-          if (tab !== "settings") workspace.dispatch({ type: "select", tab });
+          if (tab === "home") {
+            if (homeParent !== null) {
+              selectDetail({
+                name: "Thread",
+                params: {
+                  environmentId: String(homeParent.environmentId),
+                  threadId: String(homeParent.id),
+                },
+              });
+              props.onSelect?.();
+              return;
+            }
+            workspace.dispatch({ type: "select", tab: "threads" });
+          } else if (tab !== "settings") {
+            workspace.dispatch({ type: "select", tab });
+          }
           // Reset the root stack even when a nested settings navigator has focus.
           // The provider renders inside the root stack's layout, so the container's root state is
           // that stack's current state.
@@ -171,7 +206,11 @@ export function AndroidWorkspaceNavigation(props: {
           if (root && rootState && !alreadyHome) {
             navigation.dispatch({
               ...CommonActions.reset(
-                androidWorkspaceTabNavigationState(rootState, tab, layout.usesSplitView),
+                androidWorkspaceTabNavigationState(
+                  rootState,
+                  tab === "home" ? "threads" : tab,
+                  layout.usesSplitView,
+                ),
               ),
               target: root.key,
             });

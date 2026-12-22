@@ -5,6 +5,7 @@ import type { SearchBarCommands } from "react-native-screens";
 import { NativeStackScreenOptions } from "../../../native/StackHeader";
 import { useHardwareKeyboardCommand } from "../../keyboard/hardwareKeyboardCommands";
 import { getConnectionAwareBrandHeaderOptions } from "./brand-header-options";
+import { useOverflowNavigationMenu } from "./useOverflowNavigationMenu";
 import { createWorkspaceListHeaderItems } from "./workspace-list-header-items";
 import { useRememberThreadSearch } from "../../home/useThreadSearchHistory";
 import {
@@ -27,6 +28,7 @@ function SidebarColumnHeader(
   const searchBarRef = useRef<SearchBarCommands>(null);
   const lastNativeQueryRef = useRef(search.value);
   const rememberSearch = useRememberThreadSearch();
+  const { menu: moreMenu } = useOverflowNavigationMenu();
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pushes externally selected recent searches into the native UISearchBar
   useEffect(() => {
     if (search.value === lastNativeQueryRef.current) return;
@@ -51,6 +53,7 @@ function SidebarColumnHeader(
       title: gt`Thread list options`,
       items: props.filter.items,
     },
+    moreMenu: moreMenu ?? undefined,
     onOpenSettings: props.onOpenSettings,
     resolve: m,
   });

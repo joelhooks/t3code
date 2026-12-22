@@ -19,7 +19,19 @@ public final class T3NativeControlsModule: Module {
   public func definition() -> ModuleDefinition {
     Events("videoPlaybackChange")
     Constants {
-      var constants: [String: Any] = ["supportsImageViewerMarkup": true]
+      var constants: [String: Any] = [
+        "supportsImageViewerMarkup": true,
+        "supportedSidebarTabs": [
+          "home",
+          "threads",
+          "inbox",
+          "pullRequests",
+          "issues",
+          "workflows",
+          "usage",
+          "settings",
+        ],
+      ]
       if #available(iOS 26.0, *) {
         constants["supportsWorkspaceColumns"] = NSClassFromString("RNSSplitHostComponentView") != nil
       } else {
@@ -45,6 +57,7 @@ public final class T3NativeControlsModule: Module {
       Prop("tabs") { (view: T3SidebarTabBarView, value: [String]) in view.tabs = value }
       Prop("selectedTab") { (view: T3SidebarTabBarView, value: String) in view.selectedTab = value }
       Prop("tabLabels") { (view: T3SidebarTabBarView, value: [String: String]) in view.tabLabels = value }
+      Prop("tabBadges") { (view: T3SidebarTabBarView, value: [String: String]) in view.tabBadges = value }
       Prop("selectedColor") { (view: T3SidebarTabBarView, value: UIColor) in view.selectedColor = value }
       Prop("showsCompose") { (view: T3SidebarTabBarView, value: Bool) in view.showsCompose = value }
       Prop("composeLabel") { (view: T3SidebarTabBarView, value: String) in view.composeLabel = value }

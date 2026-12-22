@@ -21,6 +21,7 @@ import { useWorkspaceTabs } from "./WorkspaceTabsContext";
 import { shouldRestoreNativeSearch } from "./workspace-tabs-state";
 import { useFloatingWorkspaceTabs, useSidebarWorkspaceTabs } from "./useSystemWorkspaceTabBar";
 import { WorkspaceTabToolbarButtons } from "./WorkspaceSectionToolbar";
+import { useOverflowNavigationMenu } from "./useOverflowNavigationMenu";
 import { useWorkspaceCompose } from "./useWorkspaceCompose";
 import { useRememberThreadSearch } from "../../home/useThreadSearchHistory";
 import { useOpenPullRequestReference } from "../../pull-requests/useOpenPullRequestReference";
@@ -56,12 +57,16 @@ export function WorkspaceToolbar(props: {
   const searchRef = useRef<SearchBarCommands>(null);
   const openPullRequestReference = useOpenPullRequestReference();
   const settingsMenu = useSettingsEnvironmentMenu();
+  const { menu: moreMenu } = useOverflowNavigationMenu();
   // The Settings list takes the selected tab's place, so search follows it.
   const selectedTab = workspace.settingsOpen ? "settings" : workspace.state.selectedTab;
   const tab = workspace.state.tabs[selectedTab];
   const searchLabel = m(
     SEARCH_LABELS[
-      selectedTab === "inbox" || selectedTab === "usage" || selectedTab === "workflows"
+      selectedTab === "home" ||
+      selectedTab === "inbox" ||
+      selectedTab === "usage" ||
+      selectedTab === "workflows"
         ? "threads"
         : selectedTab
     ],
@@ -251,6 +256,7 @@ export function WorkspaceToolbar(props: {
           {searchButton}
           {nativeToolbarCompose && foldedSearch ? <Toolbar.Spacer width={8} /> : null}
           {nativeToolbarCompose ? composeButton : null}
+          {moreMenu ? createNativeHeaderMenu(moreMenu) : null}
           {headerComposeButton}
           {NATIVE_LIQUID_GLASS_SUPPORTED ? null : (
             <Toolbar.Button

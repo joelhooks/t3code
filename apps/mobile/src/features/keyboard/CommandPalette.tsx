@@ -86,7 +86,9 @@ import { threadJumpIndex } from "./threadKeyboardShortcuts";
 import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
 import { openSettings } from "../settings/settings-navigation";
 import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab";
+import { useEnabledNavigationTabs } from "../layout/workspace/navigation-tabs";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
+import { useConfiguredHomeThread } from "../threads/homeThread";
 import { useProjectsInSidebarOrder } from "../home/projects-in-sidebar-order";
 import { threadOpens } from "../../state/threadOpens";
 
@@ -107,6 +109,7 @@ const ACTION_ICONS: Record<string, AppSymbolName> = {
   appearance: "paintbrush",
   toggleBoringSidebar: "folder",
   environments: "desktopcomputer",
+  home: "crown",
   inbox: "tray",
   usage: "chart.bar.xaxis",
   archive: "archivebox",
@@ -250,6 +253,8 @@ export function CommandPalette(props: {
   const navigation = useNavigation();
   const gt = useGT();
   const selectTab = useSelectWorkspaceTab();
+  const enabledNavigationTabs = useEnabledNavigationTabs();
+  const configuredHome = useConfiguredHomeThread();
   const { themeVariables } = useAppearancePreferences();
   const selectDetail = useSelectWorkspaceDetail();
   const runCommand = props.onCommand;
@@ -401,6 +406,19 @@ export function CommandPalette(props: {
         searchTerms: ["tools", "mcp", "sign in", "oauth"],
         run: () => openSettings(navigation, "SettingsTools"),
       },
+      ...(configuredHome.configured
+        ? [
+            {
+              key: "home",
+              kind: "action" as const,
+              title:
+                configuredHome.homeLabel ??
+                gt({ context: "navigation tab, configured Home thread" })`Home`,
+              searchTerms: ["home", "crown", "main"],
+              run: () => selectTab("home"),
+            },
+          ]
+        : []),
       {
         key: "inbox",
         kind: "action",
@@ -413,7 +431,10 @@ export function CommandPalette(props: {
         kind: "action",
         title: gt({ context: "command, opens usage settings" })`Usage`,
         searchTerms: ["limits", "accounts", "quota", "stats"],
-        run: () => navigation.navigate("Usage"),
+        run: () =>
+          enabledNavigationTabs.includes("usage")
+            ? selectTab("usage")
+            : navigation.navigate("Usage"),
       },
       {
         key: "archive",
@@ -600,6 +621,9 @@ export function CommandPalette(props: {
     return [...actions, ...projectItems, ...threadItems];
   }, [
     selectTab,
+    configuredHome.configured,
+    configuredHome.homeLabel,
+    enabledNavigationTabs,
     activeThread,
     activeThreadRef,
     boringSidebarEnabled,

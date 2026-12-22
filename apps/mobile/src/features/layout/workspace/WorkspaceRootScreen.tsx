@@ -1,7 +1,12 @@
 import { WorkspaceNoTabs } from "./WorkspaceNoTabs";
 import { isSharedSlotTab } from "./navigation-tab-order";
 import { SharedSlotTitle } from "./SharedSlotTitle";
-import { WORKSPACE_TAB_LABELS, useEnabledNavigationTabs } from "./navigation-tabs";
+import {
+  resolveNavigationTabLabel,
+  useEnabledNavigationTabs,
+  useHomeTabLabel,
+} from "./navigation-tabs";
+import { useOverflowNavigationMenu } from "./useOverflowNavigationMenu";
 import { WorkspaceExtraTab } from "./WorkspaceExtraTab";
 import { WorkspaceSettingsList } from "../../settings/SettingsRouteScreen";
 import { WorkspaceSectionToolbar, useSectionHeaderCompose } from "./WorkspaceSectionToolbar";
@@ -53,7 +58,6 @@ import {
 import { openSettings } from "../../settings/settings-navigation";
 import { holdLaunchSplashForHomeRows } from "../../home/home-launch-splash";
 
-const TAB_TITLES = WORKSPACE_TAB_LABELS;
 // The iOS splash shows art and fades out, so it waits until Home has drawn something to fade into.
 const releaseLaunchSplash = holdLaunchSplashForHomeRows();
 
@@ -66,10 +70,11 @@ function WorkspaceRootTitle(props: {
   const { state, settingsOpen } = useWorkspaceTabs()!;
   const maxWidth = Math.max(0, props.columnWidth - (use(HeaderItemsWidthContext) ?? 160));
   const enabled = useEnabledNavigationTabs();
+  const homeLabel = useHomeTabLabel();
   const tabTitle = settingsOpen
     ? gt`Settings`
     : enabled.length
-      ? m(TAB_TITLES[state.selectedTab])
+      ? resolveNavigationTabLabel(state.selectedTab, homeLabel, m)
       : gt({ context: "screen title when every navigation tab is hidden" })`Navigation`;
   return (
     <View style={{ width: maxWidth, minHeight: 32, justifyContent: "center" }}>
@@ -104,6 +109,8 @@ function WorkspaceRootContent() {
   const systemTabBar = useSystemWorkspaceTabBar();
   const compactTabs = useCompactWorkspaceTabs();
   const enabled = useEnabledNavigationTabs();
+  const homeLabel = useHomeTabLabel();
+  const { menu: moreMenu } = useOverflowNavigationMenu();
   const sidebarTabs = useSidebarWorkspaceTabs();
   const sidebarPicker = sidebarTabs === "picker" || (deviceType === "pad" && layout.usesSplitView);
   const sidebarNavigation =
@@ -164,6 +171,7 @@ function WorkspaceRootContent() {
           optionsVersion={[
             settingsOpen,
             state.selectedTab,
+            homeLabel,
             width,
             sidebarNavigation,
             enabled.length,
@@ -172,7 +180,7 @@ function WorkspaceRootContent() {
             title: settingsOpen
               ? gt`Settings`
               : enabled.length
-                ? m(TAB_TITLES[state.selectedTab])
+                ? resolveNavigationTabLabel(state.selectedTab, homeLabel, m)
                 : gt({ context: "screen title when every navigation tab is hidden" })`Navigation`,
             headerShown: true,
             headerTransparent: NATIVE_LIQUID_GLASS_SUPPORTED,
@@ -201,7 +209,7 @@ function WorkspaceRootContent() {
             <WorkspaceSettingsList />
           ) : enabled.length === 0 ? (
             <WorkspaceNoTabs />
-          ) : state.selectedTab === "threads" ? (
+          ) : state.selectedTab === "threads" || state.selectedTab === "home" ? (
             <HomeRouteScreen />
           ) : state.selectedTab === "pullRequests" ? (
             <PullRequestsScreen />
@@ -211,6 +219,9 @@ function WorkspaceRootContent() {
             <WorkspaceExtraTab
               tab={state.selectedTab}
               headerTrailing={state.selectedTab === "usage" ? usageComposeButton : undefined}
+              headerMenus={
+                state.selectedTab === "usage" && moreMenu !== null ? [moreMenu] : undefined
+              }
             />
           )}
         </SafeAreaInsetsContext>
@@ -223,6 +234,7 @@ function WorkspaceRootContent() {
         ) : (
           <WorkspaceSectionToolbar
             showCompose={state.selectedTab !== "usage" && state.selectedTab !== "inbox"}
+            showMoreMenu={state.selectedTab !== "usage" && state.selectedTab !== "inbox"}
           />
         )}
       </View>

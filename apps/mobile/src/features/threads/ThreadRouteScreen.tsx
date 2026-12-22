@@ -73,6 +73,7 @@ import { useStableCallback } from "../../lib/useStableCallback";
 import { AwakesInspectorSheet } from "../awakes/AwakesInspectorSheet";
 import { useThreadHasAwakes } from "../awakes/awakesStore";
 import { dismissKeyboard } from "../../lib/dismissKeyboard";
+import { useOverflowNavigationMenu } from "../layout/workspace/useOverflowNavigationMenu";
 import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab";
 import { connectionRetryLabel } from "./floating-working-status";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
@@ -1607,16 +1608,17 @@ function ThreadRouteContent(
       onPress: () => setAwakesThread(routeThreadIdentity),
     });
   }
-  if (!props.inspectorPresentation) {
-    activityItems.push({
-      id: "thread-usage",
-      title: gt`Usage & Stats`,
-      icon: "chart.bar.xaxis",
-      onPress: () => {
-        dismissKeyboard();
-        navigation.navigate("Usage");
-      },
-    });
+  const { items: overflowNavigationItems } = useOverflowNavigationMenu();
+  if (!props.inspectorPresentation && overflowNavigationItems.length > 0) {
+    if (activityItems.length > 0) {
+      activityItems.push({
+        id: "thread-navigation-overflow",
+        inline: true,
+        items: overflowNavigationItems,
+      });
+    } else {
+      activityItems.push(...overflowNavigationItems);
+    }
   }
   const activityMenu: AppBarMenu | null = activityItems.length
     ? { title: gt`More actions`, icon: "ellipsis", items: activityItems }

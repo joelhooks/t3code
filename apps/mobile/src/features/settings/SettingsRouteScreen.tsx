@@ -1,10 +1,12 @@
-import { overflowNavigationTabs } from "../layout/workspace/navigation-tab-order";
+import { MOBILE_RAIL_PRIMARY_CAPACITY } from "../layout/workspace/navigation-tab-order";
 import {
   NAVIGATION_TAB_ICONS,
-  WORKSPACE_TAB_LABELS,
-  useNavigationTabOrder,
+  resolveNavigationTabLabel,
   useHiddenNavigationTabs,
+  useHomeTabLabel,
+  useOverflowNavigationTabs,
 } from "../layout/workspace/navigation-tabs";
+import { useDecisionInboxUrgentCount } from "../decision-inbox/decisionInboxStore";
 import { currentWorkspaceSelections } from "../layout/workspace/workspace-selection-store";
 import { rememberedSettingsPage } from "../layout/workspace/workspace-tab-navigation";
 import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab";
@@ -237,6 +239,11 @@ function SettingsList(props: { readonly connections: readonly SettingsListRow[] 
 
 function useSettingsIndexSections(): SettingsListSection[] {
   const gt = useGT();
+  const { layout } = useAdaptiveWorkspaceLayout();
+  const overflowTabs = useOverflowNavigationTabs(
+    Platform.OS === "android" && layout.usesSplitView ? 5 : MOBILE_RAIL_PRIMARY_CAPACITY,
+  );
+  const hiddenTabs = useHiddenNavigationTabs();
   const { selectedTargets, projectGroups, selectedProjectKey } = useSettingsEnvironmentFilter();
   const mcpFailures = useAtomValue(mcpFailuresByEnvironmentAtom);
   const noServerTargets = selectedTargets.length === 0;
@@ -272,7 +279,9 @@ function useSettingsIndexSections(): SettingsListSection[] {
         page("SettingsThreadRows", "text.alignleft", gt`Thread rows`),
         page("SettingsFollowUp", "bubble.left.and.bubble.right", gt`Chat`),
         page("SettingsNavigation", "line.3.horizontal", gt`Navigation tabs`),
-        page("SettingsUsage", "chart.bar.xaxis", gt`Usage`),
+        ...(!overflowTabs.includes("usage") && !hiddenTabs.includes("usage")
+          ? [page("SettingsUsage", "chart.bar.xaxis", gt`Usage`)]
+          : []),
         page("SettingsKeyboard", "keyboard", gt`Keyboard`),
         page("SettingsVoice", "mic", gt`Voice`),
         page(
@@ -337,16 +346,21 @@ function useSettingsIndexSections(): SettingsListSection[] {
 
 function useOverflowRows(): SettingsListRow[] {
   const m = useMessages();
-  const order = useNavigationTabOrder();
-  const hidden = useHiddenNavigationTabs();
+  const homeLabel = useHomeTabLabel();
+  const urgentInboxCount = useDecisionInboxUrgentCount();
   const { layout } = useAdaptiveWorkspaceLayout();
-  const tabs =
-    Platform.OS === "android" && layout.usesSplitView ? [] : overflowNavigationTabs(order, hidden);
+  const overflow = useOverflowNavigationTabs(
+    Platform.OS === "android" && layout.usesSplitView ? 5 : MOBILE_RAIL_PRIMARY_CAPACITY,
+  );
+  const tabs = Platform.OS === "android" && layout.usesSplitView ? [] : overflow;
   const selectTab = useSelectWorkspaceTab();
   return tabs.map((tab) => ({
     id: tab,
     icon: NAVIGATION_TAB_ICONS[tab],
-    label: m(WORKSPACE_TAB_LABELS[tab]),
+    label: resolveNavigationTabLabel(tab, homeLabel, m, "menu"),
+    ...(tab === "inbox" && urgentInboxCount > 0
+      ? { value: String(urgentInboxCount), valuePosition: "trailing" as const }
+      : {}),
     onPress: () => selectTab(tab),
   }));
 }

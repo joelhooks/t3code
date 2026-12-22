@@ -1,8 +1,9 @@
 import { useGT, useMessages } from "gt-react-native";
 import {
-  WORKSPACE_TAB_LABELS,
   NAVIGATION_TAB_ICONS,
+  resolveNavigationTabLabel,
   useEnabledNavigationTabs,
+  useHomeTabLabel,
 } from "./navigation-tabs";
 import {
   useEffect,
@@ -18,7 +19,7 @@ import { View, type NativeSyntheticEvent } from "react-native";
 import { Tabs, type TabSelectedEvent, type TabSelectionRejectedEvent } from "react-native-screens";
 
 import { WorkspaceTabsContext, useWorkspaceTabs } from "./WorkspaceTabsContext";
-import type { NavigationTab } from "./navigation-tab-order";
+import { MOBILE_RAIL_PRIMARY_CAPACITY, type NavigationTab } from "./navigation-tab-order";
 import {
   NATIVE_WORKSPACE_TAB_SLOTS,
   pinnedWorkspaceTabsAtom,
@@ -164,8 +165,9 @@ export function WorkspaceNativeTabs(props: {
   const m = useMessages();
   const workspace = useWorkspaceTabs()!;
   const order = useEnabledNavigationTabs();
-  const primaryTabs = order.slice(0, 4);
-  const overflow = order[4];
+  const homeLabel = useHomeTabLabel();
+  const primaryTabs = order.slice(0, MOBILE_RAIL_PRIMARY_CAPACITY);
+  const overflow = order[MOBILE_RAIL_PRIMARY_CAPACITY];
   const selectTab = useSelectWorkspaceTab();
   const urgentInboxCount = useDecisionInboxUrgentCount();
   const [provenance, setProvenance] = useState(0);
@@ -184,7 +186,13 @@ export function WorkspaceNativeTabs(props: {
   const activeTabTintColor =
     themeId === "catppuccin" ? colors["--color-focus"] : colors["--color-primary"];
   const selectedTab = workspace.state.selectedTab;
-  const selectedSlot = workspace.settingsOpen ? -1 : primaryTabs.indexOf(selectedTab);
+  const selectedSlot = workspace.settingsOpen
+    ? -1
+    : primaryTabs.includes(selectedTab)
+      ? primaryTabs.indexOf(selectedTab)
+      : selectedTab === "home" && primaryTabs.includes("threads")
+        ? primaryTabs.indexOf("threads")
+        : -1;
   const selectedScreenKey =
     selectedSlot === -1 ? "settings" : NATIVE_WORKSPACE_TAB_SLOTS[selectedSlot]!;
   // A slot renders its body the first time it's selected. Until it has, UIKit keeps the last
@@ -241,7 +249,11 @@ export function WorkspaceNativeTabs(props: {
         >
           {NATIVE_WORKSPACE_TAB_SLOTS.map((slot, index) => {
             const settings = slot === "settings";
-            const tab = settings ? (overflow ?? selectedTab) : primaryTabs[index];
+            const tab = settings
+              ? selectedSlot === -1 && !workspace.settingsOpen
+                ? selectedTab
+                : (overflow ?? selectedTab)
+              : primaryTabs[index];
             if (!tab) return null;
             return (
               <Tabs.Screen
@@ -255,7 +267,7 @@ export function WorkspaceNativeTabs(props: {
                     : undefined
                 }
                 tabBarItemAccessibilityLabel={
-                  settings ? gt`Settings` : m(WORKSPACE_TAB_LABELS[tab])
+                  settings ? gt`Settings` : resolveNavigationTabLabel(tab, homeLabel, m)
                 }
                 ios={{
                   prewarmRequest: prewarmRequests.get(slot) ?? 0,
@@ -276,11 +288,13 @@ export function WorkspaceNativeTabs(props: {
                           }
                         : { type: "sfSymbol", name: NAVIGATION_TAB_ICONS[tab] },
                   selectedIcon: !settings
-                    ? tab === "threads"
-                      ? { type: "sfSymbol", name: "text.bubble.fill" }
-                      : tab === "inbox"
-                        ? { type: "sfSymbol", name: "tray.fill" }
-                        : undefined
+                    ? tab === "home"
+                      ? { type: "sfSymbol", name: "crown.fill" }
+                      : tab === "threads"
+                        ? { type: "sfSymbol", name: "text.bubble.fill" }
+                        : tab === "inbox"
+                          ? { type: "sfSymbol", name: "tray.fill" }
+                          : undefined
                     : undefined,
                   overrideScrollViewContentInsetAdjustmentBehavior: false,
                 }}
