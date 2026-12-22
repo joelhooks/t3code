@@ -1,12 +1,17 @@
 import {
+  buildDecisionInboxQueue,
+  decisionItemKey,
   decisionSideChatKeyForItem,
   findDecisionSideChatForThread,
-  groupDecisionInboxItems,
   isDecisionSideChatShellLive,
   removeDecisionSideChatByThreadFromMap,
   removeDecisionSideChatLinkFromMap,
   setDecisionSideChatLinkInMap,
   updateDecisionSideChatContextInjectedInMap,
+  withDecisionStatus,
+  type DecisionAnswerDraft,
+  type DecisionInboxFailure,
+  type DecisionQueueSelectionTarget,
   type DecisionSideChatLink,
 } from "@t3tools/client-runtime/cartridges";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
@@ -27,15 +32,7 @@ import { useRightPanelStore } from "~/rightPanelStore";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { readThreadShell, useQuietThreadShell } from "~/state/entities";
 import { threadEnvironment } from "~/state/threads";
-import {
-  buildDecisionInboxQueue,
-  decisionInboxAvailability,
-  decisionKey,
-  type DecisionDraft,
-  type DecisionInboxFailure,
-  type DecisionInboxSnapshot,
-  type DecisionSelection,
-} from "./decisionInbox.logic";
+import { decisionInboxAvailability, type DecisionInboxSnapshot } from "./decisionInbox.logic";
 
 type DecisionSubmission =
   | { readonly tag: "submitting"; readonly action: "answer" | "defer" }
@@ -44,9 +41,9 @@ type DecisionSubmission =
 
 interface DecisionInboxStoreState {
   readonly byEnvironment: Readonly<Record<string, DecisionInboxSnapshot>>;
-  readonly drafts: Readonly<Record<string, DecisionDraft>>;
+  readonly drafts: Readonly<Record<string, DecisionAnswerDraft>>;
   readonly submissionKeys: Readonly<Record<string, string>>;
-  readonly selectedByEnvironment: Readonly<Record<string, DecisionSelection | null>>;
+  readonly selectedByEnvironment: Readonly<Record<string, DecisionQueueSelectionTarget | null>>;
   readonly waitingExpandedByEnvironment: Readonly<Record<string, boolean>>;
   readonly submissions: Readonly<Record<string, DecisionSubmission>>;
   readonly sideChatsByKey: Readonly<Record<string, DecisionSideChatLink>>;
@@ -63,8 +60,8 @@ export const useDecisionInboxStore = create<DecisionInboxStoreState>()(() => ({
   sideChatsByKey: {},
 }));
 
-export const decisionDraftKey = (environmentId: EnvironmentId, item: DecisionInboxItem) =>
-  `${environmentId}:${decisionKey(item)}`;
+export const decisionDraftStoreKey = (environmentId: EnvironmentId, item: DecisionInboxItem) =>
+  `${environmentId}:${decisionItemKey(item)}`;
 
 export function getOrCreateDecisionSubmissionKey(key: string): string {
   const existing = useDecisionInboxStore.getState().submissionKeys[key];
@@ -76,7 +73,7 @@ export function getOrCreateDecisionSubmissionKey(key: string): string {
   return created;
 }
 
-export function saveDecisionDraft(key: string, draft: DecisionDraft | null): void {
+export function saveDecisionDraft(key: string, draft: DecisionAnswerDraft | null): void {
   useDecisionInboxStore.setState((state) => {
     const { [key]: _previous, ...drafts } = state.drafts;
     const { [key]: _previousKey, ...submissionKeys } = state.submissionKeys;
@@ -89,7 +86,7 @@ export function saveDecisionDraft(key: string, draft: DecisionDraft | null): voi
 
 export function setDecisionSelection(
   environmentId: EnvironmentId,
-  selection: DecisionSelection | null,
+  selection: DecisionQueueSelectionTarget | null,
 ): void {
   useDecisionInboxStore.setState((state) => ({
     selectedByEnvironment: { ...state.selectedByEnvironment, [environmentId]: selection },
@@ -229,15 +226,15 @@ export function useDecisionSideChatForThread(
 
 /** Selects `item` in its live queue section, expanding Waiting when needed. */
 export function selectDecisionItem(environmentId: EnvironmentId, item: DecisionInboxItem): void {
-  const key = decisionKey(item);
+  const key = decisionItemKey(item);
   const response = useDecisionInboxStore.getState().byEnvironment[environmentId]?.response;
   const queue = buildDecisionInboxQueue(response?.items ?? []);
-  const urgentIndex = queue.urgent.findIndex((candidate) => decisionKey(candidate) === key);
+  const urgentIndex = queue.urgent.findIndex((candidate) => decisionItemKey(candidate) === key);
   if (urgentIndex >= 0) {
     setDecisionSelection(environmentId, { section: "urgent", key, index: urgentIndex });
     return;
   }
-  const waitingIndex = queue.waiting.findIndex((candidate) => decisionKey(candidate) === key);
+  const waitingIndex = queue.waiting.findIndex((candidate) => decisionItemKey(candidate) === key);
   if (waitingIndex >= 0) {
     setDecisionWaitingExpanded(environmentId, true);
     setDecisionSelection(environmentId, { section: "waiting", key, index: waitingIndex });
@@ -279,15 +276,5 @@ export function markDecisionSettled(
   }
   const response = useDecisionInboxStore.getState().byEnvironment[environmentId]?.response;
   if (response == null) return;
-  const key = decisionKey(settled);
-  const items = response.items.map((item) =>
-    decisionKey(item) === key ? { ...item, status } : item,
-  );
-  const groups = groupDecisionInboxItems(items);
-  const [now, today, later] = [groups.now.length, groups.today.length, groups.later.length];
-  applyDecisionInboxResponse(environmentId, {
-    ...response,
-    items,
-    counts: { now, today, later, total: now + today + later },
-  });
+  applyDecisionInboxResponse(environmentId, withDecisionStatus(response, settled, status));
 }

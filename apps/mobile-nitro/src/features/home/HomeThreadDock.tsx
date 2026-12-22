@@ -4,6 +4,7 @@ import {
   formatHomeDockSummary,
   formatHomeTrayBadgeLabel,
   orderHomeThreadChildren,
+  resolveHomeDisplayLabel,
   resolveHomeDockIndicator,
   splitHomeDockSummaryAccent,
   summarizeHomeDockStatus,
@@ -19,7 +20,7 @@ import { preferencesAtom } from "../../state/preferences.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useTheme } from "../../ui/theme.ts";
-import { resolveHomeDisplayLabel, useHomeSummary } from "./homeThread.ts";
+import { useHomeSummary } from "./homeThread.ts";
 
 const AMBER_HALO = "rgba(245, 158, 11, 0.22)";
 const ATTENTION_CARD_BORDER = "rgba(245, 158, 11, 0.48)";

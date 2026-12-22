@@ -5,6 +5,7 @@ import {
   formatHomeTrayBadgeLabel,
   groupDecisionInboxItems,
   orderHomeThreadChildren,
+  resolveHomeDisplayLabel,
   resolveHomeDockIndicator,
   splitHomeDockSummaryAccent,
   summarizeHomeDockStatus,
@@ -25,7 +26,6 @@ import { dismissKeyboard } from "../../lib/dismissKeyboard";
 import { useDecisionInbox } from "../decision-inbox/decisionInboxStore";
 import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
-import { resolveHomeDisplayLabel } from "./homeThread";
 import { useHomeSummary } from "./useHomeSummary";
 
 const DEFAULT_HOME_PALETTE = {

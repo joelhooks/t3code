@@ -69,6 +69,7 @@ export function DecisionCard({
   const activeSideChat = useActiveDecisionSideChatForItem(props.environmentId, item);
   const hasActiveSideChat = activeSideChat !== null;
   const startingSideChat = props.startingSideChat === true;
+  const itemKey = decisionItemKey(item);
   const draftKey = decisionDraftKey(item);
   const autoExpandContext = shouldAutoExpandDecisionContext(item);
 
@@ -85,13 +86,13 @@ export function DecisionCard({
   const leadExpanded = leadState.key === draftKey ? leadState.expanded : autoExpandContext;
 
   const [noteState, setNoteState] = useState<{ readonly key: string; readonly open: boolean }>(
-    () => ({ key: draftKey, open: false }),
+    () => ({ key: itemKey, open: false }),
   );
   const [dictationBusy, setDictationBusy] = useState(false);
-  const noteOpen = (noteState.key === draftKey && noteState.open) || dictationBusy;
-  const openNote = () => setNoteState({ key: draftKey, open: true });
+  const noteOpen = (noteState.key === itemKey && noteState.open) || dictationBusy;
+  const openNote = () => setNoteState({ key: itemKey, open: true });
   const closeNoteIfIdle = () => {
-    if (!dictationBusy) setNoteState({ key: draftKey, open: false });
+    if (!dictationBusy) setNoteState({ key: itemKey, open: false });
   };
 
   const isSubmitting = submission?.tag === "submitting";
@@ -584,9 +585,9 @@ export function DecisionCard({
 
       {noteOpen ? (
         <DecisionNoteBar
-          key={draftKey}
+          key={itemKey}
           environmentId={props.environmentId}
-          ownerKey={`decision-note:${props.environmentId}:${draftKey}`}
+          ownerKey={`decision-note:${props.environmentId}:${itemKey}`}
           label={item.title}
           value={draft.note}
           readValue={props.readNote}
@@ -594,7 +595,7 @@ export function DecisionCard({
           bottomInset={props.bottomInset}
           sideInsets={props.sideInsets}
           onChange={(note) => props.onChangeDraft((current) => ({ ...current, note }))}
-          onDone={() => setNoteState({ key: draftKey, open: false })}
+          onDone={() => setNoteState({ key: itemKey, open: false })}
           onDictationBusyChange={setDictationBusy}
         />
       ) : (

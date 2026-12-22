@@ -2,13 +2,10 @@ import type { EnvironmentId, HomeSummaryResponse } from "@t3tools/contracts";
 import {
   createHomeSummaryEnvironmentCommand,
   homeThreadIds,
-  matchesAnchoredThread,
   parseCachedHomeSummary,
   resolveEffectiveHomeThreadId,
   serializeCachedHomeSummary,
-  type HomeThreadVisualConfig,
 } from "@t3tools/client-runtime/cartridges";
-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import * as Schema from "effect/Schema";
 import { msg } from "gt-react";
 import { useEffect, useState } from "react";
@@ -60,20 +57,6 @@ function writeStoredHomeSummary(environmentId: EnvironmentId, summary: HomeSumma
 export function readHomeThreadId() {
   const value = readLocalStorageValue(key, {}, preference);
   return resolveEffectiveHomeThreadId(value.homeThreadId, ratcodeConfig().homeThreadId);
-}
-
-export function resolveHomeDisplayLabel(
-  parent: Pick<EnvironmentThreadShell, "id" | "environmentId" | "title">,
-  visualConfig: HomeThreadVisualConfig,
-): string {
-  if (
-    visualConfig.label &&
-    visualConfig.threadId &&
-    matchesAnchoredThread(parent, new Set([visualConfig.threadId]))
-  ) {
-    return visualConfig.label;
-  }
-  return parent.title;
 }
 
 export function useHomeThread() {

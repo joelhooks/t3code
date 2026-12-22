@@ -2,11 +2,9 @@ import {
   homeChildrenAtom,
   homeParentAtom,
   homeThreadIds,
-  matchesAnchoredThread,
   resolveEffectiveHomeThreadId,
-  type HomeThreadVisualConfig,
+  resolveHomeDisplayLabel,
 } from "@t3tools/client-runtime/cartridges";
-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { useAtomValue } from "@effect/atom-react";
 import { AsyncResult } from "effect/reactivity";
 import { useMemo } from "react";
@@ -17,20 +15,6 @@ import { resolveCloudPublicConfig } from "../cloud/publicConfig";
 
 export function mobileHomeThreadId(preference: string | null | undefined) {
   return resolveEffectiveHomeThreadId(preference, resolveCloudPublicConfig().homeThread.threadId);
-}
-
-export function resolveHomeDisplayLabel(
-  parent: Pick<EnvironmentThreadShell, "id" | "environmentId" | "title">,
-  visualConfig: HomeThreadVisualConfig,
-): string {
-  if (
-    visualConfig.label &&
-    visualConfig.threadId &&
-    matchesAnchoredThread(parent, new Set([visualConfig.threadId]))
-  ) {
-    return visualConfig.label;
-  }
-  return parent.title;
 }
 
 export function useHomeThread(preference: string | null | undefined) {

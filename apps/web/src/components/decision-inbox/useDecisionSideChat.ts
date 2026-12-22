@@ -1,4 +1,5 @@
 import {
+  decisionItemKey,
   formatAskHomeDecisionPrompt,
   formatDecisionSideChatTitle,
   isDecisionSideChatShellLive,
@@ -27,7 +28,6 @@ import { environmentThreadDetails, threadEnvironment } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { useOrchestrationCommand } from "~/state/use-orchestration-command";
 import { isThreadPoppedOut } from "~/threadPopoutStore";
-import { decisionKey } from "./decisionInbox.logic";
 import {
   clearDecisionSideChatLink,
   getDecisionSideChatLinkForItem,
@@ -70,7 +70,7 @@ export function useDecisionSideChat(input: {
   const [startingItemKey, setStartingItemKey] = useState<string | null>(null);
 
   const openOrAsk = async (item: DecisionInboxItem) => {
-    const itemKey = decisionKey(item);
+    const itemKey = decisionItemKey(item);
     if (pendingKeyRef.current !== null) return;
 
     const existing = getDecisionSideChatLinkForItem(environmentId, item);

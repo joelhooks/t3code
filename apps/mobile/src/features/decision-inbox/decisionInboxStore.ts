@@ -1,17 +1,15 @@
 import {
-  buildDecisionAnswerRequest,
   classifyDecisionInboxFailure,
-  computeDecisionChoicesHash,
-  computeDecisionContentDigest,
-  computeDecisionSpecificsHash,
   createDecisionInboxEnvironmentCommands,
   decisionAfterInSection,
   decisionAnswerSummaryLabel,
   decisionDraftKey,
   decisionItemKey,
   groupDecisionInboxItems,
-  initialDecisionAnswerDraft,
   parseCachedDecisionInbox,
+  prepareDecisionAnswerRequest,
+  resolveDecisionAnswerDraft,
+  resolveHomeDisplayLabel,
   serializeCachedDecisionInbox,
   withDecisionStatus,
   type DecisionAnswerDraft,
@@ -49,7 +47,7 @@ import { mobilePreferencesAtom } from "../../state/preferences";
 import { environmentThreadShells, threadEnvironment } from "../../state/threads";
 import { useWorkspaceEnvironments } from "../../state/workspace";
 import { resolveCloudPublicConfig } from "../cloud/publicConfig";
-import { resolveHomeDisplayLabel, useHomeThread } from "../threads/homeThread";
+import { useHomeThread } from "../threads/homeThread";
 import { clearDecisionSideChatLink, getDecisionSideChatLinkForItem } from "./decisionSideChatStore";
 
 const CACHE_KEY = "latest";
@@ -165,19 +163,26 @@ export function useDecisionInboxUrgentCount(): number {
   return groupDecisionInboxItems(inbox.value?.items ?? []).now.length;
 }
 
+export function decisionDraftStoreKey(
+  environmentId: EnvironmentId,
+  item: Pick<DecisionInboxItem, "project" | "itemId">,
+): string {
+  return `${environmentId}:${decisionItemKey(item)}`;
+}
+
 /** Unsent answers. Kept outside the view so asking Home or switching tabs preserves picks. */
 export const decisionDraftsAtom = Atom.make<Readonly<Record<string, DecisionAnswerDraft>>>({}).pipe(
   Atom.keepAlive,
   Atom.withLabel("mobile:decision-inbox-drafts"),
 );
 
-const decisionSubmissionKeys = new Map<string, string>();
+const decisionSubmissionKeys = new Map<string, { readonly terms: string; readonly key: string }>();
 
-function getOrCreateDecisionSubmissionKey(draftKey: string): string {
-  const existing = decisionSubmissionKeys.get(draftKey);
-  if (existing !== undefined) return existing;
+function getOrCreateDecisionSubmissionKey(storeKey: string, terms: string): string {
+  const existing = decisionSubmissionKeys.get(storeKey);
+  if (existing !== undefined && existing.terms === terms) return existing.key;
   const created = Crypto.randomUUID();
-  decisionSubmissionKeys.set(draftKey, created);
+  decisionSubmissionKeys.set(storeKey, { terms, key: created });
   return created;
 }
 
@@ -193,6 +198,17 @@ function clearDecisionDraft(key: string): void {
   decisionSubmissionKeys.delete(key);
   const { [key]: _cleared, ...rest } = appAtomRegistry.get(decisionDraftsAtom);
   appAtomRegistry.set(decisionDraftsAtom, rest);
+}
+
+/** Drops choices/rows when terms change while preserving any note the user already typed. */
+function resetDecisionDraftSelections(key: string): void {
+  decisionSubmissionKeys.delete(key);
+  const current = appAtomRegistry.get(decisionDraftsAtom)[key];
+  if (current === undefined) return;
+  appAtomRegistry.set(decisionDraftsAtom, {
+    ...appAtomRegistry.get(decisionDraftsAtom),
+    [key]: { ...current, terms: "", values: {}, rows: [] },
+  });
 }
 
 export type DecisionSubmission =
@@ -334,7 +350,8 @@ export async function submitDecisionAction(input: {
   const { environmentId, selection, action, resolve } = input;
   const { item } = selection;
   const itemKey = decisionItemKey(item);
-  const draftKey = decisionDraftKey(item);
+  const draftStoreKey = decisionDraftStoreKey(environmentId, item);
+  const draftTerms = decisionDraftKey(item);
   const existing = appAtomRegistry.get(decisionSubmissionsAtom)[itemKey];
   if (existing?.tag === "submitting" || existing?.tag === "accepted") return;
 
@@ -344,8 +361,10 @@ export async function submitDecisionAction(input: {
   dismissKeyboard();
   setDecisionSubmission(itemKey, { tag: "submitting", action });
 
-  const draft =
-    appAtomRegistry.get(decisionDraftsAtom)[draftKey] ?? initialDecisionAnswerDraft(item);
+  const draft = resolveDecisionAnswerDraft(
+    item,
+    appAtomRegistry.get(decisionDraftsAtom)[draftStoreKey],
+  );
 
   if (action === "defer") {
     const result = await runAtomCommand(
@@ -373,7 +392,10 @@ export async function submitDecisionAction(input: {
       setDecisionSubmission(itemKey, {
         tag: "failed",
         failure,
-        effect: failure === "unconfirmed" || failure === "unavailable" ? "unknown" : "not-applied",
+        effect:
+          failure === "unconfirmed" || failure === "unavailable" || failure === "unsupported"
+            ? "unknown"
+            : "not-applied",
       });
       void decisionInbox.refresh(environmentId);
       return;
@@ -389,31 +411,21 @@ export async function submitDecisionAction(input: {
     return;
   }
 
-  const hash = item.guard ? await computeDecisionSpecificsHash(item.guard.specifics) : null;
-  if (item.guard && hash === null) {
+  const submissionKey = getOrCreateDecisionSubmissionKey(draftStoreKey, draftTerms);
+  const prepared = await prepareDecisionAnswerRequest(item, draft, { submissionKey });
+  if (!prepared.ok) {
     setDecisionSubmission(itemKey, {
       tag: "failed",
-      failure: "specifics-unreadable",
+      failure: prepared.reason === "specifics-unreadable" ? "specifics-unreadable" : "rejected",
       effect: "not-applied",
     });
     return;
   }
-  const [choicesHash, contentDigest] = await Promise.all([
-    computeDecisionChoicesHash(item.choices),
-    computeDecisionContentDigest(item),
-  ]);
-  const submissionKey = getOrCreateDecisionSubmissionKey(draftKey);
 
   const result = await runAtomCommand(
     appAtomRegistry,
     decisionInboxCommands.answer,
-    {
-      environmentId,
-      input: buildDecisionAnswerRequest(item, draft, hash, choicesHash, {
-        contentDigest,
-        submissionKey,
-      }),
-    },
+    { environmentId, input: prepared.request },
     QUIET,
   );
   if (result._tag === "Failure") {
@@ -424,7 +436,7 @@ export async function submitDecisionAction(input: {
     const failure = classifyDecisionInboxFailure(squashAtomCommandFailure(result));
     if (failure === "closed") {
       clearDecisionSubmission(itemKey);
-      clearDecisionDraft(draftKey);
+      clearDecisionDraft(draftStoreKey);
       cleanupDecisionSideChatAfterAnswer(environmentId, item);
       decisionInbox.update(environmentId, (response) =>
         withDecisionStatus(response, item, "answered"),
@@ -434,11 +446,16 @@ export async function submitDecisionAction(input: {
       void decisionInbox.refresh(environmentId);
       return;
     }
-    if (failure === "specifics-changed") clearDecisionDraft(draftKey);
+    if (failure === "specifics-changed" || failure === "rejected") {
+      resetDecisionDraftSelections(draftStoreKey);
+    }
     setDecisionSubmission(itemKey, {
       tag: "failed",
       failure,
-      effect: failure === "unconfirmed" || failure === "unavailable" ? "unknown" : "not-applied",
+      effect:
+        failure === "unconfirmed" || failure === "unavailable" || failure === "unsupported"
+          ? "unknown"
+          : "not-applied",
     });
     void decisionInbox.refresh(environmentId);
     return;
@@ -447,7 +464,7 @@ export async function submitDecisionAction(input: {
   const settlement = result.value.settlement ?? "admitted";
   const summary = decisionAnswerSummaryLabel(item, draft);
   void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-  clearDecisionDraft(draftKey);
+  clearDecisionDraft(draftStoreKey);
   setDecisionSubmission(itemKey, {
     tag: "accepted",
     settlement,
@@ -485,7 +502,8 @@ export async function recheckUnknownDecisionSubmission(input: {
   const { environmentId, selection, resolve } = input;
   const { item } = selection;
   const itemKey = decisionItemKey(item);
-  const draftKey = decisionDraftKey(item);
+  const draftStoreKey = decisionDraftStoreKey(environmentId, item);
+  const draftTerms = decisionDraftKey(item);
   const next = decisionAfterInSection(selection);
   const nextItemKey = next ? decisionItemKey(next) : null;
 
@@ -513,13 +531,13 @@ export async function recheckUnknownDecisionSubmission(input: {
     refreshedItem.status === "resolved";
   if (closed) {
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    clearDecisionDraft(draftKey);
+    clearDecisionDraft(draftStoreKey);
     cleanupDecisionSideChatAfterAnswer(environmentId, item);
     clearDecisionSubmission(itemKey);
     showDecisionInboxToast(resolve(msg("Sent")), "success");
     advanceIfStillOpen(itemKey, nextItemKey);
-  } else if (decisionDraftKey(refreshedItem) !== draftKey) {
-    clearDecisionDraft(draftKey);
+  } else if (decisionDraftKey(refreshedItem) !== draftTerms) {
+    resetDecisionDraftSelections(draftStoreKey);
     setDecisionSubmission(itemKey, {
       tag: "failed",
       failure: "specifics-changed",
