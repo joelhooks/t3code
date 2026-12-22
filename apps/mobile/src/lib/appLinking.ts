@@ -31,6 +31,86 @@ export function buildAppLinkingPrefixes(input: {
   return prefixes;
 }
 
+const SHORT_LINK_URL_PATTERN = /^[Hh][Tt][Tt][Pp][Ss]:\/\/([^/?#@:]+)\/l\/([A-Za-z0-9_-]{4,32})$/;
+const DEFAULT_SHORT_LINK_TIMEOUT_MS = 4_000;
+
+function parseShortUniversalLink(
+  url: string,
+  universalLinkHost: string | undefined,
+): { readonly host: string; readonly code: string } | null {
+  const normalizedHost = normalizeUniversalLinkHost(universalLinkHost);
+  if (normalizedHost === null) return null;
+
+  const match = SHORT_LINK_URL_PATTERN.exec(url);
+  if (match === null) return null;
+  const host = match[1]?.toLowerCase();
+  const code = match[2];
+  if (host !== normalizedHost || code === undefined) return null;
+
+  return { host: normalizedHost, code };
+}
+
+/** Returns true when `url` is a short Universal Link (`https://<host>/l/<code>`) for the configured host. */
+export function isShortUniversalLink(url: string, universalLinkHost: string | undefined): boolean {
+  return parseShortUniversalLink(url, universalLinkHost) !== null;
+}
+
+/** Resolves a short Universal Link (`https://<host>/l/<code>`) into its canonical Universal Link target. */
+export async function resolveShortUniversalLink(
+  url: string,
+  options: {
+    readonly universalLinkHost?: string | undefined;
+    readonly fetchImpl?: typeof fetch;
+    readonly timeoutMs?: number;
+  },
+): Promise<string> {
+  const matched = parseShortUniversalLink(url, options.universalLinkHost);
+  if (matched === null) return url;
+
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch;
+  if (typeof fetchImpl !== "function") return url;
+
+  const timeoutMs = options.timeoutMs ?? DEFAULT_SHORT_LINK_TIMEOUT_MS;
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(new Error("Short universal link resolution timed out."));
+    }, timeoutMs);
+  });
+
+  const resolveTask = async (): Promise<string> => {
+    const response = await fetchImpl(`https://${matched.host}/l/${matched.code}?format=json`, {
+      headers: { accept: "application/json" },
+      signal: controller.signal,
+    });
+    if (!response.ok) return url;
+
+    const data: unknown = await response.json();
+    if (typeof data !== "object" || data === null || !("target" in data)) {
+      return url;
+    }
+    const { target } = data as { readonly target?: unknown };
+    if (typeof target !== "string" || !target.startsWith("/") || target.startsWith("//")) {
+      return url;
+    }
+
+    const parsed = parseDeepLinkTarget(target, { strictQuery: true });
+    if (parsed === null) return url;
+
+    return `https://${matched.host}${formatDeepLinkTarget(parsed)}`;
+  };
+
+  try {
+    return await Promise.race([resolveTask(), timeoutPromise]);
+  } catch {
+    return url;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * The Expo dev client launches the app via
  * <scheme>://expo-development-client/?url=<packager> — that URL addresses

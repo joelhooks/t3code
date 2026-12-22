@@ -77,6 +77,8 @@ import { preloadWelcomeArt } from "./components/ui/WelcomeIntro";
 import {
   buildAppLinkingPrefixes,
   consumeInitialAppURL,
+  isShortUniversalLink,
+  resolveShortUniversalLink,
   restoreDraftLinkState,
   shouldHandleAppLink,
   takeCachedAndroidNotificationPath,
@@ -183,23 +185,40 @@ const appLinking = {
   }),
   config: { initialRouteName: "Home" },
   filter: (url: string) => shouldHandleAppLink(url, hasCloudPublicConfig()),
-  ...(Platform.OS === "android" && {
-    subscribe(listener: (url: string) => void) {
-      const subscription = Linking.addEventListener("url", ({ url }) => {
-        if (rootNavigationRef.isReady()) takeCachedAndroidNotificationPath(Linking, url);
-        listener(url);
-      });
-      return () => subscription.remove();
-    },
-  }),
-  getInitialURL: async () =>
-    (await consumeInitialAppURL({
-      getInitialURL: () => Linking.getInitialURL(),
-      clearInitialURL: () => Linking.clearInitialURL(),
-      consumeNativeLaunchIntent: () => consumeAndroidLaunchIntent("url"),
-      cloudConfigured: hasCloudPublicConfig(),
-      isAndroid: Platform.OS === "android",
-    })) ?? (await launchWorkspaceURL()),
+  subscribe(listener: (url: string) => void) {
+    let active = true;
+    const subscription = Linking.addEventListener("url", ({ url }) => {
+      if (Platform.OS === "android" && rootNavigationRef.isReady()) {
+        takeCachedAndroidNotificationPath(Linking, url);
+      }
+      const universalLinkHost = process.env.EXPO_PUBLIC_T3_UNIVERSAL_LINK_HOST;
+      if (isShortUniversalLink(url, universalLinkHost)) {
+        void resolveShortUniversalLink(url, { universalLinkHost }).then((resolvedUrl) => {
+          if (active) listener(resolvedUrl);
+        });
+        return;
+      }
+      listener(url);
+    });
+    return () => {
+      active = false;
+      subscription.remove();
+    };
+  },
+  getInitialURL: async () => {
+    const initialUrl =
+      (await consumeInitialAppURL({
+        getInitialURL: () => Linking.getInitialURL(),
+        clearInitialURL: () => Linking.clearInitialURL(),
+        consumeNativeLaunchIntent: () => consumeAndroidLaunchIntent("url"),
+        cloudConfigured: hasCloudPublicConfig(),
+        isAndroid: Platform.OS === "android",
+      })) ?? (await launchWorkspaceURL());
+    if (initialUrl === null) return null;
+    return resolveShortUniversalLink(initialUrl, {
+      universalLinkHost: process.env.EXPO_PUBLIC_T3_UNIVERSAL_LINK_HOST,
+    });
+  },
   getActionFromState: (
     state: Parameters<typeof getActionFromState>[0],
     options: Parameters<typeof getActionFromState>[1],

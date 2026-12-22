@@ -362,6 +362,7 @@ const config: ExpoConfig = {
               action: "VIEW",
               autoVerify: true,
               data: [
+                { scheme: "https", host: extraUniversalLinkHost, pathPrefix: "/l/" },
                 { scheme: "https", host: extraUniversalLinkHost, pathPrefix: "/inbox/" },
                 { scheme: "https", host: extraUniversalLinkHost, pathPrefix: "/threads/" },
                 { scheme: "https", host: extraUniversalLinkHost, pathPrefix: "/pull-requests/" },

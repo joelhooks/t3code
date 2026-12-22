@@ -8,6 +8,8 @@ import {
   FILE_PATH_LINK_PARAM,
   findLinkedRoute,
   findStackRoute,
+  isShortUniversalLink,
+  resolveShortUniversalLink,
   resolveUniversalLinkPrefix,
   restoreDraftLinkState,
   shouldHandleAppLink,
@@ -71,6 +73,154 @@ describe("universal link prefix configuration", () => {
         universalLinkHost: "app.t3.codes",
       }),
     ).toEqual(base);
+  });
+});
+
+describe("resolveShortUniversalLink", () => {
+  const jsonResponse = (body: unknown, status = 200) =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { "content-type": "application/json" },
+    });
+
+  it("resolves short universal links to inbox targets on the configured host", async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      jsonResponse({ target: "/inbox/env-1/item-2" }),
+    );
+
+    await expect(
+      resolveShortUniversalLink("https://links.example.com/l/a8k2m9p4", {
+        universalLinkHost: "LINKS.Example.com",
+        fetchImpl,
+      }),
+    ).resolves.toBe("https://links.example.com/inbox/env-1/item-2");
+
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    const [requestUrl, requestInit] = fetchImpl.mock.calls[0]!;
+    expect(requestUrl).toBe("https://links.example.com/l/a8k2m9p4?format=json");
+    expect(requestInit?.headers).toEqual({ accept: "application/json" });
+    expect(requestInit?.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it("resolves short universal links to thread message and preview targets", async () => {
+    const messageFetch = vi.fn<typeof fetch>(async () =>
+      jsonResponse({ target: "/threads/env-1/thread-1?message=msg-42" }),
+    );
+    await expect(
+      resolveShortUniversalLink("https://links.example.com/l/msg_1234", {
+        universalLinkHost: "links.example.com",
+        fetchImpl: messageFetch,
+      }),
+    ).resolves.toBe("https://links.example.com/threads/env-1/thread-1?message=msg-42");
+
+    const previewFetch = vi.fn<typeof fetch>(async () =>
+      jsonResponse({ target: "/threads/env-1/thread-1?preview=att-99" }),
+    );
+    await expect(
+      resolveShortUniversalLink("https://links.example.com/l/prv-5678", {
+        universalLinkHost: "links.example.com",
+        fetchImpl: previewFetch,
+      }),
+    ).resolves.toBe("https://links.example.com/threads/env-1/thread-1?preview=att-99");
+  });
+
+  it.each([
+    ["non-matching host", "https://other.example.com/l/a8k2m9p4", "links.example.com"],
+    ["http scheme", "http://links.example.com/l/a8k2m9p4", "links.example.com"],
+    ["non-/l/ path", "https://links.example.com/inbox/env-1/item-2", "links.example.com"],
+    ["uppercase /L/ path", "https://links.example.com/L/a8k2m9p4", "links.example.com"],
+    ["path traversal", "https://links.example.com/l/../inbox/env-1/item-2", "links.example.com"],
+    ["nested traversal", "https://links.example.com/l/a8k2/../m9p4", "links.example.com"],
+    ["percent-encoded slash", "https://links.example.com/l/a8k2%2Fm9p4", "links.example.com"],
+    ["spaces in code", "https://links.example.com/l/a8k2 m9p4", "links.example.com"],
+    ["too short code", "https://links.example.com/l/abc", "links.example.com"],
+    ["too long code", `https://links.example.com/l/${"a".repeat(33)}`, "links.example.com"],
+    ["extra path segment", "https://links.example.com/l/a8k2m9p4/extra", "links.example.com"],
+    ["unset universalLinkHost", "https://links.example.com/l/a8k2m9p4", undefined],
+    [
+      "invalid universalLinkHost",
+      "https://links.example.com/l/a8k2m9p4",
+      "https://links.example.com",
+    ],
+  ])("passes through %s unchanged without fetching", async (_label, url, universalLinkHost) => {
+    const fetchImpl = vi.fn<typeof fetch>();
+
+    expect(isShortUniversalLink(url, universalLinkHost)).toBe(false);
+    await expect(resolveShortUniversalLink(url, { universalLinkHost, fetchImpl })).resolves.toBe(
+      url,
+    );
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "https://evil.example",
+    "https://evil.example/inbox/env-1/item-2",
+    "//evil.example/inbox/env-1/item-2",
+    "javascript:alert(1)",
+    "javascript://inbox/env-1/item-2",
+    "t3code://inbox/env-1/item-2",
+    "/settings",
+    "/threads/env-1/thread-1?unknown=1",
+    "/threads/env-1/thread-1#frag",
+    "",
+  ])("rejects malicious or unrecognized target %s", async (target) => {
+    const url = "https://links.example.com/l/a8k2m9p4";
+    const fetchImpl = vi.fn<typeof fetch>(async () => jsonResponse({ target }));
+
+    await expect(
+      resolveShortUniversalLink(url, { universalLinkHost: "links.example.com", fetchImpl }),
+    ).resolves.toBe(url);
+  });
+
+  it("handles fetch errors, non-2xx responses, invalid JSON, missing target, and timeouts gracefully", async () => {
+    const url = "https://links.example.com/l/a8k2m9p4";
+
+    await expect(
+      resolveShortUniversalLink(url, {
+        universalLinkHost: "links.example.com",
+        fetchImpl: vi.fn<typeof fetch>(async () => {
+          throw new Error("network down");
+        }),
+      }),
+    ).resolves.toBe(url);
+
+    await expect(
+      resolveShortUniversalLink(url, {
+        universalLinkHost: "links.example.com",
+        fetchImpl: vi.fn<typeof fetch>(async () => jsonResponse({ error: "not found" }, 404)),
+      }),
+    ).resolves.toBe(url);
+
+    await expect(
+      resolveShortUniversalLink(url, {
+        universalLinkHost: "links.example.com",
+        fetchImpl: vi.fn<typeof fetch>(async () => new Response("not-json", { status: 200 })),
+      }),
+    ).resolves.toBe(url);
+
+    await expect(
+      resolveShortUniversalLink(url, {
+        universalLinkHost: "links.example.com",
+        fetchImpl: vi.fn<typeof fetch>(async () => jsonResponse({ ok: true })),
+      }),
+    ).resolves.toBe(url);
+
+    let aborted = false;
+    await expect(
+      resolveShortUniversalLink(url, {
+        universalLinkHost: "links.example.com",
+        timeoutMs: 15,
+        fetchImpl: vi.fn<typeof fetch>((_input, init) => {
+          return new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => {
+              aborted = true;
+              reject(new DOMException("Aborted", "AbortError"));
+            });
+          });
+        }),
+      }),
+    ).resolves.toBe(url);
+    expect(aborted).toBe(true);
   });
 });
 
