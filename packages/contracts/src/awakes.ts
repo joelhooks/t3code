@@ -30,6 +30,18 @@ export const AwakesWatchStatus = Schema.Literals([
 ]);
 export type AwakesWatchStatus = typeof AwakesWatchStatus.Type;
 
+/** `stop` and `person` wait for someone to act. The server tries the rest again by itself. */
+export const AwakesWakeWaitReason = Schema.Literals([
+  "stop",
+  "person",
+  "held",
+  "idle",
+  "failed",
+  "usage_limit",
+  "refused",
+]);
+export type AwakesWakeWaitReason = typeof AwakesWakeWaitReason.Type;
+
 export const AwakesWatchRecord = Schema.Struct({
   id: TrimmedNonEmptyString,
   threadId: ThreadId,
@@ -52,6 +64,17 @@ export const AwakesWatchRecord = Schema.Struct({
   deliveries: NonNegativeInt,
   createdAt: Schema.String,
   updatedAt: Schema.String,
+  /** A wake this watch raised that is held back, also after the watch ended. */
+  waitingWake: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Struct({
+        reason: AwakesWakeWaitReason,
+        /** Null when only a person can run it. */
+        retryAt: Schema.NullOr(Schema.String),
+      }),
+    ),
+  ),
+  /** Why the wake waits, or why the watch ended. */
   failureMessage: Schema.optionalKey(Schema.NullOr(Schema.String)),
   wakeInstruction: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
@@ -72,11 +95,18 @@ export const AwakesListResponse = Schema.Struct({
 });
 export type AwakesListResponse = typeof AwakesListResponse.Type;
 
-export const AwakesCancelRequest = Schema.Struct({ watchId: TrimmedNonEmptyString });
+export const AwakesCancelRequest = Schema.Struct({
+  watchId: TrimmedNonEmptyString,
+  /** Drops only the waiting wake, so a watch that is still active goes on. */
+  wakeOnly: Schema.optionalKey(Schema.Boolean),
+});
 export type AwakesCancelRequest = typeof AwakesCancelRequest.Type;
 
 export const AwakesCompleteRequest = Schema.Struct({ watchId: TrimmedNonEmptyString });
 export type AwakesCompleteRequest = typeof AwakesCompleteRequest.Type;
+
+export const AwakesRunRequest = Schema.Struct({ watchId: TrimmedNonEmptyString });
+export type AwakesRunRequest = typeof AwakesRunRequest.Type;
 
 export const AwakesMutationResponse = Schema.Struct({ watch: AwakesWatchRecord });
 export type AwakesMutationResponse = typeof AwakesMutationResponse.Type;
@@ -98,6 +128,26 @@ export class AwakesWatchNotActiveError extends Schema.TaggedError<AwakesWatchNot
 ) {
   override get message(): string {
     return `Watch ${this.watchId} already ended (${this.status}).`;
+  }
+}
+
+export class AwakesWakeNotWaitingError extends Schema.TaggedError<AwakesWakeNotWaitingError>()(
+  "AwakesWakeNotWaitingError",
+  { watchId: Schema.String },
+  { httpApiStatus: 409 },
+) {
+  override get message(): string {
+    return `Watch ${this.watchId} has no wake waiting. It already ran or was dropped.`;
+  }
+}
+
+export class AwakesWakeRefusedError extends Schema.TaggedError<AwakesWakeRefusedError>()(
+  "AwakesWakeRefusedError",
+  { watchId: Schema.String, problem: Schema.String },
+  { httpApiStatus: 409 },
+) {
+  override get message(): string {
+    return `The wake still waits. ${this.problem}`;
   }
 }
 

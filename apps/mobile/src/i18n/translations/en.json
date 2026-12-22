@@ -11238,6 +11238,9 @@
   "e205ae2b344559aa": ["Active · ", ["count"]],
   "9e5e655339169b9a": ["Recent · ", ["count"]],
   "b5424412dc56d595": "Could not update the watch",
+  "e57291658e20ad21": "Wake waiting",
+  "48f65c77af7dfc45": "Run wake",
+  "a294b55cd7942b0c": "Drop",
   "f9039535129177a3": "Current state",
   "a4b8d396b4ee6954": "Last state",
   "cef4348c06015f3d": "Complete",
@@ -11249,6 +11252,16 @@
   "d822d01d0546326a": ["Expires in ", ["time"]],
   "7f258f5c5e7f05c0": "Sensor gate",
   "9021d77fb3eb520f": "When it wakes",
+  "eb6a6bdce40fad58": [
+    [
+      "count",
+      "plural",
+      {
+        "=1": "Wake waiting",
+        "other": [["count"], " wakes waiting"]
+      }
+    ]
+  ],
   "4f7c3ea7dc18afa0": "Waiting",
   "f304240ab58e70aa": "Shows this thread's watches",
   "b95d1b796e53bf8f": "Close browser",

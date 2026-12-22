@@ -10486,6 +10486,10 @@
   "4a5273909a3a3772": "Do zaliczenia sprawdzenia",
   "cfed16fa3fee4cd8": "Cykliczne sprawdzanie",
   "7ff5148f57d3ed8a": "Automat stanów XState 6",
+  "e57291658e20ad21": "Wybudzenie czeka",
+  "af44482691a95ab4": "To wybudzenie już nie czeka.",
+  "3743582b94237bcc": "Nie udało się zaktualizować tego wybudzenia. Spróbuj ponownie.",
+  "a294b55cd7942b0c": "Odrzuć",
   "01a62088eca59561": "Ostatnie sprawdzenie nie zostało ukończone",
   "ee2255e848292dc7": ["Ostatnie sprawdzenie: exit ", ["code"]],
   "bc28b939742ca109": ["Następne sprawdzenie za ", ["time"]],
@@ -10508,8 +10512,21 @@
       "v": "v"
     }
   ],
+  "17a25851c67fd78e": "Uruchom wybudzenie",
   "613032670f3a1d69": "Anuluj monitorowanie",
   "404a8b55a453e51c": "Zakończ",
+  "eb6a6bdce40fad58": [
+    [
+      "count",
+      "plural",
+      {
+        "=1": "Wybudzenie czeka",
+        "few": [["count"], " wybudzenia czekają"],
+        "many": [["count"], " wybudzeń czeka"],
+        "other": [["count"], " wybudzenia czeka"]
+      }
+    ]
+  ],
   "b2df1f5aabfaddb7": "Dodaj do wiadomości",
   "27418c5d14b935cf": "Użyj liter, cyfr i podkreśleń, zaczynając od litery lub podkreślenia.",
   "706af922fb7e59d9": "Ta wiadomość ma już klucz o tej nazwie.",

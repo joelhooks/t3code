@@ -699,7 +699,7 @@ export const OrchestrationV2AppThread = Schema.Struct({
   lastSnoozeWakeAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   limitRecovery: Schema.optional(Schema.NullOr(OrchestrationV2LimitRecovery)),
   guestShare: Schema.optional(Schema.NullOr(ThreadGuestShare)),
-  /** The last Stop. Wakes raised by then wait until a person resumes the thread. */
+  /** The last Stop. Every wake waits, also one raised later, until a person resumes the thread. */
   wakeStop: Schema.optional(
     Schema.NullOr(
       Schema.Struct({ stoppedAt: IsoDateTime, resumedAt: Schema.optional(IsoDateTime) }),
@@ -4005,8 +4005,6 @@ export const OrchestrationV2Command = Schema.Union([
     usageLimitRecoveryRequestId: Schema.optional(CommandId),
     deliveryIntent: Schema.optional(Schema.Literals(["auto", "steer", "restart"])),
     explicitQueue: Schema.optional(Schema.Literal(true)),
-    /** When a watch raised this wake. A Stop since then that nobody resumed refuses it. */
-    wakeRaisedAt: Schema.optional(Schema.DateTimeUtc),
     delegatedCompletion: Schema.optional(
       Schema.Struct({
         parentRunId: RunId,
@@ -4250,6 +4248,12 @@ const OrchestrationV2InternalCommand = Schema.Union([
     commandId: CommandId,
     threadId: ThreadId,
     runId: RunId,
+  }),
+  /** A person ran a waiting wake. It ends the Stop for wakes and leaves other held messages. */
+  Schema.Struct({
+    type: Schema.Literal("thread.wakes.resume"),
+    commandId: CommandId,
+    threadId: ThreadId,
   }),
   // Guest share commands the server issues after checking T3 Connect and the guest token.
   Schema.Struct({

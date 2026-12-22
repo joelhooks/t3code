@@ -4,7 +4,8 @@ import {
   awakeProgress,
   formatAwakeCountdown,
   formatAwakeElapsed,
-  orderActiveAwakes,
+  groupAwakes,
+  hasWaitingWake,
 } from "@t3tools/client-runtime/cartridges";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -38,7 +39,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { useAccentPalette } from "../settings/appearance/useAccentPalette";
 import { useVisibleSecondClock } from "../threads/use-visible-second-clock";
 import {
-  applyFinishedAwake,
+  applyAwakeUpdate,
   awakesCommands,
   refreshThreadAwakes,
   useThreadAwakes,
@@ -65,14 +66,16 @@ export function AwakesInspectorSheet(props: {
 }) {
   const gt = useGT();
   const watches = useThreadAwakes(props.threadRef, useIsFocused());
-  const active = orderActiveAwakes(watches);
-  const recent = watches
-    .filter((watch) => watch.status !== "active")
-    .sort((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt));
+  const { waiting, active, ended } = groupAwakes(watches);
+  const recent = [...ended].sort(
+    (left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt),
+  );
   const [pickedId, setPickedId] = useState<string | null>(null);
   const [showsRecent, setShowsRecent] = useState(false);
-  const selected = watches.find((watch) => watch.id === pickedId) ?? active[0] ?? recent[0];
-  const recentOpen = showsRecent || active.length === 0;
+  const selected =
+    watches.find((watch) => watch.id === pickedId) ?? active[0] ?? waiting[0] ?? recent[0];
+  const hasCurrent = active.length > 0 || waiting.length > 0;
+  const recentOpen = showsRecent || !hasCurrent;
   const rows = (list: ReadonlyArray<AwakesWatchRecord>) =>
     list.map((watch) => (
       <WatchRow
@@ -87,6 +90,9 @@ export function AwakesInspectorSheet(props: {
   return (
     <Sheet title={gt`Awakes`} onClose={props.onClose}>
       <SheetScrollView contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 12, gap: 16 }}>
+        {waiting.map((watch) => (
+          <WaitingWake key={watch.id} watch={watch} threadRef={props.threadRef} />
+        ))}
         {selected ? (
           <WatchInspector key={selected.id} watch={selected} threadRef={props.threadRef} />
         ) : (
@@ -107,19 +113,19 @@ export function AwakesInspectorSheet(props: {
             {rows(active)}
           </View>
         ) : null}
-        {recent.length > 0 && (active.length > 0 || recent.length > 1) ? (
+        {recent.length > 0 && (hasCurrent || recent.length > 1) ? (
           <View className="gap-1">
             <Pressable
               accessibilityRole="button"
-              accessibilityState={{ expanded: recentOpen, disabled: active.length === 0 }}
-              disabled={active.length === 0}
+              accessibilityState={{ expanded: recentOpen, disabled: !hasCurrent }}
+              disabled={!hasCurrent}
               onPress={() => setShowsRecent((open) => !open)}
               className="min-h-11 flex-row items-center justify-between px-1 active:opacity-70"
             >
               <Text className="font-mono text-xs uppercase tracking-wide text-foreground-muted">
                 {gt`Recent · ${{ count: recent.length }}`}
               </Text>
-              {active.length > 0 ? (
+              {hasCurrent ? (
                 <SymbolView
                   name={recentOpen ? "chevron.down" : "chevron.right"}
                   size={12}
@@ -179,6 +185,94 @@ function WatchRow(props: {
   );
 }
 
+/** Runs one command at a time on a watch and shows its result, or says why it failed. */
+function useWatchCommand(threadRef: ScopedThreadRef, watchId: string) {
+  const gt = useGT();
+  const m = useMessages();
+  const { environmentId } = threadRef;
+  const cancel = useAtomCommand(awakesCommands.cancel, { reportFailure: false });
+  const complete = useAtomCommand(awakesCommands.complete, { reportFailure: false });
+  const run = useAtomCommand(awakesCommands.run, { reportFailure: false });
+  const [pending, setPending] = useState<"cancel" | "complete" | "run" | "drop" | null>(null);
+  const send = {
+    cancel: () => cancel({ environmentId, input: { watchId } }),
+    drop: () => cancel({ environmentId, input: { watchId, wakeOnly: true } }),
+    complete: () => complete({ environmentId, input: { watchId } }),
+    run: () => run({ environmentId, input: { watchId } }),
+  };
+  const act = async (action: keyof typeof send) => {
+    if (pending !== null) return;
+    setPending(action);
+    const result = await send[action]();
+    setPending(null);
+    if (result._tag === "Success") {
+      applyAwakeUpdate(threadRef, result.value.watch);
+    } else if (!isAtomCommandInterrupted(result)) {
+      Dialog.alert(
+        gt`Could not update the watch`,
+        errorDisplayMessage(squashAtomCommandFailure(result), m) ?? gt`Try again.`,
+      );
+    }
+    refreshThreadAwakes(threadRef);
+  };
+  return { pending, act };
+}
+
+/** A wake the agent has not had, with the reason and the two ways out. */
+function WaitingWake(props: {
+  readonly watch: AwakesWatchRecord;
+  readonly threadRef: ScopedThreadRef;
+}) {
+  const gt = useGT();
+  const palette = useAccentPalette();
+  const { watch, threadRef } = props;
+  const canOperate = !useEnvironmentScopeDenied(
+    threadRef.environmentId,
+    AuthOrchestrationOperateScope,
+  );
+  const { pending, act } = useWatchCommand(threadRef, watch.id);
+  return (
+    <View
+      className="gap-3 rounded-2xl border bg-warning p-4"
+      style={{ borderColor: palette.urgent }}
+    >
+      <View className="gap-1">
+        <View className="flex-row items-center gap-2">
+          <View className="size-2 rounded-full" style={{ backgroundColor: palette.urgent }} />
+          <Text
+            accessibilityRole="header"
+            className="shrink text-sm font-t3-bold text-warning-foreground"
+          >
+            {gt({ context: "a watch's message to the agent is held back" })`Wake waiting`}
+          </Text>
+        </View>
+        <Text className="font-t3-bold">{watch.label}</Text>
+        {watch.failureMessage ? (
+          <Text selectable className="text-sm">
+            {watch.failureMessage}
+          </Text>
+        ) : null}
+      </View>
+      <View className="flex-row flex-wrap gap-2">
+        <Button
+          tone="primary"
+          label={gt`Run wake`}
+          loading={pending === "run"}
+          disabled={!canOperate || pending !== null}
+          onPress={() => void act("run")}
+        />
+        <Button
+          tone="danger"
+          label={gt({ context: "button, discards a waiting wake" })`Drop`}
+          loading={pending === "drop"}
+          disabled={!canOperate || pending !== null}
+          onPress={() => void act("drop")}
+        />
+      </View>
+    </View>
+  );
+}
+
 function WatchInspector(props: {
   readonly watch: AwakesWatchRecord;
   readonly threadRef: ScopedThreadRef;
@@ -191,25 +285,7 @@ function WatchInspector(props: {
   const isActive = watch.status === "active";
   const failed = watch.status === "failed" || watch.status === "expired";
   const canOperate = !useEnvironmentScopeDenied(environmentId, AuthOrchestrationOperateScope);
-  const cancel = useAtomCommand(awakesCommands.cancel, { reportFailure: false });
-  const complete = useAtomCommand(awakesCommands.complete, { reportFailure: false });
-  const [pending, setPending] = useState<"cancel" | "complete" | null>(null);
-  const finish = async (action: "cancel" | "complete") => {
-    if (pending !== null) return;
-    setPending(action);
-    const run = action === "cancel" ? cancel : complete;
-    const result = await run({ environmentId, input: { watchId: watch.id } });
-    setPending(null);
-    if (result._tag === "Success") {
-      applyFinishedAwake(threadRef, result.value.watch);
-    } else if (!isAtomCommandInterrupted(result)) {
-      Dialog.alert(
-        gt`Could not update the watch`,
-        errorDisplayMessage(squashAtomCommandFailure(result), m) ?? gt`Try again.`,
-      );
-    }
-    refreshThreadAwakes(threadRef);
-  };
+  const { pending, act } = useWatchCommand(threadRef, watch.id);
 
   return (
     <View className="gap-4">
@@ -243,7 +319,7 @@ function WatchInspector(props: {
         <Text accessibilityRole="header" textRole="title" className="font-t3-bold">
           {watch.label}
         </Text>
-        {watch.failureMessage ? (
+        {watch.failureMessage && !hasWaitingWake(watch) ? (
           <Text selectable className="text-sm text-danger-foreground">
             {watch.failureMessage}
           </Text>
@@ -305,14 +381,14 @@ function WatchInspector(props: {
             label={gt({ context: "verb, marks a watch as done" })`Complete`}
             loading={pending === "complete"}
             disabled={!canOperate || pending !== null}
-            onPress={() => void finish("complete")}
+            onPress={() => void act("complete")}
           />
           <Button
             tone="danger"
             label={gt`Cancel Watch`}
             loading={pending === "cancel"}
             disabled={!canOperate || pending !== null}
-            onPress={() => void finish("cancel")}
+            onPress={() => void act("cancel")}
           />
         </View>
       ) : null}

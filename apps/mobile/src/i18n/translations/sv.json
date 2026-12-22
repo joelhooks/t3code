@@ -11349,6 +11349,9 @@
   "e205ae2b344559aa": ["Aktiva · ", ["count"]],
   "9e5e655339169b9a": ["Senaste · ", ["count"]],
   "b5424412dc56d595": "Det gick inte att uppdatera bevakningen",
+  "e57291658e20ad21": "Väckning väntar",
+  "48f65c77af7dfc45": "Kör väckning",
+  "a294b55cd7942b0c": "Släng",
   "f9039535129177a3": "Nuvarande tillstånd",
   "a4b8d396b4ee6954": "Senaste tillstånd",
   "cef4348c06015f3d": "Slutför",
@@ -11360,6 +11363,16 @@
   "d822d01d0546326a": ["Går ut om ", ["time"]],
   "7f258f5c5e7f05c0": "Sensorvillkor",
   "9021d77fb3eb520f": "Vid väckning",
+  "eb6a6bdce40fad58": [
+    [
+      "count",
+      "plural",
+      {
+        "=1": "Väckning väntar",
+        "other": [["count"], " väckningar väntar"]
+      }
+    ]
+  ],
   "4f7c3ea7dc18afa0": "Väntar",
   "f304240ab58e70aa": "Visar trådens bevakningar",
   "b95d1b796e53bf8f": "Stäng webbläsaren",

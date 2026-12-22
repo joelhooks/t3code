@@ -9452,6 +9452,10 @@
   "4a5273909a3a3772": "Tills en kontroll godkänns",
   "cfed16fa3fee4cd8": "Återkommande uppföljning",
   "7ff5148f57d3ed8a": "XState 6-tillståndsmaskin",
+  "e57291658e20ad21": "Väckning väntar",
+  "af44482691a95ab4": "Väckningen väntar inte längre.",
+  "3743582b94237bcc": "Det gick inte att uppdatera väckningen. Försök igen.",
+  "a294b55cd7942b0c": "Släng",
   "01a62088eca59561": "Senaste kontrollen slutfördes inte",
   "ee2255e848292dc7": ["Senaste kontroll: exit ", ["code"]],
   "bc28b939742ca109": ["Nästa uppföljning om ", ["time"]],
@@ -9474,8 +9478,19 @@
       "v": "v"
     }
   ],
+  "17a25851c67fd78e": "Kör väckning",
   "613032670f3a1d69": "Avbryt bevakning",
   "404a8b55a453e51c": "Slutför",
+  "eb6a6bdce40fad58": [
+    [
+      "count",
+      "plural",
+      {
+        "=1": "Väckning väntar",
+        "other": [["count"], " väckningar väntar"]
+      }
+    ]
+  ],
   "b2df1f5aabfaddb7": "Lägg till i meddelandet",
   "27418c5d14b935cf": "Använd bokstäver, siffror och understreck, och börja med en bokstav eller ett understreck.",
   "706af922fb7e59d9": "Det här meddelandet har redan en nyckel med det namnet.",

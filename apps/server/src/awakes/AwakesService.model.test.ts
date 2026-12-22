@@ -21,7 +21,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as McpToolAccessTestkit from "../mcp/McpToolAccess.testkit.ts";
 import { OrchestratorDispatchError } from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
-import { holdMayEndItself, inheritedHold, stopHoldsWake } from "../orchestration-v2/QueueHold.ts";
+import { holdMayEndItself, inheritedHold, stopHoldsWakes } from "../orchestration-v2/QueueHold.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as AwakesService from "./AwakesService.ts";
@@ -73,6 +73,7 @@ const makeThread = Effect.gen(function* () {
   const refuse = { next: "none" as "none" | "recorded" | "thrown" };
   let spokeAt: DateTime.Utc | null = null;
   let lastWakeEndedAt = Number.NEGATIVE_INFINITY;
+  const askedFor = new Set<string>();
 
   const signal = PubSub.publish(events, {
     id: EventId.make("model"),
@@ -98,7 +99,10 @@ const makeThread = Effect.gen(function* () {
     run.taken = true;
     if (!isWake(run)) return;
     prompts.set(run.userMessageId, (prompts.get(run.userMessageId) ?? 0) + 1);
-    if (at - lastWakeEndedAt < MINUTE) problems.push("two wakes ran less than a minute apart");
+    // A person who runs a wake does not wait for the gap.
+    if (at - lastWakeEndedAt < MINUTE && !askedFor.has(run.userMessageId)) {
+      problems.push("two wakes ran less than a minute apart");
+    }
   };
   const pump = Effect.gen(function* () {
     const now = yield* DateTime.now;
@@ -129,11 +133,7 @@ const makeThread = Effect.gen(function* () {
     const refusal = refuse.next;
     refuse.next = "none";
     if (refusal === "thrown") return yield* fail("The thread was busy.");
-    const raisedAt = command.wakeRaisedAt;
-    if (
-      refusal === "recorded" ||
-      (raisedAt !== undefined && stopHoldsWake(thread, DateTime.toEpochMillis(raisedAt)))
-    ) {
+    if (refusal === "recorded" || stopHoldsWakes(thread)) {
       receipts.set(command.commandId, "rejected");
       return yield* fail("Refused.");
     }
@@ -161,6 +161,7 @@ const makeThread = Effect.gen(function* () {
 
   const dispatch = Effect.fnUntraced(function* (command: OrchestrationV2ServerCommand) {
     if (command.type === "message.dispatch") yield* send(command);
+    if (command.type === "thread.wakes.resume") yield* resumeWakes;
     const run = "runId" in command ? runs.find(({ id }) => id === command.runId) : undefined;
     if (run !== undefined) {
       if (command.type === "queued-run.cancel") run.status = "cancelled";
@@ -203,11 +204,12 @@ const makeThread = Effect.gen(function* () {
     }
     yield* signal;
   });
-  const resume = Effect.gen(function* () {
-    const now = yield* DateTime.now;
-    spokeAt = now;
+  const resumeWakes = Effect.gen(function* () {
     if (thread.wakeStop !== undefined) {
-      thread.wakeStop = { ...thread.wakeStop, resumedAt: DateTime.formatIso(now) };
+      thread.wakeStop = {
+        ...thread.wakeStop,
+        resumedAt: DateTime.formatIso(yield* DateTime.now),
+      };
     }
     for (const run of runs) {
       if (run.status !== "queued") continue;
@@ -215,6 +217,10 @@ const makeThread = Effect.gen(function* () {
       delete run.queueHoldReason;
     }
     yield* pump;
+  });
+  const resume = Effect.gen(function* () {
+    spokeAt = yield* DateTime.now;
+    yield* resumeWakes;
   });
   /** What startup recovery does: a prompt that landed is over, one that did not is sent again. */
   const recover = Effect.gen(function* () {
@@ -278,7 +284,7 @@ const makeThread = Effect.gen(function* () {
     streamReactorEvents: () => Stream.fromPubSub(events),
   } as never);
 
-  return { layer, provider, refuse, prompts, problems, endTurn, stop, resume, recover };
+  return { layer, provider, refuse, prompts, problems, askedFor, endTurn, stop, resume, recover };
 });
 
 /** A small seeded generator, so a failing sequence can be run again by its seed. */
@@ -337,17 +343,25 @@ const runSequence = Effect.fnUntraced(function* (seed: number) {
   const armed: Array<string> = [];
   const cancelled = new Set<string>();
   const log: Array<string> = [];
-  /** Wakes a Stop covers: raised, not taken, and nobody has resumed the thread since. */
-  let stopped = new Set<string>();
-  const check = () => {
+  /** Wakes taken before a Stop nobody has resumed: until then no other may be, whenever raised. */
+  let takenAtStop: ReadonlySet<string> | null = null;
+  const check = Effect.gen(function* () {
+    const { watches } = yield* server.awakes.list({ threadId });
+    const waitForPerson = new Set(
+      watches.filter(({ waitingWake }) => waitingWake?.retryAt === null).map(({ id }) => id),
+    );
+    const stopped = takenAtStop === null ? [] : armed.filter((id) => !takenAtStop?.has(id));
     const broken = [
       ...thread.problems,
       ...armed.filter((id) => taken(id) > 1).map(() => "a prompt was taken twice"),
-      ...[...stopped].filter((id) => taken(id) > 0).map(() => "a Stop was undone"),
+      ...stopped.filter((id) => taken(id) > 0).map(() => "a Stop was undone"),
+      ...stopped
+        .filter((id) => !cancelled.has(id) && !waitForPerson.has(id))
+        .map(() => "a stopped wake did not show"),
       ...[...cancelled].filter((id) => taken(id) > 0).map(() => "a cancelled wake ran"),
     ];
     expect(broken, `seed ${seed}: ${log.join(", ")}`).toEqual([]);
-  };
+  });
   const pass = (ms: number) => TestClock.adjust(ms);
 
   const steps: ReadonlyArray<readonly [string, Effect.Effect<unknown>]> = [
@@ -377,14 +391,25 @@ const runSequence = Effect.fnUntraced(function* (seed: number) {
       "stop",
       thread.stop.pipe(
         Effect.andThen(
-          Effect.sync(() => {
-            const raised = [...saved.values()].filter(({ facts }) => facts.pending.length > 0);
-            stopped = new Set(raised.map(({ id }) => id).filter((id) => taken(id) === 0));
-          }),
+          Effect.sync(() => (takenAtStop = new Set(armed.filter((id) => taken(id) > 0)))),
         ),
       ),
     ],
-    ["resume", Effect.sync(() => (stopped = new Set())).pipe(Effect.andThen(thread.resume))],
+    ["resume", Effect.sync(() => (takenAtStop = null)).pipe(Effect.andThen(thread.resume))],
+    [
+      "run",
+      Effect.suspend(() => {
+        const id = armed[random(Math.max(1, armed.length))];
+        if (id === undefined) return Effect.void;
+        thread.askedFor.add(messageOf(id));
+        return server.awakes.run(id).pipe(
+          Effect.option,
+          Effect.map((result) => {
+            if (Option.isSome(result)) takenAtStop = null;
+          }),
+        );
+      }),
+    ],
     [
       "cancel",
       Effect.suspend(() => {
@@ -415,11 +440,11 @@ const runSequence = Effect.fnUntraced(function* (seed: number) {
     log.push(step[0]);
     yield* step[1];
     yield* pass(1);
-    check();
+    yield* check;
   }
 
   // Once the provider works and a person has acted, every wake still owed arrives.
-  stopped = new Set();
+  takenAtStop = null;
   thread.provider.mode = "take";
   thread.refuse.next = "none";
   yield* Scope.close(server.scope, Exit.void);
@@ -430,7 +455,7 @@ const runSequence = Effect.fnUntraced(function* (seed: number) {
     yield* pass(130 * MINUTE);
     yield* thread.endTurn;
     yield* pass(2 * MINUTE);
-    check();
+    yield* check;
   }
   expect(
     armed.filter((id) => !cancelled.has(id)).map(taken),

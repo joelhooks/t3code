@@ -11491,6 +11491,9 @@
   "e205ae2b344559aa": ["Actives · ", ["count"]],
   "9e5e655339169b9a": ["Récentes · ", ["count"]],
   "b5424412dc56d595": "Impossible de mettre à jour la surveillance",
+  "e57291658e20ad21": "Réveil en attente",
+  "48f65c77af7dfc45": "Lancer le réveil",
+  "a294b55cd7942b0c": "Abandonner",
   "f9039535129177a3": "État actuel",
   "a4b8d396b4ee6954": "Dernier état",
   "cef4348c06015f3d": "Terminer",
@@ -11502,6 +11505,16 @@
   "d822d01d0546326a": ["Expire dans ", ["time"]],
   "7f258f5c5e7f05c0": "Condition du capteur",
   "9021d77fb3eb520f": "Au réveil",
+  "eb6a6bdce40fad58": [
+    [
+      "count",
+      "plural",
+      {
+        "=1": "Réveil en attente",
+        "other": [["count"], " réveils en attente"]
+      }
+    ]
+  ],
   "4f7c3ea7dc18afa0": "En attente",
   "f304240ab58e70aa": "Affiche les surveillances de ce fil",
   "b95d1b796e53bf8f": "Fermer le navigateur",

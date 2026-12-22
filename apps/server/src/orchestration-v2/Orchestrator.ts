@@ -259,7 +259,7 @@ import {
   holdQueuedRun,
   inheritedHold,
   releaseQueuedRun,
-  stopHoldsWake,
+  stopHoldsWakes,
   wakesResumed,
   wakesStopped,
 } from "./QueueHold.ts";
@@ -846,6 +846,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "run.interrupt":
     case "run.output.submit":
     case "queued-run.release":
+    case "thread.wakes.resume":
     case "queued-message.promote-to-steer":
     case "queued-run.start":
     case "queue.resume":
@@ -8918,14 +8919,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
 
-    if (
-      command.wakeRaisedAt !== undefined &&
-      stopHoldsWake(projection.thread, DateTime.toEpochMillis(command.wakeRaisedAt))
-    ) {
+    if (isWakeMessageId(command.messageId) && stopHoldsWakes(projection.thread)) {
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
         commandType: command.type,
-        cause: `Thread ${command.threadId} was stopped after this wake was raised.`,
+        cause: `Thread ${command.threadId} was stopped, and nobody has resumed it.`,
       });
     }
 
@@ -9530,7 +9528,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
       }
     }
+    const sentByUserFromClient =
+      command.steerFollowUpOfRunId === undefined &&
+      command.createdBy === "user" &&
+      (command.creationSource === "web" || command.creationSource === "mobile") &&
+      command.scheduledTaskId === undefined;
     if (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active") {
+      if (sentByUserFromClient && !options?.preserveQueueHold) {
+        projection = {
+          ...projection,
+          ...(yield* resumeWakes({ command, events, projection, now: yield* DateTime.now })),
+        };
+      }
       yield* ensureGoalCommandSupported(command, command, modelSelection.instanceId);
       yield* dispatchSteerIntoRun({
         command,
@@ -9644,11 +9653,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // A client send resumes a held queue. Answering a question leaves it paused.
     // Provider failure or usage limits re-hold the queue.
     const worktreeSetupUnresolved = worktreeSetupPending(projection);
-    const sentByUserFromClient =
-      command.steerFollowUpOfRunId === undefined &&
-      command.createdBy === "user" &&
-      (command.creationSource === "web" || command.creationSource === "mobile") &&
-      command.scheduledTaskId === undefined;
     const heldRunsToRelease =
       sentByUserFromClient &&
       !options?.preserveQueueHold &&
@@ -9793,9 +9797,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   }),
               ),
             );
-      const queueIsHeld = projection.runs.some(
-        (candidate) => candidate.status === "queued" && candidate.queueHeld === true,
+      const isWake = isWakeMessageId(command.messageId);
+      // Resuming only the wakes leaves the user's messages stopped, which must not stop a new wake.
+      const holdingRuns = projection.runs.filter(
+        (candidate) =>
+          candidate.status === "queued" &&
+          candidate.queueHeld === true &&
+          !(
+            isWake &&
+            candidate.queueHoldReason === "stop" &&
+            projection.thread.wakeStop?.resumedAt !== undefined
+          ),
       );
+      const queueIsHeld = holdingRuns.length > 0;
       // Card answers and fresh task occurrences must not inherit another message's hold.
       // Stop on the active turn still holds answers, scheduled runs and buffered wakes.
       const skipsInheritedHold =
@@ -9863,7 +9877,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               queueIsHeld &&
               !skipsInheritedHold &&
               queuedRunStop?.skipsHeldQueue !== true
-            ? inheritedHold(projection.runs, isWakeMessageId(command.messageId))
+            ? inheritedHold(holdingRuns, isWake)
             : worktreeMissingRun !== undefined
               ? { queueHeld: true, queueHoldReason: "workspace" as const }
               : steerFollowUpSource?.status === "cancelled"
@@ -14713,6 +14727,79 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     return queuedMessage?.delegatedCompletion?.parentRunId;
   });
 
+  /** Ends a Stop for the thread's wakes, in its queue or not. Other held messages stay held. */
+  const resumeWakes = Effect.fn("Orchestrator.resumeWakes")(function* (input: {
+    readonly command: OrchestrationV2ServerCommand;
+    readonly events: Ref.Ref<Array<OrchestrationV2DomainEvent>>;
+    readonly projection: Pick<OrchestrationV2ThreadProjection, "thread" | "runs">;
+    readonly now: DateTime.Utc;
+  }) {
+    const { projection, now } = input;
+    const emitEvent = emit(input.events, input.command);
+    const thread = wakesResumed(projection.thread, now);
+    if (thread !== projection.thread) {
+      yield* emitEvent({
+        type: "thread.metadata-updated",
+        threadId: thread.id,
+        occurredAt: now,
+        payload: thread,
+      });
+    }
+    const runs = projection.runs.map((run) =>
+      run.status === "queued" && run.queueHeld === true && isWakeMessageId(run.userMessageId)
+        ? releaseQueuedRun(run)
+        : run,
+    );
+    for (const [index, run] of runs.entries()) {
+      if (run === projection.runs[index]) continue;
+      yield* emitEvent({
+        type: "run.updated",
+        threadId: thread.id,
+        runId: run.id,
+        providerInstanceId: run.providerInstanceId,
+        occurredAt: now,
+        payload: run,
+      });
+    }
+    return { thread, runs };
+  });
+
+  const dispatchWakesResume = Effect.fn("Orchestrator.dispatchWakesResume")(function* (
+    command: Extract<OrchestrationV2InternalCommand, { readonly type: "thread.wakes.resume" }>,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+  ) {
+    const projection = yield* loadProjectionForCommand(command, ["runs"], {
+      runStatuses: ["queued", "failed", "interrupted"],
+    });
+    const refusal =
+      projection.thread.archivedAt !== null || projection.thread.deletedAt !== null
+        ? "Its thread is archived or deleted."
+        : worktreeSetupPending(projection)
+          ? "Retry worktree setup or choose a workspace before running it."
+          : undefined;
+    if (refusal !== undefined) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: refusal,
+      });
+    }
+    const now = yield* DateTime.now;
+    const { thread } = yield* resumeWakes({ command, events, projection, now });
+    if (thread === projection.thread) {
+      // A command without events ends before it starts the queue, which can be idle with a wake.
+      yield* emit(
+        events,
+        command,
+      )({
+        type: "thread.metadata-updated",
+        threadId: thread.id,
+        occurredAt: now,
+        payload: thread,
+      });
+    }
+  });
+
   const dispatchQueuedRunRelease = Effect.fn("Orchestrator.dispatchQueuedRunRelease")(function* (
     command: Extract<OrchestrationV2InternalCommand, { readonly type: "queued-run.release" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
@@ -19445,6 +19532,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "queued-run.release":
         yield* dispatchQueuedRunRelease(command, events);
         break;
+      case "thread.wakes.resume":
+        yield* dispatchWakesResume(command, events);
+        break;
       case "checkpoint.rollback":
         yield* dispatchCheckpointRollback(command, events, effects);
         break;
@@ -19929,7 +20019,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }),
       );
     }
-    if (command.type === "queued-run.release") {
+    if (command.type === "queued-run.release" || command.type === "thread.wakes.resume") {
       const { runs } = yield* projectionStore
         .getThreadRecords(command.threadId, ["runs"], {
           runStatuses: ["queued"],

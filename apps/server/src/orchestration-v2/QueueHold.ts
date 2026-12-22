@@ -53,11 +53,9 @@ export const inheritedHold = (
 
 type StoppableThread = Pick<OrchestrationV2AppThread, "wakeStop">;
 
-/** Whether a Stop nobody has resumed since covers a wake raised at this time. */
-export const stopHoldsWake = ({ wakeStop }: StoppableThread, raisedAt: number): boolean =>
-  wakeStop != null &&
-  wakeStop.resumedAt === undefined &&
-  Date.parse(wakeStop.stoppedAt) >= raisedAt;
+/** Whether a Stop holds the thread's wakes, however long after it they were raised. */
+export const stopHoldsWakes = ({ wakeStop }: StoppableThread): boolean =>
+  wakeStop != null && wakeStop.resumedAt === undefined;
 
 export const wakesStopped = <Thread extends StoppableThread>(
   thread: Thread,
@@ -69,6 +67,6 @@ export const wakesResumed = <Thread extends StoppableThread>(
   thread: Thread,
   now: DateTime.Utc,
 ): Thread =>
-  thread.wakeStop == null || thread.wakeStop.resumedAt !== undefined
-    ? thread
-    : { ...thread, wakeStop: { ...thread.wakeStop, resumedAt: DateTime.formatIso(now) } };
+  thread.wakeStop != null && stopHoldsWakes(thread)
+    ? { ...thread, wakeStop: { ...thread.wakeStop, resumedAt: DateTime.formatIso(now) } }
+    : thread;

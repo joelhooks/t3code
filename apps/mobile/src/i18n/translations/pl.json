@@ -12428,6 +12428,9 @@
   "e205ae2b344559aa": ["Aktywne · ", ["count"]],
   "9e5e655339169b9a": ["Ostatnie · ", ["count"]],
   "b5424412dc56d595": "Nie udało się zaktualizować obserwacji",
+  "e57291658e20ad21": "Wybudzenie czeka",
+  "48f65c77af7dfc45": "Uruchom wybudzenie",
+  "a294b55cd7942b0c": "Odrzuć",
   "f9039535129177a3": "Bieżący stan",
   "a4b8d396b4ee6954": "Ostatni stan",
   "cef4348c06015f3d": "Zakończ",
@@ -12439,6 +12442,18 @@
   "d822d01d0546326a": ["Wygasa za ", ["time"]],
   "7f258f5c5e7f05c0": "Warunek czujnika",
   "9021d77fb3eb520f": "Po wybudzeniu",
+  "eb6a6bdce40fad58": [
+    [
+      "count",
+      "plural",
+      {
+        "=1": "Wybudzenie czeka",
+        "few": [["count"], " wybudzenia czekają"],
+        "many": [["count"], " wybudzeń czeka"],
+        "other": [["count"], " wybudzenia czeka"]
+      }
+    ]
+  ],
   "4f7c3ea7dc18afa0": "Oczekuje",
   "f304240ab58e70aa": "Pokazuje obserwacje tego wątku",
   "b95d1b796e53bf8f": "Zamknij przeglądarkę",

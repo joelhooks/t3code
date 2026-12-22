@@ -35,7 +35,20 @@ export const layer = HttpApiBuilder.group(
         Effect.fn("environment.awakes.cancel")(function* (args) {
           yield* annotateEnvironmentRequest(args.endpoint.identifier);
           yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
-          const watch = yield* awakes.cancel(args.payload.watchId).pipe(
+          const watch = yield* awakes.cancel(args.payload.watchId, args.payload).pipe(
+            Effect.catchTags({
+              AwakesStoreError: (cause) => failEnvironmentInternal("internal_error", cause),
+            }),
+          );
+          return { watch };
+        }),
+      )
+      .handle(
+        "run",
+        Effect.fn("environment.awakes.run")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.identifier);
+          yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
+          const watch = yield* awakes.run(args.payload.watchId).pipe(
             Effect.catchTags({
               AwakesStoreError: (cause) => failEnvironmentInternal("internal_error", cause),
             }),

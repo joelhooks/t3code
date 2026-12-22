@@ -1,5 +1,6 @@
 import {
   AwakesMachineDefinition,
+  AwakesWakeWaitReason,
   type AwakesWatchRecord,
   AwakesWatchStatus,
   ProjectId,
@@ -53,7 +54,7 @@ const WakeWait = Schema.Struct({
    * `stop` and `person` need someone to act. The engine itself releases a `held` queue, or an
    * `idle` one nothing started. The rest are waits before the next send.
    */
-  reason: Schema.Literals(["stop", "person", "held", "idle", "failed", "usage_limit", "refused"]),
+  reason: AwakesWakeWaitReason,
   since: Schema.Number,
   until: Schema.NullOr(Schema.Number),
   tries: Schema.Number,
@@ -77,6 +78,8 @@ const Delivery = Schema.Struct({
   attempt: Schema.optional(Schema.Number),
   failures: Schema.optional(Schema.Number),
   wait: Schema.optional(WakeWait),
+  /** A person asked for it, so it goes before older wakes and skips the idle gap. */
+  runNow: Schema.optional(Schema.Boolean),
 });
 export type Delivery = typeof Delivery.Type;
 
@@ -533,6 +536,20 @@ export const settleDelivery = (
   };
 };
 
+/** Drops the oldest owed wake of a watch that goes on, and takes its message out of the thread. */
+export const dropWake = (watch: StoredWatch, now: number): StoredWatch => {
+  const [owed] = watch.facts.pending;
+  if (owed === undefined) return watch;
+  const dropped = settleDelivery(watch, now, "dropped");
+  return {
+    ...dropped,
+    facts: {
+      ...dropped.facts,
+      withdraw: [...dropped.facts.withdraw, wakeMessageId(watch.id, owed.key)],
+    },
+  };
+};
+
 /** A repeat's next interval starts here, whatever its last turn took. */
 export const endTurn = (watch: StoredWatch, endedAt: number): StoredWatch => ({
   ...watch,
@@ -601,10 +618,10 @@ export const endWatch = (
       };
 };
 
-export const raisedAtOf = (watch: StoredWatch, delivery: Delivery): number =>
+const raisedAtOf = (watch: StoredWatch, delivery: Delivery): number =>
   delivery.raisedAt ?? watch.updatedAt;
 
-/** The wake a thread's watches deliver next: the one it already has, otherwise the oldest. */
+/** What a thread's watches deliver next: the wake it has, the one a person ran, or the oldest. */
 export const nextWake = (
   watches: ReadonlyArray<StoredWatch>,
 ): { readonly watch: StoredWatch; readonly delivery: Delivery } | undefined =>
@@ -616,18 +633,31 @@ export const nextWake = (
     .toSorted(
       (left, right) =>
         Number(right.delivery.accepted === true) - Number(left.delivery.accepted === true) ||
+        Number(right.delivery.runNow === true) - Number(left.delivery.runNow === true) ||
         raisedAtOf(left.watch, left.delivery) - raisedAtOf(right.watch, right.delivery),
     )[0];
 
-const waitNotice = ({ facts }: StoredWatch): string | null => {
-  const wait = facts.pending[0]?.wait;
-  if (wait === undefined) return null;
+/**
+ * What keeps back the watch's oldest wake. A thread takes one wake at a time, so it also waits for
+ * whatever the wake ahead of it does, and for a person before any retry of its own.
+ */
+export const wakeWaitOf = (
+  watch: StoredWatch,
+  threadWatches: ReadonlyArray<StoredWatch>,
+): WakeWait | undefined => {
+  const [owed] = watch.facts.pending;
+  if (owed === undefined) return undefined;
+  const ahead = nextWake(threadWatches)?.delivery.wait;
+  return ahead?.until === null ? ahead : (owed.wait ?? ahead);
+};
+
+const waitNotice = (wait: WakeWait): string => {
   const next = wait.until === null ? "" : ` T3 Code tries again at ${iso(wait.until)}.`;
   switch (wait.reason) {
     case "stop":
-      return "A wake is waiting because this thread was stopped. Send a message or resume the queue to run it, or cancel the watch to drop it.";
+      return "A wake is waiting because this thread was stopped. Run it, send a message or resume the queue to let it through, or drop it.";
     case "person":
-      return "A wake is waiting for you. Send a message in this thread or resume its queue to run it, or cancel the watch to drop it.";
+      return "A wake is waiting for you. Run it, send a message in this thread or resume its queue to let it through, or drop it.";
     case "held":
     case "idle":
       return `A wake is waiting in this thread's queue.${next}`;
@@ -672,7 +702,7 @@ const intervalMs = (definition: WatchDefinition): number => {
 const iso = (at: number) => DateTime.formatIso(DateTime.makeUnsafe(at));
 const isoOrNull = (at: number | null) => (at === null ? null : iso(at));
 
-export const toRecord = (watch: StoredWatch): AwakesWatchRecord => {
+export const toRecord = (watch: StoredWatch, wait: WakeWait | undefined): AwakesWatchRecord => {
   const { definition, facts } = watch;
   return {
     id: watch.id,
@@ -693,7 +723,9 @@ export const toRecord = (watch: StoredWatch): AwakesWatchRecord => {
     deliveries: facts.deliveries,
     createdAt: iso(watch.createdAt),
     updatedAt: iso(watch.updatedAt),
-    failureMessage: waitNotice(watch) ?? facts.failure,
+    waitingWake:
+      wait === undefined ? null : { reason: wait.reason, retryAt: isoOrNull(wait.until) },
+    failureMessage: wait === undefined ? facts.failure : waitNotice(wait),
     wakeInstruction: definition.kind === "machine" ? null : definition.instruction,
   };
 };

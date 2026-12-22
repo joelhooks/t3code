@@ -1,47 +1,65 @@
-import { filterActiveAwakes, formatAwakeCountdown } from "@t3tools/client-runtime/cartridges";
+import { formatAwakeCountdown, groupAwakes } from "@t3tools/client-runtime/cartridges";
 import type { AwakesWatchRecord, ScopedThreadRef } from "@t3tools/contracts";
-import { useGT } from "gt-react";
+import { part, plural, useGT } from "gt-react";
 import { ChevronRightIcon } from "lucide-react";
 import { useState } from "react";
 
 import { Button } from "~/components/ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "~/components/ui/popover";
 import { useNowSecond } from "~/hooks/useNowSecond";
+import { cn } from "~/lib/utils";
 import { AwakesInspector } from "./AwakesInspector";
 import { awakeDeadline, sortAwakesByDeadline } from "./awakes.logic";
 import { useThreadAwakes } from "./useThreadAwakes";
 
-/** Shown above the composer only while the thread has a watch that can still wake it. */
+/** Shown above the composer while a watch can still wake the thread, or a wake is held back. */
 export function AwakesPill({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
   const gt = useGT();
-  const { watches, end } = useThreadAwakes(threadRef);
+  const { watches, act } = useThreadAwakes(threadRef);
   const [open, setOpen] = useState(false);
-  const active = sortAwakesByDeadline(filterActiveAwakes(watches));
-  const next = active[0];
+  const { waiting, active: running, ended } = groupAwakes(watches);
+  const active = sortAwakesByDeadline(running);
+  const needsAttention = waiting.length > 0;
+  const next = waiting[0] ?? active[0];
   if (next === undefined) return null;
   return (
     <div className="pointer-events-auto mb-2 flex justify-center">
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger
-          data-awakes-pill
-          render={<Button size="xs-pill" variant="glass" />}
+          data-awakes-pill={needsAttention ? "attention" : "watching"}
+          render={<Button size="xs-pill" variant={needsAttention ? "warning-outline" : "glass"} />}
           className="max-w-full min-w-0"
         >
-          <span aria-hidden className="size-2 shrink-0 rounded-full bg-info" />
-          <span className="shrink-0 font-medium text-foreground">
-            {active.length === 1 ? gt`Waiting` : gt`${{ count: active.length }} waiting`}
+          <span
+            aria-hidden
+            className={cn(
+              "size-2 shrink-0 rounded-full",
+              needsAttention ? "bg-warning" : "bg-info",
+            )}
+          />
+          <span className={cn("shrink-0 font-medium", !needsAttention && "text-foreground")}>
+            {needsAttention
+              ? gt({
+                  context: "a watch's message to the agent is held back",
+                })`${plural({ count: waiting.length }, { "=1": "Wake waiting", other: part`${{ count: waiting.length }} wakes waiting` })}`
+              : active.length === 1
+                ? gt`Waiting`
+                : gt`${{ count: active.length }} waiting`}
           </span>
           <span aria-hidden>·</span>
-          <span className="min-w-0 truncate">{next.currentState || next.label}</span>
-          <PillCountdown watch={next} />
+          <span className="min-w-0 truncate">
+            {needsAttention ? next.label : next.currentState || next.label}
+          </span>
+          {needsAttention ? null : <PillCountdown watch={next} />}
           <ChevronRightIcon aria-hidden className="size-3 shrink-0" />
         </PopoverTrigger>
         <PopoverPopup side="top" width="lg" padding="none">
           <AwakesInspector
+            waiting={waiting}
             active={active}
-            ended={watches.filter((watch) => watch.status !== "active")}
+            ended={ended}
             environmentId={threadRef.environmentId}
-            onEnd={end}
+            onAct={act}
           />
         </PopoverPopup>
       </Popover>

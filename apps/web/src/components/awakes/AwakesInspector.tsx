@@ -1,4 +1,5 @@
 import { formatAwakeCountdown } from "@t3tools/client-runtime/cartridges";
+import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
   AuthOrchestrationOperateScope,
   type AwakesWatchRecord,
@@ -15,7 +16,12 @@ import { Button } from "~/components/ui/button";
 import { useNowSecond } from "~/hooks/useNowSecond";
 import { cn } from "~/lib/utils";
 import { useEnvironmentScope } from "~/state/session";
-import { awakeProgress, type AwakesFailure } from "./awakes.logic";
+import {
+  awakeProgress,
+  type AwakesAction,
+  type AwakesActionFailure,
+  type RunAwakesAction,
+} from "./awakes.logic";
 
 const ENDED_SHOWN = 5;
 
@@ -44,17 +50,21 @@ const KIND_LABELS = {
 } as const;
 
 export function AwakesInspector(props: {
+  readonly waiting: ReadonlyArray<AwakesWatchRecord>;
   readonly active: ReadonlyArray<AwakesWatchRecord>;
   readonly ended: ReadonlyArray<AwakesWatchRecord>;
   readonly environmentId: EnvironmentId;
-  readonly onEnd: (action: "cancel" | "complete", watchId: string) => Promise<AwakesFailure | null>;
+  readonly onAct: RunAwakesAction;
 }) {
   const messages = useMessages();
   const canOperate = useEnvironmentScope(props.environmentId, AuthOrchestrationOperateScope);
   return (
     <div data-awakes-inspector className="flex flex-col divide-y divide-border">
+      {props.waiting.map((watch) => (
+        <WaitingWake key={watch.id} watch={watch} canOperate={canOperate} onAct={props.onAct} />
+      ))}
       {props.active.map((watch) => (
-        <WatchDetail key={watch.id} watch={watch} canOperate={canOperate} onEnd={props.onEnd} />
+        <WatchDetail key={watch.id} watch={watch} canOperate={canOperate} onAct={props.onAct} />
       ))}
       {props.ended.length > 0 ? (
         <section className="flex flex-col gap-1.5 px-4 py-3">
@@ -80,25 +90,83 @@ export function AwakesInspector(props: {
   );
 }
 
-function WatchDetail(props: {
-  readonly watch: AwakesWatchRecord;
-  readonly canOperate: boolean;
-  readonly onEnd: (action: "cancel" | "complete", watchId: string) => Promise<AwakesFailure | null>;
-}) {
-  const { watch, canOperate, onEnd } = props;
-  const gt = useGT();
-  const messages = useMessages();
-  const now = useNowSecond();
+function useWatchAction(onAct: RunAwakesAction, watchId: string) {
   const [pending, setPending] = useState(false);
-  const [failure, setFailure] = useState<AwakesFailure | null>(null);
-
-  const run = async (action: "cancel" | "complete") => {
+  const [failure, setFailure] = useState<AwakesActionFailure | null>(null);
+  const run = async (action: AwakesAction) => {
     if (pending) return;
     setPending(true);
     setFailure(null);
-    setFailure(await onEnd(action, watch.id));
+    setFailure(await onAct(action, watchId));
     setPending(false);
   };
+  return { pending, failure, run };
+}
+
+/** A wake the agent has not had, with the reason and the two ways out. */
+function WaitingWake(props: {
+  readonly watch: AwakesWatchRecord;
+  readonly canOperate: boolean;
+  readonly onAct: RunAwakesAction;
+}) {
+  const { watch, canOperate } = props;
+  const gt = useGT();
+  const messages = useMessages();
+  const { pending, failure, run } = useWatchAction(props.onAct, watch.id);
+  return (
+    <article data-awakes-waiting className="flex flex-col gap-3 bg-warning-surface px-4 py-3.5">
+      <header className="flex flex-col gap-0.5">
+        <p className="flex items-center gap-1.5 text-xs font-semibold text-warning-foreground">
+          <span aria-hidden className="size-2 shrink-0 rounded-full bg-warning" />
+          {gt({ context: "a watch's message to the agent is held back" })`Wake waiting`}
+        </p>
+        <h3 className="text-sm font-semibold wrap-anywhere text-foreground">{watch.label}</h3>
+      </header>
+      {watch.failureMessage ? (
+        <p className="text-xs wrap-anywhere text-foreground">{watch.failureMessage}</p>
+      ) : null}
+      {watch.wakeInstruction ? (
+        <p className="line-clamp-3 text-xs wrap-anywhere text-muted-foreground">
+          <T>
+            Then: <Var>{watch.wakeInstruction}</Var>
+          </T>
+        </p>
+      ) : null}
+      {failure ? (
+        <p role="alert" className="text-xs text-warning-foreground">
+          {failure.kind === "ended"
+            ? gt`This wake is no longer waiting.`
+            : (errorDisplayMessage(failure.error, messages) ??
+              gt`Couldn't update this wake. Try again.`)}
+        </p>
+      ) : null}
+      <footer className="flex justify-end gap-2">
+        <Button
+          size="xs"
+          variant="destructive-outline"
+          disabled={pending || !canOperate}
+          onClick={() => void run("drop")}
+        >
+          {gt({ context: "button, discards a waiting wake" })`Drop`}
+        </Button>
+        <Button size="xs" disabled={pending || !canOperate} onClick={() => void run("run")}>
+          <T>Run wake</T>
+        </Button>
+      </footer>
+    </article>
+  );
+}
+
+function WatchDetail(props: {
+  readonly watch: AwakesWatchRecord;
+  readonly canOperate: boolean;
+  readonly onAct: RunAwakesAction;
+}) {
+  const { watch, canOperate } = props;
+  const gt = useGT();
+  const messages = useMessages();
+  const now = useNowSecond();
+  const { pending, failure, run } = useWatchAction(props.onAct, watch.id);
 
   const nextCheck = formatAwakeCountdown(watch.nextDueAt, now);
   const expiry = formatAwakeCountdown(watch.expiresAt, now);
@@ -166,7 +234,7 @@ function WatchDetail(props: {
 
       {failure ? (
         <p role="alert" className="text-xs text-warning-foreground">
-          {failure === "ended"
+          {failure.kind === "ended"
             ? gt`This watch had already ended.`
             : gt`Couldn't end this watch. Try again.`}
         </p>

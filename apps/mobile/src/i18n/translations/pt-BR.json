@@ -11428,6 +11428,9 @@
   "e205ae2b344559aa": ["Ativos · ", ["count"]],
   "9e5e655339169b9a": ["Recentes · ", ["count"]],
   "b5424412dc56d595": "Não foi possível atualizar o monitoramento",
+  "e57291658e20ad21": "Ativação em espera",
+  "48f65c77af7dfc45": "Executar ativação",
+  "a294b55cd7942b0c": "Descartar",
   "f9039535129177a3": "Estado atual",
   "a4b8d396b4ee6954": "Último estado",
   "cef4348c06015f3d": "Concluir",
@@ -11439,6 +11442,16 @@
   "d822d01d0546326a": ["Expira em ", ["time"]],
   "7f258f5c5e7f05c0": "Condição do sensor",
   "9021d77fb3eb520f": "Ao despertar",
+  "eb6a6bdce40fad58": [
+    [
+      "count",
+      "plural",
+      {
+        "=1": "Ativação em espera",
+        "other": [["count"], " ativações em espera"]
+      }
+    ]
+  ],
   "4f7c3ea7dc18afa0": "Aguardando",
   "f304240ab58e70aa": "Mostra os monitoramentos desta conversa",
   "b95d1b796e53bf8f": "Fechar navegador",

@@ -11476,6 +11476,9 @@
   "e205ae2b344559aa": ["Aktiv · ", ["count"]],
   "9e5e655339169b9a": ["Zuletzt · ", ["count"]],
   "b5424412dc56d595": "Überwachung konnte nicht aktualisiert werden",
+  "e57291658e20ad21": "Weckruf wartet",
+  "48f65c77af7dfc45": "Weckruf ausführen",
+  "a294b55cd7942b0c": "Verwerfen",
   "f9039535129177a3": "Aktueller Zustand",
   "a4b8d396b4ee6954": "Letzter Zustand",
   "cef4348c06015f3d": "Abschließen",
@@ -11487,6 +11490,16 @@
   "d822d01d0546326a": ["Läuft ab in ", ["time"]],
   "7f258f5c5e7f05c0": "Sensorbedingung",
   "9021d77fb3eb520f": "Beim Aufwachen",
+  "eb6a6bdce40fad58": [
+    [
+      "count",
+      "plural",
+      {
+        "=1": "Weckruf wartet",
+        "other": [["count"], " Weckrufe warten"]
+      }
+    ]
+  ],
   "4f7c3ea7dc18afa0": "Wartet",
   "f304240ab58e70aa": "Zeigt die Überwachungen dieses Threads",
   "b95d1b796e53bf8f": "Browser schließen",

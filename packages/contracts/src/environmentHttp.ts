@@ -63,6 +63,9 @@ import {
   AwakesListRequest,
   AwakesListResponse,
   AwakesMutationResponse,
+  AwakesRunRequest,
+  AwakesWakeNotWaitingError,
+  AwakesWakeRefusedError,
   AwakesWatchNotActiveError,
   AwakesWatchNotFoundError,
 } from "./awakes.ts";
@@ -1362,6 +1365,7 @@ class EnvironmentHomeSummaryHttpApi extends HttpApiGroup.make("homeSummary").add
 const EnvironmentAwakesMutationErrors = [
   AwakesWatchNotFoundError,
   AwakesWatchNotActiveError,
+  AwakesWakeNotWaitingError,
   ...EnvironmentScopedOperationErrors,
 ] as const;
 
@@ -1380,6 +1384,19 @@ class EnvironmentAwakesHttpApi extends HttpApiGroup.make("awakes")
       payload: AwakesCancelRequest,
       success: AwakesMutationResponse,
       error: EnvironmentAwakesMutationErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("run", "/api/awakes/run", {
+      headers: OptionalBearerHeaders,
+      payload: AwakesRunRequest,
+      success: AwakesMutationResponse,
+      error: [
+        AwakesWatchNotFoundError,
+        AwakesWakeNotWaitingError,
+        AwakesWakeRefusedError,
+        ...EnvironmentScopedOperationErrors,
+      ],
     }).middleware(EnvironmentAuthenticatedAuth),
   )
   .add(

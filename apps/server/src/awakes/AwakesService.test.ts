@@ -166,6 +166,7 @@ const makeWorld = Effect.gen(function* () {
         Effect.map((session) => ({
           ...session,
           startTurn: (turn) => session.startTurn(turn).pipe(Effect.tap(() => takePrompt(turn))),
+          steerTurn: () => Effect.void,
         })),
       ),
   };
@@ -917,6 +918,198 @@ describe("AwakesService", () => {
             yield* say("carry on");
             yield* (yield* Queue.take(world.prompts)).end();
             expect((yield* Queue.take(world.prompts)).text).toContain('"Build"');
+          }),
+        );
+        expect(yield* Queue.size(world.prompts)).toBe(0);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    );
+  });
+
+  describe("Stop with nothing waiting", () => {
+    const actions = {
+      "sending a message": () => say("carry on"),
+      "resuming the queue": () =>
+        Effect.flatMap(ThreadManagementService.ThreadManagementService, (threads) =>
+          threads.dispatch({
+            type: "queue.resume",
+            commandId: CommandId.make("resume"),
+            threadId,
+          }),
+        ),
+      "running the wake": (watchId: string) =>
+        Effect.flatMap(AwakesService.AwakesService, (awakes) => awakes.run(watchId)),
+    };
+    it.effect.each(["sending a message", "resuming the queue", "running the wake"] as const)(
+      "holds a wake raised later, in sight, until a person acts by %s",
+      (action) =>
+        Effect.gen(function* () {
+          const world = yield* makeWorld;
+          yield* world.server(
+            Effect.gen(function* () {
+              const awakes = yield* AwakesService.AwakesService;
+              yield* seed(world.folder);
+              yield* say("hello");
+              yield* (yield* Queue.take(world.prompts)).end();
+              yield* awaitRunEnd("hello");
+              const first = yield* arm(until("First", "first"));
+              const second = yield* arm(until("Second", "second"));
+              yield* Queue.take(world.ran);
+              yield* Queue.take(world.ran);
+              yield* stop;
+              expect((yield* awakes.list({ threadId })).watches).toMatchObject([
+                { status: "active", waitingWake: null },
+                { status: "active", waitingWake: null },
+              ]);
+
+              yield* TestClock.adjust("5 minutes");
+              world.passing.add("first");
+              yield* TestClock.adjust("2 minutes");
+              yield* world.awaitWait("stop");
+              world.passing.add("second");
+              yield* TestClock.adjust("2 minutes");
+              yield* world.awaitSaved(({ label, status }) => {
+                return label === "Second" && status === "satisfied";
+              });
+              const held = {
+                status: "satisfied",
+                deliveries: 0,
+                waitingWake: { reason: "stop", retryAt: null },
+                failureMessage: expect.stringContaining("was stopped"),
+              };
+              const isHeld = Effect.gen(function* () {
+                expect(yield* Queue.size(world.prompts)).toBe(0);
+                expect(yield* wakeRuns).toHaveLength(0);
+                expect((yield* awakes.list({ threadId })).watches).toMatchObject([held, held]);
+              });
+              yield* isHeld;
+              yield* say("from another agent", "agent");
+              yield* (yield* Queue.take(world.prompts)).end();
+              yield* awaitRunEnd("from another agent");
+              yield* TestClock.adjust("2 hours");
+              yield* isHeld;
+
+              // Running one goes before an older one, which the same act lets through.
+              const [next, last] =
+                action === "running the wake" ? [second, first] : [first, second];
+              yield* actions[action](next.id);
+              if (action === "sending a message") {
+                yield* (yield* Queue.take(world.prompts)).end();
+              }
+              const prompt = yield* Queue.take(world.prompts);
+              expect(prompt.text).toContain(`"${next.label}"`);
+              yield* world.awaitSaved(({ facts }) => facts.deliveries === 1);
+              expect((yield* awakes.list({ threadId })).watches).toMatchObject([
+                { id: last.id, waitingWake: null },
+              ]);
+              yield* prompt.end();
+              yield* world.awaitTurnEnd();
+              yield* TestClock.adjust("1 minute");
+              expect((yield* Queue.take(world.prompts)).text).toContain(`"${last.label}"`);
+              expect(yield* awakes.run(next.id).pipe(Effect.flip)).toMatchObject({
+                _tag: "AwakesWakeNotWaitingError",
+              });
+            }),
+          );
+          expect(yield* Queue.size(world.prompts)).toBe(0);
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    );
+
+    it.effect("lets wakes through once a person steers the turn another agent started", () =>
+      Effect.gen(function* () {
+        const world = yield* makeWorld;
+        yield* world.server(
+          Effect.gen(function* () {
+            const threads = yield* ThreadManagementService.ThreadManagementService;
+            yield* seed(world.folder);
+            yield* stop;
+            yield* say("from another agent", "agent");
+            const turn = yield* Queue.take(world.prompts);
+            world.passing.add("test -f ready");
+            yield* arm(until());
+            yield* world.awaitWait("stop");
+            // Until the provider's turn reads as running, a steer is queued instead.
+            yield* threads
+              .streamStoredEventsFrom({
+                threadId,
+                afterSequence: 0,
+                eventType: "provider-turn.updated",
+              })
+              .pipe(Stream.runHead);
+            const [run] = (yield* threadRuns).runs;
+            yield* threads.dispatch({
+              type: "message.dispatch",
+              commandId: CommandId.make("steer"),
+              threadId,
+              messageId: MessageId.make("steer"),
+              text: "also check the logs",
+              attachments: [],
+              dispatchMode: {
+                type: "steer_active",
+                targetRunId: run?.id ?? RunId.make("run:missing"),
+              },
+              createdBy: "user",
+              creationSource: "web",
+            });
+            yield* world.awaitSaved(({ facts }) => facts.pending[0]?.accepted === true);
+            yield* turn.end();
+            expect((yield* Queue.take(world.prompts)).text).toContain('"Build"');
+          }),
+        );
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    );
+
+    it.effect("runs or drops one wake without touching the user's own held messages", () =>
+      Effect.gen(function* () {
+        const world = yield* makeWorld;
+        yield* world.server(
+          Effect.gen(function* () {
+            const awakes = yield* AwakesService.AwakesService;
+            yield* seed(world.folder);
+            yield* say("busy");
+            yield* Queue.take(world.prompts);
+            yield* say("not yet");
+            const { id } = yield* arm({
+              action: "repeat",
+              label: "Sweep",
+              intervalMs: 10 * MINUTE,
+              expiresInMs: 600 * MINUTE,
+              instruction: "Sweep the queue.",
+              first: "now",
+            });
+            yield* world.awaitSaved(({ facts }) => facts.pending[0]?.accepted === true);
+            yield* stop;
+            yield* world.awaitWait("person");
+            expect(yield* awakes.cancel(id, { wakeOnly: true })).toMatchObject({
+              status: "active",
+              waitingWake: null,
+            });
+            expect(yield* wakeRuns).toMatchObject([{ status: "cancelled" }]);
+            expect(yield* awakes.cancel(id, { wakeOnly: true }).pipe(Effect.flip)).toMatchObject({
+              _tag: "AwakesWakeNotWaitingError",
+            });
+
+            yield* TestClock.adjust("20 minutes");
+            yield* world.awaitWait("stop");
+            expect(yield* awakes.get(id)).toMatchObject({
+              status: "active",
+              waitingWake: { reason: "stop" },
+            });
+            // An agent's turn is running, so the wake joins the queue the user's message is held in.
+            yield* say("from another agent", "agent");
+            const other = yield* Queue.take(world.prompts);
+            expect(yield* awakes.run(id)).toMatchObject({ waitingWake: null });
+            yield* world.awaitSaved(({ facts }) => facts.pending[0]?.accepted === true);
+            yield* other.end();
+            const wake = yield* Queue.take(world.prompts);
+            expect(wake.text).toContain("Sweep the queue.");
+            yield* wake.end();
+            yield* world.awaitTurnEnd();
+            const { runs } = yield* threadRuns;
+            expect(runs.find((run) => run.userMessageId === "say:not yet")).toMatchObject({
+              status: "queued",
+              queueHeld: true,
+              queueHoldReason: "stop",
+            });
           }),
         );
         expect(yield* Queue.size(world.prompts)).toBe(0);

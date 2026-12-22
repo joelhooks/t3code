@@ -30,6 +30,15 @@ export function awakeProgress(
 }
 
 export type AwakesFailure = "unsupported" | "ended" | "failed";
+export type AwakesAction = "cancel" | "complete" | "run" | "drop";
+export interface AwakesActionFailure {
+  readonly kind: AwakesFailure;
+  readonly error: unknown;
+}
+export type RunAwakesAction = (
+  action: AwakesAction,
+  watchId: string,
+) => Promise<AwakesActionFailure | null>;
 
 export function classifyAwakesFailure(error: unknown): AwakesFailure {
   const { _tag: tag, cause, status } = (error ?? {}) as Record<string, unknown>;
@@ -37,6 +46,10 @@ export function classifyAwakesFailure(error: unknown): AwakesFailure {
   if (tag === "RemoteEnvironmentAuthInvalidJsonError") return "unsupported";
   if (tag === "RemoteEnvironmentAuthUndeclaredStatusError" && status === 404) return "unsupported";
   const causeTag = (cause as { readonly _tag?: unknown } | undefined)?._tag;
-  const ended = ["AwakesWatchNotActiveError", "AwakesWatchNotFoundError"];
+  const ended = [
+    "AwakesWatchNotActiveError",
+    "AwakesWatchNotFoundError",
+    "AwakesWakeNotWaitingError",
+  ];
   return ended.some((name) => name === tag || name === causeTag) ? "ended" : "failed";
 }

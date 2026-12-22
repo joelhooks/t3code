@@ -1,6 +1,7 @@
 import {
   createAwakesEnvironmentCommands,
   filterActiveAwakes,
+  hasWaitingWake,
 } from "@t3tools/client-runtime/cartridges";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
@@ -76,7 +77,8 @@ export function refreshThreadAwakes(threadRef: ScopedThreadRef): void {
   void environmentAwakes.refresh(threadRef.environmentId);
 }
 
-export function applyFinishedAwake(threadRef: ScopedThreadRef, watch: AwakesWatchRecord): void {
+/** Shows what a command returned at once, before the next read. */
+export function applyAwakeUpdate(threadRef: ScopedThreadRef, watch: AwakesWatchRecord): void {
   const replace = (response: AwakesListResponse): AwakesListResponse => {
     const watches = response.watches.map((other) => (other.id === watch.id ? watch : other));
     return { ...response, watches, activeCount: filterActiveAwakes(watches).length };
@@ -86,17 +88,18 @@ export function applyFinishedAwake(threadRef: ScopedThreadRef, watch: AwakesWatc
 }
 
 /**
- * Polls the thread's environment while a visible row reads it, and changes only when the answer
- * does, so a poll re-renders no other row.
+ * A held-back wake over a running watch. Polls the thread's environment while a visible row reads
+ * it, and changes only when the answer does, so a poll re-renders no other row.
  */
-export const threadHasActiveAwakesAtom = Atom.family((key: string) => {
+export const threadAwakesMarkAtom = Atom.family((key: string) => {
   const { environmentId, threadId } = parseThreadKey(key);
-  return Atom.make((get) => {
+  return Atom.make((get): "waiting" | "active" | null => {
     get.mount(environmentAwakes.pollAtom(environmentId));
-    return (
-      get(environmentAwakes.stateAtom(environmentId)).value?.watches.some(
-        (watch) => watch.threadId === threadId && watch.status === "active",
-      ) === true
-    );
-  }).pipe(Atom.withLabel(`mobile:thread-has-awakes:${key}`));
+    const watches =
+      get(environmentAwakes.stateAtom(environmentId)).value?.watches.filter(
+        (watch) => watch.threadId === threadId,
+      ) ?? NO_WATCHES;
+    if (watches.some(hasWaitingWake)) return "waiting";
+    return watches.some((watch) => watch.status === "active") ? "active" : null;
+  }).pipe(Atom.withLabel(`mobile:thread-awakes-mark:${key}`));
 });

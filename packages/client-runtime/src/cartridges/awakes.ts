@@ -1,6 +1,7 @@
 import type {
   AwakesCancelRequest,
   AwakesCompleteRequest,
+  AwakesRunRequest,
   AwakesWatchRecord,
   ThreadId,
 } from "@t3tools/contracts";
@@ -49,6 +50,17 @@ export function createAwakesEnvironmentCommands<R, E>(
           request: ({ client, headers }) => client.cancel({ headers, payload }),
         }),
     }),
+    run: createEnvironmentCommand(runtime, {
+      label: "environment-data:awakes:run",
+      execute: (payload: AwakesRunRequest) =>
+        executeConnectedEnvironmentHttpRequest({
+          group: "awakes",
+          method: "POST",
+          url: (urls) => urls.run(),
+          timeoutMs: AWAKES_REQUEST_TIMEOUT_MS,
+          request: ({ client, headers }) => client.run({ headers, payload }),
+        }),
+    }),
     complete: createEnvironmentCommand(runtime, {
       label: "environment-data:awakes:complete",
       execute: (payload: AwakesCompleteRequest) =>
@@ -67,6 +79,26 @@ export function filterActiveAwakes(
   watches: ReadonlyArray<AwakesWatchRecord>,
 ): ReadonlyArray<AwakesWatchRecord> {
   return watches.filter((watch) => watch.status === "active");
+}
+
+/** Whether a wake is held back, which outlives the watch that raised it. */
+export const hasWaitingWake = (watch: AwakesWatchRecord): boolean => watch.waitingWake != null;
+
+export interface GroupedAwakes {
+  /** Watches with a wake to run or drop, longest waiting first. One still active is also below. */
+  readonly waiting: ReadonlyArray<AwakesWatchRecord>;
+  readonly active: ReadonlyArray<AwakesWatchRecord>;
+  readonly ended: ReadonlyArray<AwakesWatchRecord>;
+}
+
+export function groupAwakes(watches: ReadonlyArray<AwakesWatchRecord>): GroupedAwakes {
+  return {
+    waiting: watches
+      .filter(hasWaitingWake)
+      .sort((left, right) => Date.parse(left.updatedAt) - Date.parse(right.updatedAt)),
+    active: orderActiveAwakes(watches),
+    ended: watches.filter((watch) => watch.status !== "active" && !hasWaitingWake(watch)),
+  };
 }
 
 export function awakesForThread(
@@ -153,7 +185,7 @@ export function awakeCountdownTick(deadline: AwakeDeadline | null, nowMs: number
 }
 
 /** Active watches soonest first, so the first one is what the thread is waiting on. */
-export function orderActiveAwakes(
+function orderActiveAwakes(
   watches: ReadonlyArray<AwakesWatchRecord>,
 ): ReadonlyArray<AwakesWatchRecord> {
   const dueMs = (watch: AwakesWatchRecord) =>

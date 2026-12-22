@@ -21,6 +21,7 @@ import {
   createAwakesEnvironmentCommands,
   filterActiveAwakes,
   formatAwakeCountdown,
+  groupAwakes,
 } from "./awakes.ts";
 
 const watch = (id: string, threadId: string, status: AwakesWatchRecord["status"]) =>
@@ -56,7 +57,7 @@ const PREPARED: PreparedConnection = {
 };
 
 describe("awakes", () => {
-  it.effect("lists, cancels and completes over the environment's HTTP API", () =>
+  it.effect("lists, cancels, completes and runs over the environment's HTTP API", () =>
     Effect.gen(function* () {
       const requests: Array<string> = [];
       const listed = { watches: [watch("a", "thread-1", "active")], activeCount: 1 };
@@ -116,11 +117,13 @@ describe("awakes", () => {
       });
       expect(cancelled).toMatchObject({ watch: { status: "cancelled" } });
       yield* commands.complete.run(registry, { environmentId, input: { watchId: "a" } });
+      yield* commands.run.run(registry, { environmentId, input: { watchId: "a" } });
       expect(requests).toEqual([
         "GET /api/awakes?threadId=thread-1&includeCompleted=true",
         "GET /api/awakes",
         "POST /api/awakes/cancel",
         "POST /api/awakes/complete",
+        "POST /api/awakes/run",
       ]);
     }),
   );
@@ -133,6 +136,19 @@ describe("awakes", () => {
     ];
     expect(filterActiveAwakes(watches).map(({ id }) => id)).toEqual(["a", "c"]);
     expect(awakesForThread(watches, "thread-1").map(({ id }) => id)).toEqual(["a", "b"]);
+  });
+
+  it("keeps an ended watch in sight while its wake waits", () => {
+    const waitingWake = { reason: "stop", retryAt: null } as const;
+    const { waiting, active, ended } = groupAwakes([
+      watch("ran", "thread-1", "satisfied"),
+      { ...watch("held", "thread-1", "satisfied"), waitingWake },
+      { ...watch("repeat", "thread-1", "active"), waitingWake },
+      watch("running", "thread-1", "active"),
+    ]);
+    expect(waiting.map(({ id }) => id)).toEqual(["held", "repeat"]);
+    expect(active.map(({ id }) => id)).toEqual(["repeat", "running"]);
+    expect(ended.map(({ id }) => id)).toEqual(["ran"]);
   });
 
   it.each([

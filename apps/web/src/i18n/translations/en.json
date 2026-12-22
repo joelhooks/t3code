@@ -9353,6 +9353,10 @@
   "4a5273909a3a3772": "Until a check passes",
   "cfed16fa3fee4cd8": "Repeating follow-up",
   "7ff5148f57d3ed8a": "XState 6 state machine",
+  "e57291658e20ad21": "Wake waiting",
+  "af44482691a95ab4": "This wake is no longer waiting.",
+  "3743582b94237bcc": "Couldn't update this wake. Try again.",
+  "a294b55cd7942b0c": "Drop",
   "01a62088eca59561": "Last check didn't finish",
   "ee2255e848292dc7": ["Last check: exit ", ["code"]],
   "bc28b939742ca109": ["Next follow-up in ", ["time"]],
@@ -9375,8 +9379,19 @@
       "v": "v"
     }
   ],
+  "17a25851c67fd78e": "Run wake",
   "613032670f3a1d69": "Cancel Watch",
   "404a8b55a453e51c": "Complete",
+  "eb6a6bdce40fad58": [
+    [
+      "count",
+      "plural",
+      {
+        "=1": "Wake waiting",
+        "other": [["count"], " wakes waiting"]
+      }
+    ]
+  ],
   "b2df1f5aabfaddb7": "Add to message",
   "27418c5d14b935cf": "Use letters, digits and underscores, starting with a letter or underscore.",
   "706af922fb7e59d9": "This message already has a key with that name.",

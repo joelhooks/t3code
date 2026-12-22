@@ -9,7 +9,7 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { connectionAtomRuntime } from "~/connection/runtime";
 import { useEnvironmentConnected } from "~/state/environments";
 import { useAtomCommand } from "~/state/use-atom-command";
-import { classifyAwakesFailure, type AwakesFailure } from "./awakes.logic";
+import { classifyAwakesFailure, type AwakesFailure, type RunAwakesAction } from "./awakes.logic";
 
 const AWAKES_REFRESH_MS = 15_000;
 
@@ -21,6 +21,7 @@ export function useThreadAwakes({ environmentId, threadId }: ScopedThreadRef) {
   const list = useAtomCommand(awakesCommands.list, { reportFailure: false, reportDefect: false });
   const cancel = useAtomCommand(awakesCommands.cancel, { reportFailure: false });
   const complete = useAtomCommand(awakesCommands.complete, { reportFailure: false });
+  const run = useAtomCommand(awakesCommands.run, { reportFailure: false });
   const [watches, setWatches] = useState<ReadonlyArray<AwakesWatchRecord>>([]);
   // Only the newest read counts: one from before a cancel would show the watch active again.
   const latestRead = useRef<symbol | null>(null);
@@ -62,20 +63,20 @@ export function useThreadAwakes({ environmentId, threadId }: ScopedThreadRef) {
     };
   }, [isConnected]);
 
-  const end = async (
-    action: "cancel" | "complete",
-    watchId: string,
-  ): Promise<AwakesFailure | null> => {
-    const result = await (action === "cancel" ? cancel : complete)({
-      environmentId,
-      input: { watchId },
-    });
+  const commands = {
+    cancel: (watchId: string) => cancel({ environmentId, input: { watchId } }),
+    drop: (watchId: string) => cancel({ environmentId, input: { watchId, wakeOnly: true } }),
+    complete: (watchId: string) => complete({ environmentId, input: { watchId } }),
+    run: (watchId: string) => run({ environmentId, input: { watchId } }),
+  };
+  const act: RunAwakesAction = async (action, watchId) => {
+    const result = await commands[action](watchId);
     await refresh();
     if (result._tag === "Success") return null;
-    return isAtomCommandInterrupted(result)
-      ? "failed"
-      : classifyAwakesFailure(squashAtomCommandFailure(result));
+    if (isAtomCommandInterrupted(result)) return { kind: "failed", error: null };
+    const error = squashAtomCommandFailure(result);
+    return { kind: classifyAwakesFailure(error), error };
   };
 
-  return { watches, end };
+  return { watches, act };
 }
