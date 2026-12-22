@@ -72,6 +72,7 @@ import { useDelayedStatus } from "../../lib/useDelayedStatus";
 import { useStableCallback } from "../../lib/useStableCallback";
 import { AwakesInspectorSheet } from "../awakes/AwakesInspectorSheet";
 import { useThreadHasAwakes } from "../awakes/awakesStore";
+import { setHomeThreadTab } from "../decision-inbox/decisionInboxStore";
 import { connectionRetryLabel } from "./floating-working-status";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { useQuietThreadShell } from "../../state/entities";
@@ -239,6 +240,7 @@ type ThreadRouteScreenRouteProps = StaticScreenProps<{
   readonly draft?: NewTaskDraftRouteParams;
   readonly inspector?: ThreadInspectorTarget;
   readonly prompt?: string | string[];
+  readonly view?: string | string[];
 }>;
 
 interface ThreadRouteScreenProps extends ThreadRouteScreenRouteProps {
@@ -493,6 +495,15 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
   const params = props.route.params ?? {};
   const environmentIdRaw = firstRouteParam(params.environmentId);
   const threadIdRaw = firstRouteParam(params.threadId);
+  const requestedView = firstRouteParam(params.view);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- applies the ?view=inbox deep link from a Live Activity or notification into the Home thread tab store
+  useEffect(() => {
+    if (requestedView !== "inbox" || environmentIdRaw === null || threadIdRaw === null) return;
+    setHomeThreadTab(
+      scopedThreadKey(EnvironmentId.make(environmentIdRaw), ThreadId.make(threadIdRaw)),
+      "inbox",
+    );
+  }, [environmentIdRaw, requestedView, threadIdRaw]);
   const environmentId = environmentIdRaw ? EnvironmentId.make(environmentIdRaw) : null;
   const { presentation: routeEnvironmentPresentation } = useEnvironmentPresentation(environmentId);
   const routeEnvironmentRuntime = useRemoteEnvironmentRuntime(environmentId);
