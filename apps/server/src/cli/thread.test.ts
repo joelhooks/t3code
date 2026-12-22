@@ -339,6 +339,7 @@ it.effect("send answers the question a thread waits on instead of queuing behind
       }),
     });
     const calls: Array<{ readonly tool: string; readonly args: unknown }> = [];
+    let requestIds = ["request-1"];
     let questions: ReadonlyArray<Record<string, unknown>> = [];
     const failed = {
       threadId: "second",
@@ -348,7 +349,21 @@ it.effect("send answers the question a thread waits on instead of queuing behind
     const withSession = provideToolSession((tool, args) => {
       calls.push({ tool, args });
       const stored = { threadId, messageId: "msg-note", delivery: "stored", wake: "next" };
-      if (tool === "t3_thread_send") return Effect.succeed({ structuredContent: stored });
+      if (tool === "t3_thread_send") {
+        const sendArgs = args as { readonly wake?: string };
+        return Effect.succeed({
+          structuredContent:
+            sendArgs.wake !== undefined && sendArgs.wake !== "now"
+              ? { ...stored, wake: sendArgs.wake }
+              : {
+                  threadId,
+                  messageId: "message-1",
+                  runId,
+                  status: "queued",
+                  delivery: "queued",
+                },
+        });
+      }
       if (tool === "t3_thread_broadcast")
         return Effect.succeed({
           structuredContent: { results: [{ threadId, ok: true, result: stored }, failed] },
@@ -358,20 +373,20 @@ it.effect("send answers the question a thread waits on instead of queuing behind
       return Effect.succeed({
         structuredContent:
           action === "list"
-            ? { requestIds: ["request-1"] }
+            ? { requestIds }
             : action === "read"
               ? { requestId: "request-1", questions }
               : { sequence: 7 },
       });
     });
-    const send = (message: string, ...flags: string[]) =>
+    const send = (message: string, ...flags: ReadonlyArray<string>) =>
       Command.runWith(threadCommand, { version: "0.0.0" })([
         "send",
         threadId,
         message,
-        ...flags,
         "--base-dir",
         baseDir,
+        ...flags,
       ]).pipe(withSession);
     const fixed = {
       id: "color",
@@ -384,6 +399,7 @@ it.effect("send answers the question a thread waits on instead of queuing behind
     questions = [fixed];
     for (const flags of [
       ["--quiet", "--wait"],
+      ["--quiet", "--fresh"],
       ["--wake", "never", "--output-schema", "missing.json"],
     ]) {
       const error = yield* Effect.flip(send("Blue", ...flags));
@@ -510,6 +526,19 @@ it.effect("send answers the question a thread waits on instead of queuing behind
         requestId: "request-1",
       });
     }
+
+    // An answer would continue the session --fresh asks to leave.
+    questions = [{ id: "color", options: [] }];
+    const refused = yield* Effect.flip(send("blue", "--fresh"));
+    assert.match(refused.message, /waiting on a question.*--fresh/);
+    assert.deepStrictEqual(calls.at(-1)?.args, { action: "list", threadId });
+
+    requestIds = [];
+    yield* send("Start over", "--fresh");
+    assert.deepStrictEqual(calls.at(-1), {
+      tool: "t3_thread_send",
+      args: { threadId, message: "Start over", mode: "queue", freshContext: true },
+    });
   }).pipe(
     Effect.scoped,
     Effect.provide(

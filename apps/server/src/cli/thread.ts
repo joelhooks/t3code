@@ -1240,6 +1240,7 @@ const answerPendingQuestion = Effect.fn("cli.thread.answerPendingQuestion")(func
   tools: ThreadTools,
   threadId: ThreadId,
   message: string,
+  fresh: boolean,
 ) {
   const { requestIds } = yield* tools.call(
     "t3_pending_request",
@@ -1248,6 +1249,11 @@ const answerPendingQuestion = Effect.fn("cli.thread.answerPendingQuestion")(func
   );
   const [requestId, ...others] = requestIds;
   if (requestId === undefined) return null;
+  if (fresh) {
+    return yield* new ThreadUsageError({
+      detail: `Thread ${threadId} is waiting on a question, so --fresh can't start a new session. Answer the question first (send without --fresh, or in T3 Code).`,
+    });
+  }
   if (others.length > 0) {
     return yield* new ThreadUsageError({
       detail: `Thread ${threadId} is waiting on ${requestIds.length} questions. Answer them in T3 Code.`,
@@ -1367,6 +1373,12 @@ const threadSendCommand = Command.make("send", {
   ...projectLocationFlags,
   thread: threadArgument,
   message: messageArgument,
+  fresh: Flag.Boolean("fresh").pipe(
+    Flag.withDescription(
+      "Start a new provider session without the thread's earlier context, like /clear in the composer.",
+    ),
+    Flag.withDefault(false),
+  ),
   outputSchema: outputSchemaFlag,
   wait: waitFlag,
   json: jsonFlag,
@@ -1380,9 +1392,9 @@ const threadSendCommand = Command.make("send", {
         return yield* new ThreadUsageError({ detail: "Use either --quiet or --wake." });
       }
       const wake = flags.quiet ? "next" : Option.getOrElse(flags.wake, () => "now");
-      if (wake !== "now" && (flags.wait || Option.isSome(flags.outputSchema))) {
+      if (wake !== "now" && (flags.wait || flags.fresh || Option.isSome(flags.outputSchema))) {
         return yield* new ThreadUsageError({
-          detail: "--wait and --output-schema require --wake now.",
+          detail: "--wait, --fresh, and --output-schema require --wake now.",
         });
       }
       const cc = yield* Effect.forEach(flags.cc, (id) =>
@@ -1403,8 +1415,8 @@ const threadSendCommand = Command.make("send", {
           const followWakes = flags.wait ? yield* threadIsIdle(tools, threadId) : false;
           // A question response cannot carry message metadata or deliver copies.
           const requestId =
-            wake === "now" && Object.keys(metadata).length === 0
-              ? yield* answerPendingQuestion(tools, threadId, message)
+            wake === "now" && (Object.keys(metadata).length === 0 || flags.fresh)
+              ? yield* answerPendingQuestion(tools, threadId, message, flags.fresh)
               : null;
           if (requestId !== null) {
             if (flags.wait) {
@@ -1428,7 +1440,9 @@ const threadSendCommand = Command.make("send", {
               threadId,
               message,
               ...metadata,
-              ...(wake === "now" ? { mode: "queue", ...output } : { wake }),
+              ...(wake === "now"
+                ? { mode: "queue", ...(flags.fresh ? { freshContext: true } : {}), ...output }
+                : { wake }),
             },
             OrchestratorMcpThreadSendResult,
           );
