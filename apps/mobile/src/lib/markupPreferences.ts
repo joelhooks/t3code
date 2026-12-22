@@ -1,5 +1,3 @@
-import type { Preferences } from "../persistence/mobile-preferences";
-
 export const MARKUP_INK_COLOR_PRESETS = [
   "crimson",
   "amber",
@@ -97,10 +95,12 @@ export function resolveMarkupBadgeForeground(backgroundColor: string): "#FFFFFF"
 }
 
 export function resolveMarkupPreferences(
-  stored?: Pick<
-    Preferences,
-    "markupInkColor" | "markupStrokeWeight" | "markupHapticsEnabled" | "markupFadeHold"
-  > | null,
+  stored?: {
+    readonly markupInkColor?: MarkupInkColorPreset;
+    readonly markupStrokeWeight?: MarkupStrokeWeight;
+    readonly markupHapticsEnabled?: boolean;
+    readonly markupFadeHold?: MarkupFadeHoldPreset;
+  } | null,
   themePrimaryColor?: string | null,
 ): ResolvedMarkupPreferences {
   const inkColorPreset = stored?.markupInkColor ?? DEFAULT_MARKUP_INK_COLOR;

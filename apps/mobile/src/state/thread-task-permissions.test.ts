@@ -225,6 +225,10 @@ vi.mock("./use-composer-drafts", async () => {
     setComposerDraftText: (_key: string, text: string) => {
       state.draft.text = text;
     },
+    getComposerReplyTarget: () => null,
+    setComposerReplyTarget: () => {},
+    isComposerDraftHtmlCardTainted: () => false,
+    markComposerDraftHtmlCardTainted: () => {},
     updateComposerDraftSettings: state.updateSettings,
     ensureComposerDraftsLoaded: () => {},
     scheduleUnusedComposerAttachmentCleanup: () => {},

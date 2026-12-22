@@ -1,7 +1,15 @@
 import { useSyncExternalStore } from "react";
 
 import { uuidv4 } from "../../../lib/uuid";
-import { releaseScrawlCapture } from "./ScrawlCanvas";
+import { releaseCapture } from "react-native-view-shot";
+
+function releaseScrawlCapture(uri: string) {
+  try {
+    releaseCapture(uri.replace(/^file:\/\//, ""));
+  } catch {
+    // Native module may be absent in an older dev client binary.
+  }
+}
 import { MAX_MARKS } from "./scrawlInk";
 import type {
   DictationMarkupScreen,

@@ -1,5 +1,4 @@
 import {
-  decisionItemKey,
   decisionSideChatKeyForItem,
   findDecisionSideChatForThread,
   hydratePersistedDecisionSideChatsInMap,
@@ -11,7 +10,6 @@ import {
   resolveDecisionSideChatLink,
   serializePersistedDecisionSideChats,
   setDecisionSideChatLinkInMap,
-  updateDecisionSideChatContextInjectedInMap,
   type DecisionSideChatActivity,
   type DecisionSideChatLink,
   type DecisionSideChatRecord,
@@ -35,15 +33,16 @@ import * as MobileDatabase from "../../persistence/mobile-database";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { environmentShell } from "../../state/shell";
 import { environmentThreadShells } from "../../state/threads";
+import {
+  decisionSideChatsAtom,
+  liveDecisionItemsByEnvironment,
+  markDecisionSideChatContextInjected,
+} from "./decisionSideChatState";
+
+export { markDecisionSideChatContextInjected };
 
 const SIDE_CHAT_CACHE_KEY = "side-chats";
 const SIDE_CHAT_CACHE_SCHEMA_VERSION = 1;
-
-/** Active decision-card side chats keyed by `(environmentId, decisionItemKey)`. */
-const decisionSideChatsAtom = Atom.make<Readonly<Record<string, DecisionSideChatRecord>>>({}).pipe(
-  Atom.keepAlive,
-  Atom.withLabel("mobile:decision-inbox-side-chats"),
-);
 
 const NO_THREAD_SHELL_ATOM = Atom.make<EnvironmentThreadShell | null>(null);
 const NO_PERSISTED_LOAD_ATOM = Atom.make(
@@ -55,7 +54,6 @@ const selectShellLive = (state: EnvironmentShellState) => state.status === "live
 const hydratedEnvironments = new Set<EnvironmentId>();
 const dirtyBeforeHydration = new Set<EnvironmentId>();
 const removedKeysBeforeHydration = new Map<EnvironmentId, Set<string>>();
-const liveItemsByEnvironment = new Map<EnvironmentId, ReadonlyArray<DecisionInboxItem>>();
 const hydrationWaiters = new Map<EnvironmentId, Array<() => void>>();
 
 const persistSideChatsAtom = connectionAtomRuntime
@@ -101,7 +99,7 @@ function hydrateEnvironmentEntries(
   const merged = hydratePersistedDecisionSideChatsInMap(
     current,
     filtered,
-    liveItemsByEnvironment.get(environmentId),
+    liveDecisionItemsByEnvironment.get(environmentId),
   );
   if (merged !== current) {
     appAtomRegistry.set(decisionSideChatsAtom, merged);
@@ -166,20 +164,11 @@ function isThreadKnownDead(
   return appAtomRegistry.get(environmentShell.stateValueAtom(environmentId)).status === "live";
 }
 
-function findLiveItemForDecisionKey(
-  environmentId: EnvironmentId,
-  decisionKey: string,
-): DecisionInboxItem | null {
-  const items = liveItemsByEnvironment.get(environmentId);
-  if (items === undefined) return null;
-  return items.find((candidate) => decisionItemKey(candidate) === decisionKey) ?? null;
-}
-
 export function syncDecisionSideChatItems(
   environmentId: EnvironmentId,
   items: ReadonlyArray<DecisionInboxItem>,
 ): void {
-  liveItemsByEnvironment.set(environmentId, items);
+  liveDecisionItemsByEnvironment.set(environmentId, items);
   ensureHydrationStarted(environmentId);
   const current = appAtomRegistry.get(decisionSideChatsAtom);
   const next = reconcileDecisionSideChatItemsInMap(current, environmentId, items);
@@ -219,21 +208,6 @@ export function clearDecisionSideChatLink(environmentId: EnvironmentId, decision
   }
 }
 
-export function markDecisionSideChatContextInjected(
-  environmentId: EnvironmentId,
-  threadId: ThreadId,
-  contextInjected: boolean,
-): void {
-  const current = appAtomRegistry.get(decisionSideChatsAtom);
-  const next = updateDecisionSideChatContextInjectedInMap(
-    current,
-    environmentId,
-    threadId,
-    contextInjected,
-  );
-  if (next !== current) appAtomRegistry.set(decisionSideChatsAtom, next);
-}
-
 export function getDecisionSideChatLinkForItem(
   environmentId: EnvironmentId,
   item: Pick<DecisionInboxItem, "project" | "itemId">,
@@ -251,32 +225,6 @@ export function getDecisionSideChatLinkForItem(
     return null;
   }
   return record;
-}
-
-export function getDecisionSideChatByThread(
-  environmentId: EnvironmentId,
-  threadId: ThreadId,
-): DecisionSideChatLink | null {
-  ensureHydrationStarted(environmentId);
-  const record = findDecisionSideChatForThread(
-    appAtomRegistry.get(decisionSideChatsAtom),
-    environmentId,
-    threadId,
-  );
-  if (record === null) return null;
-  const shell = appAtomRegistry.get(
-    environmentThreadShells.threadShellAtom(scopeThreadRef(record.environmentId, record.threadId)),
-  );
-  if (isThreadKnownDead(record.environmentId, shell)) {
-    clearDecisionSideChatLink(record.environmentId, record.decisionKey);
-    return null;
-  }
-  return resolveDecisionSideChatLink(
-    record,
-    record.item === null
-      ? findLiveItemForDecisionKey(record.environmentId, record.decisionKey)
-      : null,
-  );
 }
 
 interface ActiveDecisionSideChatStatus {

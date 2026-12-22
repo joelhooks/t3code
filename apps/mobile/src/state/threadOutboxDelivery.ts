@@ -52,7 +52,7 @@ import {
 } from "./acknowledged-thread-messages";
 import { appAtomRegistry } from "./atom-registry";
 import { DECISION_CONTEXT_KIND } from "@t3tools/client-runtime/cartridges";
-import { markDecisionSideChatContextInjected } from "../features/decision-inbox/decisionSideChatStore";
+import { markDecisionSideChatContextInjected } from "../features/decision-inbox/decisionSideChatState";
 import { restoredNewTaskDraftKey } from "./new-task-draft-key";
 import {
   clearPendingThreadCreationOutcome,

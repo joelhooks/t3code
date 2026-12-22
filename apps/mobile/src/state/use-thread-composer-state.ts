@@ -151,9 +151,9 @@ import {
 } from "./use-thread-detail";
 import { useThreadSelection } from "./use-thread-selection";
 import {
-  getDecisionSideChatByThread,
+  getLoadedDecisionSideChatByThread,
   markDecisionSideChatContextInjected,
-} from "../features/decision-inbox/decisionSideChatStore";
+} from "../features/decision-inbox/decisionSideChatState";
 import { enqueueThreadOutboxMessage } from "./thread-outbox";
 import { hasComposerDraftOperations } from "./composerDraftOperations";
 import { dispatchingQueuedMessageIdsAtom, useThreadOutboxMessages } from "./use-thread-outbox";
@@ -956,7 +956,7 @@ export function useThreadComposerState(input: {
       !keptFullHistory &&
       resumeCompactionTokens(modelSelection, text, metadata.createdAt) !== null;
     const messageId = MessageId.make(metadata.messageId);
-    const decisionSideChat = getDecisionSideChatByThread(
+    const decisionSideChat = getLoadedDecisionSideChatByThread(
       selectedThreadShell.environmentId,
       selectedThreadShell.id,
     );
