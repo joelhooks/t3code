@@ -24,8 +24,6 @@ import {
   SelectableMarkdownText,
   type NativeMarkdownTextStyle,
 } from "../../native/SelectableMarkdownText";
-import { useOpenPullRequest } from "../../native/useOpenPullRequest";
-import { useMarkdownPreviewStyles } from "../files/FileMarkdownPreview";
 
 const glyphs = {
   ack: RelayAckIcon,
@@ -35,32 +33,16 @@ const glyphs = {
   mail: RelayMailIcon,
 };
 
-function RelayMarkdownBody(props: {
-  readonly markdown: string;
-  readonly textStyle?: NativeMarkdownTextStyle | undefined;
-  readonly onLinkPress?: ((href: string) => void) | undefined;
-}) {
-  const previewStyles = useMarkdownPreviewStyles();
-  const openLink = useOpenPullRequest();
-  return (
-    <SelectableMarkdownText
-      markdown={props.markdown}
-      textStyle={props.textStyle ?? previewStyles.nativeTextStyle}
-      onLinkPress={props.onLinkPress ?? ((href) => void openLink(href))}
-      preserveSoftBreaks
-    />
-  );
+interface RelayMarkdownProps {
+  readonly markdownTextStyle: NativeMarkdownTextStyle;
+  readonly onLinkPress: (href: string) => void;
 }
 
 function Letter({
   item,
   markdownTextStyle,
   onLinkPress,
-}: {
-  item: RelayLetter;
-  markdownTextStyle?: NativeMarkdownTextStyle | undefined;
-  onLinkPress?: ((href: string) => void) | undefined;
-}) {
+}: RelayMarkdownProps & { readonly item: RelayLetter }) {
   const [expanded, setExpanded] = useState(false);
   const m = useMessages();
   const Glyph = glyphs[relayGlyph(item)];
@@ -106,10 +88,11 @@ function Letter({
               {metaLine}
             </Text>
           )}
-          <RelayMarkdownBody
+          <SelectableMarkdownText
             markdown={item.body || summary}
             textStyle={markdownTextStyle}
             onLinkPress={onLinkPress}
+            preserveSoftBreaks
           />
         </View>
       )}
@@ -121,11 +104,7 @@ export function RelayMailCards({
   batch,
   markdownTextStyle,
   onLinkPress,
-}: {
-  batch: RelayBatch;
-  markdownTextStyle?: NativeMarkdownTextStyle | undefined;
-  onLinkPress?: ((href: string) => void) | undefined;
-}) {
+}: RelayMarkdownProps & { readonly batch: RelayBatch }) {
   const [showQuiet, setShowQuiet] = useState(false);
   const m = useMessages();
   const letter = (item: RelayLetter) => (
