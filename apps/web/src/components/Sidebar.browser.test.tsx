@@ -441,8 +441,9 @@ it("keeps ChatHeader clean without a Home return button when viewing another thr
         activeThreadTitle={other.title}
         isServerThread={true}
         activeProject={local}
-        parentThreadLink={null}
-        onOpenThread={() => {}}
+        originTitle={null}
+        originDescription={null}
+        onOpenOrigin={() => {}}
         rightPanelOpen={false}
       />
     </SidebarProvider>,

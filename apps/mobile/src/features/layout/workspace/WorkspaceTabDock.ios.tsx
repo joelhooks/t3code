@@ -33,6 +33,7 @@ const NativeSidebarTabBar = requireNativeView<
   ViewProps & {
     tabs: readonly string[];
     selectedTab: string;
+    tabLabels: Readonly<Record<string, string>>;
     selectedColor: string;
     appearance: string;
     showsCompose: boolean;
@@ -77,6 +78,9 @@ export function WorkspaceTabDock(props: { readonly placement: "column" | "window
   const selectTab = useSelectWorkspaceTab();
   const urgentInboxCount = useDecisionInboxUrgentCount();
   const palette = useAccentPalette();
+  const tabLabels = Object.fromEntries(
+    tabs.map((tab) => [tab, tab === "settings" ? gt`Settings` : m(WORKSPACE_TAB_LABELS[tab])]),
+  );
   const { colors, colorScheme, themeId } = useControlTheme();
   const activeTabColor =
     themeId === "catppuccin" ? colors["--color-focus"] : colors["--color-primary"];
@@ -193,7 +197,7 @@ export function WorkspaceTabDock(props: { readonly placement: "column" | "window
   }
 
   // UIKit loses accessible names when updating nil-titled items in place.
-  const tabBarKey = tabs.join(":");
+  const tabBarKey = tabs.map((tab) => `${tab}=${tabLabels[tab]}`).join(":");
   return (
     <View
       pointerEvents="box-none"
@@ -209,6 +213,7 @@ export function WorkspaceTabDock(props: { readonly placement: "column" | "window
         key={tabBarKey}
         tabs={tabs}
         selectedTab={selected}
+        tabLabels={tabLabels}
         selectedColor={activeTabColor}
         appearance={colorScheme}
         showsCompose={onCompose !== undefined}
