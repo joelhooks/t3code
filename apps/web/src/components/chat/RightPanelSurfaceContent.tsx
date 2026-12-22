@@ -33,6 +33,7 @@ import { IssueGlyph } from "../issue/issuePresentation";
 import { getConfiguredPreviewUrls } from "../preview/previewEmptyStateLogic";
 import { pullRequestPanelContext } from "../pullRequest/pullRequestDetail.logic";
 import { PullRequestDetailGhost } from "../pullRequest/PullRequestGhosts";
+import { DecisionInboxPanel } from "../decision-inbox/DecisionInboxPanel";
 import { PullRequestsUnavailableState } from "../pullRequest/PullRequestsUnavailableState";
 import { isOfficeDocumentSurface, keptDocumentSurfaceIds } from "./rightPanelKeptDocuments.logic";
 import {
@@ -107,6 +108,7 @@ interface RightPanelSurfaceContentProps {
   readonly files: RightPanelFileProps;
   readonly sideChatParentPanel: SideChatParentPanel;
   readonly onBackToSubagents?: (() => void) | undefined;
+  readonly onPullDecisionIntoChat: (text: string) => void;
   readonly onOpenInMainView?:
     | ((surface: Extract<RightPanelSurface, { kind: "thread" | "linked-thread" }>) => void)
     | undefined;
@@ -411,6 +413,14 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
       );
     case "subagents":
       return <ThreadSubagentsPanel key={scopedThreadKey(threadRef)} threadRef={threadRef} />;
+    case "decision-inbox":
+      return (
+        <DecisionInboxPanel
+          key={threadRef.environmentId}
+          environmentId={threadRef.environmentId}
+          onPullIntoChat={props.onPullDecisionIntoChat}
+        />
+      );
     case "thread":
       // Not lazy: revealing a suspended tiptap editor tears down its view and crashes the composer.
       return (

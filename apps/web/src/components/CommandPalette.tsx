@@ -1,6 +1,10 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { type MessageResolver } from "../i18n/messages";
+import { matchesAnchoredThread } from "@t3tools/client-runtime/cartridges";
+import { useHomeThread } from "../lib/homeThread";
+import { decisionInboxAvailability } from "./decision-inbox/decisionInbox.logic";
+import { openDecisionInboxPanel, useDecisionInboxStore } from "./decision-inbox/decisionInboxStore";
 import { ThreadContextDragGhost } from "./chat/ThreadContextDragGhost";
 import { threadPullRequestLinkMode } from "@t3tools/client-runtime/thread-pull-request-compatibility";
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
@@ -65,6 +69,7 @@ import {
   AppWindowIcon,
   ArrowLeftIcon,
   BotIcon,
+  InboxIcon,
   BugIcon,
   ChartNoAxesColumnIcon,
   CheckIcon,
@@ -658,6 +663,16 @@ function OpenCommandPaletteDialog(props: {
   const activeThreadHasSubagents = useThreadHasSubagents(
     activeThread ? scopeThreadRef(activeThread.environmentId, activeThread.id) : null,
   );
+  const { anchoredThreadIds: homeThreadIds } = useHomeThread();
+  const activeThreadHasInbox =
+    useDecisionInboxStore((state) =>
+      activeThread
+        ? decisionInboxAvailability(state.byEnvironment[activeThread.environmentId]) === "available"
+        : false,
+    ) &&
+    activeThread != null &&
+    homeThreadIds !== null &&
+    matchesAnchoredThread(activeThread, homeThreadIds);
   const { changeThemeItem, changeAppearanceItem, themeEditorItem } = useCommandPaletteThemeItems();
   const portForwardItem = useCommandPalettePortForwardItem({
     activeThread: activeThread ?? null,
@@ -1849,6 +1864,20 @@ function OpenCommandPaletteDialog(props: {
       icon: <PullRequestGlyph.link className={ITEM_ICON_CLASS} />,
       run: async () => {
         useRightPanelStore.getState().open(threadRef, "pull-requests");
+      },
+    });
+  }
+
+  if (activeThread != null && activeThreadHasInbox) {
+    const threadRef = scopeThreadRef(activeThread.environmentId, activeThread.id);
+    actionItems.push({
+      kind: "action",
+      value: "action:open-decision-inbox",
+      searchTerms: ["inbox", "decisions", "approvals", "sign", "waiting", "panel"],
+      title: gt`Show inbox`,
+      icon: <InboxIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        openDecisionInboxPanel(threadRef);
       },
     });
   }

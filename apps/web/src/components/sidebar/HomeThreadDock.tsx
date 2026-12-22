@@ -15,13 +15,14 @@ import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environ
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { useGT, useMessages } from "gt-react";
 import { CheckCircle2Icon, ChevronDownIcon, ChevronRightIcon, CrownIcon } from "lucide-react";
-import { useState, type MouseEvent as ReactMouseEvent } from "react";
+import { useId, useState, type MouseEvent as ReactMouseEvent } from "react";
 
 import { contextMenuSourceOf } from "~/contextMenuSource";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { resolveHomeDisplayLabel, useHomeSummary } from "../../lib/homeThread";
 import { cn } from "../../lib/utils";
 import { useUiStateStore } from "../../uiStateStore";
+import { openDecisionInboxPanel } from "../decision-inbox/decisionInboxStore";
 import { resolveThreadLastVisitedAt } from "../Sidebar.logic";
 
 function HomeThreadIcon(props: {
@@ -64,6 +65,7 @@ function HomeThreadDockEntry(props: {
   const gt = useGT();
   const m = useMessages();
   const [expanded, setExpanded] = useState(false);
+  const summaryId = useId();
   const nowMinute = useNowMinute();
   const nowMs = Date.parse(nowMinute);
 
@@ -105,6 +107,11 @@ function HomeThreadDockEntry(props: {
         : gt`Working`;
   const isCompact = Boolean(props.compact) && !expanded;
 
+  const openInbox = () => {
+    props.onOpenThread(parentRef);
+    openDecisionInboxPanel(parentRef);
+  };
+
   const handleContextMenu = (event: ReactMouseEvent) => {
     if (!props.onContextMenu) return;
     event.preventDefault();
@@ -137,11 +144,9 @@ function HomeThreadDockEntry(props: {
       onContextMenu={handleContextMenu}
     >
       <div className="flex min-w-0 items-center gap-2 opacity-100">
-        <button
-          type="button"
-          onClick={() => props.onOpenThread(parentRef)}
+        <div
           className={cn(
-            "flex min-w-0 flex-1 cursor-pointer items-center rounded-sm text-left opacity-100 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+            "relative flex min-w-0 flex-1 items-center text-left",
             isCompact ? "gap-2" : "gap-2.5",
           )}
         >
@@ -158,79 +163,67 @@ function HomeThreadDockEntry(props: {
               className={cn("shrink-0", isCompact ? "size-3.5" : "size-5")}
             />
           </span>
-          {isCompact ? (
-            <span className="flex min-w-0 flex-1 items-center gap-1.5">
-              <span className="shrink-0 text-xs font-semibold leading-tight text-foreground">
-                {displayLabel}
-              </span>
+          <span
+            className={cn(
+              "flex min-w-0 flex-1",
+              isCompact ? "items-center gap-1.5" : "flex-col items-start gap-0.5",
+            )}
+          >
+            <button
+              type="button"
+              aria-describedby={summaryId}
+              onClick={() => props.onOpenThread(parentRef)}
+              // Its ::after covers the card, so the summary beside it can be a button of its own.
+              className={cn(
+                "flex max-w-full min-w-0 cursor-pointer items-center gap-1.5 text-left leading-tight font-semibold text-foreground outline-hidden after:absolute after:inset-0 after:rounded-sm focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset",
+                isCompact ? "shrink-0 text-xs" : "text-sm",
+              )}
+            >
+              <span className={isCompact ? "shrink-0" : "truncate"}>{displayLabel}</span>
               {showStatusDot ? (
                 <span
                   data-home-status-dot={indicator}
+                  role="img"
                   aria-label={statusDotLabel}
                   className={cn(
                     "shrink-0 rounded-full",
+                    isCompact || indicator === "working" ? "size-1.5" : "size-2",
                     indicator === "working"
-                      ? "size-1.5 bg-muted-foreground/45"
+                      ? "bg-muted-foreground/45"
                       : indicator === "attention"
-                        ? "size-1.5 bg-warning"
-                        : "size-1.5 bg-primary",
+                        ? "bg-warning"
+                        : "bg-primary",
                   )}
                 />
               ) : null}
-              <span
-                data-home-summary=""
-                className="min-w-0 truncate text-xs leading-tight text-muted-foreground"
-              >
-                {"· "}
-                <span
-                  data-home-summary-accent={summarySegments.accentPrefix ? "" : undefined}
-                  className={cn(
-                    summarySegments.accentPrefix ? "font-medium text-warning" : undefined,
-                  )}
+            </button>
+            <span
+              id={summaryId}
+              data-home-summary=""
+              className={cn(
+                "min-w-0 text-xs text-muted-foreground",
+                isCompact ? "truncate leading-tight" : "line-clamp-2 leading-snug",
+              )}
+            >
+              {isCompact ? "· " : null}
+              {summarySegments.accentPrefix ? (
+                <button
+                  type="button"
+                  data-home-summary-accent=""
+                  onClick={openInbox}
+                  className="relative z-10 cursor-pointer rounded-sm font-medium text-warning underline-offset-2 outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
                 >
-                  {compactSummary}
-                </span>
-              </span>
+                  {isCompact ? compactSummary : summarySegments.accentPrefix}
+                </button>
+              ) : null}
+              {isCompact
+                ? summarySegments.accentPrefix
+                  ? null
+                  : compactSummary
+                : summarySegments.rest}
             </span>
-          ) : (
-            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-              <span className="flex min-w-0 items-center gap-1.5">
-                <span className="truncate text-sm font-semibold leading-tight text-foreground">
-                  {displayLabel}
-                </span>
-                {showStatusDot ? (
-                  <span
-                    data-home-status-dot={indicator}
-                    aria-label={statusDotLabel}
-                    className={cn(
-                      "shrink-0 rounded-full",
-                      indicator === "working"
-                        ? "size-1.5 bg-muted-foreground/45"
-                        : indicator === "attention"
-                          ? "size-2 bg-warning"
-                          : "size-2 bg-primary",
-                    )}
-                  />
-                ) : null}
-              </span>
-              <span
-                data-home-summary=""
-                className="line-clamp-2 text-xs leading-snug text-muted-foreground"
-              >
-                {summarySegments.accentPrefix ? (
-                  <>
-                    <span data-home-summary-accent="" className="font-medium text-warning">
-                      {summarySegments.accentPrefix}
-                    </span>
-                    {summarySegments.rest}
-                  </>
-                ) : (
-                  summarySegments.rest
-                )}
-              </span>
-            </span>
-          )}
-        </button>
+          </span>
+        </div>
 
         {trayLabel !== null ? (
           <button

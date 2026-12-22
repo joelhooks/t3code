@@ -43,10 +43,14 @@ import {
 import { useTimelineRewind } from "./chat/useTimelineRewind";
 import { useThreadLifecycle } from "./chat/useThreadLifecycle";
 import { useRightPanelActions } from "./chat/useRightPanelActions";
+import { useHomeThread } from "../lib/homeThread";
+import { AwakesPill } from "./awakes/AwakesPill";
+import { openDecisionInboxPanel } from "./decision-inbox/decisionInboxStore";
+import { useHomeDecisionInbox } from "./decision-inbox/useDecisionInbox";
 import { type TerminalLaunchContext, useChatTerminalActions } from "./chat/useChatTerminalActions";
 import { useComposerSend } from "./chat/useComposerSend";
 import { useComposerResume } from "./chat/useComposerResume";
-import { recordHtmlCardAction } from "@t3tools/client-runtime/cartridges";
+import { matchesAnchoredThread, recordHtmlCardAction } from "@t3tools/client-runtime/cartridges";
 import { HtmlRenderThread } from "./chat/HtmlRenderThread";
 import type { HtmlRenderReplyRequest } from "@t3tools/shared/htmlRender";
 import { ThreadFind, ThreadFindCanvas } from "./chat/ThreadFindProvider";
@@ -1345,6 +1349,13 @@ export default function ChatView(props: ChatViewProps) {
   );
   const browserAvailable = isPreviewSupportedInRuntime() || activeEnvironmentServerBrowser;
   const activeThreadShell = serverThread;
+  const { anchoredThreadIds: homeThreadIds } = useHomeThread();
+  const decisionInbox = useHomeDecisionInbox(
+    isServerThread && !embedded ? activeThreadRef : null,
+    activeThread !== undefined &&
+      homeThreadIds !== null &&
+      matchesAnchoredThread(activeThread, homeThreadIds),
+  );
   const limitRecoveryRun =
     serverRuntime?.status === "failed" && serverRuntime.lastErrorClass === "usage_limit"
       ? (activeThreadShell?.latestRun ?? null)
@@ -2379,6 +2390,27 @@ export default function ChatView(props: ChatViewProps) {
     scheduleComposerFocusStable();
   };
   const insertArtifactTemplateStable = useStableCallback(insertArtifactTemplate);
+  const pullDecisionIntoChat = (text: string) => {
+    if (!composerRef.current?.insertTextAtEnd(text, { ensureLeadingBoundary: true })) {
+      toastManager.add({
+        type: "error",
+        title: gt`Unable to add to chat`,
+        description: gt`The composer is busy; try again once it is ready.`,
+      });
+      return;
+    }
+    // A sheet or a maximized panel covers the composer the text just went into.
+    if (activeThreadRef && shouldUsePlanSidebarSheet) {
+      useRightPanelStore.getState().close(activeThreadRef);
+    } else if (activeThreadRef && rightPanelMaximized) {
+      useRightPanelStore.getState().setMaximized(activeThreadRef, false);
+    }
+    scheduleComposerFocusStable();
+  };
+  const pullDecisionIntoChatStable = useStableCallback(pullDecisionIntoChat);
+  const openDecisionInboxStable = useStableCallback(() => {
+    if (activeThreadRef) openDecisionInboxPanel(activeThreadRef);
+  });
   const sendAppMessage = async (text: string) => {
     if (!isServerThread || activeThreadId === null) {
       throw new Error(gt`Messages from apps need a started thread.`);
@@ -4115,6 +4147,7 @@ export default function ChatView(props: ChatViewProps) {
       sideChatParentPanel={sideChatParentPanel}
       onBackToSubagents={subagentsSurfaceAvailable ? addSubagentsSurfaceStable : undefined}
       onOpenInMainView={openSurfaceInMainView}
+      onPullDecisionIntoChat={pullDecisionIntoChatStable}
       terminal={{
         launchContext: activeTerminalLaunchContext ?? null,
         keybindings,
@@ -4516,6 +4549,9 @@ export default function ChatView(props: ChatViewProps) {
                     }
                   >
                     <ChildThreadApprovals threadRef={activeThreadRef} />
+                    {isServerThread && activeThreadRef ? (
+                      <AwakesPill key={activeThreadKey} threadRef={activeThreadRef} />
+                    ) : null}
                     <div className="relative">
                       <ComposerSurface.Shell contextRow={showComposerContextStrip}>
                         <ComposerSurface.Host
@@ -5005,6 +5041,8 @@ export default function ChatView(props: ChatViewProps) {
           onAddDevice={addDeviceSurfaceStable}
           onAddSubagents={isServerThread ? addSubagentsSurfaceStable : undefined}
           onAddSideChat={sideChatsOffered ? openSideChatStable : undefined}
+          onAddDecisionInbox={decisionInbox.available ? openDecisionInboxStable : undefined}
+          decisionInboxDueCount={decisionInbox.dueCount}
           browserAvailable={canOperatePreview && browserAvailable}
           terminalAvailable={activeProject !== null && canOperateTerminal}
           diffAvailable={diffAvailable}

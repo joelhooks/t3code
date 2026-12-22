@@ -53,6 +53,7 @@ import {
   FileDiff,
   Files,
   Globe2,
+  InboxIcon,
   MessagesSquare,
   Plus,
   TerminalSquare,
@@ -187,6 +188,9 @@ export interface RightPanelTabsProps {
   onAddSubagents?: (() => void) | undefined;
   /** Absent where side chats are not offered. */
   onAddSideChat?: (() => void) | undefined;
+  /** Absent unless this is the Home thread and its environment has a decision inbox. */
+  onAddDecisionInbox?: (() => void) | undefined;
+  decisionInboxDueCount?: number;
   browserAvailable: boolean;
   terminalAvailable: boolean;
   diffAvailable: boolean;
@@ -381,6 +385,7 @@ function RightPanelEmptyState(props: {
   onAddSubagents?: (() => void) | undefined;
   /** Absent where side chats are not offered. */
   onAddSideChat?: (() => void) | undefined;
+  onAddDecisionInbox?: (() => void) | undefined;
   browserAvailable: boolean;
   terminalAvailable: boolean;
   diffAvailable: boolean;
@@ -397,6 +402,19 @@ function RightPanelEmptyState(props: {
   const [highlight, setHighlight] = useState(-1);
 
   const actions = [
+    ...(props.onAddDecisionInbox
+      ? [
+          {
+            label: msg("Inbox"),
+            description: msg("Answer decisions that are waiting on you."),
+            icon: InboxIcon,
+            shortcut: "I",
+            available: true,
+            disabledReason: "",
+            onClick: props.onAddDecisionInbox,
+          },
+        ]
+      : []),
     {
       label: msg("Browser"),
       icon: Globe2,
@@ -662,8 +680,13 @@ function surfaceTitle(
   sessions: Readonly<Record<string, PreviewSessionSnapshot>>,
   terminalLabelsById: ReadonlyMap<string, string>,
   resolve: MessageResolver = mSource,
+  decisionInboxDueCount = 0,
 ): string {
   switch (surface.kind) {
+    case "decision-inbox":
+      return decisionInboxDueCount > 0
+        ? resolve(msg`Inbox (${{ count: decisionInboxDueCount }})`)
+        : resolve(msg("Inbox"));
     case "diff":
       return resolve(msg("Diff"));
     case "files":
@@ -758,6 +781,8 @@ function SurfaceIcon({
   subagentsStatus?: "approval" | "user_input" | "running" | null | undefined;
 }) {
   switch (surface.kind) {
+    case "decision-inbox":
+      return <InboxIcon className="size-3 shrink-0" />;
     case "preview":
       return <PreviewFavicon capturedUrl={previewCapturedUrl} url={previewUrl} />;
     case "diff":
@@ -1371,6 +1396,18 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
   };
 
   const addSurfaceActions = [
+    ...(props.onAddDecisionInbox
+      ? [
+          {
+            label: msg("Inbox"),
+            icon: InboxIcon,
+            shortcut: "I",
+            available: true,
+            disabledReason: "",
+            onClick: props.onAddDecisionInbox,
+          },
+        ]
+      : []),
     {
       label: msg("Browser"),
       icon: Globe2,
@@ -1805,6 +1842,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
                         props.previewSessions,
                         props.terminalLabelsById,
                         messages,
+                        props.decisionInboxDueCount,
                       )}
                       audio={tabAudioState(
                         previewTabId ? (props.desktopByTabId[previewTabId] ?? null) : null,
@@ -2001,6 +2039,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
             onAddDevice={props.onAddDevice}
             onAddSubagents={props.onAddSubagents}
             onAddSideChat={props.onAddSideChat}
+            onAddDecisionInbox={props.onAddDecisionInbox}
             browserAvailable={props.browserAvailable}
             terminalAvailable={props.terminalAvailable}
             diffAvailable={props.diffAvailable}
