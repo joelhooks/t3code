@@ -116,6 +116,7 @@ import {
   pendingTasksAtom,
   selectNewChatProject,
 } from "../../state/newChat.ts";
+import { readNewThreadProject } from "../../state/newThreadProject.ts";
 import {
   showMoreOlderSettled,
   useOlderSettledShelf,
@@ -1014,7 +1015,6 @@ function ChatsContent() {
         settledShelfExpanded,
         settledShelfHeaderIndex: layout.settledShelfHeaderIndex,
         snoozeLabelNow,
-        snoozeEnvironmentIds,
         moveAvailability,
         groupHeadings: layout.groupHeadings,
         resolve: m,
@@ -1026,7 +1026,6 @@ function ChatsContent() {
       snoozedShelfExpanded,
       settledShelfExpanded,
       snoozeLabelNow,
-      snoozeEnvironmentIds,
       moveAvailability,
       m,
     ],
@@ -1286,7 +1285,8 @@ function ChatsContent() {
       return next;
     });
   }, []);
-  const startNewThreadInProject = useCallback((project: HomeProjectScope["representative"]) => {
+  const startNewThreadInProject = useCallback((picked: HomeProjectScope["representative"]) => {
+    const project = readNewThreadProject(picked);
     beginNewChat();
     selectNewChatProject(project.environmentId, project.id);
     openNewChatWithDraft();

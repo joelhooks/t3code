@@ -120,7 +120,9 @@ import {
   clearComposerDraft,
   clearComposerReplyTarget,
   composerDraftContext,
+  flushComposerDrafts,
   freshSessionAtom,
+  keepUnsentMessage,
   queuedEditDraftKey,
   readComposerDraft,
   readComposerReplyTarget,
@@ -530,6 +532,8 @@ function ModelChip(props: { readonly threadRef: ScopedThreadRef; readonly compac
 const draftLoaders = new Map<
   string,
   {
+    /** The draft in the editor: the thread's, or that of a queued message being edited. */
+    readonly draftKey: string;
     readonly replace: (text: string, start?: number, end?: number) => void;
     readonly selection: RefObject<Selection | null>;
     readonly editor: RefObject<ComposerEditorHandle | null>;
@@ -540,6 +544,13 @@ const citationInserters = new Map<string, (citation: AssistantCitation) => void>
 const pendingComposerFocusKeys = new Set<string>();
 
 const draftKeyOf = (ref: ScopedThreadRef) => `${ref.environmentId}:${ref.threadId}`;
+
+/** Puts `text` in the thread's composer if that shows the draft now, else in the saved draft. */
+function writeDraft(composerKey: string, draftKey: string, text: string) {
+  const loader = draftLoaders.get(composerKey);
+  if (loader?.draftKey === draftKey) loader.replace(text);
+  else setComposerDraftText(draftKey, text);
+}
 
 function hasQueuedDictationSend(key: string) {
   return globalVoiceSession.getSnapshot().pendingSend?.ownerKey === key;
@@ -563,9 +574,7 @@ export function queueComposerDraft(
     return;
   }
   if (mode === "replace") globalVoiceSession.cancel(key);
-  const loader = draftLoaders.get(key);
-  if (loader) loader.replace(text);
-  else setComposerDraftText(key, text);
+  writeDraft(key, key, text);
 }
 
 /** Focuses the thread's composer now if its screen is active, else when it regains focus. */
@@ -668,6 +677,14 @@ export const Composer = memo(function Composer(props: {
     queuedEdit === null ? composerKey : queuedEditDraftKey(composerKey, queuedEdit.runId);
   const [draft, setDraft] = useState(() => readComposerDraft(draftKey).text);
   const draftRef = useRef(draft);
+  // Null once this composer unmounts, so a save that finishes later leaves the draft alone.
+  const latestDraftKey = useRef<string | null>(draftKey);
+  useLayoutEffect(() => {
+    latestDraftKey.current = draftKey;
+    return () => {
+      latestDraftKey.current = null;
+    };
+  });
   const selection = useRef<Selection | null>(null);
   // Changes only when the `/`, `$` or `@` word under the caret does, not on every keystroke.
   const [trigger, setTrigger] = useState<ComposerTrigger | null>(null);
@@ -760,17 +777,19 @@ export const Composer = memo(function Composer(props: {
     setTrigger((current) => (sameTrigger(current, next) ? current : next));
   };
 
-  const replaceDraft = (
-    text: string,
-    selectionStart = text.length,
-    selectionEnd = selectionStart,
-  ) => {
+  const showDraft = (text: string, selectionStart = text.length, selectionEnd = selectionStart) => {
     draftRef.current = text;
     track(text, { start: selectionStart, end: selectionEnd });
     setDraft(text);
     setComposerDraftText(draftKey, text);
     if (text === "") setTextSize((size) => ({ ...size, expanded: false }));
     editor.current?.setDocument({ text, selectionStart, selectionEnd }, chipsFor(text));
+  };
+  // A send can end after this composer closed, or while it shows another draft, such as a queued
+  // message being edited. Then the text goes where the draft is now.
+  const replaceDraft: typeof showDraft = (text, ...range) => {
+    if (latestDraftKey.current === draftKey) showDraft(text, ...range);
+    else writeDraft(composerKey, draftKey, text);
   };
   // The text and the mention records it named both leave with a send.
   const clearDraft = () => {
@@ -873,14 +892,6 @@ export const Composer = memo(function Composer(props: {
     serverEnvironment.storePastedSecret.permissionAtom(environmentId),
   );
   const canAddSecret = canOperate && mayStorePastedSecret && supportsPastedSecretFiles;
-  // Null once this composer unmounts, so a save that finishes later leaves the draft alone.
-  const latestDraftKey = useRef<string | null>(draftKey);
-  useLayoutEffect(() => {
-    latestDraftKey.current = draftKey;
-    return () => {
-      latestDraftKey.current = null;
-    };
-  });
   const latestAddSecret = useRef(() => {});
   useLayoutEffect(() => {
     // The sheet is async; the reference goes where the caret was if the draft is unchanged.
@@ -1309,10 +1320,20 @@ export const Composer = memo(function Composer(props: {
     }
     const replyTargetForSend =
       approvals.length === 0 && !sideChat ? readComposerReplyTarget(composerKey) : null;
-    const release = takeDraftAttachments(draftKey, environmentId, sending);
+    const releaseAttachments = takeDraftAttachments(draftKey, environmentId, sending);
+    // Only a message can wait. The outbox keeps a new chat, and a side chat fails at once.
+    let messageSent =
+      props.onSend || sideChat ? () => {} : keepUnsentMessage(draftKey, text, records);
+    const release = () => {
+      messageSent();
+      releaseAttachments();
+    };
     const settle = (failure: string | null, restoreReviewComments?: () => void) => {
       release();
-      if (failure === null) {
+      // A message can wait while its server is removed, which cleared the drafts of its threads.
+      const serverRemoved =
+        appAtomRegistry.get(environmentPresentations.presentationAtom(environmentId)) === null;
+      if (failure === null || serverRemoved) {
         discardAttachmentFiles(sending);
         return;
       }
@@ -1400,18 +1421,23 @@ export const Composer = memo(function Composer(props: {
       records.length,
     );
     const mergedRecords = [...records, ...(reviewComments.context?.records ?? [])];
+    // The comments just left their own file, so the saved message carries them from here.
+    messageSent();
+    messageSent = keepUnsentMessage(draftKey, reviewComments.text, mergedRecords);
+    if (reviewComments.context !== undefined) void flushComposerDrafts();
     if (reviewComments.text.length === 0 && references.length === 0) {
       settle(null);
       return;
     }
     // A redirect belongs to the approval it answers; the armed session waits for the next message.
     const freshContext = freshSession && local.offersFreshSession && approvals.length === 0;
+    const keptFullHistory = compaction.readKeepFullHistory();
     // A fresh session drops what a compaction would summarize; a picked follow-up mode sends as is.
     const compactFirst =
       !freshContext &&
       approvals.length === 0 &&
       followUp === undefined &&
-      compaction.compactsOnSend(reviewComments.text);
+      compaction.compactsOnSend(reviewComments.text, keptFullHistory);
     setSentOverSuggestion(composerKey, props.run?.promptSuggestion?.runId ?? null);
     if (replyTargetForSend !== null) clearComposerReplyTarget(composerKey);
     const result = await sendMessage({
@@ -1425,6 +1451,7 @@ export const Composer = memo(function Composer(props: {
       ...(freshContext ? { freshContext: true } : {}),
       ...(compactFirst ? { compactFirst: true } : {}),
       modelSelection: picks.selection,
+      onSent: messageSent,
     });
     const failure =
       result === null
@@ -1437,7 +1464,8 @@ export const Composer = memo(function Composer(props: {
     } else {
       reviewComments.commit();
       if (freshContext) setFreshSessionPending(composerKey, false);
-      setKeepFullHistory(composerKey, false);
+      // A toggle made while this send was in flight belongs to the next message.
+      if (keptFullHistory) setKeepFullHistory(composerKey, false);
     }
     settle(failure, failure !== null ? reviewComments.restore : undefined);
   };
@@ -1822,7 +1850,8 @@ export const Composer = memo(function Composer(props: {
       ref={(view) => {
         if (view === null) return;
         draftLoaders.set(composerKey, {
-          replace: replaceDraft,
+          draftKey,
+          replace: showDraft,
           selection,
           editor,
           isFocused: () => navigation.isFocused(),
