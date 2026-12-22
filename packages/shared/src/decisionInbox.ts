@@ -27,6 +27,18 @@ export function decisionInboxBucket(
   return item.status === "deferred" ? "later" : null;
 }
 
+function timeOr(iso: string | undefined, fallback: number): number {
+  const time = iso === undefined ? Number.NaN : Date.parse(iso);
+  return Number.isFinite(time) ? time : fallback;
+}
+
+/** Soonest due first, then oldest. */
+export function compareWaitingDecisions(left: DecisionInboxItem, right: DecisionInboxItem): number {
+  const leftDue = timeOr(left.dueBy, Number.MAX_SAFE_INTEGER);
+  const rightDue = timeOr(right.dueBy, Number.MAX_SAFE_INTEGER);
+  return leftDue - rightDue || timeOr(left.createdAt, 0) - timeOr(right.createdAt, 0);
+}
+
 export type DecisionAnswerSelection = Pick<DecisionInboxAnswerRequest, "values" | "rows" | "note">;
 
 export function formatDecisionAnswerText(

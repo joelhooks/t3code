@@ -237,5 +237,10 @@ describe("notificationLinkFromBody", () => {
     expect(
       notificationLinkFromBody('{"deepLink":"/settings","environmentId":"e","threadId":"t"}'),
     ).toEqual({ kind: "thread", environmentId: "e", threadId: "t" });
+    expect(
+      notificationLinkFromBody(
+        '{"deepLink":"/threads/e/home?view=inbox","environmentId":"e","threadId":"decision-inbox"}',
+      ),
+    ).toEqual({ kind: "thread", environmentId: "e", threadId: "home" });
   });
 });

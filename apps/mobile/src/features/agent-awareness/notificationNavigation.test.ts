@@ -58,6 +58,15 @@ describe("extractAgentNotificationDeepLink", () => {
         }),
       ),
     ).toBe("/threads/env/thread");
+    expect(
+      extractAgentNotificationDeepLink(
+        responseWithData({
+          deepLink: "/threads/env/home?view=inbox",
+          environmentId: "env",
+          threadId: "decision-inbox",
+        }),
+      ),
+    ).toBe("/threads/env/home?view=inbox");
   });
 
   it("falls back to the thread route from environment and thread ids", () => {

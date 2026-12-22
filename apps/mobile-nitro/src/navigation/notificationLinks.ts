@@ -1,3 +1,5 @@
+import { DECISION_INBOX_LINK_SEARCH } from "@t3tools/shared/agentAwareness";
+
 import { type AppLink, parseAppLink } from "./appLinks.ts";
 
 /**
@@ -13,7 +15,10 @@ export function notificationLinkFromBody(body: string): AppLink | null {
   }
   if (typeof data !== "object" || data === null) return null;
   const { deepLink, environmentId, threadId } = data as Readonly<Record<string, unknown>>;
-  if (typeof deepLink === "string" && !/[?#]/.test(deepLink)) {
+  if (
+    typeof deepLink === "string" &&
+    !/[?#]/.test(deepLink.replace(DECISION_INBOX_LINK_SEARCH, ""))
+  ) {
     const link = parseAppLink(deepLink);
     if (link?.kind === "thread") return link;
   }

@@ -10,6 +10,7 @@ import {
   RelayAgentAwarenessPreferences as RelayAgentAwarenessPreferencesSchema,
   RelayDeliveryKind as RelayDeliveryKindSchema,
 } from "@t3tools/contracts/relay";
+import { isAttentionPhase } from "@t3tools/shared/agentAwareness";
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -27,7 +28,7 @@ import {
   sanitizeAgentActivityAggregateState,
   sanitizeApnsNotificationPayload,
 } from "./agentActivityPayloads.ts";
-import { makeAggregateState, statusForPhase } from "./agentActivityAggregate.ts";
+import { makeLiveActivityState, statusForState } from "./agentActivityAggregate.ts";
 import * as Apns from "./ApnsClient.ts";
 import {
   ApnsDeliveryJobLiveActivityAggregateMissing,
@@ -48,13 +49,10 @@ import { withSpanAttributes } from "../observability.ts";
 
 import {
   alertForAttentionTransition,
-  alertForNewlyTerminal,
-  alertForTerminalAggregate,
   rowPhasesChanged,
   shouldAlertForActivity,
 } from "./agentActivityAlerts.ts";
 const MIN_LIVE_ACTIVITY_UPDATE_INTERVAL_MS = 15_000;
-const FRESHLY_ARMED_GRACE_MS = 2 * 60 * 1_000;
 const PERMANENT_APNS_TOKEN_REASONS = new Set([
   "BadDeviceToken",
   "DeviceTokenNotForTopic",
@@ -148,9 +146,7 @@ function parsePreferences(value: string): RelayAgentAwarenessPreferences | null 
 }
 
 function aggregateNeedsAttention(aggregate: RelayAgentActivityAggregateState): boolean {
-  return aggregate.activities.some(
-    (row) => row.phase === "waiting_for_approval" || row.phase === "waiting_for_input",
-  );
+  return aggregate.activities.some((row) => isAttentionPhase(row.phase));
 }
 
 function shouldUpdateLiveActivity(input: {
@@ -202,10 +198,9 @@ function notificationForState(input: {
   }
   const preferences = parsePreferences(input.target.preferences_json);
   if (!shouldAlertForActivity({ ...state, preferences, nowMs: input.nowMs })) return null;
-  return notificationForActivity({ ...state, status: statusForPhase(state.phase) });
+  return notificationForActivity({ ...state, status: statusForState(state) });
 }
 
-// Suppressed Live Activity updates must not fall back to alert pushes or unchanged replays would ring.
 function chooseLiveActivityDelivery(input: {
   readonly target: LiveActivities.TargetRow;
   readonly aggregate: RelayAgentActivityAggregateState | null;
@@ -227,16 +222,6 @@ function chooseLiveActivityDelivery(input: {
     return null;
   }
   if (input.aggregate === null) {
-    // Registration replay can precede a new thread's first publish; preserve a freshly armed card until state arrives.
-    const armedAtMs = Option.match(
-      input.target.remote_started_at === null
-        ? Option.none()
-        : DateTime.make(input.target.remote_started_at),
-      { onNone: () => null, onSome: (dt) => dt.epochMilliseconds },
-    );
-    if (armedAtMs !== null && input.nowMs - armedAtMs < FRESHLY_ARMED_GRACE_MS) {
-      return null;
-    }
     return {
       kind: "live_activity_end",
       token: input.target.activity_push_token,
@@ -258,20 +243,18 @@ function chooseLiveActivityDelivery(input: {
         aggregate: nextAggregate,
         alert: input.replay
           ? null
-          : (alertForAttentionTransition({
+          : alertForAttentionTransition({
               previousAggregate,
               nextAggregate,
               preferences,
-            }) ??
-            alertForNewlyTerminal({
-              previousAggregate,
-              nextAggregate,
-              preferences,
-              nowMs: input.nowMs,
-              includeUnobserved: true,
-            })),
+            }),
       }
     : "suppressed";
+}
+
+// The card lists only what waits on the user, so results need their own push.
+function cardShowsState(state: RelayAgentActivityState | null | undefined): boolean {
+  return !state || isAttentionPhase(state.phase);
 }
 
 function chooseDelivery(input: {
@@ -282,10 +265,11 @@ function chooseDelivery(input: {
   readonly replay?: boolean;
 }): ChosenDelivery | null {
   const liveActivityDelivery = chooseLiveActivityDelivery(input);
-  if (liveActivityDelivery === "suppressed") {
+  // An unchanged card already shows this wait, so a push would ring twice for it.
+  if (liveActivityDelivery === "suppressed" && cardShowsState(input.state)) {
     return null;
   }
-  if (liveActivityDelivery) {
+  if (liveActivityDelivery && liveActivityDelivery !== "suppressed") {
     return liveActivityDelivery;
   }
   const notification = input.replay ? null : notificationForState(input);
@@ -519,9 +503,8 @@ const make = Effect.gen(function* () {
     return yield* activityRows.listForUser({ userId }).pipe(
       Effect.map(
         (activeStates) =>
-          makeAggregateState({
+          makeLiveActivityState({
             activeStates,
-            terminalState: null,
             nowMs: now.epochMilliseconds,
           }) !== null,
       ),
@@ -694,18 +677,11 @@ const make = Effect.gen(function* () {
       alert =
         !preferences?.notificationsEnabled || !aggregate
           ? null
-          : (alertForAttentionTransition({
+          : alertForAttentionTransition({
               previousAggregate,
               nextAggregate: aggregate,
               preferences,
-            }) ??
-            alertForNewlyTerminal({
-              previousAggregate,
-              nextAggregate: aggregate,
-              preferences,
-              nowMs: now.epochMilliseconds,
-              includeUnobserved: true,
-            }));
+            });
     }
     if (
       aggregate !== null &&
@@ -1060,17 +1036,6 @@ const make = Effect.gen(function* () {
         return result;
       }
       const notification = input.replay ? null : notificationForState(input);
-      // Use the end alert only when no companion notification will ring, preserving feedback for Live-Activity-only users.
-      const alert = input.replay
-        ? null
-        : delivery.kind === "live_activity_end"
-          ? notification && input.target.push_token
-            ? null
-            : alertForTerminalAggregate({
-                aggregate: delivery.aggregate,
-                preferences: parsePreferences(input.target.preferences_json),
-              })
-          : delivery.alert;
       const result = yield* deliveryQueue.enqueueLiveActivity({
         userId: input.target.user_id,
         deviceId: input.target.device_id,
@@ -1079,9 +1044,13 @@ const make = Effect.gen(function* () {
         bundleId: input.target.bundle_id,
         apsEnvironment: input.target.aps_environment,
         aggregate: delivery.aggregate,
-        alert,
+        alert: delivery.alert,
       });
-      if (delivery.kind === "live_activity_end" && notification && input.target.push_token) {
+      if (
+        (delivery.kind === "live_activity_end" || !cardShowsState(input.state)) &&
+        notification &&
+        input.target.push_token
+      ) {
         yield* deliveryQueue.enqueuePushNotification({
           userId: input.target.user_id,
           deviceId: input.target.device_id,

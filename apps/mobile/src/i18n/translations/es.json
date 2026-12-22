@@ -1085,7 +1085,6 @@
   "e2899c8054fbb173": "No se pudo configurar el acceso del entorno al relay.",
   "c378c8beacc25fb8": ["No se pudo configurar el acceso del entorno al relay: ", ["detail"]],
   "69da2e5010a95425": "Trabajo de agentes en curso",
-  "9d9c18268cdf1faf": "Conectando",
   "ea5758af01cd62b9": "Inicia o vuelve a conectar un entorno antes de añadir un proyecto.",
   "5fc39e81d8249875": "Entornos",
   "feb51d2aa0bc4416": "Nuevo proyecto",

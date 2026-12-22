@@ -124,8 +124,6 @@ describe("Spec: Agent Activity, Mobile Devices, APNs, FCM, and Pruning", () => {
         Story.ok(),
         Story.User.registerDevice(alice, quietPhone),
         Story.ok(),
-        Story.User.registerLiveActivity(alice, prodPhone, "la-prod-token-1"),
-        Story.ok(),
         Story.drainApns(),
         Story.External.clearRecorded("apns"),
 
@@ -148,7 +146,10 @@ describe("Spec: Agent Activity, Mobile Devices, APNs, FCM, and Pruning", () => {
           ),
         ),
 
-        Story.Host.publishActivity(box, "thread-1", { jti: fixedJti }),
+        Story.Host.publishActivity(box, "thread-1", {
+          jti: fixedJti,
+          phase: "waiting_for_approval",
+        }),
         Story.ok(),
         Story.expect("replay rejection leaves queued jobs unchanged", ({ ctx }) => {
           expect(ctx.queues.apnsJobs.length).toBeGreaterThan(0);
@@ -161,6 +162,13 @@ describe("Spec: Agent Activity, Mobile Devices, APNs, FCM, and Pruning", () => {
         Story.expect("replayed publish enqueues nothing extra", (state) => {
           expect(state.ctx.queues.apnsJobs).toHaveLength(state.lastApnsBatch.length);
           expect(state.ctx.queues.fcmJobs).toEqual([]);
+        }),
+
+        // The app starts its card once something waits, and registering it replays that wait.
+        Story.User.registerLiveActivity(alice, prodPhone, "la-prod-token-1"),
+        Story.ok(),
+        Story.do("capture the queued batch with the card update", (state) => {
+          state.lastApnsBatch = [...state.ctx.queues.apnsJobs];
         }),
 
         // Draining delivers production Live Activity update; quiet device gets nothing; redelivery is deduplicated.
@@ -190,6 +198,24 @@ describe("Spec: Agent Activity, Mobile Devices, APNs, FCM, and Pruning", () => {
           }),
         ),
 
+        // The wait ends: working agents end the card, and its token goes with it.
+        Story.External.clearRecorded("apns"),
+        Story.advance("5 seconds"),
+        Story.Host.publishActivity(box, "thread-1", { phase: "running" }),
+        Story.ok(),
+        Story.drainApns(),
+        Story.expect("a card with nothing waiting is ended", ({ ctx }) => {
+          const card = ctx.http.apnsRequests.filter((req) => req.url.includes("la-prod-token-1"));
+          expect(card.map((req) => decodeJson(req.bodyText).aps)).toMatchObject([{ event: "end" }]);
+        }),
+
+        // Another agent's result still alerts while a card is up, though the card never lists it.
+        Story.Host.publishActivity(box, "thread-2", { phase: "waiting_for_approval" }),
+        Story.ok(),
+        Story.User.registerLiveActivity(alice, prodPhone, "la-prod-token-1"),
+        Story.ok(),
+        Story.drainApns(),
+
         // Completion sends sandbox alert push to push-only iPad and still skips quiet device.
         Story.External.clearRecorded("apns"),
         Story.advance("5 seconds"),
@@ -202,6 +228,11 @@ describe("Spec: Agent Activity, Mobile Devices, APNs, FCM, and Pruning", () => {
           );
           expect(alert?.headers["apns-push-type"]).toBe("alert");
           expect(
+            ctx.http.apnsRequests
+              .filter((req) => req.url.includes("push-prod-1") || req.url.includes("la-prod-token"))
+              .map((req) => req.headers["apns-push-type"]),
+          ).toEqual(["alert"]);
+          expect(
             ctx.http.apnsRequests.filter((req) => req.url.includes("push-quiet-1")),
           ).toHaveLength(0);
         }),
@@ -213,7 +244,7 @@ describe("Spec: Agent Activity, Mobile Devices, APNs, FCM, and Pruning", () => {
             : new Response("{}", { status: 200, headers: { "apns-id": "ok-id" } }),
         ),
         Story.advance("5 seconds"),
-        Story.Host.publishActivity(box, "thread-2", {
+        Story.Host.publishActivity(box, "thread-3", {
           phase: "waiting_for_approval",
           headline: "Need approval",
         }),

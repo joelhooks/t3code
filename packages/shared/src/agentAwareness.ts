@@ -1,11 +1,13 @@
 import {
   isListedThreadLineage,
+  type DecisionInboxItem,
   type EnvironmentId,
   isProviderNativeSubagentThread,
   type OrchestrationV2ThreadShell,
   type Project,
-  type ThreadId,
+  ThreadId,
 } from "@t3tools/contracts";
+import type { RelayAgentActivityAggregateState } from "@t3tools/contracts/relay";
 import * as DateTime from "effect/DateTime";
 
 import {
@@ -13,6 +15,8 @@ import {
   backgroundWorkNeedsUserAction,
   monitorHoldsWakeCompletion,
 } from "./orchestrationV2PendingBackgroundWork.ts";
+import { compareWaitingDecisions, decisionInboxBucket } from "./decisionInbox.ts";
+import { truncate } from "./String.ts";
 
 export type AgentAwarenessPhase =
   | "starting"
@@ -22,6 +26,44 @@ export type AgentAwarenessPhase =
   | "completed"
   | "failed"
   | "stale";
+
+/** The activity row that stands for urgent decisions. No real thread has this id. */
+export const DECISION_INBOX_ACTIVITY_THREAD_ID = ThreadId.make("decision-inbox");
+
+/** On a thread link, asks the client to open that thread's decision inbox. */
+export const DECISION_INBOX_LINK_SEARCH = "?view=inbox";
+
+const DECISION_TITLE_MAX_LENGTH = 60;
+
+export function isAttentionPhase(phase: AgentAwarenessPhase): boolean {
+  return phase === "waiting_for_approval" || phase === "waiting_for_input";
+}
+
+/**
+ * What the iOS Live Activity shows: only what waits on the user, urgent decisions first. Null
+ * means there must be no card. Android, home-screen widgets and in-app status keep every row.
+ */
+export function attentionOnlyActivity(
+  aggregate: RelayAgentActivityAggregateState | null,
+): RelayAgentActivityAggregateState | null {
+  const waiting = aggregate?.activities.filter((row) => isAttentionPhase(row.phase)) ?? [];
+  const activities = [
+    ...waiting.filter((row) => row.threadId === DECISION_INBOX_ACTIVITY_THREAD_ID),
+    ...waiting.filter((row) => row.threadId !== DECISION_INBOX_ACTIVITY_THREAD_ID),
+  ];
+  const top = activities[0];
+  if (!aggregate || !top) return null;
+  return {
+    title: aggregate.title,
+    subtitle: `${top.status} · ${top.threadTitle}`,
+    activeCount: activities.length,
+    updatedAt: activities.reduce(
+      (latest, row) => (row.updatedAt > latest ? row.updatedAt : latest),
+      top.updatedAt,
+    ),
+    activities,
+  };
+}
 
 export interface SubagentRequestAwareness {
   /** Stable for one wait, so each wait alerts once. */
@@ -105,6 +147,34 @@ function buildAgentAwarenessDeepLink(input: {
   readonly threadId: ThreadId;
 }): string {
   return `/threads/${encodeURIComponent(input.environmentId)}/${encodeURIComponent(input.threadId)}`;
+}
+
+/** Urgent decisions as one row that opens the Home thread's inbox. Null when none are waiting. */
+export function projectDecisionInboxAwareness(input: {
+  readonly environmentId: EnvironmentId;
+  readonly homeThreadId: ThreadId;
+  readonly items: ReadonlyArray<DecisionInboxItem>;
+  readonly updatedAt: string;
+}): AgentAwarenessState | null {
+  const urgent = input.items
+    .filter((item) => decisionInboxBucket(item) === "now")
+    .sort(compareWaitingDecisions);
+  const top = urgent[0];
+  if (top === undefined) return null;
+  return {
+    environmentId: input.environmentId,
+    threadId: DECISION_INBOX_ACTIVITY_THREAD_ID,
+    projectTitle: top.project,
+    threadTitle: truncate(top.title.replace(/\s+/gu, " "), DECISION_TITLE_MAX_LENGTH),
+    phase: "waiting_for_input",
+    headline: `${urgent.length} urgent`,
+    modelTitle: "Decision inbox",
+    updatedAt: input.updatedAt,
+    deepLink: `${buildAgentAwarenessDeepLink({
+      environmentId: input.environmentId,
+      threadId: input.homeThreadId,
+    })}${DECISION_INBOX_LINK_SEARCH}`,
+  };
 }
 
 export interface ProjectThreadAwarenessV2Input {

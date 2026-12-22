@@ -1,7 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import type { RelayAgentActivityState } from "@t3tools/contracts/relay";
-import { makeAggregateState } from "./agentActivityAggregate.ts";
+import { makeAggregateState, makeLiveActivityState } from "./agentActivityAggregate.ts";
 import * as AgentActivityAlerts from "./agentActivityAlerts.ts";
 import {
   attentionTransitionRows,
@@ -73,6 +73,34 @@ describe("shared agent activity policy", () => {
     expect(terminalTransitionRows({ ...input, includeUnobserved: true, nowMs: 180_000 })).toEqual(
       [],
     );
+  });
+
+  it("shows only waits on the iOS card, urgent decisions first, and no card for working agents", () => {
+    const row = (threadId: string, overrides: Partial<RelayAgentActivityState> = {}) => ({
+      ...state,
+      threadId: ThreadId.make(threadId),
+      ...overrides,
+    });
+    const quiet = [row("a"), row("b", { phase: "starting" }), row("c", { phase: "completed" })];
+    expect(makeLiveActivityState({ activeStates: quiet, nowMs: 0 })).toBeNull();
+
+    const approval = row("approval", { phase: "waiting_for_approval", threadTitle: "Deploy" });
+    const inbox = row("decision-inbox", {
+      phase: "waiting_for_input",
+      headline: "2 urgent",
+      threadTitle: "Approve the quote",
+      deepLink: "/threads/env/home?view=inbox",
+    });
+    expect(
+      makeLiveActivityState({ activeStates: [...quiet, approval, inbox], nowMs: 0 }),
+    ).toMatchObject({
+      activeCount: 2,
+      subtitle: "2 urgent · Approve the quote",
+      activities: [
+        { status: "2 urgent", deepLink: "/threads/env/home?view=inbox" },
+        { status: "Approval", threadTitle: "Deploy", deepLink: "/threads/env/thread" },
+      ],
+    });
   });
 
   it("checks current permission, event preferences, and freshness together", () => {
@@ -176,7 +204,7 @@ describe("shared agent activity policy", () => {
     ).toBeNull();
   });
 
-  it("alerts on attention transitions and terminal transitions, staying silent without a baseline", () => {
+  it("alerts on attention transitions, staying silent without a baseline", () => {
     const base = aggregate([state]);
     const attentionRow = {
       ...base.activities[0]!,
@@ -197,25 +225,6 @@ describe("shared agent activity policy", () => {
         previousAggregate: null,
         nextAggregate: { ...base, activities: [attentionRow] },
         preferences,
-      }),
-    ).toBeNull();
-
-    const doneRow = { ...base.activities[0]!, phase: "completed" as const, status: "Done" };
-    const next = { ...base, activeCount: 0, activities: [attentionRow, doneRow] };
-    expect(
-      AgentActivityAlerts.alertForNewlyTerminal({
-        previousAggregate: base,
-        nextAggregate: next,
-        preferences,
-        nowMs: 0,
-      }),
-    ).toEqual({ title: "Thread", body: "Done: Project" });
-    expect(
-      AgentActivityAlerts.alertForNewlyTerminal({
-        previousAggregate: base,
-        nextAggregate: next,
-        preferences: { ...preferences, notifyOnCompletion: false },
-        nowMs: 0,
       }),
     ).toBeNull();
   });

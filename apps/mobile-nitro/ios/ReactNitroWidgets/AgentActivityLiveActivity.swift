@@ -12,7 +12,7 @@ struct AgentActivityLiveActivity: Widget {
         DynamicIslandExpandedRegion(.leading) {
           HStack(spacing: 5) {
             T3MarkLogo(height: 15, color: model.tint(for: .dark, monochrome: false))
-            Text(model.allDone || context.isStale ? model.activeLabel : "\(model.activeCount)")
+            Text(model.attentionRow == nil ? model.activeLabel : "\(model.attentionRows.count)")
               .font(.system(size: 13, weight: .bold))
               .foregroundStyle(model.tint(for: .dark, monochrome: false))
           }
@@ -21,14 +21,12 @@ struct AgentActivityLiveActivity: Widget {
         }
         DynamicIslandExpandedRegion(.bottom) {
           VStack(alignment: .leading, spacing: 5) {
-            ForEach(Array(model.ordered.prefix(3).enumerated()), id: \.offset) { _, row in
-              AgentActivityCompactRow(
-                row: row,
-                colorScheme: .dark,
-                monochrome: false,
-                isLuminanceReduced: false
-              )
-            }
+            AgentActivityRows(
+              model: model,
+              colorScheme: .dark,
+              monochrome: false,
+              isLuminanceReduced: false
+            )
           }
           .padding(.vertical, 2)
           .padding(.horizontal, 8)
@@ -87,7 +85,9 @@ private extension WidgetConfiguration {
 
 private struct AgentActivityLiveModel {
   let payload: AgentActivityPayload
-  let ordered: [AgentActivityRow]
+  /// Only waits get a line. A relay that still sends working agents gets a bare count.
+  let shownRows: [AgentActivityRow]
+  let hiddenCount: Int
   let attentionRows: [AgentActivityRow]
   let attentionRow: AgentActivityRow?
   let failedRow: AgentActivityRow?
@@ -107,20 +107,20 @@ private struct AgentActivityLiveModel {
     let activities = context.isStale
       ? AgentPhaseStyle.staleRows(rawActivities, outOfDateLabel: decoded.text?.outOfDate ?? "Out of date")
       : rawActivities
-    self.ordered = activities.sorted {
-      AgentPhaseStyle.priority($0.phase) < AgentPhaseStyle.priority($1.phase)
-    }
     self.attentionRows = activities.filter {
       $0.phase == "waiting_for_approval" || $0.phase == "waiting_for_input"
     }
     self.attentionRow = attentionRows.first
     self.failedRow = activities.first { $0.phase == "failed" }
-    self.heroRow = attentionRow ?? failedRow ?? ordered.first
+    self.heroRow = attentionRow ?? failedRow ?? activities.first
+    self.shownRows = context.isStale
+      ? (heroRow.map { [$0] } ?? [])
+      : Array(attentionRows.prefix(2))
+    self.hiddenCount = max(0, attentionRows.count - 2)
     self.activeCount = decoded.activeCount ?? 0
     self.allDone = activeCount == 0
 
-    let linkRow = attentionRow ?? ordered.first
-    self.deepLinkURL = WidgetAppGroup.deepLinkURL(from: linkRow?.deepLink)
+    self.deepLinkURL = WidgetAppGroup.deepLinkURL(from: heroRow?.deepLink)
       ?? context.attributes.url.flatMap(URL.init(string:))
   }
 
@@ -143,10 +143,14 @@ private struct AgentActivityLiveModel {
       ?? "\(activeCount) active \(activeCount == 1 ? "agent" : "agents")"
   }
 
-  var attentionSuffix: String {
-    guard !attentionRows.isEmpty else { return "" }
-    return text?.needAttention?[String(attentionRows.count)]
-      ?? "\(attentionRows.count) need\(attentionRows.count == 1 ? "s" : "") attention"
+  func label(for row: AgentActivityRow) -> String {
+    // The decision inbox row's status is its urgent count.
+    if row.threadId == "decision-inbox" { return row.status }
+    switch row.phase {
+    case "waiting_for_approval": return text?.approval ?? "Approval"
+    case "waiting_for_input": return text?.input ?? "Input"
+    default: return row.status
+    }
   }
 
   var activeLabel: String {
@@ -159,15 +163,9 @@ private struct AgentActivityLiveModel {
     attentionRow == nil && failedRow == nil && !allDone && !isStale
   }
 
-  var summary: String {
-    attentionSuffix.isEmpty ? activeLabel : attentionSuffix
-  }
-
   var compactTrailingLabel: String {
     if let attentionRow {
-      return attentionRow.phase == "waiting_for_approval"
-        ? (text?.approval ?? "Approval")
-        : (text?.input ?? "Input")
+      return label(for: attentionRow)
     }
     if failedRow != nil {
       return text?.failed ?? "Failed"
@@ -178,16 +176,6 @@ private struct AgentActivityLiveModel {
   func tint(for colorScheme: ColorScheme, monochrome: Bool, isLuminanceReduced: Bool = false) -> Color {
     AgentPhaseStyle.color(
       heroRow?.phase,
-      colorScheme: colorScheme,
-      monochrome: monochrome,
-      isLuminanceReduced: isLuminanceReduced
-    )
-  }
-
-  func headerTint(for colorScheme: ColorScheme, monochrome: Bool, isLuminanceReduced: Bool = false) -> Color {
-    let phase = attentionRow?.phase ?? failedRow?.phase ?? heroRow?.phase
-    return AgentPhaseStyle.color(
-      phase,
       colorScheme: colorScheme,
       monochrome: monochrome,
       isLuminanceReduced: isLuminanceReduced
@@ -263,43 +251,29 @@ private struct AgentActivityMediumBanner: View {
   }
 
   var body: some View {
-    let headerColor = model.headerTint(
+    let headerColor = model.tint(
       for: colorScheme,
       monochrome: monochrome,
       isLuminanceReduced: isLuminanceReduced
     )
-    VStack(alignment: .leading, spacing: 6) {
-      ZStack {
-        HStack(spacing: 0) {
-          T3MarkLogo(height: 13, color: .primary)
-          Spacer(minLength: 0)
-        }
-        HStack(spacing: 6) {
-          Spacer(minLength: 0)
+    HStack(spacing: 10) {
+      T3MarkLogo(height: 13, color: .primary)
+      VStack(alignment: .leading, spacing: 6) {
+        if model.shownRows.isEmpty {
           Text(model.agentsLabel)
             .font(.system(size: 13, weight: .semibold))
             .foregroundStyle(model.allDone ? headerColor : .primary)
             .lineLimit(1)
-          if !model.attentionSuffix.isEmpty {
-            Text("·")
-              .font(.system(size: 13))
-              .foregroundStyle(.secondary)
-            Text(model.attentionSuffix)
-              .font(.system(size: 13, weight: .semibold))
-              .foregroundStyle(headerColor)
-              .lineLimit(1)
-          }
-          Spacer(minLength: 0)
+        } else {
+          AgentActivityRows(
+            model: model,
+            colorScheme: colorScheme,
+            monochrome: monochrome,
+            isLuminanceReduced: isLuminanceReduced
+          )
         }
       }
-      ForEach(Array(model.ordered.prefix(5).enumerated()), id: \.offset) { _, row in
-        AgentActivityCompactRow(
-          row: row,
-          colorScheme: colorScheme,
-          monochrome: monochrome,
-          isLuminanceReduced: isLuminanceReduced
-        )
-      }
+      Spacer(minLength: 0)
     }
     .padding(14)
     .activityBackgroundTint(backgroundTint)
@@ -314,7 +288,7 @@ private struct AgentActivitySmallBanner: View {
   let isLuminanceReduced: Bool
 
   var body: some View {
-    let headerColor = model.headerTint(
+    let headerColor = model.tint(
       for: colorScheme,
       monochrome: monochrome,
       isLuminanceReduced: isLuminanceReduced
@@ -322,31 +296,17 @@ private struct AgentActivitySmallBanner: View {
     VStack(alignment: .leading, spacing: 5) {
       HStack(spacing: 7) {
         T3MarkLogo(height: 14, color: .primary)
-        Text(model.attentionRows.isEmpty ? model.activeLabel : model.summary)
+        Text(model.shownRows.first.map(model.label(for:)) ?? model.activeLabel)
           .font(.system(size: 13, weight: .bold))
           .foregroundStyle(headerColor)
           .lineLimit(1)
         Spacer(minLength: 6)
       }
-      if let row = model.ordered.first {
-        HStack(spacing: 7) {
-          Text(row.threadTitle)
-            .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(.primary)
-            .lineLimit(1)
-          Spacer(minLength: 6)
-          Text(row.status)
-            .font(.system(size: 11))
-            .foregroundStyle(
-              AgentPhaseStyle.color(
-                row.phase,
-                colorScheme: colorScheme,
-                monochrome: monochrome,
-                isLuminanceReduced: isLuminanceReduced
-              )
-            )
-            .lineLimit(1)
-        }
+      if let row = model.shownRows.first {
+        Text(row.threadTitle)
+          .font(.system(size: 12, weight: .semibold))
+          .foregroundStyle(.primary)
+          .lineLimit(1)
       }
     }
     .padding(10)
@@ -354,34 +314,50 @@ private struct AgentActivitySmallBanner: View {
   }
 }
 
-private struct AgentActivityCompactRow: View {
-  let row: AgentActivityRow
+private struct AgentActivityRows: View {
+  let model: AgentActivityLiveModel
   let colorScheme: ColorScheme
   let monochrome: Bool
   let isLuminanceReduced: Bool
 
   var body: some View {
-    HStack(spacing: 7) {
+    ForEach(Array(model.shownRows.enumerated()), id: \.offset) { index, row in
+      if let url = WidgetAppGroup.deepLinkURL(from: row.deepLink) {
+        Link(destination: url) { content(row, hidden: index == 1 ? model.hiddenCount : 0) }
+      } else {
+        content(row, hidden: index == 1 ? model.hiddenCount : 0)
+      }
+    }
+  }
+
+  private func content(_ row: AgentActivityRow, hidden: Int) -> some View {
+    let tint = AgentPhaseStyle.color(
+      row.phase,
+      colorScheme: colorScheme,
+      monochrome: monochrome,
+      isLuminanceReduced: isLuminanceReduced
+    )
+    // Color.primary, not .primary: a Link makes the hierarchical style resolve to its accent color.
+    return HStack(spacing: 5) {
+      Text(model.label(for: row))
+        .font(.system(size: 13, weight: .semibold))
+        .foregroundStyle(tint)
+        .lineLimit(1)
+        .layoutPriority(1)
+      Text(verbatim: "·")
+        .font(.system(size: 13))
+        .foregroundStyle(tint)
       Text(row.threadTitle)
         .font(.system(size: 13, weight: .semibold))
-        .foregroundStyle(.primary)
+        .foregroundStyle(Color.primary)
         .lineLimit(1)
-      Text(row.projectTitle)
-        .font(.system(size: 11))
-        .foregroundStyle(.secondary)
-        .lineLimit(1)
-      Spacer(minLength: 8)
-      Text(row.status)
-        .font(.system(size: 11, weight: .semibold))
-        .foregroundStyle(
-          AgentPhaseStyle.color(
-            row.phase,
-            colorScheme: colorScheme,
-            monochrome: monochrome,
-            isLuminanceReduced: isLuminanceReduced
-          )
-        )
-        .layoutPriority(1)
+      Spacer(minLength: 0)
+      if hidden > 0 {
+        Text(verbatim: "+\(hidden)")
+          .font(.system(size: 11, weight: .semibold))
+          .foregroundStyle(Color.primary)
+          .layoutPriority(1)
+      }
     }
   }
 }

@@ -1,4 +1,4 @@
-import { HStack, Image, Spacer, Text, VStack, ZStack } from "@expo/ui/swift-ui";
+import { HStack, Image, Link, Spacer, Text, VStack } from "@expo/ui/swift-ui";
 import type { ComponentProps } from "react";
 import {
   accessibilityElement,
@@ -114,12 +114,6 @@ function AgentActivity(
     }
   };
 
-  const phasePriority = (phase: AgentActivityPhase): number => {
-    if (phase === "waiting_for_approval" || phase === "waiting_for_input") return 0;
-    if (phase === "failed") return 1;
-    if (phase === "running" || phase === "starting") return 2;
-    return 3;
-  };
   // Mark in-flight rows stale after expiry so they cannot claim agents still work.
   const activities: ReadonlyArray<AgentActivityRowProps> = environment.isStale
     ? props.activities.map((row) =>
@@ -128,25 +122,17 @@ function AgentActivity(
           : { ...row, phase: "stale", status: text?.outOfDate ?? "Out of date" },
       )
     : props.activities;
-  const ordered = [...activities].sort((a, b) => phasePriority(a.phase) - phasePriority(b.phase));
-  const row0 = ordered[0];
-  const row1 = ordered[1];
-  const row2 = ordered[2];
-  const row3 = ordered[3];
-  const row4 = ordered[4];
-
   const attentionRows = activities.filter(
     (row) => row.phase === "waiting_for_approval" || row.phase === "waiting_for_input",
   );
   const attentionRow = attentionRows[0];
   const failedRow = activities.find((row) => row.phase === "failed");
-  const heroRow = attentionRow ?? failedRow ?? row0;
+  const heroRow = attentionRow ?? failedRow ?? activities[0];
   const tint = phaseTint(heroRow?.phase);
-  const headerTint = attentionRow
-    ? phaseTint(attentionRow.phase)
-    : failedRow
-      ? phaseTint(failedRow.phase)
-      : tint;
+  // Only waits get a line. A relay that still sends working agents gets a bare count.
+  const row0 = attentionRow ?? (environment.isStale ? heroRow : undefined);
+  const row1 = attentionRows[1];
+  const hiddenCount = attentionRows.length - 2;
 
   const allDone = props.activeCount === 0;
   const doneLabel = failedRow ? (text?.failed ?? "Failed") : (text?.done ?? "Done");
@@ -161,25 +147,32 @@ function AgentActivity(
       ? (text?.statusOutOfDate ?? "Agent status out of date")
       : (text?.activeAgents[String(props.activeCount)] ??
         `${props.activeCount} active ${agentWord}`);
-  const attentionSuffix =
-    attentionRows.length > 0
-      ? (text?.needAttention[String(attentionRows.length)] ??
-        `${attentionRows.length} need${attentionRows.length === 1 ? "s" : ""} attention`)
-      : "";
   const activeLabel = allDone
     ? doneLabel
     : environment.isStale
       ? (text?.outOfDate ?? "Out of date")
       : (text?.active[String(props.activeCount)] ?? `${props.activeCount} active`);
   const showCompactGlyph = !attentionRow && !failedRow && !allDone && !environment.isStale;
-  const summary = attentionSuffix || activeLabel;
 
-  const appLinkPrefix = "t3code://";
-  const deepLinkRow = attentionRow ?? row0;
-  const deepLink =
-    deepLinkRow && deepLinkRow.deepLink.startsWith("/") && !deepLinkRow.deepLink.startsWith("//")
-      ? `${appLinkPrefix}${deepLinkRow.deepLink.slice(1)}`
+  const rowLabel = (row: AgentActivityRowProps): string => {
+    // The decision inbox row's status is its urgent count.
+    if (row.threadId === "decision-inbox") return row.status;
+    if (row.phase === "waiting_for_approval") {
+      // oxlint-disable-next-line t3code/no-untranslated-copy -- fallback for a Live Activity without translated text
+      return text?.approval ?? "Approval";
+    }
+    if (row.phase === "waiting_for_input") {
+      // oxlint-disable-next-line t3code/no-untranslated-copy -- fallback for a Live Activity without translated text
+      return text?.input ?? "Input";
+    }
+    return row.status;
+  };
+
+  const rowURL = (row: AgentActivityRowProps | undefined): string | null =>
+    row && row.deepLink.startsWith("/") && !row.deepLink.startsWith("//")
+      ? `t3code://${row.deepLink.slice(1)}`
       : null;
+  const deepLink = rowURL(heroRow);
   const linkModifiers = deepLink ? [widgetURL(deepLink)] : [];
 
   type SFName = NonNullable<ComponentProps<typeof Image>["systemName"]>;
@@ -219,33 +212,50 @@ function AgentActivity(
     </HStack>
   );
 
-  const renderCompactRow = (row: AgentActivityRowProps) => (
-    <HStack spacing={7} alignment="center">
-      <Text
-        modifiers={[
-          font({ weight: "semibold", size: 13 }),
-          foregroundStyle(primaryForeground),
-          lineLimit(1),
-        ]}
-      >
-        {row.threadTitle}
-      </Text>
-      {/* Bare texts share shrinkage proportionally; project frames or layoutPriority would prevent balanced truncation. */}
-      <Text modifiers={[font({ size: 11 }), foregroundStyle(secondaryForeground), lineLimit(1)]}>
-        {row.projectTitle}
-      </Text>
-      <Spacer minLength={8} />
-      <Text
-        modifiers={[
-          font({ weight: "semibold", size: 11 }),
-          foregroundStyle(phaseTint(row.phase)),
-          layoutPriority(1),
-        ]}
-      >
-        {row.status}
-      </Text>
-    </HStack>
-  );
+  // A Link replaces the inherited foreground with the accent color, so the title sets its own.
+  const titleForeground: Foreground = monochrome
+    ? primaryForeground
+    : isLightScheme
+      ? "#000000"
+      : "#ffffff";
+  const renderRow = (row: AgentActivityRowProps, hidden = 0) => {
+    const content = (
+      <HStack spacing={5} alignment="center">
+        <Text
+          modifiers={[
+            font({ weight: "semibold", size: 13 }),
+            foregroundStyle(phaseTint(row.phase)),
+            lineLimit(1),
+            layoutPriority(1),
+          ]}
+        >
+          {rowLabel(row)}
+        </Text>
+        <Text modifiers={[font({ size: 13 }), foregroundStyle(phaseTint(row.phase))]}>·</Text>
+        <Text
+          modifiers={[
+            font({ weight: "semibold", size: 13 }),
+            foregroundStyle(titleForeground),
+            lineLimit(1),
+          ]}
+        >
+          {row.threadTitle}
+        </Text>
+        <Spacer minLength={0} />
+        {hidden > 0 ? (
+          <Text
+            modifiers={[
+              font({ weight: "semibold", size: 11 }),
+              foregroundStyle(titleForeground),
+              layoutPriority(1),
+            ]}
+          >{`+${hidden}`}</Text>
+        ) : null}
+      </HStack>
+    );
+    const url = rowURL(row);
+    return url ? <Link destination={url}>{content}</Link> : content;
+  };
 
   // Image views only honor `resizable` directly (frame/foregroundStyle are
   // dropped), so we size it via a container frame the resizable image fills and
@@ -261,87 +271,57 @@ function AgentActivity(
 
   return {
     banner: (
-      <VStack
-        alignment="leading"
-        spacing={6}
+      <HStack
+        alignment="center"
+        spacing={10}
         modifiers={[
           padding({ all: 14 }),
           // A clear tint reveals iOS 26's glass material; older hosts keep the standard surface.
           activityBackgroundTint(environment.isLiquidGlassAvailable ? "clear" : null),
-          ...(deepLink ? [widgetURL(deepLink)] : []),
+          ...linkModifiers,
         ]}
       >
-        <ZStack>
-          <HStack spacing={0} alignment="center">
-            {renderLogo(13, primaryForeground)}
-            <Spacer minLength={0} />
-          </HStack>
-          <HStack spacing={6} alignment="center">
-            <Spacer minLength={0} />
+        {renderLogo(13, primaryForeground)}
+        <VStack alignment="leading" spacing={6}>
+          {row0 ? (
+            renderRow(row0)
+          ) : (
             <Text
               modifiers={[
                 font({ weight: "semibold", size: 13 }),
-                foregroundStyle(allDone ? headerTint : primaryForeground),
+                foregroundStyle(allDone ? tint : primaryForeground),
                 lineLimit(1),
               ]}
             >
               {agentsLabel}
             </Text>
-            {attentionSuffix ? (
-              <Text modifiers={[font({ size: 13 }), foregroundStyle(secondaryForeground)]}>·</Text>
-            ) : null}
-            {attentionSuffix ? (
-              <Text
-                modifiers={[
-                  font({ weight: "semibold", size: 13 }),
-                  foregroundStyle(headerTint),
-                  lineLimit(1),
-                ]}
-              >
-                {attentionSuffix}
-              </Text>
-            ) : null}
-            <Spacer minLength={0} />
-          </HStack>
-        </ZStack>
-        {row0 ? renderCompactRow(row0) : null}
-        {row1 ? renderCompactRow(row1) : null}
-        {row2 ? renderCompactRow(row2) : null}
-        {row3 ? renderCompactRow(row3) : null}
-        {row4 ? renderCompactRow(row4) : null}
-      </VStack>
+          )}
+          {row1 ? renderRow(row1, hiddenCount) : null}
+        </VStack>
+        <Spacer minLength={0} />
+      </HStack>
     ),
     bannerSmall: (
-      <VStack alignment="leading" spacing={5} modifiers={[padding({ all: 10 })]}>
+      <VStack alignment="leading" spacing={5} modifiers={[padding({ all: 10 }), ...linkModifiers]}>
         <HStack spacing={7} alignment="center">
           {renderLogo(14, primaryForeground)}
           <Text
-            modifiers={[
-              font({ weight: "bold", size: 13 }),
-              foregroundStyle(headerTint),
-              lineLimit(1),
-            ]}
+            modifiers={[font({ weight: "bold", size: 13 }), foregroundStyle(tint), lineLimit(1)]}
           >
-            {attentionRows.length > 0 ? summary : activeLabel}
+            {row0 ? rowLabel(row0) : activeLabel}
           </Text>
           <Spacer minLength={6} />
         </HStack>
         {row0 ? (
-          <HStack spacing={7} alignment="center">
-            <Text
-              modifiers={[
-                font({ weight: "semibold", size: 12 }),
-                foregroundStyle(primaryForeground),
-                lineLimit(1),
-              ]}
-            >
-              {row0.threadTitle}
-            </Text>
-            <Spacer minLength={6} />
-            <Text modifiers={[font({ size: 11 }), foregroundStyle(phaseTint(row0.phase))]}>
-              {row0.status}
-            </Text>
-          </HStack>
+          <Text
+            modifiers={[
+              font({ weight: "semibold", size: 12 }),
+              foregroundStyle(primaryForeground),
+              lineLimit(1),
+            ]}
+          >
+            {row0.threadTitle}
+          </Text>
         ) : null}
       </VStack>
     ),
@@ -370,11 +350,7 @@ function AgentActivity(
         ]}
       >
         {attentionRow
-          ? attentionRow.phase === "waiting_for_approval"
-            ? // oxlint-disable-next-line t3code/no-untranslated-copy -- fallback for a Live Activity without translated text
-              (text?.approval ?? "Approval")
-            : // oxlint-disable-next-line t3code/no-untranslated-copy -- fallback for a Live Activity without translated text
-              (text?.input ?? "Input")
+          ? rowLabel(attentionRow)
           : failedRow
             ? // oxlint-disable-next-line t3code/no-untranslated-copy -- fallback for a Live Activity without translated text
               (text?.failed ?? "Failed")
@@ -388,7 +364,7 @@ function AgentActivity(
       <HStack spacing={5} alignment="center" modifiers={[padding({ leading: 4, vertical: 4 })]}>
         {renderLogo(15, tint)}
         <Text modifiers={[font({ weight: "bold", size: 13 }), foregroundStyle(tint)]}>
-          {allDone || environment.isStale ? activeLabel : `${props.activeCount}`}
+          {attentionRow ? `${attentionRows.length}` : activeLabel}
         </Text>
       </HStack>
     ),
@@ -404,9 +380,8 @@ function AgentActivity(
             : [padding({ vertical: 2, horizontal: 8 })]
         }
       >
-        {row0 ? renderCompactRow(row0) : null}
-        {row1 ? renderCompactRow(row1) : null}
-        {row2 ? renderCompactRow(row2) : null}
+        {row0 ? renderRow(row0) : null}
+        {row1 ? renderRow(row1, hiddenCount) : null}
       </VStack>
     ),
   };
