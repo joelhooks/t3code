@@ -1,5 +1,10 @@
-import { recordThreadOpen } from "@t3tools/client-runtime/cartridges";
+import { formatAskHomeDecisionPrompt, recordThreadOpen } from "@t3tools/client-runtime/cartridges";
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
+import { AwakesPill } from "../awakes/AwakesPill";
+import { DecisionInboxView } from "../decision-inbox/DecisionInboxView";
+import { FeedBelowTabs } from "../decision-inbox/FeedBelowTabs";
+import { HomeThreadTabs } from "../decision-inbox/HomeThreadTabs";
+import { useHomeInbox } from "../decision-inbox/useHomeInbox";
 import { useFormattingLocale } from "../../i18n/formattingLocale";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { FORK_UNAVAILABLE } from "@t3tools/client-runtime/state/composer-dispatch";
@@ -60,6 +65,7 @@ import {
   type NativeLayoutMetrics,
 } from "../../lib/reserved-regions";
 import type {
+  DecisionInboxItem,
   EnvironmentId,
   MessageId,
   RuntimeRequestId,
@@ -298,6 +304,7 @@ export interface ThreadDetailScreenProps {
   readonly onCloseSideChats?: (() => void) | undefined;
   readonly onCloseBackground?: (() => void) | undefined;
   readonly onOpenAgentsInspector?: () => void;
+  readonly onOpenAwakes?: () => void;
   readonly contentPresentation: ThreadContentPresentation;
   /** The thread's cached messages are checking in; see `ThreadFeedProps.syncing`. */
   readonly syncing?: boolean;
@@ -435,6 +442,8 @@ function ColumnWidth(props: { readonly width: number | null; readonly children: 
     </WorkspaceSettledContentWidthContext>
   );
 }
+const HOME_TABS_PADDING = 8;
+const HOME_TABS_HEIGHT = 44 + HOME_TABS_PADDING * 2;
 const USAGE_LIMITS_PANEL_GAP = 12;
 const FEED_END_GAP = 12;
 const USAGE_LIMITS_PANEL_MIN_HEIGHT = 44;
@@ -651,8 +660,14 @@ function ThreadDetailBody(
       setKeyboardStateSuspect(false);
     }
   };
-  const windowHeight = useWindowDimensions().height;
-  const navigationHeaderHeight = useBarOverlap();
+  const { height: windowHeight, width: windowWidth } = useWindowDimensions();
+  const barOverlap = useBarOverlap();
+  const homeInbox = useHomeInbox(
+    props.selectedThread,
+    !props.draftMode && (props.showContent ?? true),
+  );
+  const showsInbox = homeInbox?.tab === "inbox";
+  const navigationHeaderHeight = barOverlap + (homeInbox ? HOME_TABS_HEIGHT : 0);
   const [screenMetrics, setScreenMetrics] = useState<NativeLayoutMetrics | null>(null);
   const columnMetrics = useNativeColumnLayoutMetrics();
   const nativeMetrics = usesNativeWorkspaceColumns ? columnMetrics : screenMetrics;
@@ -1741,6 +1756,19 @@ function ThreadDetailBody(
     composerEditorRef.current?.focus();
   });
 
+  const handleAskHome = (item: DecisionInboxItem) => {
+    const draft =
+      props.composerDraftKey === null ? "" : getComposerDraftSnapshot(props.composerDraftKey).text;
+    const prompt = formatAskHomeDecisionPrompt(item);
+    const nextDraft = draft.trim() ? `${draft.trimEnd()}\n\n${prompt}` : prompt;
+    props.onChangeDraftMessage(nextDraft);
+    homeInbox?.selectTab("chat");
+    requestAnimationFrame(() => {
+      composerEditorRef.current?.focus();
+      composerEditorRef.current?.setSelection({ start: nextDraft.length, end: nextDraft.length });
+    });
+  };
+
   const handleReplyToMessage = useStableCallback((target: ComposerReplyTarget) => {
     if (!canCiteAssistantText || props.composerDraftKey === null) return;
     void Haptics.selectionAsync();
@@ -1847,6 +1875,11 @@ function ThreadDetailBody(
         })
       : null,
   );
+  const contentSideInsets = deriveContentSideInsets(nativeMetrics);
+  const hiddenByInbox = {
+    accessibilityElementsHidden: showsInbox,
+    importantForAccessibility: showsInbox ? "no-hide-descendants" : "auto",
+  } as const;
   const feedProps = {
     toolCallVisibility,
     windowsHost: props.serverConfig?.environment.platform.os === "windows",
@@ -1906,7 +1939,7 @@ function ThreadDetailBody(
         (showFloatingStatus ? FLOATING_WORKING_CONTROL_COVERAGE : FEED_END_GAP),
     contentMaxWidth,
     historyControls: props.historyControls,
-    contentSideInsets: deriveContentSideInsets(nativeMetrics),
+    contentSideInsets,
     layoutVariant,
     usesAutomaticContentInsets: props.usesAutomaticContentInsets,
     onHeaderMaterialVisibilityChange: props.onHeaderMaterialVisibilityChange,
@@ -1930,6 +1963,28 @@ function ThreadDetailBody(
     <View className="flex-1" onLayout={handleScreenLayout}>
       <ThreadViewEffects threadRef={props.selectedThreadDetailRef} />
       {!usesNativeWorkspaceColumns ? <NativeLayoutObserver onChange={setScreenMetrics} /> : null}
+      {homeInbox ? (
+        <View
+          className="border-b border-border-subtle bg-screen"
+          style={{
+            paddingTop: barOverlap + HOME_TABS_PADDING,
+            paddingBottom: HOME_TABS_PADDING,
+            paddingLeft: contentSideInsets.left + 16,
+            paddingRight: contentSideInsets.right + 16,
+          }}
+        >
+          <View className="w-full max-w-120 self-center">
+            <HomeThreadTabs
+              selected={homeInbox.tab}
+              waitingCount={homeInbox.nowCount}
+              onSelect={(tab) => {
+                Keyboard.dismiss();
+                homeInbox.selectTab(tab);
+              }}
+            />
+          </View>
+        </View>
+      ) : null}
       {props.draftMode ? (
         props.draftMode.content(
           navigationHeaderHeight,
@@ -1938,6 +1993,7 @@ function ThreadDetailBody(
         )
       ) : showContent ? (
         <View
+          {...hiddenByInbox}
           style={{ flex: 1 }}
           onTouchStart={handleFeedTouchStart}
           onTouchMove={handleFeedTouchMove}
@@ -1966,14 +2022,16 @@ function ThreadDetailBody(
             <WorkspaceMutationIdProvider threadRef={props.selectedThreadDetailRef}>
               <ColumnWidth width={columnWidth}>
                 <McpServerIconsProvider environmentId={props.environmentId}>
-                  {props.selectedThreadFeed !== undefined ? (
-                    <ThreadFeed {...feedProps} feed={props.selectedThreadFeed} />
-                  ) : (
-                    <ThreadTimelineFeed
-                      {...feedProps}
-                      pendingCreationMessage={props.pendingCreationMessage ?? null}
-                    />
-                  )}
+                  <FeedBelowTabs active={homeInbox !== null}>
+                    {props.selectedThreadFeed !== undefined ? (
+                      <ThreadFeed {...feedProps} feed={props.selectedThreadFeed} />
+                    ) : (
+                      <ThreadTimelineFeed
+                        {...feedProps}
+                        pendingCreationMessage={props.pendingCreationMessage ?? null}
+                      />
+                    )}
+                  </FeedBelowTabs>
                 </McpServerIconsProvider>
               </ColumnWidth>
             </WorkspaceMutationIdProvider>
@@ -1996,6 +2054,7 @@ function ThreadDetailBody(
 
       {showContent ? (
         <KeyboardStickyView
+          {...hiddenByInbox}
           enabled={keyboardStickyEnabled}
           pointerEvents="box-none"
           style={
@@ -2222,6 +2281,15 @@ function ThreadDetailBody(
                         />
                       </Animated.View>
                     ) : null}
+                    {props.onOpenAwakes && props.selectedThreadDetailRef ? (
+                      <AwakesPill
+                        threadRef={props.selectedThreadDetailRef}
+                        onOpen={() => {
+                          Keyboard.dismiss();
+                          props.onOpenAwakes?.();
+                        }}
+                      />
+                    ) : null}
                     <ReadAloudBar
                       environmentId={props.environmentId}
                       threadId={props.selectedThread.id}
@@ -2436,6 +2504,28 @@ function ThreadDetailBody(
             </Animated.View>
           </ComposerPopoverHost>
         </KeyboardStickyView>
+      ) : null}
+      {/* Over the chat rather than in its place, so the feed keeps its position and the composer
+          its draft. */}
+      {homeInbox && showsInbox ? (
+        <View
+          className="absolute inset-x-0 bottom-0 z-10 bg-screen"
+          style={{ top: navigationHeaderHeight }}
+        >
+          <DecisionInboxView
+            environmentId={props.environmentId}
+            homeLabel={homeInbox.label}
+            inbox={homeInbox.state}
+            connected={props.connectionStateLabel === "connected"}
+            width={screenWidth ?? windowWidth}
+            insets={{
+              left: contentSideInsets.left,
+              right: contentSideInsets.right,
+              bottom: controlInsets.bottom + composerBottomInset,
+            }}
+            onAskHome={handleAskHome}
+          />
+        </View>
       ) : null}
       {props.draftMode ? <ScrawlMask /> : null}
       {goalSheetOpen ? (

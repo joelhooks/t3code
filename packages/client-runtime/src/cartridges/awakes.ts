@@ -82,8 +82,11 @@ export function formatAwakeCountdown(
   nowMs: number,
 ): string | null {
   const targetMs = targetIso ? Date.parse(targetIso) : Number.NaN;
-  if (!Number.isFinite(targetMs)) return null;
-  const seconds = Math.max(0, Math.ceil((targetMs - nowMs) / 1_000));
+  return Number.isFinite(targetMs) ? formatAwakeDuration(targetMs - nowMs) : null;
+}
+
+function formatAwakeDuration(durationMs: number): string {
+  const seconds = Math.max(0, Math.ceil(durationMs / 1_000));
   if (seconds < 60) return `${seconds}s`;
   const minutes = Math.ceil(seconds / 60);
   if (minutes < 60) return `${minutes}m`;
@@ -93,4 +96,67 @@ export function formatAwakeCountdown(
   return hours < 24
     ? pair(hours, "h", minutes % 60, "m")
     : pair(Math.floor(hours / 24), "d", hours % 24, "h");
+}
+
+/** Time since as "45s" or "12m"; null without a valid time. */
+export function formatAwakeElapsed(
+  sinceIso: string | null | undefined,
+  nowMs: number,
+): string | null {
+  const sinceMs = sinceIso ? Date.parse(sinceIso) : Number.NaN;
+  return Number.isFinite(sinceMs) ? formatAwakeDuration(nowMs - sinceMs) : null;
+}
+
+export interface AwakeDeadline {
+  readonly kind: "expires" | "next";
+  readonly at: string;
+  readonly startedAtMs: number;
+}
+
+/** What a watch counts down to: a repeat to its next tick, the others to their expiry. */
+export function awakeDeadline(watch: AwakesWatchRecord): AwakeDeadline | null {
+  const next =
+    watch.nextDueAt && Number.isFinite(Date.parse(watch.nextDueAt))
+      ? {
+          kind: "next" as const,
+          at: watch.nextDueAt,
+          startedAtMs: Date.parse(watch.nextDueAt) - watch.intervalMs,
+        }
+      : null;
+  const expires =
+    watch.expiresAt && Number.isFinite(Date.parse(watch.expiresAt))
+      ? {
+          kind: "expires" as const,
+          at: watch.expiresAt,
+          startedAtMs: Date.parse(watch.createdAt),
+        }
+      : null;
+  return watch.kind === "repeat" ? (next ?? expires) : (expires ?? next);
+}
+
+export function awakeProgress(deadline: AwakeDeadline, nowMs: number): number {
+  const span = Date.parse(deadline.at) - deadline.startedAtMs;
+  return span > 0 ? Math.min(1, Math.max(0, (nowMs - deadline.startedAtMs) / span)) : 0;
+}
+
+/**
+ * A clock reading that changes only when `formatAwakeCountdown` would, so a watch hours away does
+ * not re-render every second.
+ */
+export function awakeCountdownTick(deadline: AwakeDeadline | null, nowMs: number): number {
+  if (deadline === null) return 0;
+  const atMs = Date.parse(deadline.at);
+  const left = atMs - nowMs;
+  if (left <= 0) return atMs;
+  const step = left <= 60_000 ? 1_000 : 60_000;
+  return atMs - Math.ceil(left / step) * step;
+}
+
+/** Active watches soonest first, so the first one is what the thread is waiting on. */
+export function orderActiveAwakes(
+  watches: ReadonlyArray<AwakesWatchRecord>,
+): ReadonlyArray<AwakesWatchRecord> {
+  const dueMs = (watch: AwakesWatchRecord) =>
+    Date.parse(awakeDeadline(watch)?.at ?? "") || Number.MAX_SAFE_INTEGER;
+  return [...filterActiveAwakes(watches)].sort((left, right) => dueMs(left) - dueMs(right));
 }

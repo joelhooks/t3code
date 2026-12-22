@@ -1,0 +1,94 @@
+import {
+  type AtomCommandResult,
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId } from "@t3tools/contracts";
+import { useAtomMount, useAtomValue } from "@effect/atom-react";
+import { Atom } from "effect/reactivity";
+
+import { isAppActive, subscribeAppActive } from "../lib/appState";
+import { appAtomRegistry } from "./atom-registry";
+import { environmentPresentations } from "./presentation";
+
+export interface PolledState<A> {
+  /** The last value read, kept through later failures. */
+  readonly value: A | null;
+  /** Why the latest read failed, or null once one succeeds. */
+  readonly error: unknown;
+}
+
+const EMPTY: PolledState<never> = { value: null, error: null };
+const IDLE_TTL_MS = 10 * 60_000;
+const NO_STATE = Atom.make<PolledState<never>>(EMPTY);
+const NO_POLL = Atom.make(undefined);
+
+/**
+ * An endpoint without a push channel, polled once per key however many components show it. It
+ * reads on mount, on reconnect, when the app returns to the foreground, and on the interval.
+ */
+export function createPolledResource<A, E>(options: {
+  readonly label: string;
+  /** Longer than a read can take: a newer read discards the one before it. */
+  readonly intervalMs: number;
+  readonly environmentId: (key: string) => EnvironmentId;
+  readonly read: (key: string) => Promise<AtomCommandResult<A, E>>;
+  readonly onValue?: (key: string, value: A) => void;
+}) {
+  const latestRead = new Map<string, number>();
+  const supersedeReads = (key: string) => {
+    const read = (latestRead.get(key) ?? 0) + 1;
+    latestRead.set(key, read);
+    return read;
+  };
+  const stateAtom = Atom.family((key: string) =>
+    Atom.make<PolledState<A>>(EMPTY).pipe(
+      Atom.setIdleTTL(IDLE_TTL_MS),
+      Atom.withLabel(`${options.label}:${key}`),
+    ),
+  );
+  const refresh = async (key: string): Promise<void> => {
+    const read = supersedeReads(key);
+    const result = await options.read(key);
+    if (latestRead.get(key) !== read || isAtomCommandInterrupted(result)) return;
+    if (result._tag === "Success") {
+      appAtomRegistry.set(stateAtom(key), { value: result.value, error: null });
+      options.onValue?.(key, result.value);
+      return;
+    }
+    const { value } = appAtomRegistry.get(stateAtom(key));
+    appAtomRegistry.set(stateAtom(key), { value, error: squashAtomCommandFailure(result) });
+  };
+  const pollAtom = Atom.family((key: string) =>
+    Atom.make((get) => {
+      if (
+        get(environmentPresentations.connectionPhaseAtom(options.environmentId(key))) !==
+        "connected"
+      )
+        return;
+      void refresh(key);
+      const timer = setInterval(() => {
+        if (isAppActive()) void refresh(key);
+      }, options.intervalMs);
+      get.addFinalizer(() => clearInterval(timer));
+      get.addFinalizer(subscribeAppActive(() => void refresh(key)));
+    }).pipe(Atom.withLabel(`${options.label}:poll:${key}`)),
+  );
+  return {
+    stateAtom,
+    pollAtom,
+    refresh,
+    /** Applies a mutation's outcome now; a read already in flight can no longer undo it. */
+    update: (key: string, change: (value: A) => A) => {
+      supersedeReads(key);
+      const state = appAtomRegistry.get(stateAtom(key));
+      if (state.value === null) return;
+      appAtomRegistry.set(stateAtom(key), { ...state, value: change(state.value) });
+    },
+    /** Reads the shared state, polling only while `visible`. */
+    usePolled: (key: string | null, visible: boolean): PolledState<A> => {
+      useAtomMount(key !== null && visible ? pollAtom(key) : NO_POLL);
+      return useAtomValue(key === null ? NO_STATE : stateAtom(key));
+    },
+  };
+}
