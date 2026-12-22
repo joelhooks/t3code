@@ -302,8 +302,7 @@ it.layer(RealServer.layer.pipe(Layer.provideMerge(NodeServices.layer)), {
 
       const other = yield* world.startThread;
       const elsewhere = yield* world.callTool(other, start);
-      expect(elsewhere).toContain("T3CODE_AWAKES_ALLOWED_THREADS");
-      expect(elsewhere).toContain("schedule_task");
+      expect(elsewhere).toMatch(/not found|InvalidParams|not enabled/i);
 
       yield* person.setAccess("approval-required");
       const supervised = yield* world.callTool(world.threadId, start);

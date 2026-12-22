@@ -6,17 +6,23 @@ import {
   OrchestratorMcpFailure,
   TrimmedNonEmptyString,
 } from "@t3tools/contracts";
+import * as Context from "effect/Context";
+import * as Fiber from "effect/Fiber";
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 
 import * as AwakesService from "../../../awakes/AwakesService.ts";
-import { isAwakesEnabled } from "../../../awakes/gate.ts";
+import { isAwakesAllowedForThread } from "../../../awakes/gate.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
-/** A thread left off the allowed list still sees the tool, or its call could not be told why. */
-const awakesToolEnabled = (): boolean =>
-  McpInvocationContext.hiddenFromOutsideClients() && isAwakesEnabled();
+const awakesToolEnabled = (): boolean => {
+  if (!McpInvocationContext.hiddenFromOutsideClients()) return false;
+  const fiber = Fiber.getCurrent();
+  const scope =
+    fiber && Context.getOrUndefined(fiber.context, McpInvocationContext.McpInvocationContext);
+  return isAwakesAllowedForThread(scope?.thread?.threadId);
+};
 
 const oneWatch = <const Action extends string>(action: Action) =>
   Schema.Struct({ action: Schema.Literal(action), watchId: TrimmedNonEmptyString });

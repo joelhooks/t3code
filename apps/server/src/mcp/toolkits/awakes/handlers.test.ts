@@ -253,8 +253,14 @@ it.effect(
       yield* Effect.sync(() =>
         setAwakesEnv({ enabled: "1", threads: threadId, actions: "start,list" }),
       );
-      const wrongThread = failureText(yield* awakes(until, otherThreadId));
-      expect(wrongThread).toContain("T3CODE_AWAKES_ALLOWED_THREADS");
+      const hiddenFromOther = yield* call(
+        "tool_search",
+        { query: "wait until a command passes" },
+        otherThreadId,
+      );
+      expect(hiddenFromOther.structuredContent).toMatchObject({ tools: [] });
+      const wrongThread = yield* Effect.flip(awakes(until, otherThreadId));
+      expect(wrongThread).toMatchObject({ _tag: "InvalidParams" });
       expect(
         failureText(
           yield* awakes({
