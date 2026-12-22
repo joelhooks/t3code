@@ -11,7 +11,6 @@ import {
   SpeechSynthesisTimings,
   SpeechSynthesisTimingsRequest,
 } from "./readAloud.ts";
-import { PortfolioSnapshotResponse } from "./portfolio.ts";
 import { BrowserLinkTarget } from "./settings.ts";
 import * as Context from "effect/Context";
 import type * as DateTime from "effect/DateTime";
@@ -58,18 +57,6 @@ import {
   ServerAuthSessionMethod,
 } from "./auth.ts";
 import {
-  AwakesCancelRequest,
-  AwakesCompleteRequest,
-  AwakesListRequest,
-  AwakesListResponse,
-  AwakesMutationResponse,
-  AwakesRunRequest,
-  AwakesWakeNotWaitingError,
-  AwakesWakeRefusedError,
-  AwakesWatchNotActiveError,
-  AwakesWatchNotFoundError,
-} from "./awakes.ts";
-import {
   EnvironmentConnectHealthEndpoint,
   EnvironmentConnectMintCredentialEndpoint,
   EnvironmentHttpCloudErrors,
@@ -84,12 +71,11 @@ import {
   ORCHESTRATION_PROTOCOL_VERSION_TEXT,
 } from "./environment.ts";
 import {
-  DecisionInboxAnswerRequest,
-  DecisionInboxAnswerResponse,
-  DecisionInboxDeferRequest,
-  DecisionInboxDeferResponse,
-  DecisionInboxListResponse,
-} from "./decisionInbox.ts";
+  ForkEnvironmentInternalErrorReasons,
+  ForkEnvironmentRequestInvalidReasons,
+  ForkEnvironmentResourceNotFoundReasons,
+  makeForkEnvironmentHttpApi,
+} from "./forkHttpApi.ts";
 import {
   DpopFailureReason,
   AuthSessionId,
@@ -170,13 +156,7 @@ export const EnvironmentRequestInvalidReason = Schema.Literals([
   "speech_unavailable",
   "speech_busy",
   "session_key_required",
-  "decision_inbox_not_configured",
-  "decision_closed",
-  "decision_answer_invalid",
-  "decision_defer_invalid",
-  "decision_specifics_hash_required",
-  "decision_specifics_hash_mismatch",
-  "decision_specifics_unhashable",
+  ...ForkEnvironmentRequestInvalidReasons,
 ]);
 export type EnvironmentRequestInvalidReason = typeof EnvironmentRequestInvalidReason.Type;
 
@@ -223,7 +203,7 @@ export const EnvironmentInternalErrorReason = Schema.Literals([
   "orchestration_thread_bounded_snapshot_failed",
   "orchestration_thread_history_failed",
   "preview_open_failed",
-  "decision_inbox_unavailable",
+  ...ForkEnvironmentInternalErrorReasons,
   "internal_error",
 ]);
 export type EnvironmentInternalErrorReason = typeof EnvironmentInternalErrorReason.Type;
@@ -326,7 +306,7 @@ export class EnvironmentInternalError extends Schema.TaggedError<EnvironmentInte
 
 export const EnvironmentResourceNotFoundReason = Schema.Literals([
   "thread_not_found",
-  "decision_not_found",
+  ...ForkEnvironmentResourceNotFoundReasons,
 ]);
 export type EnvironmentResourceNotFoundReason = typeof EnvironmentResourceNotFoundReason.Type;
 
@@ -396,11 +376,6 @@ const EnvironmentPairingCredentialErrors = [
   EnvironmentRequestInvalidError,
   // The managed policy does not allow remote clients.
   EnvironmentHttpForbiddenError,
-  ...EnvironmentScopedOperationErrors,
-] as const;
-const EnvironmentDecisionInboxMutationErrors = [
-  EnvironmentRequestInvalidError,
-  EnvironmentResourceNotFoundError,
   ...EnvironmentScopedOperationErrors,
 ] as const;
 const EnvironmentSessionRevokeErrors = [
@@ -1243,115 +1218,8 @@ class EnvironmentWebhooksHttpApi extends HttpApiGroup.make("webhooks")
   .add(HttpApiEndpoint.get("webhookGet", WEBHOOK_PATH, webhookEndpoint))
   .annotate(HttpApi.RedactedNames, { params: ["token"] }) {}
 
-export const HomeSummaryCounts = Schema.Struct({
-  urgent: Schema.optionalKey(Schema.Number),
-  pendingApprovals: Schema.optionalKey(Schema.Number),
-  waiting: Schema.optionalKey(Schema.Number),
-  running: Schema.optionalKey(Schema.Number),
-});
-export type HomeSummaryCounts = typeof HomeSummaryCounts.Type;
-
-export const HomeSummaryResponse = Schema.Struct({
-  summary: Schema.NullOr(Schema.String),
-  observedAt: Schema.NullOr(Schema.String),
-  stale: Schema.Boolean,
-  counts: Schema.optionalKey(HomeSummaryCounts),
-});
-export type HomeSummaryResponse = typeof HomeSummaryResponse.Type;
-
-class EnvironmentHomeSummaryHttpApi extends HttpApiGroup.make("homeSummary").add(
-  HttpApiEndpoint.get("get", "/api/home-summary", {
-    headers: OptionalBearerHeaders,
-    success: HomeSummaryResponse,
-    error: EnvironmentScopedOperationErrors,
-  }).middleware(EnvironmentAuthenticatedAuth),
-) {}
-
-const EnvironmentAwakesMutationErrors = [
-  AwakesWatchNotFoundError,
-  AwakesWatchNotActiveError,
-  AwakesWakeNotWaitingError,
-  ...EnvironmentScopedOperationErrors,
-] as const;
-
-class EnvironmentAwakesHttpApi extends HttpApiGroup.make("awakes")
-  .add(
-    HttpApiEndpoint.get("list", "/api/awakes", {
-      headers: OptionalBearerHeaders,
-      query: AwakesListRequest,
-      success: AwakesListResponse,
-      error: EnvironmentScopedOperationErrors,
-    }).middleware(EnvironmentAuthenticatedAuth),
-  )
-  .add(
-    HttpApiEndpoint.post("cancel", "/api/awakes/cancel", {
-      headers: OptionalBearerHeaders,
-      payload: AwakesCancelRequest,
-      success: AwakesMutationResponse,
-      error: EnvironmentAwakesMutationErrors,
-    }).middleware(EnvironmentAuthenticatedAuth),
-  )
-  .add(
-    HttpApiEndpoint.post("run", "/api/awakes/run", {
-      headers: OptionalBearerHeaders,
-      payload: AwakesRunRequest,
-      success: AwakesMutationResponse,
-      error: [
-        AwakesWatchNotFoundError,
-        AwakesWakeNotWaitingError,
-        AwakesWakeRefusedError,
-        ...EnvironmentScopedOperationErrors,
-      ],
-    }).middleware(EnvironmentAuthenticatedAuth),
-  )
-  .add(
-    HttpApiEndpoint.post("complete", "/api/awakes/complete", {
-      headers: OptionalBearerHeaders,
-      payload: AwakesCompleteRequest,
-      success: AwakesMutationResponse,
-      error: EnvironmentAwakesMutationErrors,
-    }).middleware(EnvironmentAuthenticatedAuth),
-  ) {}
-
-class EnvironmentDecisionInboxHttpApi extends HttpApiGroup.make("decisionInbox")
-  .add(
-    HttpApiEndpoint.get("list", "/api/decision-inbox", {
-      headers: OptionalBearerHeaders,
-      success: DecisionInboxListResponse,
-      error: EnvironmentScopedOperationErrors,
-    }).middleware(EnvironmentAuthenticatedAuth),
-  )
-  .add(
-    HttpApiEndpoint.post("answer", "/api/decision-inbox/answer", {
-      headers: OptionalBearerHeaders,
-      payload: DecisionInboxAnswerRequest,
-      success: DecisionInboxAnswerResponse,
-      error: EnvironmentDecisionInboxMutationErrors,
-    }).middleware(EnvironmentAuthenticatedAuth),
-  )
-  .add(
-    HttpApiEndpoint.post("defer", "/api/decision-inbox/defer", {
-      headers: OptionalBearerHeaders,
-      payload: DecisionInboxDeferRequest,
-      success: DecisionInboxDeferResponse,
-      error: EnvironmentDecisionInboxMutationErrors,
-    }).middleware(EnvironmentAuthenticatedAuth),
-  ) {}
-
-class EnvironmentPortfolioHttpApi extends HttpApiGroup.make("portfolio").add(
-  HttpApiEndpoint.get("get", "/api/portfolio", {
-    headers: OptionalBearerHeaders,
-    success: PortfolioSnapshotResponse,
-    error: EnvironmentScopedOperationErrors,
-  }).middleware(EnvironmentAuthenticatedAuth),
-) {}
-
 export class EnvironmentHttpApi extends HttpApi.make("environment")
   .add(EnvironmentMetadataHttpApi)
-  .add(EnvironmentHomeSummaryHttpApi)
-  .add(EnvironmentAwakesHttpApi)
-  .add(EnvironmentDecisionInboxHttpApi)
-  .add(EnvironmentPortfolioHttpApi)
   .add(EnvironmentAuthHttpApi)
   .add(EnvironmentMcpOAuthHttpApi)
   .add(EnvironmentOrchestrationHttpApi)
@@ -1361,4 +1229,12 @@ export class EnvironmentHttpApi extends HttpApi.make("environment")
   .add(EnvironmentVoiceHttpApi)
   .add(EnvironmentConnectHttpApi)
   .add(EnvironmentWebhooksHttpApi)
-  .add(EnvironmentPeerLinkHttpApi) {}
+  .add(EnvironmentPeerLinkHttpApi)
+  .addHttpApi(
+    makeForkEnvironmentHttpApi({
+      auth: EnvironmentAuthenticatedAuth,
+      internalError: EnvironmentInternalError,
+      requestInvalidError: EnvironmentRequestInvalidError,
+      resourceNotFoundError: EnvironmentResourceNotFoundError,
+    }),
+  ) {}

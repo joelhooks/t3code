@@ -18,8 +18,8 @@ import {
   TurnItemId,
 } from "./index.ts";
 import { ThreadTurnRepositoryDiff } from "./checkpointDiff.ts";
+import { isMessageCopyForThread } from "./forkOrchestration.ts";
 import {
-  isMessageCopyForThread,
   latestProviderTurnForAttempt,
   repositoryRewindCheckpoint,
   OrchestrationV2CheckpointScopeJson,

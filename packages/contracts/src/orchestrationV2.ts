@@ -52,6 +52,12 @@ import {
 import { AuthMcpClientAccess } from "./auth.ts";
 import { AssetImageDimensions } from "./assets.ts";
 import { ChatAttachment } from "./chatAttachment.ts";
+import {
+  isQuietMessageDelivery,
+  OrchestrationV2MessageDelivery,
+  OrchestrationV2QueueHoldReason,
+  RelayMail,
+} from "./forkOrchestration.ts";
 import { ThreadGuestShare } from "./guestShare.ts";
 import { StoredThreadTags, ThreadTag } from "./threadTags.ts";
 import { ThreadTitleRegenerationOutcome } from "./threadTitle.ts";
@@ -168,53 +174,12 @@ export const OrchestrationV2LinkedSender = Schema.Struct({
 });
 export type OrchestrationV2LinkedSender = typeof OrchestrationV2LinkedSender.Type;
 
-export const OrchestrationV2MessageWake = Schema.Literals(["now", "next", "never"]);
-export type OrchestrationV2MessageWake = typeof OrchestrationV2MessageWake.Type;
-
-const messageLabel = Schema.String.check(Schema.isPattern(/^[^\p{Cc}\p{Zl}\p{Zp}]+$/u))
-  .pipe(Schema.decodeTo(TrimmedNonEmptyString))
-  .check(Schema.isMaxLength(120));
-export const OrchestrationV2MessageSender = Schema.Struct({ label: messageLabel });
-export type OrchestrationV2MessageSender = typeof OrchestrationV2MessageSender.Type;
-
-export const OrchestrationV2MessageRecipient = Schema.Struct({
-  threadId: ThreadId,
-  environmentId: Schema.optional(EnvironmentId),
-  label: Schema.optional(messageLabel),
-});
-export type OrchestrationV2MessageRecipient = typeof OrchestrationV2MessageRecipient.Type;
-
-export const OrchestrationV2MessageDelivery = Schema.Struct({
-  wake: OrchestrationV2MessageWake,
-  sender: Schema.optional(OrchestrationV2MessageSender),
-  recipients: Schema.optional(Schema.Array(OrchestrationV2MessageRecipient)),
-  cc: Schema.optional(Schema.Array(OrchestrationV2MessageRecipient)),
-  replyToMessageId: Schema.optional(MessageId),
-});
-export type OrchestrationV2MessageDelivery = typeof OrchestrationV2MessageDelivery.Type;
-
-export function isQuietMessageDelivery(delivery: OrchestrationV2MessageDelivery | undefined) {
-  return delivery?.wake === "next" || delivery?.wake === "never";
-}
-
 export function isQuietMessage(
   message: OrchestrationV2ConversationMessage | OrchestrationV2TurnItem,
 ) {
   return "role" in message || message.type === "user_message"
     ? isQuietMessageDelivery(message.delivery)
     : false;
-}
-
-export function isMessageCopyForThread(
-  delivery: OrchestrationV2MessageDelivery | undefined,
-  target: OrchestrationV2MessageRecipient,
-) {
-  return (
-    delivery?.cc?.some(
-      (recipient) =>
-        recipient.threadId === target.threadId && recipient.environmentId === target.environmentId,
-    ) ?? false
-  );
 }
 
 /**
@@ -1032,22 +997,6 @@ export const OrchestrationV2RunOutput = Schema.Struct({
   submittedAt: IsoDateTime,
 });
 export type OrchestrationV2RunOutput = typeof OrchestrationV2RunOutput.Type;
-
-/**
- * Why a queued run waits. `stop` and `restart_limit` wait for a person, as does a hold with no
- * reason, which an older server saved. `joined` marks a message that only arrived behind one.
- */
-export const OrchestrationV2QueueHoldReason = Schema.Literals([
-  "stop",
-  "restart_limit",
-  "restart",
-  "provider_failure",
-  "provider_disabled",
-  "workspace",
-  "background_work",
-  "joined",
-]);
-export type OrchestrationV2QueueHoldReason = typeof OrchestrationV2QueueHoldReason.Type;
 
 export const OrchestrationV2Run = Schema.Struct({
   id: RunId,
@@ -4838,25 +4787,6 @@ export const OrchestrationV2GetThreadTitlesInput = Schema.Struct({
 
 /** Titles of the requested threads that exist, archived ones included. Deleted and unknown ids are absent. */
 export const OrchestrationV2ThreadTitles = Schema.Record(ThreadId, Schema.String);
-
-export const RelayMail = Schema.Struct({
-  threadId: ThreadId,
-  runId: Schema.optional(RunId),
-  messageId: Schema.optional(MessageId),
-  mailId: NonBlankString,
-  sender: NonBlankString,
-  senderLabel: Schema.optional(Schema.String),
-  role: Schema.optional(Schema.Literals(["to", "copy"])),
-  quiet: Schema.optional(Schema.Boolean),
-  verdict: Schema.Literals(["Now", "Next", "Later", "Never"]),
-  reason: Schema.optional(Schema.String),
-  digestDueAt: Schema.optional(Schema.String),
-  summary: Schema.optional(Schema.String),
-  replyScope: Schema.optional(Schema.String),
-  askState: Schema.optional(Schema.Literals(["open", "expired", "answered"])),
-  acceptedAt: Schema.optional(Schema.String),
-});
-export type RelayMail = typeof RelayMail.Type;
 
 export const OrchestrationV2ThreadLinkMetadata = Schema.Struct({
   title: Schema.String,

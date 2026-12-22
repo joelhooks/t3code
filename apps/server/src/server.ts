@@ -42,10 +42,7 @@ import * as KeepAwake from "./background/KeepAwake.ts";
 import * as ServerConfig from "./config.ts";
 import packageJson from "../package.json" with { type: "json" };
 import { withRootRequestSpans, withUntracedRequests } from "./http.ts";
-import * as AwakesHttp from "./awakes/http.ts";
-import * as DecisionInbox from "./decisionInbox.ts";
-import * as HomeSummary from "./homeSummary.ts";
-import * as Portfolio from "./portfolio.ts";
+import * as ForkCartridges from "./forkCartridges.ts";
 import * as ServerHttp from "./http.ts";
 import {
   exemptLongUploadsFromRequestTimeout,
@@ -805,10 +802,7 @@ const layerServerRestart = Layer.effect(
 );
 
 const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
-  AgentAwarenessRelay.layer.pipe(
-    Layer.provide(DecisionInbox.layer),
-    Layer.provide(ProcessRunner.layer),
-  ),
+  AgentAwarenessRelay.layer,
   ProviderHostPathWatcher.layer.pipe(Layer.provide(layerDesktopTelemetryReceiver)),
   HeldHooksWaker.layer,
   layerThreadSettlementWorker,
@@ -885,7 +879,9 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     }),
   ),
 ).pipe(
-  Layer.provideMerge(layerOrchestrationApplication),
+  Layer.provideMerge(
+    ForkCartridges.layerServices.pipe(Layer.provideMerge(layerOrchestrationApplication)),
+  ),
   // One hub, which the feeders above and the workflow store inside the runtime publish to.
   Layer.provideMerge(MilestoneHub.layer),
   Layer.provideMerge(Layer.merge(layerTaskFolders, LayoutCommandApprovalWrites.layer)),
@@ -1037,16 +1033,7 @@ const layerMakeRoutes = Layer.mergeAll(
       Layer.provide(ProjectHttp.layer),
       Layer.provide(speechHttpApiLayer),
       Layer.provide(ServerHttp.layerServerEnvironmentHttpApi),
-      Layer.provide(
-        Layer.merge(HomeSummary.layerHttp.pipe(Layer.provide(HomeSummary.layer)), AwakesHttp.layer),
-      ),
-      Layer.provide(
-        DecisionInbox.layerHttp.pipe(
-          Layer.provide(DecisionInbox.layer),
-          Layer.provide(ProcessRunner.layer),
-        ),
-      ),
-      Layer.provide(Portfolio.layerHttp.pipe(Layer.provide(Portfolio.layer))),
+      Layer.provide(ForkCartridges.layerHttp),
       Layer.provide(WebhookRoute.layer.pipe(Layer.provide(RelayDeliveryProof.layer))),
       Layer.provide(AuthHttp.layerAuthenticatedAuth),
       Layer.provide(ServerHttp.layerApiBodyLimit),
