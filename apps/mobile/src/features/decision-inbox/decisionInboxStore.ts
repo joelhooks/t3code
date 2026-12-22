@@ -2,6 +2,7 @@ import {
   buildDecisionAnswerRequest,
   classifyDecisionInboxFailure,
   computeDecisionChoicesHash,
+  computeDecisionContentDigest,
   computeDecisionSpecificsHash,
   createDecisionInboxEnvironmentCommands,
   decisionAfterInSection,
@@ -34,6 +35,7 @@ import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
+import * as Crypto from "expo-crypto";
 import * as Haptics from "expo-haptics";
 import { msg } from "gt-react-native";
 
@@ -169,7 +171,18 @@ export const decisionDraftsAtom = Atom.make<Readonly<Record<string, DecisionAnsw
   Atom.withLabel("mobile:decision-inbox-drafts"),
 );
 
+const decisionSubmissionKeys = new Map<string, string>();
+
+function getOrCreateDecisionSubmissionKey(draftKey: string): string {
+  const existing = decisionSubmissionKeys.get(draftKey);
+  if (existing !== undefined) return existing;
+  const created = Crypto.randomUUID();
+  decisionSubmissionKeys.set(draftKey, created);
+  return created;
+}
+
 export function setDecisionDraft(key: string, draft: DecisionAnswerDraft): void {
+  decisionSubmissionKeys.delete(key);
   appAtomRegistry.set(decisionDraftsAtom, {
     ...appAtomRegistry.get(decisionDraftsAtom),
     [key]: draft,
@@ -177,6 +190,7 @@ export function setDecisionDraft(key: string, draft: DecisionAnswerDraft): void 
 }
 
 function clearDecisionDraft(key: string): void {
+  decisionSubmissionKeys.delete(key);
   const { [key]: _cleared, ...rest } = appAtomRegistry.get(decisionDraftsAtom);
   appAtomRegistry.set(decisionDraftsAtom, rest);
 }
@@ -384,12 +398,22 @@ export async function submitDecisionAction(input: {
     });
     return;
   }
-  const choicesHash = await computeDecisionChoicesHash(item.choices);
+  const [choicesHash, contentDigest] = await Promise.all([
+    computeDecisionChoicesHash(item.choices),
+    computeDecisionContentDigest(item),
+  ]);
+  const submissionKey = getOrCreateDecisionSubmissionKey(draftKey);
 
   const result = await runAtomCommand(
     appAtomRegistry,
     decisionInboxCommands.answer,
-    { environmentId, input: buildDecisionAnswerRequest(item, draft, hash, choicesHash) },
+    {
+      environmentId,
+      input: buildDecisionAnswerRequest(item, draft, hash, choicesHash, {
+        contentDigest,
+        submissionKey,
+      }),
+    },
     QUIET,
   );
   if (result._tag === "Failure") {
@@ -494,7 +518,19 @@ export async function recheckUnknownDecisionSubmission(input: {
     clearDecisionSubmission(itemKey);
     showDecisionInboxToast(resolve(msg("Sent")), "success");
     advanceIfStillOpen(itemKey, nextItemKey);
+  } else if (decisionDraftKey(refreshedItem) !== draftKey) {
+    clearDecisionDraft(draftKey);
+    setDecisionSubmission(itemKey, {
+      tag: "failed",
+      failure: "specifics-changed",
+      effect: "not-applied",
+    });
   } else {
-    clearDecisionSubmission(itemKey);
+    // Keep the warning visible and the submissionKey intact so tapping "Try again" retries idempotently.
+    setDecisionSubmission(itemKey, {
+      tag: "failed",
+      failure: "unconfirmed",
+      effect: "not-applied",
+    });
   }
 }

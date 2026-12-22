@@ -3,7 +3,11 @@ import type {
   DecisionInboxItem,
   DecisionInboxListResponse,
 } from "@t3tools/contracts";
-import { hashDecisionChoices, hashDecisionSpecifics } from "@t3tools/shared/decisionInbox";
+import {
+  hashDecisionChoices,
+  hashDecisionContent,
+  hashDecisionSpecifics,
+} from "@t3tools/shared/decisionInbox";
 import { mSource } from "gt-react";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -95,8 +99,8 @@ describe("decision draft", () => {
     expect(await signDecision(unhashable, held, send)).toBe("unhashable");
     expect(sent).toEqual([]);
 
-    expect(await signDecision(ITEM, held, send)).toBe("sent");
-    expect(await signDecision(UNGUARDED_ITEM, held, send)).toBe("sent");
+    expect(await signDecision(ITEM, held, send, "sub-1")).toBe("sent");
+    expect(await signDecision(UNGUARDED_ITEM, held, send, "sub-2")).toBe("sent");
     expect(sent).toEqual([
       {
         itemId: "cap",
@@ -104,12 +108,16 @@ describe("decision draft", () => {
         values: { direction: "hold" },
         specificsHash: hashDecisionSpecifics("  Cap: $240,000\n"),
         choicesHash: hashDecisionChoices(ITEM.choices),
+        contentDigest: hashDecisionContent(ITEM),
+        submissionKey: "sub-1",
       },
       {
         itemId: "cap",
         project: "acme",
         values: { direction: "hold" },
         choicesHash: hashDecisionChoices(UNGUARDED_ITEM.choices),
+        contentDigest: hashDecisionContent(UNGUARDED_ITEM),
+        submissionKey: "sub-2",
       },
     ]);
   });

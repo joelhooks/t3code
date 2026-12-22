@@ -111,6 +111,8 @@ export const DecisionInboxItem = Schema.Struct({
   facts: Schema.optionalKey(Schema.Array(DecisionInboxFact)),
   signed: Schema.optionalKey(Schema.Boolean),
   badgeLabel: Schema.optionalKey(Schema.String),
+  /** Lowercase hex SHA-256 of the canonical item terms (title, choices, rows, guard). */
+  contentDigest: Schema.optionalKey(Schema.String),
   status: DecisionInboxStatus,
 });
 export type DecisionInboxItem = typeof DecisionInboxItem.Type;
@@ -147,6 +149,10 @@ export const DecisionInboxAnswerRequest = Schema.Struct({
   specificsHash: Schema.optionalKey(Schema.String),
   /** Lowercase hex SHA-256 of the canonical rendered choices. Checked for staleness when present. */
   choicesHash: Schema.optionalKey(Schema.String),
+  /** Lowercase hex SHA-256 of the canonical rendered item terms. Checked for staleness when present. */
+  contentDigest: Schema.optionalKey(Schema.String),
+  /** Stable client-generated idempotency key for retries of the same answer attempt. */
+  submissionKey: Schema.optionalKey(Schema.String),
   /** The answer as agent-readable text. The server writes it when omitted. */
   text: Schema.optionalKey(Schema.String),
 });

@@ -20,6 +20,7 @@ import {
   decisionInboxBucket,
   formatDecisionAnswerText,
   hashDecisionChoices,
+  hashDecisionContent,
   hashDecisionSpecifics,
 } from "@t3tools/shared/decisionInbox";
 import * as Clock from "effect/Clock";
@@ -45,8 +46,11 @@ import {
   applyDecisionInboxLog,
   DecisionInboxLogEntry,
   decisionItemKey,
+  findAnsweredDecisionEntry,
+  findPendingDecisionEntry,
   normalizeDecisionInbox,
   readIsoTime,
+  type DecisionInboxPendingLogEntry,
   type DecisionInboxSnapshot,
 } from "./decisionInboxSource.ts";
 import * as ThreadManagementService from "./orchestration-v2/ThreadManagementService.ts";
@@ -93,6 +97,8 @@ const UNAVAILABLE_MESSAGES = {
   command_timed_out: "The decision inbox command took too long.",
   command_refused: "The decision inbox command did not accept the request.",
   invalid_output: "The decision inbox returned data T3 Code cannot read.",
+  answer_unconfirmed:
+    "A previous answer for this decision may already have been sent and could not be confirmed.",
 } as const;
 
 export class DecisionInboxUnavailableError extends Schema.TaggedError<DecisionInboxUnavailableError>()(
@@ -107,6 +113,7 @@ export class DecisionInboxUnavailableError extends Schema.TaggedError<DecisionIn
       "command_timed_out",
       "command_refused",
       "invalid_output",
+      "answer_unconfirmed",
     ]),
     exitCode: Schema.optional(Schema.Number),
     cause: Schema.optional(Schema.Defect()),
@@ -146,11 +153,14 @@ export class DecisionInboxItemClosedError extends Schema.TaggedError<DecisionInb
 
 export class DecisionInboxAnswerInvalidError extends Schema.TaggedError<DecisionInboxAnswerInvalidError>()(
   "DecisionInboxAnswerInvalidError",
-  { itemId: Schema.String, problem: Schema.Literals(["empty", "choice", "row"]) },
+  { itemId: Schema.String, problem: Schema.Literals(["empty", "choice", "row", "incomplete"]) },
 ) {
   override get message(): string {
     if (this.problem === "empty") {
       return `The answer to decision ${this.itemId} has no selection or note.`;
+    }
+    if (this.problem === "incomplete") {
+      return `The answer to decision ${this.itemId} does not answer every offered choice.`;
     }
     return `The answer to decision ${this.itemId} selects a ${this.problem} the decision does not offer.`;
   }
@@ -223,8 +233,7 @@ type Operation = DecisionInboxUnavailableError["operation"];
 interface AnswerMutation {
   readonly item: DecisionInboxItem;
   readonly seed?: string;
-  readonly receiptId: string;
-  readonly t3MessageId?: string;
+  readonly prepareGuardedReceipt: (receiptId: string) => Effect.Effect<string | undefined>;
   readonly payload: DecisionInboxAnswerRequest;
 }
 
@@ -239,6 +248,8 @@ type CommandInput =
       readonly seed?: string;
       readonly homeThreadId?: string;
       readonly choicesHash?: string;
+      readonly contentDigest?: string;
+      readonly submissionKey?: string;
       readonly t3MessageId?: string;
       readonly item: {
         readonly itemId: string;
@@ -255,11 +266,15 @@ interface Receipt {
   readonly settlement?: DecisionInboxSettlementValue;
 }
 
+interface LoadedDecisionInboxSnapshot extends DecisionInboxSnapshot {
+  readonly entries?: ReadonlyArray<DecisionInboxLogEntry>;
+}
+
 interface Backend {
   readonly name: string;
   readonly load: (
     operation: Operation,
-  ) => Effect.Effect<DecisionInboxSnapshot, DecisionInboxUnavailableError>;
+  ) => Effect.Effect<LoadedDecisionInboxSnapshot, DecisionInboxUnavailableError>;
   readonly recordAnswer: (
     mutation: AnswerMutation,
   ) => Effect.Effect<Receipt, DecisionInboxUnavailableError | DecisionInboxStaleError>;
@@ -295,7 +310,41 @@ function answerProblem(
   }
   const needsSelection = item.choices.length > 0 || item.rows !== undefined;
   const hasSelection = Object.keys(request.values).length > 0 || selectedRows.length > 0;
-  return needsSelection && !hasSelection && !request.note?.trim() ? "empty" : null;
+  if (needsSelection && !hasSelection && !request.note?.trim()) return "empty";
+  if (
+    item.choices.length > 0 &&
+    !item.choices.every((choice) =>
+      choice.options.some((option) => option.id === request.values[choice.key]),
+    )
+  ) {
+    return "incomplete";
+  }
+  return null;
+}
+
+function canonicalAnswerSignature(payload: DecisionInboxAnswerRequest): string {
+  const values = Object.entries(payload.values).toSorted(([a], [b]) => a.localeCompare(b));
+  const rows = Object.entries(payload.rows ?? {})
+    .toSorted(([a], [b]) => a.localeCompare(b))
+    .map(([key, selected]) => [key, selected]);
+  return JSON.stringify({
+    values,
+    rows,
+    note: payload.note?.trim() ?? "",
+    specificsHash: payload.specificsHash ?? null,
+  });
+}
+
+function matchesPendingAnswer(
+  pending: DecisionInboxPendingLogEntry,
+  incoming: DecisionInboxAnswerRequest,
+): boolean {
+  const pendingKey = pending.submissionKey ?? pending.payload.submissionKey;
+  const incomingKey = incoming.submissionKey;
+  if (pendingKey !== undefined && incomingKey !== undefined && pendingKey !== incomingKey) {
+    return false;
+  }
+  return canonicalAnswerSignature(pending.payload) === canonicalAnswerSignature(incoming);
 }
 
 const currentIsoTime = Effect.map(DateTime.now, DateTime.formatIso);
@@ -401,6 +450,19 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
     return output.stdout;
   });
 
+  const generateReceiptId = Effect.fn("DecisionInbox.generateReceiptId")(function* (
+    operation: "answer" | "defer",
+  ) {
+    return yield* random
+      .uuidV4()
+      .pipe(
+        Effect.mapError(
+          (cause) =>
+            new DecisionInboxUnavailableError({ operation, reason: "write_failed", cause }),
+        ),
+      );
+  });
+
   const commandBackend = (command: string): Backend => ({
     name: "command",
     load: Effect.fn("DecisionInbox.loadFromCommand")(function* (operation) {
@@ -408,6 +470,8 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
       return yield* toSnapshot({ text, observedAt: yield* currentIsoTime, operation });
     }),
     recordAnswer: Effect.fn("DecisionInbox.recordAnswerWithCommand")(function* (mutation) {
+      const receiptId = yield* generateReceiptId("answer");
+      yield* mutation.prepareGuardedReceipt(receiptId);
       const stdout = yield* runCommand(command, "answer", {
         action: "answer",
         payload: mutation.payload,
@@ -513,6 +577,22 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
     );
   });
 
+  const readLogEntries = Effect.fn("DecisionInbox.readLogEntries")(function* (
+    answersPath: string,
+    operation: Operation,
+  ) {
+    const lines = (yield* readLog(answersPath, operation))
+      .split("\n")
+      .filter((line) => line.trim().length > 0);
+    const entries = lines.flatMap((line) => Option.toArray(decodeLogEntry(line)));
+    if (entries.length !== lines.length) {
+      yield* Effect.logWarning("decision inbox answers file has unreadable lines", {
+        count: lines.length - entries.length,
+      });
+    }
+    return entries;
+  });
+
   const fileBackend = (path: string, answersPath: string, answerCommand?: string): Backend => ({
     name: "file",
     load: Effect.fn("DecisionInbox.loadFromFile")(function* (operation) {
@@ -531,31 +611,70 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
         observedAt: DateTime.formatIso(Option.getOrElse(modifiedAt, () => now)),
         operation,
       });
-      const lines = (yield* readLog(answersPath, operation))
-        .split("\n")
-        .filter((line) => line.trim().length > 0);
-      const entries = lines.flatMap((line) => Option.toArray(decodeLogEntry(line)));
-      if (entries.length !== lines.length) {
-        yield* Effect.logWarning("decision inbox answers file has unreadable lines", {
-          count: lines.length - entries.length,
-        });
-      }
+      const entries = yield* readLogEntries(answersPath, operation);
       const nowMs = DateTime.toEpochMillis(now);
-      return { ...snapshot, items: applyDecisionInboxLog(snapshot.items, entries, nowMs) };
+      return {
+        ...snapshot,
+        items: applyDecisionInboxLog(snapshot.items, entries, nowMs),
+        entries,
+      };
     }),
     recordAnswer: Effect.fn("DecisionInbox.recordAnswerToFile")(function* (mutation) {
       const recordedAt = yield* currentIsoTime;
-      const { receiptId, t3MessageId } = mutation;
+      const { submissionKey } = mutation.payload;
       if (answerCommand === undefined) {
+        const receiptId = yield* generateReceiptId("answer");
+        const t3MessageId = yield* mutation.prepareGuardedReceipt(receiptId);
         yield* appendLogEntry(answersPath, "answer", {
           action: "answer",
           recordedAt,
           receiptId,
+          ...(submissionKey === undefined ? {} : { submissionKey }),
           ...(t3MessageId === undefined ? {} : { t3MessageId }),
+          settlement: "admitted",
           payload: mutation.payload,
         });
         return { recordedAt, receiptId, settlement: "admitted" };
       }
+
+      const entries = yield* readLogEntries(answersPath, "answer");
+      const pending = findPendingDecisionEntry(entries, decisionItemKey(mutation.item));
+      let receiptId: string;
+      let t3MessageId: string | undefined;
+      if (pending !== undefined) {
+        if (!matchesPendingAnswer(pending, mutation.payload)) {
+          return yield* new DecisionInboxUnavailableError({
+            operation: "answer",
+            reason: "answer_unconfirmed",
+          });
+        }
+        receiptId = pending.receiptId;
+        t3MessageId = pending.t3MessageId;
+      } else {
+        receiptId = yield* generateReceiptId("answer");
+        t3MessageId = yield* mutation.prepareGuardedReceipt(receiptId);
+        yield* appendLogEntry(answersPath, "answer", {
+          action: "pending",
+          recordedAt,
+          receiptId,
+          ...(submissionKey === undefined ? {} : { submissionKey }),
+          ...(t3MessageId === undefined ? {} : { t3MessageId }),
+          payload: mutation.payload,
+        });
+      }
+
+      const releasePending = () =>
+        appendLogEntry(answersPath, "answer", {
+          action: "released",
+          recordedAt,
+          receiptId,
+          ...(submissionKey === undefined ? {} : { submissionKey }),
+          payload: {
+            project: mutation.item.project,
+            itemId: mutation.item.itemId,
+          },
+        });
+
       const homeThreadId = readEnv(HOME_THREAD_ID_ENV)?.trim();
       const stdout = yield* runCommand(answerCommand, "answer", {
         action: "answer",
@@ -566,6 +685,10 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
         ...(mutation.payload.choicesHash === undefined
           ? {}
           : { choicesHash: mutation.payload.choicesHash }),
+        ...(mutation.payload.contentDigest === undefined
+          ? {}
+          : { contentDigest: mutation.payload.contentDigest }),
+        ...(submissionKey === undefined ? {} : { submissionKey }),
         ...(t3MessageId === undefined ? {} : { t3MessageId }),
         item: {
           itemId: mutation.item.itemId,
@@ -586,9 +709,11 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
         ),
       );
       if (receipt.stale) {
+        yield* releasePending();
         return yield* new DecisionInboxStaleError({ itemId: mutation.item.itemId });
       }
       if (!receipt.ok) {
+        yield* releasePending();
         return yield* new DecisionInboxUnavailableError({
           operation: "answer",
           reason: "command_refused",
@@ -596,31 +721,25 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
       }
       const finalRecordedAt = receipt.recordedAt ?? recordedAt;
       const finalReceiptId = receipt.receiptId ?? receiptId;
+      const finalSettlement = receipt.settlement ?? "recorded";
       yield* appendLogEntry(answersPath, "answer", {
         action: "answer",
         recordedAt: finalRecordedAt,
         receiptId: finalReceiptId,
+        ...(submissionKey === undefined ? {} : { submissionKey }),
         ...(t3MessageId === undefined ? {} : { t3MessageId }),
+        settlement: finalSettlement,
         payload: mutation.payload,
       });
       return {
         recordedAt: finalRecordedAt,
         receiptId: finalReceiptId,
-        settlement: receipt.settlement ?? "recorded",
+        settlement: finalSettlement,
       };
     }),
     recordDefer: Effect.fn("DecisionInbox.recordDeferToFile")(function* (payload) {
       const recordedAt = yield* currentIsoTime;
-      const receiptId = yield* random.uuidV4().pipe(
-        Effect.mapError(
-          (cause) =>
-            new DecisionInboxUnavailableError({
-              operation: "defer",
-              reason: "write_failed",
-              cause,
-            }),
-        ),
-      );
+      const receiptId = yield* generateReceiptId("defer");
       yield* appendLogEntry(answersPath, "defer", {
         action: "defer",
         recordedAt,
@@ -739,11 +858,61 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
   });
 
   const answer = Effect.fn("DecisionInbox.answer")(function* (request: DecisionInboxAnswerRequest) {
-    const { backend, item, seed } = yield* loadWaitingItem("answer", request);
+    const backend = configuredBackend();
+    if (backend === null) return yield* new DecisionInboxNotConfiguredError();
+    const snapshot = yield* backend.load("answer");
+    const key = decisionItemKey(request);
+    const item = snapshot.items.find((candidate) => decisionItemKey(candidate) === key);
+    const idempotentAnswer =
+      request.submissionKey !== undefined && snapshot.entries !== undefined
+        ? (() => {
+            const answered = findAnsweredDecisionEntry(snapshot.entries, key);
+            if (answered === undefined) return undefined;
+            const recordedKey = answered.submissionKey ?? answered.payload.submissionKey;
+            return recordedKey === request.submissionKey ? answered : undefined;
+          })()
+        : undefined;
+    if (item === undefined) {
+      if (idempotentAnswer !== undefined) {
+        return {
+          ok: true,
+          itemId: request.itemId,
+          recordedAt: idempotentAnswer.recordedAt,
+          receiptId: idempotentAnswer.receiptId,
+          settlement: idempotentAnswer.settlement ?? "recorded",
+          ...(idempotentAnswer.payload.specificsHash === undefined
+            ? {}
+            : { specificsHash: idempotentAnswer.payload.specificsHash }),
+        };
+      }
+      const { project, itemId } = request;
+      return yield* new DecisionInboxItemNotFoundError({ project, itemId });
+    }
+    if (item.status === "answered" || item.status === "resolved") {
+      if (item.status === "answered" && idempotentAnswer !== undefined) {
+        return {
+          ok: true,
+          itemId: item.itemId,
+          recordedAt: idempotentAnswer.recordedAt,
+          receiptId: idempotentAnswer.receiptId,
+          settlement: idempotentAnswer.settlement ?? "recorded",
+          ...(idempotentAnswer.payload.specificsHash === undefined
+            ? {}
+            : { specificsHash: idempotentAnswer.payload.specificsHash }),
+        };
+      }
+      return yield* new DecisionInboxItemClosedError({ itemId: item.itemId, status: item.status });
+    }
     const { itemId } = item;
     if (
       request.choicesHash !== undefined &&
       request.choicesHash !== hashDecisionChoices(item.choices)
+    ) {
+      return yield* new DecisionInboxStaleError({ itemId });
+    }
+    if (
+      request.contentDigest !== undefined &&
+      request.contentDigest !== hashDecisionContent(item)
     ) {
       return yield* new DecisionInboxStaleError({ itemId });
     }
@@ -767,31 +936,21 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
     }
     const canonicalAnswerText = formatDecisionAnswerText(item, request);
     const text = request.text?.trim() ? request.text : canonicalAnswerText;
-    const receiptId = yield* random.uuidV4().pipe(
-      Effect.mapError(
-        (cause) =>
-          new DecisionInboxUnavailableError({
-            operation: "answer",
-            reason: "write_failed",
-            cause,
-          }),
-      ),
-    );
-    const t3MessageId =
-      item.guard !== undefined && specificsHash !== undefined
-        ? yield* recordGuardedReceipt({
-            item,
-            guardClass: item.guard.class,
-            answerText: canonicalAnswerText,
-            specificsHash,
-            receiptId,
-          })
-        : undefined;
+    const guard = item.guard;
+    const confirmedSpecificsHash = specificsHash;
     const receipt = yield* backend.recordAnswer({
       item,
-      ...(seed === undefined ? {} : { seed }),
-      receiptId,
-      ...(t3MessageId === undefined ? {} : { t3MessageId }),
+      ...(snapshot.seed === undefined ? {} : { seed: snapshot.seed }),
+      prepareGuardedReceipt: (receiptId) =>
+        guard !== undefined && confirmedSpecificsHash !== undefined
+          ? recordGuardedReceipt({
+              item,
+              guardClass: guard.class,
+              answerText: canonicalAnswerText,
+              specificsHash: confirmedSpecificsHash,
+              receiptId,
+            })
+          : Effect.undefined,
       payload: { ...request, text },
     });
     return {

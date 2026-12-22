@@ -10,10 +10,13 @@ import {
 import {
   compareWaitingDecisions,
   decisionChoicesBytes,
+  decisionContentBytes,
   decisionInboxBucket,
   decisionSpecificsBytes,
   hashDecisionChoices,
+  hashDecisionContent,
   hashDecisionSpecifics,
+  type DecisionContentDigestInput,
 } from "@t3tools/shared/decisionInbox";
 import { truncate } from "@t3tools/shared/String";
 import * as Schema from "effect/Schema";
@@ -59,6 +62,16 @@ export async function computeDecisionChoicesHash(
   // React Native and pages served over plain HTTP have no `crypto.subtle`.
   const subtle = globalThis.crypto?.subtle as SubtleCrypto | undefined;
   if (subtle === undefined) return hashDecisionChoices(choices);
+  return Hex.encode(new Uint8Array(await subtle.digest("SHA-256", bytes)));
+}
+
+export async function computeDecisionContentDigest(
+  item: DecisionContentDigestInput,
+): Promise<string> {
+  const bytes = decisionContentBytes(item);
+  // React Native and pages served over plain HTTP have no `crypto.subtle`.
+  const subtle = globalThis.crypto?.subtle as SubtleCrypto | undefined;
+  if (subtle === undefined) return hashDecisionContent(item);
   return Hex.encode(new Uint8Array(await subtle.digest("SHA-256", bytes)));
 }
 
@@ -133,6 +146,19 @@ const CachedDecisionInbox = Schema.fromJsonString(
 const decodeCachedDecisionInbox = Schema.decodeUnknownSync(CachedDecisionInbox);
 const encodeCachedDecisionInbox = Schema.encodeSync(CachedDecisionInbox);
 
+function stripGuardedDecisionItems(response: DecisionInboxListResponse): DecisionInboxListResponse {
+  const items = response.items.filter((item) => item.guard === undefined);
+  const groups = groupDecisionInboxItems(items);
+  const now = groups.now.length;
+  const today = groups.today.length;
+  const later = groups.later.length;
+  return {
+    ...response,
+    items,
+    counts: { now, today, later, total: now + today + later },
+  };
+}
+
 export function parseCachedDecisionInbox(
   raw: string | null | undefined,
   nowMs: number,
@@ -140,19 +166,22 @@ export function parseCachedDecisionInbox(
   if (!raw) return null;
   try {
     const { cachedAt, response } = decodeCachedDecisionInbox(raw);
-    return nowMs - cachedAt > CACHE_MAX_AGE_MS ? null : response;
+    return nowMs - cachedAt > CACHE_MAX_AGE_MS ? null : stripGuardedDecisionItems(response);
   } catch {
     return null;
   }
 }
 
-/** Null when the environment has no inbox, so callers drop what they stored. */
+/** Null when the environment has no inbox, so callers drop what they stored. Never caches guarded items. */
 export function serializeCachedDecisionInbox(
   response: DecisionInboxListResponse,
   nowMs: number,
 ): string | null {
   if (response.source === null) return null;
-  return encodeCachedDecisionInbox({ cachedAt: nowMs, response });
+  return encodeCachedDecisionInbox({
+    cachedAt: nowMs,
+    response: stripGuardedDecisionItems(response),
+  });
 }
 
 const oncePerRequest = {

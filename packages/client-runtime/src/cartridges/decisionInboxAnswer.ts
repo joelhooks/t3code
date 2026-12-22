@@ -114,8 +114,14 @@ export function buildDecisionAnswerRequest(
   draft: DecisionAnswerDraft,
   specificsHash: string | null,
   choicesHash?: string | null,
+  options?: {
+    readonly contentDigest?: string | null;
+    readonly submissionKey?: string | null;
+  },
 ): DecisionInboxAnswerRequest {
   const note = draft.note.trim();
+  const contentDigest = options?.contentDigest;
+  const submissionKey = options?.submissionKey;
   return {
     itemId: item.itemId,
     project: item.project,
@@ -125,6 +131,8 @@ export function buildDecisionAnswerRequest(
     ...(note ? { note } : {}),
     ...(specificsHash === null ? {} : { specificsHash }),
     ...(choicesHash == null ? {} : { choicesHash }),
+    ...(contentDigest == null ? {} : { contentDigest }),
+    ...(submissionKey == null ? {} : { submissionKey }),
   };
 }
 
@@ -137,9 +145,9 @@ export type DecisionInboxFailure =
   | "rejected";
 
 export function classifyDecisionInboxFailure(error: unknown): DecisionInboxFailure {
-  const { _tag: tag, reason } = (
-    typeof error === "object" && error !== null ? error : {}
-  ) as Partial<Record<"_tag" | "reason", unknown>>;
+  const { reason } = (typeof error === "object" && error !== null ? error : {}) as Partial<
+    Record<"reason", unknown>
+  >;
   switch (reason) {
     case "decision_specifics_hash_mismatch":
     case "decision_specifics_hash_required":
@@ -149,14 +157,15 @@ export function classifyDecisionInboxFailure(error: unknown): DecisionInboxFailu
     case "decision_closed":
     case "decision_not_found":
       return "closed";
+    case "decision_answer_invalid":
+      return "rejected";
     case "decision_inbox_unavailable":
     case "decision_inbox_not_configured":
       return "unavailable";
+    default:
+      // Any unrecognized failure may have happened after the server recorded the answer.
+      return "unconfirmed";
   }
-  // The request may have been recorded before the connection dropped.
-  return tag === "RemoteEnvironmentAuthTimeoutError" || tag === "RemoteEnvironmentAuthFetchError"
-    ? "unconfirmed"
-    : "rejected";
 }
 
 export function withDecisionStatus(

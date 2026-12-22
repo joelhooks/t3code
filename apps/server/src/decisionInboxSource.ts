@@ -3,6 +3,7 @@ import {
   DecisionInboxDeferRequest,
   DecisionInboxGuardClass,
   DecisionInboxItemKind,
+  DecisionInboxSettlement,
   DecisionInboxStatus,
   DecisionInboxUrgency,
   type DecisionInboxChoice,
@@ -14,6 +15,7 @@ import {
   type DecisionInboxRowItem,
   type DecisionInboxUrgency as DecisionInboxUrgencyValue,
 } from "@t3tools/contracts";
+import { hashDecisionContent } from "@t3tools/shared/decisionInbox";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -339,6 +341,12 @@ function normalizeItem(raw: unknown, defaults: ItemDefaults): DecisionInboxItem 
     ...(facts.length === 0 ? {} : { facts }),
     ...(typeof raw.signed === "boolean" ? { signed: raw.signed } : {}),
     ...(badgeLabel === undefined ? {} : { badgeLabel }),
+    contentDigest: hashDecisionContent({
+      title,
+      choices,
+      ...(rows === undefined ? {} : { rows }),
+      ...(guard === undefined ? {} : { guard }),
+    }),
     status: isStatus(raw.status) ? raw.status : "open",
   };
 }
@@ -388,22 +396,85 @@ export function normalizeDecisionInbox(
   };
 }
 
+export const DecisionInboxAnswerLogEntry = Schema.Struct({
+  action: Schema.Literal("answer"),
+  recordedAt: Schema.String,
+  receiptId: Schema.String,
+  submissionKey: Schema.optionalKey(Schema.String),
+  t3MessageId: Schema.optionalKey(Schema.String),
+  settlement: Schema.optionalKey(DecisionInboxSettlement),
+  payload: DecisionInboxAnswerRequest,
+});
+export type DecisionInboxAnswerLogEntry = typeof DecisionInboxAnswerLogEntry.Type;
+
+export const DecisionInboxPendingLogEntry = Schema.Struct({
+  action: Schema.Literal("pending"),
+  recordedAt: Schema.String,
+  receiptId: Schema.String,
+  submissionKey: Schema.optionalKey(Schema.String),
+  t3MessageId: Schema.optionalKey(Schema.String),
+  payload: DecisionInboxAnswerRequest,
+});
+export type DecisionInboxPendingLogEntry = typeof DecisionInboxPendingLogEntry.Type;
+
+export const DecisionInboxReleasedLogEntry = Schema.Struct({
+  action: Schema.Literal("released"),
+  recordedAt: Schema.String,
+  receiptId: Schema.String,
+  submissionKey: Schema.optionalKey(Schema.String),
+  payload: Schema.Struct({
+    project: Schema.String,
+    itemId: Schema.String,
+  }),
+});
+export type DecisionInboxReleasedLogEntry = typeof DecisionInboxReleasedLogEntry.Type;
+
+export const DecisionInboxDeferLogEntry = Schema.Struct({
+  action: Schema.Literal("defer"),
+  recordedAt: Schema.String,
+  receiptId: Schema.String,
+  payload: DecisionInboxDeferRequest,
+});
+export type DecisionInboxDeferLogEntry = typeof DecisionInboxDeferLogEntry.Type;
+
 export const DecisionInboxLogEntry = Schema.Union([
-  Schema.Struct({
-    action: Schema.Literal("answer"),
-    recordedAt: Schema.String,
-    receiptId: Schema.String,
-    t3MessageId: Schema.optionalKey(Schema.String),
-    payload: DecisionInboxAnswerRequest,
-  }),
-  Schema.Struct({
-    action: Schema.Literal("defer"),
-    recordedAt: Schema.String,
-    receiptId: Schema.String,
-    payload: DecisionInboxDeferRequest,
-  }),
+  DecisionInboxAnswerLogEntry,
+  DecisionInboxPendingLogEntry,
+  DecisionInboxReleasedLogEntry,
+  DecisionInboxDeferLogEntry,
 ]);
 export type DecisionInboxLogEntry = typeof DecisionInboxLogEntry.Type;
+
+/** Latest un-answered, un-released pending entry for a `(project, itemId)` key. */
+export function findPendingDecisionEntry(
+  entries: ReadonlyArray<DecisionInboxLogEntry>,
+  key: string,
+): DecisionInboxPendingLogEntry | undefined {
+  let pending: DecisionInboxPendingLogEntry | undefined;
+  for (const entry of entries) {
+    if (decisionItemKey(entry.payload) !== key) continue;
+    if (entry.action === "pending") {
+      pending = entry;
+    } else if (entry.action === "answer" || entry.action === "released") {
+      pending = undefined;
+    }
+  }
+  return pending;
+}
+
+/** Latest confirmed answer entry for a `(project, itemId)` key. */
+export function findAnsweredDecisionEntry(
+  entries: ReadonlyArray<DecisionInboxLogEntry>,
+  key: string,
+): DecisionInboxAnswerLogEntry | undefined {
+  let answered: DecisionInboxAnswerLogEntry | undefined;
+  for (const entry of entries) {
+    if (entry.action === "answer" && decisionItemKey(entry.payload) === key) {
+      answered = entry;
+    }
+  }
+  return answered;
+}
 
 /** An answer closes its item for good; otherwise the latest deferral decides. */
 export function applyDecisionInboxLog(
@@ -411,8 +482,9 @@ export function applyDecisionInboxLog(
   entries: ReadonlyArray<DecisionInboxLogEntry>,
   nowMs: number,
 ): ReadonlyArray<DecisionInboxItem> {
-  const latest = new Map<string, DecisionInboxLogEntry>();
+  const latest = new Map<string, DecisionInboxAnswerLogEntry | DecisionInboxDeferLogEntry>();
   for (const entry of entries) {
+    if (entry.action !== "answer" && entry.action !== "defer") continue;
     const key = decisionItemKey(entry.payload);
     if (latest.get(key)?.action !== "answer") latest.set(key, entry);
   }

@@ -12,11 +12,16 @@ import {
   ThreadId,
   type AuthEnvironmentScope,
 } from "@t3tools/contracts";
-import { hashDecisionChoices, hashDecisionSpecifics } from "@t3tools/shared/decisionInbox";
+import {
+  hashDecisionChoices,
+  hashDecisionContent,
+  hashDecisionSpecifics,
+} from "@t3tools/shared/decisionInbox";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import * as Etag from "effect/http/Etag";
 import * as HttpPlatform from "effect/http/HttpPlatform";
@@ -241,6 +246,22 @@ describe("DecisionInbox", () => {
             urgency: "today",
             group: { key: "ops", name: "operations" },
             badgeLabel: "operations",
+            contentDigest: hashDecisionContent({
+              title: "Renew the domain?",
+              choices: [
+                {
+                  key: "renew",
+                  label: "Renew",
+                  suggest: "yes",
+                  options: [{ id: "yes", label: "Renew", outcome: "Charged once." }],
+                },
+              ],
+              rows: {
+                key: "names",
+                label: "Names",
+                items: [{ v: "one", label: "one.test", on: true }],
+              },
+            }),
             status: "open",
           },
         ],
@@ -630,13 +651,18 @@ describe("DecisionInbox", () => {
           reason: "decision_specifics_hash_mismatch",
         });
 
-        // Non-stale ok: false refuses without writing to the local answers log.
+        // Non-stale ok: false refuses, releases pending lock, and writes no answer entry.
         hookResponse = { out: { ok: false, error: "downstream busy" } };
         expect(yield* Effect.flip(service.answer(answerRequest))).toMatchObject({
           _tag: "DecisionInboxUnavailableError",
           reason: "command_refused",
         });
-        expect((yield* fs.readFileString(answersFile)).trimEnd().split("\n")).toHaveLength(1);
+        const entriesBeforeAccept = (yield* fs.readFileString(answersFile))
+          .trimEnd()
+          .split("\n")
+          .map((line) => decodeJson(line) as { readonly action?: string });
+        expect(entriesBeforeAccept.filter((entry) => entry.action === "answer")).toEqual([]);
+        expect(entriesBeforeAccept.filter((entry) => entry.action === "released")).toHaveLength(3);
         expect((yield* service.list()).items[0]?.status).toBe("deferred");
 
         // Accepted hook receipt forwards rich context, records locally, and returns settlement: "recorded".
@@ -671,9 +697,13 @@ describe("DecisionInbox", () => {
         });
 
         // Local JSONL closes the item immediately even before the upstream file rebuilds.
-        const linesAfterAnswer = (yield* fs.readFileString(answersFile)).trimEnd().split("\n");
-        expect(linesAfterAnswer).toHaveLength(2);
-        expect(decodeJson(linesAfterAnswer[1])).toMatchObject({
+        const entriesAfterAnswer = (yield* fs.readFileString(answersFile))
+          .trimEnd()
+          .split("\n")
+          .map((line) => decodeJson(line) as { readonly action?: string });
+        const answerEntries = entriesAfterAnswer.filter((entry) => entry.action === "answer");
+        expect(answerEntries).toHaveLength(1);
+        expect(answerEntries[0]).toMatchObject({
           action: "answer",
           receiptId: accepted.receiptId,
           payload: { itemId: "a", project: "demo", values: { plan: "ship" } },
@@ -908,9 +938,13 @@ describe("DecisionInbox", () => {
           t3MessageId: receiptMsg.messageId,
         });
 
-        const logLines = (yield* fs.readFileString(answersFile)).trimEnd().split("\n");
-        expect(logLines).toHaveLength(2);
-        expect(decodeJson(logLines[1])).toMatchObject({
+        const logEntries = (yield* fs.readFileString(answersFile))
+          .trimEnd()
+          .split("\n")
+          .map((line) => decodeJson(line) as { readonly action?: string });
+        const answerLogEntries = logEntries.filter((entry) => entry.action === "answer");
+        expect(answerLogEntries).toHaveLength(2);
+        expect(answerLogEntries[1]).toMatchObject({
           action: "answer",
           receiptId: guardedResult.receiptId,
           t3MessageId: receiptMsg.messageId,
@@ -970,6 +1004,443 @@ describe("DecisionInbox", () => {
 
         expect(result.ok).toBe(true);
         expect(lookedUp).toEqual([ThreadId.make("missing-home-thread")]);
+      }).pipe(Effect.provide(TestLayer)),
+  );
+
+  it.effect(
+    "reuses pending receiptId and guarded receipt after timeout, blocks conflicting retries, and handles idempotent post-success retries",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dir = yield* fs.makeTempDirectoryScoped();
+        const file = path.join(dir, "inbox.json");
+        const answersFile = path.join(dir, "inbox.answers.jsonl");
+        yield* fs.writeFileString(file, encodeJson({ items: [guardedItem] }));
+        yield* TestClock.setTime(NOW_MS);
+
+        const recordedMessages: unknown[] = [];
+        const threadManagement = {
+          getThreadShell: (threadId: ThreadId) =>
+            Effect.succeed({
+              id: threadId,
+              projectId: ProjectId.make("project-home"),
+              archivedAt: null,
+              deletedAt: null,
+            } as unknown as NonNullable<
+              Effect.Success<
+                ReturnType<
+                  ThreadManagementService.ThreadManagementService["Service"]["getThreadShell"]
+                >
+              >
+            >),
+          recordThreadMessage: (input: unknown) =>
+            Effect.sync(() => {
+              recordedMessages.push(input);
+              return {} as Effect.Success<
+                ReturnType<
+                  ThreadManagementService.ThreadManagementService["Service"]["recordThreadMessage"]
+                >
+              >;
+            }),
+        };
+
+        const hookCalls: Array<{
+          readonly receiptId?: string;
+          readonly t3MessageId?: string;
+          readonly submissionKey?: string;
+        }> = [];
+        let shouldTimeout = true;
+        const runner = ProcessRunner.ProcessRunner.of({
+          run: (input) => {
+            const parsed = decodeJson(input.stdin) as {
+              readonly receiptId?: string;
+              readonly t3MessageId?: string;
+              readonly submissionKey?: string;
+            };
+            hookCalls.push(parsed);
+            if (shouldTimeout) {
+              return Effect.fail(
+                new ProcessRunner.ProcessTimeoutError({
+                  command: input.command,
+                  argumentCount: 0,
+                  timeoutMs: 15_000,
+                }),
+              );
+            }
+            return Effect.succeed({
+              stdout: encodeJson({ ok: true }),
+              stderr: "",
+              code: 0 as ProcessRunner.ProcessRunOutput["code"],
+              timedOut: false,
+              stdoutTruncated: false,
+              stderrTruncated: false,
+              stdoutInvalidUtf8: false,
+              stderrInvalidUtf8: false,
+            });
+          },
+        });
+
+        const env: Record<string, string> = {
+          T3CODE_DECISION_INBOX_FILE: file,
+          T3CODE_DECISION_INBOX_ANSWER_COMMAND: "record-answer-hook",
+          T3CODE_HOME_THREAD_ID: "home-thread-1",
+        };
+        const service = yield* DecisionInbox.make({ readEnv: (name) => env[name] }).pipe(
+          Effect.provideService(ProcessRunner.ProcessRunner, runner),
+          Effect.provideService(
+            ThreadManagementService.ThreadManagementService,
+            threadManagement as unknown as ThreadManagementService.ThreadManagementService["Service"],
+          ),
+        );
+
+        const specificsHash = hashDecisionSpecifics(guardedItem.guard.specifics)!;
+        const firstRequest = {
+          itemId: "g",
+          project: "demo",
+          values: { plan: "ship" },
+          specificsHash,
+          submissionKey: "sub-retry-1",
+        };
+
+        // 1. First attempt times out; pending entry stays on disk.
+        expect(yield* Effect.flip(service.answer(firstRequest))).toMatchObject({
+          _tag: "DecisionInboxUnavailableError",
+          reason: "command_timed_out",
+        });
+        expect(hookCalls).toHaveLength(1);
+        expect(recordedMessages).toHaveLength(1);
+        const firstReceiptId = hookCalls[0]!.receiptId;
+        const firstMessageId = hookCalls[0]!.t3MessageId;
+        expect(firstReceiptId).toMatch(/^[0-9a-f-]{36}$/u);
+        expect(firstMessageId).toBe(`decision-inbox-receipt:${firstReceiptId}`);
+
+        // 2. Conflicting answer or different submissionKey while pending is refused closed.
+        expect(
+          yield* Effect.flip(
+            service.answer({
+              ...firstRequest,
+              values: { plan: "hold" },
+              submissionKey: "sub-conflict-2",
+            }),
+          ),
+        ).toMatchObject({
+          _tag: "DecisionInboxUnavailableError",
+          reason: "answer_unconfirmed",
+        });
+        expect(
+          yield* Effect.flip(
+            service.answer({
+              ...firstRequest,
+              submissionKey: "sub-conflict-3",
+            }),
+          ),
+        ).toMatchObject({
+          _tag: "DecisionInboxUnavailableError",
+          reason: "answer_unconfirmed",
+        });
+        expect(hookCalls).toHaveLength(1);
+        expect(recordedMessages).toHaveLength(1);
+
+        // 3. Retry with same submissionKey reuses the exact same receiptId and t3MessageId.
+        shouldTimeout = false;
+        const retried = yield* service.answer(firstRequest);
+        expect(retried).toMatchObject({
+          ok: true,
+          itemId: "g",
+          receiptId: firstReceiptId,
+          settlement: "recorded",
+          specificsHash,
+        });
+        expect(hookCalls).toHaveLength(2);
+        expect(hookCalls[1]!.receiptId).toBe(firstReceiptId);
+        expect(hookCalls[1]!.t3MessageId).toBe(firstMessageId);
+        expect(hookCalls[1]!.submissionKey).toBe("sub-retry-1");
+        expect(recordedMessages).toHaveLength(1);
+
+        // 4. Network-drop retry after success with the same submissionKey is idempotent.
+        const idempotent = yield* service.answer(firstRequest);
+        expect(idempotent).toEqual(retried);
+        expect(hookCalls).toHaveLength(2);
+
+        // 5. A different submissionKey after closure still gets ItemClosed.
+        expect(
+          yield* Effect.flip(service.answer({ ...firstRequest, submissionKey: "sub-late-9" })),
+        ).toMatchObject({
+          _tag: "DecisionInboxItemClosedError",
+          status: "answered",
+        });
+
+        const logActions = (yield* fs.readFileString(answersFile))
+          .trimEnd()
+          .split("\n")
+          .map((line) => (decodeJson(line) as { readonly action?: string }).action);
+        expect(logActions).toEqual(["pending", "answer"]);
+      }).pipe(Effect.provide(TestLayer)),
+  );
+
+  it.effect(
+    "keeps pending entry when final answer log write fails and reuses receiptId on retry",
+    () =>
+      Effect.gen(function* () {
+        const realFs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dir = yield* realFs.makeTempDirectoryScoped();
+        const file = path.join(dir, "inbox.json");
+        const answersFile = path.join(dir, "inbox.answers.jsonl");
+        yield* realFs.writeFileString(file, encodeJson({ items: [openItem] }));
+        yield* TestClock.setTime(NOW_MS);
+
+        let failNextAnswerAppend = true;
+        const wrappedFs = FileSystem.FileSystem.of({
+          ...realFs,
+          writeFileString: (targetPath, data, options) => {
+            if (
+              targetPath === answersFile &&
+              failNextAnswerAppend &&
+              data.includes('"action":"answer"')
+            ) {
+              failNextAnswerAppend = false;
+              return Effect.fail(
+                PlatformError.systemError({
+                  _tag: "Unknown",
+                  module: "FileSystem",
+                  method: "writeFileString",
+                  description: "simulated disk full",
+                }),
+              );
+            }
+            return realFs.writeFileString(targetPath, data, options);
+          },
+        });
+
+        const hookReceiptIds: string[] = [];
+        const runner = ProcessRunner.ProcessRunner.of({
+          run: (input) =>
+            Effect.sync(() => {
+              const parsed = decodeJson(input.stdin) as { readonly receiptId: string };
+              hookReceiptIds.push(parsed.receiptId);
+              return {
+                stdout: encodeJson({ ok: true }),
+                stderr: "",
+                code: 0 as ProcessRunner.ProcessRunOutput["code"],
+                timedOut: false,
+                stdoutTruncated: false,
+                stderrTruncated: false,
+                stdoutInvalidUtf8: false,
+                stderrInvalidUtf8: false,
+              };
+            }),
+        });
+
+        const env: Record<string, string> = {
+          T3CODE_DECISION_INBOX_FILE: file,
+          T3CODE_DECISION_INBOX_ANSWER_COMMAND: "record-answer-hook",
+        };
+        const service = yield* DecisionInbox.make({ readEnv: (name) => env[name] }).pipe(
+          Effect.provideService(FileSystem.FileSystem, wrappedFs),
+          Effect.provideService(ProcessRunner.ProcessRunner, runner),
+        );
+
+        const request = {
+          itemId: "a",
+          project: "demo",
+          values: { plan: "ship" },
+          submissionKey: "sub-disk-1",
+        };
+
+        expect(yield* Effect.flip(service.answer(request))).toMatchObject({
+          _tag: "DecisionInboxUnavailableError",
+          reason: "write_failed",
+        });
+        expect(hookReceiptIds).toHaveLength(1);
+
+        // Pending entry remains on disk; retry reuses the exact same receiptId.
+        const retried = yield* service.answer(request);
+        expect(retried).toMatchObject({
+          ok: true,
+          itemId: "a",
+          receiptId: hookReceiptIds[0],
+          settlement: "recorded",
+        });
+        expect(hookReceiptIds).toEqual([hookReceiptIds[0], hookReceiptIds[0]]);
+      }).pipe(Effect.provide(TestLayer)),
+  );
+
+  it.effect(
+    "releases pending entry on explicit stale response so a refreshed different answer succeeds",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dir = yield* fs.makeTempDirectoryScoped();
+        const file = path.join(dir, "inbox.json");
+        yield* fs.writeFileString(file, encodeJson({ items: [openItem] }));
+        yield* TestClock.setTime(NOW_MS);
+
+        let returnStale = true;
+        const hookReceiptIds: string[] = [];
+        const runner = ProcessRunner.ProcessRunner.of({
+          run: (input) =>
+            Effect.sync(() => {
+              const parsed = decodeJson(input.stdin) as { readonly receiptId: string };
+              hookReceiptIds.push(parsed.receiptId);
+              return {
+                stdout: encodeJson(
+                  returnStale ? { ok: false, stale: true, error: "changed" } : { ok: true },
+                ),
+                stderr: "",
+                code: 0 as ProcessRunner.ProcessRunOutput["code"],
+                timedOut: false,
+                stdoutTruncated: false,
+                stderrTruncated: false,
+                stdoutInvalidUtf8: false,
+                stderrInvalidUtf8: false,
+              };
+            }),
+        });
+
+        const env: Record<string, string> = {
+          T3CODE_DECISION_INBOX_FILE: file,
+          T3CODE_DECISION_INBOX_ANSWER_COMMAND: "record-answer-hook",
+        };
+        const service = yield* DecisionInbox.make({ readEnv: (name) => env[name] }).pipe(
+          Effect.provideService(ProcessRunner.ProcessRunner, runner),
+        );
+
+        expect(
+          yield* Effect.flip(
+            service.answer({
+              itemId: "a",
+              project: "demo",
+              values: { plan: "ship" },
+              submissionKey: "sub-stale-1",
+            }),
+          ),
+        ).toMatchObject({ _tag: "DecisionInboxStaleError", itemId: "a" });
+
+        returnStale = false;
+        const refreshed = yield* service.answer({
+          itemId: "a",
+          project: "demo",
+          values: { plan: "hold" },
+          submissionKey: "sub-refreshed-2",
+        });
+        expect(refreshed).toMatchObject({ ok: true, itemId: "a", settlement: "recorded" });
+        expect(hookReceiptIds).toHaveLength(2);
+        expect(hookReceiptIds[1]).not.toBe(hookReceiptIds[0]);
+      }).pipe(Effect.provide(TestLayer)),
+  );
+
+  it.effect(
+    "rejects stale contentDigest when title or option labels change, and rejects incomplete multi-choice answers",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dir = yield* fs.makeTempDirectoryScoped();
+        const file = path.join(dir, "inbox.json");
+        const answersFile = path.join(dir, "inbox.answers.jsonl");
+        const multiChoiceItem = {
+          ...openItem,
+          choices: [
+            choice,
+            {
+              key: "timing",
+              label: "Timing",
+              suggest: "",
+              options: [
+                { id: "now", label: "Now", outcome: "Immediate." },
+                { id: "tomorrow", label: "Tomorrow", outcome: "Wait a day." },
+              ],
+            },
+          ],
+        };
+        yield* fs.writeFileString(file, encodeJson({ items: [multiChoiceItem] }));
+        yield* TestClock.setTime(NOW_MS);
+
+        const service = yield* DecisionInbox.make({
+          readEnv: (name) => (name === "T3CODE_DECISION_INBOX_FILE" ? file : undefined),
+        });
+
+        const initial = (yield* service.list()).items[0]!;
+        const initialDigest = initial.contentDigest!;
+        expect(initialDigest).toBe(hashDecisionContent(initial));
+
+        // Partly answered multi-choice item is rejected without writing anything.
+        expect(
+          yield* Effect.flip(
+            service.answer({
+              itemId: "a",
+              project: "demo",
+              values: { plan: "ship" },
+              contentDigest: initialDigest,
+            }),
+          ),
+        ).toMatchObject({
+          _tag: "DecisionInboxAnswerInvalidError",
+          problem: "incomplete",
+        });
+        expect(yield* fs.exists(answersFile)).toBe(false);
+
+        // Changing title invalidates contentDigest.
+        yield* fs.writeFileString(
+          file,
+          encodeJson({ items: [{ ...multiChoiceItem, title: "Cancel the release?" }] }),
+        );
+        expect(
+          yield* Effect.flip(
+            service.answer({
+              itemId: "a",
+              project: "demo",
+              values: { plan: "ship", timing: "now" },
+              contentDigest: initialDigest,
+            }),
+          ),
+        ).toMatchObject({
+          _tag: "DecisionInboxStaleError",
+          itemId: "a",
+        });
+
+        // Changing an option label also invalidates contentDigest.
+        const renamedOptionItem = {
+          ...multiChoiceItem,
+          choices: [
+            {
+              ...choice,
+              options: [
+                { id: "ship", label: "Ship immediately", outcome: "Goes out today." },
+                { id: "hold", label: "Hold", outcome: "Nothing changes." },
+              ],
+            },
+            multiChoiceItem.choices[1]!,
+          ],
+        };
+        yield* fs.writeFileString(file, encodeJson({ items: [renamedOptionItem] }));
+        expect(
+          yield* Effect.flip(
+            service.answer({
+              itemId: "a",
+              project: "demo",
+              values: { plan: "ship", timing: "now" },
+              contentDigest: initialDigest,
+            }),
+          ),
+        ).toMatchObject({
+          _tag: "DecisionInboxStaleError",
+          itemId: "a",
+        });
+        expect(yield* fs.exists(answersFile)).toBe(false);
+
+        // Answering every choice with the fresh contentDigest succeeds.
+        const refreshed = (yield* service.list()).items[0]!;
+        const accepted = yield* service.answer({
+          itemId: "a",
+          project: "demo",
+          values: { plan: "ship", timing: "now" },
+          contentDigest: refreshed.contentDigest!,
+        });
+        expect(accepted).toMatchObject({ ok: true, itemId: "a" });
       }).pipe(Effect.provide(TestLayer)),
   );
 });

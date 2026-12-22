@@ -1,8 +1,8 @@
-import type { DecisionInboxChoice } from "@t3tools/contracts";
+import type { DecisionInboxChoice, DecisionInboxItem } from "@t3tools/contracts";
 import * as Hex from "effect/encoding/Hex";
 import { describe, expect, it } from "vite-plus/test";
 
-import { hashDecisionChoices } from "./decisionInbox.ts";
+import { hashDecisionChoices, hashDecisionContent } from "./decisionInbox.ts";
 
 const sha256Hex = async (text: string) =>
   Hex.encode(
@@ -76,5 +76,66 @@ describe("hashDecisionChoices", () => {
       },
     ];
     expect(hashDecisionChoices(renamedId)).not.toBe(baseline);
+  });
+});
+
+describe("hashDecisionContent", () => {
+  const sampleItem: Pick<DecisionInboxItem, "title" | "choices" | "rows" | "guard"> = {
+    title: "Ship the release?",
+    choices: sampleChoices,
+    rows: {
+      key: "targets",
+      label: "Targets",
+      items: [{ v: "web", label: "Web", on: true }],
+    },
+    guard: { class: "money", specifics: "Pay Cafe\u0301 Ltd $40" },
+  };
+
+  it("changes when title, choice labels, outcomes, rows, or guard specifics change and normalizes specifics NFC", () => {
+    const baseline = hashDecisionContent(sampleItem);
+    expect(baseline).toMatch(/^[0-9a-f]{64}$/u);
+    expect(
+      hashDecisionContent({
+        ...sampleItem,
+        guard: { class: "money", specifics: "Pay Caf\u00e9 Ltd $40" },
+      }),
+    ).toBe(baseline);
+    expect(hashDecisionContent({ ...sampleItem, title: "Delay the release?" })).not.toBe(baseline);
+    expect(
+      hashDecisionContent({
+        ...sampleItem,
+        choices: [{ ...sampleChoices[0]!, label: "Revised Plan" }],
+      }),
+    ).not.toBe(baseline);
+    expect(
+      hashDecisionContent({
+        ...sampleItem,
+        choices: [
+          {
+            ...sampleChoices[0]!,
+            options: [
+              { id: "ship", label: "Ship it", outcome: "Goes out tomorrow." },
+              { id: "hold", label: "Hold", outcome: "Nothing changes." },
+            ],
+          },
+        ],
+      }),
+    ).not.toBe(baseline);
+    expect(
+      hashDecisionContent({
+        ...sampleItem,
+        rows: {
+          key: "targets",
+          label: "Targets",
+          items: [{ v: "web", label: "Web App", on: true }],
+        },
+      }),
+    ).not.toBe(baseline);
+    expect(
+      hashDecisionContent({
+        ...sampleItem,
+        guard: { class: "money", specifics: "Pay Cafe\u0301 Ltd $90" },
+      }),
+    ).not.toBe(baseline);
   });
 });

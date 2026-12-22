@@ -49,6 +49,7 @@ import {
 } from "./decisionInbox.logic";
 import {
   decisionDraftKey,
+  getOrCreateDecisionSubmissionKey,
   markDecisionSettled,
   saveDecisionDraft,
   setDecisionSubmission,
@@ -138,7 +139,13 @@ export function DecisionCard(props: {
     if (locked) return;
     setDecisionSubmission(draftKey, { tag: "submitting", action: "answer" });
     onNotice(null);
-    const result = await signDecision(item, draft, (input) => answer({ environmentId, input }));
+    const submissionKey = getOrCreateDecisionSubmissionKey(draftKey);
+    const result = await signDecision(
+      item,
+      draft,
+      (input) => answer({ environmentId, input }),
+      submissionKey,
+    );
     if (result === "unanswered" || result === "unhashable") {
       fail(result === "unhashable" ? result : "invalid");
       return;

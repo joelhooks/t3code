@@ -25,6 +25,7 @@ import type * as RpcSession from "../rpc/session.ts";
 
 import {
   computeDecisionChoicesHash,
+  computeDecisionContentDigest,
   computeDecisionSpecificsHash,
   createDecisionInboxEnvironmentCommands,
   formatAskHomeDecisionPrompt,
@@ -33,7 +34,7 @@ import {
   parseCachedDecisionInbox,
   serializeCachedDecisionInbox,
 } from "./decisionInbox.ts";
-import { hashDecisionChoices } from "@t3tools/shared/decisionInbox";
+import { hashDecisionChoices, hashDecisionContent } from "@t3tools/shared/decisionInbox";
 
 const NOW_MS = Date.parse("2026-06-01T12:00:00.000Z");
 
@@ -143,6 +144,21 @@ describe("Decision inbox", () => {
     }
   });
 
+  it("hashes full decision content the same way with and without Web Crypto", async () => {
+    const item = makeItem({
+      guard: { class: "money", specifics: "Pay Cafe\u0301 Ltd $40" },
+    });
+    const expected = hashDecisionContent(item);
+    expect(await computeDecisionContentDigest(item)).toBe(expected);
+
+    vi.stubGlobal("crypto", {});
+    try {
+      expect(await computeDecisionContentDigest(item)).toBe(expected);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("writes an answer an agent can read", () => {
     const item = makeItem({
       title: "Ship\nthe release?",
@@ -215,6 +231,57 @@ describe("Decision inbox", () => {
     expect(parseCachedDecisionInbox(cached, NOW_MS + 31 * 60_000)).toBeNull();
     expect(parseCachedDecisionInbox("{bad", NOW_MS)).toBeNull();
     expect(serializeCachedDecisionInbox({ ...response, source: null }, NOW_MS)).toBeNull();
+  });
+
+  it("never serializes guarded items or guard specifics to disk cache and recomputes counts", () => {
+    const secretSpecifics = "Wire $12,500 to account 99887766";
+    const unguarded = makeItem({ itemId: "open-1", urgency: "today" });
+    const guarded = makeItem({
+      itemId: "guarded-1",
+      urgency: "now",
+      guard: { class: "money", specifics: secretSpecifics },
+    });
+    const mixed: DecisionInboxListResponse = {
+      items: [guarded, unguarded],
+      counts: { now: 1, today: 1, later: 0, total: 2 },
+      observedAt: "2026-06-01T12:00:00.000Z",
+      source: "file",
+    };
+    const serialized = serializeCachedDecisionInbox(mixed, NOW_MS);
+    expect(serialized).not.toBeNull();
+    expect(serialized).not.toContain(secretSpecifics);
+    expect(serialized).not.toContain("guarded-1");
+    expect(parseCachedDecisionInbox(serialized, NOW_MS + 1_000)).toEqual({
+      items: [unguarded],
+      counts: { now: 0, today: 1, later: 0, total: 1 },
+      observedAt: "2026-06-01T12:00:00.000Z",
+      source: "file",
+    });
+
+    const guardedOnly: DecisionInboxListResponse = {
+      items: [guarded],
+      counts: { now: 1, today: 0, later: 0, total: 1 },
+      observedAt: "2026-06-01T12:00:00.000Z",
+      source: "file",
+    };
+    const serializedGuardedOnly = serializeCachedDecisionInbox(guardedOnly, NOW_MS);
+    expect(serializedGuardedOnly).not.toBeNull();
+    expect(serializedGuardedOnly).not.toContain(secretSpecifics);
+    expect(parseCachedDecisionInbox(serializedGuardedOnly, NOW_MS + 1_000)).toEqual({
+      items: [],
+      counts: { now: 0, today: 0, later: 0, total: 0 },
+      observedAt: "2026-06-01T12:00:00.000Z",
+      source: "file",
+    });
+
+    // Legacy disk cache containing a guarded item is also stripped on read.
+    const legacyRaw = JSON.stringify({ cachedAt: NOW_MS, response: mixed });
+    expect(parseCachedDecisionInbox(legacyRaw, NOW_MS + 1_000)).toEqual({
+      items: [unguarded],
+      counts: { now: 0, today: 1, later: 0, total: 1 },
+      observedAt: "2026-06-01T12:00:00.000Z",
+      source: "file",
+    });
   });
 
   it.effect("sends a repeated answer once and keeps the server's refusal reason", () =>
