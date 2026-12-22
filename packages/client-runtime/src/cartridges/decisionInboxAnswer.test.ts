@@ -101,6 +101,7 @@ describe("decision answers", () => {
         { ...toggled, values: { direction: "hold" }, note: "  Next week " },
         "abc123",
         "choices456",
+        { contentDigest: "digest789", submissionKey: "sub-1" },
       ),
     ).toEqual({
       itemId: "item-1",
@@ -111,6 +112,8 @@ describe("decision answers", () => {
       note: "Next week",
       specificsHash: "abc123",
       choicesHash: "choices456",
+      contentDigest: "digest789",
+      submissionKey: "sub-1",
     });
   });
 
@@ -131,7 +134,7 @@ describe("decision inbox state", () => {
     [{ reason: "decision_inbox_unavailable" }, "unavailable"],
     [{ _tag: "RemoteEnvironmentAuthTimeoutError" }, "unconfirmed"],
     [{ reason: "decision_answer_invalid" }, "rejected"],
-    [undefined, "rejected"],
+    [undefined, "unconfirmed"],
   ] as const)("classifies %j as %s", (error, expected) => {
     expect(classifyDecisionInboxFailure(error)).toBe(expected);
   });

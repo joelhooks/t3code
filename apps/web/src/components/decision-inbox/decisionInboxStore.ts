@@ -22,6 +22,7 @@ import type {
 } from "@t3tools/contracts";
 import { create } from "zustand";
 
+import { randomUUID } from "~/lib/utils";
 import { useRightPanelStore } from "~/rightPanelStore";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { readThreadShell, useQuietThreadShell } from "~/state/entities";
@@ -44,6 +45,7 @@ type DecisionSubmission =
 interface DecisionInboxStoreState {
   readonly byEnvironment: Readonly<Record<string, DecisionInboxSnapshot>>;
   readonly drafts: Readonly<Record<string, DecisionDraft>>;
+  readonly submissionKeys: Readonly<Record<string, string>>;
   readonly selectedByEnvironment: Readonly<Record<string, DecisionSelection | null>>;
   readonly waitingExpandedByEnvironment: Readonly<Record<string, boolean>>;
   readonly submissions: Readonly<Record<string, DecisionSubmission>>;
@@ -54,6 +56,7 @@ interface DecisionInboxStoreState {
 export const useDecisionInboxStore = create<DecisionInboxStoreState>()(() => ({
   byEnvironment: {},
   drafts: {},
+  submissionKeys: {},
   selectedByEnvironment: {},
   waitingExpandedByEnvironment: {},
   submissions: {},
@@ -63,10 +66,24 @@ export const useDecisionInboxStore = create<DecisionInboxStoreState>()(() => ({
 export const decisionDraftKey = (environmentId: EnvironmentId, item: DecisionInboxItem) =>
   `${environmentId}:${decisionKey(item)}`;
 
+export function getOrCreateDecisionSubmissionKey(key: string): string {
+  const existing = useDecisionInboxStore.getState().submissionKeys[key];
+  if (existing !== undefined) return existing;
+  const created = randomUUID();
+  useDecisionInboxStore.setState((state) => ({
+    submissionKeys: { ...state.submissionKeys, [key]: created },
+  }));
+  return created;
+}
+
 export function saveDecisionDraft(key: string, draft: DecisionDraft | null): void {
   useDecisionInboxStore.setState((state) => {
     const { [key]: _previous, ...drafts } = state.drafts;
-    return { drafts: draft === null ? drafts : { ...drafts, [key]: draft } };
+    const { [key]: _previousKey, ...submissionKeys } = state.submissionKeys;
+    return {
+      drafts: draft === null ? drafts : { ...drafts, [key]: draft },
+      submissionKeys,
+    };
   });
 }
 

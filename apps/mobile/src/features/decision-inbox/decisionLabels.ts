@@ -55,7 +55,13 @@ export const FAILURE_NOTICES: Record<DecisionInboxFailure, Label> = {
     "These details contain text that can't be verified, so they can't be confirmed here.",
   ),
   closed: msg("Answered elsewhere first."),
-  unavailable: msg("Couldn't confirm it sent."),
-  unconfirmed: msg("Couldn't confirm it sent."),
-  rejected: msg("The inbox didn't accept this."),
+  unavailable: msg(
+    "The inbox didn't confirm this, so it may not be recorded. Check before you retry.",
+  ),
+  unconfirmed: msg(
+    "The inbox didn't confirm this, so it may not be recorded. Check before you retry.",
+  ),
+  rejected: msg(
+    "The inbox didn't confirm this, so it may not be recorded. Check before you retry.",
+  ),
 };

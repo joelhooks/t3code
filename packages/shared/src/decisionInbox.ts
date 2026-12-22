@@ -37,6 +37,50 @@ export function hashDecisionChoices(choices: ReadonlyArray<DecisionInboxChoice>)
   return bytesToHex(sha256(decisionChoicesBytes(choices)));
 }
 
+export type DecisionContentDigestInput = Pick<
+  DecisionInboxItem,
+  "title" | "choices" | "rows" | "guard"
+>;
+
+export function decisionContentBytes(item: DecisionContentDigestInput): Uint8Array<ArrayBuffer> {
+  const canonical = {
+    title: String(item.title ?? ""),
+    choices: item.choices.map((choice) => ({
+      key: String(choice.key ?? ""),
+      label: String(choice.label ?? ""),
+      options: choice.options.map((option) => ({
+        id: String(option.id ?? ""),
+        label: String(option.label ?? ""),
+        outcome: String(option.outcome ?? ""),
+      })),
+    })),
+    rows:
+      item.rows === undefined
+        ? null
+        : {
+            key: String(item.rows.key ?? ""),
+            label: String(item.rows.label ?? ""),
+            items: item.rows.items.map((row) => ({
+              v: String(row.v ?? ""),
+              label: String(row.label ?? ""),
+              on: Boolean(row.on),
+            })),
+          },
+    guard:
+      item.guard === undefined
+        ? null
+        : {
+            class: String(item.guard.class ?? ""),
+            specifics: String(item.guard.specifics ?? "").normalize("NFC"),
+          },
+  };
+  return new TextEncoder().encode(JSON.stringify(canonical));
+}
+
+export function hashDecisionContent(item: DecisionContentDigestInput): string {
+  return bytesToHex(sha256(decisionContentBytes(item)));
+}
+
 /** Where a waiting item belongs, or null once it is closed. Counts and lists must agree on this. */
 export function decisionInboxBucket(
   item: Pick<DecisionInboxItem, "status" | "urgency">,
