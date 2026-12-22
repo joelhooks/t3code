@@ -72,7 +72,8 @@ import { useDelayedStatus } from "../../lib/useDelayedStatus";
 import { useStableCallback } from "../../lib/useStableCallback";
 import { AwakesInspectorSheet } from "../awakes/AwakesInspectorSheet";
 import { useThreadHasAwakes } from "../awakes/awakesStore";
-import { setHomeThreadTab } from "../decision-inbox/decisionInboxStore";
+import { dismissKeyboard } from "../../lib/dismissKeyboard";
+import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab";
 import { connectionRetryLabel } from "./floating-working-status";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { useQuietThreadShell } from "../../state/entities";
@@ -496,21 +497,27 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
   const environmentIdRaw = firstRouteParam(params.environmentId);
   const threadIdRaw = firstRouteParam(params.threadId);
   const requestedView = firstRouteParam(params.view);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- applies the ?view=inbox deep link from a Live Activity or notification into the Home thread tab store
+  const route = useRoute();
+  const routeName = route.name;
+  const selectTab = useSelectWorkspaceTab();
+  const handledInboxViewRef = useRef<string | null>(null);
+  const inboxDeepLinkKey =
+    requestedView === "inbox"
+      ? `${route.key}:${environmentIdRaw ?? ""}:${threadIdRaw ?? ""}`
+      : null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- routes the ?view=inbox deep link from a Live Activity or notification straight to the Inbox workspace tab
   useEffect(() => {
-    if (requestedView !== "inbox" || environmentIdRaw === null || threadIdRaw === null) return;
-    setHomeThreadTab(
-      scopedThreadKey(EnvironmentId.make(environmentIdRaw), ThreadId.make(threadIdRaw)),
-      "inbox",
-    );
-  }, [environmentIdRaw, requestedView, threadIdRaw]);
+    if (inboxDeepLinkKey === null || handledInboxViewRef.current === inboxDeepLinkKey) return;
+    handledInboxViewRef.current = inboxDeepLinkKey;
+    dismissKeyboard();
+    selectTab("inbox");
+  }, [inboxDeepLinkKey, selectTab]);
   const environmentId = environmentIdRaw ? EnvironmentId.make(environmentIdRaw) : null;
   const { presentation: routeEnvironmentPresentation } = useEnvironmentPresentation(environmentId);
   const routeEnvironmentRuntime = useRemoteEnvironmentRuntime(environmentId);
   const routeEnvironmentShellState = useEnvironmentShellReadiness(environmentId);
   const onReconnectEnvironment = useRetryEnvironment();
   const navigation = useNavigation();
-  const routeName = useRoute().name;
   const routeConnectionState = useRouteConnectionState(
     environmentId,
     routeEnvironmentRuntime?.connectionState,
@@ -1590,6 +1597,17 @@ function ThreadRouteContent(
       title: gt`Awakes`,
       icon: "alarm",
       onPress: () => setAwakesThread(routeThreadIdentity),
+    });
+  }
+  if (!props.inspectorPresentation) {
+    activityItems.push({
+      id: "thread-usage",
+      title: gt`Usage & Stats`,
+      icon: "chart.bar.xaxis",
+      onPress: () => {
+        dismissKeyboard();
+        navigation.navigate("Usage");
+      },
     });
   }
   const activityMenu: AppBarMenu | null = activityItems.length

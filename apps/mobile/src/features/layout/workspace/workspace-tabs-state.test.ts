@@ -166,8 +166,9 @@ vi.mock("@react-navigation/native", () => ({ useIsFocused: () => true }));
 vi.mock("../adaptive-workspace-context", () => ({
   useAdaptiveWorkspaceLayout: () => ({ openWorkspaceTab: mocks.openWorkspaceTab }),
 }));
+vi.mock("../../../lib/dismissKeyboard", () => ({ dismissKeyboard: () => undefined }));
 vi.mock("./navigation-tabs", () => ({
-  useEnabledNavigationTabs: () => ["threads", "pullRequests", "usage"],
+  useEnabledNavigationTabs: () => ["threads", "inbox", "pullRequests"],
 }));
 vi.mock("./WorkspaceTabsContext", async () => {
   const { createContext, useContext } = await import("react");

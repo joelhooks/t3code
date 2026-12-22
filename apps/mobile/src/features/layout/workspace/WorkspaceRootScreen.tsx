@@ -193,8 +193,11 @@ function WorkspaceRootContent() {
           }}
         />
         <SafeAreaInsetsContext value={compactTabs ? { ...insets, bottom: 0 } : insets}>
-          {/* Usage draws its own header, and skips its body itself. */}
-          {headerOnly && (settingsOpen || state.selectedTab !== "usage") ? null : settingsOpen ? (
+          {/* Usage and Inbox draw their own headers and skip their bodies when prewarming. */}
+          {headerOnly &&
+          (settingsOpen ||
+            (state.selectedTab !== "usage" &&
+              state.selectedTab !== "inbox")) ? null : settingsOpen ? (
             <WorkspaceSettingsList />
           ) : enabled.length === 0 ? (
             <WorkspaceNoTabs />
@@ -218,7 +221,9 @@ function WorkspaceRootContent() {
           workspaceUsesColumns(state.selectedTab) ? (
           <WorkspaceToolbar sidebar={sidebarNavigation} onNewTask={startNewTask} />
         ) : (
-          <WorkspaceSectionToolbar showCompose={state.selectedTab !== "usage"} />
+          <WorkspaceSectionToolbar
+            showCompose={state.selectedTab !== "usage" && state.selectedTab !== "inbox"}
+          />
         )}
       </View>
     </WorkspaceTabsContext>

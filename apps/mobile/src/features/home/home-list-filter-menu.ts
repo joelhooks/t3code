@@ -53,6 +53,7 @@ export function buildHomeListFilterMenuItems(
     readonly onEnvironmentChange: (environmentId: EnvironmentId | null) => void;
     readonly onProjectChange: (projectKey: string | null) => void;
     readonly onSelectThreads?: () => void;
+    readonly onOpenUsage?: () => void;
   },
   resolve: MessageResolver = mSource,
 ): AppBarMenuItem[] {
@@ -64,6 +65,16 @@ export function buildHomeListFilterMenuItems(
             title: resolve(msg("Select threads")),
             icon: "checkmark.circle",
             onPress: props.onSelectThreads,
+          },
+        ]
+      : []),
+    ...(props.onOpenUsage
+      ? [
+          {
+            id: "open-usage",
+            title: resolve(msg("Usage & Stats")),
+            icon: "chart.bar.xaxis",
+            onPress: props.onOpenUsage,
           },
         ]
       : []),

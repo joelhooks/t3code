@@ -1,29 +1,13 @@
-import type { DecisionInboxFailure } from "@t3tools/client-runtime/cartridges";
-import type {
-  DecisionInboxGuardClass,
-  DecisionInboxItem,
-  DecisionInboxItemKind,
-  DecisionInboxUrgency,
-} from "@t3tools/contracts";
+import {
+  decisionAgeWholeDays,
+  type DecisionInboxFailure,
+} from "@t3tools/client-runtime/cartridges";
+import type { DecisionInboxGuardClass, DecisionInboxItem } from "@t3tools/contracts";
 import { msg, type Msg } from "gt-react-native";
 
+import type { MessageResolver } from "../../i18n/messages";
+
 type Label = string | Msg;
-
-export const DECISION_BUCKETS = ["now", "today", "later"] as const;
-
-export const BUCKET_LABELS: Record<DecisionInboxUrgency, Label> = {
-  now: msg({ context: "decision urgency" })`Now`,
-  today: msg({ context: "decision urgency" })`Today`,
-  later: msg({ context: "decision urgency" })`Later`,
-};
-
-const KIND_LABELS: Record<DecisionInboxItemKind, Label> = {
-  decision: msg({ context: "inbox item kind" })`Decision`,
-  approval: msg({ context: "inbox item kind" })`Approval`,
-  blocked: msg({ context: "inbox item kind" })`Blocked`,
-  done: msg({ context: "inbox item kind" })`Done`,
-  fyi: msg({ context: "inbox item kind" })`FYI`,
-};
 
 const GUARD_BADGES: Record<DecisionInboxGuardClass, Label> = {
   money: msg("Money guard"),
@@ -37,16 +21,30 @@ const IRREVERSIBLE_BADGES: Record<DecisionInboxGuardClass, Label> = {
   outward: msg("Irreversible · Outward guard"),
 };
 
-export function decisionBadge(item: DecisionInboxItem): Label {
-  if (item.badgeLabel) return item.badgeLabel;
-  return item.guard ? GUARD_BADGES[item.guard.class] : KIND_LABELS[item.kind];
-}
-
 export function decisionRiskBadge(item: DecisionInboxItem): Label | null {
   // A guarded item counts as irreversible unless the asker says otherwise.
   if (item.guard)
     return (item.reversible?.value === true ? GUARD_BADGES : IRREVERSIBLE_BADGES)[item.guard.class];
   return item.reversible?.value === false ? msg("Irreversible") : null;
+}
+
+export function decisionDeskLabel(item: Pick<DecisionInboxItem, "desk" | "project">): string {
+  const desk = item.desk?.trim();
+  return desk && desk.length > 0 ? desk : item.project;
+}
+
+/** Whole-day age formatted as `today`, `1d`, `2w`. */
+export function formatDecisionAge(
+  createdAt: string,
+  nowMs: number,
+  resolve: MessageResolver,
+): string | null {
+  const days = decisionAgeWholeDays(createdAt, nowMs);
+  if (days === null) return null;
+  if (days < 1) return resolve(msg({ context: "item created today" })`today`);
+  if (days < 14) return resolve(msg({ context: "age in days, e.g. 3d" })`${{ days }}d`);
+  const weeks = Math.floor(days / 7);
+  return resolve(msg({ context: "age in weeks, e.g. 2w" })`${{ weeks }}w`);
 }
 
 export const FAILURE_NOTICES: Record<DecisionInboxFailure, Label> = {
@@ -56,8 +54,8 @@ export const FAILURE_NOTICES: Record<DecisionInboxFailure, Label> = {
   "specifics-unreadable": msg(
     "These details contain text that can't be verified, so they can't be confirmed here.",
   ),
-  closed: msg("That item was already answered."),
-  unavailable: msg("The inbox is unavailable. Check the item before you try again."),
-  unconfirmed: msg("Couldn't confirm that this was saved. Check the item before you try again."),
+  closed: msg("Answered elsewhere first."),
+  unavailable: msg("Couldn't confirm it sent."),
+  unconfirmed: msg("Couldn't confirm it sent."),
   rejected: msg("The inbox didn't accept this."),
 };

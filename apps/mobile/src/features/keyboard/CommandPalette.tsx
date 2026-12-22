@@ -107,6 +107,7 @@ const ACTION_ICONS: Record<string, AppSymbolName> = {
   appearance: "paintbrush",
   toggleBoringSidebar: "folder",
   environments: "desktopcomputer",
+  inbox: "tray",
   usage: "chart.bar.xaxis",
   archive: "archivebox",
   files: "doc.text",
@@ -401,11 +402,18 @@ export function CommandPalette(props: {
         run: () => openSettings(navigation, "SettingsTools"),
       },
       {
+        key: "inbox",
+        kind: "action",
+        title: gt({ context: "command, opens decision inbox" })`Inbox`,
+        searchTerms: ["decisions", "approvals", "waiting", "urgent"],
+        run: () => selectTab("inbox"),
+      },
+      {
         key: "usage",
         kind: "action",
         title: gt({ context: "command, opens usage settings" })`Usage`,
-        searchTerms: ["limits", "accounts", "quota"],
-        run: () => openSettings(navigation, "SettingsUsage"),
+        searchTerms: ["limits", "accounts", "quota", "stats"],
+        run: () => navigation.navigate("Usage"),
       },
       {
         key: "archive",

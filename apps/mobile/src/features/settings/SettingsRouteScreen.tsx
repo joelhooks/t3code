@@ -269,6 +269,7 @@ function useSettingsIndexSections(): SettingsListSection[] {
         page("SettingsThreadRows", "text.alignleft", gt`Thread rows`),
         page("SettingsFollowUp", "bubble.left.and.bubble.right", gt`Chat`),
         page("SettingsNavigation", "line.3.horizontal", gt`Navigation tabs`),
+        page("SettingsUsage", "chart.bar.xaxis", gt`Usage`),
         page("SettingsKeyboard", "keyboard", gt`Keyboard`),
         page("SettingsVoice", "mic", gt`Voice`),
         page(

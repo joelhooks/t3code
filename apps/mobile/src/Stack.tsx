@@ -225,6 +225,7 @@ const ROUTE_TITLES: Readonly<Record<string, string | Msg>> = {
   SettingsOpenSourceLicenses: msg("Open source licenses"),
   SettingsOpenSourceLicense: msg("License notice"),
   SettingsUsage: msg("Usage"),
+  Usage: msg("Usage"),
   ComponentCatalog: msg("UI components"),
   NewTaskProject: msg("Choose project"),
   NewTaskEnvironment: msg("Environment"),
@@ -836,6 +837,11 @@ const RootStackConfig = createWorkspaceStackNavigator({
     WorkflowRun: createNativeStackScreen({
       screen: WorkflowRunRouteScreen,
       linking: { path: "workflows/:environmentId/:runId" },
+      options: pageRoute(),
+    }),
+    Usage: createNativeStackScreen({
+      screen: UsageRouteScreen,
+      linking: "usage",
       options: pageRoute(),
     }),
     WorkflowStep: createNativeStackScreen({

@@ -37,6 +37,7 @@ import { useDeviceType } from "../../../native/native-layout-metrics";
 import { WorkspaceTabDock } from "./WorkspaceTabDock";
 import { useAdaptiveWorkspaceLayout, useWorkspacePaneState } from "../AdaptiveWorkspaceLayout";
 import { useSelectWorkspaceTab } from "./useSelectWorkspaceTab";
+import { useDecisionInboxUrgentCount } from "../../decision-inbox/decisionInboxStore";
 
 const PULL_REQUEST_ICON = require("../../../../assets/icons/pull-request.png");
 const ISSUE_ICON = require("../../../../assets/icons/issue.png");
@@ -166,6 +167,7 @@ export function WorkspaceNativeTabs(props: {
   const primaryTabs = order.slice(0, 4);
   const overflow = order[4];
   const selectTab = useSelectWorkspaceTab();
+  const urgentInboxCount = useDecisionInboxUrgentCount();
   const [provenance, setProvenance] = useState(0);
   const systemTabBar = useSystemWorkspaceTabBar();
   const deviceType = useDeviceType();
@@ -247,6 +249,11 @@ export function WorkspaceNativeTabs(props: {
                 key={slot}
                 screenKey={slot}
                 title=""
+                badgeValue={
+                  !settings && tab === "inbox" && urgentInboxCount > 0
+                    ? String(urgentInboxCount)
+                    : undefined
+                }
                 tabBarItemAccessibilityLabel={
                   settings ? gt`Settings` : m(WORKSPACE_TAB_LABELS[tab])
                 }
@@ -268,10 +275,13 @@ export function WorkspaceNativeTabs(props: {
                             renderingMode: "template",
                           }
                         : { type: "sfSymbol", name: NAVIGATION_TAB_ICONS[tab] },
-                  selectedIcon:
-                    !settings && tab === "threads"
+                  selectedIcon: !settings
+                    ? tab === "threads"
                       ? { type: "sfSymbol", name: "text.bubble.fill" }
-                      : undefined,
+                      : tab === "inbox"
+                        ? { type: "sfSymbol", name: "tray.fill" }
+                        : undefined
+                    : undefined,
                   overrideScrollViewContentInsetAdjustmentBehavior: false,
                 }}
               >

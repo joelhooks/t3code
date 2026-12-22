@@ -10,7 +10,6 @@ import {
   summarizeHomeDockStatus,
   type HomeThreadVisualConfig,
 } from "@t3tools/client-runtime/cartridges";
-import { threadKey } from "@t3tools/client-runtime/state/entities";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { useIsFocused } from "@react-navigation/native";
 import { useGT, useMessages } from "gt-react-native";
@@ -22,7 +21,9 @@ import { useResolveClassNames } from "uniwind";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { usePaneRole } from "../../components/ui/Pane";
 import { useNowMinuteMs } from "../../lib/clock";
-import { setHomeThreadTab, useDecisionInbox } from "../decision-inbox/decisionInboxStore";
+import { dismissKeyboard } from "../../lib/dismissKeyboard";
+import { useDecisionInbox } from "../decision-inbox/decisionInboxStore";
+import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { resolveHomeDisplayLabel } from "./homeThread";
 import { useHomeSummary } from "./useHomeSummary";
@@ -130,6 +131,7 @@ export function HomeThreadDock(props: {
   const serverSummary = useHomeSummary(environmentId);
   const focused = useIsFocused();
   const inbox = useDecisionInbox(environmentId, usePaneRole() === "sidebar" || focused);
+  const selectTab = useSelectWorkspaceTab();
 
   if (props.parent === null) return null;
 
@@ -182,9 +184,9 @@ export function HomeThreadDock(props: {
   const isCompact = Boolean(props.compact) && !expanded;
   const waiting = groupDecisionInboxItems(inbox.value?.items ?? []);
   const hasInboxItems = waiting.now.length + waiting.today.length + waiting.later.length > 0;
-  const openParent = (tab: "chat" | "inbox") => {
-    setHomeThreadTab(threadKey({ environmentId: parent.environmentId, threadId: parent.id }), tab);
-    props.onOpenThread(parent);
+  const openInbox = () => {
+    dismissKeyboard();
+    selectTab("inbox");
   };
   const openInboxLabel = gt`Open inbox`;
 
@@ -218,9 +220,9 @@ export function HomeThreadDock(props: {
               hasInboxItems ? [{ name: "openInbox", label: openInboxLabel }] : undefined
             }
             onAccessibilityAction={({ nativeEvent }) => {
-              if (nativeEvent.actionName === "openInbox") openParent("inbox");
+              if (nativeEvent.actionName === "openInbox") openInbox();
             }}
-            onPress={() => openParent("chat")}
+            onPress={() => props.onOpenThread(parent)}
             className={
               isCompact
                 ? "min-w-0 flex-1 flex-row items-center gap-2"
@@ -270,7 +272,7 @@ export function HomeThreadDock(props: {
                   className="min-w-0 shrink"
                   disabled={!hasInboxItems}
                   hitSlop={8}
-                  onPress={() => openParent("inbox")}
+                  onPress={openInbox}
                 >
                   <Text
                     testID="home-thread-dock-summary"
@@ -317,7 +319,7 @@ export function HomeThreadDock(props: {
                   className="max-w-full self-start"
                   disabled={!hasInboxItems}
                   hitSlop={{ top: 2, bottom: 12, left: 4, right: 8 }}
-                  onPress={() => openParent("inbox")}
+                  onPress={openInbox}
                 >
                   <Text
                     testID="home-thread-dock-summary"

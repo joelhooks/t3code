@@ -1,10 +1,28 @@
 import { selectedNavigationTab, visibleNavigationTabs } from "./navigation-tab-order";
 import { requireNativeView } from "expo";
-import { View, useWindowDimensions, type NativeSyntheticEvent, type ViewProps } from "react-native";
+import { useGT, useMessages } from "gt-react-native";
+import {
+  Pressable,
+  View,
+  useWindowDimensions,
+  type NativeSyntheticEvent,
+  type ViewProps,
+} from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { SymbolView, type AppSymbolName } from "../../../components/ui/AppSymbol";
+import { AppText as Text } from "../../../components/ui/AppText";
+import { GlassSurface } from "../../../components/ui/GlassSurface";
 import { useControlTheme } from "../../../components/ui/useControlTheme";
 import { nativeSidebarColumnWidth } from "../../../lib/layout";
 import { useDeviceType } from "../../../native/native-layout-metrics";
-import { useNavigationTabOrder, useHiddenNavigationTabs } from "./navigation-tabs";
+import { useDecisionInboxUrgentCount } from "../../decision-inbox/decisionInboxStore";
+import { useAccentPalette } from "../../settings/appearance/useAccentPalette";
+import {
+  NAVIGATION_TAB_ICONS,
+  WORKSPACE_TAB_LABELS,
+  useNavigationTabOrder,
+  useHiddenNavigationTabs,
+} from "./navigation-tabs";
 import { useWorkspaceTabs } from "./WorkspaceTabsContext";
 import { useSelectWorkspaceTab } from "./useSelectWorkspaceTab";
 import { useFloatingWorkspaceTabs, useSidebarWorkspaceTabs } from "./useSystemWorkspaceTabBar";
@@ -25,22 +43,44 @@ const NativeSidebarTabBar = requireNativeView<
   }
 >("T3NativeControls", "SidebarTabBar");
 
+const NATIVE_SIDEBAR_TABS = new Set([
+  "threads",
+  "pullRequests",
+  "issues",
+  "workflows",
+  "usage",
+  "settings",
+]);
+
+function dockTabIcon(tab: string, selected: boolean): AppSymbolName {
+  if (tab === "settings") return "gearshape";
+  if (tab === "threads" && selected) return "text.bubble.fill";
+  if (tab === "inbox" && selected) return "tray.fill";
+  return NAVIGATION_TAB_ICONS[tab as keyof typeof NAVIGATION_TAB_ICONS] ?? "circle";
+}
+
 /**
  * The workspace tab bar wherever it's drawn. A sidebar column hosts it so it slides with the
  * column; over a page the window hosts it at the column's width, so both draw the same bar.
  */
 export function WorkspaceTabDock(props: { readonly placement: "column" | "window" }) {
+  const gt = useGT();
+  const m = useMessages();
   const workspace = useWorkspaceTabs()!;
   const { layout } = useAdaptiveWorkspaceLayout();
   const deviceType = useDeviceType();
   const { width: windowWidth } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
   const order = useNavigationTabOrder();
   const hidden = useHiddenNavigationTabs();
   const tabs = [...visibleNavigationTabs(order, hidden), "settings" as const];
   const selectTab = useSelectWorkspaceTab();
+  const urgentInboxCount = useDecisionInboxUrgentCount();
+  const palette = useAccentPalette();
   const { colors, colorScheme, themeId } = useControlTheme();
   const activeTabColor =
     themeId === "catppuccin" ? colors["--color-focus"] : colors["--color-primary"];
+  const inactiveTabColor = colors["--color-foreground-muted"];
   const compose = useWorkspaceCompose();
   // Floating tabs carry compose beside them, and keep its room when it's gone so the tabs hold still.
   const compact = useFloatingWorkspaceTabs();
@@ -56,6 +96,102 @@ export function WorkspaceTabDock(props: { readonly placement: "column" | "window
         : layout.usesSplitView
           ? nativeSidebarColumnWidth(layout)
           : windowWidth;
+  const selected = selectedNavigationTab(
+    order,
+    workspace.state.selectedTab,
+    workspace.settingsOpen,
+    hidden,
+  );
+  const usesJsGlassDock = tabs.some((tab) => !NATIVE_SIDEBAR_TABS.has(tab));
+
+  if (usesJsGlassDock) {
+    const bottomOffset = Math.max(insets.bottom, 12) + 4;
+    return (
+      <View
+        pointerEvents="box-none"
+        style={{
+          position: "absolute",
+          left: 0,
+          bottom: 0,
+          paddingBottom: bottomOffset,
+          paddingLeft: compact ? 16 : 12,
+          paddingRight: compact ? 16 : 12,
+          ...(width === undefined ? { right: 0 } : { width }),
+        }}
+      >
+        <View
+          pointerEvents="box-none"
+          className="flex-row items-center gap-3"
+          style={layout.variant === "medium" && !sidebarCompose ? { maxWidth: 280 } : undefined}
+        >
+          <GlassSurface
+            className="h-14 flex-1 flex-row items-center justify-around rounded-full px-1.5"
+            fallbackColor={colors["--color-card"]}
+            style={{ borderRadius: 28 }}
+          >
+            {tabs.map((tab) => {
+              const isSelected = selected === tab;
+              const label = tab === "settings" ? gt`Settings` : m(WORKSPACE_TAB_LABELS[tab]);
+              const showBadge = tab === "inbox" && urgentInboxCount > 0;
+              return (
+                <Pressable
+                  key={tab}
+                  accessibilityRole="tab"
+                  accessibilityLabel={label}
+                  accessibilityState={{ selected: isSelected }}
+                  onPress={() => selectTab(tab)}
+                  className="h-11 min-w-[44px] flex-1 items-center justify-center rounded-full active:opacity-70"
+                >
+                  <View className="items-center justify-center">
+                    <SymbolView
+                      name={dockTabIcon(tab, isSelected)}
+                      size={21}
+                      tintColor={isSelected ? activeTabColor : inactiveTabColor}
+                    />
+                    {showBadge ? (
+                      <View
+                        className="absolute -right-2.5 -top-1.5 min-w-[16px] items-center justify-center rounded-full px-1"
+                        style={{ backgroundColor: palette.urgent, height: 16 }}
+                      >
+                        <Text
+                          maxFontSizeMultiplier={1}
+                          className="text-[10px] font-t3-bold tabular-nums"
+                          style={{ color: palette.onHero }}
+                        >
+                          {urgentInboxCount > 99 ? "99+" : String(urgentInboxCount)}
+                        </Text>
+                      </View>
+                    ) : null}
+                  </View>
+                </Pressable>
+              );
+            })}
+          </GlassSurface>
+          {onCompose !== undefined ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={compose?.label ?? gt`New thread`}
+              onPress={() => onCompose()}
+              className="active:opacity-75"
+            >
+              <GlassSurface
+                className="size-14 items-center justify-center rounded-full"
+                fallbackColor={colors["--color-card"]}
+                style={{ borderRadius: 28 }}
+              >
+                <SymbolView
+                  name="square.and.pencil"
+                  size={20}
+                  tintColor={colors["--color-foreground"]}
+                />
+              </GlassSurface>
+            </Pressable>
+          ) : null}
+        </View>
+      </View>
+    );
+  }
+
   // UIKit loses accessible names when updating nil-titled items in place.
   const tabBarKey = tabs.join(":");
   return (
@@ -72,12 +208,7 @@ export function WorkspaceTabDock(props: { readonly placement: "column" | "window
       <NativeSidebarTabBar
         key={tabBarKey}
         tabs={tabs}
-        selectedTab={selectedNavigationTab(
-          order,
-          workspace.state.selectedTab,
-          workspace.settingsOpen,
-          hidden,
-        )}
+        selectedTab={selected}
         selectedColor={activeTabColor}
         appearance={colorScheme}
         showsCompose={onCompose !== undefined}

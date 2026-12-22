@@ -7,13 +7,20 @@ import {
   canConfirmDecision,
   classifyDecisionInboxFailure,
   decisionAfter,
+  decisionAfterInSection,
+  decisionAgeWholeDays,
+  decisionAnswerSummaryLabel,
   decisionDraftKey,
   decisionItemKey,
   formatDecisionDueDate,
+  groupDecisionInboxQueue,
   initialDecisionAnswerDraft,
   offersDecisionInbox,
+  resolveDecisionQueueSelection,
   resolveDecisionSelection,
+  shouldAutoExpandDecisionContext,
   toggleDecisionRow,
+  unansweredDecisionChoiceCount,
   withDecisionStatus,
 } from "./decisionInboxAnswer.ts";
 
@@ -62,10 +69,13 @@ describe("decision answers", () => {
     expect(canConfirmDecision(guarded, { ...draft, values: { direction: "gone" } })).toBe(false);
   });
 
-  it("drops a pick once what it confirmed changes", () => {
+  it("drops a pick once what it confirmed changes, including title edits", () => {
     const changed = { ...guarded, guard: { class: "money", specifics: "Amount: $900" } } as const;
+    const renamed = { ...guarded, title: "Pay the revised invoice" } as const;
     expect(decisionDraftKey(changed)).not.toBe(decisionDraftKey(guarded));
+    expect(decisionDraftKey(renamed)).not.toBe(decisionDraftKey(guarded));
     expect(decisionItemKey(changed)).toBe(decisionItemKey(guarded));
+    expect(decisionItemKey(renamed)).toBe(decisionItemKey(guarded));
     expect(decisionDraftKey({ ...guarded, status: "deferred" })).toBe(decisionDraftKey(guarded));
   });
 
@@ -161,5 +171,97 @@ describe("decision inbox state", () => {
   it("keeps a bare due date on its own day", () => {
     expect(formatDecisionDueDate("2026-12-31", NOW_MS, "en-US")).toBe("Dec 31");
     expect(formatDecisionDueDate("before the call", NOW_MS, "en-US")).toBe("before the call");
+  });
+
+  it("advances within urgent and returns null instead of auto-jumping into waiting", () => {
+    const secondUrgent: DecisionInboxItem = {
+      ...guarded,
+      itemId: "item-2",
+      createdAt: "2026-06-01T11:00:00.000Z",
+    };
+    const waitingA: DecisionInboxItem = {
+      ...guarded,
+      itemId: "wait-1",
+      urgency: "today",
+      group: { key: "ops", name: "Operations" },
+    };
+    const waitingB: DecisionInboxItem = {
+      ...guarded,
+      itemId: "wait-2",
+      urgency: "later",
+      status: "deferred",
+      group: { key: "ops", name: "Operations" },
+    };
+
+    const queue = groupDecisionInboxQueue([guarded, secondUrgent, waitingA, waitingB]);
+    expect(queue.urgent.map((item) => item.itemId)).toEqual(["item-1", "item-2"]);
+    expect(queue.waiting.map((item) => item.itemId)).toEqual(["wait-1", "wait-2"]);
+    expect(queue.waitingGroups).toHaveLength(1);
+    expect(queue.waitingGroups[0]?.name).toBe("Operations");
+
+    // Folded queue starts with no item selected until tapped.
+    expect(resolveDecisionQueueSelection(queue, null)).toBeNull();
+    // Unfolded split opens the first urgent item.
+    const splitFirst = resolveDecisionQueueSelection(queue, null, { fallbackToFirstUrgent: true })!;
+    expect(splitFirst).toMatchObject({ section: "urgent", index: 0, item: { itemId: "item-1" } });
+    expect(decisionAfterInSection(splitFirst)?.itemId).toBe("item-2");
+
+    // Answering the last urgent item returns null (never auto-jumps into waiting).
+    const singleUrgentQueue = groupDecisionInboxQueue([secondUrgent, waitingA]);
+    const lastUrgent = resolveDecisionQueueSelection(
+      singleUrgentQueue,
+      decisionItemKey(secondUrgent),
+    )!;
+    expect(decisionAfterInSection(lastUrgent)).toBeNull();
+
+    // Once urgent is empty, even split fallback stays null so "All caught up" shows above Waiting.
+    const emptyUrgentQueue = groupDecisionInboxQueue([waitingA, waitingB]);
+    expect(
+      resolveDecisionQueueSelection(emptyUrgentQueue, null, { fallbackToFirstUrgent: true }),
+    ).toBeNull();
+    // Tapping a waiting item still selects it and advances within waiting.
+    const waitingSelection = resolveDecisionQueueSelection(
+      emptyUrgentQueue,
+      decisionItemKey(waitingA),
+    )!;
+    expect(waitingSelection).toMatchObject({ section: "waiting", index: 0 });
+    expect(decisionAfterInSection(waitingSelection)?.itemId).toBe("wait-2");
+  });
+
+  it("counts unanswered choices, auto-expands approvals and exact-text items, and computes whole-day age", () => {
+    const multi: DecisionInboxItem = {
+      ...guarded,
+      choices: [
+        guarded.choices[0]!,
+        {
+          key: "timing",
+          label: "Timing",
+          suggest: "",
+          options: [{ id: "now", label: "Now", outcome: "" }],
+        },
+      ],
+    };
+    const draft = initialDecisionAnswerDraft(multi);
+    expect(unansweredDecisionChoiceCount(multi, draft)).toBe(2);
+    expect(unansweredDecisionChoiceCount(multi, { ...draft, values: { direction: "pay" } })).toBe(
+      1,
+    );
+    expect(decisionAnswerSummaryLabel(multi, { ...draft, values: { direction: "pay" } })).toBe(
+      "Pay",
+    );
+
+    expect(shouldAutoExpandDecisionContext(guarded)).toBe(false);
+    expect(shouldAutoExpandDecisionContext({ ...guarded, kind: "approval" })).toBe(true);
+    expect(
+      shouldAutoExpandDecisionContext({ ...guarded, why: "Confirm the Exact Text before send." }),
+    ).toBe(true);
+    expect(shouldAutoExpandDecisionContext({ ...guarded, body: "Review exact text below." })).toBe(
+      true,
+    );
+
+    expect(decisionAgeWholeDays("2026-06-01T10:00:00.000Z", NOW_MS)).toBe(0);
+    expect(decisionAgeWholeDays("2026-05-30T10:00:00.000Z", NOW_MS)).toBe(2);
+    expect(decisionAgeWholeDays("2026-05-15T10:00:00.000Z", NOW_MS)).toBe(17);
+    expect(decisionAgeWholeDays("not-a-date", NOW_MS)).toBeNull();
   });
 });

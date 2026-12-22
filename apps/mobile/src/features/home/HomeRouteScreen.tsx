@@ -245,6 +245,7 @@ export function HomeRouteScreen() {
               ...(hasSelectableThreads && !effectiveSelection.active
                 ? { onSelectThreads: () => setSelection(enterThreadSelection()) }
                 : {}),
+              onOpenUsage: () => navigation.navigate("Usage"),
             },
             m,
           ),
