@@ -19,6 +19,10 @@ import {
   type DecisionInboxItem,
   type DecisionInboxListResponse,
   type DecisionInboxSettlement as DecisionInboxSettlementValue,
+  type DecisionInboxSleepRequest,
+  type DecisionInboxSleepResponse,
+  type DecisionInboxUndoRequest,
+  type DecisionInboxUndoResponse,
 } from "@t3tools/contracts";
 import {
   decisionInboxBucket,
@@ -32,6 +36,7 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -56,7 +61,17 @@ import {
 } from "./auth/http.ts";
 import {
   applyDecisionInboxLog,
+  DecisionInboxAnswerInvalidError,
+  DecisionInboxDeferInvalidError,
+  DecisionInboxGuardError,
+  DecisionInboxItemClosedError,
+  DecisionInboxItemNotFoundError,
   DecisionInboxLogEntry,
+  DecisionInboxNotConfiguredError,
+  DecisionInboxSideChatError,
+  DecisionInboxStaleError,
+  DecisionInboxUndoTooLateError,
+  DecisionInboxUndoUnsupportedError,
   decisionItemKey,
   findAnsweredDecisionEntry,
   findPendingDecisionEntry,
@@ -65,8 +80,28 @@ import {
   type DecisionInboxPendingLogEntry,
   type DecisionInboxSnapshot,
 } from "./decisionInboxSource.ts";
+import {
+  createRemoteDecisionInboxClient,
+  resolveRemoteDecisionInboxConfig,
+  type RemoteDecisionInboxClient,
+  type RemoteDecisionInboxOptions,
+  type RemoteDecisionSideChatMutationResult,
+} from "./decisionInboxRemote.ts";
 import * as ThreadManagementService from "./orchestration-v2/ThreadManagementService.ts";
 import * as ProcessRunner from "./processRunner.ts";
+
+export {
+  DecisionInboxAnswerInvalidError,
+  DecisionInboxDeferInvalidError,
+  DecisionInboxGuardError,
+  DecisionInboxItemClosedError,
+  DecisionInboxItemNotFoundError,
+  DecisionInboxNotConfiguredError,
+  DecisionInboxSideChatError,
+  DecisionInboxStaleError,
+  DecisionInboxUndoTooLateError,
+  DecisionInboxUndoUnsupportedError,
+} from "./decisionInboxSource.ts";
 
 const COMMAND_ENV = "T3CODE_DECISION_INBOX_COMMAND";
 const FILE_ENV = "T3CODE_DECISION_INBOX_FILE";
@@ -102,82 +137,6 @@ const decodeCommandReceipt = Schema.decodeUnknownEffect(
   ),
 );
 
-export class DecisionInboxNotConfiguredError extends Schema.TaggedError<DecisionInboxNotConfiguredError>()(
-  "DecisionInboxNotConfiguredError",
-  {},
-) {
-  override get message(): string {
-    return `No decision inbox is configured. Set ${COMMAND_ENV} or ${FILE_ENV}.`;
-  }
-}
-
-export class DecisionInboxItemNotFoundError extends Schema.TaggedError<DecisionInboxItemNotFoundError>()(
-  "DecisionInboxItemNotFoundError",
-  { project: Schema.String, itemId: Schema.String },
-) {
-  override get message(): string {
-    return `Decision ${this.itemId} is not in the inbox for ${this.project}.`;
-  }
-}
-
-export class DecisionInboxItemClosedError extends Schema.TaggedError<DecisionInboxItemClosedError>()(
-  "DecisionInboxItemClosedError",
-  { itemId: Schema.String, status: Schema.Literals(["answered", "resolved"]) },
-) {
-  override get message(): string {
-    return `Decision ${this.itemId} is already ${this.status}.`;
-  }
-}
-
-export class DecisionInboxAnswerInvalidError extends Schema.TaggedError<DecisionInboxAnswerInvalidError>()(
-  "DecisionInboxAnswerInvalidError",
-  { itemId: Schema.String, problem: Schema.Literals(["empty", "choice", "row", "incomplete"]) },
-) {
-  override get message(): string {
-    if (this.problem === "empty") {
-      return `The answer to decision ${this.itemId} has no selection or note.`;
-    }
-    if (this.problem === "incomplete") {
-      return `The answer to decision ${this.itemId} does not answer every offered choice.`;
-    }
-    return `The answer to decision ${this.itemId} selects a ${this.problem} the decision does not offer.`;
-  }
-}
-
-export class DecisionInboxDeferInvalidError extends Schema.TaggedError<DecisionInboxDeferInvalidError>()(
-  "DecisionInboxDeferInvalidError",
-  { itemId: Schema.String },
-) {
-  override get message(): string {
-    return `Decision ${this.itemId} can only be deferred until a valid time in the future.`;
-  }
-}
-
-export class DecisionInboxGuardError extends Schema.TaggedError<DecisionInboxGuardError>()(
-  "DecisionInboxGuardError",
-  { itemId: Schema.String, problem: Schema.Literals(["missing", "mismatch", "unhashable"]) },
-) {
-  override get message(): string {
-    switch (this.problem) {
-      case "missing":
-        return `Decision ${this.itemId} is guarded, so its answer needs a specificsHash.`;
-      case "mismatch":
-        return `The specificsHash does not match decision ${this.itemId}. Its specifics may have changed since they were shown.`;
-      case "unhashable":
-        return `The specifics of decision ${this.itemId} contain invalid text, so they cannot be confirmed.`;
-    }
-  }
-}
-
-export class DecisionInboxStaleError extends Schema.TaggedError<DecisionInboxStaleError>()(
-  "DecisionInboxStaleError",
-  { itemId: Schema.String },
-) {
-  override get message(): string {
-    return `Decision ${this.itemId} changed before the answer could be recorded.`;
-  }
-}
-
 type DecisionInboxMutationError =
   | DecisionInboxUnavailableError
   | DecisionInboxNotConfiguredError
@@ -207,6 +166,39 @@ export class DecisionInbox extends Context.Service<
       DecisionInboxDeferResponse,
       DecisionInboxMutationError | DecisionInboxDeferInvalidError
     >;
+    readonly undo: (
+      request: DecisionInboxUndoRequest,
+    ) => Effect.Effect<
+      DecisionInboxUndoResponse,
+      | DecisionInboxMutationError
+      | DecisionInboxUndoTooLateError
+      | DecisionInboxUndoUnsupportedError
+      | DecisionInboxAnswerInvalidError
+    >;
+    readonly sleep: (
+      request: DecisionInboxSleepRequest,
+    ) => Effect.Effect<
+      DecisionInboxSleepResponse,
+      DecisionInboxMutationError | DecisionInboxDeferInvalidError
+    >;
+    readonly isRemoteSideChatConfigured: () => boolean;
+    readonly sideChatGetDecision: (input: {
+      readonly threadId: string;
+      readonly decisionId?: string;
+    }) => Effect.Effect<DecisionInboxItem, DecisionInboxSideChatError>;
+    readonly sideChatAnnotateDecision: (input: {
+      readonly threadId: string;
+      readonly body: string;
+      readonly wake?: boolean;
+      readonly idempotencyKey?: string;
+      readonly decisionId?: string;
+    }) => Effect.Effect<RemoteDecisionSideChatMutationResult, DecisionInboxSideChatError>;
+    readonly sideChatWakeDecision: (input: {
+      readonly threadId: string;
+      readonly summary?: string;
+      readonly idempotencyKey?: string;
+      readonly decisionId?: string;
+    }) => Effect.Effect<RemoteDecisionSideChatMutationResult, DecisionInboxSideChatError>;
   }
 >()("t3/decisionInbox") {}
 
@@ -395,6 +387,7 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
   readonly readEnv?: (name: string) => string | undefined;
   readonly threadManagement?: GuardedReceiptRecorder;
   readonly watchDebounceMs?: number;
+  readonly remote?: RemoteDecisionInboxOptions;
 }) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -413,6 +406,61 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
   let activeSubscribers = 0;
   const readEnv = options?.readEnv ?? ((name: string) => process.env[name]);
   const watchDebounceMs = options?.watchDebounceMs ?? WATCH_DEBOUNCE_MS;
+
+  let cachedRemote: { readonly key: string; readonly client: RemoteDecisionInboxClient } | null =
+    null;
+  let remoteStreamFiber: Fiber.Fiber<void, never> | null = null;
+  const serviceScope = yield* Effect.scope;
+  const remoteSnapshotQueue = yield* Queue.sliding<DecisionInboxSnapshot>(16);
+
+  const stopRemoteLiveStream = () => {
+    const active = remoteStreamFiber;
+    remoteStreamFiber = null;
+    return active === null ? Effect.void : Fiber.interrupt(active);
+  };
+
+  const ensureRemoteLiveStreamStarted = Effect.fnUntraced(function* () {
+    const remote = resolveRemoteClient();
+    if (remote._tag !== "configured" || remoteStreamFiber !== null) return;
+    remoteStreamFiber = yield* remote.client
+      .runLiveStream((snapshot) => {
+        Queue.offerUnsafe(remoteSnapshotQueue, snapshot);
+      })
+      .pipe(Effect.forkIn(serviceScope));
+  });
+
+  const resolveRemoteClient = ():
+    | { readonly _tag: "unconfigured" }
+    | { readonly _tag: "invalid" }
+    | { readonly _tag: "configured"; readonly client: RemoteDecisionInboxClient } => {
+    const resolved = resolveRemoteDecisionInboxConfig(readEnv);
+    if (resolved._tag === "unconfigured") return { _tag: "unconfigured" };
+    if (resolved._tag === "invalid") return { _tag: "invalid" };
+    const { config } = resolved;
+    const accessKey =
+      config.accessHeaders === undefined
+        ? ""
+        : `${config.accessHeaders["cf-access-client-id"] ?? ""}\0${config.accessHeaders["cf-access-client-secret"] ?? ""}`;
+    const key = `${config.baseUrl}\0${config.token}\0${config.sideChatSecret ?? ""}\0${accessKey}`;
+    if (cachedRemote === null || cachedRemote.key !== key) {
+      cachedRemote = {
+        key,
+        client: createRemoteDecisionInboxClient(config, options?.remote),
+      };
+    }
+    return { _tag: "configured", client: cachedRemote.client };
+  };
+
+  const toListResponse = (
+    snapshot: DecisionInboxSnapshot,
+    fallbackSource: string,
+  ): DecisionInboxListResponse => ({
+    items: snapshot.items,
+    counts: countItems(snapshot.items),
+    observedAt: snapshot.observedAt,
+    source: snapshot.source ?? fallbackSource,
+    ...(snapshot.seed === undefined ? {} : { seed: snapshot.seed }),
+  });
 
   const runCommand = Effect.fn("DecisionInbox.runCommand")(function* (
     command: string,
@@ -757,6 +805,7 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
     readonly itemsPath: string;
     readonly answersPath: string;
   } | null => {
+    if (resolveRemoteDecisionInboxConfig(readEnv)._tag !== "unconfigured") return null;
     const command = readEnv(COMMAND_ENV)?.trim();
     if (command) return null;
     const itemsPath = readEnv(FILE_ENV)?.trim();
@@ -795,16 +844,21 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
   });
 
   const list = Effect.fn("DecisionInbox.list")(function* () {
+    const remote = resolveRemoteClient();
+    if (remote._tag === "invalid") {
+      return yield* new DecisionInboxUnavailableError({
+        operation: "list",
+        reason: "command_refused",
+      });
+    }
+    if (remote._tag === "configured") {
+      const snapshot = yield* remote.client.load("list");
+      return toListResponse(snapshot, "remote");
+    }
     const backend = configuredBackend();
     if (backend === null) return EMPTY_DECISION_INBOX;
     const snapshot = yield* backend.load("list");
-    return {
-      items: snapshot.items,
-      counts: countItems(snapshot.items),
-      observedAt: snapshot.observedAt,
-      source: snapshot.source ?? backend.name,
-      ...(snapshot.seed === undefined ? {} : { seed: snapshot.seed }),
-    };
+    return toListResponse(snapshot, backend.name);
   });
 
   const publishResponse = Effect.fn("DecisionInbox.publishResponse")(function* (
@@ -827,6 +881,17 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
     const response = yield* list();
     return yield* publishResponse(response);
   }, publishLock.withPermits(1));
+
+  yield* Effect.addFinalizer(() =>
+    stopRemoteLiveStream().pipe(Effect.andThen(Queue.shutdown(remoteSnapshotQueue))),
+  );
+
+  yield* Stream.fromQueue(remoteSnapshotQueue).pipe(
+    Stream.runForEach((snapshot) =>
+      publishLock.withPermits(1)(publishResponse(toListResponse(snapshot, "remote"))),
+    ),
+    Effect.forkScoped,
+  );
 
   const watchTarget = configuredFilePaths();
   if (watchTarget !== null) {
@@ -889,12 +954,16 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
     Stream.unwrap(
       Effect.gen(function* () {
         yield* Effect.acquireRelease(
-          Effect.sync(() => {
+          Effect.gen(function* () {
             activeSubscribers += 1;
+            yield* ensureRemoteLiveStreamStarted();
           }),
           () =>
-            Effect.sync(() => {
+            Effect.gen(function* () {
               activeSubscribers = Math.max(0, activeSubscribers - 1);
+              if (activeSubscribers === 0) {
+                yield* stopRemoteLiveStream();
+              }
             }),
         );
         // Subscribe before reading so an update between the two cannot be missed.
@@ -984,6 +1053,100 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
   });
 
   const answer = Effect.fn("DecisionInbox.answer")(function* (request: DecisionInboxAnswerRequest) {
+    const remote = resolveRemoteClient();
+    if (remote._tag === "invalid") {
+      return yield* new DecisionInboxUnavailableError({
+        operation: "answer",
+        reason: "command_refused",
+      });
+    }
+    if (remote._tag === "configured") {
+      const { record, item } = yield* remote.client.getDecision(
+        "answer",
+        request.itemId,
+        request.project,
+      );
+      if (
+        (item.status === "answered" || item.status === "resolved") &&
+        request.submissionKey === undefined
+      ) {
+        return yield* new DecisionInboxItemClosedError({
+          itemId: item.itemId,
+          status: item.status,
+        });
+      }
+      const { itemId } = item;
+      if (
+        request.choicesHash !== undefined &&
+        request.choicesHash !== hashDecisionChoices(item.choices)
+      ) {
+        return yield* new DecisionInboxStaleError({ itemId });
+      }
+      if (
+        request.contentDigest !== undefined &&
+        request.contentDigest !== hashDecisionContent(item) &&
+        (record.contentDigest === undefined || request.contentDigest !== record.contentDigest)
+      ) {
+        return yield* new DecisionInboxStaleError({ itemId });
+      }
+      if (
+        request.cardRevision !== undefined &&
+        record.cardRevision !== undefined &&
+        request.cardRevision !== record.cardRevision
+      ) {
+        return yield* new DecisionInboxStaleError({ itemId });
+      }
+      const problem = answerProblem(item, request);
+      if (problem !== null) {
+        return yield* new DecisionInboxAnswerInvalidError({ itemId, problem });
+      }
+      let specificsHash: string | undefined;
+      if (item.guard !== undefined) {
+        const expected = hashDecisionSpecifics(item.guard.specifics);
+        if (expected === null) {
+          return yield* new DecisionInboxGuardError({ itemId, problem: "unhashable" });
+        }
+        if (!request.specificsHash) {
+          return yield* new DecisionInboxGuardError({ itemId, problem: "missing" });
+        }
+        if (request.specificsHash !== expected) {
+          return yield* new DecisionInboxGuardError({ itemId, problem: "mismatch" });
+        }
+        specificsHash = expected;
+      }
+      const canonicalAnswerText = formatDecisionAnswerText(item, request);
+      const text = request.text?.trim() ? request.text : canonicalAnswerText;
+      const receiptId = yield* generateReceiptId("answer");
+      const submissionKey = request.submissionKey ?? receiptId;
+      const t3MessageId =
+        item.guard !== undefined && specificsHash !== undefined
+          ? yield* recordGuardedReceipt({
+              item,
+              guardClass: item.guard.class,
+              answerText: canonicalAnswerText,
+              specificsHash,
+              receiptId,
+            })
+          : undefined;
+      const guardSeen =
+        item.guard !== undefined ? (record.specificsHash ?? specificsHash) : undefined;
+      const receipt = yield* remote.client.submitDecision({
+        record,
+        request: { ...request, text },
+        receiptId,
+        submissionKey,
+        ...(t3MessageId === undefined ? {} : { t3MessageId }),
+        ...(guardSeen === undefined ? {} : { guardSeen }),
+      });
+      yield* refreshAndPublish().pipe(Effect.ignore);
+      return {
+        ok: true,
+        itemId,
+        ...receipt,
+        ...(specificsHash === undefined ? {} : { specificsHash }),
+      };
+    }
+
     const backend = configuredBackend();
     if (backend === null) return yield* new DecisionInboxNotConfiguredError();
     const snapshot = yield* backend.load("answer");
@@ -1042,6 +1205,13 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
     ) {
       return yield* new DecisionInboxStaleError({ itemId });
     }
+    if (
+      request.cardRevision !== undefined &&
+      item.cardRevision !== undefined &&
+      request.cardRevision !== item.cardRevision
+    ) {
+      return yield* new DecisionInboxStaleError({ itemId });
+    }
     const problem = answerProblem(item, request);
     if (problem !== null) {
       return yield* new DecisionInboxAnswerInvalidError({ itemId, problem });
@@ -1088,17 +1258,40 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
     };
   }, mutationLock.withPermits(1));
 
-  const defer = Effect.fn("DecisionInbox.defer")(function* (request: DecisionInboxDeferRequest) {
+  const validateFutureTime = Effect.fnUntraced(function* (itemId: string, rawTime: string) {
+    const iso = readIsoTime(rawTime);
+    const nowMs = yield* Clock.currentTimeMillis;
+    if (iso === undefined || Date.parse(iso) <= nowMs) {
+      return yield* new DecisionInboxDeferInvalidError({ itemId });
+    }
+    return iso;
+  });
+
+  const deferUnlocked = Effect.fnUntraced(function* (request: DecisionInboxDeferRequest) {
+    const remote = resolveRemoteClient();
+    if (remote._tag === "invalid") {
+      return yield* new DecisionInboxUnavailableError({
+        operation: "defer",
+        reason: "command_refused",
+      });
+    }
+    if (remote._tag === "configured") {
+      const until =
+        request.until === undefined
+          ? undefined
+          : yield* validateFutureTime(request.itemId, request.until);
+      const { recordedAt } = yield* remote.client.snoozeDecision({
+        itemId: request.itemId,
+        project: request.project,
+        ...(until === undefined ? {} : { until }),
+      });
+      yield* refreshAndPublish().pipe(Effect.ignore);
+      return { ok: true, itemId: request.itemId, status: "deferred" as const, recordedAt };
+    }
     const { backend, item } = yield* loadWaitingItem("defer", request);
     const { itemId, project } = item;
-    let until: string | undefined;
-    if (request.until !== undefined) {
-      until = readIsoTime(request.until);
-      const nowMs = yield* Clock.currentTimeMillis;
-      if (until === undefined || Date.parse(until) <= nowMs) {
-        return yield* new DecisionInboxDeferInvalidError({ itemId });
-      }
-    }
+    const until =
+      request.until === undefined ? undefined : yield* validateFutureTime(itemId, request.until);
     const { recordedAt } = yield* backend.recordDefer({
       itemId,
       project,
@@ -1106,9 +1299,131 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
     });
     yield* refreshAndPublish().pipe(Effect.ignore);
     return { ok: true, itemId, status: "deferred" as const, recordedAt };
+  });
+
+  const defer = Effect.fn("DecisionInbox.defer")(
+    (request: DecisionInboxDeferRequest) => deferUnlocked(request),
+    mutationLock.withPermits(1),
+  );
+
+  const undo = Effect.fn("DecisionInbox.undo")(function* (request: DecisionInboxUndoRequest) {
+    const remote = resolveRemoteClient();
+    if (remote._tag === "invalid") {
+      return yield* new DecisionInboxUnavailableError({
+        operation: "undo",
+        reason: "command_refused",
+      });
+    }
+    if (remote._tag === "configured") {
+      const { recordedAt } = yield* remote.client.undoDecision(request);
+      yield* refreshAndPublish().pipe(Effect.ignore);
+      return { ok: true, itemId: request.itemId, status: "open" as const, recordedAt };
+    }
+    const backend = configuredBackend();
+    if (backend === null) return yield* new DecisionInboxNotConfiguredError();
+    return yield* new DecisionInboxUndoUnsupportedError({ itemId: request.itemId });
   }, mutationLock.withPermits(1));
 
-  return DecisionInbox.of({ list, subscribe, answer, defer });
+  const sleep = Effect.fn("DecisionInbox.sleep")(function* (request: DecisionInboxSleepRequest) {
+    const wakeBy =
+      request.wakeBy === undefined
+        ? undefined
+        : yield* validateFutureTime(request.itemId, request.wakeBy);
+    const remote = resolveRemoteClient();
+    if (remote._tag === "invalid") {
+      return yield* new DecisionInboxUnavailableError({
+        operation: "sleep",
+        reason: "command_refused",
+      });
+    }
+    if (remote._tag === "configured") {
+      const result = yield* remote.client.sleepForInvestigation({
+        ...request,
+        ...(wakeBy === undefined ? {} : { wakeBy }),
+      });
+      yield* refreshAndPublish().pipe(Effect.ignore);
+      return {
+        ok: true,
+        itemId: request.itemId,
+        status: "deferred" as const,
+        recordedAt: result.recordedAt,
+        ...(result.snoozedUntil === undefined ? {} : { snoozedUntil: result.snoozedUntil }),
+      };
+    }
+    const deferred = yield* deferUnlocked({
+      itemId: request.itemId,
+      project: request.project,
+      ...(wakeBy === undefined ? {} : { until: wakeBy }),
+    });
+    return {
+      ok: deferred.ok,
+      itemId: deferred.itemId,
+      status: deferred.status,
+      recordedAt: deferred.recordedAt,
+      ...(wakeBy === undefined ? {} : { snoozedUntil: wakeBy }),
+    };
+  }, mutationLock.withPermits(1));
+
+  const isRemoteSideChatConfigured = () => {
+    const remote = resolveRemoteClient();
+    return remote._tag === "configured" && remote.client.isSideChatConfigured();
+  };
+
+  const requireRemoteSideChat = Effect.fnUntraced(function* () {
+    const remote = resolveRemoteClient();
+    if (remote._tag !== "configured" || !remote.client.isSideChatConfigured()) {
+      return yield* new DecisionInboxSideChatError({ code: "not_configured" });
+    }
+    return remote.client;
+  });
+
+  const sideChatGetDecision: DecisionInbox["Service"]["sideChatGetDecision"] = Effect.fn(
+    "DecisionInbox.sideChatGetDecision",
+  )(function* (input) {
+    const client = yield* requireRemoteSideChat();
+    return yield* client.sideChatGetDecision(input);
+  });
+
+  const sideChatAnnotateDecision: DecisionInbox["Service"]["sideChatAnnotateDecision"] = Effect.fn(
+    "DecisionInbox.sideChatAnnotateDecision",
+  )(function* (input) {
+    const client = yield* requireRemoteSideChat();
+    const result = yield* client.sideChatAnnotateDecision(input);
+    const cached = client.getCachedSnapshot();
+    if (cached !== null) {
+      yield* publishLock
+        .withPermits(1)(publishResponse(toListResponse(cached, "remote")))
+        .pipe(Effect.ignore);
+    }
+    return result;
+  });
+
+  const sideChatWakeDecision: DecisionInbox["Service"]["sideChatWakeDecision"] = Effect.fn(
+    "DecisionInbox.sideChatWakeDecision",
+  )(function* (input) {
+    const client = yield* requireRemoteSideChat();
+    const result = yield* client.sideChatWakeDecision(input);
+    const cached = client.getCachedSnapshot();
+    if (cached !== null) {
+      yield* publishLock
+        .withPermits(1)(publishResponse(toListResponse(cached, "remote")))
+        .pipe(Effect.ignore);
+    }
+    return result;
+  });
+
+  return DecisionInbox.of({
+    list,
+    subscribe,
+    answer,
+    defer,
+    undo,
+    sleep,
+    isRemoteSideChatConfigured,
+    sideChatGetDecision,
+    sideChatAnnotateDecision,
+    sideChatWakeDecision,
+  });
 });
 
 export const layer = Layer.effect(DecisionInbox, make());
@@ -1170,6 +1485,38 @@ export const layerHttp = HttpApiBuilder.group(
           yield* annotateEnvironmentRequest(args.endpoint.identifier);
           yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
           return yield* decisionInbox.defer(args.payload).pipe(
+            Effect.catchTags({
+              ...mutationErrorCases,
+              DecisionInboxDeferInvalidError: () =>
+                failEnvironmentInvalidRequest("decision_defer_invalid"),
+            }),
+          );
+        }),
+      )
+      .handle(
+        "undo",
+        Effect.fn("environment.decisionInbox.undo")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.identifier);
+          yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
+          return yield* decisionInbox.undo(args.payload).pipe(
+            Effect.catchTags({
+              ...mutationErrorCases,
+              DecisionInboxUndoTooLateError: () =>
+                failEnvironmentInvalidRequest("decision_undo_too_late"),
+              DecisionInboxUndoUnsupportedError: () =>
+                failEnvironmentInvalidRequest("decision_undo_unsupported"),
+              DecisionInboxAnswerInvalidError: () =>
+                failEnvironmentInvalidRequest("decision_answer_invalid"),
+            }),
+          );
+        }),
+      )
+      .handle(
+        "sleep",
+        Effect.fn("environment.decisionInbox.sleep")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.identifier);
+          yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
+          return yield* decisionInbox.sleep(args.payload).pipe(
             Effect.catchTags({
               ...mutationErrorCases,
               DecisionInboxDeferInvalidError: () =>

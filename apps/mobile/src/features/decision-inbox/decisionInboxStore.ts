@@ -30,6 +30,7 @@ import {
   EnvironmentId,
   type DecisionInboxItem,
   type DecisionInboxListResponse,
+  type ThreadId,
 } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import * as Clock from "effect/Clock";
@@ -467,10 +468,16 @@ export function setDecisionWaitingExpanded(expanded: boolean): void {
   appAtomRegistry.set(decisionWaitingExpandedAtom, expanded);
 }
 
+export interface DecisionInboxToastAction {
+  readonly label: string;
+  readonly onPress: () => void;
+}
+
 export interface DecisionInboxToast {
   readonly id: number;
   readonly message: string;
   readonly tone: "default" | "success" | "warning" | "danger";
+  readonly action?: DecisionInboxToastAction;
 }
 
 export const decisionInboxToastAtom = Atom.make<DecisionInboxToast | null>(null).pipe(
@@ -484,6 +491,10 @@ let toastTimer: ReturnType<typeof setTimeout> | null = null;
 export function showDecisionInboxToast(
   message: string,
   tone: DecisionInboxToast["tone"] = "default",
+  options?: {
+    readonly action?: DecisionInboxToastAction;
+    readonly durationMs?: number;
+  },
 ): void {
   if (toastTimer !== null) {
     clearTimeout(toastTimer);
@@ -491,13 +502,19 @@ export function showDecisionInboxToast(
   }
   toastSequence += 1;
   const id = toastSequence;
-  appAtomRegistry.set(decisionInboxToastAtom, { id, message, tone });
+  const durationMs = options?.durationMs ?? TOAST_DURATION_MS;
+  appAtomRegistry.set(decisionInboxToastAtom, {
+    id,
+    message,
+    tone,
+    ...(options?.action ? { action: options.action } : {}),
+  });
   toastTimer = setTimeout(() => {
     toastTimer = null;
     if (appAtomRegistry.get(decisionInboxToastAtom)?.id === id) {
       appAtomRegistry.set(decisionInboxToastAtom, null);
     }
-  }, TOAST_DURATION_MS);
+  }, durationMs);
 }
 
 export function dismissDecisionInboxToast(): void {
@@ -519,6 +536,84 @@ function waitMs(durationMs: number): Promise<void> {
   return new Promise((resolve) => {
     setTimeout(resolve, durationMs);
   });
+}
+
+function restoreDecisionItemOpen(
+  response: DecisionInboxListResponse,
+  item: DecisionInboxItem,
+): DecisionInboxListResponse {
+  const key = decisionItemKey(item);
+  const hasItem = response.items.some((candidate) => decisionItemKey(candidate) === key);
+  const base = hasItem
+    ? response
+    : { ...response, items: [...response.items, { ...item, status: "open" as const }] };
+  return withDecisionStatus(base, item, "open");
+}
+
+function withDecisionSleepingForInvestigation(
+  response: DecisionInboxListResponse,
+  item: DecisionInboxItem,
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+): DecisionInboxListResponse {
+  const key = decisionItemKey(item);
+  const updated = withDecisionStatus(response, item, "deferred");
+  return {
+    ...updated,
+    items: updated.items.map((candidate) =>
+      decisionItemKey(candidate) === key
+        ? {
+            ...candidate,
+            snoozeReason: "investigating" as const,
+            sideChatRef: { environmentId, threadId },
+          }
+        : candidate,
+    ),
+  };
+}
+
+export async function undoDecisionAnswer(input: {
+  readonly environmentId: EnvironmentId;
+  readonly item: DecisionInboxItem;
+  readonly submissionKey: string;
+  readonly resolve: MessageResolver;
+}): Promise<void> {
+  const { environmentId, item, submissionKey, resolve } = input;
+  const itemKey = decisionItemKey(item);
+  const result = await runAtomCommand(
+    appAtomRegistry,
+    decisionInboxCommands.undo,
+    {
+      environmentId,
+      input: { itemId: item.itemId, project: item.project, submissionKey },
+    },
+    QUIET,
+  );
+  if (result._tag === "Failure") {
+    if (isAtomCommandInterrupted(result)) return;
+    const failure = classifyDecisionInboxFailure(squashAtomCommandFailure(result));
+    if (failure === "closed") {
+      showDecisionInboxToast(resolve(msg("Too late to undo")), "warning");
+    } else {
+      showDecisionInboxToast(resolve(msg("Couldn't undo answer")), "warning");
+    }
+    void decisionInbox.refresh(environmentId);
+    return;
+  }
+
+  void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+  clearDecisionSubmission(itemKey);
+  decisionInbox.update(environmentId, (response) => {
+    const restored = restoreDecisionItemOpen(response, item);
+    syncDecisionSideChatItems(environmentId, restored.items);
+    return restored;
+  });
+  if (item.urgency !== "now") {
+    setDecisionWaitingExpanded(true);
+  }
+  setDecisionOpenItemKey(itemKey);
+  showDecisionInboxToast(resolve(msg("Answer undone")), "default");
+  if (!isLiveInboxStreamActive(environmentId)) void decisionInbox.refresh(environmentId);
 }
 
 /**
@@ -665,9 +760,38 @@ export async function submitDecisionAction(input: {
       : summary
         ? resolve(msg`Sent · ${{ option: summary }}`)
         : resolve(msg("Sent"));
-  showDecisionInboxToast(toastMessage, "success");
+  const resolvedSubmissionKey = result.value.submissionKey ?? submissionKey;
+  const undoUntilMs = result.value.undoUntil ? Date.parse(result.value.undoUntil) : Number.NaN;
+  const nowMs = Date.now();
+  const canUndo =
+    resolvedSubmissionKey.length > 0 && Number.isFinite(undoUntilMs) && undoUntilMs > nowMs + 500;
+  let undone = false;
+  showDecisionInboxToast(
+    toastMessage,
+    "success",
+    canUndo
+      ? {
+          durationMs: Math.min(15_000, Math.max(TOAST_DURATION_MS, undoUntilMs - nowMs)),
+          action: {
+            label: resolve(msg("Undo")),
+            onPress: () => {
+              if (undone) return;
+              undone = true;
+              dismissDecisionInboxToast();
+              void undoDecisionAnswer({
+                environmentId,
+                item,
+                submissionKey: resolvedSubmissionKey,
+                resolve,
+              });
+            },
+          },
+        }
+      : undefined,
+  );
 
   await waitMs(ACCEPTED_HOLD_MS);
+  if (undone) return;
 
   decisionInbox.update(environmentId, (response) => withDecisionStatus(response, item, "answered"));
   cleanupDecisionSideChatAfterAnswer(environmentId, item);
@@ -678,15 +802,16 @@ export async function submitDecisionAction(input: {
 
 /**
  * Finishes a quick-note send to a ticket's side chat: clears the card's note draft, auto-sleeps
- * (defers) open items out of urgent into Waiting, advances in the section, and surfaces a clear
- * toast even if defer fails gracefully.
+ * the item for investigation (falling back to defer on older servers), advances in the section,
+ * and surfaces a clear toast even if sleep/defer fails gracefully.
  */
 export async function completeDecisionNoteSend(input: {
   readonly environmentId: EnvironmentId;
   readonly selection: DecisionQueueSelection;
+  readonly threadId: ThreadId;
   readonly resolve: MessageResolver;
 }): Promise<void> {
-  const { environmentId, selection, resolve } = input;
+  const { environmentId, selection, threadId, resolve } = input;
   const { item } = selection;
   const itemKey = decisionItemKey(item);
   const draftStoreKey = decisionDraftStoreKey(environmentId, item);
@@ -696,19 +821,55 @@ export async function completeDecisionNoteSend(input: {
   clearDecisionDraftNote(draftStoreKey);
   dismissKeyboard();
 
-  if (item.status === "deferred") {
+  const wasAlreadyDeferred = item.status === "deferred";
+  if (
+    wasAlreadyDeferred &&
+    item.snoozeReason === "investigating" &&
+    item.sideChatRef?.environmentId === environmentId &&
+    item.sideChatRef.threadId === threadId
+  ) {
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     showDecisionInboxToast(resolve(msg("Note sent to chat")), "default");
     advanceIfStillOpen(itemKey, nextItemKey);
     return;
   }
 
-  const result = await runAtomCommand(
+  const sleepResult = await runAtomCommand(
     appAtomRegistry,
-    decisionInboxCommands.defer,
-    { environmentId, input: { itemId: item.itemId, project: item.project } },
+    decisionInboxCommands.sleep,
+    {
+      environmentId,
+      input: {
+        itemId: item.itemId,
+        project: item.project,
+        sideChatRef: { environmentId, threadId },
+      },
+    },
     QUIET,
   );
+
+  const shouldFallbackToDefer =
+    sleepResult._tag === "Failure" &&
+    !isAtomCommandInterrupted(sleepResult) &&
+    classifyDecisionInboxFailure(squashAtomCommandFailure(sleepResult)) === "unsupported";
+
+  if (shouldFallbackToDefer && wasAlreadyDeferred) {
+    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    showDecisionInboxToast(resolve(msg("Note sent to chat")), "default");
+    advanceIfStillOpen(itemKey, nextItemKey);
+    return;
+  }
+
+  const usedSleep = !shouldFallbackToDefer && sleepResult._tag === "Success";
+  const result = shouldFallbackToDefer
+    ? await runAtomCommand(
+        appAtomRegistry,
+        decisionInboxCommands.defer,
+        { environmentId, input: { itemId: item.itemId, project: item.project } },
+        QUIET,
+      )
+    : sleepResult;
+
   if (result._tag === "Failure") {
     if (isAtomCommandInterrupted(result)) {
       showDecisionInboxToast(resolve(msg("Note sent to chat")), "default");
@@ -734,11 +895,18 @@ export async function completeDecisionNoteSend(input: {
 
   void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
   decisionInbox.update(environmentId, (response) => {
-    const updated = withDecisionStatus(response, item, "deferred");
+    const updated = usedSleep
+      ? withDecisionSleepingForInvestigation(response, item, environmentId, threadId)
+      : withDecisionStatus(response, item, "deferred");
     syncDecisionSideChatItems(environmentId, updated.items);
     return updated;
   });
-  showDecisionInboxToast(resolve(msg("Note sent to chat · Moved to Waiting")), "default");
+  showDecisionInboxToast(
+    wasAlreadyDeferred
+      ? resolve(msg("Note sent to chat"))
+      : resolve(msg("Note sent to chat · Moved to Waiting")),
+    "default",
+  );
   advanceIfStillOpen(itemKey, nextItemKey);
   if (!isLiveInboxStreamActive(environmentId)) void decisionInbox.refresh(environmentId);
 }

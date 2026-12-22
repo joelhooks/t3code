@@ -29,6 +29,136 @@ export interface DecisionInboxSnapshot {
   readonly rejectedCount: number;
 }
 
+export class DecisionInboxNotConfiguredError extends Schema.TaggedError<DecisionInboxNotConfiguredError>()(
+  "DecisionInboxNotConfiguredError",
+  {},
+) {
+  override get message(): string {
+    return "No decision inbox is configured. Set T3CODE_DECISION_INBOX_URL, T3CODE_DECISION_INBOX_COMMAND, or T3CODE_DECISION_INBOX_FILE.";
+  }
+}
+
+export class DecisionInboxItemNotFoundError extends Schema.TaggedError<DecisionInboxItemNotFoundError>()(
+  "DecisionInboxItemNotFoundError",
+  { project: Schema.String, itemId: Schema.String },
+) {
+  override get message(): string {
+    return `Decision ${this.itemId} is not in the inbox for ${this.project}.`;
+  }
+}
+
+export class DecisionInboxItemClosedError extends Schema.TaggedError<DecisionInboxItemClosedError>()(
+  "DecisionInboxItemClosedError",
+  { itemId: Schema.String, status: Schema.Literals(["answered", "resolved"]) },
+) {
+  override get message(): string {
+    return `Decision ${this.itemId} is already ${this.status}.`;
+  }
+}
+
+export class DecisionInboxAnswerInvalidError extends Schema.TaggedError<DecisionInboxAnswerInvalidError>()(
+  "DecisionInboxAnswerInvalidError",
+  { itemId: Schema.String, problem: Schema.Literals(["empty", "choice", "row", "incomplete"]) },
+) {
+  override get message(): string {
+    if (this.problem === "empty") {
+      return `The answer to decision ${this.itemId} has no selection or note.`;
+    }
+    if (this.problem === "incomplete") {
+      return `The answer to decision ${this.itemId} does not answer every offered choice.`;
+    }
+    return `The answer to decision ${this.itemId} selects a ${this.problem} the decision does not offer.`;
+  }
+}
+
+export class DecisionInboxDeferInvalidError extends Schema.TaggedError<DecisionInboxDeferInvalidError>()(
+  "DecisionInboxDeferInvalidError",
+  { itemId: Schema.String },
+) {
+  override get message(): string {
+    return `Decision ${this.itemId} can only be deferred until a valid time in the future.`;
+  }
+}
+
+export class DecisionInboxGuardError extends Schema.TaggedError<DecisionInboxGuardError>()(
+  "DecisionInboxGuardError",
+  { itemId: Schema.String, problem: Schema.Literals(["missing", "mismatch", "unhashable"]) },
+) {
+  override get message(): string {
+    switch (this.problem) {
+      case "missing":
+        return `Decision ${this.itemId} is guarded, so its answer needs a specificsHash.`;
+      case "mismatch":
+        return `The specificsHash does not match decision ${this.itemId}. Its specifics may have changed since they were shown.`;
+      case "unhashable":
+        return `The specifics of decision ${this.itemId} contain invalid text, so they cannot be confirmed.`;
+    }
+  }
+}
+
+export class DecisionInboxStaleError extends Schema.TaggedError<DecisionInboxStaleError>()(
+  "DecisionInboxStaleError",
+  { itemId: Schema.String },
+) {
+  override get message(): string {
+    return `Decision ${this.itemId} changed before the answer could be recorded.`;
+  }
+}
+
+export class DecisionInboxUndoTooLateError extends Schema.TaggedError<DecisionInboxUndoTooLateError>()(
+  "DecisionInboxUndoTooLateError",
+  { itemId: Schema.String },
+) {
+  override get message(): string {
+    return `The undo window for decision ${this.itemId} has already closed.`;
+  }
+}
+
+export class DecisionInboxUndoUnsupportedError extends Schema.TaggedError<DecisionInboxUndoUnsupportedError>()(
+  "DecisionInboxUndoUnsupportedError",
+  { itemId: Schema.String },
+) {
+  override get message(): string {
+    return `This decision inbox backend does not support undoing decision ${this.itemId}.`;
+  }
+}
+
+export class DecisionInboxSideChatError extends Schema.TaggedError<DecisionInboxSideChatError>()(
+  "DecisionInboxSideChatError",
+  {
+    code: Schema.Literals([
+      "not_configured",
+      "unbound_thread",
+      "decision_mismatch",
+      "not_found",
+      "closed",
+      "invalid_request",
+      "unavailable",
+    ]),
+    decisionId: Schema.optional(Schema.String),
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {
+  override get message(): string {
+    switch (this.code) {
+      case "not_configured":
+        return "Remote decision side-chat is not configured for this environment.";
+      case "unbound_thread":
+        return "This thread is not bound to a decision card.";
+      case "decision_mismatch":
+        return "This thread can only access the decision card it is bound to.";
+      case "not_found":
+        return "The bound decision card was not found.";
+      case "closed":
+        return "The bound decision card is already closed.";
+      case "invalid_request":
+        return "The decision side-chat request was rejected.";
+      case "unavailable":
+        return "The remote decision store could not be reached.";
+    }
+  }
+}
+
 const isKind = Schema.is(DecisionInboxItemKind);
 const isUrgency = Schema.is(DecisionInboxUrgency);
 const isStatus = Schema.is(DecisionInboxStatus);

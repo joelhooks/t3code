@@ -83,6 +83,26 @@ export type DecisionInboxFact = typeof DecisionInboxFact.Type;
 export const DecisionInboxSettlement = Schema.Literals(["admitted", "recorded"]);
 export type DecisionInboxSettlement = typeof DecisionInboxSettlement.Type;
 
+export const DecisionInboxNoteAuthor = Schema.Literals(["coordinator", "side_chat"]);
+export type DecisionInboxNoteAuthor = typeof DecisionInboxNoteAuthor.Type;
+
+export const DecisionInboxNote = Schema.Struct({
+  at: Schema.String,
+  author: DecisionInboxNoteAuthor,
+  threadId: Schema.optionalKey(Schema.String),
+  body: Schema.String,
+});
+export type DecisionInboxNote = typeof DecisionInboxNote.Type;
+
+export const DecisionInboxSideChatRef = Schema.Struct({
+  environmentId: Schema.String,
+  threadId: Schema.String,
+});
+export type DecisionInboxSideChatRef = typeof DecisionInboxSideChatRef.Type;
+
+export const DecisionInboxSnoozeReason = Schema.Literals(["later", "investigating"]);
+export type DecisionInboxSnoozeReason = typeof DecisionInboxSnoozeReason.Type;
+
 export const DecisionInboxItem = Schema.Struct({
   itemId: Schema.String,
   project: Schema.String,
@@ -113,6 +133,12 @@ export const DecisionInboxItem = Schema.Struct({
   badgeLabel: Schema.optionalKey(Schema.String),
   /** Lowercase hex SHA-256 of the canonical item terms (title, choices, rows, guard). */
   contentDigest: Schema.optionalKey(Schema.String),
+  cardRevision: Schema.optionalKey(Schema.Number),
+  snoozeReason: Schema.optionalKey(DecisionInboxSnoozeReason),
+  snoozedUntil: Schema.optionalKey(Schema.String),
+  notes: Schema.optionalKey(Schema.Array(DecisionInboxNote)),
+  sideChatRef: Schema.optionalKey(DecisionInboxSideChatRef),
+  undoForMs: Schema.optionalKey(Schema.Number),
   status: DecisionInboxStatus,
 });
 export type DecisionInboxItem = typeof DecisionInboxItem.Type;
@@ -151,6 +177,7 @@ export const DecisionInboxAnswerRequest = Schema.Struct({
   choicesHash: Schema.optionalKey(Schema.String),
   /** Lowercase hex SHA-256 of the canonical rendered item terms. Checked for staleness when present. */
   contentDigest: Schema.optionalKey(Schema.String),
+  cardRevision: Schema.optionalKey(Schema.Number),
   /** Stable client-generated idempotency key for retries of the same answer attempt. */
   submissionKey: Schema.optionalKey(Schema.String),
   /** The answer as agent-readable text. The server writes it when omitted. */
@@ -165,6 +192,8 @@ export const DecisionInboxAnswerResponse = Schema.Struct({
   specificsHash: Schema.optionalKey(Schema.String),
   receiptId: Schema.optionalKey(Schema.String),
   settlement: Schema.optionalKey(DecisionInboxSettlement),
+  submissionKey: Schema.optionalKey(Schema.String),
+  undoUntil: Schema.optionalKey(Schema.String),
 });
 export type DecisionInboxAnswerResponse = typeof DecisionInboxAnswerResponse.Type;
 
@@ -184,6 +213,38 @@ export const DecisionInboxDeferResponse = Schema.Struct({
 });
 export type DecisionInboxDeferResponse = typeof DecisionInboxDeferResponse.Type;
 
+export const DecisionInboxUndoRequest = Schema.Struct({
+  itemId: Schema.String,
+  project: Schema.String,
+  submissionKey: Schema.String,
+});
+export type DecisionInboxUndoRequest = typeof DecisionInboxUndoRequest.Type;
+
+export const DecisionInboxUndoResponse = Schema.Struct({
+  ok: Schema.Boolean,
+  itemId: Schema.String,
+  status: Schema.Literal("open"),
+  recordedAt: Schema.String,
+});
+export type DecisionInboxUndoResponse = typeof DecisionInboxUndoResponse.Type;
+
+export const DecisionInboxSleepRequest = Schema.Struct({
+  itemId: Schema.String,
+  project: Schema.String,
+  sideChatRef: DecisionInboxSideChatRef,
+  wakeBy: Schema.optionalKey(Schema.String),
+});
+export type DecisionInboxSleepRequest = typeof DecisionInboxSleepRequest.Type;
+
+export const DecisionInboxSleepResponse = Schema.Struct({
+  ok: Schema.Boolean,
+  itemId: Schema.String,
+  status: Schema.Literal("deferred"),
+  recordedAt: Schema.String,
+  snoozedUntil: Schema.optionalKey(Schema.String),
+});
+export type DecisionInboxSleepResponse = typeof DecisionInboxSleepResponse.Type;
+
 const DECISION_INBOX_UNAVAILABLE_MESSAGES = {
   read_failed: "The decision inbox file could not be read.",
   write_failed: "The response could not be saved to the decision inbox.",
@@ -199,7 +260,7 @@ const DECISION_INBOX_UNAVAILABLE_MESSAGES = {
 export class DecisionInboxUnavailableError extends Schema.TaggedError<DecisionInboxUnavailableError>()(
   "DecisionInboxUnavailableError",
   {
-    operation: Schema.Literals(["list", "answer", "defer"]),
+    operation: Schema.Literals(["list", "answer", "defer", "undo", "sleep"]),
     reason: Schema.Literals([
       "read_failed",
       "write_failed",

@@ -11,6 +11,7 @@ import {
 } from "@t3tools/client-runtime/cartridges";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { isAtomCommandOutcomeUnknown } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
   makeUnconfirmedSideChatForks,
   sideChatHasStarted,
@@ -54,6 +55,31 @@ function ticketForkScope(homeThreadRef: ScopedThreadRef, itemKey: string): Scope
     homeThreadRef.environmentId,
     ThreadId.make(`decision.${canonicalJsonDigest([homeThreadRef.threadId, itemKey])}`),
   );
+}
+
+function resolveServerSideChatLink(
+  environmentId: EnvironmentId,
+  item: DecisionInboxItem,
+): { readonly link: DecisionSideChatLink; readonly shell: EnvironmentThreadShell } | null {
+  const ref = item.sideChatRef;
+  if (ref === undefined || ref.environmentId !== environmentId) return null;
+  const trimmedThreadId = ref.threadId.trim();
+  if (trimmedThreadId.length === 0) return null;
+  const threadId = ThreadId.make(trimmedThreadId);
+  const shell = readThreadShell(scopeThreadRef(environmentId, threadId));
+  if (!isDecisionSideChatShellLive(shell) || shell === null) return null;
+  return {
+    shell,
+    link: {
+      environmentId,
+      decisionKey: decisionItemKey(item),
+      threadId,
+      item,
+      contextInjected: sideChatHasStarted(shell),
+      lastNoteSentAt: null,
+      createdAt: shell.createdAt || new Date().toISOString(),
+    },
+  };
 }
 
 function canForkFromHomeThread(homeThreadRef: ScopedThreadRef | null): boolean {
@@ -187,6 +213,15 @@ export function useDecisionSideChat(input: {
       clearDecisionSideChatLink(existing.environmentId, existing.decisionKey);
     }
 
+    if (homeThreadRef !== null) {
+      const serverSideChat = resolveServerSideChatLink(environmentId, item);
+      if (serverSideChat !== null) {
+        setDecisionSideChatLink(serverSideChat.link);
+        useRightPanelStore.getState().openThread(homeThreadRef, serverSideChat.link.threadId);
+        return;
+      }
+    }
+
     if (homeThreadRef === null || !canForkFromHomeThread(homeThreadRef)) {
       onFallbackPullIntoChat(formatAskHomeDecisionPrompt(item));
       return;
@@ -260,64 +295,80 @@ export function useDecisionSideChat(input: {
     pendingKeyRef.current = itemKey;
     setSendingNoteItemKey(itemKey);
     const run = async (): Promise<DecisionSideChatNoteResult> => {
-      const existing = getDecisionSideChatLinkForItem(environmentId, item);
-      if (existing !== null) {
-        const existingRef = scopeThreadRef(existing.environmentId, existing.threadId);
-        const existingShell = readThreadShell(existingRef);
-        if (isDecisionSideChatShellLive(existingShell) && existingShell !== null) {
-          const hasStarted = sideChatHasStarted(existingShell);
-          const resolvedExisting = resolveDecisionSideChatLink(existing, item);
-          const attachContext = shouldAttachDecisionSideChatContext({
-            link: resolvedExisting,
-            text: trimmed,
-            hasStarted,
-          });
-          const sentAt = new Date().toISOString();
-          setDecisionSideChatLink({
-            ...existing,
-            item,
-            contextInjected: existing.contextInjected || attachContext,
-            lastNoteSentAt: sentAt,
-          });
-          const drafts = useComposerDraftStore.getState();
-          const targetDraft = drafts.getComposerDraft(existingRef);
-          const modelSelection =
-            (targetDraft?.activeProvider
-              ? targetDraft.modelSelectionByProvider[targetDraft.activeProvider]
-              : undefined) ?? existingShell.modelSelection;
-          const runtimeMode = targetDraft?.runtimeMode ?? existingShell.runtimeMode;
-          const payload = attachContext
-            ? buildDecisionSideChatNotePayload(item, trimmed)
-            : { text: trimmed, context: undefined };
-          const turn = await startThreadTurn({
-            environmentId: existing.environmentId,
-            input: {
-              commandId: CommandId.make(randomUUID()),
-              threadId: existing.threadId,
-              message: {
-                messageId: newMessageId(),
-                role: "user",
-                attachments: [],
-                text: payload.text,
-                ...(payload.context ? { context: payload.context } : {}),
-              },
-              modelSelection,
-              titleSeed: formatDecisionSideChatTitle(item),
-              runtimeMode,
-              interactionMode: "default",
-              createdAt: sentAt,
-              resendAfterSocketLoss: false,
-            },
-          });
-          if (turn._tag === "Failure") {
-            if (attachContext) {
-              markDecisionSideChatContextInjected(existing.environmentId, existing.threadId, false);
-            }
-            return { ok: false, reason: "send-failed" };
-          }
-          return { ok: true, threadId: existing.threadId };
-        }
+      let existing = getDecisionSideChatLinkForItem(environmentId, item);
+      let existingShell =
+        existing !== null
+          ? readThreadShell(scopeThreadRef(existing.environmentId, existing.threadId))
+          : null;
+      if (existing !== null && !isDecisionSideChatShellLive(existingShell)) {
         clearDecisionSideChatLink(existing.environmentId, existing.decisionKey);
+        existing = null;
+        existingShell = null;
+      }
+      if (existing === null) {
+        const serverSideChat = resolveServerSideChatLink(environmentId, item);
+        if (serverSideChat !== null) {
+          existing = serverSideChat.link;
+          existingShell = serverSideChat.shell;
+        }
+      }
+      if (
+        existing !== null &&
+        isDecisionSideChatShellLive(existingShell) &&
+        existingShell !== null
+      ) {
+        const existingRef = scopeThreadRef(existing.environmentId, existing.threadId);
+        const hasStarted = sideChatHasStarted(existingShell);
+        const resolvedExisting = resolveDecisionSideChatLink(existing, item);
+        const attachContext = shouldAttachDecisionSideChatContext({
+          link: resolvedExisting,
+          text: trimmed,
+          hasStarted,
+        });
+        const sentAt = new Date().toISOString();
+        setDecisionSideChatLink({
+          ...existing,
+          item,
+          contextInjected: existing.contextInjected || attachContext,
+          lastNoteSentAt: sentAt,
+        });
+        const drafts = useComposerDraftStore.getState();
+        const targetDraft = drafts.getComposerDraft(existingRef);
+        const modelSelection =
+          (targetDraft?.activeProvider
+            ? targetDraft.modelSelectionByProvider[targetDraft.activeProvider]
+            : undefined) ?? existingShell.modelSelection;
+        const runtimeMode = targetDraft?.runtimeMode ?? existingShell.runtimeMode;
+        const payload = attachContext
+          ? buildDecisionSideChatNotePayload(item, trimmed)
+          : { text: trimmed, context: undefined };
+        const turn = await startThreadTurn({
+          environmentId: existing.environmentId,
+          input: {
+            commandId: CommandId.make(randomUUID()),
+            threadId: existing.threadId,
+            message: {
+              messageId: newMessageId(),
+              role: "user",
+              attachments: [],
+              text: payload.text,
+              ...(payload.context ? { context: payload.context } : {}),
+            },
+            modelSelection,
+            titleSeed: formatDecisionSideChatTitle(item),
+            runtimeMode,
+            interactionMode: "default",
+            createdAt: sentAt,
+            resendAfterSocketLoss: false,
+          },
+        });
+        if (turn._tag === "Failure") {
+          if (attachContext) {
+            markDecisionSideChatContextInjected(existing.environmentId, existing.threadId, false);
+          }
+          return { ok: false, reason: "send-failed" };
+        }
+        return { ok: true, threadId: existing.threadId };
       }
 
       const forked = await forkTicketSideChat(item);
