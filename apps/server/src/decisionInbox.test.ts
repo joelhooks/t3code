@@ -244,6 +244,64 @@ describe("DecisionInbox", () => {
     }).pipe(Effect.provide(TestLayer)),
   );
 
+  it.effect(
+    "unwraps redaction markers, promotes urgent group items to now, and reads since dates",
+    () =>
+      Effect.gen(function* () {
+        const { service } = yield* setupFile({
+          groups: [{ key: "urgent", label: "Before the next deadline" }],
+          items: [
+            {
+              id: "u1",
+              group: "urgent",
+              desk: "{{billing}}",
+              source: "Email from {{Alex}}",
+              kind: "approval",
+              since: "2026-05-28",
+              title: "Approve {{Acme Corp}} invoice?",
+              why: "{{Alex}} asked before Friday.",
+              timeline: "Sent to {{Alex}} on Monday.",
+              choices: [
+                {
+                  key: "action",
+                  label: "Action for {{Acme Corp}}",
+                  suggest: "approve",
+                  options: [
+                    {
+                      id: "approve",
+                      label: "Pay {{Acme Corp}}",
+                      outcome: "Notifies {{Alex}}.",
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        });
+        const inbox = yield* service.list();
+        expect(inbox.counts).toEqual({ now: 1, today: 0, later: 0, total: 1 });
+        expect(inbox.items[0]).toMatchObject({
+          itemId: "u1",
+          project: "billing",
+          source: "Email from Alex",
+          urgency: "now",
+          createdAt: "2026-05-28T00:00:00.000Z",
+          badgeLabel: "Before the next deadline",
+          title: "Approve Acme Corp invoice?",
+          why: "Alex asked before Friday.",
+          body: "Sent to Alex on Monday.",
+          choices: [
+            {
+              key: "action",
+              label: "Action for Acme Corp",
+              suggest: "approve",
+              options: [{ id: "approve", label: "Pay Acme Corp", outcome: "Notifies Alex." }],
+            },
+          ],
+        });
+      }).pipe(Effect.provide(TestLayer)),
+  );
+
   it.effect("leaves out an item whose guard is malformed instead of showing it unguarded", () =>
     Effect.gen(function* () {
       const { service } = yield* setupFile([

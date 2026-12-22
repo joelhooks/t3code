@@ -29,6 +29,7 @@ const isUrgency = Schema.is(DecisionInboxUrgency);
 const isStatus = Schema.is(DecisionInboxStatus);
 const isGuardClass = Schema.is(DecisionInboxGuardClass);
 
+const INLINE_MARKER_PATTERN = /\{\{([^{}]+)\}\}/g;
 const AGE_PATTERN = /^(\d+)\s*(minutes?|mins?|m|hours?|hrs?|h|days?|d|weeks?|w)\b/iu;
 const AGE_UNIT_MS: Record<string, number> = {
   m: 60_000,
@@ -48,6 +49,20 @@ function readText(...candidates: ReadonlyArray<unknown>): string | undefined {
     if (typeof candidate === "string" && candidate.trim().length > 0) return candidate.trim();
   }
   return undefined;
+}
+
+function unwrapInlineMarkers(text: string): string {
+  return text.replace(INLINE_MARKER_PATTERN, "$1");
+}
+
+function readDisplayText(...candidates: ReadonlyArray<unknown>): string | undefined {
+  const text = readText(...candidates);
+  return text === undefined ? undefined : unwrapInlineMarkers(text);
+}
+
+function readDisplayTextList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((entry) => readDisplayText(entry) ?? []);
 }
 
 function readTextList(value: unknown): string[] {
@@ -81,8 +96,8 @@ function normalizeOption(raw: unknown): DecisionInboxOption | null {
   if (id === undefined) return null;
   return {
     id,
-    label: readText(raw.label) ?? id,
-    outcome: readText(raw.outcome, raw.then) ?? "",
+    label: readDisplayText(raw.label) ?? id,
+    outcome: readDisplayText(raw.outcome, raw.then) ?? "",
   };
 }
 
@@ -98,7 +113,12 @@ function normalizeChoice(raw: unknown): DecisionInboxChoice | null {
   ) {
     return null;
   }
-  return { key, label: readText(raw.label) ?? key, suggest: readText(raw.suggest) ?? "", options };
+  return {
+    key,
+    label: readDisplayText(raw.label) ?? key,
+    suggest: readText(raw.suggest) ?? "",
+    options,
+  };
 }
 
 function normalizeRowItem(raw: unknown): DecisionInboxRowItem | null {
@@ -108,7 +128,7 @@ function normalizeRowItem(raw: unknown): DecisionInboxRowItem | null {
       ? [raw.v, raw.label, raw.on]
       : [];
   const v = readText(value);
-  return v === undefined ? null : { v, label: readText(label) ?? v, on: on === true };
+  return v === undefined ? null : { v, label: readDisplayText(label) ?? v, on: on === true };
 }
 
 function normalizeRows(raw: unknown): DecisionInboxRowGroup | null {
@@ -122,38 +142,41 @@ function normalizeRows(raw: unknown): DecisionInboxRowGroup | null {
   ) {
     return null;
   }
-  return { key, label: readText(raw.label) ?? key, items };
+  return { key, label: readDisplayText(raw.label) ?? key, items };
 }
 
 function normalizeGuard(raw: unknown): DecisionInboxGuard | null {
   if (!isRawRecord(raw) || !isGuardClass(raw.class)) return null;
   if (typeof raw.specifics !== "string" || raw.specifics.length === 0) return null;
-  return { class: raw.class, specifics: raw.specifics };
+  return { class: raw.class, specifics: unwrapInlineMarkers(raw.specifics) };
 }
 
 function normalizeRefs(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
   return raw.flatMap(
-    (ref) => readText(Array.isArray(ref) ? ref[0] : isRawRecord(ref) ? ref.label : ref) ?? [],
+    (ref) =>
+      readDisplayText(Array.isArray(ref) ? ref[0] : isRawRecord(ref) ? ref.label : ref) ?? [],
   );
 }
 
 function reportBody(raw: RawRecord): string {
   const evidence = (heading: string, value: unknown) => {
-    const lines = readTextList(value);
+    const lines = readDisplayTextList(value);
     return lines.length === 0
       ? []
       : [`${heading}:\n${lines.map((line) => `- ${line}`).join("\n")}`];
   };
-  const timeline = readText(raw.timeline);
+  const timeline = readDisplayText(raw.timeline);
   const drafts = Array.isArray(raw.drafts) ? raw.drafts.filter(isRawRecord) : [];
   return [
     ...(timeline === undefined ? [] : [timeline]),
     ...evidence("Shows", raw.shows),
     ...evidence("Does not show", raw.not_shows),
     ...drafts.flatMap((draft) => {
-      const text = readText(draft.text);
-      return text === undefined ? [] : [`Draft: ${readText(draft.label) ?? "text"}\n${text}`];
+      const text = readDisplayText(draft.text);
+      return text === undefined
+        ? []
+        : [`Draft: ${readDisplayText(draft.label) ?? "text"}\n${text}`];
     }),
   ].join("\n\n");
 }
@@ -171,7 +194,7 @@ interface ItemDefaults {
 function normalizeItem(raw: unknown, defaults: ItemDefaults): DecisionInboxItem | null {
   if (!isRawRecord(raw)) return null;
   const itemId = readText(raw.itemId, raw.id);
-  const title = readText(raw.title);
+  const title = readDisplayText(raw.title);
   if (itemId === undefined || title === undefined) return null;
 
   const rawChoices = raw.choices ?? [];
@@ -189,23 +212,24 @@ function normalizeItem(raw: unknown, defaults: ItemDefaults): DecisionInboxItem 
   const supersedes = readText(raw.supersedes);
   const dueBy = readIsoTime(raw.dueBy);
   const defaultOption = readText(raw.defaultOption, raw.default);
-  const stakes = readText(raw.stakes);
-  const assumes = readTextList(raw.assumes);
-  const source = readText(raw.source);
+  const stakes = readDisplayText(raw.stakes);
+  const assumes = readDisplayTextList(raw.assumes);
+  const source = readDisplayText(raw.source);
   const badgeLabel =
-    readText(raw.badgeLabel) ?? (group === undefined ? undefined : defaults.groupNames.get(group));
+    readDisplayText(raw.badgeLabel) ??
+    (group === undefined ? undefined : defaults.groupNames.get(group));
   const asker = isRawRecord(raw.asker) ? raw.asker : {};
-  const askerName = readText(asker.name);
+  const askerName = readDisplayText(asker.name);
   const messageId = readText(asker.messageId);
   const reversible = isRawRecord(raw.reversible) ? raw.reversible : {};
 
   return {
     itemId,
-    project: readText(raw.project) ?? defaults.project ?? group ?? "inbox",
+    project: readDisplayText(raw.project, raw.desk) ?? defaults.project ?? group ?? "inbox",
     kind,
     title,
-    why: readText(raw.why) ?? "",
-    body: typeof raw.body === "string" ? raw.body : reportBody(raw),
+    why: readDisplayText(raw.why) ?? "",
+    body: typeof raw.body === "string" ? unwrapInlineMarkers(raw.body) : reportBody(raw),
     choices,
     ...(rows === undefined ? {} : { rows }),
     // A report card can stand for several entries; its other ids stay visible as refs.
@@ -213,6 +237,7 @@ function normalizeItem(raw: unknown, defaults: ItemDefaults): DecisionInboxItem 
     createdAt:
       readIsoTime(raw.createdAt) ??
       readIsoTime(raw.ts) ??
+      readIsoTime(raw.since) ??
       subtractAge(defaults.observedAt, raw.age),
     ...(supersedes === undefined ? {} : { supersedes }),
     ...(askerName === undefined || messageId === undefined
@@ -223,12 +248,14 @@ function normalizeItem(raw: unknown, defaults: ItemDefaults): DecisionInboxItem 
       ? raw.urgency
       : kind === "done" || kind === "fyi"
         ? "later"
-        : "today",
+        : group?.toLowerCase() === "urgent"
+          ? "now"
+          : "today",
     ...(defaultOption === undefined ? {} : { defaultOption }),
     ...(guard === undefined ? {} : { guard }),
     ...(stakes === undefined ? {} : { stakes }),
     ...(typeof reversible.value === "boolean"
-      ? { reversible: { value: reversible.value, why: readText(reversible.why) ?? "" } }
+      ? { reversible: { value: reversible.value, why: readDisplayText(reversible.why) ?? "" } }
       : {}),
     ...(assumes.length === 0 ? {} : { assumes }),
     ...(source === undefined ? {} : { source }),
@@ -259,7 +286,7 @@ export function normalizeDecisionInbox(
   for (const group of Array.isArray(envelope.groups) ? envelope.groups : []) {
     if (!isRawRecord(group)) continue;
     const key = readText(group.key, group.id);
-    const name = readText(group.name, group.label);
+    const name = readDisplayText(group.name, group.label);
     if (key !== undefined && name !== undefined) groupNames.set(key, name);
   }
 

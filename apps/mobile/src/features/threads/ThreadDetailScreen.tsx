@@ -669,7 +669,18 @@ function ThreadDetailBody(
     !props.draftMode && (props.showContent ?? true),
   );
   const showsInbox = homeInbox?.tab === "inbox";
-  const navigationHeaderHeight = barOverlap + (homeInbox ? HOME_TABS_HEIGHT : 0);
+  const [homeTabsHeight, setHomeTabsHeight] = useState(0);
+  const navigationHeaderHeight = homeInbox
+    ? homeTabsHeight > 0
+      ? homeTabsHeight
+      : barOverlap + HOME_TABS_HEIGHT
+    : barOverlap;
+  const handleHomeTabsLayout = (event: LayoutChangeEvent) => {
+    const nextHeight = Math.round(event.nativeEvent.layout.height);
+    if (nextHeight > 0) {
+      setHomeTabsHeight((current) => (current === nextHeight ? current : nextHeight));
+    }
+  };
   const [screenMetrics, setScreenMetrics] = useState<NativeLayoutMetrics | null>(null);
   const columnMetrics = useNativeColumnLayoutMetrics();
   const nativeMetrics = usesNativeWorkspaceColumns ? columnMetrics : screenMetrics;
@@ -1968,7 +1979,8 @@ function ThreadDetailBody(
       {!usesNativeWorkspaceColumns ? <NativeLayoutObserver onChange={setScreenMetrics} /> : null}
       {homeInbox ? (
         <View
-          className="border-b border-border-subtle bg-screen"
+          className="z-20 border-b border-border-subtle bg-screen"
+          onLayout={handleHomeTabsLayout}
           style={{
             paddingTop: barOverlap + HOME_TABS_PADDING,
             paddingBottom: HOME_TABS_PADDING,
@@ -2542,8 +2554,8 @@ function ThreadDetailBody(
           its draft. */}
       {homeInbox && showsInbox ? (
         <View
-          className="absolute inset-x-0 bottom-0 z-10 bg-screen"
-          style={{ top: navigationHeaderHeight }}
+          className="absolute inset-0 z-10 bg-screen"
+          style={{ paddingTop: navigationHeaderHeight }}
         >
           <DecisionInboxView
             environmentId={props.environmentId}
