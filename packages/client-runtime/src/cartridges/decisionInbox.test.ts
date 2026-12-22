@@ -24,6 +24,7 @@ import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import type * as RpcSession from "../rpc/session.ts";
 
 import {
+  computeDecisionChoicesHash,
   computeDecisionSpecificsHash,
   createDecisionInboxEnvironmentCommands,
   formatAskHomeDecisionPrompt,
@@ -32,6 +33,7 @@ import {
   parseCachedDecisionInbox,
   serializeCachedDecisionInbox,
 } from "./decisionInbox.ts";
+import { hashDecisionChoices } from "@t3tools/shared/decisionInbox";
 
 const NOW_MS = Date.parse("2026-06-01T12:00:00.000Z");
 
@@ -123,6 +125,19 @@ describe("Decision inbox", () => {
     try {
       expect(await computeDecisionSpecificsHash(decomposed)).toBe(expected);
       expect(await computeDecisionSpecificsHash("Pay \ud800")).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("hashes choices the same way with and without Web Crypto", async () => {
+    const choices = makeItem().choices;
+    const expected = hashDecisionChoices(choices);
+    expect(await computeDecisionChoicesHash(choices)).toBe(expected);
+
+    vi.stubGlobal("crypto", {});
+    try {
+      expect(await computeDecisionChoicesHash(choices)).toBe(expected);
     } finally {
       vi.unstubAllGlobals();
     }

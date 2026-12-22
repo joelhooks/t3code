@@ -1,5 +1,6 @@
 import type {
   DecisionInboxAnswerRequest,
+  DecisionInboxChoice,
   DecisionInboxItem,
   DecisionInboxUrgency,
 } from "@t3tools/contracts";
@@ -17,6 +18,23 @@ export function decisionSpecificsBytes(specifics: string): Uint8Array<ArrayBuffe
 export function hashDecisionSpecifics(specifics: string): string | null {
   const bytes = decisionSpecificsBytes(specifics);
   return bytes === null ? null : bytesToHex(sha256(bytes));
+}
+
+export function decisionChoicesBytes(
+  choices: ReadonlyArray<DecisionInboxChoice>,
+): Uint8Array<ArrayBuffer> {
+  const canonical = choices.map((choice) => ({
+    key: String(choice.key ?? ""),
+    options: choice.options.map((option) => ({
+      id: String(option.id ?? ""),
+      label: String(option.label ?? ""),
+    })),
+  }));
+  return new TextEncoder().encode(JSON.stringify(canonical));
+}
+
+export function hashDecisionChoices(choices: ReadonlyArray<DecisionInboxChoice>): string {
+  return bytesToHex(sha256(decisionChoicesBytes(choices)));
 }
 
 /** Where a waiting item belongs, or null once it is closed. Counts and lists must agree on this. */

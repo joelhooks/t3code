@@ -393,6 +393,7 @@ export const DecisionInboxLogEntry = Schema.Union([
     action: Schema.Literal("answer"),
     recordedAt: Schema.String,
     receiptId: Schema.String,
+    t3MessageId: Schema.optionalKey(Schema.String),
     payload: DecisionInboxAnswerRequest,
   }),
   Schema.Struct({

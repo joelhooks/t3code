@@ -1,6 +1,7 @@
 import {
   buildDecisionAnswerRequest,
   classifyDecisionInboxFailure,
+  computeDecisionChoicesHash,
   computeDecisionSpecificsHash,
   createDecisionInboxEnvironmentCommands,
   decisionAfterInSection,
@@ -383,11 +384,12 @@ export async function submitDecisionAction(input: {
     });
     return;
   }
+  const choicesHash = await computeDecisionChoicesHash(item.choices);
 
   const result = await runAtomCommand(
     appAtomRegistry,
     decisionInboxCommands.answer,
-    { environmentId, input: buildDecisionAnswerRequest(item, draft, hash) },
+    { environmentId, input: buildDecisionAnswerRequest(item, draft, hash, choicesHash) },
     QUIET,
   );
   if (result._tag === "Failure") {

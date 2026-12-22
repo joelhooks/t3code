@@ -145,6 +145,8 @@ export const DecisionInboxAnswerRequest = Schema.Struct({
   note: Schema.optionalKey(Schema.String),
   /** Lowercase hex SHA-256 of the NFC-normalized `guard.specifics`. Required on guarded items. */
   specificsHash: Schema.optionalKey(Schema.String),
+  /** Lowercase hex SHA-256 of the canonical rendered choices. Checked for staleness when present. */
+  choicesHash: Schema.optionalKey(Schema.String),
   /** The answer as agent-readable text. The server writes it when omitted. */
   text: Schema.optionalKey(Schema.String),
 });

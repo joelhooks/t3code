@@ -113,6 +113,7 @@ export function buildDecisionAnswerRequest(
   item: DecisionInboxItem,
   draft: DecisionAnswerDraft,
   specificsHash: string | null,
+  choicesHash?: string | null,
 ): DecisionInboxAnswerRequest {
   const note = draft.note.trim();
   return {
@@ -123,6 +124,7 @@ export function buildDecisionAnswerRequest(
     ...(item.rows === undefined ? {} : { rows: { [item.rows.key]: draft.rows } }),
     ...(note ? { note } : {}),
     ...(specificsHash === null ? {} : { specificsHash }),
+    ...(choicesHash == null ? {} : { choicesHash }),
   };
 }
 

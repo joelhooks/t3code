@@ -1,13 +1,17 @@
 import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
+  CommandId,
   DecisionInboxSettlement,
   EnvironmentHttpApi,
+  MessageId,
+  ThreadId,
   type DecisionInboxAnswerRequest,
   type DecisionInboxAnswerResponse,
   type DecisionInboxCounts,
   type DecisionInboxDeferRequest,
   type DecisionInboxDeferResponse,
+  type DecisionInboxGuardClass,
   type DecisionInboxItem,
   type DecisionInboxListResponse,
   type DecisionInboxSettlement as DecisionInboxSettlementValue,
@@ -15,6 +19,7 @@ import {
 import {
   decisionInboxBucket,
   formatDecisionAnswerText,
+  hashDecisionChoices,
   hashDecisionSpecifics,
 } from "@t3tools/shared/decisionInbox";
 import * as Clock from "effect/Clock";
@@ -44,6 +49,7 @@ import {
   readIsoTime,
   type DecisionInboxSnapshot,
 } from "./decisionInboxSource.ts";
+import * as ThreadManagementService from "./orchestration-v2/ThreadManagementService.ts";
 import * as ProcessRunner from "./processRunner.ts";
 
 const COMMAND_ENV = "T3CODE_DECISION_INBOX_COMMAND";
@@ -217,6 +223,8 @@ type Operation = DecisionInboxUnavailableError["operation"];
 interface AnswerMutation {
   readonly item: DecisionInboxItem;
   readonly seed?: string;
+  readonly receiptId: string;
+  readonly t3MessageId?: string;
   readonly payload: DecisionInboxAnswerRequest;
 }
 
@@ -230,6 +238,8 @@ type CommandInput =
       readonly receiptId: string;
       readonly seed?: string;
       readonly homeThreadId?: string;
+      readonly choicesHash?: string;
+      readonly t3MessageId?: string;
       readonly item: {
         readonly itemId: string;
         readonly project: string;
@@ -313,12 +323,41 @@ const toSnapshot = Effect.fn("DecisionInbox.toSnapshot")(function* (input: {
   return snapshot;
 });
 
+function formatGuardedReceiptText(input: {
+  readonly item: DecisionInboxItem;
+  readonly guardClass: DecisionInboxGuardClass;
+  readonly answerText: string;
+  readonly specificsHash: string;
+  readonly receiptId: string;
+}): string {
+  const title = input.item.title.replace(/\s+/gu, " ").trim();
+  return [
+    `Guarded decision confirmed: ${title}`,
+    input.answerText,
+    `Item: ${input.item.itemId} (${input.item.project})`,
+    `Guard: ${input.guardClass}`,
+    `Specifics hash: ${input.specificsHash}`,
+    `Receipt: ${input.receiptId}`,
+  ].join("\n");
+}
+
+type GuardedReceiptRecorder = Pick<
+  ThreadManagementService.ThreadManagementService["Service"],
+  "getThreadShell" | "recordThreadMessage"
+>;
+
 export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
   readonly readEnv?: (name: string) => string | undefined;
+  readonly threadManagement?: GuardedReceiptRecorder;
 }) {
   const fileSystem = yield* FileSystem.FileSystem;
   const processRunner = yield* ProcessRunner.ProcessRunner;
   const random = yield* SecureRandom.SecureRandom;
+  const serviceThreadManagement = yield* Effect.serviceOption(
+    ThreadManagementService.ThreadManagementService,
+  );
+  const threadManagement =
+    options?.threadManagement ?? Option.getOrUndefined(serviceThreadManagement);
   // Two answers to one item must not both pass the "still waiting" check.
   const mutationLock = yield* Semaphore.make(1);
   const readEnv = options?.readEnv ?? ((name: string) => process.env[name]);
@@ -506,21 +545,13 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
     }),
     recordAnswer: Effect.fn("DecisionInbox.recordAnswerToFile")(function* (mutation) {
       const recordedAt = yield* currentIsoTime;
-      const receiptId = yield* random.uuidV4().pipe(
-        Effect.mapError(
-          (cause) =>
-            new DecisionInboxUnavailableError({
-              operation: "answer",
-              reason: "write_failed",
-              cause,
-            }),
-        ),
-      );
+      const { receiptId, t3MessageId } = mutation;
       if (answerCommand === undefined) {
         yield* appendLogEntry(answersPath, "answer", {
           action: "answer",
           recordedAt,
           receiptId,
+          ...(t3MessageId === undefined ? {} : { t3MessageId }),
           payload: mutation.payload,
         });
         return { recordedAt, receiptId, settlement: "admitted" };
@@ -532,6 +563,10 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
         receiptId,
         ...(mutation.seed === undefined ? {} : { seed: mutation.seed }),
         ...(homeThreadId ? { homeThreadId } : {}),
+        ...(mutation.payload.choicesHash === undefined
+          ? {}
+          : { choicesHash: mutation.payload.choicesHash }),
+        ...(t3MessageId === undefined ? {} : { t3MessageId }),
         item: {
           itemId: mutation.item.itemId,
           project: mutation.item.project,
@@ -565,6 +600,7 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
         action: "answer",
         recordedAt: finalRecordedAt,
         receiptId: finalReceiptId,
+        ...(t3MessageId === undefined ? {} : { t3MessageId }),
         payload: mutation.payload,
       });
       return {
@@ -638,9 +674,79 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
     };
   });
 
+  const recordGuardedReceipt = Effect.fn("DecisionInbox.recordGuardedReceipt")(function* (input: {
+    readonly item: DecisionInboxItem;
+    readonly guardClass: DecisionInboxGuardClass;
+    readonly answerText: string;
+    readonly specificsHash: string;
+    readonly receiptId: string;
+  }) {
+    const rawHomeThreadId = readEnv(HOME_THREAD_ID_ENV)?.trim();
+    if (!rawHomeThreadId) return undefined;
+    if (threadManagement === undefined) {
+      yield* Effect.logWarning(
+        "guarded decision receipt skipped because thread management is unavailable",
+        { itemId: input.item.itemId, homeThreadId: rawHomeThreadId },
+      );
+      return undefined;
+    }
+    const homeThreadId = ThreadId.make(rawHomeThreadId);
+    const shell = yield* threadManagement.getThreadShell(homeThreadId).pipe(
+      Effect.catch((cause) =>
+        Effect.logWarning("failed to look up home thread for guarded decision receipt", {
+          itemId: input.item.itemId,
+          homeThreadId,
+          cause,
+        }).pipe(Effect.as(null)),
+      ),
+    );
+    if (shell === null || shell.deletedAt !== null || shell.archivedAt !== null) {
+      yield* Effect.logWarning(
+        "guarded decision receipt skipped because home thread is not active",
+        { itemId: input.item.itemId, homeThreadId },
+      );
+      return undefined;
+    }
+    const messageId = MessageId.make(`decision-inbox-receipt:${input.receiptId}`);
+    return yield* threadManagement
+      .recordThreadMessage({
+        projectId: shell.projectId,
+        commandId: CommandId.make(`decision-inbox:${input.receiptId}`),
+        threadId: homeThreadId,
+        messageId,
+        text: formatGuardedReceiptText({
+          item: input.item,
+          guardClass: input.guardClass,
+          answerText: input.answerText,
+          specificsHash: input.specificsHash,
+          receiptId: input.receiptId,
+        }),
+        delivery: {
+          wake: "never",
+          sender: { label: "Decision Inbox" },
+        },
+      })
+      .pipe(
+        Effect.as(messageId),
+        Effect.catch((cause) =>
+          Effect.logWarning("failed to write guarded decision receipt to home thread", {
+            itemId: input.item.itemId,
+            homeThreadId,
+            cause,
+          }).pipe(Effect.as(undefined)),
+        ),
+      );
+  });
+
   const answer = Effect.fn("DecisionInbox.answer")(function* (request: DecisionInboxAnswerRequest) {
     const { backend, item, seed } = yield* loadWaitingItem("answer", request);
     const { itemId } = item;
+    if (
+      request.choicesHash !== undefined &&
+      request.choicesHash !== hashDecisionChoices(item.choices)
+    ) {
+      return yield* new DecisionInboxStaleError({ itemId });
+    }
     const problem = answerProblem(item, request);
     if (problem !== null) {
       return yield* new DecisionInboxAnswerInvalidError({ itemId, problem });
@@ -659,10 +765,33 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
       }
       specificsHash = expected;
     }
-    const text = request.text?.trim() ? request.text : formatDecisionAnswerText(item, request);
+    const canonicalAnswerText = formatDecisionAnswerText(item, request);
+    const text = request.text?.trim() ? request.text : canonicalAnswerText;
+    const receiptId = yield* random.uuidV4().pipe(
+      Effect.mapError(
+        (cause) =>
+          new DecisionInboxUnavailableError({
+            operation: "answer",
+            reason: "write_failed",
+            cause,
+          }),
+      ),
+    );
+    const t3MessageId =
+      item.guard !== undefined && specificsHash !== undefined
+        ? yield* recordGuardedReceipt({
+            item,
+            guardClass: item.guard.class,
+            answerText: canonicalAnswerText,
+            specificsHash,
+            receiptId,
+          })
+        : undefined;
     const receipt = yield* backend.recordAnswer({
       item,
       ...(seed === undefined ? {} : { seed }),
+      receiptId,
+      ...(t3MessageId === undefined ? {} : { t3MessageId }),
       payload: { ...request, text },
     });
     return {

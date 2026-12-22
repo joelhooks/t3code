@@ -100,6 +100,7 @@ describe("decision answers", () => {
         item,
         { ...toggled, values: { direction: "hold" }, note: "  Next week " },
         "abc123",
+        "choices456",
       ),
     ).toEqual({
       itemId: "item-1",
@@ -109,6 +110,7 @@ describe("decision answers", () => {
       rows: { accounts: ["b"] },
       note: "Next week",
       specificsHash: "abc123",
+      choicesHash: "choices456",
     });
   });
 

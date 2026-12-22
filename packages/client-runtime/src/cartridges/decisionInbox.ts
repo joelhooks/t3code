@@ -1,6 +1,7 @@
 import {
   DecisionInboxListResponse,
   type DecisionInboxAnswerRequest,
+  type DecisionInboxChoice,
   type DecisionInboxDeferRequest,
   type DecisionInboxItem,
   type DecisionInboxUrgency,
@@ -8,8 +9,10 @@ import {
 } from "@t3tools/contracts";
 import {
   compareWaitingDecisions,
+  decisionChoicesBytes,
   decisionInboxBucket,
   decisionSpecificsBytes,
+  hashDecisionChoices,
   hashDecisionSpecifics,
 } from "@t3tools/shared/decisionInbox";
 import { truncate } from "@t3tools/shared/String";
@@ -46,6 +49,16 @@ export async function computeDecisionSpecificsHash(specifics: string): Promise<s
   // React Native and pages served over plain HTTP have no `crypto.subtle`.
   const subtle = globalThis.crypto?.subtle as SubtleCrypto | undefined;
   if (subtle === undefined) return hashDecisionSpecifics(specifics);
+  return Hex.encode(new Uint8Array(await subtle.digest("SHA-256", bytes)));
+}
+
+export async function computeDecisionChoicesHash(
+  choices: ReadonlyArray<DecisionInboxChoice>,
+): Promise<string> {
+  const bytes = decisionChoicesBytes(choices);
+  // React Native and pages served over plain HTTP have no `crypto.subtle`.
+  const subtle = globalThis.crypto?.subtle as SubtleCrypto | undefined;
+  if (subtle === undefined) return hashDecisionChoices(choices);
   return Hex.encode(new Uint8Array(await subtle.digest("SHA-256", bytes)));
 }
 

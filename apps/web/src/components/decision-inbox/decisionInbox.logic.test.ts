@@ -3,7 +3,7 @@ import type {
   DecisionInboxItem,
   DecisionInboxListResponse,
 } from "@t3tools/contracts";
-import { hashDecisionSpecifics } from "@t3tools/shared/decisionInbox";
+import { hashDecisionChoices, hashDecisionSpecifics } from "@t3tools/shared/decisionInbox";
 import { mSource } from "gt-react";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -96,12 +96,20 @@ describe("decision draft", () => {
     expect(sent).toEqual([]);
 
     expect(await signDecision(ITEM, held, send)).toBe("sent");
+    expect(await signDecision(UNGUARDED_ITEM, held, send)).toBe("sent");
     expect(sent).toEqual([
       {
         itemId: "cap",
         project: "acme",
         values: { direction: "hold" },
         specificsHash: hashDecisionSpecifics("  Cap: $240,000\n"),
+        choicesHash: hashDecisionChoices(ITEM.choices),
+      },
+      {
+        itemId: "cap",
+        project: "acme",
+        values: { direction: "hold" },
+        choicesHash: hashDecisionChoices(UNGUARDED_ITEM.choices),
       },
     ]);
   });

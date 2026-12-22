@@ -8,9 +8,11 @@ import {
   EnvironmentAuthenticatedAuth,
   EnvironmentAuthenticatedPrincipal,
   EnvironmentHttpApi,
+  ProjectId,
+  ThreadId,
   type AuthEnvironmentScope,
 } from "@t3tools/contracts";
-import { hashDecisionSpecifics } from "@t3tools/shared/decisionInbox";
+import { hashDecisionChoices, hashDecisionSpecifics } from "@t3tools/shared/decisionInbox";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -25,6 +27,7 @@ import * as TestClock from "effect/testing/TestClock";
 import { describe, expect } from "vite-plus/test";
 
 import * as DecisionInbox from "./decisionInbox.ts";
+import * as ThreadManagementService from "./orchestration-v2/ThreadManagementService.ts";
 import * as ProcessRunner from "./processRunner.ts";
 
 const NOW_MS = Date.parse("2026-06-01T12:00:00.000Z");
@@ -678,6 +681,295 @@ describe("DecisionInbox", () => {
         const afterAnswer = yield* service.list();
         expect(afterAnswer.items[0]?.status).toBe("answered");
         expect(afterAnswer.counts.total).toBe(0);
+      }).pipe(Effect.provide(TestLayer)),
+  );
+
+  it.effect(
+    "rejects stale choicesHash before side effects and forwards matching choicesHash to answerCommand",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dir = yield* fs.makeTempDirectoryScoped();
+        const file = path.join(dir, "inbox.json");
+        const answersFile = path.join(dir, "inbox.answers.jsonl");
+        yield* fs.writeFileString(file, encodeJson({ items: [openItem] }));
+        yield* TestClock.setTime(NOW_MS);
+
+        const hookInputs: unknown[] = [];
+        const runner = ProcessRunner.ProcessRunner.of({
+          run: (input) =>
+            Effect.sync(() => {
+              hookInputs.push(decodeJson(input.stdin));
+              return {
+                stdout: encodeJson({ ok: true }),
+                stderr: "",
+                code: 0 as ProcessRunner.ProcessRunOutput["code"],
+                timedOut: false,
+                stdoutTruncated: false,
+                stderrTruncated: false,
+                stdoutInvalidUtf8: false,
+                stderrInvalidUtf8: false,
+              };
+            }),
+        });
+        const env: Record<string, string> = {
+          T3CODE_DECISION_INBOX_FILE: file,
+          T3CODE_DECISION_INBOX_ANSWER_COMMAND: "record-answer-hook",
+        };
+        const service = yield* DecisionInbox.make({ readEnv: (name) => env[name] }).pipe(
+          Effect.provideService(ProcessRunner.ProcessRunner, runner),
+        );
+
+        const staleRequest = {
+          itemId: "a",
+          project: "demo",
+          values: { plan: "ship" },
+          choicesHash: "0".repeat(64),
+        };
+        expect(yield* Effect.flip(service.answer(staleRequest))).toMatchObject({
+          _tag: "DecisionInboxStaleError",
+          itemId: "a",
+        });
+        const operator = yield* acquireRoutes(service, [AuthOrchestrationOperateScope]);
+        const staleHttp = yield* Effect.promise(() => operator.handler(postAnswer(staleRequest)));
+        expect(staleHttp.status).toBe(400);
+        expect(yield* Effect.promise(() => staleHttp.json())).toMatchObject({
+          reason: "decision_specifics_hash_mismatch",
+        });
+        expect(hookInputs).toEqual([]);
+        expect(yield* fs.exists(answersFile)).toBe(false);
+
+        const validChoicesHash = hashDecisionChoices([choice]);
+        const accepted = yield* service.answer({
+          ...staleRequest,
+          choicesHash: validChoicesHash,
+        });
+        expect(accepted).toMatchObject({ ok: true, itemId: "a", settlement: "recorded" });
+        expect(hookInputs).toHaveLength(1);
+        expect(hookInputs[0]).toMatchObject({
+          action: "answer",
+          choicesHash: validChoicesHash,
+          payload: {
+            itemId: "a",
+            project: "demo",
+            values: { plan: "ship" },
+            choicesHash: validChoicesHash,
+          },
+        });
+      }).pipe(Effect.provide(TestLayer)),
+  );
+
+  it.effect(
+    "writes a history-only T3 receipt before answerCommand for guarded items and skips it for unguarded items",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dir = yield* fs.makeTempDirectoryScoped();
+        const file = path.join(dir, "inbox.json");
+        const answersFile = path.join(dir, "inbox.answers.jsonl");
+        yield* fs.writeFileString(file, encodeJson({ items: [openItem, guardedItem] }));
+        yield* TestClock.setTime(NOW_MS);
+
+        const events: string[] = [];
+        const recordedMessages: Array<
+          Parameters<
+            ThreadManagementService.ThreadManagementService["Service"]["recordThreadMessage"]
+          >[0]
+        > = [];
+        const hookInputs: unknown[] = [];
+
+        const threadManagement = {
+          getThreadShell: (threadId: ThreadId) =>
+            Effect.succeed(
+              threadId === ThreadId.make("home-thread-9")
+                ? ({
+                    id: threadId,
+                    projectId: ProjectId.make("project-home"),
+                    archivedAt: null,
+                    deletedAt: null,
+                  } as unknown as NonNullable<
+                    Effect.Success<
+                      ReturnType<
+                        ThreadManagementService.ThreadManagementService["Service"]["getThreadShell"]
+                      >
+                    >
+                  >)
+                : null,
+            ),
+          recordThreadMessage: (
+            input: Parameters<
+              ThreadManagementService.ThreadManagementService["Service"]["recordThreadMessage"]
+            >[0],
+          ) =>
+            Effect.sync(() => {
+              events.push("recordThreadMessage");
+              recordedMessages.push(input);
+              return {} as Effect.Success<
+                ReturnType<
+                  ThreadManagementService.ThreadManagementService["Service"]["recordThreadMessage"]
+                >
+              >;
+            }),
+        };
+
+        const runner = ProcessRunner.ProcessRunner.of({
+          run: (input) =>
+            Effect.sync(() => {
+              events.push("answerCommand");
+              hookInputs.push(decodeJson(input.stdin));
+              return {
+                stdout: encodeJson({ ok: true }),
+                stderr: "",
+                code: 0 as ProcessRunner.ProcessRunOutput["code"],
+                timedOut: false,
+                stdoutTruncated: false,
+                stderrTruncated: false,
+                stdoutInvalidUtf8: false,
+                stderrInvalidUtf8: false,
+              };
+            }),
+        });
+
+        const env: Record<string, string> = {
+          T3CODE_DECISION_INBOX_FILE: file,
+          T3CODE_DECISION_INBOX_ANSWER_COMMAND: "record-answer-hook",
+          T3CODE_HOME_THREAD_ID: "home-thread-9",
+        };
+        const service = yield* DecisionInbox.make({ readEnv: (name) => env[name] }).pipe(
+          Effect.provideService(ProcessRunner.ProcessRunner, runner),
+          Effect.provideService(
+            ThreadManagementService.ThreadManagementService,
+            threadManagement as unknown as ThreadManagementService.ThreadManagementService["Service"],
+          ),
+        );
+
+        const validChoicesHash = hashDecisionChoices([choice]);
+
+        // Unguarded item: no Home thread receipt, still forwards choicesHash.
+        const unguardedResult = yield* service.answer({
+          itemId: "a",
+          project: "demo",
+          values: { plan: "ship" },
+          choicesHash: validChoicesHash,
+        });
+        expect(unguardedResult.ok).toBe(true);
+        expect(recordedMessages).toEqual([]);
+        expect(events).toEqual(["answerCommand"]);
+        expect(hookInputs[0]).not.toHaveProperty("t3MessageId");
+        expect(hookInputs[0]).toMatchObject({ choicesHash: validChoicesHash });
+
+        // Guarded item with stale choicesHash: fails before writing any T3 receipt or running hook.
+        const specificsHash = hashDecisionSpecifics(guardedItem.guard.specifics)!;
+        expect(
+          yield* Effect.flip(
+            service.answer({
+              itemId: "g",
+              project: "demo",
+              values: { plan: "ship" },
+              specificsHash,
+              choicesHash: "f".repeat(64),
+            }),
+          ),
+        ).toMatchObject({ _tag: "DecisionInboxStaleError", itemId: "g" });
+        expect(recordedMessages).toEqual([]);
+
+        // Valid guarded item: writes wake:"never" receipt first, then passes t3MessageId + choicesHash to hook.
+        events.length = 0;
+        const guardedResult = yield* service.answer({
+          itemId: "g",
+          project: "demo",
+          values: { plan: "ship" },
+          specificsHash,
+          choicesHash: validChoicesHash,
+        });
+        expect(guardedResult.ok).toBe(true);
+        expect(events).toEqual(["recordThreadMessage", "answerCommand"]);
+        expect(recordedMessages).toHaveLength(1);
+        const receiptMsg = recordedMessages[0]!;
+        expect(receiptMsg).toMatchObject({
+          projectId: ProjectId.make("project-home"),
+          threadId: ThreadId.make("home-thread-9"),
+          delivery: { wake: "never", sender: { label: "Decision Inbox" } },
+        });
+        expect(receiptMsg.text).toContain("Pay the invoice?");
+        expect(receiptMsg.text).toContain("Item: g (demo)");
+        expect(receiptMsg.text).toContain("Answer: Ship it (your recommendation)");
+        expect(receiptMsg.text).toContain("Guard: money");
+        expect(receiptMsg.text).toContain(`Specifics hash: ${specificsHash}`);
+        expect(receiptMsg.text).toContain(`Receipt: ${guardedResult.receiptId}`);
+
+        expect(hookInputs[1]).toMatchObject({
+          action: "answer",
+          receiptId: guardedResult.receiptId,
+          homeThreadId: "home-thread-9",
+          choicesHash: validChoicesHash,
+          t3MessageId: receiptMsg.messageId,
+        });
+
+        const logLines = (yield* fs.readFileString(answersFile)).trimEnd().split("\n");
+        expect(logLines).toHaveLength(2);
+        expect(decodeJson(logLines[1])).toMatchObject({
+          action: "answer",
+          receiptId: guardedResult.receiptId,
+          t3MessageId: receiptMsg.messageId,
+        });
+      }).pipe(Effect.provide(TestLayer)),
+  );
+
+  it.effect(
+    "resolves optional ThreadManagementService through DecisionInbox.layer and degrades gracefully when home thread is missing",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dir = yield* fs.makeTempDirectoryScoped();
+        const file = path.join(dir, "inbox.json");
+        yield* fs.writeFileString(file, encodeJson({ items: [guardedItem] }));
+        yield* TestClock.setTime(NOW_MS);
+
+        const lookedUp: ThreadId[] = [];
+        const threadManagement = {
+          getThreadShell: (threadId: ThreadId) =>
+            Effect.sync(() => {
+              lookedUp.push(threadId);
+              return null;
+            }),
+          recordThreadMessage: () => Effect.die("should not be called when home thread is missing"),
+        };
+
+        const env: Record<string, string> = {
+          T3CODE_DECISION_INBOX_FILE: file,
+          T3CODE_HOME_THREAD_ID: "missing-home-thread",
+        };
+        const inboxLayer = Layer.effect(
+          DecisionInbox.DecisionInbox,
+          DecisionInbox.make({ readEnv: (name) => env[name] }),
+        );
+
+        const result = yield* Effect.flatMap(DecisionInbox.DecisionInbox, (service) =>
+          service.answer({
+            itemId: "g",
+            project: "demo",
+            values: { plan: "ship" },
+            specificsHash: hashDecisionSpecifics(guardedItem.guard.specifics)!,
+          }),
+        ).pipe(
+          Effect.provide(
+            inboxLayer.pipe(
+              Layer.provide(
+                Layer.succeed(
+                  ThreadManagementService.ThreadManagementService,
+                  threadManagement as unknown as ThreadManagementService.ThreadManagementService["Service"],
+                ),
+              ),
+            ),
+          ),
+        );
+
+        expect(result.ok).toBe(true);
+        expect(lookedUp).toEqual([ThreadId.make("missing-home-thread")]);
       }).pipe(Effect.provide(TestLayer)),
   );
 });

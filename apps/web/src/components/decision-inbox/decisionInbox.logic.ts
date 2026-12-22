@@ -1,4 +1,5 @@
 import {
+  computeDecisionChoicesHash,
   computeDecisionSpecificsHash,
   groupDecisionInboxItems,
 } from "@t3tools/client-runtime/cartridges";
@@ -117,6 +118,7 @@ function buildDecisionAnswer(
   item: DecisionInboxItem,
   draft: DecisionDraft,
   specificsHash: string | null,
+  choicesHash: string,
 ): DecisionInboxAnswerRequest {
   const note = draft.note.trim();
   return {
@@ -127,6 +129,7 @@ function buildDecisionAnswer(
     ...(item.rows ? { rows: { [item.rows.key]: draft.rows } } : {}),
     ...(note ? { note } : {}),
     ...(specificsHash === null ? {} : { specificsHash }),
+    choicesHash,
   };
 }
 
@@ -137,9 +140,10 @@ export async function signDecision<Result>(
   send: (request: DecisionInboxAnswerRequest) => Promise<Result>,
 ): Promise<Result | "unanswered" | "unhashable"> {
   if (!canAnswerDecision(item, draft)) return "unanswered";
-  if (item.guard === undefined) return send(buildDecisionAnswer(item, draft, null));
+  const choicesHash = await computeDecisionChoicesHash(item.choices);
+  if (item.guard === undefined) return send(buildDecisionAnswer(item, draft, null, choicesHash));
   const hash = await computeDecisionSpecificsHash(item.guard.specifics);
-  return hash === null ? "unhashable" : send(buildDecisionAnswer(item, draft, hash));
+  return hash === null ? "unhashable" : send(buildDecisionAnswer(item, draft, hash, choicesHash));
 }
 
 export type DecisionSection = "urgent" | "waiting";
