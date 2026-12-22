@@ -32,7 +32,7 @@ import { useConfiguredHomeThread } from "../../threads/homeThread";
 import { useAdaptiveWorkspaceLayout } from "../adaptive-workspace-context";
 import { useAndroidWorkspaceRoot } from "./AndroidWorkspaceTabsProvider";
 import {
-  useHomeTabConfigured,
+  useNavigationTabOptions,
   useNavigationTabOrder,
   useHiddenNavigationTabs,
 } from "./navigation-tabs";
@@ -100,7 +100,7 @@ export function AndroidWorkspaceNavigation(props: {
   const workspace = useWorkspaceTabs()!;
   const gt = useGT();
   const m = useMessages();
-  const homeConfigured = useHomeTabConfigured();
+  const tabOptions = useNavigationTabOptions();
   const { homeParent, homeLabel } = useConfiguredHomeThread();
   const selectDetail = useSelectWorkspaceDetail();
   const order = useNavigationTabOrder();
@@ -118,10 +118,7 @@ export function AndroidWorkspaceNavigation(props: {
   const rail = Boolean(props.rail);
   const floating = !rail && Boolean(props.floating);
   const capacity = rail ? 5 : MOBILE_RAIL_PRIMARY_CAPACITY;
-  const tabs = [
-    ...visibleNavigationTabs(order, hidden, capacity, { homeConfigured }),
-    "settings" as const,
-  ];
+  const tabs = [...visibleNavigationTabs(order, hidden, capacity, tabOptions), "settings" as const];
   const { containerColor, indicatorColor, selectedColor, unselectedColor } =
     androidWorkspaceNavigationColors(colors, rail, floating);
   const selectedTab = selectedNavigationTab(
@@ -130,7 +127,7 @@ export function AndroidWorkspaceNavigation(props: {
     root?.settingsOpen ?? false,
     hidden,
     capacity,
-    { homeConfigured },
+    tabOptions,
   );
   // FloatingWorkspaceTabs starts the bar at the left inset, so a cutout narrows the room.
   const barWidth = floatingTabsBarWidth(props.paneWidth ?? window.width, insets.left);

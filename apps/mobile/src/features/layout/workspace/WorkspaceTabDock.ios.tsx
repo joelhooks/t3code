@@ -24,8 +24,8 @@ import { useAccentPalette } from "../../settings/appearance/useAccentPalette";
 import {
   NAVIGATION_TAB_ICONS,
   resolveNavigationTabLabel,
-  useHomeTabConfigured,
   useHomeTabLabel,
+  useNavigationTabOptions,
   useNavigationTabOrder,
   useHiddenNavigationTabs,
 } from "./navigation-tabs";
@@ -86,12 +86,12 @@ export function WorkspaceTabDock(props: { readonly placement: "column" | "window
   const deviceType = useDeviceType();
   const { width: windowWidth } = useWindowDimensions();
   const insets = useSafeAreaInsets();
-  const homeConfigured = useHomeTabConfigured();
+  const tabOptions = useNavigationTabOptions();
   const homeLabel = useHomeTabLabel();
   const order = useNavigationTabOrder();
   const hidden = useHiddenNavigationTabs();
   const tabs = [
-    ...visibleNavigationTabs(order, hidden, MOBILE_RAIL_PRIMARY_CAPACITY, { homeConfigured }),
+    ...visibleNavigationTabs(order, hidden, MOBILE_RAIL_PRIMARY_CAPACITY, tabOptions),
     "settings" as const,
   ];
   const selectTab = useSelectWorkspaceTab();
@@ -131,7 +131,7 @@ export function WorkspaceTabDock(props: { readonly placement: "column" | "window
     workspace.settingsOpen,
     hidden,
     MOBILE_RAIL_PRIMARY_CAPACITY,
-    { homeConfigured },
+    tabOptions,
   );
   const usesJsGlassDock = tabs.some((tab) => !NATIVE_SIDEBAR_TABS.has(tab));
 

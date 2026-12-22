@@ -609,7 +609,10 @@ function AdaptiveWorkspaceLayoutContent(
     options?: { readonly columns?: boolean; readonly keepPages?: boolean },
   ): WorkspaceTab | "settings" => {
     const resolvedTab: WorkspaceTab | "settings" =
-      tab === "home" && configuredHome.homeParent === null ? "threads" : tab;
+      (tab === "home" && configuredHome.homeParent === null) ||
+      (tab === "inbox" && !enabledTabs.includes("inbox"))
+        ? "threads"
+        : tab;
     const state = rootStackState(navigation);
     if (!state) return resolvedTab;
     const { workspace, overlays } = workspaceTabRoutesOf(

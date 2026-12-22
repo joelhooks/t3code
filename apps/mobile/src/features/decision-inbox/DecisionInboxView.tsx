@@ -20,10 +20,16 @@ import { Pressable, ScrollView, StyleSheet, View, type ScrollViewInstance } from
 import Animated, { FadeIn, FadeInRight, ReduceMotion } from "react-native-reanimated";
 
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
+import type { AppBarMenu } from "../../components/ui/AppBar.types";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { GlassSurface } from "../../components/ui/GlassSurface";
+import { Menu } from "../../components/ui/Menu";
+import {
+  findAppBarMenuItem,
+  menuActionsFromAppBarItems,
+} from "../../components/ui/menuActionItems";
 import { Notice } from "../../components/ui/Notice";
 import { Toast } from "../../components/ui/Toast";
 import { useControlTheme } from "../../components/ui/useControlTheme";
@@ -69,6 +75,7 @@ export function DecisionInboxView(props: {
     readonly right: number;
     readonly bottom: number;
   };
+  readonly moreMenu?: AppBarMenu | null;
   readonly startingSideChatItemKey?: string | null;
   readonly onAskHome: (item: DecisionInboxItem) => void;
 }) {
@@ -97,11 +104,13 @@ export function DecisionInboxView(props: {
     fallbackToFirstUrgent: split,
   });
   const totalOpen = queue.urgent.length + queue.waiting.length;
+  const unconfigured = props.inbox.value !== null && props.inbox.value.source === null;
   const outOfDate = props.inbox.error !== null || !props.connected;
   const outOfDateNotice =
     outOfDate && totalOpen > 0
       ? gt`Couldn't refresh the inbox. These items may be out of date.`
       : null;
+  const moreMenu = props.moreMenu ?? null;
 
   const openItem = (item: DecisionInboxItem) => {
     dismissKeyboard();
@@ -202,18 +211,25 @@ export function DecisionInboxView(props: {
           paddingBottom: insets.bottom,
         }}
       >
-        <View className="px-4 pb-2 pt-3">
+        <View className="flex-row items-center justify-between gap-2 px-4 pb-2 pt-3">
           <Text
             accessibilityRole="header"
             textRole="largeTitle"
             maxFontSizeMultiplier={1.15}
-            className="font-t3-bold text-foreground"
+            className="min-w-0 flex-1 font-t3-bold text-foreground"
           >
             {gt({ context: "screen title, decision inbox" })`Inbox`}
           </Text>
+          <InboxMoreMenuButton menu={moreMenu} />
         </View>
         <View className="flex-1 justify-center">
-          {outOfDate ? (
+          {unconfigured ? (
+            <EmptyState
+              variant="plain"
+              title={gt`Decision inbox not configured`}
+              detail={gt`This environment does not have a decision inbox configured.`}
+            />
+          ) : outOfDate ? (
             <EmptyState
               variant="plain"
               title={gt`Inbox unavailable`}
@@ -241,15 +257,16 @@ export function DecisionInboxView(props: {
           className="border-r border-border-subtle"
           style={{ width: listWidth + insets.left, paddingLeft: insets.left }}
         >
-          <View className="px-4 pb-2 pt-3">
+          <View className="flex-row items-center justify-between gap-2 px-4 pb-2 pt-3">
             <Text
               accessibilityRole="header"
               textRole="title"
               maxFontSizeMultiplier={1.15}
-              className="font-t3-bold text-foreground"
+              className="min-w-0 flex-1 font-t3-bold text-foreground"
             >
               {gt({ context: "screen title, decision inbox" })`Inbox`}
             </Text>
+            <InboxMoreMenuButton menu={moreMenu} />
           </View>
           <DecisionQueueList
             queue={queue}
@@ -337,16 +354,19 @@ export function DecisionInboxView(props: {
             </GlassSurface>
           </Pressable>
 
-          <FoldedAskHomeButton
-            environmentId={environmentId}
-            item={selection.item}
-            homeLabel={props.homeLabel}
-            starting={props.startingSideChatItemKey === decisionItemKey(selection.item)}
-            onPress={() => {
-              dismissKeyboard();
-              props.onAskHome(selection.item);
-            }}
-          />
+          <View className="min-w-0 flex-1 flex-row items-center justify-end gap-2">
+            <FoldedAskHomeButton
+              environmentId={environmentId}
+              item={selection.item}
+              homeLabel={props.homeLabel}
+              starting={props.startingSideChatItemKey === decisionItemKey(selection.item)}
+              onPress={() => {
+                dismissKeyboard();
+                props.onAskHome(selection.item);
+              }}
+            />
+            <InboxMoreMenuButton menu={moreMenu} />
+          </View>
         </View>
         {renderDetail(selection, false)}
         {toastOverlay}
@@ -363,15 +383,16 @@ export function DecisionInboxView(props: {
         paddingRight: insets.right,
       }}
     >
-      <View className="px-4 pb-2 pt-3">
+      <View className="flex-row items-center justify-between gap-2 px-4 pb-2 pt-3">
         <Text
           accessibilityRole="header"
           textRole="largeTitle"
           maxFontSizeMultiplier={1.15}
-          className="font-t3-bold text-foreground"
+          className="min-w-0 flex-1 font-t3-bold text-foreground"
         >
           {gt({ context: "screen title, decision inbox" })`Inbox`}
         </Text>
+        <InboxMoreMenuButton menu={moreMenu} />
       </View>
       {outOfDateNotice ? (
         <View className="px-4 pb-2">
@@ -666,7 +687,7 @@ function FoldedAskHomeButton(props: {
       disabled={props.starting}
       onPress={props.onPress}
       hitSlop={6}
-      className="max-w-[52%] shrink active:opacity-75"
+      className="min-w-0 shrink active:opacity-75"
     >
       <GlassSurface
         className="min-h-[44px] flex-row items-center gap-1.5 rounded-full px-3.5"
@@ -697,5 +718,43 @@ function FoldedAskHomeButton(props: {
         ) : null}
       </GlassSurface>
     </Pressable>
+  );
+}
+
+function InboxMoreMenuButton(props: { readonly menu: AppBarMenu | null }) {
+  const { colors } = useControlTheme();
+  const { menu } = props;
+  if (menu === null || menu.items.length === 0) return null;
+  const actions = menuActionsFromAppBarItems(menu.items);
+  return (
+    <Menu
+      title={menu.title}
+      accessibilityLabel={menu.title}
+      actions={actions}
+      onPressAction={({ nativeEvent }) => {
+        const item = findAppBarMenuItem(menu.items, nativeEvent.event);
+        if (item && !item.disabled) item.onPress();
+      }}
+    >
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={menu.title}
+        hitSlop={6}
+        className="active:opacity-75"
+      >
+        <GlassSurface
+          className="size-11 items-center justify-center rounded-full"
+          fallbackColor={colors["--color-card"]}
+          style={{ borderRadius: 999 }}
+        >
+          <SymbolView
+            name={menu.icon}
+            size={18}
+            tintColor={colors["--color-foreground"]}
+            weight="semibold"
+          />
+        </GlassSurface>
+      </Pressable>
+    </Menu>
   );
 }

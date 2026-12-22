@@ -419,13 +419,17 @@ export function CommandPalette(props: {
             },
           ]
         : []),
-      {
-        key: "inbox",
-        kind: "action",
-        title: gt({ context: "command, opens decision inbox" })`Inbox`,
-        searchTerms: ["decisions", "approvals", "waiting", "urgent"],
-        run: () => selectTab("inbox"),
-      },
+      ...(enabledNavigationTabs.includes("inbox")
+        ? [
+            {
+              key: "inbox",
+              kind: "action" as const,
+              title: gt({ context: "command, opens decision inbox" })`Inbox`,
+              searchTerms: ["decisions", "approvals", "waiting", "urgent"],
+              run: () => selectTab("inbox"),
+            },
+          ]
+        : []),
       {
         key: "usage",
         kind: "action",
