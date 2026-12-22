@@ -6,9 +6,11 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { createMachine, transition } from "xstate";
 
+import { wakeMessageId } from "./wakeMessage.ts";
 import { type MachineAction, MachineSnapshot, step, timerDueAt } from "./machineWatch.ts";
 
 const gateFields = {
@@ -46,13 +48,35 @@ const MachineDefinition = Schema.Struct({
 const WatchDefinition = Schema.Union([UntilDefinition, RepeatDefinition, MachineDefinition]);
 export type WatchDefinition = typeof WatchDefinition.Type;
 
-/** A message owed to the thread. It is saved with the transition that raised it, then sent. */
+const WakeWait = Schema.Struct({
+  /**
+   * `stop` and `person` need someone to act. The engine itself releases a `held` queue, or an
+   * `idle` one nothing started. The rest are waits before the next send.
+   */
+  reason: Schema.Literals(["stop", "person", "held", "idle", "failed", "usage_limit", "refused"]),
+  since: Schema.Number,
+  until: Schema.NullOr(Schema.Number),
+  tries: Schema.Number,
+});
+export type WakeWait = typeof WakeWait.Type;
+
+/**
+ * A message owed to the thread. It is saved with the transition that raised it, and stays owed
+ * until the provider takes its prompt.
+ */
 const Delivery = Schema.Struct({
-  /** Stable across restarts, so a resend replays the first send's command receipt. */
+  /** Stable across restarts and resends, so the thread holds one message however often it is sent. */
   key: Schema.String,
   outcome: Schema.Literals(["completed", "failed", "updated"]),
   summary: Schema.String,
   text: Schema.String,
+  raisedAt: Schema.optional(Schema.Number),
+  /** The thread accepted the current attempt, which does not mean the agent saw it. */
+  accepted: Schema.optional(Schema.Boolean),
+  /** Names the command, since the thread refuses a command id it refused before. */
+  attempt: Schema.optional(Schema.Number),
+  failures: Schema.optional(Schema.Number),
+  wait: Schema.optional(WakeWait),
 });
 export type Delivery = typeof Delivery.Type;
 
@@ -66,6 +90,17 @@ const WatchFacts = Schema.Struct({
   lastExitCode: Schema.NullOr(Schema.Number),
   failure: Schema.NullOr(Schema.String),
   pending: Schema.Array(Delivery),
+  /** The message whose turn the agent is still taking. */
+  turn: Schema.NullOr(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+  lastTurnEndedAt: Schema.NullOr(Schema.Number).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  /** Messages of a cancelled wake still to take out of the thread's queue. */
+  withdraw: Schema.Array(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  /** Wakes taken in the last day: a power cut can lose the thread's own copy. */
+  recent: Schema.Array(Schema.Struct({ delivery: Delivery, at: Schema.Number })).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
   machine: Schema.NullOr(
     Schema.Struct({
       snapshot: MachineSnapshot,
@@ -144,9 +179,16 @@ const jitteredDueAt = ({ id, definition, createdAt, facts }: StoredWatch): numbe
   return facts.nextDueAt + Math.round((unit * 2 - 1) * TICK_JITTER_SHARE * definition.intervalMs);
 };
 
+/** A repeat waits for its last wake's turn to end, or a long turn would always find one queued. */
+const waitsForTurn = ({ definition, facts }: StoredWatch): boolean =>
+  definition.kind === "repeat" && (facts.pending.length > 0 || facts.turn !== null);
+
 /** When the watch next needs a look: its due time or its expiry, whichever comes first. */
 export const wakeAt = (watch: StoredWatch): number =>
-  Math.min(jitteredDueAt(watch), watch.definition.expiresAt ?? Number.POSITIVE_INFINITY);
+  Math.min(
+    waitsForTurn(watch) ? Number.POSITIVE_INFINITY : jitteredDueAt(watch),
+    watch.definition.expiresAt ?? Number.POSITIVE_INFINITY,
+  );
 
 export const createWatch = (
   input: Pick<StoredWatch, "id" | "threadId" | "projectId" | "label" | "definition">,
@@ -165,6 +207,10 @@ export const createWatch = (
     lastExitCode: null,
     failure: null,
     pending: [],
+    turn: null,
+    lastTurnEndedAt: null,
+    withdraw: [],
+    recent: [],
     machine: null,
   },
 });
@@ -219,13 +265,19 @@ const advanceRepeat = (facts: WatchFacts, intervalMs: number, now: number): Watc
   };
 };
 
-const owe = (facts: WatchFacts, ...deliveries: ReadonlyArray<Delivery>): WatchFacts => {
-  const pending = [...facts.pending, ...deliveries];
+const owe = (
+  facts: WatchFacts,
+  raisedAt: number,
+  ...deliveries: ReadonlyArray<Delivery>
+): WatchFacts => {
+  const pending = [...facts.pending, ...deliveries.map((delivery) => ({ ...delivery, raisedAt }))];
   const dropped = Math.max(0, pending.length - MAX_PENDING);
+  // The thread already has the first one once it is accepted, so it is never the one dropped.
+  const sent = pending[0]?.accepted === true ? 1 : 0;
   return {
     ...facts,
     missedTicks: facts.missedTicks + dropped,
-    pending: pending.slice(dropped),
+    pending: [...pending.slice(0, sent), ...pending.slice(sent + dropped)],
   };
 };
 
@@ -300,6 +352,7 @@ const settleTick = (
           machine: { snapshot: result.snapshot, sensorDueAt },
           nextDueAt: due.length === 0 ? now + IDLE_RECHECK_MS : Math.min(...due),
         },
+        now,
         ...result.actions.map((action, index) =>
           machineDelivery(label, action, `${action.state}@${action.at}:${index}`),
         ),
@@ -314,7 +367,7 @@ const settleTick = (
     const met = `Watch ${quoted(label)} is satisfied: its check exited 0 after ${count(facts.checks, "check")}.`;
     return {
       status: "satisfied",
-      facts: owe(facts, {
+      facts: owe(facts, now, {
         key: "satisfied",
         outcome: definition.wake === "agent" ? "completed" : "updated",
         summary: `${label}: satisfied`,
@@ -329,7 +382,7 @@ const settleTick = (
   return {
     status: "active",
     facts: passed
-      ? owe(advanced, {
+      ? owe(advanced, now, {
           key: `tick@${facts.nextDueAt}`,
           outcome: "completed",
           summary: label,
@@ -339,14 +392,14 @@ const settleTick = (
   };
 };
 
-const settleExpiry = ({ definition, facts, label }: StoredWatch): WatchFacts => {
+const settleExpiry = ({ definition, facts, label }: StoredWatch, now: number): WatchFacts => {
   // A repeat watch running out is its normal end; the others ended without what they waited for.
   if (definition.kind === "repeat") return facts;
   const last =
     definition.kind === "machine"
       ? ` It was in state ${quoted(facts.machine?.snapshot.state ?? definition.machine.initial)}.`
       : ` The last exit code was ${facts.lastExitCode ?? "unknown"}.`;
-  return owe(facts, {
+  return owe(facts, now, {
     key: "expired",
     outcome: "failed",
     summary: `${label}: expired`,
@@ -375,13 +428,13 @@ const lifecycle = createMachine({
           const { status, facts } = settleTick(watch, at, results);
           return { target: status, context: { watch: { ...watch, facts } } };
         },
-        EXPIRE: ({ context: { watch } }: LifecycleInput) => ({
+        EXPIRE: ({ context: { watch }, event }: LifecycleInput) => ({
           target: "expired",
-          context: { watch: { ...watch, facts: settleExpiry(watch) } },
+          context: { watch: { ...watch, facts: settleExpiry(watch, event.at) } },
         }),
         COMPLETE: ({ context: { watch } }: LifecycleInput) => ({
           target: "completed",
-          context: { watch: { ...watch, facts: { ...watch.facts, pending: [] } } },
+          context: { watch: { ...watch, facts: { ...watch.facts, pending: [], recent: [] } } },
         }),
         CANCEL: ({ context: { watch }, event }: LifecycleInput) => ({
           target: "cancelled",
@@ -391,6 +444,7 @@ const lifecycle = createMachine({
               facts: {
                 ...watch.facts,
                 pending: [],
+                recent: [],
                 failure: eventOf(event, "CANCEL").reason ?? null,
               },
             },
@@ -403,15 +457,12 @@ const lifecycle = createMachine({
             context: {
               watch: {
                 ...watch,
-                facts: owe(
-                  { ...watch.facts, failure: message },
-                  {
-                    key: "failed",
-                    outcome: "failed",
-                    summary: `${watch.label}: stopped`,
-                    text: `Watch ${quoted(watch.label)} stopped: ${message}`,
-                  },
-                ),
+                facts: owe({ ...watch.facts, failure: message }, event.at, {
+                  key: "failed",
+                  outcome: "failed",
+                  summary: `${watch.label}: stopped`,
+                  text: `Watch ${quoted(watch.label)} stopped: ${message}`,
+                }),
               },
             },
           };
@@ -441,21 +492,153 @@ export const applyEvent = (watch: StoredWatch, event: WatchEvent): StoredWatch =
   };
 };
 
-/** Takes the oldest owed delivery off the watch, whether it was sent or skipped. */
+const RECENT_MS = 24 * 60 * 60 * 1_000;
+
+/** Takes the oldest owed delivery off the watch: the agent has it, or a person dropped it. */
 export const settleDelivery = (
   watch: StoredWatch,
   now: number,
-  outcome: "sent" | "skipped",
-): StoredWatch => ({
+  outcome: "taken" | "dropped",
+): StoredWatch => {
+  const { definition, facts } = watch;
+  const [settled, ...pending] = facts.pending;
+  if (settled === undefined) return watch;
+  if (outcome === "dropped") {
+    return {
+      ...watch,
+      updatedAt: now,
+      facts: {
+        ...facts,
+        pending,
+        missedTicks: facts.missedTicks + 1,
+        ...(definition.kind === "repeat" ? { nextDueAt: now + definition.intervalMs } : {}),
+      },
+    };
+  }
+  const { wait: _wait, ...delivery } = settled;
+  // Repeat ticks all say the same, so only the last is worth sending again.
+  const recent = definition.kind === "repeat" ? [] : facts.recent;
+  return {
+    ...watch,
+    updatedAt: now,
+    facts: {
+      ...facts,
+      pending,
+      deliveries: facts.deliveries + 1,
+      turn: wakeMessageId(watch.id, delivery.key),
+      recent: [...recent.filter(({ at }) => at > now - RECENT_MS), { delivery, at: now }].slice(
+        -MAX_PENDING,
+      ),
+    },
+  };
+};
+
+/** A repeat's next interval starts here, whatever its last turn took. */
+export const endTurn = (watch: StoredWatch, endedAt: number): StoredWatch => ({
   ...watch,
-  updatedAt: now,
   facts: {
     ...watch.facts,
-    pending: watch.facts.pending.slice(1),
-    deliveries: watch.facts.deliveries + (outcome === "sent" ? 1 : 0),
-    missedTicks: watch.facts.missedTicks + (outcome === "skipped" ? 1 : 0),
+    turn: null,
+    lastTurnEndedAt: endedAt,
+    ...(watch.definition.kind === "repeat"
+      ? { nextDueAt: endedAt + watch.definition.intervalMs }
+      : {}),
   },
 });
+
+/** Changes the oldest owed delivery, the only one ever sent. */
+export const updateWake = (watch: StoredWatch, change: Partial<Delivery>): StoredWatch => {
+  const [first, ...rest] = watch.facts.pending;
+  if (first === undefined) return watch;
+  return {
+    ...watch,
+    facts: { ...watch.facts, pending: [{ ...first, ...change }, ...rest] },
+  };
+};
+
+/** Owes a wake again that the thread's database lost or never gave the agent. */
+export const reopenWake = (
+  watch: StoredWatch,
+  delivery: Delivery,
+  accepted: boolean,
+): StoredWatch => ({
+  ...watch,
+  facts: {
+    ...watch.facts,
+    pending: [{ ...delivery, accepted }, ...watch.facts.pending],
+    deliveries: Math.max(0, watch.facts.deliveries - 1),
+    recent: watch.facts.recent.filter((entry) => entry.delivery.key !== delivery.key),
+    turn: watch.facts.turn === wakeMessageId(watch.id, delivery.key) ? null : watch.facts.turn,
+  },
+});
+
+/**
+ * Ends an active watch, or cancels the wake an ended one still owes. The message goes on a list to
+ * be withdrawn even if no send was noted: the server can stop between a send and its note.
+ */
+export const endWatch = (
+  watch: StoredWatch,
+  event: Extract<WatchEvent, { readonly type: "COMPLETE" | "CANCEL" }>,
+): StoredWatch => {
+  const [owed] = watch.facts.pending;
+  const ended =
+    watch.status === "active"
+      ? applyEvent(watch, event)
+      : {
+          ...watch,
+          status: "cancelled" as const,
+          updatedAt: event.at,
+          facts: { ...watch.facts, pending: [], recent: [] },
+        };
+  return owed === undefined
+    ? ended
+    : {
+        ...ended,
+        facts: {
+          ...ended.facts,
+          withdraw: [...ended.facts.withdraw, wakeMessageId(watch.id, owed.key)],
+        },
+      };
+};
+
+export const raisedAtOf = (watch: StoredWatch, delivery: Delivery): number =>
+  delivery.raisedAt ?? watch.updatedAt;
+
+/** The wake a thread's watches deliver next: the one it already has, otherwise the oldest. */
+export const nextWake = (
+  watches: ReadonlyArray<StoredWatch>,
+): { readonly watch: StoredWatch; readonly delivery: Delivery } | undefined =>
+  watches
+    .flatMap((watch) => {
+      const [delivery] = watch.facts.pending;
+      return delivery === undefined ? [] : [{ watch, delivery }];
+    })
+    .toSorted(
+      (left, right) =>
+        Number(right.delivery.accepted === true) - Number(left.delivery.accepted === true) ||
+        raisedAtOf(left.watch, left.delivery) - raisedAtOf(right.watch, right.delivery),
+    )[0];
+
+const waitNotice = ({ facts }: StoredWatch): string | null => {
+  const wait = facts.pending[0]?.wait;
+  if (wait === undefined) return null;
+  const next = wait.until === null ? "" : ` T3 Code tries again at ${iso(wait.until)}.`;
+  switch (wait.reason) {
+    case "stop":
+      return "A wake is waiting because this thread was stopped. Send a message or resume the queue to run it, or cancel the watch to drop it.";
+    case "person":
+      return "A wake is waiting for you. Send a message in this thread or resume its queue to run it, or cancel the watch to drop it.";
+    case "held":
+    case "idle":
+      return `A wake is waiting in this thread's queue.${next}`;
+    case "usage_limit":
+      return `A wake is waiting for the provider's usage limit.${next}`;
+    case "failed":
+      return `A wake has not reached the agent: the provider failed first.${next}`;
+    case "refused":
+      return `A wake has not reached the agent: the thread refused it.${next}`;
+  }
+};
 
 const SUMMARY_CHARS = 200;
 const shorten = (text: string) => {
@@ -510,7 +693,7 @@ export const toRecord = (watch: StoredWatch): AwakesWatchRecord => {
     deliveries: facts.deliveries,
     createdAt: iso(watch.createdAt),
     updatedAt: iso(watch.updatedAt),
-    failureMessage: facts.failure,
+    failureMessage: waitNotice(watch) ?? facts.failure,
     wakeInstruction: definition.kind === "machine" ? null : definition.instruction,
   };
 };

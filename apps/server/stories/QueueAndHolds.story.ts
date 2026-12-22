@@ -71,6 +71,30 @@ describe("Spec: Queue and Holds", () => {
     );
   });
 
+  it.effect("keeps a stopped agent message held after a later run, but not one sent since", () => {
+    const story = Story.make({ name: "queue-stop-outlasts-later-run" });
+    const t1 = Thread.ref("stopped-agent");
+    const agent = { createdBy: "agent", creationSource: "server" } as const;
+    return story(
+      Story.runningTurn(t1, "active"),
+      Story.when(Thread.queue(t1, "agent-issue", agent)),
+      Story.when(Thread.stop(t1)),
+      Story.call(Provider.interruptTurn, { threadId: t1 }),
+      Story.succeed(Provider.interruptTurn),
+      Story.emit(Provider.turnInterrupted(t1)),
+      Story.runs(t1, ["interrupted", "queued:held"]),
+
+      Story.when(Thread.send(t1, "tick", agent)),
+      Story.turnStarts(t1, "tick"),
+      Story.when(Thread.queue(t1, "after-stop", agent)),
+      Story.runs(t1, ["interrupted", "queued:held", "running", "queued:held"]),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.turnStarts(t1, "after-stop"),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.runs(t1, ["interrupted", "queued:held", "completed", "completed"]),
+    );
+  });
+
   it.effect.each(["the reset passes", "the user resumes"] as const)(
     "holds a limited provider's queue through another provider's turn until %s",
     (release) => {

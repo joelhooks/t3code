@@ -52,7 +52,8 @@ const make = Effect.gen(function* () {
       Effect.fnUntraced(function* (sql) {
         yield* sql`PRAGMA busy_timeout = 5000;`;
         yield* sql`PRAGMA journal_mode = WAL;`;
-        yield* sql`PRAGMA synchronous = NORMAL;`;
+        // NORMAL can lose the last saves in a power cut, which would undo a cancel.
+        yield* sql`PRAGMA synchronous = FULL;`;
         yield* sql`
           CREATE TABLE IF NOT EXISTS awakes_watches (
             watch_id TEXT PRIMARY KEY,

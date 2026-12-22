@@ -270,6 +270,10 @@ export const makeScriptedProviderAdapter = (options: {
   readonly cwd: string;
   readonly capabilities: OrchestrationV2ProviderCapabilities;
   readonly turns: Array<ScriptedStartedTurn>;
+  /** Runs before the turn takes its prompt: fail it to refuse the start, or never finish it. */
+  readonly onStart?: (
+    turn: ProviderAdapter.ProviderAdapterTurnInput,
+  ) => Effect.Effect<void, ProviderAdapter.ProviderAdapterTurnStartError>;
   readonly onInterrupt?: (
     input: ProviderAdapter.ProviderAdapterInterruptInput,
   ) => Effect.Effect<void>;
@@ -324,6 +328,7 @@ export const makeScriptedProviderAdapter = (options: {
         resumeThread: ({ providerThread }) => Effect.succeed(providerThread),
         startTurn: (turn) =>
           Effect.gen(function* () {
+            yield* options.onStart?.(turn) ?? Effect.void;
             options.turns.push({ turn, events });
             yield* Queue.offer(events, {
               type: "provider_turn.updated",
