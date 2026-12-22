@@ -48,6 +48,10 @@ export function formatDecisionAge(
 }
 
 export const FAILURE_NOTICES: Record<DecisionInboxFailure, Label> = {
+  unsupported: msg(
+    "The inbox didn't confirm this, so it may not be recorded. Check before you retry.",
+  ),
+  denied: msg("This connection cannot submit answers."),
   "specifics-changed": msg(
     "The details changed after they were shown to you. Read them again before you confirm.",
   ),

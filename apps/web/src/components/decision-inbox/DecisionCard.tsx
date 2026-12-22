@@ -1,4 +1,13 @@
 import {
+  canConfirmDecision,
+  classifyDecisionInboxFailure,
+  prepareDecisionAnswerRequest,
+  resolveDecisionAnswerDraft,
+  shouldAutoExpandDecisionContext,
+  type DecisionAnswerDraft,
+  type DecisionInboxFailure,
+} from "@t3tools/client-runtime/cartridges";
+import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
@@ -36,19 +45,9 @@ import { cn } from "~/lib/utils";
 import { useEnvironmentScope } from "~/state/session";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { formatUpcomingTimestamp } from "~/timestampFormat";
+import { decisionSettledLabel, hasDecisionContextPanel } from "./decisionInbox.logic";
 import {
-  canAnswerDecision,
-  classifyDecisionInboxFailure,
-  decisionSettledLabel,
-  hasDecisionContextPanel,
-  resolveDecisionDraft,
-  shouldExpandDecisionContext,
-  signDecision,
-  type DecisionDraft,
-  type DecisionInboxFailure,
-} from "./decisionInbox.logic";
-import {
-  decisionDraftKey,
+  decisionDraftStoreKey,
   getOrCreateDecisionSubmissionKey,
   markDecisionSettled,
   saveDecisionDraft,
@@ -113,13 +112,15 @@ export function DecisionCard(props: {
   const activeSideChat = useActiveDecisionSideChatForItem(environmentId, item);
   const hasActiveSideChat = activeSideChat !== null;
 
-  const draftKey = decisionDraftKey(environmentId, item);
+  const draftKey = decisionDraftStoreKey(environmentId, item);
   const savedDraft = useDecisionInboxStore((state) => state.drafts[draftKey]);
   const submission = useDecisionInboxStore((state) => state.submissions[draftKey]);
-  const draft = resolveDecisionDraft(item, savedDraft);
-  const [contextExpanded, setContextExpanded] = useState(() => shouldExpandDecisionContext(item));
+  const draft = resolveDecisionAnswerDraft(item, savedDraft);
+  const [contextExpanded, setContextExpanded] = useState(() =>
+    shouldAutoExpandDecisionContext(item),
+  );
 
-  const updateDraft = (patch: Partial<DecisionDraft>) =>
+  const updateDraft = (patch: Partial<DecisionAnswerDraft>) =>
     saveDecisionDraft(draftKey, { ...draft, ...patch });
 
   const submitting = submission?.tag === "submitting";
@@ -130,7 +131,7 @@ export function DecisionCard(props: {
 
   const fail = (failure: DecisionInboxFailure) => {
     // Confirming again needs a fresh choice against the terms that are on screen then.
-    if (failure === "changed" || failure === "invalid") updateDraft({ terms: "" });
+    if (failure === "specifics-changed" || failure === "rejected") updateDraft({ terms: "" });
     setDecisionSubmission(draftKey, { tag: "failed", failure });
     onNotice({ kind: "failure", failure });
   };
@@ -140,16 +141,12 @@ export function DecisionCard(props: {
     setDecisionSubmission(draftKey, { tag: "submitting", action: "answer" });
     onNotice(null);
     const submissionKey = getOrCreateDecisionSubmissionKey(draftKey);
-    const result = await signDecision(
-      item,
-      draft,
-      (input) => answer({ environmentId, input }),
-      submissionKey,
-    );
-    if (result === "unanswered" || result === "unhashable") {
-      fail(result === "unhashable" ? result : "invalid");
+    const prepared = await prepareDecisionAnswerRequest(item, draft, { submissionKey });
+    if (!prepared.ok) {
+      fail(prepared.reason === "specifics-unreadable" ? "specifics-unreadable" : "rejected");
       return;
     }
+    const result = await answer({ environmentId, input: prepared.request });
     if (result._tag === "Success") {
       const settlement: DecisionInboxSettlement = result.value.settlement ?? "admitted";
       setDecisionSubmission(draftKey, { tag: "accepted", settlement });
@@ -425,7 +422,7 @@ export function DecisionCard(props: {
           <div className="ms-auto">
             <Button
               size="sm"
-              disabled={locked || !canAnswerDecision(item, draft)}
+              disabled={locked || !canConfirmDecision(item, draft)}
               onClick={() => void confirm()}
             >
               {confirmLabel}

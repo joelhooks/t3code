@@ -5108,6 +5108,7 @@
   "9bd9931c913fc285": ["Waiting · ", ["count"]],
   "f7538c7cbf21846f": [["count", "plural", { "one": [["count"], " lower-priority item"], "other": [["count"], " lower-priority items"] }]],
   "9e1510fcbfdbfdc9": "View all",
+  "5211a9f3936d938d": "Deferred",
   "8ea627c2e3ff8d27": ["Edit note: ", ["note"]],
   "057a5722887a021b": "Add note or rule (optional)",
   "d05cf4d1bc97239d": ["Note: ", ["note"]],

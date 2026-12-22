@@ -116,6 +116,20 @@ export function matchesAnchoredThread(
   );
 }
 
+export function resolveHomeDisplayLabel(
+  parent: Pick<EnvironmentThreadShell, "id" | "environmentId" | "title">,
+  visualConfig: HomeThreadVisualConfig,
+): string {
+  if (
+    visualConfig.label &&
+    visualConfig.threadId &&
+    matchesAnchoredThread(parent, new Set([visualConfig.threadId]))
+  ) {
+    return visualConfig.label;
+  }
+  return parent.title;
+}
+
 export type HomeThreadCandidate = Pick<
   EnvironmentThreadShell,
   "archivedAt" | "environmentId" | "id" | "lineage"

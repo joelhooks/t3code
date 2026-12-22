@@ -3,15 +3,21 @@ import type {
   DecisionInboxItem,
   DecisionInboxListResponse,
   DecisionInboxStatus,
-  DecisionInboxUrgency,
 } from "@t3tools/contracts";
 
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 
-import { groupDecisionInboxItems } from "./decisionInbox.ts";
+import {
+  computeDecisionChoicesHash,
+  computeDecisionContentDigest,
+  computeDecisionSpecificsHash,
+  groupDecisionInboxItems,
+} from "./decisionInbox.ts";
 
 export interface DecisionAnswerDraft {
+  /** Fingerprint of the terms (`decisionDraftKey(item)`) these selections were made against. */
+  readonly terms: string;
   /** Choice key to the option the user picked. */
   readonly values: Readonly<Record<string, string>>;
   readonly rows: ReadonlyArray<string>;
@@ -24,27 +30,47 @@ export function decisionItemKey(item: DecisionItemRef): string {
   return JSON.stringify([item.project, item.itemId]);
 }
 
-/** Includes what the user is confirming, so a pick never carries over to changed titles or specifics. */
+/** Includes everything the user is confirming, so a pick never carries over to changed terms. */
 export function decisionDraftKey(item: DecisionInboxItem): string {
   return JSON.stringify([
     item.project,
     item.itemId,
     item.title,
-    item.guard?.specifics ?? null,
+    item.stakes ?? null,
+    item.guard ? [item.guard.class, item.guard.specifics] : null,
     item.choices.map((choice) => [
       choice.key,
+      choice.label,
       choice.options.map((option) => [option.id, option.label, option.outcome]),
     ]),
-    item.rows?.items.map((row) => [row.v, row.label]) ?? null,
+    item.rows
+      ? [item.rows.key, item.rows.label, item.rows.items.map((row) => [row.v, row.label])]
+      : null,
   ]);
 }
 
 /** A choice starts unanswered even when it has a suggestion; the user must pick. */
 export function initialDecisionAnswerDraft(item: DecisionInboxItem): DecisionAnswerDraft {
   return {
+    terms: decisionDraftKey(item),
     values: {},
     rows: item.rows?.items.filter((row) => row.on).map((row) => row.v) ?? [],
     note: "",
+  };
+}
+
+/** Selections last only while the terms they were made against do; a typed note is kept. */
+export function resolveDecisionAnswerDraft(
+  item: DecisionInboxItem,
+  saved: DecisionAnswerDraft | undefined,
+): DecisionAnswerDraft {
+  const terms = decisionDraftKey(item);
+  if (saved?.terms === terms) return saved;
+  return {
+    terms,
+    values: {},
+    rows: item.rows?.items.filter((row) => row.on).map((row) => row.v) ?? [],
+    note: saved?.note ?? "",
   };
 }
 
@@ -79,7 +105,7 @@ export function canConfirmDecision(item: DecisionInboxItem, draft: DecisionAnswe
   return draft.note.trim().length > 0;
 }
 
-const EXACT_TEXT_PATTERN = /exact text/iu;
+const EXACT_TEXT_PATTERN = /\bexact text\b/iu;
 
 export function shouldAutoExpandDecisionContext(
   item: Pick<DecisionInboxItem, "kind" | "why" | "body">,
@@ -125,7 +151,7 @@ export function buildDecisionAnswerRequest(
   return {
     itemId: item.itemId,
     project: item.project,
-    ...(item.asker === undefined ? {} : { inReplyTo: item.asker.messageId }),
+    ...(item.asker?.messageId ? { inReplyTo: item.asker.messageId } : {}),
     values: { ...draft.values },
     ...(item.rows === undefined ? {} : { rows: { [item.rows.key]: draft.rows } }),
     ...(note ? { note } : {}),
@@ -136,7 +162,41 @@ export function buildDecisionAnswerRequest(
   };
 }
 
+export type PreparedDecisionAnswerRequest =
+  | { readonly ok: true; readonly request: DecisionInboxAnswerRequest }
+  | { readonly ok: false; readonly reason: "unanswered" | "specifics-unreadable" };
+
+/** Validates and hashes the displayed terms into an answer request ready to send. */
+export async function prepareDecisionAnswerRequest(
+  item: DecisionInboxItem,
+  draft: DecisionAnswerDraft,
+  options?: { readonly submissionKey?: string | null },
+): Promise<PreparedDecisionAnswerRequest> {
+  if (!canConfirmDecision(item, draft)) {
+    return { ok: false, reason: "unanswered" };
+  }
+  const specificsHash = item.guard
+    ? await computeDecisionSpecificsHash(item.guard.specifics)
+    : null;
+  if (item.guard !== undefined && specificsHash === null) {
+    return { ok: false, reason: "specifics-unreadable" };
+  }
+  const [choicesHash, contentDigest] = await Promise.all([
+    computeDecisionChoicesHash(item.choices),
+    computeDecisionContentDigest(item),
+  ]);
+  return {
+    ok: true,
+    request: buildDecisionAnswerRequest(item, draft, specificsHash, choicesHash, {
+      contentDigest,
+      ...(options?.submissionKey == null ? {} : { submissionKey: options.submissionKey }),
+    }),
+  };
+}
+
 export type DecisionInboxFailure =
+  | "unsupported"
+  | "denied"
   | "specifics-changed"
   | "specifics-unreadable"
   | "closed"
@@ -145,9 +205,17 @@ export type DecisionInboxFailure =
   | "rejected";
 
 export function classifyDecisionInboxFailure(error: unknown): DecisionInboxFailure {
-  const { reason } = (typeof error === "object" && error !== null ? error : {}) as Partial<
-    Record<"reason", unknown>
+  const {
+    _tag: tag,
+    reason,
+    status,
+  } = (typeof error === "object" && error !== null ? error : {}) as Partial<
+    Record<"_tag" | "reason" | "status", unknown>
   >;
+  // Servers without this endpoint answer 404, or 200 with the web app's HTML, which fails to decode.
+  if (tag === "RemoteEnvironmentAuthInvalidJsonError") return "unsupported";
+  if (tag === "RemoteEnvironmentAuthUndeclaredStatusError" && status === 404) return "unsupported";
+  if (tag === "EnvironmentScopeRequiredError") return "denied";
   switch (reason) {
     case "decision_specifics_hash_mismatch":
     case "decision_specifics_hash_required":
@@ -174,11 +242,17 @@ export function withDecisionStatus(
   status: DecisionInboxStatus,
 ): DecisionInboxListResponse {
   const key = decisionItemKey(item);
+  const items = response.items.map((candidate) =>
+    decisionItemKey(candidate) === key ? { ...candidate, status } : candidate,
+  );
+  const groups = groupDecisionInboxItems(items);
+  const now = groups.now.length;
+  const today = groups.today.length;
+  const later = groups.later.length;
   return {
     ...response,
-    items: response.items.map((candidate) =>
-      decisionItemKey(candidate) === key ? { ...candidate, status } : candidate,
-    ),
+    items,
+    counts: { now, today, later, total: now + today + later },
   };
 }
 
@@ -198,43 +272,12 @@ export function offersDecisionInbox(input: {
   return input.error !== null && classifyDecisionInboxFailure(input.error) === "unavailable";
 }
 
-export interface DecisionInboxSelection {
-  readonly bucket: DecisionInboxUrgency;
-  readonly items: ReadonlyArray<DecisionInboxItem>;
-  readonly item: DecisionInboxItem;
-  readonly index: number;
-}
-
-const BUCKETS = ["now", "today", "later"] as const;
-
-/** The item to show for what the user last picked, which may have closed or moved since. */
-export function resolveDecisionSelection(
-  groups: Readonly<Record<DecisionInboxUrgency, ReadonlyArray<DecisionInboxItem>>>,
-  picked: { readonly bucket: DecisionInboxUrgency | null; readonly itemKey: string | null },
-): DecisionInboxSelection | null {
-  const bucket =
-    picked.bucket !== null && groups[picked.bucket].length > 0
-      ? picked.bucket
-      : BUCKETS.find((candidate) => groups[candidate].length > 0);
-  if (bucket === undefined) return null;
-  const items = groups[bucket];
-  const index = Math.max(
-    0,
-    items.findIndex((item) => decisionItemKey(item) === picked.itemKey),
-  );
-  return { bucket, items, item: items[index]!, index };
-}
-
-/** The item that takes over once this one leaves its list. */
-export function decisionAfter(selection: DecisionInboxSelection): DecisionInboxItem | null {
-  return selection.items[selection.index + 1] ?? selection.items[selection.index - 1] ?? null;
-}
-
 export type DecisionInboxSection = "urgent" | "waiting";
 
 export interface DecisionInboxWaitingGroup {
   readonly key: string;
   readonly name: string | null;
+  readonly kind: "named" | "deferred" | "other";
   readonly items: ReadonlyArray<DecisionInboxItem>;
 }
 
@@ -244,35 +287,80 @@ export interface DecisionInboxQueue {
   readonly waitingGroups: ReadonlyArray<DecisionInboxWaitingGroup>;
 }
 
+export interface DecisionQueueSelectionTarget {
+  readonly section: DecisionInboxSection;
+  readonly key: string | null;
+  readonly index: number;
+}
+
 export interface DecisionQueueSelection {
   readonly section: DecisionInboxSection;
+  readonly key: string;
   readonly items: ReadonlyArray<DecisionInboxItem>;
   readonly item: DecisionInboxItem;
   readonly index: number;
 }
 
-/** Splits open/deferred items into Urgent (`now`) and Waiting (`today` + `later`) with Waiting grouped by `item.group`. */
-export function groupDecisionInboxQueue(
+/**
+ * Splits open/deferred items into Urgent (`now`) and Waiting (`today` + `later`).
+ * Waiting groups named items by `item.group` (or `item.badgeLabel`), ungrouped items into Other,
+ * and deferred items into their own Deferred group.
+ */
+export function buildDecisionInboxQueue(
   items: ReadonlyArray<DecisionInboxItem>,
 ): DecisionInboxQueue {
   const buckets = groupDecisionInboxItems(items);
   const urgent = buckets.now;
   const waiting = [...buckets.today, ...buckets.later];
-  const byGroup = new Map<string, { name: string | null; items: DecisionInboxItem[] }>();
+
+  const namedGroups = new Map<string, { readonly name: string; items: DecisionInboxItem[] }>();
+  const otherItems: DecisionInboxItem[] = [];
+  const deferredItems: DecisionInboxItem[] = [];
+
   for (const item of waiting) {
-    const key = item.group?.key ?? "";
-    const existing = byGroup.get(key);
-    if (existing) {
-      existing.items.push(item);
+    if (item.status === "deferred") {
+      deferredItems.push(item);
+      continue;
+    }
+    const groupKey = item.group?.key ?? item.badgeLabel;
+    const groupName = item.group?.name ?? item.badgeLabel;
+    if (groupKey && groupName) {
+      const existing = namedGroups.get(groupKey);
+      if (existing) {
+        existing.items.push(item);
+      } else {
+        namedGroups.set(groupKey, { name: groupName, items: [item] });
+      }
     } else {
-      byGroup.set(key, { name: item.group?.name ?? null, items: [item] });
+      otherItems.push(item);
     }
   }
-  const waitingGroups: DecisionInboxWaitingGroup[] = [];
-  for (const [key, entry] of byGroup) {
-    waitingGroups.push({ key, name: entry.name, items: entry.items });
-  }
+
+  const waitingGroups: DecisionInboxWaitingGroup[] = [
+    ...[...namedGroups.entries()].map(([key, group]) => ({
+      key,
+      name: group.name,
+      kind: "named" as const,
+      items: group.items,
+    })),
+    ...(otherItems.length > 0
+      ? [{ key: "__other__", name: null, kind: "other" as const, items: otherItems }]
+      : []),
+    ...(deferredItems.length > 0
+      ? [{ key: "__deferred__", name: null, kind: "deferred" as const, items: deferredItems }]
+      : []),
+  ];
+
   return { urgent, waiting, waitingGroups };
+}
+
+function selectionAt(
+  section: DecisionInboxSection,
+  items: ReadonlyArray<DecisionInboxItem>,
+  index: number,
+): DecisionQueueSelection | null {
+  const item = items[index];
+  return item === undefined ? null : { section, key: decisionItemKey(item), items, item, index };
 }
 
 /**
@@ -280,39 +368,43 @@ export function groupDecisionInboxQueue(
  * so answering or deferring the last urgent item lands on "All caught up" with Waiting below.
  */
 export function resolveDecisionQueueSelection(
-  queue: DecisionInboxQueue,
-  openItemKey: string | null,
+  queue: Pick<DecisionInboxQueue, "urgent" | "waiting">,
+  target: string | DecisionQueueSelectionTarget | null,
   options?: { readonly fallbackToFirstUrgent?: boolean },
 ): DecisionQueueSelection | null {
-  if (openItemKey !== null) {
-    const urgentIndex = queue.urgent.findIndex((item) => decisionItemKey(item) === openItemKey);
-    if (urgentIndex >= 0) {
-      return {
-        section: "urgent",
-        items: queue.urgent,
-        item: queue.urgent[urgentIndex]!,
-        index: urgentIndex,
-      };
-    }
-    const waitingIndex = queue.waiting.findIndex((item) => decisionItemKey(item) === openItemKey);
-    if (waitingIndex >= 0) {
-      return {
-        section: "waiting",
-        items: queue.waiting,
-        item: queue.waiting[waitingIndex]!,
-        index: waitingIndex,
-      };
-    }
+  if (typeof target === "string") {
+    const urgentIndex = queue.urgent.findIndex((item) => decisionItemKey(item) === target);
+    if (urgentIndex >= 0) return selectionAt("urgent", queue.urgent, urgentIndex);
+    const waitingIndex = queue.waiting.findIndex((item) => decisionItemKey(item) === target);
+    if (waitingIndex >= 0) return selectionAt("waiting", queue.waiting, waitingIndex);
+    return options?.fallbackToFirstUrgent ? selectionAt("urgent", queue.urgent, 0) : null;
   }
-  if (options?.fallbackToFirstUrgent && queue.urgent.length > 0) {
-    return {
-      section: "urgent",
-      items: queue.urgent,
-      item: queue.urgent[0]!,
-      index: 0,
-    };
+
+  if (target === null) {
+    return options?.fallbackToFirstUrgent ? selectionAt("urgent", queue.urgent, 0) : null;
   }
-  return null;
+
+  if (target.section === "urgent") {
+    if (queue.urgent.length === 0) return null;
+    const found =
+      target.key === null
+        ? -1
+        : queue.urgent.findIndex((item) => decisionItemKey(item) === target.key);
+    const index = found === -1 ? Math.min(target.index, queue.urgent.length - 1) : found;
+    return selectionAt("urgent", queue.urgent, index);
+  }
+
+  if (queue.waiting.length > 0) {
+    const found =
+      target.key === null
+        ? -1
+        : queue.waiting.findIndex((item) => decisionItemKey(item) === target.key);
+    const index = found === -1 ? Math.min(target.index, queue.waiting.length - 1) : found;
+    const selected = selectionAt("waiting", queue.waiting, index);
+    if (selected !== null) return selected;
+  }
+
+  return options?.fallbackToFirstUrgent ? selectionAt("urgent", queue.urgent, 0) : null;
 }
 
 /** Next item inside the same queue section; returns null when the section is drained. */

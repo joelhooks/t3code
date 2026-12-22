@@ -45,14 +45,18 @@ import {
 import { useTimelineRewind } from "./chat/useTimelineRewind";
 import { useThreadLifecycle } from "./chat/useThreadLifecycle";
 import { useRightPanelActions } from "./chat/useRightPanelActions";
-import { resolveHomeDisplayLabel, useHomeThread } from "../lib/homeThread";
+import { useHomeThread } from "../lib/homeThread";
 import { AwakesPill } from "./awakes/AwakesPill";
 import { openDecisionInboxPanel } from "./decision-inbox/decisionInboxStore";
 import { useHomeDecisionInbox } from "./decision-inbox/useDecisionInbox";
 import { type TerminalLaunchContext, useChatTerminalActions } from "./chat/useChatTerminalActions";
 import { useComposerSend } from "./chat/useComposerSend";
 import { useComposerResume } from "./chat/useComposerResume";
-import { matchesAnchoredThread, recordHtmlCardAction } from "@t3tools/client-runtime/cartridges";
+import {
+  matchesAnchoredThread,
+  recordHtmlCardAction,
+  resolveHomeDisplayLabel,
+} from "@t3tools/client-runtime/cartridges";
 import { HtmlRenderThread } from "./chat/HtmlRenderThread";
 import type { HtmlRenderReplyRequest } from "@t3tools/shared/htmlRender";
 import { ThreadFind, ThreadFindCanvas } from "./chat/ThreadFindProvider";

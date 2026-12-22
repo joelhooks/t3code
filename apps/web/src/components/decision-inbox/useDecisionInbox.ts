@@ -1,4 +1,7 @@
-import { createDecisionInboxEnvironmentCommands } from "@t3tools/client-runtime/cartridges";
+import {
+  classifyDecisionInboxFailure,
+  createDecisionInboxEnvironmentCommands,
+} from "@t3tools/client-runtime/cartridges";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -10,11 +13,7 @@ import { connectionAtomRuntime } from "~/connection/runtime";
 import { useRightPanelStore } from "~/rightPanelStore";
 import { useEnvironmentConnected } from "~/state/environments";
 import { useAtomCommand } from "~/state/use-atom-command";
-import {
-  classifyDecisionInboxFailure,
-  decisionInboxAvailability,
-  dueDecisionCount,
-} from "./decisionInbox.logic";
+import { decisionInboxAvailability, dueDecisionCount } from "./decisionInbox.logic";
 import {
   applyDecisionInboxFailure,
   applyDecisionInboxResponse,

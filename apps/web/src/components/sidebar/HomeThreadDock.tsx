@@ -6,6 +6,7 @@ import {
   formatHomeTrayBadgeLabel,
   homeThreadChildren,
   orderHomeThreadChildren,
+  resolveHomeDisplayLabel,
   resolveHomeDockIndicator,
   splitHomeDockSummaryAccent,
   summarizeHomeDockStatus,
@@ -19,7 +20,7 @@ import { useId, useState, type MouseEvent as ReactMouseEvent } from "react";
 
 import { contextMenuSourceOf } from "~/contextMenuSource";
 import { useNowMinute } from "../../hooks/useNowMinute";
-import { resolveHomeDisplayLabel, useHomeSummary } from "../../lib/homeThread";
+import { useHomeSummary } from "../../lib/homeThread";
 import { cn } from "../../lib/utils";
 import { useUiStateStore } from "../../uiStateStore";
 import { openDecisionInboxPanel } from "../decision-inbox/decisionInboxStore";

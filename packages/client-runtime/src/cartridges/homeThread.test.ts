@@ -18,6 +18,7 @@ import {
   orderHomeThreadChildren,
   parseCachedHomeSummary,
   resolveEffectiveHomeThreadId,
+  resolveHomeDisplayLabel,
   resolveHomeDockIndicator,
   serializeCachedHomeSummary,
   splitHomeDockSummaryAccent,
@@ -91,6 +92,19 @@ describe("Home thread", () => {
         iconFillRule: "invalid",
       }).iconFillRule,
     ).toBeNull();
+  });
+
+  it("uses the configured visual label only for the matching Home thread", () => {
+    const home = makeShell("home", { title: "Home Thread" });
+    const other = makeShell("other", { title: "Other Thread" });
+    const visualConfig = normalizeHomeThreadVisualConfig({
+      threadId: "env-a:home",
+      label: "HQ",
+    });
+
+    expect(resolveHomeDisplayLabel(home, visualConfig)).toBe("HQ");
+    expect(resolveHomeDisplayLabel(other, visualConfig)).toBe("Other Thread");
+    expect(resolveHomeDisplayLabel(home, normalizeHomeThreadVisualConfig({}))).toBe("Home Thread");
   });
 
   it("orders Home children with pending approvals first, then input, then running, then recent idle", () => {

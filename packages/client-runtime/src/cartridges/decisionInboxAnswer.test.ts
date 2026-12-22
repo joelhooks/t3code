@@ -1,23 +1,27 @@
 import type { DecisionInboxItem, DecisionInboxListResponse } from "@t3tools/contracts";
+import {
+  hashDecisionChoices,
+  hashDecisionContent,
+  hashDecisionSpecifics,
+} from "@t3tools/shared/decisionInbox";
 import { describe, expect, it } from "vite-plus/test";
 
-import { groupDecisionInboxItems } from "./decisionInbox.ts";
 import {
   buildDecisionAnswerRequest,
+  buildDecisionInboxQueue,
   canConfirmDecision,
   classifyDecisionInboxFailure,
-  decisionAfter,
   decisionAfterInSection,
   decisionAgeWholeDays,
   decisionAnswerSummaryLabel,
   decisionDraftKey,
   decisionItemKey,
   formatDecisionDueDate,
-  groupDecisionInboxQueue,
   initialDecisionAnswerDraft,
   offersDecisionInbox,
+  prepareDecisionAnswerRequest,
+  resolveDecisionAnswerDraft,
   resolveDecisionQueueSelection,
-  resolveDecisionSelection,
   shouldAutoExpandDecisionContext,
   toggleDecisionRow,
   unansweredDecisionChoiceCount,
@@ -49,6 +53,7 @@ const guarded: DecisionInboxItem = {
   asker: { name: "Billing", messageId: "message-1" },
   urgency: "now",
   guard: { class: "money", specifics: "  Amount: $240\n" },
+  stakes: "Wire transfer of $240",
   status: "open",
 };
 
@@ -69,14 +74,38 @@ describe("decision answers", () => {
     expect(canConfirmDecision(guarded, { ...draft, values: { direction: "gone" } })).toBe(false);
   });
 
-  it("drops a pick once what it confirmed changes, including title edits", () => {
-    const changed = { ...guarded, guard: { class: "money", specifics: "Amount: $900" } } as const;
+  it("drops picks when title, specifics, or stakes change while keeping the typed note", () => {
+    const fresh = resolveDecisionAnswerDraft(guarded, undefined);
+    const chosen = { ...fresh, values: { direction: "pay" }, note: "Only if net 30" };
+    expect(resolveDecisionAnswerDraft(guarded, chosen)).toBe(chosen);
+
+    const changedSpecifics = {
+      ...guarded,
+      guard: { class: "money", specifics: "Amount: $900" },
+    } as const;
     const renamed = { ...guarded, title: "Pay the revised invoice" } as const;
-    expect(decisionDraftKey(changed)).not.toBe(decisionDraftKey(guarded));
+    const changedStakes = { ...guarded, stakes: "Wire transfer of $900" } as const;
+
+    expect(decisionDraftKey(changedSpecifics)).not.toBe(decisionDraftKey(guarded));
     expect(decisionDraftKey(renamed)).not.toBe(decisionDraftKey(guarded));
-    expect(decisionItemKey(changed)).toBe(decisionItemKey(guarded));
+    expect(decisionDraftKey(changedStakes)).not.toBe(decisionDraftKey(guarded));
+    expect(decisionItemKey(changedSpecifics)).toBe(decisionItemKey(guarded));
     expect(decisionItemKey(renamed)).toBe(decisionItemKey(guarded));
+    expect(decisionItemKey(changedStakes)).toBe(decisionItemKey(guarded));
     expect(decisionDraftKey({ ...guarded, status: "deferred" })).toBe(decisionDraftKey(guarded));
+
+    expect(resolveDecisionAnswerDraft(changedSpecifics, chosen)).toEqual({
+      terms: decisionDraftKey(changedSpecifics),
+      values: {},
+      rows: [],
+      note: "Only if net 30",
+    });
+    expect(resolveDecisionAnswerDraft(changedStakes, chosen)).toEqual({
+      terms: decisionDraftKey(changedStakes),
+      values: {},
+      rows: [],
+      note: "Only if net 30",
+    });
   });
 
   it("sends the picks, rows, note and hash the user confirmed", () => {
@@ -117,6 +146,52 @@ describe("decision answers", () => {
     });
   });
 
+  it("prepares hashed requests only for valid answers and rejects unhashable specifics", async () => {
+    const fresh = initialDecisionAnswerDraft(guarded);
+    const held = { ...fresh, values: { direction: "hold" } };
+
+    expect(await prepareDecisionAnswerRequest(guarded, fresh)).toEqual({
+      ok: false,
+      reason: "unanswered",
+    });
+
+    const unhashable = { ...guarded, guard: { class: "money" as const, specifics: "\ud800" } };
+    expect(await prepareDecisionAnswerRequest(unhashable, held)).toEqual({
+      ok: false,
+      reason: "specifics-unreadable",
+    });
+
+    expect(await prepareDecisionAnswerRequest(guarded, held, { submissionKey: "sub-1" })).toEqual({
+      ok: true,
+      request: {
+        itemId: "item-1",
+        project: "billing",
+        inReplyTo: "message-1",
+        values: { direction: "hold" },
+        specificsHash: hashDecisionSpecifics("  Amount: $240\n"),
+        choicesHash: hashDecisionChoices(guarded.choices),
+        contentDigest: hashDecisionContent(guarded),
+        submissionKey: "sub-1",
+      },
+    });
+
+    const { guard: _guard, ...unguarded } = guarded;
+    expect(await prepareDecisionAnswerRequest(unguarded, held, { submissionKey: "sub-2" })).toEqual(
+      {
+        ok: true,
+        request: {
+          itemId: "item-1",
+          project: "billing",
+          inReplyTo: "message-1",
+          values: { direction: "hold" },
+          choicesHash: hashDecisionChoices(unguarded.choices),
+          contentDigest: hashDecisionContent(unguarded),
+          submissionKey: "sub-2",
+        },
+      },
+    );
+  });
+
   it("needs a note when there is nothing to pick", () => {
     const blocked: DecisionInboxItem = { ...guarded, kind: "blocked", choices: [] };
     const draft = initialDecisionAnswerDraft(blocked);
@@ -130,8 +205,14 @@ describe("decision inbox state", () => {
   it.each([
     [{ reason: "decision_specifics_hash_mismatch" }, "specifics-changed"],
     [{ reason: "decision_specifics_hash_required" }, "specifics-changed"],
+    [{ reason: "decision_specifics_unhashable" }, "specifics-unreadable"],
     [{ reason: "decision_closed" }, "closed"],
+    [{ reason: "decision_not_found" }, "closed"],
     [{ reason: "decision_inbox_unavailable" }, "unavailable"],
+    [{ reason: "decision_inbox_not_configured" }, "unavailable"],
+    [{ _tag: "RemoteEnvironmentAuthInvalidJsonError" }, "unsupported"],
+    [{ _tag: "RemoteEnvironmentAuthUndeclaredStatusError", status: 404 }, "unsupported"],
+    [{ _tag: "EnvironmentScopeRequiredError" }, "denied"],
     [{ _tag: "RemoteEnvironmentAuthTimeoutError" }, "unconfirmed"],
     [{ reason: "decision_answer_invalid" }, "rejected"],
     [undefined, "unconfirmed"],
@@ -151,26 +232,13 @@ describe("decision inbox state", () => {
     );
   });
 
-  it("moves on once an item closes", () => {
-    const second: DecisionInboxItem = {
-      ...guarded,
-      itemId: "item-2",
-      createdAt: "2026-06-01T11:00:00.000Z",
-    };
-    const later: DecisionInboxItem = { ...guarded, itemId: "item-3", urgency: "later" };
-    const response = inbox([guarded, second, later]);
-    const picked = { bucket: "now", itemKey: decisionItemKey(second) } as const;
-    const selection = resolveDecisionSelection(groupDecisionInboxItems(response.items), picked)!;
-    expect(selection.item).toBe(second);
-    expect(decisionAfter(selection)).toBe(guarded);
-
-    const closed = withDecisionStatus(
-      withDecisionStatus(response, second, "answered"),
-      guarded,
-      "answered",
-    );
-    const remaining = resolveDecisionSelection(groupDecisionInboxItems(closed.items), picked);
-    expect(remaining).toMatchObject({ bucket: "later", index: 0, item: { itemId: "item-3" } });
+  it("updates status and recalculates open counts", () => {
+    const second: DecisionInboxItem = { ...guarded, itemId: "item-2", urgency: "today" };
+    const response = inbox([guarded, second]);
+    const answered = withDecisionStatus(response, guarded, "answered");
+    expect(answered.counts).toEqual({ now: 0, today: 1, later: 0, total: 1 });
+    const deferred = withDecisionStatus(response, guarded, "deferred");
+    expect(deferred.counts).toEqual({ now: 0, today: 1, later: 1, total: 2 });
   });
 
   it("keeps a bare due date on its own day", () => {
@@ -178,59 +246,92 @@ describe("decision inbox state", () => {
     expect(formatDecisionDueDate("before the call", NOW_MS, "en-US")).toBe("before the call");
   });
 
-  it("advances within urgent and returns null instead of auto-jumping into waiting", () => {
+  it("isolates deferred items in Waiting and never auto-jumps from empty Urgent into Waiting", () => {
     const secondUrgent: DecisionInboxItem = {
       ...guarded,
       itemId: "item-2",
       createdAt: "2026-06-01T11:00:00.000Z",
     };
-    const waitingA: DecisionInboxItem = {
+    const waitingOps: DecisionInboxItem = {
       ...guarded,
       itemId: "wait-1",
       urgency: "today",
       group: { key: "ops", name: "Operations" },
     };
-    const waitingB: DecisionInboxItem = {
+    const waitingUngrouped: DecisionInboxItem = {
       ...guarded,
-      itemId: "wait-2",
-      urgency: "later",
+      itemId: "wait-other",
+      urgency: "today",
+    };
+    const deferredItem: DecisionInboxItem = {
+      ...guarded,
+      itemId: "wait-deferred",
+      urgency: "now",
       status: "deferred",
       group: { key: "ops", name: "Operations" },
     };
 
-    const queue = groupDecisionInboxQueue([guarded, secondUrgent, waitingA, waitingB]);
+    const queue = buildDecisionInboxQueue([
+      guarded,
+      secondUrgent,
+      waitingOps,
+      waitingUngrouped,
+      deferredItem,
+    ]);
     expect(queue.urgent.map((item) => item.itemId)).toEqual(["item-1", "item-2"]);
-    expect(queue.waiting.map((item) => item.itemId)).toEqual(["wait-1", "wait-2"]);
-    expect(queue.waitingGroups).toHaveLength(1);
-    expect(queue.waitingGroups[0]?.name).toBe("Operations");
+    expect(queue.waiting.map((item) => item.itemId)).toEqual([
+      "wait-1",
+      "wait-other",
+      "wait-deferred",
+    ]);
+    expect(queue.waitingGroups).toEqual([
+      { key: "ops", name: "Operations", kind: "named", items: [waitingOps] },
+      { key: "__other__", name: null, kind: "other", items: [waitingUngrouped] },
+      { key: "__deferred__", name: null, kind: "deferred", items: [deferredItem] },
+    ]);
 
     // Folded queue starts with no item selected until tapped.
     expect(resolveDecisionQueueSelection(queue, null)).toBeNull();
-    // Unfolded split opens the first urgent item.
+    // Split / web view opens the first urgent item.
     const splitFirst = resolveDecisionQueueSelection(queue, null, { fallbackToFirstUrgent: true })!;
     expect(splitFirst).toMatchObject({ section: "urgent", index: 0, item: { itemId: "item-1" } });
     expect(decisionAfterInSection(splitFirst)?.itemId).toBe("item-2");
 
-    // Answering the last urgent item returns null (never auto-jumps into waiting).
-    const singleUrgentQueue = groupDecisionInboxQueue([secondUrgent, waitingA]);
-    const lastUrgent = resolveDecisionQueueSelection(
-      singleUrgentQueue,
-      decisionItemKey(secondUrgent),
-    )!;
-    expect(decisionAfterInSection(lastUrgent)).toBeNull();
+    // Section-scoped selection advances to the neighbor in urgent when the current item leaves.
+    const afterFirst = buildDecisionInboxQueue([secondUrgent, waitingOps]);
+    const second = resolveDecisionQueueSelection(afterFirst, splitFirst, {
+      fallbackToFirstUrgent: true,
+    })!;
+    expect(second).toMatchObject({ section: "urgent", index: 0, item: { itemId: "item-2" } });
+    expect(decisionAfterInSection(second)).toBeNull();
 
-    // Once urgent is empty, even split fallback stays null so "All caught up" shows above Waiting.
-    const emptyUrgentQueue = groupDecisionInboxQueue([waitingA, waitingB]);
+    // Once urgent is empty, both string and section-scoped resolution return null ("All caught up").
+    const emptyUrgentQueue = buildDecisionInboxQueue([waitingOps, deferredItem]);
+    expect(
+      resolveDecisionQueueSelection(emptyUrgentQueue, second, { fallbackToFirstUrgent: true }),
+    ).toBeNull();
     expect(
       resolveDecisionQueueSelection(emptyUrgentQueue, null, { fallbackToFirstUrgent: true }),
     ).toBeNull();
-    // Tapping a waiting item still selects it and advances within waiting.
+
+    // Tapping a waiting item selects it and advances within waiting.
     const waitingSelection = resolveDecisionQueueSelection(
       emptyUrgentQueue,
-      decisionItemKey(waitingA),
+      decisionItemKey(waitingOps),
     )!;
     expect(waitingSelection).toMatchObject({ section: "waiting", index: 0 });
-    expect(decisionAfterInSection(waitingSelection)?.itemId).toBe("wait-2");
+    expect(decisionAfterInSection(waitingSelection)?.itemId).toBe("wait-deferred");
+
+    const nextWaiting = resolveDecisionQueueSelection(
+      buildDecisionInboxQueue([deferredItem]),
+      { section: "waiting", key: decisionItemKey(waitingOps), index: 0 },
+      { fallbackToFirstUrgent: true },
+    )!;
+    expect(nextWaiting).toMatchObject({
+      section: "waiting",
+      index: 0,
+      item: { itemId: "wait-deferred" },
+    });
   });
 
   it("counts unanswered choices, auto-expands approvals and exact-text items, and computes whole-day age", () => {

@@ -1,8 +1,7 @@
 import {
-  decisionDraftKey,
+  buildDecisionInboxQueue,
   decisionItemKey,
-  groupDecisionInboxQueue,
-  initialDecisionAnswerDraft,
+  resolveDecisionAnswerDraft,
   resolveDecisionQueueSelection,
   type DecisionInboxQueue,
   type DecisionQueueSelection,
@@ -46,6 +45,7 @@ import { DecisionCard } from "./DecisionCard";
 import { decisionDeskLabel, formatDecisionAge } from "./decisionLabels";
 import {
   decisionDraftsAtom,
+  decisionDraftStoreKey,
   decisionInbox,
   decisionInboxToastAtom,
   decisionOpenItemKeyAtom,
@@ -99,7 +99,7 @@ export function DecisionInboxView(props: {
   const split = usableWidth >= SPLIT_MIN_WIDTH;
   const listWidth = usableWidth >= WIDE_SPLIT_MIN_WIDTH ? 280 : 240;
 
-  const queue = groupDecisionInboxQueue(props.inbox.value?.items ?? []);
+  const queue = buildDecisionInboxQueue(props.inbox.value?.items ?? []);
   const selection = resolveDecisionQueueSelection(queue, openItemKey, {
     fallbackToFirstUrgent: split,
   });
@@ -126,9 +126,9 @@ export function DecisionInboxView(props: {
   const renderDetail = (current: DecisionQueueSelection, showAskHomeInline: boolean) => {
     const { item } = current;
     const itemKey = decisionItemKey(item);
-    const draftKey = decisionDraftKey(item);
+    const draftStoreKey = decisionDraftStoreKey(environmentId, item);
     const readDraft = () =>
-      appAtomRegistry.get(decisionDraftsAtom)[draftKey] ?? initialDecisionAnswerDraft(item);
+      resolveDecisionAnswerDraft(item, appAtomRegistry.get(decisionDraftsAtom)[draftStoreKey]);
     const entering = reduceMotion
       ? undefined
       : split
@@ -142,9 +142,9 @@ export function DecisionInboxView(props: {
           homeLabel={props.homeLabel}
           nowMs={nowMs}
           showAskHomeInline={showAskHomeInline}
-          draft={drafts[draftKey] ?? initialDecisionAnswerDraft(item)}
+          draft={resolveDecisionAnswerDraft(item, drafts[draftStoreKey])}
           readNote={() => readDraft().note}
-          onChangeDraft={(change) => setDecisionDraft(draftKey, change(readDraft()))}
+          onChangeDraft={(change) => setDecisionDraft(draftStoreKey, change(readDraft()))}
           canAnswer={canAnswer}
           submission={submissions[itemKey]}
           startingSideChat={props.startingSideChatItemKey === itemKey}
@@ -555,44 +555,52 @@ function DecisionQueueList(props: {
             </Pressable>
           ) : (
             <View className="gap-3.5">
-              {queue.waitingGroups.map((group) => (
-                <View key={group.key || "__other__"} className="gap-1.5">
-                  {queue.waitingGroups.length > 1 || group.name ? (
-                    <Text
-                      textRole="caption"
-                      maxFontSizeMultiplier={1.15}
-                      className="px-1 font-t3-medium uppercase tracking-wide text-foreground-muted"
-                    >
-                      {`${group.name ?? gt`Other`} · ${group.items.length}`}
-                    </Text>
-                  ) : null}
-                  <View className="overflow-hidden rounded-[20px] bg-card">
-                    {group.items.map((item, index) => {
-                      const itemKey = decisionItemKey(item);
-                      const selected = props.selectedItemKey === itemKey;
-                      return (
-                        <View key={itemKey}>
-                          {index > 0 ? (
-                            <View
-                              className="ml-4 bg-border-subtle"
-                              style={{ height: StyleSheet.hairlineWidth }}
+              {queue.waitingGroups.map((group) => {
+                const groupTitle =
+                  group.kind === "named" && group.name
+                    ? group.name
+                    : group.kind === "deferred"
+                      ? gt`Deferred`
+                      : gt`Other`;
+                return (
+                  <View key={group.key} className="gap-1.5">
+                    {queue.waitingGroups.length > 1 || group.kind !== "other" ? (
+                      <Text
+                        textRole="caption"
+                        maxFontSizeMultiplier={1.15}
+                        className="px-1 font-t3-medium uppercase tracking-wide text-foreground-muted"
+                      >
+                        {`${groupTitle} · ${group.items.length}`}
+                      </Text>
+                    ) : null}
+                    <View className="overflow-hidden rounded-[20px] bg-card">
+                      {group.items.map((item, index) => {
+                        const itemKey = decisionItemKey(item);
+                        const selected = props.selectedItemKey === itemKey;
+                        return (
+                          <View key={itemKey}>
+                            {index > 0 ? (
+                              <View
+                                className="ml-4 bg-border-subtle"
+                                style={{ height: StyleSheet.hairlineWidth }}
+                              />
+                            ) : null}
+                            <QueueRow
+                              item={item}
+                              nowMs={props.nowMs}
+                              selected={selected}
+                              titleLines={2}
+                              showSummary={false}
+                              showChevron={!props.compact}
+                              onPress={() => props.onSelect(item)}
                             />
-                          ) : null}
-                          <QueueRow
-                            item={item}
-                            nowMs={props.nowMs}
-                            selected={selected}
-                            titleLines={2}
-                            showSummary={false}
-                            showChevron={!props.compact}
-                            onPress={() => props.onSelect(item)}
-                          />
-                        </View>
-                      );
-                    })}
+                          </View>
+                        );
+                      })}
+                    </View>
                   </View>
-                </View>
-              ))}
+                );
+              })}
             </View>
           )}
         </View>

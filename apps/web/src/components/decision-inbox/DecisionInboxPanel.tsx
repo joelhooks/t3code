@@ -1,3 +1,10 @@
+import {
+  buildDecisionInboxQueue,
+  decisionItemKey,
+  resolveDecisionQueueSelection,
+  type DecisionInboxSection,
+  type DecisionInboxWaitingGroup,
+} from "@t3tools/client-runtime/cartridges";
 import type { DecisionInboxItem, EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
 import { part, plural, T, useGT, useMessages, Var } from "gt-react";
 import { CheckCircle2Icon, ChevronDownIcon, InboxIcon, TriangleAlertIcon } from "lucide-react";
@@ -20,15 +27,7 @@ import { Skeleton } from "~/components/ui/skeleton";
 import { useHomeThread } from "~/lib/homeThread";
 import { cn } from "~/lib/utils";
 import { DecisionCard, type DecisionNotice } from "./DecisionCard";
-import {
-  buildDecisionInboxQueue,
-  decisionFailureText,
-  decisionKey,
-  decisionSettledLabel,
-  resolveDecisionSelection,
-  type DecisionSection,
-  type WaitingDecisionGroup,
-} from "./decisionInbox.logic";
+import { decisionFailureText, decisionSettledLabel } from "./decisionInbox.logic";
 import {
   setDecisionSelection,
   setDecisionWaitingExpanded,
@@ -69,9 +68,8 @@ export function DecisionInboxPanel(props: {
 
   const response = snapshot?.response ?? null;
   const queue = buildDecisionInboxQueue(response?.items ?? []);
-  const selection = resolveDecisionSelection(queue, chosen);
-  const sectionItems =
-    selection === null ? [] : selection.section === "urgent" ? queue.urgent : queue.waiting;
+  const selection = resolveDecisionQueueSelection(queue, chosen, { fallbackToFirstUrgent: true });
+  const sectionItems = selection?.items ?? [];
   const resolvedHomeLabel = homeLabel?.trim() || homeVisualConfig.label || gt`Home`;
   const hasAnyItems = queue.urgent.length > 0 || queue.waiting.length > 0;
 
@@ -80,12 +78,13 @@ export function DecisionInboxPanel(props: {
     await refresh(environmentId);
     setRefreshing(false);
   };
-  const choose = (section: DecisionSection, item: DecisionInboxItem) => {
+  const choose = (section: DecisionInboxSection, item: DecisionInboxItem) => {
     const list = section === "urgent" ? queue.urgent : queue.waiting;
-    const index = list.findIndex((candidate) => decisionKey(candidate) === decisionKey(item));
+    const itemKey = decisionItemKey(item);
+    const index = list.findIndex((candidate) => decisionItemKey(candidate) === itemKey);
     if (index === -1) return;
     setNotice(null);
-    setDecisionSelection(environmentId, { section, key: decisionKey(item), index });
+    setDecisionSelection(environmentId, { section, key: itemKey, index });
   };
   const step = (direction: 1 | -1) => {
     if (selection === null) return;
@@ -157,7 +156,7 @@ export function DecisionInboxPanel(props: {
           ? decisionSettledLabel(notice.settlement, messages)
           : gt`Moved to Waiting`;
 
-  const waitingGroupTitle = (group: WaitingDecisionGroup): string => {
+  const waitingGroupTitle = (group: DecisionInboxWaitingGroup): string => {
     if (group.kind === "named" && group.name) return group.name;
     if (group.kind === "deferred") return gt`Deferred`;
     return gt`Other`;
@@ -271,12 +270,12 @@ export function DecisionInboxPanel(props: {
                 </div>
                 <ul className="flex flex-col gap-0.5">
                   {queue.urgent.map((item) => (
-                    <li key={decisionKey(item)}>
+                    <li key={decisionItemKey(item)}>
                       <DecisionRow
                         item={item}
                         urgent
                         selected={
-                          selection?.section === "urgent" && selection.key === decisionKey(item)
+                          selection?.section === "urgent" && selection.key === decisionItemKey(item)
                         }
                         onSelect={() => choose("urgent", item)}
                       />
@@ -325,13 +324,13 @@ export function DecisionInboxPanel(props: {
                           </div>
                           <ul className="flex flex-col gap-0.5">
                             {group.items.map((item) => (
-                              <li key={decisionKey(item)}>
+                              <li key={decisionItemKey(item)}>
                                 <DecisionRow
                                   item={item}
                                   urgent={false}
                                   selected={
                                     selection?.section === "waiting" &&
-                                    selection.key === decisionKey(item)
+                                    selection.key === decisionItemKey(item)
                                   }
                                   onSelect={() => choose("waiting", item)}
                                 />
