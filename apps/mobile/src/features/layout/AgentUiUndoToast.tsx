@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import * as Haptics from "expo-haptics";
 import { useGT } from "gt-react-native";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Platform, View } from "react-native";
 import { GestureDetector, usePanGesture } from "react-native-gesture-handler";
 import Animated, {
@@ -9,6 +9,7 @@ import Animated, {
   Easing,
   FadeIn,
   FadeOut,
+  ReduceMotion,
   runOnJS,
   useAnimatedStyle,
   useSharedValue,
@@ -23,6 +24,7 @@ import { GlassSurface } from "../../components/ui/GlassSurface";
 import { IconButton } from "../../components/ui/IconButton";
 import { useControlTheme } from "../../components/ui/useControlTheme";
 import { useReduceMotionEnabled } from "../../lib/appState";
+import { MOBILE_MOTION } from "../../lib/designTokens";
 import { isDuoDevice, type DeviceType } from "../../lib/device-type";
 import {
   deriveBottomControlInsets,
@@ -36,7 +38,12 @@ import {
   undoAgentUiPreferences,
 } from "../../state/agent-ui-preferences";
 
-const DISMISS_TIMING = { duration: 180, easing: Easing.out(Easing.cubic) };
+const DISMISS_TIMING = {
+  duration: MOBILE_MOTION.exit,
+  easing: Easing.out(Easing.cubic),
+  reduceMotion: ReduceMotion.System,
+};
+const UNDO_TOAST_EXITING = FadeOut.duration(MOBILE_MOTION.exit).reduceMotion(ReduceMotion.System);
 const MAX_PILL_WIDTH = 400;
 
 export interface AgentUiUndoToastPosition {
@@ -78,6 +85,8 @@ function AgentUiUndoToastPill(props: {
   const gt = useGT();
   const { colorScheme } = useControlTheme();
   const [undoing, setUndoing] = useState(false);
+  const [glassReady, setGlassReady] = useState(Platform.OS !== "ios" || props.reduceMotion);
+  const finishEntering = useCallback(() => setGlassReady(true), []);
   const translateY = useSharedValue(0);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cancels any active swipe animation on unmount
@@ -127,9 +136,20 @@ function AgentUiUndoToastPill(props: {
     transform: [{ translateY: translateY.value }],
   }));
 
+  const entering = props.reduceMotion
+    ? undefined
+    : FadeIn.duration(MOBILE_MOTION.enter)
+        .reduceMotion(ReduceMotion.System)
+        .withCallback((finished) => {
+          "worklet";
+          if (finished) runOnJS(finishEntering)();
+        });
+
   return (
-    <View
+    <Animated.View
       pointerEvents="box-none"
+      entering={entering}
+      exiting={props.reduceMotion ? undefined : UNDO_TOAST_EXITING}
       className="absolute z-[120] items-center"
       style={{
         top: props.position.top,
@@ -140,12 +160,12 @@ function AgentUiUndoToastPill(props: {
       <GestureDetector gesture={gesture}>
         <Animated.View
           collapsable={false}
-          entering={props.reduceMotion ? undefined : FadeIn.duration(180)}
-          exiting={props.reduceMotion ? undefined : FadeOut.duration(140)}
           style={[{ width: "100%", maxWidth: props.position.maxWidth }, animatedStyle]}
           onAccessibilityEscape={dismiss}
         >
+          {/* Remount GlassSurface after entry on iOS so UIKit installs the blur once motion settles. */}
           <GlassSurface
+            key={glassReady ? "settled" : "entering"}
             glassEffectStyle="regular"
             chrome={Platform.OS === "ios" && colorScheme === "dark" ? "none" : "default"}
             tintColor={Platform.OS === "ios" ? null : undefined}
@@ -170,7 +190,7 @@ function AgentUiUndoToastPill(props: {
           </GlassSurface>
         </Animated.View>
       </GestureDetector>
-    </View>
+    </Animated.View>
   );
 }
 

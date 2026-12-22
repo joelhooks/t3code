@@ -10,8 +10,16 @@ import {
 } from "@t3tools/client-runtime/cartridges";
 import type { DecisionInboxItem, EnvironmentId } from "@t3tools/contracts";
 import { T, useGT, useMessages, Var } from "gt-react-native";
-import { useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useState, type RefObject } from "react";
 import { Pressable, ScrollView, StyleSheet, View, type ScrollViewInstance } from "react-native";
+import Animated, {
+  cancelAnimation,
+  Easing,
+  ReduceMotion,
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+} from "react-native-reanimated";
 
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -21,11 +29,13 @@ import { Notice } from "../../components/ui/Notice";
 import { useControlTheme } from "../../components/ui/useControlTheme";
 import { useFormattingLocale } from "../../i18n/formattingLocale";
 import { cn } from "../../lib/cn";
+import { MOBILE_MOTION } from "../../lib/designTokens";
 import { dismissKeyboard } from "../../lib/dismissKeyboard";
 import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
 import { useOpenPullRequest } from "../../native/useOpenPullRequest";
 import { useMarkdownPreviewStyles } from "../files/FileMarkdownPreview";
 import { useAccentPalette } from "../settings/appearance/useAccentPalette";
+import { AnimatedDisclosure, AnimatedDisclosureChevron } from "./AnimatedDisclosure";
 import { DecisionNoteBar, DecisionNoteRow } from "./DecisionNoteField";
 import {
   decisionDeskLabel,
@@ -35,6 +45,17 @@ import {
 } from "./decisionLabels";
 import { clearDecisionSubmission, type DecisionSubmission } from "./decisionInboxStore";
 import { useActiveDecisionSideChatStatusForItem } from "./decisionSideChatStore";
+
+const FOOTER_ENTER_TIMING = {
+  duration: MOBILE_MOTION.enter,
+  easing: Easing.out(Easing.cubic),
+  reduceMotion: ReduceMotion.System,
+};
+const FOOTER_EXIT_TIMING = {
+  duration: MOBILE_MOTION.exit,
+  easing: Easing.out(Easing.cubic),
+  reduceMotion: ReduceMotion.System,
+};
 
 export function DecisionCard({
   scrollRef,
@@ -94,16 +115,44 @@ export function DecisionCard({
   );
   const [dictationBusy, setDictationBusy] = useState(false);
   const [noteBarHeight, setNoteBarHeight] = useState(88);
+  const [footerHeight, setFooterHeight] = useState(76 + props.bottomInset);
   const noteOpen = (noteState.key === itemKey && noteState.open) || dictationBusy;
+  const footerOpacity = useSharedValue(noteOpen ? 0 : 1);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cancels the Reanimated footer opacity animation on unmount
+  useLayoutEffect(
+    () => () => {
+      cancelAnimation(footerOpacity);
+    },
+    [footerOpacity],
+  );
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- crossfades the action footer cleanly while keeping its layout space stable
+  useEffect(() => {
+    footerOpacity.set(
+      withTiming(noteOpen ? 0 : 1, noteOpen ? FOOTER_EXIT_TIMING : FOOTER_ENTER_TIMING),
+    );
+  }, [footerOpacity, noteOpen]);
+
+  const footerAnimatedStyle = useAnimatedStyle(() => ({
+    opacity: footerOpacity.value,
+  }));
+
   const openNote = () => setNoteState({ key: itemKey, open: true });
   const closeNoteIfIdle = () => {
-    if (!dictationBusy && !sendingNote) setNoteState({ key: itemKey, open: false });
+    if (!dictationBusy && !sendingNote) {
+      dismissKeyboard();
+      setNoteState({ key: itemKey, open: false });
+    }
   };
   const handleSendNote = () => {
     const latestNote = props.readNote();
     if (latestNote.trim().length === 0) return;
     void props.onSendNote(latestNote).then((sent) => {
-      if (sent) setNoteState({ key: itemKey, open: false });
+      if (sent) {
+        dismissKeyboard();
+        setNoteState({ key: itemKey, open: false });
+      }
     });
   };
 
@@ -168,7 +217,7 @@ export function DecisionCard({
         contentContainerClassName="gap-4"
         contentContainerStyle={{
           paddingTop: props.showAskHomeInline ? 14 : 8,
-          paddingBottom: noteOpen ? noteBarHeight + 24 : 24,
+          paddingBottom: Math.max(24, noteOpen ? noteBarHeight - footerHeight + 24 : 24),
           paddingLeft: props.sideInsets.left + 16,
           paddingRight: props.sideInsets.right + 16,
         }}
@@ -551,13 +600,14 @@ export function DecisionCard({
                 <Text textRole="footnote" className="font-t3-medium text-foreground-secondary">
                   {gt`Full context`}
                 </Text>
-                <SymbolView
-                  name={contextExpanded ? "chevron.down" : "chevron.right"}
+                <AnimatedDisclosureChevron
+                  expanded={contextExpanded}
+                  name="chevron.right"
                   size={12}
                   tintColorClassName="accent-chevron"
                 />
               </Pressable>
-              {contextExpanded ? (
+              <AnimatedDisclosure expanded={contextExpanded}>
                 <View
                   className="gap-3 px-4 pb-4 pt-3"
                   style={{
@@ -596,7 +646,7 @@ export function DecisionCard({
                     </Text>
                   ) : null}
                 </View>
-              ) : null}
+              </AnimatedDisclosure>
             </View>
           ) : null}
 
@@ -610,126 +660,139 @@ export function DecisionCard({
         </View>
       </ScrollView>
 
-      {noteOpen ? (
-        <DecisionNoteBar
-          key={itemKey}
-          environmentId={props.environmentId}
-          ownerKey={`decision-note:${props.environmentId}:${itemKey}`}
-          label={item.title}
-          value={draft.note}
-          readValue={props.readNote}
-          disabled={locked}
-          sendingNote={sendingNote}
-          bottomInset={props.bottomInset}
-          sideInsets={props.sideInsets}
-          onChange={(note) => props.onChangeDraft((current) => ({ ...current, note }))}
-          onDone={() => setNoteState({ key: itemKey, open: false })}
-          onSendNote={handleSendNote}
-          onDictationBusyChange={setDictationBusy}
-          onHeightChange={setNoteBarHeight}
-        />
-      ) : (
-        <View
-          className="gap-2 pt-2"
-          style={{
+      {/* Keep the action footer mounted in-flow so toggling the note bar never resizes the ScrollView. */}
+      <Animated.View
+        accessibilityElementsHidden={noteOpen}
+        importantForAccessibility={noteOpen ? "no-hide-descendants" : "auto"}
+        pointerEvents={noteOpen ? "none" : "auto"}
+        onLayout={(event) => {
+          const nextHeight = Math.round(event.nativeEvent.layout.height);
+          if (nextHeight > 0 && nextHeight !== footerHeight) setFooterHeight(nextHeight);
+        }}
+        className="gap-2 pt-2"
+        style={[
+          {
             paddingLeft: props.sideInsets.left + 16,
             paddingRight: props.sideInsets.right + 16,
             paddingBottom: props.bottomInset + 10,
-          }}
-        >
-          {isFailed ? (
-            <Notice
-              message={m(FAILURE_NOTICES[submission.failure])}
-              icon="exclamationmark.triangle"
-              tone="danger"
-              onDismiss={() => clearDecisionSubmission(decisionItemKey(item))}
-            />
-          ) : null}
-          {!props.canAnswer ? (
-            <Text
-              textRole="caption"
-              maxFontSizeMultiplier={1.15}
-              className="px-2 text-foreground-muted"
-            >
-              <T>This connection cannot submit answers.</T>
-            </Text>
-          ) : null}
-          <GlassSurface
-            className="flex-row items-center gap-2 rounded-full p-1.5"
-            fallbackColor={colors["--color-card"]}
-            style={{ borderRadius: 999 }}
+          },
+          footerAnimatedStyle,
+        ]}
+      >
+        {isFailed ? (
+          <Notice
+            message={m(FAILURE_NOTICES[submission.failure])}
+            icon="exclamationmark.triangle"
+            tone="danger"
+            onDismiss={() => clearDecisionSubmission(decisionItemKey(item))}
+          />
+        ) : null}
+        {!props.canAnswer ? (
+          <Text
+            textRole="caption"
+            maxFontSizeMultiplier={1.15}
+            className="px-2 text-foreground-muted"
           >
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={gt({ context: "verb, defers the item" })`Later`}
-              accessibilityState={{
-                disabled: locked,
-                busy: isSubmitting && submission.action === "defer",
-              }}
-              disabled={locked}
-              onPress={() => {
-                dismissKeyboard();
-                props.onDefer();
-              }}
-              className={cn(
-                "min-h-[48px] min-w-[96px] flex-row items-center justify-center gap-1.5 rounded-full bg-subtle-strong px-5 active:opacity-75",
-                locked && "opacity-50",
-              )}
+            <T>This connection cannot submit answers.</T>
+          </Text>
+        ) : null}
+        <GlassSurface
+          className="flex-row items-center gap-2 rounded-full p-1.5"
+          fallbackColor={colors["--color-card"]}
+          style={{ borderRadius: 999 }}
+        >
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={gt({ context: "verb, defers the item" })`Later`}
+            accessibilityState={{
+              disabled: locked,
+              busy: isSubmitting && submission.action === "defer",
+            }}
+            disabled={locked}
+            onPress={() => {
+              dismissKeyboard();
+              props.onDefer();
+            }}
+            className={cn(
+              "min-h-[48px] min-w-[96px] flex-row items-center justify-center gap-1.5 rounded-full bg-subtle-strong px-5 active:opacity-75",
+              locked && "opacity-50",
+            )}
+          >
+            {isSubmitting && submission.action === "defer" ? (
+              <AppActivityIndicator size={14} colorClassName="accent-foreground" />
+            ) : null}
+            <Text
+              textRole="body"
+              maxFontSizeMultiplier={1.15}
+              numberOfLines={1}
+              className="font-t3-semibold text-foreground"
             >
-              {isSubmitting && submission.action === "defer" ? (
-                <AppActivityIndicator size={14} colorClassName="accent-foreground" />
-              ) : null}
-              <Text
-                textRole="body"
-                maxFontSizeMultiplier={1.15}
-                numberOfLines={1}
-                className="font-t3-semibold text-foreground"
-              >
-                {gt({ context: "verb, defers the item" })`Later`}
-              </Text>
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={confirmLabel}
-              accessibilityState={{
-                disabled: confirmDisabled,
-                busy: isSubmitting && submission.action === "answer",
-              }}
-              disabled={confirmDisabled}
-              onPress={() => {
-                dismissKeyboard();
-                if (isUnknownFailure) {
-                  props.onRecheckUnknown();
-                } else {
-                  props.onConfirm();
-                }
-              }}
-              className={cn(
-                "min-h-[48px] flex-1 flex-row items-center justify-center gap-2 rounded-full px-5 active:opacity-80",
-                confirmDisabled && !isSubmitting && !isAccepted && "opacity-45",
-              )}
-              style={{ backgroundColor: palette.hero }}
+              {gt({ context: "verb, defers the item" })`Later`}
+            </Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={confirmLabel}
+            accessibilityState={{
+              disabled: confirmDisabled,
+              busy: isSubmitting && submission.action === "answer",
+            }}
+            disabled={confirmDisabled}
+            onPress={() => {
+              dismissKeyboard();
+              if (isUnknownFailure) {
+                props.onRecheckUnknown();
+              } else {
+                props.onConfirm();
+              }
+            }}
+            className={cn(
+              "min-h-[48px] flex-1 flex-row items-center justify-center gap-2 rounded-full px-5 active:opacity-80",
+              confirmDisabled && !isSubmitting && !isAccepted && "opacity-45",
+            )}
+            style={{ backgroundColor: palette.hero }}
+          >
+            {isSubmitting && submission.action === "answer" ? (
+              <AppActivityIndicator size={14} color={palette.onHero} />
+            ) : isAccepted ? (
+              <SymbolView name="checkmark" size={15} tintColor={palette.onHero} weight="bold" />
+            ) : null}
+            <Text
+              textRole="body"
+              maxFontSizeMultiplier={1.15}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.8}
+              className="font-t3-semibold"
+              style={{ color: palette.onHero }}
             >
-              {isSubmitting && submission.action === "answer" ? (
-                <AppActivityIndicator size={14} color={palette.onHero} />
-              ) : isAccepted ? (
-                <SymbolView name="checkmark" size={15} tintColor={palette.onHero} weight="bold" />
-              ) : null}
-              <Text
-                textRole="body"
-                maxFontSizeMultiplier={1.15}
-                numberOfLines={1}
-                adjustsFontSizeToFit
-                minimumFontScale={0.8}
-                className="font-t3-semibold"
-                style={{ color: palette.onHero }}
-              >
-                {confirmLabel}
-              </Text>
-            </Pressable>
-          </GlassSurface>
-        </View>
-      )}
+              {confirmLabel}
+            </Text>
+          </Pressable>
+        </GlassSurface>
+      </Animated.View>
+
+      <DecisionNoteBar
+        key={itemKey}
+        open={noteOpen}
+        environmentId={props.environmentId}
+        ownerKey={`decision-note:${props.environmentId}:${itemKey}`}
+        label={item.title}
+        value={draft.note}
+        readValue={props.readNote}
+        disabled={locked}
+        sendingNote={sendingNote}
+        bottomInset={props.bottomInset}
+        sideInsets={props.sideInsets}
+        onChange={(note) => props.onChangeDraft((current) => ({ ...current, note }))}
+        onDone={() => {
+          dismissKeyboard();
+          setNoteState({ key: itemKey, open: false });
+        }}
+        onSendNote={handleSendNote}
+        onDictationBusyChange={setDictationBusy}
+        onHeightChange={setNoteBarHeight}
+      />
     </View>
   );
 }
