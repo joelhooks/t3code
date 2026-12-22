@@ -1,4 +1,4 @@
-import { expect, it } from "@effect/vitest";
+import { afterEach, beforeEach, expect, it } from "@effect/vitest";
 import { AwakesWatchRecord, EnvironmentId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -13,6 +13,27 @@ import * as ProcessRunner from "../../../processRunner.ts";
 import * as McpHttpServer from "../../McpHttpServer.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccessTestkit from "../../McpToolAccess.testkit.ts";
+
+function setAwakesEnv(options: {
+  readonly enabled?: string | undefined;
+  readonly threads?: string | undefined;
+  readonly actions?: string | undefined;
+}) {
+  if (options.enabled === undefined) delete process.env.T3CODE_AWAKES_ENABLED;
+  else process.env.T3CODE_AWAKES_ENABLED = options.enabled;
+  if (options.threads === undefined) delete process.env.T3CODE_AWAKES_ALLOWED_THREADS;
+  else process.env.T3CODE_AWAKES_ALLOWED_THREADS = options.threads;
+  if (options.actions === undefined) delete process.env.T3CODE_AWAKES_ALLOWED_ACTIONS;
+  else process.env.T3CODE_AWAKES_ALLOWED_ACTIONS = options.actions;
+}
+
+const previousAwakesEnabled = process.env.T3CODE_AWAKES_ENABLED;
+beforeEach(() => {
+  setAwakesEnv({ enabled: "1" });
+});
+afterEach(() => {
+  setAwakesEnv({ enabled: previousAwakesEnabled });
+});
 
 const threadId = ThreadId.make("thread:awakes-mcp");
 const otherThreadId = ThreadId.make("thread:awakes-mcp-other");
@@ -217,4 +238,37 @@ it.effect("is found by tool_search and runs through tool_call", () =>
     const armed = yield* call("tool_call", { name: "awakes_watch", arguments: until });
     expect(yield* watchOf(armed)).toMatchObject({ label: "Build", status: "active" });
   }).pipe(Effect.provide(layerServer)),
+);
+
+it.effect(
+  "stays hidden and refuses calls unless T3CODE_AWAKES_ENABLED and allowlists permit it",
+  () =>
+    Effect.gen(function* () {
+      yield* Effect.sync(() => setAwakesEnv({}));
+      const hidden = yield* call("tool_search", { query: "wait until a command passes" });
+      expect(hidden.structuredContent).toMatchObject({ tools: [] });
+      const refused = yield* Effect.flip(awakes(until));
+      expect(refused).toMatchObject({ _tag: "InvalidParams" });
+
+      yield* Effect.sync(() =>
+        setAwakesEnv({ enabled: "1", threads: threadId, actions: "start,list" }),
+      );
+      const wrongThread = yield* Effect.flip(awakes(until, otherThreadId));
+      expect(wrongThread).toMatchObject({ _tag: "InvalidParams" });
+      expect(
+        failureText(
+          yield* awakes({
+            action: "repeat",
+            label: "Blocked",
+            intervalMs: 600_000,
+            expiresInMs: 3_600_000,
+            instruction: "No.",
+          }),
+        ),
+      ).toContain("not allowed");
+      expect(yield* watchOf(yield* awakes(until, threadId))).toMatchObject({
+        label: "Build",
+        status: "active",
+      });
+    }).pipe(Effect.provide(layerServer)),
 );

@@ -32,6 +32,7 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import * as ProcessRunner from "../processRunner.ts";
 import { forkParked, withoutParentSpan } from "../serverActivation.ts";
 import * as AwakesStore from "./AwakesStore.ts";
+import { isAwakesActionAllowed, isAwakesAllowedForThread, isAwakesEnabled } from "./gate.ts";
 import { machineProblem } from "./machineWatch.ts";
 import {
   applyEvent,
@@ -462,6 +463,18 @@ const make = Effect.gen(function* () {
 
   const arm: AwakesService["Service"]["arm"] = Effect.fn("AwakesService.arm")(
     function* (threadId, input) {
+      if (!isAwakesAllowedForThread(threadId)) {
+        return yield* new AwakesArmRejectedError({
+          threadId,
+          problem: "Awakes is disabled on this server (set T3CODE_AWAKES_ENABLED=1 to enable).",
+        });
+      }
+      if (!isAwakesActionAllowed(input.action)) {
+        return yield* new AwakesArmRejectedError({
+          threadId,
+          problem: `Awakes action "${input.action}" is not allowed on this server.`,
+        });
+      }
       const thread = yield* readThread(threadId);
       if (thread === null || thread.deletedAt !== null || thread.archivedAt !== null) {
         return yield* new AwakesArmRejectedError({
@@ -494,6 +507,9 @@ const make = Effect.gen(function* () {
     includeCompleted,
   }) {
     const observedAt = DateTime.formatIso(yield* DateTime.now);
+    if (!isAwakesEnabled()) {
+      return { watches: [], activeCount: 0, observedAt };
+    }
     const scoped = [...watches.values()].filter(
       (watch) => threadId === undefined || watch.threadId === threadId,
     );
@@ -539,21 +555,23 @@ const make = Effect.gen(function* () {
       return watch !== undefined && isUnfinished(watch) ? startFiber(watchId) : Effect.void;
     });
 
-  yield* store.load.pipe(
-    Effect.map((saved) => {
-      for (const watch of saved) watches.set(watch.id, watch);
-    }),
-    Effect.andThen(prune()),
-    Effect.ignore({ log: "Warn" }),
-  );
-  // Startup recovery cancels runs that began before it, so a resumed watch waits for it.
-  yield* forkParked(
-    Effect.suspend(() =>
-      Effect.forEach([...watches.values()].filter(isUnfinished), ({ id }) => startFiber(id), {
-        discard: true,
+  if (isAwakesEnabled()) {
+    yield* store.load.pipe(
+      Effect.map((saved) => {
+        for (const watch of saved) watches.set(watch.id, watch);
       }),
-    ),
-  );
+      Effect.andThen(prune()),
+      Effect.ignore({ log: "Warn" }),
+    );
+    // Startup recovery cancels runs that began before it, so a resumed watch waits for it.
+    yield* forkParked(
+      Effect.suspend(() =>
+        Effect.forEach([...watches.values()].filter(isUnfinished), ({ id }) => startFiber(id), {
+          discard: true,
+        }),
+      ),
+    );
+  }
 
   return AwakesService.of({
     arm,

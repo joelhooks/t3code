@@ -1,4 +1,4 @@
-import { expect, it } from "@effect/vitest";
+import { afterEach, beforeEach, expect, it } from "@effect/vitest";
 import {
   type AwakesArmInput,
   EventId,
@@ -23,6 +23,19 @@ import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterReg
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as AwakesService from "./AwakesService.ts";
+
+const previousAwakesEnabled = process.env.T3CODE_AWAKES_ENABLED;
+beforeEach(() => {
+  process.env.T3CODE_AWAKES_ENABLED = "1";
+  delete process.env.T3CODE_AWAKES_ALLOWED_THREADS;
+  delete process.env.T3CODE_AWAKES_ALLOWED_ACTIONS;
+});
+afterEach(() => {
+  if (previousAwakesEnabled === undefined) delete process.env.T3CODE_AWAKES_ENABLED;
+  else process.env.T3CODE_AWAKES_ENABLED = previousAwakesEnabled;
+  delete process.env.T3CODE_AWAKES_ALLOWED_THREADS;
+  delete process.env.T3CODE_AWAKES_ALLOWED_ACTIONS;
+});
 
 const threadId = ThreadId.make("thread:awakes");
 const START = Date.parse("2026-06-01T12:00:00.000Z");
