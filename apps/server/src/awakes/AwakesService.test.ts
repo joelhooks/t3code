@@ -482,7 +482,13 @@ describe("AwakesService", () => {
           Effect.gen(function* () {
             yield* seed(world.folder);
             yield* arm(until());
-            yield* Queue.take(world.starts);
+            yield* Effect.all(
+              [
+                Queue.take(world.starts),
+                world.awaitSaved(({ facts }) => facts.pending[0]?.accepted === true),
+              ],
+              { concurrency: "unbounded" },
+            );
           }),
         );
         yield* TestClock.adjust("1 second");
@@ -532,7 +538,13 @@ describe("AwakesService", () => {
           Effect.gen(function* () {
             yield* seed(world.folder);
             yield* arm(until());
-            yield* Queue.take(world.starts);
+            yield* Effect.all(
+              [
+                Queue.take(world.starts),
+                world.awaitSaved(({ facts }) => facts.pending[0]?.accepted === true),
+              ],
+              { concurrency: "unbounded" },
+            );
           }),
         );
         yield* TestClock.adjust("1 second");
@@ -908,7 +920,13 @@ describe("AwakesService", () => {
           Effect.gen(function* () {
             yield* seed(world.folder);
             yield* arm(until());
-            yield* Queue.take(world.starts);
+            yield* Effect.all(
+              [
+                Queue.take(world.starts),
+                world.awaitSaved(({ facts }) => facts.pending[0]?.accepted === true),
+              ],
+              { concurrency: "unbounded" },
+            );
             yield* stop;
             world.provider.mode = "take";
             yield* world.awaitWait("stop");

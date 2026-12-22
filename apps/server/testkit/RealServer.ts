@@ -393,6 +393,7 @@ const make = Effect.gen(function* () {
         Effect.flatMap(decodeRuntime),
         Effect.map(({ pid }) => (pid === server.pid ? true : undefined)),
       ),
+      LONG_GIVE_UP_AFTER,
     );
 
   const cli = Effect.fn("RealServer.cli")((args: ReadonlyArray<string>) =>
