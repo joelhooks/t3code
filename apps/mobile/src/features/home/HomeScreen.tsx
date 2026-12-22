@@ -6,7 +6,7 @@ import { createListedThreadGroupsCache } from "@t3tools/client-runtime/state/thr
 import { threadGroupHeadingPermissions } from "@t3tools/client-runtime/state/thread-list";
 import { useGT, useMessages } from "gt-react-native";
 
-import { useContentTopInset } from "../../components/ui/useBarInset";
+import { useBarInset, useContentTopInset } from "../../components/ui/useBarInset";
 import { usePaneRole } from "../../components/ui/Pane";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { RecentSearchList } from "./RecentSearchList";
@@ -84,6 +84,7 @@ import { usePendingThreadOrder } from "../../state/thread-order";
 import { relayEnvironmentDiscovery } from "../../state/relay";
 import { threadListEnvironmentsAtom } from "../../state/presentation";
 import { threadRowPermissionsAtom } from "../../state/thread-row-permissions-atom";
+import { shellCachesReadAtom } from "../../state/shell";
 import { DEFAULT_THREAD_ROW_PERMISSIONS } from "../../state/thread-row-permissions";
 import type { PendingNewTask } from "../../state/use-pending-new-tasks";
 import { useQueuedThreadKeys } from "../../state/use-thread-outbox";
@@ -289,7 +290,9 @@ export function HomeScreen(props: HomeScreenProps) {
   const openSwipeableRef = useRef<SwipeableMethods | null>(null);
   const homeScrollGesture = useNativeGesture();
   const insets = useSafeAreaInsets();
+  const barInset = useBarInset();
   const contentTopInset = useContentTopInset();
+  const hoistedTopInset = Platform.OS === "ios" ? (columnMetrics?.safeArea.top ?? barInset) : 0;
   const emptyTopInset = useWorkspaceListEmptyTopInset();
   const fabTop = use(FabTopContext);
   const floatingTabsEnabled = useAndroidFloatingTabs();
@@ -924,17 +927,32 @@ export function HomeScreen(props: HomeScreenProps) {
     threadSwipes,
   };
 
+  const shellCachesRead = useAtomValue(shellCachesReadAtom);
+  const [homeRowsLoaded, setHomeRowsLoaded] = useState(false);
   // A hidden list gets no layout, so it never reports its rows as laid out.
   const hasRowsToLayOut = props.visible && hasAnyThreads && threadListItems.length > 0;
-  // Until the sidebar column measures itself, Home lays out with the screen's insets (the unfolded
-  // Duo's bar edge), then jumps. The column reports presented only after that, so check the tab.
+  // Until the native column measures itself, Home lays out with fallback insets and jumps once
+  // columnMetrics arrives. Wait for both sidebar and single-column (folded Duo) workspace columns.
   const awaitsColumnInsets =
-    sidebarSurface && tabActive && usesNativeWorkspaceColumns && columnMetrics === null;
+    (sidebarSurface || primaryColumn !== null) &&
+    tabActive &&
+    usesNativeWorkspaceColumns &&
+    columnMetrics === null;
   const holdsLaunchSplash = hasRowsToLayOut || awaitsColumnInsets;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- holds the native launch splash, which is outside React, until the rows are gone or this list unmounts; a layout effect runs before the splash hides in this commit
   useLayoutEffect(() => {
     return holdsLaunchSplash ? holdLaunchSplashForHomeRows() : undefined;
   }, [holdsLaunchSplash]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- settles the native launch splash one frame after the list, cached server configs, preferences, and column insets have all committed
+  useEffect(() => {
+    if (!homeRowsLoaded || !shellCachesRead || !shelfPreferencesLoaded || awaitsColumnInsets) {
+      return;
+    }
+    const frame = requestAnimationFrame(() => {
+      settleLaunchSplashHomeRows();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [awaitsColumnInsets, homeRowsLoaded, shelfPreferencesLoaded, shellCachesRead]);
   const selectedEnvironmentLabel =
     props.selectedEnvironmentId === null
       ? null
@@ -1010,7 +1028,7 @@ export function HomeScreen(props: HomeScreenProps) {
       {hoistIosFiltersAboveHomeDock ? (
         <View
           style={{
-            paddingTop: contentTopInset,
+            paddingTop: hoistedTopInset,
             paddingLeft: (contentSideInsets?.left ?? 0) + (sidebarSurface ? 8 : 0),
             paddingRight: (contentSideInsets?.right ?? 0) + (sidebarSurface ? 8 : 0),
             zIndex: 2,
@@ -1024,7 +1042,7 @@ export function HomeScreen(props: HomeScreenProps) {
         childThreads={homeThread.homeThreadShells}
         visualConfig={homeThread.visualConfig}
         selectedThreadKey={selectedThreadKey}
-        topInset={Platform.OS === "ios" && !hoistIosFiltersAboveHomeDock ? contentTopInset : 0}
+        topInset={Platform.OS === "ios" && !hoistIosFiltersAboveHomeDock ? hoistedTopInset : 0}
         surface={sidebarSurface ? "sidebar" : "screen"}
         compact={homeDockCompact}
         onOpenThread={props.onSelectThread}
@@ -1168,7 +1186,7 @@ export function HomeScreen(props: HomeScreenProps) {
                 ref={listRef}
                 onLayout={shelfAnchor.sync}
                 onLoad={() => {
-                  settleLaunchSplashHomeRows();
+                  setHomeRowsLoaded(true);
                   shelfAnchor.sync();
                   activateVisibleRows(homeListItems);
                 }}

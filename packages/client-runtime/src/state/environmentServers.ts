@@ -153,21 +153,25 @@ export const makeEnvironmentServerConfigState = Effect.fn("EnvironmentServerConf
     subscription: ServerConfigSubscriptionOptions,
     // Merged into the state, so the cache keeps the lists for the next launch and for offline.
     machineCatalogs: Stream.Stream<ReadonlyArray<FetchedMachineCatalog>> = Stream.empty,
+    preloadedCachedConfig?: Option.Option<ServerConfig>,
   ) {
     const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
     const cache = yield* Persistence.EnvironmentCacheStore;
     const environmentId = supervisor.target.environmentId;
-    const cachedConfig = yield* cache.loadServerConfig(environmentId).pipe(
-      Effect.catch((error) =>
-        Effect.logWarning("Could not load cached server configuration.").pipe(
-          Effect.annotateLogs({
-            environmentId,
-            ...safeErrorLogAttributes(error),
-          }),
-          Effect.as(Option.none<ServerConfig>()),
-        ),
-      ),
-    );
+    const cachedConfig =
+      preloadedCachedConfig !== undefined
+        ? preloadedCachedConfig
+        : yield* cache.loadServerConfig(environmentId).pipe(
+            Effect.catch((error) =>
+              Effect.logWarning("Could not load cached server configuration.").pipe(
+                Effect.annotateLogs({
+                  environmentId,
+                  ...safeErrorLogAttributes(error),
+                }),
+                Effect.as(Option.none<ServerConfig>()),
+              ),
+            ),
+          );
     const state = yield* SubscriptionRef.make<Option.Option<ServerConfigProjection>>(
       Option.map(cachedConfig, (cached) => ({
         config: withoutEnvironmentThemes(cached),
@@ -689,6 +693,7 @@ const make = Effect.fn("EnvironmentServers.make")(function* (
   const subscription = explicitSubscription ?? (yield* ServerConfigSubscription);
   const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
   const sessions = yield* EnvironmentSessions.EnvironmentSessions;
+  const cache = yield* Persistence.EnvironmentCacheStore;
   const registrationTokens = new Map<EnvironmentId, number>();
   interface FetchedLists {
     readonly machineCatalogs: SubscriptionRef.SubscriptionRef<ReadonlyArray<FetchedMachineCatalog>>;
@@ -765,22 +770,49 @@ const make = Effect.fn("EnvironmentServers.make")(function* (
   const configs = yield* RcMap.make({
     lookup: Effect.fn("EnvironmentServers.syncConfig")(function* (environmentId: EnvironmentId) {
       const lists = yield* acquireFetched(environmentId);
-      const projection = yield* SubscriptionRef.make(Option.none<ServerConfigProjection>());
+      const cachedConfig = yield* cache.loadServerConfig(environmentId).pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("Could not load cached server configuration.").pipe(
+            Effect.annotateLogs({
+              environmentId,
+              ...safeErrorLogAttributes(error),
+            }),
+            Effect.as(Option.none<ServerConfig>()),
+          ),
+        ),
+      );
+      const initialProjection = Option.map(cachedConfig, (cached) => {
+        const normalized = withoutEnvironmentThemes(cached);
+        return {
+          config: normalized,
+          latestEvent: cachedConfigSnapshotEvent(normalized),
+          source: "cache" as const,
+        };
+      });
+      const resolve = makeServerConfigValueResolver();
+      const initialConfig = resolve(Option.getOrNull(initialProjection), null, []);
+      const projection =
+        yield* SubscriptionRef.make<Option.Option<ServerConfigProjection>>(initialProjection);
+      let preloadedCache: Option.Option<ServerConfig> | undefined = cachedConfig;
       yield* followStreamInEnvironment(
         environmentId,
         Stream.unwrap(
-          makeEnvironmentServerConfigState(
-            subscription,
-            SubscriptionRef.changes(lists.machineCatalogs),
-          ).pipe(Effect.map(SubscriptionRef.changes)),
+          Effect.suspend(() => {
+            const initial = preloadedCache;
+            preloadedCache = undefined;
+            return makeEnvironmentServerConfigState(
+              subscription,
+              SubscriptionRef.changes(lists.machineCatalogs),
+              initial,
+            ).pipe(Effect.map(SubscriptionRef.changes));
+          }),
         ),
         { onRemoved: Stream.make(Option.none<ServerConfigProjection>()) },
       ).pipe(
         Stream.runForEach((next) => SubscriptionRef.set(projection, next)),
         Effect.forkScoped,
       );
-      const config = yield* SubscriptionRef.make<ServerConfig | null>(null);
-      const resolve = makeServerConfigValueResolver();
+      const config = yield* SubscriptionRef.make<ServerConfig | null>(initialConfig);
       yield* Stream.zipLatestAll(
         SubscriptionRef.changes(projection),
         sessions.initialConfig(environmentId),
