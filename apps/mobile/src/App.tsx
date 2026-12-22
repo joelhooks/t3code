@@ -55,6 +55,7 @@ import {
   installAppearanceRuntime,
   useAppearancePreferences,
 } from "./features/settings/appearance/AppearancePreferencesProvider";
+import { AgentUiUndoToast } from "./features/layout/AgentUiUndoToast";
 import { installAgentThreadRowLayout } from "./features/threads/agentThreadRowLayout";
 import { RootStack, rootPathnameFromState, workspaceLocationFromState } from "./Stack";
 import { I18nProvider } from "./i18n/I18nProvider";
@@ -487,6 +488,7 @@ function AppContent() {
                   onStateChange={handleNavigationStateChange}
                 />
                 <Dialog.Host />
+                <AgentUiUndoToast />
                 <ThreadArrangementHost />
                 <AccountSheetHost />
                 <ProjectChipIconRasterizer />

@@ -1,3 +1,8 @@
+import {
+  AGENT_UI_RAIL_PRIMARY_CAPACITY,
+  AGENT_UI_UNHIDEABLE_TABS,
+  enforcePinnedNavigationTabSlots,
+} from "@t3tools/contracts";
 import { msg, type Msg } from "gt-react-native";
 
 export const NAVIGATION_TAB_ORDER = [
@@ -13,7 +18,13 @@ type UnlistedTab = "workflows";
 export type NavigationTab = (typeof NAVIGATION_TAB_ORDER)[number] | UnlistedTab;
 
 /** Maximum primary destinations shown in the mobile rail beside Settings (4 items total). */
-export const MOBILE_RAIL_PRIMARY_CAPACITY = 3;
+export const MOBILE_RAIL_PRIMARY_CAPACITY = AGENT_UI_RAIL_PRIMARY_CAPACITY;
+
+export const UNHIDEABLE_NAVIGATION_TABS: readonly NavigationTab[] = AGENT_UI_UNHIDEABLE_TABS;
+
+export function isUnhideableNavigationTab(tab: NavigationTab): boolean {
+  return UNHIDEABLE_NAVIGATION_TABS.includes(tab);
+}
 
 export interface NavigationTabOptions {
   readonly homeConfigured?: boolean;
@@ -71,13 +82,16 @@ export function resolveNavigationTabOrder(
   options?: NavigationTabOptions,
 ): readonly NavigationTab[] {
   const available = availableNavigationTabOrder(options);
-  if (!saved?.length) return available;
-  return [
-    ...new Set([
-      ...saved.filter((tab): tab is NavigationTab => isAvailableNavigationTab(tab, available)),
-      ...available,
-    ]),
-  ];
+  if (!saved?.length) return enforcePinnedNavigationTabSlots(available, UNHIDEABLE_NAVIGATION_TABS);
+  return enforcePinnedNavigationTabSlots(
+    [
+      ...new Set([
+        ...saved.filter((tab): tab is NavigationTab => isAvailableNavigationTab(tab, available)),
+        ...available,
+      ]),
+    ],
+    UNHIDEABLE_NAVIGATION_TABS,
+  );
 }
 
 export function moveNavigationTab(
@@ -92,7 +106,7 @@ export function moveNavigationTab(
   const to = Math.max(0, Math.min(order.length - 1, position));
   order.splice(from, 1);
   order.splice(to, 0, tab);
-  return order;
+  return enforcePinnedNavigationTabSlots(order, UNHIDEABLE_NAVIGATION_TABS);
 }
 
 export function resolveHiddenNavigationTabs(
@@ -102,7 +116,10 @@ export function resolveHiddenNavigationTabs(
   const available = availableNavigationTabOrder(options);
   return [
     ...new Set(
-      saved?.filter((tab): tab is NavigationTab => isAvailableNavigationTab(tab, available)) ?? [],
+      saved?.filter(
+        (tab): tab is NavigationTab =>
+          isAvailableNavigationTab(tab, available) && !isUnhideableNavigationTab(tab),
+      ) ?? [],
     ),
   ];
 }
@@ -114,6 +131,7 @@ export function toggleNavigationTabVisibility(
 ): readonly NavigationTab[] {
   const available = availableNavigationTabOrder(options);
   const hidden = resolveHiddenNavigationTabs(saved, options);
+  if (isUnhideableNavigationTab(tab)) return hidden;
   if (hidden.includes(tab)) {
     return hidden.filter((candidate) => candidate !== tab);
   }

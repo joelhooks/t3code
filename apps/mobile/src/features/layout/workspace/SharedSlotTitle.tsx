@@ -2,7 +2,7 @@ import { msg, useGT, useMessages } from "gt-react-native";
 import { Platform, Pressable } from "react-native";
 import { useAtomValue } from "@effect/atom-react";
 import { AsyncResult } from "effect/reactivity";
-import { mobilePreferencesAtom } from "../../../state/preferences";
+import { effectiveMobilePreferencesAtom } from "../../../state/agent-ui-preferences";
 
 import { SymbolView } from "../../../components/ui/AppSymbol";
 import { AppText as Text } from "../../../components/ui/AppText";
@@ -22,7 +22,7 @@ export function SharedSlotTitle(props: { readonly tab: SharedSlotTab }) {
   const messages = useMessages();
   const selectTab = useSelectWorkspaceTab();
   const { scale } = useAndroidControlSizing();
-  const preferences = useAtomValue(mobilePreferencesAtom);
+  const preferences = useAtomValue(effectiveMobilePreferencesAtom);
   const hidden = AsyncResult.isSuccess(preferences)
     ? (preferences.value.hiddenNavigationTabs ?? [])
     : [];

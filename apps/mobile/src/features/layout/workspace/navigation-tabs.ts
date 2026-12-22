@@ -15,6 +15,7 @@ import {
 } from "./navigation-tab-order";
 import type { AppSymbolName } from "../../../components/ui/AppSymbol";
 import type { MessageResolver } from "../../../i18n/messages";
+import { effectiveMobilePreferencesAtom } from "../../../state/agent-ui-preferences";
 import { mobilePreferencesAtom } from "../../../state/preferences";
 import {
   pendingDecisionInboxDeepLinkAtom,
@@ -94,14 +95,14 @@ export function useHomeTabLabel(): string | null {
 }
 
 export function useNavigationTabOrder() {
-  const preferences = useAtomValue(mobilePreferencesAtom);
+  const preferences = useAtomValue(effectiveMobilePreferencesAtom);
   const saved = AsyncResult.isSuccess(preferences) ? preferences.value : undefined;
   const options = useNavigationTabOptions();
   return resolveWorkspaceTabOrder(saved?.navigationTabOrder, options);
 }
 
 export function useHiddenNavigationTabs() {
-  const preferences = useAtomValue(mobilePreferencesAtom);
+  const preferences = useAtomValue(effectiveMobilePreferencesAtom);
   const saved = AsyncResult.isSuccess(preferences) ? preferences.value : undefined;
   const options = useNavigationTabOptions();
   return resolveHiddenNavigationTabs(saved?.hiddenNavigationTabs, options);

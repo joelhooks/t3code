@@ -5,6 +5,7 @@ import { Platform, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   MOBILE_RAIL_PRIMARY_CAPACITY,
+  isUnhideableNavigationTab,
   moveNavigationTab,
   navigationCustomizationAvailable,
   toggleNavigationTabVisibility,
@@ -15,6 +16,7 @@ import { IconButton } from "../../components/ui/IconButton";
 import { Button } from "../../components/ui/Button";
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { SymbolView } from "../../components/ui/AppSymbol";
+import { clearAgentUiPreferenceOverrides } from "../../state/agent-ui-preferences";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
@@ -61,6 +63,7 @@ export function SettingsNavigationRouteScreen() {
             const label = resolveNavigationTabLabel(tab, homeLabel, m, "menu");
             const isHidden = hidden.includes(tab);
             const enabledIndex = enabled.indexOf(tab);
+            const isUnhideable = isUnhideableNavigationTab(tab);
             const isLastEnabled = !isHidden && enabled.length <= 1;
             const placementLabel = isHidden
               ? gt({ context: "navigation tab visibility status" })`Hidden`
@@ -83,8 +86,9 @@ export function SettingsNavigationRouteScreen() {
                   accessibilityLabel={
                     isHidden ? gt`Show ${{ tab: label }}` : gt`Hide ${{ tab: label }}`
                   }
-                  disabled={!ready || isLastEnabled}
+                  disabled={!ready || isLastEnabled || isUnhideable}
                   onPress={() => {
+                    clearAgentUiPreferenceOverrides(["hiddenNavigationTabs"]);
                     void save({
                       transform: (current) => ({
                         hiddenNavigationTabs: toggleNavigationTabVisibility(
@@ -103,6 +107,7 @@ export function SettingsNavigationRouteScreen() {
                       accessibilityLabel={gt`Move ${{ tab: label }} up`}
                       disabled={!ready || index === 0}
                       onPress={() => {
+                        clearAgentUiPreferenceOverrides(["navigationTabOrder"]);
                         void save({
                           transform: (current) => ({
                             navigationTabOrder: moveNavigationTab(
@@ -120,6 +125,7 @@ export function SettingsNavigationRouteScreen() {
                       accessibilityLabel={gt`Move ${{ tab: label }} down`}
                       disabled={!ready || index === order.length - 1}
                       onPress={() => {
+                        clearAgentUiPreferenceOverrides(["navigationTabOrder"]);
                         void save({
                           transform: (current) => ({
                             navigationTabOrder: moveNavigationTab(
@@ -143,6 +149,7 @@ export function SettingsNavigationRouteScreen() {
           tone="text"
           disabled={!ready}
           onPress={() => {
+            clearAgentUiPreferenceOverrides(["navigationTabOrder", "hiddenNavigationTabs"]);
             void save({ navigationTabOrder: [], hiddenNavigationTabs: [] });
           }}
         />

@@ -91,6 +91,8 @@ import { AwakesToolkit } from "./toolkits/awakes/tools.ts";
 import * as AwakesHandlers from "./toolkits/awakes/handlers.ts";
 import { ThemeToolkit } from "./toolkits/theme/tools.ts";
 import * as ThemeHandlers from "./toolkits/theme/handlers.ts";
+import { UiPreferencesToolkit } from "./toolkits/uiPreferences/tools.ts";
+import * as UiPreferencesHandlers from "./toolkits/uiPreferences/handlers.ts";
 import { HomeWidgetToolkit } from "./toolkits/homeWidgets/tools.ts";
 import * as HomeWidgetHandlers from "./toolkits/homeWidgets/handlers.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
@@ -1666,6 +1668,11 @@ const layerThemeToolkit = servedToolkitRegistration(ThemeToolkit, ThemeHandlers.
   Layer.provide(ThreadCommandExecutor.layer),
 );
 
+export const layerUiPreferencesToolkit = servedToolkitRegistration(
+  UiPreferencesToolkit,
+  UiPreferencesHandlers.layer,
+);
+
 // Only the unreleased Nitro app can place these widgets, so agents see the tools behind a flag.
 const layerHomeWidgetToolkit = Layer.unwrap(
   Effect.map(Effect.serviceOption(FeatureFlags.FeatureFlags), (flags) =>
@@ -1761,6 +1768,7 @@ export const layerTools = Layer.mergeAll(
   layerFeedbackToolkit,
   layerEnvironmentToolkit,
   layerThemeToolkit,
+  layerUiPreferencesToolkit,
   layerHomeWidgetToolkit,
   layerPreviewControlsRegistration,
   layerWorktreeToolkitRegistration,

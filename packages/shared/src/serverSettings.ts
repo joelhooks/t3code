@@ -610,6 +610,10 @@ export function applyServerSettingsPatch(
     ...(patch.defaultSidebarRowLayout !== undefined
       ? { defaultSidebarRowLayout: patch.defaultSidebarRowLayout }
       : {}),
+    // Agent UI preferences replace whole so undo and key removals do not retain stale values.
+    ...(patch.agentUiPreferences !== undefined
+      ? { agentUiPreferences: patch.agentUiPreferences }
+      : {}),
     ...(patch.worktreesDirectory !== undefined &&
     patch.worktreesDirectory !== current.worktreesDirectory
       ? {

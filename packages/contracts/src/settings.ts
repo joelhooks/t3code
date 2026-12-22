@@ -1,4 +1,5 @@
 import { ReadAloudPreference } from "./readAloud.ts";
+import { AgentUiPreferencesState } from "./agentUiPreferences.ts";
 import { EasDeviceHostConfigs, SimlockDeviceHostConfigs, SshDeviceHostConfigs } from "./device.ts";
 import {
   AuthOrchestrationOperateScope,
@@ -1828,6 +1829,8 @@ export const ServerSettings = Schema.Struct({
   ),
   /** Skill names hidden from every agent on this environment. */
   disabledSkills: DisabledSkills.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  /** Allowlisted agent-controlled UI preferences and single-step undo snapshot. */
+  agentUiPreferences: ForwardCompatibleOptional(AgentUiPreferencesState),
 });
 export type ServerSettings = typeof ServerSettings.Type;
 
@@ -2556,6 +2559,7 @@ export const ServerSettingsPatch = Schema.Struct({
     Schema.Struct({ projectId: ProjectId, name: McpServerName }),
   ),
   disabledSkills: Schema.optionalKey(DisabledSkills),
+  agentUiPreferences: Schema.optionalKey(AgentUiPreferencesState),
 });
 export type ServerSettingsPatch = typeof ServerSettingsPatch.Type;
 

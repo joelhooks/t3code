@@ -2,9 +2,11 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   MOBILE_RAIL_PRIMARY_CAPACITY,
   availableNavigationTabOrder,
+  isUnhideableNavigationTab,
   moveNavigationTab,
   navigationCustomizationAvailable,
   overflowNavigationTabs,
+  resolveHiddenNavigationTabs,
   resolveNavigationTabOrder,
   resolveSelectedNavigationTab,
   selectedNavigationTab,
@@ -119,61 +121,81 @@ describe("navigation tab order", () => {
     ).toBe("inbox");
   });
 
-  it("migrates older saved preferences without scrambling explicit order", () => {
+  it("migrates older saved preferences while keeping Home and Inbox inside primary slots 0..2", () => {
     const legacy = ["threads", "pullRequests", "inbox", "issues"];
     expect(
       resolveNavigationTabOrder(legacy, { homeConfigured: true, inboxAvailable: true }),
-    ).toEqual(["threads", "pullRequests", "inbox", "issues", "home", "usage"]);
+    ).toEqual(["threads", "inbox", "home", "pullRequests", "issues", "usage"]);
     expect(
       resolveNavigationTabOrder(legacy, { homeConfigured: false, inboxAvailable: true }),
     ).toEqual(["threads", "pullRequests", "inbox", "issues", "usage"]);
     expect(
       resolveNavigationTabOrder(legacy, { homeConfigured: true, inboxAvailable: false }),
-    ).toEqual(["threads", "pullRequests", "issues", "home", "usage"]);
+    ).toEqual(["threads", "pullRequests", "home", "issues", "usage"]);
   });
 
-  it("moves displaced tabs automatically into More overflow when reordering", () => {
+  it("keeps Home and Inbox inside primary slots 0..2 even when reordering pushes other tabs into overflow", () => {
     const options = { homeConfigured: true, inboxAvailable: true };
     let order = moveNavigationTab(undefined, "pullRequests", 0, options);
     order = moveNavigationTab(order, "usage", 1, options);
     expect(visibleNavigationTabs(order, [], MOBILE_RAIL_PRIMARY_CAPACITY, options)).toEqual([
       "pullRequests",
-      "usage",
       "home",
+      "inbox",
     ]);
     expect(overflowNavigationTabs(order, [], MOBILE_RAIL_PRIMARY_CAPACITY, options)).toEqual([
-      "inbox",
+      "usage",
       "threads",
       "issues",
     ]);
+    // Attempting to place Home and Inbox past slot 3 keeps both inside slots 0..2.
+    const adversarial = ["pullRequests", "usage", "issues", "threads", "home", "inbox"];
+    expect(visibleNavigationTabs(adversarial, [], MOBILE_RAIL_PRIMARY_CAPACITY, options)).toEqual([
+      "pullRequests",
+      "home",
+      "inbox",
+    ]);
+    expect(overflowNavigationTabs(adversarial, [], MOBILE_RAIL_PRIMARY_CAPACITY, options)).toEqual([
+      "usage",
+      "issues",
+      "threads",
+    ]);
   });
 
-  it("toggles visibility, excludes hidden tabs from rail and More, and keeps at least one tab enabled", () => {
+  it("keeps Home and Inbox unhideable while toggling visibility on other tabs", () => {
     const options = { homeConfigured: true, inboxAvailable: true };
-    const hiddenInbox = toggleNavigationTabVisibility([], "inbox", options);
-    expect(hiddenInbox).toEqual(["inbox"]);
+    expect(isUnhideableNavigationTab("home")).toBe(true);
+    expect(isUnhideableNavigationTab("inbox")).toBe(true);
+    expect(isUnhideableNavigationTab("threads")).toBe(false);
+
+    // Home and Inbox cannot be toggled hidden or retained in saved hiddenNavigationTabs.
+    expect(toggleNavigationTabVisibility([], "home", options)).toEqual([]);
+    expect(toggleNavigationTabVisibility([], "inbox", options)).toEqual([]);
+    expect(resolveHiddenNavigationTabs(["home", "inbox", "usage"], options)).toEqual(["usage"]);
+
+    const hiddenThreads = toggleNavigationTabVisibility([], "threads", options);
+    expect(hiddenThreads).toEqual(["threads"]);
     expect(
-      visibleNavigationTabs(undefined, hiddenInbox, MOBILE_RAIL_PRIMARY_CAPACITY, options),
-    ).toEqual(["home", "threads", "pullRequests"]);
+      visibleNavigationTabs(undefined, hiddenThreads, MOBILE_RAIL_PRIMARY_CAPACITY, options),
+    ).toEqual(["home", "inbox", "pullRequests"]);
     expect(
-      overflowNavigationTabs(undefined, hiddenInbox, MOBILE_RAIL_PRIMARY_CAPACITY, options),
+      overflowNavigationTabs(undefined, hiddenThreads, MOBILE_RAIL_PRIMARY_CAPACITY, options),
     ).toEqual(["usage", "issues"]);
 
-    // Attempting to hide the last remaining enabled destination is rejected.
-    const almostAllHidden = ["home", "inbox", "pullRequests", "usage", "issues"] as const;
-    expect(toggleNavigationTabVisibility(almostAllHidden, "threads", options)).toEqual(
+    // Attempting to hide the last remaining enabled destination when neither Home nor Inbox is active is rejected.
+    const noPinned = { homeConfigured: false, inboxAvailable: false };
+    const almostAllHidden = ["pullRequests", "usage", "issues"] as const;
+    expect(toggleNavigationTabVisibility(almostAllHidden, "threads", noPinned)).toEqual(
       almostAllHidden,
     );
     // Showing a hidden tab still works.
-    expect(toggleNavigationTabVisibility(almostAllHidden, "inbox", options)).toEqual([
-      "home",
+    expect(toggleNavigationTabVisibility(almostAllHidden, "usage", noPinned)).toEqual([
       "pullRequests",
-      "usage",
       "issues",
     ]);
   });
 
-  it("highlights Home when visible and falls back to Threads when Home is in More", () => {
+  it("highlights Home when visible and Settings when an overflow tab is selected", () => {
     const options = { homeConfigured: true, inboxAvailable: true };
     expect(
       selectedNavigationTab(undefined, "home", false, [], MOBILE_RAIL_PRIMARY_CAPACITY, options),
@@ -187,7 +209,7 @@ describe("navigation tab order", () => {
         MOBILE_RAIL_PRIMARY_CAPACITY,
         options,
       ),
-    ).toBe("threads");
+    ).toBe("home");
     expect(
       selectedNavigationTab(
         undefined,

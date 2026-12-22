@@ -27,7 +27,11 @@ import {
   type MobileMonoFontId,
 } from "../../../lib/fontFamilies";
 import { appAtomRegistry } from "../../../state/atom-registry";
-import { mobilePreferencesAtom, saveMobilePreferences } from "../../../state/preferences";
+import {
+  clearAgentUiPreferenceOverrides,
+  effectiveMobilePreferencesAtom,
+} from "../../../state/agent-ui-preferences";
+import { saveMobilePreferences } from "../../../state/preferences";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import type { Preferences } from "../../../persistence/mobile-preferences";
 import {
@@ -154,7 +158,7 @@ function runtimeStateFor(stored: Preferences | null): MobileThemeRuntimeState {
 }
 
 const themeRuntimeStateAtom = Atom.make((get) =>
-  runtimeStateFor(storedPreferencesOf(get(mobilePreferencesAtom))),
+  runtimeStateFor(storedPreferencesOf(get(effectiveMobilePreferencesAtom))),
 ).pipe(
   Atom.withEquality(
     (left: MobileThemeRuntimeState, right: MobileThemeRuntimeState) =>
@@ -208,7 +212,7 @@ export function installAppearanceRuntime(): () => void {
 }
 
 export function AppearancePreferencesProvider(props: { readonly children: ReactNode }) {
-  const preferencesResult = useAtomValue(mobilePreferencesAtom);
+  const preferencesResult = useAtomValue(effectiveMobilePreferencesAtom);
   const savePreferences = useAtomCommand(saveMobilePreferences);
   const systemColorScheme = useColorScheme() === "dark" ? "dark" : "light";
   const storedPreferences = AsyncResult.isSuccess(preferencesResult)
@@ -260,10 +264,11 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
   };
 
   const setThemeIdForAppearance = (appearance: MobileThemeAppearance, value: MobileThemeId) => {
+    clearAgentUiPreferenceOverrides(["themeId"]);
     // Read at call time: a second pick before the next render must build on
     // the first one's optimistic write.
     const selected = resolveMobileThemeIds(
-      storedPreferencesOf(appAtomRegistry.get(mobilePreferencesAtom)) ?? {},
+      storedPreferencesOf(appAtomRegistry.get(effectiveMobilePreferencesAtom)) ?? {},
       buildDefaultThemeId,
     );
     updateThemePreferences(
@@ -272,10 +277,12 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
   };
 
   const setThemeIdForBothAppearances = (value: MobileThemeId) => {
+    clearAgentUiPreferenceOverrides(["themeId"]);
     updateThemePreferences(createMobileThemePairPatch(value));
   };
 
   const setThemeMode = (value: MobileThemeMode) => {
+    clearAgentUiPreferenceOverrides(["themeMode"]);
     const current = currentRuntimeState();
 
     // Clear forced appearance before publishing System so useColorScheme batches the system palette into the preference commit.
@@ -323,10 +330,12 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
   };
 
   const setCodeFontSize = (value: number | null) => {
+    clearAgentUiPreferenceOverrides(["codeFontSize"]);
     updatePreferences({ codeFontSize: value });
   };
 
   const setCodeWordBreak = (value: boolean) => {
+    clearAgentUiPreferenceOverrides(["codeWordBreak"]);
     updatePreferences({ codeWordBreak: value });
   };
 

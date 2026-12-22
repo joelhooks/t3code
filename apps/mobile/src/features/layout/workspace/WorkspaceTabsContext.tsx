@@ -10,7 +10,8 @@ import {
   type ReactNode,
 } from "react";
 
-import { mobilePreferencesAtom, saveMobilePreferences } from "../../../state/preferences";
+import { effectiveMobilePreferencesAtom } from "../../../state/agent-ui-preferences";
+import { saveMobilePreferences } from "../../../state/preferences";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import {
   isSharedSlotTab,
@@ -66,7 +67,7 @@ export function useWorkspaceTabs() {
   return useMemo(() => (controls && state ? { ...controls, state } : null), [controls, state]);
 }
 
-type MobilePreferencesResult = Atom.Type<typeof mobilePreferencesAtom>;
+type MobilePreferencesResult = Atom.Type<typeof effectiveMobilePreferencesAtom>;
 
 /** Moves the selection off a tab the user has hidden or that no longer exists. */
 function resolveWorkspaceTabsSelection(
@@ -104,7 +105,11 @@ function createWorkspaceTabsModel(selectedTab?: WorkspaceTab) {
     stored,
     inboxAvailable,
     resolved: Atom.make((get) =>
-      resolveWorkspaceTabsSelection(get(stored), get(mobilePreferencesAtom), get(inboxAvailable)),
+      resolveWorkspaceTabsSelection(
+        get(stored),
+        get(effectiveMobilePreferencesAtom),
+        get(inboxAvailable),
+      ),
     ),
     getScrollOffset: (tab: WorkspaceSearchTab) => scrollOffsets[tab],
     recordScrollOffset: (tab: WorkspaceSearchTab, offset: number) => {
