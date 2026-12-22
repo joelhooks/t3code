@@ -17,16 +17,16 @@ describe("navigation tab order", () => {
     const options = { homeConfigured: true, inboxAvailable: true };
     expect(resolveNavigationTabOrder(undefined, options)).toEqual([
       "home",
-      "threads",
       "inbox",
+      "threads",
       "pullRequests",
       "usage",
       "issues",
     ]);
     expect(visibleNavigationTabs(undefined, [], MOBILE_RAIL_PRIMARY_CAPACITY, options)).toEqual([
       "home",
-      "threads",
       "inbox",
+      "threads",
     ]);
     expect(overflowNavigationTabs(undefined, [], MOBILE_RAIL_PRIMARY_CAPACITY, options)).toEqual([
       "pullRequests",
@@ -41,15 +41,15 @@ describe("navigation tab order", () => {
   it("omits Home cleanly when no Home thread is configured", () => {
     const options = { homeConfigured: false, inboxAvailable: true };
     expect(resolveNavigationTabOrder(undefined, options)).toEqual([
-      "threads",
       "inbox",
+      "threads",
       "pullRequests",
       "usage",
       "issues",
     ]);
     expect(visibleNavigationTabs(undefined, [], MOBILE_RAIL_PRIMARY_CAPACITY, options)).toEqual([
-      "threads",
       "inbox",
+      "threads",
       "pullRequests",
     ]);
     expect(overflowNavigationTabs(undefined, [], MOBILE_RAIL_PRIMARY_CAPACITY, options)).toEqual([
@@ -142,8 +142,8 @@ describe("navigation tab order", () => {
       "home",
     ]);
     expect(overflowNavigationTabs(order, [], MOBILE_RAIL_PRIMARY_CAPACITY, options)).toEqual([
-      "threads",
       "inbox",
+      "threads",
       "issues",
     ]);
   });

@@ -191,9 +191,11 @@ const appLinking = {
       if (Platform.OS === "android" && rootNavigationRef.isReady()) {
         takeCachedAndroidNotificationPath(Linking, url);
       }
-      const universalLinkHost = process.env.EXPO_PUBLIC_T3_UNIVERSAL_LINK_HOST;
-      if (isShortUniversalLink(url, universalLinkHost)) {
-        void resolveShortUniversalLink(url, { universalLinkHost }).then((resolvedUrl) => {
+      const shortLinkOptions = {
+        universalLinkHost: process.env.EXPO_PUBLIC_T3_UNIVERSAL_LINK_HOST,
+      };
+      if (isShortUniversalLink(url, shortLinkOptions.universalLinkHost)) {
+        void resolveShortUniversalLink(url, shortLinkOptions).then((resolvedUrl) => {
           if (active) listener(resolvedUrl);
         });
         return;

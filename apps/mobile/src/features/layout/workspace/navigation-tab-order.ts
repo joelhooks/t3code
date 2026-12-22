@@ -2,8 +2,8 @@ import { msg, type Msg } from "gt-react-native";
 
 export const NAVIGATION_TAB_ORDER = [
   "home",
-  "threads",
   "inbox",
+  "threads",
   "pullRequests",
   "usage",
   "issues",
