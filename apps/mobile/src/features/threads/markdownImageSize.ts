@@ -1,9 +1,44 @@
 export const MARKDOWN_IMAGE_MAX_WIDTH = 480;
 const MARKDOWN_IMAGE_MAX_HEIGHT = 480;
+const MAX_CACHED_DECODED_IMAGE_SIZES = 500;
 
 export interface MarkdownImageDisplaySize {
   readonly width: number;
   readonly height: number;
+}
+
+const decodedImageSizeCache = new Map<string, MarkdownImageDisplaySize>();
+
+export function getCachedDecodedImageSize(
+  key: string | null | undefined,
+): MarkdownImageDisplaySize | null {
+  if (!key) return null;
+  const cached = decodedImageSizeCache.get(key);
+  if (cached === undefined) return null;
+  decodedImageSizeCache.delete(key);
+  decodedImageSizeCache.set(key, cached);
+  return cached;
+}
+
+export function rememberDecodedImageSize(
+  key: string | null | undefined,
+  size: MarkdownImageDisplaySize,
+): void {
+  if (
+    !key ||
+    !Number.isFinite(size.width) ||
+    !Number.isFinite(size.height) ||
+    size.width <= 0 ||
+    size.height <= 0
+  ) {
+    return;
+  }
+  if (decodedImageSizeCache.has(key)) return;
+  if (decodedImageSizeCache.size >= MAX_CACHED_DECODED_IMAGE_SIZES) {
+    const oldestKey = decodedImageSizeCache.keys().next().value;
+    if (oldestKey !== undefined) decodedImageSizeCache.delete(oldestKey);
+  }
+  decodedImageSizeCache.set(key, { width: size.width, height: size.height });
 }
 
 const SVG_ABSOLUTE_UNIT_TO_PX: Readonly<Record<string, number>> = {

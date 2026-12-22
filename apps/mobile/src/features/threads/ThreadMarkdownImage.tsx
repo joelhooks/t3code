@@ -29,8 +29,10 @@ import {
   SVG_BASE64_MARKER,
 } from "../../lib/svgDataUrl";
 import {
+  getCachedDecodedImageSize,
   MARKDOWN_IMAGE_MAX_WIDTH,
   type MarkdownImageDisplaySize,
+  rememberDecodedImageSize,
   resolveMarkdownImageDisplaySize,
   resolveSvgImageSize,
 } from "./markdownImageSize";
@@ -121,10 +123,18 @@ export function ThreadMarkdownImageView(props: {
     props.format === "svg" && props.uri !== null ? svgDocumentAtom(props.uri) : noSvgDocumentAtom,
   );
   const svgDocument = AsyncResult.isSuccess(svg) ? svg.value : null;
-  // Keyed by source so a new source drops the previous image's decoded dimensions.
-  const [decoded, setDecoded] = useState<{ sourceKey: string; size: ImageSize } | null>(null);
+  // Keyed by cache/source key so a remounted row starts at its exact decoded height on Frame 0.
+  const sizeCacheKey =
+    props.sourceKey === "unavailable" ? null : (props.cacheKey ?? props.sourceKey);
+  const cachedDecodedSize = getCachedDecodedImageSize(sizeCacheKey);
+  const [decoded, setDecoded] = useState<{ key: string; size: ImageSize } | null>(() =>
+    sizeCacheKey !== null && cachedDecodedSize !== null
+      ? { key: sizeCacheKey, size: cachedDecodedSize }
+      : null,
+  );
   const decodedSize =
-    svgDocument?.size ?? (decoded?.sourceKey === props.sourceKey ? decoded.size : null);
+    svgDocument?.size ??
+    (sizeCacheKey !== null && decoded?.key === sizeCacheKey ? decoded.size : cachedDecodedSize);
   // A failure belongs to one URI; any URI change, including through null, retries.
   const [failure, setFailure] = useState({ uri: props.uri, failed: false });
   if (failure.uri !== props.uri) setFailure({ uri: props.uri, failed: false });
@@ -204,16 +214,19 @@ export function ThreadMarkdownImageView(props: {
                   <ThreadMarkdownImageRequest
                     uri={props.uri}
                     cacheKey={props.cacheKey}
-                    onLoad={(size) =>
+                    onLoad={(size) => {
                       // Only the first decode counts: later loads report the bitmap
                       // downsampled for the current frame (969 vs 970 wide), so keeping
                       // them resizes the frame, which reloads the image, and so on.
+                      rememberDecodedImageSize(sizeCacheKey, size);
+                      if (sizeCacheKey === null) return;
+                      const canonical = getCachedDecodedImageSize(sizeCacheKey) ?? size;
                       setDecoded((current) =>
-                        current?.sourceKey === props.sourceKey
+                        current?.key === sizeCacheKey
                           ? current
-                          : { sourceKey: props.sourceKey, size },
-                      )
-                    }
+                          : { key: sizeCacheKey, size: canonical },
+                      );
+                    }}
                     onError={() => setFailure({ uri: props.uri, failed: true })}
                   />
                 )}
@@ -334,7 +347,9 @@ export function ThreadMarkdownImage(props: {
       cacheKey={
         assetUrl._tag === "Success"
           ? assetImageCacheKey(props.environmentId, props.resource, assetUrl.fileRevision)
-          : undefined
+          : props.resource._tag === "attachment" || props.resource._tag === "tool-output-image"
+            ? assetImageCacheKey(props.environmentId, props.resource)
+            : undefined
       }
       sourceKey={sourceKey}
       galleryIdentifier={filePreviewSourceIdentifier({

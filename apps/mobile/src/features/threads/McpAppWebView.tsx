@@ -633,6 +633,8 @@ export function ThreadMcpApp(props: {
           source={source}
           accessibilityLabel={gt`${{ server: app.server }} app`}
           style={{ flex: 1, backgroundColor: "transparent" }}
+          bounces={fullscreen}
+          scrollEnabled={fullscreen || Platform.OS !== "ios"}
           nestedScrollEnabled
           decelerationRate={webViewDecelerationRate}
           originWhitelist={["*"]}

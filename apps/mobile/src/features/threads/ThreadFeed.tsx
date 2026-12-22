@@ -80,6 +80,7 @@ import * as Haptics from "expo-haptics";
 import { KeyboardAwareLegendList } from "@legendapp/list/keyboard";
 import { KeyboardController } from "react-native-keyboard-controller";
 import { useViewabilityAmount, type LegendListRef } from "@legendapp/list/react-native";
+import { assetImageCacheKey } from "@t3tools/client-runtime/state/asset-image-cache-key";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { HandoffEndpoints } from "@t3tools/client-runtime/handoff";
 import {
@@ -157,7 +158,7 @@ import {
 } from "@t3tools/shared/codexMarkdownDirectives";
 import { CHAT_LIST_ANCHOR_OFFSET, resolveChatListAnchoredEndSpace } from "@t3tools/shared/chatList";
 import { imageMimeType } from "@t3tools/shared/image";
-import { videoMimeType } from "@t3tools/shared/video";
+import { VIDEO_FILE_EXTENSIONS, videoMimeType } from "@t3tools/shared/video";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { textDirection } from "@t3tools/shared/textDirection";
 import { useFocusEffect, useIsFocused, useNavigation } from "@react-navigation/native";
@@ -220,7 +221,12 @@ import {
   type SentImageHandoff,
 } from "../../lib/sentImageHandoff";
 import { messageImageGallery } from "./messageImageGallery";
-import { MARKDOWN_IMAGE_MAX_WIDTH, resolveMarkdownImageDisplaySize } from "./markdownImageSize";
+import {
+  getCachedDecodedImageSize,
+  MARKDOWN_IMAGE_MAX_WIDTH,
+  rememberDecodedImageSize,
+  resolveMarkdownImageDisplaySize,
+} from "./markdownImageSize";
 import { FilePreviewModal, type FilePreviewSource } from "../../components/ui/FilePreviewModal";
 import { inlineFilePreviewKind, isPdfFile } from "../../lib/filePreview";
 import { ThreadInlineFilePreview } from "./ThreadInlineFilePreview";
@@ -692,6 +698,7 @@ function AssistantShareButton(props: {
 
 function MessageImage(props: {
   readonly source: ComponentPropsWithRef<typeof ExpoImage>["source"];
+  readonly sizeCacheKey?: string | undefined;
   readonly className: string;
   readonly maxWidth?: number;
   readonly height?: number;
@@ -702,10 +709,23 @@ function MessageImage(props: {
   readonly onError?: () => void;
 }) {
   const imageStyle = useResolveClassNames(props.className);
-  const [loadedSize, setSize] = useState<{ width: number; height: number } | null>(null);
+  const sourceSizeKey =
+    typeof props.source === "object" && props.source !== null && !Array.isArray(props.source)
+      ? "cacheKey" in props.source && typeof props.source.cacheKey === "string"
+        ? props.source.cacheKey
+        : "uri" in props.source && typeof props.source.uri === "string"
+          ? props.source.uri
+          : null
+      : null;
+  const sizeCacheKey = props.sizeCacheKey ?? sourceSizeKey;
+  const cachedSize = getCachedDecodedImageSize(sizeCacheKey);
+  const [loadedSize, setSize] = useState<{ width: number; height: number } | null>(
+    () => cachedSize,
+  );
   // Until it loads, assume a handed-off image is a photo larger than the bubble's caps.
   const size =
     loadedSize ??
+    cachedSize ??
     (props.handoff ? { width: props.handoff.aspectRatio * 4096, height: 4096 } : null);
   const contentFit = props.maxWidth === undefined ? "cover" : "contain";
   const displaySize =
@@ -742,7 +762,11 @@ function MessageImage(props: {
         placeholder={props.handoff ? { uri: props.handoff.uri } : undefined}
         placeholderContentFit={contentFit}
         onLoad={(event) => {
-          if (props.maxWidth !== undefined) setSize(event.source);
+          rememberDecodedImageSize(sizeCacheKey, event.source);
+          if (props.maxWidth !== undefined) {
+            const canonical = getCachedDecodedImageSize(sizeCacheKey) ?? event.source;
+            setSize((current) => current ?? canonical);
+          }
           props.onLoad?.(event.source);
         }}
         onError={props.onError}
@@ -767,6 +791,7 @@ function MessageAttachmentImage(props: {
   const withGallery = useFilePreviewGallery();
   const previewSource = remoteAttachmentImageSource(props.environmentId, props.attachmentId, props);
   const { resource } = previewSource;
+  const sizeCacheKey = assetImageCacheKey(props.environmentId, resource);
   const sourceIdentifier = filePreviewSourceIdentifier(previewSource);
   const uri = useAssetUrl(props.environmentId, resource);
   const refreshAssetUrl = useRefreshAssetUrl(props.environmentId, resource);
@@ -780,12 +805,24 @@ function MessageAttachmentImage(props: {
         : null;
 
   if (source === null) {
+    const cachedSize = getCachedDecodedImageSize(sizeCacheKey);
+    const displaySize =
+      props.maxWidth !== undefined && cachedSize !== null
+        ? resolveMarkdownImageDisplaySize({
+            sourceWidth: cachedSize.width,
+            sourceHeight: cachedSize.height,
+            availableWidth: props.maxWidth,
+          })
+        : null;
     return (
       <View
         className={`${props.className} items-center justify-center`}
         style={
           props.maxWidth !== undefined
-            ? { width: Math.min(props.maxWidth, MARKDOWN_IMAGE_MAX_WIDTH), aspectRatio: 1.3 }
+            ? (displaySize ?? {
+                width: Math.min(props.maxWidth, MARKDOWN_IMAGE_MAX_WIDTH),
+                aspectRatio: 1.3,
+              })
             : props.height !== undefined
               ? { height: props.height }
               : undefined
@@ -801,6 +838,7 @@ function MessageAttachmentImage(props: {
       <MessageImage
         key={props.attachmentId}
         source={source}
+        sizeCacheKey={sizeCacheKey}
         className={props.className}
         maxWidth={props.maxWidth}
         height={props.height}
@@ -1333,6 +1371,65 @@ function MessageAttachmentUnknown(props: { readonly name: string }) {
 
 // LegendList only computes hook visibility when the list has a viewability config.
 const THREAD_MEDIA_VIEWABILITY_CONFIG = { itemVisiblePercentThreshold: 0 };
+const PLAYABLE_MEDIA_MARKDOWN_REGEX = new RegExp(
+  `(?:\\.(?:${VIDEO_FILE_EXTENSIONS.join("|")}|mp3|wav|ogg|oga|flac|aac|m4a|opus|aiff|webm-audio|weba)(?:[?#)\\]"'\\s>]|$)|data:(?:video|audio)/)`,
+  "i",
+);
+
+function markdownMayContainPlayableMedia(text: string): boolean {
+  return text.includes("![") && PLAYABLE_MEDIA_MARKDOWN_REGEX.test(text);
+}
+
+function hasPlayableAttachment(
+  attachments:
+    | ReadonlyArray<ChatAttachment | QueuedThreadMessage["attachments"][number]>
+    | undefined,
+): boolean {
+  if (!attachments || attachments.length === 0) return false;
+  for (const attachment of attachments) {
+    if (
+      attachment.type === "file" ||
+      videoMimeType(attachment) !== null ||
+      inlineFilePreviewKind(attachment) !== null ||
+      voiceMessageDuration(attachment) !== null
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Only video and audio players read ThreadMediaVisibleContext / ThreadMediaRetainContext.
+ * Skipping ThreadMediaVisibility on other rows avoids per-frame viewability callbacks and
+ * React state updates on every row entering or leaving the viewport during fast scrolls.
+ */
+function rowMayContainPlayableMedia(
+  entry: GroupedThreadFeedRow,
+  expandedWorkRows: Record<string, boolean>,
+): boolean {
+  switch (entry.type) {
+    case "message":
+      return (
+        entry.message.streaming ||
+        hasPlayableAttachment(entry.message.attachments) ||
+        hasPlayableAttachment(entry.pendingMessage?.attachments) ||
+        markdownMayContainPlayableMedia(entry.message.text)
+      );
+    case "guest-pending":
+      return hasPlayableAttachment(entry.message.attachments);
+    case "sent-message":
+      return markdownMayContainPlayableMedia(entry.text);
+    case "activity-group":
+      return entry.activities.some(
+        (activity) =>
+          (activity.prominent || expandedWorkRows[activity.id]) &&
+          activity.workEntry.itemType === "reasoning",
+      );
+    default:
+      return false;
+  }
+}
 
 // The composer and overlays beside the feed keep UIKit from finding it on its own, so
 // register it with the screen controller. Header minimization observes this scroll view.
@@ -2527,6 +2624,7 @@ function renderFeedEntry(
     readonly userBubbleMaxWidth: number;
     readonly markdownContentWidth: number;
     readonly contentWidth: number;
+    readonly threadRef: ScopedThreadRef;
     readonly threadTitle: string;
     readonly workflowOpening: WorkflowOpening | null;
     readonly m: ReturnType<typeof useMessages>;
@@ -2653,7 +2751,7 @@ function renderFeedEntry(
   if (entry.type === "html-render") {
     return (
       <ThreadHtmlRender
-        thread={{ environmentId: props.environmentId, threadId: props.threadId }}
+        thread={props.threadRef}
         render={entry.render}
         frameWidth={props.contentWidth}
         iconColor={iconSubtleColor}
@@ -3948,6 +4046,11 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const copyFeedbackTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const workRowCopyRef = useRef<WorkRowCopyCoordinator | null>(null);
   const headerMaterialVisibleRef = useRef(false);
+  const isAtEndRef = useRef<boolean | null>(null);
+  const threadRef = useMemo(
+    () => scopeThreadRef(props.environmentId, props.threadId),
+    [props.environmentId, props.threadId],
+  );
   const { width: windowWidth, fontScale } = useWindowDimensions();
   const { appearance } = useAppearancePreferences();
   const workRowSizing = deriveThreadWorkLogSizing({
@@ -4803,7 +4906,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   // still leave it hundreds of points short of the end; isAtEnd stays true through that.
   const settling = props.feed.length > 0 && landedListKey !== feedThreadKey;
   const landingFallback = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [readerRunId, setReaderRunId] = useState<RunId | null>(null);
+  const readerRunIdRef = useRef<RunId | null>(null);
   const isDraggingRef = useRef(false);
   const headerSizeRef = useRef(usesNativeAutomaticInsets ? 0 : topContentInset);
   const working = props.activeWorkStartedAt !== null || props.runlessWorkActive === true;
@@ -4823,8 +4926,13 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   useEffect(() => {
     if (feedScrollTrace) traceWork(working);
   }, [working]);
-  const reportMetrics = (ready: boolean, action?: FeedScrollAction, native?: NativeScrollEvent) => {
-    const state = listRef.current?.getState();
+  const reportMetrics = (
+    ready: boolean,
+    action?: FeedScrollAction,
+    native?: NativeScrollEvent,
+    providedState?: ReturnType<LegendListRef["getState"]>,
+  ) => {
+    const state = providedState ?? listRef.current?.getState();
     if (!state) return;
     if (feedScrollTrace && action) traceScroll(action, { state, ...(native && { native }) });
     // A new prompt can reach the list before latestRun changes. The Working row keeps its
@@ -4832,8 +4940,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     const runId = props.latestRun?.runId ?? null;
     const foldIndex =
       runId && !state.isFollowingEnd ? state.indexByKey(`run-fold:${runId}`) : undefined;
-    const reading = foldIndex !== undefined && foldIndex < state.end ? runId : null;
-    if (readerRunId !== reading) setReaderRunId(reading);
+    readerRunIdRef.current = foldIndex !== undefined && foldIndex < state.end ? runId : null;
     // Opening at the last user message lands when that scroll does, not at the end it starts from.
     if (
       settling &&
@@ -4845,10 +4952,17 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     }
     // Offset 0 before the first positioning, and the gaps while rows measure in, are not the
     // user leaving the end; only a scroll away stops end following.
-    onIsAtEndChange?.(settling || state.isAtEnd || state.isFollowingEnd);
+    const nextIsAtEnd = settling || state.isAtEnd || state.isFollowingEnd;
+    if (isAtEndRef.current !== nextIsAtEnd) {
+      isAtEndRef.current = nextIsAtEnd;
+      onIsAtEndChange?.(nextIsAtEnd);
+    }
   };
-  const handleMetricsChange = (action?: FeedScrollAction, native?: NativeScrollEvent) =>
-    reportMetrics(loadedListKey === feedThreadKey, action, native);
+  const handleMetricsChange = (
+    action?: FeedScrollAction,
+    native?: NativeScrollEvent,
+    providedState?: ReturnType<LegendListRef["getState"]>,
+  ) => reportMetrics(loadedListKey === feedThreadKey, action, native, providedState);
   const historyAutoLoadRef = useRef<ThreadHistoryAutoLoadState>(
     INITIAL_THREAD_HISTORY_AUTO_LOAD_STATE,
   );
@@ -5096,11 +5210,12 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const dispatchHistoryAutoLoad = (
     type: "scroll" | "intent-up" | "sync" | "layout-settled",
     nativeEvent?: NativeScrollEvent,
+    providedState?: ReturnType<LegendListRef["getState"]>,
   ) => {
     if (props.historyControls === undefined && historyAutoLoadRef.current.phase === "idle") {
       return;
     }
-    const listState = listRef.current?.getState();
+    const listState = providedState ?? listRef.current?.getState();
     if (!listState || listState.dataKey !== feedThreadKey) return;
     const scrollOffset = (nativeEvent?.contentOffset.y ?? listState.scroll) + contentTopInsetOffset;
     const viewportSize = Math.max(
@@ -5176,7 +5291,8 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     reportHeaderMaterialVisibility(
       nativeEvent.contentOffset.y + (usesNativeAutomaticInsets ? barInset : 0) > 6,
     );
-    handleMetricsChange("scroll", nativeEvent);
+    const listState = listRef.current?.getState();
+    handleMetricsChange("scroll", nativeEvent, listState);
     readAloudFeedScrolled();
     const dragOrigin = keyboardDismissDragOriginRef.current;
     if (
@@ -5186,11 +5302,16 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       keyboardDismissDragOriginRef.current = null;
       void KeyboardController.dismiss();
     }
-    if (props.historyControls !== undefined || historyAutoLoadRef.current.phase !== "idle") {
+    if (
+      (props.historyControls !== undefined &&
+        (props.historyControls.hasMoreHistory || gapSeamsByRow.size > 0)) ||
+      historyAutoLoadRef.current.phase !== "idle"
+    ) {
       const normalizedOffset = nativeEvent.contentOffset.y + contentTopInsetOffset;
       dispatchHistoryAutoLoad(
         isDraggingRef.current && normalizedOffset < -1 ? "intent-up" : "scroll",
         nativeEvent,
+        listState,
       );
     }
   };
@@ -5235,6 +5356,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     }) => {
       if (autoLoadThreadKeyRef.current !== snapshot.threadKey) {
         autoLoadThreadKeyRef.current = snapshot.threadKey;
+        isAtEndRef.current = null;
         isDraggingRef.current = false;
         reflowScrollPendingRef.current = false;
         if (autoLoadSettleFrameRef.current !== null) {
@@ -5278,22 +5400,25 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     historyLeadingItemId,
     historyLoading,
   ]);
-  const [previousLatestRun, setPreviousLatestRun] = useState(props.latestRun);
-  if (previousLatestRun !== props.latestRun) {
-    setPreviousLatestRun(props.latestRun);
+  const previousLatestRunRef = useRef(props.latestRun);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the turn the reader is scrolled into open when latestRun transitions without re-rendering on scroll
+  useLayoutEffect(() => {
+    const previousLatestRun = previousLatestRunRef.current;
+    if (previousLatestRun === props.latestRun) return;
+    previousLatestRunRef.current = props.latestRun;
     setInteractionState((current) => {
       const expanded = nextExpandedRuns(
         current.expandedTurnIds,
         previousLatestRun,
         props.latestRun,
-        readerRunId,
+        readerRunIdRef.current,
         presentedFeed,
       );
       return expanded === current.expandedTurnIds
         ? current
         : { ...current, expandedTurnIds: expanded };
     });
-  }
+  }, [props.latestRun, presentedFeed]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears copy feedback, pending copy fetches, disclosure animation timers, and disclosure and reflow frames on unmount
   useEffect(
@@ -5645,108 +5770,126 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     reflowAnchorRef,
   ]);
 
-  const renderItem = (info: { item: GroupedThreadFeedRow; index: number }) => (
-    <DisclosureRow
-      key={info.item.id}
-      itemKey={info.item.id}
-      index={info.index}
-      layout={disclosureLayout}
-      // Messages waiting to send are this device's own, so they stay clear.
-      dimmed={
-        props.syncing === true &&
-        info.item.type !== "guest-pending" &&
-        info.item.type !== "pending-fold" &&
-        info.item.pendingMessage === undefined
-      }
-    >
-      <MessageImageGalleryScope
-        entry={info.item}
-        environmentId={props.environmentId}
-        threadId={props.threadId}
-        workspaceRoot={props.workspaceRoot}
-      >
-        <ThreadMediaVisibility rowId={info.item.id} setRetainedRowId={setRetainedMediaRowId}>
-          {gapControls(info.item.id)}
-          {info.item.type === "message" &&
-          info.item.message.projectedItem?.item.type === "user_message" &&
-          info.item.message.projectedItem.item.freshContext ? (
-            <ThreadContextDivider
-              label={gt`New session`}
-              icon="arrow.clockwise"
-              iconColor={iconSubtleColor}
-            />
-          ) : null}
-          {renderFeedEntry(info, {
-            m,
-            detailRef: props.detailRef,
-            formatMessageTime,
-            environmentId: props.environmentId,
-            dispatchingMessageId: props.dispatchingMessageId,
-            pendingFoldMessageId,
-            setupFoldRowId,
-            worktreeSetup: props.worktreeSetup,
-            setupDetailsOpen,
-            onOpenSetupDetails: openSetupDetails,
-            onEditPendingMessage: props.onEditPendingMessage,
-            onOpenAgents: props.onOpenAgents,
-            relayMail: props.relayMail,
-            onUseArtifactTemplate: props.onUseArtifactTemplate,
-            onCiteAssistantText: props.onCiteAssistantText,
-            onReplyToMessage: props.onReplyToMessage,
-            threadId: props.threadId,
-            copiedRowId,
-            expandedWorkRows,
-            workRowSizing,
-            workGroupScrollPositions,
-            unsettledTurnId,
-            compactionLabelsByEntryId,
-            locale,
-            onCancelPendingWorkRowCopy: cancelPendingWorkRowCopy,
-            onCopyWorkRow,
-            onToggleWorkGroup,
-            onToggleWorkRow,
-            onToggleToolRow,
-            onToggleUserMessage,
-            onToggleTurnFold,
-            onPressPreview,
-            onPlaybackStart: onInlinePlaybackStart,
-            markdownLinkHandlers,
-            renderMarkdownImage,
-            renderViewedImage,
-            renderReasoning,
-            iconSubtleColor,
-            replyActionSize,
-            screenColor,
-            userBubbleColor,
-            markdownStyles,
-            reviewCommentColors,
-            reviewCommentBubbleWidth,
-            themeAppearance,
-            duoColumns,
-            userBubbleMaxWidth,
-            markdownContentWidth,
-            contentWidth,
-            threadTitle: props.threadTitle,
-            skills: props.skills,
-            workspaceRoot: props.workspaceRoot,
-            workflowOpening,
-          })}
-          {props.worktreeSetup && info.index === setupAnchorIndex ? (
-            <WorktreeSetupCard
-              key={props.threadId}
-              {...props.worktreeSetup}
-              chipCarried={setupFoldRowId !== null}
-              detailsOpen={setupDetailsOpen}
-              onOpenDetails={openSetupDetails}
-            />
-          ) : props.preparingWorktree && info.index === setupAnchorIndex ? (
-            <WorktreePreparingHeader />
-          ) : null}
-        </ThreadMediaVisibility>
-      </MessageImageGalleryScope>
-      <ScrawlMask row={info.item} />
-    </DisclosureRow>
+  const hasPlayableMediaRows = useMemo(
+    () => groupedFeed.some((entry) => rowMayContainPlayableMedia(entry, expandedWorkRows)),
+    [groupedFeed, expandedWorkRows],
   );
+
+  const renderItem = (info: { item: GroupedThreadFeedRow; index: number }) => {
+    const rowContent = (
+      <>
+        {gapControls(info.item.id)}
+        {info.item.type === "message" &&
+        info.item.message.projectedItem?.item.type === "user_message" &&
+        info.item.message.projectedItem.item.freshContext ? (
+          <ThreadContextDivider
+            label={gt`New session`}
+            icon="arrow.clockwise"
+            iconColor={iconSubtleColor}
+          />
+        ) : null}
+        {renderFeedEntry(info, {
+          m,
+          detailRef: props.detailRef,
+          formatMessageTime,
+          environmentId: props.environmentId,
+          dispatchingMessageId: props.dispatchingMessageId,
+          pendingFoldMessageId,
+          setupFoldRowId,
+          worktreeSetup: props.worktreeSetup,
+          setupDetailsOpen,
+          onOpenSetupDetails: openSetupDetails,
+          onEditPendingMessage: props.onEditPendingMessage,
+          onOpenAgents: props.onOpenAgents,
+          relayMail: props.relayMail,
+          onUseArtifactTemplate: props.onUseArtifactTemplate,
+          onCiteAssistantText: props.onCiteAssistantText,
+          onReplyToMessage: props.onReplyToMessage,
+          threadId: props.threadId,
+          copiedRowId,
+          expandedWorkRows,
+          workRowSizing,
+          workGroupScrollPositions,
+          unsettledTurnId,
+          compactionLabelsByEntryId,
+          locale,
+          onCancelPendingWorkRowCopy: cancelPendingWorkRowCopy,
+          onCopyWorkRow,
+          onToggleWorkGroup,
+          onToggleWorkRow,
+          onToggleToolRow,
+          onToggleUserMessage,
+          onToggleTurnFold,
+          onPressPreview,
+          onPlaybackStart: onInlinePlaybackStart,
+          markdownLinkHandlers,
+          renderMarkdownImage,
+          renderViewedImage,
+          renderReasoning,
+          iconSubtleColor,
+          replyActionSize,
+          screenColor,
+          userBubbleColor,
+          markdownStyles,
+          reviewCommentColors,
+          reviewCommentBubbleWidth,
+          themeAppearance,
+          duoColumns,
+          userBubbleMaxWidth,
+          markdownContentWidth,
+          contentWidth,
+          threadRef,
+          threadTitle: props.threadTitle,
+          skills: props.skills,
+          workspaceRoot: props.workspaceRoot,
+          workflowOpening,
+        })}
+        {props.worktreeSetup && info.index === setupAnchorIndex ? (
+          <WorktreeSetupCard
+            key={props.threadId}
+            {...props.worktreeSetup}
+            chipCarried={setupFoldRowId !== null}
+            detailsOpen={setupDetailsOpen}
+            onOpenDetails={openSetupDetails}
+          />
+        ) : props.preparingWorktree && info.index === setupAnchorIndex ? (
+          <WorktreePreparingHeader />
+        ) : null}
+      </>
+    );
+
+    return (
+      <DisclosureRow
+        key={info.item.id}
+        itemKey={info.item.id}
+        index={info.index}
+        layout={disclosureLayout}
+        // Messages waiting to send are this device's own, so they stay clear.
+        dimmed={
+          props.syncing === true &&
+          info.item.type !== "guest-pending" &&
+          info.item.type !== "pending-fold" &&
+          info.item.pendingMessage === undefined
+        }
+      >
+        <MessageImageGalleryScope
+          entry={info.item}
+          environmentId={props.environmentId}
+          threadId={props.threadId}
+          workspaceRoot={props.workspaceRoot}
+        >
+          {rowMayContainPlayableMedia(info.item, expandedWorkRows) ? (
+            <ThreadMediaVisibility rowId={info.item.id} setRetainedRowId={setRetainedMediaRowId}>
+              {rowContent}
+            </ThreadMediaVisibility>
+          ) : (
+            rowContent
+          )}
+        </MessageImageGalleryScope>
+        <ScrawlMask row={info.item} />
+      </DisclosureRow>
+    );
+  };
 
   if (props.contentPresentation.kind === "unavailable" && props.queuedMessages.length === 0) {
     return (
@@ -5801,7 +5944,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             data={groupedFeed}
             extraData={listExtraData}
             renderItem={renderItem}
-            viewabilityConfig={THREAD_MEDIA_VIEWABILITY_CONFIG}
+            viewabilityConfig={hasPlayableMediaRows ? THREAD_MEDIA_VIEWABILITY_CONFIG : undefined}
             keyExtractor={(entry) => entry.id}
             getItemType={(entry) => {
               // Same container as the live fold that replaces it.
@@ -5817,7 +5960,9 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
                 : `message:${entry.message.role}`;
             }}
             getFixedItemSize={getFixedItemSize}
-            drawDistance={500}
+            // Extra iOS runway lets heavy markdown, image, and WebView rows mount and measure
+            // well ahead of fast upward flings (initial open stays capped at LegendList's 50pt).
+            drawDistance={Platform.OS === "ios" ? 1200 : 500}
             {...(retainedMediaRowId ? { alwaysRender: { keys: [retainedMediaRowId] } } : {})}
             keyboardShouldPersistTaps="always"
             keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "none"}

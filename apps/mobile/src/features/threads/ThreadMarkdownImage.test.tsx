@@ -14,6 +14,7 @@ const harness = vi.hoisted(() => ({
   pressable: {} as HandlerProps,
   pressablesByLabel: {} as Record<string, HandlerProps>,
   gestures: {} as Record<string, GestureHandlers>,
+  gestureEnabled: {} as Record<string, boolean | undefined>,
   contentStyle: () => ({}) as { transform?: Transform },
   presentationSources: [] as string[],
 }));
@@ -42,8 +43,12 @@ vi.mock("react-native-gesture-handler", () => {
     const gesture: object = new Proxy(
       {},
       {
-        get: (_target, name) => (callback: GestureHandlers[string]) => {
-          if (typeof name === "string" && name.startsWith("on")) handlers[name] = callback;
+        get: (_target, name) => (value: unknown) => {
+          if (typeof name === "string" && name.startsWith("on")) {
+            handlers[name] = value as GestureHandlers[string];
+          } else if (name === "enabled" && typeof value === "boolean") {
+            harness.gestureEnabled[kind] = value;
+          }
           return gesture;
         },
       },
@@ -144,6 +149,45 @@ it("keeps the frame size when the same image reports a different decoded width",
   }
 });
 
+it("restores cached decoded image dimensions synchronously after unmount and remount", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const container = document.createElement("div");
+  const frameStyle = () =>
+    [...container.querySelectorAll<HTMLElement>("div[data-style]")]
+      .map((element) => JSON.parse(element.dataset.style ?? "null") as Record<string, unknown>)
+      .find((style) => typeof style?.width === "number");
+  const renderImage = () => (
+    <MarkdownImageAvailableWidthContext value={345}>
+      <ThreadMarkdownImageView
+        uri="https://example.test/tall-cached.png"
+        sourceKey="direct:tall-cached"
+        unavailable={false}
+        alt={null}
+        onPressPreview={() => {}}
+      />
+    </MarkdownImageAvailableWidthContext>
+  );
+
+  const firstRoot = createRoot(container);
+  try {
+    await act(async () => firstRoot.render(renderImage()));
+    expect(frameStyle()).toEqual({ alignSelf: "flex-start", width: 345, aspectRatio: 16 / 9 });
+
+    await act(async () => harness.loadImage({ source: { width: 600, height: 1200 } }));
+    expect(frameStyle()).toEqual({ alignSelf: "flex-start", width: 240, height: 480 });
+  } finally {
+    await act(async () => firstRoot.unmount());
+  }
+
+  const secondRoot = createRoot(container);
+  try {
+    await act(async () => secondRoot.render(renderImage()));
+    expect(frameStyle()).toEqual({ alignSelf: "flex-start", width: 240, height: 480 });
+  } finally {
+    await act(async () => secondRoot.unmount());
+  }
+});
+
 it("retries a failed image once its URI comes back through null", async () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const container = document.createElement("div");
@@ -241,6 +285,7 @@ it("zooms the inline image around the pinch and keeps it until the source or fra
   };
   try {
     await act(async () => root.render(markdownImage("a")));
+    expect(harness.gestureEnabled.pan).toBe(false);
     // The frame center is (172.5, 101); the pinch is off center.
     await layout(345, 202);
     await pinch("onStart", 300, 150, 1);
@@ -253,6 +298,7 @@ it("zooms the inline image around the pinch and keeps it until the source or fra
     );
     expect(zoom()).toEqual({ scale: 2, x: -147.5, y: -59 });
     await endPinch();
+    expect(harness.gestureEnabled.pan).toBe(true);
 
     await act(async () => harness.loadImage({ source: { width: 1000, height: 585 } }));
     await act(async () => root.render(markdownImage("a")));
@@ -278,13 +324,16 @@ it("zooms the inline image around the pinch and keeps it until the source or fra
     await pinch("onUpdate", 172, 100, 0.01);
     await endPinch();
     expect(zoom()).toEqual({ scale: 1, x: 0, y: 0 });
+    expect(harness.gestureEnabled.pan).toBe(false);
     expect(touchPan().fail).toHaveBeenCalledOnce();
 
     await pinch("onStart", 300, 150, 1);
     await pinch("onUpdate", 300, 150, 2);
     await endPinch();
+    expect(harness.gestureEnabled.pan).toBe(true);
     await layout(300, 175);
     expect(zoom()).toEqual({ scale: 1, x: 0, y: 0 });
+    expect(harness.gestureEnabled.pan).toBe(false);
 
     await pinch("onStart", 300, 150, 1);
     await pinch("onUpdate", 300, 150, 2);
