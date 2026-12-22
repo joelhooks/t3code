@@ -212,7 +212,8 @@ function normalizeRows(raw: unknown): DecisionInboxRowGroup | null {
 function normalizeGuard(raw: unknown): DecisionInboxGuard | null {
   if (!isRawRecord(raw) || !isGuardClass(raw.class)) return null;
   if (typeof raw.specifics !== "string" || raw.specifics.length === 0) return null;
-  return { class: raw.class, specifics: unwrapInlineMarkers(raw.specifics) };
+  // Preserve guard specifics verbatim so client and producer SHA-256 hashes match byte-for-byte.
+  return { class: raw.class, specifics: raw.specifics };
 }
 
 function normalizeRefs(raw: unknown): string[] {
