@@ -58,6 +58,7 @@ import type { MessageResolver } from "../../i18n/messages";
 import { SettingsScreen } from "../settings/components/SettingsScreen";
 import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
 import { useUsage, type EnvironmentUsageStatus } from "../../state/usage";
+import { PortfolioUsageSection } from "../portfolio/PortfolioUsageSection";
 import { SettingsSection } from "../settings/components/SettingsSection";
 import { usageAxisDayLabel, usageAxisHourLabel } from "./usageAxisLabels";
 import { UsageAccessCard, type UsageAccessPrompt } from "./UsageAccessCard";
@@ -152,6 +153,7 @@ function UsageScreen(props: {
   const { view } = selection;
   const setView = (view: UsageView) => setSelection({ params: props.tabParam, view });
   const [measuredWidth, setWidth] = useState(0);
+  const [contentWidth, setContentWidth] = useState(0);
   // A workspace pane knows its width in the render that resizes it; measuring lags a frame.
   const width = useWorkspaceSettledContentWidth() ?? measuredWidth;
   const wide = width >= WIDE_WIDTH;
@@ -317,7 +319,20 @@ function UsageScreen(props: {
             ) : undefined
           }
         >
-          <View className="w-full gap-4 self-center" style={{ maxWidth: MAX_CONTENT_WIDTH }}>
+          <View
+            className="w-full gap-4 self-center"
+            style={{ maxWidth: MAX_CONTENT_WIDTH }}
+            onLayout={(event) => setContentWidth(event.nativeEvent.layout.width)}
+          >
+            {selectedEnvironments.map((environment) => (
+              <PortfolioUsageSection
+                key={environment.environmentId}
+                environmentId={environment.environmentId}
+                environmentLabel={selectedEnvironments.length > 1 ? environment.label : null}
+                contentWidth={contentWidth}
+                active={isFocused}
+              />
+            ))}
             {wide ? (
               <View className="flex-row items-center gap-3">
                 {showingLimits ? (
