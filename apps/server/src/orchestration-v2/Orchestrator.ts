@@ -35,6 +35,7 @@ import {
   type GuestMessageId,
   isCompactionCommandMessage,
   isDeliveredProviderTurn,
+  isHumanComposerCreationSource,
   isQuietMessage,
   isDelegatedAppThread,
   isOrchestrationV2WorkActive,
@@ -9492,7 +9493,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const sentByUserFromClient =
       command.steerFollowUpOfRunId === undefined &&
       command.createdBy === "user" &&
-      (command.creationSource === "web" || command.creationSource === "mobile") &&
+      isHumanComposerCreationSource(command.creationSource) &&
       command.scheduledTaskId === undefined;
     if (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active") {
       if (sentByUserFromClient && !options?.preserveQueueHold) {

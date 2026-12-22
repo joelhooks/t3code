@@ -8,6 +8,9 @@ import {
   EventId,
   type ExecutionEnvironmentDescriptor,
   GitCommandError,
+  isEligibleHumanRulingMessage,
+  isHtmlCardCreationSource,
+  isHumanComposerCreationSource,
   isLiveSubagentShell,
   MessageId,
   type ModelSelection,
@@ -5409,6 +5412,126 @@ describe("OrchestratorMcpService thread stop", () => {
           );
           assert.equal(childAfter.runs.find((run) => run.id === sent.runId)?.status, "cancelled");
           assert.isFalse(Orchestrator.threadHasUnfinishedWork(childAfter));
+        }).pipe(Effect.provide(layerTest));
+      }),
+  );
+
+  it.effect(
+    "preserves html_card message provenance across projection, thread_read, provider delivery, and ruling eligibility",
+    () =>
+      Effect.gen(function* () {
+        const driver = ProviderDriverKind.make("codex");
+        const instanceId = ProviderInstanceId.make("codex");
+        const modelSelection = { instanceId, model: "gpt-5.4" };
+        const cwd = yield* checkpointWorkspace("html-card-provenance");
+        const turns: Array<McpToolkitSupport.ScriptedStartedTurn> = [];
+        const adapter = McpToolkitSupport.makeScriptedProviderAdapter({
+          instanceId,
+          driver,
+          model: modelSelection.model,
+          cwd,
+          capabilities: CodexProviderCapabilities,
+          turns,
+        });
+        const layerTest = OrchestratorMcpService.layer.pipe(
+          Layer.provideMerge(
+            McpToolkitSupport.makeMcpTestBaseLayer({
+              prefix: "t3-html-card-provenance-",
+              name: "html-card-provenance",
+              adapterRegistry: ProviderAdapterRegistry.layerSingle(adapter),
+              environmentDescriptor: defaultEnvDescriptor,
+            }),
+          ),
+        );
+
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          const threadId = ThreadId.make("thread:html-card-provenance");
+          const projectId = ProjectId.make("project:html-card-provenance");
+          const watchRunning = yield* orchestrator.streamDomainEvents.pipe(
+            Stream.filter(
+              (event) =>
+                event.type === "provider-turn.updated" && event.payload.status === "running",
+            ),
+            Stream.take(1),
+            Stream.runDrain,
+            Effect.forkScoped,
+          );
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make("create-html-card-thread"),
+            threadId,
+            projectId,
+            title: "HTML card provenance",
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: cwd,
+            createdBy: "user",
+            creationSource: "web",
+          });
+          const messageId = MessageId.make("message:html-card-confirmed");
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("dispatch-html-card-message"),
+            threadId,
+            messageId,
+            text: "Approved from card",
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+            createdBy: "user",
+            creationSource: "html_card",
+          });
+          yield* worker.drain();
+          yield* Fiber.join(watchRunning);
+
+          const projection = yield* orchestrator.getThreadProjection(threadId);
+          const storedMessage = projection.messages.find((message) => message.id === messageId);
+          assert.isDefined(storedMessage);
+          assert.equal(storedMessage.createdBy, "user");
+          assert.equal(storedMessage.creationSource, "html_card");
+          assert.equal(storedMessage.text, "Approved from card");
+          assert.isTrue(isHtmlCardCreationSource(storedMessage.creationSource));
+          assert.isFalse(isHumanComposerCreationSource(storedMessage.creationSource));
+          assert.isFalse(isEligibleHumanRulingMessage(storedMessage));
+
+          const userItem = projection.turnItems.find(
+            (item) => item.type === "user_message" && item.messageId === messageId,
+          );
+          assert.isDefined(userItem);
+          if (userItem.type === "user_message") {
+            assert.equal(userItem.creationSource, "html_card");
+          }
+
+          const startedTurn = turns[0]?.turn;
+          assert.isDefined(startedTurn);
+          assert.equal(startedTurn.message.creationSource, "html_card");
+          assert.include(
+            startedTurn.message.text,
+            "[T3 Code: this message was confirmed and sent from an embedded HTML card, not typed directly in the composer.]",
+          );
+          assert.include(startedTurn.message.text, "Approved from card");
+
+          const scope: McpInvocationScope = {
+            environmentId: defaultEnvDescriptor.environmentId,
+            requestNamespace: `provider-session:${threadId}`,
+            thread: {
+              threadId,
+              providerSessionId: `provider-session:${threadId}`,
+              providerInstanceId: instanceId,
+            },
+            client: undefined,
+            capabilities: new Set(["orchestration"]),
+            issuedAt: 1,
+          };
+          const read = yield* service.readThread(scope, { threadId });
+          const readItem = read.items.find((item) => item.messageId === messageId);
+          assert.isDefined(readItem);
+          assert.equal(readItem.createdBy, "user");
+          assert.equal(readItem.creationSource, "html_card");
         }).pipe(Effect.provide(layerTest));
       }),
   );

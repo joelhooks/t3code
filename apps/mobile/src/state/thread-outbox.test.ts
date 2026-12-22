@@ -711,4 +711,23 @@ describe("thread outbox", () => {
       ),
     ).toBe(true);
   });
+
+  it("round-trips creationSource html_card through outbox encoding while keeping legacy messages compatible", () => {
+    const htmlCard = {
+      ...queuedMessage({
+        messageId: "message-html-card",
+        createdAt: "2026-06-08T10:00:05.000Z",
+      }),
+      creationSource: "html_card" as const,
+    };
+    expect(decodeQueuedThreadMessage(encodeQueuedThreadMessage(htmlCard))).toEqual(htmlCard);
+
+    const legacy = queuedMessage({
+      messageId: "message-legacy",
+      createdAt: "2026-06-08T10:00:06.000Z",
+    });
+    expect(
+      decodeQueuedThreadMessage(encodeQueuedThreadMessage(legacy)).creationSource,
+    ).toBeUndefined();
+  });
 });

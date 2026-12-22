@@ -29,6 +29,7 @@ import {
   MessageId,
   type ModelSelection,
   type OrchestrationMessageContext,
+  type OrchestrationV2CreationSource,
   type ProjectId,
   type RuntimeMode,
   type ThreadId,
@@ -380,6 +381,7 @@ export function sendMessage(
     readonly compactFirst?: boolean;
     /** The model the composer shows; without it, the composer's pick. */
     readonly modelSelection?: ModelSelection | null;
+    readonly creationSource?: OrchestrationV2CreationSource;
     /** For a sender that keeps the text until then: the message may wait for a reconnect. */
     readonly onSent?: () => void;
   },
@@ -429,6 +431,7 @@ export function sendMessage(
       environmentId: input.environmentId,
       input: {
         threadId: input.threadId,
+        creationSource: input.creationSource ?? "mobile",
         message: {
           messageId: MessageId.make(randomUUID()),
           role: "user",

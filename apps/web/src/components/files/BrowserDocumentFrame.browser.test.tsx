@@ -163,6 +163,26 @@ describe("HtmlRenderDocument", () => {
         mode === "inline" ? screen.getByTitle("Card") : page.getByRole("dialog").getByTitle("Card");
       const sendButton = page.frameLocator(frame).getByRole("button", { name: "Ship now" });
       await sendButton.click();
+      await expect.element(page.getByRole("alertdialog").getByText(/Ship now/)).toBeVisible();
+      await page.getByRole("button", { name: "Cancel", exact: true }).click();
+      await vi.waitFor(() =>
+        expect(reported).toHaveBeenCalledWith({
+          detail: {
+            ok: false,
+            error: "declined",
+            action: "send",
+            cardId: "card-1",
+            actionId: "ship-now",
+            actionKind: "tap",
+          },
+          state: null,
+        }),
+      );
+      expect(apply).not.toHaveBeenCalled();
+
+      await sendButton.click();
+      await expect.element(page.getByRole("alertdialog").getByText(/Ship now/)).toBeVisible();
+      await page.getByRole("button", { name: "Confirm", exact: true }).click();
       await vi.waitFor(() =>
         expect(reported).toHaveBeenCalledWith({
           detail: {
@@ -175,7 +195,6 @@ describe("HtmlRenderDocument", () => {
           state: "sent",
         }),
       );
-      expect(page.getByRole("alertdialog").query()).toBeNull();
       expect(apply).toHaveBeenCalledWith(
         expect.objectContaining({
           action: "send",

@@ -199,6 +199,7 @@ function HtmlRenderFrame(props: {
                     threadId,
                     text,
                     followUp: "queue",
+                    creationSource: "html_card",
                   });
                   if (result?._tag !== "Success") return false;
                   recordHtmlCardAction({ environmentId, threadId }, action, {
