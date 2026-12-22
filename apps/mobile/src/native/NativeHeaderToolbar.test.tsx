@@ -55,6 +55,10 @@ vi.mock("@react-navigation/native", async () => {
 });
 
 import { NativeHeaderToolbar } from "./NativeHeaderToolbar";
+import {
+  NativeWorkspaceTabActivityContext,
+  WorkspaceSlotOptionsContext,
+} from "./v5-workspace-context";
 
 let root: Root | null = null;
 
@@ -165,4 +169,51 @@ it("isolates toolbar handlers and ignores retained actions after their toolbar u
   act(() => root!.render(null));
   second.onPress?.();
   expect(onPress).not.toHaveBeenCalled();
+});
+
+it("clears prewarmed slot-scoped left items when a toolbar unmounts as the tab activates", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  root = createRoot(document.createElement("div"));
+  const { NavigationRouteContext } = await import("@react-navigation/native");
+  const slotByRoute = new Map<string, HeaderOptions>();
+  const slot = {
+    byRoute: slotByRoute,
+    set: (routeKey: string, options: object) => {
+      slotByRoute.set(routeKey, { ...slotByRoute.get(routeKey), ...(options as HeaderOptions) });
+    },
+  };
+  const route = { key: "Thread-workspace-page", name: "Thread" };
+
+  act(() =>
+    root!.render(
+      <NavigationRouteContext value={route as never}>
+        <WorkspaceSlotOptionsContext value={slot}>
+          <NativeWorkspaceTabActivityContext
+            value={{ active: false, isActive: () => false, headerOnly: true }}
+          >
+            <NativeHeaderToolbar placement="left">
+              <NativeHeaderToolbar.Button label="Back" icon="chevron.left" onPress={() => {}} />
+            </NativeHeaderToolbar>
+          </NativeWorkspaceTabActivityContext>
+        </WorkspaceSlotOptionsContext>
+      </NavigationRouteContext>,
+    ),
+  );
+  expect(slotByRoute.get(route.key)?.unstable_headerLeftItems?.()).toHaveLength(1);
+
+  // Simulates activation commit where child unmount cleanup runs before parent activeRef updates.
+  act(() =>
+    root!.render(
+      <NavigationRouteContext value={route as never}>
+        <WorkspaceSlotOptionsContext value={slot}>
+          <NativeWorkspaceTabActivityContext
+            value={{ active: true, isActive: () => false, headerOnly: false }}
+          >
+            {null}
+          </NativeWorkspaceTabActivityContext>
+        </WorkspaceSlotOptionsContext>
+      </NavigationRouteContext>,
+    ),
+  );
+  expect(slotByRoute.get(route.key)?.unstable_headerLeftItems?.()).toEqual([]);
 });

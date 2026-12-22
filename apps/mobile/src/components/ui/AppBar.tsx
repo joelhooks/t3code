@@ -14,6 +14,7 @@ import { View } from "react-native";
 import { createNativeHeaderMenu } from "./nativeHeaderMenu.ios";
 import { ScreenHeaderButton } from "./ScreenHeaderButton";
 import { NativeStackScreenOptions, useScreenOptionsWriter } from "../../native/StackHeader";
+import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
 import { useNativeWorkspaceColumnsSupported } from "../../native/NativeWorkspaceColumns";
 import { useDeviceType } from "../../native/native-layout-metrics";
 import { isDuoDevice } from "../../lib/device-type";
@@ -90,20 +91,25 @@ export function AppBar(props: AppBarProps) {
       : null;
   const navigation = use(NavigationContext);
   const route = use(NavigationRouteContext);
+  const headerOnly = use(NativeWorkspaceTabActivityContext)?.headerOnly === true;
   // A thread opened from another thread sits on it, not beside the list, so it keeps Back.
   const threadBelow = useSyncExternalStore(
-    (onChange) => navigation?.addListener("state", onChange) ?? (() => {}),
+    (onChange) => navigation?.addListener?.("state", onChange) ?? (() => {}),
     () => {
       const routes = navigation?.getState()?.routes;
       const index = routes?.findIndex((candidate) => candidate.key === route?.key) ?? -1;
       return route?.name === "Thread" && index > 0 && routes?.[index - 1]?.name === "Thread";
     },
   );
+  const canGoBack = useSyncExternalStore(
+    (onChange) => navigation?.addListener?.("state", onChange) ?? (() => {}),
+    () => navigation?.canGoBack() ?? true,
+  );
   const listBeside = layout.usesSplitView && props.onBackToList !== undefined && !threadBelow;
   const rootBack =
     ownsInspectorBar && props.onBack
       ? props.onBack
-      : !layout.usesSplitView && props.onBackToList && navigation?.canGoBack() === false
+      : !layout.usesSplitView && !headerOnly && props.onBackToList && !canGoBack
         ? props.onBackToList
         : props.guardBack && props.onBack
           ? props.onBack
@@ -190,10 +196,7 @@ export function AppBar(props: AppBarProps) {
           // The Duo needs its bar to dismiss the keyboard, and iPad may place search there.
           headerShown: !(props.hideBarWithBottomSearch && compactSearch && deviceType === "phone"),
           headerBackVisible:
-            props.onClose === undefined &&
-            splitBack === null &&
-            !listBeside &&
-            !(props.guardBack && props.onBack),
+            props.onClose === undefined && rootBack === null && splitBack === null && !listBeside,
           // Header options merge, so a guard that ends must turn swipe-back on again.
           ...(props.guardBack !== undefined ? { gestureEnabled: !props.guardBack } : undefined),
           title,

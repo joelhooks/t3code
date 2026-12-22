@@ -16,7 +16,10 @@ import {
 } from "react";
 import type { ColorValue } from "react-native";
 import type { HeaderBarButtonSearchBarPlacementItem } from "react-native-screens";
-import { NativeWorkspaceTabActivityContext } from "./v5-workspace-context";
+import {
+  NativeWorkspaceTabActivityContext,
+  WorkspaceSlotOptionsContext,
+} from "./v5-workspace-context";
 import { NativeStackScreenOptions, useScreenOptionsWriter } from "./StackHeader";
 
 function labelFromChildren(children: ReactNode): string {
@@ -226,6 +229,7 @@ function NativeHeaderToolbarRoot(props: {
   readonly children?: ReactNode;
 }) {
   const setOptions = useScreenOptionsWriter();
+  const hasSlotOptions = use(WorkspaceSlotOptionsContext) !== null;
   const route = useRoute();
   const tabActivity = use(NativeWorkspaceTabActivityContext);
   const isTabActive = tabActivity?.isActive;
@@ -257,7 +261,7 @@ function NativeHeaderToolbarRoot(props: {
   useLayoutEffect(() => {
     if (!setOptions) return;
     return () => {
-      if (isTabActive && !isTabActive()) return;
+      if (!hasSlotOptions && isTabActive && !isTabActive()) return;
       if (props.placement === "bottom") {
         setOptions({
           unstable_headerToolbarItems: () => [],
@@ -268,7 +272,7 @@ function NativeHeaderToolbarRoot(props: {
         setOptions({ unstable_headerRightItems: () => [] });
       }
     };
-  }, [setOptions, props.placement, isTabActive]);
+  }, [setOptions, hasSlotOptions, props.placement, isTabActive]);
 
   return (
     <NativeStackScreenOptions

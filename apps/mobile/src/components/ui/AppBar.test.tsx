@@ -2,7 +2,10 @@ import { act, createContext, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
-const header = vi.hoisted(() => ({ options: {} as Record<string, unknown> }));
+const header = vi.hoisted(() => ({
+  options: {} as Record<string, unknown>,
+  leftToolbarRendered: false,
+}));
 
 vi.mock("react-native", () => ({
   View: (props: { readonly children?: ReactNode }) => props.children,
@@ -25,7 +28,10 @@ vi.mock("../../native/StackHeader", () => ({
   useScreenOptionsWriter: () => null,
 }));
 vi.mock("./Toolbar", () => {
-  const Toolbar = () => null;
+  const Toolbar = (props: { readonly placement?: string }) => {
+    if (props.placement === "left") header.leftToolbarRendered = true;
+    return null;
+  };
   return { Toolbar: Object.assign(Toolbar, { Button: () => null, Custom: () => null }) };
 });
 vi.mock("./AppActivityIndicator", () => ({ AppActivityIndicator: () => null }));
@@ -54,6 +60,8 @@ vi.mock("../../features/settings/appearance/AppearancePreferencesProvider", () =
   useAppearancePreferences: () => ({ themeVariables: {} }),
 }));
 
+import { NavigationContext } from "@react-navigation/native";
+import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
 import { AppBar } from "./AppBar";
 
 let root: Root | null = null;
@@ -62,6 +70,7 @@ afterEach(() => {
   if (root) act(() => root?.unmount());
   root = null;
   header.options = {};
+  header.leftToolbarRendered = false;
 });
 
 it("turns swipe-back on again when a guarded form has nothing left to lose", () => {
@@ -78,4 +87,44 @@ it("turns swipe-back on again when a guarded form has nothing left to lose", () 
 
   render(false);
   expect(header.options).toMatchObject({ gestureEnabled: true, headerBackVisible: true });
+});
+
+it("does not synthesize a duplicate left back button while prewarming a hidden tab", () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const appBarRoot = createRoot(document.createElement("div"));
+  root = appBarRoot;
+  const navigation = {
+    canGoBack: () => false,
+    addListener: () => () => {},
+    getState: () => ({ routes: [{ key: "home", name: "Home" }] }),
+  };
+
+  act(() =>
+    appBarRoot.render(
+      <NavigationContext value={navigation as never}>
+        <NativeWorkspaceTabActivityContext
+          value={{ active: false, isActive: () => false, headerOnly: true }}
+        >
+          <AppBar title="Home chat" onBackToList={() => {}} />
+        </NativeWorkspaceTabActivityContext>
+      </NavigationContext>,
+    ),
+  );
+  expect(header.leftToolbarRendered).toBe(false);
+  expect(header.options).toMatchObject({ headerBackVisible: true });
+
+  header.leftToolbarRendered = false;
+  act(() =>
+    appBarRoot.render(
+      <NavigationContext value={navigation as never}>
+        <NativeWorkspaceTabActivityContext
+          value={{ active: true, isActive: () => true, headerOnly: false }}
+        >
+          <AppBar title="Home chat" onBackToList={() => {}} />
+        </NativeWorkspaceTabActivityContext>
+      </NavigationContext>,
+    ),
+  );
+  expect(header.leftToolbarRendered).toBe(true);
+  expect(header.options).toMatchObject({ headerBackVisible: false });
 });
