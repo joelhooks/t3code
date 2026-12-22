@@ -10,13 +10,18 @@ import {
   type DecisionSideChatLink,
 } from "@t3tools/client-runtime/cartridges";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { sideChatHasStarted } from "@t3tools/client-runtime/unconfirmed-side-chat-fork";
+import { isAtomCommandOutcomeUnknown } from "@t3tools/client-runtime/state/runtime";
 import {
+  makeUnconfirmedSideChatForks,
+  sideChatHasStarted,
+} from "@t3tools/client-runtime/unconfirmed-side-chat-fork";
+import {
+  canonicalJsonDigest,
   CommandId,
   type DecisionInboxItem,
   type EnvironmentId,
   type ScopedThreadRef,
-  type ThreadId,
+  ThreadId,
 } from "@t3tools/contracts";
 import { orchestrationV2WorktreePending } from "@t3tools/shared/orchestrationV2ThreadError";
 import { useRef, useState } from "react";
@@ -41,6 +46,15 @@ import {
   selectDecisionItem,
   setDecisionSideChatLink,
 } from "./decisionInboxStore";
+
+const unconfirmedTicketForks = makeUnconfirmedSideChatForks(() => localStorage);
+
+function ticketForkScope(homeThreadRef: ScopedThreadRef, itemKey: string): ScopedThreadRef {
+  return scopeThreadRef(
+    homeThreadRef.environmentId,
+    ThreadId.make(`decision.${canonicalJsonDigest([homeThreadRef.threadId, itemKey])}`),
+  );
+}
 
 function canForkFromHomeThread(homeThreadRef: ScopedThreadRef | null): boolean {
   if (homeThreadRef === null || isThreadPoppedOut(homeThreadRef)) return false;
@@ -88,23 +102,39 @@ export function useDecisionSideChat(input: {
     const homeShell = readThreadShell(homeThreadRef);
     if (homeShell === null) return null;
 
-    const targetThreadId = newThreadId();
+    const itemKey = decisionItemKey(item);
+    const forkScope = ticketForkScope(homeThreadRef, itemKey);
+    const reused = unconfirmedTicketForks.readReusable(forkScope, () => null);
+    const targetThreadId = reused?.targetThreadId ?? newThreadId();
+    const commandId = reused?.commandId ?? CommandId.make(randomUUID());
     const targetRef = scopeThreadRef(homeThreadRef.environmentId, targetThreadId);
-    const fork = await forkSideChat({
-      environmentId: homeThreadRef.environmentId,
-      input: {
-        commandId: CommandId.make(randomUUID()),
-        sourceThreadId: homeThreadRef.threadId,
-        targetThreadId,
-        title: formatDecisionSideChatTitle(item),
-      },
-    });
-    if (fork._tag === "Failure" || !(await waitForThreadShell(targetRef))) {
-      return null;
+
+    const existingLive = reused ? readThreadShell(targetRef) : null;
+    if (reused === null || !isDecisionSideChatShellLive(existingLive)) {
+      unconfirmedTicketForks.write(forkScope, { targetThreadId, commandId });
+      const fork = await forkSideChat({
+        environmentId: homeThreadRef.environmentId,
+        input: {
+          commandId,
+          sourceThreadId: homeThreadRef.threadId,
+          targetThreadId,
+          title: formatDecisionSideChatTitle(item),
+        },
+      });
+      if (fork._tag === "Failure") {
+        if (!isAtomCommandOutcomeUnknown(fork)) {
+          unconfirmedTicketForks.clear(forkScope, commandId);
+        }
+        return null;
+      }
+      if (!(await waitForThreadShell(targetRef))) {
+        return null;
+      }
     }
 
     const sideChat = readThreadShell(targetRef);
     if (!isDecisionSideChatShellLive(sideChat) || sideChat === null) {
+      unconfirmedTicketForks.clear(forkScope, commandId);
       return null;
     }
 
@@ -135,6 +165,8 @@ export function useDecisionSideChat(input: {
       threadId: targetThreadId,
       runtimeMode: inheritedRuntimeMode,
       modelSelection: inheritedModelSelection,
+      alreadyStarted: sideChatHasStarted(sideChat),
+      clearUnconfirmedFork: () => unconfirmedTicketForks.clear(forkScope, commandId),
     };
   };
 
@@ -178,8 +210,11 @@ export function useDecisionSideChat(input: {
         lastNoteSentAt: null,
         createdAt: new Date().toISOString(),
       });
+      forked.clearUnconfirmedFork();
 
       useRightPanelStore.getState().openThread(homeThreadRef, forked.threadId);
+
+      if (forked.alreadyStarted) return;
 
       const openingPayload = buildDecisionSideChatOpeningPayload(item);
       void startThreadTurn({
@@ -300,8 +335,11 @@ export function useDecisionSideChat(input: {
         lastNoteSentAt: sentAt,
         createdAt: sentAt,
       });
+      forked.clearUnconfirmedFork();
 
-      const notePayload = buildDecisionSideChatNotePayload(item, trimmed);
+      const notePayload = forked.alreadyStarted
+        ? { text: trimmed, context: undefined }
+        : buildDecisionSideChatNotePayload(item, trimmed);
       const turn = await startThreadTurn({
         environmentId: forked.environmentId,
         input: {
@@ -312,7 +350,7 @@ export function useDecisionSideChat(input: {
             role: "user",
             attachments: [],
             text: notePayload.text,
-            context: notePayload.context,
+            ...(notePayload.context ? { context: notePayload.context } : {}),
           },
           modelSelection: forked.modelSelection,
           titleSeed: formatDecisionSideChatTitle(item),

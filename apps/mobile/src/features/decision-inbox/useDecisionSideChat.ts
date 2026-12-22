@@ -10,9 +10,14 @@ import {
   type DecisionSideChatLink,
 } from "@t3tools/client-runtime/cartridges";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { isAtomCommandOutcomeUnknown } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { sideChatHasStarted } from "@t3tools/client-runtime/unconfirmed-side-chat-fork";
 import {
+  makeUnconfirmedSideChatForks,
+  sideChatHasStarted,
+} from "@t3tools/client-runtime/unconfirmed-side-chat-fork";
+import {
+  canonicalJsonDigest,
   CommandId,
   DEFAULT_PROVIDER_INTERACTION_MODE,
   MessageId,
@@ -21,6 +26,7 @@ import {
   type EnvironmentId,
 } from "@t3tools/contracts";
 import { orchestrationV2WorktreePending } from "@t3tools/shared/orchestrationV2ThreadError";
+import * as SecureStore from "expo-secure-store";
 import { useRef, useState } from "react";
 
 import { dismissKeyboard } from "../../lib/dismissKeyboard";
@@ -53,6 +59,24 @@ import {
   markDecisionSideChatContextInjected,
   setDecisionSideChatLink,
 } from "./decisionSideChatStore";
+
+const deviceOnly = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
+const secureKey = (key: string) => key.replace(/[^\w.-]/g, "_");
+const unconfirmedTicketForks = makeUnconfirmedSideChatForks(() => ({
+  getItem: (key) => SecureStore.getItem(secureKey(key), deviceOnly),
+  setItem: (key, value) => SecureStore.setItem(secureKey(key), value, deviceOnly),
+  removeItem: (key) => SecureStore.deleteItemAsync(secureKey(key), deviceOnly),
+}));
+
+function ticketForkScope(
+  homeParent: Pick<EnvironmentThreadShell, "environmentId" | "id">,
+  itemKey: string,
+) {
+  return scopeThreadRef(
+    homeParent.environmentId,
+    ThreadId.make(`decision.${canonicalJsonDigest([homeParent.id, itemKey])}`),
+  );
+}
 
 function canForkFromHomeThread(homeParent: EnvironmentThreadShell | null): boolean {
   if (homeParent === null) return false;
@@ -94,24 +118,46 @@ export function useDecisionSideChat(input: {
 
   const forkTicketSideChat = async (item: DecisionInboxItem) => {
     if (homeParent === null || !canForkFromHomeThread(homeParent)) return null;
-    const targetThreadId = ThreadId.make(uuidv4());
+    const itemKey = decisionItemKey(item);
+    const forkScope = ticketForkScope(homeParent, itemKey);
+    const readShell = (id: ThreadId) =>
+      appAtomRegistry.get(
+        environmentThreadShells.threadShellAtom(scopeThreadRef(homeParent.environmentId, id)),
+      );
+    // Keep the same commandId + targetThreadId across disconnects or server restarts so retrying
+    // never leaves a duplicate empty side chat for the same ticket.
+    const reused = unconfirmedTicketForks.readReusable(forkScope, () => null);
+    const targetThreadId = reused?.targetThreadId ?? ThreadId.make(uuidv4());
+    const commandId = reused?.commandId ?? CommandId.make(uuidv4());
     const targetRef = scopeThreadRef(homeParent.environmentId, targetThreadId);
-    const fork = await forkSideChat({
-      environmentId: homeParent.environmentId,
-      input: {
-        commandId: CommandId.make(uuidv4()),
-        sourceThreadId: homeParent.id,
-        targetThreadId,
-        title: formatDecisionSideChatTitle(item),
-        creationSource: "mobile",
-      },
-    });
-    if (fork._tag === "Failure" || !(await waitForThreadShell(targetRef))) {
-      return null;
+
+    const existingLive = reused ? readShell(targetThreadId) : null;
+    if (reused === null || !isDecisionSideChatShellLive(existingLive)) {
+      unconfirmedTicketForks.write(forkScope, { targetThreadId, commandId });
+      const fork = await forkSideChat({
+        environmentId: homeParent.environmentId,
+        input: {
+          commandId,
+          sourceThreadId: homeParent.id,
+          targetThreadId,
+          title: formatDecisionSideChatTitle(item),
+          creationSource: "mobile",
+        },
+      });
+      if (fork._tag === "Failure") {
+        if (!isAtomCommandOutcomeUnknown(fork)) {
+          unconfirmedTicketForks.clear(forkScope, commandId);
+        }
+        return null;
+      }
+      if (!(await waitForThreadShell(targetRef))) {
+        return null;
+      }
     }
 
-    const sideChat = appAtomRegistry.get(environmentThreadShells.threadShellAtom(targetRef));
+    const sideChat = readShell(targetThreadId);
     if (!isDecisionSideChatShellLive(sideChat) || sideChat === null) {
+      unconfirmedTicketForks.clear(forkScope, commandId);
       return null;
     }
 
@@ -142,6 +188,8 @@ export function useDecisionSideChat(input: {
       threadId: targetThreadId,
       runtimeMode: inheritedRuntimeMode,
       modelSelection: inheritedModelSelection,
+      alreadyStarted: sideChatHasStarted(sideChat),
+      clearUnconfirmedFork: () => unconfirmedTicketForks.clear(forkScope, commandId),
     };
   };
 
@@ -234,6 +282,7 @@ export function useDecisionSideChat(input: {
         lastNoteSentAt: null,
         createdAt: new Date().toISOString(),
       });
+      forked.clearUnconfirmedFork();
 
       selectDetail({
         name: "Thread",
@@ -242,6 +291,8 @@ export function useDecisionSideChat(input: {
           threadId: String(forked.threadId),
         },
       });
+
+      if (forked.alreadyStarted) return;
 
       const openingPayload = buildDecisionSideChatOpeningPayload(item);
       void enqueueThreadOutboxMessage({
@@ -357,15 +408,18 @@ export function useDecisionSideChat(input: {
         lastNoteSentAt: sentAt,
         createdAt: sentAt,
       });
+      forked.clearUnconfirmedFork();
 
-      const notePayload = buildDecisionSideChatNotePayload(item, trimmed);
+      const notePayload = forked.alreadyStarted
+        ? { text: trimmed, context: undefined }
+        : buildDecisionSideChatNotePayload(item, trimmed);
       const queued = await enqueueThreadOutboxMessage({
         environmentId: forked.environmentId,
         threadId: forked.threadId,
         messageId: MessageId.make(uuidv4()),
         commandId: CommandId.make(uuidv4()),
         text: notePayload.text,
-        context: notePayload.context,
+        ...(notePayload.context ? { context: notePayload.context } : {}),
         attachments: [],
         restoreToDraft: false,
         modelSelection: forked.modelSelection,
