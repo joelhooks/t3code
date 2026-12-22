@@ -2,6 +2,7 @@ import { groupDecisionInboxItems } from "@t3tools/client-runtime/cartridges";
 import type {
   DecisionInboxItem,
   DecisionInboxListResponse,
+  DecisionInboxSettlement,
   EnvironmentId,
   ScopedThreadRef,
 } from "@t3tools/contracts";
@@ -14,17 +15,29 @@ import {
   type DecisionDraft,
   type DecisionInboxFailure,
   type DecisionInboxSnapshot,
+  type DecisionSelection,
 } from "./decisionInbox.logic";
+
+type DecisionSubmission =
+  | { readonly tag: "submitting"; readonly action: "answer" | "defer" }
+  | { readonly tag: "accepted"; readonly settlement: DecisionInboxSettlement }
+  | { readonly tag: "failed"; readonly failure: DecisionInboxFailure };
 
 interface DecisionInboxStoreState {
   readonly byEnvironment: Readonly<Record<string, DecisionInboxSnapshot>>;
   readonly drafts: Readonly<Record<string, DecisionDraft>>;
+  readonly selectedByEnvironment: Readonly<Record<string, DecisionSelection | null>>;
+  readonly waitingExpandedByEnvironment: Readonly<Record<string, boolean>>;
+  readonly submissions: Readonly<Record<string, DecisionSubmission>>;
 }
 
 /** Never persisted: guard specifics can name money and signatures. */
 export const useDecisionInboxStore = create<DecisionInboxStoreState>()(() => ({
   byEnvironment: {},
   drafts: {},
+  selectedByEnvironment: {},
+  waitingExpandedByEnvironment: {},
+  submissions: {},
 }));
 
 export const decisionDraftKey = (environmentId: EnvironmentId, item: DecisionInboxItem) =>
@@ -34,6 +47,33 @@ export function saveDecisionDraft(key: string, draft: DecisionDraft | null): voi
   useDecisionInboxStore.setState((state) => {
     const { [key]: _previous, ...drafts } = state.drafts;
     return { drafts: draft === null ? drafts : { ...drafts, [key]: draft } };
+  });
+}
+
+export function setDecisionSelection(
+  environmentId: EnvironmentId,
+  selection: DecisionSelection | null,
+): void {
+  useDecisionInboxStore.setState((state) => ({
+    selectedByEnvironment: { ...state.selectedByEnvironment, [environmentId]: selection },
+  }));
+}
+
+export function setDecisionWaitingExpanded(environmentId: EnvironmentId, expanded: boolean): void {
+  useDecisionInboxStore.setState((state) => ({
+    waitingExpandedByEnvironment: {
+      ...state.waitingExpandedByEnvironment,
+      [environmentId]: expanded,
+    },
+  }));
+}
+
+export function setDecisionSubmission(key: string, submission: DecisionSubmission | null): void {
+  useDecisionInboxStore.setState((state) => {
+    const { [key]: _previous, ...submissions } = state.submissions;
+    return {
+      submissions: submission === null ? submissions : { ...submissions, [key]: submission },
+    };
   });
 }
 

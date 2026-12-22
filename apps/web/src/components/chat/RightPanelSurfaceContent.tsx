@@ -107,6 +107,7 @@ interface RightPanelSurfaceContentProps {
   readonly files: RightPanelFileProps;
   readonly sideChatParentPanel: SideChatParentPanel;
   readonly onBackToSubagents?: (() => void) | undefined;
+  readonly decisionInboxHomeLabel?: string | undefined;
   readonly onPullDecisionIntoChat: (text: string) => void;
   readonly onOpenInMainView?:
     | ((surface: Extract<RightPanelSurface, { kind: "thread" | "linked-thread" }>) => void)
@@ -417,6 +418,7 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
         <DecisionInboxPanel
           key={threadRef.environmentId}
           environmentId={threadRef.environmentId}
+          homeLabel={props.decisionInboxHomeLabel}
           onPullIntoChat={props.onPullDecisionIntoChat}
         />
       );

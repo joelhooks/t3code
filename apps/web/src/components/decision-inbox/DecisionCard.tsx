@@ -9,17 +9,20 @@ import {
   type DecisionInboxGuardClass,
   type DecisionInboxItem,
   type DecisionInboxRowGroup,
+  type DecisionInboxSettlement,
   type EnvironmentId,
 } from "@t3tools/contracts";
 import { formatDayShort } from "@t3tools/shared/usageFormat";
 import { msg, T, useGT, useLocale, useMessages } from "gt-react";
-import { ArrowLeftIcon, ArrowRightIcon, MessageSquareIcon } from "lucide-react";
+import { ArrowLeftIcon, ArrowRightIcon, ChevronDownIcon, MessageSquareIcon } from "lucide-react";
 import { useId, useState } from "react";
 
 import ChatMarkdown from "~/components/ChatMarkdown";
+import { RelativeTime } from "~/components/RelativeTime";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import { Checkbox } from "~/components/ui/checkbox";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "~/components/ui/collapsible";
 import { Radio, RadioGroup } from "~/components/ui/radio-group";
 import { Textarea } from "~/components/ui/textarea";
 import { usePrimarySettings } from "~/hooks/useSettings";
@@ -30,7 +33,10 @@ import { formatUpcomingTimestamp } from "~/timestampFormat";
 import {
   canAnswerDecision,
   classifyDecisionInboxFailure,
+  decisionSettledLabel,
+  hasDecisionContextPanel,
   resolveDecisionDraft,
+  shouldExpandDecisionContext,
   signDecision,
   type DecisionDraft,
   type DecisionInboxFailure,
@@ -39,18 +45,20 @@ import {
   decisionDraftKey,
   markDecisionSettled,
   saveDecisionDraft,
+  setDecisionSubmission,
   useDecisionInboxStore,
 } from "./decisionInboxStore";
 import { decisionInboxCommands, useRefreshDecisionInbox } from "./useDecisionInbox";
 
-export const DECISION_GUARD_LABELS: Record<DecisionInboxGuardClass, string> = {
+const DECISION_GUARD_LABELS: Record<DecisionInboxGuardClass, string> = {
   money: msg("Money guard"),
   signature: msg("Signature guard"),
   outward: msg("Outward guard"),
 };
 
 export type DecisionNotice =
-  | { readonly kind: "answered" | "deferred" }
+  | { readonly kind: "answered"; readonly settlement: DecisionInboxSettlement }
+  | { readonly kind: "deferred" }
   | { readonly kind: "failure"; readonly failure: DecisionInboxFailure };
 
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/u;
@@ -70,11 +78,12 @@ export function DecisionCard(props: {
   readonly item: DecisionInboxItem;
   readonly index: number;
   readonly count: number;
+  readonly homeLabel: string;
   readonly onStep: (direction: 1 | -1) => void;
   readonly onNotice: (notice: DecisionNotice | null) => void;
   readonly onPullIntoChat: (text: string) => void;
 }) {
-  const { environmentId, item, index, count, onStep, onNotice, onPullIntoChat } = props;
+  const { environmentId, item, index, count, homeLabel, onStep, onNotice, onPullIntoChat } = props;
   const gt = useGT();
   const messages = useMessages();
   const dueLabel = useDueLabel(item.dueBy);
@@ -82,25 +91,32 @@ export function DecisionCard(props: {
   const answer = useAtomCommand(decisionInboxCommands.answer, { reportFailure: false });
   const defer = useAtomCommand(decisionInboxCommands.defer, { reportFailure: false });
   const refresh = useRefreshDecisionInbox();
-  const [pending, setPending] = useState<"answer" | "defer" | null>(null);
 
   const draftKey = decisionDraftKey(environmentId, item);
   const savedDraft = useDecisionInboxStore((state) => state.drafts[draftKey]);
+  const submission = useDecisionInboxStore((state) => state.submissions[draftKey]);
   const draft = resolveDecisionDraft(item, savedDraft);
+  const [contextExpanded, setContextExpanded] = useState(() => shouldExpandDecisionContext(item));
+
   const updateDraft = (patch: Partial<DecisionDraft>) =>
     saveDecisionDraft(draftKey, { ...draft, ...patch });
-  const locked = pending !== null || !canOperate;
+
+  const submitting = submission?.tag === "submitting";
+  const pendingAction = submission?.tag === "submitting" ? submission.action : null;
+  const locked = submitting || !canOperate;
+  const showContextPanel = hasDecisionContextPanel(item);
+  const originLabel = item.desk ?? item.project;
 
   const fail = (failure: DecisionInboxFailure) => {
-    // Signing again needs a fresh choice against the terms that are on screen then.
+    // Confirming again needs a fresh choice against the terms that are on screen then.
     if (failure === "changed" || failure === "invalid") updateDraft({ terms: "" });
+    setDecisionSubmission(draftKey, { tag: "failed", failure });
     onNotice({ kind: "failure", failure });
-    setPending(null);
   };
 
   const confirm = async () => {
     if (locked) return;
-    setPending("answer");
+    setDecisionSubmission(draftKey, { tag: "submitting", action: "answer" });
     onNotice(null);
     const result = await signDecision(item, draft, (input) => answer({ environmentId, input }));
     if (result === "unanswered" || result === "unhashable") {
@@ -108,7 +124,9 @@ export function DecisionCard(props: {
       return;
     }
     if (result._tag === "Success") {
-      onNotice({ kind: "answered" });
+      const settlement: DecisionInboxSettlement = result.value.settlement ?? "admitted";
+      setDecisionSubmission(draftKey, { tag: "accepted", settlement });
+      onNotice({ kind: "answered", settlement });
       saveDecisionDraft(draftKey, null);
       markDecisionSettled(environmentId, item, "answered");
     } else {
@@ -123,13 +141,14 @@ export function DecisionCard(props: {
 
   const putOff = async () => {
     if (locked) return;
-    setPending("defer");
+    setDecisionSubmission(draftKey, { tag: "submitting", action: "defer" });
     onNotice(null);
     const result = await defer({
       environmentId,
       input: { itemId: item.itemId, project: item.project },
     });
     if (result._tag === "Success") {
+      setDecisionSubmission(draftKey, null);
       onNotice({ kind: "deferred" });
       markDecisionSettled(environmentId, item, "deferred");
     } else {
@@ -147,25 +166,150 @@ export function DecisionCard(props: {
     ...(item.guard ? [messages(DECISION_GUARD_LABELS[item.guard.class])] : []),
   ].join(" · ");
 
+  const confirmLabel =
+    pendingAction === "answer"
+      ? gt`Sending…`
+      : submission?.tag === "accepted"
+        ? decisionSettledLabel(submission.settlement, messages)
+        : gt`Confirm`;
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className={cn("min-h-0 flex-1 overflow-y-auto", submitting && "opacity-60")}>
         <article className="flex flex-col gap-4 px-4 py-4">
           <header className="flex flex-col gap-1.5">
-            <p className="text-xs text-muted-foreground">
-              {[
-                item.project,
-                ...(item.signed ? [gt`Signed`] : []),
-                ...(dueLabel ? [gt`Due ${{ time: dueLabel }}`] : []),
-              ].join(" · ")}
+            <p className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground">
+              <span data-decision-origin>{originLabel}</span>
+              <span aria-hidden>·</span>
+              <RelativeTime timestamp={item.createdAt} />
+              {item.signed ? (
+                <>
+                  <span aria-hidden>·</span>
+                  <span>
+                    <T>Signed</T>
+                  </span>
+                </>
+              ) : null}
+              {dueLabel ? (
+                <>
+                  <span aria-hidden>·</span>
+                  <span>{gt`Due ${{ time: dueLabel }}`}</span>
+                </>
+              ) : null}
             </p>
             <h3 className="text-base leading-snug font-semibold wrap-anywhere text-foreground">
               {item.title}
             </h3>
+            {item.statusSummary ? (
+              <p
+                data-decision-status-summary
+                className="rounded-md bg-muted/60 px-2.5 py-1.5 text-xs leading-relaxed wrap-anywhere text-muted-foreground"
+              >
+                {item.statusSummary}
+              </p>
+            ) : null}
             {item.why ? (
-              <p className="text-sm wrap-anywhere text-muted-foreground">{item.why}</p>
+              <p
+                data-decision-lead
+                className={cn(
+                  "text-sm leading-relaxed wrap-anywhere text-foreground",
+                  !contextExpanded && showContextPanel && "line-clamp-4",
+                )}
+              >
+                {item.why}
+              </p>
             ) : null}
           </header>
+
+          {item.facts && item.facts.length > 0 ? (
+            <div
+              data-decision-facts
+              className="overflow-hidden rounded-lg border border-border bg-card/50"
+            >
+              <table className="w-full border-collapse text-xs">
+                <tbody className="divide-y divide-border">
+                  {item.facts.map((fact) => (
+                    <tr key={`${fact.k}:${fact.v}`}>
+                      <th
+                        scope="row"
+                        className="w-1/3 px-3 py-2 text-left align-top font-medium wrap-anywhere text-muted-foreground"
+                      >
+                        {fact.k}
+                      </th>
+                      <td className="px-3 py-2 align-top wrap-anywhere text-foreground">
+                        {fact.v}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : null}
+
+          {showContextPanel ? (
+            <Collapsible open={contextExpanded} onOpenChange={setContextExpanded}>
+              <div className="rounded-lg border border-border bg-card/40">
+                <CollapsibleTrigger
+                  data-decision-context-toggle
+                  className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                >
+                  <span>
+                    <T>Full context</T>
+                  </span>
+                  <ChevronDownIcon
+                    aria-hidden
+                    className={cn(
+                      "size-3.5 shrink-0 transition-transform",
+                      !contextExpanded && "-rotate-90",
+                    )}
+                  />
+                </CollapsibleTrigger>
+                <CollapsiblePanel>
+                  <div
+                    data-decision-context-panel
+                    className="flex flex-col gap-3 border-t border-border px-3 py-3 text-sm"
+                  >
+                    {item.body.trim() ? (
+                      <ChatMarkdown text={item.body} cwd={undefined} className="text-sm" />
+                    ) : null}
+                    {item.assumes && item.assumes.length > 0 ? (
+                      <div className="flex flex-col gap-1 text-xs">
+                        <p className="font-medium text-muted-foreground">
+                          <T>Assumptions</T>
+                        </p>
+                        <ul className="list-disc space-y-0.5 ps-4 text-muted-foreground">
+                          {item.assumes.map((assumption) => (
+                            <li key={assumption} className="wrap-anywhere">
+                              {assumption}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    ) : null}
+                    {item.source ? (
+                      <p
+                        data-decision-source
+                        className="text-xs wrap-anywhere text-muted-foreground"
+                      >
+                        <span className="font-medium text-foreground">
+                          <T>Source:</T>
+                        </span>{" "}
+                        {item.source}
+                      </p>
+                    ) : null}
+                    {item.refs.length > 0 ? (
+                      <p data-decision-refs className="text-xs wrap-anywhere text-muted-foreground">
+                        <span className="font-medium text-foreground">
+                          <T>Refs:</T>
+                        </span>{" "}
+                        {item.refs.join(", ")}
+                      </p>
+                    ) : null}
+                  </div>
+                </CollapsiblePanel>
+              </div>
+            </Collapsible>
+          ) : null}
 
           {item.stakes || guardBadge ? (
             <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-3 py-2.5 text-sm">
@@ -196,14 +340,11 @@ export function DecisionCard(props: {
             </pre>
           ) : null}
 
-          {item.body.trim() ? (
-            <ChatMarkdown text={item.body} cwd={undefined} className="text-sm" />
-          ) : null}
-
           {item.choices.map((choice) => (
             <DecisionChoice
               key={choice.key}
               choice={choice}
+              showLabel={item.choices.length > 1}
               value={draft.values[choice.key] ?? null}
               disabled={locked}
               onChange={(value) =>
@@ -249,7 +390,7 @@ export function DecisionCard(props: {
             onClick={() => onPullIntoChat(formatAskHomeDecisionPrompt(item))}
           >
             <MessageSquareIcon />
-            <T>Pull into Chat</T>
+            {gt`Ask ${{ name: homeLabel }}`}
           </Button>
           <div className="ms-auto">
             <Button
@@ -257,7 +398,7 @@ export function DecisionCard(props: {
               disabled={locked || !canAnswerDecision(item, draft)}
               onClick={() => void confirm()}
             >
-              {pending === "answer" ? <T>Signing...</T> : <T>Confirm & Sign Answer</T>}
+              {confirmLabel}
             </Button>
           </div>
         </div>
@@ -296,19 +437,23 @@ export function DecisionCard(props: {
 
 function DecisionChoice(props: {
   readonly choice: DecisionInboxChoice;
+  readonly showLabel: boolean;
   readonly value: string | null;
   readonly disabled: boolean;
   readonly onChange: (value: string) => void;
 }) {
-  const { choice, value, disabled, onChange } = props;
+  const { choice, showLabel, value, disabled, onChange } = props;
   const labelId = useId();
   return (
     <section className="flex flex-col gap-2">
-      <h4 id={labelId} className="text-xs font-medium text-muted-foreground">
-        {choice.label}
-      </h4>
+      {showLabel ? (
+        <h4 id={labelId} className="text-xs font-medium text-muted-foreground">
+          {choice.label}
+        </h4>
+      ) : null}
       <RadioGroup
-        aria-labelledby={labelId}
+        aria-labelledby={showLabel ? labelId : undefined}
+        aria-label={showLabel ? undefined : choice.label}
         value={value}
         disabled={disabled}
         onValueChange={(next) => {
@@ -331,18 +476,19 @@ function DecisionChoice(props: {
                 <Radio value={option.id} />
               </span>
               <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <span className="flex flex-wrap items-start justify-between gap-x-2 gap-y-1">
-                  <span className="min-w-0 flex-1 basis-32 text-sm leading-5 wrap-anywhere text-foreground">
-                    {option.label}
+                {option.id === choice.suggest ? (
+                  <span
+                    data-decision-recommended
+                    className="text-2xs leading-4 font-medium text-primary"
+                  >
+                    <T>Recommended</T>
                   </span>
-                  {option.id === choice.suggest ? (
-                    <Badge variant="secondary">
-                      <T>Recommended</T>
-                    </Badge>
-                  ) : null}
+                ) : null}
+                <span className="text-sm leading-5 font-medium wrap-anywhere text-foreground">
+                  {option.label}
                 </span>
                 {option.outcome ? (
-                  <span className="text-xs wrap-anywhere text-muted-foreground">
+                  <span className="text-xs leading-relaxed wrap-anywhere text-muted-foreground">
                     {option.outcome}
                   </span>
                 ) : null}

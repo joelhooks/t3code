@@ -43,7 +43,7 @@ import {
 import { useTimelineRewind } from "./chat/useTimelineRewind";
 import { useThreadLifecycle } from "./chat/useThreadLifecycle";
 import { useRightPanelActions } from "./chat/useRightPanelActions";
-import { useHomeThread } from "../lib/homeThread";
+import { resolveHomeDisplayLabel, useHomeThread } from "../lib/homeThread";
 import { AwakesPill } from "./awakes/AwakesPill";
 import { openDecisionInboxPanel } from "./decision-inbox/decisionInboxStore";
 import { useHomeDecisionInbox } from "./decision-inbox/useDecisionInbox";
@@ -1350,7 +1350,10 @@ export default function ChatView(props: ChatViewProps) {
   );
   const browserAvailable = isPreviewSupportedInRuntime() || activeEnvironmentServerBrowser;
   const activeThreadShell = serverThread;
-  const { anchoredThreadIds: homeThreadIds } = useHomeThread();
+  const { anchoredThreadIds: homeThreadIds, visualConfig: homeVisualConfig } = useHomeThread();
+  const homeDisplayLabel = activeThread
+    ? resolveHomeDisplayLabel(activeThread, homeVisualConfig)
+    : undefined;
   const decisionInbox = useHomeDecisionInbox(
     isServerThread && !embedded ? activeThreadRef : null,
     activeThread !== undefined &&
@@ -4151,6 +4154,7 @@ export default function ChatView(props: ChatViewProps) {
       sideChatParentPanel={sideChatParentPanel}
       onBackToSubagents={subagentsSurfaceAvailable ? addSubagentsSurfaceStable : undefined}
       onOpenInMainView={openSurfaceInMainView}
+      decisionInboxHomeLabel={homeDisplayLabel}
       onPullDecisionIntoChat={pullDecisionIntoChatStable}
       terminal={{
         launchContext: activeTerminalLaunchContext ?? null,
