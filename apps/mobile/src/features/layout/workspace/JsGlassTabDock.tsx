@@ -101,7 +101,7 @@ export function JsGlassTabDock(props: {
                   />
                   {showBadge ? (
                     <View
-                      className="absolute -right-2.5 -top-1.5 min-w-[16px] items-center justify-center rounded-full px-1"
+                      className="absolute -right-1.5 -top-0.5 min-w-[16px] items-center justify-center rounded-full px-1"
                       style={{ backgroundColor: palette.urgent, height: 16 }}
                     >
                       <Text

@@ -303,6 +303,8 @@ export interface ThreadDetailScreenProps {
   readonly selectedThreadDetailRef: ScopedThreadRef | null;
   readonly sideChats?: ReadonlyArray<EnvironmentThreadShell>;
   readonly topBanner?: React.ReactNode;
+  readonly emptyState?: React.ReactNode;
+  readonly composerPlaceholder?: string | undefined;
   readonly onCloseSideChats?: (() => void) | undefined;
   readonly onCloseBackground?: (() => void) | undefined;
   readonly onOpenAgentsInspector?: () => void;
@@ -2013,6 +2015,7 @@ function ThreadDetailBody(
       : estimatedOverlayHeight +
         (showFloatingStatus ? FLOATING_WORKING_CONTROL_COVERAGE : FEED_END_GAP),
     extraTopInset: effectiveTopBannerHeight > 0 ? effectiveTopBannerHeight + 12 : undefined,
+    emptyState: props.emptyState,
     contentMaxWidth,
     historyControls: props.historyControls,
     contentSideInsets,
@@ -2526,7 +2529,7 @@ function ThreadDetailBody(
                             ? props.activePendingApproval.supportsFeedback
                               ? gt`Send feedback to decline this request`
                               : gt`Send a message to decline and redirect the agent`
-                            : gt`Ask anything`
+                            : (props.composerPlaceholder ?? gt`Ask anything`)
                         }
                         contentMaxWidth={contentMaxWidth}
                         draftControls={props.draftMode?.controls(draftViewportHeight)}

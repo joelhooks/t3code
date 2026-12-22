@@ -110,10 +110,13 @@ import {
 } from "../terminal/terminalLaunchContext";
 import type { ThreadDetailScreenProps } from "./ThreadDetailScreen";
 import { DecisionSideChatBanner } from "../decision-inbox/DecisionSideChatBanner";
+import { DecisionSideChatEmptyState } from "../decision-inbox/DecisionSideChatEmptyState";
 import { requestDecisionInboxDeepLink } from "../decision-inbox/decisionInboxStore";
 import { useDecisionSideChatForThread } from "../decision-inbox/decisionSideChatStore";
 import { requestThreadMessageJump, requestThreadPreviewJump } from "./threadMessageJump";
 import { useDecisionSideChatActions } from "../decision-inbox/useDecisionSideChat";
+import { useConfiguredHomeThread } from "./homeThread";
+import { setComposerDraftText } from "../../state/use-composer-drafts";
 import { ThreadScreenBinding, ThreadScreenFallback, ThreadScreenHost } from "./ThreadScreenHost";
 import { draftRouteIdentity } from "./thread-route-state";
 import { NewTaskDraftRouteScreen, type NewTaskDraftRouteParams } from "./NewTaskDraftRouteScreen";
@@ -1598,6 +1601,9 @@ function ThreadRouteContent(
     selectedThread?.id ?? null,
   );
   const decisionSideChatActions = useDecisionSideChatActions();
+  const configuredHome = useConfiguredHomeThread();
+  const decisionSideChatHomeLabel =
+    configuredHome.homeLabel ?? gt({ context: "fallback label for Home chat" })`Home`;
   const pendingSideChats = sideChats.filter(resolveThreadRequest);
   const tasks = selectedThread?.pendingBackgroundTasks ?? [];
   const canShowActivity =
@@ -1758,6 +1764,27 @@ function ThreadRouteContent(
               onClose={() => decisionSideChatActions.closeSideChat(decisionSideChat)}
             />
           ) : null
+        }
+        emptyState={
+          decisionSideChat !== null && selectedThread !== null ? (
+            <DecisionSideChatEmptyState
+              link={decisionSideChat}
+              homeLabel={decisionSideChatHomeLabel}
+              disabled={!canOperateThread}
+              onSendStarter={(prompt) => {
+                setComposerDraftText(
+                  scopedThreadKey(selectedThread.environmentId, selectedThread.id),
+                  prompt,
+                );
+                void composer.onSendMessage();
+              }}
+            />
+          ) : undefined
+        }
+        composerPlaceholder={
+          decisionSideChat !== null
+            ? gt`Ask ${{ home: decisionSideChatHomeLabel }} about this decision…`
+            : undefined
         }
         sideChats={activity?.kind === "side-chats" ? sideChats : pendingSideChats}
         onCloseSideChats={activity?.kind === "side-chats" ? hideActivity : undefined}
