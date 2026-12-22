@@ -874,7 +874,7 @@ const UserMessage = memo(function UserMessage(props: {
     presentation.attribution === "agent"
       ? relayMailForMessage(message, presentation.delivery, relayMail?.rows)
       : null;
-  if (batch) return <RelayMailCards key={message.id} batch={batch} />;
+  if (batch) return <RelayMailCards key={message.id} batch={batch} threadRef={threadRef} />;
   const body = splitUserMessageFileQuotes(
     withSecretNames(
       withoutVoiceReferences(presentation.text, message.context, message.attachments ?? []),

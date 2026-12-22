@@ -2,6 +2,7 @@ import { useState } from "react";
 import {
   relayGlyph,
   relayLabels,
+  relayMetaLine,
   relaySenderLabel,
   relaySummary,
   type RelayBatch,
@@ -19,6 +20,12 @@ import {
 import { useMessages } from "gt-react-native";
 import { Pressable, View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
+import {
+  SelectableMarkdownText,
+  type NativeMarkdownTextStyle,
+} from "../../native/SelectableMarkdownText";
+import { useOpenPullRequest } from "../../native/useOpenPullRequest";
+import { useMarkdownPreviewStyles } from "../files/FileMarkdownPreview";
 
 const glyphs = {
   ack: RelayAckIcon,
@@ -28,13 +35,39 @@ const glyphs = {
   mail: RelayMailIcon,
 };
 
-function Letter({ item }: { item: RelayLetter }) {
+function RelayMarkdownBody(props: {
+  readonly markdown: string;
+  readonly textStyle?: NativeMarkdownTextStyle | undefined;
+  readonly onLinkPress?: ((href: string) => void) | undefined;
+}) {
+  const previewStyles = useMarkdownPreviewStyles();
+  const openLink = useOpenPullRequest();
+  return (
+    <SelectableMarkdownText
+      markdown={props.markdown}
+      textStyle={props.textStyle ?? previewStyles.nativeTextStyle}
+      onLinkPress={props.onLinkPress ?? ((href) => void openLink(href))}
+      preserveSoftBreaks
+    />
+  );
+}
+
+function Letter({
+  item,
+  markdownTextStyle,
+  onLinkPress,
+}: {
+  item: RelayLetter;
+  markdownTextStyle?: NativeMarkdownTextStyle | undefined;
+  onLinkPress?: ((href: string) => void) | undefined;
+}) {
   const [expanded, setExpanded] = useState(false);
   const m = useMessages();
   const Glyph = glyphs[relayGlyph(item)];
   const ask = item.askState === "open";
   const summary = relaySummary(item);
   const senderLabel = relaySenderLabel(item);
+  const metaLine = relayMetaLine(item);
   return (
     <View className="w-full rounded-lg border border-border bg-card">
       <Pressable
@@ -45,7 +78,7 @@ function Letter({ item }: { item: RelayLetter }) {
       >
         <Glyph size={18} colorClassName={ask ? "accent-warning-foreground" : "accent-primary"} />
         <Text
-          className="max-w-[180px] shrink rounded bg-grouped-card px-1.5 py-0.5 font-t3-medium text-xs"
+          className="max-w-[220px] shrink rounded bg-grouped-card px-1.5 py-0.5 font-t3-medium text-xs"
           numberOfLines={1}
         >
           {senderLabel}
@@ -67,25 +100,42 @@ function Letter({ item }: { item: RelayLetter }) {
         <Text className="text-foreground-muted">{expanded ? "−" : "+"}</Text>
       </Pressable>
       {expanded && (
-        <View className="gap-1 border-t border-border-subtle px-3 py-2.5">
-          {senderLabel !== item.sender && (
+        <View className="gap-1.5 border-t border-border-subtle px-3 py-2.5">
+          {metaLine.length > 0 && (
             <Text selectable className="text-xs text-foreground-muted">
-              {item.sender}
+              {metaLine}
             </Text>
           )}
-          <Text selectable className="text-sm">
-            {item.body || summary}
-          </Text>
+          <RelayMarkdownBody
+            markdown={item.body || summary}
+            textStyle={markdownTextStyle}
+            onLinkPress={onLinkPress}
+          />
         </View>
       )}
     </View>
   );
 }
 
-export function RelayMailCards({ batch }: { batch: RelayBatch }) {
+export function RelayMailCards({
+  batch,
+  markdownTextStyle,
+  onLinkPress,
+}: {
+  batch: RelayBatch;
+  markdownTextStyle?: NativeMarkdownTextStyle | undefined;
+  onLinkPress?: ((href: string) => void) | undefined;
+}) {
   const [showQuiet, setShowQuiet] = useState(false);
   const m = useMessages();
-  const letter = (item: RelayLetter) => <Letter key={item.mailId} item={item} />;
+  const letter = (item: RelayLetter) => (
+    <Letter
+      key={item.mailId}
+      item={item}
+      markdownTextStyle={markdownTextStyle}
+      onLinkPress={onLinkPress}
+    />
+  );
   return (
     <View className="mb-2 w-full gap-1.5">
       {batch.direct.map(letter)}

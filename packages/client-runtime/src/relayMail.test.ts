@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import { ThreadId, MessageId, RunId } from "@t3tools/contracts";
-import { relayMailForMessage, relayGlyph, relaySenderLabel } from "./relayMail.ts";
+import { relayMailForMessage, relayGlyph, relayMetaLine, relaySenderLabel } from "./relayMail.ts";
 import { resolveUserMessagePresentation } from "./userMessage.ts";
 
 const message = {
@@ -48,6 +48,11 @@ describe("relay mail", () => {
     const batch = relayMailForMessage({ ...message, text }, undefined, null);
     expect(batch?.direct.map(relaySenderLabel)).toEqual(["⭐ Scout", "ops/report", "ops/legacy"]);
     expect(batch?.direct[0]?.sender).toBe("ops/scout-desk");
+    expect(batch?.direct.map(relayMetaLine)).toEqual([
+      "ops/scout-desk · a",
+      "ops/report · b",
+      "ops/legacy · c",
+    ]);
     const matched = relayMailForMessage(message, undefined, [{ ...row, senderLabel: "⭐ Scout" }]);
     expect(matched?.direct.map(relaySenderLabel)).toEqual(["⭐ Scout"]);
   });

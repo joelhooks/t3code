@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { use, useState } from "react";
 import {
   relayGlyph,
   relayLabels,
+  relayMetaLine,
   relaySenderLabel,
   relaySummary,
   type RelayBatch,
@@ -18,7 +19,9 @@ import {
 
 import { useMessages } from "gt-react";
 import { ChevronDownIcon } from "lucide-react";
+import ChatMarkdown from "../ChatMarkdown";
 import { findRevealRef } from "./markdownFindContext";
+import { TimelineRowCtx } from "./timelineRowContext";
 
 const glyphs = {
   ack: RelayAckIcon,
@@ -31,10 +34,12 @@ const glyphs = {
 function Letter({ item }: { item: RelayLetter }) {
   const [expanded, setExpanded] = useState(false);
   const m = useMessages();
+  const ctx = use(TimelineRowCtx);
   const Glyph = glyphs[relayGlyph(item)];
   const ask = item.askState === "open";
   const summary = relaySummary(item);
   const senderLabel = relaySenderLabel(item);
+  const metaLine = relayMetaLine(item);
   return (
     <div
       ref={findRevealRef(() => setExpanded(true))}
@@ -53,7 +58,7 @@ function Letter({ item }: { item: RelayLetter }) {
         />
         <span
           dir="auto"
-          className="max-w-48 shrink truncate rounded bg-muted px-1.5 py-0.5 text-xs font-medium"
+          className="max-w-64 shrink truncate rounded bg-muted px-1.5 py-0.5 text-xs font-medium"
         >
           {senderLabel}
         </span>
@@ -74,16 +79,19 @@ function Letter({ item }: { item: RelayLetter }) {
         <ChevronDownIcon className="size-3.5 shrink-0 text-muted-foreground group-aria-expanded/mail:rotate-180" />
       </button>
       {expanded && (
-        <div
-          dir="auto"
-          className="border-t border-border/60 px-3 py-2.5 text-sm whitespace-pre-wrap wrap-anywhere"
-        >
-          {senderLabel !== item.sender && (
-            <div dir="auto" className="mb-1 text-xs text-muted-foreground">
-              {item.sender}
+        <div dir="auto" className="border-t border-border/60 px-3 py-2.5 text-sm wrap-anywhere">
+          {metaLine.length > 0 && (
+            <div dir="auto" className="mb-1.5 text-xs text-muted-foreground select-text">
+              {metaLine}
             </div>
           )}
-          {item.body || summary}
+          <ChatMarkdown
+            text={item.body || summary}
+            cwd={ctx?.markdownCwd}
+            threadRef={ctx?.threadRef ?? undefined}
+            lineBreaks
+            parseRawHtml={false}
+          />
         </div>
       )}
     </div>

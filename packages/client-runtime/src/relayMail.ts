@@ -118,6 +118,10 @@ export function relaySenderLabel(item: RelayLetter): string {
   return item.senderLabel?.trim() || item.sender;
 }
 
+export function relayMetaLine(item: RelayLetter): string {
+  return [item.sender.trim(), item.mailId.trim()].filter((part) => part.length > 0).join(" · ");
+}
+
 export function relaySummary(item: RelayLetter) {
   return item.summary?.trim() || item.body.split("\n", 1)[0] || item.mailId;
 }
