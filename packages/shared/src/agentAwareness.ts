@@ -32,7 +32,7 @@ export const DECISION_INBOX_ACTIVITY_THREAD_ID = ThreadId.make("decision-inbox")
 /** On a thread link, asks the client to open that thread's decision inbox. */
 export const DECISION_INBOX_LINK_SEARCH = "?view=inbox";
 
-export function isAttentionPhase(phase: AgentAwarenessPhase): boolean {
+function isAttentionPhase(phase: AgentAwarenessPhase): boolean {
   return phase === "waiting_for_approval" || phase === "waiting_for_input";
 }
 
