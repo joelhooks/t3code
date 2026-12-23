@@ -60,4 +60,6 @@ Add a separate Antigravity instance in **Settings → Providers** for each Googl
 
 - With a Google sign-in, Antigravity 1.5.22+, and [usage access](./usage.md) allowed, **Usage → Limits** shows your Gemini and Claude/GPT allowances, read with `agy usage` from the instance's sign-in. **Usage** shows tokens and cost from Antigravity's local history.
 - Use **Refresh provider status** (web/desktop) or **Refresh models** (mobile) to reload models and access.
+- **Google not answering**: After 30 seconds of silence the thread says so. After 90 seconds T3 Code restarts Antigravity and carries on in the same turn; a sign-in that hangs restarts after 15 seconds. Sending a message during the silence ends that turn, and your message runs next. T3 Code leaves Antigravity alone while a command, approval, or background task is still open.
+- **Continue on another provider**: If Google goes quiet twice in a row, the thread offers **Continue on Claude**. Your queued messages come along, background tasks keep running, and nothing switches unless you choose it. Pick the provider in **Settings → Fallback model**. To go back, choose an Antigravity model in the composer.
 - For `SUBSCRIPTION_REQUIRED` or account restriction errors, see [Google's account plans](https://antigravity.google/docs/plans).

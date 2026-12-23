@@ -333,6 +333,38 @@ describe("Spec: Provider Switch & Context Handoff", () => {
     );
   });
 
+  it.effect("tells the next provider which steps finished and which have no clear result", () => {
+    const t1 = Thread.ref("stall-unfinished-step");
+    return story(
+      Story.when(Thread.create(t1)),
+      Story.when(Thread.send(t1, "send the invoices")),
+      Story.turnStarts(t1, "send the invoices", { provider: codex }),
+      Story.emit(
+        Provider.commandItem(t1, { id: "done", command: "send-invoice 1", status: "completed" }),
+      ),
+      Story.emit(
+        Provider.commandItem(t1, { id: "open", command: "send-invoice 2", status: "running" }),
+      ),
+      Story.emit(
+        Provider.turnFailed(t1, {
+          message: "No answer.",
+          class: "transport_error",
+          code: PROMPT_STALLED_ERROR_CODE,
+        }),
+      ),
+      Story.when(Thread.continue(t1, { modelSelection: claudeModel })),
+      Story.call(codex.unloadThread, { threadId: t1 }),
+      Story.succeed(codex.unloadThread),
+      Story.call(claude.startTurn, {
+        threadId: t1,
+        text: /item=done; status=completed[^]*send-invoice 1[^]*item=open; status=running[^]*send-invoice 2/,
+      }),
+      Story.succeed(claude.startTurn),
+      Story.emit(Provider.turnRunning(t1)),
+      Story.emit(Provider.turnCompleted(t1)),
+    );
+  });
+
   it.effect("refuses to continue a stalled turn elsewhere once a newer turn has started", () => {
     const t1 = Thread.ref("stall-recovered");
     return story(
