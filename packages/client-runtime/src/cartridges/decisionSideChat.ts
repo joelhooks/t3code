@@ -20,6 +20,8 @@ import { decisionItemKey } from "./decisionInboxAnswer.ts";
 export const DECISION_CONTEXT_KIND = "decision";
 const DECISION_SIDE_CHAT_NOTE_INSTRUCTION =
   "Work on the user's note and feedback for this decision. Investigate or draft what they asked for, then reply concisely with what you found or recommend so they can decide. If decision annotation or wake tools are available, record your summary and wake the card once finished.";
+const DECISION_SIDE_CHAT_SECRET_HYGIENE_RULE =
+  "Hard rule: Never ask the user to type a password, passcode, OTP, API key, or secret in chat, and never accept or run a command with a secret typed in chat (chat messages are persisted in transcripts). If the user offers to type one, stop them before they send it, never use it, and direct them to `request_secret`, the composer Add Secret action, or an interactive terminal pane instead. When the user proactively attaches a secret file reference via Add Secret, consume it from that file path without ever echoing, printing, or logging its value.";
 const MAX_PERSISTED_DECISION_SIDE_CHATS = 200;
 
 /**
@@ -400,8 +402,11 @@ function decisionContextRecord(
 ): UnknownContextRecord {
   const desk = item.desk?.trim();
   const label = sanitizeComposerContextLabel(item.title, DECISION_CONTEXT_KIND);
-  const basePrompt = formatAskHomeDecisionPrompt(item);
-  const prompt = instruction ? `${basePrompt}\n\n${instruction}` : basePrompt;
+  const prompt = [
+    formatAskHomeDecisionPrompt(item),
+    ...(instruction ? [instruction] : []),
+    DECISION_SIDE_CHAT_SECRET_HYGIENE_RULE,
+  ].join("\n\n");
   return {
     version: 1,
     kind: DECISION_CONTEXT_KIND,
