@@ -1,14 +1,25 @@
 import { describe, expect, it } from "@effect/vitest";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { RelayAgentActivityState } from "@t3tools/contracts/relay";
-import { makeAggregateState, makeLiveActivityState } from "./agentActivityAggregate.ts";
+import {
+  DECISION_INBOX_ACTIVITY_THREAD_ID,
+  projectDecisionInboxAwareness,
+} from "@t3tools/shared/agentAwareness";
+import {
+  makeAggregateState,
+  makeLiveActivityState,
+  statusForState,
+} from "./agentActivityAggregate.ts";
 import * as AgentActivityAlerts from "./agentActivityAlerts.ts";
 import {
   attentionTransitionRows,
   terminalTransitionRows,
   shouldAlertForActivity,
 } from "./agentActivityAlerts.ts";
+import { notificationForActivity } from "./agentActivityPayloads.ts";
 import { androidActivityData, fitFcmData } from "./fcmPayloads.ts";
+
+type DecisionInboxItem = Parameters<typeof projectDecisionInboxAwareness>[0]["items"][number];
 
 const state: RelayAgentActivityState = {
   environmentId: EnvironmentId.make("env"),
@@ -101,6 +112,189 @@ describe("shared agent activity policy", () => {
         { status: "Approval", threadTitle: "Deploy", deepLink: "/threads/env/thread" },
       ],
     });
+  });
+
+  it("keeps projected decision inbox Live Activity, alerts, and push payloads count-only and pinned first", () => {
+    const decisionItem = (
+      overrides: Partial<DecisionInboxItem> & { readonly itemId: string },
+    ): DecisionInboxItem => ({
+      project: `proj-${overrides.itemId}`,
+      kind: "approval",
+      title: `title-${overrides.itemId}`,
+      why: `why-${overrides.itemId}`,
+      body: `body-${overrides.itemId}`,
+      choices: [
+        {
+          key: "action",
+          label: `choice-axis-${overrides.itemId}`,
+          suggest: "approve",
+          options: [
+            {
+              id: "approve",
+              label: `option-approve-${overrides.itemId}`,
+              outcome: `outcome-approve-${overrides.itemId}`,
+            },
+          ],
+        },
+      ],
+      refs: [],
+      createdAt: "1970-01-01T00:00:00.000Z",
+      urgency: "now",
+      status: "open",
+      ...overrides,
+    });
+
+    const items: ReadonlyArray<DecisionInboxItem> = [
+      decisionItem({
+        itemId: "urgent-1",
+        project: "SENSITIVE_PROJECT_ALPHA",
+        title: "SENSITIVE_TITLE_WIRE_TRANSFER",
+        why: "SENSITIVE_WHY_VENDOR_DEADLINE",
+        body: "SENSITIVE_BODY_ACCOUNT_DETAILS",
+        choices: [
+          {
+            key: "decision",
+            label: "SENSITIVE_CHOICE_RELEASE_FUNDS",
+            suggest: "send",
+            options: [
+              {
+                id: "send",
+                label: "SENSITIVE_OPTION_APPROVE_NOW",
+                outcome: "SENSITIVE_OUTCOME_WIRE_SENT",
+              },
+            ],
+          },
+        ],
+      }),
+      decisionItem({
+        itemId: "urgent-2",
+        project: "SENSITIVE_PROJECT_BETA",
+        title: "SENSITIVE_TITLE_CONTRACT_TERM",
+        why: "SENSITIVE_WHY_LEGAL_SIGN_OFF",
+        body: "SENSITIVE_BODY_CLAUSE_SEVEN",
+        choices: [
+          {
+            key: "sign",
+            label: "SENSITIVE_CHOICE_SIGN_AGREEMENT",
+            suggest: "",
+            options: [
+              {
+                id: "yes",
+                label: "SENSITIVE_OPTION_COUNTERSIGN",
+                outcome: "SENSITIVE_OUTCOME_SIGNED",
+              },
+            ],
+          },
+        ],
+      }),
+      decisionItem({
+        itemId: "today-1",
+        urgency: "today",
+        project: "SENSITIVE_PROJECT_TODAY",
+        title: "SENSITIVE_TITLE_NON_URGENT",
+        why: "SENSITIVE_WHY_NON_URGENT",
+        body: "SENSITIVE_BODY_NON_URGENT",
+      }),
+      decisionItem({
+        itemId: "answered-1",
+        status: "answered",
+        project: "SENSITIVE_PROJECT_ANSWERED",
+        title: "SENSITIVE_TITLE_ALREADY_ANSWERED",
+        why: "SENSITIVE_WHY_ALREADY_ANSWERED",
+        body: "SENSITIVE_BODY_ALREADY_ANSWERED",
+      }),
+    ];
+
+    const inboxState = projectDecisionInboxAwareness({
+      environmentId: state.environmentId,
+      homeThreadId: ThreadId.make("home"),
+      items,
+      updatedAt: state.updatedAt,
+    });
+    expect(inboxState).not.toBeNull();
+
+    const running: RelayAgentActivityState = {
+      ...state,
+      threadId: ThreadId.make("running-thread"),
+      phase: "running",
+      threadTitle: "Background indexing",
+    };
+    const approval: RelayAgentActivityState = {
+      ...state,
+      threadId: ThreadId.make("approval-thread"),
+      phase: "waiting_for_approval",
+      threadTitle: "Deploy release",
+      deepLink: "/threads/env/approval-thread",
+    };
+
+    const previousLiveActivity = makeLiveActivityState({
+      activeStates: [running, approval],
+      nowMs: 0,
+    });
+    const liveActivity = makeLiveActivityState({
+      activeStates: [running, approval, inboxState!],
+      nowMs: 0,
+    });
+    expect(liveActivity).toMatchObject({
+      activeCount: 2,
+      subtitle: "2 urgent · 2 decisions waiting",
+      activities: [
+        {
+          threadId: DECISION_INBOX_ACTIVITY_THREAD_ID,
+          status: "2 urgent",
+          threadTitle: "2 decisions waiting",
+          deepLink: "/threads/env/home?view=inbox",
+        },
+        {
+          threadId: approval.threadId,
+          status: "Approval",
+          threadTitle: "Deploy release",
+          deepLink: "/threads/env/approval-thread",
+        },
+      ],
+    });
+
+    const alert = AgentActivityAlerts.alertForAttentionTransition({
+      previousAggregate: previousLiveActivity,
+      nextAggregate: liveActivity!,
+      preferences,
+    });
+    expect(alert).toEqual({
+      title: "2 decisions waiting",
+      body: "2 urgent: Inbox",
+    });
+
+    const notification = notificationForActivity({
+      ...inboxState!,
+      status: statusForState(inboxState!),
+    });
+    expect(notification).toMatchObject({
+      title: "2 decisions waiting",
+      body: "2 urgent: Inbox",
+      threadId: DECISION_INBOX_ACTIVITY_THREAD_ID,
+      deepLink: "/threads/env/home?view=inbox",
+    });
+
+    const sensitiveStrings = items.flatMap((item) => [
+      item.title,
+      item.why,
+      item.body,
+      item.project,
+      ...item.choices.flatMap((choice) => [
+        choice.label,
+        ...choice.options.flatMap((option) => [option.label, option.outcome]),
+      ]),
+    ]);
+    const serializedPayloads = [
+      JSON.stringify(liveActivity),
+      JSON.stringify(alert),
+      JSON.stringify(notification),
+    ];
+    for (const payload of serializedPayloads) {
+      for (const secret of sensitiveStrings) {
+        expect(payload).not.toContain(secret);
+      }
+    }
   });
 
   it("checks current permission, event preferences, and freshness together", () => {

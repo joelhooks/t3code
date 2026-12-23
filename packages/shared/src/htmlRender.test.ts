@@ -65,6 +65,19 @@ describe("injectHtmlRenderBootstrap", () => {
       expect(injected.match(/name="viewport"/g)).toHaveLength(1);
     },
   );
+
+  it("preserves large embedded data-URI images and card provenance attributes", () => {
+    const dataUri = `data:image/png;base64,${"iVBORw0KGgo=".repeat(10_000)}`;
+    const html = `<!doctype html><html><head><title>Preview</title></head><body><div data-t3-card-id="card-1"><img alt="Chart" src="${dataUri}"><button data-t3-send="Approve" data-t3-action-id="act-1">Approve</button></div></body></html>`;
+    const injected = injectHtmlRenderBootstrap(html);
+    const themeAt = injected.indexOf('<style id="t3-theme">');
+    expect(themeAt).toBeGreaterThan(injected.indexOf("<head>"));
+    expect(themeAt).toBeLessThan(injected.indexOf("</head>"));
+    expect(injected).toContain("<script>");
+    expect(injected).toContain(`src="${dataUri}"`);
+    expect(injected).toContain('data-t3-card-id="card-1"');
+    expect(injected).toContain('data-t3-send="Approve"');
+  });
 });
 
 describe("HTML render replies", () => {
