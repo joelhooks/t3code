@@ -1,4 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
+import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Effect from "effect/Effect";
 import * as ProjectionStore from "../src/orchestration-v2/ProjectionStore.ts";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
@@ -200,6 +201,116 @@ describe("Spec: Delegated Completion Delivery", () => {
       );
     },
   );
+
+  it.effect("stopping a turn spares an earlier turn's task and holds its result", () => {
+    const parent = Thread.ref("spare-parent");
+    const earlier = Thread.ref("spare-earlier");
+    const own = Thread.ref("spare-own");
+    return story(
+      Story.runningTurn(parent, "start the long job"),
+      Story.when(Thread.delegate(parent, "long job", { as: earlier, completionWake: "always" })),
+      Story.turnStarts(earlier, /long job/),
+      Story.emit(Provider.turnCompleted(parent)),
+
+      Story.when(Thread.send(parent, "something else")),
+      Story.turnStarts(parent, "something else"),
+      Story.when(Thread.delegate(parent, "helper", { as: own, completionWake: "always" })),
+      Story.turnStarts(own, /helper/),
+      Story.when(Thread.interrupt(parent, { holdQueue: true })),
+      Story.turnInterrupts(parent),
+      Story.turnInterrupts(own),
+      Story.runs(own, ["interrupted"]),
+      Story.runs(earlier, ["running"]),
+      // The spared task is what both clients list, with its Stop, on an idle thread.
+      Story.projection(parent, (p) => {
+        assert.deepEqual(
+          derivePendingBackgroundWork({
+            latestRun: p.runs.at(-1),
+            providerThreads: p.providerThreads,
+            turnItems: p.turnItems,
+            runs: p.runs,
+          }).map((task) => (task.kind === "subagent" ? task.childThreadId : null)),
+          [p.subagents[0]!.childThreadId],
+        );
+      }),
+
+      Story.emit(Provider.assistantMessage(earlier, "LONG_JOB_DONE")),
+      Story.emit(Provider.turnCompleted(earlier)),
+      Story.runs(parent, ["completed", "interrupted", "queued:held"]),
+
+      Story.when(Thread.send(parent, "go on")),
+      Story.turnStarts(parent, /go on/),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.turnStarts(parent, /LONG_JOB_DONE/),
+    );
+  });
+
+  it.effect("stopping a turn one task woke spares its sibling and holds that result", () => {
+    const parent = Thread.ref("sibling-parent");
+    const quick = Thread.ref("sibling-quick");
+    const slow = Thread.ref("sibling-slow");
+    return story(
+      Story.runningTurn(parent, "start both"),
+      Story.when(Thread.delegate(parent, "quick job", { as: quick, completionWake: "always" })),
+      Story.turnStarts(quick, /quick job/),
+      Story.when(Thread.delegate(parent, "slow job", { as: slow, completionWake: "always" })),
+      Story.turnStarts(slow, /slow job/),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.emit(Provider.assistantMessage(quick, "QUICK_DONE")),
+      Story.emit(Provider.turnCompleted(quick)),
+      Story.turnStarts(parent, /QUICK_DONE/),
+
+      Story.when(Thread.interrupt(parent, { holdQueue: true })),
+      Story.turnInterrupts(parent),
+      Story.runs(slow, ["running"]),
+      Story.emit(Provider.assistantMessage(slow, "SLOW_DONE")),
+      Story.emit(Provider.turnCompleted(slow)),
+      Story.runs(parent, ["completed", "interrupted", "queued:held"]),
+
+      Story.when(Thread.send(parent, "go on")),
+      Story.turnStarts(parent, /go on/),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.turnStarts(parent, /SLOW_DONE/),
+    );
+  });
+
+  it.effect("a task started after a Stop still wakes its thread", () => {
+    const parent = Thread.ref("after-stop-parent");
+    const child = Thread.ref("after-stop-child");
+    return story(
+      Story.runningTurn(parent, "first"),
+      Story.when(Thread.stop(parent)),
+      Story.turnInterrupts(parent),
+      Story.runs(parent, ["interrupted"]),
+
+      // An agent's message starts the thread without resuming what Stop holds.
+      Story.advance("1 second"),
+      Story.when(Thread.send(parent, "agent work", { createdBy: "agent", creationSource: "mcp" })),
+      Story.turnStarts(parent, /agent work/),
+      Story.when(Thread.delegate(parent, "helper", { as: child, completionWake: "always" })),
+      Story.turnStarts(child, /helper/),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.emit(Provider.assistantMessage(child, "HELPER_DONE")),
+      Story.emit(Provider.turnCompleted(child)),
+      Story.turnStarts(parent, /HELPER_DONE/),
+    );
+  });
+
+  it.effect("stopping a thread with no turn running stops its background tasks", () => {
+    const parent = Thread.ref("stop-idle-parent");
+    const child = Thread.ref("stop-idle-child");
+    return story(
+      Story.runningTurn(parent, "start the long job"),
+      Story.when(Thread.delegate(parent, "long job", { as: child, completionWake: "always" })),
+      Story.turnStarts(child, /long job/),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.when(Thread.stop(parent)),
+      Story.call(Provider.interruptTurn, { threadId: parent }),
+      Story.succeed(Provider.interruptTurn),
+      Story.turnInterrupts(child),
+      Story.runs(child, ["interrupted"]),
+    );
+  });
 
   it.effect("waits for a child's self-queued run before settling and waking the parent", () => {
     const parent = Thread.ref("self-queued-parent");

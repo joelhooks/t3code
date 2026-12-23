@@ -189,6 +189,7 @@ export class ProviderSetupError extends Schema.TaggedError<ProviderSetupError>()
     instanceId: ProviderInstanceId,
     operation: Schema.String,
     detail: Schema.String,
+    code: Schema.optional(Schema.String),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {

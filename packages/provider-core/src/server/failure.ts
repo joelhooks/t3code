@@ -125,6 +125,7 @@ function curatedCauseMessages(cause: unknown): {
   readonly known: string | undefined;
   readonly category: string | undefined;
   readonly processExited?: true;
+  readonly code?: string | undefined;
 } {
   const seen = new Set<unknown>();
   let category: (typeof PROVIDER_FAILURE_CATEGORIES)[string];
@@ -166,6 +167,11 @@ function curatedCauseMessages(cause: unknown): {
         case "CodexAppServerUnresponsiveError":
         case "CodexAppServerRetiredError":
         case "ProviderSetupError":
+          return {
+            known: stringField(cause, "message"),
+            category: categoryMessage(),
+            code: stringField(cause, "code"),
+          };
         case "ProviderAdapterThreadInUseError":
         case "ProviderCompactionUnsupportedError":
           return { known: stringField(cause, "message"), category: categoryMessage() };
@@ -387,6 +393,7 @@ export function makeProviderFailure(input: {
   const rawCode =
     input.code ??
     stringField(input.cause, "code") ??
+    curated.code ??
     (curated.processExited ? "process_exited" : null);
   const code =
     rawCode === null ? null : boundedText(rawCode, MAX_PROVIDER_FAILURE_CODE_LENGTH) || null;

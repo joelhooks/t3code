@@ -17,6 +17,7 @@ import {
   presentProviderGoal,
   providerGoalControls,
   type RunStopPresentation,
+  type StallFallbackOffer,
 } from "@t3tools/client-runtime/state/thread-execution";
 import { childThreadInputsTitle } from "@t3tools/client-runtime/state/threads";
 import { commandDisplayText } from "@t3tools/client-runtime/work-log/command-label";
@@ -226,6 +227,36 @@ export function runStopNowItem(input: {
         ) : null}
       </>
     ),
+  };
+}
+
+/** A provider went quiet twice in a row: one click carries the thread on elsewhere. */
+export function stallFallbackNowItem(
+  input: {
+    readonly threadId: ThreadId;
+    readonly offer: StallFallbackOffer;
+    readonly disabled: boolean;
+    readonly continuing: boolean;
+    readonly onContinue: () => void;
+  },
+  resolve: MessageResolver = mSource,
+): ThreadNowItem {
+  const { from, to, available } = input.offer;
+  return {
+    id: `stall-fallback:${input.threadId}`,
+    icon: <TriangleAlertIcon className="text-warning-foreground" />,
+    title: available
+      ? resolve(msg`${{ provider: from }} isn't responding`)
+      : resolve(
+          msg`${{ provider: from }} isn't responding, and ${{ fallback: to }} isn't available`,
+        ),
+    actions: available ? (
+      <InlineButton disabled={input.disabled || input.continuing} onClick={input.onContinue}>
+        {input.continuing
+          ? resolve(msg("Switching..."))
+          : resolve(msg`Continue on ${{ provider: to }}`)}
+      </InlineButton>
+    ) : undefined,
   };
 }
 

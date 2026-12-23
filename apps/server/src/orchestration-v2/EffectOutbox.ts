@@ -143,6 +143,8 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("delegated-tasks.stop"),
     reason: Schema.optional(Schema.String),
+    /** Only tasks these runs started; absent stops every task of the thread. */
+    startedByRunIds: Schema.optional(Schema.Array(RunId)),
   }),
 ]);
 export type OrchestrationEffectRequestV2 = typeof OrchestrationEffectRequestV2.Type;

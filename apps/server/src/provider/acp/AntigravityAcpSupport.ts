@@ -58,6 +58,8 @@ export {
 };
 import { normalizeAntigravitySessionUpdate } from "./AntigravityProtocol.ts";
 
+const isAcpTransportError = Schema.is(EffectAcpErrors.AcpTransportError);
+
 export interface AntigravityAcpRuntimeInput extends Omit<
   AcpSessionRuntime.AcpSessionRuntimeOptions,
   | "authMethodId"
@@ -84,6 +86,13 @@ export interface AntigravityAcpRuntimeInput extends Omit<
   /** Servers the profile's own config already loads; agy keeps a session copy as `<name>_<hash>`. */
   readonly profileMcpNames?: ReadonlyArray<string>;
 }
+
+/** Healthy sign-ins finish within 8 seconds; stuck ones wait out agy's own 60 or 300. */
+const ANTIGRAVITY_SIGN_IN_TIMEOUT = "15 seconds";
+
+/** Nothing reached the model yet, so replacing the process and signing in again is safe. */
+export const isAntigravitySignInStuck = (error: unknown): boolean =>
+  isAcpTransportError(error) && error.method === "authenticate";
 
 // `agy acp` 1.5.0 steers a running turn with the next prompt; the 1.4 harness queues it.
 const PROMPT_STEERING_RELEASE = [1, 5, 0] as const;
@@ -167,6 +176,10 @@ export const makeAntigravityAcpRuntime = Effect.fn("makeAntigravityAcpRuntime")(
       authMethodId: (initializeResult) =>
         antigravityAuthMethodId(input.authMethod ?? "oauth-personal", initializeResult),
       authenticateEagerly: true,
+      // Saved credentials answer in about a second. A browser sign-in waits for a person.
+      ...(input.onAuthorizationUrl === undefined
+        ? { authenticateTimeout: ANTIGRAVITY_SIGN_IN_TIMEOUT }
+        : {}),
       resumeMethod: "resume",
       cancelBehavior: "wait-for-prompt",
       // agy 1.5.22 advertises no mcpCapabilities but accepts the user's HTTP MCP servers.

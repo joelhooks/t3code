@@ -1,4 +1,5 @@
 import {
+  isProviderStall,
   latestExecutedRun,
   latestRootProviderFailure,
   latestRootProviderFailureItem,
@@ -12,9 +13,9 @@ import {
   isProviderNativeSubagentThread,
   latestProviderTurnForAttempt,
   PROVIDER_DISPLAY_NAMES,
-  type ModelSelection,
+  ModelSelection,
   type ProviderDriverKind,
-  type ProviderInstanceId,
+  ProviderInstanceId,
   type OrchestrationV2NotificationSource,
   type OrchestrationV2PendingBackgroundTask,
   type OrchestrationV2ProviderGoal,
@@ -149,6 +150,12 @@ function providerStartingPhase(phase: string | undefined, provider: string) {
       return msg`Loading ${{ provider }} rules and skills`;
     case "resume":
       return msg`Resuming ${{ provider }} session`;
+    case "sign-in":
+      return msg`${{ provider }} sign-in is stuck. Restarting it`;
+    case "silent":
+      return msg`No answer from ${{ provider }} yet. Retrying soon`;
+    case "retry":
+      return msg`No answer from ${{ provider }}. Trying again`;
     case "connecting":
       return msg`Connecting to ${{ provider }}`;
     default:
@@ -213,7 +220,10 @@ function providerStarting(
   });
 }
 
-// A phase only describes a run that has not answered yet.
+/** Phases about a model that went quiet, which can also happen after a run's first output. */
+const STALL_PHASES: ReadonlySet<string> = new Set(["silent", "retry"]);
+
+// Any other phase only describes a run that has not answered yet.
 function runHasProviderOutput(projection: ThreadStructure, runId: RunId) {
   return projection.turnItems.some(
     (item) => item.runId === runId && item.providerTurnId !== null && item.type !== "user_message",
@@ -251,7 +261,8 @@ function summarizeThreadRun(
         ? providerStarting(run, session, phase, providers)
         : {}
       : turnStatus === "pending" || turnStatus === "running"
-        ? phase === undefined || runHasProviderOutput(projection, run.id)
+        ? phase === undefined ||
+          (!STALL_PHASES.has(phase) && runHasProviderOutput(projection, run.id))
           ? {}
           : providerStarting(run, session, phase, providers)
         : { turnEnded: true }),
@@ -481,6 +492,80 @@ export function deriveResumableRunId(
     return null;
   }
   return run.id;
+}
+
+/** Used when the "Fallback model" setting is empty. */
+const DEFAULT_STALL_FALLBACK = ModelSelection.make({
+  instanceId: ProviderInstanceId.make("claudeAgent"),
+  model: "claude-opus-5-6",
+  options: [{ id: "effort", value: "high" }],
+});
+
+/** The new provider also gets the thread's history, where each step has its status. */
+export const STALL_FALLBACK_PROMPT =
+  "The previous provider stopped responding, so this thread continues with you. Carry on from where it left off. Do not repeat steps the history marks completed. If a step has no clear result and could have changed something outside this thread, such as an email or a deploy, check whether it happened before you repeat it.";
+
+export interface StallFallbackOffer {
+  readonly runId: RunId;
+  readonly modelSelection: ModelSelection;
+  /** Who went quiet, in the user's terms: Google rather than its agent. */
+  readonly from: string;
+  readonly to: string;
+  readonly available: boolean;
+}
+
+/** Offered only while the stalled run is still the thread's latest, so a recovery withdraws it. */
+export function deriveStallFallbackOffer(
+  projection: Pick<ThreadStructure, "runs" | "turnItems" | "runtimeRequests">,
+  fallback: ModelSelection | null | undefined,
+  providers: ReadonlyArray<
+    Pick<
+      ServerProvider,
+      | "instanceId"
+      | "driver"
+      | "displayName"
+      | "enabled"
+      | "installed"
+      | "availability"
+      | "auth"
+      | "status"
+    >
+  >,
+): StallFallbackOffer | null {
+  const run = latestExecutedRun(projection.runs);
+  if (run === null || !isProviderStall(latestRootProviderFailure(run, projection.turnItems))) {
+    return null;
+  }
+  if (projection.runtimeRequests.some((request) => request.status === "pending")) return null;
+  const modelSelection = fallback ?? DEFAULT_STALL_FALLBACK;
+  if (modelSelection.instanceId === run.providerInstanceId) return null;
+  const find = (id: ProviderInstanceId) => providers.find((provider) => provider.instanceId === id);
+  const name = (id: ProviderInstanceId) => {
+    const provider = find(id);
+    return (
+      provider?.displayName ??
+      (provider === undefined ? undefined : PROVIDER_DISPLAY_NAMES[provider.driver]) ??
+      id
+    );
+  };
+  const target = find(modelSelection.instanceId);
+  return {
+    runId: run.id,
+    modelSelection,
+    from:
+      find(run.providerInstanceId)?.driver === "antigravity"
+        ? "Google"
+        : name(run.providerInstanceId),
+    to: target === undefined ? "Claude" : name(modelSelection.instanceId),
+    available:
+      target !== undefined &&
+      target.enabled &&
+      target.installed &&
+      target.availability !== "unavailable" &&
+      target.auth.status !== "unauthenticated" &&
+      target.status !== "error" &&
+      target.status !== "disabled",
+  };
 }
 
 function runProviderSession(

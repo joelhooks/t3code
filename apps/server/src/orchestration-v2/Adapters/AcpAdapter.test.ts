@@ -17,6 +17,8 @@ import {
   type ProviderUserInputAnswers,
   type RuntimeMode,
   ThreadId,
+  PROMPT_STALLED_ERROR_CODE,
+  MessageId,
 } from "@t3tools/contracts";
 import {
   ACP_EMPTY_OPTION_VALUE,
@@ -3559,6 +3561,174 @@ describe("AcpAdapter", () => {
   );
 
   // regression: #34160 a turn failed as silent right after the computer woke from sleep
+  describe("a model that never answers", () => {
+    const CONTINUE = "Carry on.";
+    const phases = (acp: Effect.Success<ReturnType<typeof openAcpHarness>>) =>
+      acp.eventsOf("provider_session.updated").map((e) => e.providerSession.startupPhase ?? null);
+    /** `silent` names the processes whose prompts are accepted and then never answered. */
+    const openStallHarness = Effect.fn("openStallHarness")(function* (
+      silent: ReadonlySet<number>,
+      flavor: Partial<AcpAdapterFlavor> = {},
+    ) {
+      const sent: Array<string> = [];
+      const acp = yield* openAcpHarness({
+        flavor: {
+          steersWithPrompt: () => true,
+          promptInactivityTimeout: "7 minutes",
+          promptStallRecovery: {
+            noticeAfter: "30 seconds",
+            recoverAfter: "90 seconds",
+            continueWith: CONTINUE,
+          },
+          ...flavor,
+        },
+        runtime: (index) => ({
+          onPrompt: (payload) =>
+            Effect.sync(() => void sent.push(promptText(payload))).pipe(
+              Effect.andThen(silent.has(index) ? Effect.never : Effect.succeed(END_TURN)),
+            ),
+        }),
+      });
+      return { ...acp, sent };
+    });
+
+    it.effect("says so, then carries on in the same turn on a new process", () =>
+      Effect.gen(function* () {
+        const acp = yield* openStallHarness(new Set([0]));
+        const turn = yield* acp.thread.startTurn("hello");
+        yield* acp.controller().emitSessionUpdate(u.thought("Reading."));
+        yield* TestClock.adjust("29 seconds");
+        assert.notInclude(phases(acp), "silent");
+        yield* TestClock.adjust("1 seconds");
+        assert.equal(phases(acp).at(-1), "silent");
+        yield* TestClock.adjust("59 seconds");
+        assert.equal(acp.spawnCount(), 1);
+        yield* TestClock.adjust("1 seconds");
+        assert.equal((yield* turn.awaitTerminal()).status, "completed");
+        assert.equal(acp.spawnCount(), 2);
+        assert.deepEqual(acp.sent.slice(1), [CONTINUE]);
+        yield* TestClock.adjust("1 seconds");
+        assert.isNull(phases(acp).at(-1) ?? null);
+      }).pipe(Effect.provide(layerTest)),
+    );
+
+    it.effect("fails the turn after two stalls in a row, and the next turn starts fresh", () =>
+      Effect.gen(function* () {
+        const acp = yield* openStallHarness(new Set([0, 1]));
+        const turn = yield* acp.thread.startTurn("hello");
+        yield* TestClock.adjust("90 seconds");
+        assert.equal(acp.spawnCount(), 2);
+        yield* TestClock.adjust("90 seconds");
+        const terminal = yield* turn.awaitTerminal();
+        assert.equal(terminal.status, "failed");
+        assert.equal(terminal.failure?.code, PROMPT_STALLED_ERROR_CODE);
+        yield* acp.harness.awaitEventOf(
+          "provider_session.updated",
+          (e) => e.providerSession.startupPhase === "launch",
+        );
+        assert.equal((yield* acp.thread.turn("again")).terminal.status, "completed");
+        assert.equal(acp.spawnCount(), 3);
+        assert.deepEqual(
+          acp.sent.map((text) => /hello|Carry on|again/.exec(text)?.[0]),
+          ["hello", "Carry on", "again"],
+        );
+      }).pipe(Effect.provide(layerTest)),
+    );
+
+    it.effect("ends a stalled turn for a new message instead of losing it in the agent", () =>
+      Effect.gen(function* () {
+        const acp = yield* openStallHarness(new Set([0]));
+        const turn = yield* acp.thread.startTurn("hello");
+        const messageId = MessageId.make("message-in-silence");
+        yield* TestClock.adjust("40 seconds");
+        yield* turn.steer("are you there?", { messageId });
+        yield* TestClock.adjust("49 seconds");
+        assert.isEmpty(acp.eventsOf("turn.terminal"));
+        yield* TestClock.adjust("1 seconds");
+        assert.equal((yield* turn.awaitTerminal()).status, "interrupted");
+        // Pending again, so the queue sends it. Nothing asked the agent to just carry on.
+        assert.deepInclude(
+          acp.eventsOf("steer.updated").map((e) => [e.messageId, e.status]),
+          [messageId, "pending"],
+        );
+        assert.notInclude(acp.sent, CONTINUE);
+      }).pipe(Effect.provide(layerTest)),
+    );
+
+    it.effect("keeps the process while it cannot tell whether background work is running", () =>
+      Effect.gen(function* () {
+        let started = false;
+        const acp = yield* openStallHarness(new Set([0]), {
+          readPromptBackgroundActivity: () => (started ? Effect.never : Effect.undefined),
+        });
+        const turn = yield* acp.thread.startTurn("hello");
+        started = true;
+        yield* TestClock.adjust("6 minutes");
+        assert.equal(acp.spawnCount(), 1);
+        yield* TestClock.adjust("2 minutes");
+        assert.equal((yield* turn.awaitTerminal()).status, "failed");
+      }).pipe(Effect.provide(layerTest)),
+    );
+
+    it.effect("keeps a message sent in silence on the turn once the model answers", () =>
+      Effect.gen(function* () {
+        const acp = yield* openStallHarness(new Set([0]));
+        const turn = yield* acp.thread.startTurn("hello");
+        yield* TestClock.adjust("40 seconds");
+        yield* turn.steer("are you there?");
+        yield* TestClock.adjust("20 seconds");
+        yield* acp.controller().emitSessionUpdate(u.thought("Still here."));
+        yield* TestClock.adjust("90 seconds");
+        assert.equal((yield* turn.awaitTerminal()).status, "completed");
+        assert.equal(acp.sent.at(-1), CONTINUE);
+      }).pipe(Effect.provide(layerTest)),
+    );
+
+    it.effect("does not take late output from the step before a message as proof it was read", () =>
+      Effect.gen(function* () {
+        const messageId = MessageId.make("message-before-late-output");
+        const usage = { sessionUpdate: "usage_update", used: 1, size: 100 } as const;
+        const run = Effect.fnUntraced(function* (nextStepAnswers: boolean) {
+          const acp = yield* openStallHarness(new Set([0]), { replyEndsWithUsageUpdate: true });
+          const turn = yield* acp.thread.startTurn("hello");
+          yield* TestClock.adjust("40 seconds");
+          yield* turn.steer("are you there?", { messageId });
+          yield* acp.controller().emitSessionUpdate(u.thought("Late."));
+          if (nextStepAnswers) {
+            yield* acp.controller().emitSessionUpdate(usage);
+            yield* acp.controller().emitSessionUpdate(u.thought("I see your message."));
+          }
+          yield* TestClock.adjust("90 seconds");
+          return [(yield* turn.awaitTerminal()).status, acp.sent.includes(CONTINUE)];
+        });
+        assert.deepEqual(yield* run(false), ["interrupted", false]);
+        assert.deepEqual(yield* run(true), ["completed", true]);
+      }).pipe(Effect.provide(layerTest)),
+    );
+
+    it.effect("leaves slow answers and running tools alone", () =>
+      Effect.gen(function* () {
+        const acp = yield* openStallHarness(new Set([0]));
+        const turn = yield* acp.thread.startTurn("hello");
+        yield* TestClock.adjust("80 seconds");
+        yield* acp.controller().emitSessionUpdate(u.thought("Still here."));
+        const build = { title: "Build", kind: "execute" } as const;
+        yield* acp
+          .controller()
+          .emitSessionUpdate(u.tcu("build", { ...build, status: "in_progress" }));
+        yield* TestClock.adjust("20 minutes");
+        assert.equal(acp.spawnCount(), 1);
+        assert.deepEqual(phases(acp).slice(-2), ["silent", null]);
+        yield* acp
+          .controller()
+          .emitSessionUpdate(u.tcu("build", { ...build, status: "completed" }));
+        yield* TestClock.adjust("90 seconds");
+        assert.equal((yield* turn.awaitTerminal()).status, "completed");
+        assert.deepEqual(acp.sent.slice(1), [CONTINUE]);
+      }).pipe(Effect.provide(layerTest)),
+    );
+  });
+
   it.effect("does not count host sleep as prompt inactivity", () =>
     Effect.gen(function* () {
       const testClock = yield* TestClock.testClockWith(Effect.succeed);

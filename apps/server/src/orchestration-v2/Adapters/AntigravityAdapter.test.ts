@@ -1,4 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Tests run the native status fixture on a loopback HTTP server and sqlite step logs.
+import { isProviderStall } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as NodeHttp from "node:http";
 import * as NodeSqlite from "node:sqlite";
 
@@ -61,6 +62,7 @@ import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import * as EffectAcpErrors from "effect-acp/errors";
+import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 
 import * as ServerConfig from "../../config.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
@@ -1140,6 +1142,69 @@ describe("AntigravityAdapter session open", () => {
   );
 });
 
+describe("AntigravityAdapter stuck sign-in", () => {
+  const stuck = Effect.fail(
+    new EffectAcpErrors.AcpTransportError({ method: "authenticate", cause: undefined }),
+  );
+
+  it.effect("replaces the process once when a new session's sign-in never answers", () =>
+    Effect.gen(function* () {
+      const agy = yield* openAgyHarness({
+        runtime: (index) => (index === 0 ? { onStart: () => stuck } : {}),
+      });
+      assert.equal((yield* agy.thread.turn("hello")).terminal.status, "completed");
+      assert.equal(agy.spawnCount(), 2);
+      const opening = yield* openAgyHarness({ runtime: { onStart: () => stuck } }).pipe(
+        Effect.flip,
+      );
+      assert.include(makeProviderFailure({ cause: opening }).message, "sign-in is stuck");
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("replaces the process when sign-in sticks on the way back into a thread", () =>
+    Effect.gen(function* () {
+      const prompts: Array<string> = [];
+      const stuckRuntimes = new Set([1, 3, 4]);
+      const cancelled = yield* Queue.unbounded<void>();
+      const agy = yield* openAgyHarness({
+        runtime: (index) => ({
+          onPrompt: (payload) =>
+            Effect.sync(() => void prompts.push(JSON.stringify(payload.prompt))).pipe(
+              Effect.andThen(Queue.take(cancelled)),
+              Effect.as({ stopReason: "cancelled" as const }),
+            ),
+          onCancel: () => Queue.offer(cancelled, undefined).pipe(Effect.asVoid),
+          ...(stuckRuntimes.has(index) ? { onResumeSession: () => stuck } : {}),
+        }),
+      });
+      const stop = Effect.fnUntraced(function* (text: string) {
+        const turn = yield* agy.thread.startTurn(text);
+        yield* turn.interrupt({ requestRuntimeRestart: true });
+        yield* turn.awaitTerminal();
+      });
+      yield* stop("first");
+      yield* stop("second");
+      assert.equal(agy.spawnCount(), 3);
+      assert.include(
+        agy.harness
+          .eventsOf("provider_session.updated")
+          .map((event) => event.providerSession.startupPhase),
+        "sign-in",
+      );
+      const third = yield* agy.thread.startTurn("third").pipe(Effect.flip);
+      assert.include(makeProviderFailure({ cause: third }).message, "sign-in is stuck");
+      assert.isTrue(isProviderStall(makeProviderFailure({ cause: third })));
+      assert.equal(agy.spawnCount(), 5);
+      yield* stop("fourth");
+      assert.equal(agy.spawnCount(), 6);
+      assert.deepEqual(
+        prompts.map((prompt) => /first|second|third|fourth/.exec(prompt)?.[0]),
+        ["first", "second", "fourth"],
+      );
+    }).pipe(Effect.provide(layerSession)),
+  );
+});
+
 describe("AntigravityAdapter client file system", () => {
   it.effect("serves confined reads and leaves edits to the agent's diff tools", () =>
     Effect.gen(function* () {
@@ -1370,7 +1435,7 @@ describe("AntigravityAdapter silent prompts", () => {
       });
       const turn = yield* agy.thread.startTurn("Summarize the README.");
       yield* Deferred.await(replied);
-      yield* TestClock.adjust("15 minutes");
+      yield* TestClock.adjust("90 seconds");
       const terminal = yield* turn.awaitTerminal();
       assert.equal(terminal.status, "completed", terminal.failure?.message);
     }).pipe(Effect.provide(layerSession)),
@@ -2137,7 +2202,7 @@ describe("AntigravityAdapter work after the prompt ends", () => {
         for (const content of ["Editing files", "Running verification"]) {
           steps.push(tStep(steps.length, "PLANNER_RESPONSE", content));
           yield* profile.writeTranscript(workerId, steps);
-          yield* TestClock.adjust("15 minutes");
+          yield* TestClock.adjust("7 minutes");
           assert.equal(yield* Queue.take(agy.inactivityChecks), "rearm");
           assert.isUndefined(terminalFiber.pollUnsafe());
         }
@@ -2164,7 +2229,7 @@ describe("AntigravityAdapter work after the prompt ends", () => {
         yield* profile.writeTranscript(workerId, rendering);
         yield* profile.writeMembers(workerId, "mentions", "worker");
         for (const _ of [15, 30]) {
-          yield* TestClock.adjust("15 minutes");
+          yield* TestClock.adjust("7 minutes");
           assert.equal(yield* Queue.take(agy.inactivityChecks), "rearm");
         }
         assert.isUndefined(terminalFiber.pollUnsafe());
@@ -2177,11 +2242,11 @@ describe("AntigravityAdapter work after the prompt ends", () => {
             `[Message] timestamp=2026-12-06T06:00:00Z sender=${taskId} priority=MESSAGE_PRIORITY_HIGH content=Task id "${taskId}" finished with result:`,
           ),
         ]);
-        yield* TestClock.adjust("15 minutes");
+        yield* TestClock.adjust("7 minutes");
         assert.equal(yield* Queue.take(agy.inactivityChecks), "retired");
         const failed = yield* Fiber.join(terminalFiber);
         assert.equal(failed.status, "failed");
-        assert.include(failed.failure?.message ?? "", "15 minutes");
+        assert.include(failed.failure?.message ?? "", "7 minutes");
       }).pipe(Effect.provide(layerSession)),
   );
 
@@ -2214,7 +2279,8 @@ describe("AntigravityAdapter work after the prompt ends", () => {
 
       yield* agy.send({ sessionUpdate: "tool_call_update", ...followUp, status: "completed" });
       yield* TestClock.adjust("16 minutes");
-      assert.equal((yield* cont.awaitTerminal()).status, "failed");
+      // The unread steer runs next; a failed turn would hold it in the queue.
+      assert.equal((yield* cont.awaitTerminal()).status, "interrupted");
     }).pipe(Effect.provide(layerSession)),
   );
 

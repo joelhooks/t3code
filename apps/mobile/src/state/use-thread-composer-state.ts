@@ -29,6 +29,7 @@ import {
   deriveProviderSubagentStatus,
   deriveProviderExtensionStatuses,
   deriveResumableRunId,
+  deriveStallFallbackOffer,
   deriveLatestThreadRun,
   deriveRunlessWorkStartedAt,
   deriveThreadActivityRun,
@@ -441,6 +442,13 @@ export function useThreadComposerState(input: {
   const queueHeld = queueWorkflow?.isHeld === true;
   const resumableRunId = selectedThreadProjection
     ? deriveResumableRunId(selectedThreadProjection.projection, selectedThreadRuntime)
+    : null;
+  const stallFallback = selectedThreadProjection
+    ? deriveStallFallbackOffer(
+        selectedThreadProjection.projection,
+        serverConfig?.settings.fallbackModelSelection,
+        serverConfig?.providers ?? [],
+      )
     : null;
   const canResume = selectedThreadProjection
     ? canResumeThread(selectedThreadProjection.projection, resumableRunId, queueHeld)
@@ -1181,6 +1189,7 @@ export function useThreadComposerState(input: {
     canSteerActiveTurn,
     queueHeld,
     resumableRunId,
+    stallFallback,
     canResume,
     queuedRunEdit,
     isSavingQueuedEdit,

@@ -103,6 +103,35 @@ describe("AcpSessionRuntime", () => {
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("fails an eager sign-in the agent never answers", () =>
+    Effect.gen(function* () {
+      const signingIn = yield* Deferred.make<void>();
+      const methods: Array<string> = [];
+      const runtime = yield* AcpSessionRuntime.make({
+        ...mockRuntimeOptions,
+        spawn: { ...mockRuntimeOptions.spawn, env: { T3_ACP_HANG_AUTHENTICATE: "1" } },
+        authenticateEagerly: true,
+        authenticateTimeout: "15 seconds",
+        requestLogger: (event) =>
+          Effect.sync(() => void methods.push(event.method)).pipe(
+            Effect.andThen(
+              event.method === "authenticate" && event.status === "started"
+                ? Deferred.succeed(signingIn, undefined)
+                : Effect.void,
+            ),
+          ),
+      });
+      const start = yield* runtime.start().pipe(Effect.flip, Effect.forkChild);
+      yield* Deferred.await(signingIn);
+      yield* TestClock.adjust("15 seconds");
+      expect(yield* Fiber.join(start)).toMatchObject({
+        _tag: "AcpTransportError",
+        method: "authenticate",
+      });
+      expect(methods).not.toContain("session/new");
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("publishes model changes returned by a config request and live notifications", () =>
     Effect.gen(function* () {
       const runtime = yield* AcpSessionRuntime.make(mockRuntimeOptions);

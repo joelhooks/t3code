@@ -1,3 +1,4 @@
+import { PROMPT_STALLED_ERROR_CODE, SIGN_IN_STUCK_ERROR_CODE } from "@t3tools/contracts";
 import type {
   OrchestrationV2LimitRecovery,
   OrchestrationV2ProviderFailure,
@@ -11,6 +12,13 @@ type ErrorTurnItem = Extract<OrchestrationV2TurnItem, { type: "error" }>;
 type FailureScanTurnItem =
   | ErrorTurnItem
   | { readonly type: Exclude<OrchestrationV2TurnItem["type"], "error"> };
+
+/** The provider went quiet twice in a row, so continuing elsewhere is worth offering. */
+export function isProviderStall(
+  failure: Pick<OrchestrationV2ProviderFailure, "code"> | null | undefined,
+): boolean {
+  return failure?.code === PROMPT_STALLED_ERROR_CODE || failure?.code === SIGN_IN_STUCK_ERROR_CODE;
+}
 
 export function latestRootProviderFailure(
   run: OrchestrationV2Run | null,

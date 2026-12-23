@@ -2,18 +2,23 @@ import { useMessages, msg } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
 import {
+  type ModelSelection,
   type EnvironmentId,
   type ProviderInteractionMode,
   type RunId,
   type RuntimeMode,
 } from "@t3tools/contracts";
+import {
+  STALL_FALLBACK_PROMPT,
+  type StallFallbackOffer,
+} from "@t3tools/client-runtime/state/thread-execution";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { newMessageId } from "~/lib/utils";
 import type { ComposerHandleRef } from "../../composerHandleContext";
 import { DEFAULT_INTERACTION_MODE } from "../../types";
@@ -49,6 +54,7 @@ interface ComposerResumeInput {
   readonly clearUsageLimitsFor: ReturnType<typeof useUsageLimitsPanel>["clearFor"];
   readonly scrollToEnd: ReturnType<typeof useTimelineFollow>["scrollToEnd"];
   readonly setThreadError: ReturnType<typeof makeThreadErrorSetter>;
+  readonly onSelectModel: (selection: ModelSelection) => void;
 }
 
 /**
@@ -76,6 +82,7 @@ export function useComposerResume(input: ComposerResumeInput) {
     clearUsageLimitsFor,
     scrollToEnd,
     setThreadError,
+    onSelectModel,
   } = input;
   const startThreadTurn = useOrchestrationCommand(threadEnvironment.startTurn, {
     reportFailure: false,
@@ -87,12 +94,18 @@ export function useComposerResume(input: ComposerResumeInput) {
     () => new Set(),
   );
   const isResuming = resumingThreadKeys.has(routeThreadKey);
+  // The offer stays up until the new run arrives; a second click there would only be refused.
+  // Kept per run, which also keeps threads apart.
+  const [continuedRunIds, setContinuedRunIds] = useState<ReadonlySet<RunId>>(() => new Set());
+  const continuedRunIdsRef = useRef(new Set<RunId>());
   const { sendInFlight: sendInFlightRef } = draftSendState(routeThreadKey);
 
-  const onResume = async () => {
+  const onResume = async (elsewhere?: StallFallbackOffer) => {
     if (
       !activeThread ||
-      !canResume ||
+      (elsewhere === undefined
+        ? !canResume
+        : !elsewhere.available || continuedRunIdsRef.current.has(elsewhere.runId)) ||
       isSendBusy ||
       isResuming ||
       isRevertingCheckpoint ||
@@ -108,12 +121,14 @@ export function useComposerResume(input: ComposerResumeInput) {
     setThreadError(threadId, null);
     // Commands settle into a result, so this always runs.
     const resume = async () => {
-      if (resumableRunId === null) {
+      const continuedRunId = elsewhere?.runId ?? resumableRunId;
+      if (continuedRunId === null) {
         return resumeThreadQueue({ environmentId, input: { threadId } });
       }
       // Read before the first await: the composer follows the route, so after the user switches
       // threads it holds the other thread's model.
-      const modelSelection = composerRef.current?.getSendContext().selectedModelSelection;
+      const modelSelection =
+        elsewhere?.modelSelection ?? composerRef.current?.getSendContext().selectedModelSelection;
       const createdAt = new Date().toISOString();
       const settingsResult = await persistThreadSettingsForNextTurn({
         threadId,
@@ -129,12 +144,12 @@ export function useComposerResume(input: ComposerResumeInput) {
         environmentId,
         input: {
           threadId,
-          manualContinuationOfRunId: resumableRunId,
+          manualContinuationOfRunId: continuedRunId,
           ...(modelSelection ? { modelSelection } : {}),
           message: {
             messageId: newMessageId(),
             role: "user",
-            text: "",
+            text: elsewhere === undefined ? "" : STALL_FALLBACK_PROMPT,
             attachments: [],
           },
           runtimeMode,
@@ -156,8 +171,16 @@ export function useComposerResume(input: ComposerResumeInput) {
         );
       }
     } else {
+      if (elsewhere !== undefined) {
+        continuedRunIdsRef.current.add(elsewhere.runId);
+        setContinuedRunIds(new Set(continuedRunIdsRef.current));
+      }
       clearUsageLimitsFor(routeThreadKey);
-      if (currentRouteThreadKeyRef.current === routeThreadKey) scrollToEnd();
+      if (currentRouteThreadKeyRef.current === routeThreadKey) {
+        // A model picked for the quiet provider would send the next message back to it.
+        if (elsewhere !== undefined) onSelectModel(elsewhere.modelSelection);
+        scrollToEnd();
+      }
     }
     sendInFlightRef.current = false;
     setResumingThreadKeys((current) => {
@@ -167,5 +190,5 @@ export function useComposerResume(input: ComposerResumeInput) {
     });
   };
 
-  return { onResume, isResuming };
+  return { onResume, isResuming, continuedRunIds };
 }

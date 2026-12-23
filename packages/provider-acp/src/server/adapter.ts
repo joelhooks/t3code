@@ -38,6 +38,7 @@ import {
   isRuntimeModeAbove,
   parseGoalCommand,
   type TurnTokenUsage,
+  PROMPT_STALLED_ERROR_CODE,
 } from "@t3tools/contracts";
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import { AgentScope, AgentScopeThreadId } from "@t3tools/shared/AgentScope";
@@ -200,6 +201,7 @@ const ACP_BUSY_PROMPT_RETRY_INTERVAL: Duration.Input = "1 second";
 // Agents such as omp advertise a loaded session's commands shortly after answering session/load.
 const ACP_LOADED_COMMANDS_WAIT: Duration.Input = "2 seconds";
 const ACP_PROMPT_INACTIVITY_SLICE_MILLIS = 60_000;
+const PROMPT_STALL_SLICE_MILLIS = 10_000;
 const ACP_HOST_SLEEP_TOLERANCE_MILLIS = 10_000;
 
 // pi-agent-core agents (oh-my-pi) end a turn while background work runs and reject
@@ -271,6 +273,14 @@ const ACP_TEXT_FLUSH_INTERVAL: Duration.Input = "50 millis";
 const ACP_SUBAGENT_TEXT_FLUSH_INTERVAL: Duration.Input = "400 millis";
 
 // Output of the running prompt. Session metadata and unknown updates do not reset its timeout.
+/** What a model step writes, unlike a running tool's own updates. */
+const ACP_MODEL_OUTPUT_UPDATES: ReadonlySet<string> = new Set([
+  "agent_message",
+  "agent_message_chunk",
+  "agent_thought",
+  "agent_thought_chunk",
+  "tool_call",
+]);
 const ACP_PROMPT_ACTIVITY_UPDATES: ReadonlySet<string> = new Set([
   "agent_message",
   "agent_message_chunk",
@@ -542,6 +552,8 @@ export interface AcpAdapterFlavor {
     request: EffectAcpSchema.CreateElicitationRequest,
   ) => ElicitationQuestionForm | undefined;
   readonly withRuntimeStartup?: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
+  /** A sign-in that never answered. The process is replaced once before the start fails. */
+  readonly signInStuck?: (error: unknown) => boolean;
   readonly makeRuntime: (
     input: AcpAdapterRuntimeInput,
   ) => Effect.Effect<
@@ -817,6 +829,15 @@ export interface AcpAdapterFlavor {
    * agent request, tool or subagent is open, and replaces the agent before the next turn.
    */
   readonly promptInactivityTimeout?: Duration.Input;
+  /**
+   * Shows that the model has not answered, then replaces the agent and resends in the same
+   * session. Needs `promptInactivityTimeout`, which still covers prompts with open work.
+   */
+  readonly promptStallRecovery?: {
+    readonly noticeAfter: Duration.Input;
+    readonly recoverAfter: Duration.Input;
+    readonly continueWith: string;
+  };
   /**
    * After `usage_update` closes a reply while `session/prompt` stays silent, verify the native
    * outcome once this grace elapses and complete and recycle the runtime if the turn finished.
@@ -2012,6 +2033,21 @@ export interface AcpPromptSteerBoundary {
   readonly onReplyResumed?: (answeredRequest?: EffectAcpSchema.RequestPermissionRequest) => void;
 }
 
+/** None when a read was too slow or broke, so callers can tell that from an empty answer. */
+const unknownWhenSlow =
+  (limit: Duration.Duration) =>
+  <A, E, R>(read: Effect.Effect<A, E, R>): Effect.Effect<Option.Option<A>, never, R> =>
+    read.pipe(
+      Effect.timeoutOption(limit),
+      Effect.catchCause(() => Effect.succeedNone),
+    );
+
+interface PromptStallTiming {
+  readonly noticeAfter: number;
+  readonly recoverAfter: number;
+  readonly continueWith: string;
+}
+
 interface PendingPromptSteer {
   readonly messageId: MessageId;
   /** Completes once any attempt of this steer has been dispatched onto the wire. */
@@ -2100,6 +2136,15 @@ interface ActiveAcpTurn {
   promptSequence: number;
   /** The turn already resent a prompt after a resumable outcome failure. */
   outcomeResumed: boolean;
+  /** The model left the last prompt unanswered, and nothing has arrived since. */
+  stalled: boolean;
+  /**
+   * Steers no later model step has answered yet. `steerBoundary` can take one for read when the
+   * model is really hung, and a replaced process would forget it.
+   */
+  steersNotShownRead: Array<
+    Pick<PendingPromptSteer, "messageId" | "dispatched"> & { stepEnded: boolean }
+  >;
   /** Clock millis just before `session/prompt` was handed to the runtime. */
   promptSentAt: number | null;
   /** Completed when an update after dispatch matches `cancelAfterPromptStarts.isStart`. */
@@ -3634,6 +3679,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         let reportStartupPhase: (phase: string | undefined) => Effect.Effect<void> = () =>
           Effect.void;
         let reportRuntimeGone: Effect.Effect<void> = Effect.void;
+        let clearStallNotice: Effect.Effect<void> = Effect.void;
         const requireRuntimeRestart = Effect.gen(function* () {
           yield* Ref.set(runtimeRestartRequired, true);
           yield* reportRuntimeGone;
@@ -3643,6 +3689,14 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           flavor.promptInactivityTimeout === undefined
             ? undefined
             : Duration.toMillis(flavor.promptInactivityTimeout);
+        const promptStall: PromptStallTiming | undefined =
+          flavor.promptStallRecovery === undefined
+            ? undefined
+            : {
+                noticeAfter: Duration.toMillis(flavor.promptStallRecovery.noticeAfter),
+                recoverAfter: Duration.toMillis(flavor.promptStallRecovery.recoverAfter),
+                continueWith: flavor.promptStallRecovery.continueWith,
+              };
         const unsettledReplyVerifyGraceMillis =
           flavor.unsettledReplyVerifyGrace === undefined
             ? undefined
@@ -3650,6 +3704,25 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         // Each runtime owns its unanswered agent requests, so a dead process's leftovers
         // and late callbacks never reach its replacement.
         let openAgentRequests = new Set<string>();
+        /** An agent reads a steer between model steps, so only a later step's output shows it was read. */
+        const noteSteersRead = (notification: EffectAcpSchema.SessionNotification) => {
+          const context = Ref.getUnsafe(activeTurn);
+          if (
+            context === null ||
+            context.steersNotShownRead.length === 0 ||
+            notification.sessionId !== context.nativeThreadId
+          ) {
+            return;
+          }
+          const { sessionUpdate } = notification.update;
+          if (sessionUpdate === "usage_update") {
+            for (const steer of context.steersNotShownRead) steer.stepEnded = true;
+          } else if (ACP_MODEL_OUTPUT_UPDATES.has(sessionUpdate)) {
+            context.steersNotShownRead = context.steersNotShownRead.filter(
+              (steer) => !steer.stepEnded,
+            );
+          }
+        };
         const notePromptProgress =
           /* Provider events include streaming deltas; avoid a span for each update. */
           Effect.fnUntraced(function* (notification?: EffectAcpSchema.SessionNotification) {
@@ -3659,6 +3732,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             ) {
               return;
             }
+            if (notification !== undefined) noteSteersRead(notification);
             if (
               notification !== undefined &&
               !ACP_PROMPT_ACTIVITY_UPDATES.has(notification.update.sessionUpdate)
@@ -3675,6 +3749,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               return;
             }
             context.lastProgressAt = yield* Clock.currentTimeMillis;
+            context.stalled = false;
+            if (promptStall !== undefined) yield* clearStallNotice;
           });
         const closeAgentRequest = (agentRequests: Set<string>, requestId: string) =>
           Effect.suspend(() =>
@@ -9364,6 +9440,21 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             );
         });
 
+        const restartStuckSignIn = <A, E, R, R2>(
+          attempt: Effect.Effect<A, E, R>,
+          again: Effect.Effect<A, E, R2>,
+        ): Effect.Effect<A, E, R | R2> =>
+          attempt.pipe(
+            Effect.catchIf(
+              (error) => flavor.signInStuck?.(error) === true,
+              () =>
+                Effect.logWarning("orchestration-v2.acp-sign-in-stuck", {
+                  driver,
+                  providerSessionId: input.providerSessionId,
+                }).pipe(Effect.andThen(reportStartupPhase("sign-in")), Effect.andThen(again)),
+            ),
+          );
+
         const startAcpRuntime = Effect.fnUntraced(function* (
           threadId: ThreadId | null,
           resumeSessionId?: string,
@@ -9374,7 +9465,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             yield* wireAcpRuntimeHandlers(runtime, yield* Ref.get(runtimeCallbackGeneration));
             return yield* runtime.start();
           });
-          return yield* (flavor.withRuntimeStartup?.(startup) ?? startup).pipe(
+          const signedIn = restartStuckSignIn(startup, startup);
+          return yield* (flavor.withRuntimeStartup?.(signedIn) ?? signedIn).pipe(
             Effect.onError(() => Ref.set(loadingSessionId, null)),
           );
         });
@@ -9596,7 +9688,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         // replacing it ends the agent's terminals, and with them any dev server it started.
         const startFreshSession = Effect.fnUntraced(function* (threadId: ThreadId | null) {
           if (threadId !== runtimeThreadId || (yield* Ref.get(runtimeRestartRequired))) {
-            return yield* startReplacementAcpRuntime(threadId);
+            const replace = startReplacementAcpRuntime(threadId);
+            return yield* restartStuckSignIn(replace, replace);
           }
           const started = yield* runtime.newSession(
             acpMcpActivation(yield* readSessionMcpContext(threadId)),
@@ -9694,9 +9787,22 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             yield* reportStartupPhase("resume");
             const usedResume =
               canResumeSession && (flavor.preferResumeSession === true || !canLoadSession);
-            const activatedSession = usedResume
-              ? yield* runtime.resumeSession(sessionId, activationOptions)
-              : yield* runtime.loadSession(sessionId, activationOptions);
+            const activate = Effect.suspend(() =>
+              usedResume
+                ? runtime.resumeSession(sessionId, activationOptions)
+                : runtime.loadSession(sessionId, activationOptions),
+            );
+            const activatedSession = yield* restartStuckSignIn(
+              activate,
+              restartAcpRuntime(threadId).pipe(Effect.andThen(activate)),
+            ).pipe(
+              // The next turn must not reuse a process that is still signing in.
+              Effect.tapError((error) =>
+                flavor.signInStuck?.(error) === true
+                  ? Ref.set(runtimeRestartRequired, true)
+                  : Effect.void,
+              ),
+            );
             yield* Ref.set(
               resumedSessionAwaitingFirstPrompt,
               usedResume ? activatedSession.sessionId : null,
@@ -10112,6 +10218,11 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         });
         reportRuntimeGone = Effect.suspend(() =>
           providerSession.startupPhase === undefined ? reportStartupPhase(undefined) : Effect.void,
+        );
+        clearStallNotice = Effect.suspend(() =>
+          providerSession.startupPhase === "silent" || providerSession.startupPhase === "retry"
+            ? reportStartupPhase(undefined)
+            : Effect.void,
         );
         // An agent that exited while the session opened found these reports unset.
         yield* reportRuntimeGone;
@@ -10537,6 +10648,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             }
           }
           yield* Ref.set(activeTurn, null);
+          yield* clearStallNotice;
           yield* reportRuntimeGone;
           if (settledStatus === "completed" && !directStopQuarantine) {
             yield* detachUnawaitedTools(context);
@@ -10936,6 +11048,28 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           return false;
         });
 
+        const hasUnreadSteers = (context: ActiveAcpTurn) =>
+          context.pendingPromptSteers.length > 0 || context.steersNotShownRead.length > 0;
+
+        /** False also when a slow read cannot tell, unlike `readPromptBackgroundActivity`. */
+        const backgroundKnownIdle = Effect.fnUntraced(function* (sessionId: string) {
+          if (flavor.readPromptBackgroundActivity === undefined) return true;
+          const activity = yield* flavor
+            .readPromptBackgroundActivity(sessionId, runtimeStartedAt)
+            .pipe(unknownWhenSlow(PROMPT_BACKGROUND_ACTIVITY_READ_TIMEOUT));
+          return Option.isSome(activity) && activity.value === undefined;
+        });
+
+        /** Work that a replaced process would lose, or that explains the silence. */
+        const stallRecoveryBlocked = Effect.fnUntraced(function* (context: ActiveAcpTurn) {
+          return (
+            isCompactionMessage(context.input.message) ||
+            (yield* promptInactivityPaused(context)) ||
+            hasDeferredBackgroundWork(context) ||
+            (yield* hasRunningDetachedOutlivingCommands(context.nativeThreadId))
+          );
+        });
+
         /**
          * Holds the transition permit from the deadline check through process teardown,
          * so Stop and the next turn see either a running prompt or a replaced runtime.
@@ -10946,6 +11080,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           timeoutMillis: number,
           dispatched: Deferred.Deferred<void, never>,
           activity: AcpPromptBackgroundActivity | undefined,
+          /** Ends the turn for an unread message. A failed turn would hold the queue it joins. */
+          forMessage = false,
         ) {
           const retired = yield* runRuntimeCallbackAtGeneration(
             generation,
@@ -11000,12 +11136,34 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 yield* finalizeTurn(context, "completed");
                 return "retired" as const;
               }
+              // A finished reply has read them, so this waits for that check.
+              // Deferred steers settle with the turn; the rest go back to the queue here.
+              for (const steer of context.steersNotShownRead.splice(0)) {
+                if (
+                  !context.pendingPromptSteers.some((row) => row.messageId === steer.messageId) &&
+                  (yield* Deferred.isDone(steer.dispatched))
+                ) {
+                  yield* emitSteerStatus(context, steer.messageId, "pending");
+                }
+              }
+              if (forMessage) {
+                yield* finalizeTurn(context, "interrupted");
+                return "retired" as const;
+              }
               const failed = recorded === "completed" ? undefined : recorded;
               const minutes = Math.max(1, Math.round(timeoutMillis / 60_000));
               yield* finalizeTurn(
                 context,
                 "failed",
                 failed?.failure ??
+                  (promptStall !== undefined && timeoutMillis <= promptStall.recoverAfter
+                    ? makeProviderFailure({
+                        class: "transport_error",
+                        code: PROMPT_STALLED_ERROR_CODE,
+                        message: `${flavor.runtimeHarness ?? driver} got no answer from its model, so T3 Code stopped this turn. Finished steps are kept. Send a message to continue.`,
+                        retryable: true,
+                      })
+                    : undefined) ??
                   makeProviderFailure({
                     class: "provider_error",
                     message: `${flavor.runtimeHarness ?? driver} sent nothing for ${minutes} ${minutes === 1 ? "minute" : "minutes"}, so T3 Code stopped the turn and restarted the agent. Send a message to continue.`,
@@ -11040,6 +11198,11 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           const dispatchedAt = yield* Clock.currentTimeMillis;
           if (context.promptDispatched !== dispatched) return;
           context.lastProgressAt = dispatchedAt;
+          if (promptStall !== undefined) {
+            yield* watchPromptStall(context, generation, promptStall, dispatched).pipe(
+              Effect.forkChild,
+            );
+          }
           while (context.promptDispatched === dispatched) {
             const sliceStartedAt = yield* Clock.currentTimeMillis;
             const remaining = context.lastProgressAt + timeoutMillis - sliceStartedAt;
@@ -11662,6 +11825,56 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           );
         };
 
+        const openTurnSession = Effect.fn("AcpAdapter.openTurnSession")(function* (
+          turnInput: ProviderAdapter.ProviderAdapterTurnInput,
+          requestedSessionId: string,
+        ) {
+          const restartAfterInterrupt = yield* restartRuntimeAfterTeardownIfRequired(
+            turnInput.threadId,
+          );
+          const needsSessionActivation =
+            (yield* Ref.get(activeSessionId)) !== requestedSessionId || restartAfterInterrupt;
+          if (needsSessionActivation) {
+            const activated = yield* activateSession(requestedSessionId, turnInput.threadId);
+            yield* Ref.set(activeSessionId, activated.sessionId);
+            yield* Ref.set(loadingSessionId, null);
+            yield* setActiveSessionSetup(activated);
+            // An activation reply can lack a usable model list. After a failed configure, the
+            // next send activates again instead of reusing that list.
+            yield* configureSession(
+              activated,
+              turnInput.modelSelection,
+              turnInput.runtimePolicy,
+            ).pipe(Effect.onError(() => Ref.set(activeSessionId, null)));
+            yield* Ref.set(activeSelection, turnInput.modelSelection);
+            yield* Ref.set(activeInteractionMode, turnInput.runtimePolicy.interactionMode);
+          } else {
+            const configuredSelection = yield* Ref.get(activeSelection);
+            const configuredInteractionMode = yield* Ref.get(activeInteractionMode);
+            if (
+              configuredSelection === null ||
+              !modelSelectionsEqual(configuredSelection, turnInput.modelSelection) ||
+              configuredInteractionMode !== turnInput.runtimePolicy.interactionMode ||
+              (yield* Ref.get(configuredRuntimeMode)) !== turnInput.runtimePolicy.runtimeMode
+            ) {
+              const currentSessionSetup = yield* Ref.get(activeSessionSetup);
+              if (currentSessionSetup === null) {
+                return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+                  driver,
+                  detail: `ACP session ${requestedSessionId} has no active setup metadata`,
+                });
+              }
+              yield* configureSession(
+                currentSessionSetup,
+                turnInput.modelSelection,
+                turnInput.runtimePolicy,
+              );
+              yield* Ref.set(activeSelection, turnInput.modelSelection);
+              yield* Ref.set(activeInteractionMode, turnInput.runtimePolicy.interactionMode);
+            }
+          }
+        });
+
         const startTurnUnlocked = Effect.fn("AcpAdapter.startTurn")(
           function* (turnInput: ProviderAdapter.ProviderAdapterTurnInput) {
             const existing = yield* Ref.get(activeTurn);
@@ -11676,50 +11889,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             // load/resume can invoke client methods; install the incoming policy before activation.
             latestRuntimePolicy = turnInput.runtimePolicy;
             const requestedSessionId = yield* nativeThreadId(driver, turnInput.providerThread);
-            const restartAfterInterrupt = yield* restartRuntimeAfterTeardownIfRequired(
-              turnInput.threadId,
-            );
-            const needsSessionActivation =
-              (yield* Ref.get(activeSessionId)) !== requestedSessionId || restartAfterInterrupt;
-            if (needsSessionActivation) {
-              const activated = yield* activateSession(requestedSessionId, turnInput.threadId);
-              yield* Ref.set(activeSessionId, activated.sessionId);
-              yield* Ref.set(loadingSessionId, null);
-              yield* setActiveSessionSetup(activated);
-              // An activation reply can lack a usable model list. After a failed configure, the
-              // next send activates again instead of reusing that list.
-              yield* configureSession(
-                activated,
-                turnInput.modelSelection,
-                turnInput.runtimePolicy,
-              ).pipe(Effect.onError(() => Ref.set(activeSessionId, null)));
-              yield* Ref.set(activeSelection, turnInput.modelSelection);
-              yield* Ref.set(activeInteractionMode, turnInput.runtimePolicy.interactionMode);
-            } else {
-              const configuredSelection = yield* Ref.get(activeSelection);
-              const configuredInteractionMode = yield* Ref.get(activeInteractionMode);
-              if (
-                configuredSelection === null ||
-                !modelSelectionsEqual(configuredSelection, turnInput.modelSelection) ||
-                configuredInteractionMode !== turnInput.runtimePolicy.interactionMode ||
-                (yield* Ref.get(configuredRuntimeMode)) !== turnInput.runtimePolicy.runtimeMode
-              ) {
-                const currentSessionSetup = yield* Ref.get(activeSessionSetup);
-                if (currentSessionSetup === null) {
-                  return yield* new ProviderAdapter.ProviderAdapterProtocolError({
-                    driver,
-                    detail: `ACP session ${requestedSessionId} has no active setup metadata`,
-                  });
-                }
-                yield* configureSession(
-                  currentSessionSetup,
-                  turnInput.modelSelection,
-                  turnInput.runtimePolicy,
-                );
-                yield* Ref.set(activeSelection, turnInput.modelSelection);
-                yield* Ref.set(activeInteractionMode, turnInput.runtimePolicy.interactionMode);
-              }
-            }
+            yield* openTurnSession(turnInput, requestedSessionId);
             // Checked after activation: a loaded session advertises its own commands.
             const compactionSetup = yield* Ref.get(activeSessionSetup);
             const sessionCommandNames =
@@ -11886,6 +12056,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               foregroundIdle: yield* Deferred.make<void>(),
               promptSequence: 0,
               outcomeResumed: false,
+              stalled: false,
+              steersNotShownRead: [],
               promptSentAt: null,
               promptStarted,
               promptUsage: undefined,
@@ -12169,6 +12341,163 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             ),
         );
 
+        /**
+         * The model never answered an open prompt. Replaces the agent and has it carry on in the
+         * same session and turn. A second stall in a row, or a message agy may have queued,
+         * fails the turn instead, so orchestration delivers what is still unread exactly once.
+         */
+        const recoverStalledPrompt = Effect.fn("AcpAdapter.recoverStalledPrompt")(function* (
+          context: ActiveAcpTurn,
+          generation: number,
+          stall: PromptStallTiming,
+          dispatched: Deferred.Deferred<void, never>,
+        ) {
+          const idle = yield* backgroundKnownIdle(context.nativeThreadId);
+          const outcome = yield* runtimeTransitionPermit.withPermit(
+            Effect.gen(function* () {
+              const step = yield* runRuntimeCallbackAtGeneration(
+                generation,
+                Effect.gen(function* () {
+                  if (
+                    context.finalized ||
+                    context.interrupted ||
+                    context.promptDispatched !== dispatched ||
+                    (yield* Ref.get(activeTurn)) !== context ||
+                    (yield* Deferred.isDone(context.promptWireSettled))
+                  ) {
+                    return "done" as const;
+                  }
+                  const now = yield* Clock.currentTimeMillis;
+                  if (
+                    now - context.lastProgressAt < stall.recoverAfter ||
+                    // Replacing the process would end this work; the inactivity timeout covers it.
+                    !idle ||
+                    (yield* stallRecoveryBlocked(context))
+                  ) {
+                    return "wait" as const;
+                  }
+                  if (context.stalled || hasUnreadSteers(context)) {
+                    return "retire" as const;
+                  }
+                  const recorded =
+                    context.inactivityOutcomeCheck === undefined
+                      ? Option.some(undefined)
+                      : yield* context
+                          .inactivityOutcomeCheck({ stopReason: "end_turn" }, { retired: true })
+                          .pipe(unknownWhenSlow(PROMPT_OUTCOME_CHECK_TIMEOUT));
+                  if (Option.isNone(recorded)) return "wait" as const;
+                  // The reply is already finished; only its response went missing.
+                  if (recorded.value === "completed") return "retire" as const;
+                  context.stalled = true;
+                  yield* closeTextStreams(context);
+                  openAgentRequests.clear();
+                  yield* quarantineNativeTransportAtGeneration(generation);
+                  yield* advanceRuntimeCallbackGeneration;
+                  yield* Ref.set(runtimeRestartRequired, true);
+                  yield* cancelPendingRuntimeRequests();
+                  // The abandoned prompt is over, so the next one opens fresh signals.
+                  yield* Deferred.succeed(context.promptWireSettled, undefined);
+                  return "resume" as const;
+                }),
+              );
+              const next = Option.getOrElse(step, () => "done" as const);
+              if (next === "retire") {
+                yield* retireInactivePrompt(
+                  context,
+                  generation,
+                  stall.recoverAfter,
+                  dispatched,
+                  undefined,
+                  !context.stalled && hasUnreadSteers(context),
+                );
+              }
+              if (next === "resume") {
+                yield* Effect.logWarning("orchestration-v2.acp-prompt-stalled", {
+                  driver,
+                  providerSessionId: input.providerSessionId,
+                  providerTurnId: context.providerTurnId,
+                });
+                yield* openTurnSession(context.input, context.nativeThreadId);
+                yield* Ref.set(resumedSessionAwaitingFirstPrompt, null);
+                // agy can pick an interrupted turn back up by itself while it resumes.
+                yield* runtime.cancel.pipe(Effect.ignore);
+                yield* reportStartupPhase("retry");
+              }
+              return next;
+            }),
+          );
+          if (outcome !== "resume") return outcome;
+          yield* steerWithPrompt(
+            {
+              threadId: context.input.threadId,
+              runId: context.input.runId,
+              providerThread: context.input.providerThread,
+              providerTurnId: context.providerTurnId,
+              message: { ...context.input.message, text: stall.continueWith, attachments: [] },
+            },
+            false,
+          );
+          return outcome;
+        });
+
+        const failStallRecovery = (context: ActiveAcpTurn, cause: Cause.Cause<unknown>) =>
+          runtimeCallbackPermit.withPermit(
+            Effect.gen(function* () {
+              if (context.finalized || context.interrupted) return;
+              yield* requireRuntimeRestart;
+              yield* finalizeTurn(
+                context,
+                "failed",
+                makeProviderFailure({
+                  class: "transport_error",
+                  code: PROMPT_STALLED_ERROR_CODE,
+                  cause: Cause.squash(cause),
+                  retryable: true,
+                }),
+              );
+            }),
+          );
+
+        const watchPromptStall = Effect.fn("AcpAdapter.watchPromptStall")(function* (
+          context: ActiveAcpTurn,
+          generation: number,
+          stall: PromptStallTiming,
+          dispatched: Deferred.Deferred<void, never>,
+        ): Effect.fn.Return<void> {
+          while (context.promptDispatched === dispatched && !context.finalized) {
+            const blocked = yield* stallRecoveryBlocked(context);
+            // Read last: progress during that check must not bring a cleared notice back.
+            const quiet = (yield* Clock.currentTimeMillis) - context.lastProgressAt;
+            if (!blocked && quiet >= stall.recoverAfter) {
+              // Outlives this watcher, which the recovery's own prompt replaces.
+              const recovery = yield* recoverStalledPrompt(
+                context,
+                generation,
+                stall,
+                dispatched,
+              ).pipe(
+                Effect.catchCause((cause) =>
+                  failStallRecovery(context, cause).pipe(Effect.as("done" as const)),
+                ),
+                Effect.forkIn(sessionScope),
+              );
+              if ((yield* Fiber.join(recovery)) !== "wait") return;
+            } else if (!blocked && quiet >= stall.noticeAfter) {
+              yield* reportStartupPhase(context.stalled ? "retry" : "silent");
+            }
+            const next =
+              [stall.noticeAfter, stall.recoverAfter].find((limit) => limit > quiet) ?? Infinity;
+            const slice = Math.min(next - quiet, PROMPT_STALL_SLICE_MILLIS);
+            const asleepAt = yield* Clock.currentTimeMillis;
+            yield* Effect.sleep(Duration.millis(slice));
+            const now = yield* Clock.currentTimeMillis;
+            // Host sleep is not silence, as in `watchPromptInactivity`.
+            if (now - asleepAt > slice + ACP_HOST_SLEEP_TOLERANCE_MILLIS) {
+              context.lastProgressAt = now;
+            }
+          }
+        });
+
         const startTurn = Effect.fn("AcpAdapter.startTurn.transition")(function* (
           turnInput: ProviderAdapter.ProviderAdapterTurnInput,
         ) {
@@ -12278,6 +12607,14 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   yield* cancelUnsettledReplyVerification(context);
                   context.promptSentAt = yield* Clock.currentTimeMillis;
                   const previousPromptSettled = yield* Deferred.isDone(context.promptWireSettled);
+                  if (trackSteer) {
+                    context.steersNotShownRead.push({
+                      messageId: turnInput.message.messageId,
+                      dispatched,
+                      // Output can still come from the step that was running when it was sent.
+                      stepEnded: flavor.replyEndsWithUsageUpdate !== true,
+                    });
+                  }
                   if (trackSteer && context.steerBoundary !== undefined) {
                     const existingReply = lastAssistantReply(context);
                     const decision = context.steerBoundary.onSteerQueued({

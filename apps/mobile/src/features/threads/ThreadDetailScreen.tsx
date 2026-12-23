@@ -212,7 +212,10 @@ import { orchestrationEnvironment } from "../../state/orchestration";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScopeDenied } from "../../state/session";
 import type { PendingUserInputDraftAnswer } from "@t3tools/client-runtime/state/pending-user-input";
-import type { RunStopPresentation } from "@t3tools/client-runtime/state/thread-execution";
+import type {
+  RunStopPresentation,
+  StallFallbackOffer,
+} from "@t3tools/client-runtime/state/thread-execution";
 import {
   buildThreadFeed,
   createThreadFeedCache,
@@ -376,6 +379,9 @@ export interface ThreadDetailScreenProps {
   readonly onStopThread: () => void;
   /** Present while the thread's queue is held. */
   readonly onResumeQueue: (() => Promise<void>) | null;
+  readonly stallFallback?: StallFallbackOffer | null;
+  readonly continuingElsewhere?: boolean;
+  readonly onContinueElsewhere?: () => void;
   readonly missingWorkspace?: ReturnType<typeof useMissingWorkspace>;
   readonly offersSideChat: boolean;
   readonly onSendMessage: (
@@ -989,7 +995,28 @@ function ThreadDetailBody(
       },
     };
   })();
-  const statusLines = [userActionLine, lifecycleLine].filter((line) => line !== null);
+  const { stallFallback } = props;
+  const stallLine: ThreadStatusLineModel | null =
+    stallFallback == null || contentPresentationKind !== "ready"
+      ? null
+      : {
+          key: "stall-fallback",
+          icon: "exclamationmark.triangle",
+          label: stallFallback.available
+            ? gt`${{ provider: stallFallback.from }} isn't responding`
+            : gt`${{ provider: stallFallback.from }} isn't responding, and ${{ fallback: stallFallback.to }} isn't available`,
+          action: stallFallback.available
+            ? {
+                label: props.continuingElsewhere
+                  ? gt`Switching...`
+                  : gt`Continue on ${{ provider: stallFallback.to }}`,
+                accessibilityLabel: gt`Continue on ${{ provider: stallFallback.to }}`,
+                disabled: !props.canOperateThread || props.continuingElsewhere === true,
+                onPress: () => props.onContinueElsewhere?.(),
+              }
+            : undefined,
+        };
+  const statusLines = [stallLine, userActionLine, lifecycleLine].filter((line) => line !== null);
   const goalPresentation =
     props.selectedThread.goal !== null && contentPresentationKind === "ready"
       ? presentProviderGoal(

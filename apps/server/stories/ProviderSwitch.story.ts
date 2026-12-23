@@ -6,6 +6,7 @@ import {
   ProviderInstanceId,
   ScheduledTaskId,
   type ThreadId,
+  PROMPT_STALLED_ERROR_CODE,
 } from "@t3tools/contracts";
 import type { ProviderEventBuilder } from "../testkit/story/ProviderEvents.ts";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
@@ -295,6 +296,122 @@ describe("Spec: Provider Switch & Context Handoff", () => {
     name: "recording.wav",
     mimeType: "audio/wav",
     sizeBytes: 1,
+  });
+
+  it.effect("continues a stalled turn elsewhere once, with its queue and background task", () => {
+    const t1 = Thread.ref("stall-fallback");
+    const child = Thread.ref("stall-fallback-child");
+    const stalled = {
+      message: "No answer.",
+      class: "transport_error",
+      code: PROMPT_STALLED_ERROR_CODE,
+    } as const;
+    return story(
+      Story.when(Thread.create(t1)),
+      Story.when(Thread.send(t1, "write the report")),
+      Story.turnStarts(t1, "write the report", { provider: codex }),
+      Story.when(Thread.delegate(t1, "gather data", { as: child })),
+      Story.turnStarts(child, /gather data/),
+      Story.when(Thread.queue(t1, "one")),
+      Story.when(Thread.queue(t1, "two")),
+      Story.emit(Provider.turnFailed(t1, stalled)),
+      Story.runs(t1, ["failed", "queued:held", "queued:held"]),
+
+      Story.when(Thread.continue(t1, { modelSelection: claudeModel })),
+      Story.when(Thread.continue(t1, { modelSelection: claudeModel })),
+      Story.rejected("OrchestratorDispatchError", /no longer be resumed/),
+      Story.call(codex.unloadThread, { threadId: t1 }),
+      Story.succeed(codex.unloadThread),
+      Story.turnStarts(t1, /write the report/, { provider: claude }),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.turnStarts(t1, /one$/, { provider: claude }),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.turnStarts(t1, /two$/, { provider: claude }),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.runs(t1, ["failed", "completed", "completed", "completed"]),
+      Story.runs(child, ["running"]),
+    );
+  });
+
+  it.effect("tells the next provider which steps finished and which have no clear result", () => {
+    const t1 = Thread.ref("stall-unfinished-step");
+    return story(
+      Story.when(Thread.create(t1)),
+      Story.when(Thread.send(t1, "send the invoices")),
+      Story.turnStarts(t1, "send the invoices", { provider: codex }),
+      Story.emit(
+        Provider.commandItem(t1, { id: "done", command: "send-invoice 1", status: "completed" }),
+      ),
+      Story.emit(
+        Provider.commandItem(t1, { id: "open", command: "send-invoice 2", status: "running" }),
+      ),
+      Story.emit(
+        Provider.turnFailed(t1, {
+          message: "No answer.",
+          class: "transport_error",
+          code: PROMPT_STALLED_ERROR_CODE,
+        }),
+      ),
+      Story.when(Thread.continue(t1, { modelSelection: claudeModel })),
+      Story.call(codex.unloadThread, { threadId: t1 }),
+      Story.succeed(codex.unloadThread),
+      Story.call(claude.startTurn, {
+        threadId: t1,
+        text: /item=done; status=completed[^]*send-invoice 1[^]*item=open; status=running[^]*send-invoice 2/,
+      }),
+      Story.succeed(claude.startTurn),
+      Story.emit(Provider.turnRunning(t1)),
+      Story.emit(Provider.turnCompleted(t1)),
+    );
+  });
+
+  it.effect("holds an unread message behind a stalled turn, then sends it once elsewhere", () => {
+    const t1 = Thread.ref("stall-unread-message");
+    return story(
+      Story.when(Thread.create(t1)),
+      Story.when(Thread.send(t1, "first")),
+      Story.turnStarts(t1, "first", { provider: codex }),
+      Story.when(Thread.steer(t1, "and this")),
+      Story.call(codex.steerTurn, { threadId: t1 }),
+      Story.succeed(codex.steerTurn),
+      Story.emit(Provider.steerUpdated(t1, { status: "pending" })),
+      Story.emit(
+        Provider.turnFailed(t1, {
+          message: "No answer.",
+          class: "transport_error",
+          code: PROMPT_STALLED_ERROR_CODE,
+        }),
+      ),
+      Story.runs(t1, ["failed", "queued:held"]),
+      Story.when(Thread.continue(t1, { modelSelection: claudeModel })),
+      Story.call(codex.unloadThread, { threadId: t1 }),
+      Story.succeed(codex.unloadThread),
+      Story.turnStarts(t1, /first/, { provider: claude }),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.turnStarts(t1, /and this$/, { provider: claude }),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.runs(t1, ["failed", "completed", "completed"]),
+    );
+  });
+
+  it.effect("refuses to continue a stalled turn elsewhere once a newer turn has started", () => {
+    const t1 = Thread.ref("stall-recovered");
+    return story(
+      Story.runningTurn(t1, "first"),
+      Story.emit(
+        Provider.turnFailed(t1, {
+          message: "No answer.",
+          class: "transport_error",
+          code: PROMPT_STALLED_ERROR_CODE,
+        }),
+      ),
+      Story.when(Thread.send(t1, "again")),
+      Story.turnStarts(t1, /again$/),
+      Story.when(Thread.continue(t1, { modelSelection: claudeModel })),
+      Story.rejected("OrchestratorDispatchError", /no longer be resumed/),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.runs(t1, ["failed", "completed"]),
+    );
   });
 
   it.effect("carries an unanswered voice note to the new provider after a usage limit", () => {
