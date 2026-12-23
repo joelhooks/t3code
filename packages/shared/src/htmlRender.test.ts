@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   createHtmlRenderReplyHandler,
+  htmlRenderSettledMessage,
   readHtmlRenderReplyRequest,
   htmlRenderFrameHeight,
   htmlRenderFitHeight,
@@ -312,10 +313,20 @@ describe("HTML render replies", () => {
       },
     };
     page.parent = native ? page : { postMessage };
+    const mockDocument: {
+      body?: unknown;
+      getElementById: () => Record<string, unknown>;
+      addEventListener: () => void;
+      querySelectorAll: (selector: string) => unknown[];
+    } = {
+      getElementById: () => ({}),
+      addEventListener: () => {},
+      querySelectorAll: () => [],
+    };
     const script = injectHtmlRenderBootstrap("").match(/<script>(.*?)<\/script>/s)![1]!;
     NodeVM.runInNewContext(script, {
       window: page,
-      document: { getElementById: () => ({}), addEventListener: () => {} },
+      document: mockDocument,
       location: { hash: "" },
       navigator: native ? {} : { userActivation: activation },
       CustomEvent,
@@ -332,30 +343,55 @@ describe("HTML render replies", () => {
       }
     ).t3;
     interface MockElement {
+      readonly tagName: string;
+      disabled: boolean;
       readonly attrs: Record<string, string>;
+      readonly children: MockElement[];
       readonly events: CustomEvent[];
       readonly matches: (selector: string) => boolean;
       readonly closest: (selector: string) => MockElement | null;
+      readonly querySelectorAll: (selector: string) => MockElement[];
       readonly textContent: string;
       readonly getAttribute: (key: string) => string | null;
       readonly setAttribute: (key: string, value: string) => void;
       readonly removeAttribute: (key: string) => void;
       readonly dispatchEvent: (event: CustomEvent) => boolean;
     }
-    function makeElement(attributes: Record<string, string>, parent?: MockElement): MockElement {
+    const allElements: MockElement[] = [];
+    const matchSelector = (attrs: Record<string, string>, selector: string) => {
+      if (selector === "[data-t3-card-id]") return "data-t3-card-id" in attrs;
+      if (selector === "[data-t3-send]") return "data-t3-send" in attrs;
+      if (selector === "[data-t3-draft]") return "data-t3-draft" in attrs;
+      return "data-t3-send" in attrs || "data-t3-draft" in attrs;
+    };
+    const collectDescendants = (root: MockElement, selector: string): MockElement[] => {
+      const results: MockElement[] = [];
+      for (const child of root.children) {
+        if (child.matches(selector)) results.push(child);
+        results.push(...collectDescendants(child, selector));
+      }
+      return results;
+    };
+    function makeElement(
+      attributes: Record<string, string>,
+      parent?: MockElement,
+      tagName = "BUTTON",
+    ): MockElement {
       const attrs = { ...attributes };
       const events: CustomEvent[] = [];
+      const children: MockElement[] = [];
       const element: MockElement = {
+        tagName,
+        disabled: false,
         attrs,
+        children,
         events,
-        matches: (selector: string) => {
-          if (selector === "[data-t3-card-id]") return "data-t3-card-id" in attrs;
-          return "data-t3-send" in attrs || "data-t3-draft" in attrs;
-        },
+        matches: (selector: string) => matchSelector(attrs, selector),
         closest: (selector: string) => {
           if (element.matches(selector)) return element;
           return parent?.closest(selector) ?? null;
         },
+        querySelectorAll: (selector: string) => collectDescendants(element, selector),
         textContent: "  yes  ",
         getAttribute: (key: string) => (key in attrs ? attrs[key]! : null),
         setAttribute: (key: string, value: string) => {
@@ -369,8 +405,14 @@ describe("HTML render replies", () => {
           return true;
         },
       };
+      if (parent) parent.children.push(element);
+      allElements.push(element);
       return element;
     }
+    const body = makeElement({}, undefined, "BODY");
+    mockDocument.body = body;
+    mockDocument.querySelectorAll = (selector: string) =>
+      allElements.filter((element) => element.matches(selector));
     function click(
       isTrusted: boolean,
       attributes: Record<string, string> = {},
@@ -401,7 +443,25 @@ describe("HTML render replies", () => {
       emit("click", event);
       return event;
     }
-    return { api, requests, activation, click, clickControl, makeElement, respond };
+    function hydrate(
+      settled: Parameters<typeof htmlRenderSettledMessage>[0],
+      sourceOverride?: unknown,
+    ) {
+      const source = sourceOverride === undefined ? page.parent : sourceOverride;
+      emit("message", { source, data: htmlRenderSettledMessage(settled) });
+    }
+    return {
+      api,
+      body,
+      requests,
+      activation,
+      click,
+      clickControl,
+      makeElement,
+      respond,
+      hydrate,
+      emit,
+    };
   }
 
   it.each([false, true])(
@@ -580,6 +640,144 @@ describe("HTML render replies", () => {
       actionId: "dictate",
       actionKind: "draft",
     });
+  });
+
+  it.each([false, true])(
+    "hydrates settled cards via t3/hydrateSettled, locks sends, preserves drafts, and dispatches hydrated t3:reply-result (native=%s)",
+    (native) => {
+      const { requests, clickControl, makeElement, hydrate } = loadPage(native);
+      const cardA = makeElement({ "data-t3-card-id": "card-a" }, undefined, "DIV");
+      const approveBtn = makeElement(
+        {
+          "data-t3-send": "Approve",
+          "data-t3-action-id": "approve-1",
+          "data-t3-action-kind": "approve",
+        },
+        cardA,
+        "BUTTON",
+      );
+      const rejectBtn = makeElement(
+        {
+          "data-t3-send": "Reject",
+          "data-t3-action-id": "reject-1",
+          "data-t3-action-kind": "reject",
+        },
+        cardA,
+        "BUTTON",
+      );
+      const draftBtn = makeElement(
+        {
+          "data-t3-draft": "Follow-up note",
+          "data-t3-action-id": "note-1",
+          "data-t3-action-kind": "draft",
+        },
+        cardA,
+        "BUTTON",
+      );
+      const cardB = makeElement({ "data-t3-card-id": "card-b" }, undefined, "DIV");
+      const otherBtn = makeElement(
+        {
+          "data-t3-send": "Other card",
+          "data-t3-action-id": "other-1",
+        },
+        cardB,
+        "BUTTON",
+      );
+
+      // Untrusted source must be ignored.
+      hydrate({ cardId: "card-a", actionId: "approve-1", actionKind: "approve" }, {});
+      expect(cardA.getAttribute("data-t3-card-settled")).toBeNull();
+
+      // Host hydration settles cardA only (also verify null source works on native MessageEvent).
+      hydrate(
+        {
+          cardId: "card-a",
+          actionId: "approve-1",
+          actionKind: "approve",
+          sentAt: "2026-12-23T18:00:00.000Z",
+        },
+        native ? null : undefined,
+      );
+
+      expect(cardA.getAttribute("data-t3-card-state")).toBe("responded");
+      expect(cardA.getAttribute("data-t3-card-settled")).toBe("true");
+      expect(approveBtn.getAttribute("data-t3-state")).toBe("sent");
+      expect(approveBtn.getAttribute("aria-disabled")).toBe("true");
+      expect(approveBtn.disabled).toBe(true);
+      expect(rejectBtn.getAttribute("data-t3-state")).toBe("settled-other");
+      expect(rejectBtn.getAttribute("aria-disabled")).toBe("true");
+      expect(rejectBtn.disabled).toBe(true);
+      expect(approveBtn.events).toHaveLength(1);
+      expect(approveBtn.events[0]?.type).toBe("t3:reply-result");
+      expect(approveBtn.events[0]?.detail).toEqual({
+        ok: true,
+        action: "send",
+        hydrated: true,
+        cardId: "card-a",
+        actionId: "approve-1",
+        actionKind: "approve",
+      });
+
+      // Duplicate hydration is idempotent.
+      hydrate({ cardId: "card-a", actionId: "approve-1", actionKind: "approve" });
+      expect(approveBtn.events).toHaveLength(1);
+
+      // Re-clicking either send control on the settled card is blocked.
+      clickControl(true, approveBtn, cardA);
+      clickControl(true, rejectBtn, cardA);
+      expect(requests).toHaveLength(0);
+
+      // Draft controls stay active on the settled card.
+      expect(draftBtn.disabled).toBe(false);
+      expect(draftBtn.getAttribute("aria-disabled")).toBeNull();
+      clickControl(true, draftBtn, cardA);
+      expect(requests).toHaveLength(1);
+      expect(readHtmlRenderReplyRequest(requests[0])).toEqual({
+        id: "t3-reply-1",
+        action: "replace",
+        text: "Follow-up note",
+        cardId: "card-a",
+        actionId: "note-1",
+        actionKind: "draft",
+      });
+
+      // Unrelated cardB remains live and clickable.
+      expect(cardB.getAttribute("data-t3-card-settled")).toBeNull();
+      expect(otherBtn.disabled).toBe(false);
+      clickControl(true, otherBtn, cardB);
+      expect(requests).toHaveLength(2);
+    },
+  );
+
+  it("falls back to document.body and actionKind when hydrating cards without explicit cardId", () => {
+    const { body, requests, clickControl, makeElement, hydrate } = loadPage(false);
+    const approveBtn = makeElement(
+      { "data-t3-send": "Approve", "data-t3-action-kind": "approve" },
+      body,
+      "BUTTON",
+    );
+    const skipBtn = makeElement(
+      { "data-t3-send": "Skip", "data-t3-action-kind": "skip" },
+      body,
+      "BUTTON",
+    );
+
+    hydrate({ actionKind: "approve", sentAt: "2026-12-23T18:00:00.000Z" });
+
+    expect(body.getAttribute("data-t3-card-state")).toBe("responded");
+    expect(body.getAttribute("data-t3-card-settled")).toBe("true");
+    expect(approveBtn.getAttribute("data-t3-state")).toBe("sent");
+    expect(skipBtn.getAttribute("data-t3-state")).toBe("settled-other");
+    expect(approveBtn.events[0]?.detail).toEqual({
+      ok: true,
+      action: "send",
+      hydrated: true,
+      actionKind: "approve",
+    });
+
+    clickControl(true, approveBtn);
+    clickControl(true, skipBtn);
+    expect(requests).toHaveLength(0);
   });
 });
 

@@ -1,4 +1,9 @@
-import { recordHtmlCardAction } from "@t3tools/client-runtime/cartridges";
+import {
+  recordHtmlCardAction,
+  settledHtmlCardSyncKey,
+  toHtmlRenderSettledState,
+  type SettledHtmlCardEntry,
+} from "@t3tools/client-runtime/cartridges";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { useNavigation } from "@react-navigation/native";
 import {
@@ -15,6 +20,7 @@ import {
   HTML_RENDER_NATIVE_OPEN_IMAGE_SCRIPT,
   htmlRenderFileName,
   htmlRenderFrameHeight,
+  htmlRenderSettledMessage,
   htmlRenderThemeFragment,
   htmlRenderThemeMessage,
   readHtmlRenderImageRequest,
@@ -55,6 +61,11 @@ import type { ScrawlCanvasProps } from "../files/scrawl/ScrawlCanvas";
 import { ScrawlWebView } from "../files/scrawl/ScrawlWebView";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { webViewDecelerationRate } from "../../lib/webViewDecelerationRate";
+import {
+  getSettledHtmlCard,
+  recordSettledHtmlCard,
+  useSettledHtmlCard,
+} from "./settledHtmlCardsStore";
 
 const ROW_BOTTOM_MARGIN = 8;
 const ACTION_ROW_HEIGHT = 32;
@@ -125,6 +136,7 @@ const withoutFragment = (url: string) => url.split("#", 1)[0];
 
 export function HtmlRenderWebView(props: {
   readonly thread: ScopedThreadRef | undefined;
+  readonly attachmentId?: string | undefined;
   readonly uri: string;
   readonly title: string;
   readonly nested: boolean;
@@ -137,6 +149,7 @@ export function HtmlRenderWebView(props: {
   const m = useMessages();
   const navigation = useNavigation();
   const masking = useContext(ScrawlMaskContext) || props.scrawl?.masking;
+  const settled = useSettledHtmlCard(props.thread, props.attachmentId);
   const [handleReply] = useState(createHtmlRenderReplyHandler);
   const isCurrent = useStableCallback(
     (thread: ScopedThreadRef) =>
@@ -153,6 +166,7 @@ export function HtmlRenderWebView(props: {
   const webView = useRef<WebView<object>>(null);
   const crashes = useRef(0);
   const shownTheme = useRef<HtmlRenderTheme | null>(null);
+  const hydratedSettledKey = useRef<string | null>(null);
   const source = { uri: props.uri + htmlRenderThemeFragment(initialTheme) };
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- posts theme changes into the already loaded WebView
   useEffect(() => {
@@ -160,6 +174,14 @@ export function HtmlRenderWebView(props: {
     shownTheme.current = theme;
     postToPage(webView.current, htmlRenderThemeMessage(theme));
   }, [theme]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- hydrates settled card state into the loaded WebView once persistence loads or another surface settles the card
+  useEffect(() => {
+    if (!loaded || settled === null) return;
+    const nextKey = settledHtmlCardSyncKey(settled);
+    if (hydratedSettledKey.current === nextKey) return;
+    hydratedSettledKey.current = nextKey;
+    postToPage(webView.current, htmlRenderSettledMessage(toHtmlRenderSettledState(settled)));
+  }, [loaded, settled]);
   const restart = () => {
     crashes.current += 1;
     if (crashes.current > 1) {
@@ -167,6 +189,7 @@ export function HtmlRenderWebView(props: {
       return;
     }
     shownTheme.current = null;
+    hydratedSettledKey.current = null;
     setLoaded(false);
     setOverflow(NO_OVERFLOW);
     setGeneration((value) => value + 1);
@@ -235,7 +258,15 @@ export function HtmlRenderWebView(props: {
           cutLoad.handleLoadEnd();
           setLoaded(true);
           shownTheme.current = theme;
+          hydratedSettledKey.current = null;
           if (theme !== initialTheme) postToPage(webView.current, htmlRenderThemeMessage(theme));
+          if (settled !== null) {
+            hydratedSettledKey.current = settledHtmlCardSyncKey(settled);
+            postToPage(
+              webView.current,
+              htmlRenderSettledMessage(toHtmlRenderSettledState(settled)),
+            );
+          }
         }}
         onError={props.onLoadError}
         onHttpError={props.onLoadError}
@@ -269,9 +300,19 @@ export function HtmlRenderWebView(props: {
               },
               confirm: async () => {
                 if (action !== "send") await waitForComposerDraftsLoaded();
+                const alreadySettled =
+                  action === "send" &&
+                  thread !== undefined &&
+                  (settled !== null ||
+                    getSettledHtmlCard(thread, {
+                      attachmentId: props.attachmentId,
+                      cardId: request.cardId,
+                    }) !== null);
                 const title =
                   action === "send"
-                    ? m(msg`Send this message from ${{ server: props.title }}?`)
+                    ? alreadySettled
+                      ? m(msg`You already sent an action from this card. Send again?`)
+                      : m(msg`Send this message from ${{ server: props.title }}?`)
                     : m(msg("Draft"));
                 const confirmText =
                   action === "send"
@@ -293,6 +334,7 @@ export function HtmlRenderWebView(props: {
                 if (!thread) return false;
                 const { environmentId, threadId } = thread;
                 if (action === "send") {
+                  const sentAt = new Date().toISOString();
                   await enqueueThreadOutboxMessage({
                     environmentId,
                     threadId,
@@ -302,8 +344,21 @@ export function HtmlRenderWebView(props: {
                     attachments: [],
                     dispatchMode: "queue",
                     creationSource: "html_card",
-                    createdAt: new Date().toISOString(),
+                    createdAt: sentAt,
                   });
+                  if (props.attachmentId) {
+                    const entry: SettledHtmlCardEntry = {
+                      environmentId,
+                      threadId,
+                      attachmentId: props.attachmentId,
+                      ...(request.cardId ? { cardId: request.cardId } : {}),
+                      ...(request.actionId ? { actionId: request.actionId } : {}),
+                      ...(request.actionKind ? { actionKind: request.actionKind } : {}),
+                      sentAt,
+                    };
+                    hydratedSettledKey.current = settledHtmlCardSyncKey(entry);
+                    recordSettledHtmlCard(entry);
+                  }
                 } else {
                   const key = scopedThreadKey(environmentId, threadId);
                   if (action === "append") {
@@ -438,6 +493,7 @@ export const ThreadHtmlRender = memo(function ThreadHtmlRender(props: {
         {uri !== null && !failed ? (
           <HtmlRenderWebView
             thread={props.thread}
+            attachmentId={attachmentId}
             key={`${uri}:${attempt}`}
             uri={uri}
             title={title}

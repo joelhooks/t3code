@@ -18,6 +18,7 @@ export const ClientCacheKind = Schema.Literals([
   "server-config",
   "home-summary",
   "decision-inbox",
+  "settled-html-cards",
   "vcs-refs",
   "project-favicon",
   "pull-request",

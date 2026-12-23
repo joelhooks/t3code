@@ -18,6 +18,7 @@ export const FILE_PREVIEW_SCROLL_RESTORED_METHOD = "t3/notifications/file-previe
 
 export const SEND_MESSAGE_METHOD = "t3/html-render/send-message";
 export const SET_DRAFT_METHOD = "t3/html-render/set-draft";
+export const HTML_RENDER_HYDRATE_SETTLED_METHOD = "t3/hydrateSettled";
 
 const HTML_RENDER_ACTION_KINDS = [
   "tap",

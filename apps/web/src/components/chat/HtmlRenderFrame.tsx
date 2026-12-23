@@ -125,6 +125,7 @@ export function HtmlRenderFrame(props: {
           <HtmlRenderDocument
             src={src}
             title={title}
+            attachmentId={attachmentId}
             threadRef={props.threadRef}
             className="block size-full"
             containScroll

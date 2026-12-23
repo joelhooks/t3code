@@ -30,6 +30,7 @@ function releasePayloadAttachment(payload: ScrawlPayload | null) {
 
 export function ScrawlDocument(props: {
   readonly thread: ScopedThreadRef;
+  readonly attachmentId?: string | undefined;
   readonly name: string;
   readonly uri: string;
   readonly htmlRender: boolean;
@@ -218,6 +219,7 @@ export function ScrawlDocument(props: {
           ) : props.htmlRender ? (
             <HtmlRenderWebView
               thread={props.thread}
+              attachmentId={props.attachmentId}
               uri={uri}
               title={props.name}
               nested={false}

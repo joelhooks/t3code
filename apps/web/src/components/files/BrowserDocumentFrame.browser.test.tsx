@@ -250,6 +250,138 @@ describe("HtmlRenderDocument", () => {
     },
   );
 
+  it("persists settled card state across remounts, hydrates into settled DOM, and warns on programmatic resend", async () => {
+    const reported = vi.fn();
+    const listener = new AbortController();
+    using _listener = { [Symbol.dispose]: () => listener.abort() };
+    window.addEventListener("message", (event) => reported(event.data), {
+      signal: listener.signal,
+    });
+    const html = injectHtmlRenderBootstrap(`
+      <div data-t3-card-id="approval-card">
+        <button
+          data-t3-send="Approve release"
+          data-t3-action-id="approve-release"
+          data-t3-action-kind="approve"
+        >Approve release</button>
+        <button
+          data-t3-send="Reject release"
+          data-t3-action-id="reject-release"
+          data-t3-action-kind="reject"
+        >Reject release</button>
+        <button
+          data-t3-draft="Add follow-up"
+          data-t3-action-id="follow-up"
+          data-t3-action-kind="draft"
+        >Follow-up</button>
+        <button id="programmatic-send" type="button">Programmatic send</button>
+      </div>
+      <script>
+        document.addEventListener("t3:reply-result", (event) => {
+          const card = document.querySelector("[data-t3-card-id]");
+          parent.postMessage({
+            kind: "reply-result",
+            detail: event.detail,
+            cardSettled: card?.getAttribute("data-t3-card-settled"),
+            approveDisabled: document.querySelector('[data-t3-action-id="approve-release"]')?.disabled,
+            rejectState: document.querySelector('[data-t3-action-id="reject-release"]')?.getAttribute("data-t3-state"),
+          }, "*");
+        });
+        document.getElementById("programmatic-send").addEventListener("click", () => {
+          window.t3.send("Duplicate send", { cardId: "approval-card", actionId: "approve-release", actionKind: "approve" });
+        });
+      </script>
+    `);
+    const src = URL.createObjectURL(new Blob([html], { type: "text/html" }));
+    using _url = { [Symbol.dispose]: () => URL.revokeObjectURL(src) };
+    const threadRef = scopeThreadRef(EnvironmentId.make("local"), ThreadId.make("thread-settled"));
+    const attachmentId = "settled-card-test.html";
+    const apply = vi.fn(async () => true);
+
+    {
+      await using screen = await render(
+        <HtmlRenderThread value={{ available: () => true, apply }}>
+          <ConfirmDialogHost />
+          <HtmlRenderDocument
+            src={src}
+            title="Approval card"
+            attachmentId={attachmentId}
+            threadRef={threadRef}
+          />
+        </HtmlRenderThread>,
+      );
+      const frame = screen.getByTitle("Approval card");
+      await page.frameLocator(frame).getByRole("button", { name: "Approve release" }).click();
+      await expect
+        .element(page.getByRole("alertdialog").getByText(/Approve release/))
+        .toBeVisible();
+      await page.getByRole("button", { name: "Confirm", exact: true }).click();
+      await vi.waitFor(() =>
+        expect(reported).toHaveBeenCalledWith({
+          kind: "reply-result",
+          detail: {
+            ok: true,
+            action: "send",
+            cardId: "approval-card",
+            actionId: "approve-release",
+            actionKind: "approve",
+          },
+          cardSettled: "true",
+          approveDisabled: true,
+          rejectState: "settled-other",
+        }),
+      );
+    }
+
+    reported.mockClear();
+
+    await using remounted = await render(
+      <HtmlRenderThread value={{ available: () => true, apply }}>
+        <ConfirmDialogHost />
+        <HtmlRenderDocument
+          src={src}
+          title="Approval card"
+          attachmentId={attachmentId}
+          threadRef={threadRef}
+        />
+      </HtmlRenderThread>,
+    );
+    const frame = remounted.getByTitle("Approval card");
+    await vi.waitFor(() =>
+      expect(reported).toHaveBeenCalledWith({
+        kind: "reply-result",
+        detail: {
+          ok: true,
+          action: "send",
+          hydrated: true,
+          cardId: "approval-card",
+          actionId: "approve-release",
+          actionKind: "approve",
+        },
+        cardSettled: "true",
+        approveDisabled: true,
+        rejectState: "settled-other",
+      }),
+    );
+
+    // Draft button stays usable on a hydrated settled card.
+    await page.frameLocator(frame).getByRole("button", { name: "Follow-up" }).click();
+    await expect.element(page.getByRole("alertdialog").getByText(/Add follow-up/)).toBeVisible();
+    await page.getByRole("button", { name: "Cancel", exact: true }).click();
+
+    // Second-line host defense warns when a script calls window.t3.send on an already-settled card.
+    await page.frameLocator(frame).getByRole("button", { name: "Programmatic send" }).click();
+    await expect
+      .element(
+        page
+          .getByRole("alertdialog")
+          .getByText(/You already sent an action from this card\. Send again\?/),
+      )
+      .toBeVisible();
+    await page.getByRole("button", { name: "Cancel", exact: true }).click();
+    expect(apply).toHaveBeenCalledTimes(1);
+  });
+
   it("focuses the fullscreen document and closes on an unhandled Escape", async () => {
     const reported = vi.fn();
     const listener = new AbortController();

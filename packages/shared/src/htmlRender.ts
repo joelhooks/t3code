@@ -6,6 +6,7 @@ import {
 } from "./themePalettes.ts";
 import { GENERIC_MIME_TYPES } from "./image.ts";
 import {
+  HTML_RENDER_HYDRATE_SETTLED_METHOD,
   SEND_MESSAGE_METHOD,
   SET_DRAFT_METHOD,
   validActionKind,
@@ -365,7 +366,40 @@ export function htmlRenderHeightFollower() {
   };
 }
 
-export type { HtmlRenderActionKind } from "./htmlRender/protocol.ts";
+export {
+  validActionKind,
+  validOpaqueCardId,
+  type HtmlRenderActionKind,
+} from "./htmlRender/protocol.ts";
+
+export interface HtmlRenderSettledState {
+  readonly cardId?: string | undefined;
+  readonly actionId?: string | undefined;
+  readonly actionKind?: HtmlRenderActionKind | undefined;
+  readonly sentAt?: string | undefined;
+}
+
+export function htmlRenderSettledMessage(settled: HtmlRenderSettledState) {
+  const cardId = validOpaqueCardId(settled.cardId);
+  const actionId = validOpaqueCardId(settled.actionId);
+  const actionKind = validActionKind(settled.actionKind);
+  const sentAt =
+    typeof settled.sentAt === "string" && settled.sentAt.trim().length > 0
+      ? settled.sentAt.trim()
+      : undefined;
+  return {
+    jsonrpc: "2.0",
+    method: HTML_RENDER_HYDRATE_SETTLED_METHOD,
+    params: {
+      settled: {
+        ...(cardId ? { cardId } : {}),
+        ...(actionId ? { actionId } : {}),
+        ...(actionKind ? { actionKind } : {}),
+        ...(sentAt ? { sentAt } : {}),
+      },
+    },
+  } as const;
+}
 
 export interface HtmlRenderReplyRequest {
   readonly id: string | number;

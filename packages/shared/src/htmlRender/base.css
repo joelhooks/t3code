@@ -43,3 +43,8 @@ samp {
 :where(img:not(a[href] img, button img)) {
   cursor: zoom-in;
 }
+
+:where([data-t3-card-settled="true"] [data-t3-send]) {
+  opacity: 0.55;
+  cursor: default;
+}

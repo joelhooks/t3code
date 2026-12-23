@@ -1,3 +1,8 @@
+import {
+  settledHtmlCardSyncKey,
+  toHtmlRenderSettledState,
+  type SettledHtmlCardEntry,
+} from "@t3tools/client-runtime/cartridges";
 import { useAtomValue } from "@effect/atom-react";
 import {
   type KeybindingCommand,
@@ -16,6 +21,7 @@ import {
   readFilePreviewScroll,
   type HtmlRenderShortcut,
   htmlRenderShortcutsMessage,
+  htmlRenderSettledMessage,
   HTML_RENDER_CONTAIN_SCROLL_FRAGMENT,
   HTML_RENDER_INERT_LINKS_FRAGMENT,
   htmlRenderThemeFragment,
@@ -46,6 +52,11 @@ import {
 import { useNavigate } from "@tanstack/react-router";
 import { msg, useMessages } from "gt-react";
 import { HtmlRenderThread } from "~/components/chat/HtmlRenderThread";
+import {
+  getSettledHtmlCard,
+  recordSettledHtmlCard,
+  useSettledHtmlCard,
+} from "~/components/chat/settledHtmlCardsStore";
 import { threadLinkOrigins } from "~/components/chat/MarkdownThreadLink";
 import {
   resolveInAppWebDeepLink,
@@ -183,6 +194,7 @@ export function BrowserDocumentFrame(props: {
   readonly pdf: boolean;
   readonly isLocalFile?: boolean;
   readonly htmlRender?: boolean;
+  readonly attachmentId?: string | undefined;
   readonly threadRef?: ScopedThreadRef | undefined;
   /** Stable resource identity and revision; defaults to src for callers that reload on URL changes. */
   readonly documentKey?: string | undefined;
@@ -212,6 +224,7 @@ export function BrowserDocumentFrame(props: {
       key={key}
       src={props.src}
       title={props.title}
+      attachmentId={props.attachmentId}
       threadRef={props.threadRef}
       className="min-h-0 flex-1"
       {...(props.onComplete ? { onComplete: props.onComplete } : {})}
@@ -368,10 +381,28 @@ function FileDocument(props: {
   );
 }
 
+function postSettledToFrame(
+  frame: HTMLIFrameElement | null,
+  entry: SettledHtmlCardEntry | null,
+  hydratedSettledKey: React.RefObject<string | null>,
+) {
+  const page = frame?.contentWindow;
+  if (!frame || !page || entry === null) return;
+  const nextKey = settledHtmlCardSyncKey(entry);
+  if (hydratedSettledKey.current === nextKey) return;
+  hydratedSettledKey.current = nextKey;
+  postMessageFrom(
+    frame.ownerDocument.defaultView ?? window,
+    page,
+    htmlRenderSettledMessage(toHtmlRenderSettledState(entry)),
+  );
+}
+
 /** Keep the initial URL while mounted; re-signing must not reload the page. */
 export function HtmlRenderDocument(props: {
   readonly src: string;
   readonly title: string;
+  readonly attachmentId?: string | undefined;
   readonly frameRef?: React.RefObject<HTMLIFrameElement | null>;
   readonly className?: string;
   readonly threadRef?: ScopedThreadRef | undefined;
@@ -392,9 +423,11 @@ export function HtmlRenderDocument(props: {
   const theme = useHtmlRenderTheme();
   const m = useMessages();
   const thread = useContext(HtmlRenderThread);
+  const settled = useSettledHtmlCard(props.threadRef, props.attachmentId);
   const [handleReply] = useState(createHtmlRenderReplyHandler);
   const internalFrameRef = useRef<HTMLIFrameElement>(null);
   const frameRef = props.frameRef ?? internalFrameRef;
+  const hydratedSettledKey = useRef<string | null>(null);
   const [src] = useState(
     () =>
       `${props.src.split("#", 1)[0]}${htmlRenderThemeFragment(theme)}${HTML_RENDER_INERT_LINKS_FRAGMENT}${props.containScroll ? HTML_RENDER_CONTAIN_SCROLL_FRAGMENT : ""}`,
@@ -413,6 +446,11 @@ export function HtmlRenderDocument(props: {
   };
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- posts the current theme to the sandboxed iframe's window
   useEffect(postTheme, [theme]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- hydrates settled card state into the loaded iframe when another view settles it
+  useEffect(() => {
+    if (!loaded) return;
+    postSettledToFrame(frameRef.current, settled, hydratedSettledKey);
+  }, [frameRef, loaded, settled]);
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const environmentKeybindings = useAtomValue(
     serverEnvironment.configValueAtom(props.threadRef?.environmentId ?? null),
@@ -537,9 +575,18 @@ export function HtmlRenderDocument(props: {
         available: () =>
           frameRef.current === frame && frame.contentWindow === page && thread.available(ref),
         confirm: () => {
+          const alreadySettled =
+            request.action === "send" &&
+            (settled !== null ||
+              getSettledHtmlCard(ref, {
+                attachmentId: props.attachmentId,
+                cardId: request.cardId,
+              }) !== null);
           const title =
             request.action === "send"
-              ? m(msg`Send this message from ${{ server: "HTML" }}?`)
+              ? alreadySettled
+                ? m(msg`You already sent an action from this card. Send again?`)
+                : m(msg`Send this message from ${{ server: "HTML" }}?`)
               : request.action === "replace"
                 ? m(msg("Replace draft"))
                 : m(msg("Add to chat"));
@@ -549,7 +596,23 @@ export function HtmlRenderDocument(props: {
             view,
           );
         },
-        apply: () => thread.apply(request),
+        apply: async () => {
+          const applied = await thread.apply(request);
+          if (applied && request.action === "send" && props.attachmentId) {
+            const entry: SettledHtmlCardEntry = {
+              environmentId: ref.environmentId,
+              threadId: ref.threadId,
+              attachmentId: props.attachmentId,
+              ...(request.cardId ? { cardId: request.cardId } : {}),
+              ...(request.actionId ? { actionId: request.actionId } : {}),
+              ...(request.actionKind ? { actionKind: request.actionKind } : {}),
+              sentAt: new Date().toISOString(),
+            };
+            hydratedSettledKey.current = settledHtmlCardSyncKey(entry);
+            recordSettledHtmlCard(entry);
+          }
+          return applied;
+        },
       }).then((result) => {
         reply(result);
         if (result.result.ok && request.action !== "send") {
@@ -622,8 +685,10 @@ export function HtmlRenderDocument(props: {
             frame.contentWindow?.focus();
           }
           // Covers a theme change that landed while the page was loading.
+          hydratedSettledKey.current = null;
           postTheme();
           postShortcuts();
+          postSettledToFrame(frame, settled, hydratedSettledKey);
         }}
         // Match the blank document's scheme to avoid dark-mode white flashes, then follow the app after load.
         className={cn("border-0 scheme-light", props.className)}

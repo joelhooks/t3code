@@ -37,6 +37,7 @@ export function AttachmentDocumentBody(props: {
     Partial<Pick<ReturnType<typeof useAttachmentDocument>, "loadEvents">>;
   readonly name: string;
   readonly environmentId: EnvironmentId | null;
+  readonly attachmentId?: string | undefined;
   readonly htmlRender: boolean;
   readonly threadId?: ThreadId | undefined;
   readonly nativeViewer: "pending" | "open" | "unavailable" | null;
@@ -119,6 +120,7 @@ export function AttachmentDocumentBody(props: {
             ? { environmentId: props.environmentId, threadId: props.threadId }
             : undefined
         }
+        attachmentId={props.attachmentId}
         key={document.uri}
         uri={document.uri}
         title={props.name}
