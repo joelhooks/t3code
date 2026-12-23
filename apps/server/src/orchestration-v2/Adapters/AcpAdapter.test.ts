@@ -17,6 +17,7 @@ import {
   type ProviderUserInputAnswers,
   type RuntimeMode,
   ThreadId,
+  PROMPT_STALLED_ERROR_CODE,
 } from "@t3tools/contracts";
 import {
   ACP_EMPTY_OPTION_VALUE,
@@ -33,7 +34,6 @@ import {
   acpScopedNativeId,
   acpToolCallDiffPatch,
   makeAcpAdapter,
-  PROMPT_STALLED_CODE,
 } from "@t3tools/provider-acp/server/adapter";
 import {
   acpRequestError,
@@ -3620,7 +3620,7 @@ describe("AcpAdapter", () => {
         yield* TestClock.adjust("90 seconds");
         const terminal = yield* turn.awaitTerminal();
         assert.equal(terminal.status, "failed");
-        assert.equal(terminal.failure?.code, PROMPT_STALLED_CODE);
+        assert.equal(terminal.failure?.code, PROMPT_STALLED_ERROR_CODE);
         yield* acp.harness.awaitEventOf(
           "provider_session.updated",
           (e) => e.providerSession.startupPhase === "launch",

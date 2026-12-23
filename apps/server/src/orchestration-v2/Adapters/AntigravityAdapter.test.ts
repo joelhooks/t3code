@@ -1,4 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Tests run the native status fixture on a loopback HTTP server and sqlite step logs.
+import { isProviderStall } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as NodeHttp from "node:http";
 import * as NodeSqlite from "node:sqlite";
 
@@ -1192,6 +1193,7 @@ describe("AntigravityAdapter stuck sign-in", () => {
       );
       const third = yield* agy.thread.startTurn("third").pipe(Effect.flip);
       assert.include(makeProviderFailure({ cause: third }).message, "sign-in is stuck");
+      assert.isTrue(isProviderStall(makeProviderFailure({ cause: third })));
       assert.equal(agy.spawnCount(), 5);
       yield* stop("fourth");
       assert.equal(agy.spawnCount(), 6);

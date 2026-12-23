@@ -18,6 +18,7 @@ import {
   usageLimitBlockedRun,
   usageLimitContinuationChain,
   usageLimitRecoveryResetAt,
+  isProviderStall,
 } from "@t3tools/shared/orchestrationV2ThreadError";
 import { isListedThreadLineage, sameThreadGroup, threadIssueKeysEqual } from "@t3tools/contracts";
 import { canonicalizeGitCafePullRequestUrl } from "@t3tools/source-control-definitions/registry";
@@ -8813,6 +8814,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         source === undefined ||
         (source.status !== "interrupted" &&
           failure?.class !== "usage_limit" &&
+          !isProviderStall(failure) &&
           failure?.code !== WORKSPACE_MISSING_ERROR_CODE) ||
         latestExecutedRun(projection.runs)?.id !== source.id ||
         projection.thread.archivedAt !== null ||
@@ -8824,6 +8826,33 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           commandType: command.type,
           cause: "This thread can no longer be resumed from that run.",
         });
+      }
+      // Messages queued for a provider that went quiet follow the thread to its new one.
+      if (
+        isProviderStall(failure) &&
+        command.modelSelection !== undefined &&
+        command.modelSelection.instanceId !== source.providerInstanceId
+      ) {
+        const now = yield* DateTime.now;
+        for (const run of projection.runs) {
+          if (run.status !== "queued" || run.providerInstanceId !== source.providerInstanceId) {
+            continue;
+          }
+          const message = projection.messages.find((row) => row.id === run.userMessageId);
+          if (message === undefined || followsCurrentConversation(message)) continue;
+          const event = yield* emit(
+            events,
+            command,
+          )({
+            type: "message.updated",
+            threadId: command.threadId,
+            runId: run.id,
+            providerInstanceId: run.providerInstanceId,
+            occurredAt: now,
+            payload: { ...message, followsThreadSelection: true, updatedAt: now },
+          });
+          projection = applyToProjection(projection, event);
+        }
       }
     }
     if (command.usageLimitContinuationOfRunId !== undefined) {

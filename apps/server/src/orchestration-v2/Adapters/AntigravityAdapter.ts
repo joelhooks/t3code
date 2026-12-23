@@ -5,6 +5,7 @@ import {
   type ModelSelection,
   ProviderSetupError,
   type ServerProviderModel,
+  SIGN_IN_STUCK_ERROR_CODE,
 } from "@t3tools/contracts";
 import type { SelfInvocation } from "@t3tools/shared/nodeRuntime";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -241,6 +242,7 @@ export function makeAntigravityAcpAdapterFlavor(
               cause: new ProviderSetupError({
                 instanceId: options.instanceId,
                 operation: "start",
+                code: SIGN_IN_STUCK_ERROR_CODE,
                 detail:
                   "Antigravity sign-in is stuck. Google did not answer, even after a restart. Your message was not sent to the model, so it is safe to try again.",
               }),

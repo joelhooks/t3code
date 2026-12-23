@@ -38,6 +38,7 @@ import {
   isRuntimeModeAbove,
   parseGoalCommand,
   type TurnTokenUsage,
+  PROMPT_STALLED_ERROR_CODE,
 } from "@t3tools/contracts";
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import { AgentScope, AgentScopeThreadId } from "@t3tools/shared/AgentScope";
@@ -201,8 +202,6 @@ const ACP_BUSY_PROMPT_RETRY_INTERVAL: Duration.Input = "1 second";
 const ACP_LOADED_COMMANDS_WAIT: Duration.Input = "2 seconds";
 const ACP_PROMPT_INACTIVITY_SLICE_MILLIS = 60_000;
 const PROMPT_STALL_SLICE_MILLIS = 10_000;
-/** A prompt the model left unanswered, after T3 already tried to recover it. */
-export const PROMPT_STALLED_CODE = "PROMPT_STALLED";
 const ACP_HOST_SLEEP_TOLERANCE_MILLIS = 10_000;
 
 // pi-agent-core agents (oh-my-pi) end a turn while background work runs and reject
@@ -11112,7 +11111,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   (promptStall !== undefined && timeoutMillis <= promptStall.recoverAfter
                     ? makeProviderFailure({
                         class: "transport_error",
-                        code: PROMPT_STALLED_CODE,
+                        code: PROMPT_STALLED_ERROR_CODE,
                         message: `${flavor.runtimeHarness ?? driver} got no answer from its model, so T3 Code stopped this turn. Finished steps are kept. Send a message to continue.`,
                         retryable: true,
                       })
@@ -12402,7 +12401,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 "failed",
                 makeProviderFailure({
                   class: "transport_error",
-                  code: PROMPT_STALLED_CODE,
+                  code: PROMPT_STALLED_ERROR_CODE,
                   cause: Cause.squash(cause),
                   retryable: true,
                 }),
