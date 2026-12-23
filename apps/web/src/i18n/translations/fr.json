@@ -1084,6 +1084,8 @@
   "9fe662d0d3580421": ["Chargement des règles et des skills de ", ["provider"]],
   "40672ba298cf084b": ["Reprise de la session de ", ["provider"]],
   "9718aea03c12c9ec": ["La connexion à ", ["provider"], " est bloquée. Redémarrage en cours"],
+  "685e6937704655b6": ["Pas encore de réponse de ", ["provider"], ". Nouvelle tentative imminente"],
+  "23507498feb74f6d": ["Pas de réponse de ", ["provider"], ". Nouvelle tentative en cours"],
   "8d197b81c6f5e184": ["Connexion à ", ["provider"]],
   "050c92d7ab3abe95": ["Démarrage de ", ["provider"]],
   "f000b56920d8deae": "Démarrage",

@@ -512,7 +512,16 @@ export function makeAntigravityAcpAdapterFlavor(
     signInStuck: isAntigravitySignInStuck,
     checksVersionAtHandshake: true,
     // Antigravity can leave a prompt open without updates; long tools and approvals pause this.
-    promptInactivityTimeout: "15 minutes",
+    // Leaves room for agy's own 5 minute timeout and its retry while background work blocks
+    // the recovery below.
+    promptInactivityTimeout: "7 minutes",
+    // Of 36,170 healthy gaps between outputs, 0.9% passed 30 seconds and 0.03% passed 90.
+    promptStallRecovery: {
+      noticeAfter: "30 seconds",
+      recoverAfter: "90 seconds",
+      continueWith:
+        "The model stopped answering, so the connection was restarted. Continue from where you left off. Do not repeat steps that already finished.",
+    },
     geminiPromptUsage: true,
     ...(profileDirectory === undefined
       ? {}

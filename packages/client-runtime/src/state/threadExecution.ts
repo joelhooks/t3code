@@ -151,6 +151,10 @@ function providerStartingPhase(phase: string | undefined, provider: string) {
       return msg`Resuming ${{ provider }} session`;
     case "sign-in":
       return msg`${{ provider }} sign-in is stuck. Restarting it`;
+    case "silent":
+      return msg`No answer from ${{ provider }} yet. Retrying soon`;
+    case "retry":
+      return msg`No answer from ${{ provider }}. Trying again`;
     case "connecting":
       return msg`Connecting to ${{ provider }}`;
     default:
@@ -215,7 +219,10 @@ function providerStarting(
   });
 }
 
-// A phase only describes a run that has not answered yet.
+/** Phases about a model that went quiet, which can also happen after a run's first output. */
+const STALL_PHASES: ReadonlySet<string> = new Set(["silent", "retry"]);
+
+// Any other phase only describes a run that has not answered yet.
 function runHasProviderOutput(projection: ThreadStructure, runId: RunId) {
   return projection.turnItems.some(
     (item) => item.runId === runId && item.providerTurnId !== null && item.type !== "user_message",
@@ -253,7 +260,8 @@ function summarizeThreadRun(
         ? providerStarting(run, session, phase, providers)
         : {}
       : turnStatus === "pending" || turnStatus === "running"
-        ? phase === undefined || runHasProviderOutput(projection, run.id)
+        ? phase === undefined ||
+          (!STALL_PHASES.has(phase) && runHasProviderOutput(projection, run.id))
           ? {}
           : providerStarting(run, session, phase, providers)
         : { turnEnded: true }),
