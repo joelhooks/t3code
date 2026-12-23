@@ -4414,6 +4414,44 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         continue;
       }
       const firstSteer = firstSteers.get(message.id);
+      // It was sent, so the agent may have acted on it. The person decides whether it runs again.
+      if (
+        item.type === "user_message" &&
+        (yield* projectionStore.hasRunInterruptRequest(threadId, run.id))
+      ) {
+        const now = yield* DateTime.now;
+        yield* writeSystemEvents([
+          {
+            type: "turn-item.updated",
+            threadId,
+            runId: run.id,
+            ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
+            providerInstanceId: run.providerInstanceId,
+            occurredAt: now,
+            payload: {
+              id: idAllocator.derive.runSignalTurnItem({
+                runId: run.id,
+                signal: `unread-steer:${message.id}`,
+              }),
+              threadId,
+              runId: run.id,
+              nodeId: item.nodeId,
+              providerThreadId: item.providerThreadId ?? null,
+              providerTurnId: item.providerTurnId ?? null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: item.ordinal,
+              type: "system_notice" as const,
+              status: "completed" as const,
+              title: "Held message may already have been read",
+              message: `The agent did not confirm reading this before Stop, so it is held in the queue. If the agent already acted on it, remove it before you resume: "${message.text}"`,
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+            },
+          },
+        ]);
+      }
       // The message's first steer effect recorded which runs were queued before it was sent; a
       // queued message that was promoted also stays behind only the runs queued before its own.
       const steer =
@@ -16176,14 +16214,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       stopRunIds: [runId],
     });
     const run = runs.find((candidate) => candidate.id === runId);
-    if (run === undefined || !isActiveRun(run)) return undefined;
-    const {
-      messages: [message],
-    } = yield* loadProjectionForCommand(command, ["messages"], {
-      messageIds: [run.userMessageId],
-    });
-    const wokenBy = message?.delegatedCompletion?.parentRunId;
-    return wokenBy === undefined ? [run.id] : [run.id, wokenBy];
+    return run === undefined || !isActiveRun(run) ? undefined : [run.id];
   });
 
   const holdStoppedThread = Effect.fn("Orchestrator.holdStoppedThread")(function* (input: {
@@ -16196,6 +16227,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     readonly cohortRunIds: ReadonlyArray<RunId>;
     /** Leaves every other cohort open, so its results still arrive, held by this Stop. */
     readonly spareOtherCohorts: boolean;
+    /** The results a stopped wake carried. Its other siblings are still running. */
+    readonly interruptedWake?: {
+      readonly parentRunId: RunId;
+      readonly taskIds: ReadonlyArray<NodeId>;
+    };
     readonly now: DateTime.Utc;
   }) {
     const emitEvent = emit(input.events, input.command);
@@ -16338,6 +16374,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         projection: input.projection,
         parentRunId,
         now: input.now,
+        ...(input.interruptedWake?.parentRunId === parentRunId
+          ? { interruptedWakeTaskIds: input.interruptedWake.taskIds }
+          : {}),
       });
     }
     yield* closePendingLinkRequests({ ...input, threadId: thread.id });
@@ -16750,6 +16789,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             projection,
             cohortRunIds: [completionCohortRunId, run.id],
             spareOtherCohorts: isActiveRun(run),
+            ...(isActiveRun(run) &&
+            completionMessage?.delegatedCompletion !== undefined &&
+            completionCohortRunId !== run.id
+              ? {
+                  interruptedWake: {
+                    parentRunId: completionCohortRunId,
+                    taskIds: completionMessage.delegatedCompletion.taskIds,
+                  },
+                }
+              : {}),
             now,
           })
         : Effect.gen(function* () {

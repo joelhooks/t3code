@@ -1235,14 +1235,15 @@ function ThreadRouteContent(
   };
 
   // The offer stays up until the new run arrives; a second tap there would only be refused.
-  const [continuedRunId, setContinuedRunId] = useState<RunId | null>(null);
-  const continuedRunIdRef = useRef<RunId | null>(null);
+  // Kept per run, so a late failure only frees its own.
+  const [continuedRunIds, setContinuedRunIds] = useState<ReadonlySet<RunId>>(() => new Set());
+  const continuedRunIdsRef = useRef(new Set<RunId>());
   const handleContinueElsewhere = async () => {
     const offer = composer.stallFallback;
     if (!selectedThread || missingWorkspace || !offer?.available) return;
-    if (continuedRunIdRef.current === offer.runId) return;
-    continuedRunIdRef.current = offer.runId;
-    setContinuedRunId(offer.runId);
+    if (continuedRunIdsRef.current.has(offer.runId)) return;
+    continuedRunIdsRef.current.add(offer.runId);
+    setContinuedRunIds(new Set(continuedRunIdsRef.current));
     const result = await continueThreadRun({
       environmentId: selectedThread.environmentId,
       input: {
@@ -1262,8 +1263,8 @@ function ThreadRouteContent(
       },
     });
     if (result._tag === "Failure") {
-      continuedRunIdRef.current = null;
-      setContinuedRunId(null);
+      continuedRunIdsRef.current.delete(offer.runId);
+      setContinuedRunIds(new Set(continuedRunIdsRef.current));
       if (!isAtomCommandInterrupted(result)) {
         const error = squashAtomCommandFailure(result);
         Dialog.alert(
@@ -1916,7 +1917,7 @@ function ThreadRouteContent(
         missingWorkspace={missingWorkspace}
         stallFallback={composer.stallFallback}
         continuingElsewhere={
-          continuedRunId !== null && continuedRunId === composer.stallFallback?.runId
+          composer.stallFallback != null && continuedRunIds.has(composer.stallFallback.runId)
         }
         onContinueElsewhere={() => void handleContinueElsewhere()}
         onResumeQueue={composer.canResume && missingWorkspace === null ? handleResumeQueue : null}

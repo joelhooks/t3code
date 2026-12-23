@@ -18,6 +18,7 @@ import {
   type RuntimeMode,
   ThreadId,
   PROMPT_STALLED_ERROR_CODE,
+  MessageId,
 } from "@t3tools/contracts";
 import {
   ACP_EMPTY_OPTION_VALUE,
@@ -3638,13 +3639,19 @@ describe("AcpAdapter", () => {
       Effect.gen(function* () {
         const acp = yield* openStallHarness(new Set([0]));
         const turn = yield* acp.thread.startTurn("hello");
+        const messageId = MessageId.make("message-in-silence");
         yield* TestClock.adjust("40 seconds");
-        const declined = yield* turn.steer("are you there?").pipe(Effect.flip);
-        assert.equal(declined._tag, "ProviderAdapterSteerDeclinedError");
+        yield* turn.steer("are you there?", { messageId });
+        yield* TestClock.adjust("49 seconds");
+        assert.isEmpty(acp.eventsOf("turn.terminal"));
+        yield* TestClock.adjust("1 seconds");
         assert.equal((yield* turn.awaitTerminal()).status, "interrupted");
-        assert.lengthOf(acp.sent, 1);
-        assert.equal((yield* acp.thread.turn("are you there?")).terminal.status, "completed");
-        assert.lengthOf(acp.sent, 2);
+        // Pending again, so the queue sends it. Nothing asked the agent to just carry on.
+        assert.deepInclude(
+          acp.eventsOf("steer.updated").map((e) => [e.messageId, e.status]),
+          [messageId, "pending"],
+        );
+        assert.notInclude(acp.sent, CONTINUE);
       }).pipe(Effect.provide(layerTest)),
     );
 
@@ -3660,6 +3667,20 @@ describe("AcpAdapter", () => {
         assert.equal(acp.spawnCount(), 1);
         yield* TestClock.adjust("2 minutes");
         assert.equal((yield* turn.awaitTerminal()).status, "failed");
+      }).pipe(Effect.provide(layerTest)),
+    );
+
+    it.effect("keeps a message sent in silence on the turn once the model answers", () =>
+      Effect.gen(function* () {
+        const acp = yield* openStallHarness(new Set([0]));
+        const turn = yield* acp.thread.startTurn("hello");
+        yield* TestClock.adjust("40 seconds");
+        yield* turn.steer("are you there?");
+        yield* TestClock.adjust("20 seconds");
+        yield* acp.controller().emitSessionUpdate(u.thought("Still here."));
+        yield* TestClock.adjust("90 seconds");
+        assert.equal((yield* turn.awaitTerminal()).status, "completed");
+        assert.equal(acp.sent.at(-1), CONTINUE);
       }).pipe(Effect.provide(layerTest)),
     );
 

@@ -365,6 +365,35 @@ describe("Spec: Provider Switch & Context Handoff", () => {
     );
   });
 
+  it.effect("holds an unread message behind a stalled turn, then sends it once elsewhere", () => {
+    const t1 = Thread.ref("stall-unread-message");
+    return story(
+      Story.when(Thread.create(t1)),
+      Story.when(Thread.send(t1, "first")),
+      Story.turnStarts(t1, "first", { provider: codex }),
+      Story.when(Thread.steer(t1, "and this")),
+      Story.call(codex.steerTurn, { threadId: t1 }),
+      Story.succeed(codex.steerTurn),
+      Story.emit(Provider.steerUpdated(t1, { status: "pending" })),
+      Story.emit(
+        Provider.turnFailed(t1, {
+          message: "No answer.",
+          class: "transport_error",
+          code: PROMPT_STALLED_ERROR_CODE,
+        }),
+      ),
+      Story.runs(t1, ["failed", "queued:held"]),
+      Story.when(Thread.continue(t1, { modelSelection: claudeModel })),
+      Story.call(codex.unloadThread, { threadId: t1 }),
+      Story.succeed(codex.unloadThread),
+      Story.turnStarts(t1, /first/, { provider: claude }),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.turnStarts(t1, /and this$/, { provider: claude }),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.runs(t1, ["failed", "completed", "completed"]),
+    );
+  });
+
   it.effect("refuses to continue a stalled turn elsewhere once a newer turn has started", () => {
     const t1 = Thread.ref("stall-recovered");
     return story(

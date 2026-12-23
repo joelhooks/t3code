@@ -95,8 +95,9 @@ export function useComposerResume(input: ComposerResumeInput) {
   );
   const isResuming = resumingThreadKeys.has(routeThreadKey);
   // The offer stays up until the new run arrives; a second click there would only be refused.
-  const [continuedRunId, setContinuedRunId] = useState<RunId | null>(null);
-  const continuedRunIdRef = useRef<RunId | null>(null);
+  // Kept per run, which also keeps threads apart.
+  const [continuedRunIds, setContinuedRunIds] = useState<ReadonlySet<RunId>>(() => new Set());
+  const continuedRunIdsRef = useRef(new Set<RunId>());
   const { sendInFlight: sendInFlightRef } = draftSendState(routeThreadKey);
 
   const onResume = async (elsewhere?: StallFallbackOffer) => {
@@ -104,7 +105,7 @@ export function useComposerResume(input: ComposerResumeInput) {
       !activeThread ||
       (elsewhere === undefined
         ? !canResume
-        : !elsewhere.available || continuedRunIdRef.current === elsewhere.runId) ||
+        : !elsewhere.available || continuedRunIdsRef.current.has(elsewhere.runId)) ||
       isSendBusy ||
       isResuming ||
       isRevertingCheckpoint ||
@@ -171,8 +172,8 @@ export function useComposerResume(input: ComposerResumeInput) {
       }
     } else {
       if (elsewhere !== undefined) {
-        continuedRunIdRef.current = elsewhere.runId;
-        setContinuedRunId(elsewhere.runId);
+        continuedRunIdsRef.current.add(elsewhere.runId);
+        setContinuedRunIds(new Set(continuedRunIdsRef.current));
       }
       clearUsageLimitsFor(routeThreadKey);
       if (currentRouteThreadKeyRef.current === routeThreadKey) {
@@ -189,5 +190,5 @@ export function useComposerResume(input: ComposerResumeInput) {
     });
   };
 
-  return { onResume, isResuming, continuedRunId };
+  return { onResume, isResuming, continuedRunIds };
 }

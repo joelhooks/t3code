@@ -245,6 +245,35 @@ describe("Spec: Delegated Completion Delivery", () => {
     );
   });
 
+  it.effect("stopping a turn one task woke spares its sibling and holds that result", () => {
+    const parent = Thread.ref("sibling-parent");
+    const quick = Thread.ref("sibling-quick");
+    const slow = Thread.ref("sibling-slow");
+    return story(
+      Story.runningTurn(parent, "start both"),
+      Story.when(Thread.delegate(parent, "quick job", { as: quick, completionWake: "always" })),
+      Story.turnStarts(quick, /quick job/),
+      Story.when(Thread.delegate(parent, "slow job", { as: slow, completionWake: "always" })),
+      Story.turnStarts(slow, /slow job/),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.emit(Provider.assistantMessage(quick, "QUICK_DONE")),
+      Story.emit(Provider.turnCompleted(quick)),
+      Story.turnStarts(parent, /QUICK_DONE/),
+
+      Story.when(Thread.interrupt(parent, { holdQueue: true })),
+      Story.turnInterrupts(parent),
+      Story.runs(slow, ["running"]),
+      Story.emit(Provider.assistantMessage(slow, "SLOW_DONE")),
+      Story.emit(Provider.turnCompleted(slow)),
+      Story.runs(parent, ["completed", "interrupted", "queued:held"]),
+
+      Story.when(Thread.send(parent, "go on")),
+      Story.turnStarts(parent, /go on/),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.turnStarts(parent, /SLOW_DONE/),
+    );
+  });
+
   it.effect("a task started after a Stop still wakes its thread", () => {
     const parent = Thread.ref("after-stop-parent");
     const child = Thread.ref("after-stop-child");

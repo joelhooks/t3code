@@ -1020,6 +1020,14 @@ describe("Regressions: Steering & Stop Safety", () => {
         assert.isFalse(
           p.turnItems.some((item) => item.type === "user_message" && item.status === "cancelled"),
         );
+        assert.lengthOf(
+          p.turnItems.filter(
+            (item) =>
+              item.type === "system_notice" &&
+              item.title === "Held message may already have been read",
+          ),
+          2,
+        );
       }),
       // Nothing was lost, so the sender has nothing to resend.
       Story.runs(sender, []),

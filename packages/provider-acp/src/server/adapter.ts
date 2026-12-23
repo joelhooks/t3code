@@ -2130,6 +2130,11 @@ interface ActiveAcpTurn {
   outcomeResumed: boolean;
   /** The model left the last prompt unanswered, and nothing has arrived since. */
   stalled: boolean;
+  /**
+   * Steers sent since the agent last showed progress. `steerBoundary` can take one for read when
+   * the model is really hung, and a replaced process would forget it.
+   */
+  steersInSilence: Array<Pick<PendingPromptSteer, "messageId" | "dispatched">>;
   /** Clock millis just before `session/prompt` was handed to the runtime. */
   promptSentAt: number | null;
   /** Completed when an update after dispatch matches `cancelAfterPromptStarts.isStart`. */
@@ -3715,6 +3720,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             }
             context.lastProgressAt = yield* Clock.currentTimeMillis;
             context.stalled = false;
+            context.steersInSilence = [];
             if (promptStall !== undefined) yield* clearStallNotice;
           });
         const closeAgentRequest = (agentRequests: Set<string>, requestId: string) =>
@@ -11013,6 +11019,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           return false;
         });
 
+        const hasUnreadSteers = (context: ActiveAcpTurn) =>
+          context.pendingPromptSteers.length > 0 || context.steersInSilence.length > 0;
+
         /** False also when a slow read cannot tell, unlike `readPromptBackgroundActivity`. */
         const backgroundKnownIdle = Effect.fnUntraced(function* (sessionId: string) {
           if (flavor.readPromptBackgroundActivity === undefined) return true;
@@ -11077,6 +11086,15 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               yield* requireRuntimeRestart;
               yield* cancelPendingRuntimeRequests();
               yield* terminalizeOpenForegroundTools(context, "failed");
+              // Deferred steers settle with the turn; the rest go back to the queue here.
+              for (const steer of context.steersInSilence.splice(0)) {
+                if (
+                  !context.pendingPromptSteers.some((row) => row.messageId === steer.messageId) &&
+                  (yield* Deferred.isDone(steer.dispatched))
+                ) {
+                  yield* emitSteerStatus(context, steer.messageId, "pending");
+                }
+              }
               // Bounded: it runs under the transition permit that Stop and the next turn wait on.
               const checkPromptOutcome = context.inactivityOutcomeCheck;
               const recorded =
@@ -12009,6 +12027,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               promptSequence: 0,
               outcomeResumed: false,
               stalled: false,
+              steersInSilence: [],
               promptSentAt: null,
               promptStarted,
               promptUsage: undefined,
@@ -12327,7 +12346,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   ) {
                     return "wait" as const;
                   }
-                  if (context.stalled || context.pendingPromptSteers.length > 0) {
+                  if (context.stalled || hasUnreadSteers(context)) {
                     return "retire" as const;
                   }
                   const recorded =
@@ -12359,7 +12378,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   stall.recoverAfter,
                   dispatched,
                   undefined,
-                  !context.stalled && context.pendingPromptSteers.length > 0,
+                  !context.stalled && hasUnreadSteers(context),
                 );
               }
               if (next === "resume") {
@@ -12416,8 +12435,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           dispatched: Deferred.Deferred<void, never>,
         ): Effect.fn.Return<void> {
           while (context.promptDispatched === dispatched && !context.finalized) {
-            const quiet = (yield* Clock.currentTimeMillis) - context.lastProgressAt;
             const blocked = yield* stallRecoveryBlocked(context);
+            // Read last: progress during that check must not bring a cleared notice back.
+            const quiet = (yield* Clock.currentTimeMillis) - context.lastProgressAt;
             if (!blocked && quiet >= stall.recoverAfter) {
               // Outlives this watcher, which the recovery's own prompt replaces.
               const recovery = yield* recoverStalledPrompt(
@@ -12486,32 +12506,6 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 });
               }
               const generation = yield* Ref.get(runtimeCallbackGeneration);
-              if (
-                trackSteer &&
-                promptStall !== undefined &&
-                (yield* Clock.currentTimeMillis) - context.lastProgressAt >=
-                  promptStall.noticeAfter &&
-                (yield* Deferred.isDone(context.promptDispatched)) &&
-                !(yield* stallRecoveryBlocked(context)) &&
-                (yield* backgroundKnownIdle(context.nativeThreadId))
-              ) {
-                // agy reads a steer between model steps, so a hung request would never take it.
-                const ended = yield* retireInactivePrompt(
-                  context,
-                  generation,
-                  promptStall.noticeAfter,
-                  context.promptDispatched,
-                  undefined,
-                  true,
-                );
-                if (ended === "retired") {
-                  return yield* new ProviderAdapter.ProviderAdapterSteerDeclinedError({
-                    driver,
-                    providerThreadId: turnInput.providerThread.id,
-                    providerTurnId: turnInput.providerTurnId,
-                  });
-                }
-              }
               const checkPromptOutcome =
                 flavor.watchPromptOutcome === undefined
                   ? undefined
@@ -12583,6 +12577,12 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   yield* cancelUnsettledReplyVerification(context);
                   context.promptSentAt = yield* Clock.currentTimeMillis;
                   const previousPromptSettled = yield* Deferred.isDone(context.promptWireSettled);
+                  if (trackSteer) {
+                    context.steersInSilence.push({
+                      messageId: turnInput.message.messageId,
+                      dispatched,
+                    });
+                  }
                   if (trackSteer && context.steerBoundary !== undefined) {
                     const existingReply = lastAssistantReply(context);
                     const decision = context.steerBoundary.onSteerQueued({
