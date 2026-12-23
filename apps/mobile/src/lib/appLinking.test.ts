@@ -317,6 +317,69 @@ describe("consumeInitialAppURL", () => {
       warn.mockRestore();
     }
   });
+
+  it.each([
+    [
+      "short universal link",
+      "https://links.example.com/l/a8k2m9p4",
+      "/inbox/env-1/dec-42",
+      "https://links.example.com/inbox/env-1/dec-42",
+      1,
+    ],
+    [
+      "direct inbox universal link",
+      "https://links.example.com/inbox/env-1/dec-42",
+      null,
+      "https://links.example.com/inbox/env-1/dec-42",
+      0,
+    ],
+    [
+      "direct thread message universal link",
+      "https://links.example.com/threads/env-1/thread-1?message=msg-1",
+      null,
+      "https://links.example.com/threads/env-1/thread-1?message=msg-1",
+      0,
+    ],
+    [
+      "direct thread preview universal link",
+      "https://links.example.com/threads/env-1/thread-1?preview=att-9",
+      null,
+      "https://links.example.com/threads/env-1/thread-1?preview=att-9",
+      0,
+    ],
+  ] as const)(
+    "consumes an initial iOS %s and resolves it cleanly without Android cleanup",
+    async (_label, initialUrl, shortTarget, expectedUrl, expectedFetches) => {
+      const clearInitialURL = vi.fn();
+      const consumeNativeLaunchIntent = vi.fn(async () => true);
+      const fetchImpl = vi.fn<typeof fetch>(
+        async () =>
+          new Response(JSON.stringify({ target: shortTarget }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          }),
+      );
+
+      const consumed = await consumeInitialAppURL({
+        getInitialURL: async () => initialUrl,
+        clearInitialURL,
+        consumeNativeLaunchIntent,
+        cloudConfigured: false,
+        isAndroid: false,
+      });
+      expect(consumed).toBe(initialUrl);
+
+      const resolved = await resolveShortUniversalLink(consumed!, {
+        universalLinkHost: "links.example.com",
+        fetchImpl,
+      });
+      expect(resolved).toBe(expectedUrl);
+      expect(shouldHandleAppLink(resolved, false)).toBe(true);
+      expect(fetchImpl).toHaveBeenCalledTimes(expectedFetches);
+      expect(clearInitialURL).not.toHaveBeenCalled();
+      expect(consumeNativeLaunchIntent).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe("takeCachedAndroidNotificationPath", () => {

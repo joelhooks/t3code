@@ -1,6 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 
 import type {
+  DecisionInboxItem,
   EnvironmentId,
   OrchestrationV2ThreadShell,
   Project,
@@ -9,7 +10,12 @@ import type {
 import { ProviderInstanceId, RuntimeRequestId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 
-import { projectThreadAwarenessV2, subagentUserWait } from "./agentAwareness.ts";
+import {
+  DECISION_INBOX_ACTIVITY_THREAD_ID,
+  projectDecisionInboxAwareness,
+  projectThreadAwarenessV2,
+  subagentUserWait,
+} from "./agentAwareness.ts";
 
 const NOW = "2026-05-22T12:00:00.000Z";
 
@@ -281,5 +287,111 @@ describe("projectThreadAwarenessV2", () => {
         }),
       }),
     ).toMatchObject({ phase: "running", headline: "Agent is working" });
+  });
+});
+
+describe("projectDecisionInboxAwareness", () => {
+  const decisionItem = (
+    overrides: Partial<DecisionInboxItem> & { readonly itemId: string },
+  ): DecisionInboxItem => ({
+    project: `SENSITIVE_PROJECT_${overrides.itemId}`,
+    kind: "decision",
+    title: `SENSITIVE_TITLE_${overrides.itemId}`,
+    why: `SENSITIVE_WHY_${overrides.itemId}`,
+    body: `SENSITIVE_BODY_${overrides.itemId}`,
+    choices: [
+      {
+        key: "choice",
+        label: `SENSITIVE_CHOICE_${overrides.itemId}`,
+        suggest: "yes",
+        options: [
+          {
+            id: "yes",
+            label: `SENSITIVE_OPTION_${overrides.itemId}`,
+            outcome: `SENSITIVE_OUTCOME_${overrides.itemId}`,
+          },
+        ],
+      },
+    ],
+    refs: [],
+    createdAt: NOW,
+    urgency: "now",
+    status: "open",
+    ...overrides,
+  });
+
+  it("counts only open urgent decisions and omits all decision content from the projected state", () => {
+    const ignored: ReadonlyArray<DecisionInboxItem> = [
+      decisionItem({ itemId: "today", urgency: "today" }),
+      decisionItem({ itemId: "later", urgency: "later" }),
+      decisionItem({ itemId: "answered", status: "answered" }),
+      decisionItem({ itemId: "resolved", status: "resolved" }),
+      decisionItem({
+        itemId: "snoozed",
+        urgency: "now",
+        status: "deferred",
+        snoozeReason: "later",
+        snoozedUntil: "2026-05-23T12:00:00.000Z",
+      }),
+    ];
+
+    expect(
+      projectDecisionInboxAwareness({
+        environmentId: "env-1" as EnvironmentId,
+        homeThreadId: "home-1" as ThreadId,
+        items: ignored,
+        updatedAt: NOW,
+      }),
+    ).toBeNull();
+
+    const urgentOne = decisionItem({ itemId: "urgent-1" });
+    const urgentTwo = decisionItem({ itemId: "urgent-2" });
+
+    expect(
+      projectDecisionInboxAwareness({
+        environmentId: "env-1" as EnvironmentId,
+        homeThreadId: "home-1" as ThreadId,
+        items: [urgentOne, ...ignored],
+        updatedAt: NOW,
+      }),
+    ).toEqual({
+      environmentId: "env-1",
+      threadId: DECISION_INBOX_ACTIVITY_THREAD_ID,
+      projectTitle: "Inbox",
+      threadTitle: "1 decision waiting",
+      phase: "waiting_for_input",
+      headline: "1 urgent",
+      modelTitle: "Decision inbox",
+      updatedAt: NOW,
+      deepLink: "/threads/env-1/home-1?view=inbox",
+    });
+
+    const twoUrgent = projectDecisionInboxAwareness({
+      environmentId: "env-1" as EnvironmentId,
+      homeThreadId: "home-1" as ThreadId,
+      items: [urgentOne, urgentTwo, ...ignored],
+      updatedAt: NOW,
+    });
+    expect(twoUrgent).toMatchObject({
+      headline: "2 urgent",
+      threadTitle: "2 decisions waiting",
+      deepLink: "/threads/env-1/home-1?view=inbox",
+    });
+
+    const serialized = JSON.stringify(twoUrgent);
+    for (const item of [urgentOne, urgentTwo, ...ignored]) {
+      for (const secret of [
+        item.title,
+        item.why,
+        item.body,
+        item.project,
+        ...item.choices.flatMap((choice) => [
+          choice.label,
+          ...choice.options.flatMap((option) => [option.label, option.outcome]),
+        ]),
+      ]) {
+        expect(serialized).not.toContain(secret);
+      }
+    }
   });
 });
