@@ -1,6 +1,5 @@
 import {
   buildDecisionSideChatNotePayload,
-  buildDecisionSideChatOpeningPayload,
   decisionItemKey,
   formatAskHomeDecisionPrompt,
   formatDecisionSideChatTitle,
@@ -241,41 +240,13 @@ export function useDecisionSideChat(input: {
         decisionKey: itemKey,
         threadId: forked.threadId,
         item,
-        contextInjected: true,
+        contextInjected: forked.alreadyStarted,
         lastNoteSentAt: null,
         createdAt: new Date().toISOString(),
       });
       forked.clearUnconfirmedFork();
 
       useRightPanelStore.getState().openThread(homeThreadRef, forked.threadId);
-
-      if (forked.alreadyStarted) return;
-
-      const openingPayload = buildDecisionSideChatOpeningPayload(item);
-      void startThreadTurn({
-        environmentId: forked.environmentId,
-        input: {
-          commandId: CommandId.make(randomUUID()),
-          threadId: forked.threadId,
-          message: {
-            messageId: newMessageId(),
-            role: "user",
-            attachments: [],
-            text: openingPayload.text,
-            context: openingPayload.context,
-          },
-          modelSelection: forked.modelSelection,
-          titleSeed: formatDecisionSideChatTitle(item),
-          runtimeMode: forked.runtimeMode,
-          interactionMode: "default",
-          createdAt: new Date().toISOString(),
-          resendAfterSocketLoss: false,
-        },
-      }).then((turn) => {
-        if (turn._tag === "Failure") {
-          markDecisionSideChatContextInjected(forked.environmentId, forked.threadId, false);
-        }
-      });
     };
     await run().finally(() => {
       pendingKeyRef.current = null;

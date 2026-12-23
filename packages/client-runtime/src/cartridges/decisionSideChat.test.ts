@@ -13,8 +13,6 @@ import { decisionItemKey } from "./decisionInboxAnswer.ts";
 import {
   buildDecisionSideChatMessagePayload,
   buildDecisionSideChatNotePayload,
-  buildDecisionSideChatOpeningPayload,
-  DECISION_SIDE_CHAT_OPENING_TEXT,
   decisionSideChatKeyForItem,
   findDecisionSideChatForThread,
   hydratePersistedDecisionSideChatsInMap,
@@ -84,7 +82,12 @@ describe("decisionSideChat", () => {
   });
 
   it("produces wire-compatible message context that expands for providers and stays hidden in UI", () => {
-    const item = makeItem();
+    const item = makeItem({
+      guard: {
+        class: "money",
+        specifics: "Wire $1,200 to Vendor LLC acct 998877",
+      },
+    });
     const payload = buildDecisionSideChatMessagePayload({
       text: "Why does this need annual billing instead of monthly?",
       item,
@@ -104,6 +107,7 @@ describe("decisionSideChat", () => {
     expect(projected).toContain("Desk: Billing");
     expect(projected).toContain("Status: Vendor waiting on PO before Friday.");
     expect(projected).toContain("- Amount: $1,200/yr");
+    expect(projected).toContain("Wire $1,200 to Vendor LLC acct 998877");
 
     expect(withoutDecisionReferences(payload.text, decoded)).toBe(
       "Why does this need annual billing instead of monthly?",
@@ -196,43 +200,6 @@ describe("decisionSideChat", () => {
     expect(findDecisionSideChatForThread(links, ENV_ID, THREAD_B)).toEqual(linkB);
     links = removeDecisionSideChatLinkFromMap(links, ENV_ID, decisionItemKey(secondItem));
     expect(links).toEqual({});
-  });
-
-  it("builds a light auto-start opening payload with clean visible bubble and hidden context", () => {
-    const item = makeItem({
-      guard: {
-        class: "money",
-        specifics: "Wire $1,200 to Vendor LLC acct 998877",
-      },
-    });
-    const payload = buildDecisionSideChatOpeningPayload(item);
-
-    const decoded = decodeMessageContext(payload.context);
-    expect(decoded.records).toHaveLength(1);
-    expect(decoded.records[0]?.kind).toBe("decision");
-
-    // Visible user bubble stays short and never dumps raw card text or guarded specifics.
-    expect(withoutDecisionReferences(payload.text, decoded)).toBe(DECISION_SIDE_CHAT_OPENING_TEXT);
-    expect(
-      resolveUserMessagePresentation({
-        role: "user",
-        text: payload.text,
-        context: decoded,
-      }).text,
-    ).toBe("Walk me through this decision.");
-
-    // Provider projection gets the full card context plus the 3–4 line orientation instruction.
-    const projected = projectComposerContextForProvider({
-      text: payload.text,
-      records: decoded.records,
-    });
-    expect(projected).toContain("Walk me through this decision.");
-    expect(projected).toContain('<context kind="decision"');
-    expect(projected).toContain("Desk: Billing");
-    expect(projected).toContain("Wire $1,200 to Vendor LLC acct 998877");
-    expect(projected).toContain(
-      "Reply in 3–4 short lines: brief plain-English summary of what this is, what is actually waiting on me, and invite my question or decision.",
-    );
   });
 
   it("builds a quick-note first-turn payload with clean visible user note and hidden decision context", () => {
