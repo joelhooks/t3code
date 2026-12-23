@@ -47,6 +47,11 @@ import * as Schema from "effect/Schema";
 import { APP_VERSION, HOSTED_APP_CHANNEL, HOSTED_APP_CHANNEL_LABEL } from "../../branding";
 import { AboutVersionTitle } from "./AboutVersionTitle";
 import { CliCommandSettingsRow } from "./CliCommandSettingsRow";
+import {
+  ExternalVersionRow,
+  isStandardDesktopUpdateState,
+  type StandardDesktopUpdateState,
+} from "./ExternalVersionRow";
 import { MobileAppSettingsRow } from "./MobileAppSettingsRow";
 import {
   canCheckForUpdate,
@@ -185,10 +190,21 @@ const QUIT_CONFIRMATION_MODE_LABELS: Record<QuitConfirmationMode, string> = {
 
 const DEFAULT_DRIVER_KIND = ProviderDriverKind.make("codex");
 function AboutVersionSection() {
+  const updateState = useDesktopUpdateState();
+  if (!isStandardDesktopUpdateState(APP_VERSION, updateState)) {
+    return <ExternalVersionRow updateState={updateState} />;
+  }
+  return <StandardAboutVersionSection updateState={updateState} />;
+}
+
+function StandardAboutVersionSection({
+  updateState,
+}: {
+  readonly updateState: StandardDesktopUpdateState | null;
+}) {
   const setting = useSearchableSetting();
   const gt = useGT();
   const messages = useMessages();
-  const updateState = useDesktopUpdateState();
   const [switchChannel, setSwitchChannel] = useState<DesktopUpdateChannel | null>(null);
   const [isUpdateActionPending, setIsUpdateActionPending] = useState(false);
   const { environments } = useEnvironments();
@@ -202,8 +218,7 @@ function AboutVersionSection() {
   const checkProviderUpdates = useCheckProviderUpdates();
 
   const hasDesktopBridge = typeof window !== "undefined" && Boolean(window.desktopBridge);
-  const selectedUpdateChannel =
-    updateState?.channel === "ratcode" ? null : (updateState?.channel ?? "latest");
+  const selectedUpdateChannel = updateState?.channel ?? "latest";
   // The desktop updates this machine, whose policy the primary environment reports.
   const primaryPolicy = usePrimaryManagedPolicy();
   const updatesDenial = hasDesktopBridge
@@ -213,20 +228,15 @@ function AboutVersionSection() {
     hasDesktopBridge && primaryPolicy?.limits?.updates?.allowNightly === false
       ? primaryPolicy.organization
       : undefined;
-  const buildChannel = desktopUpdateChannelOf(APP_VERSION);
-  const selectedHostedAppChannel =
-    hasDesktopBridge || buildChannel === null ? null : HOSTED_APP_CHANNEL;
+  const selectedHostedAppChannel = hasDesktopBridge ? null : HOSTED_APP_CHANNEL;
   // A switch that failed part way leaves this app or a server on the other track.
   // With its updater off, a switch cannot move this app, so it is not counted.
   const appOffTrack =
-    buildChannel !== null &&
-    updateState?.enabled !== false &&
-    buildChannel !== selectedUpdateChannel;
+    updateState?.enabled !== false && desktopUpdateChannelOf(APP_VERSION) !== selectedUpdateChannel;
   const unswitchedMachines =
     (appOffTrack ? 1 : 0) +
     environments.filter(
       (environment, index) =>
-        selectedUpdateChannel !== null &&
         environment.connection.phase === "connected" &&
         canUpdateServer(sessionStates[index]!) &&
         awaitsTrackSwitch(
@@ -314,10 +324,7 @@ function AboutVersionSection() {
   const buttonLabel =
     actionLabel[action] ?? statusLabel[updateState?.status ?? ""] ?? gt`Check for Updates`;
   const description =
-    updateState?.status === "manual" &&
-    selectedUpdateChannel !== null &&
-    updateState.availableVersion &&
-    !updatesDenial ? (
+    updateState?.status === "manual" && updateState.availableVersion && !updatesDenial ? (
       <>
         {gt`Update ${{ version: updateState.availableVersion }} available`}.{" "}
         {messages(manualUpdateGuidance)}{" "}
@@ -325,7 +332,7 @@ function AboutVersionSection() {
           size="xs"
           variant="link"
           onClick={() =>
-            void ensureLocalApi().shell.openExternal(desktopDownloadPage(selectedUpdateChannel))
+            void ensureLocalApi().shell.openExternal(desktopDownloadPage(updateState.channel))
           }
         >
           <T>Open downloads</T>
@@ -353,12 +360,7 @@ function AboutVersionSection() {
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={
-                    buildChannel === null ||
-                    selectedUpdateChannel === null ||
-                    buttonDisabled ||
-                    isUpdateActionPending
-                  }
+                  disabled={buttonDisabled || isUpdateActionPending}
                   onClick={handleButtonClick}
                 >
                   {buttonLabel}
@@ -369,7 +371,7 @@ function AboutVersionSection() {
           </Tooltip>
         }
       />
-      {hasDesktopBridge && buildChannel !== null && selectedUpdateChannel !== null ? (
+      {hasDesktopBridge ? (
         <SettingsRow
           {...setting("update-track")}
           description={
