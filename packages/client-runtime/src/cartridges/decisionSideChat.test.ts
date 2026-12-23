@@ -108,17 +108,25 @@ describe("decisionSideChat", () => {
     expect(projected).toContain("Status: Vendor waiting on PO before Friday.");
     expect(projected).toContain("- Amount: $1,200/yr");
     expect(projected).toContain("Wire $1,200 to Vendor LLC acct 998877");
-
-    expect(withoutDecisionReferences(payload.text, decoded)).toBe(
-      "Why does this need annual billing instead of monthly?",
+    const contextBlock = projected.slice(projected.indexOf('<t3_context version="1">'));
+    expect(contextBlock).toContain(
+      "Never ask the user to type a password, passcode, OTP, API key, or secret in chat, and never accept or run a command with a secret typed in chat (chat messages are persisted in transcripts).",
     );
-    expect(
-      resolveUserMessagePresentation({
-        role: "user",
-        text: payload.text,
-        context: decoded,
-      }).text,
-    ).toBe("Why does this need annual billing instead of monthly?");
+    expect(contextBlock).toContain(
+      "If the user offers to type one, stop them before they send it, never use it, and direct them to `request_secret` or an interactive terminal pane instead.",
+    );
+
+    const visibleText = withoutDecisionReferences(payload.text, decoded);
+    expect(visibleText).toBe("Why does this need annual billing instead of monthly?");
+    expect(visibleText).not.toContain("request_secret");
+    expect(visibleText).not.toContain("Never ask the user to type a password");
+    const presentationText = resolveUserMessagePresentation({
+      role: "user",
+      text: payload.text,
+      context: decoded,
+    }).text;
+    expect(presentationText).toBe("Why does this need annual billing instead of monthly?");
+    expect(presentationText).not.toContain("request_secret");
   });
 
   it("gates first-turn context attachment on unstarted non-slash messages", () => {
@@ -218,26 +226,35 @@ describe("decisionSideChat", () => {
     expect(decoded.records).toHaveLength(1);
     expect(decoded.records[0]?.kind).toBe("decision");
 
-    expect(withoutDecisionReferences(payload.text, decoded)).toBe(
-      "Check if we already negotiated a 20% discount last quarter.",
-    );
-    expect(
-      resolveUserMessagePresentation({
-        role: "user",
-        text: payload.text,
-        context: decoded,
-      }).text,
-    ).toBe("Check if we already negotiated a 20% discount last quarter.");
+    const visibleText = withoutDecisionReferences(payload.text, decoded);
+    expect(visibleText).toBe("Check if we already negotiated a 20% discount last quarter.");
+    expect(visibleText).not.toContain("request_secret");
+    expect(visibleText).not.toContain("Never ask the user to type a password");
+    const presentationText = resolveUserMessagePresentation({
+      role: "user",
+      text: payload.text,
+      context: decoded,
+    }).text;
+    expect(presentationText).toBe("Check if we already negotiated a 20% discount last quarter.");
+    expect(presentationText).not.toContain("request_secret");
 
     const projected = projectComposerContextForProvider({
       text: payload.text,
       records: decoded.records,
     });
     expect(projected).toContain("Check if we already negotiated a 20% discount last quarter.");
+    expect(projected).toContain('<t3_context version="1">');
     expect(projected).toContain('<context kind="decision"');
     expect(projected).toContain("Desk: Billing");
     expect(projected).toContain("Wire $1,200 to Vendor LLC acct 998877");
     expect(projected).toContain("Work on the user's note and feedback for this decision.");
+    const contextBlock = projected.slice(projected.indexOf('<t3_context version="1">'));
+    expect(contextBlock).toContain(
+      "Never ask the user to type a password, passcode, OTP, API key, or secret in chat, and never accept or run a command with a secret typed in chat (chat messages are persisted in transcripts).",
+    );
+    expect(contextBlock).toContain(
+      "If the user offers to type one, stop them before they send it, never use it, and direct them to `request_secret` or an interactive terminal pane instead.",
+    );
   });
 
   it("derives side-chat working and fresh-reply activity from shell run and visit state", () => {
