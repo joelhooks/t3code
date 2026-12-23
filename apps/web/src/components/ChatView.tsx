@@ -50,7 +50,9 @@ import { AwakesPill } from "./awakes/AwakesPill";
 import {
   openDecisionInboxPanel,
   requestPendingDecisionInboxItem,
+  useDecisionSideChatForThread,
 } from "./decision-inbox/decisionInboxStore";
+import { DecisionSideChatEmptyState } from "./decision-inbox/DecisionSideChatEmptyState";
 import {
   readThreadDeepLinkSearch,
   useThreadDeepLinkHistory,
@@ -1345,6 +1347,12 @@ export default function ChatView(props: ChatViewProps) {
       homeThreadIds !== null &&
       matchesAnchoredThread(activeThread, homeThreadIds),
   );
+  const decisionSideChat = useDecisionSideChatForThread(
+    isServerThread ? environmentId : null,
+    isServerThread ? activeThreadId : null,
+  );
+  const decisionSideChatHomeLabel =
+    homeVisualConfig.label?.trim() || gt({ context: "fallback label for Home chat" })`Home`;
   const limitRecoveryRun =
     serverRuntime?.status === "failed" && serverRuntime.lastErrorClass === "usage_limit"
       ? (activeThreadShell?.latestRun ?? null)
@@ -3875,6 +3883,15 @@ export default function ChatView(props: ChatViewProps) {
   };
   const onWorktreeSetupWorkLocallyStable = useStableCallback(onWorktreeSetupWorkLocally);
   const onComposerSendStable = useStableCallback(onSend);
+  const sendDecisionSideChatStarter = (starter: string) => {
+    if (!canOperateThread || isSendBusy) return;
+    if (!composerRef.current?.setDraftText(starter, "replace")) {
+      useComposerDraftStore.getState().setPrompt(composerDraftTarget, starter);
+      promptRef.current = starter;
+    }
+    void onSend();
+  };
+  const sendDecisionSideChatStarterStable = useStableCallback(sendDecisionSideChatStarter);
   const sendPreviewAnnotation = (
     annotation: PreviewAnnotationPayload,
     image: ComposerImageAttachment | null,
@@ -4549,6 +4566,16 @@ export default function ChatView(props: ChatViewProps) {
                   onViewportAttach={attachTimelineViewport}
                   onFooterGrow={onTimelineFooterGrowStable}
                   hideEmptyPlaceholder={isDraftHeroState || threadDetailLoading}
+                  emptyPlaceholder={
+                    decisionSideChat !== null ? (
+                      <DecisionSideChatEmptyState
+                        link={decisionSideChat}
+                        homeLabel={decisionSideChatHomeLabel}
+                        disabled={!canOperateThread || isSendBusy}
+                        onSendStarter={sendDecisionSideChatStarterStable}
+                      />
+                    ) : undefined
+                  }
                   emptyPlaceholderInset={composerReservedHeight}
                   topFadeEnabled={!hasTimelineTopBanner}
                   {...(threadHistoryControls === undefined
@@ -4701,6 +4728,11 @@ export default function ChatView(props: ChatViewProps) {
                                 }
                                 canResume={canResume && missingWorkspace === null}
                                 isRevertingCheckpoint={isRevertingCheckpoint}
+                                placeholderOverride={
+                                  decisionSideChat !== null
+                                    ? gt`Ask ${{ home: decisionSideChatHomeLabel }} about this decision…`
+                                    : undefined
+                                }
                                 sendDisabledReason={
                                   !canOperateThread
                                     ? gt`This connection cannot change threads.`

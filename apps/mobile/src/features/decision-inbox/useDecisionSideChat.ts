@@ -1,6 +1,5 @@
 import {
   buildDecisionSideChatNotePayload,
-  buildDecisionSideChatOpeningPayload,
   decisionItemKey,
   formatAskHomeDecisionPrompt,
   formatDecisionSideChatTitle,
@@ -318,7 +317,7 @@ export function useDecisionSideChat(input: {
         decisionKey: itemKey,
         threadId: forked.threadId,
         item,
-        contextInjected: true,
+        contextInjected: forked.alreadyStarted,
         lastNoteSentAt: null,
         createdAt: new Date().toISOString(),
       });
@@ -330,26 +329,6 @@ export function useDecisionSideChat(input: {
           environmentId: String(forked.environmentId),
           threadId: String(forked.threadId),
         },
-      });
-
-      if (forked.alreadyStarted) return;
-
-      const openingPayload = buildDecisionSideChatOpeningPayload(item);
-      void enqueueThreadOutboxMessage({
-        environmentId: forked.environmentId,
-        threadId: forked.threadId,
-        messageId: MessageId.make(uuidv4()),
-        commandId: CommandId.make(uuidv4()),
-        text: openingPayload.text,
-        context: openingPayload.context,
-        attachments: [],
-        restoreToDraft: false,
-        modelSelection: forked.modelSelection,
-        runtimeMode: forked.runtimeMode,
-        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
-        createdAt: new Date().toISOString(),
-      }).catch(() => {
-        markDecisionSideChatContextInjected(forked.environmentId, forked.threadId, false);
       });
     };
     await run().finally(() => {
