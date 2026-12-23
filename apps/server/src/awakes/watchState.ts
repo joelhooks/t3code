@@ -1,4 +1,5 @@
 import {
+  AWAKES_LIMITS,
   AwakesMachineDefinition,
   AwakesWakeWaitReason,
   type AwakesWatchRecord,
@@ -395,6 +396,11 @@ const settleTick = (
   };
 };
 
+const EXPIRED_END_WITH_INSTRUCTION =
+  "It is no longer running. Follow the instruction above. If it doesn't say what to do on expiry, arm it again only if it's still needed.";
+const EXPIRED_END_WITHOUT_INSTRUCTION =
+  "It is no longer running. Arm it again only if it's still needed.";
+
 const settleExpiry = ({ definition, facts, label }: StoredWatch, now: number): WatchFacts => {
   // A repeat watch running out is its normal end; the others ended without what they waited for.
   if (definition.kind === "repeat") return facts;
@@ -402,11 +408,25 @@ const settleExpiry = ({ definition, facts, label }: StoredWatch, now: number): W
     definition.kind === "machine"
       ? ` It was in state ${quoted(facts.machine?.snapshot.state ?? definition.machine.initial)}.`
       : ` The last exit code was ${facts.lastExitCode ?? "unknown"}.`;
+  const header = `Watch ${quoted(label)} expired after ${count(facts.checks, "check")} without finishing.${last}`;
+  const instruction =
+    definition.kind === "until" &&
+    definition.instruction !== null &&
+    definition.instruction.length > 0
+      ? definition.instruction
+      : null;
+  const limit = AWAKES_LIMITS.maxInstructionChars;
+  const text =
+    instruction === null
+      ? `${header} ${EXPIRED_END_WITHOUT_INSTRUCTION}`
+      : instruction.length > limit
+        ? `${header}\n\n${instruction.slice(0, limit)}\n\nThe saved instruction was truncated to its first ${limit.toLocaleString("en-US")} characters (${count(instruction.length - limit, "character")} cut).\n\n${EXPIRED_END_WITH_INSTRUCTION}`
+        : `${header}\n\n${instruction}\n\n${EXPIRED_END_WITH_INSTRUCTION}`;
   return owe(facts, now, {
     key: "expired",
     outcome: "failed",
     summary: `${label}: expired`,
-    text: `Watch ${quoted(label)} expired after ${count(facts.checks, "check")} without finishing.${last} It is no longer running; do not re-arm it unless the user still needs it.`,
+    text,
   });
 };
 
