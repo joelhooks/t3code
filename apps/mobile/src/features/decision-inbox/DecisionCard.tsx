@@ -10,8 +10,16 @@ import {
 } from "@t3tools/client-runtime/cartridges";
 import type { DecisionInboxItem, EnvironmentId } from "@t3tools/contracts";
 import { T, useGT, useMessages, Var } from "gt-react-native";
-import { useEffect, useLayoutEffect, useState, type RefObject } from "react";
-import { Pressable, ScrollView, StyleSheet, View, type ScrollViewInstance } from "react-native";
+import { useEffect, useLayoutEffect, useState, type ReactNode, type RefObject } from "react";
+import {
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  View,
+  type ScrollViewInstance,
+  type StyleProp,
+  type ViewStyle,
+} from "react-native";
 import Animated, {
   cancelAnimation,
   Easing,
@@ -28,6 +36,7 @@ import { GlassSurface } from "../../components/ui/GlassSurface";
 import { Notice } from "../../components/ui/Notice";
 import { useControlTheme } from "../../components/ui/useControlTheme";
 import { useFormattingLocale } from "../../i18n/formattingLocale";
+import { useReduceMotionEnabled } from "../../lib/appState";
 import { cn } from "../../lib/cn";
 import { MOBILE_MOTION } from "../../lib/designTokens";
 import { dismissKeyboard } from "../../lib/dismissKeyboard";
@@ -36,6 +45,11 @@ import { useOpenPullRequest } from "../../native/useOpenPullRequest";
 import { useMarkdownPreviewStyles } from "../files/FileMarkdownPreview";
 import { useAccentPalette } from "../settings/appearance/useAccentPalette";
 import { AnimatedDisclosure, AnimatedDisclosureChevron } from "./AnimatedDisclosure";
+import {
+  ACCEPTED_CHECKMARK_ENTERING,
+  PILL_PRESS_IN_TIMING,
+  PILL_PRESS_OUT_TIMING,
+} from "./decisionInboxAnimations";
 import { DecisionNoteBar, DecisionNoteRow } from "./DecisionNoteField";
 import {
   decisionDeskLabel,
@@ -88,6 +102,7 @@ export function DecisionCard({
   const locale = useFormattingLocale();
   const palette = useAccentPalette();
   const { colors, colorScheme } = useControlTheme();
+  const reduceMotion = useReduceMotionEnabled();
   const { item, draft, submission } = props;
   const { link: activeSideChat, activity: sideChatActivity } =
     useActiveDecisionSideChatStatusForItem(props.environmentId, item);
@@ -759,22 +774,20 @@ export function DecisionCard({
           fallbackColor={colors["--color-card"]}
           style={{ borderRadius: 999 }}
         >
-          <Pressable
-            accessibilityRole="button"
+          <ActionPill
             accessibilityLabel={gt({ context: "verb, defers the item" })`Later`}
-            accessibilityState={{
-              disabled: locked,
-              busy: isSubmitting && submission.action === "defer",
-            }}
             disabled={locked}
+            busy={isSubmitting && submission.action === "defer"}
+            reduceMotion={reduceMotion}
+            containerClassName="shrink-0"
+            pressableClassName={cn(
+              "min-h-[48px] min-w-[96px] flex-row items-center justify-center gap-1.5 rounded-full bg-subtle-strong px-5 active:opacity-80",
+              locked && "opacity-50",
+            )}
             onPress={() => {
               dismissKeyboard();
               props.onDefer();
             }}
-            className={cn(
-              "min-h-[48px] min-w-[96px] flex-row items-center justify-center gap-1.5 rounded-full bg-subtle-strong px-5 active:opacity-75",
-              locked && "opacity-50",
-            )}
           >
             {isSubmitting && submission.action === "defer" ? (
               <AppActivityIndicator size={14} colorClassName="accent-foreground" />
@@ -787,15 +800,18 @@ export function DecisionCard({
             >
               {gt({ context: "verb, defers the item" })`Later`}
             </Text>
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
+          </ActionPill>
+          <ActionPill
             accessibilityLabel={confirmLabel}
-            accessibilityState={{
-              disabled: confirmDisabled,
-              busy: isSubmitting && submission.action === "answer",
-            }}
             disabled={confirmDisabled}
+            busy={isSubmitting && submission.action === "answer"}
+            reduceMotion={reduceMotion}
+            containerClassName="flex-1"
+            pressableClassName={cn(
+              "min-h-[48px] flex-row items-center justify-center gap-2 rounded-full px-5 active:opacity-85",
+              confirmDisabled && !isSubmitting && !isAccepted && "opacity-45",
+            )}
+            pressableStyle={{ backgroundColor: palette.hero }}
             onPress={() => {
               dismissKeyboard();
               if (isUnknownFailure) {
@@ -804,16 +820,13 @@ export function DecisionCard({
                 props.onConfirm();
               }
             }}
-            className={cn(
-              "min-h-[48px] flex-1 flex-row items-center justify-center gap-2 rounded-full px-5 active:opacity-80",
-              confirmDisabled && !isSubmitting && !isAccepted && "opacity-45",
-            )}
-            style={{ backgroundColor: palette.hero }}
           >
             {isSubmitting && submission.action === "answer" ? (
               <AppActivityIndicator size={14} color={palette.onHero} />
             ) : isAccepted ? (
-              <SymbolView name="checkmark" size={15} tintColor={palette.onHero} weight="bold" />
+              <Animated.View entering={reduceMotion ? undefined : ACCEPTED_CHECKMARK_ENTERING}>
+                <SymbolView name="checkmark" size={15} tintColor={palette.onHero} weight="bold" />
+              </Animated.View>
             ) : null}
             <Text
               textRole="body"
@@ -826,7 +839,7 @@ export function DecisionCard({
             >
               {confirmLabel}
             </Text>
-          </Pressable>
+          </ActionPill>
         </GlassSurface>
       </Animated.View>
 
@@ -852,6 +865,68 @@ export function DecisionCard({
         onHeightChange={setNoteBarHeight}
       />
     </View>
+  );
+}
+
+function ActionPill(props: {
+  readonly accessibilityLabel: string;
+  readonly disabled: boolean;
+  readonly busy: boolean;
+  readonly reduceMotion: boolean;
+  readonly containerClassName?: string;
+  readonly pressableClassName: string;
+  readonly pressableStyle?: StyleProp<ViewStyle>;
+  readonly onPress: () => void;
+  readonly children: ReactNode;
+}) {
+  const scale = useSharedValue(1);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cancels the Reanimated pill press scale animation on unmount
+  useLayoutEffect(
+    () => () => {
+      cancelAnimation(scale);
+    },
+    [scale],
+  );
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- resets pill press scale to rest if the button disables mid-press
+  useEffect(() => {
+    if (props.disabled) {
+      scale.set(props.reduceMotion ? 1 : withTiming(1, PILL_PRESS_OUT_TIMING));
+    }
+  }, [props.disabled, props.reduceMotion, scale]);
+
+  const animatedStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: scale.value }],
+  }));
+
+  return (
+    <Animated.View className={props.containerClassName} style={animatedStyle}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={props.accessibilityLabel}
+        accessibilityState={{
+          disabled: props.disabled,
+          busy: props.busy,
+        }}
+        disabled={props.disabled}
+        onPressIn={() => {
+          if (!props.reduceMotion && !props.disabled) {
+            scale.set(withTiming(0.97, PILL_PRESS_IN_TIMING));
+          }
+        }}
+        onPressOut={() => {
+          if (!props.reduceMotion) {
+            scale.set(withTiming(1, PILL_PRESS_OUT_TIMING));
+          }
+        }}
+        onPress={props.onPress}
+        className={props.pressableClassName}
+        style={props.pressableStyle}
+      >
+        {props.children}
+      </Pressable>
+    </Animated.View>
   );
 }
 

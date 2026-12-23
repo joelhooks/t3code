@@ -22,6 +22,7 @@ import Animated, {
   useSharedValue,
   withTiming,
   type EntryAnimationsValues,
+  type EntryExitAnimationFunction,
 } from "react-native-reanimated";
 
 import { AppText } from "./AppText";
@@ -36,6 +37,7 @@ export type ToastProps = {
   readonly message: string;
   readonly description?: string;
   readonly singleLine?: boolean;
+  readonly edge?: "bottom" | "top";
   readonly tone?: "default" | "success" | "warning" | "danger";
   readonly busy?: boolean;
   readonly action?: { readonly label: string; readonly onPress: () => void };
@@ -222,6 +224,24 @@ const ENTER_TIMING = {
   reduceMotion: ReduceMotion.System,
 };
 const TOAST_EXITING = FadeOut.duration(MOBILE_MOTION.exit).reduceMotion(ReduceMotion.System);
+const TOAST_TOP_EXITING: EntryExitAnimationFunction = () => {
+  "worklet";
+  const timing = {
+    duration: MOBILE_MOTION.exit,
+    easing: Easing.out(Easing.cubic),
+    reduceMotion: ReduceMotion.System,
+  };
+  return {
+    initialValues: {
+      opacity: 1,
+      transform: [{ translateY: 0 }],
+    },
+    animations: {
+      opacity: withTiming(0, timing),
+      transform: [{ translateY: withTiming(-10, timing) }],
+    },
+  };
+};
 const COLLAPSE_TIMING = {
   duration: MOBILE_MOTION.exit,
   easing: Easing.out(Easing.cubic),
@@ -264,11 +284,27 @@ function ToastExpansion(props: { readonly expanded: boolean; readonly children: 
 }
 function SwipeableToast(props: ToastProps & { readonly onDismiss: () => void }) {
   const gt = useGT();
+  const edge = props.edge ?? "bottom";
   const [glassReady, setGlassReady] = useState(Platform.OS !== "ios");
   const finishEntering = useCallback(() => setGlassReady(true), []);
   // UIKit can skip glass on a moving host; remount the surface after entry so its blur installs.
   const toastEntering = (values: EntryAnimationsValues) => {
     "worklet";
+    if (edge === "top") {
+      return {
+        initialValues: {
+          originY: values.targetOriginY - values.targetHeight - 12,
+          opacity: 0,
+        },
+        animations: {
+          originY: withTiming(values.targetOriginY, ENTER_TIMING),
+          opacity: withTiming(1, ENTER_TIMING),
+        },
+        callback: (finished: boolean) => {
+          if (finished) runOnJS(finishEntering)();
+        },
+      };
+    }
     return {
       initialValues: { originY: values.targetOriginY + values.targetHeight + 12 },
       animations: { originY: withTiming(values.targetOriginY, ENTER_TIMING) },
@@ -317,7 +353,7 @@ function SwipeableToast(props: ToastProps & { readonly onDismiss: () => void }) 
     <Animated.View
       className={Platform.OS === "android" ? "overflow-hidden" : undefined}
       pointerEvents="box-none"
-      exiting={TOAST_EXITING}
+      exiting={edge === "top" ? TOAST_TOP_EXITING : TOAST_EXITING}
       onAccessibilityEscape={onDismiss}
       onLayout={(event) => {
         width.set(event.nativeEvent.layout.width);

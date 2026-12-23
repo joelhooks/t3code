@@ -58,10 +58,19 @@ import {
   getDecisionSideChatLinkForItem,
   syncDecisionSideChatItems,
 } from "./decisionSideChatStore";
+import {
+  INITIAL_DECISION_TRANSITION,
+  applyDecisionNavigationTransition,
+  clearPinnedSelectionIfMatches,
+  pinAcceptedTransition,
+  preparePendingTransition,
+  type DecisionTransitionKind,
+  type DecisionTransitionState,
+} from "./decisionInboxTransitions";
 
 const CACHE_KEY = "latest";
 const CACHE_SCHEMA_VERSION = 1;
-const ACCEPTED_HOLD_MS = 400;
+const ACCEPTED_HOLD_MS = 220;
 const TOAST_DURATION_MS = 4_000;
 const QUIET = { reportFailure: false, reportDefect: false } as const;
 
@@ -433,8 +442,48 @@ export const decisionOpenItemKeyAtom = Atom.make<string | null>(null).pipe(
   Atom.withLabel("mobile:decision-inbox-open-item"),
 );
 
-export function setDecisionOpenItemKey(itemKey: string | null): void {
-  appAtomRegistry.set(decisionOpenItemKeyAtom, itemKey);
+/** Tracks directional card transition choreography and brief accepted-item pinning. */
+export const decisionTransitionAtom = Atom.make<DecisionTransitionState>(
+  INITIAL_DECISION_TRANSITION,
+).pipe(Atom.keepAlive, Atom.withLabel("mobile:decision-inbox-transition"));
+
+export function prepareDecisionTransition(kind: DecisionTransitionKind): void {
+  const current = appAtomRegistry.get(decisionTransitionAtom);
+  const next = preparePendingTransition(current, kind);
+  if (next !== current) {
+    appAtomRegistry.set(decisionTransitionAtom, next);
+  }
+}
+
+function pinAcceptedDecisionSelection(selection: DecisionQueueSelection): void {
+  appAtomRegistry.set(decisionTransitionAtom, pinAcceptedTransition(selection));
+}
+
+function clearDecisionTransitionPin(itemKey: string): void {
+  const current = appAtomRegistry.get(decisionTransitionAtom);
+  const next = clearPinnedSelectionIfMatches(current, itemKey);
+  if (next !== current) {
+    appAtomRegistry.set(decisionTransitionAtom, next);
+  }
+}
+
+export function setDecisionOpenItemKey(
+  itemKey: string | null,
+  options?: {
+    readonly kind?: DecisionTransitionKind;
+    readonly fromKey?: string | null;
+  },
+): void {
+  const currentOpen = appAtomRegistry.get(decisionOpenItemKeyAtom);
+  const fromKey = options?.fromKey !== undefined ? options.fromKey : currentOpen;
+  const kind = options?.kind ?? "select";
+  Atom.batch(() => {
+    appAtomRegistry.set(
+      decisionTransitionAtom,
+      applyDecisionNavigationTransition({ kind, fromKey, toKey: itemKey }),
+    );
+    appAtomRegistry.set(decisionOpenItemKeyAtom, itemKey);
+  });
 }
 
 /** Monotonic request counter for scrolling the Inbox queue list back to top on active-tab re-tap. */
@@ -528,7 +577,9 @@ export function dismissDecisionInboxToast(): void {
 function advanceIfStillOpen(currentItemKey: string, nextItemKey: string | null): void {
   const open = appAtomRegistry.get(decisionOpenItemKeyAtom);
   if (open === null || open === currentItemKey) {
-    setDecisionOpenItemKey(nextItemKey);
+    setDecisionOpenItemKey(nextItemKey, { kind: "advance", fromKey: currentItemKey });
+  } else {
+    clearDecisionTransitionPin(currentItemKey);
   }
 }
 
@@ -580,6 +631,10 @@ export async function undoDecisionAnswer(input: {
 }): Promise<void> {
   const { environmentId, item, submissionKey, resolve } = input;
   const itemKey = decisionItemKey(item);
+  Atom.batch(() => {
+    clearDecisionTransitionPin(itemKey);
+    prepareDecisionTransition("restore");
+  });
   const result = await runAtomCommand(
     appAtomRegistry,
     decisionInboxCommands.undo,
@@ -593,6 +648,7 @@ export async function undoDecisionAnswer(input: {
     if (isAtomCommandInterrupted(result)) return;
     const failure = classifyDecisionInboxFailure(squashAtomCommandFailure(result));
     if (failure === "closed") {
+      clearDecisionSubmission(itemKey);
       showDecisionInboxToast(resolve(msg("Too late to undo")), "warning");
     } else {
       showDecisionInboxToast(resolve(msg("Couldn't undo answer")), "warning");
@@ -602,16 +658,19 @@ export async function undoDecisionAnswer(input: {
   }
 
   void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-  clearDecisionSubmission(itemKey);
-  decisionInbox.update(environmentId, (response) => {
-    const restored = restoreDecisionItemOpen(response, item);
-    syncDecisionSideChatItems(environmentId, restored.items);
-    return restored;
+  const previousOpen = appAtomRegistry.get(decisionOpenItemKeyAtom);
+  Atom.batch(() => {
+    clearDecisionSubmission(itemKey);
+    decisionInbox.update(environmentId, (response) => {
+      const restored = restoreDecisionItemOpen(response, item);
+      syncDecisionSideChatItems(environmentId, restored.items);
+      return restored;
+    });
+    if (item.urgency !== "now") {
+      setDecisionWaitingExpanded(true);
+    }
+    setDecisionOpenItemKey(itemKey, { kind: "restore", fromKey: previousOpen });
   });
-  if (item.urgency !== "now") {
-    setDecisionWaitingExpanded(true);
-  }
-  setDecisionOpenItemKey(itemKey);
   showDecisionInboxToast(resolve(msg("Answer undone")), "default");
   if (!isLiveInboxStreamActive(environmentId)) void decisionInbox.refresh(environmentId);
 }
@@ -638,7 +697,10 @@ export async function submitDecisionAction(input: {
   const nextItemKey = next ? decisionItemKey(next) : null;
 
   dismissKeyboard();
-  setDecisionSubmission(itemKey, { tag: "submitting", action });
+  Atom.batch(() => {
+    setDecisionSubmission(itemKey, { tag: "submitting", action });
+    prepareDecisionTransition("advance");
+  });
 
   const draft = resolveDecisionAnswerDraft(
     item,
@@ -680,14 +742,16 @@ export async function submitDecisionAction(input: {
       return;
     }
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    clearDecisionSubmission(itemKey);
-    decisionInbox.update(environmentId, (response) => {
-      const next = withDecisionStatus(response, item, "deferred");
-      syncDecisionSideChatItems(environmentId, next.items);
-      return next;
+    Atom.batch(() => {
+      clearDecisionSubmission(itemKey);
+      decisionInbox.update(environmentId, (response) => {
+        const next = withDecisionStatus(response, item, "deferred");
+        syncDecisionSideChatItems(environmentId, next.items);
+        return next;
+      });
+      advanceIfStillOpen(itemKey, nextItemKey);
     });
     showDecisionInboxToast(resolve(msg("Moved to Waiting")), "default");
-    advanceIfStillOpen(itemKey, nextItemKey);
     if (!isLiveInboxStreamActive(environmentId)) void decisionInbox.refresh(environmentId);
     return;
   }
@@ -746,10 +810,13 @@ export async function submitDecisionAction(input: {
   const summary = decisionAnswerSummaryLabel(item, draft);
   void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
   clearDecisionDraft(draftStoreKey);
-  setDecisionSubmission(itemKey, {
-    tag: "accepted",
-    settlement,
-    label: summary ?? "",
+  Atom.batch(() => {
+    setDecisionSubmission(itemKey, {
+      tag: "accepted",
+      settlement,
+      label: summary ?? "",
+    });
+    pinAcceptedDecisionSelection(selection);
   });
 
   const toastMessage =
@@ -793,10 +860,14 @@ export async function submitDecisionAction(input: {
   await waitMs(ACCEPTED_HOLD_MS);
   if (undone) return;
 
-  decisionInbox.update(environmentId, (response) => withDecisionStatus(response, item, "answered"));
+  Atom.batch(() => {
+    decisionInbox.update(environmentId, (response) =>
+      withDecisionStatus(response, item, "answered"),
+    );
+    clearDecisionSubmission(itemKey);
+    advanceIfStillOpen(itemKey, nextItemKey);
+  });
   cleanupDecisionSideChatAfterAnswer(environmentId, item);
-  clearDecisionSubmission(itemKey);
-  advanceIfStillOpen(itemKey, nextItemKey);
   if (!isLiveInboxStreamActive(environmentId)) void decisionInbox.refresh(environmentId);
 }
 
@@ -820,6 +891,7 @@ export async function completeDecisionNoteSend(input: {
 
   clearDecisionDraftNote(draftStoreKey);
   dismissKeyboard();
+  prepareDecisionTransition("advance");
 
   const wasAlreadyDeferred = item.status === "deferred";
   if (
@@ -894,12 +966,15 @@ export async function completeDecisionNoteSend(input: {
   }
 
   void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-  decisionInbox.update(environmentId, (response) => {
-    const updated = usedSleep
-      ? withDecisionSleepingForInvestigation(response, item, environmentId, threadId)
-      : withDecisionStatus(response, item, "deferred");
-    syncDecisionSideChatItems(environmentId, updated.items);
-    return updated;
+  Atom.batch(() => {
+    decisionInbox.update(environmentId, (response) => {
+      const updated = usedSleep
+        ? withDecisionSleepingForInvestigation(response, item, environmentId, threadId)
+        : withDecisionStatus(response, item, "deferred");
+      syncDecisionSideChatItems(environmentId, updated.items);
+      return updated;
+    });
+    advanceIfStillOpen(itemKey, nextItemKey);
   });
   showDecisionInboxToast(
     wasAlreadyDeferred
@@ -907,7 +982,6 @@ export async function completeDecisionNoteSend(input: {
       : resolve(msg("Note sent to chat · Moved to Waiting")),
     "default",
   );
-  advanceIfStillOpen(itemKey, nextItemKey);
   if (!isLiveInboxStreamActive(environmentId)) void decisionInbox.refresh(environmentId);
 }
 
@@ -928,7 +1002,10 @@ export async function recheckUnknownDecisionSubmission(input: {
   const next = decisionAfterInSection(selection);
   const nextItemKey = next ? decisionItemKey(next) : null;
 
-  setDecisionSubmission(itemKey, { tag: "submitting", action: "answer" });
+  Atom.batch(() => {
+    setDecisionSubmission(itemKey, { tag: "submitting", action: "answer" });
+    prepareDecisionTransition("advance");
+  });
   const result = await runAtomCommand(
     appAtomRegistry,
     decisionInboxCommands.list,
@@ -954,9 +1031,11 @@ export async function recheckUnknownDecisionSubmission(input: {
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     clearDecisionDraft(draftStoreKey);
     cleanupDecisionSideChatAfterAnswer(environmentId, item);
-    clearDecisionSubmission(itemKey);
+    Atom.batch(() => {
+      clearDecisionSubmission(itemKey);
+      advanceIfStillOpen(itemKey, nextItemKey);
+    });
     showDecisionInboxToast(resolve(msg("Sent")), "success");
-    advanceIfStillOpen(itemKey, nextItemKey);
   } else if (decisionDraftKey(refreshedItem) !== draftTerms) {
     resetDecisionDraftSelections(draftStoreKey);
     setDecisionSubmission(itemKey, {
