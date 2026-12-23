@@ -174,7 +174,7 @@ describe("Spec: Steering & Completion Races", () => {
     );
   });
 
-  it.effect("keeps the queue held when a steer fails after Stop and provider completion", () => {
+  it.effect("holds the queue and a steer that failed after Stop and provider completion", () => {
     const t1 = Thread.ref("stop-before-steer-failure");
     return story(
       Story.runningTurn(t1, "first"),
@@ -186,7 +186,7 @@ describe("Spec: Steering & Completion Races", () => {
       Story.succeed(Provider.interruptTurn),
       Story.emit(Provider.turnCompleted(t1)),
       Story.fail(Provider.steerTurn, Provider.steerError("turn already completed")),
-      Story.runs(t1, ["interrupted", "queued:held"]),
+      Story.runs(t1, ["interrupted", "queued:held", "queued:held"]),
     );
   });
 
@@ -972,52 +972,46 @@ describe("Regressions: Steering & Stop Safety", () => {
     },
   );
 
-  it.effect("tells the sending thread when Stop drops its unread MCP steer", () => {
-    const sender = Thread.ref("mcp-steer-sender");
-    const target = Thread.ref("mcp-steer-target");
-    const handoff = "Please review the auth module and reply to me";
-    return story(
-      Story.when(Thread.create(sender)),
-      Story.runningTurn(target, "busy work"),
-      Story.when(
-        Thread.steer(target, handoff, {
-          createdBy: "agent",
-          creationSource: "mcp",
-          senderThreadId: sender,
-        }),
-      ),
+  it.effect("holds unread messages on Stop and sends each once, in order, on resume", () => {
+    const sender = Thread.ref("held-steer-sender");
+    const target = Thread.ref("held-steer-target");
+    const unread = (text: string, options?: Parameters<typeof Thread.steer>[2]) => [
+      Story.when(Thread.steer(target, text, options)),
       Story.call(Provider.steerTurn, { threadId: target }),
       Story.succeed(Provider.steerTurn),
       Story.emit(Provider.steerUpdated(target, { status: "pending" })),
+    ];
+    return story(
+      Story.when(Thread.create(sender)),
+      Story.runningTurn(target, "busy work"),
+      ...unread("mine"),
+      ...unread("from an agent", {
+        createdBy: "agent",
+        creationSource: "mcp",
+        senderThreadId: sender,
+      }),
 
       Story.when(Thread.stop(target)),
       Story.call(Provider.interruptTurn, { threadId: target }),
       Story.succeed(Provider.interruptTurn),
-      Story.emit(Provider.turnCompleted(target)),
-
-      // The target thread records the dropped steer.
+      Story.emit(Provider.turnInterrupted(target)),
+      Story.runs(target, ["interrupted", "queued:held", "queued:held"]),
       Story.projection(target, (p) => {
-        assert.isTrue(
-          p.turnItems.some(
-            (item) =>
-              item.type === "system_notice" && item.title === "Steer delivery not confirmed",
-          ),
+        assert.isFalse(
+          p.turnItems.some((item) => item.type === "user_message" && item.status === "cancelled"),
         );
       }),
-      // The sending thread already moved on; it must learn the handoff was dropped.
-      Story.projection(sender, (p) => {
-        const mentionsHandoff = (text: string | undefined) =>
-          text !== undefined && text.includes(handoff);
-        assert.isTrue(
-          p.messages.some((message) => mentionsHandoff(message.text)) ||
-            p.turnItems.some(
-              (item) => item.type === "system_notice" && mentionsHandoff(item.message),
-            ),
-          "sender thread got no notice that its steer was dropped",
-        );
-      }),
-      // The notice wakes the sending agent so it can resend.
-      Story.turnStarts(sender, /may not have been delivered/),
+      // Nothing was lost, so the sender has nothing to resend.
+      Story.runs(sender, []),
+
+      Story.when(Thread.send(target, "go on")),
+      Story.turnStarts(target, "go on"),
+      Story.emit(Provider.turnCompleted(target)),
+      Story.turnStarts(target, "mine"),
+      Story.emit(Provider.turnCompleted(target)),
+      Story.turnStarts(target, /from an agent/),
+      Story.emit(Provider.turnCompleted(target)),
+      Story.runs(target, ["interrupted", "completed", "completed", "completed"]),
     );
   });
 
