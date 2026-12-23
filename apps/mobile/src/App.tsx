@@ -72,6 +72,7 @@ import {
   threadEnvironment,
 } from "./state/threads";
 import { environmentShell, shellCachesReadAtom } from "./state/shell";
+import { RenderErrorBoundary } from "./components/RenderErrorBoundary";
 import { OverlayPortalHost } from "./components/ui/OverlayPortal";
 import { useControlTheme } from "./components/ui/useControlTheme";
 import { preloadWelcomeArt } from "./components/ui/WelcomeIntro";
@@ -109,6 +110,7 @@ import {
 } from "./lib/foundation-fast-refresh";
 import {
   holdLaunchSplashForWelcome,
+  launchSplashHidden,
   launchSplashWelcomeHeld,
   markLaunchSplashHidden,
   useLaunchSplashWelcomeHeld,
@@ -338,6 +340,8 @@ disposeOnFoundationReplace(typeof module === "undefined" ? undefined : module.ho
 // Cached shells are local reads that end in a fraction of this time; the limit keeps a failed
 // read, or a list that does not lay out, from holding the splash screen.
 const SPLASH_WAIT_MS = 1_500;
+// Top-level backstop above I18nProvider so a stalled provider can never leave the splash stuck.
+const SPLASH_BACKSTOP_MS = 4_000;
 // Bundled images decode in a few frames; Welcome must open before the splash hold ends.
 const WELCOME_PRELOAD_MS = 1_500;
 
@@ -404,7 +408,9 @@ function SplashScreenCoordinator({
       homeRowsPending: homeRowsPending || launchSplashHomeRowsPending(),
       waitEnded,
     });
-    if (!canHide || hidden.current || (welcomePending && !waitEnded)) return;
+    if (!canHide || hidden.current || launchSplashHidden() || (welcomePending && !waitEnded)) {
+      return;
+    }
     // Launch chose Welcome in a layout effect of this commit; wait for it to draw frame 0.
     if (welcomeHeld || launchSplashWelcomeHeld()) return;
     hidden.current = true;
@@ -444,6 +450,22 @@ const BUNDLED_GEIST_FONTS = {
 
 export default function App() {
   useFonts(BUNDLED_GEIST_FONTS);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- ensures the native splash hides even if a provider above SplashScreenCoordinator stalls
+  useEffect(() => {
+    if (launchSplashHidden()) return;
+    const timer = setTimeout(() => {
+      if (launchSplashHidden()) return;
+      settleLaunchSplashHomeRows();
+      void SplashScreen.hide();
+      markLaunchSplashHidden();
+      if (Platform.OS === "android") {
+        requestAnimationFrame(() => requestAnimationFrame(markLaunchSettled));
+      }
+    }, SPLASH_BACKSTOP_MS);
+    return () => clearTimeout(timer);
+  }, []);
+
   return (
     <RegistryContext.Provider value={appAtomRegistry}>
       <CloudAuthProvider>
@@ -487,13 +509,15 @@ function AppContent() {
             {/* native-stack needs the theme's dark flag to select dark native headers. */}
             <GlobalVoiceInputControl>
               <NativeLayoutMetricsProvider>
-                <Navigation
-                  ref={attachRootNavigation}
-                  linking={appLinking}
-                  onReady={handleNavigationReady}
-                  theme={navigationTheme}
-                  onStateChange={handleNavigationStateChange}
-                />
+                <RenderErrorBoundary>
+                  <Navigation
+                    ref={attachRootNavigation}
+                    linking={appLinking}
+                    onReady={handleNavigationReady}
+                    theme={navigationTheme}
+                    onStateChange={handleNavigationStateChange}
+                  />
+                </RenderErrorBoundary>
                 <Dialog.Host />
                 <AgentUiUndoToast />
                 <ThreadArrangementHost />

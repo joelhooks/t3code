@@ -22,6 +22,10 @@ export function markLaunchSplashHidden() {
   update({ hidden: true, welcomeHeld: false });
 }
 
+export function launchSplashHidden() {
+  return state.hidden;
+}
+
 /** Whether the native launch splash is gone, so animations behind it are visible. */
 export function useLaunchSplashHidden() {
   return useSyncExternalStore(subscribe, () => state.hidden);

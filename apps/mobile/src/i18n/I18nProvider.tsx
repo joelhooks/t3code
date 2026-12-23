@@ -7,6 +7,7 @@ import { View } from "react-native";
 
 import { mobilePreferencesAtom } from "../state/preferences";
 import { FormattingLocaleContext } from "./formattingLocale";
+import { activateLocaleSelection } from "./I18nProvider.logic";
 import { DEFAULT_LOCALE, SUPPORTED_LOCALES } from "./locales";
 
 export function useLanguagePreference(): string {
@@ -33,25 +34,24 @@ export function I18nProvider(props: { readonly children: ReactNode }) {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- GT's native store can start with a different language from the saved T3 preference.
   useEffect(() => {
     if (waiting) return;
-    let cancelled = false;
+    const controller = new AbortController();
     async function activate() {
-      let next = formattingLocale;
-      try {
-        await setLocale(catalogLocale);
-      } catch (error) {
-        if (cancelled) return;
-        console.warn("Could not load language", catalogLocale, error);
-        if (started.current) return;
-        await setLocale(DEFAULT_LOCALE);
-        next = DEFAULT_LOCALE;
-      }
-      if (cancelled) return;
+      const result = await activateLocaleSelection({
+        catalogLocale,
+        formattingLocale,
+        defaultLocale: DEFAULT_LOCALE,
+        alreadyStarted: started.current,
+        signal: controller.signal,
+        setLocale,
+        onWarn: (message, locale, error) => console.warn(message, locale, error),
+      });
+      if (result.status !== "ready") return;
       started.current = true;
-      setDisplayedFormat(next);
+      setDisplayedFormat(result.formattingLocale);
     }
     void activate();
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [waiting, catalogLocale, formattingLocale]);
 

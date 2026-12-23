@@ -9,6 +9,12 @@ import "./src/i18n/initializeI18n";
 import "./src/features/observability/observe";
 // Pin the splash screen and start storage/connection startup before evaluating App's UI graph.
 import { waitForEarlyStartup } from "./src/startup";
+import {
+  hideLaunchSplashSafely,
+  reportStartupError,
+  RootStartupErrorBoundary,
+  StartupRecoveryView,
+} from "./src/startupRecovery";
 import { registerRootComponent } from "expo";
 import { createElement, useEffect, useState, type ComponentType } from "react";
 import { LogBox } from "react-native";
@@ -31,25 +37,56 @@ function loadApp(): ComponentType {
 }
 
 function startAppLoad(): Promise<ComponentType> {
-  loadAppPromise ??= waitForEarlyStartup().then(loadApp);
+  loadAppPromise ??= Promise.resolve()
+    .then(() => waitForEarlyStartup())
+    .then(loadApp);
   return loadAppPromise;
 }
 
-void startAppLoad();
+void startAppLoad().catch(() => {});
+
+interface LoadFailure {
+  readonly error: unknown;
+}
 
 function LaunchRoot() {
   const [App, setApp] = useState<ComponentType | null>(() => loadedApp);
+  const [loadFailure, setLoadFailure] = useState<LoadFailure | null>(null);
+
   useEffect(() => {
-    if (App !== null) return;
+    if (App !== null || loadFailure !== null) return;
     let active = true;
-    void startAppLoad().then((resolved) => {
-      if (active) setApp(() => resolved);
-    });
+    void startAppLoad().then(
+      (resolved) => {
+        if (!active) return;
+        setApp(() => resolved);
+      },
+      (error: unknown) => {
+        if (!active) return;
+        reportStartupError(error);
+        hideLaunchSplashSafely();
+        setLoadFailure({ error });
+      },
+    );
     return () => {
       active = false;
     };
-  }, [App]);
-  return App === null ? null : createElement(App);
+  }, [App, loadFailure]);
+
+  const handleRetryLoad = () => {
+    loadAppPromise = null;
+    setLoadFailure(null);
+  };
+
+  if (loadFailure !== null) {
+    return createElement(StartupRecoveryView, {
+      title: "Unable to start app",
+      error: loadFailure.error,
+      onRetry: handleRetryLoad,
+    });
+  }
+
+  return App === null ? null : createElement(RootStartupErrorBoundary, null, createElement(App));
 }
 
 registerRootComponent(LaunchRoot);
