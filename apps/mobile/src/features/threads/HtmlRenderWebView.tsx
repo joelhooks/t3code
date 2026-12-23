@@ -6,6 +6,7 @@ import {
   CommandId,
   isProviderNativeSubagentThread,
   MessageId,
+  type EnvironmentId,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import {
@@ -46,8 +47,9 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { FilePreviewModal, type FilePreviewSource } from "../../components/ui/FilePreviewModal";
 import { AppText as Text } from "../../components/ui/AppText";
 import { mobileHtmlRenderTheme } from "../../lib/htmlRenderTheme";
+import { useCutWebViewLoad } from "../../lib/useCutWebViewLoad";
 import { useOpenPullRequest } from "../../native/useOpenPullRequest";
-import { useAssetUrlState, useRefreshAssetUrl } from "../../state/assets";
+import { refreshAssetUrl, useAssetUrlState, useNewSession } from "../../state/assets";
 import type { ScrawlCanvasProps } from "../files/scrawl/ScrawlCanvas";
 import { ScrawlWebView } from "../files/scrawl/ScrawlWebView";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
@@ -125,6 +127,7 @@ export function HtmlRenderWebView(props: {
   readonly uri: string;
   readonly title: string;
   readonly nested: boolean;
+  readonly onLoad?: () => void;
   readonly onLoadError?: () => void;
   readonly scrawl?: ScrawlCanvasProps;
 }) {
@@ -167,6 +170,7 @@ export function HtmlRenderWebView(props: {
     setOverflow(NO_OVERFLOW);
     setGeneration((value) => value + 1);
   };
+  const cutLoad = useCutWebViewLoad(() => props.onLoadError?.());
   // On iOS, a nested scrollable WKWebView steals vertical drags from the outer chat scroll view
   // because nestedScrollEnabled is Android-only; full-screen mode keeps scrolling enabled.
   const detectNestedOverflow = props.nested && Platform.OS !== "ios";
@@ -210,7 +214,11 @@ export function HtmlRenderWebView(props: {
           const url = event.nativeEvent.targetUrl;
           if (/^https?:/i.test(url)) void openLink(url);
         }}
+        onLoadStart={cutLoad.handleLoadStart}
+        onLoadProgress={cutLoad.handleLoadProgress}
+        onLoad={(event) => void (event.nativeEvent.loading || props.onLoad?.())}
         onLoadEnd={() => {
+          cutLoad.handleLoadEnd();
           setLoaded(true);
           shownTheme.current = theme;
           if (theme !== initialTheme) postToPage(webView.current, htmlRenderThemeMessage(theme));
@@ -326,6 +334,15 @@ export function HtmlRenderWebView(props: {
   );
 }
 
+/** Mounted only for a page that failed: a thread can show many that need not follow the connection. */
+function NewSessionListener(props: {
+  readonly environmentId: EnvironmentId;
+  readonly onSession: () => void;
+}) {
+  useNewSession(props.environmentId, props.onSession);
+  return null;
+}
+
 export const ThreadHtmlRender = memo(function ThreadHtmlRender(props: {
   readonly thread: ScopedThreadRef;
   readonly render: HtmlRenderReference;
@@ -345,7 +362,7 @@ export const ThreadHtmlRender = memo(function ThreadHtmlRender(props: {
     disposition: "inline" as const,
   };
   const asset = useAssetUrlState(props.thread.environmentId, resource);
-  const refresh = useRefreshAssetUrl(props.thread.environmentId, resource);
+  const refresh = () => refreshAssetUrl(props.thread.environmentId, resource).catch(() => null);
   // Signed URLs are re-minted periodically; following them would reload the page.
   const [uri, setUri] = useState<string | null>(() =>
     asset._tag === "Success" ? asset.url : null,
@@ -361,10 +378,16 @@ export const ThreadHtmlRender = memo(function ThreadHtmlRender(props: {
     }
     retried.current = true;
     void refresh().then((next) => {
-      if (next === null) setFailed(true);
-      else if (next !== uri) setUri(next);
+      setFailed(next === null);
+      if (next === null) return;
+      if (next !== uri) setUri(next);
       else setAttempt((value) => value + 1);
     });
+  };
+  const reload = () => {
+    retried.current = false;
+    setFailed(false);
+    if (uri === null) void refresh().then((next) => next !== null && setUri(next));
   };
 
   return (
@@ -408,20 +431,27 @@ export const ThreadHtmlRender = memo(function ThreadHtmlRender(props: {
             onLoadError={handleLoadError}
           />
         ) : failed || asset._tag === "Failure" ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={gt`Reload ${{ title }}`}
-            className="flex-1 items-center justify-center"
-            onPress={() => {
-              retried.current = false;
-              setFailed(false);
-              if (uri === null) void refresh().then((next) => next !== null && setUri(next));
-            }}
-          >
-            <Text className="text-sm text-foreground-muted">
-              <T>Page unavailable</T>
-            </Text>
-          </Pressable>
+          <>
+            {failed ? (
+              <NewSessionListener
+                environmentId={props.thread.environmentId}
+                onSession={() => {
+                  retried.current = false;
+                  handleLoadError();
+                }}
+              />
+            ) : null}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={gt`Reload ${{ title }}`}
+              className="flex-1 items-center justify-center"
+              onPress={reload}
+            >
+              <Text className="text-sm text-foreground-muted">
+                <T>Page unavailable</T>
+              </Text>
+            </Pressable>
+          </>
         ) : (
           <View className="flex-1 items-center justify-center">
             <AppActivityIndicator />

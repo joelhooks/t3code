@@ -14,12 +14,17 @@ import { createDictationMarkupStore } from "./scrawl/dictationMarkupStore";
 
 type ShouldStartLoad = (request: { url: string; isTopFrame?: boolean }) => boolean;
 
+interface LoadHandlers {
+  readonly onLoadStart: () => void;
+  readonly onLoadProgress: (event: { nativeEvent: { progress: number; url: string } }) => void;
+  readonly onLoadEnd: () => void;
+}
 type MockView = {
   ref?: Ref<HTMLDivElement>;
   children?: ReactNode;
   onLayout?: (event: { nativeEvent: { layout: { width: number; height: number } } }) => void;
 };
-type MockPage = {
+type MockPage = LoadHandlers & {
   ref?: Ref<{ injectJavaScript: (script: string) => void }>;
   onMessage?: (event: { nativeEvent: { data: string } }) => void;
   onShouldStartLoadWithRequest: ShouldStartLoad;
@@ -31,6 +36,13 @@ const native = vi.hoisted(() => ({
   snapshot: vi.fn(async () => "/tmp/report.jpg"),
   release: vi.fn(),
   onCapture: vi.fn<(shot: Promise<ScrawlCapture>) => void>(),
+}));
+const webView = vi.hoisted(() => ({
+  shouldStartLoad: null as ShouldStartLoad | null,
+  load: null as LoadHandlers | null,
+}));
+const platform = vi.hoisted(() => ({
+  OS: process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios",
 }));
 const openURL = vi.hoisted(() => vi.fn(async () => {}));
 
@@ -44,7 +56,7 @@ vi.mock("react-native", () => {
   return {
     View: Slot,
     Text: Slot,
-    Platform: { OS: process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios" },
+    Platform: platform,
     PixelRatio: { get: () => 3 },
     Linking: { openURL },
   };
@@ -52,6 +64,8 @@ vi.mock("react-native", () => {
 vi.mock("react-native-webview", () => ({
   WebView: (props: MockPage) => {
     native.page = props;
+    webView.shouldStartLoad = props.onShouldStartLoadWithRequest;
+    webView.load = props;
     useImperativeHandle(props.ref, () => ({ injectJavaScript: native.inject }), []);
     return null;
   },
@@ -262,4 +276,43 @@ it("scales screen captures and releases a stale native result", async () => {
   pending.resolve("/tmp/late.jpg");
   await expect(shot).rejects.toThrow();
   expect(native.release).toHaveBeenCalledWith("/tmp/late.jpg");
+});
+
+it("reports a page that iOS cut while it loaded, but no page that finished", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.useFakeTimers();
+  const previousOs = platform.OS;
+  platform.OS = "ios";
+  const root = createRoot(document.createElement("div"));
+  onTestFinished(() => {
+    act(() => root.unmount());
+    platform.OS = previousOs;
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+  const url = "http://192.168.1.20:3773/api/assets/abc/report.html?token=t";
+  const onLoadError = vi.fn();
+  act(() => root.render(<WorkspaceFileWebPreview uri={url} onLoadError={onLoadError} />));
+  const progress = (value: number) =>
+    webView.load!.onLoadProgress({ nativeEvent: { progress: value, url } });
+
+  act(() => {
+    webView.load!.onLoadStart();
+    progress(0.5);
+    progress(1);
+    webView.load!.onLoadEnd();
+  });
+  // A frame that the finished page adds later.
+  act(() => progress(1));
+  act(() => vi.advanceTimersByTime(5_000));
+  expect(onLoadError).not.toHaveBeenCalled();
+
+  act(() => {
+    webView.load!.onLoadStart();
+    // The page changes its own address while it loads.
+    webView.load!.onLoadEnd();
+    progress(1);
+  });
+  act(() => vi.advanceTimersByTime(5_000));
+  expect(onLoadError).toHaveBeenCalledTimes(1);
 });

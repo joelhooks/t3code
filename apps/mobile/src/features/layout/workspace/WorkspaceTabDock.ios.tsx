@@ -43,7 +43,7 @@ const NativeSidebarTabBar = requireNativeView<
 
 /**
  * The workspace tab bar wherever it's drawn. A sidebar column hosts it so it slides with the
- * column; over a page the window hosts it at the column's width, so both draw the same bar.
+ * column. A page uses that same width, or the whole window when the split is collapsed.
  */
 export function WorkspaceTabDock(props: {
   readonly placement: "column" | "window";
@@ -86,11 +86,9 @@ export function WorkspaceTabDock(props: {
   const width =
     props.placement === "column"
       ? undefined
-      : deviceType === "pad" && compact
-        ? Math.min(280, windowWidth)
-        : layout.usesSplitView
-          ? nativeSidebarColumnWidth(layout)
-          : windowWidth;
+      : layout.usesSplitView
+        ? nativeSidebarColumnWidth(layout)
+        : windowWidth;
   const selected = selectedNavigationTab(
     order,
     workspace.state.selectedTab,
@@ -120,7 +118,6 @@ export function WorkspaceTabDock(props: {
     );
   }
   if (props.hidden) return null;
-
   // UIKit loses accessible names when updating nil-titled items in place.
   const tabBarKey = tabs.map((tab) => `${tab}=${tabLabels[tab]}`).join(":");
   return (
