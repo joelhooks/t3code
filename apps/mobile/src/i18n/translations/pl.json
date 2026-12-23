@@ -4366,6 +4366,7 @@
   "c357fbf49a743a2a": ["Wczytywanie hooków ", ["provider"]],
   "9fe662d0d3580421": ["Wczytywanie reguł i umiejętności ", ["provider"]],
   "40672ba298cf084b": ["Wznawianie sesji ", ["provider"]],
+  "9718aea03c12c9ec": ["Logowanie do ", ["provider"], " utknęło. Ponowne uruchamianie"],
   "8d197b81c6f5e184": ["Łączenie z ", ["provider"]],
   "050c92d7ab3abe95": ["Uruchamianie ", ["provider"]],
   "f000b56920d8deae": "Uruchamianie",

@@ -542,6 +542,8 @@ export interface AcpAdapterFlavor {
     request: EffectAcpSchema.CreateElicitationRequest,
   ) => ElicitationQuestionForm | undefined;
   readonly withRuntimeStartup?: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
+  /** A sign-in that never answered. The process is replaced once before the start fails. */
+  readonly signInStuck?: (error: unknown) => boolean;
   readonly makeRuntime: (
     input: AcpAdapterRuntimeInput,
   ) => Effect.Effect<
@@ -9364,6 +9366,21 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             );
         });
 
+        const restartStuckSignIn = <A, E, R, R2>(
+          attempt: Effect.Effect<A, E, R>,
+          again: Effect.Effect<A, E, R2>,
+        ): Effect.Effect<A, E, R | R2> =>
+          attempt.pipe(
+            Effect.catchIf(
+              (error) => flavor.signInStuck?.(error) === true,
+              () =>
+                Effect.logWarning("orchestration-v2.acp-sign-in-stuck", {
+                  driver,
+                  providerSessionId: input.providerSessionId,
+                }).pipe(Effect.andThen(reportStartupPhase("sign-in")), Effect.andThen(again)),
+            ),
+          );
+
         const startAcpRuntime = Effect.fnUntraced(function* (
           threadId: ThreadId | null,
           resumeSessionId?: string,
@@ -9374,7 +9391,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             yield* wireAcpRuntimeHandlers(runtime, yield* Ref.get(runtimeCallbackGeneration));
             return yield* runtime.start();
           });
-          return yield* (flavor.withRuntimeStartup?.(startup) ?? startup).pipe(
+          const signedIn = restartStuckSignIn(startup, startup);
+          return yield* (flavor.withRuntimeStartup?.(signedIn) ?? signedIn).pipe(
             Effect.onError(() => Ref.set(loadingSessionId, null)),
           );
         });
@@ -9596,7 +9614,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         // replacing it ends the agent's terminals, and with them any dev server it started.
         const startFreshSession = Effect.fnUntraced(function* (threadId: ThreadId | null) {
           if (threadId !== runtimeThreadId || (yield* Ref.get(runtimeRestartRequired))) {
-            return yield* startReplacementAcpRuntime(threadId);
+            const replace = startReplacementAcpRuntime(threadId);
+            return yield* restartStuckSignIn(replace, replace);
           }
           const started = yield* runtime.newSession(
             acpMcpActivation(yield* readSessionMcpContext(threadId)),
@@ -9694,9 +9713,22 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             yield* reportStartupPhase("resume");
             const usedResume =
               canResumeSession && (flavor.preferResumeSession === true || !canLoadSession);
-            const activatedSession = usedResume
-              ? yield* runtime.resumeSession(sessionId, activationOptions)
-              : yield* runtime.loadSession(sessionId, activationOptions);
+            const activate = Effect.suspend(() =>
+              usedResume
+                ? runtime.resumeSession(sessionId, activationOptions)
+                : runtime.loadSession(sessionId, activationOptions),
+            );
+            const activatedSession = yield* restartStuckSignIn(
+              activate,
+              restartAcpRuntime(threadId).pipe(Effect.andThen(activate)),
+            ).pipe(
+              // The next turn must not reuse a process that is still signing in.
+              Effect.tapError((error) =>
+                flavor.signInStuck?.(error) === true
+                  ? Ref.set(runtimeRestartRequired, true)
+                  : Effect.void,
+              ),
+            );
             yield* Ref.set(
               resumedSessionAwaitingFirstPrompt,
               usedResume ? activatedSession.sessionId : null,

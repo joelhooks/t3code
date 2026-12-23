@@ -149,6 +149,8 @@ function providerStartingPhase(phase: string | undefined, provider: string) {
       return msg`Loading ${{ provider }} rules and skills`;
     case "resume":
       return msg`Resuming ${{ provider }} session`;
+    case "sign-in":
+      return msg`${{ provider }} sign-in is stuck. Restarting it`;
     case "connecting":
       return msg`Connecting to ${{ provider }}`;
     default:

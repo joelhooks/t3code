@@ -3,7 +3,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   type ModelSelection,
-  type ProviderSetupError,
+  ProviderSetupError,
   type ServerProviderModel,
 } from "@t3tools/contracts";
 import type { SelfInvocation } from "@t3tools/shared/nodeRuntime";
@@ -30,6 +30,7 @@ import {
   antigravitySteersWithPrompt,
   applyAntigravityAcpModelSelection,
   buildAntigravityPrompt,
+  isAntigravitySignInStuck,
   legacyAntigravityFamily,
   type AntigravityAcpRuntimeInput,
   waitForAntigravityProfileMcpServers,
@@ -232,6 +233,20 @@ export function makeAntigravityAcpAdapterFlavor(
               ),
           }),
         );
+      const explainStuckSignIn = Effect.mapError((error: EffectAcpErrors.AcpError) =>
+        isAntigravitySignInStuck(error)
+          ? new EffectAcpErrors.AcpTransportError({
+              operation: "call-rpc",
+              method: "authenticate",
+              cause: new ProviderSetupError({
+                instanceId: options.instanceId,
+                operation: "start",
+                detail:
+                  "Antigravity sign-in is stuck. Google did not answer, even after a restart. Your message was not sent to the model, so it is safe to try again.",
+              }),
+            })
+          : error,
+      );
       // Repair keeps state across updates, so each runtime must have one session-update handler.
       const reads = makeAntigravityReadRepair();
       const plans = makeAntigravityUpdateStepsPlans();
@@ -244,6 +259,7 @@ export function makeAntigravityAcpAdapterFlavor(
       let projectUpdate: Parameters<typeof runtime.handleSessionUpdate>[0] | undefined;
       return {
         ...runtime,
+        resumeSession: (...args) => runtime.resumeSession(...args).pipe(explainStuckSignIn),
         handleReadTextFile: (handler) =>
           runtime.handleReadTextFile((request, context) =>
             handler(request, context).pipe(
@@ -378,7 +394,7 @@ export function makeAntigravityAcpAdapterFlavor(
                 errorMessage: "The Antigravity session belongs to another workspace.",
               });
             }
-            return yield* runtime.start();
+            return yield* runtime.start().pipe(explainStuckSignIn);
           },
           Effect.tap(
             (started) =>
@@ -493,6 +509,7 @@ export function makeAntigravityAcpAdapterFlavor(
     compactViaAdvertisedCommand: true,
     requiresSignIn: isAntigravitySignInRequiredError,
     promptFailure: antigravityPromptFailure,
+    signInStuck: isAntigravitySignInStuck,
     checksVersionAtHandshake: true,
     // Antigravity can leave a prompt open without updates; long tools and approvals pause this.
     promptInactivityTimeout: "15 minutes",

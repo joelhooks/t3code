@@ -50,6 +50,7 @@ const advertisedAuthMethodId = process.env.T3_ACP_AUTH_METHOD_ID?.trim();
 const initializeAuthMethodId =
   advertisedAuthMethodId ?? (supportsSessionLifecycle ? "test" : undefined);
 const requiresAuthentication = process.env.T3_ACP_REQUIRE_AUTH === "1";
+const hangAuthenticate = process.env.T3_ACP_HANG_AUTHENTICATE === "1";
 const sessionId = "mock-session-1";
 
 let currentModeId = antigravityProfile ? (process.env.T3_ACP_INITIAL_MODE ?? "default") : "ask";
@@ -305,6 +306,7 @@ const program = Effect.gen(function* () {
   // Antigravity requires GEMINI_API_KEY for API key authentication.
   yield* agent.handleAuthenticate((request) =>
     Effect.gen(function* () {
+      if (hangAuthenticate) return yield* Effect.never;
       if (antigravityProfile) {
         if (
           request.methodId !== "oauth-personal" &&

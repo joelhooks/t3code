@@ -105,6 +105,8 @@ export interface AcpSessionRuntimeOptions {
     | ((initializeResult: EffectAcpSchema.InitializeResponse) => string | undefined);
   /** Authenticate before opening: Antigravity selects its credential source from the method. */
   readonly authenticateEagerly?: boolean;
+  /** Bounds the eager `authenticate`. Leave unset where a person has to finish the sign-in. */
+  readonly authenticateTimeout?: Duration.Input;
   readonly mcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
   /** Sent on every session/new, load, resume and fork; omitting them clears an agent's stored roots. */
   readonly additionalDirectories?: ReadonlyArray<string>;
@@ -447,10 +449,11 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
   const withStartupTimeout = <A>(
     method: string,
     effect: Effect.Effect<A, EffectAcpErrors.AcpError>,
+    duration: Duration.Input = startupRequestTimeout,
   ): Effect.Effect<A, EffectAcpErrors.AcpError> =>
     effect.pipe(
       Effect.timeoutOrElse({
-        duration: startupRequestTimeout,
+        duration,
         orElse: () =>
           Effect.fail(
             new EffectAcpErrors.AcpTransportError({
@@ -1126,10 +1129,13 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
       const authenticatePayload = {
         methodId: configuredAuthMethodId ?? "",
       } satisfies EffectAcpSchema.AuthenticateRequest;
+      const authenticate = acp.agent.authenticate(authenticatePayload);
       yield* runLoggedRequest(
         "authenticate",
         authenticatePayload,
-        acp.agent.authenticate(authenticatePayload),
+        options.authenticateTimeout === undefined
+          ? authenticate
+          : withStartupTimeout("authenticate", authenticate, options.authenticateTimeout),
       );
     }
     const { sessionId, sessionSetupResult } = yield* setupSession.pipe(

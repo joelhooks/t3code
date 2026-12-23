@@ -61,6 +61,7 @@ import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import * as EffectAcpErrors from "effect-acp/errors";
+import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 
 import * as ServerConfig from "../../config.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
@@ -1135,6 +1136,68 @@ describe("AntigravityAdapter session open", () => {
       assert.equal(
         error._tag === "ProviderAdapterOpenSessionError" && error.requiresSignIn,
         requiresSignIn,
+      );
+    }).pipe(Effect.provide(layerSession)),
+  );
+});
+
+describe("AntigravityAdapter stuck sign-in", () => {
+  const stuck = Effect.fail(
+    new EffectAcpErrors.AcpTransportError({ method: "authenticate", cause: undefined }),
+  );
+
+  it.effect("replaces the process once when a new session's sign-in never answers", () =>
+    Effect.gen(function* () {
+      const agy = yield* openAgyHarness({
+        runtime: (index) => (index === 0 ? { onStart: () => stuck } : {}),
+      });
+      assert.equal((yield* agy.thread.turn("hello")).terminal.status, "completed");
+      assert.equal(agy.spawnCount(), 2);
+      const opening = yield* openAgyHarness({ runtime: { onStart: () => stuck } }).pipe(
+        Effect.flip,
+      );
+      assert.include(makeProviderFailure({ cause: opening }).message, "sign-in is stuck");
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("replaces the process when sign-in sticks on the way back into a thread", () =>
+    Effect.gen(function* () {
+      const prompts: Array<string> = [];
+      const stuckRuntimes = new Set([1, 3, 4]);
+      const cancelled = yield* Queue.unbounded<void>();
+      const agy = yield* openAgyHarness({
+        runtime: (index) => ({
+          onPrompt: (payload) =>
+            Effect.sync(() => void prompts.push(JSON.stringify(payload.prompt))).pipe(
+              Effect.andThen(Queue.take(cancelled)),
+              Effect.as({ stopReason: "cancelled" as const }),
+            ),
+          onCancel: () => Queue.offer(cancelled, undefined).pipe(Effect.asVoid),
+          ...(stuckRuntimes.has(index) ? { onResumeSession: () => stuck } : {}),
+        }),
+      });
+      const stop = Effect.fnUntraced(function* (text: string) {
+        const turn = yield* agy.thread.startTurn(text);
+        yield* turn.interrupt({ requestRuntimeRestart: true });
+        yield* turn.awaitTerminal();
+      });
+      yield* stop("first");
+      yield* stop("second");
+      assert.equal(agy.spawnCount(), 3);
+      assert.include(
+        agy.harness
+          .eventsOf("provider_session.updated")
+          .map((event) => event.providerSession.startupPhase),
+        "sign-in",
+      );
+      const third = yield* agy.thread.startTurn("third").pipe(Effect.flip);
+      assert.include(makeProviderFailure({ cause: third }).message, "sign-in is stuck");
+      assert.equal(agy.spawnCount(), 5);
+      yield* stop("fourth");
+      assert.equal(agy.spawnCount(), 6);
+      assert.deepEqual(
+        prompts.map((prompt) => /first|second|third|fourth/.exec(prompt)?.[0]),
+        ["first", "second", "fourth"],
       );
     }).pipe(Effect.provide(layerSession)),
   );
