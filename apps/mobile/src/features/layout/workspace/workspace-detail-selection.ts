@@ -6,7 +6,7 @@ import type {
   Router,
   StackNavigationState,
 } from "@react-navigation/native";
-import { workspaceRoutesOf } from "../workspace-overlay-routes";
+import { firstWorkspacePage, workspaceRoutesOf } from "../workspace-overlay-routes";
 
 type RootParams = ReactNavigation.RootParamList;
 
@@ -66,8 +66,7 @@ export function setNativelyPoppingWorkspaceRoute(key: string | null) {
 /**
  * The root stack after selecting `detail`: Home, then the detail alone. The detail column's first
  * page keeps its key when it is of the same kind, so the column updates in place instead of
- * pushing. A route above it never does, even one showing `detail`: UIKit only pops from the top,
- * so dropping the pages under a kept one would leave a dropped page on screen.
+ * pushing. A route above it never does, even one showing `detail`; see `firstWorkspacePage`.
  */
 function workspaceDetailState<
   State extends { readonly index: number; readonly routes: readonly RouteLike[] },
@@ -76,7 +75,7 @@ function workspaceDetailState<
   const leaving = workspace.findIndex((route) => route.key !== undefined && route.key === popping);
   const live = leaving < 0 ? workspace : workspace.slice(0, leaving);
   const home = live.find((route) => route.name === "Home") ?? { name: "Home" };
-  const page = live.find((route) => route.name !== "Home" && route.name !== "Settings");
+  const page = firstWorkspacePage(live);
   const reused = page?.name === detail.name ? page : undefined;
   const routes = [
     home,

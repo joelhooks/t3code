@@ -17,13 +17,13 @@ import {
 /** The flow a provider serves while no draft route is on the stack. */
 export const INACTIVE_FLOW_KEY = "inactive";
 
-/** The flow key for a draft Thread route: its key plus the draft it opened. */
+/** The flow key for a draft Thread route: the key it opened on plus the draft it opened. */
 export function newTaskFlowKey(route: {
   readonly key: string;
   readonly params?: object;
 }): string | undefined {
   const draft = (route.params as { draft?: NewTaskDraftRouteParams } | undefined)?.draft;
-  return draft ? `${route.key}:${draftRouteIdentity(draft)}` : undefined;
+  return draft ? `${draft.flowRouteKey ?? route.key}:${draftRouteIdentity(draft)}` : undefined;
 }
 
 export interface NewTaskFlowState {
@@ -170,7 +170,7 @@ export function liveNewTaskFlowKeys(state: NavigationRoutes): ReadonlySet<string
 }
 
 // Opening another tab replaces the stack, but the Chats tab reopens its draft
-// route (`threadsDraft`) under the same key, so that route's flow stays too.
+// route (`threadsDraft`) with the same flow, so that route's flow stays too.
 let remembered: WorkspaceSelections = {};
 
 /**

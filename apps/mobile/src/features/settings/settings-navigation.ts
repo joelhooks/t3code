@@ -6,6 +6,7 @@ import {
   rootStackState,
   type RootStackNavigation,
 } from "../../lib/root-stack-reset";
+import { firstWorkspacePage } from "../layout/workspace-overlay-routes";
 
 type RootParams = ReactNavigation.RootParamList;
 
@@ -67,8 +68,8 @@ type RouteLike = { readonly name: string; readonly key?: string; readonly params
 /**
  * Settings pages sit on the root stack above Home, under a `Settings` route that keeps the
  * Settings list as the workspace's primary content. Opening a page replaces whatever was above
- * Home, so the tab always starts from its list and Back returns there. Routes already on screen
- * keep their keys, so reopening the open page doesn't rebuild it.
+ * Home, so the tab always starts from its list and Back returns there. The first page keeps its
+ * key, so reopening it doesn't rebuild it; see `firstWorkspacePage`.
  */
 export function settingsNavigationState<State extends { readonly routes: readonly RouteLike[] }>(
   state: State,
@@ -78,11 +79,11 @@ export function settingsNavigationState<State extends { readonly routes: readonl
 ) {
   const home = state.routes.find((route) => route.name === "Home") ?? { name: "Home" };
   const list = state.routes.find((route) => route.name === "Settings") ?? { name: "Settings" };
-  const current = page
-    ? state.routes.find(
-        (route) => route.name === page && JSON.stringify(route.params) === JSON.stringify(params),
-      )
-    : undefined;
+  const first = firstWorkspacePage(state.routes);
+  const current =
+    first?.name === page && JSON.stringify(first?.params) === JSON.stringify(params)
+      ? first
+      : undefined;
   const routes = [
     home,
     list,

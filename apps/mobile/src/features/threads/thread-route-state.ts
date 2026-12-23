@@ -8,6 +8,8 @@ export type NewTaskDraftRouteParams = {
   readonly cloning?: string | string[];
   readonly draftId?: string | string[];
   readonly incomingShareId?: string | string[];
+  /** The key of the route this draft was first open on, when a tab reopened it on another. */
+  readonly flowRouteKey?: string;
 };
 
 export function isDraftThreadRoute(
@@ -21,6 +23,13 @@ export function isDraftThreadRoute(
   return (
     route?.name === "Thread" && Boolean((route.params as { draft?: unknown } | undefined)?.draft)
   );
+}
+
+/** The params that reopen a draft on a new route with the flow it had on its old one. */
+export function withDraftFlowOf(route: { readonly key: string; readonly params?: unknown }) {
+  const params = route.params as { readonly draft?: NewTaskDraftRouteParams } | undefined;
+  if (!params?.draft) return params;
+  return { ...params, draft: { flowRouteKey: route.key, ...params.draft } };
 }
 
 export function submittedThreadParams(environmentId: string, threadId: string) {

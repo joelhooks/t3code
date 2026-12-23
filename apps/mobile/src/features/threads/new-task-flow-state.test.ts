@@ -84,6 +84,41 @@ describe("new task flow state", () => {
       draftKey: "new-task:draft-1",
     });
   });
+
+  it("keeps an unsent draft's flow when its tab reopens it without the chat it was over", () => {
+    const home = { key: "home", name: "Home" };
+    const chat = {
+      key: "chat",
+      name: "Thread",
+      params: { environmentId: "env", threadId: "thread" },
+    };
+    const draft = { key: "over-chat", name: "Thread", params: { draft: { requestId: "r2" } } };
+    const flow = { projectKey: "env:project", draftKey: "new-task:draft-2" };
+    updateNewTaskFlowState(newTaskFlowKey(draft)!, flow);
+    const columns = {
+      columns: true,
+      check: { thread: () => true, pullRequest: () => true, issue: () => true },
+    };
+    let state: { readonly routes: readonly (typeof home & { readonly params?: object })[] } = {
+      routes: [home, chat, draft],
+    };
+    let selections = workspaceSelectionsIn(state.routes, {});
+    pruneNewTaskFlowStates(state as Parameters<typeof pruneNewTaskFlowStates>[0]);
+    const openTab = (tab: "usage" | "threads") => {
+      state = workspaceTabNavigationState(state, tab, selections, columns) as typeof state;
+      selections = workspaceSelectionsIn(state.routes, selections);
+      pruneNewTaskFlowStates(state);
+    };
+    // The second trip starts from the reopened page, which must still lead to the same flow.
+    for (const _trip of [1, 2]) {
+      openTab("usage");
+      openTab("threads");
+      const reopened = state.routes.at(-1)!;
+      expect(state.routes).toHaveLength(2);
+      expect(reopened.key).not.toBe(draft.key);
+      expect(readNewTaskFlowState(newTaskFlowKey(reopened)!)).toMatchObject(flow);
+    }
+  });
 });
 
 describe("resolveRouteDraft", () => {

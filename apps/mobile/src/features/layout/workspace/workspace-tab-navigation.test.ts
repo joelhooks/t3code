@@ -10,11 +10,23 @@ import {
   workspaceTabNavigationState,
   workspaceTabPage,
 } from "./workspace-tab-navigation";
+import type { WorkspaceSelections } from "../../../persistence/mobile-preferences";
+import { settingsNavigationState, settingsOpenIn } from "../../settings/settings-navigation";
+import { NAVIGATION_TAB_ORDER } from "./navigation-tab-order";
+import {
+  selectWorkspaceDetail,
+  workspaceDetailRouter,
+  type WorkspaceDetail,
+} from "./workspace-detail-selection";
 import {
   workspaceRootThread,
   workspaceTabForRoutes,
+  workspaceTabOf,
+  workspaceUsesColumns,
   type WorkspaceTab,
 } from "./workspace-tabs-state";
+
+const SETTINGS_PAGES = ["SettingsAppearance", "SettingsEnvironments", "SettingsVoice"] as const;
 
 const home = { key: "home", name: "Home" };
 const thread = {
@@ -244,10 +256,159 @@ describe("opening a tab over stacked chats", () => {
   });
 });
 
+const { StackActions, StackRouter } = NodeModule.createRequire(
+  NodeModule.createRequire(import.meta.url).resolve("@react-navigation/native/package.json"),
+)("@react-navigation/routers") as typeof import("@react-navigation/native");
+
+/**
+ * The app's tabs as iOS holds them: each keeps the pages it showed when the user left it, and
+ * UIKit can only pop pages from the top. `open`, `push`, `back` and `tab` return the pages the
+ * tab on screen had and has, so a kept page over a dropped one shows.
+ */
+function nativeTabs(columns: boolean) {
+  type State = StackNavigationState<ParamListBase>;
+  const homeThread = { environmentId: "env", threadId: "mcp:home" };
+  const isHomeThread = (candidate: { readonly threadId: string }) =>
+    candidate.threadId === homeThread.threadId;
+  const base = StackRouter({});
+  const router = { ...base, ...workspaceDetailRouter(base) };
+  const options = {
+    routeNames: ["Home", "Thread", "PullRequest", "Issue", "Settings", ...SETTINGS_PAGES],
+    routeParamList: {},
+    routeGetIdList: {},
+  };
+  let state: State = base.getInitialState(options);
+  let selections: WorkspaceSelections = {};
+  let tapped: WorkspaceTab = "threads";
+  const stacks = new Map<string, readonly string[]>();
+  const act = (action: object) => {
+    const next = router.getStateForAction(state, action as never, options);
+    if (!next) return undefined;
+    state = base.getRehydratedState(next as State, options);
+    selections = workspaceSelectionsIn(state.routes, selections, { isHomeThread });
+    const root = workspaceRootThread(state.routes);
+    const slot = settingsOpenIn(state.routes)
+      ? "settings"
+      : workspaceTabForRoutes(tapped, root !== null && isHomeThread(root), NAVIGATION_TAB_ORDER);
+    const had = stacks.get(slot) ?? [];
+    const has = state.routes
+      .filter((route) => route.name !== "Home" && route.name !== "Settings")
+      .map((route) => route.key);
+    stacks.set(slot, has);
+    return { slot, had, has };
+  };
+  const reset = (payload: object) => act({ type: "RESET", payload: { ...payload, stale: false } });
+  return {
+    shown: () => state.routes.at(-1)!,
+    depth: () => state.index,
+    open(detail: WorkspaceDetail) {
+      tapped = workspaceTabOf(detail.name);
+      return act(selectWorkspaceDetail(detail));
+    },
+    link: (detail: WorkspaceDetail) => act(selectWorkspaceDetail(detail)),
+    push: (name: string, params?: object) => act(StackActions.push(name, params)),
+    back: () => act(StackActions.pop()),
+    settings: (page: (typeof SETTINGS_PAGES)[number]) =>
+      reset(settingsNavigationState(state, page)),
+    tab(tab: WorkspaceTab | "settings") {
+      if (tab !== "settings") tapped = tab;
+      return reset(
+        workspaceTabNavigationState(state, tab, selections, {
+          columns: columns && workspaceUsesColumns(tab === "settings" ? "threads" : tab),
+          check: available,
+          homeThread,
+        }),
+      );
+    },
+  };
+}
+type NativeStep = ReturnType<ReturnType<typeof nativeTabs>["back"]>;
+
+/** Whether UIKit can get from the pages a tab had to those it has: pop some, then push some. */
+function popsFromTheTop(step: NativeStep) {
+  if (!step) return true;
+  const kept = step.has.filter((key) => step.had.includes(key));
+  return kept.every((key, index) => step.had[index] === key && step.has[index] === key);
+}
+
+describe("native stacks across tabs", () => {
+  const chatA = { environmentId: "env", threadId: "thread-a" };
+  const chatB = { environmentId: "env", threadId: "thread-b" };
+
+  // regression: crashed unfolded, or left the dropped page on screen in release builds
+  it.each([
+    ["chat", "Thread", chatB, "pullRequests", "threads"],
+    ["pull request", "PullRequest", pullRequest.params, "threads", "pullRequests"],
+    ["issue", "Issue", issue.params, "threads", "issues"],
+  ] as const)(
+    "reopens a %s that was over a chat on a page of its own",
+    (_, name, params, away, tab) => {
+      const app = nativeTabs(true);
+      app.open({ name: "Thread", params: chatA });
+      // The tab that shows the page again is the one that still holds it over the chat.
+      app.tab(tab);
+      app.link({ name: "Thread", params: chatA });
+      app.push(name, params);
+      const over = app.shown();
+      app.tab(away);
+      const reopened = app.tab(tab);
+      expect(app.shown()).toMatchObject({ name, params });
+      expect(app.shown().key).not.toBe(over.key);
+      expect(popsFromTheTop(reopened)).toBe(true);
+    },
+  );
+
+  it.each([
+    ["with columns", true],
+    ["folded", false],
+  ])("only ever pops pages from the top of a tab, %s", (_, columns) => {
+    const details: readonly WorkspaceDetail[] = [
+      { name: "Thread", params: chatA },
+      { name: "Thread", params: chatB },
+      { name: "Thread", params: { environmentId: "env", threadId: "mcp:home" } },
+      { name: "Thread", params: { draft: { requestId: "draft" } } },
+      { name: "PullRequest", params: { ...pullRequest.params, host: "github.com" } },
+      { name: "Issue", params: { ...issue.params, host: "github.com" } } as WorkspaceDetail,
+    ];
+    const broken: string[] = [];
+    for (let seed = 1; seed <= 400; seed++) {
+      let random = seed;
+      const pick = <T>(items: readonly T[]) => {
+        random = (random * 1103515245 + 12345) % 2147483648;
+        return items[Math.floor((random / 2147483648) * items.length)]!;
+      };
+      const app = nativeTabs(columns);
+      const steps: string[] = [];
+      for (let count = 0; count < 25; count++) {
+        const step = pick(["open", "link", "push", "push", "back", "tab", "tab", "settings"]);
+        const detail = pick(details);
+        const tab = pick([...NAVIGATION_TAB_ORDER, "settings"] as const);
+        const page = pick(SETTINGS_PAGES);
+        if (step === "back" && app.depth() === 0) continue;
+        const inSettings = app.shown().name.startsWith("Settings");
+        steps.push(`${step} ${{ tab, settings: page }[step] ?? JSON.stringify(detail.params)}`);
+        const result =
+          step === "tab"
+            ? app.tab(tab)
+            : step === "settings"
+              ? app.settings(page)
+              : step === "back"
+                ? app.back()
+                : step === "push"
+                  ? inSettings
+                    ? app.push(page)
+                    : app.push(detail.name, detail.params)
+                  : app[step as "open" | "link"](detail);
+        if (popsFromTheTop(result)) continue;
+        broken.push(`${steps.slice(-6).join(" > ")}: ${JSON.stringify(result)}`);
+        break;
+      }
+    }
+    expect(broken).toEqual([]);
+  });
+});
+
 describe("Home or Chats by the routes", () => {
-  const { StackActions, StackRouter } = NodeModule.createRequire(
-    NodeModule.createRequire(import.meta.url).resolve("@react-navigation/native/package.json"),
-  )("@react-navigation/routers") as typeof import("@react-navigation/native");
   const homeChat = { environmentId: "env", threadId: "mcp:home" };
   const openHomeChat = StackActions.push("Thread", homeChat);
   const openOtherChat = StackActions.push("Thread", thread.params);

@@ -4,6 +4,8 @@ import {
   type SettingsPageTarget,
 } from "../../settings/components/settings-page-targets";
 import { settingsNavigationState } from "../../settings/settings-navigation";
+import { withDraftFlowOf } from "../../threads/thread-route-state";
+import { firstWorkspacePage } from "../workspace-overlay-routes";
 import type { WorkspaceTab } from "./workspace-tabs-state";
 
 type RouteLike = {
@@ -155,7 +157,9 @@ function sameIssue(left: IssueSelection | undefined, right: Omit<IssueSelection,
 
 /**
  * The page each tab shows in a root route chain: the newest chat, pull request and issue, and
- * the Settings page directly above the Settings route. Returns `previous` when nothing changed.
+ * the Settings page directly above the Settings route. A tab reopens on its page alone, so only
+ * the first page's key is remembered; see `firstWorkspacePage`. Returns `previous` when nothing
+ * changed.
  */
 export function workspaceSelectionsIn(
   routes: readonly RouteLike[],
@@ -168,6 +172,8 @@ export function workspaceSelectionsIn(
   },
 ): WorkspaceSelections {
   let next = previous;
+  const first = firstWorkspacePage(routes);
+  const keyOf = (route: RouteLike | undefined) => (route === first ? route?.key : undefined);
   const thread = routes.findLast((route) => route.name === "Thread");
   const environmentId = stringParam(thread?.params, "environmentId");
   const threadId = stringParam(thread?.params, "threadId");
@@ -181,40 +187,41 @@ export function workspaceSelectionsIn(
     !isHome &&
     (next.threads?.environmentId !== environmentId ||
       next.threads.threadId !== threadId ||
-      next.threads.key !== thread?.key ||
+      next.threads.key !== keyOf(thread) ||
       next.threadsDraft)
   ) {
     const { threadsDraft: _, ...rest } = next;
-    next = { ...rest, threads: { environmentId, threadId, key: thread?.key } };
+    next = { ...rest, threads: { environmentId, threadId, key: keyOf(thread) } };
   } else if (
     thread?.key !== undefined &&
     !threadId &&
     (next.threadsDraft?.key !== thread.key || next.threadsDraft.params !== thread.params)
   ) {
-    next = { ...next, threadsDraft: { key: thread.key, params: thread.params } };
+    const pushed = thread !== first;
+    next = { ...next, threadsDraft: { key: thread.key, params: thread.params, pushed } };
   }
   const pullRequestRoute = routes.findLast((route) => route.name === "PullRequest");
   const pullRequest = pullRequestSelection(pullRequestRoute?.params);
   if (
     pullRequest &&
     (!samePullRequest(next.pullRequests, pullRequest) ||
-      next.pullRequests?.key !== pullRequestRoute?.key)
+      next.pullRequests?.key !== keyOf(pullRequestRoute))
   ) {
-    next = { ...next, pullRequests: { ...pullRequest, key: pullRequestRoute?.key } };
+    next = { ...next, pullRequests: { ...pullRequest, key: keyOf(pullRequestRoute) } };
   }
   const issueRoute = routes.findLast((route) => route.name === "Issue");
   const issue = issueSelection(issueRoute?.params);
-  if (issue && (!sameIssue(next.issues, issue) || next.issues?.key !== issueRoute?.key)) {
-    next = { ...next, issues: { ...issue, key: issueRoute?.key } };
+  if (issue && (!sameIssue(next.issues, issue) || next.issues?.key !== keyOf(issueRoute))) {
+    next = { ...next, issues: { ...issue, key: keyOf(issueRoute) } };
   }
   const list = routes.findIndex((route) => route.name === "Settings");
   const page = list < 0 ? undefined : routes[list + 1];
   if (
     page &&
     REMEMBERED_SETTINGS_PAGES.has(page.name) &&
-    (page.name !== next.settings || page.key !== next.settingsKey)
+    (page.name !== next.settings || keyOf(page) !== next.settingsKey)
   ) {
-    next = { ...next, settings: page.name, settingsKey: page.key };
+    next = { ...next, settings: page.name, settingsKey: keyOf(page) };
   }
   return next;
 }
@@ -251,6 +258,8 @@ function detailRoute(
 ): RouteLike | undefined {
   if (tab === "threads") {
     const draft = selections.threadsDraft;
+    // The draft's unsent state is filed under the key it had, which it can't keep as first page.
+    if (draft?.pushed) return { name: "Thread", params: withDraftFlowOf(draft) };
     if (draft) {
       return (
         state.routes.find((route) => route.key === draft.key) ?? {
@@ -351,10 +360,8 @@ export function workspaceTabNavigationState<
       : options.columns && (tab === "threads" || tab === "pullRequests" || tab === "issues")
         ? detailRoute(state, tab, selections, options.check, options.seedPullRequest)
         : undefined;
-  // Only the first page can stay in place while the others leave; see `workspaceDetailState`.
-  const first = state.routes.find((route) => route.name !== "Home" && route.name !== "Settings");
-  const detail =
-    page && page !== first && state.routes.includes(page) ? { ...page, key: undefined } : page;
+  const kept = page === firstWorkspacePage(state.routes) || !page || !state.routes.includes(page);
+  const detail = kept ? page : { ...page, key: undefined };
   const routes = [keyed(home), ...(detail ? [keyedPage(detail)] : []), ...overlays];
   return { ...state, index: routes.length - 1, routes };
 }

@@ -66,6 +66,17 @@ export function workspaceRoutesOf<Route extends { readonly name: string }>(
 }
 
 /**
+ * The first page above the workspace's lists. UIKit only pops from the top, so it is the only page
+ * that can stay while others leave. A key that named a page above it must never name the first
+ * page: a tab the user left still holds both, and would drop the one below.
+ */
+export function firstWorkspacePage<Route extends { readonly name: string }>(
+  routes: readonly Route[],
+) {
+  return routes.find((route) => route.name !== "Home" && route.name !== "Settings");
+}
+
+/**
  * The workspace a tab opens over, and what stays on top of it: only sheets and modals on a tab
  * switch, so listed pages leave with the old tab; every listed route with `keepPages`.
  */
