@@ -2,10 +2,6 @@ import type {
   RelayAgentActivityAggregateState,
   RelayAgentActivityState,
 } from "@t3tools/contracts/relay";
-import {
-  attentionOnlyActivity,
-  DECISION_INBOX_ACTIVITY_THREAD_ID,
-} from "@t3tools/shared/agentAwareness";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import {
@@ -16,7 +12,7 @@ import {
   sanitizeAgentActivityAggregateState,
 } from "./agentActivityPayloads.ts";
 
-function statusForPhase(phase: RelayAgentActivityState["phase"]): string {
+export function statusForPhase(phase: RelayAgentActivityState["phase"]): string {
   switch (phase) {
     case "waiting_for_approval":
       return "Approval";
@@ -36,15 +32,6 @@ function statusForPhase(phase: RelayAgentActivityState["phase"]): string {
   }
 }
 
-/** The decision inbox row says how many are urgent; every other row says what its thread is doing. */
-export function statusForState(
-  state: Pick<RelayAgentActivityState, "headline" | "phase" | "threadId">,
-): string {
-  return state.threadId === DECISION_INBOX_ACTIVITY_THREAD_ID
-    ? state.headline
-    : statusForPhase(state.phase);
-}
-
 function aggregateRowForState(state: RelayAgentActivityState) {
   return {
     environmentId: state.environmentId,
@@ -53,7 +40,7 @@ function aggregateRowForState(state: RelayAgentActivityState) {
     threadTitle: state.threadTitle,
     modelTitle: state.modelTitle,
     phase: state.phase,
-    status: statusForState(state),
+    status: statusForPhase(state.phase),
     updatedAt: state.updatedAt,
     deepLink: state.deepLink,
   };
@@ -144,13 +131,6 @@ export function makeAggregateState(input: {
     updatedAt,
     activities: displayedStates.map(aggregateRowForState),
   });
-}
-
-/** The iOS Live Activity's content. Null ends the card, so working agents never hold one open. */
-export function makeLiveActivityState(
-  input: Omit<Parameters<typeof makeAggregateState>[0], "terminalState">,
-): RelayAgentActivityAggregateState | null {
-  return attentionOnlyActivity(makeAggregateState({ ...input, terminalState: null }));
 }
 
 export function activityPhasePriority(phase: RelayAgentActivityState["phase"]): number {
