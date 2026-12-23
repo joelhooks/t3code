@@ -1,4 +1,11 @@
+import { recordSplashBackstop } from "@t3tools/client-runtime/cartridges";
 import { startUsageTelemetryReporter } from "./features/diagnostics/usageTelemetryReporter";
+import {
+  noteRootTouchCancel,
+  noteRootTouchEnd,
+  noteRootTouchStart,
+  recordNavigationTransition,
+} from "./features/diagnostics/uxNavigationTelemetry";
 import { installPermissionUpdateNotice } from "./features/connection/permissionUpdateNotice";
 import { installComposerAttachmentUploads } from "./state/composer-attachment-uploads";
 import { installThreadOutboxDelivery } from "./state/threadOutboxDelivery";
@@ -263,6 +270,7 @@ const Navigation = createStaticNavigation(RootStack);
 
 function handleNavigationStateChange(state: NavigationState | undefined): void {
   recordWorkspaceSelections(state);
+  recordNavigationTransition(state);
   presentPendingIncomingShare();
   resolvePendingNewTaskPromptLink(state);
   resolvePendingThreadPromptLink(state);
@@ -456,6 +464,7 @@ export default function App() {
     if (launchSplashHidden()) return;
     const timer = setTimeout(() => {
       if (launchSplashHidden()) return;
+      recordSplashBackstop("top_level_timeout");
       settleLaunchSplashHomeRows();
       void SplashScreen.hide();
       markLaunchSplashHidden();
@@ -479,6 +488,21 @@ export default function App() {
   );
 }
 
+const handleRootTouchStartCapture = () => {
+  perfProbe?.touchStart();
+  noteRootTouchStart();
+};
+
+const handleRootTouchEndCapture = () => {
+  perfProbe?.touchEnd();
+  noteRootTouchEnd();
+};
+
+const handleRootTouchCancelCapture = () => {
+  perfProbe?.touchEnd();
+  noteRootTouchCancel();
+};
+
 function AppContent() {
   const { themeAppearance } = useAppearancePreferences();
   const navigationTheme = useMobileNavigationTheme();
@@ -499,9 +523,9 @@ function AppContent() {
       <ConnectDeviceApprovalCoordinator />
       <GestureHandlerRootView
         className="flex-1"
-        onTouchStartCapture={perfProbe?.touchStart}
-        onTouchEndCapture={perfProbe?.touchEnd}
-        onTouchCancelCapture={perfProbe?.touchEnd}
+        onTouchStartCapture={handleRootTouchStartCapture}
+        onTouchEndCapture={handleRootTouchEndCapture}
+        onTouchCancelCapture={handleRootTouchCancelCapture}
       >
         <KeyboardProvider statusBarTranslucent>
           <SafeAreaProvider>
@@ -509,7 +533,7 @@ function AppContent() {
             {/* native-stack needs the theme's dark flag to select dark native headers. */}
             <GlobalVoiceInputControl>
               <NativeLayoutMetricsProvider>
-                <RenderErrorBoundary>
+                <RenderErrorBoundary boundary="root_nav">
                   <Navigation
                     ref={attachRootNavigation}
                     linking={appLinking}

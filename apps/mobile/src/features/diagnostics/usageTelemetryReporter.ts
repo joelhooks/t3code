@@ -4,10 +4,12 @@ import * as Application from "expo-application";
 import * as Device from "expo-device";
 import { Platform } from "react-native";
 import { subscribeAppActive } from "../../lib/appState";
+import { rootNavigationRef } from "../../lib/rootNavigation";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { mobilePreferencesAtom } from "../../state/preferences";
 import { resolveCloudPublicConfig } from "../cloud/publicConfig";
 import { mobileHomeThreadId } from "../threads/homeThread";
+import { readNavigationBreadcrumb } from "./uxNavigationTelemetry";
 
 export function startUsageTelemetryReporter() {
   const { url, token } = resolveCloudPublicConfig().agentAwareness;
@@ -25,6 +27,14 @@ export function startUsageTelemetryReporter() {
         return mobileHomeThreadId(
           AsyncResult.isSuccess(prefs) ? prefs.value.homeThreadId : undefined,
         );
+      },
+      foregroundState: () => {
+        try {
+          if (!rootNavigationRef.isReady()) return undefined;
+          return readNavigationBreadcrumb(rootNavigationRef.getRootState());
+        } catch {
+          return undefined;
+        }
       },
     },
     subscribeAppActive,

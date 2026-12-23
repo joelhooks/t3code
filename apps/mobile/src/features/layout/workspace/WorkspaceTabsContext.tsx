@@ -19,6 +19,7 @@ import {
   resolveSelectedNavigationTab,
 } from "./navigation-tab-order";
 import { useInboxTabAvailable } from "./navigation-tabs";
+import { syncTelemetryActiveTab } from "../../diagnostics/uxNavigationTelemetry";
 import { mobileHomeThreadId } from "../../threads/homeThread";
 import {
   initialWorkspaceTabsState,
@@ -118,15 +119,23 @@ function createWorkspaceTabsModel(selectedTab?: WorkspaceTab) {
   };
 }
 
-function WorkspaceInboxAvailabilitySync(props: { readonly atom: Atom.Writable<boolean, boolean> }) {
+function WorkspaceInboxAvailabilitySync(props: {
+  readonly atom: Atom.Writable<boolean, boolean>;
+  readonly resolvedAtom: Atom.Atom<WorkspaceTabsState>;
+}) {
   const registry = use(RegistryContext);
   const available = useInboxTabAvailable();
+  const selectedTab = useAtomValue(props.resolvedAtom, (state) => state.selectedTab);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes inbox availability into the workspace tab model atom without re-rendering the provider or its mounted tabs
   useLayoutEffect(() => {
     if (registry.get(props.atom) !== available) {
       registry.set(props.atom, available);
     }
   }, [available, props.atom, registry]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes the resolved workspace tab for structural telemetry breadcrumbs without re-rendering the provider
+  useLayoutEffect(() => {
+    syncTelemetryActiveTab(selectedTab);
+  }, [selectedTab]);
   return null;
 }
 
@@ -141,9 +150,12 @@ export function WorkspaceTabsProvider(props: {
   useAtomMount(model.resolved);
   const savePreferences = useAtomCommand(saveMobilePreferences);
   const dispatch = (action: WorkspaceTabsAction) => {
-    registry.set(model.stored, workspaceTabsReducer(registry.get(model.resolved), action));
-    if (action.type === "select" && isSharedSlotTab(action.tab))
-      void savePreferences({ sharedSlotTab: action.tab });
+    const nextState = workspaceTabsReducer(registry.get(model.resolved), action);
+    registry.set(model.stored, nextState);
+    if (action.type === "select") {
+      syncTelemetryActiveTab(nextState.selectedTab);
+      if (isSharedSlotTab(action.tab)) void savePreferences({ sharedSlotTab: action.tab });
+    }
   };
   const context = {
     stateAtom: model.resolved,
@@ -160,7 +172,7 @@ export function WorkspaceTabsProvider(props: {
   };
   return (
     <WorkspaceTabsContext value={context}>
-      <WorkspaceInboxAvailabilitySync atom={model.inboxAvailable} />
+      <WorkspaceInboxAvailabilitySync atom={model.inboxAvailable} resolvedAtom={model.resolved} />
       {props.children}
     </WorkspaceTabsContext>
   );

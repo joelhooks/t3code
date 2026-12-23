@@ -92,6 +92,7 @@ import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
+import { notePostTransitionInteraction } from "../diagnostics/uxNavigationTelemetry";
 import { ComposerAttachmentButton } from "./ComposerAttachmentButton";
 import { ComposerAddSecretSheet } from "./ComposerAddSecretSheet";
 import { useSecurePastedKeys } from "./useSecurePastedKeys";
@@ -827,6 +828,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
 
   const onEditorFocusChange = props.onEditorFocusChange;
   const handleFocus = () => {
+    notePostTransitionInteraction("composer_focus");
     setIsFocused(true);
     settingsSheetPresentation.onEditorFocusChange(true);
     onEditorFocusChange?.(true);

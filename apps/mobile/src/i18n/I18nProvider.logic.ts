@@ -1,5 +1,7 @@
 export const LOCALE_ACTIVATION_TIMEOUT_MS = 3_000;
 
+export type LocaleActivationBackstopTrigger = "i18n_fallback" | "i18n_timeout";
+
 export type LocaleActivationResult =
   | { readonly status: "aborted" }
   | { readonly status: "keep" }
@@ -14,6 +16,19 @@ export interface ActivateLocaleSelectionInput {
   readonly setLocale: (locale: string) => Promise<void>;
   readonly timeoutMs?: number;
   readonly onWarn?: (message: string, locale: string, error: unknown) => void;
+  readonly onBackstop?: (trigger: LocaleActivationBackstopTrigger) => void;
+}
+
+const LOCALE_ACTIVATION_TIMEOUT_ERROR_NAME = "LocaleActivationTimeoutError";
+
+function createLocaleActivationTimeoutError(locale: string, timeoutMs: number): Error {
+  const error = new Error(`Timed out loading language "${locale}" after ${timeoutMs}ms`);
+  error.name = LOCALE_ACTIVATION_TIMEOUT_ERROR_NAME;
+  return error;
+}
+
+function isLocaleActivationTimeoutError(error: unknown): boolean {
+  return error instanceof Error && error.name === LOCALE_ACTIVATION_TIMEOUT_ERROR_NAME;
 }
 
 function activateLocaleWithTimeout(
@@ -42,7 +57,7 @@ function activateLocaleWithTimeout(
       if (settled) return;
       settled = true;
       cleanup();
-      reject(new Error(`Timed out loading language "${locale}" after ${timeoutMs}ms`));
+      reject(createLocaleActivationTimeoutError(locale, timeoutMs));
     }, timeoutMs);
     signal.addEventListener("abort", onAbort, { once: true });
 
@@ -76,6 +91,10 @@ export async function activateLocaleSelection(
   } catch (error) {
     if (input.signal.aborted) return { status: "aborted" };
     input.onWarn?.("Could not load language", input.catalogLocale, error);
+    const primaryTimedOut = isLocaleActivationTimeoutError(error);
+    if (!input.alreadyStarted) {
+      input.onBackstop?.(primaryTimedOut ? "i18n_timeout" : "i18n_fallback");
+    }
     if (input.alreadyStarted) return { status: "keep" };
     next = input.defaultLocale;
     if (input.catalogLocale !== input.defaultLocale) {
@@ -89,6 +108,9 @@ export async function activateLocaleSelection(
       } catch (fallbackError) {
         if (input.signal.aborted) return { status: "aborted" };
         input.onWarn?.("Could not load fallback language", input.defaultLocale, fallbackError);
+        if (!primaryTimedOut && isLocaleActivationTimeoutError(fallbackError)) {
+          input.onBackstop?.("i18n_timeout");
+        }
       }
     }
   }

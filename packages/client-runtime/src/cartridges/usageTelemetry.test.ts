@@ -1,8 +1,15 @@
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import {
+  classifyScrollOffsetBucket,
   createUsageTelemetryBuffer,
+  isUsageTelemetryActive,
+  recordBackButtonTap,
   recordHtmlCardAction,
+  recordPostTransitionInteraction,
+  recordRenderError,
+  recordSplashBackstop,
+  recordTransitionLand,
   startUsageTelemetry,
 } from "./usageTelemetry.ts";
 
@@ -174,5 +181,270 @@ describe("private usage telemetry", () => {
     expect(parsed.events[1]).not.toHaveProperty("actionKind");
     buffer.stop();
     stop();
+  });
+
+  it("sanitizes render_error codes and never transmits message prose, stacks, or paths", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(new Response());
+    vi.stubGlobal("fetch", fetch);
+    const buffer = createUsageTelemetryBuffer(options);
+
+    const typeErr = new TypeError("Cannot read secret token at /workspace/private/app.tsx:42");
+    const codedErr = Object.assign(new Error("user@example.com failed in /var/secret"), {
+      code: "ERR_BUNDLE_LOAD",
+    });
+    const tamperedNameErr = Object.assign(new Error("sensitive prose"), {
+      name: "TypeError: /workspace/private/secret.ts\n  at render (file.ts:10)",
+    });
+    const hostileErr = {
+      get name() {
+        throw new Error("getter exploded with secret");
+      },
+    };
+
+    buffer.recordRenderError("root_nav", typeErr);
+    buffer.recordRenderError("startup", codedErr);
+    buffer.recordRenderError("screen", tamperedNameErr);
+    buffer.recordRenderError("pane", "StartupLoadError");
+    buffer.recordRenderError("screen", "TypeError: /workspace/private/secret.ts:10");
+    buffer.recordRenderError("startup", "A".repeat(80));
+    buffer.recordRenderError("screen", hostileErr);
+    buffer.recordRenderError("screen", { name: "prose with spaces" });
+    buffer.recordRenderError("invalid_boundary" as never, typeErr);
+
+    await buffer.flush();
+    const raw = String(fetch.mock.calls[0]![1]!.body);
+    expect(raw).not.toContain("/workspace/private");
+    expect(raw).not.toContain("user@example.com");
+    expect(raw).not.toContain("sensitive prose");
+    expect(raw).not.toContain("secret token");
+    expect(raw).not.toContain("getter exploded");
+    expect(raw).not.toContain("prose with spaces");
+
+    const parsed = JSON.parse(raw) as { events: Array<Record<string, unknown>> };
+    expect(
+      parsed.events.map(({ event, boundary, errorCode }) => ({ event, boundary, errorCode })),
+    ).toEqual([
+      { event: "render_error", boundary: "root_nav", errorCode: "TypeError" },
+      { event: "render_error", boundary: "startup", errorCode: "ERR_BUNDLE_LOAD" },
+      { event: "render_error", boundary: "screen", errorCode: "Error" },
+      { event: "render_error", boundary: "pane", errorCode: "StartupLoadError" },
+      { event: "render_error", boundary: "screen", errorCode: "UnknownError" },
+      { event: "render_error", boundary: "startup", errorCode: "A".repeat(64) },
+      { event: "render_error", boundary: "screen", errorCode: "UnknownError" },
+      { event: "render_error", boundary: "screen", errorCode: "UnknownError" },
+    ]);
+    buffer.stop();
+  });
+
+  it("emits structural splash_backstop, transition_land, back_button_tap, and post_transition_interaction events with clamping", async () => {
+    vi.useFakeTimers();
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(new Response());
+    vi.stubGlobal("fetch", fetch);
+
+    expect(isUsageTelemetryActive()).toBe(false);
+    recordSplashBackstop("top_level_timeout");
+    expect(fetch).not.toHaveBeenCalled();
+
+    const stop = startUsageTelemetry(options, () => () => {});
+    expect(isUsageTelemetryActive()).toBe(true);
+
+    recordSplashBackstop("top_level_timeout");
+    recordSplashBackstop("i18n_fallback");
+    recordSplashBackstop("i18n_timeout");
+    recordSplashBackstop("not_a_trigger" as never);
+
+    recordRenderError("startup", new RangeError("stack overflow detail"));
+
+    recordTransitionLand({
+      fromRoute: "Home",
+      toRoute: "Thread",
+      tab: "threads",
+      atBottom: true,
+      scrollOffsetBucket: "bottom",
+      hasModal: false,
+    });
+    recordTransitionLand({
+      fromRoute: "/secret/path",
+      toRoute: "PullRequest",
+      tab: "bad tab prose",
+      scrollOffsetBucket: "invalid" as never,
+      hasModal: true,
+    });
+    recordTransitionLand({
+      toRoute: "/bad/route/path",
+    });
+
+    recordBackButtonTap({ routeName: "Thread", outcome: "noop", source: "header" });
+    recordBackButtonTap({ routeName: "PullRequest", outcome: "navigated", source: "gesture" });
+    recordBackButtonTap({
+      routeName: "Settings",
+      outcome: "navigated",
+      source: "invalid" as never,
+    });
+    recordBackButtonTap({ routeName: "bad/route", outcome: "noop" });
+
+    recordPostTransitionInteraction({
+      routeName: "Thread",
+      firstInteractionMs: 245.6,
+      interactionKind: "scroll",
+    });
+    recordPostTransitionInteraction({
+      routeName: "Thread",
+      firstInteractionMs: -42,
+      interactionKind: "composer_focus",
+    });
+    recordPostTransitionInteraction({
+      routeName: "Home",
+      firstInteractionMs: 999_999,
+      interactionKind: "tab_switch",
+    });
+    recordPostTransitionInteraction({
+      routeName: "Home",
+      firstInteractionMs: Number.NaN,
+      interactionKind: "press",
+    });
+
+    await vi.advanceTimersByTimeAsync(500);
+    const raw = String(fetch.mock.calls[0]![1]!.body);
+    expect(raw).not.toContain("/secret/path");
+    expect(raw).not.toContain("bad tab prose");
+    expect(raw).not.toContain("/bad/route/path");
+    expect(raw).not.toContain("stack overflow detail");
+
+    const parsed = JSON.parse(raw) as { events: Array<Record<string, unknown>> };
+    expect(parsed.events.slice(1)).toMatchObject([
+      { event: "splash_backstop", trigger: "top_level_timeout" },
+      { event: "splash_backstop", trigger: "i18n_fallback" },
+      { event: "splash_backstop", trigger: "i18n_timeout" },
+      { event: "render_error", boundary: "startup", errorCode: "RangeError" },
+      {
+        event: "transition_land",
+        fromRoute: "Home",
+        toRoute: "Thread",
+        tab: "threads",
+        atBottom: true,
+        scrollOffsetBucket: "bottom",
+        hasModal: false,
+      },
+      {
+        event: "transition_land",
+        toRoute: "PullRequest",
+        hasModal: true,
+      },
+      { event: "back_button_tap", routeName: "Thread", outcome: "noop", source: "header" },
+      {
+        event: "back_button_tap",
+        routeName: "PullRequest",
+        outcome: "navigated",
+        source: "gesture",
+      },
+      { event: "back_button_tap", routeName: "Settings", outcome: "navigated" },
+      {
+        event: "post_transition_interaction",
+        routeName: "Thread",
+        firstInteractionMs: 246,
+        interactionKind: "scroll",
+      },
+      {
+        event: "post_transition_interaction",
+        routeName: "Thread",
+        firstInteractionMs: 0,
+        interactionKind: "composer_focus",
+      },
+      {
+        event: "post_transition_interaction",
+        routeName: "Home",
+        firstInteractionMs: 300_000,
+        interactionKind: "tab_switch",
+      },
+    ]);
+    expect(parsed.events[6]).not.toHaveProperty("fromRoute");
+    expect(parsed.events[6]).not.toHaveProperty("tab");
+    expect(parsed.events[6]).not.toHaveProperty("scrollOffsetBucket");
+    expect(parsed.events[9]).not.toHaveProperty("source");
+
+    stop();
+    expect(isUsageTelemetryActive()).toBe(false);
+  });
+
+  it("classifies and clamps scroll offset buckets cleanly", () => {
+    expect(
+      classifyScrollOffsetBucket({ offset: -50, contentLength: 2000, viewportLength: 800 }),
+    ).toBe("top");
+    expect(
+      classifyScrollOffsetBucket({ offset: 0, contentLength: 2000, viewportLength: 800 }),
+    ).toBe("top");
+    expect(
+      classifyScrollOffsetBucket({ offset: 120, contentLength: 2000, viewportLength: 800 }),
+    ).toBe("near_top");
+    expect(
+      classifyScrollOffsetBucket({ offset: 600, contentLength: 2000, viewportLength: 800 }),
+    ).toBe("mid");
+    expect(
+      classifyScrollOffsetBucket({ offset: 1050, contentLength: 2000, viewportLength: 800 }),
+    ).toBe("near_bottom");
+    expect(
+      classifyScrollOffsetBucket({ offset: 1200, contentLength: 2000, viewportLength: 800 }),
+    ).toBe("bottom");
+    expect(
+      classifyScrollOffsetBucket({ offset: 1450, contentLength: 2000, viewportLength: 800 }),
+    ).toBe("bottom");
+    expect(
+      classifyScrollOffsetBucket({
+        offset: 0,
+        contentLength: 2000,
+        viewportLength: 800,
+        isAtEnd: true,
+      }),
+    ).toBe("bottom");
+    expect(classifyScrollOffsetBucket({ offset: 0, contentLength: 400, viewportLength: 800 })).toBe(
+      "bottom",
+    );
+    expect(
+      classifyScrollOffsetBucket({ offset: Number.NaN, contentLength: 2000, viewportLength: 800 }),
+    ).toBe("top");
+  });
+
+  it("enriches app_foreground with sanitized structural breadcrumbs and survives throwing readers", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(new Response());
+    vi.stubGlobal("fetch", fetch);
+
+    let step = 0;
+    const buffer = createUsageTelemetryBuffer({
+      ...options,
+      foregroundState: () => {
+        step += 1;
+        if (step === 1) return { routeName: "Thread", tab: "threads", hasModal: false };
+        if (step === 2) return { routeName: "/secret/route", tab: "inbox", hasModal: true };
+        throw new Error("navigation not ready");
+      },
+    });
+
+    buffer.record("app_foreground");
+    buffer.record("app_foreground");
+    buffer.record("app_foreground");
+    await buffer.flush();
+
+    const raw = String(fetch.mock.calls[0]![1]!.body);
+    expect(raw).not.toContain("/secret/route");
+    expect(raw).not.toContain("navigation not ready");
+    const parsed = JSON.parse(raw) as { events: Array<Record<string, unknown>> };
+    expect(parsed.events[0]).toMatchObject({
+      event: "app_foreground",
+      routeName: "Thread",
+      tab: "threads",
+      hasModal: false,
+    });
+    expect(parsed.events[1]).toMatchObject({
+      event: "app_foreground",
+      tab: "inbox",
+      hasModal: true,
+    });
+    expect(parsed.events[1]).not.toHaveProperty("routeName");
+    expect(parsed.events[2]).toMatchObject({ event: "app_foreground" });
+    expect(parsed.events[2]).not.toHaveProperty("routeName");
+    expect(parsed.events[2]).not.toHaveProperty("tab");
+    expect(parsed.events[2]).not.toHaveProperty("hasModal");
+    buffer.stop();
   });
 });

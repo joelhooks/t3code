@@ -464,11 +464,16 @@ import {
 } from "./threadFeedEndFollow";
 import { useMessageTimeFormatter } from "./useMessageTimeFormatter";
 import { perfProbe, type PerfProbe } from "../development/perf-probe-hooks";
+import { classifyScrollOffsetBucket } from "@t3tools/client-runtime/cartridges";
 import {
   feedScrollTrace,
   type FeedScrollAction,
   type FeedScrollMeasurement,
 } from "../diagnostics/feedScrollTrace";
+import {
+  notePostTransitionInteraction,
+  recordThreadFeedLanding,
+} from "../diagnostics/uxNavigationTelemetry";
 
 // iOS interactive dismissal starts only once the finger reaches the keyboard, below the floating
 // composer, so a drag toward older messages dismisses it explicitly.
@@ -4940,6 +4945,36 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   // still leave it hundreds of points short of the end; isAtEnd stays true through that.
   const settling = props.feed.length > 0 && landedListKey !== feedThreadKey;
   const landingFallback = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reportedLandingKeyRef = useRef<string | null>(null);
+  const feedSettled =
+    focused && tabActive && (props.feed.length === 0 || landedListKey === feedThreadKey);
+  const feedEmpty = props.feed.length === 0;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- emits one structural landing scroll-position sample per thread open or focus return once initial list positioning settles
+  useEffect(() => {
+    if (!focused || !tabActive) {
+      reportedLandingKeyRef.current = null;
+      return;
+    }
+    if (!feedSettled || reportedLandingKeyRef.current === feedThreadKey) return;
+    const state = listRef.current?.getState();
+    if (!state) {
+      if (!feedEmpty) return;
+      reportedLandingKeyRef.current = feedThreadKey;
+      recordThreadFeedLanding({ atBottom: true, scrollOffsetBucket: "bottom" });
+      return;
+    }
+    reportedLandingKeyRef.current = feedThreadKey;
+    const atBottom = state.isAtEnd || state.isFollowingEnd;
+    recordThreadFeedLanding({
+      atBottom,
+      scrollOffsetBucket: classifyScrollOffsetBucket({
+        offset: state.scroll,
+        contentLength: state.contentLength,
+        viewportLength: state.scrollLength,
+        isAtEnd: atBottom,
+      }),
+    });
+  }, [feedEmpty, feedSettled, feedThreadKey, focused, listRef, tabActive]);
   const readerRunIdRef = useRef<RunId | null>(null);
   const isDraggingRef = useRef(false);
   const headerSizeRef = useRef(usesNativeAutomaticInsets ? 0 : topContentInset);
@@ -6118,6 +6153,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             onScroll={handleScroll}
             onScrollBeginDrag={(event) => {
               isDraggingRef.current = true;
+              notePostTransitionInteraction("scroll");
               if (tabReanchorFrameRef.current !== null) {
                 cancelAnimationFrame(tabReanchorFrameRef.current);
                 tabReanchorFrameRef.current = null;

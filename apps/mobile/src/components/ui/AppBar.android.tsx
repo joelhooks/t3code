@@ -1,6 +1,8 @@
+import { NavigationRouteContext } from "@react-navigation/native";
 import { useGT } from "gt-react-native";
 import { type RefObject, use, useRef, useState } from "react";
 import { Keyboard, type TextInputInstance, View } from "react-native";
+import { trackBackButtonTap } from "../../features/diagnostics/uxNavigationTelemetry";
 import { useHardwareBack } from "../../lib/backHandler";
 import { useToolbarLayout } from "./useToolbarLayout";
 import { BottomSheetContext } from "./BottomSheetContext";
@@ -37,11 +39,17 @@ interface SearchState {
 
 export function AppBar(barProps: AppBarProps) {
   const { layout } = useAdaptiveWorkspaceLayout();
+  const route = use(NavigationRouteContext);
+  const rawOnBack =
+    barProps.onBack ??
+    (layout.usesSplitView ? barProps.backInSplitView?.onPress : barProps.onBackToList);
+  const trackedOnBack =
+    rawOnBack && !barProps.sheet && !barProps.embedded
+      ? () => trackBackButtonTap(route?.name, "header", rawOnBack)
+      : rawOnBack;
   const props = {
     ...barProps,
-    onBack:
-      barProps.onBack ??
-      (layout.usesSplitView ? barProps.backInSplitView?.onPress : barProps.onBackToList),
+    onBack: trackedOnBack,
   };
   return props.search ? (
     <SearchableAppBar {...props} search={props.search} />

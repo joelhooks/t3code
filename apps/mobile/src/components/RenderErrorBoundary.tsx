@@ -1,3 +1,7 @@
+import {
+  recordRenderError,
+  type UsageRenderErrorBoundary,
+} from "@t3tools/client-runtime/cartridges";
 import { Observe } from "expo-observe";
 import { T, useGT } from "gt-react-native";
 import { Component, type ReactNode } from "react";
@@ -10,6 +14,7 @@ import { errorDetailsPreview } from "./RenderErrorBoundary.logic";
 
 interface RenderErrorBoundaryProps {
   readonly children: ReactNode;
+  readonly boundary?: UsageRenderErrorBoundary;
   readonly resetKeys?: ReadonlyArray<unknown>;
   readonly renderFallback?: (props: RenderFailureProps) => ReactNode;
 }
@@ -70,6 +75,7 @@ export class RenderErrorBoundary extends Component<
   override componentDidCatch(error: unknown, info: { componentStack?: string }) {
     // A caught render error never reaches Observe's global handler.
     Observe.reportError(error);
+    recordRenderError(this.props.boundary ?? "screen", error);
     this.setState({ componentStack: info.componentStack });
   }
 

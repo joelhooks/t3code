@@ -2,6 +2,7 @@ import { StackActions, useFocusEffect, useNavigation } from "@react-navigation/n
 import { useCallback } from "react";
 import { BackHandler, Keyboard, Platform } from "react-native";
 import { returnToAndroidWorkspaceList } from "../../../lib/android-workspace-navigation";
+import { trackBackButtonTap } from "../../diagnostics/uxNavigationTelemetry";
 
 export function useWorkspaceBackNavigation() {
   const navigation = useNavigation();
@@ -19,7 +20,7 @@ export function useAndroidWorkspaceBack() {
       if (Platform.OS !== "android") return;
       const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
         if (Keyboard.isVisible()) Keyboard.dismiss();
-        else goBack();
+        else trackBackButtonTap(undefined, "gesture", goBack);
         return true;
       });
       return () => subscription.remove();
