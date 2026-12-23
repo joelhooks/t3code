@@ -58,7 +58,16 @@ export function serverUpdateStageLabel(
   return resolve(UPDATE_STAGE_LABELS[stage]);
 }
 
-/** A Stable/Nightly switch can check the database. Upstream can never replace Ratcode. */
+/** Why the environment's policy refuses server updates, read outside render. */
+function readUpdatesDenial(environmentId: EnvironmentId, m: M): string | undefined {
+  return managedUpdatesDenial(
+    appAtomRegistry.get(environmentPresentations.serverConfigsAtom).get(environmentId)
+      ?.managedPolicy,
+    m,
+  );
+}
+
+/** A Stable/Nightly switch can check the database. Upstream can never replace a fork build. */
 function refusedCrossing(
   target: {
     readonly selfUpdate: ServerSelfUpdateCapability | null;
@@ -121,13 +130,7 @@ export function useServerUpdate() {
     { quiet = false }: { readonly quiet?: boolean } = {},
   ): Promise<ServerUpdateOutcome> => {
     const { environmentId, serverLabel, selfUpdate, targetVersion } = target;
-    const config = appAtomRegistry
-      .get(environmentPresentations.serverConfigsAtom)
-      .get(environmentId);
-    if (refusedCrossing(target, config?.environment.serverVersion) === "ratcode") {
-      return { status: "skipped" };
-    }
-    const denial = managedUpdatesDenial(config?.managedPolicy, m);
+    const denial = readUpdatesDenial(environmentId, m);
     if (denial !== undefined) {
       if (!quiet) {
         toastManager.add({
@@ -137,6 +140,12 @@ export function useServerUpdate() {
         });
       }
       return { status: "failed", message: denial };
+    }
+    const serverVersion = appAtomRegistry
+      .get(environmentPresentations.serverConfigsAtom)
+      .get(environmentId)?.environment.serverVersion;
+    if (refusedCrossing(target, serverVersion) === "ratcode") {
+      return { status: "skipped" };
     }
     if (
       !canUpdateServer(appAtomRegistry.get(environmentSession.sessionStateAtom(environmentId))) ||
@@ -358,9 +367,6 @@ export function ServerUpdateAction({
     });
   };
 
-  const crossing = refusedCrossing({ selfUpdate, targetVersion, channel }, serverVersion);
-  if (crossing === "ratcode") return null;
-
   if (updatesDenial !== undefined) {
     return appearance === "icon" ? (
       <ManagedControl reason={updatesDenial}>
@@ -372,6 +378,9 @@ export function ServerUpdateAction({
       <span className="text-muted-foreground text-xs">{updatesDenial}</span>
     );
   }
+
+  const crossing = refusedCrossing({ selfUpdate, targetVersion, channel }, serverVersion);
+  if (crossing === "ratcode") return null;
 
   if (selfUpdate === "desktop-managed" && !desktopAppUpdate) {
     return (

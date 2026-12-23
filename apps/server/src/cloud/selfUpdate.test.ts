@@ -259,7 +259,7 @@ it.layer(NodeServices.layer)("server self update", (it) => {
     }),
   );
 
-  it.effect("a Ratcode host neither stages upstream nor accepts an explicit switch", () =>
+  it.effect("a fork host neither stages upstream nor accepts an explicit track switch", () =>
     Effect.gen(function* () {
       const original = packageJson.version;
       yield* Effect.addFinalizer(() =>
@@ -268,14 +268,31 @@ it.layer(NodeServices.layer)("server self update", (it) => {
         }),
       );
       packageJson.version = "0.1.17-ratcode.1";
-      const { selfUpdate, urls, order } = yield* makeHarness();
+      const service = yield* makeHarness();
+      const desktop = yield* makeHarness({
+        mode: "desktop",
+        desktopAppUpdate: {
+          available: true,
+          run: () => Effect.die("unexpected desktop app update run"),
+          commit: () => Effect.never,
+        },
+      });
       yield* TestClock.adjust("1 hour");
-      const refusal = yield* selfUpdate
-        .update({ targetVersion: "0.1.18", targetDatabaseMigration: 9999 })
-        .pipe(Effect.flip);
-      expect(refusal.reason).toContain("upstream");
-      expect(urls).toEqual([]);
-      expect(order).toEqual([]);
+      for (const harness of [service, desktop]) {
+        for (const input of [
+          { targetVersion: "0.1.18", targetDatabaseMigration: 9999 },
+          {
+            targetVersion: "0.1.18-nightly.20261222.1",
+            channel: "nightly" as const,
+            targetDatabaseMigration: 9999,
+          },
+        ]) {
+          const refusal = yield* harness.selfUpdate.update(input).pipe(Effect.flip);
+          expect(refusal.reason).toContain("upstream");
+        }
+      }
+      expect([...service.urls, ...desktop.urls]).toEqual([]);
+      expect([...service.order, ...desktop.order]).toEqual([]);
     }),
   );
 
