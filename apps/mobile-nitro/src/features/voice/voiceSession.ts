@@ -306,6 +306,7 @@ class GlobalVoiceSession {
     });
     let cleanup: ReturnType<typeof prepareMobileSpeechCleanup> | undefined;
     this.controller = new VoiceInputController({
+      retryFailedRecording: true,
       recorder: this.recorder,
       getDictationContext: () =>
         this.target?.recordingHandler

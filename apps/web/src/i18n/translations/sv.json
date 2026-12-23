@@ -7441,7 +7441,6 @@
   "3d6039f3e56f6448": "Väntar på värdens status",
   "e1a0ce2e00552177": "Bevakar",
   "ec8cd2e1f02440f1": [["host"], "-stack med ", ["size"], ": om du mergar ett lager landar de under det."],
-  "82f90776dbf36695": [["size"], " ", ["terms", "select", { "cr": "ändringsbegäranden", "mr": "merge requests", "other": "pull requests" }], " kedjade efter basgren."],
   "3050b8972fc460c8": ["Åtgärder för #", ["number"]],
   "37cf0f199f9afac1": "Sluta bevaka",
   "7d81dfc4935197f7": "Bevaka ändringar",
@@ -12670,5 +12669,31 @@
   "c92bbabf1eecd3d7": "Förfrågningar om att gå med i T3 Connect",
   "af82430ae1f4707a": "Visa en avisering när en maskin vill ansluta. Om du stänger aviseringen eller avslår förfrågan tystas nya aviseringar i 24 timmar.",
   "01a419e11bbdf6df": "Lägg till maskin",
-  "db97f5806fa2df30": "Rapporterat namn"
+  "db97f5806fa2df30": "Rapporterat namn",
+  "4250f1bc9600c13a": "Ingen fil på den sökvägen matchar en modellvariant som stöds och som inte redan är installerad.",
+  "b703a07bf0c84227": "Kopiera fil",
+  "6bb3737f6cec520c": ["Öppna Inställningar → Delning och åtkomst på en enhet som redan är ansluten till den här miljön och godkänn koden. Eller kör", " ", { "t": "code", "i": 1, "c": ["t3 auth connect-device approve ", { "i": 2, "v": "v" }] }, " på miljöns dator. Ladda sedan om den här sidan."],
+  "40adb5cd08074f76": "Utdata har kortats ned",
+  "08f051faff6541de": "Kopiera sökväg till loggen",
+  "1ab7245a1a413ac2": "Kontexten har mergats tillbaka. Ditt nästa meddelande tar med den.",
+  "354e20c203638cd8": "Laddar ner filen…",
+  "11ac2059c450348e": "Du kan klistra in den när nedladdningen är klar.",
+  "21394636104a9b95": "Kopierar fil…",
+  "cde589a75b36d8bb": "Filen har kopierats",
+  "aed6bdfce1106a08": "Filen kunde inte sparas på den här datorn. Kontrollera det lediga diskutrymmet.",
+  "dce58d50fa8b38e9": "Tidigare godkänd",
+  "183ff20025514abd": [
+    [
+      "count",
+      "plural",
+      { "one": [["count"], " ", ["terms", "select", { "cr": "ändringsbegäranden", "mr": "merge requests", "other": "pull requests" }], " kedjade efter basgren."], "other": [["count"], " ", ["terms", "select", { "cr": "ändringsbegäranden", "mr": "merge requests", "other": "pull requests" }], " kedjade efter basgren."] }
+    ]
+  ],
+  "b7a7f16b7321aaf2": "förlåt",
+  "76d971e4bb0bb02c": "T3 Connect-inloggningen lästes inte in.",
+  "55253b2649fa3c7a": "Den här enhetens T3 Connect-inloggning lästes inte in",
+  "c2ab471c74abf17c": "Läs in igen eller starta om T3 Code på den här enheten.",
+  "9e2a4250338e7b0b": "Om den fortfarande inte läses in loggar du in på T3 Connect igen under Inställningar.",
+  "b32762d16cdfa7a3": "T3 Connect-inloggningen lästes inte in",
+  "1ac67990326d3510": ["Läs in igen för att återansluta till ", ["environment"], "."]
 }

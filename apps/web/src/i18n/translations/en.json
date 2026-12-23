@@ -7167,7 +7167,6 @@
   "3d6039f3e56f6448": "Waiting for host state",
   "e1a0ce2e00552177": "Watching",
   "ec8cd2e1f02440f1": [["host"], " stack of ", ["size"], ": merging a layer lands the ones below it."],
-  "82f90776dbf36695": [["size"], " ", ["terms", "select", { "cr": "change requests", "mr": "merge requests", "other": "pull requests" }], " chained by base branch."],
   "3050b8972fc460c8": ["Actions for #", ["number"]],
   "37cf0f199f9afac1": "Stop watching",
   "7d81dfc4935197f7": "Watch for changes",
@@ -12394,5 +12393,31 @@
   "c92bbabf1eecd3d7": "T3 Connect join requests",
   "af82430ae1f4707a": "Show a notification when a machine asks to join. Dismissing or rejecting a request silences new notifications for 24 hours.",
   "01a419e11bbdf6df": "Add machine",
-  "db97f5806fa2df30": "Reported name"
+  "db97f5806fa2df30": "Reported name",
+  "4250f1bc9600c13a": "No file at that path matches a supported model variant that is not installed yet.",
+  "b703a07bf0c84227": "Copy file",
+  "6bb3737f6cec520c": ["On a device already connected to this environment, open Settings → Sharing & access and approve the code. Or run", " ", { "t": "code", "i": 1, "c": ["t3 auth connect-device approve ", { "i": 2, "v": "v" }] }, " ", "on the environment's machine. Then reload this page."],
+  "40adb5cd08074f76": "Output truncated",
+  "08f051faff6541de": "Copy log path",
+  "1ab7245a1a413ac2": "Context merged back. Your next message will include it.",
+  "354e20c203638cd8": "Downloading file…",
+  "11ac2059c450348e": "You can paste it when the download finishes.",
+  "21394636104a9b95": "Copying file…",
+  "cde589a75b36d8bb": "File copied",
+  "aed6bdfce1106a08": "The file could not be saved on this computer. Check its free disk space.",
+  "dce58d50fa8b38e9": "Previously approved",
+  "183ff20025514abd": [
+    [
+      "count",
+      "plural",
+      { "one": [["count"], " ", ["terms", "select", { "cr": "change requests", "mr": "merge requests", "other": "pull requests" }], " chained by base branch."], "other": [["count"], " ", ["terms", "select", { "cr": "change requests", "mr": "merge requests", "other": "pull requests" }], " chained by base branch."] }
+    ]
+  ],
+  "b7a7f16b7321aaf2": "sorry",
+  "76d971e4bb0bb02c": "The T3 Connect sign-in did not load.",
+  "55253b2649fa3c7a": "This device's T3 Connect sign-in did not load",
+  "c2ab471c74abf17c": "Reload or restart T3 Code on this device.",
+  "9e2a4250338e7b0b": "If it still does not load, sign in to T3 Connect again in Settings.",
+  "b32762d16cdfa7a3": "T3 Connect sign-in did not load",
+  "1ac67990326d3510": ["Reload to reconnect ", ["environment"], "."]
 }

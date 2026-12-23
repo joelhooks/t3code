@@ -8474,5 +8474,23 @@
   "35191466396e93e0": ["+", ["percent"], "% teraz"],
   "eb1790e015a8b351": ["+", ["percent"], "% resetuje się za chwilę"],
   "8e371011c030c973": ["+", ["percent"], "% za ", ["duration"]],
-  "69b9a667f6add019": ["Odwołanie w ", ["source"]]
+  "69b9a667f6add019": ["Odwołanie w ", ["source"]],
+  "208d81634c27618c": "zatwierdził wcześniej",
+  "bfaa7f90c32d95c8": "wycofał zatwierdzenie",
+  "1ab7245a1a413ac2": "Kontekst scalono z powrotem. Twoja następna wiadomość go uwzględni.",
+  "40adb5cd08074f76": "Wynik skrócony",
+  "08f051faff6541de": "Kopiuj ścieżkę do dziennika",
+  "4250f1bc9600c13a": "Żaden plik pod tą ścieżką nie pasuje do obsługiwanego wariantu modelu, który nie jest jeszcze zainstalowany.",
+  "51086378047a279e": [
+    { "t": "Text", "i": 1, "c": { "i": 2, "v": "v" } },
+    { "t": "Text", "i": 3, "c": " zatwierdził wcześniej" }
+  ],
+  "c74217b40d06cd8f": [
+    { "t": "Text", "i": 1, "c": { "i": 2, "v": "v" } },
+    { "t": "Text", "i": 3, "c": " wycofał zatwierdzenie" }
+  ],
+  "76d971e4bb0bb02c": "Nie udało się załadować logowania T3 Connect.",
+  "55253b2649fa3c7a": "Nie udało się załadować logowania T3 Connect na tym urządzeniu",
+  "c2ab471c74abf17c": "Odśwież lub uruchom ponownie T3 Code na tym urządzeniu.",
+  "9e2a4250338e7b0b": "Jeśli nadal się nie ładuje, zaloguj się ponownie do T3 Connect w Ustawieniach."
 }

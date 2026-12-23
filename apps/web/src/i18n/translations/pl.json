@@ -8305,7 +8305,6 @@
   "3d6039f3e56f6448": "Oczekiwanie na stan hosta",
   "e1a0ce2e00552177": "Obserwowane",
   "ec8cd2e1f02440f1": ["Stack hosta ", ["host"], " o rozmiarze ", ["size"], ": scalenie warstwy wprowadza także warstwy poniżej."],
-  "82f90776dbf36695": [["size"], " ", ["terms", "select", { "cr": "change requestów", "mr": "merge requestów", "other": "pull requestów" }], " połączonych w łańcuch według gałęzi bazowej."],
   "3050b8972fc460c8": ["Akcje dla #", ["number"]],
   "37cf0f199f9afac1": "Przestań obserwować",
   "7d81dfc4935197f7": "Obserwuj zmiany",
@@ -13706,5 +13705,36 @@
   "c92bbabf1eecd3d7": "Prośby o dołączenie do T3 Connect",
   "af82430ae1f4707a": "Wyświetl powiadomienie, gdy maszyna poprosi o dołączenie. Zamknięcie powiadomienia lub odrzucenie prośby wycisza nowe powiadomienia na 24 godziny.",
   "01a419e11bbdf6df": "Dodaj maszynę",
-  "db97f5806fa2df30": "Zgłoszona nazwa"
+  "db97f5806fa2df30": "Zgłoszona nazwa",
+  "4250f1bc9600c13a": "Żaden plik pod tą ścieżką nie pasuje do obsługiwanego wariantu modelu, który nie jest jeszcze zainstalowany.",
+  "b703a07bf0c84227": "Skopiuj plik",
+  "6bb3737f6cec520c": ["Na urządzeniu już połączonym z tym środowiskiem otwórz Ustawienia → Udostępnianie i dostęp i zatwierdź kod. Albo uruchom", " ", { "t": "code", "i": 1, "c": ["t3 auth connect-device approve ", { "i": 2, "v": "v" }] }, " na komputerze tego środowiska. Następnie odśwież tę stronę."],
+  "40adb5cd08074f76": "Wynik skrócony",
+  "08f051faff6541de": "Kopiuj ścieżkę do dziennika",
+  "1ab7245a1a413ac2": "Kontekst scalono z powrotem. Twoja następna wiadomość go uwzględni.",
+  "354e20c203638cd8": "Pobieranie pliku…",
+  "11ac2059c450348e": "Możesz go wkleić po zakończeniu pobierania.",
+  "21394636104a9b95": "Kopiowanie pliku…",
+  "cde589a75b36d8bb": "Skopiowano plik",
+  "aed6bdfce1106a08": "Nie udało się zapisać pliku na tym komputerze. Sprawdź ilość wolnego miejsca na dysku.",
+  "dce58d50fa8b38e9": "Wcześniejsze zatwierdzenie",
+  "183ff20025514abd": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " ", ["terms", "select", { "cr": "change request", "mr": "merge request", "other": "pull request" }], " połączony w łańcuch według gałęzi bazowej."],
+        "few": [["count"], " ", ["terms", "select", { "cr": "change requesty", "mr": "merge requesty", "other": "pull requesty" }], " połączone w łańcuch według gałęzi bazowej."],
+        "many": [["count"], " ", ["terms", "select", { "cr": "change requestów", "mr": "merge requestów", "other": "pull requestów" }], " połączonych w łańcuch według gałęzi bazowej."],
+        "other": [["count"], " ", ["terms", "select", { "cr": "change requestów", "mr": "merge requestów", "other": "pull requestów" }], " połączonych w łańcuch według gałęzi bazowej."]
+      }
+    ]
+  ],
+  "b7a7f16b7321aaf2": "przepraszam",
+  "76d971e4bb0bb02c": "Nie udało się załadować logowania T3 Connect.",
+  "55253b2649fa3c7a": "Nie udało się załadować logowania T3 Connect na tym urządzeniu",
+  "c2ab471c74abf17c": "Odśwież lub uruchom ponownie T3 Code na tym urządzeniu.",
+  "9e2a4250338e7b0b": "Jeśli nadal się nie ładuje, zaloguj się ponownie do T3 Connect w Ustawieniach.",
+  "b32762d16cdfa7a3": "Nie udało się załadować logowania T3 Connect",
+  "1ac67990326d3510": ["Odśwież, aby ponownie połączyć się z ", ["environment"], "."]
 }

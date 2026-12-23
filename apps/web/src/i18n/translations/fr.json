@@ -7749,7 +7749,6 @@
   "3d6039f3e56f6448": "En attente de l’état de l’hôte",
   "e1a0ce2e00552177": "Surveillance",
   "ec8cd2e1f02440f1": ["Pile ", ["host"], " de ", ["size"], " : fusionner une couche intègre aussi celles du dessous."],
-  "82f90776dbf36695": [["size"], " ", ["terms", "select", { "cr": "demandes de modification", "mr": "merge requests", "other": "pull requests" }], " chaînées par branche de base."],
   "3050b8972fc460c8": ["Actions pour #", ["number"]],
   "37cf0f199f9afac1": "Arrêter la surveillance",
   "7d81dfc4935197f7": "Surveiller les changements",
@@ -13000,5 +12999,34 @@
   "c92bbabf1eecd3d7": "Demandes d’accès à T3 Connect",
   "af82430ae1f4707a": "Afficher une notification lorsqu’une machine demande à rejoindre T3 Connect. Fermer la notification ou refuser la demande suspend les notifications pendant 24 heures.",
   "01a419e11bbdf6df": "Ajouter une machine",
-  "db97f5806fa2df30": "Nom déclaré"
+  "db97f5806fa2df30": "Nom déclaré",
+  "4250f1bc9600c13a": "Aucun fichier à cet emplacement ne correspond à une variante de modèle prise en charge qui n’est pas encore installée.",
+  "b703a07bf0c84227": "Copier le fichier",
+  "6bb3737f6cec520c": ["Sur un appareil déjà connecté à cet environnement, ouvrez Paramètres → Partage et accès et approuvez le code. Ou exécutez", " ", { "t": "code", "i": 1, "c": ["t3 auth connect-device approve ", { "i": 2, "v": "v" }] }, " sur la machine de l’environnement. Rechargez ensuite cette page."],
+  "40adb5cd08074f76": "Sortie tronquée",
+  "08f051faff6541de": "Copier le chemin du journal",
+  "1ab7245a1a413ac2": "Contexte fusionné. Votre prochain message l’inclura.",
+  "354e20c203638cd8": "Téléchargement du fichier…",
+  "11ac2059c450348e": "Vous pourrez le coller une fois le téléchargement terminé.",
+  "21394636104a9b95": "Copie du fichier…",
+  "cde589a75b36d8bb": "Fichier copié",
+  "aed6bdfce1106a08": "Impossible d’enregistrer le fichier sur cet ordinateur. Vérifiez l’espace disque disponible.",
+  "dce58d50fa8b38e9": "Approbation antérieure",
+  "183ff20025514abd": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " ", ["terms", "select", { "cr": "demandes de modification", "mr": "merge requests", "other": "pull requests" }], " chaînées par branche de base."],
+        "other": [["count"], " ", ["terms", "select", { "cr": "demandes de modification", "mr": "merge requests", "other": "pull requests" }], " chaînées par branche de base."]
+      }
+    ]
+  ],
+  "b7a7f16b7321aaf2": "pardon",
+  "76d971e4bb0bb02c": "La connexion T3 Connect ne s’est pas chargée.",
+  "55253b2649fa3c7a": "La connexion T3 Connect de cet appareil ne s’est pas chargée",
+  "c2ab471c74abf17c": "Rechargez ou redémarrez T3 Code sur cet appareil.",
+  "9e2a4250338e7b0b": "Si elle ne se charge toujours pas, reconnectez-vous à T3 Connect dans les Paramètres.",
+  "b32762d16cdfa7a3": "La connexion T3 Connect ne s’est pas chargée",
+  "1ac67990326d3510": ["Rechargez pour reconnecter ", ["environment"], "."]
 }

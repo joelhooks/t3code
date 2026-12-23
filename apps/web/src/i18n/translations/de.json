@@ -7911,7 +7911,6 @@
   "3d6039f3e56f6448": "Warte auf Status des Hosts",
   "e1a0ce2e00552177": "Beobachtet",
   "ec8cd2e1f02440f1": [["host"], "-Stack aus ", ["size"], ": Das Mergen einer Ebene übernimmt die darunterliegenden."],
-  "82f90776dbf36695": [["terms", "select", { "cr": [["size"], " Änderungsanfragen, über den Basis-Branch verkettet."], "mr": [["size"], " Merge Requests, über den Basis-Branch verkettet."], "other": [["size"], " Pull Requests, über den Basis-Branch verkettet."] }]],
   "3050b8972fc460c8": ["Aktionen für #", ["number"]],
   "37cf0f199f9afac1": "Beobachtung beenden",
   "7d81dfc4935197f7": "Auf Änderungen beobachten",
@@ -13174,5 +13173,39 @@
   "c92bbabf1eecd3d7": "Beitrittsanfragen für T3 Connect",
   "af82430ae1f4707a": "Benachrichtigen, wenn eine Maschine beitreten möchte. Wenn du die Benachrichtigung schließt oder die Anfrage ablehnst, erhältst du 24 Stunden lang keine neuen Benachrichtigungen.",
   "01a419e11bbdf6df": "Maschine hinzufügen",
-  "db97f5806fa2df30": "Gemeldeter Name"
+  "db97f5806fa2df30": "Gemeldeter Name",
+  "4250f1bc9600c13a": "Unter diesem Pfad passt keine Datei zu einer unterstützten Modellvariante, die noch nicht installiert ist.",
+  "b703a07bf0c84227": "Datei kopieren",
+  "6bb3737f6cec520c": [
+    "Öffne auf einem Gerät, das bereits mit dieser Umgebung verbunden ist, Einstellungen → Freigabe & Zugriff und genehmige den Code. Oder führe",
+    " ",
+    { "t": "code", "i": 1, "c": ["t3 auth connect-device approve ", { "i": 2, "v": "v" }] },
+    " auf dem Rechner der Umgebung aus. Lade danach diese Seite neu."
+  ],
+  "40adb5cd08074f76": "Ausgabe gekürzt",
+  "08f051faff6541de": "Protokollpfad kopieren",
+  "1ab7245a1a413ac2": "Kontext zurückgeführt. Deine nächste Nachricht enthält ihn.",
+  "354e20c203638cd8": "Datei wird heruntergeladen…",
+  "11ac2059c450348e": "Du kannst sie einfügen, sobald der Download abgeschlossen ist.",
+  "21394636104a9b95": "Datei wird kopiert…",
+  "cde589a75b36d8bb": "Datei kopiert",
+  "aed6bdfce1106a08": "Die Datei konnte nicht auf diesem Computer gespeichert werden. Prüfe den freien Speicherplatz.",
+  "dce58d50fa8b38e9": "Zuvor genehmigt",
+  "183ff20025514abd": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["terms", "select", { "cr": [["count"], " Änderungsanfragen, über den Basis-Branch verkettet."], "mr": [["count"], " Merge Requests, über den Basis-Branch verkettet."], "other": [["count"], " Pull Requests, über den Basis-Branch verkettet."] }]],
+        "other": [["terms", "select", { "cr": [["count"], " Änderungsanfragen, über den Basis-Branch verkettet."], "mr": [["count"], " Merge Requests, über den Basis-Branch verkettet."], "other": [["count"], " Pull Requests, über den Basis-Branch verkettet."] }]]
+      }
+    ]
+  ],
+  "b7a7f16b7321aaf2": "Entschuldigung",
+  "76d971e4bb0bb02c": "Die T3-Connect-Anmeldung wurde nicht geladen.",
+  "55253b2649fa3c7a": "Die T3-Connect-Anmeldung dieses Geräts wurde nicht geladen",
+  "c2ab471c74abf17c": "Lade T3 Code auf diesem Gerät neu oder starte es neu.",
+  "9e2a4250338e7b0b": "Wenn sie dann immer noch nicht lädt, melde dich in den Einstellungen erneut bei T3 Connect an.",
+  "b32762d16cdfa7a3": "T3-Connect-Anmeldung wurde nicht geladen",
+  "1ac67990326d3510": ["Neu laden, um ", ["environment"], " wieder zu verbinden."]
 }

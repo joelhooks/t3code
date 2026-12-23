@@ -7859,5 +7859,23 @@
   "35191466396e93e0": ["+", ["percent"], " % ahora"],
   "eb1790e015a8b351": ["+", ["percent"], " % Se restablece en un momento"],
   "8e371011c030c973": ["+", ["percent"], " % en ", ["duration"]],
-  "69b9a667f6add019": ["Referencia en ", ["source"]]
+  "69b9a667f6add019": ["Referencia en ", ["source"]],
+  "208d81634c27618c": "aprobó anteriormente",
+  "bfaa7f90c32d95c8": "retiró su aprobación",
+  "1ab7245a1a413ac2": "Contexto fusionado de vuelta. Tu próximo mensaje lo incluirá.",
+  "40adb5cd08074f76": "Salida truncada",
+  "08f051faff6541de": "Copiar ruta del registro",
+  "4250f1bc9600c13a": "Ningún archivo de esa ruta coincide con una variante de modelo compatible que aún no esté instalada.",
+  "51086378047a279e": [
+    { "t": "Text", "i": 1, "c": { "i": 2, "v": "v" } },
+    { "t": "Text", "i": 3, "c": " aprobó anteriormente" }
+  ],
+  "c74217b40d06cd8f": [
+    { "t": "Text", "i": 1, "c": { "i": 2, "v": "v" } },
+    { "t": "Text", "i": 3, "c": " retiró su aprobación" }
+  ],
+  "76d971e4bb0bb02c": "El inicio de sesión de T3 Connect no se cargó.",
+  "55253b2649fa3c7a": "El inicio de sesión de T3 Connect de este dispositivo no se cargó",
+  "c2ab471c74abf17c": "Recarga o reinicia T3 Code en este dispositivo.",
+  "9e2a4250338e7b0b": "Si sigue sin cargarse, vuelve a iniciar sesión en T3 Connect en Ajustes."
 }

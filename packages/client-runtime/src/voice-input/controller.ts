@@ -736,9 +736,12 @@ export class VoiceInputController {
       const signal = this.transcriptionAbortController.signal;
       const capturedDraft = this.capturedDraft;
       let transcript: string;
+      // A live start that resolved without text leaves the recorded file as the only source.
+      let fromFile = false;
       try {
         const live = this.liveTranscription ? await this.liveTranscription : null;
         if (live && "error" in live) throw live.error;
+        fromFile = live?.text == null && !transcription.streaming;
         transcript =
           live?.text ??
           (await runTranscriptionOperation(() =>
@@ -756,7 +759,7 @@ export class VoiceInputController {
           const canRetry = transcription.prepareRetry
             ? code === "transcription-failed" || code === "preparation-failed"
             : this.dependencies.retryFailedRecording && code !== "preparation-failed";
-          if (canRetry && !this.liveTranscription && !transcription.streaming && recordingUri) {
+          if (canRetry && fromFile && recordingUri) {
             this.retryRecording = {
               uri: recordingUri,
               ownerKey: capturedDraft.ownerKey,

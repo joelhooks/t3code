@@ -152,6 +152,7 @@ export class VoiceInputSession {
     let segments: readonly VoiceTranscriptSegment[] = [];
     this.controller = new VoiceInputController({
       ...dependencies,
+      retryFailedRecording: true,
       canStart: () => dependencies.canStart(this.snapshot.rawAudio),
       getTranscriber: () => {
         const transcriber = dependencies.getTranscriber();

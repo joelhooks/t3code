@@ -7669,7 +7669,6 @@
   "3d6039f3e56f6448": "Aguardando o estado do host",
   "e1a0ce2e00552177": "Acompanhando",
   "ec8cd2e1f02440f1": ["Pilha de ", ["size"], " no ", ["host"], ": mesclar uma camada também integra as que estão abaixo dela."],
-  "82f90776dbf36695": [["size"], " ", ["terms", "select", { "cr": "solicitações de alteração encadeadas", "mr": "merge requests encadeados", "other": "pull requests encadeados" }], " pelo branch base."],
   "3050b8972fc460c8": ["Ações do #", ["number"]],
   "37cf0f199f9afac1": "Parar de acompanhar",
   "7d81dfc4935197f7": "Acompanhar alterações",
@@ -12898,5 +12897,34 @@
   "c92bbabf1eecd3d7": "Solicitações de entrada no T3 Connect",
   "af82430ae1f4707a": "Mostrar uma notificação quando uma máquina solicitar acesso. Dispensar a notificação ou rejeitar a solicitação silencia novas notificações por 24 horas.",
   "01a419e11bbdf6df": "Adicionar máquina",
-  "db97f5806fa2df30": "Nome informado"
+  "db97f5806fa2df30": "Nome informado",
+  "4250f1bc9600c13a": "Nenhum arquivo nesse caminho corresponde a uma variante de modelo compatível que ainda não esteja instalada.",
+  "b703a07bf0c84227": "Copiar arquivo",
+  "6bb3737f6cec520c": ["Em um dispositivo já conectado a este ambiente, abra Configurações → Compartilhamento e acesso e aprove o código. Ou execute", " ", { "t": "code", "i": 1, "c": ["t3 auth connect-device approve ", { "i": 2, "v": "v" }] }, " na máquina do ambiente. Depois, recarregue esta página."],
+  "40adb5cd08074f76": "Saída truncada",
+  "08f051faff6541de": "Copiar caminho do log",
+  "1ab7245a1a413ac2": "Contexto mesclado de volta. Sua próxima mensagem vai incluí-lo.",
+  "354e20c203638cd8": "Baixando o arquivo…",
+  "11ac2059c450348e": "Você poderá colá-lo quando o download terminar.",
+  "21394636104a9b95": "Copiando o arquivo…",
+  "cde589a75b36d8bb": "Arquivo copiado",
+  "aed6bdfce1106a08": "Não foi possível salvar o arquivo neste computador. Verifique o espaço livre em disco.",
+  "dce58d50fa8b38e9": "Aprovação anterior",
+  "183ff20025514abd": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " ", ["terms", "select", { "cr": "solicitações de alteração encadeadas", "mr": "merge requests encadeados", "other": "pull requests encadeados" }], " pelo branch base."],
+        "other": [["count"], " ", ["terms", "select", { "cr": "solicitações de alteração encadeadas", "mr": "merge requests encadeados", "other": "pull requests encadeados" }], " pelo branch base."]
+      }
+    ]
+  ],
+  "b7a7f16b7321aaf2": "desculpa",
+  "76d971e4bb0bb02c": "O login do T3 Connect não carregou.",
+  "55253b2649fa3c7a": "O login do T3 Connect deste dispositivo não carregou",
+  "c2ab471c74abf17c": "Recarregue ou reinicie o T3 Code neste dispositivo.",
+  "9e2a4250338e7b0b": "Se ainda não carregar, entre no T3 Connect novamente em Configurações.",
+  "b32762d16cdfa7a3": "O login do T3 Connect não carregou",
+  "1ac67990326d3510": ["Recarregue para reconectar ", ["environment"], "."]
 }
