@@ -78,12 +78,11 @@ import { preloadWelcomeArt } from "./components/ui/WelcomeIntro";
 import {
   buildAppLinkingPrefixes,
   consumeInitialAppURL,
-  isShortUniversalLink,
-  resolveShortUniversalLink,
   restoreDraftLinkState,
   shouldHandleAppLink,
   takeCachedAndroidNotificationPath,
 } from "./lib/appLinking";
+import { withShortLinks } from "./lib/shortLinksLinking";
 import { takeInboxDeepLink } from "./features/decision-inbox/decisionInboxDeepLink";
 import { requestDecisionInboxDeepLink } from "./features/decision-inbox/decisionInboxStore";
 import { consumeAndroidLaunchIntent } from "./native/androidLaunchIntent";
@@ -178,7 +177,7 @@ function getAppStateFromPath(path: string, options: Parameters<typeof getStateFr
   );
 }
 
-const appLinking = {
+const baseAppLinking = {
   prefixes: buildAppLinkingPrefixes({
     expoPrefix: Linking.createURL("/"),
     hostedAppUrl: DEFAULT_HOSTED_APP_URL,
@@ -186,42 +185,23 @@ const appLinking = {
   }),
   config: { initialRouteName: "Home" },
   filter: (url: string) => shouldHandleAppLink(url, hasCloudPublicConfig()),
-  subscribe(listener: (url: string) => void) {
-    let active = true;
-    const subscription = Linking.addEventListener("url", ({ url }) => {
-      if (Platform.OS === "android" && rootNavigationRef.isReady()) {
-        takeCachedAndroidNotificationPath(Linking, url);
-      }
-      const shortLinkOptions = {
-        universalLinkHost: process.env.EXPO_PUBLIC_T3_UNIVERSAL_LINK_HOST,
-      };
-      if (isShortUniversalLink(url, shortLinkOptions.universalLinkHost)) {
-        void resolveShortUniversalLink(url, shortLinkOptions).then((resolvedUrl) => {
-          if (active) listener(resolvedUrl);
-        });
-        return;
-      }
-      listener(url);
-    });
-    return () => {
-      active = false;
-      subscription.remove();
-    };
-  },
-  getInitialURL: async () => {
-    const initialUrl =
-      (await consumeInitialAppURL({
-        getInitialURL: () => Linking.getInitialURL(),
-        clearInitialURL: () => Linking.clearInitialURL(),
-        consumeNativeLaunchIntent: () => consumeAndroidLaunchIntent("url"),
-        cloudConfigured: hasCloudPublicConfig(),
-        isAndroid: Platform.OS === "android",
-      })) ?? (await launchWorkspaceURL());
-    if (initialUrl === null) return null;
-    return resolveShortUniversalLink(initialUrl, {
-      universalLinkHost: process.env.EXPO_PUBLIC_T3_UNIVERSAL_LINK_HOST,
-    });
-  },
+  ...(Platform.OS === "android" && {
+    subscribe(listener: (url: string) => void) {
+      const subscription = Linking.addEventListener("url", ({ url }) => {
+        if (rootNavigationRef.isReady()) takeCachedAndroidNotificationPath(Linking, url);
+        listener(url);
+      });
+      return () => subscription.remove();
+    },
+  }),
+  getInitialURL: async () =>
+    (await consumeInitialAppURL({
+      getInitialURL: () => Linking.getInitialURL(),
+      clearInitialURL: () => Linking.clearInitialURL(),
+      consumeNativeLaunchIntent: () => consumeAndroidLaunchIntent("url"),
+      cloudConfigured: hasCloudPublicConfig(),
+      isAndroid: Platform.OS === "android",
+    })) ?? (await launchWorkspaceURL()),
   getActionFromState: (
     state: Parameters<typeof getActionFromState>[0],
     options: Parameters<typeof getActionFromState>[1],
@@ -240,6 +220,11 @@ const appLinking = {
   },
   getStateFromPath: getAppStateFromPath,
 };
+
+const appLinking = withShortLinks(baseAppLinking, {
+  universalLinkHost: process.env.EXPO_PUBLIC_T3_UNIVERSAL_LINK_HOST,
+  addUrlEventListener: (listener) => Linking.addEventListener("url", listener),
+});
 
 function appLinkAction(href: string): NavigationAction {
   const state = getAppStateFromPath(href, linkingConfig);
