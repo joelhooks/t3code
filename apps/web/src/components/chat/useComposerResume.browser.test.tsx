@@ -64,6 +64,7 @@ function ResumeButton(props: {
     clearUsageLimitsFor: () => undefined,
     scrollToEnd: () => undefined,
     setThreadError: () => undefined,
+    onSelectModel: () => undefined,
   });
   return (
     <button type="button" onClick={() => void onResume()}>
