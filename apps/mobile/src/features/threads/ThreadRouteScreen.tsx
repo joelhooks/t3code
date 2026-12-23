@@ -1234,11 +1234,15 @@ function ThreadRouteContent(
     }
   };
 
-  const [continuingElsewhere, setContinuingElsewhere] = useState(false);
+  // The offer stays up until the new run arrives; a second tap there would only be refused.
+  const [continuedRunId, setContinuedRunId] = useState<RunId | null>(null);
+  const continuedRunIdRef = useRef<RunId | null>(null);
   const handleContinueElsewhere = async () => {
     const offer = composer.stallFallback;
-    if (!selectedThread || missingWorkspace || !offer?.available || continuingElsewhere) return;
-    setContinuingElsewhere(true);
+    if (!selectedThread || missingWorkspace || !offer?.available) return;
+    if (continuedRunIdRef.current === offer.runId) return;
+    continuedRunIdRef.current = offer.runId;
+    setContinuedRunId(offer.runId);
     const result = await continueThreadRun({
       environmentId: selectedThread.environmentId,
       input: {
@@ -1257,8 +1261,9 @@ function ThreadRouteContent(
         dispatchMode: "start",
       },
     });
-    setContinuingElsewhere(false);
     if (result._tag === "Failure") {
+      continuedRunIdRef.current = null;
+      setContinuedRunId(null);
       if (!isAtomCommandInterrupted(result)) {
         const error = squashAtomCommandFailure(result);
         Dialog.alert(
@@ -1910,7 +1915,9 @@ function ThreadRouteContent(
         onStopThread={handleRequestStopThread}
         missingWorkspace={missingWorkspace}
         stallFallback={composer.stallFallback}
-        continuingElsewhere={continuingElsewhere}
+        continuingElsewhere={
+          continuedRunId !== null && continuedRunId === composer.stallFallback?.runId
+        }
         onContinueElsewhere={() => void handleContinueElsewhere()}
         onResumeQueue={composer.canResume && missingWorkspace === null ? handleResumeQueue : null}
         onSendMessage={composer.onSendMessage}

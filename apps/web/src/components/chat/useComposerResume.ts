@@ -18,7 +18,7 @@ import {
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { newMessageId } from "~/lib/utils";
 import type { ComposerHandleRef } from "../../composerHandleContext";
 import { DEFAULT_INTERACTION_MODE } from "../../types";
@@ -94,12 +94,17 @@ export function useComposerResume(input: ComposerResumeInput) {
     () => new Set(),
   );
   const isResuming = resumingThreadKeys.has(routeThreadKey);
+  // The offer stays up until the new run arrives; a second click there would only be refused.
+  const [continuedRunId, setContinuedRunId] = useState<RunId | null>(null);
+  const continuedRunIdRef = useRef<RunId | null>(null);
   const { sendInFlight: sendInFlightRef } = draftSendState(routeThreadKey);
 
   const onResume = async (elsewhere?: StallFallbackOffer) => {
     if (
       !activeThread ||
-      (elsewhere === undefined ? !canResume : !elsewhere.available) ||
+      (elsewhere === undefined
+        ? !canResume
+        : !elsewhere.available || continuedRunIdRef.current === elsewhere.runId) ||
       isSendBusy ||
       isResuming ||
       isRevertingCheckpoint ||
@@ -165,6 +170,10 @@ export function useComposerResume(input: ComposerResumeInput) {
         );
       }
     } else {
+      if (elsewhere !== undefined) {
+        continuedRunIdRef.current = elsewhere.runId;
+        setContinuedRunId(elsewhere.runId);
+      }
       clearUsageLimitsFor(routeThreadKey);
       if (currentRouteThreadKeyRef.current === routeThreadKey) {
         // A model picked for the quiet provider would send the next message back to it.
@@ -180,5 +189,5 @@ export function useComposerResume(input: ComposerResumeInput) {
     });
   };
 
-  return { onResume, isResuming };
+  return { onResume, isResuming, continuedRunId };
 }

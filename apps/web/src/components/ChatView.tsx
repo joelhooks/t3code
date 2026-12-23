@@ -3776,7 +3776,7 @@ export default function ChatView(props: ChatViewProps) {
     setPendingServerThreadStartFromOriginByThreadId,
     scheduleComposerFocus: scheduleComposerFocusStable,
   });
-  const { onResume, isResuming } = useComposerResume({
+  const { onResume, isResuming, continuedRunId } = useComposerResume({
     environmentId,
     routeThreadKey,
     currentRouteThreadKeyRef,
@@ -3815,7 +3815,7 @@ export default function ChatView(props: ChatViewProps) {
             threadId: activeThread.id,
             offer: stallFallback,
             disabled: isSendBusy || activeEnvironmentUnavailable,
-            continuing: isResuming,
+            continuing: isResuming || continuedRunId === stallFallback.runId,
             onContinue: () => void onResume(stallFallback),
           },
           messages,
