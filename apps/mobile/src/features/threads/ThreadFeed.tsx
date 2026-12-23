@@ -39,11 +39,8 @@ import { ASSISTANT_CITATION_MAX_TEXT_LENGTH, type AssistantCitation } from "@t3t
 import { useOpenPullRequest } from "../../native/useOpenPullRequest";
 import { useWorkspaceSettledContentWidth } from "../layout/workspace-content-width";
 import { useVisibleSecondClock } from "./use-visible-second-clock";
-import {
-  ThreadMarkdownVideo,
-  ThreadMediaRetainContext,
-  ThreadMediaVisibleContext,
-} from "./ThreadMarkdownVideo";
+import { ThreadMarkdownVideo } from "./ThreadMarkdownVideo";
+import { PlayableMediaVisibility, rowMayContainPlayableMedia } from "./PlayableMediaVisibility";
 import { useMarkdownImageSource } from "../../native/useMarkdownImageSource";
 import {
   enrichedContextLinkCustomization,
@@ -84,7 +81,7 @@ import {
 import * as Haptics from "expo-haptics";
 import { KeyboardAwareLegendList } from "@legendapp/list/keyboard";
 import { KeyboardController } from "react-native-keyboard-controller";
-import { useViewabilityAmount, type LegendListRef } from "@legendapp/list/react-native";
+import type { LegendListRef } from "@legendapp/list/react-native";
 import { assetImageCacheKey } from "@t3tools/client-runtime/state/asset-image-cache-key";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { HandoffEndpoints } from "@t3tools/client-runtime/handoff";
@@ -163,7 +160,7 @@ import {
 } from "@t3tools/shared/codexMarkdownDirectives";
 import { CHAT_LIST_ANCHOR_OFFSET, resolveChatListAnchoredEndSpace } from "@t3tools/shared/chatList";
 import { imageMimeType } from "@t3tools/shared/image";
-import { VIDEO_FILE_EXTENSIONS, videoMimeType } from "@t3tools/shared/video";
+import { videoMimeType } from "@t3tools/shared/video";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { textDirection } from "@t3tools/shared/textDirection";
 import { useFocusEffect, useIsFocused, useNavigation } from "@react-navigation/native";
@@ -185,10 +182,8 @@ import {
   useSyncExternalStore,
   useId,
   type ComponentPropsWithRef,
-  type Dispatch,
   type ReactNode,
   type RefObject,
-  type SetStateAction,
 } from "react";
 import {
   Image,
@@ -1399,65 +1394,6 @@ function MessageAttachmentUnknown(props: { readonly name: string }) {
 
 // LegendList only computes hook visibility when the list has a viewability config.
 const THREAD_MEDIA_VIEWABILITY_CONFIG = { itemVisiblePercentThreshold: 0 };
-const PLAYABLE_MEDIA_MARKDOWN_REGEX = new RegExp(
-  `(?:\\.(?:${VIDEO_FILE_EXTENSIONS.join("|")}|mp3|wav|ogg|oga|flac|aac|m4a|opus|aiff|webm-audio|weba)(?:[?#)\\]"'\\s>]|$)|data:(?:video|audio)/)`,
-  "i",
-);
-
-function markdownMayContainPlayableMedia(text: string): boolean {
-  return text.includes("![") && PLAYABLE_MEDIA_MARKDOWN_REGEX.test(text);
-}
-
-function hasPlayableAttachment(
-  attachments:
-    | ReadonlyArray<ChatAttachment | QueuedThreadMessage["attachments"][number]>
-    | undefined,
-): boolean {
-  if (!attachments || attachments.length === 0) return false;
-  for (const attachment of attachments) {
-    if (
-      attachment.type === "file" ||
-      videoMimeType(attachment) !== null ||
-      inlineFilePreviewKind(attachment) !== null ||
-      voiceMessageDuration(attachment) !== null
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
-/**
- * Only video and audio players read ThreadMediaVisibleContext / ThreadMediaRetainContext.
- * Skipping ThreadMediaVisibility on other rows avoids per-frame viewability callbacks and
- * React state updates on every row entering or leaving the viewport during fast scrolls.
- */
-function rowMayContainPlayableMedia(
-  entry: GroupedThreadFeedRow,
-  expandedWorkRows: Record<string, boolean>,
-): boolean {
-  switch (entry.type) {
-    case "message":
-      return (
-        entry.message.streaming ||
-        hasPlayableAttachment(entry.message.attachments) ||
-        hasPlayableAttachment(entry.pendingMessage?.attachments) ||
-        markdownMayContainPlayableMedia(entry.message.text)
-      );
-    case "guest-pending":
-      return hasPlayableAttachment(entry.message.attachments);
-    case "sent-message":
-      return markdownMayContainPlayableMedia(entry.text);
-    case "activity-group":
-      return entry.activities.some(
-        (activity) =>
-          (activity.prominent || expandedWorkRows[activity.id]) &&
-          activity.workEntry.itemType === "reasoning",
-      );
-    default:
-      return false;
-  }
-}
 
 // The composer and overlays beside the feed keep UIKit from finding it on its own, so
 // register it with the screen controller. Header minimization observes this scroll view.
@@ -1466,28 +1402,6 @@ function ThreadFeedScrollView(props: ComponentPropsWithRef<typeof Animated.Scrol
     <NativeScrollViewMarker style={{ flex: 1 }}>
       <Animated.ScrollView {...props} className={cn(props.className, "bg-screen")} />
     </NativeScrollViewMarker>
-  );
-}
-
-function ThreadMediaVisibility(props: {
-  readonly rowId: string;
-  readonly setRetainedRowId: Dispatch<SetStateAction<string | null>>;
-  readonly children: ReactNode;
-}) {
-  const { rowId, setRetainedRowId } = props;
-  const [visible, setVisible] = useState(false);
-  useViewabilityAmount<ThreadFeedEntry>(
-    useCallback((token) => setVisible(token.sizeVisible > 0), []),
-  );
-  const retain = useCallback(
-    (retained: boolean) =>
-      setRetainedRowId((current) => (retained ? rowId : current === rowId ? null : current)),
-    [rowId, setRetainedRowId],
-  );
-  return (
-    <ThreadMediaRetainContext value={retain}>
-      <ThreadMediaVisibleContext value={visible}>{props.children}</ThreadMediaVisibleContext>
-    </ThreadMediaRetainContext>
   );
 }
 
@@ -5983,128 +5897,121 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     [groupedFeed, expandedWorkRows],
   );
 
-  const renderItem = (info: { item: GroupedThreadFeedRow; index: number }) => {
-    const rowContent = (
-      <>
-        {gapControls(info.item.id)}
-        {info.item.type === "message" &&
-        info.item.message.projectedItem?.item.type === "user_message" &&
-        info.item.message.projectedItem.item.freshContext ? (
-          <ThreadContextDivider
-            label={gt`New session`}
-            icon="arrow.clockwise"
-            iconColor={iconSubtleColor}
-          />
-        ) : null}
-        {renderFeedEntry(info, {
-          m,
-          detailRef: props.detailRef,
-          formatMessageTime,
-          environmentId: props.environmentId,
-          dispatchingMessageId: props.dispatchingMessageId,
-          pendingFoldMessageId,
-          setupFoldRowId,
-          worktreeSetup: props.worktreeSetup,
-          setupDetailsOpen,
-          onOpenSetupDetails: openSetupDetails,
-          onEditPendingMessage: props.onEditPendingMessage,
-          onOpenAgents: props.onOpenAgents,
-          relayMail: props.relayMail,
-          onUseArtifactTemplate: props.onUseArtifactTemplate,
-          onCiteAssistantText: props.onCiteAssistantText,
-          onReplyToMessage: props.onReplyToMessage,
-          threadId: props.threadId,
-          copiedRowId,
-          expandedWorkRows,
-          workRowSizing,
-          workGroupScrollPositions,
-          unsettledTurnId,
-          compactionLabelsByEntryId,
-          locale,
-          onCancelPendingWorkRowCopy: cancelPendingWorkRowCopy,
-          onCopyWorkRow,
-          onToggleWorkGroup,
-          onToggleWorkRow,
-          onToggleToolRow,
-          onToggleUserMessage,
-          onToggleTurnFold,
-          onPressPreview,
-          onPlaybackStart: onInlinePlaybackStart,
-          markdownLinkHandlers,
-          renderMarkdownImage,
-          renderViewedImage,
-          renderReasoning,
-          iconSubtleColor,
-          replyActionSize,
-          screenColor,
-          userBubbleColor,
-          markdownStyles,
-          reviewCommentColors,
-          reviewCommentBubbleWidth,
-          themeAppearance,
-          duoColumns,
-          userBubbleMaxWidth,
-          markdownContentWidth,
-          contentWidth,
-          threadRef,
-          threadTitle: props.threadTitle,
-          skills: props.skills,
-          workspaceRoot: props.workspaceRoot,
-          workflowOpening,
-        })}
-        {props.worktreeSetup && info.index === setupAnchorIndex ? (
-          <WorktreeSetupCard
-            key={props.threadId}
-            {...props.worktreeSetup}
-            chipCarried={setupFoldRowId !== null}
-            detailsOpen={setupDetailsOpen}
-            onOpenDetails={openSetupDetails}
-          />
-        ) : props.preparingWorktree && info.index === setupAnchorIndex ? (
-          <WorktreePreparingHeader />
-        ) : null}
-      </>
-    );
-
-    return (
-      <DisclosureRow
-        key={info.item.id}
-        itemKey={info.item.id}
-        index={info.index}
-        layout={disclosureLayout}
-        // Messages waiting to send are this device's own, so they stay clear.
-        dimmed={
-          props.syncing === true &&
-          info.item.type !== "guest-pending" &&
-          info.item.type !== "pending-fold" &&
-          info.item.pendingMessage === undefined
-        }
+  const renderItem = (info: { item: GroupedThreadFeedRow; index: number }) => (
+    <DisclosureRow
+      key={info.item.id}
+      itemKey={info.item.id}
+      index={info.index}
+      layout={disclosureLayout}
+      // Messages waiting to send are this device's own, so they stay clear.
+      dimmed={
+        props.syncing === true &&
+        info.item.type !== "guest-pending" &&
+        info.item.type !== "pending-fold" &&
+        info.item.pendingMessage === undefined
+      }
+    >
+      <MessageImageGalleryScope
+        entry={info.item}
+        environmentId={props.environmentId}
+        threadId={props.threadId}
+        workspaceRoot={props.workspaceRoot}
       >
-        <MessageImageGalleryScope
+        <PlayableMediaVisibility
           entry={info.item}
-          environmentId={props.environmentId}
-          threadId={props.threadId}
-          workspaceRoot={props.workspaceRoot}
+          expandedWorkRows={expandedWorkRows}
+          rowId={info.item.id}
+          setRetainedRowId={setRetainedMediaRowId}
         >
-          {rowMayContainPlayableMedia(info.item, expandedWorkRows) ? (
-            <ThreadMediaVisibility rowId={info.item.id} setRetainedRowId={setRetainedMediaRowId}>
-              {rowContent}
-            </ThreadMediaVisibility>
-          ) : (
-            rowContent
-          )}
-        </MessageImageGalleryScope>
-        {highlightedJumpMessageId !== null &&
-        threadFeedEntryMatchesSource(info.item, highlightedJumpMessageId) ? (
-          <MessageJumpHighlight
-            key={`jump-highlight:${info.item.id}:${highlightedJumpMessageId}`}
-            reduceMotion={reduceMotion}
-          />
-        ) : null}
-        <ScrawlMask row={info.item} />
-      </DisclosureRow>
-    );
-  };
+          {gapControls(info.item.id)}
+          {info.item.type === "message" &&
+          info.item.message.projectedItem?.item.type === "user_message" &&
+          info.item.message.projectedItem.item.freshContext ? (
+            <ThreadContextDivider
+              label={gt`New session`}
+              icon="arrow.clockwise"
+              iconColor={iconSubtleColor}
+            />
+          ) : null}
+          {renderFeedEntry(info, {
+            m,
+            detailRef: props.detailRef,
+            formatMessageTime,
+            environmentId: props.environmentId,
+            dispatchingMessageId: props.dispatchingMessageId,
+            pendingFoldMessageId,
+            setupFoldRowId,
+            worktreeSetup: props.worktreeSetup,
+            setupDetailsOpen,
+            onOpenSetupDetails: openSetupDetails,
+            onEditPendingMessage: props.onEditPendingMessage,
+            onOpenAgents: props.onOpenAgents,
+            relayMail: props.relayMail,
+            onUseArtifactTemplate: props.onUseArtifactTemplate,
+            onCiteAssistantText: props.onCiteAssistantText,
+            onReplyToMessage: props.onReplyToMessage,
+            threadId: props.threadId,
+            copiedRowId,
+            expandedWorkRows,
+            workRowSizing,
+            workGroupScrollPositions,
+            unsettledTurnId,
+            compactionLabelsByEntryId,
+            locale,
+            onCancelPendingWorkRowCopy: cancelPendingWorkRowCopy,
+            onCopyWorkRow,
+            onToggleWorkGroup,
+            onToggleWorkRow,
+            onToggleToolRow,
+            onToggleUserMessage,
+            onToggleTurnFold,
+            onPressPreview,
+            onPlaybackStart: onInlinePlaybackStart,
+            markdownLinkHandlers,
+            renderMarkdownImage,
+            renderViewedImage,
+            renderReasoning,
+            iconSubtleColor,
+            replyActionSize,
+            screenColor,
+            userBubbleColor,
+            markdownStyles,
+            reviewCommentColors,
+            reviewCommentBubbleWidth,
+            themeAppearance,
+            duoColumns,
+            userBubbleMaxWidth,
+            markdownContentWidth,
+            contentWidth,
+            threadRef,
+            threadTitle: props.threadTitle,
+            skills: props.skills,
+            workspaceRoot: props.workspaceRoot,
+            workflowOpening,
+          })}
+          {props.worktreeSetup && info.index === setupAnchorIndex ? (
+            <WorktreeSetupCard
+              key={props.threadId}
+              {...props.worktreeSetup}
+              chipCarried={setupFoldRowId !== null}
+              detailsOpen={setupDetailsOpen}
+              onOpenDetails={openSetupDetails}
+            />
+          ) : props.preparingWorktree && info.index === setupAnchorIndex ? (
+            <WorktreePreparingHeader />
+          ) : null}
+        </PlayableMediaVisibility>
+      </MessageImageGalleryScope>
+      {highlightedJumpMessageId !== null &&
+      threadFeedEntryMatchesSource(info.item, highlightedJumpMessageId) ? (
+        <MessageJumpHighlight
+          key={`jump-highlight:${info.item.id}:${highlightedJumpMessageId}`}
+          reduceMotion={reduceMotion}
+        />
+      ) : null}
+      <ScrawlMask row={info.item} />
+    </DisclosureRow>
+  );
 
   if (props.contentPresentation.kind === "unavailable" && props.queuedMessages.length === 0) {
     return (
