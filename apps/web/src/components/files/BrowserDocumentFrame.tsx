@@ -43,8 +43,14 @@ import {
   useRef,
   useState,
 } from "react";
+import { useNavigate } from "@tanstack/react-router";
 import { msg, useMessages } from "gt-react";
 import { HtmlRenderThread } from "~/components/chat/HtmlRenderThread";
+import { threadLinkOrigins } from "~/components/chat/MarkdownThreadLink";
+import {
+  resolveInAppWebDeepLink,
+  webDeepLinkNavigateOptions,
+} from "~/components/chat/threadDeepLink";
 import { requestConfirmDialog } from "~/confirmDialog";
 import { isElectron } from "~/env";
 import { FileSurfaceLoading } from "./fileSurfaceChrome";
@@ -463,6 +469,7 @@ export function HtmlRenderDocument(props: {
       );
     },
   );
+  const navigate = useNavigate();
   const openChangeRequestLink = useOpenChangeRequestLink(props.threadRef);
   const openIssueLink = useOpenIssueLink(props.threadRef);
   const openLink = useOpenLink(props.threadRef);
@@ -478,12 +485,21 @@ export function HtmlRenderDocument(props: {
       preventDefault: () => undefined,
       stopPropagation: () => undefined,
     };
-    if (
-      props.threadRef !== undefined &&
-      (openChangeRequestLink(event, url, undefined, props.threadRef.environmentId) ||
-        openIssueLink(event, url, props.threadRef.environmentId))
-    ) {
-      return;
+    if (props.threadRef !== undefined) {
+      const inAppDeepLink = resolveInAppWebDeepLink(
+        url,
+        threadLinkOrigins(props.threadRef.environmentId),
+      );
+      if (inAppDeepLink !== null) {
+        void navigate(webDeepLinkNavigateOptions(inAppDeepLink));
+        return;
+      }
+      if (
+        openChangeRequestLink(event, url, undefined, props.threadRef.environmentId) ||
+        openIssueLink(event, url, props.threadRef.environmentId)
+      ) {
+        return;
+      }
     }
     void openLink(url, { event: modifiers }).catch((cause: unknown) => console.error(cause));
   });

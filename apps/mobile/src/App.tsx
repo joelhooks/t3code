@@ -82,7 +82,8 @@ import {
   shouldHandleAppLink,
   takeCachedAndroidNotificationPath,
 } from "./lib/appLinking";
-import { withShortLinks } from "./lib/shortLinksLinking";
+import { createInAppLinkHandler, withShortLinks } from "./lib/shortLinksLinking";
+import { registerInAppLinkHandler } from "./lib/openExternalUrl";
 import { takeInboxDeepLink } from "./features/decision-inbox/decisionInboxDeepLink";
 import { requestDecisionInboxDeepLink } from "./features/decision-inbox/decisionInboxStore";
 import { consumeAndroidLaunchIntent } from "./native/androidLaunchIntent";
@@ -236,6 +237,26 @@ function linkToAppPath(href: string): void {
   linkToRootPath(href, appLinkAction);
 }
 
+function installInAppLinkHandler(): () => void {
+  registerInAppLinkHandler(
+    createInAppLinkHandler({
+      prefixes: appLinking.prefixes,
+      universalLinkHost: process.env.EXPO_PUBLIC_T3_UNIVERSAL_LINK_HOST,
+      filter: appLinking.filter,
+      isReady: () => rootNavigationRef.isReady(),
+      getStateFromPath: (path) => getAppStateFromPath(path, linkingConfig),
+      getActionFromState: (state) =>
+        appLinking.getActionFromState(state, linkingConfig) ?? CommonActions.reset(state),
+      dispatch: (action) =>
+        rootNavigationRef.dispatch({
+          target: rootNavigationRef.getRootState()?.key,
+          ...action,
+        }),
+    }),
+  );
+  return () => registerInAppLinkHandler(null);
+}
+
 const Navigation = createStaticNavigation(RootStack);
 
 function handleNavigationStateChange(state: NavigationState | undefined): void {
@@ -306,6 +327,7 @@ const appServiceDisposers = [
   startIncomingShareInbox(),
   installAgentNotificationNavigation(linkToAppPath),
   installAppShortcuts(linkToAppPath),
+  installInAppLinkHandler(),
   installAppUpdateChecks(),
   installShowcaseCapture(rootPathnameFromState),
 ];

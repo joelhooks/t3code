@@ -1,3 +1,4 @@
+import { parseDeepLinkTarget } from "@t3tools/client-runtime/deep-links";
 import { fileLinkLabel } from "@t3tools/shared/fileLinks";
 import {
   inlineCodeFilePathCandidate,
@@ -67,7 +68,9 @@ export function resolveMarkdownLinkPresentation(href: string): MarkdownLinkPrese
   return {
     kind: "link",
     href:
-      /^(?:mailto|tel):/i.test(normalized) || parseThreadLinkHref(normalized) !== null
+      /^(?:mailto|tel):/i.test(normalized) ||
+      parseThreadLinkHref(normalized) !== null ||
+      (!normalized.startsWith("/") && parseDeepLinkTarget(normalized) !== null)
         ? normalized
         : null,
   };

@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { parseDeepLinkTarget, type DeepLinkTarget } from "@t3tools/client-runtime/deep-links";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { MessageId, type EnvironmentId, type ThreadId } from "@t3tools/contracts";
 import { htmlRenderFromToolItem, sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
@@ -51,6 +52,104 @@ export function readThreadDeepLinkSearch(search: string): ParsedThreadDeepLinkSe
     openInbox: view === "inbox",
     inboxItemId: item.length > 0 ? item : null,
   };
+}
+
+function originOfUrl(value: string): string | null {
+  try {
+    const parsed = new URL(value);
+    return parsed.origin === "null" ? null : parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolves a same-origin, hosted-app, or connected-server deep link (`/inbox/...`,
+ * `/threads/...?message=...`, `/threads/...?preview=...`, `/threads/...?view=inbox`) for
+ * direct in-app navigation via TanStack Router.
+ */
+export function resolveInAppWebDeepLink(
+  href: string,
+  allowedOrigins: ReadonlyArray<string>,
+): DeepLinkTarget | null {
+  const trimmed = href.trim();
+  if (trimmed.length === 0 || trimmed.startsWith("//")) return null;
+
+  if (trimmed.startsWith("/")) {
+    return parseDeepLinkTarget(trimmed, { strictQuery: true });
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || parsed.origin === "null") {
+    return null;
+  }
+
+  const matchedOrigin = allowedOrigins.some((candidate) => {
+    const origin = candidate.trim().length > 0 ? originOfUrl(candidate) : null;
+    return origin !== null && origin === parsed.origin;
+  });
+  if (!matchedOrigin) return null;
+
+  return parseDeepLinkTarget(`${parsed.pathname}${parsed.search}${parsed.hash}`, {
+    strictQuery: true,
+  });
+}
+
+export type InAppWebDeepLinkNavigation =
+  | {
+      readonly to: "/inbox/$environmentId";
+      readonly params: { readonly environmentId: EnvironmentId };
+    }
+  | {
+      readonly to: "/inbox/$environmentId/$itemId";
+      readonly params: { readonly environmentId: EnvironmentId; readonly itemId: string };
+    }
+  | {
+      readonly to: "/$environmentId/$threadId";
+      readonly params: { readonly environmentId: EnvironmentId; readonly threadId: ThreadId };
+      readonly search?: {
+        readonly message?: MessageId;
+        readonly preview?: string;
+        readonly view?: "inbox";
+      };
+    };
+
+export function webDeepLinkNavigateOptions(target: DeepLinkTarget): InAppWebDeepLinkNavigation {
+  switch (target.kind) {
+    case "inbox":
+      return target.itemId !== undefined
+        ? {
+            to: "/inbox/$environmentId/$itemId",
+            params: { environmentId: target.environmentId, itemId: target.itemId },
+          }
+        : {
+            to: "/inbox/$environmentId",
+            params: { environmentId: target.environmentId },
+          };
+    case "thread-message":
+      return {
+        to: "/$environmentId/$threadId",
+        params: { environmentId: target.environmentId, threadId: target.threadId },
+        search: { message: target.messageId },
+      };
+    case "thread-preview":
+      return {
+        to: "/$environmentId/$threadId",
+        params: { environmentId: target.environmentId, threadId: target.threadId },
+        search: { preview: target.attachmentId },
+      };
+    case "thread":
+      return {
+        to: "/$environmentId/$threadId",
+        params: { environmentId: target.environmentId, threadId: target.threadId },
+        ...(target.view === "inbox" ? { search: { view: "inbox" } } : {}),
+      };
+  }
 }
 
 export function timelineEntryMatchesDeepLink(

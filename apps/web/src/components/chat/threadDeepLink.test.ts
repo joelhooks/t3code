@@ -1,7 +1,12 @@
 import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { readThreadDeepLinkSearch, timelineRowMatchesDeepLink } from "./threadDeepLink";
+import {
+  readThreadDeepLinkSearch,
+  resolveInAppWebDeepLink,
+  timelineRowMatchesDeepLink,
+  webDeepLinkNavigateOptions,
+} from "./threadDeepLink";
 
 describe("readThreadDeepLinkSearch", () => {
   it("parses message, preview, and inbox view query params", () => {
@@ -79,5 +84,61 @@ describe("readThreadDeepLinkSearch", () => {
         previewRequest,
       ),
     ).toBe(false);
+  });
+});
+
+describe("resolveInAppWebDeepLink", () => {
+  const origins = ["https://app.example.com", "http://127.0.0.1:3773"];
+
+  it("resolves same-origin and relative inbox/thread deep links to router targets", () => {
+    const inboxItem = resolveInAppWebDeepLink(
+      "https://app.example.com/inbox/env-1/item-7",
+      origins,
+    );
+    expect(inboxItem).not.toBeNull();
+    expect(webDeepLinkNavigateOptions(inboxItem!)).toEqual({
+      to: "/inbox/$environmentId/$itemId",
+      params: { environmentId: EnvironmentId.make("env-1"), itemId: "item-7" },
+    });
+
+    const inboxEnv = resolveInAppWebDeepLink("/inbox/env-1", origins);
+    expect(inboxEnv).not.toBeNull();
+    expect(webDeepLinkNavigateOptions(inboxEnv!)).toEqual({
+      to: "/inbox/$environmentId",
+      params: { environmentId: EnvironmentId.make("env-1") },
+    });
+
+    const threadMessage = resolveInAppWebDeepLink(
+      "http://127.0.0.1:3773/threads/env-1/th-2?message=msg-9",
+      origins,
+    );
+    expect(threadMessage).not.toBeNull();
+    expect(webDeepLinkNavigateOptions(threadMessage!)).toEqual({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: EnvironmentId.make("env-1"), threadId: ThreadId.make("th-2") },
+      search: { message: MessageId.make("msg-9") },
+    });
+
+    const threadPreview = resolveInAppWebDeepLink(
+      "https://app.example.com/threads/env-1/th-2?preview=att-3",
+      origins,
+    );
+    expect(threadPreview).not.toBeNull();
+    expect(webDeepLinkNavigateOptions(threadPreview!)).toEqual({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: EnvironmentId.make("env-1"), threadId: ThreadId.make("th-2") },
+      search: { preview: "att-3" },
+    });
+  });
+
+  it("rejects unrelated origins, protocol-relative URLs, and non-route paths", () => {
+    expect(resolveInAppWebDeepLink("https://other.example.com/inbox/env-1/item-7", origins)).toBe(
+      null,
+    );
+    expect(resolveInAppWebDeepLink("https://app.example.com/about", origins)).toBeNull();
+    expect(resolveInAppWebDeepLink("//app.example.com/inbox/env-1/item-7", origins)).toBeNull();
+    expect(
+      resolveInAppWebDeepLink("https://app.example.com/threads/env-1/th-2?foo=bar", origins),
+    ).toBeNull();
   });
 });
