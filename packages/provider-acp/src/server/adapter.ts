@@ -273,6 +273,14 @@ const ACP_TEXT_FLUSH_INTERVAL: Duration.Input = "50 millis";
 const ACP_SUBAGENT_TEXT_FLUSH_INTERVAL: Duration.Input = "400 millis";
 
 // Output of the running prompt. Session metadata and unknown updates do not reset its timeout.
+/** What a model step writes, unlike a running tool's own updates. */
+const ACP_MODEL_OUTPUT_UPDATES: ReadonlySet<string> = new Set([
+  "agent_message",
+  "agent_message_chunk",
+  "agent_thought",
+  "agent_thought_chunk",
+  "tool_call",
+]);
 const ACP_PROMPT_ACTIVITY_UPDATES: ReadonlySet<string> = new Set([
   "agent_message",
   "agent_message_chunk",
@@ -2131,10 +2139,12 @@ interface ActiveAcpTurn {
   /** The model left the last prompt unanswered, and nothing has arrived since. */
   stalled: boolean;
   /**
-   * Steers sent since the agent last showed progress. `steerBoundary` can take one for read when
-   * the model is really hung, and a replaced process would forget it.
+   * Steers no later model step has answered yet. `steerBoundary` can take one for read when the
+   * model is really hung, and a replaced process would forget it.
    */
-  steersInSilence: Array<Pick<PendingPromptSteer, "messageId" | "dispatched">>;
+  steersNotShownRead: Array<
+    Pick<PendingPromptSteer, "messageId" | "dispatched"> & { stepEnded: boolean }
+  >;
   /** Clock millis just before `session/prompt` was handed to the runtime. */
   promptSentAt: number | null;
   /** Completed when an update after dispatch matches `cancelAfterPromptStarts.isStart`. */
@@ -3694,6 +3704,25 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         // Each runtime owns its unanswered agent requests, so a dead process's leftovers
         // and late callbacks never reach its replacement.
         let openAgentRequests = new Set<string>();
+        /** An agent reads a steer between model steps, so only a later step's output shows it was read. */
+        const noteSteersRead = (notification: EffectAcpSchema.SessionNotification) => {
+          const context = Ref.getUnsafe(activeTurn);
+          if (
+            context === null ||
+            context.steersNotShownRead.length === 0 ||
+            notification.sessionId !== context.nativeThreadId
+          ) {
+            return;
+          }
+          const { sessionUpdate } = notification.update;
+          if (sessionUpdate === "usage_update") {
+            for (const steer of context.steersNotShownRead) steer.stepEnded = true;
+          } else if (ACP_MODEL_OUTPUT_UPDATES.has(sessionUpdate)) {
+            context.steersNotShownRead = context.steersNotShownRead.filter(
+              (steer) => !steer.stepEnded,
+            );
+          }
+        };
         const notePromptProgress =
           /* Provider events include streaming deltas; avoid a span for each update. */
           Effect.fnUntraced(function* (notification?: EffectAcpSchema.SessionNotification) {
@@ -3703,6 +3732,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             ) {
               return;
             }
+            if (notification !== undefined) noteSteersRead(notification);
             if (
               notification !== undefined &&
               !ACP_PROMPT_ACTIVITY_UPDATES.has(notification.update.sessionUpdate)
@@ -3720,7 +3750,6 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             }
             context.lastProgressAt = yield* Clock.currentTimeMillis;
             context.stalled = false;
-            context.steersInSilence = [];
             if (promptStall !== undefined) yield* clearStallNotice;
           });
         const closeAgentRequest = (agentRequests: Set<string>, requestId: string) =>
@@ -11020,7 +11049,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         });
 
         const hasUnreadSteers = (context: ActiveAcpTurn) =>
-          context.pendingPromptSteers.length > 0 || context.steersInSilence.length > 0;
+          context.pendingPromptSteers.length > 0 || context.steersNotShownRead.length > 0;
 
         /** False also when a slow read cannot tell, unlike `readPromptBackgroundActivity`. */
         const backgroundKnownIdle = Effect.fnUntraced(function* (sessionId: string) {
@@ -11086,15 +11115,6 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               yield* requireRuntimeRestart;
               yield* cancelPendingRuntimeRequests();
               yield* terminalizeOpenForegroundTools(context, "failed");
-              // Deferred steers settle with the turn; the rest go back to the queue here.
-              for (const steer of context.steersInSilence.splice(0)) {
-                if (
-                  !context.pendingPromptSteers.some((row) => row.messageId === steer.messageId) &&
-                  (yield* Deferred.isDone(steer.dispatched))
-                ) {
-                  yield* emitSteerStatus(context, steer.messageId, "pending");
-                }
-              }
               // Bounded: it runs under the transition permit that Stop and the next turn wait on.
               const checkPromptOutcome = context.inactivityOutcomeCheck;
               const recorded =
@@ -11115,6 +11135,16 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               if (recorded === "completed" && !stopsBackgroundWork) {
                 yield* finalizeTurn(context, "completed");
                 return "retired" as const;
+              }
+              // A finished reply has read them, so this waits for that check.
+              // Deferred steers settle with the turn; the rest go back to the queue here.
+              for (const steer of context.steersNotShownRead.splice(0)) {
+                if (
+                  !context.pendingPromptSteers.some((row) => row.messageId === steer.messageId) &&
+                  (yield* Deferred.isDone(steer.dispatched))
+                ) {
+                  yield* emitSteerStatus(context, steer.messageId, "pending");
+                }
               }
               if (forMessage) {
                 yield* finalizeTurn(context, "interrupted");
@@ -12027,7 +12057,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               promptSequence: 0,
               outcomeResumed: false,
               stalled: false,
-              steersInSilence: [],
+              steersNotShownRead: [],
               promptSentAt: null,
               promptStarted,
               promptUsage: undefined,
@@ -12578,9 +12608,11 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   context.promptSentAt = yield* Clock.currentTimeMillis;
                   const previousPromptSettled = yield* Deferred.isDone(context.promptWireSettled);
                   if (trackSteer) {
-                    context.steersInSilence.push({
+                    context.steersNotShownRead.push({
                       messageId: turnInput.message.messageId,
                       dispatched,
+                      // Output can still come from the step that was running when it was sent.
+                      stepEnded: flavor.replyEndsWithUsageUpdate !== true,
                     });
                   }
                   if (trackSteer && context.steerBoundary !== undefined) {

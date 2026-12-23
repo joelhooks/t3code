@@ -3684,6 +3684,28 @@ describe("AcpAdapter", () => {
       }).pipe(Effect.provide(layerTest)),
     );
 
+    it.effect("does not take late output from the step before a message as proof it was read", () =>
+      Effect.gen(function* () {
+        const messageId = MessageId.make("message-before-late-output");
+        const usage = { sessionUpdate: "usage_update", used: 1, size: 100 } as const;
+        const run = Effect.fnUntraced(function* (nextStepAnswers: boolean) {
+          const acp = yield* openStallHarness(new Set([0]), { replyEndsWithUsageUpdate: true });
+          const turn = yield* acp.thread.startTurn("hello");
+          yield* TestClock.adjust("40 seconds");
+          yield* turn.steer("are you there?", { messageId });
+          yield* acp.controller().emitSessionUpdate(u.thought("Late."));
+          if (nextStepAnswers) {
+            yield* acp.controller().emitSessionUpdate(usage);
+            yield* acp.controller().emitSessionUpdate(u.thought("I see your message."));
+          }
+          yield* TestClock.adjust("90 seconds");
+          return [(yield* turn.awaitTerminal()).status, acp.sent.includes(CONTINUE)];
+        });
+        assert.deepEqual(yield* run(false), ["interrupted", false]);
+        assert.deepEqual(yield* run(true), ["completed", true]);
+      }).pipe(Effect.provide(layerTest)),
+    );
+
     it.effect("leaves slow answers and running tools alone", () =>
       Effect.gen(function* () {
         const acp = yield* openStallHarness(new Set([0]));
