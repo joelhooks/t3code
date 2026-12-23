@@ -1,4 +1,5 @@
 import { dismissKeyboard } from "../../../lib/dismissKeyboard";
+import { recordWorkspaceTabChange } from "../../diagnostics/uxNavigationTelemetry";
 import { useAdaptiveWorkspaceLayout } from "../adaptive-workspace-context";
 import { useWorkspaceTabControls } from "./WorkspaceTabsContext";
 import type { WorkspaceTab } from "./workspace-tabs-state";
@@ -13,5 +14,6 @@ export function useSelectWorkspaceTab() {
       (options?.repeated ? openWorkspaceTab(tab, { repeated: true }) : openWorkspaceTab(tab)) ??
       tab;
     if (resolved !== "settings") dispatch?.({ type: "select", tab: resolved });
+    recordWorkspaceTabChange(resolved, { userInitiated: true });
   };
 }

@@ -961,6 +961,7 @@ function GuardedScreenLayout(props: {
 }) {
   return (
     <RenderErrorBoundary
+      boundary="screen"
       resetKeys={[props.route.params]}
       renderFallback={(fallback) => (
         <ScreenRenderFallback {...fallback} routeName={props.route.name} />

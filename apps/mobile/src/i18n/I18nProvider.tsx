@@ -1,3 +1,4 @@
+import { recordSplashBackstop } from "@t3tools/client-runtime/cartridges";
 import { resolveLocaleSelection } from "@t3tools/client-runtime/locales";
 import { useAtomValue } from "@effect/atom-react";
 import { AsyncResult } from "effect/reactivity";
@@ -44,6 +45,7 @@ export function I18nProvider(props: { readonly children: ReactNode }) {
         signal: controller.signal,
         setLocale,
         onWarn: (message, locale, error) => console.warn(message, locale, error),
+        onBackstop: recordSplashBackstop,
       });
       if (result.status !== "ready") return;
       started.current = true;

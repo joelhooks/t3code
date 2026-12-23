@@ -26,8 +26,10 @@ import {
   WorkspaceSlotOptionsContext,
   slotScreenOptions,
 } from "./v5-workspace-context";
+import { recordBackButtonTap } from "@t3tools/client-runtime/cartridges";
 import { StyleSheet, View } from "react-native";
 import { Stack } from "react-native-screens";
+import { notePostTransitionInteraction } from "../features/diagnostics/uxNavigationTelemetry";
 import { NativeScrollEdgeEffectsContext } from "./NativeScrollViewMarker";
 import { V5StackHeader } from "./V5StackHeader.ios";
 import type { AppNativeStackNavigationOptions } from "./StackHeader";
@@ -152,6 +154,17 @@ export function V5CardStackView(
       });
       if (nativePopSource.current === key) setNativePopSource(null);
       const action = nativeStackPopAction(state, key);
+      if (attached) {
+        const dismissedRoute = state.routes.find((candidate) => candidate.key === key);
+        if (dismissedRoute) {
+          notePostTransitionInteraction("back");
+          recordBackButtonTap({
+            routeName: dismissedRoute.name,
+            outcome: action ? "navigated" : "noop",
+            source: "gesture",
+          });
+        }
+      }
       if (action) props.navigation.dispatch(action);
     },
     [props.navigation, setNativePopSource, setScreens],
@@ -213,6 +226,15 @@ export function V5CardStackView(
                   const action = nativeStackPopAction(state, source, route.key);
                   if (action) {
                     const sourceIndex = state.routes.findIndex((current) => current.key === source);
+                    const sourceRoute = state.routes[sourceIndex];
+                    if (sourceRoute) {
+                      notePostTransitionInteraction("back");
+                      recordBackButtonTap({
+                        routeName: sourceRoute.name,
+                        outcome: "navigated",
+                        source: "gesture",
+                      });
+                    }
                     // Keep children until UIKit's dismissal callback; early router removal would enqueue a second pop.
                     const poppedKeys = state.routes
                       .slice(sourceIndex - action.payload.count + 1, sourceIndex + 1)

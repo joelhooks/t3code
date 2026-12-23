@@ -18,23 +18,39 @@ describe("startupRecovery", () => {
     expect(formatStartupError("   ")).toBe("Unknown startup error");
   });
 
-  it("guards Observe reporting and splash hiding against failures", () => {
+  it("guards Observe reporting, telemetry, and splash hiding against failures", () => {
     const reported: unknown[] = [];
+    const telemetryReported: Array<readonly [string, unknown]> = [];
     const boom = new Error("startup crash");
 
-    reportStartupError(boom, () => ({
-      Observe: {
-        reportError: (error) => {
-          reported.push(error);
+    reportStartupError(
+      boom,
+      () => ({
+        Observe: {
+          reportError: (error) => {
+            reported.push(error);
+          },
         },
-      },
-    }));
+      }),
+      () => ({
+        recordRenderError: (boundary, error) => {
+          telemetryReported.push([boundary, error]);
+        },
+      }),
+    );
     expect(reported).toEqual([boom]);
+    expect(telemetryReported).toEqual([["startup", boom]]);
 
     expect(() =>
-      reportStartupError(boom, () => {
-        throw new Error("observe unavailable");
-      }),
+      reportStartupError(
+        boom,
+        () => {
+          throw new Error("observe unavailable");
+        },
+        () => {
+          throw new Error("telemetry unavailable");
+        },
+      ),
     ).not.toThrow();
 
     expect(() =>

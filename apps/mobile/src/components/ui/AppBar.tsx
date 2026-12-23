@@ -29,6 +29,7 @@ import { useAppearancePreferences } from "../../features/settings/appearance/App
 import type { AppBarMenu, AppBarMenuItem, AppBarProps } from "./AppBar.types";
 import type { AppSymbolName } from "./AppSymbol";
 import { useNativeMailSearchToolbar } from "../../native/use-native-mail-search-toolbar";
+import { trackBackButtonTap } from "../../features/diagnostics/uxNavigationTelemetry";
 import { useControlTheme } from "./useControlTheme";
 
 export const listSearchMode = "inline";
@@ -84,13 +85,19 @@ export function AppBar(props: AppBarProps) {
     setOptions({ headerShown: true });
     return () => setOptions({ headerShown: false });
   }, [ownsInspectorBar, setOptions]);
+  const navigation = use(NavigationContext);
+  const route = use(NavigationRouteContext);
   const splitBackPress = props.backInSplitView?.onPress ?? props.onBack;
   const splitBack =
     layout.usesSplitView && props.backInSplitView && splitBackPress
-      ? { ...props.backInSplitView, onPress: splitBackPress }
+      ? {
+          ...props.backInSplitView,
+          onPress:
+            props.backInSplitView.icon === "chevron.left"
+              ? () => trackBackButtonTap(route?.name, "header", splitBackPress)
+              : splitBackPress,
+        }
       : null;
-  const navigation = use(NavigationContext);
-  const route = use(NavigationRouteContext);
   const headerOnly = use(NativeWorkspaceTabActivityContext)?.headerOnly === true;
   // A thread opened from another thread sits on it, not beside the list, so it keeps Back.
   const threadBelow = useSyncExternalStore(
@@ -106,7 +113,7 @@ export function AppBar(props: AppBarProps) {
     () => navigation?.canGoBack() ?? true,
   );
   const listBeside = layout.usesSplitView && props.onBackToList !== undefined && !threadBelow;
-  const rootBack =
+  const rawRootBack =
     ownsInspectorBar && props.onBack
       ? props.onBack
       : !layout.usesSplitView && !headerOnly && props.onBackToList && !canGoBack
@@ -114,6 +121,12 @@ export function AppBar(props: AppBarProps) {
         : props.guardBack && props.onBack
           ? props.onBack
           : null;
+  const rootBack =
+    rawRootBack === null
+      ? null
+      : ownsInspectorBar
+        ? rawRootBack
+        : () => trackBackButtonTap(route?.name, "header", rawRootBack);
   const { themeVariables } = useAppearancePreferences();
   const { colors } = useControlTheme();
   const usesNativeMailSearchToolbar = useNativeMailSearchToolbar();

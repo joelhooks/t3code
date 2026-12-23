@@ -8,18 +8,32 @@ export type ObserveModuleLike = {
   };
 };
 
+export type StartupTelemetryModuleLike = {
+  readonly recordRenderError?: (boundary: "startup", error: unknown) => void;
+};
+
 function defaultLoadObserve(): ObserveModuleLike {
   return require("expo-observe") as ObserveModuleLike;
+}
+
+function defaultLoadStartupTelemetry(): StartupTelemetryModuleLike {
+  return require("@t3tools/client-runtime/cartridges") as StartupTelemetryModuleLike;
 }
 
 export function reportStartupError(
   error: unknown,
   loadObserve: () => ObserveModuleLike = defaultLoadObserve,
+  loadTelemetry: () => StartupTelemetryModuleLike = defaultLoadStartupTelemetry,
 ): void {
   try {
     loadObserve().Observe?.reportError?.(error);
   } catch {
     // Crash reporting must never break startup recovery.
+  }
+  try {
+    loadTelemetry().recordRenderError?.("startup", error);
+  } catch {
+    // Usage telemetry must never break startup recovery.
   }
 }
 

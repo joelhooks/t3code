@@ -6,6 +6,7 @@ describe("activateLocaleSelection", () => {
   it("falls back to defaultLocale when both requested and default setLocale reject", async () => {
     const calls: string[] = [];
     const warnings: Array<readonly [string, string]> = [];
+    const backstops: string[] = [];
     const controller = new AbortController();
 
     const result = await activateLocaleSelection({
@@ -21,6 +22,9 @@ describe("activateLocaleSelection", () => {
       onWarn: (message, locale) => {
         warnings.push([message, locale]);
       },
+      onBackstop: (trigger) => {
+        backstops.push(trigger);
+      },
     });
 
     expect(calls).toEqual(["es", "en"]);
@@ -28,6 +32,7 @@ describe("activateLocaleSelection", () => {
       ["Could not load language", "es"],
       ["Could not load fallback language", "en"],
     ]);
+    expect(backstops).toEqual(["i18n_fallback"]);
     expect(result).toEqual({ status: "ready", formattingLocale: "en" });
   });
 
@@ -35,6 +40,7 @@ describe("activateLocaleSelection", () => {
     vi.useFakeTimers();
     const calls: string[] = [];
     const warnings: Array<readonly [string, string]> = [];
+    const backstops: string[] = [];
     const controller = new AbortController();
 
     try {
@@ -51,6 +57,9 @@ describe("activateLocaleSelection", () => {
         onWarn: (message, locale) => {
           warnings.push([message, locale]);
         },
+        onBackstop: (trigger) => {
+          backstops.push(trigger);
+        },
       });
 
       await vi.advanceTimersByTimeAsync(LOCALE_ACTIVATION_TIMEOUT_MS);
@@ -63,6 +72,7 @@ describe("activateLocaleSelection", () => {
         ["Could not load language", "es"],
         ["Could not load fallback language", "en"],
       ]);
+      expect(backstops).toEqual(["i18n_timeout"]);
       expect(result).toEqual({ status: "ready", formattingLocale: "en" });
     } finally {
       vi.useRealTimers();

@@ -31,7 +31,9 @@ import { Platform, StyleSheet, View } from "react-native";
 import { Split, Stack, type SplitHostCommands } from "react-native-screens";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
+import { recordBackButtonTap } from "@t3tools/client-runtime/cartridges";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { notePostTransitionInteraction } from "../diagnostics/uxNavigationTelemetry";
 import { INSPECTOR_MIN_MAIN_WIDTH, nativeSidebarColumnWidth } from "../../lib/layout";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { WorkspaceTabsProvider, useWorkspaceTabs } from "./workspace/WorkspaceTabsContext";
@@ -343,7 +345,16 @@ function WorkspaceColumns(
     }));
     if (native) {
       const state = props.navigation.getState();
+      const route = state.routes.find((candidate) => candidate.key === key);
       const action = nativeWorkspacePopAction(state, key);
+      if (route) {
+        notePostTransitionInteraction("back");
+        recordBackButtonTap({
+          routeName: route.name,
+          outcome: action ? "navigated" : "noop",
+          source: "gesture",
+        });
+      }
       if (action) props.navigation.dispatch(action);
     }
   };
