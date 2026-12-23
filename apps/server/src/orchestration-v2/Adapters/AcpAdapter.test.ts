@@ -3641,7 +3641,7 @@ describe("AcpAdapter", () => {
         yield* TestClock.adjust("40 seconds");
         const declined = yield* turn.steer("are you there?").pipe(Effect.flip);
         assert.equal(declined._tag, "ProviderAdapterSteerDeclinedError");
-        assert.equal((yield* turn.awaitTerminal()).status, "failed");
+        assert.equal((yield* turn.awaitTerminal()).status, "interrupted");
         assert.lengthOf(acp.sent, 1);
         assert.equal((yield* acp.thread.turn("are you there?")).terminal.status, "completed");
         assert.lengthOf(acp.sent, 2);

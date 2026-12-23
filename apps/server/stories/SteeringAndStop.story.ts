@@ -972,6 +972,26 @@ describe("Regressions: Steering & Stop Safety", () => {
     },
   );
 
+  it.effect("runs a declined message next when its adapter ended a stalled turn for it", () => {
+    const t1 = Thread.ref("stall-ended-for-message");
+    return story(
+      Story.runningTurn(t1, "first"),
+      Story.when(Thread.steer(t1, "early")),
+      Story.call(Provider.steerTurn, { threadId: t1 }),
+      Story.succeed(Provider.steerTurn),
+      Story.emit(Provider.steerUpdated(t1, { status: "pending" })),
+      Story.when(Thread.steer(t1, "are you there?")),
+      Story.call(Provider.steerTurn, { threadId: t1 }),
+      Story.emit(Provider.turnInterrupted(t1)),
+      Story.fail(Provider.steerTurn, Provider.steerDeclined()),
+      Story.turnStarts(t1, /early/),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.turnStarts(t1, /are you there/),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.runs(t1, ["interrupted", "completed", "completed"]),
+    );
+  });
+
   it.effect("holds unread messages on Stop and sends each once, in order, on resume", () => {
     const sender = Thread.ref("held-steer-sender");
     const target = Thread.ref("held-steer-target");

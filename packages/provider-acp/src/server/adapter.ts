@@ -11043,6 +11043,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           timeoutMillis: number,
           dispatched: Deferred.Deferred<void, never>,
           activity: AcpPromptBackgroundActivity | undefined,
+          /** Ends the turn for an unread message. A failed turn would hold the queue it joins. */
+          forMessage = false,
         ) {
           const retired = yield* runRuntimeCallbackAtGeneration(
             generation,
@@ -11095,6 +11097,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               const stopsBackgroundWork = context.lastBackgroundProgressTokens !== undefined;
               if (recorded === "completed" && !stopsBackgroundWork) {
                 yield* finalizeTurn(context, "completed");
+                return "retired" as const;
+              }
+              if (forMessage) {
+                yield* finalizeTurn(context, "interrupted");
                 return "retired" as const;
               }
               const failed = recorded === "completed" ? undefined : recorded;
@@ -12354,6 +12360,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   stall.recoverAfter,
                   dispatched,
                   undefined,
+                  !context.stalled && context.pendingPromptSteers.length > 0,
                 );
               }
               if (next === "resume") {
@@ -12496,6 +12503,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   promptStall.noticeAfter,
                   context.promptDispatched,
                   undefined,
+                  true,
                 );
                 if (ended === "retired") {
                   return yield* new ProviderAdapter.ProviderAdapterSteerDeclinedError({

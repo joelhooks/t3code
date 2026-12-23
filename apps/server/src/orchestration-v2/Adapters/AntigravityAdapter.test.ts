@@ -2277,7 +2277,8 @@ describe("AntigravityAdapter work after the prompt ends", () => {
 
       yield* agy.send({ sessionUpdate: "tool_call_update", ...followUp, status: "completed" });
       yield* TestClock.adjust("16 minutes");
-      assert.equal((yield* cont.awaitTerminal()).status, "failed");
+      // The unread steer runs next; a failed turn would hold it in the queue.
+      assert.equal((yield* cont.awaitTerminal()).status, "interrupted");
     }).pipe(Effect.provide(layerSession)),
   );
 
