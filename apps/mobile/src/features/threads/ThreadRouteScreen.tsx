@@ -116,7 +116,8 @@ import { useDecisionSideChatForThread } from "../decision-inbox/decisionSideChat
 import { requestThreadMessageJump, requestThreadPreviewJump } from "./threadMessageJump";
 import { useDecisionSideChatActions } from "../decision-inbox/useDecisionSideChat";
 import { useConfiguredHomeThread } from "./homeThread";
-import { setComposerDraftText } from "../../state/use-composer-drafts";
+import { STALL_FALLBACK_PROMPT } from "@t3tools/client-runtime/state/thread-execution";
+import { setComposerDraftText, updateComposerDraftSettings } from "../../state/use-composer-drafts";
 import { ThreadScreenBinding, ThreadScreenFallback, ThreadScreenHost } from "./ThreadScreenHost";
 import { draftRouteIdentity } from "./thread-route-state";
 import { NewTaskDraftRouteScreen, type NewTaskDraftRouteParams } from "./NewTaskDraftRouteScreen";
@@ -1233,6 +1234,46 @@ function ThreadRouteContent(
     }
   };
 
+  const [continuingElsewhere, setContinuingElsewhere] = useState(false);
+  const handleContinueElsewhere = async () => {
+    const offer = composer.stallFallback;
+    if (!selectedThread || missingWorkspace || !offer?.available || continuingElsewhere) return;
+    setContinuingElsewhere(true);
+    const result = await continueThreadRun({
+      environmentId: selectedThread.environmentId,
+      input: {
+        creationSource: "mobile",
+        threadId: selectedThread.id,
+        manualContinuationOfRunId: offer.runId,
+        modelSelection: offer.modelSelection,
+        message: {
+          messageId: MessageId.make(uuidv4()),
+          role: "user",
+          text: STALL_FALLBACK_PROMPT,
+          attachments: [],
+        },
+        runtimeMode: selectedThread.runtimeMode,
+        interactionMode: selectedThread.interactionMode,
+        dispatchMode: "start",
+      },
+    });
+    setContinuingElsewhere(false);
+    if (result._tag === "Failure") {
+      if (!isAtomCommandInterrupted(result)) {
+        const error = squashAtomCommandFailure(result);
+        Dialog.alert(
+          gt`Could not continue on ${{ provider: offer.to }}`,
+          errorDisplayMessage(error, m) ?? gt`Try again.`,
+        );
+      }
+      return;
+    }
+    // A model picked for the quiet provider would send the next message back to it.
+    if (composer.composerDraftKey) {
+      updateComposerDraftSettings(composer.composerDraftKey, { modelSelection: undefined });
+    }
+  };
+
   const handleOpenTerminal = (nextTerminalId?: string | null) => {
     if (
       !selectedThread ||
@@ -1868,6 +1909,9 @@ function ThreadRouteContent(
         serverConfig={serverConfig}
         onStopThread={handleRequestStopThread}
         missingWorkspace={missingWorkspace}
+        stallFallback={composer.stallFallback}
+        continuingElsewhere={continuingElsewhere}
+        onContinueElsewhere={() => void handleContinueElsewhere()}
         onResumeQueue={composer.canResume && missingWorkspace === null ? handleResumeQueue : null}
         onSendMessage={composer.onSendMessage}
         offersSideChat={composer.sideChatUnavailableReason === null}

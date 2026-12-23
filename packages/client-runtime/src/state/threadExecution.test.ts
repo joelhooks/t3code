@@ -13,6 +13,7 @@ import {
   WORKSPACE_MISSING_ERROR_CODE,
   type OrchestrationV2RunStatus,
   type OrchestrationV2RuntimeRequest,
+  SIGN_IN_STUCK_ERROR_CODE,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import {
@@ -26,6 +27,7 @@ import {
   canResumeThread,
   deriveLatestThreadRun,
   deriveResumableRunId,
+  deriveStallFallbackOffer,
   deriveThreadActivityRun,
   deriveThreadRuntime,
   formatSelectedEffort,
@@ -75,6 +77,75 @@ function run(id: string, ordinal: number, status: OrchestrationV2RunStatus) {
 }
 
 describe("thread execution presentation", () => {
+  it("offers to continue elsewhere only while a stalled run is the thread's latest", () => {
+    const antigravity = ProviderInstanceId.make("antigravity");
+    const stalled = { ...run("stalled", 1, "failed"), providerInstanceId: antigravity };
+    const now = DateTime.makeUnsafe("2026-07-28T10:00:00.000Z");
+    const item = {
+      id: TurnItemId.make("stall-error"),
+      threadId: v2Projection.thread.id,
+      runId: stalled.id,
+      nodeId: stalled.rootNodeId,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 1,
+      type: "error" as const,
+      status: "failed" as const,
+      title: "Provider error",
+      startedAt: now,
+      completedAt: now,
+      updatedAt: now,
+      failure: {
+        class: "transport_error" as const,
+        message: "No answer.",
+        code: SIGN_IN_STUCK_ERROR_CODE,
+        retryable: true,
+      },
+    };
+    const provider = (id: string, driver: string, status: "ready" | "error" = "ready") => ({
+      instanceId: ProviderInstanceId.make(id),
+      driver: ProviderDriverKind.make(driver),
+      enabled: true,
+      installed: true,
+      auth: { status: "authenticated" as const },
+      status,
+    });
+    const google = provider("antigravity", "antigravity");
+    const claude = provider("claudeAgent", "claudeAgent");
+    const projection = { ...v2Projection, runs: [stalled], turnItems: [item] };
+    const offer = (
+      input: Partial<Parameters<typeof deriveStallFallbackOffer>[0]> = {},
+      fallback: Parameters<typeof deriveStallFallbackOffer>[1] = null,
+      providers: Parameters<typeof deriveStallFallbackOffer>[2] = [google, claude],
+    ) => deriveStallFallbackOffer({ ...projection, ...input }, fallback, providers);
+
+    expect(offer()).toMatchObject({
+      runId: stalled.id,
+      from: "Google",
+      to: "Claude",
+      available: true,
+      modelSelection: { instanceId: "claudeAgent", model: "claude-opus-5-6" },
+    });
+    expect(offer({}, { instanceId: ProviderInstanceId.make("codex"), model: "gpt" })).toMatchObject(
+      {
+        modelSelection: { instanceId: "codex", model: "gpt" },
+        available: false,
+      },
+    );
+    expect(
+      offer({}, null, [google, provider("claudeAgent", "claudeAgent", "error")]),
+    ).toMatchObject({
+      available: false,
+    });
+    expect(offer({ runs: [stalled, run("again", 2, "running")] })).toBeNull();
+    expect(offer({}, { instanceId: antigravity, model: "gemini" })).toBeNull();
+    expect(
+      offer({ turnItems: [{ ...item, failure: { ...item.failure, code: "OTHER" } }] }),
+    ).toBeNull();
+  });
+
   it("derives the current root failure without inheriting errors from children or previous runs", () => {
     const failed = { ...run("limited", 1, "failed"), rootNodeId: NodeId.make("root") };
     const item = {
