@@ -642,6 +642,8 @@ export interface ThreadManagementServiceShape {
     readonly threadId: ThreadId;
     readonly commandId: CommandId;
     readonly reason?: string | undefined;
+    /** Only tasks these runs started; absent stops every task of the thread. */
+    readonly startedByRunIds?: ReadonlyArray<RunId> | undefined;
     readonly stoppedBy?: OrchestrationV2ThreadReference | undefined;
   }) => Effect.Effect<
     void,
@@ -2354,7 +2356,12 @@ const make = Effect.gen(function* () {
   const stopDelegatedTasks: ThreadManagementServiceShape["stopDelegatedTasks"] = Effect.fn(
     "ThreadManagementService.stopDelegatedTasks",
   )(function* (input) {
-    const { subagents } = yield* orchestrator.getThreadRecords(input.threadId, ["subagents"]);
+    const records = yield* orchestrator.getThreadRecords(input.threadId, ["subagents"]);
+    const startedBy = input.startedByRunIds;
+    const subagents =
+      startedBy === undefined
+        ? records.subagents
+        : records.subagents.filter((task) => task.runId !== null && startedBy.includes(task.runId));
     const failures: Array<
       Orchestrator.OrchestratorV2Error | ThreadManagementProviderInstanceDisabledError
     > = [];
