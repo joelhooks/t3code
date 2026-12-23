@@ -93,6 +93,13 @@ export interface CollapsedSplitColumn {
   readonly leaving: string | null;
   /** Back reveals another screen; a full-screen presentation covers the detail without one. */
   readonly revealed?: boolean;
+  /**
+   * The screen UIKit finished showing, or null while the split is new or its tab is hidden. A split
+   * entering the window can swap its columns before either finishes appearing, which is not Back.
+   */
+  readonly shown?: string | null;
+  /** The screen on its way in. */
+  readonly appearing?: string | null;
 }
 
 /**
@@ -117,24 +124,42 @@ export function collapsedSplitTransition(
       // JS pushes, pops, and presentations have already moved the router past this screen.
       return {
         column:
-          state.index > 0 && state.routes[state.index]?.key === event.key
+          column.shown !== null && state.index > 0 && state.routes[state.index]?.key === event.key
             ? { ...column, leaving: event.key, revealed: false }
             : column,
         pop: null,
       };
-    case "willAppear":
+    case "willAppear": {
+      const entering = { ...column, appearing: event.key };
       // A cancelled swipe, or an expansion that keeps the detail on screen.
-      if (column.leaving === event.key) return { column: { ...column, leaving: null }, pop: null };
-      return { column: column.leaving ? { ...column, revealed: true } : column, pop: null };
-    case "didDisappear":
+      if (column.leaving === event.key)
+        return { column: { ...entering, leaving: null }, pop: null };
+      if (column.leaving) return { column: { ...entering, revealed: true }, pop: null };
+      // A screen that is up appears again only after its tab was hidden.
       return {
-        column:
-          column.leaving === event.key && !column.revealed ? { ...column, leaving: null } : column,
+        column: column.shown === event.key ? { ...entering, shown: null } : entering,
         pop: null,
       };
+    }
+    case "didDisappear": {
+      const hidden = column.shown === event.key && !column.appearing;
+      return {
+        column: {
+          ...column,
+          ...(hidden ? { shown: null } : {}),
+          ...(column.leaving === event.key && !column.revealed ? { leaving: null } : {}),
+        },
+        pop: null,
+      };
+    }
     case "didAppear":
       return {
-        column: { visible: event.key === primaryKey ? "primary" : "secondary", leaving: null },
+        column: {
+          visible: event.key === primaryKey ? "primary" : "secondary",
+          leaving: null,
+          shown: event.key,
+          appearing: null,
+        },
         pop:
           event.key === primaryKey && column.leaving
             ? nativeStackPopAction(state, column.leaving, primaryKey)

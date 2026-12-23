@@ -345,12 +345,16 @@ export function workspaceTabNavigationState<
     return { ...settings, index: routes.length - 1, routes };
   }
   const home = state.routes.find((route) => route.name === "Home") ?? { name: "Home" };
-  const detail =
+  const page =
     tab === "home"
       ? homeThreadRoute(state, options.homeThread)
       : options.columns && (tab === "threads" || tab === "pullRequests" || tab === "issues")
         ? detailRoute(state, tab, selections, options.check, options.seedPullRequest)
         : undefined;
+  // Only the first page can stay in place while the others leave; see `workspaceDetailState`.
+  const first = state.routes.find((route) => route.name !== "Home" && route.name !== "Settings");
+  const detail =
+    page && page !== first && state.routes.includes(page) ? { ...page, key: undefined } : page;
   const routes = [keyed(home), ...(detail ? [keyedPage(detail)] : []), ...overlays];
   return { ...state, index: routes.length - 1, routes };
 }

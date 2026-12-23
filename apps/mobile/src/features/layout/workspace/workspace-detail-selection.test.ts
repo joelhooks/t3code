@@ -90,6 +90,22 @@ describe("selectWorkspaceDetail", () => {
     expect(selected.routes[1]?.key).toBe(thread.routes[1]?.key);
   });
 
+  // regression: UIKit popped the kept page and left the dropped one on screen
+  it("keeps the first page, not the one showing the selection, when chats are stacked", () => {
+    const first = select(home(), threadA);
+    const stacked = push(first, threadB.name, threadB.params);
+    const selected = select(stacked, threadB);
+    expect(page(selected)).toEqual({ names: ["Home", "Thread"], index: 1 });
+    expect(selected.routes[1]).toMatchObject({
+      key: first.routes[1]?.key,
+      params: threadB.params,
+    });
+    const overPullRequest = push(select(home(), pullRequest), threadB.name, threadB.params);
+    const replaced = select(overPullRequest, threadB);
+    expect(page(replaced)).toEqual({ names: ["Home", "Thread"], index: 1 });
+    expect(overPullRequest.routes.map((route) => route.key)).not.toContain(replaced.routes[1]?.key);
+  });
+
   it("replaces another tab's page and Settings with the selection", () => {
     const settings = push(push(select(home(), threadA), "Settings"), "SettingsAppearance");
     const selected = select(settings, pullRequest);

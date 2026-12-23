@@ -1,9 +1,20 @@
+import * as NodeModule from "node:module";
+import type {
+  NavigationAction,
+  ParamListBase,
+  StackNavigationState,
+} from "@react-navigation/native";
 import { describe, expect, it } from "vite-plus/test";
 import {
   workspaceSelectionsIn,
   workspaceTabNavigationState,
   workspaceTabPage,
 } from "./workspace-tab-navigation";
+import {
+  workspaceRootThread,
+  workspaceTabForRoutes,
+  type WorkspaceTab,
+} from "./workspace-tabs-state";
 
 const home = { key: "home", name: "Home" };
 const thread = {
@@ -206,5 +217,87 @@ describe("opening a workspace tab", () => {
       { isHomeThread: (candidate) => candidate.threadId === homeThread.threadId },
     );
     expect(withHomeVisited.threads).toEqual(thread.params);
+  });
+});
+
+describe("opening a tab over stacked chats", () => {
+  const homeThread = { environmentId: "env", threadId: "mcp:home" };
+  const homeChat = { key: "home-chat", name: "Thread", params: homeThread };
+  const open = (routes: (typeof thread)[]) =>
+    workspaceTabNavigationState(
+      { routes: [home, ...routes] },
+      "home",
+      {},
+      {
+        columns: false,
+        check: available,
+        homeThread,
+      },
+    ).routes.at(-1);
+
+  // regression: UIKit popped the kept page and left the dropped one on screen
+  it("keeps the Home chat's page only when no dropped page is under it", () => {
+    expect(open([homeChat, thread])).toEqual(homeChat);
+    const reopened = open([thread, homeChat]);
+    expect(reopened).toMatchObject({ name: "Thread", params: homeThread });
+    expect([thread.key, homeChat.key]).not.toContain(reopened?.key);
+  });
+});
+
+describe("Home or Chats by the routes", () => {
+  const { StackActions, StackRouter } = NodeModule.createRequire(
+    NodeModule.createRequire(import.meta.url).resolve("@react-navigation/native/package.json"),
+  )("@react-navigation/routers") as typeof import("@react-navigation/native");
+  const homeChat = { environmentId: "env", threadId: "mcp:home" };
+  const openHomeChat = StackActions.push("Thread", homeChat);
+  const openOtherChat = StackActions.push("Thread", thread.params);
+  const back = StackActions.pop();
+
+  /** The tab and page after each step, starting on the list with `selected` tapped last. */
+  function walk(selected: WorkspaceTab, actions: readonly NavigationAction[]) {
+    let state: StackNavigationState<ParamListBase> = {
+      key: "root",
+      type: "stack",
+      stale: false,
+      index: 0,
+      routeNames: ["Home", "Thread"],
+      routes: [home],
+      preloadedRoutes: [],
+    };
+    return actions.map((action) => {
+      const next = StackRouter({}).getStateForAction(state, action as typeof back, {
+        routeNames: state.routeNames,
+        routeParamList: {},
+        routeGetIdList: {},
+      });
+      if (next?.stale !== false) throw new Error("Expected a rehydrated router state");
+      state = next;
+      const page = state.routes[state.index]!.params as typeof homeChat | undefined;
+      const homeOpen = workspaceRootThread(state.routes)?.threadId === homeChat.threadId;
+      const tab = workspaceTabForRoutes(selected, homeOpen, ["home", "inbox", "threads"]);
+      return `${tab}: ${page?.threadId ?? "list"}`;
+    });
+  }
+
+  // regression: Back from the Home chat kept Home lit and showed the chat again
+  it("goes from the Home chat to the list and its tab in one step", () => {
+    expect(walk("home", [openHomeChat, back])).toEqual(["home: mcp:home", "threads: list"]);
+    expect(walk("threads", [openHomeChat, back])).toEqual(["home: mcp:home", "threads: list"]);
+  });
+
+  it("stays in the tab a chat was opened from while other chats open over it", () => {
+    expect(walk("home", [openHomeChat, openOtherChat, openHomeChat, back, back, back])).toEqual([
+      "home: mcp:home",
+      "home: thread-a",
+      "home: mcp:home",
+      "home: thread-a",
+      "home: mcp:home",
+      "threads: list",
+    ]);
+    expect(walk("threads", [openOtherChat, openHomeChat, back])).toEqual([
+      "threads: thread-a",
+      "threads: mcp:home",
+      "threads: thread-a",
+    ]);
   });
 });

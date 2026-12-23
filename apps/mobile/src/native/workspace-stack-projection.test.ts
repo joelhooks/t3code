@@ -166,8 +166,8 @@ describe("collapsed split Back", () => {
   // UIKit's appearance callbacks for one collapsed transition, against the router at each step.
   function replay(
     steps: ReadonlyArray<readonly [Appearance, string, StackNavigationState<ParamListBase>]>,
+    column: CollapsedSplitColumn = { visible: "secondary", leaving: null },
   ) {
-    let column: CollapsedSplitColumn = { visible: "secondary", leaving: null };
     let pop: ReturnType<typeof nativeStackPopAction> = null;
     for (const [type, key, state] of steps) {
       const transition = collapsedSplitTransition(column, { type, key }, state, home.key);
@@ -216,6 +216,72 @@ describe("collapsed split Back", () => {
         ["didAppear", home.key, state],
       ]).pop,
     ).toBeNull();
+  });
+
+  // regression: a link that opened the Home chat during launch closed it again
+  it("keeps a chat whose split swaps to the list while its tab first appears", () => {
+    const state = history([home, thread]);
+    const opening = { visible: "secondary", leaving: null, shown: null } as const;
+    const swapped = replay(
+      [
+        ["willAppear", thread.key, state],
+        ["willDisappear", thread.key, state],
+        ["willAppear", home.key, state],
+        ["didDisappear", thread.key, state],
+        ["didAppear", home.key, state],
+      ],
+      opening,
+    );
+    expect(swapped).toEqual({ visible: "primary", pop: null });
+    // Once a screen has settled, the same steps are Back, also out of a chat still sliding in.
+    const settled = replay(
+      [
+        ["willAppear", home.key, state],
+        ["didAppear", home.key, state],
+        ["willDisappear", home.key, state],
+        ["willAppear", thread.key, state],
+        ["willDisappear", thread.key, state],
+        ["willAppear", home.key, state],
+        ["didAppear", home.key, state],
+      ],
+      opening,
+    );
+    expect(settled.pop).not.toBeNull();
+  });
+
+  it("starts over when a tab was hidden, and still follows Back after that", () => {
+    const state = history([home, thread]);
+    const shown = { visible: "secondary", leaving: null, shown: thread.key } as const;
+    const tabHidden = [
+      ["willDisappear", thread.key, state],
+      ["didDisappear", thread.key, state],
+    ] as const;
+    expect(
+      replay(
+        [
+          ...tabHidden,
+          ["willAppear", thread.key, state],
+          ["willDisappear", thread.key, state],
+          ["willAppear", home.key, state],
+          ["didAppear", home.key, state],
+        ],
+        shown,
+      ).pop,
+    ).toBeNull();
+    expect(
+      replay(
+        [
+          ...tabHidden,
+          ["willAppear", thread.key, state],
+          ["didAppear", thread.key, state],
+          ["willDisappear", thread.key, state],
+          ["willAppear", home.key, state],
+          ["didDisappear", thread.key, state],
+          ["didAppear", home.key, state],
+        ],
+        shown,
+      ).pop,
+    ).not.toBeNull();
   });
 
   it("does not mistake JS navigation or a cold link for native Back", () => {

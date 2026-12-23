@@ -307,6 +307,7 @@ function WorkspaceColumns(
   const { followAppearance, onCollapse, onExpand } = useCollapsedSplitColumn({
     hostRef,
     usesSplitView: layout.usesSplitView,
+    frozen: tabActivity !== null && !tabActive && !headerOnly,
     compactColumn,
     primaryKey: props.primary.key,
     navigation: props.navigation,
@@ -698,14 +699,13 @@ function WorkspaceStackNavigator({
     UNSTABLE_router,
   });
   if (!nativeWorkspaceColumnsReady) return null;
-  const settingsOpen = settingsOpenIn(
-    state.routes.slice(0, state.index + 1).filter((route) => {
-      return !isPresentedRoute(descriptors[route.key]?.options);
-    }),
-  );
+  const workspaceRoutes = state.routes.slice(0, state.index + 1).filter((route) => {
+    return !isPresentedRoute(descriptors[route.key]?.options);
+  });
+  const settingsOpen = settingsOpenIn(workspaceRoutes);
   return (
     <NativeWorkspaceModeContext value={usesNativeWorkspaceColumns}>
-      <WorkspaceTabsProvider settingsOpen={settingsOpen}>
+      <WorkspaceTabsProvider settingsOpen={settingsOpen} workspaceRoutes={workspaceRoutes}>
         <NavigationContent>
           <WorkspaceStackView
             nativeColumns={usesNativeWorkspaceColumns}

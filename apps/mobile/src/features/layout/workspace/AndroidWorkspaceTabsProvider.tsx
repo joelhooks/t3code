@@ -2,6 +2,7 @@ import type { NavigationState } from "@react-navigation/native";
 import { createContext, use, type ReactNode } from "react";
 import { Platform } from "react-native";
 import { androidWorkspaceSettingsOpen } from "./android-workspace-tabs";
+import { workspaceRoutesOf } from "../workspace-overlay-routes";
 import { WorkspaceTabsProvider } from "./WorkspaceTabsContext";
 import { workspaceTabOf } from "./workspace-tabs-state";
 
@@ -39,6 +40,9 @@ export function AndroidWorkspaceTabsProvider(props: {
     // A cold-start link lands on a page with no list selection; start on that page's list.
     <WorkspaceTabsProvider
       initialTab={workspaceTabOf(props.state.routes.find((route) => route.name !== "Home")?.name)}
+      workspaceRoutes={
+        workspaceRoutesOf(props.state.routes.slice(0, props.state.index + 1)).workspace
+      }
     >
       <AndroidWorkspaceRootContext value={root}>{props.children}</AndroidWorkspaceRootContext>
     </WorkspaceTabsProvider>

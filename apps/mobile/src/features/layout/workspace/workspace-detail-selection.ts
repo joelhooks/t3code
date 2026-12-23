@@ -64,9 +64,10 @@ export function setNativelyPoppingWorkspaceRoute(key: string | null) {
 }
 
 /**
- * The root stack after selecting `detail`: Home, then the detail alone. The route already showing
- * it, or else the detail column's current page of the same kind, keeps its key, so the column
- * updates in place instead of pushing.
+ * The root stack after selecting `detail`: Home, then the detail alone. The detail column's first
+ * page keeps its key when it is of the same kind, so the column updates in place instead of
+ * pushing. A route above it never does, even one showing `detail`: UIKit only pops from the top,
+ * so dropping the pages under a kept one would leave a dropped page on screen.
  */
 function workspaceDetailState<
   State extends { readonly index: number; readonly routes: readonly RouteLike[] },
@@ -76,9 +77,7 @@ function workspaceDetailState<
   const live = leaving < 0 ? workspace : workspace.slice(0, leaving);
   const home = live.find((route) => route.name === "Home") ?? { name: "Home" };
   const page = live.find((route) => route.name !== "Home" && route.name !== "Settings");
-  const reused =
-    live.findLast((route) => showsDetail(route, detail)) ??
-    (page?.name === detail.name ? page : undefined);
+  const reused = page?.name === detail.name ? page : undefined;
   const routes = [
     home,
     reused ? { ...reused, params: detail.params } : { name: detail.name, params: detail.params },

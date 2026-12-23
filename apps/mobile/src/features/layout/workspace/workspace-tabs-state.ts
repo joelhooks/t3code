@@ -58,6 +58,34 @@ export function workspaceTabOf(routeName: string | undefined): WorkspaceTab {
   return routeName === "PullRequest" ? "pullRequests" : "threads";
 }
 
+/** The chat the workspace's first page shows, or null when that page is a list or no chat. */
+export function workspaceRootThread(
+  workspaceRoutes: readonly { readonly name: string; readonly params?: object | undefined }[],
+): { readonly environmentId: string; readonly threadId: string } | null {
+  const page = workspaceRoutes.find((route) => route.name !== "Home");
+  if (page?.name !== "Thread") return null;
+  const { environmentId, threadId } = (page.params ?? {}) as Record<string, unknown>;
+  return typeof environmentId === "string" && typeof threadId === "string"
+    ? { environmentId, threadId }
+    : null;
+}
+
+/**
+ * Home and Chats share one list and one route stack, so the routes decide which of them is
+ * selected: Home while its thread is the workspace's first page. Pages pushed over a chat stay in
+ * its tab. On iOS each tab has a native stack of its own, so a tab corrected after the routes
+ * changed would swap those stacks under a running Back or push.
+ */
+export function workspaceTabForRoutes(
+  selected: WorkspaceTab,
+  homeThreadOpen: boolean,
+  enabled: readonly WorkspaceTab[],
+): WorkspaceTab {
+  if (selected !== "home" && selected !== "threads") return selected;
+  const tab = homeThreadOpen ? "home" : "threads";
+  return enabled.includes(tab) ? tab : selected;
+}
+
 export function initialWorkspaceTabsState(
   selectedTab: WorkspaceTab = "threads",
 ): WorkspaceTabsState {

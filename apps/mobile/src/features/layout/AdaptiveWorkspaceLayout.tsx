@@ -16,7 +16,6 @@ import {
 } from "./adaptive-workspace-context";
 import { threadSelectionDeferral } from "./deferred-navigation";
 import { uuidv4 } from "../../lib/uuid";
-import { matchesAnchoredThread } from "@t3tools/client-runtime/cartridges";
 import {
   pendingDecisionInboxDeepLinkAtom,
   requestDecisionInboxPopToRoot,
@@ -306,7 +305,6 @@ function AdaptiveWorkspaceLayoutContent(
   const { width: viewportWidth, height } = nativeMetrics ?? windowDimensions;
   const pathname = props.pathname;
   const workspace = useWorkspaceTabControls();
-  const selectedTab = useWorkspaceTabsSelector((state) => state.selectedTab);
   const selectedTabUsesColumns = useWorkspaceTabsSelector((state) =>
     workspaceUsesColumns(state.selectedTab),
   );
@@ -381,35 +379,6 @@ function AdaptiveWorkspaceLayoutContent(
     scale,
     fabSize,
   );
-  const activeThreadPath =
-    props.workspaceRouteName === "Thread" ? parseActiveThreadPath(pathname) : null;
-  const viewingConfiguredHomeThread =
-    activeThreadPath !== null &&
-    configuredHome.anchoredThreadIds !== null &&
-    matchesAnchoredThread(
-      {
-        environmentId: EnvironmentId.make(activeThreadPath.environmentId),
-        id: activeThreadPath.threadId,
-      },
-      configuredHome.anchoredThreadIds,
-    );
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reconciles the Home tab indicator with back pops and deep links to or from the configured Home thread
-  useEffect(() => {
-    if (!workspace || selectedTab === undefined) return;
-    if (viewingConfiguredHomeThread) {
-      if (selectedTab === "threads" && enabledTabs.includes("home")) {
-        workspace.dispatch({ type: "select", tab: "home" });
-      }
-      return;
-    }
-    if (
-      selectedTab === "home" &&
-      (props.workspaceRouteName === "Home" || props.workspaceRouteName === "Thread") &&
-      enabledTabs.includes("threads")
-    ) {
-      workspace.dispatch({ type: "select", tab: "threads" });
-    }
-  }, [enabledTabs, props.workspaceRouteName, selectedTab, viewingConfiguredHomeThread, workspace]);
   // The rail stays whether or not the sidebar shows; only the list pane comes and goes.
   const navigationRailWidth = shouldRenderNavigationRail ? ANDROID_WORKSPACE_RAIL_WIDTH : 0;
   const [hinge, setHinge] = useState<VerticalHinge | null>(null);
@@ -708,25 +677,7 @@ function AdaptiveWorkspaceLayoutContent(
       setFileInspectorPreferredVisible(false);
       setInspectorSheetRoute(null);
       if (layout.variant === "medium") setPrimarySidebarVisible(false);
-      const isHomeDetail =
-        detail.name === "Thread" &&
-        enabledTabs.includes("home") &&
-        configuredHome.anchoredThreadIds !== null &&
-        "environmentId" in detail.params &&
-        "threadId" in detail.params &&
-        typeof detail.params.environmentId === "string" &&
-        typeof detail.params.threadId === "string" &&
-        matchesAnchoredThread(
-          {
-            environmentId: EnvironmentId.make(detail.params.environmentId),
-            id: detail.params.threadId,
-          },
-          configuredHome.anchoredThreadIds,
-        );
-      workspace?.dispatch({
-        type: "select",
-        tab: isHomeDetail ? "home" : workspaceTabOf(detail.name),
-      });
+      workspace?.dispatch({ type: "select", tab: workspaceTabOf(detail.name) });
       // A chat the user selects is theirs, also when the app had reopened that same chat.
       if (detail.name === "Thread") markWorkspaceThreadReopened(undefined);
       startOpeningDetail(detail);

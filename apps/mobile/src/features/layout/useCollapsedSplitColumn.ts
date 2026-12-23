@@ -13,6 +13,8 @@ type Appearance = "willAppear" | "didAppear" | "willDisappear" | "didDisappear";
 export function useCollapsedSplitColumn(input: {
   readonly hostRef: RefObject<SplitHostCommands | null>;
   readonly usesSplitView: boolean;
+  /** A tab the user left keeps the page it rendered last, which its routes may have closed since. */
+  readonly frozen: boolean;
   readonly compactColumn: CollapsedSplitColumn["visible"];
   readonly primaryKey: string;
   readonly navigation: {
@@ -20,12 +22,17 @@ export function useCollapsedSplitColumn(input: {
     readonly dispatch: (action: NavigationAction) => void;
   };
 }) {
-  const { hostRef, usesSplitView, compactColumn } = input;
+  const { hostRef, usesSplitView, frozen, compactColumn } = input;
   const collapsed = useRef(!usesSplitView);
-  const column = useRef<CollapsedSplitColumn>({ visible: compactColumn, leaving: null });
+  const column = useRef<CollapsedSplitColumn>({
+    visible: compactColumn,
+    leaving: null,
+    shown: null,
+  });
+  const appeared = useRef(false);
 
   const showCompactColumn = () => {
-    if (usesSplitView || column.current.visible === compactColumn) return;
+    if (usesSplitView || frozen || column.current.visible === compactColumn) return;
     column.current = { ...column.current, visible: compactColumn };
     hostRef.current?.show(compactColumn);
   };
@@ -36,7 +43,13 @@ export function useCollapsedSplitColumn(input: {
 
   return {
     followAppearance: (type: Appearance, key: string) => {
-      if (!collapsed.current || usesSplitView) return;
+      if (!collapsed.current || usesSplitView) {
+        if (type === "didAppear") {
+          appeared.current = true;
+          column.current = { ...column.current, shown: key };
+        }
+        return;
+      }
       const transition = collapsedSplitTransition(
         column.current,
         { type, key },
@@ -45,13 +58,28 @@ export function useCollapsedSplitColumn(input: {
       );
       column.current = transition.column;
       setNativelyPoppingWorkspaceRoute(transition.column.leaving);
+      const first = type === "didAppear" && !appeared.current;
+      if (first) appeared.current = true;
       // A pop re-renders and the effect above follows it; without one, nothing would re-render.
-      if (transition.pop) input.navigation.dispatch(transition.pop);
-      else showCompactColumn();
+      if (transition.pop) {
+        input.navigation.dispatch(transition.pop);
+        return;
+      }
+      // A new split can open on the list while UIKit counts the detail as showing, and then ignores
+      // a call to show it. Showing the list settles that and leaves the split empty; the list's
+      // disappearance makes room for the detail.
+      if (first && !frozen && column.current.visible !== compactColumn) {
+        hostRef.current?.show(column.current.visible);
+        return;
+      }
+      if (type === "didDisappear" && key === input.primaryKey && column.current.shown === null) {
+        column.current = { ...column.current, visible: "primary" };
+      }
+      showCompactColumn();
     },
     onCollapse: () => {
       collapsed.current = true;
-      column.current = { visible: compactColumn, leaving: null };
+      column.current = { ...column.current, visible: compactColumn, leaving: null };
       setNativelyPoppingWorkspaceRoute(null);
     },
     onExpand: () => {

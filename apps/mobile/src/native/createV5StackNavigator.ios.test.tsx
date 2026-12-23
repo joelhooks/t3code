@@ -35,6 +35,7 @@ vi.mock("./NativeScrollViewMarker", () => ({
 import { V5CardStackView, type V5StackViewProps } from "./createV5StackNavigator.ios";
 import { NativeWorkspaceTabActivityContext } from "./v5-workspace-context";
 import { createDeferredNavigation } from "../features/layout/deferred-navigation";
+import { useCollapsedSplitColumn } from "../features/layout/useCollapsedSplitColumn";
 
 const home = { key: "home", name: "Home" };
 const thread = { key: "thread", name: "Thread" };
@@ -182,4 +183,59 @@ it.each<[string, (stack: ReturnType<typeof renderThreadStack>) => void]>([
 
   end(stack);
   expect(stack.onNativePopChange).toHaveBeenLastCalledWith(null);
+});
+
+function renderFoldedTab(routes: (typeof home)[]) {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const show = vi.fn();
+  let split!: ReturnType<typeof useCollapsedSplitColumn>;
+  function FoldedTab(props: { readonly frozen: boolean }) {
+    split = useCollapsedSplitColumn({
+      hostRef: { current: { show } as never },
+      usesSplitView: false,
+      frozen: props.frozen,
+      compactColumn: "secondary",
+      primaryKey: home.key,
+      navigation: {
+        getState: () => ({ key: "root", index: routes.length - 1, routes }),
+        dispatch: () => {},
+      },
+    });
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  return {
+    show,
+    render: (frozen: boolean) => act(() => root.render(<FoldedTab frozen={frozen} />)),
+    follow: (...event: Parameters<(typeof split)["followAppearance"]>) =>
+      split.followAppearance(...event),
+    [Symbol.dispose]() {
+      act(() => root.unmount());
+      vi.unstubAllGlobals();
+    },
+  };
+}
+
+// A tab the user left freezes on its last page, so it must not push that page back over the list.
+it("does not show a chat again in a folded tab that Back has left", () => {
+  using tab = renderFoldedTab([home]);
+  tab.render(true);
+  tab.follow("didAppear", home.key);
+  tab.render(true);
+  expect(tab.show).not.toHaveBeenCalled();
+  tab.render(false);
+  expect(tab.show).toHaveBeenCalledExactlyOnceWith("secondary");
+});
+
+// regression: the Home tab stayed on the thread list when a chat opened it during launch
+it("shows the chat of a new folded tab only after UIKit puts its list away", () => {
+  using tab = renderFoldedTab([home, thread]);
+  tab.render(false);
+  tab.follow("willAppear", home.key);
+  tab.follow("didAppear", home.key);
+  // UIKit ignores a call for the chat here, and a second one in the same turn undoes the first.
+  expect(tab.show.mock.calls).toEqual([["primary"]]);
+  tab.follow("willDisappear", home.key);
+  tab.follow("didDisappear", home.key);
+  expect(tab.show.mock.calls.at(-1)).toEqual(["secondary"]);
 });
