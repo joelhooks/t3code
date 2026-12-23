@@ -9,12 +9,7 @@ import {
 } from "@t3tools/client-runtime/state/thread-subagents";
 import { pullRequestAuthorPriority } from "@t3tools/client-runtime/thread-pull-requests";
 import { commandDisplayText } from "@t3tools/client-runtime/work-log/command-label";
-import type {
-  EnvironmentId,
-  OrchestrationV2Subagent,
-  ThreadId,
-  ThreadPullRequestLink,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId, ThreadPullRequestLink } from "@t3tools/contracts";
 import {
   isPullRequestWatchTask,
   pullRequestWatchTaskId,
@@ -48,44 +43,12 @@ import { resolveSubagentRowPresentation } from "./threadAgentsPresentation";
 import { ThreadCommandOutput, useCommandOutputStreaming } from "./thread-command-output";
 import { CommandCodeText } from "./thread-work-log";
 import { useOpenLinkedThreadRead } from "./useOpenLinkedThread";
-import { useSubagentStop } from "./useSubagentStop";
 
 function AgentElapsed({ subagent }: { subagent: Parameters<typeof useSubagentElapsed>[0] }) {
   const elapsed = useSubagentElapsed(subagent, true);
   return elapsed ? (
     <Text className="shrink-0 text-xs tabular-nums text-foreground-muted">{elapsed}</Text>
   ) : null;
-}
-
-function AgentStop(props: {
-  readonly environmentId: EnvironmentId;
-  readonly subagent: OrchestrationV2Subagent;
-}) {
-  const stop = useSubagentStop({ ...props, active: true });
-  if (stop === null) return null;
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={stop.accessibilityLabel}
-      accessibilityState={{ disabled: stop.disabled }}
-      disabled={stop.disabled}
-      onPress={stop.onPress}
-      className="size-11 items-center justify-center active:opacity-60"
-    >
-      <View
-        className={cn(
-          "size-7 items-center justify-center rounded-full",
-          stop.disabled ? "bg-subtle-strong" : "bg-danger",
-        )}
-      >
-        <SymbolView
-          name="stop.fill"
-          size={12}
-          tintColorClassName={stop.disabled ? "accent-icon-subtle" : "accent-danger-foreground"}
-        />
-      </View>
-    </Pressable>
-  );
 }
 
 type BackgroundWorkTarget = { readonly environmentId: EnvironmentId; readonly threadId: ThreadId };
@@ -204,45 +167,38 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
                       ? gt`Open approval`
                       : gt`Open question`
                     : info?.statusLabel;
-                const record = detail?.projection.subagents.find(
-                  (candidate) => candidate.id === agent?.subagentId,
-                );
                 return (
-                  <View key={item.taskId} className="flex-row items-center gap-1">
-                    <Pressable
-                      disabled={!child}
-                      accessibilityRole={child ? "link" : "text"}
-                      onPress={() => {
-                        if (child) openThread(child, item.label);
-                      }}
-                      className="min-h-14 min-w-0 flex-1 justify-center gap-0.5 py-1.5 active:opacity-60"
-                    >
-                      <View className="flex-row items-center gap-2">
-                        <Text numberOfLines={1} className="min-w-0 flex-1 font-t3-medium text-sm">
-                          {title}
-                        </Text>
-                        {status ? (
-                          <Text
-                            className={cn(
-                              "text-xs",
-                              request ? "text-adaptive-sky-600-400" : "text-foreground-muted",
-                            )}
-                          >
-                            {status}
-                          </Text>
-                        ) : null}
-                        {agent?.startedAt ? <AgentElapsed subagent={agent} /> : null}
-                      </View>
-                      {progress && progress !== title ? (
-                        <Text numberOfLines={1} className="text-xs text-foreground-muted">
-                          {progress}
+                  <Pressable
+                    key={item.taskId}
+                    disabled={!child}
+                    accessibilityRole={child ? "link" : "text"}
+                    onPress={() => {
+                      if (child) openThread(child, item.label);
+                    }}
+                    className="min-h-14 justify-center gap-0.5 py-1.5 active:opacity-60"
+                  >
+                    <View className="flex-row items-center gap-2">
+                      <Text numberOfLines={1} className="min-w-0 flex-1 font-t3-medium text-sm">
+                        {title}
+                      </Text>
+                      {status ? (
+                        <Text
+                          className={cn(
+                            "text-xs",
+                            request ? "text-adaptive-sky-600-400" : "text-foreground-muted",
+                          )}
+                        >
+                          {status}
                         </Text>
                       ) : null}
-                    </Pressable>
-                    {record ? (
-                      <AgentStop environmentId={target.environmentId} subagent={record} />
+                      {agent?.startedAt ? <AgentElapsed subagent={agent} /> : null}
+                    </View>
+                    {progress && progress !== title ? (
+                      <Text numberOfLines={1} className="text-xs text-foreground-muted">
+                        {progress}
+                      </Text>
                     ) : null}
-                  </View>
+                  </Pressable>
                 );
               })}
             </View>
