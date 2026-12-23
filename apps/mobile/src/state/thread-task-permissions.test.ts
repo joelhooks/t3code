@@ -372,6 +372,11 @@ describe("mobile task permissions", () => {
       visibleTurnItems: [],
       updatedAt: DateTime.makeUnsafe(0),
     } as unknown as OrchestrationV2ThreadProjection;
+    // With a projection, the composer also reads the fallback model from the settings.
+    state.serverConfig = {
+      ...state.serverConfig,
+      settings: DEFAULT_SERVER_SETTINGS,
+    } as ServerConfig;
     state.compactModel = "gpt-5.4";
     // The notice's minute clock (the epoch here) trails a deadline the send's exact time has passed.
     state.compactDueAt = "2026-01-01T00:00:00.000Z";
