@@ -101,6 +101,7 @@ import { parseWorkflowRunHref } from "@t3tools/shared/workflowRunLinks";
 import { Link } from "@tanstack/react-router";
 import { AssistantCitationEmbed } from "./chat/AssistantCitationChip";
 import { MarkdownThreadLink, threadLinkOrigins } from "./chat/MarkdownThreadLink";
+import { resolveInAppWebDeepLink } from "./chat/threadDeepLink";
 import { artifactTemplateFromHastProperties } from "@t3tools/shared/codexArtifactTemplates";
 import {
   decodeMarkdownLinkEscapes,
@@ -1699,6 +1700,58 @@ const CHAT_MARKDOWN_COMPONENTS = {
           resolveMarkdownFileLinkMeta(normalizedHref, cwd, imageBaseDir ?? cwd, homeDirectory))
         : null;
     if (!fileLinkMeta) {
+      const inAppDeepLink = href
+        ? resolveInAppWebDeepLink(href, threadLinkOrigins(environmentId))
+        : null;
+      if (inAppDeepLink !== null) {
+        const imageLink = !hastHasText(node) || undefined;
+        if (inAppDeepLink.kind === "inbox") {
+          return inAppDeepLink.itemId !== undefined ? (
+            <Link
+              to="/inbox/$environmentId/$itemId"
+              params={{
+                environmentId: inAppDeepLink.environmentId,
+                itemId: inAppDeepLink.itemId,
+              }}
+              className={props.className}
+              data-markdown-image-link={imageLink}
+            >
+              <MarkdownLinkContext value>{children}</MarkdownLinkContext>
+            </Link>
+          ) : (
+            <Link
+              to="/inbox/$environmentId"
+              params={{ environmentId: inAppDeepLink.environmentId }}
+              className={props.className}
+              data-markdown-image-link={imageLink}
+            >
+              <MarkdownLinkContext value>{children}</MarkdownLinkContext>
+            </Link>
+          );
+        }
+        const search =
+          inAppDeepLink.kind === "thread-message"
+            ? { message: inAppDeepLink.messageId }
+            : inAppDeepLink.kind === "thread-preview"
+              ? { preview: inAppDeepLink.attachmentId }
+              : inAppDeepLink.view === "inbox"
+                ? { view: "inbox" }
+                : undefined;
+        return (
+          <Link
+            to="/$environmentId/$threadId"
+            params={{
+              environmentId: inAppDeepLink.environmentId,
+              threadId: inAppDeepLink.threadId,
+            }}
+            {...(search !== undefined ? { search } : {})}
+            className={props.className}
+            data-markdown-image-link={imageLink}
+          >
+            <MarkdownLinkContext value>{children}</MarkdownLinkContext>
+          </Link>
+        );
+      }
       const faviconHost = resolveExternalWebLinkHost(href);
       const hasText = hastHasText(node);
       const pullRequestAutolink = String(

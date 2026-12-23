@@ -41,10 +41,31 @@ function externalUrlMetadata(url: string): { readonly scheme: string; readonly h
   }
 }
 
-export async function tryOpenExternalUrl(
-  url: string,
-  target: ExternalUrlTarget = "external-link",
-): Promise<boolean> {
+export type InAppLinkHandler = (url: string) => Promise<boolean> | boolean;
+
+let inAppLinkHandler: InAppLinkHandler | null = null;
+
+/** Registers the app-level handler that intercepts internal Universal Links and custom-scheme deep links. */
+export function registerInAppLinkHandler(handler: InAppLinkHandler | null): void {
+  inAppLinkHandler = handler;
+}
+
+function shouldTryInAppLink(target: ExternalUrlTarget): boolean {
+  return target !== "provider-auth" && target !== "secret-request";
+}
+
+/** Attempts to navigate `url` directly in-app via the registered handler without invoking `Linking.openURL`. */
+export async function tryOpenInAppLink(url: string): Promise<boolean> {
+  if (inAppLinkHandler === null) return false;
+  try {
+    return (await inAppLinkHandler(url)) === true;
+  } catch (error) {
+    console.warn("[app-linking] in-app link handler failed", error);
+    return false;
+  }
+}
+
+async function openUrlWithLinking(url: string, target: ExternalUrlTarget): Promise<boolean> {
   try {
     await Linking.openURL(url);
     return true;
@@ -61,13 +82,26 @@ export async function tryOpenExternalUrl(
   }
 }
 
+export async function tryOpenExternalUrl(
+  url: string,
+  target: ExternalUrlTarget = "external-link",
+): Promise<boolean> {
+  if (shouldTryInAppLink(target) && (await tryOpenInAppLink(url))) {
+    return true;
+  }
+  return openUrlWithLinking(url, target);
+}
+
 /**
- * For a link in rendered text, such as a pull request body: opens web, mail and phone links
- * only.
+ * For a link in rendered text, such as a pull request body: handles registered in-app deep links
+ * directly and otherwise opens web, mail and phone links only.
  */
 export async function tryOpenWebLink(
   url: string,
   target: ExternalUrlTarget = "external-link",
 ): Promise<boolean> {
-  return /^(?:https?|mailto|tel):/i.test(url) && (await tryOpenExternalUrl(url, target));
+  if (shouldTryInAppLink(target) && (await tryOpenInAppLink(url))) {
+    return true;
+  }
+  return /^(?:https?|mailto|tel):/i.test(url) && (await openUrlWithLinking(url, target));
 }

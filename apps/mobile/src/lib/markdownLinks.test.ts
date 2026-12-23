@@ -41,4 +41,19 @@ describe("resolveMarkdownLinkPresentation", () => {
       path: "package.json",
     });
   });
+
+  it("preserves custom-scheme deep links while dropping unrelated custom schemes", () => {
+    expect(resolveMarkdownLinkPresentation("t3code://inbox/env-1/item-1")).toEqual({
+      kind: "link",
+      href: "t3code://inbox/env-1/item-1",
+    });
+    expect(resolveMarkdownLinkPresentation("t3code://threads/env-1/th-1?message=msg-1")).toEqual({
+      kind: "link",
+      href: "t3code://threads/env-1/th-1?message=msg-1",
+    });
+    expect(resolveMarkdownLinkPresentation("otherapp://open")).toEqual({
+      kind: "link",
+      href: null,
+    });
+  });
 });

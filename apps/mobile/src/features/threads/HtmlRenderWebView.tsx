@@ -47,6 +47,7 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { FilePreviewModal, type FilePreviewSource } from "../../components/ui/FilePreviewModal";
 import { AppText as Text } from "../../components/ui/AppText";
 import { mobileHtmlRenderTheme } from "../../lib/htmlRenderTheme";
+import { tryOpenInAppLink } from "../../lib/openExternalUrl";
 import { useCutWebViewLoad } from "../../lib/useCutWebViewLoad";
 import { useOpenPullRequest } from "../../native/useOpenPullRequest";
 import { refreshAssetUrl, useAssetUrlState, useNewSession } from "../../state/assets";
@@ -206,13 +207,26 @@ export function HtmlRenderWebView(props: {
         // with vertical overflow hold vertical drags until they reach an edge.
         nestedScrollEnabled={props.nested && overflow.y}
         overScrollMode={props.nested ? "never" : "always"}
-        onShouldStartLoadWithRequest={(request) =>
-          request.isTopFrame === false ||
-          withoutFragment(request.url) === withoutFragment(props.uri)
-        }
+        originWhitelist={["*"]}
+        onShouldStartLoadWithRequest={(request) => {
+          if (
+            request.isTopFrame === false ||
+            withoutFragment(request.url) === withoutFragment(props.uri)
+          ) {
+            return true;
+          }
+          if (
+            (Platform.OS !== "ios" || request.navigationType === "click") &&
+            !/^https?:/i.test(request.url)
+          ) {
+            void tryOpenInAppLink(request.url);
+          }
+          return false;
+        }}
         onOpenWindow={(event) => {
           const url = event.nativeEvent.targetUrl;
           if (/^https?:/i.test(url)) void openLink(url);
+          else void tryOpenInAppLink(url);
         }}
         onLoadStart={cutLoad.handleLoadStart}
         onLoadProgress={cutLoad.handleLoadProgress}

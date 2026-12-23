@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { consumeInitialAppURL } from "./appLinking";
-import { withShortLinks } from "./shortLinksLinking";
+import { buildAppLinkingPrefixes, consumeInitialAppURL } from "./appLinking";
+import { createInAppLinkHandler, withShortLinks } from "./shortLinksLinking";
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -287,5 +287,94 @@ describe("withShortLinks", () => {
       });
       unsubscribe();
     });
+  });
+});
+
+describe("createInAppLinkHandler", () => {
+  const defaultPrefixes = buildAppLinkingPrefixes({
+    expoPrefix: "exp://127.0.0.1:8081/--/",
+    hostedAppUrl: "https://app.t3.codes",
+    universalLinkHost: "links.example.com",
+  });
+
+  it("handles configured Universal Links, hosted app links, custom schemes, and resolved short links", async () => {
+    const dispatched: Array<unknown> = [];
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      jsonResponse({ target: "/threads/env-1/th-9?preview=att-2" }),
+    );
+    const handler = createInAppLinkHandler({
+      prefixes: defaultPrefixes,
+      universalLinkHost: "links.example.com",
+      isReady: () => true,
+      getStateFromPath: (path) => ({ routes: [{ name: "Routed", params: { path } }] }),
+      getActionFromState: (state) => ({ type: "NAVIGATE", payload: state.routes[0]?.params }),
+      dispatch: (action) => dispatched.push(action),
+      fetchImpl,
+    });
+
+    await expect(handler("https://links.example.com/inbox/env-1/item-1")).resolves.toBe(true);
+    await expect(handler("https://links.example.com/inbox/env-1")).resolves.toBe(true);
+    await expect(handler("https://links.example.com/threads/env-1/th-1?message=m-1")).resolves.toBe(
+      true,
+    );
+    await expect(
+      handler("https://links.example.com/threads/env-1/th-1?preview=att-1"),
+    ).resolves.toBe(true);
+    await expect(handler("https://links.example.com/threads/env-1/th-1?view=inbox")).resolves.toBe(
+      true,
+    );
+    await expect(handler("https://app.t3.codes/inbox/env-1/item-2")).resolves.toBe(true);
+    await expect(handler("t3code://inbox/env-1/item-3")).resolves.toBe(true);
+    await expect(handler("https://links.example.com/l/abc12345")).resolves.toBe(true);
+
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(dispatched).toEqual([
+      { type: "NAVIGATE", payload: { path: "/inbox/env-1/item-1" } },
+      { type: "NAVIGATE", payload: { path: "/inbox/env-1" } },
+      { type: "NAVIGATE", payload: { path: "/threads/env-1/th-1?message=m-1" } },
+      { type: "NAVIGATE", payload: { path: "/threads/env-1/th-1?preview=att-1" } },
+      { type: "NAVIGATE", payload: { path: "/threads/env-1/th-1?view=inbox" } },
+      { type: "NAVIGATE", payload: { path: "/inbox/env-1/item-2" } },
+      { type: "NAVIGATE", payload: { path: "/inbox/env-1/item-3" } },
+      { type: "NAVIGATE", payload: { path: "/threads/env-1/th-9?preview=att-2" } },
+    ]);
+  });
+
+  it("rejects unrelated hosts, prefix-spoofed hosts, non-route paths, NotFound states, unresolved short links, and unready navigation", async () => {
+    const dispatch = vi.fn();
+    const getStateFromPath = vi.fn((path: string) =>
+      path.includes("missing")
+        ? { routes: [{ name: "NotFound" }] }
+        : { routes: [{ name: "Home", params: { path } }] },
+    );
+    const fetchImpl = vi.fn<typeof fetch>(async () => jsonResponse({ error: "missing" }, 404));
+
+    let ready = true;
+    const handler = createInAppLinkHandler({
+      prefixes: defaultPrefixes,
+      universalLinkHost: "links.example.com",
+      isReady: () => ready,
+      getStateFromPath,
+      getActionFromState: (state) => ({ type: "NAVIGATE", payload: state.routes[0]?.params }),
+      dispatch,
+      fetchImpl,
+    });
+
+    await expect(handler("https://example.com/inbox/env-1/item-1")).resolves.toBe(false);
+    await expect(handler("https://links.example.com.evil.com/inbox/env-1/item-1")).resolves.toBe(
+      false,
+    );
+    await expect(handler("http://links.example.com/inbox/env-1/item-1")).resolves.toBe(false);
+    await expect(handler("https://links.example.com/about")).resolves.toBe(false);
+    await expect(handler("https://links.example.com/terms")).resolves.toBe(false);
+    await expect(handler("https://links.example.com/l/badcode1")).resolves.toBe(false);
+    await expect(handler("otherapp://inbox/env-1/item-1")).resolves.toBe(false);
+    await expect(handler("https://links.example.com/inbox/env-1/missing")).resolves.toBe(false);
+
+    ready = false;
+    await expect(handler("https://links.example.com/inbox/env-1/item-1")).resolves.toBe(false);
+
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(dispatch).not.toHaveBeenCalled();
   });
 });
