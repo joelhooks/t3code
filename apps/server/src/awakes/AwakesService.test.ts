@@ -1,6 +1,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { afterEach, beforeEach, describe, expect, it } from "@effect/vitest";
 import {
+  AWAKES_LIMITS,
   type AwakesArmInput,
   CommandId,
   EventId,
@@ -266,6 +267,13 @@ const makeWorld = Effect.gen(function* () {
     yield* fileSystem.remove(`${databasePath}-shm`, { force: true });
     yield* fileSystem.copyFile(backupPath, databasePath);
   });
+  const rewriteWatch = (watchId: string, change: (watch: StoredWatch) => StoredWatch) =>
+    Effect.gen(function* () {
+      const store = yield* AwakesStore.AwakesStore;
+      const stored = (yield* store.load).find(({ id }) => id === watchId);
+      if (stored === undefined) return yield* Effect.die(`missing saved watch ${watchId}`);
+      yield* store.save(change(stored));
+    }).pipe(Effect.provide(layerStore));
   return {
     folder,
     server,
@@ -280,6 +288,7 @@ const makeWorld = Effect.gen(function* () {
     awaitTurnEnd,
     backUpThreads,
     loseLastSaves,
+    rewriteWatch,
   };
 });
 
@@ -1216,6 +1225,7 @@ describe("AwakesService", () => {
             yield* TestClock.adjust("20 minutes");
             yield* world.awaitSaved(({ status }) => status === "expired");
             expect((yield* awakes.get(id)).status).toBe("expired");
+            expect((yield* wakeMessages).some(({ text }) => text.includes("expired"))).toBe(false);
           }),
           { env: BRIDGE_ENV },
         );
@@ -1298,21 +1308,149 @@ describe("AwakesService", () => {
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     );
 
-    it.effect("tells the thread when a watch expires without passing", () =>
-      Effect.gen(function* () {
-        const world = yield* makeWorld;
-        yield* world.server(
-          Effect.gen(function* () {
-            const awakes = yield* AwakesService.AwakesService;
-            yield* seed(world.folder);
-            const { id } = yield* arm({ ...until(), expiresInMs: 90_000 });
-            yield* Queue.take(world.ran);
-            yield* TestClock.adjust("2 minutes");
-            expect((yield* Queue.take(world.prompts)).text).toContain("expired after");
-            expect(yield* awakes.get(id)).toMatchObject({ status: "expired" });
-          }),
-        );
-      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    it.effect(
+      "tells the thread when a watch expires, carrying its instruction and cutting any oversized saved one",
+      () =>
+        Effect.gen(function* () {
+          const closing =
+            "It is no longer running. Follow the instruction above. If it doesn't say what to do on expiry, arm it again only if it's still needed.";
+
+          const normalWorld = yield* makeWorld;
+          yield* normalWorld.server(
+            Effect.gen(function* () {
+              const awakes = yield* AwakesService.AwakesService;
+              yield* seed(normalWorld.folder);
+              const { id } = yield* arm({ ...until("Build"), expiresInMs: 90_000 });
+              yield* Queue.take(normalWorld.ran);
+              yield* TestClock.adjust("2 minutes");
+              const prompt = yield* Queue.take(normalWorld.prompts);
+              expect(prompt.text).toContain('Watch "Build" expired after');
+              expect(prompt.text).toContain("without finishing. The last exit code was 1.");
+              expect(prompt.text).toContain("\n\nRead the Build log.\n\n");
+              expect(prompt.text).not.toMatch(/truncat|cut/i);
+              expect(prompt.text.endsWith(closing)).toBe(true);
+              yield* prompt.end();
+              yield* normalWorld.awaitTurnEnd();
+              expect(yield* awakes.get(id)).toMatchObject({ status: "expired", deliveries: 1 });
+              expect(yield* wakeMessages).toHaveLength(1);
+              expect(yield* Queue.size(normalWorld.prompts)).toBe(0);
+            }),
+          );
+
+          const exact = `Start-${"x".repeat(AWAKES_LIMITS.maxInstructionChars - 10)}-End`;
+          expect(exact).toHaveLength(AWAKES_LIMITS.maxInstructionChars);
+          const exactWorld = yield* makeWorld;
+          yield* exactWorld.server(
+            Effect.gen(function* () {
+              const awakes = yield* AwakesService.AwakesService;
+              yield* seed(exactWorld.folder);
+              const { id } = yield* arm({
+                ...until("Exact"),
+                instruction: exact,
+                expiresInMs: 90_000,
+              });
+              yield* Queue.take(exactWorld.ran);
+              yield* TestClock.adjust("2 minutes");
+              const prompt = yield* Queue.take(exactWorld.prompts);
+              expect(prompt.text).toContain('Watch "Exact" expired after');
+              expect(prompt.text).toContain("without finishing. The last exit code was 1.");
+              expect(prompt.text).toContain(`\n\n${exact}\n\n`);
+              expect(prompt.text).not.toMatch(/truncat|cut/i);
+              expect(prompt.text.endsWith(closing)).toBe(true);
+              yield* prompt.end();
+              yield* exactWorld.awaitTurnEnd();
+              expect(yield* awakes.get(id)).toMatchObject({ status: "expired", deliveries: 1 });
+              expect(yield* wakeMessages).toHaveLength(1);
+              expect(yield* Queue.size(exactWorld.prompts)).toBe(0);
+            }),
+          );
+
+          // The tool schema rejects > 20,000 chars, so rewrite the saved row directly to test the guard.
+          const prefix = `Start-${"y".repeat(AWAKES_LIMITS.maxInstructionChars - 11)}-Keep`;
+          const tail = "-OverflowTail";
+          const oversized = `${prefix}${tail}`;
+          expect(prefix).toHaveLength(AWAKES_LIMITS.maxInstructionChars);
+          const oversizedWorld = yield* makeWorld;
+          const oversizedId = yield* oversizedWorld.server(
+            Effect.gen(function* () {
+              yield* seed(oversizedWorld.folder);
+              const { id } = yield* arm({ ...until("Oversized"), expiresInMs: 90_000 });
+              yield* Queue.take(oversizedWorld.ran);
+              return id;
+            }),
+          );
+          yield* oversizedWorld.rewriteWatch(oversizedId, (watch) =>
+            watch.definition.kind === "until"
+              ? { ...watch, definition: { ...watch.definition, instruction: oversized } }
+              : watch,
+          );
+          yield* oversizedWorld.server(
+            Effect.gen(function* () {
+              const awakes = yield* AwakesService.AwakesService;
+              yield* TestClock.adjust("2 minutes");
+              const prompt = yield* Queue.take(oversizedWorld.prompts);
+              expect(prompt.text).toContain('Watch "Oversized" expired after');
+              expect(prompt.text).toContain("without finishing. The last exit code was 1.");
+              expect(prompt.text).toContain(`\n\n${prefix}\n\n`);
+              expect(prompt.text).not.toContain(tail);
+              expect(prompt.text).toContain(
+                "truncated to its first 20,000 characters (13 characters cut)",
+              );
+              expect(prompt.text.endsWith(closing)).toBe(true);
+              yield* prompt.end();
+              yield* oversizedWorld.awaitTurnEnd();
+              expect(yield* awakes.get(oversizedId)).toMatchObject({
+                status: "expired",
+                deliveries: 1,
+              });
+              expect(yield* wakeMessages).toHaveLength(1);
+              expect(yield* Queue.size(oversizedWorld.prompts)).toBe(0);
+            }),
+          );
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    );
+
+    it.effect(
+      "tells the thread which state an expired machine was in, without instruction guidance",
+      () =>
+        Effect.gen(function* () {
+          const world = yield* makeWorld;
+          yield* world.server(
+            Effect.gen(function* () {
+              const awakes = yield* AwakesService.AwakesService;
+              yield* seed(world.folder);
+              const { id } = yield* arm({
+                action: "machine",
+                label: "Release",
+                expiresInMs: 90_000,
+                machine: {
+                  initial: "building",
+                  sensors: { built: { condition: "built", intervalSeconds: 30 } },
+                  states: {
+                    building: { on: { built: "done" } },
+                    done: { entry: [{ wake: "Ship it." }], final: true },
+                  },
+                },
+              });
+              yield* Queue.take(world.ran);
+              yield* TestClock.adjust("2 minutes");
+              const prompt = yield* Queue.take(world.prompts);
+              expect(prompt.text).toContain('Watch "Release" expired after');
+              expect(prompt.text).toContain('without finishing. It was in state "building".');
+              expect(prompt.text).not.toContain("Follow the instruction above.");
+              expect(
+                prompt.text.endsWith(
+                  "It is no longer running. Arm it again only if it's still needed.",
+                ),
+              ).toBe(true);
+              yield* prompt.end();
+              yield* world.awaitTurnEnd();
+              expect(yield* awakes.get(id)).toMatchObject({ status: "expired", deliveries: 1 });
+              expect(yield* wakeMessages).toHaveLength(1);
+              expect(yield* Queue.size(world.prompts)).toBe(0);
+            }),
+          );
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     );
 
     it.effect("runs no commands for a thread without full access", () =>
