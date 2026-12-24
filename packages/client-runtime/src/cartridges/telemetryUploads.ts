@@ -2,6 +2,10 @@
 
 /** The receiver keeps the first 50 events of an upload and drops the rest without saying so. */
 const MAX_UPLOAD = 50;
+/** It also refuses an upload over 128 KB. */
+const MAX_UPLOAD_BYTES = 64 * 1024;
+/** Each costs a request, so a receiver that refuses everything is asked again another time. */
+const MAX_REFUSALS = 20;
 const UPLOAD_TIMEOUT_MS = 3_000;
 const FIRST_RETRY_MS = 3_000;
 const LAST_RETRY_MS = 60_000;
@@ -20,6 +24,9 @@ export interface TelemetryStore {
   readonly load: () => Promise<string | null>;
   readonly save: (contents: string) => Promise<void>;
 }
+
+const encoder = new TextEncoder();
+const byteLength = (value: unknown) => encoder.encode(JSON.stringify(value)).length;
 
 interface Waiting {
   readonly kind: string;
@@ -62,6 +69,7 @@ export function createTelemetryUploads(options: {
   let sending: Promise<void> | undefined;
   let retryDelay = FIRST_RETRY_MS;
   let retryAt = 0;
+  let refusals = 0;
   let unsaved = false;
   let saving = false;
   let stopped = false;
@@ -97,11 +105,36 @@ export function createTelemetryUploads(options: {
     timer = setTimeout(() => void flush(), delay);
   }
 
-  async function post(batch: ReadonlyArray<Waiting>): Promise<boolean> {
+  const bodyOf = ({ kind, appVersion, build }: Waiting, events: ReadonlyArray<unknown>) => ({
+    kind,
+    appVersion,
+    build,
+    events,
+  });
+
+  /** The oldest events that can share an upload. One that is too big by itself goes alone. */
+  function nextBatch(): ReadonlyArray<Waiting> {
+    const first = waiting[0]!;
+    let bytes = byteLength(bodyOf(first, []));
+    const end = waiting.findIndex((item, index) => {
+      bytes += byteLength(item.event) + 1;
+      return (
+        index === MAX_UPLOAD ||
+        (index > 0 && bytes > MAX_UPLOAD_BYTES) ||
+        item.kind !== first.kind ||
+        item.build !== first.build ||
+        item.appVersion !== first.appVersion
+      );
+    });
+    // A copy: events that come in during the upload join `waiting`.
+    return end === -1 ? [...waiting] : waiting.slice(0, end);
+  }
+
+  async function post(batch: ReadonlyArray<Waiting>): Promise<"taken" | "refused" | "failed"> {
     const controller = new AbortController();
     request = controller;
     const timeout = setTimeout(() => controller.abort(), UPLOAD_TIMEOUT_MS);
-    const { kind, appVersion, build } = batch[0]!;
+    const events = batch.map((item) => item.event);
     try {
       const response = await (options.fetch ?? globalThis.fetch)(url, {
         method: "POST",
@@ -112,38 +145,49 @@ export function createTelemetryUploads(options: {
           "content-type": "application/json",
           ...(token ? { authorization: `Bearer ${token}` } : {}),
         },
-        body: JSON.stringify({ kind, appVersion, build, events: batch.map((item) => item.event) }),
+        body: JSON.stringify(bodyOf(batch[0]!, events)),
         signal: controller.signal,
       });
-      return response.ok;
+      if (response.ok) return "taken";
+      // The same upload would be refused again. Anything else can pass: a token, a limit, a restart.
+      return response.status === 400 || response.status === 413 ? "refused" : "failed";
     } catch {
-      return false;
+      return "failed";
     } finally {
       clearTimeout(timeout);
       request = undefined;
     }
   }
 
+  /**
+   * Sends a batch, a refused one in halves down to the event at fault, which is dropped: kept at the
+   * front it would hold back everything behind it for good. False when the rest has to wait.
+   */
+  async function deliver(batch: ReadonlyArray<Waiting>): Promise<boolean> {
+    if (stopped || refusals >= MAX_REFUSALS) return false;
+    const answer = await post(batch);
+    if (answer === "failed") return false;
+    if (answer === "refused") refusals += 1;
+    if (answer === "refused" && batch.length > 1) {
+      const middle = Math.ceil(batch.length / 2);
+      return (await deliver(batch.slice(0, middle))) && deliver(batch.slice(middle));
+    }
+    const done = new Set(batch);
+    waiting = waiting.filter((item) => !done.has(item));
+    void save();
+    return true;
+  }
+
   async function sendAll() {
     await loaded;
+    refusals = 0;
     while (waiting.length > 0 && !stopped) {
-      const first = waiting[0]!;
-      const other = waiting.findIndex(
-        (item) =>
-          item.kind !== first.kind ||
-          item.build !== first.build ||
-          item.appVersion !== first.appVersion,
-      );
-      const batch = waiting.slice(0, Math.min(MAX_UPLOAD, other === -1 ? MAX_UPLOAD : other));
-      if (!(await post(batch))) {
+      if (!(await deliver(nextBatch()))) {
         retryAt = Date.now() + retryDelay;
         return;
       }
       retryDelay = FIRST_RETRY_MS;
       retryAt = 0;
-      const sent = new Set(batch);
-      waiting = waiting.filter((item) => !sent.has(item));
-      void save();
     }
   }
 

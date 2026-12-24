@@ -19,10 +19,13 @@ function setup() {
   };
   const uploads: Upload[] = [];
   let online = true;
+  let answer: (body: string) => number = () => 200;
   const fetch = vi.fn(async (_url: unknown, init?: RequestInit) => {
     if (!online) throw new Error("offline");
-    uploads.push(JSON.parse(String(init!.body)));
-    return new Response();
+    const body = String(init!.body);
+    const status = answer(body);
+    if (status === 200) uploads.push(JSON.parse(body));
+    return new Response(null, { status });
   });
   const start = (build = "1") =>
     createTelemetryUploads({
@@ -37,6 +40,9 @@ function setup() {
     start,
     setOnline: (next: boolean) => {
       online = next;
+    },
+    setAnswer: (next: typeof answer) => {
+      answer = next;
     },
   };
 }
@@ -130,6 +136,67 @@ describe("batched telemetry", () => {
     setOnline(true);
     await telemetry.leaving();
     expect(uploads.flatMap((upload) => upload.events)).toHaveLength(30);
+  });
+
+  it("drops an event the receiver refuses for good, and sends the ones around it", async () => {
+    const { uploads, start, setOnline, setAnswer } = setup();
+    const telemetry = start();
+    setOnline(false);
+    addMany(telemetry, 1, 29);
+    telemetry.add("usage", "poison");
+    addMany(telemetry, 31, 40);
+    await settle();
+    setOnline(true);
+    setAnswer((body) => (body.includes("poison") ? 400 : 200));
+    await telemetry.flush();
+    expect(uploads.flatMap((upload) => upload.events)).toEqual([
+      ...Array.from({ length: 29 }, (_, index) => index + 1),
+      ...Array.from({ length: 40 }, (_, index) => index + 31),
+    ]);
+    // It is gone from the file too.
+    const next = start();
+    await next.flush();
+    expect(uploads.flatMap((upload) => upload.events)).toHaveLength(69);
+  });
+
+  it.each([401, 429, 503])("keeps a batch that was answered with %s", async (status) => {
+    const { uploads, fetch, start, setAnswer } = setup();
+    const telemetry = start();
+    setAnswer(() => status);
+    addMany(telemetry, 1, 3);
+    await telemetry.flush();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    setAnswer(() => 200);
+    await telemetry.flush();
+    expect(uploads.map((upload) => upload.events)).toEqual([[1, 2, 3]]);
+  });
+
+  it("does not take an event for sent that came in during the upload", async () => {
+    const { uploads, start, setAnswer } = setup();
+    const telemetry = start();
+    addMany(telemetry, 1, 3);
+    setAnswer(() => {
+      if (uploads.length === 0) telemetry.add("usage", 4);
+      return 200;
+    });
+    await telemetry.flush();
+    expect(uploads.map((upload) => upload.events)).toEqual([[1, 2, 3], [4]]);
+  });
+
+  it("keeps an upload under 64 KB, counted in bytes", async () => {
+    const { uploads, fetch, start, setOnline } = setup();
+    const telemetry = start();
+    setOnline(false);
+    // 40,000 characters, but 120,000 bytes.
+    for (let n = 0; n < 40; n++) telemetry.add("power", "漢".repeat(1_000));
+    await settle();
+    setOnline(true);
+    fetch.mockClear();
+    await telemetry.flush();
+    const sizes = fetch.mock.calls.map(([, init]) => Buffer.byteLength(String(init!.body)));
+    expect(sizes).toHaveLength(2);
+    expect(Math.max(...sizes)).toBeLessThanOrEqual(64 * 1024);
+    expect(uploads.flatMap((upload) => upload.events)).toHaveLength(40);
   });
 
   it("starts over from an unreadable file", async () => {
