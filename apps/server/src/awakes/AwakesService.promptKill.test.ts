@@ -26,16 +26,12 @@ const armMatched = Effect.fnUntraced(function* (world: World) {
   });
 });
 
-/** Kills a server that stopped at the point, once it has recorded the wake's turn as started. */
-const killAt = Effect.fnUntraced(function* (
+const killOnceStoppedAt = Effect.fnUntraced(function* (
   world: World,
+  cut: RealServer.Running,
   point: AwakesHoldPoint,
-  continueAfterRestart: boolean,
 ) {
   const fs = yield* FileSystem.FileSystem;
-  yield* armMatched(world);
-  yield* world.continueAfterRestart(continueAfterRestart);
-  const cut = yield* world.start({ threadId: world.threadId, holdAt: point });
   yield* world.eventually(
     cut,
     `the server stopped at ${point}`,
@@ -46,9 +42,23 @@ const killAt = Effect.fnUntraced(function* (
   yield* world.eventually(
     cut,
     "the turn was recorded as started",
-    world.wakesTaken.pipe(Effect.map((all) => (all.length === 1 ? true : undefined))),
+    world.wakeTurns.pipe(
+      Effect.map((statuses) => (statuses.includes("running") ? true : undefined)),
+    ),
   );
   yield* cut.kill;
+});
+
+/** Kills a server that stopped at the point, once it has recorded the wake's turn as started. */
+const killAt = Effect.fnUntraced(function* (
+  world: World,
+  point: AwakesHoldPoint,
+  continueAfterRestart: boolean,
+) {
+  yield* armMatched(world);
+  yield* world.continueAfterRestart(continueAfterRestart);
+  const cut = yield* world.start({ threadId: world.threadId, holdAt: point });
+  yield* killOnceStoppedAt(world, cut, point);
   expect(yield* world.promptsAtAgent(INSTRUCTION)).toBe(point === BEFORE_IT_LEAVES ? 0 : 1);
 });
 
@@ -114,6 +124,48 @@ const cases = (name: string, layer: typeof RealServer.layer) =>
             yield* killAt(world, BEFORE_IT_LEAVES, continueAfterRestart);
             yield* expectOneWake(world);
           }),
+      );
+
+      it.effect.each([
+        ["Run", BEFORE_IT_LEAVES],
+        ["a message", BEFORE_IT_IS_RECORDED],
+      ] as const)("is not lost when a second server dies after %s, at %s", ([release, point]) =>
+        Effect.gen(function* () {
+          const world = yield* RealServer.RealServer;
+          yield* killAt(world, BEFORE_IT_IS_RECORDED, true);
+          const cut = yield* world.start({ threadId: world.threadId, holdAt: point });
+          yield* world.ready(cut);
+          const person = yield* world.person(cut);
+          const { id } = yield* world.eventually(
+            cut,
+            "the wake was shown as waiting",
+            person.listWatches.pipe(
+              Effect.map(([watch]) => (watch?.waitingWake == null ? undefined : watch)),
+            ),
+          );
+          yield* release === "Run" ? person.runWake(id) : person.say("Anything new?");
+          yield* killOnceStoppedAt(world, cut, point);
+
+          const server = yield* world.start({ threadId: world.threadId });
+          yield* world.ready(server);
+          if (point === BEFORE_IT_IS_RECORDED) {
+            const again = yield* world.person(server);
+            const waiting = yield* world.eventually(
+              server,
+              "the wake was shown as waiting again",
+              again.listWatches.pipe(
+                Effect.map(([watch]) => (watch?.waitingWake == null ? undefined : watch)),
+              ),
+            );
+            expect(waiting).toMatchObject({ deliveries: 0, waitingWake: { reason: "person" } });
+            expect(yield* world.promptsAtAgent(INSTRUCTION)).toBe(2);
+            yield* again.runWake(id);
+          }
+          yield* settled(world, server);
+          const sent = point === BEFORE_IT_IS_RECORDED ? 3 : 2;
+          expect(yield* world.promptsAtAgent(INSTRUCTION)).toBe(sent);
+          expect(yield* world.promptsAtAgent(REPEAT)).toBe(sent - 1);
+        }),
       );
 
       it.effect.each([

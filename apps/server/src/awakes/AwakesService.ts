@@ -362,8 +362,10 @@ const make = Effect.gen(function* () {
       runIds: [message.runId],
     });
     const run = runs.find(({ id }) => id === message.runId);
-    if (run === undefined || run.status === "queued" || run.status === "completed") {
-      return wakeProgress({ run, providerTurns: [], turnItems: [] });
+    // Another message can restart the wake's turn, and the run is then that message's.
+    const isOwn = run?.userMessageId === messageId;
+    if (run === undefined || run.status === "queued" || (isOwn && run.status === "completed")) {
+      return wakeProgress({ messageId, run, providerTurns: [], turnItems: [] });
     }
     const prompts = yield* wakePrompts.read(messageId);
     const turnsOf = (providerTurnAttemptIds: ReadonlyArray<RunAttemptId>) =>
@@ -371,8 +373,8 @@ const make = Effect.gen(function* () {
         .getThreadRecords(threadId, ["providerTurns"], { providerTurnAttemptIds })
         .pipe(Effect.map(({ providerTurns }) => providerTurns));
     const providerTurns = yield* turnsOf(run.activeAttemptId === null ? [] : [run.activeAttemptId]);
-    const current = wakeProgress({ run, providerTurns, turnItems: [], prompts });
-    if (current.type === "taken" || current.type === "starting") return current;
+    const current = wakeProgress({ messageId, run, providerTurns, turnItems: [], prompts });
+    if (isOwn && (current.type === "taken" || current.type === "starting")) return current;
     // It ended without this attempt's prompt landing, which is rare enough to read more.
     const { attempts } = yield* threads.getThreadRecords(threadId, ["attempts"]);
     const { turnItems } = yield* threads.getThreadRecords(threadId, ["turnItems"], {
@@ -380,6 +382,7 @@ const make = Effect.gen(function* () {
       turnItemTypes: ["error", "run_interrupt_request", "system_notice"],
     });
     return wakeProgress({
+      messageId,
       run,
       providerTurns: yield* turnsOf(
         attempts.filter(({ runId }) => runId === run.id).map(({ id }) => id),
@@ -657,6 +660,9 @@ const make = Effect.gen(function* () {
       case "starting":
         yield* endWait(watch.id);
         return PROMPT_ON_ITS_WAY;
+      case "replaced":
+        yield* endWait(watch.id);
+        return NO_WAIT_LIMIT;
       case "held":
         return progress.mayEndItself
           ? yield* releaseLater(watch, delivery, progress.runId, "held")

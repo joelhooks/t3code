@@ -230,6 +230,19 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
      WHERE payload_json ->> '$.userMessageId' LIKE 'message:awakes:%'
      ORDER BY ordinal`,
   ).pipe(Effect.map((rows) => rows.map(({ status, hold }) => ({ status, hold }))));
+  /** The status of every turn recorded for a wake, ended ones included. */
+  const wakeTurns = read<{
+    readonly status: string;
+  }>(
+    "statev2.sqlite",
+    `SELECT turn.status AS status
+     FROM orchestration_v2_projection_provider_turns AS turn
+     JOIN orchestration_v2_projection_run_attempts AS attempt
+       ON attempt.attempt_id = turn.run_attempt_id
+     JOIN orchestration_v2_projection_runs AS run ON run.run_id = attempt.run_id
+     WHERE run.payload_json ->> '$.userMessageId' LIKE 'message:awakes:%'
+     ORDER BY turn.started_at`,
+  ).pipe(Effect.map((rows) => rows.map(({ status }) => status)));
   const notices = read<{ readonly message: string }>(
     "statev2.sqlite",
     `SELECT payload_json ->> '$.message' AS message
@@ -687,6 +700,7 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
     wakeReceipts,
     approvals,
     wakeRuns,
+    wakeTurns,
     openRuns,
     notices,
     promptsAtAgent,

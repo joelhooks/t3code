@@ -97,6 +97,8 @@ const makeWorld = Effect.gen(function* () {
     /** Fails a start after the prompt was offered, and before any turn is announced. */
     failsWith?: unknown;
     neverOpens?: boolean;
+    /** Ends a turn that is interrupted, as a provider does. */
+    endsOnInterrupt?: boolean;
   } = { mode: "take" };
   const opens = yield* Queue.unbounded<void>();
   const passing = new Set<string>();
@@ -200,6 +202,21 @@ const makeWorld = Effect.gen(function* () {
               Effect.tap(() => takePrompt(turn)),
             ),
           steerTurn: () => Effect.void,
+          interruptTurn: (interrupt) =>
+            Effect.suspend(() => {
+              const started = turns.at(-1);
+              if (provider.endsOnInterrupt !== true || started === undefined) return Effect.void;
+              return Queue.offer(started.events, {
+                type: "turn.terminal",
+                driver: ProviderDriverKind.make("codex"),
+                providerThreadId: interrupt.providerThread.id,
+                providerTurnId: interrupt.providerTurnId,
+                runOrdinal: started.turn.runOrdinal,
+                threadDisposition: "reusable",
+                status: "interrupted",
+                failure: null,
+              }).pipe(Effect.asVoid);
+            }),
         })),
       ),
   };
@@ -820,6 +837,86 @@ describe("AwakesService", () => {
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     );
 
+    it.effect.each(["before", "after"] as const)(
+      "is not lost when the send is refused once and the server then stops just %s its prompt",
+      (when) =>
+        Effect.gen(function* () {
+          const world = yield* makeWorld;
+          let refusals = 0;
+          const id = yield* world.server(
+            Effect.gen(function* () {
+              const held = yield* untilHeld(world);
+              refusals = 1;
+              world.provider.mode = when === "before" ? "hang" : "silent";
+              yield* Queue.takeAll(world.starts);
+              yield* (yield* AwakesService.AwakesService).run(held);
+              yield* world.awaitWait("refused");
+              yield* TestClock.adjust("5 seconds");
+              yield* Queue.take(world.starts);
+              if (when === "after") yield* Queue.take(world.prompts);
+              return held;
+            }),
+            {
+              dispatch: (real) => (command) => {
+                if (refusals === 0 || command.type !== "message.dispatch") return real(command);
+                refusals -= 1;
+                return refuse(command, "recorded", real);
+              },
+            },
+          );
+          world.provider.mode = "take";
+          yield* world.server(
+            Effect.gen(function* () {
+              if (when === "after") {
+                yield* world.awaitWait("person");
+                yield* (yield* AwakesService.AwakesService).run(id);
+              }
+              yield* expectWarnedWake(world);
+            }),
+          );
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    );
+
+    it.effect("waits for a person when another message restarts its turn too soon to tell", () =>
+      Effect.gen(function* () {
+        const world = yield* makeWorld;
+        world.provider.mode = "silent";
+        world.provider.endsOnInterrupt = true;
+        world.passing.add("test -f ready");
+        yield* world.server(
+          Effect.gen(function* () {
+            yield* seed(world.folder);
+            const { id } = yield* arm(until());
+            yield* Queue.take(world.prompts);
+            const [run] = yield* wakeRuns;
+            if (run === undefined) return yield* Effect.die("the wake has no run");
+            yield* TestClock.adjust("1 second");
+            yield* (yield* ThreadManagementService.ThreadManagementService).dispatch({
+              type: "message.dispatch",
+              commandId: CommandId.make("restart"),
+              threadId,
+              messageId: MessageId.make("restart"),
+              text: "Do this instead",
+              attachments: [],
+              dispatchMode: { type: "restart_active", targetRunId: run.id },
+              createdBy: "user",
+              creationSource: "web",
+            });
+            const instead = yield* Queue.take(world.prompts);
+            expect(isWake(instead)).toBe(false);
+            const awakes = yield* AwakesService.AwakesService;
+            expect(yield* awakes.get(id)).toMatchObject({ deliveries: 0 });
+            yield* TestClock.adjust("1 second");
+            yield* instead.end();
+            yield* world.awaitWait("person");
+            world.provider.mode = "take";
+            yield* awakes.run(id);
+            yield* expectWarnedWake(world);
+          }),
+        );
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    );
+
     it.effect("still waits when a power cut loses only its later run", () =>
       Effect.gen(function* () {
         const world = yield* makeWorld;
@@ -898,7 +995,8 @@ describe("AwakesService", () => {
             const { id } = yield* arm(until());
             yield* world.awaitWait(wait);
             delete world.provider.failsWith;
-            yield* TestClock.adjust("10 minutes");
+            // A longer jump would also run out the deadlines of the start it sets off.
+            yield* TestClock.adjust(wait === "failed" ? "5 seconds" : "10 minutes");
             const awakes = yield* AwakesService.AwakesService;
             if (wait === "failed") {
               const prompt = yield* Queue.take(world.prompts);
