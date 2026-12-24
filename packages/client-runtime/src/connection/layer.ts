@@ -13,6 +13,8 @@ import * as ConnectionResolver from "./resolver.ts";
 import * as ConnectionDriver from "./driver.ts";
 import * as EnvironmentRegistry from "./registry.ts";
 import * as ConnectionOnboarding from "./onboarding.ts";
+import { recheckUnsupportedHost } from "./outdatedHostUpdate.ts";
+import * as ConnectionWakeups from "./wakeups.ts";
 import { connectionRoutes, hasRelayRoute, isRelayLearnedRoute } from "./routes.ts";
 import * as PlatformConnectionSource from "../platform/source.ts";
 import * as RelayEnvironmentDiscovery from "../relay/discovery.ts";
@@ -119,6 +121,35 @@ const wakeBackedOffDiscoveredEnvironments = Effect.fn(
   );
 });
 
+const UNSUPPORTED_RECHECK_PAUSE = "30 seconds";
+
+/** Checks machines marked as not supported again when the app returns to the front. */
+const recheckUnsupportedOnForeground = Effect.fn("connection.recheckUnsupportedOnForeground")(
+  function* () {
+    const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+    const wakeups = yield* ConnectionWakeups.ConnectionWakeups;
+    yield* wakeups.changes.pipe(
+      Stream.filter(ConnectionWakeups.returnsToForeground),
+      // Returns during a round, or the pause after it, add up to one more round.
+      Stream.buffer({ capacity: 1, strategy: "sliding" }),
+      Stream.runForEach(() =>
+        Effect.gen(function* () {
+          const marked = [...(yield* SubscriptionRef.get(registry.entries)).values()].filter(
+            (entry) => entry.enabled && entry.unsupportedReason !== undefined,
+          );
+          if (marked.length === 0) return;
+          yield* Effect.forEach(
+            marked,
+            (entry) => recheckUnsupportedHost(entry.target.environmentId, { automatic: true }),
+            { concurrency: "unbounded", discard: true },
+          );
+          yield* Effect.sleep(UNSUPPORTED_RECHECK_PAUSE);
+        }),
+      ),
+    );
+  },
+);
+
 /**
  * Saves every compatible environment the T3 Connect account lists, so a signed-in client
  * connects to all of them. Each state carries the relay generation captured when its refresh
@@ -217,6 +248,7 @@ export function layerWithOptions(options: ConnectionLayerOptions) {
       yield* watchDiscoveredCompatibility().pipe(Effect.forkScoped);
       yield* registry.start;
       yield* wakeBackedOffDiscoveredEnvironments().pipe(Effect.forkScoped);
+      yield* recheckUnsupportedOnForeground().pipe(Effect.forkScoped);
       // Platform environments are applied first, or this machine's own environment, which the
       // account also lists, would be saved as a T3 Connect one. An empty scan is a local backend
       // that has not answered yet. The wait is bounded so a dead one does not block the rest.

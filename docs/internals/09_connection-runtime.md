@@ -21,6 +21,12 @@ consume the runtime. Keeping retry and session ownership here prevents competing
   the existing subscriptions because the socket has delivered all earlier updates. Desktop uses
   Electron's resume event because the window can stay visible across sleep. Ordinary visibility
   changes still give a busy host time to answer.
+- A version mark pauses an environment, so the supervisor never retries it. The server can be
+  updated without this client, so returning to the app and a person's retry read its version again.
+  The mark clears only after the same machine answers with a version that works; clearing it first
+  and letting a connect decide would flash "connecting" on every return. The mark is separate from
+  the user's off switch, which no check changes. Automatic checks skip SSH routes, because
+  preparing one can ask for a password.
 - Android stops JS timers while the app is in the background (iOS runs them only during its short
   background grace). Pings, debounces, and periodic checks go quiet there, so anything that must
   reach a host as the app backgrounds is sent from the AppState event, not behind a timer.

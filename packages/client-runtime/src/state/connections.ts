@@ -5,7 +5,10 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 
+import { recheckUnsupportedHost } from "../connection/outdatedHostUpdate.ts";
 import * as EnvironmentRegistry from "../connection/registry.ts";
+import type * as ConnectionResolver from "../connection/resolver.ts";
+import type * as RelayEnvironmentDiscovery from "../relay/discovery.ts";
 import type { ConnectionCatalogEntry } from "../connection/catalog.ts";
 import { AVAILABLE_CONNECTION_STATE } from "../connection/model.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
@@ -70,7 +73,13 @@ export function createCheckHttpOriginCommand<R, E>(
 }
 
 export function createEnvironmentCatalogAtoms<R, E>(
-  runtime: Atom.AtomRuntime<EnvironmentRegistry.EnvironmentRegistry | R, E>,
+  runtime: Atom.AtomRuntime<
+    | EnvironmentRegistry.EnvironmentRegistry
+    | ConnectionResolver.ConnectionResolver
+    | RelayEnvironmentDiscovery.RelayEnvironmentDiscovery
+    | R,
+    E
+  >,
 ) {
   const commandScheduler = createAtomCommandScheduler();
   const serial = { mode: "serial" as const, key: () => "environment-catalog" };
@@ -223,10 +232,15 @@ export function createEnvironmentCatalogAtoms<R, E>(
   const retryNow = createRuntimeCommand(runtime, {
     label: "environment-catalog:retry-now",
     scheduler: commandScheduler,
-    concurrency: serial,
+    // Not serial: the version check can wait on a silent machine, and a switch-off must not.
+    concurrency: {
+      mode: "singleFlight",
+      key: (environmentId: EnvironmentIdType) => environmentId,
+    },
     execute: (environmentId: EnvironmentIdType) =>
       EnvironmentRegistry.EnvironmentRegistry.pipe(
         Effect.flatMap((registry) => registry.retryNow(environmentId)),
+        Effect.andThen(recheckUnsupportedHost(environmentId)),
       ),
   });
   const checkHttpOrigin = createCheckHttpOriginCommand(runtime);

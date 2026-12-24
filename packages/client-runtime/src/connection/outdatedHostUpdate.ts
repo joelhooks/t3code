@@ -42,6 +42,7 @@ import {
 // A v1 host restarting into v2 runs migrations before its descriptor answers again.
 const OUTDATED_HOST_RESTART_TIMEOUT = Duration.minutes(4);
 const SOCKET_OPEN_TIMEOUT = "15 seconds";
+const UNSUPPORTED_RECHECK_TIMEOUT = "20 seconds";
 
 export class OutdatedHostUpdateError extends Schema.TaggedError<OutdatedHostUpdateError>()(
   "OutdatedHostUpdateError",
@@ -72,6 +73,36 @@ const reachOutdatedHost = Effect.fn("clientRuntime.connection.reachOutdatedHost"
 // The normal session cannot read config from a host behind the protocol gate.
 export const describeOutdatedHost = (environmentId: EnvironmentId) =>
   reachOutdatedHost(environmentId).pipe(Effect.map(({ descriptor }) => descriptor));
+
+/**
+ * Clears a "not supported" mark once the same machine answers with a version that works, since it
+ * can be updated without this client. Any other answer, or none, changes nothing. A machine the
+ * user switched off is not contacted.
+ */
+export const recheckUnsupportedHost = Effect.fn("clientRuntime.connection.recheckUnsupportedHost")(
+  function* (environmentId: EnvironmentId, options?: { readonly automatic?: boolean }) {
+    const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+    const resolver = yield* ConnectionResolver.ConnectionResolver;
+    const entry = (yield* SubscriptionRef.get(registry.entries)).get(environmentId);
+    if (entry === undefined || !entry.enabled || entry.unsupportedReason === undefined) return;
+    // Preparing an SSH route can ask for a password, so only a person's retry does it.
+    const routes = usableRoutes(entry).filter(
+      (route) => options?.automatic !== true || route.target._tag !== "SshConnectionTarget",
+    );
+    if (routes.length === 0) return;
+    const { descriptor } = yield* Effect.firstSuccessOf(
+      routes.map((route) => resolver.prepareForUpdate(routeEntry(entry, route))),
+    ).pipe(Effect.timeout(UNSUPPORTED_RECHECK_TIMEOUT));
+    if (!isCompatibleDescriptor(descriptor)) return;
+    // Discovery would mark the machine again from the old descriptor it still holds.
+    if (hasRelayRoute(entry)) {
+      const discovery = yield* RelayEnvironmentDiscovery.RelayEnvironmentDiscovery;
+      yield* discovery.refresh;
+    }
+    yield* registry.setCompatibility(environmentId, null);
+  },
+  Effect.ignore({ log: "Debug" }),
+);
 
 /**
  * The normal session refuses to open against such a host, so this opens a bare
