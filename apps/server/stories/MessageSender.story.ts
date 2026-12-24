@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { AuthSessionId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ServerCommand } from "@t3tools/contracts/orchestrationV2";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
 import {
@@ -12,7 +13,7 @@ import {
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 import type { CommandBuilder } from "../testkit/story/ThreadCommands.ts";
 
-const device = (name: string): ClientSender => ({
+const device = (name: string): Omit<ClientSender, "receivedAt"> => ({
   sessionId: AuthSessionId.make(`session-${name}`),
   method: "dpop-access-token",
   subject: "one-time-token",
@@ -23,13 +24,18 @@ const phone = device("phone");
 const tablet = device("tablet");
 
 /** The command as intake hands it on when it came in on `client`'s session. */
-const from = (client: ClientSender, command: CommandBuilder): CommandBuilder => {
-  const stamped = Effect.map((built: OrchestrationV2ServerCommand) =>
-    built.type === "message.dispatch" ||
-    built.type === "queued-run.edit" ||
-    built.type === "runtime-request.respond"
-      ? stampCommand(built, client)
-      : built,
+const from = (
+  client: Omit<ClientSender, "receivedAt">,
+  command: CommandBuilder,
+): CommandBuilder => {
+  const stamped = Effect.flatMap((built: OrchestrationV2ServerCommand) =>
+    Effect.map(DateTime.now, (receivedAt) =>
+      built.type === "message.dispatch" ||
+      built.type === "queued-run.edit" ||
+      built.type === "runtime-request.respond"
+        ? stampCommand(built, { ...client, receivedAt })
+        : built,
+    ),
   );
   assert.isUndefined(command.peerId);
   return command.peerId === undefined
@@ -49,7 +55,9 @@ const senders = (
         (message) => message.role === "user" && message.text === text,
       );
       assert.lengthOf(found, 1, text);
-      assert.deepEqual(senderOf(found[0]!), sender, text);
+      const { receivedAt, ...stamp } = senderOf(found[0]!) ?? { version: 1 };
+      assert.equal(receivedAt !== undefined, stamp.sentBy !== undefined, text);
+      assert.deepEqual(senderOf(found[0]!) === undefined ? undefined : stamp, sender, text);
     }
   });
 
@@ -187,7 +195,10 @@ describe("Spec: Message sender record", () => {
             .pipe(
               Effect.map((built) =>
                 built.type === "message.dispatch"
-                  ? stampCommand({ ...built, typedByPerson: true }, phone)
+                  ? stampCommand(
+                      { ...built, typedByPerson: true },
+                      { ...phone, receivedAt: DateTime.makeUnsafe(0) },
+                    )
                   : built,
               ),
             ),
@@ -232,6 +243,59 @@ describe("Spec: Message sender record", () => {
       Story.emit(Provider.turnCompleted(t1)),
       Story.turnStarts(t1, "unread"),
       senders(t1, { declined: sentByPhone, unread: sentByPhone }),
+      Story.emit(Provider.turnCompleted(t1)),
+    );
+  });
+
+  it.effect("keeps when a message first came in, though it is placed again later", () => {
+    const t1 = Thread.ref("sender-received");
+    let created = 0;
+    let received: string | undefined;
+    /** A later placement moves `createdAt`; only an edit or a restart leaves it alone. */
+    const placed = (text: string, how: "first" | "again" | "kept") =>
+      Story.projection(t1, (p) => {
+        const message = p.messages.find((candidate) => candidate.text === text)!;
+        const sender = senderOf(message);
+        const createdAt = DateTime.toEpochMillis(message.createdAt);
+        if (how === "first") {
+          created = createdAt;
+          received = sender?.receivedAt;
+          assert.equal(received, DateTime.formatIso(message.createdAt));
+          return;
+        }
+        assert.equal(createdAt > created, how === "again", `createdAt, ${how}`);
+        created = createdAt;
+        assert.equal(sender?.receivedAt, received, `receivedAt, ${how}`);
+        assert.deepEqual(sender?.sentBy, phone);
+      });
+    return story(
+      Story.runningTurn(t1, "first"),
+      // A steer the agent never read is requeued when its turn ends.
+      Story.when(from(phone, Thread.steer(t1, "unread"))),
+      Story.call(Provider.steerTurn, { threadId: t1, text: "unread" }),
+      Story.succeed(Provider.steerTurn),
+      Story.emit(Provider.steerUpdated(t1, { status: "pending" })),
+      placed("unread", "first"),
+      Story.advance("10 minutes"),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.turnStarts(t1, "unread"),
+      placed("unread", "again"),
+
+      // A queued message, edited, kept over a restart, and then promoted into the running turn.
+      Story.when(from(phone, Thread.queue(t1, "waiting"))),
+      placed("waiting", "first"),
+      Story.advance("10 minutes"),
+      Story.when(from(tablet, Thread.editQueued(t1, 0, { text: "waiting, edited" }))),
+      placed("waiting, edited", "kept"),
+      Story.advance("10 minutes"),
+      Story.when(Thread.promoteQueued(t1, 0)),
+      Story.call(Provider.steerTurn, { threadId: t1, text: "waiting, edited" }),
+      Story.succeed(Provider.steerTurn),
+      placed("waiting, edited", "again"),
+      Story.advance("10 minutes"),
+      Story.reconcile("startup", { abortInFlightCalls: true }),
+      Story.turnStarts(t1, /^Continue where you left off/),
+      placed("waiting, edited", "kept"),
       Story.emit(Provider.turnCompleted(t1)),
     );
   });

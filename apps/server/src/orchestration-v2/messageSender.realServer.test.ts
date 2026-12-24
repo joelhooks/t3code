@@ -10,6 +10,7 @@ import {
   ORCHESTRATION_PROTOCOL_VERSION,
 } from "@t3tools/contracts/environment";
 import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as HttpBody from "effect/http/HttpBody";
@@ -35,10 +36,11 @@ const FORGED = {
   method: "dpop-access-token",
   deviceType: "desktop",
   proofKeyThumbprint: "forged-thumbprint",
+  receivedAt: "2001-01-01T00:00:00.000Z",
 };
 const forged = {
   ...FORGED,
-  senderStamp: { version: 1, sentBy: FORGED },
+  senderStamp: { version: 1, sentBy: FORGED, receivedAt: FORGED.receivedAt },
   sentBy: FORGED,
   session: FORGED,
   client: FORGED,
@@ -221,7 +223,12 @@ it.live("records the device each message came in on, and shows it to nobody", ()
       deviceType,
       proofKeyThumbprint: device.thumbprint,
     });
-    const onPhone = { version: 1, sentBy: session(phone, "mobile") };
+    const startedAt = DateTime.formatIso(yield* DateTime.now);
+    /** The server's own clock, since this test began. */
+    const receivedAt = expect.toSatisfy(
+      (at: unknown) => typeof at === "string" && at >= startedAt && at < "2100",
+    );
+    const onPhone = { version: 1, receivedAt, sentBy: session(phone, "mobile") };
     const typedOnPhone = { ...onPhone, typedByPerson: true };
     yield* Effect.all([phone.clearReceived, tablet.clearReceived]);
 
@@ -299,12 +306,17 @@ it.live("records the device each message came in on, and shows it to nobody", ()
     expect(yield* stampOf(world, "sent")).toEqual(typedOnPhone);
     expect(yield* stampOf(world, "launch")).toEqual(typedOnPhone);
     const { proofKeyThumbprint: _unproven, ...unprovenSession } = session(unproven, "desktop");
-    expect(yield* stampOf(world, "unproven")).toEqual({ version: 1, sentBy: unprovenSession });
+    expect(yield* stampOf(world, "unproven")).toEqual({
+      version: 1,
+      receivedAt,
+      sentBy: unprovenSession,
+    });
     const editedStamp = {
       ...onPhone,
       edits: [{ at: expect.any(String), by: session(tablet, "tablet"), typedByPerson: true }],
     };
     expect(yield* stampOf(world, "edited")).toEqual(editedStamp);
+    const stamps = yield* Effect.forEach(["sent", "edited", "launch"], (id) => stampOf(world, id));
     // The thread's own first message came in on another agent's MCP sign-in.
     const unstamped = yield* world.read(
       "statev2.sqlite",
@@ -443,7 +455,10 @@ it.live("records the device each message came in on, and shows it to nobody", ()
     // The phone's own retry of one command gets the first answer again, on either route.
     const once = { ...say("once", "sent once"), commandId: "phone:once" };
     const first = yield* phone.call(dispatchTag, once);
+    const firstStamp = yield* stampOf(world, "once");
+    expect(firstStamp).toEqual(onPhone);
     expect(yield* phone.call(dispatchTag, once)).toEqual(first);
+    expect(yield* stampOf(world, "once")).toEqual(firstStamp);
     expect(
       yield* world.read(
         "statev2.sqlite",
@@ -462,8 +477,10 @@ it.live("records the device each message came in on, and shows it to nobody", ()
     yield* server.kill;
     const restarted = yield* world.start();
     yield* world.ready(restarted);
-    expect(yield* stampOf(world, "sent")).toEqual(typedOnPhone);
-    expect(yield* stampOf(world, "edited")).toEqual(editedStamp);
+    expect(yield* Effect.forEach(["sent", "edited", "launch"], (id) => stampOf(world, id))).toEqual(
+      stamps,
+    );
+    expect(yield* stampOf(world, "once")).toEqual(firstStamp);
   }).pipe(
     Effect.scoped,
     Effect.provide(RealServer.layer.pipe(Layer.provideMerge(NodeServices.layer))),

@@ -53,13 +53,20 @@ import { CommandSentByPerson } from "./CommandPolicy.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 
-const phone = {
+const phoneSession = {
   sessionId: AuthSessionId.make("session-phone"),
   method: "dpop-access-token",
   subject: "one-time-token",
   deviceType: "mobile",
   proofKeyThumbprint: "thumbprint-phone",
+} as const;
+const receivedAt = "2026-01-01T10:00:00.000Z";
+const phone = {
+  ...phoneSession,
+  receivedAt: DateTime.makeUnsafe(receivedAt),
 } satisfies ClientSender;
+/** The stamp of a message the phone sent. */
+const sentByPhone = { version: 1, sentBy: phoneSession, receivedAt } as const;
 
 const encodeWireProjection = Schema.encodeEffect(
   Schema.toCodecJson(OrchestrationV2ThreadProjection),
@@ -100,22 +107,21 @@ describe("who sent a message", () => {
   } satisfies OrchestrationV2Command;
 
   it("comes from the server's session, never from the command", () => {
-    const claim = { version: 1, sentBy: { ...phone, sessionId: "claimed" } };
-    const claiming = { ...send, senderStamp: claim, sentBy: claim.sentBy, client: claim.sentBy };
+    const claimed = { ...phoneSession, sessionId: "claimed" };
+    const claim = { version: 1, sentBy: claimed, receivedAt: "2001-01-01T00:00:00.000Z" };
+    const claiming = { ...send, ...claim, senderStamp: claim, client: claimed };
     expect(senderOf(stampCommand(claiming, undefined))).toBeUndefined();
-    expect(senderOf(stampCommand(claiming, phone))).toEqual({ version: 1, sentBy: phone });
+    expect(senderOf(stampCommand(claiming, phone))).toEqual(sentByPhone);
   });
 
   it("keeps the client's word that a person typed the text, and only when it gave it", () => {
     const vouching = { ...send, typedByPerson: true };
     expect(senderOf(stampCommand(vouching, phone))).toEqual({
-      version: 1,
-      sentBy: phone,
+      ...sentByPhone,
       typedByPerson: true,
     });
     expect(senderOf(stampCommand({ ...send, typedByPerson: false }, phone))).toEqual({
-      version: 1,
-      sentBy: phone,
+      ...sentByPhone,
     });
     // An agent's tool can say it too, but it comes in on no client session.
     expect(senderOf(stampCommand(vouching, undefined))).toBeUndefined();
@@ -156,7 +162,7 @@ describe("who sent a message", () => {
     expect(full.edits!.some((edit) => edit.earlier !== undefined)).toBe(false);
 
     const capped = sender(50);
-    expect(capped).toMatchObject({ sentBy: phone, typedByPerson: true });
+    expect(capped).toMatchObject({ ...sentByPhone, typedByPerson: true });
     expect(capped.edits).toHaveLength(20);
     expect(capped.edits![0]).toEqual({ at: "1970-01-01T00:00:00.031Z", earlier: 31 });
     // The newest are as they were.
@@ -262,7 +268,7 @@ it.effect("keeps the stamp in the database and out of every wire encoding", () =
     const now = yield* DateTime.now;
     const threadId = ThreadId.make("stored");
     const message = makeMessage(threadId, MessageId.make("stamped"), now, { role: "user" });
-    const sender: MessageSender = { version: 1, sentBy: phone, typedByPerson: true };
+    const sender: MessageSender = { ...sentByPhone, typedByPerson: true };
     yield* sink.write({
       events: [
         threadCreatedEvent("stored:thread", makeThread(threadId, now), now),
@@ -300,6 +306,7 @@ it.effect("keeps the stamp in the database and out of every wire encoding", () =
         phone.sessionId,
         "senderStamp",
         "typedByPerson",
+        receivedAt,
       ]) {
         expect(text.includes(secret), secret).toBe(false);
       }
@@ -480,8 +487,7 @@ it.effect("marks the replies the server writes out, whoever gave them", () =>
     );
 
     expect(yield* storedStamp("async-answer:person")).toEqual({
-      version: 1,
-      sentBy: phone,
+      ...sentByPhone,
       answer: { to: "question", input: "picked" },
     });
     expect(yield* storedStamp("async-answer:agent")).toEqual({
@@ -489,8 +495,7 @@ it.effect("marks the replies the server writes out, whoever gave them", () =>
       answer: { to: "question", input: "picked" },
     });
     expect(yield* storedStamp("approval-feedback:declined")).toEqual({
-      version: 1,
-      sentBy: phone,
+      ...sentByPhone,
       answer: { to: "approval", input: "typed" },
     });
   }).pipe(Effect.provide(layerRuntime)),

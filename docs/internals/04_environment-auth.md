@@ -49,7 +49,9 @@ model.
   authenticated session ([`messageSender.ts`](../../apps/server/src/orchestration-v2/messageSender.ts)).
   It names sessions and device keys, so it goes to no client, agent or linked environment: keep it
   out of the contracts. The device type in it is the client's own word, not proof of the device.
-  So is `typedByPerson`: it says the text came from the message box, by typing, pasting or dictation.
+  `receivedAt` is the server's clock when the message first came in. Use it to order messages, not
+  `createdAt`, which moves when the server requeues or promotes a message.
+  `typedByPerson` is also the client's own word: it says the text came from the message box, by typing, pasting or dictation.
   It does not say "these are the person's exact words", because a model may have cleaned up what was
   dictated. The person has seen the result, though: words a queued Send takes before they are shown
   do not get it. A message and every one of its edits need it before the present text is vouched for.

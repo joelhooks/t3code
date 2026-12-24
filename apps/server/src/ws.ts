@@ -3318,7 +3318,8 @@ export const layerOrchestrationDispatchWsRpc = (options: {
               ? { "orchestration_v2.source_thread_id": command.sourceThreadId }
               : {}),
           }).pipe(
-            Effect.andThen(
+            Effect.andThen(DateTime.now),
+            Effect.flatMap((receivedAt) =>
               startup
                 .enqueueCommand(
                   (command.type === "prepared-run.retry"
@@ -3333,7 +3334,7 @@ export const layerOrchestrationDispatchWsRpc = (options: {
                         {
                           managesProviders:
                             currentSession.scopes.includes(AuthProvidersManageScope),
-                          client: currentSession,
+                          client: { ...currentSession, receivedAt },
                         },
                       )
                   ).pipe(
@@ -3891,7 +3892,8 @@ const layerWsRpc = (
               "orchestration_v2.command_id": input.commandId,
               "orchestration_v2.project_id": input.projectId,
             }).pipe(
-              Effect.andThen(
+              Effect.andThen(DateTime.now),
+              Effect.flatMap((receivedAt) =>
                 startup
                   .enqueueCommand(
                     Effect.gen(function* () {
@@ -3908,7 +3910,7 @@ const layerWsRpc = (
                         workspaceStrategy,
                       });
                       return yield* ThreadMessageIntake.launchThread({
-                        client: currentSession,
+                        client: { ...currentSession, receivedAt },
                         typedByPerson: input.initialMessage?.typedByPerson,
                         ...(projectCheckStartedAt && { projectCheckStartedAt }),
                         commandId: input.commandId,

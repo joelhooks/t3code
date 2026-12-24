@@ -52,6 +52,12 @@ export const MessageSender = Schema.Struct({
   version: Schema.Literal(1),
   /** The client session the message came in on. Absent for everything else. */
   sentBy: Schema.optionalKey(SenderSession),
+  /**
+   * When `sentBy` first reached this server, by the server's clock. Present exactly when `sentBy` is,
+   * and never rewritten, unlike the message's `createdAt`, which moves when the server places the
+   * message again. Not part of the session, which an edit names too.
+   */
+  receivedAt: Schema.optionalKey(Schema.String),
   /** About the text as `sentBy` sent it, before any edit. */
   typedByPerson: TypedByPerson,
   /**
@@ -88,11 +94,14 @@ export const carrySender = (source: object): SenderCarrier => {
   return sender === undefined ? {} : { [SENDER]: sender };
 };
 
-/** The client session a command or first message came in on. */
+/** The client session a command or first message came in on, and when. */
 export type ClientSender = Pick<
   AuthenticatedSession,
   "sessionId" | "method" | "subject" | "deviceType" | "proofKeyThumbprint"
->;
+> & {
+  /** Read before the command waits for anything, or an old message would look newer than it is. */
+  readonly receivedAt: DateTime.Utc;
+};
 
 /**
  * False for the sessions this server issues to programs, which it stores as "bot". On a browser's
@@ -114,7 +123,7 @@ export const isMarkedByPerson = (command: object): boolean =>
   (command as { readonly [BY_PERSON]?: true })[BY_PERSON] === true;
 
 const sentBy = (
-  { sessionId, method, subject, deviceType, proofKeyThumbprint }: ClientSender,
+  { sessionId, method, subject, deviceType, proofKeyThumbprint, receivedAt }: ClientSender,
   typedByPerson: boolean | undefined,
 ): SenderCarrier => ({
   [SENDER]: {
@@ -126,6 +135,7 @@ const sentBy = (
       ...(deviceType === undefined || deviceType === "unknown" ? {} : { deviceType }),
       ...(proofKeyThumbprint === undefined ? {} : { proofKeyThumbprint }),
     },
+    receivedAt: DateTime.formatIso(receivedAt),
     ...(typedByPerson ? { typedByPerson } : {}),
   },
 });
