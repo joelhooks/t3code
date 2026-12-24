@@ -42,7 +42,7 @@ import {
 // A v1 host restarting into v2 runs migrations before its descriptor answers again.
 const OUTDATED_HOST_RESTART_TIMEOUT = Duration.minutes(4);
 const SOCKET_OPEN_TIMEOUT = "15 seconds";
-const UNSUPPORTED_RECHECK_TIMEOUT = "20 seconds";
+const UNSUPPORTED_RECHECK_ROUTE_TIMEOUT = "20 seconds";
 
 export class OutdatedHostUpdateError extends Schema.TaggedError<OutdatedHostUpdateError>()(
   "OutdatedHostUpdateError",
@@ -76,8 +76,8 @@ export const describeOutdatedHost = (environmentId: EnvironmentId) =>
 
 /**
  * Clears a "not supported" mark once the same machine answers with a version that works, since it
- * can be updated without this client. Any other answer, or none, changes nothing. A machine the
- * user switched off is not contacted.
+ * can be updated without this client. Any other answer, or none, changes nothing. No check starts
+ * for a machine the user switched off.
  */
 export const recheckUnsupportedHost = Effect.fn("clientRuntime.connection.recheckUnsupportedHost")(
   function* (environmentId: EnvironmentId, options?: { readonly automatic?: boolean }) {
@@ -90,9 +90,14 @@ export const recheckUnsupportedHost = Effect.fn("clientRuntime.connection.rechec
       (route) => options?.automatic !== true || route.target._tag !== "SshConnectionTarget",
     );
     if (routes.length === 0) return;
+    // Limited per route, so dead addresses cannot use up the time of the one that works.
     const { descriptor } = yield* Effect.firstSuccessOf(
-      routes.map((route) => resolver.prepareForUpdate(routeEntry(entry, route))),
-    ).pipe(Effect.timeout(UNSUPPORTED_RECHECK_TIMEOUT));
+      routes.map((route) =>
+        resolver
+          .prepareForUpdate(routeEntry(entry, route))
+          .pipe(Effect.timeout(UNSUPPORTED_RECHECK_ROUTE_TIMEOUT)),
+      ),
+    );
     if (!isCompatibleDescriptor(descriptor)) return;
     // Discovery would mark the machine again from the old descriptor it still holds.
     if (hasRelayRoute(entry)) {

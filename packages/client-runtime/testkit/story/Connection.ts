@@ -71,6 +71,7 @@ interface HostConnectionContext {
   watchedPhases: Array<SupervisorConnectionState["phase"]>;
   followStreamFiber: Fiber.Fiber<void, never> | undefined;
   followedUrls: Queue.Queue<string> | undefined;
+  catalog: ReturnType<typeof createEnvironmentCatalogAtoms> | undefined;
 }
 
 const hostStore = createHostStore<HostConnectionContext>("ConnectionHostContext", () =>
@@ -82,6 +83,7 @@ const hostStore = createHostStore<HostConnectionContext>("ConnectionHostContext"
     watchedPhases: [],
     followStreamFiber: undefined,
     followedUrls: undefined,
+    catalog: undefined,
   })),
 );
 
@@ -277,7 +279,11 @@ export const Connection = {
   tapRetry(box: HostRef): StoryStep {
     return doStep(`tap Retry on ${box.environmentId}`, (state) =>
       Effect.gen(function* () {
-        const catalog = createEnvironmentCatalogAtoms(yield* makeAtomRuntime(state));
+        const ctx = yield* hostStore.getOrCreate(state, box);
+        // Kept, because taps share a running check only within one catalog, as in an app.
+        const catalog = (ctx.catalog ??= createEnvironmentCatalogAtoms(
+          yield* makeAtomRuntime(state),
+        ));
         yield* Effect.promise(() =>
           runAtomCommand(state.atomRegistry, catalog.retryNow, box.environmentId),
         ).pipe(Effect.forkScoped({ startImmediately: true }));

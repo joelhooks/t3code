@@ -1,5 +1,5 @@
 import { ORCHESTRATION_PROTOCOL_VERSION } from "@t3tools/contracts/environment";
-import { describe, it } from "@effect/vitest";
+import { describe, expect, it } from "@effect/vitest";
 
 import * as Story from "../testkit/story/Story.ts";
 
@@ -666,6 +666,87 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
       Story.Client.expectConnected(direct),
       Story.Client.expectConnected(relay),
       Connection.expectEntry(relay, { unsupported: false }),
+    );
+  });
+
+  it.effect("checks T3 Connect behind two dead addresses, within the same limits", () => {
+    const deadAddresses = (id: string) => [
+      `https://${id}.tail1234.ts.net`,
+      `https://${id}-public.example.test`,
+    ];
+    const away = (id: string) =>
+      Story.Host.define(id, {
+        label: id,
+        httpBaseUrl: `https://${id}.example.test`,
+        aliasOrigins: deadAddresses(id),
+        orchestrationProtocolVersion: ORCHESTRATION_PROTOCOL_VERSION - 1,
+        dpopEnabled: true,
+      });
+    const updated = away("env-away");
+    const off = away("env-away-off");
+    const old = away("env-away-old");
+    const all = [updated, off, old];
+    const checksOverConnect = (count: number) =>
+      Story.Host.configure(old, `checked ${count} times over T3 Connect`, (host) => {
+        const reads = host.httpRequests.filter(
+          ({ url }) => url === `${host.httpBaseUrl}${DESCRIPTOR}`,
+        );
+        expect(reads).toHaveLength(count);
+      });
+
+    return Story.make({
+      name: "not-supported-mark-behind-dead-addresses",
+      initialCloudAccount: { accountId: "account-1" },
+      hosts: all,
+    })(
+      ...all.flatMap((box) => [
+        Story.Relay.linkHost(box),
+        Story.Client.registerRelay(box),
+        ...deadAddresses(box.environmentId).map((httpBaseUrl) =>
+          Story.Client.registerBearer(box, { httpBaseUrl }),
+        ),
+      ]),
+      Story.advance("10 seconds"),
+      ...all.flatMap((box) => [
+        Connection.expectEntry(box, {
+          enabled: true,
+          unsupported: true,
+          targetTag: "BearerConnectionTarget",
+          alternateRouteCount: 2,
+        }),
+        ...deadAddresses(box.environmentId).map((origin) =>
+          Story.Host.setSilent(box, true, origin),
+        ),
+        Story.Host.configure(box, "forget earlier requests", (host) => {
+          host.httpRequests.length = 0;
+        }),
+      ]),
+      Connection.upgradeProtocol(updated),
+      Connection.upgradeProtocol(off),
+
+      Story.Network.wakeup("application-active-probe"),
+      Story.advance("1 second"),
+      Connection.tapRetry(old),
+      Story.advance("12 seconds"),
+      Connection.tapRetry(old),
+      Story.Network.wakeup("application-active-probe"),
+      Story.Network.wakeup("application-active-probe"),
+      Story.Client.setEnabled(off, false),
+      Connection.stepUntil(updated, { step: "1 second", maxSteps: 15, connected: true }),
+      Story.Client.expectConnected(updated),
+      Connection.expectEntry(updated, { unsupported: false }),
+      // One for the return and one that both taps share.
+      checksOverConnect(2),
+      // The later returns add up to one more round after the pause.
+      Story.advance("90 seconds"),
+      checksOverConnect(3),
+      Story.advance("2 minutes"),
+      checksOverConnect(3),
+
+      Connection.expectEntry(old, { enabled: true, unsupported: true }),
+      Connection.expectEntry(off, { enabled: false }),
+      Story.Client.expectPhase(off, "available"),
+      Connection.expectTransport(off, { socketCount: 0 }),
     );
   });
 
