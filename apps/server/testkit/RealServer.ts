@@ -1,6 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Owns a real server process: its exact pid, its signals and its database files.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 
 import { CommandId, MessageId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -68,6 +69,22 @@ const decodeEntry = json(
   }),
 );
 
+/**
+ * The machine's PATH for a server with an empty home. mise's launchers find no tools there, so each
+ * one that T3 Code looks for, such as Codex, would be downloaded into every test's home. Node also
+ * comes last by its own folder, for a machine that has it only through such a launcher.
+ */
+const withoutMiseLaunchers = (hostPath: string, nodeFolder: string): string =>
+  [
+    ...hostPath
+      .split(NodePath.delimiter)
+      .filter(
+        (folder) =>
+          folder !== "" && !/[/\\]mise[/\\](?:shims|command-wrappers)(?:[/\\]|$)/u.test(folder),
+      ),
+    nodeFolder,
+  ].join(NodePath.delimiter);
+
 /** Names the wait that hangs; nothing passes by reaching it. */
 const GIVE_UP_AFTER = "30 seconds";
 /** For the one wait that is itself a minute long: the idle gap between two wakes. */
@@ -134,9 +151,11 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
   const clockPath = path.join(home, "clock-offset");
 
   const env = {
-    PATH: hostEnvironment.PATH,
+    PATH: withoutMiseLaunchers(hostEnvironment.PATH ?? "", path.dirname(node)),
     TMPDIR: at("tmp"),
     HOME: at("user"),
+    // T3 Code also asks mise itself for Claude, which would fetch the release list of every tool.
+    MISE_OFFLINE: "1",
     T3CODE_HOME: home,
     T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD: "0",
     T3CODE_TELEMETRY_ENABLED: "0",
