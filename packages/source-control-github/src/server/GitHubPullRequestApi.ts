@@ -63,6 +63,7 @@ import {
 import * as GitHubAppAccess from "./GitHubAppAccess.ts";
 import * as GitHubRest from "./GitHubRest.ts";
 import * as GitHubPullRequestEvents from "./gitHubPullRequestEvents.ts";
+import * as GitHubAgentCall from "./GitHubAgentCall.ts";
 import * as GitHubRequestPolicy from "./GitHubRequestPolicy.ts";
 import * as GitHubGraphQlClient from "./gitHubGraphQlClient.ts";
 import * as GitHubPullRequestLists from "./gitHubPullRequestLists.ts";
@@ -1491,22 +1492,23 @@ export const make = Effect.gen(function* () {
   // Immutable PR node IDs can be cached across viewed-file toggles.
   const nodeIds = new Map<string, string>();
 
-  const pullRequestNodeId = (input: {
+  // Shares the span of the write it serves.
+  const pullRequestNodeId = Effect.fnUntraced(function* (input: {
     readonly cwd: string;
     readonly repository: string;
     readonly host: string;
     readonly number: number;
     readonly operation: string;
-  }): Effect.Effect<string, GitHubPullRequestApiError> => {
+  }): Effect.fn.Return<string, GitHubPullRequestApiError> {
     const { owner, name } = parseRepositorySelector(input.repository);
-    const key = `${input.host} ${owner}/${name} ${input.number}`;
+    const key = yield* GitHubAgentCall.cacheKey(`${input.host} ${owner}/${name} ${input.number}`);
     const held = nodeIds.get(key);
     if (held !== undefined) {
       nodeIds.delete(key);
       nodeIds.set(key, held);
-      return Effect.succeed(held);
+      return held;
     }
-    return client.PullRequestNodeId({ owner, name, number: input.number }).pipe(
+    return yield* client.PullRequestNodeId({ owner, name, number: input.number }).pipe(
       graphql({ ...input, allowReserve: true }),
       Effect.map(toPullRequestNodeId),
       Effect.flatMap(found(input)),
@@ -1520,7 +1522,7 @@ export const make = Effect.gen(function* () {
         }),
       ),
     );
-  };
+  });
 
   /** Mutations follow node IDs; reject IDs from other PRs. */
   const subjectBelongsToPullRequest = (input: {
@@ -1596,7 +1598,7 @@ export const make = Effect.gen(function* () {
     input: RestReadInput<A>,
   ) {
     const host = normalizeHost(input.host);
-    const { token, fingerprint } = yield* api.credential(host);
+    const { token, fingerprint, source, account } = yield* api.credential(host);
     const key = `${fingerprint}\0${host}\0${input.operation}\0${input.path}`;
     const previous = yield* Cache.get(validators, key);
     const response = yield* api
@@ -1611,6 +1613,8 @@ export const make = Effect.gen(function* () {
           host,
           token,
           credentialFingerprint: fingerprint,
+          ...(source === undefined ? {} : { source }),
+          ...(account === undefined ? {} : { account }),
         }),
       );
     if (response.status === 304 && Option.isSome(previous)) {

@@ -4,6 +4,9 @@
   "type": "module",
   "exports": {
     "./shared/definition": "./src/shared/definition.ts",
+    "./server/GitHubAgentCall": "./src/server/GitHubAgentCall.ts",
+    "./server/gitHubRepositoryResolution": "./src/server/gitHubRepositoryResolution.ts",
+    "./server/asGitHubApp": "./src/server/asGitHubApp.ts",
     "./server/driver": "./src/server/driver.ts"
   },
   "scripts": {

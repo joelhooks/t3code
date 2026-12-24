@@ -28,9 +28,10 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { decodeJsonResult } from "@t3tools/shared/schemaJson";
 import { isSshRemoteUrl } from "@t3tools/shared/sourceControl";
 
-import { ACCESS_HINT_STAKES, GH_PROCESS_CONCURRENCY } from "./GitHubCredentials.ts";
+import { accessHintStakes, GH_PROCESS_CONCURRENCY } from "./GitHubCredentials.ts";
 import * as GitHubAppSignIn from "./GitHubAppSignIn.ts";
 import * as GitHubRest from "./GitHubRest.ts";
+import * as GitHubAgentCall from "./GitHubAgentCall.ts";
 import * as GitHubRequestPolicy from "./GitHubRequestPolicy.ts";
 import * as GitHubChangeRequestTemplate from "./gitHubChangeRequestTemplate.ts";
 import * as GitHubGraphQlClient from "./gitHubGraphQlClient.ts";
@@ -412,7 +413,9 @@ function fromGitHubApiError(
       return failure(error.message, error, "unauthenticated");
     case "GitHubApiAuthenticationError":
       return failure(
-        "GitHub is not authenticated. Run `gh auth login` (or set GH_TOKEN) and retry.",
+        error.credential === "agent"
+          ? error.message
+          : "GitHub is not authenticated. Run `gh auth login` (or set GH_TOKEN) and retry.",
         error,
         "unauthenticated",
       );
@@ -427,7 +430,7 @@ function fromGitHubApiError(
       return failure(
         error.accessHint === undefined
           ? notFound
-          : `${notFound} ${error.accessHint} ${ACCESS_HINT_STAKES}`,
+          : `${notFound} ${error.accessHint} ${accessHintStakes(error.credential)}`,
         error,
         "not-found",
       );
@@ -442,6 +445,8 @@ function fromGitHubApiError(
             ? "invalid"
             : undefined,
       );
+    case "GitHubAgentWriteRefusedError":
+      return failure(error.message, error, "forbidden");
     case "GitHubApiRequestError":
       return failure(error.message.trim() || "GitHub request failed.", error, "unreachable");
     case "GitHubCliFailedError":
@@ -867,7 +872,7 @@ export const make = Effect.gen(function* () {
   // GitHub serves a renamed repository under its old name too, with the same id.
   const repositoryIds = yield* Cache.makeWith(
     (key: string) => {
-      const [host = "", owner = "", name = ""] = key.split("/");
+      const [host = "", owner = "", name = ""] = key.slice(key.indexOf("\0") + 1).split("/");
       return rest({
         host,
         operation: "getRepository",
@@ -887,11 +892,10 @@ export const make = Effect.gen(function* () {
       timeToLive: (exit) => (Exit.isSuccess(exit) ? REPOSITORY_ID_TTL : REPOSITORY_ID_FAILURE_TTL),
     },
   );
+  const repositoryId = (key: string) =>
+    Effect.flatMap(GitHubAgentCall.cacheKey(key), (scoped) => Cache.get(repositoryIds, scoped));
   const sameRepository = (host: string, left: string, right: string) =>
-    Effect.all([
-      Cache.get(repositoryIds, `${host}/${left}`),
-      Cache.get(repositoryIds, `${host}/${right}`),
-    ]).pipe(
+    Effect.all([repositoryId(`${host}/${left}`), repositoryId(`${host}/${right}`)]).pipe(
       Effect.map(([a, b]) => a === b),
       Effect.orElseSucceed(() => false),
     );
@@ -1245,6 +1249,14 @@ export const make = Effect.gen(function* () {
       );
     }),
     createsDraftChangeRequests: true,
+    changeRequestTarget: Effect.fn("GitHubSourceControlProvider.changeRequestTarget")(
+      function* (input) {
+        const { host, owner, name } = yield* resolveRepository(input);
+        return { host, repository: `${owner}/${name}` };
+      },
+      (effect, input) =>
+        effect.pipe(Effect.mapError(providerError("changeRequestTarget", input.cwd))),
+    ),
     createChangeRequest: Effect.fn("GitHubSourceControlProvider.createChangeRequest")(
       function* (input) {
         const locator = yield* resolveRepository(input);

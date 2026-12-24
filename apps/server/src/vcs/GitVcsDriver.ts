@@ -512,6 +512,17 @@ export class GitVcsDriver extends Context.Service<
       cwd: string,
       current: { readonly branch: string; readonly hasUpstream: boolean },
     ) => Effect.Effect<GitPushTarget | null, GitCommandError>;
+    /**
+     * Leaves the checkout as `pushCurrentBranch` would, after `commit` reached `target` by a push
+     * that ran outside it: the remote-tracking ref, and the upstream of a branch it published.
+     */
+    readonly recordPush: (input: {
+      readonly cwd: string;
+      readonly branch: string;
+      readonly hasUpstream: boolean;
+      readonly target: GitPushTarget;
+      readonly commit: string;
+    }) => Effect.Effect<void>;
     readonly readRangeContext: (
       cwd: string,
       baseRef: string,

@@ -137,6 +137,41 @@ model.
   there is and is taken as the person's answer.
   What those files go on to run, such as a package script or a file they source, is not part of
   the digest, so an approval is for the named files and not for everything the push executes.
+- **An agent's GitHub writes can go out as a GitHub app instead of the server's own login.**
+  `T3CODE_AGENT_GITHUB_CREDENTIAL_COMMAND`, read at server start, is the absolute path of one
+  program, run without a shell. It reads one JSON line (`version`, `tool`, `host`, `repository`,
+  `permissions`) and prints `{"token": "ghs_...", "expiresAt": "<ISO time>"}`. Unset, agents use
+  the server's login as before. Set, even to something broken, they never do: a helper that fails
+  is a refusal, because "configured" and "working" are separate questions. The login Settings chose
+  for a repository then stays out of agents' shells too, as do the settings themselves; a `GH_TOKEN`
+  set on a provider instance is kept. T3 Code never holds the app's key. Each token is for one call:
+  asked for when it starts and revoked when it ends, so work that outlives the call is refused
+  rather than moved to another login.
+  Only the MCP tool handlers and [workflow steps](../../apps/server/src/workflows/WorkflowForge.ts)
+  call [`AgentGitHub`](../../apps/server/src/sourceControl/AgentGitHub.ts);
+  a person's button reaches the same services without it. A workflow is automated work whoever
+  started it, and is marked at each call so that a step resumed after a restart is too. It pins the app's credential and marks the
+  work, and the two are separate on purpose. The pin chooses a login, and other code may set its own.
+  [The mark](../../packages/source-control-github/src/server/GitHubAgentCall.ts) is checked where
+  every GitHub request is sent, and refuses a write on any other token; a request counts as a write
+  unless it says it reads. Fibers inherit both, but a cache also keeps the context it was made in, so
+  the driver is built outside any caller, and a cache whose answer depends on the reader needs the
+  credential in its key.
+  A push for such a call never runs in the checkout with a token. Git there runs hooks, credential
+  helpers and address rewrites the agent can edit, and falls back to whatever login it can reach. The
+  [checkout's part](../../apps/server/src/git/agentPush.ts), its approved pre-push hooks included,
+  is over before the token for the push exists. [The push](../../apps/server/src/sourceControl/AgentGitHubPush.ts)
+  then runs in an empty repository that only borrows the checkout's objects, with none of the
+  server's `GIT_*` variables, to an address built from the repository's name. So what a hook checked
+  is a commit, and that commit is what is sent. Opening the pull request takes a second token, and
+  neither can do the other's work. Processes of the same user can read each other's environment, so
+  this protects against what a checkout makes Git do, not against an agent that watches the server.
+  A push to a public repository also has to pass [generic rules](../../apps/server/src/sourceControl/publicPushRules.ts)
+  for secrets and private paths, and what `T3CODE_AGENT_GITHUB_PUSH_RULES` adds: the absolute path of
+  a JSON file with the app's commit `author` (`name`, `email`), the `allowPath` where a repository
+  lists paths that are public on purpose, and optionally the path of a `privateNames` file. Without a
+  usable one nothing is pushed there, since a check nobody configured would pass everything. A
+  private repository needs none.
 - **Peer-link client pairing.** Only a full-access peer link may mint a one-time client pairing on
   the linked environment (since full-access agents can already run `t3 auth pairing create`). The
   linked side enforces this itself, and the operation stays a human-triggered RPC/HTTP route rather

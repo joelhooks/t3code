@@ -90,6 +90,7 @@ import * as PreviewControlsHandlers from "./toolkits/previewControls/handlers.ts
 import * as FeedbackHandlers from "./toolkits/feedback/handlers.ts";
 import { FeedbackToolkit } from "./toolkits/feedback/tools.ts";
 import * as Feedback from "../feedback/FeedbackService.ts";
+import * as AgentGitHub from "../sourceControl/AgentGitHub.ts";
 import { EnvironmentToolkit } from "./toolkits/environment/tools.ts";
 import * as EnvironmentHandlers from "./toolkits/environment/handlers.ts";
 import { AwakesToolkit } from "./toolkits/awakes/tools.ts";
@@ -1816,9 +1817,11 @@ export const layerAttachmentToolkit = servedToolkitRegistration(
 export const layerPullRequestsToolkit = servedToolkitRegistration(
   PullRequestsToolkit,
   PullRequestsHandlers.layer,
-).pipe(Layer.provide(PullRequestWatchService.layer));
+).pipe(Layer.provide(Layer.merge(PullRequestWatchService.layer, AgentGitHub.layer)));
 
-const layerIssuesToolkit = servedToolkitRegistration(IssuesToolkit, IssuesHandlers.layer);
+const layerIssuesToolkit = servedToolkitRegistration(IssuesToolkit, IssuesHandlers.layer).pipe(
+  Layer.provide(AgentGitHub.layer),
+);
 
 const layerDeviceStandardToolkitRegistration = servedToolkitRegistration(
   DeviceStandardToolkit,

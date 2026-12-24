@@ -146,6 +146,7 @@ export const make = Effect.gen(function* () {
         resource: "core",
         allowReserve: input.allowReserve,
         timeout: input.timeout,
+        reads: input.request.method === "GET" || input.request.method === "HEAD",
       },
       (headers) =>
         Effect.gen(function* () {

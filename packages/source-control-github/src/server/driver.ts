@@ -13,6 +13,8 @@ import * as HttpClient from "effect/http/HttpClient";
 
 import { definition } from "../shared/definition.ts";
 
+import * as AgentPushFacts from "./agentPushFacts.ts";
+import { withoutCaller } from "./asGitHubApp.ts";
 import * as GitHubAgentEnvironment from "./gitHubAgentEnvironment.ts";
 import * as GitHubAppAccess from "./GitHubAppAccess.ts";
 import * as GitHubAppSignIn from "./GitHubAppSignIn.ts";
@@ -102,6 +104,27 @@ export const makeStarRepository = Effect.gen(function* () {
   );
 });
 
+// Only a 204 says the token is dead; a 401 says it already was.
+const makeRevokeCallToken = Effect.gen(function* () {
+  const api = yield* GitHubRest.GitHubRest;
+  return Effect.fn("GitHubDriver.revokeCallToken")((host: string) =>
+    api
+      .rest({
+        host,
+        operation: "revokeInstallationToken",
+        method: "DELETE",
+        path: "installation/token",
+        allowReserve: true,
+      })
+      .pipe(
+        Effect.map((response) => (response.status === 204 ? null : `HTTP ${response.status}`)),
+        Effect.catch((error) =>
+          Effect.succeed(error._tag === "GitHubApiAuthenticationError" ? null : error._tag),
+        ),
+      ),
+  );
+});
+
 const makeInstance = Effect.gen(function* () {
   const mediaHttpClient = yield* HttpClient.HttpClient;
   return yield* withOwnServices(
@@ -117,6 +140,8 @@ const makeInstance = Effect.gen(function* () {
       isRepositoryStarred: makeIsRepositoryStarred,
       starRepository: makeStarRepository,
       agentEnvironment: GitHubAgentEnvironment.make,
+      revokeCallToken: makeRevokeCallToken,
+      pushFacts: AgentPushFacts.make,
     }),
     services,
   );
@@ -125,5 +150,5 @@ const makeInstance = Effect.gen(function* () {
 export const driver = defineSourceControlDriver({
   kind: definition.kind,
   definition,
-  make: makeInstance,
+  make: withoutCaller(makeInstance),
 });

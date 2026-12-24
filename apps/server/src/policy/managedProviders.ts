@@ -28,6 +28,8 @@ import { openCodeClient } from "@t3tools/provider-opencode/client";
 import { piClient } from "@t3tools/provider-pi/client";
 import type { ProviderClientDefinition } from "@t3tools/provider-core/client";
 
+import { unsetServerOnlyVariables } from "../sourceControl/serverOnlyVariables.ts";
+
 interface KnownDriver {
   readonly label: string;
   readonly configFields: ReadonlySet<string>;
@@ -158,14 +160,15 @@ export const disallowedDriverReason = (
  */
 const LAUNCH_OVERRIDE_VARIABLES = ["T3CODE_CODEX_LAUNCH_ARGS"] as const;
 
-/** The environment provider drivers launch from under the policy clients were told about. */
+/** The environment provider drivers launch from, under the policy clients were told about. */
 export const providerHostEnvironment = (
   summary: ManagedPolicySummary | undefined,
   environment: NodeJS.ProcessEnv,
 ): NodeJS.ProcessEnv => {
-  if (summary === undefined) return environment;
-  const next = { ...environment };
-  for (const name of Object.keys(next)) {
+  const serverOnly = unsetServerOnlyVariables(environment);
+  if (summary === undefined && Object.keys(serverOnly).length === 0) return environment;
+  const next = { ...environment, ...serverOnly };
+  for (const name of summary === undefined ? [] : Object.keys(next)) {
     if (LAUNCH_OVERRIDE_VARIABLES.some((override) => override === name.toUpperCase())) {
       delete next[name];
     }

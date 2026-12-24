@@ -16,6 +16,7 @@ import {
   type GitHubReleaseAsset,
 } from "../shared/gitHubMedia.ts";
 
+import { GitHubAgentCall } from "./GitHubAgentCall.ts";
 import * as GitHubCredentials from "./GitHubCredentials.ts";
 import * as GitHubRequestPolicy from "./GitHubRequestPolicy.ts";
 import * as GitHubRest from "./GitHubRest.ts";
@@ -97,12 +98,13 @@ export const make = Effect.gen(function* () {
   // as the login Settings choose for the repository. Read on every fetch, so media loads as soon
   // as the user signs in.
   const credential = (repository: string | undefined) =>
-    Effect.suspend(() =>
-      credentials.get(
-        "github.com",
-        repository !== undefined && REPOSITORY_PATTERN.test(repository) ? repository : null,
-      ),
-    ).pipe(Effect.orElseSucceed(() => null));
+    Effect.flatMap(GitHubAgentCall, (agentCall) => {
+      const named =
+        repository !== undefined && REPOSITORY_PATTERN.test(repository) ? repository : null;
+      return agentCall === null
+        ? credentials.get("github.com", named)
+        : rest.credential("github.com", { repository: named });
+    }).pipe(Effect.orElseSucceed(() => null));
 
   const fetchFollowingRedirects = Effect.fnUntraced(function* (
     url: string,

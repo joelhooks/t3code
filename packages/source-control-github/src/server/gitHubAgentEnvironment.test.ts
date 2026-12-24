@@ -9,6 +9,7 @@ import * as Redacted from "effect/Redacted";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as GitHubAgentEnvironment from "./gitHubAgentEnvironment.ts";
+import { asGitHubApp } from "./asGitHubApp.ts";
 import * as GitHubCredentials from "./GitHubCredentials.ts";
 
 const forCheckout = (input: {
@@ -80,6 +81,21 @@ describe("GitHubAgentEnvironment", () => {
           hosts: owners,
           credential: work,
         }),
+      ).toEqual({ GH_TOKEN: { token: "work-token", account: "github.com/work" } });
+      // The app's token is T3 Code's own: even its own work never puts it in an environment.
+      expect(
+        yield* forCheckout({
+          remote: "https://github.com/acme/web.git",
+          hosts: owners,
+          credential: work,
+        }).pipe(
+          asGitHubApp({
+            host: "github.com",
+            repository: "acme/web",
+            token: Redacted.make("ghs_made-up"),
+            credentialFingerprint: "github.com:app",
+          }),
+        ),
       ).toEqual({ GH_TOKEN: { token: "work-token", account: "github.com/work" } });
       // Nothing chosen leaves the agent's own gh login alone.
       expect(

@@ -222,6 +222,17 @@ export class SourceControlProvider extends Context.Service<
       readonly context?: SourceControlProviderContext;
       readonly reference: string;
     }) => Effect.Effect<ChangeRequest, SourceControlProviderError>;
+    /**
+     * The repository `createChangeRequest` from `cwd` opens one in, worked out without asking the
+     * host. Absent on a host where nothing needs to know before the call.
+     */
+    readonly changeRequestTarget?: (input: {
+      readonly cwd: string;
+      readonly context?: SourceControlProviderContext;
+    }) => Effect.Effect<
+      { readonly host: string; readonly repository: string },
+      SourceControlProviderError
+    >;
     /** Returns the change request as the host's reply describes it, or void when the reply lacks it. */
     readonly createChangeRequest: (input: {
       readonly cwd: string;

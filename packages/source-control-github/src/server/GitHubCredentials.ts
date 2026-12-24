@@ -26,6 +26,7 @@ import {
 } from "@t3tools/contracts/settingsSecretValue";
 
 import * as GitHubClient from "../shared/definition.ts";
+import { AGENT_REFUSAL_NEXT } from "./GitHubAgentCall.ts";
 import { makeGhProcess } from "./gitHubCliProcess.ts";
 
 /**
@@ -37,7 +38,7 @@ export const GH_PROCESS_CONCURRENCY = { key: "gh", limit: 4 } as const;
 const TOKEN_TTL = Duration.minutes(5);
 const MISSING_TTL = Duration.seconds(10);
 
-export const GitHubCredentialSource = Schema.Literals(["settings", "app", "env", "gh"]);
+export const GitHubCredentialSource = Schema.Literals(["settings", "app", "env", "gh", "agent"]);
 export type GitHubCredentialSource = typeof GitHubCredentialSource.Type;
 
 export interface GitHubCredential {
@@ -57,8 +58,11 @@ const SETTINGS = "Settings → Source control & issues";
  * Follows the access hint in errors an agent reads. Without it an agent that gets the work done
  * through gh in a shell says nothing, and the repository stays unreachable from T3 Code.
  */
-export const ACCESS_HINT_STAKES =
+const ACCESS_HINT_STAKES =
   "Until then T3 Code's own features stay broken for this repository, even if gh in a shell works, so the user needs to know.";
+
+export const accessHintStakes = (source: GitHubCredentialSource | undefined): string =>
+  source === "agent" ? AGENT_REFUSAL_NEXT : ACCESS_HINT_STAKES;
 
 /** A GitHub login, with the underscore enterprise-managed ones carry. Tokens are longer. */
 const LOGIN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$/;
@@ -83,6 +87,8 @@ export function credentialAccessHint(input: {
       return `T3 Code used the server's environment token for ${host}${as}, which outranks the account picked in ${SETTINGS}. If another account can see it, change or unset that token.`;
     case "app":
       return `T3 Code used its ${GitHubClient.APP_SIGN_IN.appName} sign-in for ${host}${as}, which reaches only repositories where the app is installed. Change how T3 Code signs in under ${SETTINGS}.`;
+    case "agent":
+      return `T3 Code used its GitHub app for ${host}, as it does for every agent, and the app may not be installed there.`;
     case undefined:
       return `If another GitHub account can see it, pick that account in ${SETTINGS}.`;
   }

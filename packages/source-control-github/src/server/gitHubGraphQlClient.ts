@@ -19,6 +19,7 @@ import {
   decodeUtf8,
 } from "@t3tools/provider-core/server/collectStreamText";
 
+import { GitHubAgentCall } from "./GitHubAgentCall.ts";
 import * as GitHubCredentials from "./GitHubCredentials.ts";
 import * as GitHubRequestPolicy from "./GitHubRequestPolicy.ts";
 
@@ -144,6 +145,7 @@ export class GitHubGraphQlAuth extends GraphQLMiddleware.Service<
               operation: target.operation,
               resource: "graphql",
               allowReserve: target.allowReserve ?? (yield* SourceControlRateLimit.Interactive),
+              reads: request.kind === "query" && /^\s*query\b/.test(request.query),
             },
             (headers, held) =>
               next({ ...request, query, headers: Headers.setAll(request.headers, headers) }).pipe(
@@ -314,8 +316,9 @@ const layerProtocol = GraphQLProtocol.layerHttp({
 export const layer = Layer.merge(GitHubGraphQlAuth.layer, layerProtocol);
 
 /**
- * Isolate credentials (pinned, or chosen for the repository) and rate-limit scopes; transport
- * URLs already separate hosts.
+ * Isolate credentials (pinned, or chosen for the repository), agent calls and rate-limit scopes;
+ * transport URLs already separate hosts. A batch runs in its first entry's context, so an agent's
+ * lookup must never join one the user started.
  */
 export const batchKey = (context: Context.Context<GitHubGraphQlTarget>) => {
   const scoped = Context.getOrElse(
@@ -323,12 +326,14 @@ export const batchKey = (context: Context.Context<GitHubGraphQlTarget>) => {
     GitHubRequestPolicy.GitHubCredentialRepository,
     () => null,
   );
+  const agentCall = Context.getOrElse(context, GitHubAgentCall, () => null);
   return JSON.stringify([
     Context.getOrElse(context, GitHubRequestPolicy.PinnedGitHubCredential, () => null)
       ?.credentialFingerprint ?? null,
     // A repository whose credential could not be chosen batches alone, never under another's.
     scoped === null ? null : (scoped.held?.fingerprint ?? `unchosen:${scoped.repository}`),
     Context.getOrElse(context, SourceControlRateLimit.CredentialScope, () => ""),
+    ...(agentCall === null ? [] : [agentCall.credential?.credentialFingerprint ?? "agent"]),
   ]);
 };
 

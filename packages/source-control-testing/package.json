@@ -4,6 +4,8 @@
   "type": "module",
   "exports": {
     "./fakeSourceControlDriver": "./src/fakeSourceControlDriver.ts",
+    "./fakeAppTokenHelper": "./src/fakeAppTokenHelper.ts",
+    "./fakeGitHub": "./src/fakeGitHub.ts",
     "./TestSourceControlHost": "./src/TestSourceControlHost.ts"
   },
   "dependencies": {

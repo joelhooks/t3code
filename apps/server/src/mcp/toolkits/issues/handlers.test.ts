@@ -30,6 +30,7 @@ import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import type * as Tool from "effect/ai/Tool";
 
+import { layerAgentGitHubUnset } from "../../../../testkit/AgentGitHubHarness.ts";
 import * as McpToolkitSupport from "../../../../testkit/McpToolkitSupport.ts";
 import * as IssueService from "../../../issue/IssueService.ts";
 import * as IssueTrackerRegistry from "../../../issue/IssueTrackerRegistry.ts";
@@ -315,6 +316,7 @@ const makeHarness = Effect.fn("makeIssuesToolkitHarness")(function* (options: Ha
 
   const built = yield* Layer.build(
     McpToolAccess.HandlersLayer.layer(IssuesHandlers.layer).pipe(
+      Layer.provide(layerAgentGitHubUnset),
       Layer.provideMerge(layerThreadIssues),
     ),
   );

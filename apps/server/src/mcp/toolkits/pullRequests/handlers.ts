@@ -38,6 +38,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
+import type { PreparedAgentPush } from "../../../git/agentPush.ts";
 import * as GitManager from "../../../git/GitManager.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as PullRequestSyncReactor from "../../../orchestration-v2/PullRequestSyncReactor.ts";
@@ -46,6 +47,7 @@ import * as PullRequestWatchService from "../../../pullRequest/PullRequestWatchS
 import { resolveTarget, type ResolvedTarget } from "../../../pullRequest/pullRequestTarget.ts";
 import * as PullRequestReviewGuideService from "../../../pullRequest/PullRequestReviewGuideService.ts";
 import * as PullRequestService from "../../../pullRequest/PullRequestService.ts";
+import * as AgentGitHub from "../../../sourceControl/AgentGitHub.ts";
 import { reviewPositionsInPatch } from "../../../pullRequest/pullRequestReviewPosition.ts";
 import {
   ownPullRequestRepositories,
@@ -464,6 +466,7 @@ const make = Effect.gen(function* () {
   const pullRequests = yield* PullRequestService.PullRequestService;
   const pullRequestSync = yield* PullRequestSyncReactor.PullRequestSyncReactor;
   const git = yield* GitManager.GitManager;
+  const agentGitHub = yield* AgentGitHub.AgentGitHub;
   const workspaceFolders = yield* WorkspaceFolders.WorkspaceFolders;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -774,8 +777,11 @@ const make = Effect.gen(function* () {
     return comments.map((comment) => placed.get(comment)!);
   });
 
-  /** The thread's checkout, its project, and the PR the input names (default: the branch's). */
-  const locate = Effect.fn("PullRequestsToolkit.locate")(function* (input: ThreadPullRequestInput) {
+  /**
+   * The thread's checkout, its project, and the PR the input names (default: the branch's).
+   * Asks the host nothing; `unsynced` says only it knows which branch that PR is from.
+   */
+  const named = Effect.fn("PullRequestsToolkit.named")(function* (input: ThreadPullRequestInput) {
     const thread = yield* requireThread(PullRequestForgeError, undefined, false);
     const project = yield* projectOf(thread, PullRequestForgeError);
     if (project === undefined) {
@@ -836,13 +842,62 @@ const make = Effect.gen(function* () {
       repository: target.repository,
       number: target.number,
     };
-    if (input.number === undefined && opened !== undefined && opened.snapshot === null) {
-      // Not synced yet, so only the host knows which branch it was opened from.
-      const summary = yield* pullRequests.summary(ref).pipe(Effect.mapError(forgeFailure));
-      if (summary.headBranch !== thread.branch) return yield* new PullRequestBranchHasNoneError();
-    }
-    return { thread, project, target, ref };
+    const unsynced = input.number === undefined && opened !== undefined && opened.snapshot === null;
+    return { thread, project, target, ref, unsynced };
   });
+
+  const locate = Effect.fn("PullRequestsToolkit.locate")(function* (input: ThreadPullRequestInput) {
+    const { unsynced, ...located } = yield* named(input);
+    if (unsynced) {
+      const summary = yield* pullRequests.summary(located.ref).pipe(Effect.mapError(forgeFailure));
+      if (summary.headBranch !== located.thread.branch) {
+        return yield* new PullRequestBranchHasNoneError();
+      }
+    }
+    return located;
+  });
+
+  /**
+   * Runs a write an agent asked for as T3 Code's GitHub app. A target that cannot be named leaves
+   * the write to fail by itself, with no credential to go out on.
+   */
+  const asAgent =
+    <E2, R2>(
+      tool: AgentGitHub.AgentWork<never>["tool"],
+      target: Effect.Effect<AgentGitHub.AgentWorkTarget | null, E2, R2>,
+      permissions: AgentGitHub.AgentWork<never>["permissions"],
+      action: string,
+    ) =>
+    <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      agentGitHub.configured
+        ? target.pipe(
+            Effect.orElseSucceed(() => null),
+            Effect.flatMap((target) =>
+              effect.pipe(
+                agentGitHub.run({
+                  target,
+                  tool,
+                  permissions,
+                  action,
+                  refuse: ({ detail, cause }) =>
+                    new PullRequestForgeError({ detail, reason: "forbidden", cause }),
+                }),
+              ),
+            ),
+          )
+        : effect;
+
+  const namedByAgent = (input: ThreadPullRequestInput) =>
+    named(input).pipe(
+      Effect.map(({ project, target }) => ({
+        kind:
+          sourceControlDefinitions.parseChangeRequestUrl(target.url)?.definition.kind ??
+          project.repositoryIdentity?.provider ??
+          "unknown",
+        host: target.host,
+        repository: target.repository,
+      })),
+    );
 
   const identityOf = (target: ResolvedTarget) => ({
     host: target.host,
@@ -1453,11 +1508,8 @@ const make = Effect.gen(function* () {
           return yield* new PullRequestProjectNotFoundError({ repository: "" });
         }
         const cwd = yield* pullRequestCwd(thread, project);
-        const create = (
-          pushHooks?: Parameters<
-            GitManager.GitManager["Service"]["createPullRequest"]
-          >[0]["pushHooks"],
-        ) =>
+        let sent: PreparedAgentPush | undefined;
+        const create = (pushHooks?: GitManager.GitPushHooksChoice) =>
           git
             .createPullRequest({
               cwd,
@@ -1470,6 +1522,7 @@ const make = Effect.gen(function* () {
               private: input.private,
               labels: input.labels,
               pushHooks,
+              agentPush: sent,
             })
             .pipe(
               Effect.mapError((error) =>
@@ -1486,7 +1539,11 @@ const make = Effect.gen(function* () {
           TaskFolders.projectCommandsForAgent(thread.linkOrigin, thread, maxRuntimeMode) ===
           "permitted";
         let hooksSkipped = false;
-        const createOnceApproved = Effect.gen(function* () {
+        const onceApproved = Effect.fn("PullRequests.onceApproved")(function* <A>(
+          attempt: (
+            pushHooks?: GitManager.GitPushHooksChoice,
+          ) => Effect.Effect<A, PullRequestForgeError | GitManager.GitPushHooksUnapprovedError>,
+        ) {
           // A client asked by the last call's answer is back with the reply. It is read before
           // any push: a decline pushes nothing, whatever the hooks are by now.
           const reply = yield* McpClientInput.answered("push-hooks");
@@ -1498,9 +1555,9 @@ const make = Effect.gen(function* () {
           // A hook edited while the person reads the question is asked about again; the limit
           // bounds one that keeps changing.
           for (let requests = approved?.request ?? 0; ; requests++) {
-            const outcome:
-              | GitManager.GitCreatePullRequestResult
-              | GitManager.GitPushHooksUnapprovedError = yield* create({ approvedDigest }).pipe(
+            const outcome: A | GitManager.GitPushHooksUnapprovedError = yield* attempt({
+              approvedDigest,
+            }).pipe(
               Effect.catchTags({
                 GitPushHooksUnapprovedError: (unapproved) => Effect.succeed(unapproved),
               }),
@@ -1525,7 +1582,7 @@ const make = Effect.gen(function* () {
             }
             if (answer === "unavailable") {
               hooksSkipped = true;
-              return yield* create("off").pipe(
+              return yield* attempt("off").pipe(
                 Effect.catchTags({ GitPushHooksUnapprovedError: createFailure }),
               );
             }
@@ -1535,59 +1592,133 @@ const make = Effect.gen(function* () {
               : pushHooksRefused(answer);
           }
         });
-        const created = yield* fullAccess
-          ? create().pipe(Effect.catchTags({ GitPushHooksUnapprovedError: createFailure }))
-          : createOnceApproved;
-        if (created.url === undefined) {
-          return yield* new PullRequestForgeError({
-            detail: `The host accepted the PR but does not list it yet. Find it with pull_request_list.${created.notDrafted === undefined ? "" : " It was not made a draft."}`,
-          });
-        }
-        const target = yield* resolveTarget({ url: created.url }, project);
-        yield* linkToThread(thread, target);
-        // Best effort: the PR is open either way, and a plain chain still merges layer by layer.
-        const stacked =
-          input.stack === false
-            ? null
-            : yield* pullRequests
-                .linkStack({
-                  projectId: project.id,
-                  host: target.host,
-                  repository: target.repository,
-                  number: target.number,
-                })
-                .pipe(Effect.result);
-        const stack = stacked !== null && Result.isSuccess(stacked) ? stacked.success : null;
-        const notes = [
-          ...(stacked !== null && Result.isFailure(stacked)
-            ? [`It is open, but not in a native stack: ${stacked.failure.message}`]
-            : []),
-          ...(hooksSkipped ? [PUSH_HOOKS_SKIPPED] : []),
-          ...(created.labelsAdded === false ? [LABELS_NOT_ADDED] : []),
-          ...(created.notDrafted === undefined
-            ? []
-            : [
-                `It is open, and was not made a draft: ${created.notDrafted} Say so, and leave it open.`,
-              ]),
-        ];
-        return {
-          ...identityOf(target),
-          headBranch: created.headBranch,
-          created: created.status === "created",
-          ...(stack === null
-            ? {}
-            : {
-                stack: {
-                  number: stack.number,
-                  url: stack.url,
-                  numbers: stack.layers.map((layer) => layer.number),
-                },
-              }),
-          ...(notes.length === 0 ? {} : { note: notes.join(" ") }),
-          ...(thread.lineage.relationshipToParent === "subagent"
-            ? { next: CHILD_PULL_REQUEST_REPORT_NEXT }
-            : {}),
-        };
+        const withPushHooks: typeof onceApproved = (attempt) =>
+          fullAccess
+            ? attempt().pipe(Effect.catchTags({ GitPushHooksUnapprovedError: createFailure }))
+            : onceApproved(attempt);
+        let pushNote: string | undefined;
+        /** What GitHub has the branch at, once that is not where the checkout last saw it. */
+        let onGitHub: string | null | undefined;
+        // Before the pull request's own token is asked for, and with none held while hooks run.
+        const push = Effect.fn("PullRequests.push")(function* () {
+          const prepared = yield* withPushHooks((pushHooks) =>
+            git
+              .prepareAgentPush({
+                cwd,
+                headBranch: input.head,
+                baseBranch: input.base,
+                private: input.private,
+                pushHooks,
+                onGitHub,
+              })
+              .pipe(
+                Effect.mapError((error) =>
+                  isPushHooksUnapproved(error) ? error : createFailure(error),
+                ),
+              ),
+          );
+          if (prepared === null) return;
+          sent = prepared;
+          if (prepared.published !== null) return;
+          const { note } = yield* agentGitHub.push(prepared).pipe(
+            Effect.mapError(
+              (cause) =>
+                new PullRequestForgeError({
+                  detail: cause.detail,
+                  ...(cause.reason === undefined ? {} : { reason: cause.reason }),
+                  cause,
+                }),
+            ),
+          );
+          yield* git.recordAgentPush(prepared);
+          pushNote = note;
+        });
+        /** Null when GitHub's branch turns out not to be where the checkout last saw it. */
+        const open = Effect.gen(function* () {
+          if (sent !== undefined && sent.published !== null) {
+            const head = yield* agentGitHub
+              .branchHead(sent)
+              .pipe(Effect.mapError((error) => createFailure(error)));
+            if (head !== sent.published) {
+              onGitHub = head;
+              return null;
+            }
+          }
+          const created = yield* withPushHooks(create);
+          if (created.url === undefined) {
+            return yield* new PullRequestForgeError({
+              detail: `The host accepted the PR but does not list it yet. Find it with pull_request_list.${created.notDrafted === undefined ? "" : " It was not made a draft."}`,
+            });
+          }
+          const target = yield* resolveTarget({ url: created.url }, project);
+          yield* linkToThread(thread, target);
+          // Best effort: the PR is open either way, and a plain chain still merges layer by layer.
+          const stacked =
+            input.stack === false
+              ? null
+              : yield* pullRequests
+                  .linkStack({
+                    projectId: project.id,
+                    host: target.host,
+                    repository: target.repository,
+                    number: target.number,
+                  })
+                  .pipe(Effect.result);
+          const stack = stacked !== null && Result.isSuccess(stacked) ? stacked.success : null;
+          const notes = [
+            ...(stacked !== null && Result.isFailure(stacked)
+              ? [`It is open, but not in a native stack: ${stacked.failure.message}`]
+              : []),
+            ...(hooksSkipped ? [PUSH_HOOKS_SKIPPED] : []),
+            ...(pushNote === undefined ? [] : [pushNote]),
+            ...(created.labelsAdded === false ? [LABELS_NOT_ADDED] : []),
+            ...(created.notDrafted === undefined
+              ? []
+              : [
+                  `It is open, and was not made a draft: ${created.notDrafted}${created.notDrafted === GitManager.DRAFT_NEEDS_UPDATE ? "" : " Say so, and leave it open."}`,
+                ]),
+          ];
+          return {
+            ...identityOf(target),
+            headBranch: created.headBranch,
+            created: created.status === "created",
+            ...(stack === null
+              ? {}
+              : {
+                  stack: {
+                    number: stack.number,
+                    url: stack.url,
+                    numbers: stack.layers.map((layer) => layer.number),
+                  },
+                }),
+            ...(notes.length === 0 ? {} : { note: notes.join(" ") }),
+            ...(thread.lineage.relationshipToParent === "subagent"
+              ? { next: CHILD_PULL_REQUEST_REPORT_NEXT }
+              : {}),
+          };
+        }).pipe(
+          asAgent(
+            "pull_request_create",
+            // The branch may be checked out nowhere by now, and it is known where it went.
+            Effect.suspend(() =>
+              sent === undefined
+                ? git.pullRequestTarget({ cwd, headBranch: input.head })
+                : Effect.succeed({ kind: "github", host: sent.host, repository: sent.repository }),
+            ),
+            AgentGitHub.NEEDS.pull_request_create(input),
+            "open a pull request",
+          ),
+        );
+        if (agentGitHub.configured) yield* push();
+        const opened = yield* open;
+        if (opened !== null) return opened;
+        yield* push();
+        return (
+          (yield* open) ??
+          (yield* new PullRequestForgeError({
+            detail: "GitHub's branch kept moving. No pull request was opened. Call again.",
+          }))
+        );
       }),
     ),
     pull_request_update: McpToolAccess.writesWithCapability((input) =>
@@ -1644,7 +1775,14 @@ const make = Effect.gen(function* () {
             .pipe(Effect.mapError(forgeFailure));
         }
         return identityOf(target);
-      }),
+      }).pipe(
+        asAgent(
+          "pull_request_update",
+          namedByAgent(input),
+          AgentGitHub.NEEDS.pull_request_update(input),
+          "make this change to a pull request",
+        ),
+      ),
     ),
     pull_request_respond: McpToolAccess.writesWithCapability((input) =>
       Effect.gen(function* () {
@@ -1691,7 +1829,16 @@ const make = Effect.gen(function* () {
           replied: input.body !== undefined,
           resolved: input.resolved ?? null,
         };
-      }),
+      }).pipe(
+        asAgent(
+          "pull_request_respond",
+          namedByAgent(input),
+          AgentGitHub.NEEDS.pull_request_respond(input),
+          input.resolved === undefined
+            ? "comment on a pull request"
+            : "answer and resolve a review thread",
+        ),
+      ),
     ),
     pull_request_review: McpToolAccess.writesWithCapability((input) =>
       Effect.gen(function* () {
@@ -1715,7 +1862,14 @@ const make = Effect.gen(function* () {
           })
           .pipe(Effect.mapError(forgeFailure));
         return identityOf(target);
-      }),
+      }).pipe(
+        asAgent(
+          "pull_request_review",
+          namedByAgent(input),
+          AgentGitHub.NEEDS.pull_request_review(input),
+          "submit this review of a pull request",
+        ),
+      ),
     ),
     pull_request_merge: McpToolAccess.writesWithCapability((input) =>
       Effect.gen(function* () {
@@ -1748,7 +1902,14 @@ const make = Effect.gen(function* () {
             }),
           }),
         );
-      }),
+      }).pipe(
+        asAgent(
+          "pull_request_merge",
+          namedByAgent(input),
+          AgentGitHub.NEEDS.pull_request_merge(input),
+          "merge a pull request",
+        ),
+      ),
     ),
     ci_logs: McpToolAccess.reads((input) =>
       Effect.gen(function* () {
@@ -1769,6 +1930,13 @@ const make = Effect.gen(function* () {
         const checks = yield* pullRequests
           .rerunChecks({ ...ref, ...(input.check === undefined ? {} : { check: input.check }) })
           .pipe(Effect.mapError(forgeFailure));
+        // The host reports each check on its own, so a refusal of them all is not yet a failure.
+        const refused = checks.find((check) =>
+          AgentGitHub.readsAsNoAccess(check.detail ?? ""),
+        )?.detail;
+        if (agentGitHub.configured && refused != null && !checks.some((check) => check.rerun)) {
+          return yield* new PullRequestForgeError({ detail: refused, reason: "forbidden" });
+        }
         // Like a push, a rerun makes a watch's finished checks stale, so the thread keeps working
         // until a read sees them run. The rerun already happened, so a failed reopen only logs.
         if (
@@ -1788,7 +1956,9 @@ const make = Effect.gen(function* () {
             );
         }
         return { ...identityOf(target), checks };
-      }),
+      }).pipe(
+        asAgent("ci_rerun", namedByAgent(input), AgentGitHub.NEEDS.ci_rerun(), "re-run checks"),
+      ),
     ),
   } satisfies McpToolAccess.Handlers<typeof PullRequestsToolkit.tools>;
 });

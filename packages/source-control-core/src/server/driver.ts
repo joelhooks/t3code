@@ -84,6 +84,29 @@ export interface SourceControlDriverInstance {
   readonly agentEnvironment?: (
     cwd: string,
   ) => Effect.Effect<Readonly<Record<string, Redacted.Redacted<string>>>>;
+  /**
+   * Ends the token the calling work is pinned to, on `host`. Null once it is dead, otherwise why
+   * it may not be, in words that never hold it.
+   */
+  readonly revokeCallToken?: (host: string) => Effect.Effect<string | null>;
+  /** What the server checks on the host before it pushes for an agent, read as the calling work. */
+  readonly pushFacts?: {
+    /** False unless the host says it is private. */
+    readonly isPrivate: (host: string, repository: string) => Effect.Effect<boolean>;
+    /** The commit a branch is at; null when there is no such branch. */
+    readonly branchHead: (input: {
+      readonly host: string;
+      readonly repository: string;
+      readonly branch: string;
+    }) => Effect.Effect<string | null, { readonly message: string }>;
+    /** A file's text on a branch; null when the branch has no such file. */
+    readonly readFile: (input: {
+      readonly host: string;
+      readonly repository: string;
+      readonly path: string;
+      readonly ref: string;
+    }) => Effect.Effect<string | null, { readonly message: string }>;
+  };
 }
 
 /** What the server gives every driver. A driver builds anything else it needs itself. */

@@ -148,6 +148,9 @@ function makeTestGitManager(
     preparePullRequestThread: () => unimplemented("preparePullRequestThread"),
     runStackedAction: () => unimplemented("runStackedAction"),
     createPullRequest: () => unimplemented("createPullRequest"),
+    pullRequestTarget: () => unimplemented("pullRequestTarget"),
+    prepareAgentPush: () => unimplemented("prepareAgentPush"),
+    recordAgentPush: () => Effect.die("unimplemented"),
     subscribePullRequestStateChanges: Effect.succeed(Stream.empty),
     ...overrides,
   });
