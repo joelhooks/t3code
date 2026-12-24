@@ -25,6 +25,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Queue from "effect/Queue";
@@ -1400,6 +1401,78 @@ describe("AwakesService", () => {
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     );
   });
+
+  it.effect("runs a wake right after a turn that began just as it was sent", () =>
+    Effect.gen(function* () {
+      const world = yield* makeWorld;
+      const { doubted, other } = yield* world.server(
+        Effect.gen(function* () {
+          yield* seed(world.folder);
+          return {
+            doubted: yield* arm(until("Doubted", "a")),
+            other: yield* arm(until("Other", "b")),
+          };
+        }),
+      );
+      yield* world.rewriteWatch(doubted.id, (watch) => ({
+        ...watch,
+        status: "satisfied",
+        facts: {
+          ...watch.facts,
+          pending: [
+            {
+              key: "satisfied",
+              outcome: "completed",
+              summary: "Doubted: satisfied",
+              text: "Read the Doubted log.",
+              raisedAt: START,
+              accepted: false,
+              unconfirmed: true,
+              wait: { reason: "person", since: START, until: null, tries: 0 },
+            },
+          ],
+        },
+      }));
+      world.passing.add("b");
+      // Another agent's turn begins once the thread was seen idle, and before the wake gets there.
+      let collided = false;
+      const collide =
+        (real: Threads["dispatch"]): Threads["dispatch"] =>
+        (command) => {
+          if (command.type !== "message.dispatch" || collided) return real(command);
+          collided = true;
+          return real({
+            type: "message.dispatch",
+            commandId: CommandId.make("say:busy"),
+            threadId,
+            messageId: MessageId.make("say:busy"),
+            text: "busy",
+            attachments: [],
+            dispatchMode: { type: "queue_after_active" },
+            createdBy: "agent",
+            creationSource: "server",
+          }).pipe(Effect.andThen(real(command)));
+        };
+      yield* world.server(
+        Effect.gen(function* () {
+          const awakes = yield* AwakesService.AwakesService;
+          yield* world.awaitSaved(({ id, facts }) => id === other.id && facts.pending.length === 1);
+          yield* awakes.run(other.id);
+          const busy = yield* Queue.take(world.prompts);
+          expect(busy.text).toBe("busy");
+          const refused = yield* world.awaitSaved(({ facts }) => facts.pending[0]?.attempt === 1);
+          const [wake] = Option.getOrThrow(refused).facts.pending;
+          expect([wake?.runNow, wake?.failures, wake?.wait]).toEqual([true, undefined, undefined]);
+          yield* busy.end();
+          yield* awaitRunEnd("busy");
+          // Neither the delay of a refusal nor the minute between wakes, which a person's Run skips.
+          yield* TestClock.adjust("6 seconds");
+          expect((yield* Queue.take(world.prompts)).text).toContain('"Other"');
+        }),
+        { dispatch: collide },
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
 
   describe("pacing", () => {
     it.effect("sends one wake at a time and leaves 60 idle seconds for other messages", () =>

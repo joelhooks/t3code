@@ -1,3 +1,4 @@
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2AppThread,
   OrchestrationV2Run,
@@ -63,6 +64,9 @@ export const inheritedHold = (
 /** Whether a held run holds a new wake too. A person who let wakes through let them past it. */
 export const holdsNewWake = (thread: StoppableThread, run: OrchestrationV2Run): boolean =>
   thread.wakeStop?.resumedAt === undefined || holdMayEndItself(run);
+
+/** What refuses a message that `requiresIdle`, which its sender tells from every other refusal. */
+export const threadNotIdle = (threadId: ThreadId): string => `Thread ${threadId} is not idle.`;
 
 type StoppableThread = Pick<OrchestrationV2AppThread, "wakeStop">;
 

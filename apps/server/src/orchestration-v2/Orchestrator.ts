@@ -304,6 +304,7 @@ import {
   releaseQueuedRun,
   resumedByPerson,
   stopHoldsWakes,
+  threadNotIdle,
   wakesLiftedBy,
   wakesResumed,
   wakesStopped,
@@ -9114,7 +9115,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
         commandType: command.type,
-        cause: `Thread ${command.threadId} is not idle.`,
+        cause: threadNotIdle(command.threadId),
       });
     }
 

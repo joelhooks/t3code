@@ -41,7 +41,7 @@ import * as Stream from "effect/Stream";
 
 import type * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
-import { stopHoldsWakes } from "../orchestration-v2/QueueHold.ts";
+import { stopHoldsWakes, threadNotIdle } from "../orchestration-v2/QueueHold.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as ProcessRunner from "../processRunner.ts";
@@ -485,6 +485,7 @@ const make = Effect.gen(function* () {
     };
   });
 
+  /** Returns when to look again. */
   const send = Effect.fn("AwakesService.send")(function* (
     watch: StoredWatch,
     delivery: Delivery,
@@ -524,9 +525,20 @@ const make = Effect.gen(function* () {
     }).pipe(Effect.result);
     // An accepted send can still report a failure from the work after it.
     if (Result.isSuccess(sent) || (yield* threads.hasAcceptedReceipt(commandId))) {
-      return yield* update(watch.id, noteAccepted);
+      yield* update(watch.id, noteAccepted);
+      return STEP_AGAIN;
     }
     const refused = yield* threads.hasReceipt(commandId);
+    // A turn began since the thread was seen idle. The wake keeps its place and goes after it.
+    if (
+      sent.failure._tag === "OrchestratorDispatchError" &&
+      sent.failure.cause === threadNotIdle(watch.threadId)
+    ) {
+      yield* update(watch.id, (current) =>
+        updateWake(current, { attempt: refused ? attempt + 1 : attempt }),
+      );
+      return SETTLE_AFTER_TURN;
+    }
     yield* Effect.logWarning("A watch's wake was not accepted", {
       watchId: watch.id,
       refused,
@@ -547,6 +559,7 @@ const make = Effect.gen(function* () {
         },
       }),
     );
+    return STEP_AGAIN;
   });
 
   /** Records what a wake waits for, once, and returns how long that is from now. */
@@ -801,8 +814,7 @@ const make = Effect.gen(function* () {
         );
       if (settledAt > now) return settledAt - now;
     }
-    yield* send(watch, delivery, progress.type === "unconfirmed");
-    return STEP_AGAIN;
+    return yield* send(watch, delivery, progress.type === "unconfirmed");
   });
 
   /**
