@@ -144,6 +144,7 @@ export const make = Effect.gen(function* () {
   const path = yield* Path.Path;
   const drivers = yield* BuiltInDrivers.SourceControlDrivers;
   const inherited = yield* HostProcess.Environment;
+  const homeDirectory = yield* HostProcess.HomeDirectory;
   const address = (yield* GitHubGitAddress).replace(/\/+$/, "");
 
   /**
@@ -274,7 +275,7 @@ export const make = Effect.gen(function* () {
             privateNames,
             PublicPushRules.decodePrivateNames,
           );
-    return { author, allowPath, rules: PublicPushRules.publicPushRules(names) };
+    return { author, allowPath, rules: PublicPushRules.publicPushRules(names, homeDirectory) };
   });
 
   const pushAs = Effect.fn("AgentGitHubPush.pushAs")(function* (
@@ -378,6 +379,11 @@ export const make = Effect.gen(function* () {
     }
     const publicRules = isPrivate ? null : rules;
     const check = PublicPushRules.checkPublicPush(publicRules?.rules ?? []);
+    if (before === undefined && check.message(commit, branch).length > 0) {
+      return yield* refuse(
+        `${repository} is public, or T3 Code cannot tell, and the name of the new branch holds something private, such as a machine's name or a key. Use a branch with another name, then call again.`,
+      );
+    }
     /** Files too large to read whole, which Git would do to show their lines. */
     const listUnreadable = Effect.fn("AgentGitHubPush.listUnreadable")(function* (stdin: string) {
       const pathOf = new Map<string, string>();

@@ -10,6 +10,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as AgentGitHubPush from "./AgentGitHubPush.ts";
 import * as BuiltInDrivers from "./builtInDrivers.ts";
+import samples from "./keySamples.json" with { type: "json" };
 import * as OutgoingCommits from "./outgoingCommits.ts";
 import * as PublicPushRules from "./publicPushRules.ts";
 
@@ -120,6 +121,53 @@ describe("the rules for a public push", () => {
   ])("finds the path %s", (path, rule) => {
     expect(check.path("sha", path).map((finding) => finding.rule)).toEqual([rule]);
     expect(check.addedLine("sha", "a.txt", 1, path)).toEqual([]);
+  });
+
+  it("finds the server's own home folder, and leaves an example one alone", () => {
+    const home = joined("/ho", "me/zorb");
+    const found = (own: string) =>
+      PublicPushRules.checkPublicPush(PublicPushRules.publicPushRules({}, own))
+        .addedLine("sha", "a.txt", 1, `see ${home}/notes and /home/user/notes`)
+        .map((finding) => finding.excerpt);
+    expect(found(home)).toEqual([`${home}/`]);
+    expect(found("/root")).toEqual([]);
+  });
+
+  // The push command of the people who run this server has the same patterns and samples.
+  it("knows every key in the shared samples, and nothing that only looks like one", () => {
+    const rulesIn = (parts: ReadonlyArray<string>) =>
+      check.addedLine("sha", "a.txt", 1, parts.join("")).map((finding) => finding.rule);
+    for (const { rule, parts } of samples.finds) {
+      expect(rulesIn(parts), parts[0]).toContain(rule);
+      const inMessage = check.message("sha", `see:\n${parts.join("")}\n`);
+      expect(
+        inMessage.map((finding) => finding.rule),
+        parts[0],
+      ).toContain(rule);
+    }
+    for (const parts of samples.leaves) expect(rulesIn(parts), parts[0]).toEqual([]);
+  });
+
+  it("finds a secret in a settings file by its name, which no path waives", () => {
+    const foundIn = ({
+      file,
+      parts,
+    }: {
+      readonly file: string;
+      readonly parts: ReadonlyArray<string>;
+    }) => check.addedLine("sha", file, 1, parts.join(""));
+    for (const sample of samples.settingsFinds) {
+      const found = foundIn(sample);
+      expect(
+        found.map((finding) => finding.rule),
+        sample.parts[0],
+      ).toEqual(["env-secret"]);
+      expect(found[0]!.excerpt).toMatch(/^[A-Z_]+=…$/);
+      expect(PublicPushRules.isWaived(found[0]!, [sample.file, "**"])).toBe(false);
+    }
+    for (const sample of samples.settingsLeaves) expect(foundIn(sample), sample.file).toEqual([]);
+    expect(check.path("sha", "apps/web/.env.production")).toHaveLength(1);
+    expect(check.path("sha", "apps/web/.env.example")).toEqual([]);
   });
 
   it("leaves alone what only looks like it", () => {

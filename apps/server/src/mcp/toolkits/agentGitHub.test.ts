@@ -1758,6 +1758,11 @@ it.layer(layerBaseSupport, { excludeTestServices: true })("agents' GitHub identi
           says: "succeeded",
         },
         {
+          name: "a new branch with a key for a name, on a public repository",
+          before: ({ git }) => git(["checkout", "-b", `fix/AKIA${"A".repeat(16)}`]),
+          says: "the name of the new branch holds something private",
+        },
+        {
           name: "a private path, on a public repository",
           before: ({ commit }) => commit("Note", { ".brain/note.md": "" }),
           says: "[brain-path]",
