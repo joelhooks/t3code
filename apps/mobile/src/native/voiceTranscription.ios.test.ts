@@ -252,7 +252,8 @@ describe("getLocalVoiceTranscriber", () => {
         finalizeTranscript,
       });
       expect(session.queueSend("draft", send)).toBe(true);
-      await vi.advanceTimersByTimeAsync(fallback ? 2_500 + 10_000 : 25_000);
+      // Capture runs 450 ms past Send before transcription starts.
+      await vi.advanceTimersByTimeAsync(450 + (fallback ? 2_500 + 10_000 : 25_000));
       const { state, pendingSendOwnerKey } = session.getSnapshot();
       expect(state).toMatchObject({ phase: "error", errorAction: "retry" });
       expect(pendingSendOwnerKey).toBeNull();

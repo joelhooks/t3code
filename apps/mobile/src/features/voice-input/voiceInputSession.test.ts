@@ -510,6 +510,7 @@ describe("global voice input", () => {
       expect(session.elapsedMs).toBe(12_540);
       expect(session.queueSend("scrawl", vi.fn())).toBe(false);
       await vi.advanceTimersByTimeAsync(300_000);
+      await vi.runAllTimersAsync();
       expect(onSegments).toHaveBeenCalledWith(segments);
       expect(commit).toHaveBeenCalledOnce();
       expect(recorder.stop).toHaveBeenCalledOnce();
@@ -528,7 +529,9 @@ describe("global voice input", () => {
       await vi.advanceTimersByTimeAsync(300_000);
       expect(session.controller.currentState.phase).toBe("recording");
       expect(commit).toHaveBeenCalledOnce();
-      await session.controller.stop();
+      const stopping = session.controller.stop();
+      await vi.runAllTimersAsync();
+      await stopping;
     } finally {
       vi.useRealTimers();
     }
@@ -572,7 +575,9 @@ describe("global voice input", () => {
       await session.start(
         createVoiceInputTarget("composer", () => "", vi.fn(), { start: 0, end: 0 }),
       );
-      await session.controller.stop();
+      const stopping = session.controller.stop();
+      await vi.runAllTimersAsync();
+      await stopping;
       expect(releaseKeepAwake.mock.calls.length).toBe(keepAwake.mock.calls.length);
       expect(vi.getTimerCount()).toBe(0);
     } finally {
@@ -700,7 +705,9 @@ describe("global voice input", () => {
       expect(sessionChanged).not.toHaveBeenCalled();
       expect(onCaptureConfirmed).toHaveBeenCalledOnce();
 
-      await session.controller.stop();
+      const stopping = session.controller.stop();
+      await vi.runAllTimersAsync();
+      await stopping;
       expect(releaseKeepAwake).toHaveBeenCalledTimes(1);
       levelChanged.mockClear();
       sessionChanged.mockClear();

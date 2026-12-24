@@ -395,6 +395,12 @@ function transcriptionFailure(error: unknown): VoiceInputFailure {
   };
 }
 
+/**
+ * Speech from before Stop is still crossing the device, OS, and browser audio buffers, for up to
+ * 400 ms on slow microphones. The server's silence filter (speech/audio.ts) allows for this tail.
+ */
+const STOP_TAIL_MS = 450;
+
 const IDLE_STATE: VoiceInputState = { phase: "idle", error: null, errorAction: null };
 
 export class VoiceInputController {
@@ -414,6 +420,7 @@ export class VoiceInputController {
   private readonly ownedRecordingUris = new Set<string>();
   private recordingConfigured = false;
   private finishing = false;
+  private endStopTail: (() => void) | null = null;
   private retryRecording: {
     uri: string;
     ownerKey: string;
@@ -635,6 +642,8 @@ export class VoiceInputController {
   }
 
   appMovedToBackground(): Promise<void> | void {
+    // Android pauses timers in the background, which would leave the microphone on.
+    this.endStopTail?.();
     return this.interruptRecording(
       this.state.phase === "preparing"
         ? translatableMessage(msg("Voice input stopped when the app moved to the background."))
@@ -694,6 +703,7 @@ export class VoiceInputController {
 
     let pendingRelease: Promise<void> | undefined;
     try {
+      if (!alreadyStopped) await this.recordStopTail();
       let durationMillis: number | undefined;
       if (this.recordingHandler && !alreadyStopped) {
         // Native meters reset on stop. If unavailable, the WAV fallback carries its own duration.
@@ -875,6 +885,17 @@ export class VoiceInputController {
     }
   }
 
+  private recordStopTail(): Promise<void> {
+    return new Promise((resolve) => {
+      // oxlint-disable-next-line effecttsgo/global-timers -- Clients call this outside an Effect runtime.
+      const timer = setTimeout(resolve, STOP_TAIL_MS);
+      this.endStopTail = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+    });
+  }
+
   private async discardRecording(failure: VoiceInputFailure | null): Promise<void> {
     this.invalidateOperation();
     if (failure?.message) this.setFailure(failure, "retry");
@@ -936,6 +957,7 @@ export class VoiceInputController {
 
   private invalidateOperation(): void {
     this.operationToken += 1;
+    this.endStopTail?.();
     if (this.sessionToken) this.sessionToken.abandoned = true;
     this.transcriptionAbortController?.abort();
     this.postProcessingAbortController?.abort();
