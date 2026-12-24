@@ -5,7 +5,7 @@ import {
   type OrchestrationV2Run,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
-import type { RunId } from "@t3tools/contracts/baseSchemas";
+import type { MessageId, RunId } from "@t3tools/contracts/baseSchemas";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { latestRootProviderFailure } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as DateTime from "effect/DateTime";
@@ -23,6 +23,8 @@ export type WakeProgress =
   | { readonly type: "queued"; readonly runId: RunId }
   | { readonly type: "held"; readonly runId: RunId; readonly mayEndItself: boolean }
   | { readonly type: "starting"; readonly runId: RunId }
+  /** Another message restarted its turn before the agent showed that it had the wake. */
+  | { readonly type: "replaced" }
   /** The provider took the prompt: the only state that counts as delivered. */
   | { readonly type: "taken"; readonly endedAt: number | null }
   | {
@@ -38,6 +40,7 @@ export type WakeProgress =
   | { readonly type: "dropped" };
 
 export interface WakeRecords {
+  readonly messageId: MessageId;
   /** The run the message points at now; a resend moves it to a new one. */
   readonly run: OrchestrationV2Run | undefined;
   /** Turns of every attempt of that run: a steer can replace the attempt that had the prompt. */
@@ -68,6 +71,7 @@ const failedBeforePrompt = (
     !providerTurns.some(isDeliveredProviderTurn));
 
 export const wakeProgress = ({
+  messageId,
   run,
   providerTurns: recorded,
   turnItems,
@@ -83,6 +87,21 @@ export const wakeProgress = ({
   const endedAt = DateTime.toEpochMillis(run.completedAt ?? run.requestedAt);
   const stateOf = (attempt: string | null) =>
     prompts.find(({ attemptId }) => attemptId === attempt)?.state;
+  if (run.userMessageId !== messageId) {
+    // A restarted turn goes to the message that restarted it, so its later attempts say nothing.
+    const own = prompts.findLast(({ attemptId }) =>
+      recorded.some(({ runAttemptId }) => runAttemptId === attemptId),
+    );
+    const dropped = recorded.some(
+      (turn) => turn.runAttemptId === own?.attemptId && !isDeliveredProviderTurn(turn),
+    );
+    if (own !== undefined && (own.state !== "taken" || dropped)) {
+      if (!ended) return { type: "replaced" };
+      if (run.status === "rolled_back") return { type: "dropped" };
+      const mayHaveLanded = own.state === "sending" && !dropped;
+      return mayHaveLanded ? { type: "unconfirmed", endedAt } : { type: "missing" };
+    }
+  }
   const state = stateOf(run.activeAttemptId);
   const isActive = (turn: { readonly runAttemptId: string | null }) =>
     turn.runAttemptId === run.activeAttemptId;
