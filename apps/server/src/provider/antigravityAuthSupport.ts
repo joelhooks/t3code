@@ -84,6 +84,13 @@ const removedEnvironmentKeys = new Set([
   "CHROME_CRASHPAD_PIPE_NAME",
 ]);
 
+/** Windows treats environment keys as case-insensitive, so aliases are removed too. */
+function isRemovedEnvironmentKey(key: string): boolean {
+  const upper = key.toUpperCase();
+  // The linked hooks.json can carry a herdr hook, which would report as the pane T3 started in.
+  return removedEnvironmentKeys.has(upper) || upper.startsWith("HERDR_");
+}
+
 export interface AntigravityProfile {
   readonly platform: NodeJS.Platform;
   readonly geminiHome: string;
@@ -224,8 +231,7 @@ function antigravityEnvironment(
 ) {
   const environment: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(baseEnv)) {
-    // Windows treats environment keys as case-insensitive. Remove aliases too.
-    if (!removedEnvironmentKeys.has(key.toUpperCase())) environment[key] = value;
+    if (!isRemovedEnvironmentKey(key)) environment[key] = value;
   }
   // Put the GCP pair in settings.json because GOOGLE_API_KEY takes precedence in the environment.
   const credential =
@@ -315,7 +321,7 @@ export function antigravityUsageEnvironment(
 ) {
   const environment: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(baseEnv)) {
-    if (!removedEnvironmentKeys.has(key.toUpperCase())) environment[key] = value;
+    if (!isRemovedEnvironmentKey(key)) environment[key] = value;
   }
   return {
     ...environment,
@@ -348,6 +354,7 @@ const antigravityUserConfigFiles = [
   ["AGENTS.md"],
   ["GEMINI.md"],
   ["config", "mcp_config.json"],
+  ["config", "hooks.json"],
 ] as const;
 
 const RuleCopiesJson = Schema.fromJsonString(Schema.Record(Schema.String, Schema.String));
@@ -490,7 +497,7 @@ const syncAntigravityUserSkillsConfig = Effect.fn("syncAntigravityUserSkillsConf
   },
 );
 
-/** Private GEMINI_HOME isolates credentials and hooks; link global rules, MCP servers and, as a fallback, skills from the real ~/.gemini. */
+/** Private GEMINI_HOME isolates credentials; link global rules, hooks (such as a command guard), MCP servers and, as a fallback, skills from the real ~/.gemini. */
 const linkAntigravityUserConfig = Effect.fn("linkAntigravityUserConfig")(function* (input: {
   readonly profileDirectory: string;
   readonly userHome: string;

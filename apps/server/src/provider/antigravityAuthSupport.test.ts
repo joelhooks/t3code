@@ -73,6 +73,10 @@ describe("Antigravity process environment", () => {
       ELECTRON_RUN_AS_NODE: "0",
       CHROME_CRASHPAD_PIPE_NAME: "\\\\.\\pipe\\crashpad_50144_ZUJNJELFHHXPBIRT",
       chrome_crashpad_pipe_name: "\\\\.\\pipe\\crashpad_stale_alias",
+      HERDR_PANE_ID: "someone-elses-pane",
+      HERDR_NOT_YET_INVENTED: "1",
+      herdr_socket_path: "/run/herdr.sock",
+      MY_HERDR_SETTING: "keep-this-too",
       CUSTOM_SETTING: "keep-this",
     };
     const original = { ...baseEnv };
@@ -94,6 +98,7 @@ describe("Antigravity process environment", () => {
         PATH: "/usr/bin",
         TMPDIR: "/var/folders/xy/T/",
         CUSTOM_SETTING: "keep-this",
+        MY_HERDR_SETTING: "keep-this-too",
         SSH_CONNECTION: "127.0.0.1 0 127.0.0.1 0",
         AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1",
         GEMINI_HOME: profile.geminiHome,
@@ -597,7 +602,7 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
   );
 
   it.effect.skipIf(!symlinksSupported)(
-    "links the user's global rule files and never replaces the profile's own",
+    "links the user's global rule and hook files and never replaces the profile's own",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -613,8 +618,12 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
           path.join(userGemini, "config", "rules", "custom.md"),
           "global custom rule",
         );
+        const userHooks = path.join(userGemini, "config", "hooks.json");
+        const profileHooks = path.join(profileDirectory, "config", "hooks.json");
+        yield* fs.writeFileString(userHooks, '{"guard":{}}');
 
         yield* prepareAntigravityProfile({ profileDirectory, userHome });
+        expect(yield* fs.readLink(profileHooks)).toBe(userHooks);
         expect(yield* fs.readLink(path.join(profileDirectory, "AGENTS.md"))).toBe(
           path.join(userGemini, "AGENTS.md"),
         );
@@ -629,7 +638,11 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
         yield* fs.remove(path.join(userGemini, "config", "rules"), { recursive: true });
         yield* fs.remove(path.join(profileDirectory, "GEMINI.md"));
         yield* fs.writeFileString(path.join(profileDirectory, "GEMINI.md"), "profile's own rule");
+        yield* fs.remove(profileHooks);
+        yield* fs.writeFileString(profileHooks, '{"own":{}}');
         yield* prepareAntigravityProfile({ profileDirectory, userHome });
+        expect(yield* fs.readFileString(profileHooks)).toBe('{"own":{}}');
+        expect(yield* fs.readFileString(userHooks)).toBe('{"guard":{}}');
         expect(yield* fs.exists(path.join(profileDirectory, "AGENTS.md"))).toBe(false);
         expect(
           yield* fs.readLink(path.join(profileDirectory, "config", "rules")).pipe(
