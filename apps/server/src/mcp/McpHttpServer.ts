@@ -249,6 +249,66 @@ const isUndefinedNotification = Effect.fnUntraced(function* (
   );
 });
 
+const decodeToolListing = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.StructWithRest(
+      Schema.Struct({
+        result: Schema.StructWithRest(
+          Schema.Struct({
+            tools: Schema.Array(
+              Schema.StructWithRest(
+                Schema.Struct({
+                  name: Schema.String,
+                  description: Schema.optional(Schema.String),
+                  outputSchema: Schema.optional(Schema.Unknown),
+                }),
+                [Schema.Record(Schema.String, Schema.Unknown)],
+              ),
+            ),
+          }),
+          [Schema.Record(Schema.String, Schema.Unknown)],
+        ),
+      }),
+      [Schema.Record(Schema.String, Schema.Unknown)],
+    ),
+  ),
+);
+
+/**
+ * Ends each listed tool's description with how a program uses it, so what an agent's own tool
+ * search finds needs no second search. Done as the listing leaves for a session that can run
+ * programs, because the server encodes each tool once for every client.
+ */
+const withProgramHints = (
+  response: HttpServerResponse.HttpServerResponse,
+): HttpServerResponse.HttpServerResponse => {
+  const { body } = response;
+  if (body._tag !== "Uint8Array") return response;
+  const text = new TextDecoder().decode(body.body);
+  if (!text.slice(0, 200).includes('"tools":[')) return response;
+  return Option.match(decodeToolListing(text), {
+    onNone: () => response,
+    onSome: (message) =>
+      HttpServerResponse.setBody(
+        response,
+        HttpBody.text(
+          JSON.stringify({
+            ...message,
+            result: {
+              ...message.result,
+              tools: message.result.tools.map((tool) =>
+                tool.name === CodeMode.TOOL_EXECUTE
+                  ? tool
+                  : { ...tool, description: CodeMode.programDescription(tool) },
+              ),
+            },
+          }),
+          body.contentType,
+        ),
+      ),
+  });
+};
+
 const isInputRequired = Schema.is(McpSchema.InputRequired);
 
 // Session tokens are `<payload>.<signature>`; registry tokens are a bare base64url secret.
@@ -341,6 +401,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   const clients = yield* Effect.serviceOption(McpClientAuthenticator);
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const runtimeModeCeiling = serverSettings.managedPolicy?.limits?.maxRuntimeMode;
+  const codeMode = yield* FeatureFlags.isOn("codeMode");
   const linksDisabled = managedCapabilityDenial(serverSettings.managedPolicy, "linkedEnvironments");
   // A managed policy turns links off here: they wait until it no longer does.
   const linkedEnvironmentsOff = HttpServerResponse.jsonUnsafe(
@@ -516,6 +577,9 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     return yield* httpEffect.pipe(
       Effect.provideService(McpInvocationContext.McpInvocationContext, admitted),
       Effect.map(normalizeMcpHttpResponse),
+      Effect.map((response) =>
+        codeMode && admitted.toolExposure === "code" ? withProgramHints(response) : response,
+      ),
       Effect.map((response) => endWithSession(response, request, admitted.client)),
       Effect.map((response) =>
         linkExpiresAt === undefined
@@ -2038,9 +2102,9 @@ const decodeProgram = Schema.decodeUnknownEffect(
   }),
 );
 
-const CODE_MODE_DESCRIPTION = `Run JavaScript that calls T3 Code tools. Use it when a task needs several T3 calls, or only part of a big result: reading many threads, joining lists, renaming in bulk. For one call, call the tool directly.
-- \`code\` is the body of an async function. First \`return await search("list and read threads");\` for signatures and result fields; never guess them.
-- Then e.g. \`const { threads } = await tools.t3_thread_list({ limit: 50 }); return threads.map((t) => t.title);\`
+const CODE_MODE_DESCRIPTION = `Run one JavaScript program that calls several T3 Code tools. Use it when a task needs more than two or three T3 calls, or only part of a big result: reading many threads, joining lists, renaming in bulk. For one or two calls, call the tools directly.
+- \`code\` is the body of an async function: \`const { threads } = await tools.t3_thread_list({ limit: 50 }); return threads.map((t) => t.title);\`
+- The description of each T3 tool says whether a program can call it and what it resolves to. Find tools as usual. Without that, \`return await search("read threads");\` in a program prints the same text and the arguments. Never guess them.
 - Only what you \`return\` or \`console.log\` comes back. Filter and join here; return little.
 - A failed call throws. Independent calls: \`Promise.all\`. At most 50 calls. No files, network, timers or modules.
 - It reads T3, and renames, groups, pins, snoozes and links threads. Call every other T3 tool directly.`;
@@ -2120,9 +2184,8 @@ const registerToolExecute = Effect.fn("McpHttpServer.registerToolExecute")(funct
         )
         .map(({ tool }) => ({
           name: tool.name,
-          description: tool.description ?? "",
+          description: CodeMode.programDescription(tool),
           inputSchema: tool.inputSchema,
-          outputSchema: tool.outputSchema,
         }));
       const callTool = Effect.fnUntraced(function* (
         name: string,
@@ -2154,7 +2217,7 @@ const registerToolExecute = Effect.fn("McpHttpServer.registerToolExecute")(funct
               ok: false as const,
               message:
                 isMcpInvalidParams(error) && tool !== undefined
-                  ? `${error.message}\nExpected: ${CodeMode.toolSignature(tool)}`
+                  ? `${error.message}\nExpected inputSchema: ${encodeJsonText(tool.inputSchema)}`
                   : error.message,
             });
           }),

@@ -94,7 +94,9 @@ const PROGRAM_TOOLS: Readonly<Record<string, true | ReadonlyArray<string>>> = {
 const callRefusal = (tool: string, args: Record<string, unknown>): string | undefined => {
   const allowed = Object.hasOwn(PROGRAM_TOOLS, tool) ? PROGRAM_TOOLS[tool] : undefined;
   if (allowed === true) return undefined;
-  if (allowed === undefined) return `${tool} cannot run in a program. Call it directly.`;
+  if (allowed === undefined) {
+    return `${tool} cannot run in a program. Call it directly; if it is not loaded, find it with your tool search.`;
+  }
   return typeof args.action === "string" && allowed.includes(args.action)
     ? undefined
     : `In a program, ${tool} takes only action ${allowed.join(", ")}. Call it directly for the rest.`;
@@ -147,22 +149,36 @@ export interface ProgramTool {
   readonly name: string;
   readonly description: string;
   readonly inputSchema: unknown;
-  readonly outputSchema?: unknown;
 }
 
-/** `tools.<name>(args)` as a program calls it, with the field names of what it resolves to. */
-export const toolSignature = (tool: Omit<ProgramTool, "description">): string => {
-  const input = Predicate.isObject(tool.inputSchema)
-    ? sandbox().schemaToType(tool.inputSchema as Record<string, unknown>, { maxChars: 3_000 })
-    : "unknown";
-  const output =
-    [3, 2, 1]
-      .map((depth) => outline(tool.outputSchema, tool.outputSchema, depth))
-      .find((shape) => shape.length <= MAX_OUTLINE_CHARS) ?? "";
-  return `tools.${tool.name}(args: ${input}): Promise<${output || "unknown"}>`;
+/**
+ * A tool's description, ending with how a program calls it or that it cannot. A client's own tool
+ * search loads this text and `search()` prints it, so the two cannot disagree.
+ */
+export const programDescription = (tool: {
+  readonly name: string;
+  readonly description?: string | undefined;
+  readonly outputSchema?: unknown;
+}): string => {
+  const hint = () => {
+    const allowed = Object.hasOwn(PROGRAM_TOOLS, tool.name) ? PROGRAM_TOOLS[tool.name] : undefined;
+    if (allowed === undefined) return "Direct call only: a tool_execute program cannot call it.";
+    const returns =
+      [3, 2, 1]
+        .map((depth) => outline(tool.outputSchema, tool.outputSchema, depth))
+        .find((shape) => shape.length <= MAX_OUTLINE_CHARS) ?? "";
+    const actions = allowed === true ? "" : ` (only action ${allowed.join(", ")})`;
+    return `For several calls, use one tool_execute program: \`await tools.${tool.name}(args)\`${actions} resolves to ${returns || "a value to inspect first"}.`;
+  };
+  return `${tool.description ?? ""}\n${hint()}`.trim();
 };
 
-/** What `search(query)` answers inside a program. */
+const argumentsOf = (tool: ProgramTool) =>
+  Predicate.isObject(tool.inputSchema)
+    ? sandbox().schemaToType(tool.inputSchema as Record<string, unknown>, { maxChars: 3_000 })
+    : "unknown";
+
+/** What `search(query)` answers inside a program, over every tool this caller has. */
 const describeMatches = (tools: ReadonlyArray<ProgramTool>, query: string) => {
   const matches = sandbox().searchCatalog(
     {
@@ -178,8 +194,14 @@ const describeMatches = (tools: ReadonlyArray<ProgramTool>, query: string) => {
   );
   const found = matches.flatMap(({ name }) => tools.find((tool) => tool.name === name) ?? []);
   return found.length === 0
-    ? `No tool a program can call matches. Programs can call: ${tools.map(({ name }) => name).join(", ")}. Call other T3 tools directly.`
-    : found.map((tool) => `${tool.description}\n${toolSignature(tool)}`).join("\n\n");
+    ? "No T3 tool matches. Try other words."
+    : found
+        .map((tool) =>
+          Object.hasOwn(PROGRAM_TOOLS, tool.name)
+            ? `${tool.name}: ${tool.description}\nargs: ${argumentsOf(tool)}`
+            : `${tool.name}: ${tool.description}`,
+        )
+        .join("\n\n");
 };
 
 /** What one tool call gave the host: a value the program reads, or a failure it can catch. */
@@ -190,7 +212,7 @@ export type CallOutcome =
 export interface ProgramInput {
   readonly code: string;
   readonly timeoutMs: number;
-  /** The tools this caller may use now; a program sees those in `PROGRAM_TOOLS`. */
+  /** The tools this caller may use now, described with `programDescription`. */
   readonly tools: ReadonlyArray<ProgramTool>;
   /** Makes the call exactly as the agent would, after checking the thread may still run programs. */
   readonly call: (
@@ -299,7 +321,7 @@ export const make = () => {
         throw error;
       }
       searches += 1;
-      return describeMatches(available, String(query).slice(0, MAX_QUERY_CHARS));
+      return describeMatches(input.tools, String(query).slice(0, MAX_QUERY_CHARS));
     };
 
     const available = input.tools.filter(({ name }) => Object.hasOwn(PROGRAM_TOOLS, name));
