@@ -489,8 +489,11 @@ const make = Effect.gen(function* () {
       prompts.length === 0
         ? { runs: [], attempts: [] }
         : yield* threads.getThreadRecords(threadId, ["runs", "attempts"]);
+    // The run it points at stays its own when another message restarted that run's turn.
     const own = new Set(
-      runs.filter(({ userMessageId }) => userMessageId === messageId).map(({ id }) => id),
+      runs
+        .filter(({ id, userMessageId }) => userMessageId === messageId || id === message?.runId)
+        .map(({ id }) => id),
     );
     const onRecord = new Set<string>(
       attempts.filter(({ runId }) => own.has(runId)).map(({ id }) => id),
