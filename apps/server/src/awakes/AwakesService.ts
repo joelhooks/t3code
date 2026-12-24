@@ -200,6 +200,10 @@ const reopenedBy = (progress: WakeProgress): Pick<Delivery, "accepted" | "mayRep
   ...(progress.type === "missing" || progress.type === "unconfirmed" ? { mayRepeat: true } : {}),
 });
 
+/** The thread has let go of the wake without the agent showing that it got it. */
+const hasLeftThread = ({ type }: WakeProgress): boolean =>
+  type === "missing" || type === "failed" || type === "stopped" || type === "unconfirmed";
+
 const isUnfinished = (watch: StoredWatch) =>
   watch.status === "active" || watch.facts.pending.length > 0;
 
@@ -820,13 +824,8 @@ const make = Effect.gen(function* () {
       latestRunLimit: RECENT_RUNS,
     });
     const progress = yield* readProgress(threadId, wakeMessageId(watch.id, delivery.key));
-    const mustSend =
-      progress.type === "missing" ||
-      progress.type === "failed" ||
-      progress.type === "stopped" ||
-      progress.type === "unconfirmed";
     // Sent before a restart that lost the note of it. Sending again would start a second turn.
-    if (!mustSend) {
+    if (!hasLeftThread(progress)) {
       yield* update(watch.id, noteAccepted);
       return STEP_AGAIN;
     }
@@ -1274,9 +1273,11 @@ const make = Effect.gen(function* () {
       const progress =
         owed.accepted === true
           ? yield* readProgress(threadId, wakeMessageId(watchId, owed.key)).pipe(
-              Effect.orElseSucceed((): WakeProgress => ({ type: "missing" })),
+              Effect.orElseSucceed(() => undefined),
             )
           : undefined;
+      // The lane's next step would note this, and then ask for the person who just acted.
+      const hasLeft = progress !== undefined && hasLeftThread(progress);
       yield* threads
         .dispatch({
           type: "thread.wakes.resume",
@@ -1298,9 +1299,14 @@ const make = Effect.gen(function* () {
       yield* excuseWakes(threadId);
       if (owed.accepted === true) yield* endWait(watchId);
       yield* update(watchId, (watch) =>
-        watch.facts.pending[0]?.accepted === true
+        owed.accepted === true && !hasLeft
           ? watch
-          : updateWake(watch, { wait: undefined, runNow: true, letGo: true }),
+          : updateWake(watch, {
+              ...(hasLeft ? { accepted: false, attempt: (owed.attempt ?? 0) + 1 } : {}),
+              wait: undefined,
+              runNow: true,
+              letGo: true,
+            }),
       );
       return recordOf(yield* find(watchId));
     }).pipe(lane.lock.withPermits(1));
