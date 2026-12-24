@@ -30,6 +30,11 @@ final class T3TactileInkSurfaceView: ExpoView {
     }
   }
 
+  /// Drawing stops just above this view. The keyboard, a growing draft or a fold can move it at any
+  /// time, so each touch asks where it is now.
+  var controlsTag: Int?
+  private static let controlsGap: CGFloat = 6
+
   required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
     backgroundColor = .clear
@@ -39,7 +44,16 @@ final class T3TactileInkSurfaceView: ExpoView {
   }
 
   override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-    drawingEnabled ? super.hitTest(point, with: event) : nil
+    guard drawingEnabled, !reachesControls(point) else { return nil }
+    return super.hitTest(point, with: event)
+  }
+
+  private func reachesControls(_ point: CGPoint) -> Bool {
+    guard let controlsTag,
+      let controls = appContext?.findView(withTag: controlsTag, ofType: UIView.self),
+      controls.window != nil, controls.window === window
+    else { return false }
+    return point.y >= convert(controls.bounds, from: controls).minY - Self.controlsGap
   }
 
   override func willMove(toWindow newWindow: UIWindow?) {

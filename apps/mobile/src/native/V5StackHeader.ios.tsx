@@ -3,9 +3,10 @@ import type {
   NativeStackHeaderItemMenu,
 } from "@react-navigation/native-stack";
 import { useGT } from "gt-react-native";
-import { isValidElement, useEffect, useRef } from "react";
+import { isValidElement, use, useEffect, useRef } from "react";
 import { StyleSheet } from "react-native";
 import { KeyboardController, useKeyboardState } from "react-native-keyboard-controller";
+import { MarkupDrawingContext } from "../features/files/scrawl/markupDrawingContext";
 import { isDuoDevice } from "../lib/device-type";
 import { useMobileNavigationTheme } from "../lib/useMobileNavigationTheme";
 import { useDeviceType, useNativeLayoutMetrics } from "./native-layout-metrics";
@@ -165,6 +166,7 @@ export function V5StackHeader(props: {
   const nativeMetrics = useNativeLayoutMetrics();
   const deviceType = useDeviceType();
   const keyboardVisible = useKeyboardState((state) => state.isVisible);
+  const drawingMarkup = use(MarkupDrawingContext);
   const searchRef = useRef<SearchBarCommands>(null);
   const itemProps = { tintColor: options.headerTintColor, canGoBack: props.canGoBack };
   const leading = convertItems(options.unstable_headerLeftItems?.(itemProps) ?? [], "leading");
@@ -246,8 +248,10 @@ export function V5StackHeader(props: {
   // The vertical bar has no keyboard accessory row, so it carries its own dismiss. A regular-width
   // primary column draws a horizontal bar beside the detail column's vertical one. The first
   // trailing item sits at the bar's far end; the flexible space keeps it next to the keyboard.
+  // Screen Markup draws over the bar, so its recording pill offers the dismiss instead.
   if (
     keyboardVisible &&
+    !drawingMarkup &&
     nativeMetrics &&
     nativeMetrics.verticalBarEdge !== "none" &&
     (props.column !== "primary" || nativeMetrics.horizontalSizeClass === "compact")

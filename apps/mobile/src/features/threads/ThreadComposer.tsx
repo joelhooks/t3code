@@ -40,7 +40,15 @@ import {
   useState,
   type RefObject,
 } from "react";
-import { Dimensions, Keyboard, Platform, Pressable, View, type ViewInstance } from "react-native";
+import {
+  Dimensions,
+  findNodeHandle,
+  Keyboard,
+  Platform,
+  Pressable,
+  View,
+  type ViewInstance,
+} from "react-native";
 import { composerImageGallery } from "../../lib/composerImageGallery";
 import { filePreviewGallery } from "../../lib/filePreviewGallery";
 import { FilePreviewModal, type FilePreviewSource } from "../../components/ui/FilePreviewModal";
@@ -112,6 +120,8 @@ import {
 } from "../../components/ComposerSurface";
 import { fileRoutePathSegments } from "../files/filePath";
 import { draftHasMarkupAttachment, isMarkupAttachment } from "../files/scrawl/dictationMarkup";
+import { dismissKeyboard } from "../../lib/dismissKeyboard";
+import { useSoftKeyboardShowing } from "../keyboard/useSoftKeyboardShowing";
 import { MarkupPenIcon } from "../files/scrawl/DictationMarkupOverlay";
 import type { MarkupInkTool } from "../files/scrawl/dictationMarkup";
 import {
@@ -682,7 +692,16 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     showDictationMarkupControls && dictationMarkup.ownerKey === composerDraftKey
       ? dictationMarkup.activeTool
       : null;
+  const softKeyboardShowing = useSoftKeyboardShowing();
   const dictationPillRef = useRef<ViewInstance>(null);
+  const attachDictationPill = useCallback((node: ViewInstance) => {
+    dictationPillRef.current = node;
+    const detach = dictationMarkupStore.attachControls(findNodeHandle(node));
+    return () => {
+      dictationPillRef.current = null;
+      detach();
+    };
+  }, []);
   const toggleDictationMarkupTool = (tool: MarkupInkTool) => {
     const apply = (canvasBottom: number) => {
       if (dictationMarkup.ownerKey !== composerDraftKey) {
@@ -1114,7 +1133,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
               ) : null}
               {showDictationLevel ? (
                 <View
-                  ref={dictationPillRef}
+                  ref={attachDictationPill}
                   collapsable={false}
                   pointerEvents="box-none"
                   style={{ marginBottom: 3 }}
@@ -1127,28 +1146,50 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                     onCancel={voiceInput.cancel}
                     accessory={
                       showDictationMarkupControls ? (
-                        <Pressable
-                          accessibilityRole="button"
-                          accessibilityLabel={gt`Draw freehand`}
-                          accessibilityState={{ selected: activeMarkupTool === "pen" }}
-                          hitSlop={8}
-                          className={
-                            activeMarkupTool === "pen"
-                              ? "items-center justify-center rounded-full bg-primary active:opacity-70"
-                              : "items-center justify-center rounded-full active:opacity-70"
-                          }
-                          style={{ width: 30, height: 30 }}
-                          onPress={() => toggleDictationMarkupTool("pen")}
-                        >
-                          <MarkupPenIcon
-                            size={14}
-                            colorClassName={
+                        <>
+                          {activeMarkupTool !== null && softKeyboardShowing ? (
+                            <Pressable
+                              accessibilityRole="button"
+                              accessibilityLabel={gt`Dismiss keyboard`}
+                              hitSlop={8}
+                              className="items-center justify-center rounded-full active:opacity-70"
+                              style={{ width: 30, height: 30, marginRight: 8 }}
+                              onPress={dismissKeyboard}
+                            >
+                              <SymbolView
+                                name={{
+                                  ios: "keyboard.chevron.compact.down",
+                                  android: "keyboard_hide",
+                                }}
+                                size={20}
+                                tintColorClassName="accent-icon"
+                                type="monochrome"
+                              />
+                            </Pressable>
+                          ) : null}
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={gt`Draw freehand`}
+                            accessibilityState={{ selected: activeMarkupTool === "pen" }}
+                            hitSlop={8}
+                            className={
                               activeMarkupTool === "pen"
-                                ? "accent-primary-foreground"
-                                : "accent-icon"
+                                ? "items-center justify-center rounded-full bg-primary active:opacity-70"
+                                : "items-center justify-center rounded-full active:opacity-70"
                             }
-                          />
-                        </Pressable>
+                            style={{ width: 30, height: 30 }}
+                            onPress={() => toggleDictationMarkupTool("pen")}
+                          >
+                            <MarkupPenIcon
+                              size={14}
+                              colorClassName={
+                                activeMarkupTool === "pen"
+                                  ? "accent-primary-foreground"
+                                  : "accent-icon"
+                              }
+                            />
+                          </Pressable>
+                        </>
                       ) : undefined
                     }
                   />

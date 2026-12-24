@@ -25,6 +25,10 @@ public final class T3TactileInkModule: Module {
       Prop("enabled") { (view: T3TactileInkSurfaceView, enabled: Bool) in
         view.drawingEnabled = enabled
       }
+
+      Prop("controlsTag") { (view: T3TactileInkSurfaceView, tag: Int?) in
+        view.controlsTag = tag
+      }
     }
   }
 }

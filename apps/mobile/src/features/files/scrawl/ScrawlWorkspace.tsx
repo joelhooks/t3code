@@ -14,6 +14,7 @@ import { DictationMarkupOverlay } from "./DictationMarkupOverlay";
 import { ImageMarkupModal } from "./ImageMarkupModal";
 import { captureScrawlScreen, releaseScrawlCapture, type ScrawlCapture } from "./ScrawlCanvas";
 import { ScrawlMaskContext } from "./ScrawlPrivacy";
+import { MarkupDrawingContext } from "./markupDrawingContext";
 import { dictationMarkupStore, useDictationMarkupState } from "./dictationMarkupStore";
 import { ScrawlImageMarkupContext, type ImageMarkupRequest } from "./scrawlImageMarkupContext";
 import { useScrawlLocation } from "./useScrawlLocation";
@@ -143,12 +144,15 @@ export function ScrawlWorkspace(props: {
             }
           }}
         >
-          <ScrawlMaskContext value={false}>{props.children}</ScrawlMaskContext>
+          <MarkupDrawingContext value={activeTool !== null}>
+            <ScrawlMaskContext value={false}>{props.children}</ScrawlMaskContext>
+          </MarkupDrawingContext>
         </View>
         {activeTool !== null ? (
           <DictationMarkupOverlay
             tool={activeTool}
             canvasBottom={markup.canvasBottom}
+            controlsTag={markup.controlsTag}
             capture={capture}
             onClose={() => dictationMarkupStore.closeOverlay()}
           />

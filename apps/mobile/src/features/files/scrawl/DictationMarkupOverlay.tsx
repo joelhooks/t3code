@@ -122,6 +122,7 @@ export function DictationMarkupOverlay(props: {
   readonly store?: DictationMarkupStore;
   readonly tool: MarkupInkTool;
   readonly canvasBottom: number;
+  readonly controlsTag?: number | null;
   readonly capture: () => Promise<ScrawlCapture>;
   readonly onClose: () => void;
   readonly onCaptureError?: () => void;
@@ -134,6 +135,7 @@ export function DictationMarkupOverlay(props: {
     colors["--color-primary"],
   );
   const store = props.store ?? dictationMarkupStore;
+  const controlsTag = props.controlsTag ?? null;
   const markup = useDictationMarkupState(store);
   const windowSize = useWindowDimensions();
   const [viewportSize, setViewportSize] = useState<{
@@ -419,12 +421,20 @@ export function DictationMarkupOverlay(props: {
         ) : null}
       </View>
 
-      {/* Transparent drawing surface stops above the dictation pill so toggles and composer stay live. */}
+      {/* Transparent drawing surface stops above the dictation pill so toggles and composer stay live.
+        `canvasBottom` was measured when the pen was picked; `controlsTag` follows the pill after that. */}
       {TactileInkSurfaceView ? (
         <TactileInkSurfaceView
           enabled
           hapticsEnabled={markupPrefs.hapticsEnabled && !atStrokeLimit}
-          style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: props.canvasBottom }}
+          controlsTag={controlsTag}
+          style={{
+            position: "absolute",
+            left: 0,
+            right: 0,
+            top: 0,
+            bottom: controlsTag === null ? props.canvasBottom : 0,
+          }}
           onStrokeBegin={({ nativeEvent }) => {
             beginStrokeAt(
               pointFromCoords(nativeEvent.x, nativeEvent.y),

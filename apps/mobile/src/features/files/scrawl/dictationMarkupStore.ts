@@ -34,6 +34,8 @@ export interface DictationMarkupState {
   readonly ownerKey: string | null;
   readonly activeTool: MarkupInkTool | null;
   readonly canvasBottom: number;
+  /** Native tag of the composer's mounted recording pill; drawing starts above wherever it is now. */
+  readonly controlsTag: number | null;
   readonly canCapture: boolean;
   readonly screens: ReadonlyArray<DictationMarkupScreen>;
   readonly strokes: ReadonlyArray<DictationMarkupStroke>;
@@ -44,6 +46,7 @@ const INITIAL_STATE: DictationMarkupState = {
   ownerKey: null,
   activeTool: null,
   canvasBottom: 0,
+  controlsTag: null,
   canCapture: false,
   screens: [],
   strokes: [],
@@ -67,6 +70,14 @@ export class DictationMarkupStore {
   setCanCapture(canCapture: boolean): void {
     if (this.state.canCapture === canCapture) return;
     this.publish({ ...this.state, canCapture });
+  }
+
+  attachControls(controlsTag: number | null = null): () => void {
+    this.publish({ ...this.state, controlsTag });
+    return () => {
+      if (this.state.controlsTag === controlsTag)
+        this.publish({ ...this.state, controlsTag: null });
+    };
   }
 
   beginSession(ownerKey: string): void {

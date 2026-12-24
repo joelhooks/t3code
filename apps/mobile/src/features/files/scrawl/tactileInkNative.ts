@@ -12,6 +12,7 @@ export interface TactileInkStrokeEventPayload {
 export interface TactileInkSurfaceNativeProps extends ViewProps {
   readonly enabled?: boolean;
   readonly hapticsEnabled?: boolean;
+  readonly controlsTag?: number | null;
   readonly onStrokeBegin?: (event: { readonly nativeEvent: TactileInkStrokeEventPayload }) => void;
   readonly onStrokeMove?: (event: { readonly nativeEvent: TactileInkStrokeEventPayload }) => void;
   readonly onStrokeEnd?: (event: { readonly nativeEvent: TactileInkStrokeEventPayload }) => void;
