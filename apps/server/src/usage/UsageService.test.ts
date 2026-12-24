@@ -61,7 +61,8 @@ import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import { totalTokens, type UsageRecord } from "@t3tools/provider-core/server/usage";
 import * as UsageService from "./UsageService.ts";
 import { MuseUsageHome } from "@t3tools/provider-muse/server";
-import { SCAN_CACHE_FILE_NAME } from "./usageScanCache.ts";
+import { decodeScanCache, makeScanCacheWriter, SCAN_CACHE_FILE_NAME } from "./usageScanCache.ts";
+import { TEST_FORMAT_MAP } from "./usageTestFormats.ts";
 
 const encodeUnknownJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const encodeUnknownJsonString = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
@@ -146,11 +147,77 @@ async function seedOldTranscript(file: string, id: number, tokens: number, model
   await NodeFSP.utimes(file, OLD_TRANSCRIPT_MTIME, OLD_TRANSCRIPT_MTIME);
 }
 
-async function checkScanDelta(cachePath: string, base: { ino: number; size: number }) {
-  const saved = await NodeFSP.stat(cachePath);
-  assert.strictEqual(saved.ino, base.ino);
-  assert.strictEqual(saved.size, base.size);
-  assert.isBelow((await NodeFSP.stat(`${cachePath}.changes`)).size, base.size);
+function withSavedScan<A>(cachePath: string, use: (db: NodeSqlite.DatabaseSync) => A): A {
+  const db = new NodeSqlite.DatabaseSync(cachePath);
+  try {
+    return use(db);
+  } finally {
+    db.close();
+  }
+}
+
+type SavedDocument = { files: Record<string, Record<string, unknown>> } & Record<string, unknown>;
+
+const readSavedRow = (row: unknown) =>
+  decodeUnknownJsonString(
+    NodeZlib.zstdDecompressSync((row as { entry: Uint8Array }).entry).toString(),
+  ) as SavedDocument;
+
+/** The saved scan as the JSON document older versions wrote. */
+function readSavedScan(cachePath: string): SavedDocument {
+  return withSavedScan(cachePath, (db) => {
+    const { value } = db.prepare("SELECT value FROM scan").get() as { value: string };
+    const { order, ...extra } = decodeUnknownJsonString(value) as { order: number[] };
+    const entry = db.prepare("SELECT entry FROM files WHERE id = ?");
+    const files = new Map(
+      order.flatMap((id) => [...decodeScanCache(readSavedRow(entry.get(id)), TEST_FORMAT_MAP)]),
+    );
+    return decodeUnknownJsonString(
+      [...makeScanCacheWriter()(files, extra)].join(""),
+    ) as SavedDocument;
+  });
+}
+
+/** Saves a changed copy of one entry under another path, as the last file of the scan. */
+function copySavedEntry(
+  cachePath: string,
+  from: string,
+  to: string,
+  change: (entry: Record<string, any>) => Record<string, unknown>,
+) {
+  withSavedScan(cachePath, (db) => {
+    const document = db
+      .prepare("SELECT entry FROM files")
+      .all()
+      .map(readSavedRow)
+      .find(({ files }) => files[from] !== undefined)!;
+    document.files = { [to]: change(document.files[from]!) };
+    const { lastInsertRowid } = db
+      .prepare("INSERT INTO files (entry) VALUES (?)")
+      .run(NodeZlib.zstdCompressSync(encodeUnknownJsonString(document)));
+    const { value } = db.prepare("SELECT value FROM scan").get() as { value: string };
+    const saved = decodeUnknownJsonString(value) as { order: number[] };
+    db.prepare("UPDATE scan SET value = ?").run(
+      encodeUnknownJsonString({ ...saved, order: [...saved.order, Number(lastInsertRowid)] }),
+    );
+  });
+}
+
+/** Counts the transcripts written since, so a test can tell a delta from a full rewrite. */
+function watchSavedRows(cachePath: string) {
+  withSavedScan(cachePath, (db) =>
+    db.exec(`
+      CREATE TABLE written (id INTEGER);
+      CREATE TRIGGER count_written AFTER INSERT ON files BEGIN
+        INSERT INTO written VALUES (new.id);
+      END;
+    `),
+  );
+  return () =>
+    withSavedScan(
+      cachePath,
+      (db) => (db.prepare("SELECT COUNT(*) AS n FROM written").get() as { n: number }).n,
+    );
 }
 
 const setup = Effect.gen(function* () {
@@ -712,26 +779,15 @@ describe("UsageService", () => {
           0,
           -4,
         );
-        yield* Effect.promise(async () => {
-          const document = decodeUnknownJsonString(await NodeFSP.readFile(cachePath, "utf8")) as {
-            files: Record<
-              string,
-              { cs: Record<string, unknown>; r: unknown[]; t: unknown[]; mr: number; mt: number[] }
-            >;
-          };
-          const archived = document.files[await NodeFSP.realpath(compressedPath)];
-          assert.ok(archived);
-          document.files[originalPath] = {
-            ...archived,
-            r: [],
-            t: [],
-            mr: 1,
-            mt: [Date.parse("2026-08-01T10:00:00Z")],
-            cs: { ...archived.cs, malformedRecords: 1 },
-          };
-          await NodeFSP.writeFile(cachePath, encodeUnknownJsonString(document));
-        });
-        const base = yield* Effect.promise(() => NodeFSP.stat(cachePath));
+        copySavedEntry(cachePath, `${originalPath}.zst`, originalPath, (archived) => ({
+          ...archived,
+          r: [],
+          t: [],
+          mr: 1,
+          mt: [Date.parse("2026-08-01T10:00:00Z")],
+          cs: { ...archived.cs, malformedRecords: 1 },
+        }));
+        const rowsWritten = watchSavedRows(cachePath);
         const restarted = yield* UsageService.make;
         const restored = yield* restarted.readSummary(WINDOW);
         assert.deepStrictEqual(restored.buckets, rewritten.buckets);
@@ -741,10 +797,9 @@ describe("UsageService", () => {
           0,
         );
         yield* restarted.awaitPersisted;
-        yield* Effect.promise(async () => {
-          await checkScanDelta(cachePath, base);
-          await NodeFSP.rm(compressedPath);
-        });
+        assert.strictEqual(rowsWritten(), 0);
+        assert.notProperty(readSavedScan(cachePath).files, originalPath);
+        yield* Effect.promise(() => NodeFSP.rm(compressedPath));
         const removed = yield* UsageService.make;
         const retained = yield* removed.readSummary(WINDOW);
         assert.deepStrictEqual(retained.buckets, rewritten.buckets);
@@ -2085,17 +2140,12 @@ describe("UsageService", () => {
           // A saved scan with an entry this server cannot read covers nothing.
           const { stateDir } = yield* ServerConfig.ServerConfig;
           const cachePath = NodePath.join(stateDir, SCAN_CACHE_FILE_NAME);
-          yield* Effect.promise(async () => {
-            const document = decodeUnknownJsonString(await NodeFSP.readFile(cachePath, "utf8")) as {
-              files: Record<string, Record<string, unknown>>;
-            };
-            const [entry] = Object.values(document.files);
-            document.files[NodePath.join(NodePath.dirname(transcript), "broken.jsonl")] = {
-              ...entry,
-              r: "broken",
-            };
-            await NodeFSP.writeFile(cachePath, JSON.stringify(document));
-          });
+          copySavedEntry(
+            cachePath,
+            Object.keys(readSavedScan(cachePath).files)[0]!,
+            NodePath.join(NodePath.dirname(transcript), "broken.jsonl"),
+            (entry) => ({ ...entry, r: "broken" }),
+          );
           const reloaded = yield* UsageService.make;
           assert.isUndefined(claude(yield* reloaded.readSummary(provisional))?.refreshing);
         }).pipe(
@@ -2493,7 +2543,7 @@ describe("UsageService", () => {
 
           yield* Effect.promise(async () => {
             const livePath = await NodeFSP.realpath(live);
-            const document = decodeUnknownJsonString(await NodeFSP.readFile(cachePath, "utf8")) as {
+            const document = readSavedScan(cachePath) as unknown as {
               files: Record<string, { r: unknown[][]; mr: number; cs: Record<string, unknown> }>;
             };
             for (const [path, file] of Object.entries(document.files)) {
@@ -2949,17 +2999,13 @@ describe("UsageService", () => {
         const service = yield* UsageService.make;
         assert.strictEqual(totalOutputTokens(yield* service.readSummary(WINDOW)), 16);
         yield* service.awaitPersisted;
-        const base = yield* Effect.promise(() => NodeFSP.stat(cachePath));
+        const rowsWritten = watchSavedRows(cachePath);
         for (const i of [0, 1]) {
           yield* Effect.promise(() => NodeFSP.appendFile(paths[i]!, claudeLine(20 + i, 2)));
           const current = i === 0 ? service : yield* UsageService.make;
           assert.strictEqual(totalOutputTokens(yield* current.readSummary(WINDOW)), 18 + i * 2);
           yield* current.awaitPersisted;
-          const saved = yield* Effect.promise(() => NodeFSP.stat(cachePath));
-          assert.strictEqual(saved.ino, base.ino);
-          assert.strictEqual(saved.size, base.size);
-          const changes = yield* Effect.promise(() => NodeFSP.stat(`${cachePath}.changes`));
-          assert.isBelow(changes.size, base.size);
+          assert.strictEqual(rowsWritten(), i + 1);
         }
         yield* Effect.forEach(paths, (file) => Effect.promise(() => NodeFSP.rm(file)));
         const restored = yield* UsageService.make;
@@ -2972,7 +3018,7 @@ describe("UsageService", () => {
     }),
   );
 
-  it.effect("persists walked files ahead of deleted copies without replacing the base", () =>
+  it.effect("persists walked files ahead of deleted copies without rewriting them", () =>
     Effect.gen(function* () {
       const { transcript, settings, home } = yield* setup;
       yield* TestClock.setTime(Date.parse("2026-08-03T12:00:00Z"));
@@ -2988,15 +3034,14 @@ describe("UsageService", () => {
         const service = yield* UsageService.make;
         const first = yield* service.readSummary(HOURLY);
         yield* service.awaitPersisted;
-        const base = yield* Effect.promise(() => NodeFSP.stat(cachePath));
+        const rowsWritten = watchSavedRows(cachePath);
         const firstPath = paths.find((_, i) => first.buckets.some((b) => b.model === `copy-${i}`));
         assert.ok(firstPath);
         yield* Effect.promise(() => NodeFSP.rm(firstPath));
         const reordered = yield* service.readSummary(HOURLY);
         assert.notDeepEqual(reordered.buckets, first.buckets);
         yield* service.awaitPersisted;
-        const checkDelta = Effect.promise(() => checkScanDelta(cachePath, base));
-        yield* checkDelta;
+        assert.strictEqual(rowsWritten(), 0);
         yield* Effect.promise(async () => {
           for (const file of paths) if (file !== firstPath) await NodeFSP.rm(file);
           await NodeFSP.rm(expired);
@@ -3007,7 +3052,7 @@ describe("UsageService", () => {
         assert.strictEqual(totalOutputTokens(exact), 18);
         assert.isTrue(exact.buckets.some((bucket) => bucket.model === "new-owner"));
         yield* next.awaitPersisted;
-        yield* checkDelta;
+        assert.strictEqual(rowsWritten(), 1);
         const restarted = yield* UsageService.make;
         const restored = yield* restarted.readSummary({ ...HOURLY, provisional: true });
         assert.isTrue(restored.sources.some((source) => source.refreshing));
@@ -3023,7 +3068,7 @@ describe("UsageService", () => {
           reordered.buckets.filter((b) => b.model.startsWith("copy-")),
         );
         yield* restarted.awaitPersisted;
-        yield* checkDelta;
+        assert.strictEqual(rowsWritten(), 1);
         yield* config.updateSettings({ usageHistoryRetentionDays: "unlimited" });
         const widened = yield* UsageService.make;
         assert.deepStrictEqual((yield* widened.readSummary(HOURLY)).buckets, pruned.buckets);
@@ -3059,6 +3104,7 @@ describe("UsageService", () => {
           const service = yield* UsageService.make;
           yield* service.readSummary(WINDOW);
           yield* service.awaitPersisted;
+          const snapshot = readSavedScan(cachePath);
           yield* Effect.promise(async () => {
             // The same mtime and a smaller size still replace the snapshot.
             await seedOldTranscript(paths[0]!, 0, 3);
@@ -3070,10 +3116,15 @@ describe("UsageService", () => {
           const readable = changesFile === "readable";
           const patches = yield* Effect.promise(async () => {
             const saved = new Map<string, string>();
-            for (const suffix of ["", ".changes"]) {
-              const document = decodeUnknownJsonString(
-                await NodeFSP.readFile(`${cachePath}${suffix}`, "utf8"),
-              ) as { files: Record<string, unknown> };
+            const changes = readSavedScan(cachePath);
+            changes.files = Object.fromEntries(
+              Object.entries(changes.files).filter(([path]) => /session-[01]\.jsonl$/.test(path)),
+            );
+            await NodeFSP.rm(cachePath);
+            for (const [suffix, document] of [
+              ["", snapshot],
+              [".changes", changes],
+            ] as const) {
               for (const version of [21, 20]) {
                 const files = Object.fromEntries(
                   Object.entries(document.files).filter(
@@ -3097,7 +3148,6 @@ describe("UsageService", () => {
                   else await NodeFSP.mkdir(target);
                 } else await NodeFSP.writeFile(target, text);
               }
-              await NodeFSP.rm(`${cachePath}${suffix}`);
             }
             for (const file of paths) await NodeFSP.rm(file);
             return saved;
@@ -3151,9 +3201,7 @@ describe("UsageService", () => {
         assert.strictEqual(totalOutputTokens(yield* older.readSummary(WINDOW)), 15);
         yield* older.awaitPersisted;
         const legacySnapshot = yield* Effect.promise(async () => {
-          const document = decodeUnknownJsonString(
-            await NodeFSP.readFile(cachePath, "utf8"),
-          ) as object;
+          const document = readSavedScan(cachePath);
           await NodeFSP.rm(cachePath);
           await NodeFSP.rm(deleted);
           await NodeFSP.writeFile(legacyPath, "{");

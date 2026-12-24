@@ -41,7 +41,7 @@ export class ServerOwnsDatabaseError extends Schema.TaggedError<ServerOwnsDataba
 // SQLITE_CORRUPT and SQLITE_NOTADB; node:sqlite reports extended codes whose low byte is the primary code.
 const DAMAGED_SQLITE_CODES = new Set([11, 26]);
 
-const isDamagedDatabase = (error: SqlError.SqlError): boolean => {
+export const isDamagedDatabase = (error: SqlError.SqlError): boolean => {
   const seen = new Set<unknown>();
   let cause: unknown = error.cause;
   while (Predicate.isObject(cause) && !seen.has(cause)) {
