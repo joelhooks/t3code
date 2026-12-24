@@ -4697,7 +4697,7 @@
   "40672ba298cf084b": ["Wznawianie sesji ", ["provider"]],
   "9718aea03c12c9ec": ["Logowanie do ", ["provider"], " utknęło. Ponowne uruchamianie"],
   "8aa9ce8033c72d71": [["provider"], " jeszcze nie odpowiada. Wkrótce ponowne połączenie"],
-  "ade5a346ab75f320": ["Połączono ponownie, ale ", ["provider"], " nadal nie odpowiada. Oczekiwanie do 15 minut"],
+  "24f56450b5f71b72": ["Połączono ponownie, ale ", ["provider"], " nadal nie odpowiada. Oczekiwanie trwa"],
   "8d197b81c6f5e184": ["Łączenie z ", ["provider"]],
   "050c92d7ab3abe95": ["Uruchamianie ", ["provider"]],
   "f000b56920d8deae": "Uruchamianie",

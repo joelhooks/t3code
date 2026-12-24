@@ -4005,6 +4005,16 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             ) {
               return;
             }
+            // A replaced agent can pick its old turn back up before T3's new prompt reaches it. If that
+            // counted as an answer, a silent model would have it replaced again and again.
+            if (
+              context.stalledSince !== undefined &&
+              !context.promptSettled &&
+              ((yield* Deferred.isDone(context.promptWireSettled)) ||
+                !(yield* Deferred.isDone(context.promptDispatched)))
+            ) {
+              return;
+            }
             endSilence(context, yield* Clock.currentTimeMillis);
             if (promptStall !== undefined) yield* clearStallNotice;
           });

@@ -1095,7 +1095,7 @@
   "40672ba298cf084b": ["Retomando a sessão do ", ["provider"]],
   "9718aea03c12c9ec": ["O login do ", ["provider"], " travou. Reiniciando"],
   "8aa9ce8033c72d71": [["provider"], " ainda não respondeu. Reconectando em breve"],
-  "ade5a346ab75f320": ["Reconectado, mas ", ["provider"], " ainda não respondeu. Aguardando até 15 minutos"],
+  "24f56450b5f71b72": ["Reconectado, mas ", ["provider"], " ainda não respondeu. Ainda aguardando"],
   "8d197b81c6f5e184": ["Conectando ao ", ["provider"]],
   "050c92d7ab3abe95": ["Iniciando ", ["provider"]],
   "f000b56920d8deae": "Iniciando",

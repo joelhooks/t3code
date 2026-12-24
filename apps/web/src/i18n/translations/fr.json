@@ -1084,7 +1084,7 @@
   "40672ba298cf084b": ["Reprise de la session de ", ["provider"]],
   "9718aea03c12c9ec": ["La connexion à ", ["provider"], " est bloquée. Redémarrage en cours"],
   "8aa9ce8033c72d71": ["Pas encore de réponse de ", ["provider"], ". Reconnexion imminente"],
-  "ade5a346ab75f320": ["Reconnecté, mais toujours pas de réponse de ", ["provider"], ". Attente de 15 minutes au maximum"],
+  "24f56450b5f71b72": ["Reconnecté, mais toujours pas de réponse de ", ["provider"], ". Toujours en attente"],
   "8d197b81c6f5e184": ["Connexion à ", ["provider"]],
   "050c92d7ab3abe95": ["Démarrage de ", ["provider"]],
   "f000b56920d8deae": "Démarrage",

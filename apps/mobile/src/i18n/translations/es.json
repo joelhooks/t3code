@@ -4377,7 +4377,7 @@
   "40672ba298cf084b": ["Reanudando la sesión de ", ["provider"]],
   "9718aea03c12c9ec": ["El inicio de sesión de ", ["provider"], " está bloqueado. Reiniciándolo"],
   "8aa9ce8033c72d71": [["provider"], " aún no responde. Se reconectará en breve"],
-  "ade5a346ab75f320": ["Conexión restablecida, pero ", ["provider"], " aún no responde. Esperando hasta 15 minutos"],
+  "24f56450b5f71b72": ["Conexión restablecida, pero ", ["provider"], " aún no responde. Se sigue esperando"],
   "8d197b81c6f5e184": ["Conectando con ", ["provider"]],
   "050c92d7ab3abe95": ["Iniciando ", ["provider"]],
   "f000b56920d8deae": "Iniciando",

@@ -149,7 +149,7 @@ function providerStartingPhase(phase: string | undefined, provider: string) {
     case "silent":
       return msg`No answer from ${{ provider }} yet. Reconnecting soon`;
     case "retry":
-      return msg`Reconnected, but still no answer from ${{ provider }}. Waiting up to 15 minutes`;
+      return msg`Reconnected, but still no answer from ${{ provider }}. Still waiting`;
     case "connecting":
       return msg`Connecting to ${{ provider }}`;
     default:
