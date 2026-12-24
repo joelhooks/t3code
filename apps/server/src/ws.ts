@@ -146,6 +146,7 @@ import {
   CanRememberProjectApproval,
   CommandSentByPerson,
 } from "./orchestration-v2/CommandPolicy.ts";
+import { isPersonSession, MESSAGE_ID_TAKEN } from "./orchestration-v2/messageSender.ts";
 import * as PeerClientPairing from "./peer/PeerClientPairing.ts";
 import * as PeerLinkRequests from "./peer/PeerLinkRequests.ts";
 import * as PeerLinks from "./peer/PeerLinks.ts";
@@ -3317,7 +3318,8 @@ export const layerOrchestrationDispatchWsRpc = (options: {
               ? { "orchestration_v2.source_thread_id": command.sourceThreadId }
               : {}),
           }).pipe(
-            Effect.andThen(
+            Effect.andThen(DateTime.now),
+            Effect.flatMap((receivedAt) =>
               startup
                 .enqueueCommand(
                   (command.type === "prepared-run.retry"
@@ -3332,6 +3334,7 @@ export const layerOrchestrationDispatchWsRpc = (options: {
                         {
                           managesProviders:
                             currentSession.scopes.includes(AuthProvidersManageScope),
+                          client: { ...currentSession, receivedAt },
                         },
                       )
                   ).pipe(
@@ -3340,7 +3343,11 @@ export const layerOrchestrationDispatchWsRpc = (options: {
                       CanRememberProjectApproval,
                       currentSession.scopes.includes(AuthSettingsWriteScope),
                     ),
-                    Effect.provideService(CommandSentByPerson, true),
+                    // A retry starts background work of its own rather than dispatching the command.
+                    Effect.provideService(
+                      CommandSentByPerson,
+                      command.type !== "prepared-run.retry" && isPersonSession(currentSession),
+                    ),
                   ),
                 )
                 .pipe(
@@ -3356,6 +3363,7 @@ export const layerOrchestrationDispatchWsRpc = (options: {
                       commandType: command.type,
                       message: detail ?? "Failed to dispatch orchestration V2 command",
                       ...(detail === undefined ? {} : { detail }),
+                      ...(detail === MESSAGE_ID_TAKEN ? { messageIdTaken: true as const } : {}),
                       cause,
                     });
                   }),
@@ -3884,7 +3892,8 @@ const layerWsRpc = (
               "orchestration_v2.command_id": input.commandId,
               "orchestration_v2.project_id": input.projectId,
             }).pipe(
-              Effect.andThen(
+              Effect.andThen(DateTime.now),
+              Effect.flatMap((receivedAt) =>
                 startup
                   .enqueueCommand(
                     Effect.gen(function* () {
@@ -3901,6 +3910,8 @@ const layerWsRpc = (
                         workspaceStrategy,
                       });
                       return yield* ThreadMessageIntake.launchThread({
+                        client: { ...currentSession, receivedAt },
+                        typedByPerson: input.initialMessage?.typedByPerson,
                         ...(projectCheckStartedAt && { projectCheckStartedAt }),
                         commandId: input.commandId,
                         ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
@@ -3971,7 +3982,10 @@ const layerWsRpc = (
                         new OrchestrationV2ThreadLaunchError({
                           commandId: input.commandId,
                           projectId: input.projectId,
-                          message: "Failed to launch thread",
+                          message:
+                            userFacingDispatchErrorMessage(cause) === MESSAGE_ID_TAKEN
+                              ? MESSAGE_ID_TAKEN
+                              : "Failed to launch thread",
                           cause,
                           ...(isOrchestratorThreadAlreadyExistsError(cause.cause)
                             ? { threadIdTaken: true as const }

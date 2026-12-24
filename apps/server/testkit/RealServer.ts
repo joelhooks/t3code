@@ -661,6 +661,8 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
 
   return {
     threadId,
+    cli,
+    read,
     marker: path.join(home, "marker"),
     killMarker,
     holdPath,

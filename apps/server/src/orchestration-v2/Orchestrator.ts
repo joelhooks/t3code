@@ -307,6 +307,16 @@ import {
   wakesResumed,
   wakesStopped,
 } from "./QueueHold.ts";
+import {
+  approvalReplySender,
+  carrySender,
+  editedSender,
+  isMarkedByPerson,
+  MESSAGE_ID_TAKEN,
+  messageIdFromClient,
+  questionReplySender,
+  withPersonMark,
+} from "./messageSender.ts";
 import { makeQuietMessageHandlers } from "./quietMessages.ts";
 import { makeWakeResumeHandlers } from "./wakeResume.ts";
 
@@ -4510,6 +4520,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
     for (const { run, message, steer, afterRunOrdinal } of placed) {
       const followUp = {
+        ...carrySender(message),
         type: "message.dispatch",
         commandId: CommandId.make(`command:unread-steer:${run.id}:${message.id}`),
         threadId,
@@ -8058,6 +8069,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         readonly ordinal?: number;
       }) {
         const message: OrchestrationV2ConversationMessage = {
+          ...carrySender(input),
           createdBy: input.createdBy,
           creationSource: input.creationSource,
           ...(input.delegatedCompletion === undefined
@@ -9743,6 +9755,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       yield* ensureGoalCommandSupported(command, command, modelSelection.instanceId);
       yield* dispatchSteerIntoRun({
+        ...carrySender(command),
         command,
         events,
         effects,
@@ -10181,6 +10194,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         completedAt: null,
       };
       const message: OrchestrationV2ConversationMessage = {
+        ...carrySender(command),
         createdBy: command.createdBy,
         creationSource: command.creationSource,
         ...(command.scheduledTaskId === undefined
@@ -10650,6 +10664,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         completedAt: null,
       };
       const message: OrchestrationV2ConversationMessage = {
+        ...carrySender(command),
         createdBy: command.createdBy,
         creationSource: command.creationSource,
         ...(command.scheduledTaskId === undefined
@@ -11538,6 +11553,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       completedAt: null,
     };
     const message: OrchestrationV2ConversationMessage = {
+      ...carrySender(command),
       createdBy: command.createdBy,
       creationSource: command.creationSource,
       ...(command.scheduledTaskId === undefined
@@ -12213,6 +12229,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
 
       const childMessageCommand = {
+        ...carrySender(command),
         type: "message.dispatch",
         createdBy: command.createdBy,
         creationSource: command.creationSource,
@@ -14207,6 +14224,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ? {
               messageId: MessageId.make(`approval-feedback:${command.requestId}`),
               text: command.feedback,
+              sender: approvalReplySender(command),
               createdBy: "user" as const,
               creationSource: "server" as const,
             }
@@ -14216,6 +14234,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ? {
                 messageId: MessageId.make(`async-answer:${command.requestId}`),
                 text: replies.join("\n\n"),
+                sender: questionReplySender(
+                  command,
+                  approvalTurnItem?.type === "user_input_request" ? approvalTurnItem.questions : [],
+                  answers,
+                ),
                 createdBy: command.createdBy,
                 creationSource: command.creationSource ?? "server",
               }
@@ -14230,6 +14253,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           nodeId: runtimeRequest.nodeId,
           occurredAt: now,
           payload: {
+            ...userReply.sender,
             id: messageId,
             threadId: command.threadId,
             runId: requestNode?.runId ?? null,
@@ -14390,6 +14414,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           }
         }
         const answer = {
+          ...questionReplySender(
+            command,
+            approvalTurnItem?.type === "user_input_request" ? approvalTurnItem.questions : [],
+            answers,
+          ),
           type: "message.dispatch" as const,
           commandId: command.commandId,
           threadId: command.threadId,
@@ -14860,6 +14889,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       projection = yield* loadRecords();
     }
     yield* dispatchSteerIntoRun({
+      ...carrySender(queuedMessage),
       command,
       events,
       effects,
@@ -15150,7 +15180,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
     // The message keeps its author, so anyone else's words would be stored as that person's.
-    if (queuedMessage.createdBy === "user" && !(yield* CommandSentByPerson)) {
+    if (queuedMessage.createdBy === "user" && !isMarkedByPerson(command)) {
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
         commandType: command.type,
@@ -15222,6 +15252,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       occurredAt: now,
       payload: withoutGuestAttribution({
         ...(command.modelSelection === undefined ? queuedMessage : pinnedMessage),
+        ...editedSender(queuedMessage, command, now),
         text: command.text,
         ...editedAttachments,
         ...(command.context ? { context: command.context } : {}),
@@ -20163,6 +20194,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return yield* replayCommandReceipt(command, existingReceipt.value);
     }
 
+    const newMessageId = messageIdFromClient(command);
+    if (
+      newMessageId !== undefined &&
+      (yield* projectionStore.hasMessage(newMessageId).pipe(mapDispatchError(command)))
+    ) {
+      return yield* new OrchestratorCommandRejectedError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: MESSAGE_ID_TAKEN,
+      });
+    }
+
     // Recheck under the lock; the user may have raised modes since sender preflight.
     const limit = yield* DispatchModeLimit;
     if (limit !== undefined) {
@@ -21506,7 +21549,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     awaitRestartContinuation: Effect.fn("OrchestratorV2.awaitRestartContinuation")(function (run) {
       return effectOutbox.awaitSettled(`effect:restart-continuation:${run.id}`).pipe(Effect.ignore);
     }),
-    dispatch: dispatchWithReceipt,
+    // dispatchCommandWithReceipt owns the dispatch span.
+    dispatch: Effect.fnUntraced(function* (command) {
+      const marked = withPersonMark(command, yield* CommandSentByPerson);
+      return yield* dispatchWithReceipt(marked).pipe(
+        Effect.provideService(CommandSentByPerson, false),
+      );
+    }),
     autoArmLimitRecovery: Effect.fn("OrchestratorV2.autoArmLimitRecovery")(function (input) {
       return threadDispatch.withLock(
         input.threadId,

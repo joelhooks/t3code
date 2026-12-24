@@ -16,6 +16,12 @@ import * as Orchestrator from "./Orchestrator.ts";
 
 import * as AttachmentClaims from "./AttachmentClaims.ts";
 import { isProviderSignOutPrompt } from "./CommandPolicy.ts";
+import {
+  type ClientSender,
+  stampCommand,
+  withClientMark,
+  withClientSender,
+} from "./messageSender.ts";
 import { ProjectionStoreThreadNotFoundError } from "./ProjectionStore.ts";
 import * as ThreadLaunch from "./ThreadLaunchService.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
@@ -136,12 +142,14 @@ export const withQueuedAttachmentsOnSignOutText = Effect.fn(
 /**
  * `sender.managesProviders` is whether the caller holds `providers:manage`. RPC authorization
  * has already checked every command whose payload shows a provider sign-out; a queued edit
- * that keeps its attachments is the one case decided here.
+ * that keeps its attachments is the one case decided here. `sender.client` is the session the
+ * command came in on, which the server records with the message.
  */
 export const dispatchCommand = Effect.fn("ThreadMessageIntake.dispatchCommand")(function* (
-  incoming: OrchestrationV2Command,
-  sender: { readonly managesProviders: boolean },
+  received: OrchestrationV2Command,
+  sender: { readonly managesProviders: boolean; readonly client?: ClientSender },
 ) {
+  const incoming = stampCommand(received, sender.client);
   const command =
     incoming.type === "message.dispatch"
       ? yield* withGuestAttachments(incoming)
@@ -360,9 +368,24 @@ export const makeAttachmentSender = Effect.gen(function* () {
   });
 });
 
-export const launchThread = Effect.fn("ThreadMessageIntake.launchThread")(function* (
-  input: ThreadLaunch.ThreadLaunchInput,
-) {
+export const launchThread = Effect.fn("ThreadMessageIntake.launchThread")(function* ({
+  client,
+  typedByPerson,
+  ...received
+}: ThreadLaunch.ThreadLaunchInput & {
+  readonly client?: ClientSender;
+  /** What the client said of the first message's text. */
+  readonly typedByPerson?: boolean | undefined;
+}) {
+  const input: ThreadLaunch.ThreadLaunchInput =
+    client === undefined || received.initialMessage === undefined
+      ? received
+      : {
+          ...received,
+          initialMessage: withClientMark(
+            withClientSender(received.initialMessage, client, typedByPerson),
+          ),
+        };
   const launches = yield* ThreadLaunch.ThreadLaunchService;
   yield* AttachmentClaims.validateAttachmentLimits(input.initialMessage?.attachments ?? []);
   if (!input.initialMessage?.attachments.some(AttachmentClaims.attachmentIsPendingUpload)) {

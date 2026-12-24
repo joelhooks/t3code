@@ -1,5 +1,6 @@
 import { useComposerAttachmentActions } from "./use-composer-attachment-actions";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { typedByPerson } from "@t3tools/client-runtime/draft-origin";
 import * as Effect from "effect/Effect";
 import * as Dialog from "../components/ui/Dialog";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
@@ -102,14 +103,13 @@ import {
   isFreshSessionPending,
   mergeComposerDraftContent,
   removeComposerDraftAttachment,
+  type ComposerTextWrite,
   scheduleUnusedComposerAttachmentCleanup,
   setComposerDraftText,
   setFreshSessionPending,
   useComposerDraft,
   useComposerDraftSettings,
   getComposerReplyTarget,
-  isComposerDraftHtmlCardTainted,
-  markComposerDraftHtmlCardTainted,
   setComposerReplyTarget,
 } from "./use-composer-drafts";
 import { isClearComposerCommand, parseSideChatCommand } from "@t3tools/shared/composerTrigger";
@@ -682,12 +682,14 @@ export function useThreadComposerState(input: {
       draftAttachments: draft.attachments,
       uploaded: prepared.value.attachments,
     });
+    const editedText = restoreAttachmentOnlyBootstrapPrompt(text, payload.attachments.length > 0);
     const result = await editQueuedRun({
       environmentId: thread.environmentId,
       input: {
         threadId: thread.id,
         runId: edit.runId,
-        text: restoreAttachmentOnlyBootstrapPrompt(text, payload.attachments.length > 0),
+        text: editedText,
+        typedByPerson: typedByPerson(draft, editedText),
         ...(!edit.followsThreadSelection || draft.modelSelection
           ? { modelSelection: draft.modelSelection ?? thread.modelSelection }
           : {}),
@@ -870,6 +872,7 @@ export function useThreadComposerState(input: {
           // A failed disk write still leaves the merged draft in memory, and the append saves again.
           await mergeComposerDraftContent(threadKey, {
             text: draft.text,
+            origin: draft.origin,
             context: draft.context,
             attachments: [],
           }).catch(() => undefined);
@@ -1051,13 +1054,14 @@ export function useThreadComposerState(input: {
     }
     onWillEnqueue?.();
     clearThreadComposerError(threadKey);
-    const htmlCardTainted = isComposerDraftHtmlCardTainted(threadKey);
+    const sentText = decisionPayload?.text ?? text;
     const enqueuePromise = enqueueThreadOutboxMessage({
       environmentId: selectedThreadShell.environmentId,
       threadId: selectedThreadShell.id,
       messageId,
       commandId: CommandId.make(metadata.commandId),
-      text: decisionPayload?.text ?? text,
+      text: sentText,
+      typedByPerson: typedByPerson(draft, sentText),
       attachments,
       context: decisionPayload?.context ?? draft.context,
       ...(replyTarget ? { replyToMessageId: replyTarget.messageId } : {}),
@@ -1070,7 +1074,7 @@ export function useThreadComposerState(input: {
           ? {}
           : { dispatchMode: followUpDispatchMode }),
       ...(freshContext ? { freshContext: true } : {}),
-      creationSource: htmlCardTainted ? "html_card" : "mobile",
+      creationSource: draft.origin?.htmlCard ? "html_card" : "mobile",
       createdAt: metadata.createdAt,
     });
     clearComposerDraftContent(threadKey, { deferAttachmentCleanup: true });
@@ -1092,10 +1096,10 @@ export function useThreadComposerState(input: {
         // Restore with uncapped append; capped merge could drop attachments added during the failed write.
         void mergeComposerDraftContent(threadKey, {
           text,
+          origin: draft.origin,
           context: draft.context,
           attachments: [],
         });
-        if (htmlCardTainted) markComposerDraftHtmlCardTainted(threadKey);
         appendComposerDraftAttachments(threadKey, attachments, { restore: true });
         if (freshContext) setFreshSessionPending(threadKey, true);
         if (replyTarget && getComposerReplyTarget(threadKey) === null) {
@@ -1186,13 +1190,13 @@ export function useThreadComposerState(input: {
     return messageId;
   };
 
-  const onChangeDraftMessage = (value: string) => {
+  const onChangeDraftMessage = (value: string, options?: ComposerTextWrite) => {
     if (!selectedThreadShell) {
       return;
     }
 
     const threadKey = activeComposerDraftKey(selectedThreadShell);
-    setComposerDraftText(threadKey, value);
+    setComposerDraftText(threadKey, value, options);
   };
 
   const {

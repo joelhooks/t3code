@@ -1,3 +1,4 @@
+import { typedByPerson } from "@t3tools/client-runtime/draft-origin";
 import { describe, expect, it, vi } from "vite-plus/test";
 import * as Atom from "effect/reactivity/Atom";
 import { MessageId, RunId } from "@t3tools/contracts/baseSchemas";
@@ -156,10 +157,14 @@ describe("beginQueuedRunEdit", () => {
       { id: runId, status: "queued" },
     ]);
     beginQueuedRunEdit(threadKey, edit([]), runs);
-    setComposerDraftText(queuedEditDraftKey(threadKey, runId), "revised");
+    setComposerDraftText(queuedEditDraftKey(threadKey, runId), "revised", { typed: true });
+    // The edit vouches for its own changes, but nobody here knows who wrote what it opened with.
+    const typed = (key: string) => typedByPerson(getComposerDraftSnapshot(key), "revised");
+    expect(typed(queuedEditDraftKey(threadKey, runId))).toBe(true);
 
     appAtomRegistry.set(runs, [{ id: runId, status: "running" }]);
     await flushComposerDrafts();
+    expect(typed(threadKey)).toBeUndefined();
 
     expect(getQueuedRunEdit(threadKey)).toBeNull();
     expect(getComposerDraftSnapshot(threadKey).text).toBe("revised");

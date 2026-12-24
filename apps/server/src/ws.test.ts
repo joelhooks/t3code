@@ -4666,7 +4666,14 @@ it.effect(
     }).pipe(Effect.provide(Layer.fresh(layerConfigSources)), Effect.scoped),
 );
 
-it.effect("a client's commands reach the orchestrator as a person's", () =>
+it.effect.each([
+  ["a phone", "dpop-access-token", "mobile", true],
+  ["a tablet", "dpop-access-token", "tablet", true],
+  ["the desktop app", "bearer-access-token", "desktop", true],
+  ["a client that named no device", "bearer-access-token", "unknown", true],
+  ["a browser whose user agent reads as a bot's", "browser-session-cookie", "bot", true],
+  ["a session issued to a program", "bearer-access-token", "bot", false],
+] as const)("commands from %s count as a person's or not", ([, method, deviceType, person]) =>
   Effect.gen(function* () {
     const sentByPerson: Array<boolean> = [];
     const services = Layer.mergeAll(
@@ -4702,8 +4709,9 @@ it.effect("a client's commands reach the orchestrator as a person's", () =>
           currentSession: {
             sessionId: AuthSessionId.make("person-session"),
             subject: "person",
-            method: "browser-session-cookie",
+            method,
             scopes,
+            deviceType,
           },
           clientAnalyticsProps: {},
         }).pipe(Layer.provide(services), Layer.merge(RpcAuthorization.layer(scopes))),
@@ -4716,7 +4724,7 @@ it.effect("a client's commands reach the orchestrator as a person's", () =>
       runId: RunId.make("run-person-edit"),
       text: "Edited",
     });
-    assert.deepEqual(sentByPerson, [true]);
+    assert.deepEqual(sentByPerson, [person]);
   }).pipe(Effect.provide(layerConfigSources), Effect.scoped),
 );
 

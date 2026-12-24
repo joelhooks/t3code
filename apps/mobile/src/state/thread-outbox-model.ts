@@ -34,6 +34,7 @@ import { normalizeQueuedCodexEffort } from "@t3tools/shared/model";
 import { DraftComposerAttachmentSchema } from "../lib/composer-image-schema";
 import { withImplicitFastModeSelection } from "../lib/providerOptions";
 import type { ComposerDispatchMode } from "@t3tools/client-runtime/state/composer-dispatch";
+import { loadDraftOrigin } from "@t3tools/client-runtime/draft-origin";
 import type { DraftComposerAttachment } from "../lib/composerImages";
 import { scopedThreadKey } from "../lib/scopedEntities";
 import { OrchestrationV2CreationSource } from "@t3tools/contracts/orchestrationV2";
@@ -68,6 +69,7 @@ export const QueuedThreadMessageSchema = Schema.Struct({
   messageId: MessageId,
   commandId: CommandId,
   text: Schema.String,
+  typedByPerson: Schema.optional(Schema.Boolean),
   restoreToDraft: Schema.optional(Schema.Boolean),
   context: Schema.optional(OrchestrationMessageContext),
   replyToMessageId: Schema.optional(MessageId),
@@ -107,6 +109,7 @@ export interface QueuedThreadMessage {
   readonly messageId: MessageId;
   readonly commandId: CommandId;
   readonly text: string;
+  readonly typedByPerson?: boolean | undefined;
   readonly restoreToDraft?: boolean;
   readonly context?: OrchestrationMessageContext;
   readonly replyToMessageId?: MessageId;
@@ -124,6 +127,14 @@ export interface QueuedThreadMessage {
   readonly creation?: QueuedThreadCreation;
   readonly createdAt: string;
 }
+
+/** Spread into the draft a queued message goes back to. */
+export const queuedMessageOrigin = ({
+  text,
+  typedByPerson,
+  creationSource,
+}: Pick<QueuedThreadMessage, "text" | "typedByPerson" | "creationSource">) =>
+  loadDraftOrigin(text, { typed: typedByPerson, htmlCard: creationSource === "html_card" });
 
 export interface ThreadSettingsSnapshot {
   readonly modelSelection: ModelSelectionType;

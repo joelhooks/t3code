@@ -4065,6 +4065,12 @@ export const OrchestrationV2Command = Schema.Union([
     threadId: ThreadId,
     messageId: MessageId,
     text: Schema.String,
+    /**
+     * The client's word that all of `text` came from its message box, by typing, pasting or
+     * dictation. A model may have cleaned up what was dictated, so these need not be the person's
+     * exact words. Absent means not known.
+     */
+    typedByPerson: Schema.optional(Schema.Boolean),
     context: Schema.optional(OrchestrationMessageContext),
     attachments: Schema.Array(ChatAttachment),
     titleSeed: Schema.optional(TrimmedNonEmptyString),
@@ -4187,6 +4193,8 @@ export const OrchestrationV2Command = Schema.Union([
     text: Schema.String,
     // Replaces all attachments; absent preserves them for older clients editing text.
     attachments: Schema.optional(Schema.Array(ChatAttachment)),
+    /** As on `message.dispatch`, but only for what this edit changed. */
+    typedByPerson: Schema.optional(Schema.Boolean),
   }),
   Schema.Struct({
     type: Schema.Literal("runtime-request.respond"),
@@ -4756,6 +4764,8 @@ export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
     Schema.Struct({
       messageId: Schema.optional(MessageId),
       text: Schema.String,
+      /** As on `message.dispatch`. */
+      typedByPerson: Schema.optional(Schema.Boolean),
       context: Schema.optional(OrchestrationMessageContext),
       attachments: Schema.Array(ChatAttachment),
     }),
@@ -5170,6 +5180,8 @@ export class OrchestrationV2DispatchCommandError extends Schema.TaggedError<Orch
     message: Schema.String,
     detail: Schema.optional(Schema.String),
     cause: Schema.optional(Schema.Defect()),
+    // Nothing was saved: the message id is in use, as when a retry's first send had arrived.
+    messageIdTaken: Schema.optional(Schema.Literal(true)),
   },
 ) {}
 

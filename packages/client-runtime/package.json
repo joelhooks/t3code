@@ -6,6 +6,7 @@
     "./access-matrix": "./src/accessMatrix.ts",
     "./cartridges": "./src/cartridges/index.ts",
     "./deep-links": "./src/deepLinks.ts",
+    "./draft-origin": "./src/draftOrigin.ts",
     "./relay-mail": "./src/relayMail.ts",
     "./relay-icons": "./src/relayIcons.ts",
     "./access-settings": "./src/accessSettings.ts",
