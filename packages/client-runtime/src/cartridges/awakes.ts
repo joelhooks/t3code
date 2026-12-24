@@ -84,6 +84,11 @@ export function filterActiveAwakes(
 /** Whether a wake is held back, which outlives the watch that raised it. */
 export const hasWaitingWake = (watch: AwakesWatchRecord): boolean => watch.waitingWake != null;
 
+/** Whether a person's Run lets the thread's other wakes through as well. */
+export const runLetsOthersThrough = (watch: AwakesWatchRecord): boolean =>
+  watch.waitingWake != null &&
+  (watch.waitingWake.holdsOthers ?? watch.waitingWake.retryAt === null);
+
 export interface GroupedAwakes {
   /** Watches with a wake to run or drop, longest waiting first. One still active is also below. */
   readonly waiting: ReadonlyArray<AwakesWatchRecord>;
@@ -91,11 +96,15 @@ export interface GroupedAwakes {
   readonly ended: ReadonlyArray<AwakesWatchRecord>;
 }
 
+// A watch in the list may have fired again, which moves its update but not the wake that waits.
+const waitingSince = ({ waitingWake, updatedAt }: AwakesWatchRecord) =>
+  Date.parse(waitingWake?.since ?? updatedAt);
+
 export function groupAwakes(watches: ReadonlyArray<AwakesWatchRecord>): GroupedAwakes {
   return {
     waiting: watches
       .filter(hasWaitingWake)
-      .sort((left, right) => Date.parse(left.updatedAt) - Date.parse(right.updatedAt)),
+      .sort((left, right) => waitingSince(left) - waitingSince(right)),
     active: orderActiveAwakes(watches),
     ended: watches.filter((watch) => watch.status !== "active" && !hasWaitingWake(watch)),
   };

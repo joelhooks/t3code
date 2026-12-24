@@ -25,6 +25,7 @@ import {
   filterActiveAwakes,
   formatAwakeCountdown,
   groupAwakes,
+  runLetsOthersThrough,
 } from "./awakes.ts";
 
 const watch = (id: string, threadId: string, status: AwakesWatchRecord["status"]) =>
@@ -143,15 +144,34 @@ describe("awakes", () => {
 
   it("keeps an ended watch in sight while its wake waits", () => {
     const waitingWake = { reason: "stop", retryAt: null } as const;
+    // It fired again since, but the wake it shows is the one that has waited longest.
+    const since = "2026-06-01T11:00:00.000Z";
+    const updatedAt = "2026-06-01T13:00:00.000Z";
     const { waiting, active, ended } = groupAwakes([
       watch("ran", "thread-1", "satisfied"),
-      { ...watch("held", "thread-1", "satisfied"), waitingWake },
       { ...watch("repeat", "thread-1", "active"), waitingWake },
+      {
+        ...watch("held", "thread-1", "satisfied"),
+        updatedAt,
+        waitingWake: { ...waitingWake, since },
+      },
       watch("running", "thread-1", "active"),
     ]);
     expect(waiting.map(({ id }) => id)).toEqual(["held", "repeat"]);
     expect(active.map(({ id }) => id)).toEqual(["repeat", "running"]);
     expect(ended.map(({ id }) => id)).toEqual(["ran"]);
+  });
+
+  it.each([
+    ["a Stop", { reason: "stop", retryAt: null, holdsOthers: true }, true],
+    ["a wake in doubt", { reason: "person", retryAt: null, holdsOthers: false }, false],
+    ["a retry", { reason: "failed", retryAt: "2026-06-01T12:05:00.000Z" }, false],
+    // Servers from before `holdsOthers` held every other wake back until a person acted.
+    ["an older server's hold", { reason: "person", retryAt: null }, true],
+  ] as const)("knows whether running %s lets other wakes through", (_name, waitingWake, lets) => {
+    expect(runLetsOthersThrough({ ...watch("held", "thread-1", "active"), waitingWake })).toBe(
+      lets,
+    );
   });
 
   it.each([

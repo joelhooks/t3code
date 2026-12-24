@@ -16,6 +16,7 @@ import {
   type ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import type {
+  OrchestrationV2AppThread,
   OrchestrationV2DomainEvent,
   OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
@@ -40,7 +41,7 @@ import * as Stream from "effect/Stream";
 
 import type * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
-import { stopHoldsWakes } from "../orchestration-v2/QueueHold.ts";
+import { resumedByPerson, stopHoldsWakes } from "../orchestration-v2/QueueHold.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as ProcessRunner from "../processRunner.ts";
@@ -63,6 +64,7 @@ import {
   dueChecks,
   endTurn,
   endWatch,
+  isInDoubt,
   nextWake,
   reopenWake,
   runsCommands,
@@ -103,6 +105,8 @@ const HELD_QUEUE_DELAYS = [5 * MINUTE, HOUR] as const;
 const IDLE_QUEUE_DELAYS = [5 * SECOND, 5 * MINUTE, HOUR] as const;
 /** Other messages to a thread need it idle, so watches must leave it so between their turns. */
 const IDLE_BETWEEN_WAKES = MINUTE;
+/** T3 Code still counts as busy while it saves the checkpoint of a turn that just ended. */
+const SETTLE_AFTER_TURN = 5 * SECOND;
 /** Enough to cover every turn since the last wake on a thread that chats in short turns. */
 const RECENT_RUNS = 50;
 /** A delivery step's answers that are not a delay: look again at once, or wait for news. */
@@ -156,7 +160,7 @@ export class AwakesService extends Context.Service<
     }) => Effect.Effect<AwakesListResponse>;
     readonly get: (watchId: string) => Effect.Effect<AwakesWatchRecord, AwakesWatchNotFoundError>;
     readonly complete: (watchId: string) => Effect.Effect<AwakesWatchRecord, AwakesMutationError>;
-    /** With `wakeOnly`, drops the waiting wake of a watch that is still active and lets it go on. */
+    /** With `wakeOnly`, drops the waiting wake and keeps the watch, or what it still owes, going. */
     readonly cancel: (
       watchId: string,
       options?: { readonly wakeOnly?: boolean | undefined },
@@ -253,6 +257,8 @@ const make = Effect.gen(function* () {
   }
   const ownedBy = (threadId: ThreadId) =>
     [...watches.values()].filter((watch) => watch.threadId === threadId);
+  const hasWakeInDoubt = (threadId: ThreadId) =>
+    ownedBy(threadId).some(({ facts }) => facts.pending[0] && isInDoubt(facts.pending[0]));
   const recordOf = (watch: StoredWatch) =>
     toRecord(watch, wakeWaitOf(watch, ownedBy(watch.threadId)));
 
@@ -426,7 +432,13 @@ const make = Effect.gen(function* () {
   });
 
   const noteAccepted = (watch: StoredWatch) =>
-    updateWake(watch, { accepted: true, wait: undefined, runNow: undefined });
+    updateWake(watch, {
+      accepted: true,
+      wait: undefined,
+      runNow: undefined,
+      letGo: undefined,
+      unconfirmed: undefined,
+    });
 
   /** So a wake nothing keeps back any more does not read as waiting until the agent has it. */
   const endWait = (watchId: string) =>
@@ -461,6 +473,7 @@ const make = Effect.gen(function* () {
       attachments: [],
       // Starts an idle thread's turn, and waits for a busy one.
       dispatchMode: { type: "queue_after_active" },
+      ...(hasWakeInDoubt(watch.threadId) ? { requiresIdle: true as const } : {}),
       createdBy: "agent",
       creationSource: "server",
     }).pipe(Effect.result);
@@ -495,12 +508,18 @@ const make = Effect.gen(function* () {
   const waitFor = Effect.fnUntraced(function* (
     watch: StoredWatch,
     delivery: Delivery,
-    wait: Pick<WakeWait, "reason" | "until"> & { readonly since?: number; readonly tries?: number },
+    wait: Pick<WakeWait, "reason" | "until" | "stoppedBy"> &
+      Partial<Pick<WakeWait, "since" | "tries">>,
   ) {
     const now = yield* Clock.currentTimeMillis;
     const { wait: current } = delivery;
-    if (current?.reason !== wait.reason || current.until !== wait.until) {
-      const next = { since: now, tries: 0, ...wait };
+    if (
+      current?.reason !== wait.reason ||
+      current.until !== wait.until ||
+      current.stoppedBy !== wait.stoppedBy
+    ) {
+      const since = current?.reason === wait.reason ? current.since : now;
+      const next = { since, tries: 0, ...wait };
       yield* update(watch.id, (latest) => updateWake(latest, { wait: next, runNow: undefined }));
     }
     return wait.until === null ? NO_WAIT_LIMIT : Math.max(1, wait.until - now);
@@ -571,6 +590,46 @@ const make = Effect.gen(function* () {
     yield* update(watch.id, (current) => updateWake(current, change));
   });
 
+  /** What a wake waits for while a Stop holds its thread. */
+  const stopWait = ({ wakeStop }: Pick<OrchestrationV2AppThread, "wakeStop">) => {
+    const stoppedBy = wakeStop?.stoppedBy;
+    return {
+      reason: "stop" as const,
+      until: null,
+      ...(stoppedBy === undefined
+        ? {}
+        : { stoppedBy: stoppedBy === "person" ? ("person" as const) : ("agent" as const) }),
+    };
+  };
+
+  /**
+   * Takes a wake that only a person can release out of the thread's queue, where it would hold back
+   * everything behind it. Its wait is saved first, so it never leaves both places at once.
+   */
+  const setAside = Effect.fn("AwakesService.setAside")(function* (
+    watch: StoredWatch,
+    delivery: Delivery,
+    { runId }: Extract<WakeProgress, { readonly type: "held" }>,
+  ) {
+    const { threadId } = watch;
+    yield* killPoint("before_held_wake_is_noted");
+    const { thread, runs } = yield* threads.getThreadRecords(threadId, ["runs"], {
+      runIds: [runId],
+    });
+    const byStop = runs[0]?.queueHoldReason === "stop" && thread.wakeStop != null;
+    yield* waitFor(watch, delivery, byStop ? stopWait(thread) : { reason: "person", until: null });
+    yield* killPoint("before_held_wake_leaves_queue");
+    // Refused once anyone released it in the meantime, and then the next step looks again.
+    yield* threads.dispatch({
+      type: "queued-wake.set-aside",
+      commandId: yield* systemCommandId("set-aside"),
+      threadId,
+      runId,
+    });
+    yield* killPoint("after_held_wake_left_queue");
+    return STEP_AGAIN;
+  });
+
   /** Follows a wake the thread accepted until the agent has it. */
   const follow = Effect.fn("AwakesService.follow")(function* (
     watch: StoredWatch,
@@ -579,7 +638,13 @@ const make = Effect.gen(function* () {
     const { threadId } = watch;
     const progress = yield* readProgress(threadId, wakeMessageId(watch.id, delivery.key));
     const now = yield* Clock.currentTimeMillis;
-    const sendAgain = { accepted: false, attempt: (delivery.attempt ?? 0) + 1 };
+    const sendAgain = {
+      accepted: false,
+      attempt: (delivery.attempt ?? 0) + 1,
+      runNow: undefined,
+      letGo: undefined,
+      unconfirmed: undefined,
+    };
     switch (progress.type) {
       case "taken":
         yield* update(watch.id, (current) => settleDelivery(current, now, "taken"), "fired");
@@ -606,7 +671,9 @@ const make = Effect.gen(function* () {
       }
       case "unconfirmed": {
         const wait = { reason: "person", since: progress.endedAt, until: null, tries: 0 } as const;
-        yield* update(watch.id, (current) => updateWake(current, { ...sendAgain, wait }));
+        yield* update(watch.id, (current) =>
+          updateWake(current, { ...sendAgain, unconfirmed: true, wait }),
+        );
         return STEP_AGAIN;
       }
       case "starting":
@@ -615,7 +682,7 @@ const make = Effect.gen(function* () {
       case "held":
         return progress.mayEndItself
           ? yield* releaseLater(watch, delivery, progress.runId, "held")
-          : yield* waitFor(watch, delivery, { reason: "person", until: null });
+          : yield* setAside(watch, delivery, progress);
       case "queued": {
         const { runs } = yield* threads.getThreadRecords(threadId, ["runs"], {
           runStatuses: ThreadManagementService.ACTIVE_RUN_STATUSES,
@@ -631,7 +698,6 @@ const make = Effect.gen(function* () {
 
   /** Sends the wake, or returns how long something still keeps it back. */
   const sendWhenDue = Effect.fn("AwakesService.sendWhenDue")(function* (
-    shell: OrchestrationV2ThreadShell,
     watch: StoredWatch,
     delivery: Delivery,
   ) {
@@ -639,41 +705,80 @@ const make = Effect.gen(function* () {
     const { thread, runs } = yield* threads.getThreadRecords(threadId, ["runs"], {
       latestRunLimit: RECENT_RUNS,
     });
-    const now = yield* Clock.currentTimeMillis;
-    const { wait } = delivery;
-    if (stopHoldsWakes(thread)) {
-      return yield* waitFor(watch, delivery, { reason: "stop", until: null });
-    }
-    yield* endStopWaits(threadId);
-    let askedFor = delivery.runNow === true;
-    if (wait?.reason === "person") {
-      const spokeAt = shell.latestUserAuthoredMessageAt;
-      const resumedAt = thread.wakeStop?.resumedAt;
-      const acted =
-        (spokeAt != null && DateTime.toEpochMillis(spokeAt) > wait.since) ||
-        (resumedAt !== undefined && Date.parse(resumedAt) > wait.since);
-      if (!acted) return NO_WAIT_LIMIT;
-      askedFor = true;
-      yield* endWait(watch.id);
-    }
-    if (wait?.until != null && wait.until > now) return wait.until - now;
-    const lastTurnEndedAt = Math.max(
-      ...ownedBy(threadId).map(({ facts }) => facts.lastTurnEndedAt ?? Number.NEGATIVE_INFINITY),
-    );
-    if (Number.isFinite(lastTurnEndedAt) && delivery.runNow !== true) {
-      const idleMs = idleMsSince(runs, lastTurnEndedAt, now);
-      if (idleMs < IDLE_BETWEEN_WAKES) return IDLE_BETWEEN_WAKES - idleMs;
-    }
     const progress = yield* readProgress(threadId, wakeMessageId(watch.id, delivery.key));
     const mustSend =
       progress.type === "missing" ||
       progress.type === "failed" ||
       progress.type === "stopped" ||
-      (progress.type === "unconfirmed" && askedFor);
-    if (mustSend) yield* send(watch, delivery);
+      progress.type === "unconfirmed";
     // Sent before a restart that lost the note of it. Sending again would start a second turn.
-    else yield* update(watch.id, noteAccepted);
+    if (!mustSend) {
+      yield* update(watch.id, noteAccepted);
+      return STEP_AGAIN;
+    }
+    const { wait } = delivery;
+    // Noted here for one that a server stopped, or was replaced, before it could note as much.
+    if (progress.type === "unconfirmed" && !delivery.unconfirmed && !delivery.letGo) {
+      yield* waitFor(watch, delivery, { reason: "person", until: null });
+      yield* update(watch.id, (current) => updateWake(current, { unconfirmed: true }));
+      return STEP_AGAIN;
+    }
+    // Before any Stop, so that an agent that lifts its own does not send this one.
+    if (wait?.reason === "person") return NO_WAIT_LIMIT;
+    if (stopHoldsWakes(thread)) return yield* waitFor(watch, delivery, stopWait(thread));
+    yield* endStopWaits(threadId);
+    const now = yield* Clock.currentTimeMillis;
+    if (wait?.until != null && wait.until > now) return wait.until - now;
+    // The turn of a wake in doubt may have run until that was noted.
+    const lastTurnEndedAt = Math.max(
+      ...ownedBy(threadId).flatMap(({ facts: { lastTurnEndedAt: endedAt, pending } }) => [
+        endedAt ?? Number.NEGATIVE_INFINITY,
+        ...(pending[0]?.wait !== undefined && isInDoubt(pending[0]) ? [pending[0].wait.since] : []),
+      ]),
+    );
+    if (Number.isFinite(lastTurnEndedAt) && delivery.runNow !== true) {
+      const idleMs = idleMsSince(runs, lastTurnEndedAt, now);
+      if (idleMs < IDLE_BETWEEN_WAKES) return IDLE_BETWEEN_WAKES - idleMs;
+    }
+    if (hasWakeInDoubt(threadId)) {
+      const { runs: open } = yield* threads.getThreadRecords(threadId, ["runs"], {
+        runStatuses: [...ThreadManagementService.ACTIVE_RUN_STATUSES, "queued"],
+      });
+      if (open.some((run) => run.status !== "queued" || run.queueHeld !== true)) {
+        return NO_WAIT_LIMIT;
+      }
+      const settledAt =
+        SETTLE_AFTER_TURN +
+        Math.max(
+          ...runs.map(({ completedAt }) =>
+            completedAt === null ? Number.NEGATIVE_INFINITY : DateTime.toEpochMillis(completedAt),
+          ),
+        );
+      if (settledAt > now) return settledAt - now;
+    }
+    yield* send(watch, delivery);
     return STEP_AGAIN;
+  });
+
+  /** Lets go of wakes that waited for a person once one has written to the thread or resumed it. */
+  const letGoOnceAsked = Effect.fnUntraced(function* (shell: OrchestrationV2ThreadShell) {
+    const waiting = ownedBy(shell.id).flatMap(({ id, facts: { pending } }) =>
+      pending[0]?.accepted !== true && pending[0]?.wait?.reason === "person"
+        ? [{ id, since: pending[0].wait.since }]
+        : [],
+    );
+    if (waiting.length === 0) return;
+    const { thread } = yield* threads.getThreadRecords(shell.id, ["runs"], { runIds: [] });
+    const spokeAt = shell.latestUserAuthoredMessageAt;
+    const resumedAt = resumedByPerson(thread) ? thread.wakeStop?.resumedAt : undefined;
+    const actedAt = Math.max(
+      spokeAt == null ? Number.NEGATIVE_INFINITY : DateTime.toEpochMillis(spokeAt),
+      resumedAt === undefined ? Number.NEGATIVE_INFINITY : Date.parse(resumedAt),
+    );
+    for (const { id, since } of waiting) {
+      if (actedAt <= since) continue;
+      yield* update(id, (watch) => updateWake(watch, { wait: undefined, letGo: true }));
+    }
   });
 
   /** One step for a thread: at most one of its wakes is ever in the thread at a time. */
@@ -711,11 +816,12 @@ const make = Effect.gen(function* () {
           : endTurn(watch, endedAt),
       );
     }
+    yield* letGoOnceAsked(thread);
     const next = nextWake(ownedBy(threadId));
     if (next === undefined) return NO_WAIT_LIMIT;
     return next.delivery.accepted === true
       ? yield* follow(next.watch, next.delivery)
-      : yield* sendWhenDue(thread, next.watch, next.delivery);
+      : yield* sendWhenDue(next.watch, next.delivery);
   });
 
   // Lives as long as the server, so its steps have the spans.
@@ -1021,7 +1127,7 @@ const make = Effect.gen(function* () {
       if (!mayEnd) return yield* new AwakesWatchNotActiveError({ watchId, status: watch.status });
       const at = yield* Clock.currentTimeMillis;
       yield* update(watchId, (current) =>
-        wakeOnly && current.status === "active"
+        wakeOnly && (current.status === "active" || current.facts.pending.length > 1)
           ? dropWake(current, at)
           : endWatch(current, { type, at }),
       );
@@ -1064,7 +1170,7 @@ const make = Effect.gen(function* () {
       yield* update(watchId, (watch) =>
         watch.facts.pending[0]?.accepted === true
           ? watch
-          : updateWake(watch, { wait: undefined, runNow: true }),
+          : updateWake(watch, { wait: undefined, runNow: true, letGo: true }),
       );
       return recordOf(yield* find(watchId));
     }).pipe(lane.lock.withPermits(1));

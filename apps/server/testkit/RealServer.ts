@@ -3,6 +3,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeSqlite from "node:sqlite";
 
+import type { AwakesMachineDefinition } from "@t3tools/contracts/awakes";
 import { CommandId, MessageId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { EnvironmentHttpApi } from "@t3tools/contracts/environmentHttp";
 import { ORCHESTRATION_PROTOCOL_VERSION } from "@t3tools/contracts/environment";
@@ -241,6 +242,15 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
     `SELECT count(*) AS count FROM orchestration_v2_projection_runs
      WHERE status IN ('queued', 'preparing', 'starting', 'running', 'waiting')`,
   ).pipe(Effect.map(([row]) => row?.count));
+  /** What waits in every thread's queue. The mail relay delivers nothing while any of it is held. */
+  const queue = read<{ readonly text: string; readonly held: number | null }>(
+    "statev2.sqlite",
+    `SELECT message.payload_json ->> '$.text' AS text, run.payload_json ->> '$.queueHeld' AS held
+     FROM orchestration_v2_projection_runs AS run
+     JOIN orchestration_v2_projection_messages AS message
+       ON message.message_id = run.payload_json ->> '$.userMessageId'
+     WHERE run.status = 'queued' ORDER BY run.ordinal`,
+  ).pipe(Effect.map((rows) => rows.map(({ text, held }) => ({ text, held: held === 1 }))));
   const watches = read<{ readonly json: string }>(
     "awakes.sqlite",
     "SELECT watch_json AS json FROM awakes_watches ORDER BY watch_json ->> '$.createdAt'",
@@ -437,14 +447,15 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
     cli(["thread", "send", to, text, ...(wait ? ["--wait"] : [])]),
   );
 
-  /** One real turn in which the thread's agent calls the MCP tool. Returns what it was told. */
+  /** One real turn in which the thread's agent calls an MCP tool. Returns what it was told. */
   const callTool = Effect.fn("RealServer.callTool")(function* (
     threadId: string,
     input: { readonly [key: string]: unknown },
+    tool = "awakes_watch",
   ) {
     yield* fs.writeFileString(
       path.join(home, "call-tool.json"),
-      yield* encodeJson({ tool: "awakes_watch", input }),
+      yield* encodeJson({ tool, input }),
     );
     const answers = entries.pipe(Effect.map((all) => all.flatMap(({ answer }) => answer ?? [])));
     const before = (yield* answers).length;
@@ -472,11 +483,11 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
   });
 
   /** Saves a watch as if the thread had armed it, for an agent with no tool. No server may run. */
-  const saveArmed = Effect.fn("RealServer.saveArmed")(function* (input: {
-    readonly label: string;
-    readonly command: string;
-    readonly instruction: string;
-  }) {
+  const saveArmed = Effect.fn("RealServer.saveArmed")(function* (
+    input:
+      | { readonly label: string; readonly command: string; readonly instruction: string }
+      | { readonly label: string; readonly machine: AwakesMachineDefinition },
+  ) {
     const [thread] = yield* read<{ readonly projectId: string }>(
       "statev2.sqlite",
       `SELECT payload_json ->> '$.projectId' AS projectId
@@ -490,14 +501,18 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
         projectId: ProjectId.make(thread.projectId),
         label: input.label,
         definition: {
-          kind: "until",
-          command: input.command,
           cwd: workspace,
           checkTimeoutMs: 30_000,
-          intervalMs: 1_000,
           expiresAt: null,
-          wake: "agent",
-          instruction: input.instruction,
+          ...("machine" in input
+            ? { kind: "machine" as const, machine: input.machine }
+            : {
+                kind: "until" as const,
+                command: input.command,
+                intervalMs: 1_000,
+                wake: "agent" as const,
+                instruction: input.instruction,
+              }),
         },
       },
       yield* Clock.currentTimeMillis,
@@ -564,6 +579,8 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
         })),
       runWake: (watchId: string) => http.awakes.run({ headers: {}, payload: { watchId } }),
       cancelWatch: (watchId: string) => http.awakes.cancel({ headers: {}, payload: { watchId } }),
+      dropWake: (watchId: string) =>
+        http.awakes.cancel({ headers: {}, payload: { watchId, wakeOnly: true } }),
       /** The app's default list, which leaves out watches that have nothing left to do. */
       listWatches: http.awakes
         .list({ headers: {}, query: { threadId: self } })
@@ -688,6 +705,7 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
     approvals,
     wakeRuns,
     openRuns,
+    queue,
     notices,
     promptsAtAgent,
   };

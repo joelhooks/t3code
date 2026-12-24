@@ -299,9 +299,12 @@ import { isWakeMessageId } from "../awakes/wakeMessage.ts";
 import {
   holdMayEndItself,
   holdQueuedRun,
+  holdsNewWake,
   inheritedHold,
   releaseQueuedRun,
+  resumedByPerson,
   stopHoldsWakes,
+  wakesLiftedBy,
   wakesResumed,
   wakesStopped,
 } from "./QueueHold.ts";
@@ -888,6 +891,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "run.interrupt":
     case "run.output.submit":
     case "queued-run.release":
+    case "queued-wake.set-aside":
     case "thread.wakes.resume":
     case "queued-message.promote-to-steer":
     case "queued-run.start":
@@ -9101,6 +9105,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
 
+    if (
+      command.requiresIdle === true &&
+      projection.runs.some(
+        (run) => isActiveRun(run) || (run.status === "queued" && run.queueHeld !== true),
+      )
+    ) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: `Thread ${command.threadId} is not idle.`,
+      });
+    }
+
     if (projection.thread.lastVisitedAt === null && !isNativeMaintenanceCommand(command)) {
       const now = yield* DateTime.now;
       // Null keeps imported history read. The first fresh dispatch establishes
@@ -9120,6 +9137,35 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         },
       });
       projection = applyToProjection(projection, event);
+    }
+
+    // Only what an agent writes now: a report, a retry or an earlier steer takes back no Stop.
+    const sender =
+      command.linkedSender ??
+      (command.senderThreadId === undefined ? undefined : { threadId: command.senderThreadId });
+    if (
+      sender !== undefined &&
+      command.createdBy === "agent" &&
+      command.scheduledTaskId === undefined &&
+      command.notification === undefined &&
+      command.delegatedCompletion === undefined &&
+      command.restartContinuationOfRunId === undefined &&
+      command.steerFollowUpOfRunId === undefined
+    ) {
+      const now = yield* DateTime.now;
+      const thread = wakesLiftedBy(projection.thread, sender, now);
+      if (thread !== projection.thread) {
+        const event = yield* emit(
+          events,
+          command,
+        )({
+          type: "thread.metadata-updated",
+          threadId: command.threadId,
+          occurredAt: now,
+          payload: thread,
+        });
+        projection = applyToProjection(projection, event);
+      }
     }
 
     // Ordinary steers follow their target. A delegated wake belongs to the task that
@@ -9813,7 +9859,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const sparedByStop =
       command.delegatedCompletion === undefined ||
       wakeStop == null ||
-      !stopHoldsWakes(projection.thread)
+      resumedByPerson(projection.thread)
         ? undefined
         : projection.runs.find(
             (run) =>
@@ -10031,11 +10077,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         (candidate) =>
           candidate.status === "queued" &&
           candidate.queueHeld === true &&
-          !(
-            isWake &&
-            candidate.queueHoldReason === "stop" &&
-            projection.thread.wakeStop?.resumedAt !== undefined
-          ),
+          (!isWake || holdsNewWake(projection.thread, candidate)),
       );
       const queueIsHeld = holdingRuns.length > 0;
       // Card answers and fresh task occurrences must not inherit another message's hold.
@@ -16384,7 +16426,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       };
     }
     // A wake its watch is still holding back is in no queue, so the thread remembers the Stop.
-    thread = wakesStopped(thread, input.now);
+    thread = wakesStopped(thread, input.now, input.command.stoppedBy);
     yield* emitEvent({
       type: "thread.metadata-updated",
       threadId: thread.id,
@@ -18019,22 +18061,28 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const awaitsRestartContinuation = (run: OrchestrationV2Run) =>
     getRestartContinuation(run).pipe(Effect.map(Option.exists(isPendingRestartContinuation)));
 
-  const { resumeWakes, dispatchWakesResume, dispatchQueuedRunRelease, startQueueAfterWakeResume } =
-    makeWakeResumeHandlers({
-      projectionStore,
-      emit,
-      mapDispatchError,
-      failDispatch: (command, cause) =>
-        new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause,
-        }),
-      loadProjectionForCommand,
-      worktreeSetupPending,
-      awaitsRestartContinuation,
-      startNextQueuedRun,
-    });
+  const {
+    resumeWakes,
+    dispatchWakesResume,
+    noteWakeSetAside,
+    dispatchQueuedRunRelease,
+    startQueueAfterWakeResume,
+  } = makeWakeResumeHandlers({
+    idAllocator,
+    projectionStore,
+    emit,
+    mapDispatchError,
+    failDispatch: (command, cause) =>
+      new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause,
+      }),
+    loadProjectionForCommand,
+    worktreeSetupPending,
+    awaitsRestartContinuation,
+    startNextQueuedRun,
+  });
 
   const restartBlocksAutoSettlement = Effect.fnUntraced(function* (run: OrchestrationV2Run) {
     const continuation = yield* getRestartContinuation(run);
@@ -19935,6 +19983,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "queued-run.release":
         yield* dispatchQueuedRunRelease(command, events);
         break;
+      case "queued-wake.set-aside":
+        yield* noteWakeSetAside(command, events);
+        yield* dispatchQueuedRunCancel({ ...command, type: "queued-run.cancel" }, events);
+        break;
       case "thread.wakes.resume":
         yield* dispatchWakesResume(command, events);
         break;
@@ -20423,7 +20475,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }),
       );
     }
-    if (command.type === "queued-run.release" || command.type === "thread.wakes.resume") {
+    if (
+      command.type === "queued-run.release" ||
+      command.type === "queued-wake.set-aside" ||
+      command.type === "thread.wakes.resume"
+    ) {
       yield* startQueueAfterWakeResume(command);
     }
     if (

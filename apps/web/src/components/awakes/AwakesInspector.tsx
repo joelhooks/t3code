@@ -1,4 +1,8 @@
-import { formatAwakeCountdown } from "@t3tools/client-runtime/cartridges";
+import {
+  formatAwakeCountdown,
+  formatAwakeElapsed,
+  runLetsOthersThrough,
+} from "@t3tools/client-runtime/cartridges";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { AwakesWatchRecord, AwakesWatchStatus } from "@t3tools/contracts/awakes";
@@ -110,12 +114,17 @@ function WaitingWake(props: {
   const gt = useGT();
   const messages = useMessages();
   const { pending, failure, run } = useWatchAction(props.onAct, watch.id);
+  const waited = formatAwakeElapsed(watch.waitingWake?.since, useNowSecond());
   return (
     <article data-awakes-waiting className="flex flex-col gap-3 bg-warning-surface px-4 py-3.5">
       <header className="flex flex-col gap-0.5">
         <p className="flex items-center gap-1.5 text-xs font-semibold text-warning-foreground">
           <span aria-hidden className="size-2 shrink-0 rounded-full bg-warning" />
-          {gt({ context: "a watch's message to the agent is held back" })`Wake waiting`}
+          {waited === null
+            ? gt({ context: "a watch's message to the agent is held back" })`Wake waiting`
+            : gt({
+                context: "a watch's message to the agent is held back",
+              })`Wake waiting for ${{ time: waited }}`}
         </p>
         <h3 className="text-sm font-semibold wrap-anywhere text-foreground">{watch.label}</h3>
       </header>
@@ -135,6 +144,11 @@ function WaitingWake(props: {
             ? gt`This wake is no longer waiting.`
             : (errorDisplayMessage(failure.error, messages) ??
               gt`Couldn't update this wake. Try again.`)}
+        </p>
+      ) : null}
+      {runLetsOthersThrough(watch) ? (
+        <p className="text-xs text-muted-foreground">
+          <T>Running it also lets this thread's other watches wake it.</T>
         </p>
       ) : null}
       <footer className="flex justify-end gap-2">

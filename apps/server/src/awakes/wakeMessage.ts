@@ -9,5 +9,8 @@ export const wakeMessageId = (watchId: string, key: string): MessageId =>
 /** Titles the notice of a wake that a restart left waiting for a person. */
 export const WAKE_PAUSED_TITLE = "Wake paused";
 
+/** Titles the notice of a wake that left the queue for its watch to keep until a person acts. */
+export const WAKE_SET_ASIDE_TITLE = "Wake set aside";
+
 /** Whether a watch sent this message. */
 export const isWakeMessageId = (messageId: string): boolean => messageId.startsWith(PREFIX);

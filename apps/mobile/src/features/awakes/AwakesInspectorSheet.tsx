@@ -6,6 +6,7 @@ import {
   formatAwakeElapsed,
   groupAwakes,
   hasWaitingWake,
+  runLetsOthersThrough,
 } from "@t3tools/client-runtime/cartridges";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -231,6 +232,11 @@ function WaitingWake(props: {
     AuthOrchestrationOperateScope,
   );
   const { pending, act } = useWatchCommand(threadRef, watch.id);
+  const since = watch.waitingWake?.since;
+  const nowMs = useVisibleSecondClock(since !== undefined, (clientMs) =>
+    toServerClock(threadRef.environmentId, clientMs),
+  );
+  const waited = formatAwakeElapsed(since, nowMs);
   return (
     <View
       className="gap-3 rounded-2xl border bg-warning p-4"
@@ -243,7 +249,11 @@ function WaitingWake(props: {
             accessibilityRole="header"
             className="shrink text-sm font-t3-bold text-warning-foreground"
           >
-            {gt({ context: "a watch's message to the agent is held back" })`Wake waiting`}
+            {waited === null
+              ? gt({ context: "a watch's message to the agent is held back" })`Wake waiting`
+              : gt({
+                  context: "a watch's message to the agent is held back",
+                })`Wake waiting for ${{ time: waited }}`}
           </Text>
         </View>
         <Text className="font-t3-bold">{watch.label}</Text>
@@ -253,6 +263,11 @@ function WaitingWake(props: {
           </Text>
         ) : null}
       </View>
+      {runLetsOthersThrough(watch) ? (
+        <Text className="text-sm text-foreground-secondary">
+          <T>Running it also lets this thread's other watches wake it.</T>
+        </Text>
+      ) : null}
       <View className="flex-row flex-wrap gap-2">
         <Button
           tone="primary"

@@ -56,6 +56,7 @@ import {
   isQuietMessageDelivery,
   OrchestrationV2MessageDelivery,
   OrchestrationV2QueueHoldReason,
+  OrchestrationV2WakeStop,
   RelayMail,
 } from "./forkOrchestration.ts";
 import { ThreadGuestShare } from "./guestShare.ts";
@@ -707,12 +708,7 @@ export const OrchestrationV2AppThread = Schema.Struct({
   lastSnoozeWakeAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   limitRecovery: Schema.optional(Schema.NullOr(OrchestrationV2LimitRecovery)),
   guestShare: Schema.optional(Schema.NullOr(ThreadGuestShare)),
-  /** The last Stop. Every wake waits, also one raised later, until a person resumes the thread. */
-  wakeStop: Schema.optional(
-    Schema.NullOr(
-      Schema.Struct({ stoppedAt: IsoDateTime, resumedAt: Schema.optional(IsoDateTime) }),
-    ),
-  ),
+  wakeStop: Schema.optional(Schema.NullOr(OrchestrationV2WakeStop)),
   pinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   pinOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
@@ -4055,6 +4051,8 @@ export const OrchestrationV2Command = Schema.Union([
     usageLimitRecoveryRequestId: Schema.optional(CommandId),
     deliveryIntent: Schema.optional(Schema.Literals(["auto", "steer", "restart"])),
     explicitQueue: Schema.optional(Schema.Literal(true)),
+    /** Refused while a turn runs or is next in line, rather than queued behind it. */
+    requiresIdle: Schema.optional(Schema.Literal(true)),
     delegatedCompletion: Schema.optional(
       Schema.Struct({
         parentRunId: RunId,
@@ -4297,6 +4295,13 @@ const OrchestrationV2InternalCommand = Schema.Union([
   /** Lets one wake try again after a hold that may end by itself, leaving the rest of the queue. */
   Schema.Struct({
     type: Schema.Literal("queued-run.release"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    runId: RunId,
+  }),
+  /** Takes a wake that is held for a person out of the queue. Its watch keeps it. */
+  Schema.Struct({
+    type: Schema.Literal("queued-wake.set-aside"),
     commandId: CommandId,
     threadId: ThreadId,
     runId: RunId,

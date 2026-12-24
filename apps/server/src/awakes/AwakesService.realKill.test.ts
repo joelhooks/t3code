@@ -169,7 +169,17 @@ it.layer(RealServer.layer.pipe(Layer.provideMerge(NodeServices.layer)), {
       expect(notices).toHaveLength(1);
       expect(notices[0]).toContain("stopped 3 times before this wake reached the agent");
       yield* world.ready(server);
-      expect(yield* world.wakeRuns).toEqual([{ status: "queued", hold: "restart_limit" }]);
+      // Its watch keeps it, so that it holds back nothing else in the thread.
+      yield* world.eventually(
+        server,
+        "the wake left the queue",
+        world.queue.pipe(Effect.map((queue) => (queue.length === 0 ? true : undefined))),
+      );
+      expect(yield* world.wakeRuns).toEqual([{ status: "cancelled", hold: "restart_limit" }]);
+      expect((yield* world.watch).facts.pending).toMatchObject([
+        { wait: { reason: "person", until: null } },
+      ]);
+      expect(yield* world.notices).toEqual(notices);
       expect(yield* world.wakesTaken).toHaveLength(0);
       expect(yield* world.promptsAtAgent(INSTRUCTION)).toBe(0);
     }),

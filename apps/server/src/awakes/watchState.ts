@@ -58,6 +58,8 @@ const WakeWait = Schema.Struct({
   since: Schema.Number,
   until: Schema.NullOr(Schema.Number),
   tries: Schema.Number,
+  /** Who made the Stop it waits for. Absent when that was not recorded. */
+  stoppedBy: Schema.optional(Schema.Literals(["person", "agent"])),
 });
 export type WakeWait = typeof WakeWait.Type;
 
@@ -80,6 +82,10 @@ const Delivery = Schema.Struct({
   wait: Schema.optional(WakeWait),
   /** A person asked for it, so it goes before older wakes and skips the idle gap. */
   runNow: Schema.optional(Schema.Boolean),
+  /** A person let it go on, so it is sent even if the agent may already have it. */
+  letGo: Schema.optional(Schema.Boolean),
+  /** T3 Code can't tell whether the agent got it. The thread's other watches may pass it. */
+  unconfirmed: Schema.optional(Schema.Boolean),
 });
 export type Delivery = typeof Delivery.Type;
 
@@ -275,8 +281,8 @@ const owe = (
 ): WatchFacts => {
   const pending = [...facts.pending, ...deliveries.map((delivery) => ({ ...delivery, raisedAt }))];
   const dropped = Math.max(0, pending.length - MAX_PENDING);
-  // The thread already has the first one once it is accepted, so it is never the one dropped.
-  const sent = pending[0]?.accepted === true ? 1 : 0;
+  // The thread already has the first one once it is accepted, or may have, so it is never dropped.
+  const sent = pending[0]?.accepted === true || pending[0]?.unconfirmed === true ? 1 : 0;
   return {
     ...facts,
     missedTicks: facts.missedTicks + dropped,
@@ -640,7 +646,14 @@ export const endWatch = (
 const raisedAtOf = (watch: StoredWatch, delivery: Delivery): number =>
   delivery.raisedAt ?? watch.updatedAt;
 
-/** What a thread's watches deliver next: the wake it has, the one a person ran, or the oldest. */
+/** Whether a wake that the agent may already have still waits for a person to decide. */
+export const isInDoubt = ({ accepted, unconfirmed, wait }: Delivery): boolean =>
+  accepted !== true && unconfirmed === true && wait?.reason === "person";
+
+/**
+ * What a thread's watches deliver next: the wake it has, the one a person ran, or the oldest. One in
+ * doubt comes last, so that it holds back only its own watch.
+ */
 export const nextWake = (
   watches: ReadonlyArray<StoredWatch>,
 ): { readonly watch: StoredWatch; readonly delivery: Delivery } | undefined =>
@@ -652,6 +665,7 @@ export const nextWake = (
     .toSorted(
       (left, right) =>
         Number(right.delivery.accepted === true) - Number(left.delivery.accepted === true) ||
+        Number(isInDoubt(left.delivery)) - Number(isInDoubt(right.delivery)) ||
         Number(right.delivery.runNow === true) - Number(left.delivery.runNow === true) ||
         raisedAtOf(left.watch, left.delivery) - raisedAtOf(right.watch, right.delivery),
     )[0];
@@ -666,17 +680,23 @@ export const wakeWaitOf = (
 ): WakeWait | undefined => {
   const [owed] = watch.facts.pending;
   if (owed === undefined) return undefined;
+  if (isInDoubt(owed)) return owed.wait;
   const ahead = nextWake(threadWatches)?.delivery.wait;
   return ahead?.until === null ? ahead : (owed.wait ?? ahead);
 };
+
+const IN_DOUBT_NOTICE =
+  "T3 Code can't tell whether the agent got this wake, so it waits for you. Run it or send a message in this thread to send it again, or drop it.";
 
 const waitNotice = (wait: WakeWait): string => {
   const next = wait.until === null ? "" : ` T3 Code tries again at ${iso(wait.until)}.`;
   switch (wait.reason) {
     case "stop":
-      return "A wake is waiting because this thread was stopped. Run it, send a message or resume the queue to let it through, or drop it.";
+      return wait.stoppedBy === "agent"
+        ? "A wake is waiting because an agent stopped this thread. It goes on when that agent writes here again, or when you run it or send a message. You can also drop it."
+        : `A wake is waiting because ${wait.stoppedBy === "person" ? "a person stopped this thread" : "this thread was stopped"}. Run it or send a message to let it through, or drop it.`;
     case "person":
-      return "A wake is waiting for you. Run it, send a message in this thread or resume its queue to let it through, or drop it.";
+      return "A wake is waiting for you. Run it or send a message in this thread to let it through, or drop it.";
     case "held":
     case "idle":
       return `A wake is waiting in this thread's queue.${next}`;
@@ -723,6 +743,7 @@ const isoOrNull = (at: number | null) => (at === null ? null : iso(at));
 
 export const toRecord = (watch: StoredWatch, wait: WakeWait | undefined): AwakesWatchRecord => {
   const { definition, facts } = watch;
+  const inDoubt = facts.pending[0] !== undefined && isInDoubt(facts.pending[0]);
   return {
     id: watch.id,
     threadId: watch.threadId,
@@ -743,8 +764,16 @@ export const toRecord = (watch: StoredWatch, wait: WakeWait | undefined): Awakes
     createdAt: iso(watch.createdAt),
     updatedAt: iso(watch.updatedAt),
     waitingWake:
-      wait === undefined ? null : { reason: wait.reason, retryAt: isoOrNull(wait.until) },
-    failureMessage: wait === undefined ? facts.failure : waitNotice(wait),
+      wait === undefined
+        ? null
+        : {
+            reason: wait.reason,
+            retryAt: isoOrNull(wait.until),
+            since: iso(wait.since),
+            holdsOthers: wait.until === null && !inDoubt,
+          },
+    failureMessage:
+      wait === undefined ? facts.failure : inDoubt ? IN_DOUBT_NOTICE : waitNotice(wait),
     wakeInstruction: definition.kind === "machine" ? null : definition.instruction,
   };
 };

@@ -509,6 +509,11 @@ export const make = Effect.gen(function* () {
       const resends: Array<EffectOutbox.PendingOrchestrationEffectV2> = [];
       for (const run of resendCandidates) {
         const isWake = isKeptWake(run);
+        // Before a Stop, which an agent may lift: only a person may send this one again.
+        if (projection.cutWakes.unconfirmed.has(run.id)) {
+          requeuedWakes.set(run.id, "restart_limit");
+          continue;
+        }
         if (
           (!isWake && restartContinuationBlocked(projection, run, now, false)) ||
           (yield* restartStopRequested(projections.getThreadRecords, projection.thread, run).pipe(
@@ -523,10 +528,6 @@ export const make = Effect.gen(function* () {
           ))
         ) {
           if (isWake) requeuedWakes.set(run.id, "stop");
-          continue;
-        }
-        if (projection.cutWakes.unconfirmed.has(run.id)) {
-          requeuedWakes.set(run.id, "restart_limit");
           continue;
         }
         const resendCommandId = CommandId.make(`command:restart-resend:${run.id}`);
@@ -740,7 +741,7 @@ export const make = Effect.gen(function* () {
             type: "system_notice",
             message: projection.cutWakes.unconfirmed.has(runId)
               ? "The server stopped while it was handing this wake to the agent, which may already have it, so it waits for you to run it again or drop it."
-              : `The server stopped ${MAX_RESENDS} times before this wake reached the agent, so it waits for you to resume the queue.`,
+              : `The server stopped ${MAX_RESENDS} times before this wake reached the agent, so it waits for you to run it or drop it.`,
           },
         });
       }

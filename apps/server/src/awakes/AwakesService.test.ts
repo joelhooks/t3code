@@ -513,21 +513,22 @@ describe("AwakesService", () => {
           Effect.gen(function* () {
             const awakes = yield* AwakesService.AwakesService;
             yield* world.awaitWait("person");
-            const [run] = yield* wakeRuns;
-            expect(run).toMatchObject({
-              status: "queued",
-              queueHeld: true,
-              queueHoldReason: "restart_limit",
-            });
+            yield* world.awaitSaved(({ facts }) => facts.pending[0]?.accepted === false);
+            expect(yield* wakeRuns).toMatchObject([
+              { status: "cancelled", queueHoldReason: "restart_limit" },
+            ]);
             const threads = yield* ThreadManagementService.ThreadManagementService;
             const { turnItems } = yield* threads.getThreadRecords(threadId, ["turnItems"], {
               turnItemTypes: ["system_notice"],
             });
-            expect(turnItems).toMatchObject([{ title: "Wake paused" }]);
+            expect(turnItems).toMatchObject([
+              { title: "Wake set aside", message: expect.stringContaining("stopped 3 times") },
+            ]);
             const [watch] = (yield* awakes.list({ threadId })).watches;
             expect(watch?.failureMessage).toContain("waiting for you");
             expect(yield* Queue.size(world.starts)).toBe(0);
             // A person can still run it.
+            yield* TestClock.adjust("1 second");
             yield* say("go on");
             const texts = [
               (yield* Queue.take(world.prompts).pipe(Effect.tap((prompt) => prompt.end()))).text,
@@ -829,9 +830,9 @@ describe("AwakesService", () => {
                 yield* world.awaitWait("held");
               }
               yield* stop;
-              yield* world.awaitWait("person");
+              yield* world.awaitSaved(({ facts }) => facts.pending[0]?.accepted === false);
               expect(yield* wakeRuns).toMatchObject([
-                { status: "queued", queueHeld: true, queueHoldReason: "stop" },
+                { status: "cancelled", queueHoldReason: "stop" },
               ]);
               if (state === "queued") {
                 yield* busy.end();
@@ -847,9 +848,7 @@ describe("AwakesService", () => {
               yield* TestClock.adjust("5 minutes");
               yield* TestClock.adjust("2 hours");
               expect(yield* Queue.size(world.prompts)).toBe(0);
-              expect(yield* wakeRuns).toMatchObject([
-                { status: "queued", queueHoldReason: "stop" },
-              ]);
+              expect(yield* wakeRuns).toHaveLength(1);
 
               yield* say("carry on");
               const texts: Array<string> = [];
@@ -906,7 +905,7 @@ describe("AwakesService", () => {
               yield* world.awaitWait("stop");
               const waiting = (yield* awakes.list({ threadId })).watches;
               expect(waiting).toMatchObject([{ label: "B", status: "satisfied" }]);
-              expect(waiting[0]?.failureMessage).toContain("was stopped");
+              expect(waiting[0]?.failureMessage).toContain("a person stopped this thread");
               yield* TestClock.adjust("2 hours");
               yield* TestClock.adjust("2 hours");
               expect(yield* Queue.size(world.prompts)).toBe(0);
@@ -1002,7 +1001,7 @@ describe("AwakesService", () => {
                 status: "satisfied",
                 deliveries: 0,
                 waitingWake: { reason: "stop", retryAt: null },
-                failureMessage: expect.stringContaining("was stopped"),
+                failureMessage: expect.stringContaining("a person stopped this thread"),
               };
               const isHeld = Effect.gen(function* () {
                 expect(yield* Queue.size(world.prompts)).toBe(0);
@@ -1106,7 +1105,7 @@ describe("AwakesService", () => {
             });
             yield* world.awaitSaved(({ facts }) => facts.pending[0]?.accepted === true);
             yield* stop;
-            yield* world.awaitWait("person");
+            yield* world.awaitSaved(({ facts }) => facts.pending[0]?.accepted === false);
             expect(yield* awakes.cancel(id, { wakeOnly: true })).toMatchObject({
               status: "active",
               waitingWake: null,

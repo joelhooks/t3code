@@ -7,7 +7,13 @@ export type AwakesKillPoint =
   /** The match is saved; T3 Code has not been asked to wake the thread. */
   | "after_match_before_send"
   /** The thread accepted the wake; the provider has not been handed its prompt. */
-  | "after_send_before_provider_prompt";
+  | "after_send_before_provider_prompt"
+  /** The thread's queue holds a wake for a person; its watch has not noticed. */
+  | "before_held_wake_is_noted"
+  /** The watch says what the wake waits for; the queue still has it. */
+  | "before_held_wake_leaves_queue"
+  /** The queue let go of the wake; its watch still says the thread has it. */
+  | "after_held_wake_left_queue";
 
 export type AwakesHoldPoint =
   /** The turn is announced, where the adapter does that first; the prompt has not left. */
