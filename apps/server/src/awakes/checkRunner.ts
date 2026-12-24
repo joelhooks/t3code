@@ -2,6 +2,7 @@ import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
 import * as ProcessRunner from "../processRunner.ts";
@@ -29,15 +30,23 @@ const SCOPE_PROPERTIES = [
 export const CHECK_COMMAND = "T3_WATCH_COMMAND";
 
 /**
+ * Written to stdout just before the command starts. A launcher that fails exits 1, as a condition
+ * that is not met does, and only this tells them apart. It comes first and no output is ever shown,
+ * so a command can neither fake it, hide it nor leak it.
+ */
+export const CHECK_STARTED = "t3-check-started";
+
+const ownScope = (file: string) =>
+  `while IFS= read -r line; do case $line in 0::*/t3code-${SCOPE_NAME}-*.scope) echo 1 >"/sys/fs/cgroup\${line#0::}/${file}" ;; esac; done 2>/dev/null </proc/self/cgroup`;
+
+/**
  * Waits for the check's stdin to close, which it does when the check ends and when T3 Code dies,
  * however it dies. Then it ends all that is left: the scope, or without one the process group.
  */
 const END_SCRIPT = [
   "trap '' HUP INT TERM",
   "read -r _",
-  `while IFS= read -r line; do case $line in 0::*/t3code-${SCOPE_NAME}-*.scope)`,
-  '  echo 1 >"/sys/fs/cgroup${line#0::}/cgroup.kill" ;;',
-  "esac; done </proc/self/cgroup",
+  ownScope("cgroup.kill"),
   'kill -KILL -- "-$1"',
 ].join("\n");
 
@@ -48,11 +57,25 @@ const END_SCRIPT = [
 const CHECK_SCRIPT = [
   `command=$${CHECK_COMMAND}`,
   `unset ${CHECK_COMMAND}`,
+  // Else a pipe could pass off the kill of a tool that used too much memory as an ordinary failure.
+  ownScope("memory.oom.group"),
   "exec 3<&0 </dev/null",
   '/bin/sh -c "$1" t3-check-end "$$" <&3 3<&- >/dev/null 2>&1 &',
   "exec 3<&-",
+  `printf %s ${CHECK_STARTED}`,
   'exec /bin/sh -c "$command"',
 ].join("\n");
+
+export class CheckNotStartedError extends Schema.TaggedError<CheckNotStartedError>()(
+  "CheckNotStartedError",
+  { exitCode: Schema.NullOr(Schema.Number), launcherOutput: Schema.String },
+) {
+  override get message(): string {
+    const ended =
+      this.exitCode === null ? "timed out" : `exited with code ${String(this.exitCode)}`;
+    return `The watch's check never started: its launcher ${ended}. ${this.launcherOutput}`.trim();
+  }
+}
 
 export const makeCheckRunner = Effect.gen(function* () {
   const processRunner = yield* ProcessRunner.ProcessRunner;
@@ -72,7 +95,7 @@ export const makeCheckRunner = Effect.gen(function* () {
         return effect.pipe(slots.withPermits(1), own.withPermits(1));
       });
 
-  /** The command's exit code, or null when it timed out. */
+  /** The command's exit code, or null when it timed out. Fails when it did not get to run. */
   const run = Effect.fn("awakes.runCheck")(function* (
     check: SensorCheck,
     threadId: ThreadId,
@@ -88,6 +111,7 @@ export const makeCheckRunner = Effect.gen(function* () {
       outputMode: "truncate",
     } as const;
     if (isWindows) {
+      // Nothing stands between T3 Code and cmd.exe here, so one that can't start fails by itself.
       const args = [check.command];
       const { code } = yield* processRunner.run({
         ...input,
@@ -105,9 +129,23 @@ export const makeCheckRunner = Effect.gen(function* () {
       env,
       properties: SCOPE_PROPERTIES,
     });
-    const { code } = yield* processRunner
-      .run({ ...input, command, args, env: { ...env, [CHECK_COMMAND]: check.command } })
+    let head = "";
+    const { code, stderr } = yield* processRunner
+      .run({
+        ...input,
+        command,
+        args,
+        env: { ...env, [CHECK_COMMAND]: check.command },
+        // Seen as it comes, since a result that timed out has no output.
+        onStdoutChunk: (chunk) => {
+          const missing = CHECK_STARTED.length - head.length;
+          if (missing > 0) head += Buffer.from(chunk.subarray(0, missing)).toString("latin1");
+        },
+      })
       .pipe(Effect.ensuring(unit === undefined ? Effect.void : agentScope.stop(unit)));
+    if (head !== CHECK_STARTED) {
+      return yield* new CheckNotStartedError({ exitCode: code, launcherOutput: stderr.trim() });
+    }
     return code;
   });
 

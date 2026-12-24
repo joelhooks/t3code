@@ -18,6 +18,7 @@ import type {
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as CodexErrors from "effect-codex-app-server/errors";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as DateTime from "effect/DateTime";
@@ -44,7 +45,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as AwakesService from "./AwakesService.ts";
 import * as AwakesStore from "./AwakesStore.ts";
-import { CHECK_COMMAND } from "./checkRunner.ts";
+import { CHECK_COMMAND, CHECK_STARTED } from "./checkRunner.ts";
 import type { StoredWatch } from "./watchState.ts";
 
 const previousAwakesEnabled = process.env.T3CODE_AWAKES_ENABLED;
@@ -207,11 +208,15 @@ const makeWorld = Effect.gen(function* () {
       ),
   };
 
+  /** With `real`, checks run as real processes, and `ran` hears of each once it has ended. */
+  const shell = { real: false };
+  const realShell = yield* ProcessRunner.make();
   const layerShell = Layer.succeed(ProcessRunner.ProcessRunner, {
-    run: (input) =>
-      (input.stdin === undefined
-        ? Queue.offer(ran, input)
-        : Queue.offer(bridged, input.stdin)
+    run: (input) => {
+      if (shell.real) return realShell.run(input).pipe(Effect.ensuring(Queue.offer(ran, input)));
+      input.onStdoutChunk?.(new TextEncoder().encode(CHECK_STARTED));
+      return (
+        input.stdin === undefined ? Queue.offer(ran, input) : Queue.offer(bridged, input.stdin)
       ).pipe(
         Effect.as({
           stdout: "",
@@ -225,7 +230,8 @@ const makeWorld = Effect.gen(function* () {
           stdoutInvalidUtf8: false,
           stderrInvalidUtf8: false,
         }),
-      ),
+      );
+    },
   });
   const layerStore = Layer.effect(
     AwakesStore.AwakesStore,
@@ -319,6 +325,7 @@ const makeWorld = Effect.gen(function* () {
     folder,
     server,
     provider,
+    shell,
     passing,
     prompts,
     starts,
@@ -1787,6 +1794,40 @@ describe("AwakesService", () => {
             }),
           );
         }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    );
+
+    it.effect("wakes the thread when its checks cannot start, though the condition is met", () =>
+      Effect.gen(function* () {
+        const world = yield* makeWorld;
+        world.shell.real = true;
+        yield* world
+          .server(
+            Effect.gen(function* () {
+              const awakes = yield* AwakesService.AwakesService;
+              yield* seed(world.folder);
+              const { id } = yield* arm(until("Build", "true"));
+              for (let attempt = 0; attempt < 8; attempt += 1) {
+                yield* Queue.take(world.ran);
+                yield* TestClock.adjust("5 minutes");
+              }
+              yield* world.awaitSaved(
+                ({ status, facts }) => status !== "active" || facts.checks > 0,
+              );
+              expect(yield* awakes.get(id)).toMatchObject({ status: "failed", lastExitCode: null });
+              const { text } = yield* Queue.take(world.prompts);
+              expect(text).toContain('Watch "Build" stopped: its check could not run 8 times');
+              expect(text).toContain("that this server can start commands");
+              expect(text).not.toContain(CHECK_STARTED);
+            }),
+          )
+          .pipe(
+            // As `systemd-run` does without a service manager to ask.
+            Effect.provideService(AgentScope, {
+              ...AgentScope.defaultValue(),
+              wrap: () => Effect.succeed({ command: "/bin/sh", args: ["-c", "exit 1"] }),
+            }),
+          );
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     );
 
     it.effect("wakes the thread when a paused watch runs out, repeats included", () =>
