@@ -1,8 +1,27 @@
-import { CodemodeSandbox } from "@earendil-works/pi-codemode";
-import { resolveSchemaRef, schemaToType } from "@earendil-works/pi-codemode/declarations";
-import { searchCatalog } from "@earendil-works/pi-codemode/discovery";
+import * as NodeModule from "node:module";
+
+import type * as Codemode from "@earendil-works/pi-codemode";
+import type * as CodemodeDiscovery from "@earendil-works/pi-codemode/discovery";
 import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as Predicate from "effect/Predicate";
+
+let loaded: (typeof Codemode & typeof CodemodeDiscovery) | undefined;
+
+/**
+ * The sandbox starts a worker file and reads WebAssembly beside its own module, so it loads from
+ * disk. The shipped server is one executable, which cannot import such a package by name.
+ */
+const sandbox = () => {
+  if (loaded !== undefined) return loaded;
+  const manifest = NodeModule.findPackageJSON("@earendil-works/pi-codemode", import.meta.url);
+  if (manifest === undefined) throw new Error("The code mode sandbox is not installed.");
+  const require = NodeModule.createRequire(manifest);
+  loaded = {
+    ...(require("./dist/index.js") as typeof Codemode),
+    ...(require("./dist/discovery.js") as typeof CodemodeDiscovery),
+  };
+  return loaded;
+};
 
 /** Runs a program over T3's own tools. Registered only while the `code_mode` feature flag is on. */
 export const TOOL_EXECUTE = "tool_execute";
@@ -102,7 +121,7 @@ export const modeRefusal = (modes: CallerModes): string | undefined =>
 const outline = (schema: unknown, root: unknown, depth: number): string => {
   const node =
     Predicate.isObject(schema) && "$ref" in schema && typeof schema.$ref === "string"
-      ? resolveSchemaRef(schema.$ref, root)
+      ? sandbox().resolveSchemaRef(schema.$ref, root)
       : schema;
   if (!Predicate.isObject(node)) return "";
   const { anyOf, oneOf, properties, items } = node as Record<string, unknown>;
@@ -134,7 +153,7 @@ export interface ProgramTool {
 /** `tools.<name>(args)` as a program calls it, with the field names of what it resolves to. */
 export const toolSignature = (tool: Omit<ProgramTool, "description">): string => {
   const input = Predicate.isObject(tool.inputSchema)
-    ? schemaToType(tool.inputSchema as Record<string, unknown>, { maxChars: 3_000 })
+    ? sandbox().schemaToType(tool.inputSchema as Record<string, unknown>, { maxChars: 3_000 })
     : "unknown";
   const output =
     [3, 2, 1]
@@ -145,7 +164,7 @@ export const toolSignature = (tool: Omit<ProgramTool, "description">): string =>
 
 /** What `search(query)` answers inside a program. */
 const describeMatches = (tools: ReadonlyArray<ProgramTool>, query: string) => {
-  const matches = searchCatalog(
+  const matches = sandbox().searchCatalog(
     {
       tools: tools.map(({ name, description, inputSchema }) => ({
         name,
@@ -285,7 +304,7 @@ export const make = () => {
 
     const available = input.tools.filter(({ name }) => Object.hasOwn(PROGRAM_TOOLS, name));
     try {
-      const outcome = await new CodemodeSandbox({
+      const outcome = await new (sandbox().CodemodeSandbox)({
         tools: available.map(({ name }) => ({
           name,
           execute: (args, { signal }) => callTool(name, args, signal),
@@ -324,6 +343,12 @@ export const make = () => {
             }
           : {}),
         ...shared,
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        error: `Programs cannot run here. Call the tools directly. ${cut(String(error), MAX_ERROR_CHARS)}`,
+        calls: [],
       };
     } finally {
       input.signal.removeEventListener("abort", onAbort);
