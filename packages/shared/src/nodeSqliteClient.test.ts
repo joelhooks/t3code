@@ -25,6 +25,8 @@ const silentWorkers = vi.hoisted(() => ({ on: false, readyOnTerminate: false }))
 const failingWorkers = vi.hoisted(() => ({ message: undefined as string | undefined }));
 const checkpointWorkers = vi.hoisted((): Array<NodeWorkerThreads.Worker> => []);
 const checkpointWorkerOverrides = vi.hoisted(() => ({
+  /** Any connection it has open stalls with a read transaction after each check. */
+  stalls: false,
   frames: undefined as number | undefined,
   maxAgeMs: undefined as number | undefined,
 }));
@@ -38,6 +40,14 @@ vi.mock("node:worker_threads", async (importOriginal) => {
       if (data?.frames !== undefined) {
         data.frames = checkpointWorkerOverrides.frames ?? data.frames;
         data.maxAgeMs = checkpointWorkerOverrides.maxAgeMs ?? 25;
+        if (checkpointWorkerOverrides.stalls) {
+          args[0] = String(args[0]).replace(
+            "check(force);",
+            `check(force);
+            if (db && !db.isTransaction) db.exec("BEGIN; SELECT * FROM sqlite_schema");
+            parentPort.postMessage({ type: "stalled" });`,
+          );
+        }
       }
       super(
         ...((silentWorkers.on
@@ -832,6 +842,50 @@ it.effect("drains a small WAL after a reader releases frame zero without another
         worker.off("message", onMessage);
       }
     }).pipe(Effect.provide(SqliteClient.layer({ filename, writerWorker: true })));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("sets up a new database although the checkpoint connection stalls with a lock", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-sqlite-new-" });
+    yield* fakeCheckpointNotifications;
+    yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        checkpointWorkerOverrides.stalls = true;
+      }),
+      () =>
+        Effect.sync(() => {
+          checkpointWorkerOverrides.stalls = false;
+        }),
+    );
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const stalled = yield* Queue.unbounded<void>();
+      checkpointWorkers.at(-1)!.on("message", ({ type }: { type: string }) => {
+        if (type === "stalled") Queue.offerUnsafe(stalled, undefined);
+      });
+      const checkpointTurn = Effect.suspend(() => {
+        vi.advanceTimersByTime(50);
+        return Queue.take(stalled);
+      });
+      // A real server waits five seconds here, and then does not start.
+      yield* sql`PRAGMA busy_timeout = 0`;
+      yield* checkpointTurn;
+      yield* sql`PRAGMA auto_vacuum = INCREMENTAL`;
+      yield* checkpointTurn;
+      yield* sql`PRAGMA journal_mode = WAL`;
+      yield* checkpointTurn;
+      yield* sql`CREATE TABLE entries(value INTEGER)`;
+      yield* checkpointTurn;
+      yield* sql.withTransaction(sql`INSERT INTO entries VALUES (1)`);
+      assert.deepEqual(yield* sql`SELECT value FROM entries`.values, [[1]]);
+    }).pipe(
+      Effect.provide(
+        SqliteClient.layer({ filename: path.join(directory, "new.sqlite"), writerWorker: true }),
+      ),
+    );
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
