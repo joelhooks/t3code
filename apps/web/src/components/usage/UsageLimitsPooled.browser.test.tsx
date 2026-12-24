@@ -3,7 +3,7 @@ import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { expect, it } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { render } from "../../../test/render";
@@ -87,4 +87,47 @@ it.each([
     default: await popoverBadge(/12% left/, "12%"),
     second: await popoverBadge(/100% left/, "100%"),
   }).toEqual({ default: defaultBadge, second: secondBadge });
+});
+
+// regression: crossing another account's bar moved the popover, and its reset button, to that account
+it("keeps a clicked account's popover until it closes, then follows the pointer again", async () => {
+  const providers = [
+    claude("claudeAgent", 88, "2026-01-03T00:00:00.000Z"),
+    claude("claudeAgent_2", 0, "2026-01-07T00:00:00.000Z"),
+  ];
+  await using screen = await render(
+    <RegistryContext.Provider value={appAtomRegistry}>
+      <UsageLimitsPooled
+        now={now}
+        presentations={
+          new Map([
+            [
+              EnvironmentId.make("primary"),
+              { entry: { target: { label: "Local" } }, serverConfig: { providers } },
+            ],
+          ])
+        }
+      />
+    </RegistryContext.Provider>,
+  );
+  const first = screen.getByRole("button", { name: /12% left/ }).first();
+  const second = screen.getByRole("button", { name: /100% left/ }).first();
+  const shown = () =>
+    page.getByRole("dialog").query()?.querySelector("[data-current]")?.textContent ?? "";
+
+  await first.click();
+  await expect.poll(shown).toContain("12%");
+  await second.hover();
+  // A moved popover would show the second account by the time the pointer is back inside it.
+  await page.getByRole("dialog").getByText("Signed in").first().hover();
+  expect(shown()).toContain("12%");
+
+  await second.click();
+  await expect.poll(shown).toContain("100%");
+  await userEvent.keyboard("{Escape}");
+  await expect.poll(() => page.getByRole("dialog").query()).toBeNull();
+  await first.hover();
+  await expect.poll(shown).toContain("12%");
+  await second.hover();
+  await expect.poll(shown).toContain("100%");
 });
