@@ -418,12 +418,11 @@ export const make = Effect.gen(function* () {
       };
       let largeFiles = false;
       const reader = OutgoingCommits.readOutgoing({
-        commit: (sha, author, parents) => {
+        commit: (sha, people, parents) => {
           if (parents > 2) wide.push(sha.slice(0, 12));
           // With no rules there is no author to compare with, and nothing is said of anyone's commits.
-          if (rules !== null && !PublicPushRules.isAuthoredBy(rules.author, author)) {
-            others.push(`${sha.slice(0, 12)} (${author.name})`);
-          }
+          const other = rules === null ? null : PublicPushRules.otherPersonOf(rules.author, people);
+          if (other !== null) others.push(`${sha.slice(0, 12)} (${other})`);
         },
         message: (sha, text) => find(check.message(sha, text)),
         path: (sha, file, deleted) => {
@@ -499,7 +498,7 @@ export const make = Effect.gen(function* () {
       const { allowPath } = publicRules;
       if (outgoing.others.length > 0) {
         return yield* refuse(
-          `${repository} is public, or T3 Code cannot tell, and its app did not author ${some(outgoing.others)}. ${PublicPushRules.authorNext(publicRules.author)}`,
+          `${repository} is public, or T3 Code cannot tell, and its app did not both author and commit ${some(outgoing.others)}. ${PublicPushRules.authorNext(publicRules.author)}`,
         );
       }
       if (outgoing.unread.size > 0) {
@@ -562,7 +561,7 @@ export const make = Effect.gen(function* () {
       note:
         outgoing.others.length === 0
           ? undefined
-          : `The push held commits that T3 Code's GitHub app did not author: ${some(outgoing.others)}.`,
+          : `The push held commits that T3 Code's GitHub app did not both author and commit: ${some(outgoing.others)}.`,
     };
   });
 

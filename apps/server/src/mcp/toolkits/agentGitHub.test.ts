@@ -88,6 +88,17 @@ import * as PullRequestsHandlers from "./pullRequests/handlers.ts";
 import { PullRequestsToolkit } from "./pullRequests/tools.ts";
 
 const BRANCH = "feature";
+/** What `git commit --amend --author` leaves where the machine's own user is Joel. */
+const COMMITTED_BY_JOEL = [
+  "-c",
+  "user.name=Joel",
+  "-c",
+  "user.email=joel@example.com",
+  "commit",
+  "--allow-empty",
+  "-m",
+  "Amended",
+];
 const THREAD_ID = ThreadId.make("thread-1");
 const ref = { projectId: AGENT_PROJECT_ID, host: "github.com", repository: "acme/web", number: 7 };
 const issueRef = {
@@ -1284,6 +1295,11 @@ it.layer(layerBaseSupport, { excludeTestServices: true })("agents' GitHub identi
             says: "a.txt:1 [aws-key]",
           },
           {
+            name: "a secret between NULs",
+            before: ({ commit }) => commit("Packed", { "a.bin": `region\0${KEY}\0s\n` }),
+            says: "a.bin:1 [aws-key]",
+          },
+          {
             name: "a secret far along",
             before: ({ commit }) =>
               commit("Long", { "a.js": `${"x ".repeat(400_000)}${KEY} ${"y ".repeat(400_000)}\n` }),
@@ -1621,6 +1637,13 @@ it.layer(layerBaseSupport, { excludeTestServices: true })("agents' GitHub identi
           early: true,
         },
         {
+          name: "a push address set to stop pushes",
+          before: ({ git }) =>
+            git(["config", "remote.origin.pushurl", "ours-only::push-blocked/acme/web.git"]),
+          says: "Do not change this checkout's remotes",
+          early: true,
+        },
+        {
           name: "a push address the checkout rewrites",
           before: ({ git }) =>
             git([
@@ -1698,7 +1721,7 @@ it.layer(layerBaseSupport, { excludeTestServices: true })("agents' GitHub identi
           name: "a commit the app did not author, on a public repository",
           before: ({ git }) =>
             git(["commit", "--allow-empty", "--author=Joel <joel@example.com>", "-m", "By hand"]),
-          says: "its app did not author",
+          says: "its app did not both author and commit",
         },
         {
           name: "the app's name on another address",
@@ -1710,7 +1733,29 @@ it.layer(layerBaseSupport, { excludeTestServices: true })("agents' GitHub identi
               "-m",
               "By hand",
             ]),
-          says: "its app did not author",
+          says: "its app did not both author and commit",
+        },
+        {
+          name: "the app's commit with another committer, on a public repository",
+          before: ({ git }) =>
+            git([...COMMITTED_BY_JOEL, `--author=${APP_AUTHOR.name} <${APP_AUTHOR.email}>`]),
+          says: "(committed by Joel)",
+        },
+        {
+          name: "no commit made on GitHub",
+          before: ({ git }) =>
+            git([
+              "-c",
+              "user.name=GitHub",
+              "-c",
+              "user.email=noreply@github.com",
+              "commit",
+              "--allow-empty",
+              `--author=${APP_AUTHOR.name} <${APP_AUTHOR.email}>`,
+              "-m",
+              "Merge",
+            ]),
+          says: "succeeded",
         },
         {
           name: "a private path, on a public repository",
@@ -1794,7 +1839,7 @@ it.layer(layerBaseSupport, { excludeTestServices: true })("agents' GitHub identi
           yield* on.git([...byHand, "Not there yet"]);
           const { exit: refused } = yield* on.create();
           expect(messageOf(refused)).toContain("(Joel)");
-          expect(messageOf(refused)).toContain("its app did not author");
+          expect(messageOf(refused)).toContain("its app did not both author and commit");
         }).pipe(Effect.provide(layerGit)),
       );
 
@@ -1941,9 +1986,16 @@ it.layer(layerBaseSupport, { excludeTestServices: true })("agents' GitHub identi
             "-m",
             "By hand",
           ]);
+          const by = yield* on.local;
+          yield* on.git([
+            ...COMMITTED_BY_JOEL,
+            `--author=${APP_AUTHOR.name} <${APP_AUTHOR.email}>`,
+          ]);
           const now = yield* on.local;
           const { exit } = yield* on.create();
-          expect(messageOf(exit)).toContain(`did not author: ${now.slice(0, 12)} (Joel).`);
+          expect(messageOf(exit)).toContain(
+            `did not both author and commit: ${now.slice(0, 12)} (committed by Joel), ${by.slice(0, 12)} (Joel).`,
+          );
           expect(yield* on.published).toBe(now);
         }).pipe(Effect.provide(layerGit)),
       );

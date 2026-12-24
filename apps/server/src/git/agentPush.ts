@@ -255,9 +255,16 @@ export const makeAgentPush = (server: {
     );
     if (addresses.length === 0 || elsewhere !== undefined) {
       if (!needsPush) return null;
+      // Such as one nobody can push to, set to keep a checkout's `git push` from GitHub.
+      if (elsewhere !== undefined && gitHubApiHostForRemote(elsewhere.url) === null) {
+        return yield* refuse(
+          cwd,
+          `The remote ${remote.remoteName} has a push address that is not on GitHub, which may be to keep pushes from here away from it. Do not change this checkout's remotes or push settings. ${AGENT_REFUSAL_NEXT}`,
+        );
+      }
       return yield* refuse(
         cwd,
-        `A push of ${branch} goes to the remote ${remote.remoteName}, which is not ${target.repository}, where the pull request would be. T3 Code's GitHub app does not push to a fork or a second repository. Set branch.${branch}.pushRemote to the remote for ${target.repository} and call again, or say that Joel must push this branch himself.`,
+        `A push of ${branch} goes to the remote ${remote.remoteName}, which is not ${target.repository}, where the pull request would be. T3 Code's GitHub app does not push to a fork or a second repository. If this checkout already has a remote for ${target.repository}, set branch.${branch}.pushRemote to it and call again. Otherwise add none, and say that Joel must push this branch himself.`,
       );
     }
     if (target.host !== "github.com") {

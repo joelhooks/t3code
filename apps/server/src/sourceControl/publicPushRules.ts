@@ -7,6 +7,11 @@ export interface CommitAuthor {
   readonly email: string;
 }
 
+export interface CommitPeople {
+  readonly author: CommitAuthor;
+  readonly committer: CommitAuthor;
+}
+
 const Filled = Schema.String.check(Schema.isPattern(/\S/));
 const PushRulesFile = Schema.Struct({
   /** Who the app's own commits are by. */
@@ -26,8 +31,25 @@ export const decodePushRulesFile = Schema.decodeEffect(Schema.fromJsonString(Pus
   onExcessProperty: "error",
 });
 
-export const isAuthoredBy = (app: CommitAuthor, author: CommitAuthor): boolean =>
-  author.name === app.name && author.email.trim() === app.email.trim();
+/** The committer of what is committed on GitHub itself, such as by its merge button. */
+const GITHUB: CommitAuthor = { name: "GitHub", email: "noreply@github.com" };
+
+const isSame = (one: CommitAuthor, other: CommitAuthor): boolean =>
+  one.name === other.name && one.email.trim() === other.email.trim();
+
+/**
+ * Who else a commit shows, or null when it is all the app's. `git commit --amend --author` leaves
+ * the machine's own user as committer, whose name and email GitHub then publishes.
+ */
+export const otherPersonOf = (
+  app: CommitAuthor,
+  { author, committer }: CommitPeople,
+): string | null => {
+  if (!isSame(app, author)) return author.name;
+  return isSame(app, committer) || isSame(GITHUB, committer)
+    ? null
+    : `committed by ${committer.name}`;
+};
 
 export interface PublicPushRule {
   readonly id: string;
@@ -154,16 +176,25 @@ const found = (
   rules: ReadonlyArray<PublicPushRule>,
   text: string,
   at: Pick<PublicPushFinding, "commit" | "file" | "line">,
-): ReadonlyArray<PublicPushFinding> =>
-  rules
-    .filter((rule) => rule.pattern.test(text))
-    .map((rule) => ({
-      ...at,
-      rule: rule.id,
-      excerpt: excerpt(rule, text),
-      why: rule.why,
-      secret: rule.secret,
-    }));
+): ReadonlyArray<PublicPushFinding> => {
+  // NUL bytes sit between the letters of UTF-16, and between the words of a binary file.
+  const readings = text.includes("\0")
+    ? [text.replaceAll("\0", ""), text.replaceAll("\0", " ")]
+    : [text];
+  return rules.flatMap((rule) => {
+    const reading = readings.find((one) => rule.pattern.test(one));
+    if (reading === undefined) return [];
+    return [
+      {
+        ...at,
+        rule: rule.id,
+        excerpt: excerpt(rule, reading),
+        why: rule.why,
+        secret: rule.secret,
+      },
+    ];
+  });
+};
 
 /** What the rules find in a commit's message, the paths it adds or changes, and the lines it adds. */
 export const checkPublicPush = (rules: ReadonlyArray<PublicPushRule>) => {
@@ -171,9 +202,8 @@ export const checkPublicPush = (rules: ReadonlyArray<PublicPushRule>) => {
   return {
     message: (commit: string, text: string) => found(inContent, text, { commit, file: null }),
     path: (commit: string, file: string) => found(rules, file, { commit, file }),
-    // UTF-16 puts a NUL between letters, which would keep every pattern from matching.
     addedLine: (commit: string, file: string, line: number, text: string) =>
-      found(inContent, text.replaceAll("\0", ""), { commit, file, line }),
+      found(inContent, text, { commit, file, line }),
   };
 };
 
@@ -196,7 +226,7 @@ const describe = (finding: PublicPushFinding): string =>
   `${finding.commit.slice(0, 12)} ${finding.file ?? "(commit message)"}${finding.line === undefined ? "" : `:${finding.line}`} [${finding.rule}] ${finding.why}: ${finding.excerpt}`;
 
 export const authorNext = (app: CommitAuthor): string =>
-  `Give your own commits that are not on GitHub yet the author "${app.name} <${app.email}>", then call again. Leave anyone else's commits as they are, and say so if one of those is in the way.`;
+  `Make the app both author and committer of your own commits that are not on GitHub yet: git -c user.name='${app.name}' -c user.email='${app.email}' commit --amend --reset-author --no-edit does it for the last one. Then call again. Leave anyone else's commits as they are, and say so if one of those is in the way.`;
 
 export function describeFindings(
   findings: ReadonlyArray<PublicPushFinding>,

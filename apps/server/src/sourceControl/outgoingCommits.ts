@@ -1,7 +1,7 @@
-import type { CommitAuthor } from "./publicPushRules.ts";
+import type { CommitPeople } from "./publicPushRules.ts";
 
 export interface OutgoingVisitor {
-  readonly commit: (sha: string, author: CommitAuthor, parents: number) => void;
+  readonly commit: (sha: string, people: CommitPeople, parents: number) => void;
   readonly message: (sha: string, text: string) => void;
   /** Every path a commit changes. */
   readonly path: (sha: string, file: string, deleted: boolean) => void;
@@ -31,7 +31,7 @@ export const outgoingLogArgs = (readsContent: boolean): ReadonlyArray<string> =>
   "-c",
   `core.bigFileThreshold=${MAX_FILE_BYTES}`,
   ...LOG,
-  "--format=%x00%H%x00%P%x00%an%x00%ae%n%B%x00",
+  "--format=%x00%H%x00%P%x00%an%x00%ae%x00%cn%x00%ce%n%B%x00",
   "--patch",
   ...(readsContent ? ["--text"] : []),
   "--unified=0",
@@ -162,10 +162,15 @@ export function readOutgoing(visit: OutgoingVisitor) {
     if (text.startsWith("\0")) {
       tellPath();
       file = null;
-      const [, commit = "", parents = "", name = "", email = ""] = text.split("\0");
+      const [, commit = "", parents = "", ...people] = text.split("\0");
+      const [name = "", email = "", committerName = "", committerEmail = ""] = people;
       sha = commit;
       message = { lines: [], size: 0 };
-      visit.commit(sha, { name, email }, parents === "" ? 0 : parents.split(" ").length);
+      visit.commit(
+        sha,
+        { author: { name, email }, committer: { name: committerName, email: committerEmail } },
+        parents === "" ? 0 : parents.split(" ").length,
+      );
       return;
     }
     if (text.startsWith("diff --git ")) {

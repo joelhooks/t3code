@@ -13,7 +13,7 @@ import * as BuiltInDrivers from "./builtInDrivers.ts";
 import * as OutgoingCommits from "./outgoingCommits.ts";
 import * as PublicPushRules from "./publicPushRules.ts";
 
-const HEADER = "\0sha\0one two\0Joel\0joel@example.com";
+const HEADER = "\0sha\0one two\0Joel\0joel@example.com\0App\0app@example.com";
 const joined = (...parts: ReadonlyArray<string>) => parts.join("");
 
 describe("AgentGitHubPush", () => {
@@ -137,7 +137,8 @@ describe("outgoing commits", () => {
       unread: [] as Array<string>,
     };
     const reader = OutgoingCommits.readOutgoing({
-      commit: (sha, author, parents) => seen.commits.push([sha, author.name, parents]),
+      commit: (sha, { author, committer }, parents) =>
+        seen.commits.push([sha, author.name, committer.name, parents]),
       message: (_, text) => seen.messages.push(text),
       path: () => {},
       addedLine: (_, __, line, text) => seen.added.push({ line, text }),
@@ -166,7 +167,7 @@ describe("outgoing commits", () => {
     expect(cut).toBeLessThan(400_000);
     for (const at of [0, cut - secret.length, cut - 9, cut - 1, cut, cut + 40_000, 899_980]) {
       const seen = readLong(`${"x".repeat(at)}${secret}`.padEnd(900_000, "y"));
-      expect(seen.commits).toEqual([["sha", "Joel", 2]]);
+      expect(seen.commits).toEqual([["sha", "Joel", "App", 2]]);
       expect(seen.added.some(({ line, text }) => line === 1 && text.includes(secret))).toBe(true);
       expect(Math.max(...seen.added.map(({ text }) => text.length))).toBeLessThan(400_000);
       expect(seen.added.at(-1)).toEqual({ line: 2, text: "after" });
