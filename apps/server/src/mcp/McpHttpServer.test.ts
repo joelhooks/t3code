@@ -9,6 +9,7 @@ import { PreviewTabId } from "@t3tools/contracts/preview";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as NetService from "@t3tools/shared/Net";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import * as Context from "effect/Context";
@@ -2182,4 +2183,96 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
       ]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+// The server encodes each tool once for every client, so a hint written into it reaches them all.
+it.effect.each([{ codeMode: true }, { codeMode: false }])(
+  "only a session that can run programs is told how (code mode $codeMode)",
+  ({ codeMode }) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const registryContext = yield* Layer.build(layerSessionRegistry);
+        const registry = Context.get(registryContext, McpSessionRegistry.McpSessionRegistry);
+        const issued = yield* registry.issue({
+          threadId: ThreadId.make("thread-code-mode"),
+          providerInstanceId: ProviderInstanceId.make("claude"),
+          capabilities: new Set(["orchestration"]),
+        });
+        const success = Schema.Struct({
+          threads: Schema.Array(Schema.Struct({ title: Schema.String })),
+        });
+        const ListToolkit = Toolkit.make(
+          Tool.make("t3_thread_list", { description: "Lists threads.", success }),
+          Tool.make("schedule_task", { description: "Schedules a task.", success }),
+        );
+        const empty = McpToolAccess.reads(() => Effect.succeed({ threads: [] }));
+        const serverLayer = McpHttpServer.layerMcpTransport(
+          Layer.mergeAll(
+            McpHttpServer.toolkitRegistration(
+              ListToolkit,
+              McpToolAccess.toLayer(ListToolkit, { t3_thread_list: empty, schedule_task: empty }),
+            ),
+            McpHttpServer.layerToolSearch,
+          ),
+        ).pipe(
+          Layer.provide(FeatureFlags.layerTest({ codeMode })),
+          Layer.provide(layerLiveThreadShell),
+          Layer.provide(makeLayerMcpSupport("t3-mcp-code-mode-test-")),
+          Layer.provide(Layer.succeedContext(registryContext)),
+        );
+        yield* HttpRouter.serve(serverLayer, { disableListenLog: true, disableLogger: true }).pipe(
+          Layer.build,
+        );
+        const httpClient = yield* HttpClient.HttpClient;
+        const listed = Effect.fnUntraced(function* (exposure: string | undefined) {
+          const headers = {
+            accept: "application/json, text/event-stream",
+            authorization: issued.config.authorizationHeader,
+            ...(exposure === undefined ? {} : { "t3-tool-exposure": exposure }),
+          };
+          const post = (body: object, extra: Record<string, string> = {}) =>
+            httpClient.post("/mcp", {
+              headers: { ...headers, ...extra },
+              body: HttpBody.text(JSON.stringify({ jsonrpc: "2.0", ...body }), "application/json"),
+            });
+          const initialize = yield* post({
+            id: 1,
+            method: "initialize",
+            params: {
+              protocolVersion: "2025-06-18",
+              capabilities: {},
+              clientInfo: { name: "probe", version: "1.0.0" },
+            },
+          });
+          const response = yield* post(
+            { id: 2, method: "tools/list", params: {} },
+            {
+              "mcp-session-id": initialize.headers["mcp-session-id"]!,
+              "mcp-protocol-version": "2025-06-18",
+            },
+          );
+          const { result } = JSON.parse(yield* response.text) as {
+            readonly result: {
+              readonly tools: ReadonlyArray<{
+                readonly name: string;
+                readonly description: string;
+              }>;
+            };
+          };
+          return Object.fromEntries(result.tools.map((tool) => [tool.name, tool.description]));
+        });
+
+        const plain = { t3_thread_list: "Lists threads.", schedule_task: "Schedules a task." };
+        const marked = yield* listed("code");
+        if (codeMode) {
+          expect(marked.t3_thread_list).toContain("`await tools.t3_thread_list(args)`");
+          expect(marked.t3_thread_list).toContain("{ threads: [{ title }] }");
+          expect(marked.schedule_task).toContain("Direct call only");
+          expect(marked).toHaveProperty("tool_execute");
+        } else {
+          expect(marked).toEqual(plain);
+        }
+        expect(yield* listed(undefined)).toEqual(plain);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
