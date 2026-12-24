@@ -40,7 +40,7 @@ const CONTINUE_PROMPT =
 const OUT_OF_MEMORY_PROMPT =
   "Your process was killed because it ran out of memory. Do not repeat the step that used it up the same way: make it smaller or run its parts one at a time. If that is not possible, stop and say so.";
 
-const MAX_CONTINUATION_CHAIN = 3;
+export const MAX_CONTINUATION_CHAIN = 3;
 const CONTINUATION_LOOP_WINDOW_MS = 5 * 60 * 1_000;
 
 export function restartContinuationBlocked(

@@ -80,6 +80,8 @@ backend.
 - A turn whose agent was killed for memory ends as failed, also when the server lives on, and takes
   this same path. Its continuation commits with the failure, since the server is often killed next.
   It gets one per chain, because the same step uses up the memory again.
+- A cut turn that nothing continues ends as failed, not cancelled, because only a failure alerts.
+  Cancelled is for a turn whose end a person or a continuation explains.
 - An alert is owed from the moment a phone shows a thread as working, not from the moment the turn
   ends: a server that dies in between never sees the end.
 - Never auto-continue a turn that is archived, settled, snoozed, user-stopped, or waiting on a

@@ -73,9 +73,9 @@ const setUp = Effect.gen(function* () {
     yield* world.ready(server);
     return server;
   });
-  /** Waits until the agent works on the prompt with this text, then kills it. */
-  const killAgent = Effect.fnUntraced(function* (server: RealServer.Running, text: string) {
-    const pid = yield* world.eventually(
+  /** Waits until the agent works on the prompt with this text. */
+  const awaitAgent = (server: RealServer.Running, text: string) =>
+    world.eventually(
       server,
       `the agent worked on "${text}"`,
       Effect.gen(function* () {
@@ -85,8 +85,10 @@ const setUp = Effect.gen(function* () {
           : undefined;
       }),
     );
-    process.kill(pid, "SIGKILL");
-  });
+  const killAgent = (server: RealServer.Running, text: string) =>
+    awaitAgent(server, text).pipe(
+      Effect.andThen((pid) => Effect.sync(() => process.kill(pid, "SIGKILL"))),
+    );
   const awaitRuns = (server: RealServer.Running, statuses: ReadonlyArray<string>) =>
     world.eventually(
       server,
@@ -112,6 +114,7 @@ const setUp = Effect.gen(function* () {
     phases,
     start: startWith({}),
     startWithWatches: startWith({ threadId: world.threadId }),
+    awaitAgent,
     killAgent,
     awaitRuns,
     awaitAlerts,
@@ -191,6 +194,30 @@ it.layer(RealServer.layerClaude.pipe(Layer.provideMerge(NodeServices.layer)), {
       expect(yield* t.world.promptsAtAgent(instruction)).toBe(1);
       yield* t.awaitRuns(server, ["completed", "failed", "failed"]);
     }),
+  );
+
+  it.effect.each(["SIGKILL", "SIGTERM"] as const)(
+    "alerts once about a turn that a server ended by %s cut and may not resume",
+    (signal) =>
+      Effect.gen(function* () {
+        const t = yield* setUp;
+        yield* t.world.continueAfterRestart(false);
+        const first = yield* t.start;
+        yield* t.hold;
+        yield* t.world.mail(t.world.threadId, "Build everything", false);
+        yield* t.world.eventually(
+          first,
+          "the phone showed the thread at work",
+          Effect.sync(() => (t.phases.includes("running") ? true : undefined)),
+        );
+        yield* t.awaitAgent(first, "Build everything");
+        process.kill(first.pid, signal);
+        yield* t.world.ended(first);
+        const second = yield* t.start;
+        const runs = yield* t.awaitRuns(second, ["completed", "failed"]);
+        expect(runs[1]?.error).toBe("t3_cut_by_restart");
+        yield* t.awaitAlerts(second, 1);
+      }),
   );
 
   it.effect.skipIf(!isLinux)("still alerts on the next start when it may not resume", () =>

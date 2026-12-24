@@ -73,6 +73,7 @@ import {
   parseGoalCommand,
   orchestrationV2RunWorkStartedAt,
   RUN_STOPPED_BY_USER_REASON,
+  CUT_BY_RESTART_ERROR_CODE,
   WORKSPACE_MISSING_ERROR_CODE,
   isHumanComposerCreationSource,
   isQuietMessage,
@@ -3182,10 +3183,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         options?.latestRunEnded === true && failedRun?.status === "failed"
           ? failedRun.id
           : options?.failedRunId;
-      const failureClass =
+      const failure =
         failedRun && failedRunId !== undefined && failedRun.id === failedRunId
-          ? latestRootProviderFailure(failedRun, projection.turnItems)?.class
-          : undefined;
+          ? latestRootProviderFailure(failedRun, projection.turnItems)
+          : null;
+      // A restart says nothing about the provider.
+      const failureClass = failure?.code === CUT_BY_RESTART_ERROR_CODE ? undefined : failure?.class;
       const worktreeMissing =
         endedRunId !== undefined &&
         failedRun?.id === endedRunId &&

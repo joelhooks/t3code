@@ -582,23 +582,24 @@ describe("Regressions: Run Execution", () => {
     );
   });
 
-  it.effect(
-    "[#19127] cancels an in-flight run on shutdown without recording a provider failure",
-    () => {
-      const t1 = Thread.ref("stream-shutdown");
-      const recovering = Story.make({
-        name: "run-execution-shutdown",
-        continueThreadsAfterServerUpdate: false,
-      });
-      return recovering(
-        Story.runningTurn(t1, "work"),
-        // Recovery cancels the run; shutdown never reports it as a provider failure.
-        Story.reconcile("shutdown"),
-        Story.runs(t1, ["cancelled"]),
-        Story.projection(t1, (p) => assert.deepEqual(errorText(p), [])),
-      );
-    },
-  );
+  it.effect("[#19127] ends an in-flight run on shutdown without blaming the provider", () => {
+    const t1 = Thread.ref("stream-shutdown");
+    const recovering = Story.make({
+      name: "run-execution-shutdown",
+      continueThreadsAfterServerUpdate: false,
+    });
+    return recovering(
+      Story.runningTurn(t1, "work"),
+      // Nothing continues it, so it says that the server stopped, and only that.
+      Story.reconcile("shutdown"),
+      Story.runs(t1, ["failed"]),
+      Story.projection(t1, (p) =>
+        assert.deepEqual(errorText(p), [
+          "The server shut down before this turn finished. Send a message to go on.",
+        ]),
+      ),
+    );
+  });
 
   const streamEnds: ReadonlyArray<{
     readonly name: string;
