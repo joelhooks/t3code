@@ -109,15 +109,20 @@ function mcpElicitationFieldOptions(field: typeof McpElicitationFormField.Type) 
   }));
 }
 
-// A server asking for an explicit allow/deny decision needs a person's answer,
-// even when Codex can run the tool without asking for local permission.
-export function mcpElicitationRequiresConfirmation(payload: McpElicitationResponseInput): boolean {
-  const form = mcpElicitationFormFields(payload);
-  return Object.values(form?.properties ?? {}).some((field) => {
-    const values = mcpElicitationFieldOptions(field).map((option) => option.value);
-    return values.includes("ALLOW_ONCE") && values.includes("DENY_ONCE");
-  });
-}
+const isCodexPermissionMetadata = Schema.is(
+  Schema.Struct({
+    codex_approval_kind: Schema.Literal("mcp_tool_call"),
+    codex_requires_user_input: Schema.optionalKey(Schema.Literal(false)),
+  }),
+);
+
+// Full access waives Codex's own permission to call a tool, which Codex marks. Any other question
+// is the server's, whatever its form looks like, and needs a person's answer. That includes a
+// plugin's "Allow ChatGPT to use Google Chrome?": any server can word a question that way.
+export const mcpElicitationRequiresConfirmation = ({
+  _meta,
+}: Pick<EffectCodexSchema.McpServerElicitationRequestParams, "_meta">): boolean =>
+  !isCodexPermissionMetadata(_meta);
 
 function isMcpElicitationPersistenceField(
   key: string,
