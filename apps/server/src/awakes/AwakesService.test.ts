@@ -114,6 +114,8 @@ const makeWorld = Effect.gen(function* () {
   const ran = yield* Queue.unbounded<ProcessRunner.ProcessRunInput>();
   const bridged = yield* Queue.unbounded<string>();
   const saved = yield* Queue.unbounded<StoredWatch>();
+  /** When each phone alert was given. */
+  const alerted = yield* Queue.unbounded<number>();
 
   const turns: Array<McpToolkitSupport.ScriptedStartedTurn> = [];
   const adapter = McpToolkitSupport.makeScriptedProviderAdapter({
@@ -268,6 +270,8 @@ const makeWorld = Effect.gen(function* () {
       AwakesStore.AwakesStore.of({
         ...store,
         save: (watch) => store.save(watch).pipe(Effect.tap(() => Queue.offer(saved, watch))),
+        saveAlert: (alert) =>
+          store.saveAlert(alert).pipe(Effect.tap(() => Queue.offer(alerted, alert.since))),
       }),
     ),
   ).pipe(
@@ -371,6 +375,7 @@ const makeWorld = Effect.gen(function* () {
     awaitTurnEnd,
     awaitPause,
     alerts,
+    alerted,
     backUpThreads,
     loseLastSaves,
     rewriteWatch,
@@ -1663,6 +1668,116 @@ describe("AwakesService", () => {
       );
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
+
+  describe("the phone alert for an agent's Stop", () => {
+    const agent = ThreadId.make("thread:other-agent");
+    const send = (command: Parameters<Threads["dispatch"]>[0]) =>
+      Effect.flatMap(ThreadManagementService.ThreadManagementService, (threads) =>
+        threads.dispatch(command),
+      );
+    /** A wake that began to wait for the Stop now. The other watch never matches. */
+    const stopped = Effect.fnUntraced(function* (world: Effect.Success<typeof makeWorld>) {
+      yield* seed(world.folder);
+      const other = yield* arm(until("Other", "never"));
+      yield* send({
+        type: "thread.stop",
+        commandId: CommandId.make("agent-stop"),
+        threadId,
+        stoppedBy: { threadId: agent },
+      });
+      world.passing.add("test -f ready");
+      yield* arm(until());
+      yield* world.awaitWait("stop");
+      return other;
+    });
+
+    it.effect("comes a minute after the wake began to wait, across a restart, and once", () =>
+      Effect.gen(function* () {
+        const world = yield* makeWorld;
+        yield* world.server(
+          Effect.gen(function* () {
+            yield* stopped(world);
+            yield* TestClock.adjust("40 seconds");
+            expect(yield* Queue.size(world.alerted)).toBe(0);
+          }),
+        );
+        yield* world.server(
+          Effect.gen(function* () {
+            yield* TestClock.adjust("19 seconds");
+            expect(yield* Queue.size(world.alerted)).toBe(0);
+            yield* TestClock.adjust("1 second");
+            expect(yield* Queue.take(world.alerted)).toBe(START + MINUTE);
+            yield* TestClock.adjust("1 hour");
+          }),
+        );
+        yield* world.server(TestClock.adjust("1 hour"));
+        expect(yield* Queue.size(world.alerted)).toBe(0);
+        expect(yield* world.alerts).toHaveLength(1);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    );
+
+    it.effect("never comes when the agent writes again within the minute", () =>
+      Effect.gen(function* () {
+        const world = yield* makeWorld;
+        yield* world.server(
+          Effect.gen(function* () {
+            yield* stopped(world);
+            yield* TestClock.adjust("50 seconds");
+            yield* send({
+              type: "message.dispatch",
+              commandId: CommandId.make("agent-says"),
+              threadId,
+              messageId: MessageId.make("agent-says"),
+              text: "Do this instead",
+              attachments: [],
+              dispatchMode: { type: "queue_after_active" },
+              createdBy: "agent",
+              creationSource: "server",
+              senderThreadId: agent,
+            });
+            yield* (yield* Queue.take(world.prompts)).end();
+            yield* TestClock.adjust("2 minutes");
+            expect((yield* Queue.take(world.prompts)).text).toContain('"Build"');
+            yield* TestClock.adjust("1 hour");
+          }),
+        );
+        expect(yield* Queue.size(world.alerted)).toBe(0);
+        expect(yield* world.alerts).toEqual([]);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    );
+
+    it.effect(
+      "comes at once when another wake needs a person for its own sake, and stays one",
+      () =>
+        Effect.gen(function* () {
+          const world = yield* makeWorld;
+          const other = yield* world.server(
+            Effect.gen(function* () {
+              const watch = yield* stopped(world);
+              yield* TestClock.adjust("20 seconds");
+              expect(yield* Queue.size(world.alerted)).toBe(0);
+              return watch;
+            }),
+          );
+          yield* world.rewriteWatch(other.id, setAside("error"));
+          yield* world.server(
+            Effect.gen(function* () {
+              expect(yield* Queue.take(world.alerted)).toBe(START + 20_000);
+              // The other still waits, so this alert stands, though its own minute is not over.
+              yield* (yield* AwakesService.AwakesService).cancel(other.id, {
+                wakeOnly: true,
+                byPerson: true,
+              });
+              yield* TestClock.adjust("1 hour");
+            }),
+          );
+          expect(yield* Queue.size(world.alerted)).toBe(0);
+          expect(yield* world.alerts).toEqual([
+            expect.objectContaining({ threadId, since: START + 20_000 }),
+          ]);
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    );
+  });
 
   describe("test 28: a thread that sets aside two wakes for the same cause", () => {
     const armed = (...labels: ReadonlyArray<string>) =>

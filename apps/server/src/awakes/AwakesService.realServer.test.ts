@@ -785,6 +785,8 @@ it.layer(RealServer.layer.pipe(Layer.provideMerge(NodeServices.layer)), {
 
       yield* agentStops;
       yield* raiseWake(world, server, "first");
+      yield* awaitWait(world, server, "first", "stop");
+      yield* person.advanceClock(MINUTE);
       const [alert] = yield* awaitTold(server, 1);
       expect(alert?.state).toMatchObject({
         phase: "waiting_for_input",
@@ -812,6 +814,8 @@ it.layer(RealServer.layer.pipe(Layer.provideMerge(NodeServices.layer)), {
 
       yield* agentStops;
       yield* raiseWake(world, again, "third");
+      yield* awaitWait(world, again, "third", "stop");
+      yield* back.advanceClock(MINUTE);
       const next = (yield* awaitTold(again, 3)).at(-1)?.state;
       expect(next?.threadTitle).toContain("A wake is waiting in ");
       expect(next?.updatedAt).not.toBe(alert?.state?.updatedAt);

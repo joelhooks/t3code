@@ -664,15 +664,19 @@ const raisedAtOf = (watch: StoredWatch, delivery: Delivery): number =>
 export const isSetAside = ({ accepted, wait }: Delivery): boolean =>
   accepted !== true && wait?.reason === "person" && wait.cause !== "broken_thread";
 
+/** An agent often stops a thread just before it sends something new, which lets its wakes go. */
+const AGENT_STOP_GRACE_MS = 60_000;
+
 /**
- * Whether a person should hear that the watch's wake waits for them. Not after a person's own Stop,
- * as they know, nor after one that did not record who made it.
+ * From when a person should hear that the watch's wake waits for them. Never after a person's own
+ * Stop, as they know, nor after one that did not record who made it.
  */
-export const needsPerson = ({ facts: { pending } }: StoredWatch): boolean => {
+export const needsPersonFrom = ({ facts: { pending } }: StoredWatch): number | undefined => {
   const [owed] = pending;
-  if (owed === undefined || owed.accepted === true) return false;
-  const { wait } = owed;
-  return wait?.reason === "person" || (wait?.reason === "stop" && wait.stoppedBy === "agent");
+  if (owed?.wait === undefined || owed.accepted === true) return undefined;
+  const { reason, since, stoppedBy } = owed.wait;
+  if (reason === "person") return since;
+  return reason === "stop" && stoppedBy === "agent" ? since + AGENT_STOP_GRACE_MS : undefined;
 };
 
 /** Whether two wakes in a row were set aside for the same cause, so that a third would be too. */

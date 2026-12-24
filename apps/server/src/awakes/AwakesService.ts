@@ -72,7 +72,7 @@ import {
   excuseWake,
   isSetAside,
   isThreadBroken,
-  needsPerson,
+  needsPersonFrom,
   nextWake,
   reopenWake,
   type SensorCheck,
@@ -948,9 +948,18 @@ const make = Effect.gen(function* () {
       : yield* sendWhenDue(next.watch, next.delivery);
   });
 
-  /** Only once the lane has settled: between its steps a wake can lose one wait for another. */
-  const noteAlert = (threadId: ThreadId) =>
-    Effect.suspend(() => wakeAlerts.note(threadId, ownedBy(threadId).some(needsPerson)));
+  /**
+   * Only once the lane has settled: between its steps a wake can lose one wait for another. Returns
+   * how long an alert that is not due yet still has to wait.
+   */
+  const noteAlert = Effect.fnUntraced(function* (threadId: ThreadId) {
+    const from = ownedBy(threadId).flatMap((watch) => needsPersonFrom(watch) ?? []);
+    const early = Math.min(...from) - (yield* Clock.currentTimeMillis);
+    // One already given stands while anything waits for a person, or it would be given twice.
+    const isEarly = from.length > 0 && early > 0 && (yield* wakeAlerts.get(threadId)) === undefined;
+    yield* wakeAlerts.note(threadId, from.length > 0 && !isEarly);
+    return isEarly ? early : NO_WAIT_LIMIT;
+  });
 
   // Lives as long as the server, so its steps have the spans.
   const runLane = Effect.fnUntraced(function* (lane: Lane) {
@@ -973,9 +982,9 @@ const make = Effect.gen(function* () {
         Effect.catchDefect(noteFailure),
       );
       if (step === STEP_AGAIN) continue;
-      yield* noteAlert(lane.threadId);
+      const alertMs = yield* noteAlert(lane.threadId);
       lane.awaitsPrompt = step === PROMPT_ON_ITS_WAY;
-      const waitMs = step === PROMPT_ON_ITS_WAY ? NO_WAIT_LIMIT : step;
+      const waitMs = Math.min(alertMs, step === PROMPT_ON_ITS_WAY ? NO_WAIT_LIMIT : step);
       const signalled = Queue.take(lane.signal);
       yield* ownedBy(lane.threadId).some(owesThread)
         ? signalled.pipe(Effect.timeoutOption(Math.min(waitMs, MAX_SLEEP_MS)))
