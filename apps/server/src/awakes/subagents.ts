@@ -25,7 +25,7 @@ export const delegatedRefusal = ({
 
 /** For a thread `mayArmWatches` allows. The rest have no `awakes_watch`, or are refused one. */
 export const WATCH_INSTRUCTIONS =
-  "To wait for something you didn't start, other than a pull request, or that must survive a restart, arm `awakes_watch`; Monitor is for what you started that ends soon.";
+  "To wait for something you didn't start, other than a pull request or a reply, or that must survive a restart, arm `awakes_watch`; Monitor is for what you started that ends soon.";
 
 /** Whether a thread's session lists `awakes_watch` and T3 takes the watches it arms. */
 export const mayArmWatches = (
