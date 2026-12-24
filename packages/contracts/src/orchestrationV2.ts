@@ -4045,7 +4045,11 @@ export const OrchestrationV2Command = Schema.Union([
     threadId: ThreadId,
     messageId: MessageId,
     text: Schema.String,
-    /** The client's word that a person typed or dictated all of `text`. Absent means not known. */
+    /**
+     * The client's word that all of `text` came from its message box, by typing, pasting or
+     * dictation. A model may have cleaned up what was dictated, so these need not be the person's
+     * exact words. Absent means not known.
+     */
     typedByPerson: Schema.optional(Schema.Boolean),
     context: Schema.optional(OrchestrationMessageContext),
     attachments: Schema.Array(ChatAttachment),

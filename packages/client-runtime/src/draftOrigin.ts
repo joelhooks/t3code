@@ -27,9 +27,8 @@ const makeOrigin = (typedText: string | undefined, htmlCard: boolean): DraftOrig
  * Whether the message box produced all of `text`; false for an empty draft. Space around it does not
  * count, since a send trims it.
  */
-export const isTypedDraft = (text: string, origin: DraftOrigin | undefined): boolean =>
+const isTyped = ({ text, origin }: DraftText): boolean =>
   !isBlank(text) && (origin?.typedText === text || origin?.typedText?.trim() === text.trim());
-const isTyped = ({ text, origin }: DraftText) => isTypedDraft(text, origin);
 
 /**
  * The origin once `text` replaces the draft's. `typed` only when the message box produced `text`
@@ -64,10 +63,6 @@ export function isTypedEdit(key: string, draft: DraftText, text: string): boolea
   return !(text.length - draft.text.length > 1 && states?.has(text) === true);
 }
 
-/** For text whose `typed` meant less than all of it: a queued edit vouches only for its changes. */
-export const withoutTyped = (origin: DraftOrigin | undefined): DraftOrigin | undefined =>
-  makeOrigin(undefined, origin?.htmlCard === true);
-
 export const withHtmlCard = (origin: DraftOrigin | undefined): DraftOrigin => ({
   ...origin,
   htmlCard: true,
@@ -86,8 +81,8 @@ export function joinedDraftOrigin(
 }
 
 /**
- * True when a person typed or dictated all of `sent`. A send that adds to the draft's text, such as
- * a prompt prefix, is no longer only theirs. Undefined means not known, never "no".
+ * True when all of `sent` came from the message box. A send that adds to the draft's text, such as
+ * a decision's reference, does not count. Undefined means not known, never "no".
  */
 export function typedByPerson(draft: DraftText, sent: string): true | undefined {
   return isTyped(draft) && draft.text.trim() === sent.trim() ? true : undefined;
@@ -112,7 +107,7 @@ export function saveDraftOrigin(draft: DraftText): { readonly origin?: SavedDraf
 /** Spread into a draft read back with `text`, exactly as it was saved. */
 export function loadDraftOrigin(
   text: string,
-  saved: { readonly [Key in keyof SavedDraftOrigin]?: unknown } | null | undefined,
+  saved: { readonly [Key in keyof SavedDraftOrigin]?: boolean | undefined } | undefined,
 ): { readonly origin?: DraftOrigin } {
   const origin = makeOrigin(
     saved?.typed === true && !isBlank(text) ? text : undefined,

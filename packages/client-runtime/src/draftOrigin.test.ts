@@ -73,7 +73,7 @@ describe("whether a person typed a draft", () => {
   it("vouches only for a message that is the draft", () => {
     const draft = type(EMPTY, "ship it\n");
     expect(typedByPerson(draft, "ship it")).toBe(true);
-    expect(typedByPerson(draft, "Ultrathink: ship it")).toBeUndefined();
+    expect(typedByPerson(draft, "Decision 4: ship it")).toBeUndefined();
     expect(typedByPerson(type(EMPTY, " "), "")).toBeUndefined();
   });
 

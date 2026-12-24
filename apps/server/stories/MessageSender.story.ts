@@ -172,6 +172,49 @@ describe("Spec: Message sender record", () => {
     );
   });
 
+  it.effect(
+    "a marked message is no longer fully vouched for once an unmarked edit changes it",
+    () => {
+      const t1 = Thread.ref("sender-marked-then-edited");
+      const command = from(phone, Thread.queue(t1, "typed on the phone"));
+      assert.isUndefined(command.peerId);
+      if (command.peerId !== undefined) return Effect.void;
+      const marked: CommandBuilder = {
+        ...command,
+        build: (ctx, threadId) =>
+          command
+            .build(ctx, threadId)
+            .pipe(
+              Effect.map((built) =>
+                built.type === "message.dispatch"
+                  ? stampCommand({ ...built, typedByPerson: true }, phone)
+                  : built,
+              ),
+            ),
+      };
+      const vouched = (text: string, expected: boolean) =>
+        Story.projection(t1, (p) => {
+          const sender = senderOf(p.messages.find((message) => message.text === text)!);
+          const marks = [
+            sender?.typedByPerson,
+            ...(sender?.edits ?? []).map((e) => e.typedByPerson),
+          ];
+          assert.deepEqual(sender?.sentBy, phone);
+          assert.equal(
+            marks.every((mark) => mark === true),
+            expected,
+          );
+        });
+      return story(
+        Story.runningTurn(t1, "first"),
+        Story.when(marked),
+        vouched("typed on the phone", true),
+        Story.when(from(tablet, Thread.editQueued(t1, 0, { text: "changed elsewhere" }))),
+        vouched("changed elsewhere", false),
+      );
+    },
+  );
+
   it.effect("survives a steer the provider declined or never read", () => {
     const t1 = Thread.ref("sender-steer");
     return story(

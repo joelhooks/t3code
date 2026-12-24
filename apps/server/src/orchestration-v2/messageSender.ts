@@ -42,7 +42,10 @@ const MessageAnswer = Schema.Struct({
 });
 type MessageAnswer = typeof MessageAnswer.Type;
 
-/** The client's own word that a person typed or dictated the text; absent when it did not say so. */
+/**
+ * The client's own word that the text came from its message box, by typing, pasting or dictation.
+ * Not that these are the person's exact words: a model may have cleaned up what was dictated.
+ */
 const TypedByPerson = Schema.optionalKey(Schema.Literal(true));
 
 export const MessageSender = Schema.Struct({
@@ -53,7 +56,7 @@ export const MessageSender = Schema.Struct({
   typedByPerson: TypedByPerson,
   /**
    * Oldest first. `by` is absent when the edit did not come in on a client session. An edit's
-   * `typedByPerson` covers only what it changed, so the present text is a person's when the message
+   * `typedByPerson` covers only what it changed, so the present text is vouched for when the message
    * and every one of its edits have it. A list that would grow past `MAX_EDITS` starts with one entry
    * for all the older ones: `earlier` counts them, and it names no editor and vouches for nothing.
    */

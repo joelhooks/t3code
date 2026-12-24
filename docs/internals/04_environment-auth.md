@@ -49,10 +49,13 @@ model.
   authenticated session ([`messageSender.ts`](../../apps/server/src/orchestration-v2/messageSender.ts)).
   It names sessions and device keys, so it goes to no client, agent or linked environment: keep it
   out of the contracts. The device type in it is the client's own word, not proof of the device.
-  So is `typedByPerson`, which vouches that a person typed or dictated the text. A client sends it only
-  for text its message box produced ([`draftOrigin.ts`](../../packages/client-runtime/src/draftOrigin.ts)):
-  whatever else fills a draft ends it by doing nothing, so never mark the exceptions instead. MCP
-  tools have no such input, because an agent cannot vouch for a person.
+  So is `typedByPerson`: it says the text came from the message box, by typing, pasting or dictation.
+  It does not say "these are the person's exact words", because a model may have cleaned up what was
+  dictated. A message and every one of its edits need it before the present text is vouched for.
+  Only `apps/mobile` sends it, so text from any other client reads as not known. Whatever else fills
+  a draft there ends it by doing nothing
+  ([`draftOrigin.ts`](../../packages/client-runtime/src/draftOrigin.ts)), so never mark the
+  exceptions instead. MCP tools have no such input, because an agent cannot vouch for a person.
 - **Backward-compatible scope evolution.** Token exchange intersects requested scopes with the
   pairing grant, dropping retired/unknown names and failing before consuming a link if none remain.
   Stored grants are never expanded when scopes split. Auth responses preserve legacy `scopes`
