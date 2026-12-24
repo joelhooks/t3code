@@ -334,6 +334,72 @@ do {
     }
   }
 
+  // A swap for text that starts or ends alike, and dictation, keep the undo history. Undo may then
+  // change the box, but the app must hear exactly what the box shows, and a card that is back must be
+  // back whole, because that is what the draft store recognises.
+  let alike: [(name: String, next: (String) -> String)] = [
+    ("starts alike", { _ in "Approved by someone else" }),
+    ("ends alike", { "Not yet" + String($0.last!) }),
+  ]
+  // The store ignores the same two differences in spelling.
+  func asCompared(_ text: String) -> String {
+    text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+      .precomposedStringWithCanonicalMapping
+  }
+  // The store's rule: the whole card, between a start and an end of what the box held.
+  func bringsBack(_ card: String, from held: String, to text: String) -> Bool {
+    let whole = asCompared(text) as NSString
+    let found = whole.range(of: asCompared(card), options: .literal)
+    guard found.location != NSNotFound else { return false }
+    let units = Array(asCompared(held).utf16)
+    let head = Array(whole.substring(to: found.location).utf16)
+    let tail = Array(whole.substring(from: NSMaxRange(found)).utf16)
+    return units.starts(with: head) && units.reversed().starts(with: tail.reversed())
+  }
+  func undoAndReport(_ view: T3ComposerEditorView, _ next: String, _ card: String, _ name: String, mustBeWhole: Bool) {
+    check(view.text == next, "The app's write was not applied: \(view.text)")
+    settle()
+    var heard = next
+    for step in 1...2 {
+      let held = heard
+      let canUndo = view.editor.undoManager?.canUndo == true
+      let told = view.onComposerChange.payloads.count
+      view.editor.undoManager?.undo()
+      settle()
+      let later = view.onComposerChange.payloads.dropFirst(told).compactMap { $0["value"] as? String }
+      let line = "\(name), undo \(step) (possible: \(canUndo)): box \(String(reflecting: view.text)), app told \(later)"
+      heard = later.last ?? heard
+      expect(same(heard, view.text), line)
+      if mustBeWhole {
+        expect(later.allSatisfy { same($0, held) || bringsBack(card, from: held, to: $0) }, "\(name), undo \(step): the card is back whole or not at all")
+      }
+    }
+  }
+  for card in cards {
+    for (deletion, delete) in deletions {
+      for write in alike {
+        let view = filled(card)
+        if let delete { deleteTail(view, delete) }
+        let next = write.next(view.text)
+        view.setControlledDocumentJson(document(next, revision: revision(view)))
+        // After a deletion a piece may come back. The app wrote this box, so nothing in it is vouched for.
+        undoAndReport(view, next, card, "\(deletion), swapped for text that \(write.name)", mustBeWhole: delete == nil)
+      }
+    }
+    // Here the box is the person's own once they emptied it, so the store has only the card to go by.
+    for write in alike {
+      let view = filled(card)
+      view.editor.selectedRange = NSRange(location: 0, length: view.editor.attributedText.length)
+      view.editor.cut(nil)
+      check(view.text == "", "Harness could not empty the box: \(view.text)")
+      view.setControlledDocumentJson(document("", revision: revision(view), isNativeEcho: true))
+      settle()
+      let next = write.next(card)
+      view.setControlledDocumentJson(document(next, revision: revision(view), dictationId: 1))
+      undoAndReport(view, next, card, "emptied, then dictated text that \(write.name)", mustBeWhole: true)
+    }
+  }
+
   // Not a requirement: whether typing stays undoable once the app adds a dictated word to it.
   let view = makeEditor("")
   view.editor.insertText("hello")

@@ -943,6 +943,8 @@ public final class T3ComposerEditorView: ExpoView, UITextViewDelegate, UITextDro
   }
 
   /// False for text the app only adds to, completes or trims, such as a mention, and for a redraw.
+  /// Compares only the first and last letters, so a swap for text that starts or ends alike keeps the
+  /// undo history. The draft store then catches the old text coming back.
   private func replacesWholeText(_ previous: String, with next: String) -> Bool {
     !previous.isEmpty && previous.first != next.first && previous.last != next.last
   }
