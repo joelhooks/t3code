@@ -24,10 +24,29 @@ interface ConnectionReturn {
   readonly reconnecting: boolean;
 }
 
+/** From the phone's native side. `battery` is 0 to 1, below 0 when unknown; the flags are 0 or 1. */
+export interface PowerSnapshot {
+  readonly battery: number;
+  readonly pluggedIn: number;
+  readonly lowPower: number;
+  /** 0 is normal, 3 is critical. */
+  readonly thermal: number;
+  /** Since the app's process started. */
+  readonly thermalChanges: number;
+}
+
+interface BatteryUse {
+  /** Of a full battery. iOS may report it in steps of a few percent, so only long totals mean much. */
+  readonly percent: number;
+  readonly seconds: number;
+}
+
 interface AppStart {
   /** Where the last run ended: a kill on screen is a crash, a hang or too much memory. */
   readonly endedIn: "foreground" | "background" | null;
   readonly sameBuild: boolean;
+  /** True when only JavaScript started again, as after an update. Absent without a native side. */
+  readonly onlyJavaScript?: boolean;
   /** From the last sign of life to this start. */
   readonly quietSeconds?: number;
 }
@@ -36,12 +55,15 @@ type Counter =
   | "dictations"
   | "webViews"
   | "memoryWarnings"
+  | "thermalChanges"
   | "socketsOpened"
   | "charsIn"
   | "charsOut";
 
 interface PowerSummary {
   readonly event: "session";
+  /** Such as "ios-phone". A tablet's battery is another matter. */
+  readonly device: string;
   readonly build: string;
   readonly since: number;
   readonly until: number;
@@ -54,13 +76,21 @@ interface PowerSummary {
   readonly returns: ReadonlyArray<ConnectionReturn>;
   readonly starts: ReadonlyArray<AppStart>;
   readonly counts: Readonly<Partial<Record<Counter, number>>>;
+  readonly batteryOnScreen?: BatteryUse;
+  readonly batteryAway?: BatteryUse;
+  /** Percent. */
+  readonly batteryNow?: number;
+  /** How many readings found low power mode on. */
+  readonly lowPowerSeen?: number;
+  readonly worstThermal?: number;
 }
 
-type Totals = Omit<PowerSummary, "event" | "until">;
+type Totals = Omit<PowerSummary, "event" | "device" | "until">;
 
 interface Saved extends Totals {
   readonly phase: "foreground" | "background";
   readonly at: number;
+  readonly process?: number | undefined;
 }
 
 const emptyTotals = (build: string, since: number): Totals => ({
@@ -95,7 +125,10 @@ const plusOne = (counts: Readonly<Record<string, number>>, key: string) => ({
  * and sends it. A kill loses at most the counters of the visit it ended.
  */
 export function createPowerSession(options: {
+  readonly device: string;
   readonly build: string;
+  /** Names the app's process, when the native side can tell. */
+  readonly process?: number | undefined;
   /** What the last run saved. */
   readonly saved: string | null;
   readonly now: () => number;
@@ -112,6 +145,9 @@ export function createPowerSession(options: {
       {
         endedIn: last?.phase ?? null,
         sameBuild: last === null || last.build === build,
+        ...(last?.process === undefined || options.process === undefined
+          ? {}
+          : { onlyJavaScript: last.process === options.process }),
         ...(last ? { quietSeconds: Math.round((now() - last.at) / 1000) } : {}),
       },
     ].slice(-MAX_STARTS),
@@ -120,6 +156,7 @@ export function createPowerSession(options: {
   let leftAt: number | null = null;
   let returnedAt = 0;
   let cameBackAt: number | null = null;
+  let reading: (PowerSnapshot & { readonly at: number }) | null = null;
   const connections = new Map<string, ObservedConnection>();
   let whenLeft: ReadonlyMap<string, ObservedConnection> = new Map();
   /** Connections that were up when the person left and have not answered since the return. */
@@ -129,10 +166,12 @@ export function createPowerSession(options: {
   >();
 
   const save = (phase: Saved["phase"]) => {
-    options.save(JSON.stringify({ ...totals, build, phase, at: now() } satisfies Saved));
+    const { process } = options;
+    options.save(JSON.stringify({ ...totals, build, phase, at: now(), process } satisfies Saved));
   };
   const read = (): PowerSummary => ({
     event: "session",
+    device: options.device,
     build: totals.build,
     since: totals.since,
     until: now(),
@@ -144,7 +183,21 @@ export function createPowerSession(options: {
     returns: totals.returns,
     starts: totals.starts,
     counts: totals.counts,
+    ...(totals.batteryOnScreen ? { batteryOnScreen: totals.batteryOnScreen } : {}),
+    ...(totals.batteryAway ? { batteryAway: totals.batteryAway } : {}),
+    ...(totals.batteryNow === undefined ? {} : { batteryNow: totals.batteryNow }),
+    ...(totals.lowPowerSeen ? { lowPowerSeen: totals.lowPowerSeen } : {}),
+    ...(totals.worstThermal ? { worstThermal: totals.worstThermal } : {}),
   });
+  const addUse = (use: BatteryUse | undefined, percent: number, seconds: number): BatteryUse => ({
+    percent: Math.round(((use?.percent ?? 0) + percent) * 10) / 10,
+    seconds: Math.round((use?.seconds ?? 0) + seconds),
+  });
+  const count = (counter: Counter, by: number) => {
+    if (by === 0) return;
+    const counted = (totals.counts[counter] ?? 0) + by;
+    totals = { ...totals, counts: { ...totals.counts, [counter]: counted } };
+  };
   const noteReturn = (id: string, kept: boolean | null) => {
     const { away, reconnecting } = awaited.get(id)!;
     awaited.delete(id);
@@ -202,10 +255,28 @@ export function createPowerSession(options: {
       };
       save(leftAt === null ? "foreground" : "background");
     },
-    count(counter: Counter, by = 1) {
-      if (by === 0) return;
-      const counted = (totals.counts[counter] ?? 0) + by;
-      totals = { ...totals, counts: { ...totals.counts, [counter]: counted } };
+    count: (counter: Counter, by = 1) => count(counter, by),
+    /** Call right after each leave and return, so the time since the last reading is of one kind. */
+    power(next: PowerSnapshot) {
+      const before = reading;
+      reading = { ...next, at: now() };
+      count("thermalChanges", next.thermalChanges - (before?.thermalChanges ?? 0));
+      totals = {
+        ...totals,
+        lowPowerSeen: (totals.lowPowerSeen ?? 0) + (next.lowPower ? 1 : 0),
+        worstThermal: Math.max(totals.worstThermal ?? 0, next.thermal),
+        ...(next.battery < 0 ? {} : { batteryNow: Math.round(next.battery * 100) }),
+      };
+      const known = before !== null && before.battery >= 0 && next.battery >= 0;
+      if (known && !before.pluggedIn && !next.pluggedIn && next.battery <= before.battery) {
+        const percent = (before.battery - next.battery) * 100;
+        const seconds = (reading.at - before.at) / 1000;
+        totals =
+          leftAt === null
+            ? { ...totals, batteryAway: addUse(totals.batteryAway, percent, seconds) }
+            : { ...totals, batteryOnScreen: addUse(totals.batteryOnScreen, percent, seconds) };
+      }
+      save(leftAt === null ? "foreground" : "background");
     },
     /** Call with each change of a connection. `id` stays in memory. */
     connection(id: string, next: ObservedConnection) {

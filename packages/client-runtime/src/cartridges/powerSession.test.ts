@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
+import { phoneReport } from "./phoneReport.ts";
 import { createPowerSession, type ObservedConnection } from "./powerSession.ts";
 
 const START = Date.parse("2026-01-01T12:00:00.000Z");
@@ -9,12 +10,14 @@ const connected = (generation: number, confirmedResumes = 0): ObservedConnection
   confirmedResumes,
 });
 
-function setup(saved: string | null = null, build = "1") {
+function setup(saved: string | null = null, build = "1", process?: number) {
   let now = START;
   let disk = saved;
   const sent: Array<ReturnType<ReturnType<typeof createPowerSession>["read"]>> = [];
   const session = createPowerSession({
+    device: "ios-phone",
     build,
+    process,
     saved,
     now: () => now,
     save: (contents) => {
@@ -49,6 +52,7 @@ describe("a phone session's counters", () => {
     session.left();
     expect(sent).toHaveLength(1);
     expect(sent[0]).toMatchObject({
+      device: "ios-phone",
       build: "1",
       foregroundSeconds: 1_900,
       backgroundSeconds: 5,
@@ -162,10 +166,110 @@ describe("a phone session's counters", () => {
     });
   });
 
+  it("adds up battery use on screen and away, but not around charging", () => {
+    const { session, pass } = setup();
+    const at = (battery: number, extra = {}) =>
+      session.power({
+        battery,
+        pluggedIn: 0,
+        lowPower: 0,
+        thermal: 0,
+        thermalChanges: 0,
+        ...extra,
+      });
+    session.returned();
+    at(0.8);
+    pass(1_800);
+    session.left();
+    at(0.75, { thermal: 2, thermalChanges: 3 });
+    pass(600);
+    session.returned();
+    at(0.74, { lowPower: 1, thermalChanges: 4 });
+    pass(60);
+    session.left();
+    at(0.9, { pluggedIn: 1, thermalChanges: 4 });
+    pass(60);
+    session.returned();
+    at(0.95, { thermalChanges: 4 });
+    // A simulator knows no level.
+    pass(60);
+    session.left();
+    at(-1, { thermalChanges: 4 });
+    expect(session.read()).toMatchObject({
+      batteryOnScreen: { percent: 5, seconds: 1_800 },
+      batteryAway: { percent: 1, seconds: 600 },
+      batteryNow: 95,
+      lowPowerSeen: 1,
+      worstThermal: 2,
+      counts: { thermalChanges: 4 },
+    });
+  });
+
+  it("tells a restart of JavaScript from a new start of the app", () => {
+    const first = setup(null, "1", 111);
+    const reloaded = setup(first.disk(), "1", 111);
+    const killed = setup(reloaded.disk(), "1", 222);
+    expect(killed.session.read().starts.map((start) => start.onlyJavaScript)).toEqual([
+      undefined,
+      true,
+      false,
+    ]);
+  });
+
   it("starts over from an unreadable file", () => {
     const { session } = setup('{"since": 12');
     session.returned();
     session.left();
     expect(session.read()).toMatchObject({ leaves: 1, starts: [{ endedIn: null }] });
+  });
+});
+
+describe("a report from iOS", () => {
+  it("passes on numbers and known words, and nothing else", () => {
+    expect(
+      phoneReport({
+        id: "local-id",
+        kind: "day",
+        from: START,
+        until: START + 1,
+        build: "202612241102",
+        cpuSeconds: 812.5,
+        cellularDownMB: 40,
+        exitsOnScreen: { memoryLimit: 2, "a path /private/x": 1, watchdog: "3" },
+        somethingNew: 5,
+        note: "text from a thread",
+      }),
+    ).toEqual({
+      event: "day",
+      from: START,
+      until: START + 1,
+      build: "202612241102",
+      cpuSeconds: 812.5,
+      cellularDownMB: 40,
+      exitsOnScreen: { memoryLimit: 2 },
+    });
+    expect(
+      phoneReport({
+        id: "local-id",
+        kind: "problems",
+        hangs: 1,
+        crashes: [
+          {
+            exceptionType: 10,
+            signal: 9,
+            reason:
+              "Namespace SPRINGBOARD, Code 0x8badf00d <RBSTerminateContext| explanation:scene-update /private/var/x>",
+            stack: "secret",
+          },
+          { reason: "words only" },
+        ],
+      }),
+    ).toEqual({
+      event: "problems",
+      hangs: 1,
+      crashes: [{ exceptionType: 10, signal: 9, reason: "SPRINGBOARD 0x8badf00d" }, {}],
+    });
+    expect(phoneReport({ kind: "else" })).toBeNull();
+    expect(phoneReport("text")).toBeNull();
   });
 });
