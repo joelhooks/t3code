@@ -1189,6 +1189,29 @@ export function summarizeT3ToolCalls(
           );
       break;
     }
+    case "tool-execute": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Ran ${{ count }} T3 program`,
+                other: part`Ran ${{ count }} T3 programs`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to run ${{ count }} T3 program`,
+                other: part`Tried to run ${{ count }} T3 programs`,
+              },
+            )}`,
+          );
+      break;
+    }
     case "tool-search": {
       const count = selected.length;
       label = done
