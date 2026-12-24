@@ -21,7 +21,6 @@ import * as Cause from "effect/Cause";
 import { type M, useMessages, msg } from "gt-react-native";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 
-import { useBranches } from "./queries";
 import { threadEnvironment } from "./threads";
 import { vcsActionManager, vcsEnvironment } from "./vcs";
 import { uuidv4 } from "../lib/uuid";
@@ -108,12 +107,6 @@ export function useSelectedThreadGitActions(repository?: GitRepositoryTarget) {
   );
 
   const selectedThreadGitRootCwd = repository?.cwd ?? selectedThreadProject?.workspaceRoot ?? null;
-  const branchTarget = {
-    environmentId: selectedThread?.environmentId ?? null,
-    cwd: selectedThreadGitRootCwd,
-    query: null,
-  };
-  const branchState = useBranches(branchTarget);
   const updateThreadGitContext = async (
     thread: NonNullable<typeof selectedThread>,
     nextState: {
@@ -248,7 +241,8 @@ export function useSelectedThreadGitActions(repository?: GitRepositoryTarget) {
   };
 
   const refreshSelectedThreadBranches = async (): Promise<ReadonlyArray<VcsRef> | null> => {
-    const { environmentId, cwd } = branchTarget;
+    const environmentId = selectedThread?.environmentId ?? null;
+    const cwd = selectedThreadGitRootCwd;
     if (environmentId === null || cwd === null) return null;
     // Auto feature branch names must avoid every local ref, not just the first page.
     const refs: VcsRef[] = [];
@@ -289,7 +283,6 @@ export function useSelectedThreadGitActions(repository?: GitRepositoryTarget) {
       input.nextThreadState && followsThreadBranch
         ? await updateThreadGitContext(input.thread, input.nextThreadState)
         : AsyncResult.success(undefined);
-    branchState.refresh();
     await refreshSelectedThreadGitStatus({ quiet: true, cwd: input.cwd });
     return AsyncResult.isFailure(updateResult)
       ? AsyncResult.failure(updateResult.cause)

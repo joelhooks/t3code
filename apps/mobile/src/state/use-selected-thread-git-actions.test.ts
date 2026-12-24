@@ -28,7 +28,6 @@ const state = vi.hoisted(() => ({
   afterGitAction: undefined as (() => void) | undefined,
   statusRefreshes: 0,
   readRefs: vi.fn(),
-  cachedRefs: [] as VcsListRefsResult["refs"],
 }));
 
 vi.mock("react", () => ({
@@ -57,9 +56,6 @@ vi.mock("./use-selected-thread-worktree", () => ({
     selectedThreadCwd: "/repo",
     selectedThreadWorktreePath: null,
   }),
-}));
-vi.mock("./queries", () => ({
-  useBranches: () => ({ data: { refs: state.cachedRefs }, refresh: () => {} }),
 }));
 vi.mock("./use-atom-command", () => ({ useAtomCommand: (command: unknown) => command }));
 vi.mock("./atom-registry", () => ({ appAtomRegistry: {} }));
@@ -246,19 +242,8 @@ describe("automatic feature branch refs", () => {
     totalCount: 0,
   };
 
-  it.each([true])("awaits fresh refs before naming, cached: %s", async (cached) => {
+  it("awaits fresh refs before naming", async () => {
     const request = Promise.withResolvers<VcsListRefsResult>();
-    state.cachedRefs = cached
-      ? [
-          {
-            name: "old-branch",
-            isRemote: false,
-            current: false,
-            isDefault: false,
-            worktreePath: null,
-          },
-        ]
-      : [];
     state.readRefs.mockReturnValue(request.promise.then(AsyncResult.success));
     let settled = false;
     const refresh = useSelectedThreadGitActions()
