@@ -109,7 +109,7 @@ const makeWorld = Effect.gen(function* () {
       Effect.gen(function* () {
         yield* Queue.offer(starts, turn.message.text);
         if (provider.mode === "hang") return yield* Effect.never;
-        if (provider.mode === "take") return;
+        if (provider.mode === "take") return yield* turn.onPromptOffer ?? Effect.void;
         return yield* new ProviderAdapter.ProviderAdapterTurnStartError({
           driver: ProviderDriverKind.make("codex"),
           threadId: turn.threadId,
@@ -201,7 +201,8 @@ const makeWorld = Effect.gen(function* () {
       }),
     ),
   ).pipe(
-    Layer.provide(AwakesStore.layer),
+    // The threads' own store has another folder, and one reference would make them share it.
+    Layer.provide(Layer.fresh(AwakesStore.layer)),
     Layer.provide(ServerConfig.layerTest(import.meta.dirname, home)),
   );
 

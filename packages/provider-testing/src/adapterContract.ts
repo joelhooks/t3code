@@ -293,11 +293,21 @@ export function suite<R = never, E = never, LE = never>(
             });
             const thread = yield* harness.ensureThread();
             let offers = 0;
+            const handover: Array<"sending" | "taken"> = [];
             const { turn, terminal } = yield* thread.turn(fixture.prompt ?? "Hello", {
               onPromptOffer: Effect.sync(() => {
                 offers += 1;
               }),
+              promptHandover: {
+                sending: Effect.sync(() => void handover.push("sending")),
+                taken: Effect.sync(() => void handover.push("taken")),
+              },
             });
+            assert.deepEqual(
+              [...new Set(handover)],
+              harness.session.reportsPromptHandover === true ? ["sending", "taken"] : [],
+              "a session reports its prompt's handover in order, and only if it says it does",
+            );
             assert.equal(offers, 1, "startTurn runs onPromptOffer before it sends the prompt");
 
             assert.equal(terminal.driver, driver.driver);

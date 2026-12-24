@@ -13,6 +13,8 @@ import * as DateTime from "effect/DateTime";
 import { holdMayEndItself } from "../orchestration-v2/QueueHold.ts";
 import { delegatedDeliveryFailedBeforePrompt } from "../orchestration-v2/RestartBackgroundNote.ts";
 import { isTerminalRunStatus } from "../orchestration-v2/ThreadManagementService.ts";
+import type { WakePrompt } from "./AwakesStore.ts";
+import { WAKE_PAUSED_TITLE } from "./wakeMessage.ts";
 
 /** Where a wake's message got to, read from the thread's own records. */
 export type WakeProgress =
@@ -28,6 +30,8 @@ export type WakeProgress =
       readonly endedAt: number;
       readonly failure: OrchestrationV2ProviderFailure | null;
     }
+  /** It ended with its prompt on the way, so the agent may have it or not: a person decides. */
+  | { readonly type: "unconfirmed"; readonly endedAt: number }
   /** Someone interrupted it before the agent saw it. */
   | { readonly type: "stopped"; readonly requestedAt: number; readonly endedAt: number }
   /** Someone took it out of the queue, or rewound past it. */
@@ -42,6 +46,11 @@ export interface WakeRecords {
   >;
   /** The run's errors, interrupt requests and notices. */
   readonly turnItems: ReadonlyArray<OrchestrationV2TurnItem>;
+  /**
+   * How far the prompt got, from the watches' own file. Without it the turns decide alone, as they
+   * did for a wake sent before that was noted.
+   */
+  readonly prompt?: Pick<WakePrompt, "attemptId" | "state"> | undefined;
 }
 
 /**
@@ -58,7 +67,12 @@ const failedBeforePrompt = (
   (delegatedDeliveryFailedBeforePrompt(run, providerTurns) ||
     !providerTurns.some(isDeliveredProviderTurn));
 
-export const wakeProgress = ({ run, providerTurns, turnItems }: WakeRecords): WakeProgress => {
+export const wakeProgress = ({
+  run,
+  providerTurns: recorded,
+  turnItems,
+  prompt,
+}: WakeRecords): WakeProgress => {
   if (run === undefined) return { type: "missing" };
   if (run.status === "queued") {
     return run.queueHeld === true
@@ -67,21 +81,35 @@ export const wakeProgress = ({ run, providerTurns, turnItems }: WakeRecords): Wa
   }
   const ended = isTerminalRunStatus(run.status);
   const endedAt = DateTime.toEpochMillis(run.completedAt ?? run.requestedAt);
-  if (run.status === "completed" || !failedBeforePrompt(run, providerTurns)) {
+  const state = prompt?.attemptId === run.activeAttemptId ? prompt?.state : undefined;
+  const isActive = (turn: { readonly runAttemptId: string | null }) =>
+    turn.runAttemptId === run.activeAttemptId;
+  // Most adapters announce a turn before they send its prompt, so an announced one proves nothing.
+  const providerTurns =
+    state === undefined || state === "taken"
+      ? recorded
+      : recorded.filter((turn) => !isActive(turn) || !isDeliveredProviderTurn(turn));
+  // A restart can lose the turn of a prompt the agent has, but not a report that it was dropped.
+  const takenUnrecorded = state === "taken" && !recorded.some(isActive);
+  if (run.status === "completed" || takenUnrecorded || !failedBeforePrompt(run, providerTurns)) {
     return { type: "taken", endedAt: ended ? endedAt : null };
   }
   if (!ended) return { type: "starting", runId: run.id };
   if (run.status === "rolled_back") return { type: "dropped" };
+  const recoveryNotice = IdAllocator.derive.runSignalTurnItem({
+    runId: run.id,
+    signal: "server-recovery",
+  });
+  const cutByRestart =
+    run.status === "cancelled" &&
+    turnItems.some(({ id, title }) => id === recoveryNotice && title !== WAKE_PAUSED_TITLE);
+  // Without a turn, the provider refused the prompt before there was one to announce.
+  const announced = run.status !== "cancelled" && providerTurns.length < recorded.length;
+  if (state === "sending" && (cutByRestart || announced)) return { type: "unconfirmed", endedAt };
   if (turnItems.some((item) => item.type === "run_interrupt_request")) {
     return { type: "stopped", requestedAt: DateTime.toEpochMillis(run.requestedAt), endedAt };
   }
-  if (run.status === "cancelled") {
-    const recoveryNotice = IdAllocator.derive.runSignalTurnItem({
-      runId: run.id,
-      signal: "server-recovery",
-    });
-    return { type: turnItems.some(({ id }) => id === recoveryNotice) ? "missing" : "dropped" };
-  }
+  if (run.status === "cancelled") return { type: cutByRestart ? "missing" : "dropped" };
   return { type: "failed", endedAt, failure: latestRootProviderFailure(run, turnItems) };
 };
 

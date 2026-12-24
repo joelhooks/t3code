@@ -2998,6 +2998,8 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
             }
             const disposition = recordString(event["data"], "disposition");
             if (event["success"] === true && responseTurn !== null) {
+              if (pendingPrompt?.kind === "turn_start")
+                yield* responseTurn.turnInput.promptHandover?.taken ?? Effect.void;
               // Agent activity does not prove the model saw this turn's input: a buffered wake runs
               // without it, and an accepted steer can follow an initial prompt handled locally.
               // A finished task's notice is not the user's input, so it changes neither.
@@ -4238,6 +4240,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
           return sessionEntity;
         },
         canResumeAfterRestart: true,
+        reportsPromptHandover: true,
         idleTimeoutMs: PI_IDLE_CACHE_WARMING_MS,
         events: Stream.fromQueue(events),
         backgroundTasksEndWithProcess: true,
@@ -4431,6 +4434,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
             while (true) {
               if (pendingPromptResponsesDrained === null) {
                 yield* turnInput.onPromptOffer ?? Effect.void;
+                yield* turnInput.promptHandover?.sending ?? Effect.void;
               }
               const pendingAck = yield* Effect.gen(function* () {
                 if (

@@ -52,6 +52,7 @@ import { machineProblem } from "./machineWatch.ts";
 import { awakesRefusal } from "./refusal.ts";
 import { dispatchWake } from "./sendFault.ts";
 import { wakeMessageId } from "./wakeMessage.ts";
+import * as WakePrompts from "./WakePrompts.ts";
 import { idleMsSince, type WakeProgress, wakeProgress } from "./wakeProgress.ts";
 import {
   applyEvent,
@@ -206,6 +207,7 @@ const retryDelayMs = (attempt: number) => Math.min(RETRY_BASE_MS * 2 ** attempt,
 
 const make = Effect.gen(function* () {
   const store = yield* AwakesStore.AwakesStore;
+  const wakePrompts = yield* WakePrompts.WakePrompts;
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const projects = yield* ProjectStore.ProjectStoreV2;
   const processRunner = yield* ProcessRunner.ProcessRunner;
@@ -343,7 +345,10 @@ const make = Effect.gen(function* () {
   const readProgress = Effect.fn("AwakesService.readProgress")(function* (
     threadId: ThreadId,
     messageId: MessageId,
-  ): Effect.fn.Return<WakeProgress, Orchestrator.OrchestratorV2Error> {
+  ): Effect.fn.Return<
+    WakeProgress,
+    Orchestrator.OrchestratorV2Error | AwakesStore.AwakesStoreError
+  > {
     const message = (yield* threads.getMessagesById(threadId, [messageId])).get(messageId);
     if (message === undefined || message.runId === null) return { type: "missing" };
     const { runs } = yield* threads.getThreadRecords(threadId, ["runs"], {
@@ -353,12 +358,13 @@ const make = Effect.gen(function* () {
     if (run === undefined || run.status === "queued" || run.status === "completed") {
       return wakeProgress({ run, providerTurns: [], turnItems: [] });
     }
+    const prompt = yield* wakePrompts.read(messageId);
     const turnsOf = (providerTurnAttemptIds: ReadonlyArray<RunAttemptId>) =>
       threads
         .getThreadRecords(threadId, ["providerTurns"], { providerTurnAttemptIds })
         .pipe(Effect.map(({ providerTurns }) => providerTurns));
     const providerTurns = yield* turnsOf(run.activeAttemptId === null ? [] : [run.activeAttemptId]);
-    const current = wakeProgress({ run, providerTurns, turnItems: [] });
+    const current = wakeProgress({ run, providerTurns, turnItems: [], prompt });
     if (current.type === "taken" || current.type === "starting") return current;
     // It ended without this attempt's prompt landing, which is rare enough to read more.
     const { attempts } = yield* threads.getThreadRecords(threadId, ["attempts"]);
@@ -372,6 +378,7 @@ const make = Effect.gen(function* () {
         attempts.filter(({ runId }) => runId === run.id).map(({ id }) => id),
       ),
       turnItems,
+      prompt,
     });
   });
 
@@ -436,6 +443,7 @@ const make = Effect.gen(function* () {
     yield* killPoint("after_match_before_send");
     const now = yield* Clock.currentTimeMillis;
     const attempt = delivery.attempt ?? 0;
+    yield* wakePrompts.forget(wakeMessageId(watch.id, delivery.key));
     const commandId = CommandId.make(
       `server:awakes:${watch.id}:${delivery.key}${attempt === 0 ? "" : `:${attempt}`}`,
     );
@@ -596,6 +604,11 @@ const make = Effect.gen(function* () {
         );
         return STEP_AGAIN;
       }
+      case "unconfirmed": {
+        const wait = { reason: "person", since: progress.endedAt, until: null, tries: 0 } as const;
+        yield* update(watch.id, (current) => updateWake(current, { ...sendAgain, wait }));
+        return STEP_AGAIN;
+      }
       case "starting":
         yield* endWait(watch.id);
         return PROMPT_ON_ITS_WAY;
@@ -632,6 +645,7 @@ const make = Effect.gen(function* () {
       return yield* waitFor(watch, delivery, { reason: "stop", until: null });
     }
     yield* endStopWaits(threadId);
+    let askedFor = delivery.runNow === true;
     if (wait?.reason === "person") {
       const spokeAt = shell.latestUserAuthoredMessageAt;
       const resumedAt = thread.wakeStop?.resumedAt;
@@ -639,6 +653,7 @@ const make = Effect.gen(function* () {
         (spokeAt != null && DateTime.toEpochMillis(spokeAt) > wait.since) ||
         (resumedAt !== undefined && Date.parse(resumedAt) > wait.since);
       if (!acted) return NO_WAIT_LIMIT;
+      askedFor = true;
       yield* endWait(watch.id);
     }
     if (wait?.until != null && wait.until > now) return wait.until - now;
@@ -651,7 +666,10 @@ const make = Effect.gen(function* () {
     }
     const progress = yield* readProgress(threadId, wakeMessageId(watch.id, delivery.key));
     const mustSend =
-      progress.type === "missing" || progress.type === "failed" || progress.type === "stopped";
+      progress.type === "missing" ||
+      progress.type === "failed" ||
+      progress.type === "stopped" ||
+      (progress.type === "unconfirmed" && askedFor);
     if (mustSend) yield* send(watch, delivery);
     // Sent before a restart that lost the note of it. Sending again would start a second turn.
     else yield* update(watch.id, noteAccepted);
@@ -1073,6 +1091,14 @@ const make = Effect.gen(function* () {
       withoutParentSpan,
       Effect.forkScoped,
     );
+    yield* wakePrompts.takenIn.pipe(
+      Stream.runForEach((threadId) => {
+        const lane = lanes.get(threadId);
+        return lane === undefined ? Effect.void : Queue.offer(lane.signal, undefined);
+      }),
+      withoutParentSpan,
+      Effect.forkScoped,
+    );
     /** A power cut can lose the thread's last saves but not the watch's note of a finished wake. */
     const reopenLostWakes = Effect.fnUntraced(function* (watch: StoredWatch) {
       const since = (yield* Clock.currentTimeMillis) - RECENT_WAKES_MS;
@@ -1090,6 +1116,13 @@ const make = Effect.gen(function* () {
         for (const watch of watches.values()) {
           yield* reopenLostWakes(watch).pipe(Effect.ignore({ log: "Warn" }));
         }
+        // After recovery, which reads these. An old one still owed says not to send it by itself.
+        const owed = [...watches.values()].flatMap(({ id, facts }) =>
+          facts.pending.map(({ key }) => wakeMessageId(id, key)),
+        );
+        yield* wakePrompts
+          .prune((yield* Clock.currentTimeMillis) - RETAIN_ENDED_MS, new Set(owed))
+          .pipe(Effect.ignore({ log: "Warn" }));
         for (const watch of watches.values()) {
           if (watch.status === "active") yield* startFiber(watch.id);
           if (owesThread(watch)) yield* wakeLane(watch.threadId);
@@ -1113,4 +1146,6 @@ const make = Effect.gen(function* () {
 /** Without its store, so a test can watch what is saved. */
 export const layerWithoutStore = Layer.effect(AwakesService, make);
 
-export const layer = layerWithoutStore.pipe(Layer.provide(AwakesStore.layer));
+export const layer = layerWithoutStore.pipe(
+  Layer.provide(Layer.mergeAll(AwakesStore.layer, WakePrompts.layer)),
+);

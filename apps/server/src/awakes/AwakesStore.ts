@@ -4,6 +4,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerConfig from "../config.ts";
@@ -19,6 +20,18 @@ export class AwakesStoreError extends Schema.TaggedError<AwakesStoreError>()("Aw
 }
 
 /**
+ * How far a wake's prompt has got in one attempt: not sent, on its way, or seen to be with the
+ * agent. Only the latest attempt is kept.
+ */
+const WakePrompt = Schema.Struct({
+  messageId: Schema.String,
+  attemptId: Schema.String,
+  state: Schema.Literals(["unsent", "sending", "taken"]),
+  at: Schema.Number,
+});
+export type WakePrompt = typeof WakePrompt.Type;
+
+/**
  * Watches live in their own `awakes.sqlite` beside the server's database, so they need no entry in
  * its migration sequence.
  */
@@ -29,12 +42,23 @@ export class AwakesStore extends Context.Service<
     readonly load: Effect.Effect<ReadonlyArray<StoredWatch>, AwakesStoreError>;
     readonly save: (watch: StoredWatch) => Effect.Effect<void, AwakesStoreError>;
     readonly remove: (ids: ReadonlyArray<string>) => Effect.Effect<void, AwakesStoreError>;
+    readonly loadPrompts: (
+      messageIds: ReadonlyArray<string>,
+    ) => Effect.Effect<ReadonlyArray<WakePrompt>, AwakesStoreError>;
+    readonly savePrompt: (prompt: WakePrompt) => Effect.Effect<void, AwakesStoreError>;
+    readonly removePrompt: (messageId: string) => Effect.Effect<void, AwakesStoreError>;
+    /** Forgets prompts last noted before `before`, except those of messages still owed. */
+    readonly prunePrompts: (
+      before: number,
+      owed: ReadonlySet<string>,
+    ) => Effect.Effect<void, AwakesStoreError>;
   }
 >()("t3/awakes/AwakesStore") {}
 
 const StoredWatchJson = Schema.fromJsonString(StoredWatch);
 const decodeWatch = Schema.decodeUnknownEffect(StoredWatchJson);
 const encodeWatch = Schema.encodeEffect(StoredWatchJson);
+const decodePrompts = Schema.decodeUnknownEffect(Schema.Array(WakePrompt));
 
 const failedTo = (operation: AwakesStoreError["operation"]) =>
   Effect.mapError((cause: unknown) => new AwakesStoreError({ operation, cause }));
@@ -42,10 +66,13 @@ const failedTo = (operation: AwakesStoreError["operation"]) =>
 const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
   const path = yield* Path.Path;
+  const scope = yield* Scope.Scope;
 
-  // A damaged file must cost only this feature, never the server's start.
-  const opened = yield* Layer.build(
+  // A damaged file must cost only this feature, never the server's start. Opened on first use, as
+  // most servers have no watches.
+  const database = yield* Layer.buildWithScope(
     NodeSqliteClient.layer({ filename: path.join(config.stateDir, "awakes.sqlite") }),
+    scope,
   ).pipe(
     Effect.map(Context.get(SqlClient.SqlClient)),
     Effect.tap(
@@ -60,13 +87,20 @@ const make = Effect.gen(function* () {
             watch_json TEXT NOT NULL
           )
         `;
+        yield* sql`
+          CREATE TABLE IF NOT EXISTS awakes_prompts (
+            message_id TEXT PRIMARY KEY,
+            attempt_id TEXT NOT NULL,
+            state TEXT NOT NULL,
+            at INTEGER NOT NULL
+          )
+        `;
       }),
     ),
     failedTo("open"),
     Effect.tapError((error) => Effect.logError("Watches are unavailable", { cause: error })),
-    Effect.result,
+    Effect.cached,
   );
-  const database = Effect.fromResult(opened);
 
   const load = Effect.gen(function* () {
     const sql = yield* database;
@@ -103,7 +137,51 @@ const make = Effect.gen(function* () {
     );
   });
 
-  return AwakesStore.of({ load, save, remove });
+  const loadPrompts = Effect.fn("AwakesStore.loadPrompts")(function* (
+    messageIds: ReadonlyArray<string>,
+  ) {
+    const sql = yield* database;
+    return yield* sql`
+      SELECT message_id AS "messageId", attempt_id AS "attemptId", state, at FROM awakes_prompts
+      WHERE message_id IN ${sql.in(messageIds)}
+    `.pipe(Effect.flatMap(decodePrompts), failedTo("load"));
+  });
+
+  const savePrompt = Effect.fn("AwakesStore.savePrompt")(function* (prompt: WakePrompt) {
+    const sql = yield* database;
+    yield* sql`
+      INSERT INTO awakes_prompts (message_id, attempt_id, state, at)
+      VALUES (${prompt.messageId}, ${prompt.attemptId}, ${prompt.state}, ${prompt.at})
+      ON CONFLICT (message_id) DO UPDATE SET
+        attempt_id = excluded.attempt_id, state = excluded.state, at = excluded.at
+    `.pipe(failedTo("save"));
+  });
+
+  const removePrompt = Effect.fn("AwakesStore.removePrompt")(function* (messageId: string) {
+    const sql = yield* database;
+    yield* sql`DELETE FROM awakes_prompts WHERE message_id = ${messageId}`.pipe(failedTo("remove"));
+  });
+
+  const prunePrompts = Effect.fn("AwakesStore.prunePrompts")(function* (
+    before: number,
+    owed: ReadonlySet<string>,
+  ) {
+    const sql = yield* database;
+    const old = yield* sql<{ readonly id: string }>`
+      SELECT message_id AS "id" FROM awakes_prompts WHERE at < ${before}
+    `.pipe(failedTo("load"));
+    for (const { id } of old) if (!owed.has(id)) yield* removePrompt(id);
+  });
+
+  return AwakesStore.of({
+    load,
+    save,
+    remove,
+    loadPrompts,
+    savePrompt,
+    removePrompt,
+    prunePrompts,
+  });
 });
 
 export const layer = Layer.effect(AwakesStore, make);

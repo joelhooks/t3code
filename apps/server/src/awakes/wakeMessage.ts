@@ -6,5 +6,8 @@ const PREFIX = "message:awakes:";
 export const wakeMessageId = (watchId: string, key: string): MessageId =>
   MessageId.make(`${PREFIX}${watchId}:${key}`);
 
+/** Titles the notice of a wake that a restart left waiting for a person. */
+export const WAKE_PAUSED_TITLE = "Wake paused";
+
 /** Whether a watch sent this message. */
 export const isWakeMessageId = (messageId: string): boolean => messageId.startsWith(PREFIX);

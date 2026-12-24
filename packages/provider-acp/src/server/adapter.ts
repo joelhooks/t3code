@@ -8865,11 +8865,12 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           notification: EffectAcpSchema.SessionNotification,
         ) {
           const promptStarts = flavor.cancelAfterPromptStarts?.isStart;
-          if (promptStarts === undefined) return;
           const context = yield* Ref.get(activeTurn);
           if (context === null || context.nativeThreadId !== notification.sessionId) return;
+          if (promptStarts === undefined && context.input.promptHandover === undefined) return;
           if (!(yield* Deferred.isDone(context.promptDispatched))) return;
-          if (!promptStarts(notification.update)) return;
+          yield* context.input.promptHandover?.taken ?? Effect.void;
+          if (promptStarts?.(notification.update) !== true) return;
           yield* Deferred.succeed(context.promptStarted, undefined);
         });
         // The client offers a suggestion only while its run is the thread's latest completed run,
@@ -12413,6 +12414,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               }
               return;
             }
+            yield* (turnInput.promptHandover?.sending ?? Effect.void).pipe(
+              Effect.tapError(() => Ref.set(activeTurn, null)),
+            );
             const checkPromptOutcome =
               flavor.watchPromptOutcome === undefined
                 ? undefined
@@ -13094,6 +13098,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             return providerSession;
           },
           canResumeAfterRestart: canLoadSession || canResumeSession,
+          reportsPromptHandover: true,
           ...(flavor.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: flavor.idleTimeoutMs }),
           events: Stream.fromEffectRepeat(Queue.take(events)),
           hasPendingBackgroundWork: sessionHasPendingBackgroundWork,

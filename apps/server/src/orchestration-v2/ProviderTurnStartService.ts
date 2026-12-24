@@ -3475,7 +3475,14 @@ export const layer: Layer.Layer<
                   ...(text === userText
                     ? {}
                     : { inlineContextLength: text.length - userText.length }),
-                  ...(delivery.inlineHandoffs.length === 0 ? {} : { onPromptOffer }),
+                  ...(delivery.inlineHandoffs.length === 0
+                    ? {}
+                    : {
+                        onPromptOffer: Effect.andThen(
+                          onPromptOffer,
+                          turnInput.onPromptOffer ?? Effect.void,
+                        ),
+                      }),
                 });
           yield* operation.pipe(
             // Clear pending handoff markers for refused prompts so the next turn retains the native session.

@@ -24,11 +24,13 @@ const progress = (
   status: OrchestrationV2Run["status"],
   providerTurns: Parameters<typeof wakeProgress>[0]["providerTurns"] = [],
   turnItems: ReadonlyArray<Partial<OrchestrationV2TurnItem>> = [],
+  prompt?: Parameters<typeof wakeProgress>[0]["prompt"],
 ) =>
   wakeProgress({
     run: run(status),
     providerTurns,
     turnItems: turnItems as ReadonlyArray<OrchestrationV2TurnItem>,
+    prompt,
   }).type;
 
 it("counts a wake as taken only when some attempt's prompt landed", () => {
@@ -42,14 +44,41 @@ it("counts a wake as taken only when some attempt's prompt landed", () => {
   expect(progress("failed", [{ runAttemptId: earlier }])).toBe("taken");
 });
 
+const recoveryNotice = {
+  id: IdAllocator.derive.runSignalTurnItem({
+    runId: RunId.make("run:1"),
+    signal: "server-recovery",
+  }),
+  type: "system_notice" as const,
+};
+
+it("goes by how far the prompt got, not by a turn that was only announced", () => {
+  const turn = [{ runAttemptId: active }];
+  const dropped = [{ runAttemptId: active, promptDropped: true as const }];
+  const unsent = { attemptId: active, state: "unsent" } as const;
+  const sending = { attemptId: active, state: "sending" } as const;
+  const taken = { attemptId: active, state: "taken" } as const;
+  const cut = [recoveryNotice];
+  expect(progress("running", turn, [], unsent)).toBe("starting");
+  expect(progress("running", turn, [], sending)).toBe("starting");
+  expect(progress("running", [], [], taken)).toBe("taken");
+  expect(progress("failed", turn, [], unsent)).toBe("failed");
+  expect(progress("failed", [], [], sending)).toBe("failed");
+  expect(progress("failed", dropped, [], sending)).toBe("failed");
+  expect(progress("failed", turn, [], sending)).toBe("unconfirmed");
+  expect(progress("cancelled", turn, cut, unsent)).toBe("missing");
+  expect(progress("cancelled", [], cut, sending)).toBe("unconfirmed");
+  expect(progress("cancelled", [], cut, taken)).toBe("taken");
+  expect(progress("failed", dropped, [], taken)).toBe("failed");
+  // Someone took it out of the queue it was waiting in, so it is not theirs to send again.
+  expect(progress("cancelled", turn, [{ ...recoveryNotice, title: "Wake paused" }], sending)).toBe(
+    "dropped",
+  );
+  // The note is of an attempt that a steer has since replaced.
+  expect(progress("running", turn, [], { ...unsent, attemptId: earlier })).toBe("taken");
+});
+
 it("tells a person's cancel from a restart's, and a Stop from a failure", () => {
-  const recoveryNotice = {
-    id: IdAllocator.derive.runSignalTurnItem({
-      runId: RunId.make("run:1"),
-      signal: "server-recovery",
-    }),
-    type: "system_notice" as const,
-  };
   expect(progress("cancelled")).toBe("dropped");
   expect(progress("cancelled", [], [recoveryNotice])).toBe("missing");
   expect(progress("interrupted", [], [{ type: "run_interrupt_request" }])).toBe("stopped");

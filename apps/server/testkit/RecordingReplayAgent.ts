@@ -24,7 +24,7 @@ interface Frame {
 const folder = process.argv[2] ?? "";
 /** One T3 Code tool call for the agent to make during its next turn. */
 const callPath = NodePath.join(folder, "call-tool.json");
-/** While this exists a prompt is recorded but not answered, which keeps its turn open. */
+/** While this exists the agent only thinks about a prompt, which keeps its turn open. */
 const holdPath = NodePath.join(folder, "hold-prompts");
 /** The next prompt asks for an approval, and goes on once it has one. */
 const approvalPath = NodePath.join(folder, "ask-approval");
@@ -119,6 +119,16 @@ input.on("line", (line) => {
     }
     if (NodeFS.existsSync(holdPath)) {
       open = { frame, line, on: "hold" };
+      send({
+        method: "session/update",
+        params: {
+          sessionId: frame.params?.sessionId,
+          update: {
+            sessionUpdate: "agent_thought_chunk",
+            content: { type: "text", text: "Thinking." },
+          },
+        },
+      });
       return;
     }
   }
