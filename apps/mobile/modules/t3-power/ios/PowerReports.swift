@@ -108,7 +108,15 @@ final class PowerReports: NSObject, MXMetricManagerSubscriber {
 
   private static func problems(_ payload: MXDiagnosticPayload) -> [String: Any] {
     let hangs = payload.hangDiagnostics ?? []
+    let all: [[MXDiagnostic]?] = [
+      payload.crashDiagnostics, hangs, payload.cpuExceptionDiagnostics,
+      payload.diskWriteExceptionDiagnostics, payload.appLaunchDiagnostics,
+    ]
+    // Each problem names its own build.
+    let builds = all.compactMap { $0 }.joined().map(\.metaData.applicationBuildVersion)
     return report("problems", payload.timeStampBegin, payload.timeStampEnd, [
+      "build": builds.max(),
+      "mixedBuilds": Set(builds).count > 1 ? 1 : 0,
       "hangs": hangs.count,
       "longestHangSeconds": hangs.compactMap { seconds($0.hangDuration) }.max(),
       "cpuExceptions": payload.cpuExceptionDiagnostics?.count ?? 0,
@@ -120,6 +128,7 @@ final class PowerReports: NSObject, MXMetricManagerSubscriber {
 
   private static func kinds(_ crash: MXCrashDiagnostic) -> [String: Any] {
     let kinds: [String: Any?] = [
+      "build": crash.metaData.applicationBuildVersion,
       "exceptionType": crash.exceptionType?.intValue,
       "signal": crash.signal?.intValue,
       "reason": crash.terminationReason,

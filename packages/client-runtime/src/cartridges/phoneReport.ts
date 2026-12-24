@@ -19,6 +19,7 @@ const DAY_NUMBERS = [
 const PROBLEM_NUMBERS = [
   "from",
   "until",
+  "mixedBuilds",
   "hangs",
   "longestHangSeconds",
   "cpuExceptions",
@@ -61,13 +62,13 @@ function terminationReason(reason: unknown): { readonly reason?: string } {
   return match ? { reason: `${match[1]} ${match[2]}` } : {};
 }
 
+const buildOf = (value: unknown): { readonly build?: string } =>
+  typeof value === "string" && /^[0-9.]{1,20}$/.test(value) ? { build: value } : {};
+
 /** What of a MetricKit report leaves the phone: the numbers and words listed here, or nothing. */
 export function phoneReport(report: unknown) {
   const values = asValues(report);
-  const build =
-    typeof values.build === "string" && /^[0-9.]{1,20}$/.test(values.build)
-      ? { build: values.build }
-      : {};
+  const build = buildOf(values.build);
   if (values.kind === "day") {
     return {
       event: "day" as const,
@@ -83,8 +84,10 @@ export function phoneReport(report: unknown) {
   const crashes = Array.isArray(values.crashes) ? values.crashes.slice(0, 20) : [];
   return {
     event: "problems" as const,
+    ...build,
     ...numbers(values, PROBLEM_NUMBERS),
     crashes: crashes.map((crash) => ({
+      ...buildOf(asValues(crash).build),
       ...numbers(crash, ["exceptionType", "signal"]),
       ...terminationReason(asValues(crash).reason),
     })),

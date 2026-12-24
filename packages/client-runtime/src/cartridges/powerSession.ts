@@ -180,6 +180,29 @@ const plusOne = (counts: Readonly<Record<string, number>>, key: string) => ({
   [key]: (counts[key] ?? 0) + 1,
 });
 
+const summaryOf = (totals: Totals): Omit<PowerSummary, "device" | "until"> => ({
+  event: "session",
+  build: totals.build,
+  since: totals.since,
+  foregroundSeconds: Math.round(totals.foregroundSeconds),
+  backgroundSeconds: Math.round(totals.backgroundSeconds),
+  leaves: totals.leaves,
+  keptAwakeBy: totals.keptAwakeBy,
+  reconnects: totals.reconnects,
+  returns: totals.returns,
+  starts: totals.starts,
+  counts: totals.counts,
+  ...(totals.batteryOnScreen ? { batteryOnScreen: totals.batteryOnScreen } : {}),
+  ...(totals.batteryAway ? { batteryAway: totals.batteryAway } : {}),
+  ...(totals.batteryNow === undefined ? {} : { batteryNow: totals.batteryNow }),
+  ...(totals.lowPowerSeen ? { lowPowerSeen: totals.lowPowerSeen } : {}),
+  ...(totals.worstThermal ? { worstThermal: totals.worstThermal } : {}),
+  heatSeconds: Object.fromEntries(
+    Object.entries(totals.heatSeconds).map(([state, seconds]) => [state, Math.round(seconds)]),
+  ),
+  requests: mostFrequent(totals.requests),
+});
+
 /**
  * Adds up what costs a phone power, in memory, as numbers and fixed words only. The caller saves
  * and sends it. A kill loses at most the counters of the visit it ended.
@@ -199,6 +222,10 @@ export function createPowerSession(options: {
   const last = parseSaved(options.saved);
   // The first carries what a version before a field did not save.
   let totals: Totals = { ...emptyTotals(build, now()), ...last };
+  if (last && last.build !== build) {
+    options.send({ ...summaryOf(totals), device: options.device, until: last.at });
+    totals = emptyTotals(build, now());
+  }
   totals = {
     ...totals,
     starts: [
@@ -245,28 +272,9 @@ export function createPowerSession(options: {
     totals = { ...totals, heatSeconds };
   };
   const read = (): PowerSummary => ({
-    event: "session",
+    ...summaryOf(totals),
     device: options.device,
-    build: totals.build,
-    since: totals.since,
     until: now(),
-    foregroundSeconds: Math.round(totals.foregroundSeconds),
-    backgroundSeconds: Math.round(totals.backgroundSeconds),
-    leaves: totals.leaves,
-    keptAwakeBy: totals.keptAwakeBy,
-    reconnects: totals.reconnects,
-    returns: totals.returns,
-    starts: totals.starts,
-    counts: totals.counts,
-    ...(totals.batteryOnScreen ? { batteryOnScreen: totals.batteryOnScreen } : {}),
-    ...(totals.batteryAway ? { batteryAway: totals.batteryAway } : {}),
-    ...(totals.batteryNow === undefined ? {} : { batteryNow: totals.batteryNow }),
-    ...(totals.lowPowerSeen ? { lowPowerSeen: totals.lowPowerSeen } : {}),
-    ...(totals.worstThermal ? { worstThermal: totals.worstThermal } : {}),
-    heatSeconds: Object.fromEntries(
-      Object.entries(totals.heatSeconds).map(([state, seconds]) => [state, Math.round(seconds)]),
-    ),
-    requests: mostFrequent(totals.requests),
   });
   const addUse = (use: BatteryUse | undefined, percent: number, seconds: number): BatteryUse => ({
     percent: Math.round(((use?.percent ?? 0) + percent) * 10) / 10,

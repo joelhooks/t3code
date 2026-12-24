@@ -172,7 +172,17 @@ describe("a phone session's counters", () => {
       ],
     });
 
+    // The counters of the build before go out as they are, however new they are.
     const afterForeground = setup(afterBackground.disk(), "2");
+    expect(afterForeground.sent).toMatchObject([
+      { build: "1", foregroundSeconds: 30, counts: { memoryWarnings: 1 }, until: START },
+    ]);
+    expect(afterForeground.session.read()).toMatchObject({
+      build: "2",
+      foregroundSeconds: 0,
+      counts: {},
+    });
+    expect(afterForeground.session.read().starts).toHaveLength(1);
     expect(afterForeground.session.read().starts.at(-1)).toEqual({
       endedIn: "foreground",
       sameBuild: false,
@@ -381,22 +391,35 @@ describe("a report from iOS", () => {
       phoneReport({
         id: "local-id",
         kind: "problems",
+        build: "202612241102",
+        mixedBuilds: 1,
         hangs: 1,
         crashes: [
           {
+            build: "202612232349",
             exceptionType: 10,
             signal: 9,
             reason:
               "Namespace SPRINGBOARD, Code 0x8badf00d <RBSTerminateContext| explanation:scene-update /private/var/x>",
             stack: "secret",
           },
-          { reason: "words only" },
+          { build: "a name", reason: "words only" },
         ],
       }),
     ).toEqual({
       event: "problems",
+      build: "202612241102",
+      mixedBuilds: 1,
       hangs: 1,
-      crashes: [{ exceptionType: 10, signal: 9, reason: "SPRINGBOARD 0x8badf00d" }, {}],
+      crashes: [
+        {
+          build: "202612232349",
+          exceptionType: 10,
+          signal: 9,
+          reason: "SPRINGBOARD 0x8badf00d",
+        },
+        {},
+      ],
     });
     expect(phoneReport({ kind: "else" })).toBeNull();
     expect(phoneReport("text")).toBeNull();
