@@ -128,6 +128,43 @@ const BUILT_IN: ReadonlyArray<PublicPushRule> = [
     /\beyJ[A-Za-z0-9_-]{8,8192}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/,
     "a JSON Web Token",
   ),
+  secret("stripe-key", /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}/, "a Stripe key"),
+  secret("webhook-secret", /\bwhsec_[A-Za-z0-9+/]{24,}/, "a webhook signing secret"),
+  secret("resend-key", /\bre_[A-Za-z0-9]{8}_[A-Za-z0-9]{20,}/, "a Resend API key"),
+  secret("polar-token", /\bpolar_(?:oat|pat)_[A-Za-z0-9]{20,}/, "a Polar token"),
+  secret(
+    "planetscale-token",
+    /\bpscale_(?:pw|tkn)_[A-Za-z0-9_-]{20,}/,
+    "a PlanetScale password or token",
+  ),
+  secret(
+    "axiom-token",
+    /\bxa[ap]t-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/,
+    "an Axiom token",
+  ),
+  secret("inngest-key", /\bsignkey-(?:prod|test)-[0-9a-f]{32,}/, "an Inngest signing key"),
+  secret("vercel-token", /\bvc[pa]_[A-Za-z0-9]{24,}/, "a Vercel token"),
+  secret("slack-app-token", /\bxapp-[0-9]-[A-Za-z0-9-]{20,}/, "a Slack app token"),
+  secret(
+    "slack-webhook",
+    /\bhooks\.slack\.com\/(?:services|workflows)\/T[A-Z0-9]{6,}\/[A-Z0-9]{6,}\/[A-Za-z0-9]{16,}/,
+    "a Slack webhook address, which anyone can post to",
+  ),
+  secret("linear-key", /\blin_api_[A-Za-z0-9]{32,}/, "a Linear API key"),
+  secret("xai-key", /\bxai-[A-Za-z0-9]{40,}/, "an xAI API key"),
+  secret("age-key", /\bAGE-SECRET-KEY-1[A-Z0-9]{50,}/, "an age private key"),
+  secret("aws-temporary-key", /\bASIA[0-9A-Z]{16}\b/, "a temporary AWS access key id"),
+  secret(
+    "aws-secret",
+    /\baws_secret_access_key["']?\s{0,8}[=:]\s{0,8}["']?(?![A-Za-z0-9/+]{0,40}EXAMPLE)[A-Za-z0-9/+]{40}(?![A-Za-z0-9/+=])/i,
+    "an AWS secret access key",
+  ),
+  secret("onepassword-token", /\bops_eyJ[A-Za-z0-9_-]{40,}/, "a 1Password service account token"),
+  secret(
+    "database-url",
+    /\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?):\/\/[^\s:/@"'`]{0,64}:(?=[^\s@]{0,128}[A-Za-z])(?=[^\s@]{0,128}\d)[^\s:/@"'`$<>{}*]{12,128}@(?!(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|host)\b)[^\s/@"'`$<>{}]+/,
+    "a database address with its password",
+  ),
 ];
 
 /** The names of private machines. */

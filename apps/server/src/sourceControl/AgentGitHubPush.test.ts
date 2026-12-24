@@ -10,6 +10,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as AgentGitHubPush from "./AgentGitHubPush.ts";
 import * as BuiltInDrivers from "./builtInDrivers.ts";
+import samples from "./keySamples.json" with { type: "json" };
 import * as OutgoingCommits from "./outgoingCommits.ts";
 import * as PublicPushRules from "./publicPushRules.ts";
 
@@ -120,6 +121,14 @@ describe("the rules for a public push", () => {
   ])("finds the path %s", (path, rule) => {
     expect(check.path("sha", path).map((finding) => finding.rule)).toEqual([rule]);
     expect(check.addedLine("sha", "a.txt", 1, path)).toEqual([]);
+  });
+
+  // The push command of the people who run this server has the same patterns and samples.
+  it("knows every key in the shared samples, and nothing that only looks like one", () => {
+    const rulesIn = (parts: ReadonlyArray<string>) =>
+      check.addedLine("sha", "a.txt", 1, parts.join("")).map((finding) => finding.rule);
+    for (const { rule, parts } of samples.finds) expect(rulesIn(parts), parts[0]).toContain(rule);
+    for (const parts of samples.leaves) expect(rulesIn(parts), parts[0]).toEqual([]);
   });
 
   it("leaves alone what only looks like it", () => {

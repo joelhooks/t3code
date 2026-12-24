@@ -1,0 +1,163 @@
+{
+  "finds": [
+    { "rule": "stripe-key", "parts": ["sk_", "live_", "A1b2C3d4E5f6G7h8I9j0"] },
+    { "rule": "stripe-key", "parts": ["rk_", "live_", "A1b2C3d4E5f6G7h8I9j0"] },
+    { "rule": "stripe-key", "parts": ["sk_", "test_", "A1b2C3d4E5f6G7h8I9j0"] },
+    { "rule": "stripe-key", "parts": ["rk_", "test_", "A1b2C3d4E5f6G7h8I9j0"] },
+    {
+      "rule": "webhook-secret",
+      "parts": ["whs", "ec_", "A1b2C3d4E5f6G7h8I9j0", "A1b2C3d4E5f6G7h8I9j0"]
+    },
+    { "rule": "resend-key", "parts": ["re", "_", "Ab3dE6gH", "_", "A1b2C3d4E5f6G7h8I9j0", "Zz99"] },
+    {
+      "rule": "polar-token",
+      "parts": ["polar_", "oat_", "A1b2C3d4E5f6G7h8I9j0", "A1b2C3d4E5f6G7h8I9j0"]
+    },
+    {
+      "rule": "polar-token",
+      "parts": ["polar_", "pat_", "A1b2C3d4E5f6G7h8I9j0", "A1b2C3d4E5f6G7h8I9j0"]
+    },
+    {
+      "rule": "planetscale-token",
+      "parts": ["pscale_", "pw_", "A1b2C3d4E5f6G7h8I9j0", "A1b2C3d4E5f6G7h8I9j0"]
+    },
+    {
+      "rule": "planetscale-token",
+      "parts": ["pscale_", "tkn_", "A1b2C3d4E5f6G7h8I9j0", "A1b2C3d4E5f6G7h8I9j0"]
+    },
+    { "rule": "axiom-token", "parts": ["xa", "at-", "0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9"] },
+    { "rule": "axiom-token", "parts": ["xa", "pt-", "0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9"] },
+    {
+      "rule": "inngest-key",
+      "parts": ["signkey-", "prod-", "0123456789abcdef", "0123456789abcdef"]
+    },
+    {
+      "rule": "inngest-key",
+      "parts": ["signkey-", "test-", "0123456789abcdef", "0123456789abcdef"]
+    },
+    { "rule": "vercel-token", "parts": ["vc", "p_", "A1b2C3d4E5f6G7h8I9j0", "k1L2m3"] },
+    { "rule": "vercel-token", "parts": ["vc", "a_", "A1b2C3d4E5f6G7h8I9j0", "k1L2m3"] },
+    { "rule": "slack-token", "parts": ["xo", "xb-", "1234567890-", "A1b2C3d4E5f6G7h8I9j0"] },
+    {
+      "rule": "slack-app-token",
+      "parts": ["xa", "pp-", "1-A0123456789-", "1234567890-", "A1b2C3d4E5f6G7h8I9j0"]
+    },
+    {
+      "rule": "slack-webhook",
+      "parts": [
+        "https://hooks.",
+        "slack.com/",
+        "services/",
+        "T0A1B2C3D/",
+        "B0A1B2C3D/",
+        "A1b2C3d4E5f6G7h8I9j0",
+        "k1L2"
+      ]
+    },
+    {
+      "rule": "linear-key",
+      "parts": ["lin_", "api_", "A1b2C3d4E5f6G7h8I9j0", "A1b2C3d4E5f6G7h8I9j0"]
+    },
+    {
+      "rule": "xai-key",
+      "parts": ["xa", "i-", "A1b2C3d4E5f6G7h8I9j0", "A1b2C3d4E5f6G7h8I9j0", "A1b2C3d4E5f6G7h8I9j0"]
+    },
+    {
+      "rule": "age-key",
+      "parts": [
+        "AGE-SECRET-",
+        "KEY-1",
+        "QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7LQPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L"
+      ]
+    },
+    { "rule": "aws-key", "parts": ["AK", "IA", "1234567890ABCDEF"] },
+    { "rule": "aws-temporary-key", "parts": ["AS", "IA", "1234567890ABCDEF"] },
+    {
+      "rule": "aws-secret",
+      "parts": ["AWS_SECRET_", "ACCESS_KEY=", "A1b2C3d4E5f6G7h8I9j0", "A1b2C3d4E5f6G7h8I9j0"]
+    },
+    {
+      "rule": "aws-secret",
+      "parts": [
+        "aws_secret_",
+        "access_key = \"",
+        "A1b2C3d4E5f6G7h8I9j0",
+        "A1b2C3d4E5f6G7h8I9j0",
+        "\""
+      ]
+    },
+    {
+      "rule": "onepassword-token",
+      "parts": [
+        "op",
+        "s_",
+        "eyJ",
+        "A1b2C3d4E5f6G7h8I9j0",
+        "A1b2C3d4E5f6G7h8I9j0",
+        "A1b2C3d4E5f6G7h8I9j0"
+      ]
+    },
+    {
+      "rule": "github-token",
+      "parts": ["gh", "u_", "A1b2C3d4E5f6G7h8I9j0", "A1b2C3d4E5f6G7h8I9j0"]
+    },
+    {
+      "rule": "github-token",
+      "parts": ["github_", "pat_", "A1b2C3d4E5f6G7h8I9j0", "A1b2C3d4E5f6G7h8I9j0"]
+    },
+    {
+      "rule": "sk-key",
+      "parts": [
+        "sk-",
+        "or-v1-",
+        "0123456789abcdef",
+        "0123456789abcdef",
+        "0123456789abcdef",
+        "0123456789abcdef"
+      ]
+    },
+    {
+      "rule": "sk-key",
+      "parts": ["sk-", "ant-", "api03-", "A1b2C3d4E5f6G7h8I9j0", "A1b2C3d4E5f6G7h8I9j0"]
+    },
+    { "rule": "npm-token", "parts": ["np", "m_", "a1B2a1B2a1B2a1B2a1B2a1B2a1B2a1B2a1B2"] },
+    { "rule": "private-key", "parts": ["-----BEGIN ", "EC PRIVATE", " KEY-----"] },
+    {
+      "rule": "database-url",
+      "parts": ["postgres", "ql://app:", "n7Kq2pX9vB4m", "@ep-cool-1.eu.neon.tech/main"]
+    },
+    {
+      "rule": "database-url",
+      "parts": ["mysql", "://u8x:", "pw9ZkQ2mR7tL5", "@aws.connect.psdb.cloud/shop?ssl=true"]
+    },
+    {
+      "rule": "database-url",
+      "parts": ["mongodb", "+srv://app:", "Zk29dLmQ77xPw", "@cluster0.ab1cd.mongodb.net"]
+    },
+    {
+      "rule": "database-url",
+      "parts": ["redis", "://:", "p4Ss9wQe81LmZ0", "@cache.internal-host.net:6379"]
+    }
+  ],
+  "leaves": [
+    ["postgres://postgres:postgres@localhost:5432/app"],
+    ["postgres://app:", "n7Kq2pX9vB4m", "@localhost/app"],
+    ["mysql://user:somewords@aws.connect.psdb.cloud/db"],
+    ["postgres://${USER}:${DB_PASSWORD_2}@${HOST}/db"],
+    ["postgres://user:<your-password-1>@host/db"],
+    ["https://example.com:8080/a1b2c3d4e5f6@v2"],
+    ["sk_", "live_..."],
+    ["sk_", "test_xxx"],
+    ["whsec_", "your_secret"],
+    ["re_", "render_the_whole_list_again_please"],
+    ["const vcp_", "offset = 1"],
+    ["xa", "at-your-token"],
+    ["the xai-", "grok provider"],
+    ["https://hooks.slack.com/services/T000/B000/XXX"],
+    ["aws_secret_access_key = ", "wJalrXUtnFEMI/K7MDENG/", "bPxRfiCYEXAMPLEKEY"],
+    ["AWS_SECRET_ACCESS_KEY=$AWS_SECRET"],
+    ["ops_", "events_total"],
+    ["signkey-", "test-local"],
+    ["AGE-SECRET-KEY-", "1..."]
+  ]
+}
