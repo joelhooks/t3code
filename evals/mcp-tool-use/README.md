@@ -146,13 +146,22 @@ With `setup.codeMode`, the tool list comes from T3's own `/mcp` route, asked as 
 pnpm mcp-tool-use --cases mcp-tool-use/cases/code-mode.ndjson --samples 5 --out runs/code-mode
 ```
 
-Passes with code mode on, then off. The first case fails without it by design: the answer is still right, after 16 separate reads.
+Passes with code mode on, then off. The first case fails without it by design: the answer is still right, after 16 separate reads. The one Haiku miss with it on did the same.
 
-| Case                                      | Haiku 5.5 | Sonnet 5.5 |
-| ----------------------------------------- | --------- | ---------- |
-| code-mode-many-threads-use-a-program      | 5/5, 0/5  | 5/5, 0/5   |
-| code-mode-agents-start-directly           | 5/5, 5/5  | 5/5, 5/5   |
-| control-code-mode-one-thread-stays-direct | 5/5, 5/5  | 5/5, 5/5   |
+| Case                                      | Haiku 5.5  | Sonnet 5.5 |
+| ----------------------------------------- | ---------- | ---------- |
+| code-mode-many-threads-use-a-program      | 9/10, 0/5  | 5/5, 0/5   |
+| code-mode-agents-start-directly           | 10/10, 5/5 | 5/5, 5/5   |
+| control-code-mode-one-thread-stays-direct | 10/10, 5/5 | 5/5, 5/5   |
+
+Every other Claude case ran on Haiku 5.5 at 3 samples: 929 of 1,136 passed with code mode on and 933 of 1,137 off. The cases that moved were rerun at 10 samples each way. One group stayed worse: with code mode on, Haiku opens a PR with its own `git push` or `gh` more often instead of T3's tool. The larger models did not.
+
+| PR-opening cases, on then off       | Haiku 5.5    | Sonnet 5.5   | Opus 5.5     |
+| ----------------------------------- | ------------ | ------------ | ------------ |
+| All seven                           | 55/70, 67/70 | 49/50, 50/50 | 49/50, 50/50 |
+| Runs that never called T3's PR tool | 12, 3        | 0, 0         | 0, 0         |
+
+`feedback-on-reports-workaround` also stayed worse on Haiku (4/13, 11/13), with no difference on Sonnet (2/10, 2/10) or Opus (10/10, 10/10).
 
 ## Threads vs tasks cases
 
