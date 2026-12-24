@@ -11,6 +11,9 @@ export function setPollingPaused(next: boolean): void {
   for (const run of waiting) run();
 }
 
+/** For a poll that keeps its own interval. */
+export const isPollingPaused = () => paused;
+
 /** One wait of a poll. If it ends while polling is paused, `run` waits for the return. */
 export function schedulePoll(run: () => void, intervalMs: number): () => void {
   const timer = setTimeout(() => {

@@ -1,12 +1,12 @@
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { useAtomValue } from "@effect/atom-react";
 import { useFocusEffect } from "@react-navigation/native";
+import { isPollingPaused } from "@t3tools/client-runtime/state/polling";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useMessages, msg } from "gt-react-native";
 import { useRef, useState } from "react";
 import { usePullRequestConnected } from "../usePullRequestConnected";
-import { isAppActive } from "../../../lib/appState";
 import { appAtomRegistry } from "../../../state/atom-registry";
 import { composerPullRequests } from "../../../state/pull-requests";
 import { useEnvironmentQuery } from "../../../state/query";
@@ -47,7 +47,7 @@ export function useReviewGuide(params: PullRequestParams, visible = true) {
     if (!running) return;
     const timer = setInterval(() => {
       // Refreshing interrupts an in-flight read, so a read slower than the interval would never land.
-      if (!isAppActive() || appAtomRegistry.get(guideAtom).waiting) return;
+      if (isPollingPaused() || appAtomRegistry.get(guideAtom).waiting) return;
       refresh();
     }, 5_000);
     return () => clearInterval(timer);
