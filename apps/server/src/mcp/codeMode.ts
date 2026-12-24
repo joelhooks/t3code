@@ -23,7 +23,7 @@ const MAX_OUTLINE_CHARS = 1_300;
  * sets a named value, so running a program again after a failure or a lost reply changes nothing
  * more. A tool missing here, such as one that asks the person or starts agents, is called directly.
  */
-export const PROGRAM_TOOLS: Readonly<Record<string, true | ReadonlyArray<string>>> = {
+const PROGRAM_TOOLS: Readonly<Record<string, true | ReadonlyArray<string>>> = {
   ci_logs: true,
   device_list: true,
   list_issues: true,
@@ -73,7 +73,7 @@ export const PROGRAM_TOOLS: Readonly<Record<string, true | ReadonlyArray<string>
 };
 
 /** Why `tool` cannot be called with `args` from a program, if it cannot. */
-export const callRefusal = (tool: string, args: Record<string, unknown>): string | undefined => {
+const callRefusal = (tool: string, args: Record<string, unknown>): string | undefined => {
   const allowed = Object.hasOwn(PROGRAM_TOOLS, tool) ? PROGRAM_TOOLS[tool] : undefined;
   if (allowed === true) return undefined;
   if (allowed === undefined) return `${tool} cannot run in a program. Call it directly.`;
