@@ -510,9 +510,10 @@ export function makeAntigravityAcpAdapterFlavor(
     signInStuck: isAntigravitySignInStuck,
     checksVersionAtHandshake: true,
     // Antigravity can leave a prompt open without updates; long tools and approvals pause this.
-    // Leaves room for agy's own 5 minute timeout and its retry while background work blocks
-    // the recovery below.
-    promptInactivityTimeout: "7 minutes",
+    // agy gives up on a request after 5 minutes and asks again. In a 15 hour outage of Google's,
+    // turns came back after 5 or 10 minutes like that, the slowest after 14.5. The restart below
+    // starts agy's requests over, so its third one ends at 16.5 minutes.
+    promptInactivityTimeout: "20 minutes",
     // Of 36,170 healthy gaps between outputs, 0.9% passed 30 seconds and 0.03% passed 90.
     promptStallRecovery: {
       noticeAfter: "30 seconds",

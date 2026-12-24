@@ -2201,7 +2201,7 @@ describe("AntigravityAdapter work after the prompt ends", () => {
         for (const content of ["Editing files", "Running verification"]) {
           steps.push(tStep(steps.length, "PLANNER_RESPONSE", content));
           yield* profile.writeTranscript(workerId, steps);
-          yield* TestClock.adjust("7 minutes");
+          yield* TestClock.adjust("20 minutes");
           assert.equal(yield* Queue.take(agy.inactivityChecks), "rearm");
           assert.isUndefined(terminalFiber.pollUnsafe());
         }
@@ -2228,7 +2228,7 @@ describe("AntigravityAdapter work after the prompt ends", () => {
         yield* profile.writeTranscript(workerId, rendering);
         yield* profile.writeMembers(workerId, "mentions", "worker");
         for (const _ of [15, 30]) {
-          yield* TestClock.adjust("7 minutes");
+          yield* TestClock.adjust("20 minutes");
           assert.equal(yield* Queue.take(agy.inactivityChecks), "rearm");
         }
         assert.isUndefined(terminalFiber.pollUnsafe());
@@ -2241,11 +2241,11 @@ describe("AntigravityAdapter work after the prompt ends", () => {
             `[Message] timestamp=2026-12-06T06:00:00Z sender=${taskId} priority=MESSAGE_PRIORITY_HIGH content=Task id "${taskId}" finished with result:`,
           ),
         ]);
-        yield* TestClock.adjust("7 minutes");
+        yield* TestClock.adjust("20 minutes");
         assert.equal(yield* Queue.take(agy.inactivityChecks), "retired");
         const failed = yield* Fiber.join(terminalFiber);
         assert.equal(failed.status, "failed");
-        assert.include(failed.failure?.message ?? "", "7 minutes");
+        assert.include(failed.failure?.message ?? "", "20 minutes");
       }).pipe(Effect.provide(layerSession)),
   );
 

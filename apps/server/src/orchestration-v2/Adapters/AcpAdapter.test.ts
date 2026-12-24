@@ -3622,10 +3622,28 @@ describe("AcpAdapter", () => {
       flavor: Partial<AcpAdapterFlavor> = {},
     ) {
       const sent: Array<string> = [];
+      /** Ends the prompts of the silent processes after all. */
+      const answered = yield* Deferred.make<void>();
+      // agy sends its commands and title on every resume, and picks an interrupted turn back up.
+      const reopen = Effect.fn("stall.reopen")(function* (
+        id: string,
+        _activation: AcpSessionRuntime.AcpSessionActivationOptions | undefined,
+        ctrl: FakeAcpRuntimeController,
+      ) {
+        yield* ctrl.emitAvailableCommands([{ name: "goal", description: "goal" }], id);
+        yield* ctrl.emitSessionUpdate(
+          { sessionUpdate: "session_info_update", title: "Report" },
+          id,
+        );
+        yield* ctrl.emitSessionUpdate(u.msg("An old reply."), id, { isReplay: true });
+        yield* ctrl.emitSessionUpdate({ sessionUpdate: "usage_update", used: 9000, size: 1e6 }, id);
+        yield* ctrl.emitSessionUpdate(u.thought("Picking it up."), id);
+        return acpStartResult(id);
+      });
       const acp = yield* openAcpHarness({
         flavor: {
           steersWithPrompt: () => true,
-          promptInactivityTimeout: "7 minutes",
+          promptInactivityTimeout: "20 minutes",
           promptStallRecovery: {
             noticeAfter: "30 seconds",
             recoverAfter: "90 seconds",
@@ -3634,13 +3652,17 @@ describe("AcpAdapter", () => {
           ...flavor,
         },
         runtime: (index) => ({
-          onPrompt: (payload) =>
+          onLoadSession: reopen,
+          onResumeSession: reopen,
+          onPrompt: (payload, _options, ctrl) =>
             Effect.sync(() => void sent.push(promptText(payload))).pipe(
-              Effect.andThen(silent.has(index) ? Effect.never : Effect.succeed(END_TURN)),
+              Effect.andThen(ctrl.emitAvailableCommands([{ name: "goal", description: "goal" }])),
+              Effect.andThen(silent.has(index) ? Deferred.await(answered) : Effect.void),
+              Effect.as(END_TURN),
             ),
         }),
       });
-      return { ...acp, sent };
+      return { ...acp, sent, answered };
     });
 
     it.effect("says so, then carries on in the same turn on a new process", () =>
@@ -3663,16 +3685,54 @@ describe("AcpAdapter", () => {
       }).pipe(Effect.provide(layerTest)),
     );
 
-    it.effect("fails the turn after two stalls in a row, and the next turn starts fresh", () =>
+    it.effect("goes on with the turn when the model comes back after ten minutes", () =>
+      Effect.gen(function* () {
+        const acp = yield* openStallHarness(new Set([0, 1]));
+        const turn = yield* acp.thread.startTurn("hello");
+        yield* TestClock.adjust("10 minutes");
+        assert.isEmpty(acp.eventsOf("turn.terminal"));
+        yield* acp.controller().emitSessionUpdate(u.thought("Here I am."));
+        yield* TestClock.adjust("1 seconds");
+        const told = phases(acp).filter((phase) => phase === "silent" || phase === "retry");
+        assert.deepEqual(told, ["silent", "retry"]);
+        assert.isNull(phases(acp).at(-1) ?? null);
+        yield* Deferred.succeed(acp.answered, undefined);
+        assert.equal((yield* turn.awaitTerminal()).status, "completed");
+        assert.equal(acp.spawnCount(), 2);
+        assert.deepEqual(acp.sent.slice(1), [CONTINUE]);
+      }).pipe(Effect.provide(layerTest)),
+    );
+
+    it.effect("sends a message at once while the replaced agent gets no answer either", () =>
+      Effect.gen(function* () {
+        const acp = yield* openStallHarness(new Set([0, 1]));
+        const turn = yield* acp.thread.startTurn("hello");
+        const messageId = MessageId.make("message-after-reconnect");
+        yield* TestClock.adjust("2 minutes");
+        yield* turn.steer("are you there?", { messageId });
+        yield* TestClock.adjust("10 seconds");
+        assert.equal((yield* turn.awaitTerminal()).status, "interrupted");
+        assert.deepInclude(
+          acp.eventsOf("steer.updated").map((e) => [e.messageId, e.status]),
+          [messageId, "pending"],
+        );
+      }).pipe(Effect.provide(layerTest)),
+    );
+
+    it.effect("fails the turn after 20 silent minutes in all, and the next turn starts fresh", () =>
       Effect.gen(function* () {
         const acp = yield* openStallHarness(new Set([0, 1]));
         const turn = yield* acp.thread.startTurn("hello");
         yield* TestClock.adjust("90 seconds");
         assert.equal(acp.spawnCount(), 2);
-        yield* TestClock.adjust("90 seconds");
+        yield* TestClock.adjust("1109 seconds");
+        assert.isEmpty(acp.eventsOf("turn.terminal"));
+        assert.equal(acp.spawnCount(), 2);
+        yield* TestClock.adjust("1 seconds");
         const terminal = yield* turn.awaitTerminal();
         assert.equal(terminal.status, "failed");
         assert.equal(terminal.failure?.code, PROMPT_STALLED_ERROR_CODE);
+        assert.include(terminal.failure?.message, "20 minutes");
         yield* acp.harness.awaitEventOf(
           "provider_session.updated",
           (e) => e.providerSession.startupPhase === "launch",
@@ -3714,7 +3774,8 @@ describe("AcpAdapter", () => {
         });
         const turn = yield* acp.thread.startTurn("hello");
         started = true;
-        yield* TestClock.adjust("6 minutes");
+        yield* TestClock.adjust("19 minutes");
+        assert.isEmpty(acp.eventsOf("turn.terminal"));
         assert.equal(acp.spawnCount(), 1);
         yield* TestClock.adjust("2 minutes");
         assert.equal((yield* turn.awaitTerminal()).status, "failed");

@@ -836,8 +836,9 @@ export interface AcpAdapterFlavor {
    */
   readonly promptInactivityTimeout?: Duration.Input;
   /**
-   * Shows that the model has not answered, then replaces the agent and resends in the same
-   * session. Needs `promptInactivityTimeout`, which still covers prompts with open work.
+   * Shows that the model has not answered, then replaces the agent once and has it carry on in
+   * the same session. Only `promptInactivityTimeout`, which this needs, ends the turn: a provider
+   * in trouble often answers minutes later.
    */
   readonly promptStallRecovery?: {
     readonly noticeAfter: Duration.Input;
@@ -2075,6 +2076,14 @@ const unknownWhenSlow =
       Effect.catchCause(() => Effect.succeedNone),
     );
 
+/** Replacing the agent sends a new prompt, but the silence goes on. */
+const silentSince = (context: ActiveAcpTurn) => context.stalledSince ?? context.lastProgressAt;
+
+const endSilence = (context: ActiveAcpTurn, at: number) => {
+  context.lastProgressAt = at;
+  context.stalledSince = undefined;
+};
+
 interface PromptStallTiming {
   readonly noticeAfter: number;
   readonly recoverAfter: number;
@@ -2172,8 +2181,8 @@ interface ActiveAcpTurn {
   openingInstructions: AcpDeliveredInstructions | undefined;
   /** The turn already resent a prompt after a resumable outcome failure. */
   outcomeResumed: boolean;
-  /** The model left the last prompt unanswered, and nothing has arrived since. */
-  stalled: boolean;
+  /** Clock millis since when nothing has arrived, once the agent was replaced for that. */
+  stalledSince: number | undefined;
   /**
    * Steers no later model step has answered yet. `steerBoundary` can take one for read when the
    * model is really hung, and a replaced process would forget it.
@@ -3996,8 +4005,17 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             ) {
               return;
             }
-            context.lastProgressAt = yield* Clock.currentTimeMillis;
-            context.stalled = false;
+            // A replaced agent can pick its old turn back up before T3's new prompt reaches it. If that
+            // counted as an answer, a silent model would have it replaced again and again.
+            if (
+              context.stalledSince !== undefined &&
+              !context.promptSettled &&
+              ((yield* Deferred.isDone(context.promptWireSettled)) ||
+                !(yield* Deferred.isDone(context.promptDispatched)))
+            ) {
+              return;
+            }
+            endSilence(context, yield* Clock.currentTimeMillis);
             if (promptStall !== undefined) yield* clearStallNotice;
           });
         const closeAgentRequest = (agentRequests: Set<string>, requestId: string) =>
@@ -11392,7 +11410,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               if ((yield* Ref.get(activeTurn)) !== context) return "done" as const;
               if (yield* Deferred.isDone(context.promptWireSettled)) return "done" as const;
               const now = yield* Clock.currentTimeMillis;
-              if (context.lastProgressAt + timeoutMillis > now) return "rearm" as const;
+              if (silentSince(context) + timeoutMillis > now) return "rearm" as const;
               const previousTokens = context.lastBackgroundProgressTokens;
               context.lastBackgroundProgressTokens = activity?.progressTokens;
               const backgroundAdvanced =
@@ -11402,7 +11420,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     (token) => previousTokens?.includes(token) !== true,
                   ));
               if (backgroundAdvanced || (yield* promptInactivityPaused(context))) {
-                context.lastProgressAt = now;
+                endSilence(context, now);
                 return "rearm" as const;
               }
               context.inactivityWatchdog = undefined;
@@ -11453,11 +11471,11 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 context,
                 "failed",
                 failed?.failure ??
-                  (promptStall !== undefined && timeoutMillis <= promptStall.recoverAfter
+                  (context.stalledSince !== undefined
                     ? makeProviderFailure({
                         class: "transport_error",
                         code: PROMPT_STALLED_ERROR_CODE,
-                        message: `${flavor.runtimeHarness ?? driver} got no answer from its model, so T3 Code stopped this turn. Finished steps are kept. Send a message to continue.`,
+                        message: `${flavor.runtimeHarness ?? driver} got no answer from its model for ${minutes} ${minutes === 1 ? "minute" : "minutes"}, also after T3 Code restarted it, so T3 Code stopped this turn. Finished steps are kept. Send a message to continue.`,
                         retryable: true,
                       })
                     : undefined) ??
@@ -11502,7 +11520,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           }
           while (context.promptDispatched === dispatched) {
             const sliceStartedAt = yield* Clock.currentTimeMillis;
-            const remaining = context.lastProgressAt + timeoutMillis - sliceStartedAt;
+            const remaining = silentSince(context) + timeoutMillis - sliceStartedAt;
             if (remaining > 0) {
               const slice = Math.min(remaining, ACP_PROMPT_INACTIVITY_SLICE_MILLIS);
               yield* Effect.sleep(Duration.millis(slice));
@@ -11513,7 +11531,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 context.promptDispatched === dispatched &&
                 now - sliceStartedAt > slice + ACP_HOST_SLEEP_TOLERANCE_MILLIS
               ) {
-                context.lastProgressAt = now;
+                endSilence(context, now);
               }
               continue;
             }
@@ -12374,7 +12392,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               promptSequence: 0,
               openingInstructions: promptParts?.sentInstructions,
               outcomeResumed: false,
-              stalled: false,
+              stalledSince: undefined,
               steersNotShownRead: [],
               promptSentAt: null,
               promptStarted,
@@ -12672,8 +12690,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
 
         /**
          * The model never answered an open prompt. Replaces the agent and has it carry on in the
-         * same session and turn. A second stall in a row, or a message agy may have queued,
-         * fails the turn instead, so orchestration delivers what is still unread exactly once.
+         * same session and turn, once per silence. A message agy may have queued ends the turn
+         * instead, so orchestration delivers what is still unread exactly once.
          */
         const recoverStalledPrompt = Effect.fn("AcpAdapter.recoverStalledPrompt")(function* (
           context: ActiveAcpTurn,
@@ -12698,16 +12716,15 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   }
                   const now = yield* Clock.currentTimeMillis;
                   if (
-                    now - context.lastProgressAt < stall.recoverAfter ||
+                    now - silentSince(context) < stall.recoverAfter ||
                     // Replacing the process would end this work; the inactivity timeout covers it.
                     !idle ||
                     (yield* stallRecoveryBlocked(context))
                   ) {
                     return "wait" as const;
                   }
-                  if (context.stalled || hasUnreadSteers(context)) {
-                    return "retire" as const;
-                  }
+                  if (hasUnreadSteers(context)) return "retire" as const;
+                  if (context.stalledSince !== undefined) return "wait" as const;
                   const recorded =
                     context.inactivityOutcomeCheck === undefined
                       ? Option.some(undefined)
@@ -12717,7 +12734,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   if (Option.isNone(recorded)) return "wait" as const;
                   // The reply is already finished; only its response went missing.
                   if (recorded.value === "completed") return "retire" as const;
-                  context.stalled = true;
+                  context.stalledSince = context.lastProgressAt;
                   yield* closeTextStreams(context);
                   openAgentRequests.clear();
                   yield* quarantineNativeTransportAtGeneration(generation);
@@ -12737,7 +12754,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   stall.recoverAfter,
                   dispatched,
                   undefined,
-                  !context.stalled && hasUnreadSteers(context),
+                  hasUnreadSteers(context),
                 );
               }
               if (next === "resume") {
@@ -12796,8 +12813,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           while (context.promptDispatched === dispatched && !context.finalized) {
             const blocked = yield* stallRecoveryBlocked(context);
             // Read last: progress during that check must not bring a cleared notice back.
-            const quiet = (yield* Clock.currentTimeMillis) - context.lastProgressAt;
-            if (!blocked && quiet >= stall.recoverAfter) {
+            const quiet = (yield* Clock.currentTimeMillis) - silentSince(context);
+            // Replaced already: only a message still has something to do here.
+            const waits = context.stalledSince !== undefined && !hasUnreadSteers(context);
+            if (!blocked && !waits && quiet >= stall.recoverAfter) {
               // Outlives this watcher, which the recovery's own prompt replaces.
               const recovery = yield* recoverStalledPrompt(
                 context,
@@ -12812,7 +12831,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               );
               if ((yield* Fiber.join(recovery)) !== "wait") return;
             } else if (!blocked && quiet >= stall.noticeAfter) {
-              yield* reportStartupPhase(context.stalled ? "retry" : "silent");
+              yield* reportStartupPhase(context.stalledSince === undefined ? "silent" : "retry");
             }
             const next =
               [stall.noticeAfter, stall.recoverAfter].find((limit) => limit > quiet) ?? Infinity;
@@ -12822,7 +12841,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             const now = yield* Clock.currentTimeMillis;
             // Host sleep is not silence, as in `watchPromptInactivity`.
             if (now - asleepAt > slice + ACP_HOST_SLEEP_TOLERANCE_MILLIS) {
-              context.lastProgressAt = now;
+              endSilence(context, now);
             }
           }
         });
