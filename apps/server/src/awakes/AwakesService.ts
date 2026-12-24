@@ -48,10 +48,13 @@ import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingEr
 import * as ProcessRunner from "../processRunner.ts";
 import { forkParked, withoutParentSpan } from "../serverActivation.ts";
 import * as AwakesStore from "./AwakesStore.ts";
+import { makeCheckRunner } from "./checkRunner.ts";
 import { killPoint } from "./faultInjection.ts";
 import { isAwakesEnabled } from "./gate.ts";
 import { machineProblem } from "./machineWatch.ts";
+import { commandsBlockedBy, pausedForMs, pauseWatch, resumeWatch } from "./pause.ts";
 import { awakesRefusal } from "./refusal.ts";
+import { secretRefusal } from "./secretText.ts";
 import { dispatchWake } from "./sendFault.ts";
 import * as WakeAlerts from "./WakeAlerts.ts";
 import { wakeMessageId, warnsOfRepeat, withRepeatWarning } from "./wakeMessage.ts";
@@ -72,7 +75,6 @@ import {
   needsPerson,
   nextWake,
   reopenWake,
-  runsCommands,
   type SensorCheck,
   settleDelivery,
   type StoredWatch,
@@ -92,8 +94,6 @@ const BRIDGE_QUEUE = 256;
 
 const DEFAULT_INTERVAL_MS = 30_000;
 const DEFAULT_CHECK_TIMEOUT_MS = 30_000;
-/** Checks across all watches that may run at once; the rest wait their turn. */
-const CHECK_CONCURRENCY = 8;
 /** Sleeps are cut into steps this long, so a host that slept notices an overdue watch soon after. */
 const MAX_SLEEP_MS = 60_000;
 const RETRY_BASE_MS = 5_000;
@@ -244,7 +244,7 @@ const make = Effect.gen(function* () {
   const lanes = new Map<ThreadId, Lane>();
   const laneFibers = yield* FiberMap.make<ThreadId>();
   const fibers = yield* FiberMap.make<string>();
-  const checkSlots = yield* Semaphore.make(CHECK_CONCURRENCY);
+  const checkRunner = yield* makeCheckRunner;
   // Checks, deliveries and endings all change a watch, each from the state the last one left.
   const writeLock = yield* Semaphore.make(1);
 
@@ -323,35 +323,13 @@ const make = Effect.gen(function* () {
     for (const { id } of stale) watches.delete(id);
   });
 
-  const runCheck = Effect.fn("AwakesService.runCheck")(function* (
-    check: SensorCheck,
-    threadId: ThreadId,
-    remainingMs: number,
-  ) {
-    const output = yield* processRunner
-      .run({
-        command: shell,
-        args: [check.command],
-        shell: true,
-        cwd: check.cwd,
-        env: { T3CODE_THREAD_ID: threadId },
-        timeout: Math.max(1, Math.min(check.timeoutMs, remainingMs)),
-        timeoutBehavior: "timedOutResult",
-        maxOutputBytes: 4_096,
-        outputMode: "truncate",
-      })
-      .pipe(checkSlots.withPermits(1));
-    return { name: check.name, exitCode: output.code } satisfies CheckResult;
-  });
-
   const readThread = (threadId: ThreadId) =>
     threads
       .getThreadShell(threadId)
       .pipe(Effect.mapError((cause) => new AwakesThreadUnavailableError({ threadId, cause })));
 
-  /** Why a watch may not go on, when its thread is gone or no longer allowed to run its commands. */
+  /** Why a watch may not go on, when its thread is gone. */
   const stopEvent = (
-    watch: StoredWatch,
     thread: OrchestrationV2ThreadShell | null,
     at: number,
   ): WatchEvent | undefined => {
@@ -361,14 +339,32 @@ const make = Effect.gen(function* () {
     if (thread.archivedAt !== null) {
       return { type: "CANCEL", at, reason: "Its thread was archived." };
     }
-    return runsCommands(watch.definition) && thread.runtimeMode !== "full-access"
-      ? {
-          type: "FAIL",
-          at,
-          message: "its thread no longer has full access, which running its commands needs.",
-        }
-      : undefined;
+    return undefined;
   };
+
+  /** What to do to a watch instead of running its check, when its thread does not allow the run. */
+  const insteadOfRunning = Effect.fnUntraced(function* (threadId: ThreadId) {
+    const thread = yield* readThread(threadId);
+    const at = yield* Clock.currentTimeMillis;
+    const stop = stopEvent(thread, at);
+    if (stop !== undefined) return (watch: StoredWatch) => applyEvent(watch, stop);
+    const blocked = thread === null ? undefined : commandsBlockedBy(thread);
+    return blocked === undefined ? undefined : pauseWatch(blocked, at);
+  });
+
+  const runCheck = Effect.fn("AwakesService.runCheck")(
+    function* (check: SensorCheck, threadId: ThreadId, expiresAt: number | null) {
+      // Read only once it is this check's turn: the thread can change while it waits for that.
+      const instead = yield* insteadOfRunning(threadId);
+      if (instead !== undefined) return { instead };
+      const remainingMs =
+        (expiresAt ?? Number.POSITIVE_INFINITY) - (yield* Clock.currentTimeMillis);
+      const timeoutMs = Math.max(1, Math.min(check.timeoutMs, remainingMs));
+      const exitCode = yield* checkRunner.run(check, threadId, timeoutMs);
+      return { result: { name: check.name, exitCode } satisfies CheckResult };
+    },
+    (run, _check, threadId) => checkRunner.inTurn(threadId)(run),
+  );
 
   const readProgress = Effect.fn("AwakesService.readProgress")(function* (
     threadId: ThreadId,
@@ -919,7 +915,7 @@ const make = Effect.gen(function* () {
     if (thread === null || thread.deletedAt !== null || thread.archivedAt !== null) {
       for (const { id } of owned.filter(owesThread)) {
         yield* update(id, (watch) => {
-          const stop = stopEvent(watch, thread, now);
+          const stop = stopEvent(thread, now);
           const stopped = stop === undefined ? watch : applyEvent(watch, stop);
           return {
             ...stopped,
@@ -1020,18 +1016,20 @@ const make = Effect.gen(function* () {
     const apply = (event: WatchEvent) => update(watch.id, (current) => applyEvent(current, event));
     const { expiresAt } = watch.definition;
     if (expiresAt !== null && expiresAt <= now) return yield* apply({ type: "EXPIRE", at: now });
-    const checks = dueChecks(watch, now);
-    if (checks.length > 0) {
-      const stop = stopEvent(watch, yield* readThread(watch.threadId), now);
-      if (stop !== undefined) return yield* apply(stop);
-    }
-    const remainingMs = expiresAt === null ? Number.POSITIVE_INFINITY : expiresAt - now;
-    const results = yield* Effect.forEach(
-      checks,
-      (check) => runCheck(check, watch.threadId, remainingMs),
+    const outcomes = yield* Effect.forEach(
+      dueChecks(watch, now),
+      (check) => runCheck(check, watch.threadId, expiresAt),
       { concurrency: "unbounded" },
     );
-    yield* apply({ type: "TICK", at: yield* Clock.currentTimeMillis, results });
+    const results = outcomes.flatMap(({ result }) => (result === undefined ? [] : [result]));
+    const instead = outcomes.find((outcome) => outcome.instead !== undefined)?.instead;
+    // What did run still counts, and the rest stays due.
+    if (instead !== undefined && results.length === 0) return yield* update(watch.id, instead);
+    const at = yield* Clock.currentTimeMillis;
+    yield* update(watch.id, (current) => {
+      const next = applyEvent(current, { type: "TICK", at, results });
+      return results.length > 0 || dueChecks(next, at).length === 0 ? resumeWatch(next) : next;
+    });
   });
 
   // One fiber lives as long as its watch checks, so a span here would never end; ticks have theirs.
@@ -1056,13 +1054,17 @@ const make = Effect.gen(function* () {
       );
       if (!failed) {
         attempts = 0;
+        const ticked = watches.get(watchId);
+        if (ticked?.status === "active" && ticked.facts.paused !== undefined) {
+          yield* Effect.sleep(pausedForMs(ticked, yield* Clock.currentTimeMillis));
+        }
         continue;
       }
       attempts += 1;
       if (attempts >= MAX_CHECK_ATTEMPTS) {
         attempts = 0;
         const at = yield* Clock.currentTimeMillis;
-        const message = `its check could not run ${MAX_CHECK_ATTEMPTS} times in a row. Check that its folder still exists.`;
+        const message = `its check could not run ${MAX_CHECK_ATTEMPTS} times in a row. Check that its folder still exists and that it needs less than 1 GB of memory.`;
         yield* update(watchId, (current) =>
           applyEvent(current, { type: "FAIL", at, message }),
         ).pipe(Effect.ignore({ log: "Warn" }));
@@ -1165,7 +1167,7 @@ const make = Effect.gen(function* () {
 
   const arm: AwakesService["Service"]["arm"] = Effect.fn("AwakesService.arm")(
     function* (threadId, input) {
-      const refusal = awakesRefusal(threadId, input.action);
+      const refusal = awakesRefusal(threadId, input.action) ?? secretRefusal(input);
       if (refusal !== undefined) {
         return yield* new AwakesArmRejectedError({ threadId, problem: refusal });
       }

@@ -1,6 +1,7 @@
 import {
   formatAwakeCountdown,
   formatAwakeElapsed,
+  hasWaitingWake,
   runLetsOthersThrough,
 } from "@t3tools/client-runtime/cartridges";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -194,6 +195,10 @@ function WatchDetail(props: {
         </p>
         <h3 className="text-sm font-semibold wrap-anywhere text-foreground">{watch.label}</h3>
       </header>
+
+      {watch.failureMessage && !hasWaitingWake(watch) ? (
+        <p className="text-xs wrap-anywhere text-warning-foreground">{watch.failureMessage}</p>
+      ) : null}
 
       <WatchPipeline watch={watch} />
 

@@ -161,19 +161,22 @@ it.effect("arms, reads and ends watches through awakes_watch", () =>
         .map(({ label }) => label)
         .sort();
     expect(labels(yield* awakes({ action: "list" }))).toEqual(["Build", "Sweep"]);
-    expect(labels(yield* awakes({ action: "list", allThreads: true }))).toEqual([
-      "Build",
-      "Release",
-      "Sweep",
-    ]);
-
-    // One thread's agent may look at another's watch, but not end it.
-    expect(yield* watchOf(yield* awakes({ action: "status", watchId: release.id }))).toMatchObject({
-      label: "Release",
+    // A session from before this was removed can still ask for every thread's watches.
+    expect(yield* Effect.flip(awakes({ action: "list", allThreads: true }))).toMatchObject({
+      _tag: "InvalidParams",
+      message: expect.stringContaining('Unknown argument "allThreads"'),
     });
-    expect(failureText(yield* awakes({ action: "cancel", watchId: release.id }))).toContain(
-      "Only that thread or the user can end it.",
-    );
+
+    // Another thread's watch reads as one that does not exist.
+    for (const action of ["status", "cancel", "complete"]) {
+      const refused = failureText(yield* awakes({ action, watchId: release.id }));
+      const missing = failureText(yield* awakes({ action, watchId: "awake-missing" }));
+      expect(refused).toContain("This thread has no watch with id");
+      expect(refused?.replaceAll(release.id, "awake-missing")).toBe(missing);
+    }
+    expect(
+      yield* watchOf(yield* awakes({ action: "status", watchId: release.id }, otherThreadId)),
+    ).toMatchObject({ label: "Release", status: "active" });
 
     expect(yield* watchOf(yield* awakes({ action: "cancel", watchId: build.id }))).toMatchObject({
       status: "cancelled",
@@ -229,6 +232,38 @@ it.effect("refuses commands from a thread without full access, and machines that
     expect(failureText(yield* awakes({ ...until, cwd: "missing-folder" }))).toContain(
       "is not a folder",
     );
+  }).pipe(Effect.provide(layerServer)),
+);
+
+it.effect("arms nothing from text with a secret in it, and never repeats the secret", () =>
+  Effect.gen(function* () {
+    const secret = ["gh", "p_", "A1b2C3d4E5f6G7h8I9j0", "A1b2C3d4E5f6G7h8I9j0"].join("");
+    for (const [field, args] of [
+      ["label", { ...until, label: secret }],
+      ["command", { ...until, command: `curl -u me:${secret} https://api.example.com` }],
+      ["instruction", { ...until, instruction: `Sign in with ${secret}.` }],
+      [
+        "machine.sensors.built.condition",
+        {
+          action: "machine",
+          label: "Release",
+          machine: { ...machine, sensors: { built: { condition: secret, intervalSeconds: 30 } } },
+        },
+      ],
+      // The check of the machine itself would otherwise answer with the unknown state's name.
+      [
+        "machine.initial",
+        { action: "machine", label: "Release", machine: { ...machine, initial: secret } },
+      ],
+    ] as const) {
+      const refused = failureText(yield* awakes(args));
+      expect(refused).toContain(`\`${field}\` looks like it contains a GitHub token`);
+      expect(refused).not.toContain(secret.slice(4));
+    }
+    expect((yield* awakes({ action: "list", includeCompleted: true })).structuredContent).toEqual({
+      watches: [],
+      activeCount: 0,
+    });
   }).pipe(Effect.provide(layerServer)),
 );
 

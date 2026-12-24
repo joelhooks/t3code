@@ -13,6 +13,7 @@ import { createMachine, transition } from "xstate";
 
 import { wakeMessageId } from "./wakeMessage.ts";
 import { type MachineAction, MachineSnapshot, step, timerDueAt } from "./machineWatch.ts";
+import { expiredWhilePaused, pauseNotice, WatchPause } from "./pause.ts";
 
 const gateFields = {
   command: Schema.String,
@@ -110,6 +111,8 @@ const WatchFacts = Schema.Struct({
   lastCheckedAt: Schema.NullOr(Schema.Number),
   lastExitCode: Schema.NullOr(Schema.Number),
   failure: Schema.NullOr(Schema.String),
+  /** Set while its thread may not have commands run for it. */
+  paused: Schema.optional(WatchPause),
   pending: Schema.Array(Delivery),
   /** The message whose turn the agent is still taking. */
   turn: Schema.NullOr(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
@@ -235,12 +238,6 @@ export const createWatch = (
     machine: null,
   },
 });
-
-export const runsCommands = (definition: WatchDefinition): boolean =>
-  definition.kind === "until" ||
-  (definition.kind === "repeat"
-    ? definition.gate !== null
-    : Object.keys(definition.machine.sensors).length > 0);
 
 /** The shell checks a watch needs run before its next `TICK`. */
 export const dueChecks = (
@@ -421,16 +418,18 @@ const EXPIRED_END_WITH_INSTRUCTION =
 const EXPIRED_END_WITHOUT_INSTRUCTION =
   "It is no longer running. Arm it again only if it's still needed.";
 
-const settleExpiry = ({ definition, facts, label }: StoredWatch, now: number): WatchFacts => {
-  // A repeat watch running out is its normal end; the others ended without what they waited for.
-  if (definition.kind === "repeat") return facts;
+const settleExpiry = (watch: StoredWatch, now: number): WatchFacts => {
+  const { definition, facts, label } = watch;
+  // A repeat watch running out is its normal end, unless it was paused; the others ended without
+  // what they waited for.
+  if (definition.kind === "repeat" && facts.paused === undefined) return facts;
   const last =
     definition.kind === "machine"
       ? ` It was in state ${quoted(facts.machine?.snapshot.state ?? definition.machine.initial)}.`
       : ` The last exit code was ${facts.lastExitCode ?? "unknown"}.`;
-  const header = `Watch ${quoted(label)} expired after ${count(facts.checks, "check")} without finishing.${last}`;
+  const header = `Watch ${quoted(label)} expired after ${count(facts.checks, "check")} without finishing.${last}${expiredWhilePaused(watch)}`;
   const instruction =
-    definition.kind === "until" &&
+    definition.kind !== "machine" &&
     definition.instruction !== null &&
     definition.instruction.length > 0
       ? definition.instruction
@@ -797,6 +796,7 @@ export const toRecord = (
   threadBroken: boolean,
 ): AwakesWatchRecord => {
   const { definition, facts } = watch;
+  const paused = pauseNotice(watch);
   const inDoubt = wait?.reason === "person" && facts.pending[0]?.unconfirmed === true;
   return {
     id: watch.id,
@@ -810,7 +810,7 @@ export const toRecord = (
       : {}),
     sensorSummary: sensorSummary(definition),
     intervalMs: intervalMs(definition),
-    nextDueAt: watch.status === "active" ? iso(jitteredDueAt(watch)) : null,
+    nextDueAt: watch.status === "active" && paused === null ? iso(jitteredDueAt(watch)) : null,
     expiresAt: isoOrNull(definition.expiresAt),
     lastCheckedAt: isoOrNull(facts.lastCheckedAt),
     lastExitCode: facts.lastExitCode,
@@ -827,7 +827,9 @@ export const toRecord = (
             holdsOthers: wait.reason === "stop" || (wait.until === null && threadBroken),
           },
     failureMessage:
-      wait === undefined ? facts.failure : inDoubt ? IN_DOUBT_NOTICE : waitNotice(wait),
+      [wait === undefined ? facts.failure : inDoubt ? IN_DOUBT_NOTICE : waitNotice(wait), paused]
+        .filter((notice) => notice !== null)
+        .join(" ") || null,
     wakeInstruction: definition.kind === "machine" ? null : definition.instruction,
   };
 };

@@ -45,6 +45,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as AwakesService from "./AwakesService.ts";
 import * as AwakesStore from "./AwakesStore.ts";
+import { CHECK_COMMAND } from "./checkRunner.ts";
 import * as WakeAlerts from "./WakeAlerts.ts";
 import type { StoredWatch } from "./watchState.ts";
 
@@ -65,6 +66,8 @@ const threadId = ThreadId.make("thread:awakes");
 const START = Date.parse("2026-06-01T12:00:00.000Z");
 const MINUTE = 60_000;
 const BRIDGE_ENV = { T3CODE_AWAKES_BRIDGE_COMMAND: "notify-bus" };
+
+const commandOf = ({ env }: ProcessRunner.ProcessRunInput) => env?.[CHECK_COMMAND];
 
 type Threads = ThreadManagementService.ThreadManagementService["Service"];
 
@@ -243,7 +246,7 @@ const makeWorld = Effect.gen(function* () {
           stdout: "",
           stderr: "",
           code: ChildProcessSpawner.ExitCode(
-            input.stdin !== undefined || passing.has(input.args[0] ?? "") ? 0 : 1,
+            input.stdin !== undefined || passing.has(commandOf(input) ?? "") ? 0 : 1,
           ),
           timedOut: false,
           stdoutTruncated: false,
@@ -320,6 +323,10 @@ const makeWorld = Effect.gen(function* () {
       ({ facts }) =>
         facts.deliveries === count && facts.turn === null && facts.lastTurnEndedAt !== null,
     );
+  /** A watch was paused, or went on or ended where it should have been. */
+  const awaitPause = awaitSaved(
+    ({ status, facts }) => facts.paused !== undefined || facts.checks > 1 || status !== "active",
+  );
   const nextBridged = Queue.take(bridged).pipe(
     Effect.map((line) => JSON.parse(line) as { event: string; watch: { status: string } }),
   );
@@ -338,6 +345,10 @@ const makeWorld = Effect.gen(function* () {
       if (stored === undefined) return yield* Effect.die(`missing saved watch ${watchId}`);
       yield* store.save(change(stored));
     }).pipe(Effect.provide(layerStore));
+  /** Threads whose phone alert is on record. */
+  const alerts = Effect.flatMap(AwakesStore.AwakesStore, (store) => store.loadAlerts).pipe(
+    Effect.provide(layerStore),
+  );
   return {
     folder,
     server,
@@ -351,6 +362,8 @@ const makeWorld = Effect.gen(function* () {
     awaitSaved,
     awaitWait,
     awaitTurnEnd,
+    awaitPause,
+    alerts,
     backUpThreads,
     loseLastSaves,
     rewriteWatch,
@@ -407,6 +420,25 @@ const say = Effect.fnUntraced(function* (text: string, from: "user" | "agent" = 
 const stop = Effect.flatMap(ThreadManagementService.ThreadManagementService, (threads) =>
   threads.dispatch({ type: "thread.stop", commandId: CommandId.make("stop"), threadId }),
 );
+
+const setMode = (mode: "full-access" | "approval-required" | "default" | "plan") =>
+  Effect.flatMap(ThreadManagementService.ThreadManagementService, (threads) =>
+    threads.dispatch(
+      mode === "plan" || mode === "default"
+        ? {
+            type: "thread.interaction-mode.set",
+            commandId: CommandId.make(`mode:${mode}`),
+            threadId,
+            interactionMode: mode,
+          }
+        : {
+            type: "thread.runtime-mode.set",
+            commandId: CommandId.make(`mode:${mode}`),
+            threadId,
+            runtimeMode: mode,
+          },
+    ),
+  );
 
 /** T3 repeats a completed run's last update once its checkpoint settles; until then it is busy. */
 const awaitRunEnd = Effect.fnUntraced(function* (text: string) {
@@ -480,9 +512,9 @@ describe("AwakesService", () => {
           yield* seed(world.folder);
           expect(yield* arm(until())).toMatchObject({ status: "active", kind: "until", threadId });
           expect(yield* Queue.take(world.ran)).toMatchObject({
-            args: ["test -f ready"],
             cwd: world.folder,
-            env: { T3CODE_THREAD_ID: threadId },
+            env: { T3CODE_THREAD_ID: threadId, [CHECK_COMMAND]: "test -f ready" },
+            extendEnv: false,
           });
         }),
       );
@@ -2042,22 +2074,159 @@ describe("AwakesService", () => {
         }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     );
 
-    it.effect("runs no commands for a thread without full access", () =>
+    it.effect.each([
+      { lost: "full access", says: "no longer has full access", mode: "approval-required" },
+      { lost: "its default mode", says: "is in plan mode", mode: "plan" },
+    ] as const)(
+      "pauses while its thread is without $lost, says why, and goes on after",
+      ({ mode, says }) =>
+        Effect.gen(function* () {
+          const world = yield* makeWorld;
+          const { id } = yield* world.server(
+            Effect.gen(function* () {
+              const awakes = yield* AwakesService.AwakesService;
+              yield* seed(world.folder);
+              const watch = yield* arm(until());
+              yield* Queue.take(world.ran);
+              yield* world.awaitSaved(({ facts }) => facts.checks === 1);
+
+              yield* setMode(mode);
+              world.passing.add("test -f ready");
+              yield* TestClock.adjust("2 minutes");
+              yield* world.awaitPause;
+              expect(yield* awakes.get(watch.id)).toMatchObject({
+                status: "active",
+                nextDueAt: null,
+                failureMessage: expect.stringContaining(says),
+              });
+              return watch;
+            }),
+          );
+          yield* world.server(
+            Effect.gen(function* () {
+              const awakes = yield* AwakesService.AwakesService;
+              yield* TestClock.adjust("10 minutes");
+              expect(yield* awakes.get(id)).toMatchObject({
+                status: "active",
+                failureMessage: expect.stringContaining(says),
+              });
+              expect(yield* Queue.size(world.ran)).toBe(0);
+              expect(yield* wakeMessages).toHaveLength(0);
+
+              yield* setMode(mode === "plan" ? "default" : "full-access");
+              yield* TestClock.adjust("1 minute");
+              expect((yield* Queue.take(world.prompts)).text).toContain("Read the Build log.");
+              expect(yield* Queue.size(world.ran)).toBe(1);
+              expect(yield* awakes.get(id)).toMatchObject({
+                status: "satisfied",
+                failureMessage: null,
+              });
+            }),
+          );
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    );
+
+    it.effect("wakes the thread when a paused watch runs out, repeats included", () =>
       Effect.gen(function* () {
         const world = yield* makeWorld;
         yield* world.server(
           Effect.gen(function* () {
-            const awakes = yield* AwakesService.AwakesService;
-            yield* seed(world.folder, { runtimeMode: "approval-required" });
-            const { id } = yield* arm(until());
-            expect((yield* Queue.take(world.prompts)).text).toContain("no longer has full access");
-            expect(yield* awakes.get(id)).toMatchObject({ status: "failed" });
+            yield* seed(world.folder, { interactionMode: "plan" });
+            yield* arm({
+              action: "repeat",
+              label: "Sweep",
+              intervalMs: MINUTE,
+              expiresInMs: 10 * MINUTE,
+              instruction: "Sweep the queue.",
+              command: "test -f dirty",
+              first: "now",
+            });
+            yield* world.awaitPause;
+            yield* TestClock.adjust("10 minutes");
+            const { text } = yield* Queue.take(world.prompts);
+            expect(text).toContain('Watch "Sweep" expired after 0 checks');
+            expect(text).toContain("was paused since 2026-06-01T12:00:00.000Z");
+            expect(text).toContain("is in plan mode");
+            expect(text).toContain("Sweep the queue.");
             expect(yield* Queue.size(world.ran)).toBe(0);
           }),
         );
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     );
   });
+
+  it.effect("tells a pause apart from a wake that waits for a person, in a broken thread too", () =>
+    Effect.gen(function* () {
+      const world = yield* makeWorld;
+      const ids = yield* world.server(
+        Effect.gen(function* () {
+          yield* seed(world.folder, { interactionMode: "plan" });
+          const release = yield* arm({
+            action: "machine",
+            label: "Release",
+            machine: {
+              initial: "building",
+              sensors: { built: { condition: "built", intervalSeconds: 30 } },
+              states: { building: { on: { built: "done" } }, done: { final: true } },
+            },
+          });
+          const sweep = yield* arm({
+            action: "repeat",
+            label: "Sweep",
+            intervalMs: MINUTE,
+            expiresInMs: 10 * MINUTE,
+            instruction: "Sweep the queue.",
+            command: "dirty",
+            first: "now",
+          });
+          const build = yield* arm(until());
+          const paused = new Set<string>();
+          yield* world.awaitSaved(({ id, facts }) => {
+            if (facts.paused !== undefined) paused.add(id);
+            return paused.size === 3;
+          });
+          yield* TestClock.adjust("2 minutes");
+          // A pause waits for the thread, not for an answer, so no phone hears of it.
+          expect(yield* world.alerts).toEqual([]);
+          return { release: release.id, sweep: sweep.id, build: build.id };
+        }),
+      );
+      yield* world.rewriteWatch(ids.build, setAside("error"));
+      yield* world.rewriteWatch(ids.release, (watch) => ({
+        ...setAside("error")(watch),
+        status: "active",
+      }));
+      yield* world.server(
+        Effect.gen(function* () {
+          const awakes = yield* AwakesService.AwakesService;
+          expect(yield* awakes.get(ids.release)).toMatchObject({
+            status: "active",
+            nextDueAt: null,
+            waitingWake: { reason: "person" },
+            // The wake first: it is what the panel's buttons act on.
+            failureMessage: expect.stringMatching(
+              /^A wake is waiting for you\..* Paused: this thread is in plan mode/u,
+            ),
+          });
+          yield* TestClock.adjust("8 minutes");
+          yield* world.awaitSaved(({ facts }) => facts.pending[0]?.wait?.cause === "broken_thread");
+          expect(yield* awakes.get(ids.sweep)).toMatchObject({
+            status: "expired",
+            waitingWake: { reason: "person", holdsOthers: true },
+            failureMessage: expect.stringMatching(
+              /^This wake is waiting behind a broken thread\.(?!.*Paused:)/u,
+            ),
+          });
+          expect(yield* Queue.size(world.prompts)).toBe(0);
+          yield* awakes.run(ids.sweep);
+          const { text } = yield* Queue.take(world.prompts);
+          expect(text).toContain('Watch "Sweep" expired');
+          expect(text).toContain("It was paused since");
+          expect(yield* Queue.size(world.ran)).toBe(0);
+        }),
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
 
   it.effect("runs a machine's current sensors, keeps its state over a restart, and finishes", () =>
     Effect.gen(function* () {
@@ -2084,9 +2253,9 @@ describe("AwakesService", () => {
           });
           const prompt = yield* Queue.take(world.prompts);
           expect(prompt.text).toContain('entered state "deploying"');
-          expect((yield* Queue.take(world.ran)).args).toEqual(["built"]);
+          expect(commandOf(yield* Queue.take(world.ran))).toBe("built");
           // The new state's sensor runs at once, and the old state's stops.
-          expect((yield* Queue.take(world.ran)).args).toEqual(["live"]);
+          expect(commandOf(yield* Queue.take(world.ran))).toBe("live");
           yield* prompt.end();
           yield* world.awaitTurnEnd();
           return watch;

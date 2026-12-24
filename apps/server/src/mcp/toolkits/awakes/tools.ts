@@ -38,7 +38,6 @@ const AwakesWatchTool = Tool.make("awakes_watch", {
     AwakesArmMachineInput,
     Schema.Struct({
       action: Schema.Literal("list"),
-      allThreads: Schema.optional(Schema.Boolean),
       includeCompleted: Schema.optional(Schema.Boolean),
     }),
     oneWatch("status"),
