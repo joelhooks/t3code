@@ -4,6 +4,12 @@ import { PortSchema, PositiveInt, TrimmedNonEmptyString } from "./baseSchemas.ts
 
 // A supervisor must not restart a server refused by the state-directory owner.
 export const SERVER_EXIT_CODE_STATE_DIR_OWNED = 78;
+/**
+ * Names, for the programs of an agent, the data folders of the T3 Code servers it runs under. A
+ * server or a newer `t3` that the agent starts by mistake can then tell that a folder is in use.
+ * It is no defence against an agent that means to get in: that one can unset it.
+ */
+export const LIVE_DATA_DIRS_ENV = "T3CODE_LIVE_DATA_DIRS";
 // A server the managed policy refused, so the desktop app blames the policy rather than the release.
 export const SERVER_EXIT_CODE_MANAGED_POLICY = 77;
 // The bundled server rejected the database's migration history. Retrying the same build cannot help.

@@ -1,3 +1,4 @@
+import { LIVE_DATA_DIRS_ENV } from "@t3tools/contracts/desktopBootstrap";
 import type {
   ManagedProviderInstance,
   ManagedProviderLimits,
@@ -166,10 +167,14 @@ const LAUNCH_OVERRIDE_VARIABLES = ["T3CODE_CODEX_LAUNCH_ARGS"] as const;
 export const providerHostEnvironment = (
   summary: ManagedPolicySummary | undefined,
   environment: NodeJS.ProcessEnv,
+  liveDataDirs?: string,
 ): NodeJS.ProcessEnv => {
-  const serverOnly = unsetServerOnlyVariables(environment);
-  if (summary === undefined && Object.keys(serverOnly).length === 0) return environment;
-  const next = { ...environment, ...serverOnly };
+  const changed: NodeJS.ProcessEnv = {
+    ...unsetServerOnlyVariables(environment),
+    ...(liveDataDirs !== undefined && { [LIVE_DATA_DIRS_ENV]: liveDataDirs }),
+  };
+  if (summary === undefined && Object.keys(changed).length === 0) return environment;
+  const next = { ...environment, ...changed };
   for (const name of summary === undefined ? [] : Object.keys(next)) {
     if (LAUNCH_OVERRIDE_VARIABLES.some((override) => override === name.toUpperCase())) {
       delete next[name];

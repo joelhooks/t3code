@@ -1,3 +1,4 @@
+import { LIVE_DATA_DIRS_ENV } from "@t3tools/contracts/desktopBootstrap";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
@@ -277,6 +278,20 @@ describe("DesktopBackendConfiguration", () => {
         );
       }),
     ),
+  );
+
+  it.effect(
+    "resolvePrimary starts the installed app's server also when an agent opened the app",
+    () =>
+      withHarness(
+        Effect.gen(function* () {
+          const configuration = yield* DesktopBackendConfiguration.DesktopBackendConfiguration;
+          const { env, extendEnv } = yield* configuration.resolvePrimary;
+          assert.isTrue(extendEnv);
+          assert.isTrue(LIVE_DATA_DIRS_ENV in env);
+          assert.isUndefined(env[LIVE_DATA_DIRS_ENV]);
+        }),
+      ),
   );
 
   it.effect("resolvePrimary keeps the app's Windows health detector out of the backend", () =>
