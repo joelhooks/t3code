@@ -1,4 +1,5 @@
 import type { AwakesArmInput } from "@t3tools/contracts/awakes";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 
@@ -44,15 +45,21 @@ const arm = Effect.fnUntraced(function* (input: AwakesArmInput) {
   return { watch: yield* awakes.arm(threadId, input).pipe(Effect.mapError(toFailure)) };
 });
 
+/** The calling thread's watch. Another thread's must read as one that does not exist. */
+const ownWatch = Effect.fnUntraced(function* (threadId: ThreadId, watchId: string) {
+  const awakes = yield* AwakesService.AwakesService;
+  const watch = yield* awakes.get(watchId).pipe(Effect.orElseSucceed(() => undefined));
+  return watch?.threadId === threadId
+    ? watch
+    : yield* invalidRequest(
+        `This thread has no watch with id ${watchId}. \`list\` with \`includeCompleted\` shows the ones it has.`,
+      );
+});
+
 const end = Effect.fnUntraced(function* (action: "complete" | "cancel", watchId: string) {
   const threadId = yield* requireAwakesAllowed(action);
   const awakes = yield* AwakesService.AwakesService;
-  const watch = yield* awakes.get(watchId).pipe(Effect.mapError(toFailure));
-  if (watch.threadId !== threadId) {
-    return yield* invalidRequest(
-      `Watch ${watchId} belongs to thread ${watch.threadId}. Only that thread or the user can end it.`,
-    );
-  }
+  yield* ownWatch(threadId, watchId);
   return { watch: yield* awakes[action](watchId).pipe(Effect.mapError(toFailure)) };
 });
 
@@ -62,13 +69,13 @@ export const layer = McpToolAccess.toLayer(AwakesToolkit, {
     McpToolAccess.readsAsCaller((input) =>
       Effect.gen(function* () {
         const threadId = yield* requireAwakesAllowed(input.action);
-        const awakes = yield* AwakesService.AwakesService;
         if (input.action === "status") {
-          return { watch: yield* awakes.get(input.watchId).pipe(Effect.mapError(toFailure)) };
+          return { watch: yield* ownWatch(threadId, input.watchId) };
         }
         if (input.action !== "list") return yield* Effect.die("unreachable");
+        const awakes = yield* AwakesService.AwakesService;
         const { watches, activeCount } = yield* awakes.list({
-          threadId: input.allThreads === true ? undefined : threadId,
+          threadId,
           includeCompleted: input.includeCompleted,
         });
         return { watches, activeCount };
