@@ -1376,7 +1376,7 @@ it.effect.each([429, 503] as const)(
     }),
 );
 
-const runTerminalRestartCase = (phase: "completed" | "failed") =>
+const runTerminalRestartCase = (phase: "completed" | "failed", endSeen = true) =>
   Effect.gen(function* () {
     let relayReachable = true;
     const respond = () =>
@@ -1420,12 +1420,13 @@ const runTerminalRestartCase = (phase: "completed" | "failed") =>
       Effect.gen(function* () {
         const before = yield* makeTestRelay({ respond, sharedSecrets });
         yield* before.relay.publishThread(THREAD_ID);
+        assert.equal(before.publications[0]?.state?.phase, "running");
+        if (!endSeen) return;
         relayReachable = false;
         yield* Ref.set(before.currentShell, terminalShell);
         yield* before.relay.publishThread(THREAD_ID);
         yield* TestClock.adjust("5 seconds");
         yield* before.relay.drain;
-        assert.equal(before.publications[0]?.state?.phase, "running");
         assert.equal(before.publications.at(-1)?.state?.phase, phase);
       }),
     );
@@ -1460,6 +1461,10 @@ it.effect("sends an unconfirmed completed update after a restart", () =>
 
 it.effect("sends an unconfirmed failed update after a restart", () =>
   runTerminalRestartCase("failed"),
+);
+
+it.effect("sends a failure after a restart when the server died before it saw the run end", () =>
+  runTerminalRestartCase("failed", false),
 );
 
 it.effect("catches up after startup without polling after success", () =>
