@@ -409,6 +409,28 @@ it.live("records the device each message came in on, and shows it to nobody", ()
       expect(yield* rowOf("sent")).toEqual(kept);
     }
 
+    // A plain create puts no message in the thread, so it needs no refusal: the server drops the
+    // first message a client adds to it.
+    for (const messageId of ["sent", "smuggled"]) {
+      yield* tablet.call(dispatchTag, {
+        type: "thread.create",
+        commandId: `create:${messageId}`,
+        threadId: `created-with-${messageId}`,
+        projectId,
+        title: "Created",
+        modelSelection: { instanceId: "devReplay", model: "multi-turn" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+        initialMessage: { messageId, text: "the tablet's words", attachments: [] },
+      });
+    }
+    expect(yield* rowOf("sent")).toEqual(kept);
+    expect(yield* rowOf("smuggled")).toEqual([]);
+
     // The phone's own retry of one command gets the first answer again, on either route.
     const once = { ...say("once", "sent once"), commandId: "phone:once" };
     const first = yield* phone.call(dispatchTag, once);
