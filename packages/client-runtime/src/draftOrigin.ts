@@ -54,8 +54,10 @@ const cost = (text: string) => text.length + 100;
 const asCompared = (text: string) => text.replace(/\r\n?/g, "\n").normalize("NFC");
 
 /**
- * Call for every write to a draft, whoever makes it, before it lands. Shared by all drafts, because
- * one editor view, and so one undo history, can show several in turn.
+ * Call for every write to a draft, whoever makes it, before it lands. Shared by all drafts, as one
+ * editor view shows several in turn. iOS and Android drop their undo history when the app replaces
+ * the text, so there this is the second line of defence. When the person empties the box, their undo
+ * still works and this is the only one.
  */
 export function noteReplacedDraft(before: DraftText, after: DraftText | undefined): void {
   if (before.text === after?.text || isBlank(before.text) || isTyped(before)) return;
