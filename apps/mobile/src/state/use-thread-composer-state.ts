@@ -446,7 +446,7 @@ export function useThreadComposerState(input: {
   const stallFallback = selectedThreadProjection
     ? deriveStallFallbackOffer(
         selectedThreadProjection.projection,
-        serverConfig?.settings.fallbackModelSelection,
+        serverConfig?.settings?.fallbackModelSelection,
         serverConfig?.providers ?? [],
       )
     : null;
