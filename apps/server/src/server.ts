@@ -263,7 +263,7 @@ import * as AntigravityUsage from "./provider/Drivers/AntigravityUsage.ts";
 import * as MuseUsageHome from "@t3tools/provider-muse/server/MuseUsageHome";
 import * as CursorAccountReader from "@t3tools/provider-cursor/server/CursorAccountReader";
 import * as CursorUsageAccounts from "@t3tools/provider-cursor/server/CursorUsageAccounts";
-import * as UsageService from "./usage/UsageService.ts";
+import * as UsageScanProcess from "./usage/UsageScanProcess.ts";
 import * as UsageSources from "./usage/UsageSources.ts";
 import * as CodexUsageHistory from "./usage/CodexUsageHistory.ts";
 import * as RuntimeLayer from "./orchestration-v2/runtimeLayer.ts";
@@ -364,14 +364,8 @@ const layerBackground = BackgroundPolicy.layer.pipe(
   Layer.provideMerge(layerServerSettings),
 );
 
-const layerUsage = UsageService.layer.pipe(
+const layerUsage = UsageScanProcess.layer.pipe(
   Layer.provide(UsageSources.layer),
-  Layer.provide(
-    Layer.effect(
-      UsageService.UsageStorage,
-      Effect.map(ServerConfig.ServerConfig, ({ stateDir, baseDir }) => ({ stateDir, baseDir })),
-    ),
-  ),
   Layer.provide(
     Layer.mergeAll(
       AntigravityUsage.layer,

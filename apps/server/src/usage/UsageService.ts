@@ -20,7 +20,6 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
-import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
@@ -66,7 +65,7 @@ import {
 import { makeScanStore } from "./usageScanStore.ts";
 import * as UsageSources from "./UsageSources.ts";
 
-const LITELLM_RATES_URL =
+export const LITELLM_RATES_URL =
   "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json";
 const LITELLM_RATES_API_URL =
   "https://api.github.com/repos/BerriAI/litellm/contents/model_prices_and_context_window.json?ref=main";
@@ -2418,5 +2417,3 @@ function computeUsageSummaryRevision(input: UsageSummaryInput, buckets: unknown)
     )
     .digest("base64url");
 }
-
-export const layer = Layer.effect(UsageService, make);
