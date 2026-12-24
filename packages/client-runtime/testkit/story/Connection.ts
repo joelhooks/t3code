@@ -15,11 +15,14 @@ import {
   BearerConnectionCredential,
   BearerConnectionProfile,
   BearerConnectionRegistration,
+  SshConnectionProfile,
+  SshConnectionRegistration,
 } from "../../src/connection/catalog.ts";
 import {
   BearerConnectionTarget,
   ConnectionBlockedError,
   ConnectionTransientError,
+  SshConnectionTarget,
   type ConnectionBlockedReason,
   type ConnectionFailureCause,
   type ConnectionTarget,
@@ -38,9 +41,17 @@ import type { EnvironmentNotRegisteredError } from "../../src/connection/registr
 import { connectionRouteId, connectionRoutes } from "../../src/connection/routes.ts";
 import * as EnvironmentSupervisor from "../../src/connection/supervisor.ts";
 import * as Persistence from "../../src/platform/persistence.ts";
+import { createEnvironmentCatalogAtoms } from "../../src/state/connections.ts";
+import { runAtomCommand } from "../../src/state/runtime.ts";
 import { FakeWebSocket, type FakeHost } from "../FakeHost.ts";
 import { doStep, expectStep } from "./Actors.ts";
-import { createHostStore, type ClientStoryState, type HostRef, type StoryStep } from "./Runner.ts";
+import {
+  createHostStore,
+  makeAtomRuntime,
+  type ClientStoryState,
+  type HostRef,
+  type StoryStep,
+} from "./Runner.ts";
 
 type DiscoveryPayload = Extract<
   ServerConfigStreamEvent,
@@ -60,6 +71,7 @@ interface HostConnectionContext {
   watchedPhases: Array<SupervisorConnectionState["phase"]>;
   followStreamFiber: Fiber.Fiber<void, never> | undefined;
   followedUrls: Queue.Queue<string> | undefined;
+  catalog: ReturnType<typeof createEnvironmentCatalogAtoms> | undefined;
 }
 
 const hostStore = createHostStore<HostConnectionContext>("ConnectionHostContext", () =>
@@ -71,6 +83,7 @@ const hostStore = createHostStore<HostConnectionContext>("ConnectionHostContext"
     watchedPhases: [],
     followStreamFiber: undefined,
     followedUrls: undefined,
+    catalog: undefined,
   })),
 );
 
@@ -226,6 +239,56 @@ export const Connection = {
           box.environmentId,
           compatibility === null ? null : new ConnectionBlockedError(compatibility),
         ),
+    );
+  },
+
+  /** Saves an SSH route this client cannot open, which marks the machine as not supported. */
+  registerUnavailableSsh(box: HostRef): StoryStep {
+    return doStep(`register unavailable SSH ${box.environmentId}`, (state) => {
+      const { environmentId, descriptor } = state.host(box);
+      const { label } = descriptor;
+      const connectionId = `ssh:${environmentId}`;
+      state.platform.ssh.setPrepareHandler(() =>
+        Effect.fail(new ConnectionBlockedError({ reason: "unsupported", detail: "No SSH here." })),
+      );
+      return state.registry().register(
+        new SshConnectionRegistration({
+          target: new SshConnectionTarget({ environmentId, connectionId, label }),
+          profile: new SshConnectionProfile({
+            connectionId,
+            environmentId,
+            label,
+            target: { alias: "box", hostname: "box.example.test", username: "dev", port: 22 },
+          }),
+          credential: new BearerConnectionCredential({ token: "ssh-token" }),
+        }),
+      );
+    });
+  },
+
+  expectSshPrepares(box: HostRef, count: number): StoryStep {
+    return expectStep(`${box.environmentId} prepared SSH ${count} times`, (state) => {
+      const calls = state.platform.ssh.prepareCalls.filter(
+        (call) => call.expectedEnvironmentId === box.environmentId,
+      );
+      expect(calls).toHaveLength(count);
+    });
+  },
+
+  /** The app's own Retry command, not the registry call behind it. */
+  tapRetry(box: HostRef): StoryStep {
+    return doStep(`tap Retry on ${box.environmentId}`, (state) =>
+      Effect.gen(function* () {
+        const ctx = yield* hostStore.getOrCreate(state, box);
+        // Kept, because taps share a running check only within one catalog, as in an app.
+        const catalog = (ctx.catalog ??= createEnvironmentCatalogAtoms(
+          yield* makeAtomRuntime(state),
+        ));
+        yield* Effect.promise(() =>
+          runAtomCommand(state.atomRegistry, catalog.retryNow, box.environmentId),
+        ).pipe(Effect.forkScoped({ startImmediately: true }));
+        yield* Effect.yieldNow;
+      }),
     );
   },
 
