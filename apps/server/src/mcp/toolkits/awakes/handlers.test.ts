@@ -245,6 +245,65 @@ it.effect("arms, reads and ends watches through awakes_watch", () =>
   }).pipe(Effect.provide(layerServer)),
 );
 
+it.effect("answers an armed watch with its times in words", () =>
+  Effect.gen(function* () {
+    const sweep = { action: "repeat", label: "Sweep", instruction: "Sweep the queue." };
+    const sensor = (intervalSeconds: number) => ({ condition: "true", intervalSeconds });
+    for (const [args, times] of [
+      [until, "Checks every 30 seconds. No deadline."],
+      // Meant as 5 seconds and an hour, both in milliseconds.
+      [
+        { ...until, intervalSeconds: 5_000, timeoutSeconds: 3_600_000 },
+        "Checks every 1 hour 23 minutes. Ends in 41 days 16 hours.",
+      ],
+      [
+        { ...until, intervalSeconds: 1.5, timeoutSeconds: 86_400 },
+        "Checks every 1.5 seconds. Ends in 24 hours.",
+      ],
+      [
+        { ...sweep, intervalSeconds: 300, timeoutSeconds: 3_600 },
+        "Repeats every 5 minutes. Ends in 1 hour.",
+      ],
+      [
+        { ...sweep, condition: "true", intervalSeconds: 90, timeoutSeconds: 5_400 },
+        "Checks every 1 minute 30 seconds. Ends in 1 hour 30 minutes.",
+      ],
+      [
+        {
+          action: "machine",
+          label: "Release",
+          timeoutSeconds: 172_800,
+          definition: { ...machine, sensors: { built: sensor(30), live: sensor(3_600) } },
+        },
+        "Checks built every 30 seconds, live every 1 hour. Ends in 2 days.",
+      ],
+      [
+        {
+          action: "machine",
+          label: "Timer",
+          definition: {
+            initial: "waiting",
+            sensors: {},
+            states: {
+              done: machine.states.done,
+              waiting: { after: { seconds: 60, target: "done" } },
+            },
+          },
+        },
+        "Checks nothing. No deadline.",
+      ],
+    ] as const) {
+      const armed = yield* awakes(args);
+      expect(armed.structuredContent).toMatchObject({ times });
+      // First in the text as well, before the record in milliseconds.
+      expect(armed.content[0]).toMatchObject({ text: expect.stringMatching(/^\{\s*"times"/u) });
+      const { id } = yield* watchOf(armed);
+      const ended = yield* awakes({ action: "cancel", id });
+      expect(ended.structuredContent).not.toHaveProperty("times");
+    }
+  }).pipe(Effect.provide(layerServer)),
+);
+
 it.effect(
   "does nothing for a call with an old name or a time in the wrong unit, and says why",
   () =>
