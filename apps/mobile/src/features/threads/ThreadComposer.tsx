@@ -630,10 +630,13 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     selection: composerMenu.selection,
     readSelection: () => captureComposerDraftInsertion(composerDraftKey),
     hidden: props.hidden,
-    onChangeDraftMessage: (text, selection) => {
+    onChangeDraftMessage: (text, selection, sendsUnseen) => {
       setComposerDraftText(composerDraftKey, text, {
-        // Marks add a title, tile notes and file names to the words, and an agent can name a file.
-        typed: !draftHasMarkupAttachment(getComposerDraftSnapshot(composerDraftKey).attachments),
+        // Not words that go out before they are shown. Nor words with marks, which come with a
+        // title, tile notes and file names, and an agent can name a file.
+        typed:
+          !sendsUnseen &&
+          !draftHasMarkupAttachment(getComposerDraftSnapshot(composerDraftKey).attachments),
       });
       rememberComposerDraftSelection(composerDraftKey, text, selection);
     },
@@ -1407,7 +1410,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                     }
                     const previous = getComposerDraftSnapshot(composerDraftKey);
                     props.onChangeDraftMessage(text, {
-                      typed: isTypedEdit(composerDraftKey, previous, text),
+                      typed: isTypedEdit(previous, text),
                     });
                     offerToSecurePastedKeys(previous.text, text);
                   }}

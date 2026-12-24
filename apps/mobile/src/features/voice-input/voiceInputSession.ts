@@ -300,6 +300,11 @@ export class VoiceInputSession {
     return this.target?.ownerKey ?? null;
   }
 
+  /** While its words reach the draft: a Send tapped earlier takes them before they are shown. */
+  get sendsUnseen(): boolean {
+    return this.pendingSend !== null && this.pendingSend.ownerKey === this.ownerKey;
+  }
+
   get label(): string | null {
     return this.target?.label ?? null;
   }

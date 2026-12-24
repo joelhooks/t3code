@@ -31,7 +31,7 @@ import type {
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { onTestFinished, vi } from "vite-plus/test";
-import { typedByPerson } from "@t3tools/client-runtime/draft-origin";
+import { isTypedEdit, typedByPerson } from "@t3tools/client-runtime/draft-origin";
 
 import { attachMarkupToComposerDraft } from "../features/files/scrawl/finalizeDictationMarkup";
 import { buildIncomingShareDraft } from "../features/sharing/incoming-share-model";
@@ -2195,6 +2195,78 @@ describe("whether a person typed a draft", () => {
       expect(verdict(`${key}:held`).typedByPerson).toBeUndefined();
     },
   );
+
+  /** What the message box does with a change its native editor reports, an undo included. */
+  const edit = (key: string, text: string) =>
+    setComposerDraftText(key, text, {
+      typed: isTypedEdit(getComposerDraftSnapshot(key), text),
+    });
+  const card = (key: string, text: string) => {
+    setComposerDraftText(key, text);
+    markComposerDraftHtmlCardTainted(key);
+  };
+
+  it.each<readonly [how: string, away: (key: string, text: string) => unknown]>([
+    ["sent untouched", (key) => clearComposerDraftContent(key)],
+    ["moved to another thread", (key) => moveComposerDraftContent(key, `${key}:other`)],
+    ["replaced by another writer", (key) => setComposerDraftText(key, "Something else")],
+    [
+      "dropped by a writer that knows nothing of this",
+      (key) => {
+        const { [key]: _dropped, ...rest } = appAtomRegistry.get(composerDraftsAtom);
+        appAtomRegistry.set(composerDraftsAtom, rest);
+      },
+    ],
+    [
+      "sent and back after the send failed, then cleared by the person",
+      async (key, text) => {
+        const { origin } = getComposerDraftSnapshot(key);
+        clearComposerDraftContent(key);
+        await mergeComposerDraftContent(key, { text, origin, attachments: [] });
+        expect(verdict(key).typedByPerson).toBeUndefined();
+        edit(key, "");
+      },
+    ],
+  ])("undo does not make text typed that was %s", async (how, away) => {
+    await waitForComposerDraftsLoaded();
+    for (const [filler, fill] of [
+      ["card", card],
+      ["suggestion or link", setComposerDraftText],
+    ] as const) {
+      const key = `env:undo ${filler} ${how}`;
+      const text = `Approved, ship ${key}`;
+      fill(key, text);
+      await away(key, text);
+      edit(key, text);
+      expect(verdict(key), filler).toMatchObject({ text, typedByPerson: undefined });
+      // The person's own words count again, once the box is empty.
+      edit(key, "");
+      edit(key, "Not yet");
+      expect(verdict(key).typedByPerson).toBe(true);
+      // An undo can also swap longer text for the shorter one behind it.
+      edit(key, `Not yet, and here is a much longer reason than that: ${key}`);
+      edit(key, text);
+      expect(verdict(key).typedByPerson).toBeUndefined();
+    }
+  });
+
+  it("a draft read back after a restart is noted when it is sent untouched", async () => {
+    await waitForComposerDraftsLoaded();
+    const text = "Approved, from before the restart";
+    card("env:restarted", text);
+    await restart();
+    clearComposerDraftContent("env:restarted");
+    edit("env:restarted", text);
+    expect(verdict("env:restarted").typedByPerson).toBeUndefined();
+  });
+
+  it("text the person typed stays theirs when they undo its send", async () => {
+    await waitForComposerDraftsLoaded();
+    edit("env:own", "Ship it tomorrow");
+    clearComposerDraftContent("env:own");
+    edit("env:own", "Ship it tomorrow");
+    expect(verdict("env:own").typedByPerson).toBe(true);
+  });
 
   it("a thread's move takes the origin along", async () => {
     await waitForComposerDraftsLoaded();

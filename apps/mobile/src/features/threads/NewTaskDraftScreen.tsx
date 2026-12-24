@@ -1058,7 +1058,7 @@ export function NewTaskDraftScreen(props: {
                 flow.setPrompt(text, {
                   typed:
                     flow.draftKey !== null &&
-                    isTypedEdit(flow.draftKey, getComposerDraftSnapshot(flow.draftKey), text),
+                    isTypedEdit(getComposerDraftSnapshot(flow.draftKey), text),
                 })
               }
               placeholder={gt`Ask anything`}

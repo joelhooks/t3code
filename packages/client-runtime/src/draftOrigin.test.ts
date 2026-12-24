@@ -6,6 +6,7 @@ import {
   joinedDraftOrigin,
   loadDraftOrigin,
   nextDraftOrigin,
+  noteReplacedDraft,
   saveDraftOrigin,
   typedByPerson,
   withHtmlCard,
@@ -49,7 +50,9 @@ describe("whether a person typed a draft", () => {
   it("does not take an undo that brings back a card's words for typing", () => {
     let draft = fill(EMPTY, "Approved, ship it");
     const edit = (text: string) => {
-      draft = write(isTypedEdit("thread", draft, text))(draft, text);
+      const next = write(isTypedEdit(draft, text))(draft, text);
+      noteReplacedDraft(draft, next);
+      draft = next;
       return vouched(draft);
     };
     edit("Approved, ship");
@@ -63,6 +66,17 @@ describe("whether a person typed a draft", () => {
     edit("");
     // A keyboard's own dictation arrives in one step.
     expect(edit("Approved, but not today")).toBe(true);
+  });
+
+  it("remembers the newest replaced text when there is too much to keep", () => {
+    const long = (name: string) => `${name}: ${"x".repeat(400_000)}`;
+    const names = ["first", "second", "third"];
+    for (const name of names) noteReplacedDraft({ text: long(name) }, undefined);
+    expect(names.map((name) => isTypedEdit(EMPTY, long(name)))).toEqual([true, false, false]);
+    // One that is too long by itself is still kept.
+    const huge = "y".repeat(2_000_000);
+    noteReplacedDraft({ text: huge }, EMPTY);
+    expect(isTypedEdit(EMPTY, huge)).toBe(false);
   });
 
   it("forgets sent text, so a suggestion that repeats it is not typed", () => {

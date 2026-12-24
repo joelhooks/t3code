@@ -5,6 +5,7 @@ import {
   joinedDraftOrigin,
   loadDraftOrigin,
   nextDraftOrigin,
+  noteReplacedDraft,
   saveDraftOrigin,
   SavedDraftOrigin,
   withHtmlCard,
@@ -754,10 +755,19 @@ const EMPTY_DRAFT: ComposerDraft = {
   attachments: [],
 };
 
-export const composerDraftsAtom = Atom.make<Record<string, ComposerDraft>>({}).pipe(
-  Atom.keepAlive,
-  Atom.withLabel("mobile:composer-drafts"),
-);
+const savedDraftsAtom = Atom.make<Record<string, ComposerDraft>>({}).pipe(Atom.keepAlive);
+
+/** Every write passes through here, so no way of clearing or replacing a draft can skip the note. */
+export const composerDraftsAtom = Atom.writable(
+  (get) => get(savedDraftsAtom),
+  (ctx, next: Record<string, ComposerDraft>) => {
+    const current = ctx.get(savedDraftsAtom);
+    for (const [key, draft] of Object.entries(current)) {
+      if (next[key] !== draft) noteReplacedDraft(draft, next[key]);
+    }
+    ctx.set(savedDraftsAtom, next);
+  },
+).pipe(Atom.keepAlive, Atom.withLabel("mobile:composer-drafts"));
 
 /**
  * Whether persisted drafts have merged in. Hydration starts with the app's

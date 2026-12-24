@@ -11,7 +11,7 @@ import {
 } from "@t3tools/client-runtime/state/thread-workflows";
 import type { EnvironmentThreadState } from "@t3tools/client-runtime/state/threads";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
-import { CommandId, MessageId } from "@t3tools/contracts/baseSchemas";
+import { CommandId } from "@t3tools/contracts/baseSchemas";
 import { isProviderNativeSubagentThread } from "@t3tools/contracts/orchestrationV2";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -38,7 +38,7 @@ import {
   useEnvironmentSessionId,
 } from "../../../state/session";
 import { environmentThreadDetails, threadEnvironment } from "../../../state/threads";
-import { scrawlFailure } from "./scrawlFailure";
+import { scrawlFailure, scrawlMessage } from "./scrawlFailure";
 
 export type ScrawlPayload = {
   readonly id: string;
@@ -162,12 +162,7 @@ async function deliverScrawl(
           resendAfterSocketLoss: false,
           runtimeMode: thread.runtimeMode,
           interactionMode: thread.interactionMode,
-          message: {
-            role: "user",
-            messageId: MessageId.make(payload.id),
-            text: payload.text,
-            attachments: prepared.attachments,
-          },
+          message: scrawlMessage(payload, prepared.attachments),
         },
       },
       { signal, reportFailure: false, reportDefect: false },

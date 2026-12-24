@@ -45,23 +45,46 @@ export function nextDraftOrigin(
   return makeOrigin(vouched ? text : undefined, draft.origin?.htmlCard === true);
 }
 
-const MAX_UNDO_STATES = 500;
-const undoStates = new Map<string, Set<string>>();
+const MAX_REPLACED_CHARS = 1_000_000;
+/** Text nobody vouched for that has left a draft, oldest first. Memory only, as native undo is. */
+const replacedTexts = new Set<string>();
+let replacedChars = 0;
+const cost = (text: string) => text.length + 100;
 
 /**
- * Whether a phone editor's change is typing. It reports an undo like any other change, and an undo
- * can bring back a card's text the person had cleared. Undo lands on text the box held before, so a
- * jump of more than one character to a state nobody vouched for is not typing. Memory only, as undo
- * is. Pastes and dictation the app itself receives do not come through here.
+ * Call for every write to a draft, whoever makes it, before it lands. Shared by all drafts, because
+ * one editor view, and so one undo history, can show several in turn.
  */
-export function isTypedEdit(key: string, draft: DraftText, text: string): boolean {
-  const states = undoStates.get(key);
-  if (!isBlank(draft.text) && !isTyped(draft)) {
-    if (states === undefined) undoStates.set(key, new Set([draft.text]));
-    else if (states.size < MAX_UNDO_STATES) states.add(draft.text);
+export function noteReplacedDraft(before: DraftText, after: DraftText | undefined): void {
+  if (before.text === after?.text || isBlank(before.text) || isTyped(before)) return;
+  if (replacedTexts.delete(before.text)) replacedChars -= cost(before.text);
+  replacedTexts.add(before.text);
+  replacedChars += cost(before.text);
+  for (const oldest of replacedTexts) {
+    if (replacedChars <= MAX_REPLACED_CHARS || oldest === before.text) break;
+    replacedTexts.delete(oldest);
+    replacedChars -= cost(oldest);
   }
-  return !(text.length - draft.text.length > 1 && states?.has(text) === true);
 }
+
+/** Whether `text` puts more than one character into `before` at once. */
+function insertsAtOnce(before: string, text: string): boolean {
+  const shorter = Math.min(before.length, text.length);
+  let start = 0;
+  while (start < shorter && before[start] === text[start]) start++;
+  let end = 0;
+  while (end < shorter - start && before.at(-1 - end) === text.at(-1 - end)) end++;
+  return text.length - start - end > 1;
+}
+
+/**
+ * Whether a change the native editor reports is typing. It reports an undo like any other change,
+ * and an undo can bring back a card's text after it was sent or cleared. So text that left a draft
+ * unvouched, and is back in one step, is not typing. Pastes and dictation the app itself receives do
+ * not come through here.
+ */
+export const isTypedEdit = (draft: DraftText, text: string): boolean =>
+  !(replacedTexts.has(text) && insertsAtOnce(draft.text, text));
 
 export const withHtmlCard = (origin: DraftOrigin | undefined): DraftOrigin => ({
   ...origin,

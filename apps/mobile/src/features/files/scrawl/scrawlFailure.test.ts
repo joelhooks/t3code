@@ -3,7 +3,7 @@ import { OrchestrationV2DispatchCommandError } from "@t3tools/contracts/orchestr
 import * as Schema from "effect/Schema";
 import { expect, it } from "vite-plus/test";
 
-import { scrawlFailure } from "./scrawlFailure";
+import { scrawlFailure, scrawlMessage } from "./scrawlFailure";
 
 const codec = Schema.toCodecJson(OrchestrationV2DispatchCommandError);
 const refusal = (fields: { readonly messageIdTaken?: true; readonly cause?: Error } = {}) =>
@@ -18,6 +18,16 @@ const refusal = (fields: { readonly messageIdTaken?: true; readonly cause?: Erro
     ),
   );
 const named = (name: string) => Object.assign(new Error("Refused"), { name });
+
+it("page markup is sent without vouching for words nobody saw first", () => {
+  const payload = { id: "markup", text: "Approved", transcript: "Approved", typedByPerson: true };
+  expect(scrawlMessage(payload, [])).toEqual({
+    role: "user",
+    messageId: "markup",
+    text: "Approved",
+    attachments: [],
+  });
+});
 
 it("a retry the server refuses because the first try arrived counts as sent", () => {
   // The refusal's cause must not make it read as a send that may still be on its way.
