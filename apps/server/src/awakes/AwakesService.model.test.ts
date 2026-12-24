@@ -30,6 +30,7 @@ import * as ProcessRunner from "../processRunner.ts";
 import * as AwakesService from "./AwakesService.ts";
 import * as AwakesStore from "./AwakesStore.ts";
 import * as WakeAlerts from "./WakeAlerts.ts";
+import { CHECK_STARTED } from "./checkRunner.ts";
 import { WAKE_SET_ASIDE_TITLE } from "./wakeMessage.ts";
 import * as WakePrompts from "./WakePrompts.ts";
 import type { StoredWatch } from "./watchState.ts";
@@ -399,8 +400,9 @@ const runSequence = Effect.fnUntraced(function* (seed: number) {
         }),
         Layer.succeed(ProjectStore.ProjectStoreV2, {} as never),
         Layer.succeed(ProcessRunner.ProcessRunner, {
-          run: () =>
-            Effect.succeed({
+          run: ({ onStdoutChunk }) => {
+            onStdoutChunk?.(new TextEncoder().encode(CHECK_STARTED));
+            return Effect.succeed({
               stdout: "",
               stderr: "",
               code: ChildProcessSpawner.ExitCode(0),
@@ -409,7 +411,8 @@ const runSequence = Effect.fnUntraced(function* (seed: number) {
               stderrTruncated: false,
               stdoutInvalidUtf8: false,
               stderrInvalidUtf8: false,
-            }),
+            });
+          },
         }),
         NodeCrypto.layer,
         NodeServices.layer,

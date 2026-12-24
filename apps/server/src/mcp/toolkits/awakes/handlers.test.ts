@@ -11,6 +11,7 @@ import * as Schema from "effect/Schema";
 
 import * as McpToolkitSupport from "../../../../testkit/McpToolkitSupport.ts";
 import * as AwakesService from "../../../awakes/AwakesService.ts";
+import { CHECK_STARTED } from "../../../awakes/checkRunner.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ProcessRunner from "../../../processRunner.ts";
 import * as McpHttpServer from "../../McpHttpServer.ts";
@@ -105,8 +106,9 @@ const layerThreads = Layer.effect(
 
 /** No command passes, so every watch stays armed until the test ends it. */
 const layerShell = Layer.succeed(ProcessRunner.ProcessRunner, {
-  run: () =>
-    Effect.succeed({
+  run: ({ onStdoutChunk }) => {
+    onStdoutChunk?.(new TextEncoder().encode(CHECK_STARTED));
+    return Effect.succeed({
       stdout: "",
       stderr: "",
       code: ChildProcessSpawner.ExitCode(1),
@@ -115,7 +117,8 @@ const layerShell = Layer.succeed(ProcessRunner.ProcessRunner, {
       stderrTruncated: false,
       stdoutInvalidUtf8: false,
       stderrInvalidUtf8: false,
-    }),
+    });
+  },
 });
 
 const layerServer = Layer.mergeAll(

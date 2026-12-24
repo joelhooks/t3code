@@ -1064,7 +1064,7 @@ const make = Effect.gen(function* () {
       if (attempts >= MAX_CHECK_ATTEMPTS) {
         attempts = 0;
         const at = yield* Clock.currentTimeMillis;
-        const message = `its check could not run ${MAX_CHECK_ATTEMPTS} times in a row. Check that its folder still exists and that it needs less than 1 GB of memory.`;
+        const message = `its check could not run ${MAX_CHECK_ATTEMPTS} times in a row. Check that its folder still exists, that it needs less than 1 GB of memory, and that this server can start commands. The server's log says what went wrong.`;
         yield* update(watchId, (current) =>
           applyEvent(current, { type: "FAIL", at, message }),
         ).pipe(Effect.ignore({ log: "Warn" }));
