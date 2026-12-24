@@ -248,7 +248,7 @@ const makeWorld = Effect.gen(function* () {
   };
 
   /** With `real`, checks run as real processes, and `ran` hears of each once it has ended. */
-  const shell = { real: false };
+  const shell: { real: boolean; hold?: Effect.Effect<void> } = { real: false };
   const realShell = yield* ProcessRunner.make();
   const layerShell = Layer.succeed(ProcessRunner.ProcessRunner, {
     run: (input) =>
@@ -257,6 +257,7 @@ const makeWorld = Effect.gen(function* () {
           return yield* realShell.run(input).pipe(Effect.ensuring(Queue.offer(ran, input)));
         }
         const command = commandOf(input) ?? "";
+        if (shell.hold !== undefined) yield* shell.hold;
         yield* input.stdin === undefined
           ? Queue.offer(ran, input)
           : Queue.offer(bridged, input.stdin);
@@ -2746,8 +2747,19 @@ describe("AwakesService", () => {
     } satisfies AwakesArmInput;
 
     /** The two wakes of a machine whose first one waited in the queue of a busy thread. */
-    const wakesAfterBusyTurn = Effect.fnUntraced(function* (input: AwakesArmInput) {
+    const wakesAfterBusyTurn = Effect.fnUntraced(function* (
+      input: AwakesArmInput,
+      /** Its first check is out until long after the deadline, as when the machine sleeps. */
+      checkOutlastsDeadline = false,
+    ) {
       const world = yield* makeWorld;
+      const released = yield* Deferred.make<void>();
+      const began = yield* Deferred.make<void>();
+      if (checkOutlastsDeadline) {
+        world.shell.hold = Deferred.succeed(began, undefined).pipe(
+          Effect.andThen(Deferred.await(released)),
+        );
+      }
       const texts = yield* world.server(
         Effect.gen(function* () {
           yield* seed(world.folder);
@@ -2755,6 +2767,11 @@ describe("AwakesService", () => {
           const busy = yield* Queue.take(world.prompts);
           yield* arm(input);
           yield* world.awaitSaved(({ facts }) => facts.pending[0]?.accepted === true);
+          if (checkOutlastsDeadline) {
+            yield* Deferred.await(began);
+            yield* TestClock.adjust("10 minutes");
+            yield* Deferred.succeed(released, undefined);
+          }
           yield* Effect.raceFirst(
             world.awaitSaved(({ status }) => status !== "active"),
             TestClock.adjust("30 seconds").pipe(Effect.forever),
@@ -2775,9 +2792,12 @@ describe("AwakesService", () => {
       return texts;
     });
 
-    it.effect("tells the agent all of it in one more wake, and counts what repeats", () =>
+    it.effect.each([
+      { check: "ends in time", late: false },
+      { check: "outlasts the deadline", late: true },
+    ])("tells the agent all of it in one more wake, when a check $check", ({ late }) =>
       Effect.gen(function* () {
-        const [first, second] = yield* wakesAfterBusyTurn(loop);
+        const [first, second] = yield* wakesAfterBusyTurn(loop, late);
         expect(first).toContain("Ping.");
         expect(second?.split("\n\n")).toEqual([
           'Watch "Loop" came due 5 times before it could wake you. This is all of it, the latest last.',
@@ -3087,6 +3107,7 @@ describe("AwakesService", () => {
       "tells the thread which state an expired machine was in, without instruction guidance",
       () =>
         Effect.gen(function* () {
+          nameThread();
           const world = yield* makeWorld;
           yield* world.server(
             Effect.gen(function* () {

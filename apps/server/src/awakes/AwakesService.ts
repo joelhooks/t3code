@@ -1223,7 +1223,9 @@ const make = Effect.gen(function* () {
     }
     // What did run still counts, and the rest stays due.
     if (instead !== undefined && results.length === 0) return yield* change(instead);
-    yield* change(moveOn({ type: "TICK", at, results }));
+    // A check can be out past the deadline, as when the host sleeps. Timers must not run on past it.
+    const until = Math.min(at, expiresAt ?? Number.POSITIVE_INFINITY);
+    yield* change(moveOn({ type: "TICK", at: until, results }));
   });
 
   const checkMove = (threadId: ThreadId) =>
