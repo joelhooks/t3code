@@ -2,8 +2,8 @@
 
 /**
  * iOS closes the connection when it freezes the app after this, so most returns need a new one. That
- * still costs a phone less than waiting: over 891 real absences, 5 seconds beat 10, 15 and 30, with a
- * reconnect counted as anything from 5 to 20 seconds of radio.
+ * still seems to cost less than waiting: over 27 measured and 891 estimated absences of one phone, 5
+ * seconds beat 10, 15 and 30, with a reconnect counted as anything from 5 to 20 seconds of radio.
  */
 const IDLE_MS = 5_000;
 /** Work often starts more work, such as a dictation that sends its message. */
