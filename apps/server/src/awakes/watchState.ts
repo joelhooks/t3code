@@ -1091,7 +1091,8 @@ export const toRecord = (
       : {}),
     sensorSummary: sensorSummary(definition),
     intervalMs: intervalMs(definition),
-    nextDueAt: watch.status === "active" ? iso(jitteredDueAt(watch)) : null,
+    nextDueAt:
+      watch.status === "active" && facts.movingTo === undefined ? iso(jitteredDueAt(watch)) : null,
     expiresAt: isoOrNull(definition.expiresAt),
     lastCheckedAt: isoOrNull(facts.lastCheckedAt),
     lastExitCode: facts.lastExitCode,

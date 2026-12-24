@@ -1893,6 +1893,7 @@ describe("AwakesService", () => {
               const paused = expect.stringContaining("Paused while this thread moves to Desk.");
               expect(yield* awakes.get(waiting.id)).toMatchObject({
                 status: "active",
+                nextDueAt: null,
                 failureMessage: paused,
               });
               expect(yield* awakes.get(queued.id)).toMatchObject({
