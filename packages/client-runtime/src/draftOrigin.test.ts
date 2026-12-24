@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   type DraftText,
+  isTypedEdit,
   joinedDraftOrigin,
   loadDraftOrigin,
   nextDraftOrigin,
@@ -43,6 +44,25 @@ describe("whether a person typed a draft", () => {
   it("is not fooled when an editor repeats the text another writer put in it", () => {
     const suggested = fill(EMPTY, "Yes, ship it");
     expect(vouched(type(suggested, "Yes, ship it"))).toBe(false);
+  });
+
+  it("does not take an undo that brings back a card's words for typing", () => {
+    let draft = fill(EMPTY, "Approved, ship it");
+    const edit = (text: string) => {
+      draft = write(isTypedEdit("thread", draft, text))(draft, text);
+      return vouched(draft);
+    };
+    edit("Approved, ship");
+    edit("A");
+    edit("");
+    // The same first letter is typing; the state behind it is not.
+    expect(edit("A")).toBe(true);
+    expect(edit("Approved, ship")).toBe(false);
+    edit("");
+    expect(edit("Approved, ship it")).toBe(false);
+    edit("");
+    // A keyboard's own dictation arrives in one step.
+    expect(edit("Approved, but not today")).toBe(true);
   });
 
   it("forgets sent text, so a suggestion that repeats it is not typed", () => {

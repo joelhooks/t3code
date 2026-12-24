@@ -46,6 +46,24 @@ export function nextDraftOrigin(
   return makeOrigin(vouched ? text : undefined, draft.origin?.htmlCard === true);
 }
 
+const MAX_UNDO_STATES = 500;
+const undoStates = new Map<string, Set<string>>();
+
+/**
+ * Whether a phone editor's change is typing. It reports an undo like any other change, and an undo
+ * can bring back a card's text the person had cleared. Undo lands on text the box held before, so a
+ * jump of more than one character to a state nobody vouched for is not typing. Memory only, as undo
+ * is. Pastes and dictation the app itself receives do not come through here.
+ */
+export function isTypedEdit(key: string, draft: DraftText, text: string): boolean {
+  const states = undoStates.get(key);
+  if (!isBlank(draft.text) && !isTyped(draft)) {
+    if (states === undefined) undoStates.set(key, new Set([draft.text]));
+    else if (states.size < MAX_UNDO_STATES) states.add(draft.text);
+  }
+  return !(text.length - draft.text.length > 1 && states?.has(text) === true);
+}
+
 /** For text whose `typed` meant less than all of it: a queued edit vouches only for its changes. */
 export const withoutTyped = (origin: DraftOrigin | undefined): DraftOrigin | undefined =>
   makeOrigin(undefined, origin?.htmlCard === true);

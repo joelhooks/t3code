@@ -302,6 +302,7 @@ it.each([true, undefined])(
     await state.manager.enqueue(
       message({
         typedByPerson,
+        ...(typedByPerson ? {} : { creationSource: "html_card" as const }),
         messageId: MessageId.make("typed-new-thread"),
         threadId: ThreadId.make("typed-new-thread"),
         modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
@@ -319,10 +320,11 @@ it.each([true, undefined])(
       state.start.mock.calls.map(([{ input }]) => [
         input.bootstrap !== undefined,
         input.message.typedByPerson,
+        input.creationSource,
       ]),
     ).toEqual([
-      [false, typedByPerson],
-      [true, typedByPerson],
+      [false, typedByPerson, "mobile"],
+      [true, typedByPerson, typedByPerson ? "mobile" : "html_card"],
     ]);
   },
 );

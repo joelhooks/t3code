@@ -1,4 +1,5 @@
 import { T, useGT, useMessages, Var } from "gt-react-native";
+import { isTypedEdit } from "@t3tools/client-runtime/draft-origin";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { DraftEnvironmentControl } from "./DraftEnvironmentControl";
 import { NativeScrollEdgeEffectsContext } from "../../native/NativeScrollViewMarker";
@@ -1053,7 +1054,13 @@ export function NewTaskDraftScreen(props: {
             <ComposerEditor
               draftKey={flow.draftKey}
               value={flow.prompt}
-              onChangeText={(text) => flow.setPrompt(text, { typed: true })}
+              onChangeText={(text) =>
+                flow.setPrompt(text, {
+                  typed:
+                    flow.draftKey !== null &&
+                    isTypedEdit(flow.draftKey, getComposerDraftSnapshot(flow.draftKey), text),
+                })
+              }
               placeholder={gt`Ask anything`}
               multiline
               style={{ minHeight: 64 }}

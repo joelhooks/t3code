@@ -871,6 +871,7 @@ export function NewTaskFlowProvider(
       commandId: CommandId.make(metadata.commandId),
       text,
       typedByPerson: typedByPerson(draft, text),
+      ...(draft.origin?.htmlCard ? { creationSource: "html_card" as const } : {}),
       attachments: draft.attachments,
       context: draft.context,
       modelSelection: draftModelSelection,

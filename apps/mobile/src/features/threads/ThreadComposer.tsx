@@ -6,6 +6,7 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { isSkillReloadCommand } from "@t3tools/client-runtime/providerSkills";
+import { isTypedEdit } from "@t3tools/client-runtime/draft-origin";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { saveMobilePreferences } from "../../state/preferences";
@@ -1404,9 +1405,11 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                       );
                       return;
                     }
-                    const previous = getComposerDraftSnapshot(composerDraftKey).text;
-                    props.onChangeDraftMessage(text, { typed: true });
-                    offerToSecurePastedKeys(previous, text);
+                    const previous = getComposerDraftSnapshot(composerDraftKey);
+                    props.onChangeDraftMessage(text, {
+                      typed: isTypedEdit(composerDraftKey, previous, text),
+                    });
+                    offerToSecurePastedKeys(previous.text, text);
                   }}
                   onSelectionChange={(selection) => {
                     const accepted = acceptedSuggestionRef.current;

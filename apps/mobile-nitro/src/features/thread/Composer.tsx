@@ -3,7 +3,7 @@ import {
   formatComposerModelMention,
   type ComposerModelMentionOccurrence,
 } from "@t3tools/client-runtime/composer-model-mentions";
-import { type DraftOrigin, typedByPerson } from "@t3tools/client-runtime/draft-origin";
+import { type DraftOrigin, isTypedEdit, typedByPerson } from "@t3tools/client-runtime/draft-origin";
 import {
   isProviderSkillUserInvocable,
   providerSkillInstructions,
@@ -2166,7 +2166,11 @@ export const Composer = memo(function Composer(props: {
                   const previous = draftRef.current;
                   draftRef.current = state.text;
                   setDraft(state.text);
-                  setComposerDraftText(draftKey, state.text, true);
+                  setComposerDraftText(
+                    draftKey,
+                    state.text,
+                    isTypedEdit(draftKey, readComposerDraft(draftKey), state.text),
+                  );
                   track(state.text, { start: state.selectionStart, end: state.selectionEnd });
                   editor.current?.setChips(state.text, chipsFor(state.text));
                   offerToSecurePastedKeys(previous, state.text);
