@@ -183,6 +183,8 @@ export interface McpInvocationScope {
   readonly origin?: string | undefined;
   /** False when the calling thread's project is on no forge T3 reads; `/mcp` reads it per request. */
   readonly forge?: boolean;
+  /** True for a call a `tool_execute` program makes: the agent may never see what it returns. */
+  readonly inProgram?: boolean;
   /** Set from `t3-tool-exposure` when an ACP client defers optional T3 MCP tools. */
   readonly toolExposure?: McpToolExposureMode | undefined;
 }

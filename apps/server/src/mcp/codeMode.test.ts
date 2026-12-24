@@ -40,6 +40,7 @@ const scopeOf = (
     providerInstanceId: ProviderInstanceId.make("codex"),
   } as McpInvocationContext.McpThreadCaller,
   client: undefined,
+  toolExposure: "code",
   ...extra,
 });
 
@@ -86,7 +87,7 @@ const world = Effect.gen(function* () {
       success: done,
       ...common,
     }),
-    Tool.make("task_status", { success: done, ...common }),
+    Tool.make("ci_logs", { success: done, ...common }),
     Tool.make("request_secret", { success: done, ...common }),
     Tool.make("list_issues", { success: done, ...common }).annotate(
       McpSchema.EnabledWhen,
@@ -112,7 +113,7 @@ const world = Effect.gen(function* () {
     t3_thread_update: McpToolAccess.writes(({ title }: { readonly title?: string | undefined }) =>
       Effect.sync(() => renamed.push(title ?? "")).pipe(Effect.andThen(ok)),
     ),
-    task_status: McpToolAccess.reads(() => Effect.never),
+    ci_logs: McpToolAccess.reads(() => Effect.never),
     request_secret: McpToolAccess.reads(() => ok),
     list_issues: McpToolAccess.reads(() => ok),
   });
@@ -211,6 +212,14 @@ it.effect("programs run only where no call needs its own approval", () =>
     expect((yield* execute(linkAll(["no"]), { scope: ceiling })).ok).toBe(false);
     expect(linked).toEqual([]);
 
+    for (const toolExposure of [undefined, "deferred-proxy"] as const) {
+      const unmarked = yield* execute(linkAll(["no"]), {
+        scope: scopeOf(threadA, { toolExposure }),
+      }).pipe(Effect.flip);
+      expect(unmarked.message).toContain("not available in this session");
+    }
+    expect(linked).toEqual([]);
+
     // The person lowers the mode after the first change.
     whenLinked(() => {
       modes.runtimeMode = "approval-required";
@@ -249,8 +258,8 @@ it.effect("a failed program reports what each call did", () =>
     expect(stopped.ok).toBe(false);
     expect(stopped.calls).toEqual(["1 link_issue ok", "2 link_issue failed: broken is broken"]);
     expect(stopped.next).toContain("safe to repeat");
-    const loose = yield* execute(`tools.task_status({}); return 1;`);
-    expect(loose).toMatchObject({ ok: false, calls: ["1 task_status unfinished"] });
+    const loose = yield* execute(`tools.ci_logs({}); return 1;`);
+    expect(loose).toMatchObject({ ok: false, calls: ["1 ci_logs unfinished"] });
   }).pipe(Effect.scoped),
 );
 
@@ -272,13 +281,17 @@ it.effect("a runaway or abandoned program is stopped and frees its place", () =>
     expect(greedy.error).toContain("memory");
     expect(flood.error).toContain("50 calls");
     expect(linked.length).toBe(50);
+    const nosy = yield* execute(
+      `for (let i = 0; i < 50_000; i++) search("list threads"); return 1;`,
+    );
+    expect(nosy.error).toContain("10 searches");
     expect(Buffer.byteLength(JSON.stringify(chatty), "utf8")).toBeLessThanOrEqual(24_000);
 
     for (let i = 0; i < 6; i++) {
       const started = yield* Deferred.make<void>();
       whenLinked(() => Deferred.doneUnsafe(started, Effect.void));
       const fiber = yield* execute(
-        `await tools.link_issue({ name: "go" }); await tools.task_status({});`,
+        `await tools.link_issue({ name: "go" }); await tools.ci_logs({});`,
       ).pipe(Effect.forkChild);
       yield* Deferred.await(started);
       yield* Fiber.interrupt(fiber);

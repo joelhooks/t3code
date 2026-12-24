@@ -10,7 +10,10 @@ export const TOOL_EXECUTE = "tool_execute";
 export const DEFAULT_TIMEOUT_MS = 60_000;
 export const MAX_TIMEOUT_MS = 120_000;
 export const MAX_CODE_CHARS = 32_000;
+export const MAX_RESULT_BYTES = 24_000;
 const MAX_CALLS = 50;
+const MAX_SEARCHES = 10;
+const MAX_QUERY_CHARS = 200;
 const MAX_CONCURRENT_CALLS = 8;
 const MAX_PROGRAMS = 4;
 const MEMORY_LIMIT_BYTES = 32 * 1024 * 1024;
@@ -48,7 +51,6 @@ const PROGRAM_TOOLS: Readonly<Record<string, true | ReadonlyArray<string>>> = {
   t3_thread_search: true,
   t3_worktree_list: true,
   t3_worktree_status: true,
-  task_status: true,
 
   link_issue: true,
   link_pull_request: true,
@@ -68,8 +70,6 @@ const PROGRAM_TOOLS: Readonly<Record<string, true | ReadonlyArray<string>>> = {
   // Regenerating a title starts a model.
   t3_thread_update: ["rename"],
   unlink_issue: true,
-  unlink_pull_request: true,
-  unlink_pull_requests: true,
 };
 
 /** Why `tool` cannot be called with `args` from a program, if it cannot. */
@@ -222,6 +222,7 @@ export const make = () => {
 
   const run = async (input: ProgramInput): Promise<ProgramResult> => {
     const records: Array<CallRecord> = [];
+    let searches = 0;
     const stop = new AbortController();
     const onAbort = () => stop.abort(input.signal.reason);
     if (input.signal.aborted) onAbort();
@@ -272,6 +273,17 @@ export const make = () => {
       });
     };
 
+    // Ranking runs on the server's own thread, so a loop of searches would hold up everyone.
+    const search = (query: unknown) => {
+      if (searches >= MAX_SEARCHES) {
+        const error = new Error(`A program can make ${MAX_SEARCHES} searches.`);
+        stop.abort(error);
+        throw error;
+      }
+      searches += 1;
+      return describeMatches(available, String(query).slice(0, MAX_QUERY_CHARS));
+    };
+
     const available = input.tools.filter(({ name }) => Object.hasOwn(PROGRAM_TOOLS, name));
     try {
       const outcome = await new CodemodeSandbox({
@@ -279,9 +291,7 @@ export const make = () => {
           name,
           execute: (args, { signal }) => callTool(name, args, signal),
         })),
-        globals: [
-          { name: "search", execute: (query) => describeMatches(available, String(query)) },
-        ],
+        globals: [{ name: "search", execute: search }],
         timeoutMs: input.timeoutMs,
         memoryLimitBytes: MEMORY_LIMIT_BYTES,
         acquireWorker,

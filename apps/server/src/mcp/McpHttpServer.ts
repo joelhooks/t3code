@@ -2061,14 +2061,23 @@ const registerToolExecute = Effect.fn("McpHttpServer.registerToolExecute")(funct
           message: "tool_execute requires an active T3 thread session.",
         });
       }
+      // Only the adapter knows whether its harness asks before each call. It sends `code` when not.
+      if (invocation.toolExposure !== "code") {
+        return yield* new McpSchema.InvalidParams({
+          message: "tool_execute is not available in this session. Call the tools directly.",
+        });
+      }
       const input = yield* decodeProgram(payload).pipe(
         Effect.mapError((error) => new McpSchema.InvalidParams({ message: error.message })),
       );
       const client = callingClient(context);
       const refusal = Effect.suspend(() => threads.getThreadShell(thread.threadId)).pipe(
         Effect.map((shell) =>
-          shell === null || shell.deletedAt !== null
-            ? "The calling thread was not found."
+          shell === null ||
+          shell.deletedAt !== null ||
+          shell.archivedAt !== null ||
+          shell.providerInstanceId !== thread.providerInstanceId
+            ? "This session no longer owns its thread."
             : CodeMode.modeRefusal({
                 runtimeMode: shell.runtimeMode,
                 interactionMode: shell.interactionMode,
@@ -2096,7 +2105,10 @@ const registerToolExecute = Effect.fn("McpHttpServer.registerToolExecute")(funct
         if (stopped !== undefined) return { ok: false, message: stopped };
         return yield* server.callTool({ name, arguments: args }).pipe(
           Effect.provideService(McpSchema.McpServerClient, client),
-          Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
+          Effect.provideService(McpInvocationContext.McpInvocationContext, {
+            ...invocation,
+            inProgram: true,
+          }),
           Effect.map((result): CodeMode.CallOutcome => {
             const text = textOf(result);
             if (result.isError === true) {
@@ -2135,11 +2147,7 @@ const registerToolExecute = Effect.fn("McpHttpServer.registerToolExecute")(funct
                 signal,
               }),
             );
-      // Antigravity cuts inline results near 10 KB.
-      const fitted = CodeMode.fitResult(
-        result,
-        invocation.toolExposure === "deferred-proxy" ? 8_000 : 24_000,
-      );
+      const fitted = CodeMode.fitResult(result, CodeMode.MAX_RESULT_BYTES);
       return new McpSchema.CallToolResult({
         isError: !fitted.ok,
         structuredContent: fitted,
