@@ -1,8 +1,9 @@
-// oxlint-disable effecttsgo/global-timers, effecttsgo/global-date -- Device-local time, cancellation and delivery run on the client outside the command runtime.
+// oxlint-disable effecttsgo/global-date -- Device-local time and delivery run on the client outside the command runtime.
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as Effect from "effect/Effect";
 import type { AtomCommand } from "../state/runtime.ts";
 import { scopedThreadKey } from "../environment/scoped.ts";
+import { createTelemetryUploads, type TelemetryUploads } from "./telemetryUploads.ts";
 
 type UsageAction = "send" | "append" | "replace";
 
@@ -211,6 +212,8 @@ export interface UsageTelemetryEvent {
 
 interface UsageOptions {
   readonly url: string | null | undefined;
+  /** Shared with other telemetry; without it events go out on their own, right away. */
+  readonly uploads?: TelemetryUploads | undefined;
   readonly fetch?: typeof globalThis.fetch;
   readonly token?: string | null | undefined;
   readonly surface: UsageTelemetryEvent["surface"];
@@ -221,61 +224,12 @@ interface UsageOptions {
   readonly foregroundState?: () => UsageForegroundState | undefined;
 }
 
-const batchDelay = 500;
 export function createUsageTelemetryBuffer(options: UsageOptions) {
-  const { url, token, appVersion, build, surface, deviceClass } = options;
-  let pending: UsageTelemetryEvent[] = [];
+  const { url, surface, deviceClass } = options;
+  const uploads = options.uploads ?? (url ? createTelemetryUploads({ ...options, url }) : null);
   let nextId = 0;
   let previousThread: string | undefined;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let inFlight: AbortController | undefined;
-  let retryDelay = 3_000;
   let stopped = false;
-
-  function schedule(delay: number) {
-    if (timer === undefined && !inFlight && !stopped && pending.length) {
-      timer = setTimeout(() => void flush(), delay);
-    }
-  }
-
-  async function flush() {
-    if (!url || stopped || inFlight || !pending.length) return;
-    clearTimeout(timer);
-    timer = undefined;
-    const batch = pending.slice();
-    const controller = new AbortController();
-    inFlight = controller;
-    const timeout = setTimeout(() => controller.abort(), 3_000);
-    let sent = false;
-    try {
-      const send = options.fetch ?? globalThis.fetch;
-      const response = await send(url, {
-        method: "POST",
-        credentials: "omit",
-        referrerPolicy: "no-referrer",
-        redirect: "error",
-        headers: {
-          "content-type": "application/json",
-          ...(token ? { authorization: `Bearer ${token}` } : {}),
-        },
-        body: JSON.stringify({ kind: "usage", appVersion, build, events: batch }),
-        signal: controller.signal,
-      });
-      sent = response.ok;
-      if (sent) {
-        // Overflow can evict in-flight events. Only remove acknowledged ids.
-        const through = batch[batch.length - 1]!.id;
-        pending = pending.filter((event) => event.id > through);
-      }
-    } catch {
-      // Offline. Keep only the bounded in-memory queue.
-    } finally {
-      clearTimeout(timeout);
-      inFlight = undefined;
-      schedule(sent ? batchDelay : retryDelay);
-      retryDelay = sent ? 3_000 : Math.min(retryDelay * 2, 60_000);
-    }
-  }
 
   function pushEvent(
     fields: Omit<
@@ -283,9 +237,9 @@ export function createUsageTelemetryBuffer(options: UsageOptions) {
       "id" | "at" | "surface" | "deviceClass" | "localHour" | "timeZone"
     >,
   ) {
-    if (!url || stopped) return;
+    if (!uploads || stopped) return;
     const now = new Date();
-    pending.push({
+    const event: UsageTelemetryEvent = {
       id: ++nextId,
       at: now.toISOString(),
       surface,
@@ -293,9 +247,8 @@ export function createUsageTelemetryBuffer(options: UsageOptions) {
       localHour: now.getHours(),
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       ...fields,
-    });
-    if (pending.length > 100) pending.shift();
-    schedule(batchDelay);
+    };
+    uploads.add("usage", event);
   }
 
   function readForegroundBreadcrumbs(): Pick<
@@ -468,12 +421,10 @@ export function createUsageTelemetryBuffer(options: UsageOptions) {
     recordTransitionLand: recordTransitionLandEvent,
     recordBackButtonTap: recordBackButtonTapEvent,
     recordPostTransitionInteraction: recordPostTransitionInteractionEvent,
-    flush,
+    flush: async () => uploads?.flush(),
     stop() {
       stopped = true;
-      clearTimeout(timer);
-      inFlight?.abort();
-      pending = [];
+      if (!options.uploads) uploads?.stop();
     },
   };
 }

@@ -123,14 +123,16 @@ describe("private usage telemetry", () => {
     await vi.advanceTimersByTimeAsync(3000);
     expect(fetch).toHaveBeenCalledTimes(2);
     const batch = JSON.parse(String(fetch.mock.calls[1]![1]!.body));
-    expect(batch.events).toHaveLength(100);
+    // The receiver keeps only fifty events of an upload.
+    expect(batch.events).toHaveLength(50);
     expect(batch.events[0].id).toBe(2);
     buffer.record("approval_respond", ref);
     pending.resolve(new Response());
     await vi.advanceTimersByTimeAsync(500);
-    expect(JSON.parse(String(fetch.mock.calls[2]![1]!.body)).events).toMatchObject([
-      { id: 102, event: "approval_respond" },
-    ]);
+    const rest = fetch.mock.calls.slice(2).map(([, init]) => JSON.parse(String(init!.body)).events);
+    expect(rest.map((events) => events.length)).toEqual([50, 1]);
+    expect(rest[0][0].id).toBe(52);
+    expect(rest[1]).toMatchObject([{ id: 102, event: "approval_respond" }]);
     buffer.stop();
   });
 

@@ -5,4 +5,5 @@ export * from "./decisionSideChat.ts";
 export * from "./homeThread.ts";
 export * from "./portfolio.ts";
 export * from "./settledHtmlCards.ts";
+export * from "./telemetryUploads.ts";
 export * from "./usageTelemetry.ts";
