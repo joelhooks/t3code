@@ -51,7 +51,7 @@ import { isAwakesEnabled } from "./gate.ts";
 import { machineProblem } from "./machineWatch.ts";
 import { awakesRefusal } from "./refusal.ts";
 import { dispatchWake } from "./sendFault.ts";
-import { wakeMessageId } from "./wakeMessage.ts";
+import { wakeMessageId, warnsOfRepeat, withRepeatWarning } from "./wakeMessage.ts";
 import * as WakePrompts from "./WakePrompts.ts";
 import { idleMsSince, type WakeProgress, wakeProgress } from "./wakeProgress.ts";
 import {
@@ -182,6 +182,13 @@ type BridgeEvent = "armed" | "fired" | "completed" | "cancelled" | "expired";
 /** The bus hears `completed` for every ending without its own event; `watch.status` says which. */
 const endingEvent = (status: StoredWatch["status"]): BridgeEvent =>
   status === "cancelled" || status === "expired" ? status : "completed";
+
+/** A wake noted as taken that the thread no longer shows as taken. */
+const reopenedBy = (progress: WakeProgress): Pick<Delivery, "accepted" | "mayRepeat"> => ({
+  accepted: progress.type !== "missing",
+  // One the provider reported as dropped never reached the agent.
+  ...(progress.type === "missing" || progress.type === "unconfirmed" ? { mayRepeat: true } : {}),
+});
 
 const isUnfinished = (watch: StoredWatch) =>
   watch.status === "active" || watch.facts.pending.length > 0;
@@ -358,13 +365,13 @@ const make = Effect.gen(function* () {
     if (run === undefined || run.status === "queued" || run.status === "completed") {
       return wakeProgress({ run, providerTurns: [], turnItems: [] });
     }
-    const prompt = yield* wakePrompts.read(messageId);
+    const prompts = yield* wakePrompts.read(messageId);
     const turnsOf = (providerTurnAttemptIds: ReadonlyArray<RunAttemptId>) =>
       threads
         .getThreadRecords(threadId, ["providerTurns"], { providerTurnAttemptIds })
         .pipe(Effect.map(({ providerTurns }) => providerTurns));
     const providerTurns = yield* turnsOf(run.activeAttemptId === null ? [] : [run.activeAttemptId]);
-    const current = wakeProgress({ run, providerTurns, turnItems: [], prompt });
+    const current = wakeProgress({ run, providerTurns, turnItems: [], prompts });
     if (current.type === "taken" || current.type === "starting") return current;
     // It ended without this attempt's prompt landing, which is rare enough to read more.
     const { attempts } = yield* threads.getThreadRecords(threadId, ["attempts"]);
@@ -378,7 +385,7 @@ const make = Effect.gen(function* () {
         attempts.filter(({ runId }) => runId === run.id).map(({ id }) => id),
       ),
       turnItems,
-      prompt,
+      prompts,
     });
   });
 
@@ -439,11 +446,49 @@ const make = Effect.gen(function* () {
     }
   });
 
-  const send = Effect.fn("AwakesService.send")(function* (watch: StoredWatch, delivery: Delivery) {
-    yield* killPoint("after_match_before_send");
+  /** What the agent may have seen of a wake before, and the notes of runs its thread has lost. */
+  const earlierSends = Effect.fn("AwakesService.earlierSends")(function* (
+    threadId: ThreadId,
+    messageId: MessageId,
+  ) {
+    const prompts = yield* wakePrompts.read(messageId);
+    const message = (yield* threads.getMessagesById(threadId, [messageId])).get(messageId);
+    const { runs, attempts } =
+      prompts.length === 0
+        ? { runs: [], attempts: [] }
+        : yield* threads.getThreadRecords(threadId, ["runs", "attempts"]);
+    const own = new Set(
+      runs.filter(({ userMessageId }) => userMessageId === messageId).map(({ id }) => id),
+    );
+    const onRecord = new Set<string>(
+      attempts.filter(({ runId }) => own.has(runId)).map(({ id }) => id),
+    );
+    const lost = prompts.filter(({ attemptId }) => !onRecord.has(attemptId));
+    return {
+      lost,
+      // Startup recovery puts the warning on a wake it could not tell about.
+      mayRepeat:
+        lost.some(({ state }) => state !== "unsent") ||
+        (message !== undefined && warnsOfRepeat(message.text)),
+    };
+  });
+
+  const send = Effect.fn("AwakesService.send")(function* (
+    watch: StoredWatch,
+    delivery: Delivery,
+    unconfirmed: boolean,
+  ) {
     const now = yield* Clock.currentTimeMillis;
     const attempt = delivery.attempt ?? 0;
-    yield* wakePrompts.forget(wakeMessageId(watch.id, delivery.key));
+    const messageId = wakeMessageId(watch.id, delivery.key);
+    const earlier = yield* earlierSends(watch.threadId, messageId);
+    const mayRepeat = delivery.mayRepeat === true || unconfirmed || earlier.mayRepeat;
+    // Saved before the notes that say so go, since the server can stop anywhere here.
+    if (mayRepeat && delivery.mayRepeat !== true) {
+      yield* update(watch.id, (current) => updateWake(current, { mayRepeat }));
+    }
+    yield* Effect.forEach(earlier.lost, wakePrompts.forget, { discard: true });
+    yield* killPoint("after_match_before_send");
     const commandId = CommandId.make(
       `server:awakes:${watch.id}:${delivery.key}${attempt === 0 ? "" : `:${attempt}`}`,
     );
@@ -451,8 +496,8 @@ const make = Effect.gen(function* () {
       type: "message.dispatch",
       commandId,
       threadId: watch.threadId,
-      messageId: wakeMessageId(watch.id, delivery.key),
-      text: delivery.text,
+      messageId,
+      text: mayRepeat ? withRepeatWarning(delivery.text) : delivery.text,
       notification: {
         source: { kind: "monitor" },
         outcome: delivery.outcome,
@@ -645,7 +690,8 @@ const make = Effect.gen(function* () {
       return yield* waitFor(watch, delivery, { reason: "stop", until: null });
     }
     yield* endStopWaits(threadId);
-    let askedFor = delivery.runNow === true;
+    // One the thread refused was asked for when it was sent, and still is.
+    let askedFor = delivery.runNow === true || wait?.reason === "refused";
     if (wait?.reason === "person") {
       const spokeAt = shell.latestUserAuthoredMessageAt;
       const resumedAt = thread.wakeStop?.resumedAt;
@@ -670,7 +716,7 @@ const make = Effect.gen(function* () {
       progress.type === "failed" ||
       progress.type === "stopped" ||
       (progress.type === "unconfirmed" && askedFor);
-    if (mustSend) yield* send(watch, delivery);
+    if (mustSend) yield* send(watch, delivery, progress.type === "unconfirmed");
     // Sent before a restart that lost the note of it. Sending again would start a second turn.
     else yield* update(watch.id, noteAccepted);
     return STEP_AGAIN;
@@ -707,7 +753,7 @@ const make = Effect.gen(function* () {
       const taken = facts.recent.at(-1)?.delivery;
       yield* update(id, (watch) =>
         lost && taken !== undefined
-          ? reopenWake(watch, taken, progress.type !== "missing")
+          ? reopenWake(watch, taken, reopenedBy(progress))
           : endTurn(watch, endedAt),
       );
     }
@@ -1106,8 +1152,7 @@ const make = Effect.gen(function* () {
         if (at < since) continue;
         const progress = yield* readProgress(watch.threadId, wakeMessageId(watch.id, delivery.key));
         if (progress.type === "taken" || progress.type === "dropped") continue;
-        const accepted = progress.type !== "missing";
-        yield* update(watch.id, (current) => reopenWake(current, delivery, accepted));
+        yield* update(watch.id, (current) => reopenWake(current, delivery, reopenedBy(progress)));
       }
     });
     // Startup recovery decides what became of unstarted runs, so watches wait for it.

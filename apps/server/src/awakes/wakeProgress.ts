@@ -47,10 +47,10 @@ export interface WakeRecords {
   /** The run's errors, interrupt requests and notices. */
   readonly turnItems: ReadonlyArray<OrchestrationV2TurnItem>;
   /**
-   * How far the prompt got, from the watches' own file. Without it the turns decide alone, as they
-   * did for a wake sent before that was noted.
+   * How far each attempt's prompt got, from the watches' own file. An attempt without a note goes by
+   * its turns alone, as it did before there were notes.
    */
-  readonly prompt?: Pick<WakePrompt, "attemptId" | "state"> | undefined;
+  readonly prompts?: ReadonlyArray<Pick<WakePrompt, "attemptId" | "state">>;
 }
 
 /**
@@ -71,7 +71,7 @@ export const wakeProgress = ({
   run,
   providerTurns: recorded,
   turnItems,
-  prompt,
+  prompts = [],
 }: WakeRecords): WakeProgress => {
   if (run === undefined) return { type: "missing" };
   if (run.status === "queued") {
@@ -81,14 +81,16 @@ export const wakeProgress = ({
   }
   const ended = isTerminalRunStatus(run.status);
   const endedAt = DateTime.toEpochMillis(run.completedAt ?? run.requestedAt);
-  const state = prompt?.attemptId === run.activeAttemptId ? prompt?.state : undefined;
+  const stateOf = (attempt: string | null) =>
+    prompts.find(({ attemptId }) => attemptId === attempt)?.state;
+  const state = stateOf(run.activeAttemptId);
   const isActive = (turn: { readonly runAttemptId: string | null }) =>
     turn.runAttemptId === run.activeAttemptId;
   // Most adapters announce a turn before they send its prompt, so an announced one proves nothing.
-  const providerTurns =
-    state === undefined || state === "taken"
-      ? recorded
-      : recorded.filter((turn) => !isActive(turn) || !isDeliveredProviderTurn(turn));
+  const providerTurns = recorded.filter((turn) => {
+    const noted = stateOf(turn.runAttemptId);
+    return !isDeliveredProviderTurn(turn) || noted === undefined || noted === "taken";
+  });
   // A restart can lose the turn of a prompt the agent has, but not a report that it was dropped.
   const takenUnrecorded = state === "taken" && !recorded.some(isActive);
   if (run.status === "completed" || takenUnrecorded || !failedBeforePrompt(run, providerTurns)) {

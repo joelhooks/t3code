@@ -176,6 +176,7 @@ export const makeMcpTestBaseLayer = (options?: {
   readonly prefix?: string;
   readonly name?: string;
   readonly baseDir?: string;
+  readonly stateDir?: string;
   readonly environmentDescriptor?: ExecutionEnvironmentDescriptor;
   readonly settings?: Parameters<typeof ServerSettings.layerTest>[0];
   readonly managedPolicy?: Parameters<typeof ManagedPolicy.layerTest>[0];
@@ -201,6 +202,7 @@ export const makeMcpTestBaseLayer = (options?: {
     layerAdapters,
     {
       databaseLayer: layerDatabase,
+      ...(options?.stateDir === undefined ? {} : { stateDir: options.stateDir }),
       ...(options?.recoverOnStartup === true
         ? { recoverOnStartup: true }
         : { runEffectWorker: options?.runEffectWorker ?? false }),

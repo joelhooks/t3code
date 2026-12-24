@@ -64,11 +64,17 @@ export class WakePrompts extends Context.Service<
         start: Effect.Effect<A, E, R>,
       ) => Effect.Effect<A, E | ProviderAdapter.ProviderAdapterTurnStartError, R>;
     };
+    /** Every attempt's note. */
     readonly read: (
       messageId: MessageId,
-    ) => Effect.Effect<AwakesStore.WakePrompt | undefined, AwakesStore.AwakesStoreError>;
-    /** Before a wake is sent anew: a lost database can hand its old attempt id out again. */
-    readonly forget: (messageId: MessageId) => Effect.Effect<void, AwakesStore.AwakesStoreError>;
+    ) => Effect.Effect<ReadonlyArray<AwakesStore.WakePrompt>, AwakesStore.AwakesStoreError>;
+    /**
+     * For an attempt the thread lost, whose id its next run can get. The note of an attempt still on
+     * record must stay: it is all that says whether that attempt's prompt landed.
+     */
+    readonly forget: (
+      prompt: AwakesStore.WakePrompt,
+    ) => Effect.Effect<void, AwakesStore.AwakesStoreError>;
     readonly prune: (
       before: number,
       owed: ReadonlySet<string>,
@@ -84,6 +90,10 @@ const make = Effect.gen(function* () {
   const takenIn = yield* PubSub.sliding<ThreadId>(256);
   /** Taken prompts the file could not note, which this server still knows of. */
   const unsaved = new Map<string, AwakesStore.WakePrompt>();
+  const keyOf = ({
+    messageId,
+    attemptId,
+  }: Pick<AwakesStore.WakePrompt, "messageId" | "attemptId">) => `${messageId} ${attemptId}`;
 
   const follow: WakePrompts["Service"]["follow"] = (turn) => {
     const { messageId } = turn.message;
@@ -95,7 +105,7 @@ const make = Effect.gen(function* () {
       yield* store.savePrompt(prompt).pipe(
         Effect.tapError(() =>
           Effect.sync(() => {
-            if (next === "taken") unsaved.set(messageId, prompt);
+            if (next === "taken") unsaved.set(keyOf(prompt), prompt);
           }),
         ),
       );
@@ -139,7 +149,9 @@ const make = Effect.gen(function* () {
       hooks: reports ? { promptHandover: { sending, taken } } : { onPromptOffer: sending },
       track: (start) =>
         killPoint("after_send_before_provider_prompt").pipe(
-          Effect.andThen(Effect.sync(() => unsaved.delete(messageId))),
+          Effect.andThen(
+            Effect.sync(() => unsaved.delete(keyOf({ messageId, attemptId: turn.attemptId }))),
+          ),
           Effect.andThen(saveFirst("unsent")),
           Effect.andThen(start),
           Effect.tap(() => (reports ? Effect.void : taken)),
@@ -148,7 +160,8 @@ const make = Effect.gen(function* () {
   };
 
   const read: WakePrompts["Service"]["read"] = Effect.fn("WakePrompts.read")(function* (messageId) {
-    return unsaved.get(messageId) ?? (yield* store.loadPrompts([messageId]))[0];
+    const saved = yield* store.loadPrompts([messageId]);
+    return saved.map((prompt) => unsaved.get(keyOf(prompt)) ?? prompt);
   });
 
   const cutWakes: WakePrompts["Service"]["cutWakes"] = Effect.fn("WakePrompts.cutWakes")(
@@ -226,9 +239,9 @@ const make = Effect.gen(function* () {
   return WakePrompts.of({
     follow,
     read,
-    forget: Effect.fn("WakePrompts.forget")(function* (messageId) {
-      unsaved.delete(messageId);
-      yield* store.removePrompt(messageId);
+    forget: Effect.fn("WakePrompts.forget")(function* (prompt) {
+      unsaved.delete(keyOf(prompt));
+      yield* store.removePrompt(prompt);
     }),
     prune: store.prunePrompts,
     cutWakes,

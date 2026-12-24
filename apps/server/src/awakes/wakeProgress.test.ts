@@ -24,13 +24,13 @@ const progress = (
   status: OrchestrationV2Run["status"],
   providerTurns: Parameters<typeof wakeProgress>[0]["providerTurns"] = [],
   turnItems: ReadonlyArray<Partial<OrchestrationV2TurnItem>> = [],
-  prompt?: Parameters<typeof wakeProgress>[0]["prompt"],
+  ...prompts: NonNullable<Parameters<typeof wakeProgress>[0]["prompts"]>
 ) =>
   wakeProgress({
     run: run(status),
     providerTurns,
     turnItems: turnItems as ReadonlyArray<OrchestrationV2TurnItem>,
-    prompt,
+    prompts,
   }).type;
 
 it("counts a wake as taken only when some attempt's prompt landed", () => {
@@ -76,6 +76,10 @@ it("goes by how far the prompt got, not by a turn that was only announced", () =
   );
   // The note is of an attempt that a steer has since replaced.
   expect(progress("running", turn, [], { ...unsent, attemptId: earlier })).toBe("taken");
+  // And the replaced attempt's own turn still goes by its own note.
+  const both = [{ runAttemptId: earlier }];
+  expect(progress("failed", both, [], unsent, { ...unsent, attemptId: earlier })).toBe("failed");
+  expect(progress("failed", both, [], unsent, { ...taken, attemptId: earlier })).toBe("taken");
 });
 
 it("tells a person's cancel from a restart's, and a Stop from a failure", () => {

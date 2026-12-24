@@ -20,8 +20,8 @@ export class AwakesStoreError extends Schema.TaggedError<AwakesStoreError>()("Aw
 }
 
 /**
- * How far a wake's prompt has got in one attempt: not sent, on its way, or seen to be with the
- * agent. Only the latest attempt is kept.
+ * How far a wake's prompt got in one attempt: not sent, on its way, or seen to be with the agent.
+ * Each attempt has its own, so a later one never hides what is known of the run before it.
  */
 const WakePrompt = Schema.Struct({
   messageId: Schema.String,
@@ -46,7 +46,9 @@ export class AwakesStore extends Context.Service<
       messageIds: ReadonlyArray<string>,
     ) => Effect.Effect<ReadonlyArray<WakePrompt>, AwakesStoreError>;
     readonly savePrompt: (prompt: WakePrompt) => Effect.Effect<void, AwakesStoreError>;
-    readonly removePrompt: (messageId: string) => Effect.Effect<void, AwakesStoreError>;
+    readonly removePrompt: (
+      prompt: Pick<WakePrompt, "messageId" | "attemptId">,
+    ) => Effect.Effect<void, AwakesStoreError>;
     /** Forgets prompts last noted before `before`, except those of messages still owed. */
     readonly prunePrompts: (
       before: number,
@@ -89,10 +91,11 @@ const make = Effect.gen(function* () {
         `;
         yield* sql`
           CREATE TABLE IF NOT EXISTS awakes_prompts (
-            message_id TEXT PRIMARY KEY,
+            message_id TEXT NOT NULL,
             attempt_id TEXT NOT NULL,
             state TEXT NOT NULL,
-            at INTEGER NOT NULL
+            at INTEGER NOT NULL,
+            PRIMARY KEY (message_id, attempt_id)
           )
         `;
       }),
@@ -152,14 +155,18 @@ const make = Effect.gen(function* () {
     yield* sql`
       INSERT INTO awakes_prompts (message_id, attempt_id, state, at)
       VALUES (${prompt.messageId}, ${prompt.attemptId}, ${prompt.state}, ${prompt.at})
-      ON CONFLICT (message_id) DO UPDATE SET
-        attempt_id = excluded.attempt_id, state = excluded.state, at = excluded.at
+      ON CONFLICT (message_id, attempt_id) DO UPDATE SET state = excluded.state, at = excluded.at
     `.pipe(failedTo("save"));
   });
 
-  const removePrompt = Effect.fn("AwakesStore.removePrompt")(function* (messageId: string) {
+  const removePrompt = Effect.fn("AwakesStore.removePrompt")(function* ({
+    messageId,
+    attemptId,
+  }: Pick<WakePrompt, "messageId" | "attemptId">) {
     const sql = yield* database;
-    yield* sql`DELETE FROM awakes_prompts WHERE message_id = ${messageId}`.pipe(failedTo("remove"));
+    yield* sql`
+      DELETE FROM awakes_prompts WHERE message_id = ${messageId} AND attempt_id = ${attemptId}
+    `.pipe(failedTo("remove"));
   });
 
   const prunePrompts = Effect.fn("AwakesStore.prunePrompts")(function* (
@@ -167,10 +174,11 @@ const make = Effect.gen(function* () {
     owed: ReadonlySet<string>,
   ) {
     const sql = yield* database;
-    const old = yield* sql<{ readonly id: string }>`
-      SELECT message_id AS "id" FROM awakes_prompts WHERE at < ${before}
-    `.pipe(failedTo("load"));
-    for (const { id } of old) if (!owed.has(id)) yield* removePrompt(id);
+    const old = yield* sql`
+      SELECT message_id AS "messageId", attempt_id AS "attemptId", state, at FROM awakes_prompts
+      WHERE at < ${before}
+    `.pipe(Effect.flatMap(decodePrompts), failedTo("load"));
+    for (const prompt of old) if (!owed.has(prompt.messageId)) yield* removePrompt(prompt);
   });
 
   return AwakesStore.of({
