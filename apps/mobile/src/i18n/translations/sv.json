@@ -4513,6 +4513,8 @@
   "da591440b6b0d949": "Kunde inte läsa in tidigare aktivitet.",
   "716d2957c562c136": "Arbetshistoriken ändrades. Försök läsa in den igen.",
   "97041f24cb34b781": "Kunde inte använda återställningskrediten.",
+  "604741414efd493a": "Minnet tog slut när användningen räknades ihop. Uppdatera för att försöka igen.",
+  "762736c873759954": "Genomsökningen av användningen avbröts innan den var klar. Uppdatera för att försöka igen.",
   "581c0a331106a4b4": "Kunde inte kontrollera den här anslutningens åtkomst till diagnostik och användning.",
   "89e943b7b71b1bef": "Den här anslutningen har inte åtkomst till diagnostik och användning.",
   "9f57a1daf0a75a15": "Sessionshistorik och inloggning",

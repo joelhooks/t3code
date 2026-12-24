@@ -1184,6 +1184,8 @@
   "da591440b6b0d949": "Could not load earlier activity.",
   "716d2957c562c136": "Work history changed. Retry loading it.",
   "97041f24cb34b781": "Could not use the reset credit.",
+  "604741414efd493a": "Adding up usage ran out of memory. Refresh to try again.",
+  "762736c873759954": "The usage scan stopped before it finished. Refresh to try again.",
   "581c0a331106a4b4": "Could not check this connection's access to diagnostics and usage.",
   "89e943b7b71b1bef": "This connection does not have access to diagnostics and usage.",
   "9f57a1daf0a75a15": "Session history and sign-in",

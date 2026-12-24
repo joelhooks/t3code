@@ -4500,6 +4500,8 @@
   "da591440b6b0d949": "No se pudo cargar la actividad anterior.",
   "716d2957c562c136": "El historial de trabajo cambió. Vuelve a cargarlo.",
   "97041f24cb34b781": "No se pudo usar el crédito de restablecimiento.",
+  "604741414efd493a": "Se agotó la memoria al sumar el uso. Actualiza para volver a intentarlo.",
+  "762736c873759954": "El análisis del uso se detuvo antes de terminar. Actualiza para volver a intentarlo.",
   "581c0a331106a4b4": "No se pudo comprobar el acceso de esta conexión al diagnóstico y al uso.",
   "89e943b7b71b1bef": "Esta conexión no tiene acceso al diagnóstico ni al uso.",
   "9f57a1daf0a75a15": "Historial de sesiones e inicio de sesión",

@@ -1213,6 +1213,8 @@
   "da591440b6b0d949": "Impossible de charger l’activité antérieure.",
   "716d2957c562c136": "L’historique de travail a changé. Réessayez de le charger.",
   "97041f24cb34b781": "Impossible d’utiliser le crédit de réinitialisation.",
+  "604741414efd493a": "La mémoire a manqué pendant le calcul de l’utilisation. Actualisez pour réessayer.",
+  "762736c873759954": "L’analyse de l’utilisation s’est arrêtée avant la fin. Actualisez pour réessayer.",
   "581c0a331106a4b4": "Impossible de vérifier l’accès de cette connexion aux diagnostics et à l’utilisation.",
   "89e943b7b71b1bef": "Cette connexion n’a pas accès aux diagnostics et à l’utilisation.",
   "9f57a1daf0a75a15": "Historique de sessions et connexion",

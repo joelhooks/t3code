@@ -1559,6 +1559,8 @@
   "da591440b6b0d949": "Nie udało się wczytać wcześniejszej aktywności.",
   "716d2957c562c136": "Historia pracy się zmieniła. Spróbuj ją wczytać ponownie.",
   "97041f24cb34b781": "Nie udało się wykorzystać kredytu resetu.",
+  "604741414efd493a": "Podczas podliczania użycia zabrakło pamięci. Odśwież, aby spróbować ponownie.",
+  "762736c873759954": "Skanowanie użycia zatrzymało się przed zakończeniem. Odśwież, aby spróbować ponownie.",
   "581c0a331106a4b4": "Nie udało się sprawdzić dostępu tego połączenia do diagnostyki i statystyk użycia.",
   "89e943b7b71b1bef": "To połączenie nie ma dostępu do diagnostyki i statystyk użycia.",
   "9f57a1daf0a75a15": "Historia sesji i dane logowania",

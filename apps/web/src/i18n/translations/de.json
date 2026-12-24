@@ -1229,6 +1229,8 @@
   "da591440b6b0d949": "Frühere Aktivitäten konnten nicht geladen werden.",
   "716d2957c562c136": "Der Arbeitsverlauf hat sich geändert. Lade ihn erneut.",
   "97041f24cb34b781": "Das Reset-Guthaben konnte nicht verwendet werden.",
+  "604741414efd493a": "Beim Zusammenrechnen der Nutzung ging der Arbeitsspeicher aus. Aktualisiere, um es erneut zu versuchen.",
+  "762736c873759954": "Die Nutzungserfassung wurde vorzeitig beendet. Aktualisiere, um es erneut zu versuchen.",
   "581c0a331106a4b4": "Der Zugriff dieser Verbindung auf Diagnose und Nutzung konnte nicht geprüft werden.",
   "89e943b7b71b1bef": "Diese Verbindung hat keinen Zugriff auf Diagnose und Nutzung.",
   "9f57a1daf0a75a15": "Sitzungsverlauf und Anmeldung",
