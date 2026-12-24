@@ -163,6 +163,56 @@
     {
       "rule": "url-password",
       "parts": ["https", "://ab12cd34:", "99aa88bb", "@gems.paid-host.net/"]
+    },
+    {
+      "rule": "url-password",
+      "parts": ["postgres", "://app:", "n7Kq2pX9vB4m", "@host-7.aws.neon.tech/main"]
+    },
+    {
+      "rule": "url-password",
+      "parts": ["postgres", "://app:", "n7Kq2pX9vB4m", "@host.docker.internal:5432/main"]
+    },
+    {
+      "rule": "url-password",
+      "parts": ["postgres", "://app:", "n7Kq2pX9vB4m", "@127.0.0.1.db.host.com/main"]
+    },
+    {
+      "rule": "url-password",
+      "parts": ["mysql", "://app:", "Ab3dE6gH", "@db.internal-host.net/main"]
+    },
+    {
+      "rule": "tailscale-key",
+      "parts": ["tskey-", "auth-", "kA1b2C3d4E5CNTRL-", "A1b2C3d4E5f6G7h8I9j0"]
+    },
+    { "rule": "vercel-token", "parts": ["vc", "k_", "A1b2C3d4E5f6G7h8I9j0", "k1L2m3"] },
+    {
+      "rule": "inngest-key",
+      "parts": ["signkey-", "branch-", "0123456789abcdef", "0123456789abcdef"]
+    },
+    {
+      "rule": "polar-token",
+      "parts": ["polar_", "whs_", "A1b2C3d4E5f6G7h8I9j0", "A1b2C3d4E5f6G7h8I9j0"]
+    },
+    {
+      "rule": "aws-secret",
+      "parts": ["secretAccess", "Key: \"", "A1b2C3d4E5f6G7h8I9j0", "A1b2C3d4E5f6G7h8I9j0", "\""]
+    },
+    { "rule": "aws-key", "parts": ["{\"key\":\"a\\n", "AK", "IA", "1234567890ABCDEF", "\"}"] },
+    { "rule": "stripe-key", "parts": ["?token%3D", "sk_", "live_", "A1b2C3d4E5f6G7h8I9j0"] },
+    {
+      "rule": "github-token",
+      "parts": [
+        "\u001b[32m",
+        "gh",
+        "p_",
+        "A1b2C3d4E5f6G7h8I9j0",
+        "A1b2C3d4E5f6G7h8I9j0",
+        "\u001b[0m"
+      ]
+    },
+    {
+      "rule": "sk-key",
+      "parts": ["\\t", "sk-", "ant-", "api03-", "A1b2C3d4E5f6G7h8I9j0", "A1b2C3d4E5f6G7h8I9j0"]
     }
   ],
   "leaves": [
@@ -194,6 +244,11 @@
     ["postgres://USER:DB_PASSWORD@HOST:5432/db"],
     ["postgres://app:", "n7Kq2pX9vB4m", "@db.example.com/main"],
     ["postgres://app:", "n7Kq2pX9vB4m", "@pg.test/main"],
-    ["redis://:", "n7Kq2pX9vB4m", "@cache.invalid:6379"]
+    ["redis://:", "n7Kq2pX9vB4m", "@cache.invalid:6379"],
+    ["postgres://app:", "n7Kq2pX9vB4m", "@host/main"],
+    ["postgres://app:", "n7Kq2pX9vB4m", "@127.0.0.1:5432/main"],
+    ["tskey-", "auth-xxxxx"],
+    ["the task-", "abcdefghijklmnopqrstuvwxyz"],
+    ["secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,"]
   ]
 }

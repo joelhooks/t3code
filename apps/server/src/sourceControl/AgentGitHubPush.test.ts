@@ -137,7 +137,14 @@ describe("the rules for a public push", () => {
   it("knows every key in the shared samples, and nothing that only looks like one", () => {
     const rulesIn = (parts: ReadonlyArray<string>) =>
       check.addedLine("sha", "a.txt", 1, parts.join("")).map((finding) => finding.rule);
-    for (const { rule, parts } of samples.finds) expect(rulesIn(parts), parts[0]).toContain(rule);
+    for (const { rule, parts } of samples.finds) {
+      expect(rulesIn(parts), parts[0]).toContain(rule);
+      const inMessage = check.message("sha", `see:\n${parts.join("")}\n`);
+      expect(
+        inMessage.map((finding) => finding.rule),
+        parts[0],
+      ).toContain(rule);
+    }
     for (const parts of samples.leaves) expect(rulesIn(parts), parts[0]).toEqual([]);
   });
 

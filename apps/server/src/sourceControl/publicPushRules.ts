@@ -131,7 +131,7 @@ const BUILT_IN: ReadonlyArray<PublicPushRule> = [
   secret("stripe-key", /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}/, "a Stripe key"),
   secret("webhook-secret", /\bwhsec_[A-Za-z0-9+/]{24,}/, "a webhook signing secret"),
   secret("resend-key", /\bre_[A-Za-z0-9]{8}_[A-Za-z0-9]{20,}/, "a Resend API key"),
-  secret("polar-token", /\bpolar_(?:oat|pat)_[A-Za-z0-9]{20,}/, "a Polar token"),
+  secret("polar-token", /\bpolar_(?:oat|pat|whs)_[A-Za-z0-9]{20,}/, "a Polar token"),
   secret(
     "planetscale-token",
     /\bpscale_(?:pw|tkn)_[A-Za-z0-9_-]{20,}/,
@@ -142,8 +142,8 @@ const BUILT_IN: ReadonlyArray<PublicPushRule> = [
     /(?:\bxapt-|(?<!NEXT_PUBLIC_[A-Z0-9_]{0,40}["']?\s{0,4}[=:]\s{0,4}["']?)\bxaat-)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/,
     "an Axiom token",
   ),
-  secret("inngest-key", /\bsignkey-(?:prod|test)-[0-9a-f]{32,}/, "an Inngest signing key"),
-  secret("vercel-token", /\bvc[pa]_[A-Za-z0-9]{24,}/, "a Vercel token"),
+  secret("inngest-key", /\bsignkey-(?:prod|test|branch)-[0-9a-f]{32,}/, "an Inngest signing key"),
+  secret("vercel-token", /\bvc[pak]_[A-Za-z0-9]{24,}/, "a Vercel token"),
   secret("slack-app-token", /\bxapp-[0-9]-[A-Za-z0-9-]{20,}/, "a Slack app token"),
   secret(
     "slack-webhook",
@@ -156,7 +156,7 @@ const BUILT_IN: ReadonlyArray<PublicPushRule> = [
   secret("aws-temporary-key", /\bASIA[0-9A-Z]{16}\b/, "a temporary AWS access key id"),
   secret(
     "aws-secret",
-    /\baws_secret_access_key["']?\s{0,8}[=:]\s{0,8}["']?(?![A-Za-z0-9/+]{0,40}EXAMPLE)[A-Za-z0-9/+]{40}(?![A-Za-z0-9/+=])/i,
+    /\b(?:aws_secret_access_key|secretAccessKey)["']?\s{0,8}[=:]\s{0,8}["'`]?(?![A-Za-z0-9/+]{0,40}EXAMPLE)[A-Za-z0-9/+]{40}(?![A-Za-z0-9/+=])/i,
     "an AWS secret access key",
   ),
   secret("onepassword-token", /\bops_eyJ[A-Za-z0-9_-]{40,}/, "a 1Password service account token"),
@@ -168,6 +168,11 @@ const BUILT_IN: ReadonlyArray<PublicPushRule> = [
   secret("google-key", /\bAIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])/, "a Google API key"),
   secret("gitlab-token", /\bglpat-[A-Za-z0-9_-]{20,}/, "a GitLab token"),
   secret("hugging-face-token", /\bhf_[A-Za-z0-9]{30,}/, "a Hugging Face token"),
+  secret(
+    "tailscale-key",
+    /\btskey-[a-z]{3,12}-[A-Za-z0-9]{8,32}-[A-Za-z0-9]{16,}/,
+    "a Tailscale key",
+  ),
 ];
 
 /** The names of private machines. */
@@ -221,15 +226,21 @@ const excerpt = (rule: PublicPushRule, text: string): string => {
   return match.length > 120 ? `${match.slice(0, 117)}...` : match;
 };
 
+/** A newline spelled out in a string, a character spelled out in a link, a terminal's colour code. */
+const SPELLED_OUT = /\\[nrt]|%[0-9A-Fa-f]{2}|\[[0-9;]{0,12}m/g;
+
 const found = (
   rules: ReadonlyArray<PublicPushRule>,
   text: string,
   at: Pick<PublicPushFinding, "commit" | "file" | "line">,
 ): ReadonlyArray<PublicPushFinding> => {
-  // NUL bytes sit between the letters of UTF-16, and between the words of a binary file.
+  // NUL bytes sit between the letters of UTF-16, and between the words of a binary file. What is
+  // spelled out ends in a letter or digit, which would hide where a key starts.
   const readings = text.includes("\0")
     ? [text.replaceAll("\0", ""), text.replaceAll("\0", " ")]
     : [text];
+  const apart = text.replace(SPELLED_OUT, " ");
+  if (apart !== text) readings.push(apart);
   return rules.flatMap((rule) => {
     const reading = readings.find((one) => rule.pattern.test(one));
     if (reading === undefined) return [];
