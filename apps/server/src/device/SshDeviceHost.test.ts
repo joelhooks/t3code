@@ -411,7 +411,17 @@ it.effect("lists Android devices without probing the host again once it reports 
               request,
               new Response(
                 request.url.endsWith("/api/devices")
-                  ? JSON.stringify({ simulators: [], emulators: [] })
+                  ? JSON.stringify({
+                      simulators: [],
+                      emulators: [],
+                      // What the hub says on a host without Xcode.
+                      errors: [
+                        {
+                          message:
+                            "[apple-utils] Failed to run `xcrun simctl list devices --json`:",
+                        },
+                      ],
+                    })
                   : "ok",
               ),
             ),
