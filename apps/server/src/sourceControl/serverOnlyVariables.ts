@@ -13,10 +13,23 @@ const DECISION_INBOX_LOGIN = [
   "T3CODE_DECISION_INBOX_ACCESS_CLIENT_SECRET",
   "T3CODE_DECISION_INBOX_SIDE_CHAT_SECRET",
 ];
+/**
+ * Where the person's inbox and phone alerts are. An agent that starts T3 Code to test it would
+ * otherwise read and answer the real inbox, and put its made-up threads on the person's phone.
+ */
+const PERSONAL_SERVICES = [
+  "T3CODE_DECISION_INBOX_URL",
+  "T3CODE_DECISION_INBOX_COMMAND",
+  "T3CODE_DECISION_INBOX_FILE",
+  "T3CODE_DECISION_INBOX_ANSWERS_FILE",
+  "T3CODE_DECISION_INBOX_ANSWER_COMMAND",
+  "T3CODE_AGENT_AWARENESS_MIRROR_URL",
+];
 export const SERVER_ONLY_VARIABLES = [
   AGENT_GITHUB_SETTING,
   PUSH_RULES_SETTING,
   ...DECISION_INBOX_LOGIN,
+  ...PERSONAL_SERVICES,
   // Whoever holds it can send alerts to the person's phone.
   "T3CODE_AGENT_AWARENESS_MIRROR_TOKEN",
 ];
