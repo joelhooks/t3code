@@ -1,5 +1,6 @@
 import { mSource, msg, type M } from "gt-i18n";
 import { errorDisplayMessage, translatableMessage } from "../errors/translatable.ts";
+import { schedulePoll } from "./polling.ts";
 import type { QueryPersistence } from "./queryPersistence.ts";
 import { createCommandPermissions } from "./commandPermissions.ts";
 import { followStreamInEnvironment } from "./environmentStreams.ts";
@@ -642,9 +643,7 @@ const refreshEveryUntilFinal =
       (get) => {
         const value = get(self);
         if (!isFinal(value)) {
-          // oxlint-disable-next-line effecttsgo/global-timers -- Mirrors `Atom.withRefresh`, outside an Effect runtime.
-          const handle = setTimeout(() => get.refresh(self), intervalMs);
-          get.addFinalizer(() => clearTimeout(handle));
+          get.addFinalizer(schedulePoll(() => get.refresh(self), intervalMs));
         }
         return value;
       },

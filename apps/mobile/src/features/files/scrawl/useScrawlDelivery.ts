@@ -43,6 +43,7 @@ import {
   useEnvironmentSessionId,
 } from "../../../state/session";
 import { environmentThreadDetails, threadEnvironment } from "../../../state/threads";
+import { whileSendingMarkup } from "../../background-grace/markupsBeingSent";
 
 export type ScrawlPayload = {
   readonly id: string;
@@ -223,11 +224,13 @@ export function useScrawlDelivery(ref: ScopedThreadRef) {
   const canSend = permitted && modelAvailable && thread?.id === ref.threadId;
   const send = (payload: ScrawlPayload, signal: AbortSignal): Promise<ScrawlDeliveryResult> =>
     canSend && thread
-      ? deliverScrawl(
-          ref,
-          payload,
-          { sessionId, guestShare, modelSelection: thread.modelSelection },
-          signal,
+      ? whileSendingMarkup(
+          deliverScrawl(
+            ref,
+            payload,
+            { sessionId, guestShare, modelSelection: thread.modelSelection },
+            signal,
+          ),
         )
       : Promise.resolve<ScrawlDeliveryResult>("unavailable");
   return { canSend, send };

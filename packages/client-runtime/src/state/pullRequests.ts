@@ -60,6 +60,7 @@ import {
   type QueryAnswerHandler,
   revalidateOnMount,
 } from "./runtime.ts";
+import { schedulePoll } from "./polling.ts";
 import { createPullRequestRouter } from "./pullRequestRouting.ts";
 import { resendAfterSocketLoss } from "../operations/commands.ts";
 import * as PullRequestDiffLoader from "./pullRequestDiffHttp.ts";
@@ -1554,9 +1555,7 @@ export function createPullRequestEnvironmentAtoms<R, E>(
       if (config?.environment.capabilities.linkedThreadRefreshes === true) {
         return [signal, get(linkedThreadSignals(environmentId))];
       }
-      // oxlint-disable-next-line effecttsgo/global-timers -- Mirrors `Atom.withRefresh`, outside an Effect runtime.
-      const handle = setTimeout(() => get.refreshSelf(), 10_000);
-      get.addFinalizer(() => clearTimeout(handle));
+      get.addFinalizer(schedulePoll(() => get.refreshSelf(), 10_000));
       return (legacyPollTick += 1);
     }).pipe(Atom.withEquality(sameData));
   });
