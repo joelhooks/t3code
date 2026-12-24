@@ -14,9 +14,6 @@ import * as RealServer from "../../testkit/RealServer.ts";
 
 type World = RealServer.RealServer["Service"];
 
-const SECOND = 1_000;
-const HOUR = 3_600 * SECOND;
-
 const hostEnvironment = HostProcess.Environment.defaultValue();
 const runtimeDir = hostEnvironment.XDG_RUNTIME_DIR;
 const hasScopes =
@@ -45,7 +42,7 @@ const startServer = Effect.fnUntraced(function* (
   // A server also sets limits on the slice all of this machine's agents share. This one must not.
   yield* fs.writeFileString(
     `${bin}/systemctl`,
-    `#!/bin/sh\ncase "$*" in *set-property*) exit 0 ;; esac\nPATH='${hostEnvironment.PATH}' exec systemctl "$@"\n`,
+    `#!/bin/sh\ncase "$*" in *set-property*) exit 0 ;; esac\nPATH='${world.path}' exec systemctl "$@"\n`,
   );
   yield* fs.chmod(`${bin}/systemctl`, 0o755);
   const server = yield* world.start({
@@ -53,7 +50,7 @@ const startServer = Effect.fnUntraced(function* (
     env: {
       // By name, as T3 Code cannot check the callers of these threads' agent.
       T3CODE_AWAKES_ALLOWED_THREADS: `${world.threadId},${SECOND_THREAD}`,
-      ...(scoped && { XDG_RUNTIME_DIR: runtimeDir, PATH: `${bin}:${hostEnvironment.PATH}` }),
+      ...(scoped && { XDG_RUNTIME_DIR: runtimeDir, PATH: `${bin}:${world.path}` }),
       ...env,
     },
   });
@@ -66,14 +63,14 @@ const arm = (
   world: World,
   label: string,
   command: string,
-  options: { readonly threadId?: string; readonly checkTimeoutMs?: number } = {},
+  options: { readonly threadId?: string; readonly checkTimeoutSeconds?: number } = {},
 ) =>
   world.arm(options.threadId ?? world.threadId, {
     action: "start",
     label,
-    command,
-    intervalMs: HOUR,
-    checkTimeoutMs: options.checkTimeoutMs ?? 60 * SECOND,
+    condition: command,
+    intervalSeconds: 3_600,
+    checkTimeoutSeconds: options.checkTimeoutSeconds ?? 60,
   });
 
 const linesOf = (path: string) =>
@@ -162,7 +159,7 @@ for (const { host, scoped, skip } of hosts) {
         Effect.gen(function* () {
           const world = yield* RealServer.RealServer;
           const server = yield* startServer(world, scoped);
-          yield* arm(world, "forks", forking(world, scoped), { checkTimeoutMs: 5 * SECOND });
+          yield* arm(world, "forks", forking(world, scoped), { checkTimeoutSeconds: 5 });
           yield* awaitForked(world, server);
           yield* world.eventually(
             server,
@@ -195,7 +192,7 @@ for (const { host, scoped, skip } of hosts) {
             world,
             "forks",
             `sed -n 's/^0:://p' /proc/self/cgroup > '${cgroup}'; ${forking(world, scoped)}`,
-            { checkTimeoutMs: 15 * SECOND },
+            { checkTimeoutSeconds: 15 },
           );
           yield* awaitForked(world, server);
           const [scope = ""] = yield* linesOf(cgroup);

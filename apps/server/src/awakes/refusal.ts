@@ -23,7 +23,7 @@ export const awakesRefusal = (threadId: string, action: string): string | undefi
 /** For a thread whose access is too low to have the server run its commands. */
 export const commandsRefusal = (): string => {
   const instead = isAwakesActionAllowed("repeat")
-    ? "A `repeat` watch without `command` works here."
+    ? "A `repeat` watch without `condition` works here."
     : "Ask the user to give this thread full access, or use `schedule_task` to come back at a set time.";
   return `T3 Code runs a watch's commands without asking for approval, so arming one needs a full-access/default thread. ${instead}`;
 };

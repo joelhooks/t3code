@@ -594,7 +594,7 @@ it.layer(RealServer.layerClaude.pipe(Layer.provideMerge(NodeServices.layer)), {
       // Every thread that may, as in a general release.
       const server = yield* world.start({ threadId: "" });
       yield* world.ready(server);
-      const arming = { action: "start", label: "build", command: "false" };
+      const arming = { action: "start", label: "build", condition: "false" };
       const subagent = { agentId: "subagent-1" };
       const refused = yield* world.callTool(threadId, arming, "awakes_watch", subagent);
       expect(refused).toContain("never a subagent");

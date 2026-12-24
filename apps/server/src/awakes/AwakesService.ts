@@ -256,6 +256,10 @@ interface Lane {
   awaitsPrompt: boolean;
 }
 
+/** Agents give times in seconds, and everything that is saved or shown has milliseconds. */
+const inMs = (seconds: number | undefined): number | undefined =>
+  seconds === undefined ? undefined : Math.round(seconds * 1_000);
+
 const retryDelayMs = (attempt: number) => Math.min(RETRY_BASE_MS * 2 ** attempt, RETRY_MAX_MS);
 
 const make = Effect.gen(function* () {
@@ -1316,55 +1320,59 @@ const make = Effect.gen(function* () {
     input: AwakesArmInput,
     now: number,
   ): Effect.fn.Return<WatchDefinition, AwakesArmRejectedError | AwakesThreadUnavailableError> {
-    const checkTimeoutMs = input.checkTimeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS;
-    const expiresAt = input.expiresInMs === undefined ? null : now + input.expiresInMs;
+    const reject = (problem: string) =>
+      new AwakesArmRejectedError({ threadId: thread.id, problem });
+    const checkTimeoutMs = inMs(input.checkTimeoutSeconds) ?? DEFAULT_CHECK_TIMEOUT_MS;
+    const timeoutMs = inMs(input.timeoutSeconds);
+    const expiresAt = timeoutMs === undefined ? null : now + timeoutMs;
+    const intervalSeconds = input.action === "machine" ? undefined : input.intervalSeconds;
+    const intervalMs = inMs(intervalSeconds);
+    if (intervalMs !== undefined && timeoutMs !== undefined && intervalMs > timeoutMs) {
+      return yield* reject(
+        `\`intervalSeconds\` (${intervalSeconds}) is longer than \`timeoutSeconds\` (${input.timeoutSeconds}), so the watch would end before its first interval. Both are in seconds.`,
+      );
+    }
     switch (input.action) {
       case "start":
         return {
           kind: "until",
-          command: input.command,
+          command: input.condition,
           cwd: yield* resolveCwd(thread, input.cwd),
           checkTimeoutMs,
-          intervalMs: input.intervalMs ?? DEFAULT_INTERVAL_MS,
+          intervalMs: intervalMs ?? DEFAULT_INTERVAL_MS,
           expiresAt,
           wake: input.wake ?? "agent",
           instruction: input.instruction ?? null,
         };
       case "repeat":
-        if (input.intervalMs < AWAKES_LIMITS.minRepeatIntervalMs) {
-          return yield* new AwakesArmRejectedError({
-            threadId: thread.id,
-            problem: `A repeat watch needs \`intervalMs\` of at least ${AWAKES_LIMITS.minRepeatIntervalMs}.`,
-          });
+        if (intervalMs === undefined || intervalMs < AWAKES_LIMITS.minRepeatIntervalMs) {
+          return yield* reject(
+            `A repeat watch needs \`intervalSeconds\` of at least ${AWAKES_LIMITS.minRepeatIntervalMs / 1_000}.`,
+          );
         }
         return {
           kind: "repeat",
           gate:
-            input.command === undefined
+            input.condition === undefined
               ? null
               : {
-                  command: input.command,
+                  command: input.condition,
                   cwd: yield* resolveCwd(thread, input.cwd),
                   checkTimeoutMs,
                 },
-          intervalMs: input.intervalMs,
+          intervalMs,
           expiresAt,
-          first: input.first ?? "afterInterval",
+          first: input.immediate === true ? "now" : "afterInterval",
           instruction: input.instruction,
         };
       case "machine": {
-        const problem = machineProblem(input.machine);
-        if (problem !== undefined) {
-          return yield* new AwakesArmRejectedError({
-            threadId: thread.id,
-            problem: `Invalid \`machine\`. ${problem}.`,
-          });
-        }
+        const problem = machineProblem(input.definition);
+        if (problem !== undefined) return yield* reject(`Invalid \`definition\`. ${problem}.`);
         return {
           kind: "machine",
-          machine: input.machine,
+          machine: input.definition,
           cwd:
-            Object.keys(input.machine.sensors).length === 0
+            Object.keys(input.definition.sensors).length === 0
               ? ""
               : yield* resolveCwd(thread, input.cwd),
           checkTimeoutMs,

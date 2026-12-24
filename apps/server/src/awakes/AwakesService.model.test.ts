@@ -462,8 +462,8 @@ const runSequence = Effect.fnUntraced(function* (seed: number) {
         server.awakes.arm(threadId, {
           action: "start",
           label: "W",
-          command: "true",
-          intervalMs: 1_000,
+          condition: "true",
+          intervalSeconds: 1,
         }),
       ).pipe(
         Effect.orDie,
