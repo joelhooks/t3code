@@ -3362,6 +3362,7 @@ export const layerOrchestrationDispatchWsRpc = (options: {
                       commandType: command.type,
                       message: detail ?? "Failed to dispatch orchestration V2 command",
                       ...(detail === undefined ? {} : { detail }),
+                      ...(detail === MESSAGE_ID_TAKEN ? { messageIdTaken: true as const } : {}),
                       cause,
                     });
                   }),

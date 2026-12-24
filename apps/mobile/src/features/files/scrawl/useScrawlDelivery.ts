@@ -5,7 +5,6 @@ import {
   runAtomCommand,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { shouldRetryThreadOutboxDelivery } from "@t3tools/client-runtime/state/thread-outbox";
 import {
   runStopRequested,
   threadSteersDuringCompaction,
@@ -13,17 +12,13 @@ import {
 import type { EnvironmentThreadState } from "@t3tools/client-runtime/state/threads";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { CommandId, MessageId } from "@t3tools/contracts/baseSchemas";
-import {
-  isProviderNativeSubagentThread,
-  OrchestrationV2DispatchCommandError,
-} from "@t3tools/contracts/orchestrationV2";
+import { isProviderNativeSubagentThread } from "@t3tools/contracts/orchestrationV2";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ThreadGuestShare } from "@t3tools/contracts/guestShare";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import * as Schema from "effect/Schema";
 
 import {
   prepareTurnAttachments,
@@ -43,6 +38,7 @@ import {
   useEnvironmentSessionId,
 } from "../../../state/session";
 import { environmentThreadDetails, threadEnvironment } from "../../../state/threads";
+import { scrawlFailure } from "./scrawlFailure";
 
 export type ScrawlPayload = {
   readonly id: string;
@@ -52,14 +48,13 @@ export type ScrawlPayload = {
 
 export type ScrawlDeliveryResult =
   | "sent"
+  | "already-sent"
   | "cancelled"
   | "unavailable"
   | "audience-changed"
   | "queue-held"
   | "failed"
   | "unconfirmed";
-
-const isDispatchError = Schema.is(OrchestrationV2DispatchCommandError);
 
 function writableProjection(state: EnvironmentThreadState) {
   if (state.status !== "live" || Option.isNone(state.data)) return null;
@@ -178,18 +173,16 @@ async function deliverScrawl(
       { signal, reportFailure: false, reportDefect: false },
     );
     if (result._tag === "Failure") {
-      const error = squashAtomCommandFailure(result);
-      if (isAtomCommandOutcomeUnknown(result) || shouldRetryThreadOutboxDelivery(error))
-        return "unconfirmed";
-      if (
-        isDispatchError(error) &&
-        error.cause instanceof Error &&
-        error.cause.name === "OrchestratorDispatchError"
-      )
-        return "unconfirmed";
+      const failure = scrawlFailure(
+        squashAtomCommandFailure(result),
+        isAtomCommandOutcomeUnknown(result),
+      );
+      if (failure === "unconfirmed") return failure;
+      awaitingReceipt = false;
+      return failure;
     }
     awaitingReceipt = false;
-    return result._tag === "Success" ? "sent" : "failed";
+    return "sent";
   } catch {
     if (awaitingReceipt) return "unconfirmed";
     const thread = target();

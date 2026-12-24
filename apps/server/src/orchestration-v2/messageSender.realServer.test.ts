@@ -411,9 +411,10 @@ it.live("records the device each message came in on, and shows it to nobody", ()
       ["orchestration.launchThread", launch],
       ["orchestration.launchThread", { ...launch, commandId: "reuse:retry" }],
     ] as const) {
-      expect(yield* tablet.refused(tag, payload)).toContain(
-        "A message with this id already exists",
-      );
+      const answer = yield* tablet.refused(tag, payload);
+      expect(answer).toContain("A message with this id already exists");
+      // An app that retried reads this to tell that its first send arrived.
+      expect(answer.includes('"messageIdTaken":true')).toBe(tag === dispatchTag);
       expect(yield* rowOf("sent")).toEqual(kept);
     }
 

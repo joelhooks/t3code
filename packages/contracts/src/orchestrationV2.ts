@@ -5156,6 +5156,8 @@ export class OrchestrationV2DispatchCommandError extends Schema.TaggedError<Orch
     message: Schema.String,
     detail: Schema.optional(Schema.String),
     cause: Schema.optional(Schema.Defect()),
+    // Nothing was saved: the message id is in use, as when a retry's first send had arrived.
+    messageIdTaken: Schema.optional(Schema.Literal(true)),
   },
 ) {}
 
