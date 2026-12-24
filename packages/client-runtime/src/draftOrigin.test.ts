@@ -68,6 +68,18 @@ describe("whether a person typed a draft", () => {
     expect(edit("Approved, but not today")).toBe(true);
   });
 
+  it("knows replaced text in another spelling, and beside words written since", () => {
+    noteReplacedDraft({ text: "Looks good at the caf\u00e9\nShip it" }, EMPTY);
+    expect(isTypedEdit(EMPTY, "Looks good at the cafe\u0301\r\nShip it")).toBe(false);
+
+    noteReplacedDraft({ text: "Fine by me" }, EMPTY);
+    const own = type(EMPTY, " but not today");
+    expect(isTypedEdit(own, "Fine by me but not today")).toBe(false);
+    expect(isTypedEdit(own, "Fine, but not today")).toBe(true);
+    // One character at a time is typing, whatever it spells.
+    expect(isTypedEdit({ text: "Fine by m" }, "Fine by me")).toBe(true);
+  });
+
   it("remembers the newest replaced text when there is too much to keep", () => {
     const long = (name: string) => `${name}: ${"x".repeat(400_000)}`;
     const names = ["first", "second", "third"];

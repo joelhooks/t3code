@@ -50,6 +50,8 @@ const MAX_REPLACED_CHARS = 1_000_000;
 const replacedTexts = new Set<string>();
 let replacedChars = 0;
 const cost = (text: string) => text.length + 100;
+// A native editor may hand back another spelling of an accent or a line break than it was given.
+const asCompared = (text: string) => text.replace(/\r\n?/g, "\n").normalize("NFC");
 
 /**
  * Call for every write to a draft, whoever makes it, before it lands. Shared by all drafts, because
@@ -57,34 +59,40 @@ const cost = (text: string) => text.length + 100;
  */
 export function noteReplacedDraft(before: DraftText, after: DraftText | undefined): void {
   if (before.text === after?.text || isBlank(before.text) || isTyped(before)) return;
-  if (replacedTexts.delete(before.text)) replacedChars -= cost(before.text);
-  replacedTexts.add(before.text);
-  replacedChars += cost(before.text);
+  const text = asCompared(before.text);
+  if (replacedTexts.delete(text)) replacedChars -= cost(text);
+  replacedTexts.add(text);
+  replacedChars += cost(text);
   for (const oldest of replacedTexts) {
-    if (replacedChars <= MAX_REPLACED_CHARS || oldest === before.text) break;
+    if (replacedChars <= MAX_REPLACED_CHARS || oldest === text) break;
     replacedTexts.delete(oldest);
     replacedChars -= cost(oldest);
   }
 }
 
-/** Whether `text` puts more than one character into `before` at once. */
-function insertsAtOnce(before: string, text: string): boolean {
+/** What `text` puts into `before`, taken as one change. */
+function insertedText(before: string, text: string): string {
   const shorter = Math.min(before.length, text.length);
   let start = 0;
   while (start < shorter && before[start] === text[start]) start++;
   let end = 0;
   while (end < shorter - start && before.at(-1 - end) === text.at(-1 - end)) end++;
-  return text.length - start - end > 1;
+  return text.slice(start, text.length - end);
 }
 
 /**
  * Whether a change the native editor reports is typing. It reports an undo like any other change,
  * and an undo can bring back a card's text after it was sent or cleared. So text that left a draft
- * unvouched, and is back in one step, is not typing. Pastes and dictation the app itself receives do
- * not come through here.
+ * unvouched, and is back in one step, is not typing, whether it is the whole box or lands beside
+ * words written since. Pastes and dictation the app itself receives do not come through here.
  */
-export const isTypedEdit = (draft: DraftText, text: string): boolean =>
-  !(replacedTexts.has(text) && insertsAtOnce(draft.text, text));
+export function isTypedEdit(draft: DraftText, text: string): boolean {
+  const inserted = insertedText(draft.text, text);
+  return !(
+    inserted.length > 1 &&
+    (replacedTexts.has(asCompared(text)) || replacedTexts.has(asCompared(inserted)))
+  );
+}
 
 export const withHtmlCard = (origin: DraftOrigin | undefined): DraftOrigin => ({
   ...origin,
