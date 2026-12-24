@@ -23,6 +23,11 @@ private final class PowerState {
   /// Outlives a restart of JS, which is how the two kinds of start are told apart.
   private let processStartedAt = Date().timeIntervalSince1970 * 1000
   private var thermalChanges = 0
+  /// Since the last snapshot. Only a change or a snapshot moves the clock, so nothing runs in between.
+  private var secondsInState = [0.0, 0.0, 0.0, 0.0]
+  private var worstState = 0
+  private var state = 0
+  private var stateSince = ProcessInfo.processInfo.systemUptime
   private var started = false
   private var onHeat: ((Int) -> Void)?
 
@@ -31,6 +36,7 @@ private final class PowerState {
     self.onHeat = onHeat
     guard !started else { return }
     started = true
+    note(ProcessInfo.processInfo.thermalState)
     UIDevice.current.isBatteryMonitoringEnabled = true
     NotificationCenter.default.addObserver(
       self, selector: #selector(thermalStateChanged), name: ProcessInfo.thermalStateDidChangeNotification, object: nil)
@@ -41,18 +47,37 @@ private final class PowerState {
   @objc nonisolated private func thermalStateChanged() {
     Task { @MainActor in
       self.thermalChanges += 1
-      self.onHeat?(ProcessInfo.processInfo.thermalState.rawValue)
+      self.note(ProcessInfo.processInfo.thermalState)
+      self.onHeat?(self.state)
     }
+  }
+
+  private func note(_ next: ProcessInfo.ThermalState) {
+    let now = ProcessInfo.processInfo.systemUptime
+    secondsInState[state] += now - stateSince
+    stateSince = now
+    state = min(max(next.rawValue, 0), 3)
+    worstState = max(worstState, state)
   }
 
   /// `battery` is 0 to 1, and below 0 when unknown, as in a simulator.
   func snapshot() -> [String: Double] {
-    let state = UIDevice.current.batteryState
+    let charge = UIDevice.current.batteryState
+    note(ProcessInfo.processInfo.thermalState)
+    defer {
+      secondsInState = [0, 0, 0, 0]
+      worstState = state
+    }
     return [
       "battery": Double(UIDevice.current.batteryLevel),
-      "pluggedIn": state == .charging || state == .full ? 1 : 0,
+      "pluggedIn": charge == .charging || charge == .full ? 1 : 0,
       "lowPower": ProcessInfo.processInfo.isLowPowerModeEnabled ? 1 : 0,
-      "thermal": Double(ProcessInfo.processInfo.thermalState.rawValue),
+      "thermal": Double(state),
+      "worstThermal": Double(worstState),
+      "nominalSeconds": secondsInState[0],
+      "fairSeconds": secondsInState[1],
+      "seriousSeconds": secondsInState[2],
+      "criticalSeconds": secondsInState[3],
       "thermalChanges": Double(thermalChanges),
       "processStartedAt": processStartedAt,
     ]

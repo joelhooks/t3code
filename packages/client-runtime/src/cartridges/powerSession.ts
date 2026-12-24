@@ -4,7 +4,7 @@ const RETURN_MS = 30_000;
 const MAX_RETURNS = 200;
 const MAX_STARTS = 20;
 const MAX_REQUEST_NAMES = 25;
-/** Each wakes the radio of a phone that is hot already. */
+/** Enough to see a bad day. A phone that goes back and forth would fill the queue. */
 const MAX_HEAT_REPORTS = 6;
 /** Critical is worth a few more. */
 const MAX_CRITICAL_REPORTS = 10;
@@ -40,10 +40,22 @@ export interface PowerSnapshot {
   readonly battery: number;
   readonly pluggedIn: number;
   readonly lowPower: number;
-  /** 0 is normal, 3 is critical. */
+  /** 0 is nominal, 3 is critical. */
   readonly thermal: number;
+  /** Since the last reading, as the seconds are. */
+  readonly worstThermal: number;
+  readonly nominalSeconds: number;
+  readonly fairSeconds: number;
+  readonly seriousSeconds: number;
+  readonly criticalSeconds: number;
   /** Since the app's process started. */
   readonly thermalChanges: number;
+}
+
+/** What a reading is asked for, because the answer can come after the person is back. */
+interface AskedReading {
+  readonly turn: number;
+  readonly stretch: "onScreen" | "away";
 }
 
 interface BatteryUse {
@@ -206,8 +218,10 @@ export function createPowerSession(options: {
   let returnedAt = 0;
   let cameBackAt: number | null = null;
   let reading: (PowerSnapshot & { readonly at: number }) | null = null;
+  let thermalChanges = 0;
   let heat: number | null = null;
-  let heatSince = 0;
+  /** Counts leaves and returns. */
+  let turn = 0;
   let heatReports = last?.heatReports ?? [];
   const connections = new Map<string, ObservedConnection>();
   let whenLeft: ReadonlyMap<string, ObservedConnection> = new Map();
@@ -222,13 +236,13 @@ export function createPowerSession(options: {
     const saved: Saved = { ...totals, build, phase, at: now(), process, heatReports };
     options.save(JSON.stringify(saved));
   };
-  const addHeatTime = () => {
-    const state = heat === null || onScreenSince === null ? undefined : HEAT[heat];
-    if (state !== undefined) {
-      const seconds = (totals.heatSeconds[state] ?? 0) + (now() - heatSince) / 1000;
-      totals = { ...totals, heatSeconds: { ...totals.heatSeconds, [state]: seconds } };
+  const addHeatTime = (next: PowerSnapshot) => {
+    const heatSeconds = { ...totals.heatSeconds };
+    for (const state of HEAT) {
+      const seconds = next[`${state}Seconds`];
+      if (seconds > 0) heatSeconds[state] = (heatSeconds[state] ?? 0) + seconds;
     }
-    heatSince = now();
+    totals = { ...totals, heatSeconds };
   };
   const read = (): PowerSummary => ({
     event: "session",
@@ -273,7 +287,6 @@ export function createPowerSession(options: {
   const setHeat = (next: number, seenLate: boolean): HeatReport | null => {
     const to = HEAT[next];
     if (to === undefined || next === heat) return null;
-    addHeatTime();
     const before = heat;
     heat = next;
     totals = { ...totals, worstThermal: Math.max(totals.worstThermal ?? 0, next) };
@@ -308,7 +321,7 @@ export function createPowerSession(options: {
   save("foreground");
   return {
     read,
-    /** Call as iOS reports a change. What it returns is worth sending at once. */
+    /** Call as iOS reports a change. What it returns belongs in the queue. */
     heat: (next: number) => setHeat(next, false),
     /** Adds requests made since the last call, by name. */
     requests(more: Readonly<Record<string, number>>) {
@@ -320,8 +333,8 @@ export function createPowerSession(options: {
     },
     returned() {
       if (onScreenSince !== null) return;
+      turn += 1;
       onScreenSince = now();
-      heatSince = onScreenSince;
       returnedAt = onScreenSince;
       if (leftAt !== null) {
         cameBackAt = onScreenSince;
@@ -340,8 +353,8 @@ export function createPowerSession(options: {
     },
     left() {
       if (onScreenSince === null) return;
+      turn += 1;
       const time = now();
-      addHeatTime();
       const onScreen = (time - onScreenSince) / 1000;
       totals = {
         ...totals,
@@ -368,22 +381,38 @@ export function createPowerSession(options: {
       save(leftAt === null ? "foreground" : "background");
     },
     count: (counter: Counter, by = 1) => count(counter, by),
-    /** Call right after each leave and return, so the time since the last reading is of one kind. */
-    power(next: PowerSnapshot): HeatReport | null {
+    /** Call right after each leave and return, and hand the result in with the reading. */
+    asking: (): AskedReading => ({
+      turn,
+      stretch: onScreenSince === null ? "onScreen" : "away",
+    }),
+    power(next: PowerSnapshot, asked: AskedReading): HeatReport | null {
       const before = reading;
-      reading = { ...next, at: now() };
-      count("thermalChanges", next.thermalChanges - (before?.thermalChanges ?? 0));
+      // iOS can freeze the app between the question and the answer. Then nobody knows which stretch
+      // the answer closes, so it closes none, and the next one starts from the next reading.
+      const late = asked.turn !== turn;
+      reading = late ? null : { ...next, at: now() };
+      if (!late && asked.stretch === "onScreen") addHeatTime(next);
+      totals = { ...totals, worstThermal: Math.max(totals.worstThermal ?? 0, next.worstThermal) };
+      count("thermalChanges", Math.max(0, next.thermalChanges - thermalChanges));
+      thermalChanges = next.thermalChanges;
       totals = {
         ...totals,
         lowPowerSeen: (totals.lowPowerSeen ?? 0) + (next.lowPower ? 1 : 0),
         ...(next.battery < 0 ? {} : { batteryNow: Math.round(next.battery * 100) }),
       };
       const known = before !== null && before.battery >= 0 && next.battery >= 0;
-      if (known && !before.pluggedIn && !next.pluggedIn && next.battery <= before.battery) {
+      if (
+        !late &&
+        known &&
+        !before.pluggedIn &&
+        !next.pluggedIn &&
+        next.battery <= before.battery
+      ) {
         const percent = (before.battery - next.battery) * 100;
-        const seconds = (reading.at - before.at) / 1000;
+        const seconds = (now() - before.at) / 1000;
         totals =
-          leftAt === null
+          asked.stretch === "away"
             ? { ...totals, batteryAway: addUse(totals.batteryAway, percent, seconds) }
             : { ...totals, batteryOnScreen: addUse(totals.batteryOnScreen, percent, seconds) };
       }

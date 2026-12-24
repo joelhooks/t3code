@@ -1,13 +1,27 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import { phoneReport } from "./phoneReport.ts";
-import { createPowerSession, type ObservedConnection } from "./powerSession.ts";
+import { createPowerSession, type ObservedConnection, type PowerSnapshot } from "./powerSession.ts";
 
 const START = Date.parse("2026-01-01T12:00:00.000Z");
 const connected = (generation: number, confirmedResumes = 0): ObservedConnection => ({
   phase: "connected",
   generation,
   confirmedResumes,
+});
+
+const snapshot = (values: Partial<PowerSnapshot>): PowerSnapshot => ({
+  battery: 0.5,
+  pluggedIn: 0,
+  lowPower: 0,
+  thermal: 0,
+  worstThermal: 0,
+  thermalChanges: 0,
+  nominalSeconds: 0,
+  fairSeconds: 0,
+  seriousSeconds: 0,
+  criticalSeconds: 0,
+  ...values,
 });
 
 function setup(saved: string | null = null, build = "1", process?: number) {
@@ -169,19 +183,12 @@ describe("a phone session's counters", () => {
   it("adds up battery use on screen and away, but not around charging", () => {
     const { session, pass } = setup();
     const at = (battery: number, extra = {}) =>
-      session.power({
-        battery,
-        pluggedIn: 0,
-        lowPower: 0,
-        thermal: 0,
-        thermalChanges: 0,
-        ...extra,
-      });
+      session.power(snapshot({ battery, ...extra }), session.asking());
     session.returned();
     at(0.8);
     pass(1_800);
     session.left();
-    at(0.75, { thermal: 2, thermalChanges: 3 });
+    at(0.75, { worstThermal: 2, thermalChanges: 3 });
     pass(600);
     session.returned();
     at(0.74, { lowPower: 1, thermalChanges: 4 });
@@ -205,7 +212,7 @@ describe("a phone session's counters", () => {
     });
   });
 
-  it("reports at once when the phone gets hot, and when it cools down again", () => {
+  it("reports when the phone gets hot, and when it cools down again", () => {
     const { session, pass } = setup();
     session.returned();
     expect(session.heat(0)).toBeNull();
@@ -234,33 +241,61 @@ describe("a phone session's counters", () => {
     expect(session.heat(3)).toMatchObject({ from: "serious", to: "critical" });
     pass(30);
     expect(session.heat(1)).toMatchObject({ from: "critical", to: "fair" });
-    pass(10);
+  });
+
+  it("sees heat that came and went between two readings, and counts only time on screen", () => {
+    const { session, pass } = setup();
+    session.returned();
+    session.power(snapshot({}), session.asking());
+    pass(600);
     session.left();
-    // Nothing is known of the time away.
+    const visit = {
+      worstThermal: 3,
+      nominalSeconds: 400,
+      seriousSeconds: 150,
+      criticalSeconds: 50,
+    };
+    session.power(snapshot(visit), session.asking());
     pass(1_000);
-    expect(session.read().heatSeconds).toEqual({
-      nominal: 600,
-      fair: 310,
-      serious: 60,
-      critical: 30,
+    session.returned();
+    session.power(snapshot({ nominalSeconds: 1_000 }), session.asking());
+    expect(session.read()).toMatchObject({
+      worstThermal: 3,
+      heatSeconds: { nominal: 400, serious: 150, critical: 50 },
     });
+  });
+
+  it("does not count a stretch whose reading comes after the person is back", () => {
+    const { session, pass } = setup();
+    session.returned();
+    session.power(snapshot({ battery: 0.8 }), session.asking());
+    pass(1_800);
+    session.left();
+    // iOS freezes the app before the answer is there.
+    const asked = session.asking();
+    pass(3_600);
+    session.returned();
+    const askedNext = session.asking();
+    session.power(snapshot({ battery: 0.6, nominalSeconds: 1_800, worstThermal: 1 }), asked);
+    session.power(snapshot({ battery: 0.6 }), askedNext);
+    expect(session.read()).toMatchObject({ batteryNow: 60, worstThermal: 1, heatSeconds: {} });
+    expect(session.read()).not.toHaveProperty("batteryAway");
+    expect(session.read()).not.toHaveProperty("batteryOnScreen");
+    // The next stretch counts again.
+    pass(600);
+    session.left();
+    session.power(snapshot({ battery: 0.55 }), session.asking());
+    expect(session.read().batteryOnScreen).toEqual({ percent: 5, seconds: 600 });
   });
 
   it("notices on return that the phone got hot while the app was away", () => {
     const { session, pass } = setup();
-    const snapshot = (thermal: number) => ({
-      battery: 0.5,
-      pluggedIn: 0,
-      lowPower: 0,
-      thermal,
-      thermalChanges: 0,
-    });
     session.returned();
-    expect(session.power(snapshot(0))).toBeNull();
+    expect(session.power(snapshot({}), session.asking())).toBeNull();
     session.left();
     pass(120);
     session.returned();
-    expect(session.power(snapshot(2))).toMatchObject({
+    expect(session.power(snapshot({ thermal: 2 }), session.asking())).toMatchObject({
       from: "nominal",
       to: "serious",
       seenLate: true,

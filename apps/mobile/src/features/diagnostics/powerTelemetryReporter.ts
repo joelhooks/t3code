@@ -30,9 +30,6 @@ async function sessionFile() {
 
 const device = `${Platform.OS}-${Device.deviceType === Device.DeviceType.TABLET ? "tablet" : "phone"}`;
 
-/** Long enough to tell a running stream from a quiet connection. */
-const STREAM_SAMPLE_MS = 3_000;
-
 let session: ReturnType<typeof createPowerSession> | undefined;
 
 /** How long the app ran on after it was left, and what for. */
@@ -121,31 +118,26 @@ function start(input: {
     current.requests(Object.fromEntries(more.filter(([, times]) => times > 0)));
   };
   let lastDictation = dictationTrace.getSnapshot().at(-1)?.id ?? 0;
-  const sendHeat = (report: ReturnType<typeof current.heat>) => {
+  // Into the queue like everything else: a hot phone needs no upload of its own.
+  const addHeat = (report: ReturnType<typeof current.heat>) => {
     if (report === null) return;
-    const charsBefore = powerCounts.charsIn;
     const phase = heldVoiceSession()?.getSnapshot().state.phase ?? "idle";
-    const running = {
+    uploads.add("power", {
+      ...report,
       dictating: phase !== "idle" && phase !== "error",
       agentsWorking: appAtomRegistry
         .get(environmentThreadShells.threadShellsAtom)
         .filter(isThreadWorking).length,
-    };
-    setTimeout(() => {
-      const charsInPerSecond = Math.round(
-        (powerCounts.charsIn - charsBefore) / (STREAM_SAMPLE_MS / 1000),
-      );
-      uploads.add("power", { ...report, ...running, charsInPerSecond });
-      void uploads.flush();
-    }, STREAM_SAMPLE_MS);
+    });
   };
   // One at a time, so readings and reports keep their order.
   let asking = Promise.resolve();
   const ask = () => {
     if (native === null) return;
+    const asked = current.asking();
     asking = asking
       .then(async () => {
-        sendHeat(current.power(await native.snapshot()));
+        addHeat(current.power(await native.snapshot(), asked));
         await collectReports(native, uploads);
       })
       .catch(() => {});
@@ -167,7 +159,7 @@ function start(input: {
   const warning = AppState.addEventListener("memoryWarning", () => current.count("memoryWarnings"));
   const hot = native?.addListener("heat", ({ state }) => {
     addCounts();
-    sendHeat(current.heat(state));
+    addHeat(current.heat(state));
   });
   const stops = [
     subscribeAppState(update),
