@@ -54,6 +54,7 @@ import { isAwakesEnabled } from "./gate.ts";
 import { machineProblem } from "./machineWatch.ts";
 import { awakesRefusal } from "./refusal.ts";
 import { dispatchWake } from "./sendFault.ts";
+import { delegatedRefusal } from "./subagents.ts";
 import * as WakeAlerts from "./WakeAlerts.ts";
 import { wakeMessageId, warnsOfRepeat, withRepeatWarning } from "./wakeMessage.ts";
 import * as WakePrompts from "./WakePrompts.ts";
@@ -1251,6 +1252,10 @@ const make = Effect.gen(function* () {
           threadId,
           problem: "A watch needs a live thread to wake.",
         });
+      }
+      const delegated = delegatedRefusal(thread);
+      if (delegated !== undefined) {
+        return yield* new AwakesArmRejectedError({ threadId, problem: delegated });
       }
       const now = yield* Clock.currentTimeMillis;
       const definition = yield* define(thread, input, now);

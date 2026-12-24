@@ -506,10 +506,12 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
     threadId: string,
     input: { readonly [key: string]: unknown },
     tool = "awakes_watch",
+    /** Has a subagent in the agent's own session make the call. Only the Claude stand-in can. */
+    agentId?: string,
   ) {
     yield* fs.writeFileString(
       path.join(home, "call-tool.json"),
-      yield* encodeJson({ tool, input }),
+      yield* encodeJson({ tool, input, agentId }),
     );
     const answers = entries.pipe(Effect.map((all) => all.flatMap(({ answer }) => answer ?? [])));
     const before = (yield* answers).length;

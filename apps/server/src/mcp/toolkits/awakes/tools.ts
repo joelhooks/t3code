@@ -20,6 +20,7 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
 const awakesToolEnabled = (): boolean => {
   if (!McpInvocationContext.hiddenFromOutsideClients()) return false;
+  if (!McpInvocationContext.hiddenFromSubagents()) return false;
   const fiber = Fiber.getCurrent();
   const scope =
     fiber && Context.getOrUndefined(fiber.context, McpInvocationContext.McpInvocationContext);
