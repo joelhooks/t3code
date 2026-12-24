@@ -10,6 +10,9 @@ import * as OpenCodeServerLedger from "@t3tools/provider-opencode/server/OpenCod
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Stream from "effect/Stream";
+import * as FileSystem from "effect/FileSystem";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
@@ -44,7 +47,18 @@ it.live("keeps the settings only the server uses out of every provider's environ
     // These start nothing until they are signed in or set up. They read the same environment.
     const later = ["cursor", "antigravity", "acpRegistry"];
     const kinds = BUILT_IN_DRIVERS.map(({ driverKind }) => driverKind as string);
-    const waiting = new Set(kinds.filter((kind) => !later.includes(kind)));
+    // Copilot's SDK starts its program by itself, so a real one has to say what it was given.
+    const fs = yield* FileSystem.FileSystem;
+    const folder = yield* fs.makeTempDirectoryScoped({ prefix: "t3-copilot-env-" });
+    const copilot = { program: `${folder}/copilot`, given: `${folder}/given` };
+    yield* fs.writeFileString(
+      copilot.program,
+      `#!/bin/sh\nenv > "${copilot.given}.part" && mv "${copilot.given}.part" "${copilot.given}"\n`,
+      { mode: 0o755 },
+    );
+    const waiting = new Set(
+      kinds.filter((kind) => !later.includes(kind) && kind !== "githubCopilot"),
+    );
     const told: Array<string> = [];
     const all = yield* Deferred.make<void>();
     const spawner = ChildProcessSpawner.make((command) => {
@@ -93,7 +107,10 @@ it.live("keeps the settings only the server uses out of every provider's environ
               {
                 driver: ProviderDriverKind.make(kind),
                 enabled: true,
-                config: { binaryPath: `/agent/${kind}`, commandPath: `/agent/${kind}` },
+                config: {
+                  binaryPath: kind === "githubCopilot" ? copilot.program : `/agent/${kind}`,
+                  commandPath: `/agent/${kind}`,
+                },
               },
             ]),
           ),
@@ -134,6 +151,12 @@ it.live("keeps the settings only the server uses out of every provider's environ
         }),
       ),
     );
+    const copilotGiven = yield* fs.watch(folder).pipe(
+      Stream.filterEffect(() => fs.exists(copilot.given)),
+      Stream.runHead,
+      Effect.andThen(fs.readFileString(copilot.given)),
+      Effect.forkScoped({ startImmediately: true }),
+    );
     yield* Layer.build(layerRegistry);
     yield* Deferred.await(all).pipe(
       Effect.timeoutOrElse({
@@ -141,6 +164,11 @@ it.live("keeps the settings only the server uses out of every provider's environ
         orElse: () => Effect.die(`never started: ${[...waiting].join(", ")}`),
       }),
     );
+    const names = (yield* Fiber.join(copilotGiven))
+      .split("\n")
+      .map((line) => line.replace(/=.*/u, ""));
+    expect(names).toContain("HOME");
+    told.push(...names.filter((name) => name in SERVER_ONLY));
     expect(told).toEqual([]);
-  }),
+  }).pipe(Effect.provide(NodeServices.layer)),
 );
