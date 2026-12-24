@@ -55,7 +55,7 @@ const outcomeOf = Effect.fnUntraced(function* (command: string, launch: Launch =
                 scope: {
                   systemdRun,
                   runtimeDir,
-                  slice: "app.slice",
+                  slice: "background.slice",
                   unit,
                   options: [
                     "--collect",
