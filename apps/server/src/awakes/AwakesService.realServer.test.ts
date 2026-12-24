@@ -14,7 +14,8 @@ const SECOND = 1_000;
 const MINUTE = 60 * SECOND;
 const HOUR = 60 * MINUTE;
 
-const instructionOf = (label: string) => `Read the ${label} marker and carry on.`;
+const EVERY_WAKE = "marker and carry on.";
+const instructionOf = (label: string) => `Read the ${label} ${EVERY_WAKE}`;
 
 const touch = Effect.fnUntraced(function* (path: string) {
   yield* (yield* FileSystem.FileSystem).writeFileString(path, "");
@@ -512,7 +513,7 @@ it.layer(RealServer.layer.pipe(Layer.provideMerge(NodeServices.layer)), {
   const expectHeldForAPerson = Effect.fnUntraced(function* (
     world: World,
     person: Effect.Success<ReturnType<World["person"]>>,
-    taken: number,
+    atAgent: number,
   ) {
     yield* world.mail(world.threadId, "urgent mail");
     yield* person.advanceClock(5 * MINUTE + SECOND);
@@ -523,7 +524,8 @@ it.layer(RealServer.layer.pipe(Layer.provideMerge(NodeServices.layer)), {
     for (const mail of ["urgent mail", "mail five minutes on", "mail two hours on", "last mail"]) {
       expect(yield* takenOf(world, mail)).toHaveLength(1);
     }
-    expect(yield* world.wakesTaken).toHaveLength(taken);
+    // Not T3 Code's own records: a turn can be on record whose prompt never left.
+    expect(yield* world.promptsAtAgent(EVERY_WAKE)).toBe(atAgent);
   });
 
   it.effect.each(["queued", "already held by a provider failure"] as const)(
@@ -631,9 +633,10 @@ it.layer(RealServer.layer.pipe(Layer.provideMerge(NodeServices.layer)), {
       yield* world.ready(again);
       const back = yield* world.person(again);
       yield* expectHeldForAPerson(world, back, 0);
-      expect(yield* world.promptsAtAgent(instructionOf("build"))).toBe(0);
       yield* back.say("carry on");
-      yield* expectOneWake(world, again, "build");
+      yield* world.eventually(again, "the wake settled", wakeSettled(world, "build"));
+      yield* world.mail(world.threadId, "mail after");
+      expect(yield* world.promptsAtAgent(EVERY_WAKE)).toBe(1);
     }),
   );
 
