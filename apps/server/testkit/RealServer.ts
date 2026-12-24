@@ -623,6 +623,17 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
           createdBy: "user",
           creationSource: "web",
         })),
+      /** Forks the thread where it is now. */
+      fork: (to: string) =>
+        dispatch((commandId) => ({
+          type: "thread.fork",
+          commandId,
+          sourceThreadId: self,
+          targetThreadId: ThreadId.make(to),
+          sourcePoint: { type: "latest_stable" },
+          createdBy: "user",
+          creationSource: "web",
+        })),
       /** What the app's Stop button sends. */
       stop: dispatch((commandId) => ({ type: "thread.stop", commandId, threadId: self })),
       resumeQueue: dispatch((commandId) => ({ type: "queue.resume", commandId, threadId: self })),

@@ -32,6 +32,8 @@ import {
   classifyCodexManagedError,
   isCodexRejectedAudioInput,
 } from "../provider/CodexManagedErrors.ts";
+import * as AwakesStore from "../awakes/AwakesStore.ts";
+import { forkNote } from "../awakes/forkNote.ts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
@@ -435,6 +437,7 @@ export const layer: Layer.Layer<
   ProviderTurnStartServiceV2,
   never,
   | BackgroundCompactionService.BackgroundCompactions
+  | AwakesStore.AwakesStore
   | DelegateLaunches.DelegateLaunches
   | EventSink.EventSinkV2
   | ContextHandoffService.ContextHandoffServiceV2
@@ -458,6 +461,7 @@ export const layer: Layer.Layer<
 > = Layer.effect(
   ProviderTurnStartServiceV2,
   Effect.gen(function* () {
+    const awakesStore = yield* AwakesStore.AwakesStore;
     const launches = yield* DelegateLaunches.DelegateLaunches;
     const eventSink = yield* EventSink.EventSinkV2;
     const turnAnalytics = yield* ProviderUsageAnalytics.ProviderTurnAnalytics;
@@ -2043,6 +2047,20 @@ export const layer: Layer.Layer<
             pullRequests: projection.thread.pullRequests,
             compactionMessageIds: compactionMessageIds(),
           });
+      const watchesOfOriginal = compactionMessageIds().has(run.userMessageId)
+        ? ""
+        : yield* forkNote({
+            store: awakesStore,
+            thread: projection.thread,
+            run,
+            wasTold: () =>
+              projection.runs.some(
+                (earlier) =>
+                  deliveredRunIds().has(earlier.id) &&
+                  earlier.freshContext !== true &&
+                  !compactionMessageIds().has(earlier.userMessageId),
+              ),
+          });
       const otherContext = [
         !compactionMessageIds().has(run.userMessageId) &&
         previousTurnInterruptedOnFailure({ run, runs: projection.runs, providerTurns })
@@ -2055,6 +2073,7 @@ export const layer: Layer.Layer<
         stoppedPullRequestWatches.length === 0
           ? ""
           : stoppedPullRequestWatchesNote(stoppedPullRequestWatches),
+        watchesOfOriginal,
         scheduledContext,
       ]
         .filter((part) => part !== "")

@@ -862,6 +862,38 @@ it.layer(RealServer.layer.pipe(Layer.provideMerge(NodeServices.layer)), {
     }),
   );
 
+  it.effect("tells a fork once that the original thread keeps the watches", () =>
+    Effect.gen(function* () {
+      const world = yield* RealServer.RealServer;
+      yield* world.restore("thread");
+      const { threadId } = world;
+      const server = yield* world.start({ threadId: `${threadId},thread:fork-may` });
+      yield* world.ready(server);
+      const person = yield* world.person(server);
+      const told = world.promptsAtAgent("This thread is a fork, and it has no watches.");
+      const invited = world.promptsAtAgent("set it here with awakes_watch");
+
+      yield* world.mail(threadId, "nothing armed yet");
+      yield* person.fork("thread:fork-early");
+      yield* world.mail("thread:fork-early", "first message");
+      expect(yield* told).toBe(0);
+
+      yield* arm(world, "first");
+      yield* person.fork("thread:fork-may");
+      yield* person.fork("thread:fork-may-not");
+      yield* world.mail("thread:fork-may", "first message");
+      expect([yield* told, yield* invited]).toEqual([1, 1]);
+      yield* world.mail("thread:fork-may-not", "first message");
+      expect([yield* told, yield* invited]).toEqual([2, 1]);
+
+      yield* world.mail("thread:fork-may", "second message");
+      yield* world.mail(threadId, "to the original");
+      expect(yield* told).toBe(2);
+      yield* touch(world.fileAt("first"));
+      yield* expectOneWake(world, server, "first");
+    }),
+  );
+
   it.effect("test 14: sends three wakes one at a time, with room for an urgent message", () =>
     Effect.gen(function* () {
       const world = yield* RealServer.RealServer;
