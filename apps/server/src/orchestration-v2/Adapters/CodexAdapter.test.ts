@@ -1395,6 +1395,18 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
       asks: false,
     },
     {
+      name: "Codex's kind and a request type",
+      _meta: { codex_approval_kind: "mcp_tool_call", codex_request_type: "approval_request" },
+      choices: undefined,
+      asks: true,
+    },
+    {
+      name: "Codex's kind and a sensitive action",
+      _meta: { codex_approval_kind: "mcp_tool_call", codex_sensitive_action: true },
+      choices: undefined,
+      asks: true,
+    },
+    {
       name: "a permission Codex wants a person for",
       _meta: { codex_approval_kind: "mcp_tool_call", codex_requires_user_input: true },
       choices: undefined,

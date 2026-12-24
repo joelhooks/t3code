@@ -113,12 +113,14 @@ const isCodexPermissionMetadata = Schema.is(
   Schema.Struct({
     codex_approval_kind: Schema.Literal("mcp_tool_call"),
     codex_requires_user_input: Schema.optionalKey(Schema.Literal(false)),
+    codex_sensitive_action: Schema.optionalKey(Schema.Literal(false)),
+    codex_request_type: Schema.optionalKey(Schema.Undefined),
   }),
 );
 
-// Full access waives Codex's own permission to call a tool, which Codex marks. Any other question
-// is the server's, whatever its form looks like, and needs a person's answer. That includes a
-// plugin's "Allow ChatGPT to use Google Chrome?": any server can word a question that way.
+// Full access waives Codex's own permission to call a tool, and no question of a server's. The kind
+// alone does not tell them apart: Codex passes a server's metadata on, and one that asks for a review
+// uses the same kind with a request type or a sensitive action, which Codex's own never has.
 export const mcpElicitationRequiresConfirmation = ({
   _meta,
 }: Pick<EffectCodexSchema.McpServerElicitationRequestParams, "_meta">): boolean =>
