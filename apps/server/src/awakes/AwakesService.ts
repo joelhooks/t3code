@@ -50,6 +50,7 @@ import * as AwakesStore from "./AwakesStore.ts";
 import { killPoint } from "./faultInjection.ts";
 import { isAwakesEnabled } from "./gate.ts";
 import { machineProblem } from "./machineWatch.ts";
+import { commandsBlockedBy, pausedForMs, pauseWatch, resumeWatch } from "./pause.ts";
 import { awakesRefusal } from "./refusal.ts";
 import { dispatchWake } from "./sendFault.ts";
 import { wakeMessageId, warnsOfRepeat, withRepeatWarning } from "./wakeMessage.ts";
@@ -67,7 +68,6 @@ import {
   isInDoubt,
   nextWake,
   reopenWake,
-  runsCommands,
   type SensorCheck,
   settleDelivery,
   type StoredWatch,
@@ -308,35 +308,13 @@ const make = Effect.gen(function* () {
     for (const { id } of stale) watches.delete(id);
   });
 
-  const runCheck = Effect.fn("AwakesService.runCheck")(function* (
-    check: SensorCheck,
-    threadId: ThreadId,
-    remainingMs: number,
-  ) {
-    const output = yield* processRunner
-      .run({
-        command: shell,
-        args: [check.command],
-        shell: true,
-        cwd: check.cwd,
-        env: { T3CODE_THREAD_ID: threadId },
-        timeout: Math.max(1, Math.min(check.timeoutMs, remainingMs)),
-        timeoutBehavior: "timedOutResult",
-        maxOutputBytes: 4_096,
-        outputMode: "truncate",
-      })
-      .pipe(checkSlots.withPermits(1));
-    return { name: check.name, exitCode: output.code } satisfies CheckResult;
-  });
-
   const readThread = (threadId: ThreadId) =>
     threads
       .getThreadShell(threadId)
       .pipe(Effect.mapError((cause) => new AwakesThreadUnavailableError({ threadId, cause })));
 
-  /** Why a watch may not go on, when its thread is gone or no longer allowed to run its commands. */
+  /** Why a watch may not go on, when its thread is gone. */
   const stopEvent = (
-    watch: StoredWatch,
     thread: OrchestrationV2ThreadShell | null,
     at: number,
   ): WatchEvent | undefined => {
@@ -346,14 +324,41 @@ const make = Effect.gen(function* () {
     if (thread.archivedAt !== null) {
       return { type: "CANCEL", at, reason: "Its thread was archived." };
     }
-    return runsCommands(watch.definition) && thread.runtimeMode !== "full-access"
-      ? {
-          type: "FAIL",
-          at,
-          message: "its thread no longer has full access, which running its commands needs.",
-        }
-      : undefined;
+    return undefined;
   };
+
+  /** What to do to a watch instead of running its check, when its thread does not allow the run. */
+  const insteadOfRunning = Effect.fnUntraced(function* (threadId: ThreadId) {
+    const thread = yield* readThread(threadId);
+    const at = yield* Clock.currentTimeMillis;
+    const stop = stopEvent(thread, at);
+    if (stop !== undefined) return (watch: StoredWatch) => applyEvent(watch, stop);
+    const blocked = thread === null ? undefined : commandsBlockedBy(thread);
+    return blocked === undefined ? undefined : pauseWatch(blocked, at);
+  });
+
+  const runCheck = Effect.fn("AwakesService.runCheck")(
+    function* (check: SensorCheck, threadId: ThreadId, expiresAt: number | null) {
+      // Read only once it is this check's turn: the thread can change while it waits for that.
+      const instead = yield* insteadOfRunning(threadId);
+      if (instead !== undefined) return { instead };
+      const remainingMs =
+        (expiresAt ?? Number.POSITIVE_INFINITY) - (yield* Clock.currentTimeMillis);
+      const output = yield* processRunner.run({
+        command: shell,
+        args: [check.command],
+        shell: true,
+        cwd: check.cwd,
+        env: { T3CODE_THREAD_ID: threadId },
+        timeout: Math.max(1, Math.min(check.timeoutMs, remainingMs)),
+        timeoutBehavior: "timedOutResult",
+        maxOutputBytes: 4_096,
+        outputMode: "truncate",
+      });
+      return { result: { name: check.name, exitCode: output.code } satisfies CheckResult };
+    },
+    (run) => checkSlots.withPermits(1)(run),
+  );
 
   const readProgress = Effect.fn("AwakesService.readProgress")(function* (
     threadId: ThreadId,
@@ -836,7 +841,7 @@ const make = Effect.gen(function* () {
     if (thread === null || thread.deletedAt !== null || thread.archivedAt !== null) {
       for (const { id } of owned.filter(owesThread)) {
         yield* update(id, (watch) => {
-          const stop = stopEvent(watch, thread, now);
+          const stop = stopEvent(thread, now);
           const stopped = stop === undefined ? watch : applyEvent(watch, stop);
           return {
             ...stopped,
@@ -932,18 +937,20 @@ const make = Effect.gen(function* () {
     const apply = (event: WatchEvent) => update(watch.id, (current) => applyEvent(current, event));
     const { expiresAt } = watch.definition;
     if (expiresAt !== null && expiresAt <= now) return yield* apply({ type: "EXPIRE", at: now });
-    const checks = dueChecks(watch, now);
-    if (checks.length > 0) {
-      const stop = stopEvent(watch, yield* readThread(watch.threadId), now);
-      if (stop !== undefined) return yield* apply(stop);
-    }
-    const remainingMs = expiresAt === null ? Number.POSITIVE_INFINITY : expiresAt - now;
-    const results = yield* Effect.forEach(
-      checks,
-      (check) => runCheck(check, watch.threadId, remainingMs),
+    const outcomes = yield* Effect.forEach(
+      dueChecks(watch, now),
+      (check) => runCheck(check, watch.threadId, expiresAt),
       { concurrency: "unbounded" },
     );
-    yield* apply({ type: "TICK", at: yield* Clock.currentTimeMillis, results });
+    const results = outcomes.flatMap(({ result }) => (result === undefined ? [] : [result]));
+    const instead = outcomes.find((outcome) => outcome.instead !== undefined)?.instead;
+    // What did run still counts, and the rest stays due.
+    if (instead !== undefined && results.length === 0) return yield* update(watch.id, instead);
+    const at = yield* Clock.currentTimeMillis;
+    yield* update(watch.id, (current) => {
+      const next = applyEvent(current, { type: "TICK", at, results });
+      return results.length > 0 || dueChecks(next, at).length === 0 ? resumeWatch(next) : next;
+    });
   });
 
   // One fiber lives as long as its watch checks, so a span here would never end; ticks have theirs.
@@ -968,6 +975,10 @@ const make = Effect.gen(function* () {
       );
       if (!failed) {
         attempts = 0;
+        const ticked = watches.get(watchId);
+        if (ticked?.status === "active" && ticked.facts.paused !== undefined) {
+          yield* Effect.sleep(pausedForMs(ticked, yield* Clock.currentTimeMillis));
+        }
         continue;
       }
       attempts += 1;

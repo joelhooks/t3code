@@ -4,10 +4,11 @@ import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 
 import * as AwakesService from "../../../awakes/AwakesService.ts";
+import { commandsBlockedBy } from "../../../awakes/pause.ts";
 import { awakesRefusal, commandsRefusal } from "../../../awakes/refusal.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
-import { assertFullAccess, readCaller } from "../../threadAccess.ts";
+import { readCaller } from "../../threadAccess.ts";
 import { AwakesToolkit } from "./tools.ts";
 
 const invalidRequest = (message: string) =>
@@ -38,8 +39,11 @@ const requireAwakesAllowed = Effect.fnUntraced(function* (action: string) {
 
 const arm = Effect.fnUntraced(function* (input: AwakesArmInput) {
   const threadId = yield* requireAwakesAllowed(input.action);
-  if (runsCommands(input)) {
-    yield* assertFullAccess(yield* readCaller(), commandsRefusal());
+  if (runsCommands(input) && commandsBlockedBy((yield* readCaller()).limits) !== undefined) {
+    return yield* new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message: commandsRefusal(),
+    });
   }
   const awakes = yield* AwakesService.AwakesService;
   return { watch: yield* awakes.arm(threadId, input).pipe(Effect.mapError(toFailure)) };
