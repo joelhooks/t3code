@@ -6,6 +6,7 @@ import { vi } from "vite-plus/test";
 vi.mock("expo", () => ({ requireOptionalNativeModule: () => null }));
 
 import * as NativeWebSocket from "./nativeWebSocket.ios";
+import { powerCounts } from "../lib/powerCounts";
 
 function setup() {
   const listeners = new Map<string, (event: never) => void>();
@@ -55,6 +56,7 @@ describe("NativeWebSocket", () => {
     socket.send(bytes);
     expect(native.sendText).toHaveBeenCalledWith(id, "out");
     expect(native.sendBinary).toHaveBeenCalledWith(id, bytes);
+    expect(powerCounts).toMatchObject({ socketsOpened: 1, charsIn: 7, charsOut: 6 });
   });
 
   it("reports the server's close frame once and ignores later events", () => {

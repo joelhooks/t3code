@@ -15,8 +15,9 @@ import {
   editingQueuedMessageIdsAtom,
 } from "../../state/use-thread-outbox";
 import { decisionSubmissionsAtom } from "../decision-inbox/decisionInboxStore";
+import { recordBackgroundTime } from "../diagnostics/powerTelemetryReporter";
 import { voiceInputAtom } from "../voice-input/VoiceInputProvider";
-import { backgroundWork } from "./backgroundWork";
+import { backgroundWork, type BackgroundWork } from "./backgroundWork";
 
 // Looked up, not read: reading would create a recorder for someone who never dictated.
 const voiceSession = () => {
@@ -53,12 +54,29 @@ function endBackgroundTime(): void {
   );
 }
 
+/** iOS ends the time itself after about this long, and the app cannot see when. */
+const IOS_LIMIT_SECONDS = 30;
+
 /** Lets iOS suspend the app soon after it leaves the screen, unless something is still in flight. */
 export function installBackgroundGrace(): () => void {
+  let visit: { readonly since: number; readonly work: Set<BackgroundWork> } | null = null;
+  const report = () => {
+    if (visit === null) return;
+    const seconds = Math.min((Date.now() - visit.since) / 1000, IOS_LIMIT_SECONDS);
+    recordBackgroundTime(seconds, [...visit.work]);
+    visit = null;
+  };
   const grace = createBackgroundGrace({
-    isBusy: () => currentWork().length > 0,
+    isBusy: () => {
+      const work = currentWork();
+      for (const kind of work) visit?.work.add(kind);
+      return work.length > 0;
+    },
     save: () => Promise.allSettled([flushComposerDrafts(), flushThreadOutbox()]),
-    end: endBackgroundTime,
+    end: () => {
+      endBackgroundTime();
+      report();
+    },
   });
   const changed = () => grace.workChanged();
   let watching: ReadonlyArray<() => void> = [];
@@ -66,6 +84,7 @@ export function installBackgroundGrace(): () => void {
   const returned = () => {
     setPollingPaused(false);
     grace.returned();
+    report();
     for (const stop of watching) stop();
     watching = [];
   };
@@ -73,6 +92,7 @@ export function installBackgroundGrace(): () => void {
     if (isAppForeground()) return returned();
     setPollingPaused(true);
     if (Platform.OS !== "ios" || watching.length > 0) return;
+    visit = { since: Date.now(), work: new Set() };
     grace.entered();
     const session = voiceSession();
     watching = [
