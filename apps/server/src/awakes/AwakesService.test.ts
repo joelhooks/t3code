@@ -48,6 +48,7 @@ import * as ProcessRunner from "../processRunner.ts";
 import * as AwakesService from "./AwakesService.ts";
 import * as AwakesStore from "./AwakesStore.ts";
 import * as WakeAlerts from "./WakeAlerts.ts";
+import { wakeMessageId } from "./wakeMessage.ts";
 import { CHECK_COMMAND, CHECK_STARTED } from "./checkRunner.ts";
 import type { StoredWatch } from "./watchState.ts";
 
@@ -279,12 +280,17 @@ const makeWorld = Effect.gen(function* () {
         };
       }),
   });
+  /** States of a watch that cannot be saved. */
+  const disk = { refuses: (_watch: StoredWatch): boolean => false };
   const layerStore = Layer.effect(
     AwakesStore.AwakesStore,
     Effect.map(AwakesStore.AwakesStore, (store) =>
       AwakesStore.AwakesStore.of({
         ...store,
-        save: (watch) => store.save(watch).pipe(Effect.tap(() => Queue.offer(saved, watch))),
+        save: (watch) =>
+          disk.refuses(watch)
+            ? new AwakesStore.AwakesStoreError({ operation: "save", cause: "The disk is full." })
+            : store.save(watch).pipe(Effect.tap(() => Queue.offer(saved, watch))),
         saveAlert: (alert) =>
           store.saveAlert(alert).pipe(Effect.tap(() => Queue.offer(alerted, alert.since))),
       }),
@@ -379,6 +385,7 @@ const makeWorld = Effect.gen(function* () {
     server,
     provider,
     shell,
+    disk,
     passing,
     broken,
     prompts,
@@ -504,7 +511,7 @@ const moveThread = (
   });
 
 /** T3 repeats a completed run's last update once its checkpoint settles; until then it is busy. */
-const awaitRunEnd = Effect.fnUntraced(function* (text: string) {
+const awaitRunEnd = Effect.fnUntraced(function* (messageId: string) {
   const threads = yield* ThreadManagementService.ThreadManagementService;
   yield* threads
     .streamStoredEventsFrom({ threadId, afterSequence: 0, eventType: "run.updated" })
@@ -512,7 +519,7 @@ const awaitRunEnd = Effect.fnUntraced(function* (text: string) {
       Stream.filter(
         ({ event }) =>
           event.type === "run.updated" &&
-          event.payload.userMessageId === `say:${text}` &&
+          event.payload.userMessageId === messageId &&
           ThreadManagementService.isTerminalRunStatus(event.payload.status),
       ),
       Stream.drop(1),
@@ -1358,7 +1365,7 @@ describe("AwakesService", () => {
               expect(yield* wakeRuns).toMatchObject([{ status: "cancelled" }]);
               if (state === "queued") {
                 yield* busy.end();
-                yield* awaitRunEnd("busy");
+                yield* awaitRunEnd("say:busy");
               }
 
               // Another agent's turn completing releases other holds, but never a Stop.
@@ -1366,7 +1373,7 @@ describe("AwakesService", () => {
               const other = yield* Queue.take(world.prompts);
               expect(other.text).toContain("from another agent");
               yield* other.end();
-              yield* awaitRunEnd("from another agent");
+              yield* awaitRunEnd("say:from another agent");
               yield* TestClock.adjust("5 minutes");
               yield* TestClock.adjust("2 hours");
               expect(yield* Queue.size(world.prompts)).toBe(0);
@@ -1499,7 +1506,7 @@ describe("AwakesService", () => {
               yield* seed(world.folder);
               yield* say("hello");
               yield* (yield* Queue.take(world.prompts)).end();
-              yield* awaitRunEnd("hello");
+              yield* awaitRunEnd("say:hello");
               const first = yield* arm(until("First", "first"));
               const second = yield* arm(until("Second", "second"));
               yield* Queue.take(world.ran);
@@ -1533,7 +1540,7 @@ describe("AwakesService", () => {
               yield* isHeld;
               yield* say("from another agent", "agent");
               yield* (yield* Queue.take(world.prompts)).end();
-              yield* awaitRunEnd("from another agent");
+              yield* awaitRunEnd("say:from another agent");
               yield* TestClock.adjust("2 hours");
               yield* isHeld;
 
@@ -1710,7 +1717,7 @@ describe("AwakesService", () => {
           const [wake] = Option.getOrThrow(refused).facts.pending;
           expect([wake?.runNow, wake?.failures, wake?.wait]).toEqual([true, undefined, undefined]);
           yield* busy.end();
-          yield* awaitRunEnd("busy");
+          yield* awaitRunEnd("say:busy");
           // Neither the delay of a refusal nor the minute between wakes, which a person's Run skips.
           yield* TestClock.adjust("6 seconds");
           expect((yield* Queue.take(world.prompts)).text).toContain('"Other"');
@@ -1882,7 +1889,7 @@ describe("AwakesService", () => {
               yield* TestClock.adjust("3 hours");
               yield* say("from another agent", "agent");
               yield* (yield* Queue.take(world.prompts)).end();
-              yield* awaitRunEnd("from another agent");
+              yield* awaitRunEnd("say:from another agent");
               yield* TestClock.adjust("3 hours");
               expect(yield* Queue.size(world.prompts)).toBe(0);
               const waitingWake = { reason: "person", retryAt: null, holdsOthers: true };
@@ -2359,7 +2366,7 @@ describe("AwakesService", () => {
               // Behind the turn the move waits for, it would call the move off.
               expect(yield* wakeRuns).toMatchObject([{ status: "cancelled" }]);
               yield* busy.end();
-              yield* awaitRunEnd("busy");
+              yield* awaitRunEnd("say:busy");
               if (outcome === "fails") yield* moveThread("pending", "departing");
               world.passing.add("waiting");
               yield* TestClock.adjust("2 hours");
@@ -2398,6 +2405,30 @@ describe("AwakesService", () => {
           );
           expect(yield* Queue.size(world.prompts)).toBe(0);
         }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    );
+
+    it.effect("does not report a wake as lost that the agent took and nobody noted yet", () =>
+      Effect.gen(function* () {
+        const world = yield* makeWorld;
+        world.passing.add("fired");
+        world.disk.refuses = ({ facts }) => facts.deliveries > 0;
+        yield* world.server(
+          Effect.gen(function* () {
+            const awakes = yield* AwakesService.AwakesService;
+            yield* seed(world.folder);
+            const { id } = yield* arm(until("Fired", "fired"));
+            yield* (yield* Queue.take(world.prompts)).end();
+            yield* awaitRunEnd(wakeMessageId(id, "satisfied"));
+            yield* moveThread(null, "departing");
+            yield* awaitPaused(world, "Fired");
+            expect(yield* awakes.get(id)).toMatchObject({ deliveries: 0 });
+
+            world.disk.refuses = () => false;
+            expect(yield* awakes.movingOut(threadId, "Desk")).toBeUndefined();
+            expect(yield* awakes.get(id)).toMatchObject({ deliveries: 1 });
+          }),
+        );
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     );
 
     it.effect("ends its watches once it has moved, also when a restart comes between", () =>
@@ -2609,7 +2640,7 @@ describe("AwakesService", () => {
             expect(urgent.text).toContain("urgent");
             yield* TestClock.adjust("30 seconds");
             yield* urgent.end();
-            yield* awaitRunEnd("urgent");
+            yield* awaitRunEnd("say:urgent");
             expect(yield* wakeRuns).toHaveLength(1);
             yield* TestClock.adjust("1 second");
             const second = yield* Queue.take(world.prompts);

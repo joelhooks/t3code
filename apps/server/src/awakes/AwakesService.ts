@@ -1523,8 +1523,14 @@ const make = Effect.gen(function* () {
     function* (threadId, label) {
       const lane = yield* laneFor(threadId);
       // After any send under way, or a wake could reach this thread and be reported to the other.
-      yield* noteMove(threadId, { state: "departing", label }).pipe(lane.lock.withPermits(1));
-      return moveReport(ownedBy(threadId));
+      return yield* Effect.gen(function* () {
+        yield* noteMove(threadId, { state: "departing", label });
+        // The agent can have a wake that is not noted yet, and must not hear there that it never came.
+        for (const { id } of ownedBy(threadId)) {
+          yield* settled(id).pipe(Effect.catchTags({ AwakesWatchNotFoundError: Effect.die }));
+        }
+        return moveReport(ownedBy(threadId));
+      }).pipe(lane.lock.withPermits(1));
     },
   );
 

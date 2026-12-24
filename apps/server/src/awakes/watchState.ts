@@ -911,8 +911,11 @@ export const moveReport = (
 ): { readonly summary: string; readonly sections: ReadonlyArray<string> } | undefined => {
   const sections = watches.flatMap((watch) => {
     const { definition, facts, label, status } = watch;
-    const owed = facts.pending.map(({ mayRepeat, text, unconfirmed }) =>
-      mayRepeat === true || unconfirmed === true ? withRepeatWarning(text) : text,
+    // One the thread still has by now is one whose fate could not be read.
+    const owed = facts.pending.map(({ accepted, mayRepeat, text, unconfirmed }) =>
+      accepted === true || mayRepeat === true || unconfirmed === true
+        ? withRepeatWarning(text)
+        : text,
     );
     if (status !== "active" && owed.length + facts.notices.length === 0) return [];
     const checks =

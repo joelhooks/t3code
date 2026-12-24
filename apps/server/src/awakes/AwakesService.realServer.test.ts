@@ -229,8 +229,10 @@ it.layer(RealServer.layer.pipe(Layer.provideMerge(NodeServices.layer)), {
         yield* server.kill;
         yield* world.rewrite(
           "awakes.sqlite",
-          `UPDATE awakes_watches SET watch_json = json_set(watch_json, '$.definition.expiresAt',
-             (watch_json ->> '$.createdAt') + 1)`,
+          // The last check still gets its own time, though the deadline left it none.
+          `UPDATE awakes_watches SET watch_json = json_set(watch_json,
+             '$.definition.expiresAt', (watch_json ->> '$.createdAt') + 1,
+             '$.definition.command', 'sleep 1; ' || (watch_json ->> '$.definition.command'))`,
         );
         if (ending === "match") yield* touch(world.fileAt("build"));
         const again = yield* world.start({ threadId: world.threadId });
