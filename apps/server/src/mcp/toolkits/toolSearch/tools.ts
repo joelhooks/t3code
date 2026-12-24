@@ -15,6 +15,7 @@ const ToolSearchTool = Tool.make(McpToolExposure.TOOL_SEARCH, {
         name: Schema.String,
         description: Schema.String,
         inputSchema: Schema.optional(Schema.Unknown),
+        signature: Schema.optional(Schema.String),
       }),
     ),
   }),
@@ -24,6 +25,8 @@ const ToolSearchTool = Tool.make(McpToolExposure.TOOL_SEARCH, {
 })
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false)
+  // Only Claude reads it, and only code mode lists this tool to Claude.
+  .annotate(Tool.Meta, { "anthropic/alwaysLoad": true })
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 export const ToolSearchToolkit = Toolkit.make(ToolSearchTool);

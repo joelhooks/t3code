@@ -23,6 +23,9 @@ const CLI_RUNTIME_EXTERNAL_PREFIXES = [
   "@xmldom/xmldom",
   "commander",
   "wicked-good-xpath",
+  // Code mode starts its worker file and reads its WebAssembly from disk.
+  "@earendil-works/pi-codemode",
+  "quickjs-wasi",
   "@napi-rs/keyring",
   "@clerk/electron-passkeys",
   "node-gyp-build",

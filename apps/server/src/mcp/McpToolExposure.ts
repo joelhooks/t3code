@@ -2,6 +2,8 @@ import type { McpToolExposureMode } from "@t3tools/provider-core/server/mcpSessi
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 
+import { DIRECT_ONLY_TOOLS, TOOL_EXECUTE, toolSignature } from "./codeMode.ts";
+
 export const TOOL_SEARCH = "tool_search";
 export const TOOL_CALL = "tool_call";
 
@@ -13,7 +15,21 @@ const DIRECT_TOOLS: ReadonlySet<string> = new Set([
   TOOL_SEARCH,
 ]);
 
-const PROXY_DIRECT_TOOLS: ReadonlySet<string> = new Set([...DIRECT_TOOLS, TOOL_CALL]);
+const PROXY_DIRECT_TOOLS: ReadonlySet<string> = new Set([
+  ...DIRECT_TOOLS,
+  TOOL_CALL,
+  // Registered only while code mode is on.
+  TOOL_EXECUTE,
+]);
+
+const CODE_DIRECT_TOOLS: ReadonlySet<string> = new Set([
+  ...PROXY_DIRECT_TOOLS,
+  ...DIRECT_ONLY_TOOLS,
+  // The device instructions name these four together.
+  "device_list",
+  "device_close",
+  "html_preview",
+]);
 
 const MAX_RESULTS = 10;
 // Antigravity caps inline MCP tool results around 10 KB; stay comfortably under it so JSON schemas never truncate.
@@ -25,12 +41,15 @@ export interface ListedTool {
   readonly name: string;
   readonly description: string;
   readonly inputSchema?: unknown;
+  /** How a program calls it, in place of `inputSchema` while code mode is on. */
+  readonly signature?: string;
 }
 
 export interface SearchableTool {
   readonly name: string;
   readonly description: string;
   readonly inputSchema: unknown;
+  readonly outputSchema?: unknown;
   readonly isEnabled?: () => boolean;
 }
 
@@ -77,6 +96,7 @@ const utf8Bytes = (value: unknown): number => {
 export const make = (
   tools: () => ReadonlyArray<SearchableTool>,
   announceListChanged: () => Effect.Effect<void>,
+  codeMode = false,
 ) => {
   const loaded = new Map<string, Set<string>>();
   const load = (providerSessionId: string, names: ReadonlyArray<string>) => {
@@ -91,12 +111,13 @@ export const make = (
   };
   return McpToolExposure.of({
     search: Effect.fn("McpToolExposure.search")(function* (providerSessionId, query, options) {
+      const proxies = options?.mode === "deferred-proxy" || options?.mode === "code";
       const terms = query
         .toLowerCase()
         .split(/[^a-z0-9_]+/u)
         .filter(Boolean);
       if (
-        options?.mode === "deferred-proxy" &&
+        proxies &&
         terms.some((term) => term === "remind" || term === "reminder" || term === "reminders")
       ) {
         terms.push("schedule_task");
@@ -106,6 +127,7 @@ export const make = (
           (tool) =>
             tool.name !== TOOL_SEARCH &&
             tool.name !== TOOL_CALL &&
+            tool.name !== TOOL_EXECUTE &&
             (tool.isEnabled === undefined || tool.isEnabled()),
         )
         .map((tool) => ({ tool, score: score(tool, terms) }))
@@ -113,13 +135,15 @@ export const make = (
         .sort((a, b) => b.score - a.score)
         .slice(0, MAX_RESULTS)
         .map((match) => match.tool);
-      if (options?.mode === "deferred-proxy") {
+      if (proxies) {
         const results: Array<ListedTool> = [];
         for (const tool of found) {
           const withSchema: ListedTool = {
             name: tool.name,
             description: tool.description,
-            inputSchema: tool.inputSchema,
+            ...(codeMode && !DIRECT_ONLY_TOOLS.has(tool.name)
+              ? { signature: toolSignature(tool) }
+              : { inputSchema: tool.inputSchema }),
           };
           if (utf8Bytes({ tools: [...results, withSchema] }) <= MAX_PROXY_SCHEMA_BYTES) {
             results.push(withSchema);
@@ -150,8 +174,10 @@ export const make = (
       return found.map(({ name, description }) => ({ name, description }));
     }),
     isListed: (providerSessionId, tool, mode = "deferred") =>
-      mode === "deferred-proxy"
-        ? PROXY_DIRECT_TOOLS.has(tool)
-        : DIRECT_TOOLS.has(tool) || loaded.get(providerSessionId)?.has(tool) === true,
+      mode === "code"
+        ? CODE_DIRECT_TOOLS.has(tool)
+        : mode === "deferred-proxy"
+          ? PROXY_DIRECT_TOOLS.has(tool)
+          : DIRECT_TOOLS.has(tool) || loaded.get(providerSessionId)?.has(tool) === true,
   });
 };
