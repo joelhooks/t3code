@@ -20,9 +20,16 @@ function setup() {
   const uploads: Upload[] = [];
   let online = true;
   let answer: (body: string) => number = () => 200;
+  let bytesPerSecond = Infinity;
   const fetch = vi.fn(async (_url: unknown, init?: RequestInit) => {
     if (!online) throw new Error("offline");
     const body = String(init!.body);
+    await new Promise<void>((resolve, reject) => {
+      if (bytesPerSecond === Infinity) return resolve();
+      // oxlint-disable-next-line t3code/no-real-time-wait-in-tests, effecttsgo/global-timers -- Fake timers: the time a transfer takes.
+      setTimeout(resolve, (Buffer.byteLength(body) / bytesPerSecond) * 1000);
+      init!.signal!.addEventListener("abort", () => reject(new Error("aborted")));
+    });
     const status = answer(body);
     if (status === 200) uploads.push(JSON.parse(body));
     return new Response(null, { status });
@@ -41,6 +48,11 @@ function setup() {
     setOnline: (next: boolean) => {
       online = next;
     },
+    setSpeed: (next: number) => {
+      bytesPerSecond = next;
+    },
+    /** Each upload so far, in bytes, also those that did not get through. */
+    sizes: () => fetch.mock.calls.map(([, init]) => Buffer.byteLength(String(init!.body))),
     setAnswer: (next: typeof answer) => {
       answer = next;
     },
@@ -50,6 +62,13 @@ const addMany = (to: ReturnType<typeof createTelemetryUploads>, from: number, co
   for (let n = from; n < from + count; n++) to.add("usage", n);
 };
 const settle = () => vi.advanceTimersByTimeAsync(0);
+/** The phone's own tries: as it is left, or as more events come in. */
+const tryTimes = async (telemetry: ReturnType<typeof createTelemetryUploads>, times: number) => {
+  for (let n = 0; n < times; n++) {
+    void telemetry.flush();
+    await vi.advanceTimersByTimeAsync(300_000);
+  }
+};
 
 describe("batched telemetry", () => {
   beforeEach(() => {
@@ -197,6 +216,60 @@ describe("batched telemetry", () => {
     expect(sizes).toHaveLength(2);
     expect(Math.max(...sizes)).toBeLessThanOrEqual(64 * 1024);
     expect(uploads.flatMap((upload) => upload.events)).toHaveLength(40);
+  });
+
+  it("gets everything through a network that only takes small uploads in time", async () => {
+    const { uploads, fetch, start, setOnline, setSpeed, sizes } = setup();
+    const telemetry = start();
+    const event = (n: number) => `${n}:`.padEnd(1_000, "x");
+    const addBacklog = async (from: number) => {
+      setOnline(false);
+      for (let n = from; n < from + 60; n++) telemetry.add("power", event(n));
+      await settle();
+      setOnline(true);
+      fetch.mockClear();
+    };
+    await addBacklog(0);
+    // 15 KB in the three seconds an upload has.
+    setSpeed(5_000);
+    await tryTimes(telemetry, 4);
+    expect(uploads.flatMap((upload) => upload.events)).toEqual(
+      Array.from({ length: 60 }, (_, n) => event(n)),
+    );
+    expect(sizes().filter((size) => size > 40_000)).toHaveLength(1);
+    expect(sizes().reduce((sum, size) => sum + size, 0)).toBeLessThan(3 * 60_000);
+
+    // On a good network the size comes back.
+    await addBacklog(60);
+    setSpeed(Infinity);
+    await tryTimes(telemetry, 1);
+    expect(uploads.flatMap((upload) => upload.events)).toHaveLength(120);
+    expect(Math.max(...sizes())).toBeGreaterThan(25_000);
+  });
+
+  it("gives an event that is too big for three seconds more time", async () => {
+    const { uploads, start, setSpeed } = setup();
+    const telemetry = start();
+    const big = "x".repeat(14_000);
+    setSpeed(2_000);
+    telemetry.add("power", big);
+    addMany(telemetry, 1, 3);
+    await tryTimes(telemetry, 2);
+    expect(uploads.flatMap((upload) => upload.events)).toEqual([big, 1, 2, 3]);
+  });
+
+  it("does not let an event that never gets through hold back the others", async () => {
+    const { uploads, start, setSpeed } = setup();
+    const telemetry = start();
+    setSpeed(200);
+    telemetry.add("power", "x".repeat(14_000));
+    addMany(telemetry, 1, 3);
+    await tryTimes(telemetry, 3);
+    expect(uploads.flatMap((upload) => upload.events)).toEqual([1, 2, 3]);
+    // It is not lost: a better network takes it.
+    setSpeed(Infinity);
+    await tryTimes(start(), 1);
+    expect(uploads.flatMap((upload) => upload.events)).toHaveLength(4);
   });
 
   it("starts over from an unreadable file", async () => {
