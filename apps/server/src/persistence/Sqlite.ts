@@ -19,6 +19,7 @@ import {
 } from "./Migrations.ts";
 import { missingDatabaseError } from "./databaseMigrationHead.ts";
 import { initializeV2Database } from "./initializeV2Database.ts";
+import { processesHolding } from "./openDatabaseFiles.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
 
@@ -63,6 +64,23 @@ const damagedDatabaseError = (dbPath: string, cause: SqlError.SqlError) =>
       message: `The T3 Code database at ${dbPath} is damaged or is not a SQLite database, so T3 Code cannot start. To recover, quit T3 Code, then move that file and any -wal and -shm files next to it out of the folder, or replace them with a backup. T3 Code creates a new database on the next start.`,
     }),
   });
+
+const lockedDatabaseError = (dbPath: string, cause: SqlError.SqlError) => {
+  const others = processesHolding(dbPath)?.filter(({ pid }) => pid !== process.pid);
+  const who =
+    others === undefined
+      ? "Another program may have it open, such as a database viewer or a backup. Close it"
+      : others.length === 0
+        ? "No other program of this user has it open now. Wait a moment"
+        : `It is open in ${others.map(({ pid, name }) => `${name} (process ${pid})`).join(", ")}. Close that, unless it is a running T3 Code`;
+  return new SqlError.SqlError({
+    reason: new SqlError.LockTimeoutError({
+      cause,
+      operation: "open",
+      message: `The T3 Code database at ${dbPath} stayed locked, so T3 Code could not open it. ${who}, then try again.`,
+    }),
+  });
+};
 
 // CLI commands open the server's database from another process; migrating behind its owner changes the schema it runs on.
 const runMigrationsAsOwner = Effect.fn("SqlitePersistence.runMigrationsAsOwner")(function* () {
@@ -161,10 +179,11 @@ const makeLayerFromPath = <E, R>(
     openStartedAtMs = yield* Clock.currentTimeMillis;
     yield* fs.makeDirectory(path.dirname(dbPath), { recursive: true });
 
-    const openError = <A>(error: A) =>
-      SqlError.isSqlError(error) && isDamagedDatabase(error)
-        ? damagedDatabaseError(dbPath, error)
-        : error;
+    const openError = <A>(error: A) => {
+      if (!SqlError.isSqlError(error)) return error;
+      if (isDamagedDatabase(error)) return damagedDatabaseError(dbPath, error);
+      return isDatabaseBusy(error) ? lockedDatabaseError(dbPath, error) : error;
+    };
     const resolved = yield* fs.realPath(dbPath).pipe(
       Effect.catchIf(
         (error) => error.reason._tag === "NotFound",
