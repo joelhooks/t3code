@@ -259,7 +259,20 @@
     },
     { "file": ".env", "parts": ["LOOPS_API_KEY = \"", "0123456789", "abcdef", "\" # mail"] },
     { "file": ".env.local", "parts": ["DB_PASSWORD=", "correct9horse", "8battery"] },
-    { "file": "a/.env.staging", "parts": ["NEXTAUTH_SECRET=", "XkPqLmZ", "tRwVbNcYd"] }
+    { "file": "a/.env.staging", "parts": ["NEXTAUTH_SECRET=", "XkPqLmZ", "tRwVbNcYd"] },
+    { "file": ".env.staging", "parts": ["PASSWORD=", "a1B2c3D4e5F6", "g7H8i9J0k1L2"] },
+    { "file": ".env.staging", "parts": ["SECRET=", "a1B2c3D4e5F6", "g7H8i9J0k1L2"] },
+    { "file": ".env.staging", "parts": ["TOKEN=", "a1B2c3D4e5F6", "g7H8i9J0k1L2"] },
+    { "file": ".env.staging", "parts": ["DATABASE_PASS=", "a1B2c3D4e5F6", "g7H8i9J0k1L2"] },
+    { "file": ".env.staging", "parts": ["GITHUB_PAT=", "a1B2c3D4e5F6", "g7H8i9J0k1L2"] },
+    { "file": ".env.staging", "parts": ["GCP_CREDENTIALS=", "a1B2c3D4e5F6", "g7H8i9J0k1L2"] },
+    { "file": ".env.staging", "parts": ["SSH_PASSPHRASE=", "a1B2c3D4e5F6", "g7H8i9J0k1L2"] },
+    { "file": ".dev.vars", "parts": ["HONEYCOMB_API_KEY=", "a1B2c3D4e5F6", "g7H8i9J0k1L2"] },
+    {
+      "file": "apps/web/.envrc",
+      "parts": ["export HONEYCOMB_API_KEY=", "a1B2c3D4e5F6", "g7H8i9J0k1L2"]
+    },
+    { "file": "deploy/prod.env", "parts": ["HONEYCOMB_API_KEY=", "a1B2c3D4e5F6", "g7H8i9J0k1L2"] }
   ],
   "settingsLeaves": [
     { "file": ".env.example", "parts": ["HONEYCOMB_API_KEY=", "a1B2c3D4e5F6", "g7H8i9J0k1L2"] },
@@ -279,6 +292,23 @@
     { "file": ".env", "parts": ["API_KEY=replace_me_with_a_real_one"] },
     { "file": ".env", "parts": ["API_KEY=short1"] },
     { "file": ".env", "parts": ["API_KEY="] },
-    { "file": ".env", "parts": ["LOG_LEVEL=", "a1B2c3D4e5F6", "g7H8i9J0k1L2"] }
+    { "file": ".env", "parts": ["LOG_LEVEL=", "a1B2c3D4e5F6", "g7H8i9J0k1L2"] },
+    { "file": ".env.staging", "parts": ["PATH=/usr/local/bin:/usr/bin:/bin"] },
+    { "file": ".env.staging", "parts": ["SECRETS_DIR=", "a1B2c3D4e5F6", "g7H8i9J0k1L2"] },
+    {
+      "file": ".dev.vars.example",
+      "parts": ["HONEYCOMB_API_KEY=", "a1B2c3D4e5F6", "g7H8i9J0k1L2"]
+    },
+    {
+      "file": "deploy/example.env",
+      "parts": ["HONEYCOMB_API_KEY=", "a1B2c3D4e5F6", "g7H8i9J0k1L2"]
+    },
+    {
+      "file": "deploy/app.test.env",
+      "parts": ["HONEYCOMB_API_KEY=", "a1B2c3D4e5F6", "g7H8i9J0k1L2"]
+    },
+    { "file": ".envrc", "parts": ["export API_KEY=$(op read op://vault/item)"] },
+    { "file": ".envrc", "parts": ["export API_KEY=\"$OTHER_API_KEY_1234\""] },
+    { "file": "docs/dotenv", "parts": ["HONEYCOMB_API_KEY=", "a1B2c3D4e5F6", "g7H8i9J0k1L2"] }
   ]
 }

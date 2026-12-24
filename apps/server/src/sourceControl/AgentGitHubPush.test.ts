@@ -148,7 +148,7 @@ describe("the rules for a public push", () => {
     for (const parts of samples.leaves) expect(rulesIn(parts), parts[0]).toEqual([]);
   });
 
-  it("finds a secret in a settings file by its name, which a path can waive", () => {
+  it("finds a secret in a settings file by its name, which no path waives", () => {
     const foundIn = ({
       file,
       parts,
@@ -163,7 +163,7 @@ describe("the rules for a public push", () => {
         sample.parts[0],
       ).toEqual(["env-secret"]);
       expect(found[0]!.excerpt).toMatch(/^[A-Z_]+=…$/);
-      expect(PublicPushRules.isWaived(found[0]!, [sample.file])).toBe(true);
+      expect(PublicPushRules.isWaived(found[0]!, [sample.file, "**"])).toBe(false);
     }
     for (const sample of samples.settingsLeaves) expect(foundIn(sample), sample.file).toEqual([]);
     expect(check.path("sha", "apps/web/.env.production")).toHaveLength(1);

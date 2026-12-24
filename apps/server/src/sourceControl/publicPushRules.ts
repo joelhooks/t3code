@@ -56,9 +56,8 @@ export interface PublicPushRule {
   readonly kind: "path" | "content";
   readonly pattern: RegExp;
   readonly why: string;
-  /** A secret is never shown, and never waived unless it is a guess. */
+  /** A secret is never waived, and never shown whole. */
   readonly secret: boolean;
-  readonly isGuess?: boolean;
   /** Only lines of files with such a path are looked at, and no message or name. */
   readonly inFile?: RegExp;
 }
@@ -72,7 +71,6 @@ export interface PublicPushFinding {
   readonly excerpt: string;
   readonly why: string;
   readonly secret: boolean;
-  readonly isGuess?: boolean;
 }
 
 const path = (id: string, pattern: RegExp, why: string): PublicPushRule => ({
@@ -103,7 +101,7 @@ const BUILT_IN: ReadonlyArray<PublicPushRule> = [
   path("brain-path", /(^|\/)\.brain(\/|-private)/, "notes there belong in a private repository"),
   path(
     "env-file",
-    /(?:^|\/)\.env(?:\.production)?(?:\.local)?$/,
+    /(?:^|\/)(?:\.env(?:\.production)?(?:\.local)?|\.dev\.vars(?:\.(?!example|sample|template|dist|schema|defaults?|test|testing|ci)[A-Za-z0-9_-]+)?)$/,
     "settings files with real values stay out of public repositories",
   ),
   path("agent-state", /(^|\/)\.(pi|agent)\//, "agent state is private to its machine"),
@@ -182,17 +180,15 @@ const BUILT_IN: ReadonlyArray<PublicPushRule> = [
     /\btskey-[a-z]{3,12}-[A-Za-z0-9]{8,32}-[A-Za-z0-9]{16,}/,
     "a Tailscale key",
   ),
-  // Many keys have no shape of their own, so these go by the name before them. A guess, so a path
-  // can waive it.
+  // Many keys have no shape of their own, so these go by the name before them.
   {
     ...secret(
       "env-secret",
-      /^\s{0,16}(?:export\s{1,8})?(?!(?:NEXT_PUBLIC|VITE|EXPO_PUBLIC|PUBLIC|GATSBY|REACT_APP|NUXT_PUBLIC)_)[A-Za-z0-9_]{0,80}_(?:KEY|TOKEN|SECRET|PASSWORD)\s{0,8}=\s{0,8}["']?(?!op:\/\/)(?![a-z_.-]{16,128}(?:["'\s#]|$))(?![A-Z_.-]{16,128}(?:["'\s#]|$))(?!(.)\1{15})(?![^\s"'#]{0,128}(?:[Yy]our|YOUR|[Ee]xample|EXAMPLE|[Cc]hange|CHANGE|[Pp]laceholder|[Dd]ummy|[Ff]ake|xxx|XXX))[^\s"'#$<>{}]{16,}/,
+      /^\s{0,16}(?:export\s{1,8})?(?!(?:NEXT_PUBLIC|VITE|EXPO_PUBLIC|PUBLIC|GATSBY|REACT_APP|NUXT_PUBLIC)_)(?:[A-Za-z0-9_]{0,80}_(?:KEY|TOKEN|SECRET|PASSWORD|PASS|PAT|CREDENTIALS?|PASSPHRASE)|PASSWORD|SECRET|TOKEN)\s{0,8}=\s{0,8}["']?(?!op:\/\/)(?![a-z_.-]{16,128}(?:["'\s#]|$))(?![A-Z_.-]{16,128}(?:["'\s#]|$))(?!(.)\1{15})(?![^\s"'#]{0,128}(?:[Yy]our|YOUR|[Ee]xample|EXAMPLE|[Cc]hange|CHANGE|[Pp]laceholder|[Dd]ummy|[Ff]ake|xxx|XXX))[^\s"'#$<>{}]{16,}/,
       "a secret in a settings file",
     ),
-    isGuess: true,
     inFile:
-      /(?:^|\/)\.env(?:\.(?!example|sample|template|dist|schema|defaults?|test|testing|ci)[A-Za-z0-9_-]+)*$/i,
+      /(?:^|\/)(?:\.env(?:\.(?!example|sample|template|dist|schema|defaults?|test|testing|ci)[A-Za-z0-9_-]+)*|\.envrc|\.dev\.vars(?:\.(?!example|sample|template|dist|schema|defaults?|test|testing|ci)[A-Za-z0-9_-]+)?|(?!(?:[A-Za-z0-9_-]+\.)*(?:example|sample|template|dist|schema|defaults?|test|testing|ci)\.env$)(?:[A-Za-z0-9_-]+\.)+env)$/i,
   },
 ];
 
@@ -273,7 +269,6 @@ const found = (
         excerpt: excerpt(rule, reading),
         why: rule.why,
         secret: rule.secret,
-        ...(rule.isGuess === true ? { isGuess: true } : {}),
       },
     ];
   });
@@ -303,7 +298,7 @@ export const decodeAllowedPaths = Schema.decodeUnknownEffect(
 );
 
 export const isWaivable = (finding: PublicPushFinding): boolean =>
-  (!finding.secret || finding.isGuess === true) && finding.file !== null;
+  !finding.secret && finding.file !== null;
 
 export const isWaived = (finding: PublicPushFinding, allowed: ReadonlyArray<string>): boolean =>
   isWaivable(finding) &&
