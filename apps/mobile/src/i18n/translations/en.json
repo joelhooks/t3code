@@ -8047,5 +8047,11 @@
   "5effc6199cade99e": ["Links from other machines stop working: ", ["machines"], "."],
   "169e4fc028407576": "Turning it off for an environment stops Claude, Codex and GitHub Copilot from loading it there. Other agents still do.",
   "f2ed9b1dffc8ebe7": "Opens the draft in the new task composer.",
-  "0b79382c585d2aed": "Sends when the environment reconnects. Opens the task for editing."
+  "0b79382c585d2aed": "Sends when the environment reconnects. Opens the task for editing.",
+  "5d2f6700988eca07": "Your markup is already in the chat.",
+  "1c3fc892fda58057": [["paused"], " of ", ["active"], " paused"],
+  "5b4ded3f0c798907": [["paused", "plural", { "=1": "Paused", "other": [["paused"], " paused"] }]],
+  "abafb7b57b04ece7": "Paused",
+  "f0e51183f84fb04c": ["Wake waiting for ", ["time"]],
+  "cd82d151f45733e1": "Running it also lets this thread's other watches wake it."
 }

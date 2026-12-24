@@ -836,6 +836,7 @@ const WRITER_BACKSTOP_FRAMES = 20_000;
 const checkpointWorkerSource = `
 const { parentPort, workerData } = require("node:worker_threads");
 const { DatabaseSync } = require("node:sqlite");
+const { realpathSync, statSync } = require("node:fs");
 let db;
 let frames;
 let passive;
@@ -843,6 +844,11 @@ let deadline;
 let lastAttempt = 0;
 const check = (force) => {
   if (db === undefined) {
+    // An empty WAL holds nothing to checkpoint. Opening the database this early would be a risk: its
+    // first pages and the switch to WAL need it to themselves, and the writer gives up on a lock
+    // after 5 s, which stops the server from starting. SQLite names the WAL after a symlink's target.
+    const wal = statSync(realpathSync(workerData.filename) + "-wal", { throwIfNoEntry: false });
+    if (!wal || wal.size === 0) return;
     db = new DatabaseSync(workerData.filename);
     db.exec("PRAGMA busy_timeout = 5000;");
     // macOS requires F_FULLFSYNC to flush the drive cache.

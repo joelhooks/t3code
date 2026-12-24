@@ -234,6 +234,19 @@ do {
   check(view.text == "hi ok", "Redo did not cut again: \(view.text)")
 }
 
+// The draft store relies on this: once the app replaces the text, Undo cannot bring the old text back.
+for next in ["", "Something else"] {
+  let view = makeEditor("Approved, ship it")
+  view.editor.selectedRange = NSRange(location: 8, length: 9)
+  view.editor.cut(nil)
+  // UIKit closes an undo group when the run loop turns.
+  RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+  check(view.editor.undoManager?.canUndo == true, "A person's cut must be undoable")
+  view.setControlledDocumentJson(document(next, revision: view.readState()["eventCount"] as! Int))
+  view.editor.undoManager?.undo()
+  check(view.text == next, "Undo brought back text the app replaced: \(view.text)")
+}
+
 print("composer editor tests passed")
 
 private let dropEditor = ComposerTextView()

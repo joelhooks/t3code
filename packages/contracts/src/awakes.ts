@@ -4,6 +4,8 @@ import { NonNegativeInt, ProjectId, ThreadId, TrimmedNonEmptyString } from "./ba
 
 export const AWAKES_LIMITS = {
   minIntervalMs: 1_000,
+  /** As `until` has it. It also stops most milliseconds that are sent as seconds. */
+  maxIntervalMs: 24 * 60 * 60 * 1_000,
   /** Each repeat tick can start an agent turn, so it is held to the scheduled task floor. */
   minRepeatIntervalMs: 60_000,
   maxDurationMs: 366 * 24 * 60 * 60 * 1_000,
@@ -71,10 +73,21 @@ export const AwakesWatchRecord = Schema.Struct({
         reason: AwakesWakeWaitReason,
         /** Null when only a person can run it. */
         retryAt: Schema.NullOr(Schema.String),
+        /** Since when it waits. Older servers leave it out. */
+        since: Schema.optionalKey(Schema.String),
+        /** Whether the thread's other wakes wait with it, until a person acts. */
+        holdsOthers: Schema.optionalKey(Schema.Boolean),
+        /** False while its thread moves to another machine, when nothing can start here. */
+        canRun: Schema.optionalKey(Schema.Boolean),
       }),
     ),
   ),
-  /** Why the wake waits, or why the watch ended. */
+  /**
+   * Since when it runs no checks, as its thread may not run commands or is moving to another
+   * machine. Older servers leave it out.
+   */
+  pausedAt: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** Why the wake waits, why the watch is paused, or why it ended. */
   failureMessage: Schema.optionalKey(Schema.NullOr(Schema.String)),
   wakeInstruction: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
@@ -97,7 +110,7 @@ export type AwakesListResponse = typeof AwakesListResponse.Type;
 
 export const AwakesCancelRequest = Schema.Struct({
   watchId: TrimmedNonEmptyString,
-  /** Drops only the waiting wake, so a watch that is still active goes on. */
+  /** Drops only the waiting wake, so an active watch goes on and later wakes still arrive. */
   wakeOnly: Schema.optionalKey(Schema.Boolean),
 });
 export type AwakesCancelRequest = typeof AwakesCancelRequest.Type;
@@ -160,10 +173,16 @@ const Instruction = Schema.String.check(
   Schema.isMaxLength(AWAKES_LIMITS.maxInstructionChars),
 );
 const Label = TrimmedNonEmptyString.check(Schema.isMaxLength(AWAKES_LIMITS.maxLabelChars));
-const durationMs = (minimum: number, maximum: number = AWAKES_LIMITS.maxDurationMs) =>
-  Schema.Int.check(Schema.isBetween({ minimum, maximum }));
-const CheckTimeoutMs = durationMs(1, AWAKES_LIMITS.maxCheckTimeoutMs);
-const ExpiresInMs = durationMs(AWAKES_LIMITS.minIntervalMs);
+const secondsUpTo = (maximumMs: number) =>
+  Schema.Finite.check(
+    Schema.isBetween({
+      minimum: AWAKES_LIMITS.minIntervalMs / 1_000,
+      maximum: maximumMs / 1_000,
+    }),
+  );
+const IntervalSeconds = secondsUpTo(AWAKES_LIMITS.maxIntervalMs);
+const TimeoutSeconds = secondsUpTo(AWAKES_LIMITS.maxDurationMs);
+const CheckTimeoutSeconds = secondsUpTo(AWAKES_LIMITS.maxCheckTimeoutMs);
 
 const AwakesMachineEntryAction = Schema.Union([
   Schema.Struct({ wake: Instruction }),
@@ -173,7 +192,7 @@ const AwakesMachineEntryAction = Schema.Union([
 const AwakesMachineState = Schema.Struct({
   /** Sensor name to target state, taken when that sensor exits 0. */
   on: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
-  after: Schema.optionalKey(Schema.Struct({ seconds: Schema.Number, target: Schema.String })),
+  after: Schema.optionalKey(Schema.Struct({ seconds: Schema.Finite, target: Schema.String })),
   entry: Schema.optionalKey(Schema.Array(AwakesMachineEntryAction)),
   final: Schema.optionalKey(Schema.Literal(true)),
 });
@@ -184,19 +203,20 @@ export const AwakesMachineDefinition = Schema.Struct({
   states: Schema.Record(Schema.String, AwakesMachineState),
   sensors: Schema.Record(
     Schema.String,
-    Schema.Struct({ condition: Command, intervalSeconds: Schema.Number }),
+    Schema.Struct({ condition: Command, intervalSeconds: Schema.Finite }),
   ),
 });
 export type AwakesMachineDefinition = typeof AwakesMachineDefinition.Type;
 
+/** What agents type, by the names that `until` has. A watch is saved and shown in milliseconds. */
 export const AwakesArmUntilInput = Schema.Struct({
   action: Schema.Literal("start"),
   label: Label,
-  command: Command,
+  condition: Command,
   cwd: Schema.optional(TrimmedNonEmptyString),
-  intervalMs: Schema.optional(durationMs(AWAKES_LIMITS.minIntervalMs)),
-  checkTimeoutMs: Schema.optional(CheckTimeoutMs),
-  expiresInMs: Schema.optional(ExpiresInMs),
+  intervalSeconds: Schema.optional(IntervalSeconds),
+  checkTimeoutSeconds: Schema.optional(CheckTimeoutSeconds),
+  timeoutSeconds: Schema.optional(TimeoutSeconds),
   wake: Schema.optional(Schema.Literals(["agent", "notify"])),
   instruction: Schema.optional(Instruction),
 });
@@ -205,22 +225,22 @@ export const AwakesArmRepeatInput = Schema.Struct({
   action: Schema.Literal("repeat"),
   label: Label,
   /** The server holds this to `minRepeatIntervalMs`; one schema here keeps the advertised tool small. */
-  intervalMs: durationMs(AWAKES_LIMITS.minIntervalMs),
-  expiresInMs: ExpiresInMs,
+  intervalSeconds: IntervalSeconds,
+  timeoutSeconds: TimeoutSeconds,
   instruction: Instruction,
-  command: Schema.optional(Command),
+  condition: Schema.optional(Command),
   cwd: Schema.optional(TrimmedNonEmptyString),
-  checkTimeoutMs: Schema.optional(CheckTimeoutMs),
-  first: Schema.optional(Schema.Literals(["now", "afterInterval"])),
+  checkTimeoutSeconds: Schema.optional(CheckTimeoutSeconds),
+  immediate: Schema.optional(Schema.Boolean),
 });
 
 export const AwakesArmMachineInput = Schema.Struct({
   action: Schema.Literal("machine"),
   label: Label,
-  machine: AwakesMachineDefinition,
+  definition: AwakesMachineDefinition,
   cwd: Schema.optional(TrimmedNonEmptyString),
-  checkTimeoutMs: Schema.optional(CheckTimeoutMs),
-  expiresInMs: Schema.optional(ExpiresInMs),
+  checkTimeoutSeconds: Schema.optional(CheckTimeoutSeconds),
+  timeoutSeconds: Schema.optional(TimeoutSeconds),
 });
 
 export const AwakesArmInput = Schema.Union([

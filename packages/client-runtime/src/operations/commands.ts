@@ -224,6 +224,8 @@ export interface StartThreadTurnInput extends ThreadCommandInput {
     readonly context?: import("@t3tools/contracts/composerContext").OrchestrationMessageContext;
     readonly idleCompaction?: import("@t3tools/contracts/orchestrationV2").OrchestrationV2IdleCompaction;
     readonly replyToMessageId?: MessageId;
+    /** From `draft-origin`. Leave it out for text the message box did not produce. */
+    readonly typedByPerson?: boolean | undefined;
   };
   readonly modelSelection?: ModelSelection;
   readonly titleSeed?: string;
@@ -322,6 +324,8 @@ export interface EditQueuedRunInput extends ThreadCommandInput {
   readonly modelSelection?: ModelSelection;
   readonly runId: RunId;
   readonly text: string;
+  /** From `draft-origin`, for what the edit changed. */
+  readonly typedByPerson?: boolean | undefined;
   /**
    * Full replacement attachment list for the queued message. Omitted =
    * text-only edit that leaves attachments untouched.
@@ -960,6 +964,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
       initialMessage: {
         messageId: input.message.messageId,
         text: input.message.text,
+        ...(input.message.typedByPerson ? { typedByPerson: true } : {}),
         ...(context ? { context } : {}),
         attachments,
       },
@@ -986,6 +991,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
           attachments.length === 0
             ? MANUAL_CONTINUATION_FALLBACK_TEXT
             : input.message.text,
+        ...(input.message.typedByPerson ? { typedByPerson: true } : {}),
         ...(context ? { context } : {}),
         ...(input.message.idleCompaction === undefined
           ? {}
@@ -1024,6 +1030,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
       threadId: input.threadId,
       messageId: input.message.messageId,
       text: input.message.text,
+      ...(input.message.typedByPerson ? { typedByPerson: true } : {}),
       ...(context ? { context } : {}),
       ...(input.message.idleCompaction === undefined
         ? {}
@@ -1387,6 +1394,7 @@ export const editQueuedRun = Effect.fn("EnvironmentCommands.editQueuedRun")(func
     threadId: input.threadId,
     runId: input.runId,
     text: input.text,
+    ...(input.typedByPerson ? { typedByPerson: true } : {}),
     ...(input.modelSelection ? { modelSelection: input.modelSelection } : {}),
     ...(attachments === undefined ? {} : { attachments }),
     ...(input.edit?.context && attachments

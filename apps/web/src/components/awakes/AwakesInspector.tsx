@@ -1,10 +1,17 @@
-import { formatAwakeCountdown } from "@t3tools/client-runtime/cartridges";
+import {
+  canRunWake,
+  formatAwakeCountdown,
+  formatAwakeElapsed,
+  hasWaitingWake,
+  isPausedAwake,
+  runLetsOthersThrough,
+} from "@t3tools/client-runtime/cartridges";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { AwakesWatchRecord, AwakesWatchStatus } from "@t3tools/contracts/awakes";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
-import { ArrowRightIcon, CheckIcon } from "lucide-react";
+import { ArrowRightIcon, CheckIcon, PauseIcon } from "lucide-react";
 import { Fragment, useState, type ReactNode } from "react";
 
 import { RelativeTime } from "~/components/RelativeTime";
@@ -110,12 +117,17 @@ function WaitingWake(props: {
   const gt = useGT();
   const messages = useMessages();
   const { pending, failure, run } = useWatchAction(props.onAct, watch.id);
+  const waited = formatAwakeElapsed(watch.waitingWake?.since, useNowSecond());
   return (
     <article data-awakes-waiting className="flex flex-col gap-3 bg-warning-surface px-4 py-3.5">
       <header className="flex flex-col gap-0.5">
         <p className="flex items-center gap-1.5 text-xs font-semibold text-warning-foreground">
           <span aria-hidden className="size-2 shrink-0 rounded-full bg-warning" />
-          {gt({ context: "a watch's message to the agent is held back" })`Wake waiting`}
+          {waited === null
+            ? gt({ context: "a watch's message to the agent is held back" })`Wake waiting`
+            : gt({
+                context: "a watch's message to the agent is held back",
+              })`Wake waiting for ${{ time: waited }}`}
         </p>
         <h3 className="text-sm font-semibold wrap-anywhere text-foreground">{watch.label}</h3>
       </header>
@@ -137,6 +149,11 @@ function WaitingWake(props: {
               gt`Couldn't update this wake. Try again.`)}
         </p>
       ) : null}
+      {runLetsOthersThrough(watch) ? (
+        <p className="text-xs text-muted-foreground">
+          <T>Running it also lets this thread's other watches wake it.</T>
+        </p>
+      ) : null}
       <footer className="flex justify-end gap-2">
         <Button
           size="xs"
@@ -146,9 +163,11 @@ function WaitingWake(props: {
         >
           {gt({ context: "button, discards a waiting wake" })`Drop`}
         </Button>
-        <Button size="xs" disabled={pending || !canOperate} onClick={() => void run("run")}>
-          <T>Run wake</T>
-        </Button>
+        {canRunWake(watch) ? (
+          <Button size="xs" disabled={pending || !canOperate} onClick={() => void run("run")}>
+            <T>Run wake</T>
+          </Button>
+        ) : null}
       </footer>
     </article>
   );
@@ -180,6 +199,10 @@ function WatchDetail(props: {
         </p>
         <h3 className="text-sm font-semibold wrap-anywhere text-foreground">{watch.label}</h3>
       </header>
+
+      {watch.failureMessage && !hasWaitingWake(watch) ? (
+        <p className="text-xs wrap-anywhere text-warning-foreground">{watch.failureMessage}</p>
+      ) : null}
 
       <WatchPipeline watch={watch} />
 
@@ -262,9 +285,15 @@ function WatchDetail(props: {
 /** The record names only the current state, so later machine states cannot be listed here. */
 function WatchPipeline({ watch }: { readonly watch: AwakesWatchRecord }) {
   const gt = useGT();
-  const current =
-    watch.currentState ||
-    (watch.kind === "repeat" ? gt`Waiting for the next follow-up` : gt`Waiting for exit 0`);
+  const paused = isPausedAwake(watch);
+  const state = watch.currentState ? (
+    <span className="font-mono wrap-anywhere">{watch.currentState}</span>
+  ) : null;
+  const current = paused
+    ? gt({ context: "watch status" })`Paused`
+    : watch.kind === "repeat"
+      ? gt`Waiting for the next follow-up`
+      : gt`Waiting for exit 0`;
   const steps: ReadonlyArray<{ readonly key: string; readonly node: ReactNode }> = [
     {
       key: "armed",
@@ -277,7 +306,18 @@ function WatchPipeline({ watch }: { readonly watch: AwakesWatchRecord }) {
     },
     {
       key: "current",
-      node: <span className="wrap-anywhere text-foreground">{current}</span>,
+      node: (
+        <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-foreground">
+          {paused ? (
+            <PauseIcon
+              aria-hidden
+              className="size-3 shrink-0 fill-current text-warning-foreground"
+            />
+          ) : null}
+          {paused || state === null ? <span className="text-balance">{current}</span> : null}
+          {state}
+        </span>
+      ),
     },
     {
       key: "wake",
@@ -285,7 +325,7 @@ function WatchPipeline({ watch }: { readonly watch: AwakesWatchRecord }) {
     },
   ];
   return (
-    <ol aria-label={gt`Watch progress`} className="flex min-w-0 items-stretch gap-1.5 text-xs">
+    <ol aria-label={gt`Watch progress`} className="flex min-w-0 items-stretch gap-1 text-xs">
       {steps.map((step, index) => (
         <Fragment key={step.key}>
           {index > 0 ? (
@@ -296,10 +336,14 @@ function WatchPipeline({ watch }: { readonly watch: AwakesWatchRecord }) {
           <li
             aria-current={step.key === "current" ? "step" : undefined}
             className={cn(
-              "flex min-w-0 items-center rounded-md border px-2 py-1.5",
+              "flex items-center rounded-md border px-2 py-1.5",
+              // The steps around the current one give way first. None gets narrower than its longest word.
               step.key === "current"
-                ? "flex-1 border-ring bg-card font-mono ring-1 ring-ring"
-                : "border-border",
+                ? cn(
+                    "min-w-min grow bg-card",
+                    paused ? "border-warning" : "border-ring ring-1 ring-ring",
+                  )
+                : "shrink-[9999] border-border",
             )}
           >
             {step.node}

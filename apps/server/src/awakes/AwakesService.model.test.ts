@@ -1,9 +1,10 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { afterEach, beforeEach, expect, it } from "@effect/vitest";
-import { EventId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EventId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2QueueHoldReason } from "@t3tools/contracts/forkOrchestration";
 import type { OrchestrationV2ServerCommand } from "@t3tools/contracts/orchestrationV2";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -18,11 +19,20 @@ import * as TestClock from "effect/testing/TestClock";
 import * as McpToolAccessTestkit from "../mcp/McpToolAccess.testkit.ts";
 import { OrchestratorDispatchError } from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
-import { holdMayEndItself, inheritedHold, stopHoldsWakes } from "../orchestration-v2/QueueHold.ts";
+import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import {
+  holdMayEndItself,
+  inheritedHold,
+  stopHoldsWakes,
+  wakeLeavesQueue,
+} from "../orchestration-v2/QueueHold.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as AwakesService from "./AwakesService.ts";
 import * as AwakesStore from "./AwakesStore.ts";
+import * as WakeAlerts from "./WakeAlerts.ts";
+import { CHECK_STARTED } from "./checkRunner.ts";
+import { WAKE_SET_ASIDE_TITLE } from "./wakeMessage.ts";
 import * as WakePrompts from "./WakePrompts.ts";
 import type { StoredWatch } from "./watchState.ts";
 
@@ -51,6 +61,7 @@ interface ModelRun {
   completedAt: DateTime.Utc | null;
   taken: boolean;
   stopped: boolean;
+  setAside: boolean;
   resends: number;
 }
 
@@ -151,9 +162,34 @@ const makeThread = Effect.gen(function* () {
       completedAt: null,
       taken: false,
       stopped: false,
+      setAside: false,
       resends: 0,
     });
     runOfMessage.set(command.messageId, id);
+    yield* pump;
+  });
+
+  /** Another agent's message, which wakes wait behind and must not hold back. */
+  const mail = Effect.gen(function* () {
+    const id = `run:${runs.length + 1}`;
+    const joins =
+      runs.some(isLive) && runs.some(({ status, queueHeld }) => status === "queued" && queueHeld);
+    const hold = joins ? inheritedHold(runs as never, false) : undefined;
+    runs.push({
+      id,
+      userMessageId: `mail:${id}`,
+      activeAttemptId: `attempt:${id}`,
+      requestedAt: yield* DateTime.now,
+      status: "queued",
+      queueHeld: hold !== undefined,
+      ...(hold?.queueHoldReason === undefined ? {} : { queueHoldReason: hold.queueHoldReason }),
+      startedAt: null,
+      completedAt: null,
+      taken: false,
+      stopped: false,
+      setAside: false,
+      resends: 0,
+    });
     yield* pump;
   });
 
@@ -163,6 +199,17 @@ const makeThread = Effect.gen(function* () {
     const run = "runId" in command ? runs.find(({ id }) => id === command.runId) : undefined;
     if (run !== undefined) {
       if (command.type === "queued-run.cancel") run.status = "cancelled";
+      if (command.type === "queued-wake.set-aside") {
+        if (run.status !== "queued" || !wakeLeavesQueue(run)) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "Refused.",
+          });
+        }
+        run.status = "cancelled";
+        run.setAside = true;
+      }
       if (command.type === "run.interrupt") {
         run.status = "interrupted";
         run.stopped = true;
@@ -184,6 +231,9 @@ const makeThread = Effect.gen(function* () {
     run.status = "completed";
     run.completedAt = now;
     if (isWake(run)) lastWakeEndedAt = DateTime.toEpochMillis(now);
+    for (const held of runs) {
+      if (held.status === "queued" && holdMayEndItself(held)) held.queueHeld = false;
+    }
     yield* pump;
   });
   const stop = Effect.gen(function* () {
@@ -275,14 +325,45 @@ const makeThread = Effect.gen(function* () {
           .filter((run) => run.taken)
           .filter((run) => filter.providerTurnAttemptIds?.includes(run.activeAttemptId) ?? true)
           .map((run) => ({ runAttemptId: run.activeAttemptId })),
-        turnItems: runs
-          .filter((run) => run.stopped && filter.turnItemRunIds?.includes(run.id))
-          .map((run) => ({ id: `stop:${run.id}`, type: "run_interrupt_request" })),
+        turnItems: runs.flatMap((run) =>
+          !filter.turnItemRunIds?.includes(run.id)
+            ? []
+            : [
+                ...(run.stopped ? [{ id: `stop:${run.id}`, type: "run_interrupt_request" }] : []),
+                ...(run.setAside
+                  ? [
+                      {
+                        id: IdAllocator.derive.runSignalTurnItem({
+                          runId: RunId.make(run.id),
+                          signal: "server-recovery",
+                        }),
+                        type: "system_notice",
+                        title: WAKE_SET_ASIDE_TITLE,
+                      },
+                    ]
+                  : []),
+              ],
+        ),
       })),
     streamReactorEvents: () => Stream.fromPubSub(events),
   } as never);
 
-  return { layer, provider, refuse, prompts, problems, askedFor, endTurn, stop, resume, recover };
+  const blocksMail = () =>
+    runs.some((run) => isWake(run) && run.status === "queued" && wakeLeavesQueue(run));
+  return {
+    layer,
+    provider,
+    refuse,
+    prompts,
+    problems,
+    askedFor,
+    blocksMail,
+    mail,
+    endTurn,
+    stop,
+    resume,
+    recover,
+  };
 });
 
 /** A small seeded generator, so a failing sequence can be run again by its seed. */
@@ -302,7 +383,7 @@ const runSequence = Effect.fnUntraced(function* (seed: number) {
   const thread = yield* makeThread;
   const saved = new Map<string, StoredWatch>();
   const layerService = AwakesService.layerWithoutStore.pipe(
-    Layer.provide(WakePrompts.layerWithoutStore),
+    Layer.provide(Layer.merge(WakePrompts.layerWithoutStore, WakeAlerts.layerWithoutStore)),
     Layer.provide(
       Layer.mergeAll(
         thread.layer,
@@ -314,11 +395,16 @@ const runSequence = Effect.fnUntraced(function* (seed: number) {
           savePrompt: () => Effect.void,
           removePrompt: () => Effect.void,
           prunePrompts: () => Effect.void,
+          loadAlerts: Effect.succeed([]),
+          saveAlert: () => Effect.void,
+          removeAlert: () => Effect.void,
         }),
         Layer.succeed(ProjectStore.ProjectStoreV2, {} as never),
+        Layer.succeed(ProviderAdapterRegistry.ProviderAdapterRegistryV2, {} as never),
         Layer.succeed(ProcessRunner.ProcessRunner, {
-          run: () =>
-            Effect.succeed({
+          run: ({ onStdoutChunk }) => {
+            onStdoutChunk?.(new TextEncoder().encode(CHECK_STARTED));
+            return Effect.succeed({
               stdout: "",
               stderr: "",
               code: ChildProcessSpawner.ExitCode(0),
@@ -327,7 +413,8 @@ const runSequence = Effect.fnUntraced(function* (seed: number) {
               stderrTruncated: false,
               stdoutInvalidUtf8: false,
               stderrInvalidUtf8: false,
-            }),
+            });
+          },
         }),
         NodeCrypto.layer,
         NodeServices.layer,
@@ -356,6 +443,7 @@ const runSequence = Effect.fnUntraced(function* (seed: number) {
     const stopped = takenAtStop === null ? [] : armed.filter((id) => !takenAtStop?.has(id));
     const broken = [
       ...thread.problems,
+      ...(thread.blocksMail() ? ["a held wake stayed in the queue"] : []),
       ...armed.filter((id) => taken(id) > 1).map(() => "a prompt was taken twice"),
       ...stopped.filter((id) => taken(id) > 0).map(() => "a Stop was undone"),
       ...stopped
@@ -374,8 +462,8 @@ const runSequence = Effect.fnUntraced(function* (seed: number) {
         server.awakes.arm(threadId, {
           action: "start",
           label: "W",
-          command: "true",
-          intervalMs: 1_000,
+          condition: "true",
+          intervalSeconds: 1,
         }),
       ).pipe(
         Effect.orDie,
@@ -383,6 +471,7 @@ const runSequence = Effect.fnUntraced(function* (seed: number) {
       ),
     ],
     ["end turn", thread.endTurn],
+    ["mail", thread.mail],
     ["pass a minute", pass(MINUTE)],
     ["pass hours", pass(130 * MINUTE)],
     ["provider takes", Effect.sync(() => (thread.provider.mode = "take"))],
@@ -453,7 +542,7 @@ const runSequence = Effect.fnUntraced(function* (seed: number) {
   yield* Scope.close(server.scope, Exit.void);
   yield* thread.recover;
   server = yield* boot;
-  for (let index = 0; index < armed.length * 3 + 3; index += 1) {
+  for (let index = 0; index < armed.length * 3 + STEPS; index += 1) {
     yield* thread.resume;
     yield* pass(130 * MINUTE);
     yield* thread.endTurn;

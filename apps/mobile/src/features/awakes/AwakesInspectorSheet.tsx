@@ -5,7 +5,10 @@ import {
   formatAwakeCountdown,
   formatAwakeElapsed,
   groupAwakes,
+  canRunWake,
   hasWaitingWake,
+  isPausedAwake,
+  runLetsOthersThrough,
 } from "@t3tools/client-runtime/cartridges";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -59,6 +62,11 @@ const STATUS_LABELS: Record<AwakesWatchStatus, string | Msg> = {
   cancelled: msg({ context: "watch status" })`Cancelled`,
   failed: msg({ context: "watch status" })`Failed`,
 };
+
+const PAUSED_LABEL = msg({ context: "watch status" })`Paused`;
+
+const statusLabel = (watch: AwakesWatchRecord) =>
+  isPausedAwake(watch) ? PAUSED_LABEL : STATUS_LABELS[watch.status];
 
 export function AwakesInspectorSheet(props: {
   readonly threadRef: ScopedThreadRef;
@@ -150,7 +158,7 @@ function WatchRow(props: {
   const m = useMessages();
   const palette = useAccentPalette();
   const { watch } = props;
-  const deadline = watch.status === "active" ? awakeDeadline(watch) : null;
+  const deadline = watch.status === "active" && !isPausedAwake(watch) ? awakeDeadline(watch) : null;
   const nowMs = useVisibleSecondClock(deadline !== null, (clientMs) =>
     awakeCountdownTick(deadline, toServerClock(props.environmentId, clientMs)),
   );
@@ -179,7 +187,7 @@ function WatchRow(props: {
         </Text>
       </View>
       <Text className="shrink-0 text-xs tabular-nums text-foreground-muted">
-        {deadline ? formatAwakeCountdown(deadline.at, nowMs) : m(STATUS_LABELS[watch.status])}
+        {deadline ? formatAwakeCountdown(deadline.at, nowMs) : m(statusLabel(watch))}
       </Text>
     </Pressable>
   );
@@ -231,6 +239,11 @@ function WaitingWake(props: {
     AuthOrchestrationOperateScope,
   );
   const { pending, act } = useWatchCommand(threadRef, watch.id);
+  const since = watch.waitingWake?.since;
+  const nowMs = useVisibleSecondClock(since !== undefined, (clientMs) =>
+    toServerClock(threadRef.environmentId, clientMs),
+  );
+  const waited = formatAwakeElapsed(since, nowMs);
   return (
     <View
       className="gap-3 rounded-2xl border bg-warning p-4"
@@ -243,7 +256,11 @@ function WaitingWake(props: {
             accessibilityRole="header"
             className="shrink text-sm font-t3-bold text-warning-foreground"
           >
-            {gt({ context: "a watch's message to the agent is held back" })`Wake waiting`}
+            {waited === null
+              ? gt({ context: "a watch's message to the agent is held back" })`Wake waiting`
+              : gt({
+                  context: "a watch's message to the agent is held back",
+                })`Wake waiting for ${{ time: waited }}`}
           </Text>
         </View>
         <Text className="font-t3-bold">{watch.label}</Text>
@@ -253,14 +270,21 @@ function WaitingWake(props: {
           </Text>
         ) : null}
       </View>
+      {runLetsOthersThrough(watch) ? (
+        <Text className="text-sm text-foreground-secondary">
+          <T>Running it also lets this thread's other watches wake it.</T>
+        </Text>
+      ) : null}
       <View className="flex-row flex-wrap gap-2">
-        <Button
-          tone="primary"
-          label={gt`Run wake`}
-          loading={pending === "run"}
-          disabled={!canOperate || pending !== null}
-          onPress={() => void act("run")}
-        />
+        {canRunWake(watch) ? (
+          <Button
+            tone="primary"
+            label={gt`Run wake`}
+            loading={pending === "run"}
+            disabled={!canOperate || pending !== null}
+            onPress={() => void act("run")}
+          />
+        ) : null}
         <Button
           tone="danger"
           label={gt({ context: "button, discards a waiting wake" })`Drop`}
@@ -312,7 +336,7 @@ function WatchInspector(props: {
                     : "text-foreground-muted",
               )}
             >
-              {m(STATUS_LABELS[watch.status])}
+              {m(statusLabel(watch))}
             </Text>
           </View>
         </View>
@@ -320,7 +344,13 @@ function WatchInspector(props: {
           {watch.label}
         </Text>
         {watch.failureMessage && !hasWaitingWake(watch) ? (
-          <Text selectable className="text-sm text-danger-foreground">
+          <Text
+            selectable
+            className={cn(
+              "text-sm",
+              isActive ? "text-warning-foreground" : "text-danger-foreground",
+            )}
+          >
             {watch.failureMessage}
           </Text>
         ) : null}

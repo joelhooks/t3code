@@ -25,6 +25,16 @@ export function isAwakesAllowedForThread(
   return threadId !== undefined && allowedThreads.has(threadId);
 }
 
+/** Whether the settings name this very thread, rather than let every thread in. */
+export function isAwakesThreadNamed(
+  threadId: string,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  return (
+    isAwakesEnabled(env) && parseCsvSet(env.T3CODE_AWAKES_ALLOWED_THREADS)?.has(threadId) === true
+  );
+}
+
 export function isAwakesActionAllowed(
   action: string,
   env: NodeJS.ProcessEnv = process.env,

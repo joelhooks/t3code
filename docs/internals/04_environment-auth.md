@@ -44,6 +44,21 @@ model.
   `settings:write`, whether it arrives in a settings patch or a project update. A scheduled
   task's gate script is the same kind of host command and rides on the task's
   `orchestration:operate` save; agents cannot set one because MCP `schedule_task` omits it.
+- **A message's sender record is for readers of the database only.** The server stores which client
+  session sent or edited a message as `senderStamp` in the message's stored JSON, from its own
+  authenticated session ([`messageSender.ts`](../../apps/server/src/orchestration-v2/messageSender.ts)).
+  It names sessions and device keys, so it goes to no client, agent or linked environment: keep it
+  out of the contracts. The device type in it is the client's own word, not proof of the device.
+  `receivedAt` is the server's clock when the message first came in. Use it to order messages, not
+  `createdAt`, which moves when the server requeues or promotes a message.
+  `typedByPerson` is also the client's own word: it says the text came from the message box, by typing, pasting or dictation.
+  It does not say "these are the person's exact words", because a model may have cleaned up what was
+  dictated. The person has seen the result, though: words a queued Send takes before they are shown
+  do not get it. A message and every one of its edits need it before the present text is vouched for.
+  Only `apps/mobile` sends it, so text from any other client reads as not known. Whatever else fills
+  a draft there ends it by doing nothing
+  ([`draftOrigin.ts`](../../packages/client-runtime/src/draftOrigin.ts)), so never mark the
+  exceptions instead. MCP tools have no such input, because an agent cannot vouch for a person.
 - **Backward-compatible scope evolution.** Token exchange intersects requested scopes with the
   pairing grant, dropping retired/unknown names and failing before consuming a link if none remain.
   Stored grants are never expanded when scopes split. Auth responses preserve legacy `scopes`

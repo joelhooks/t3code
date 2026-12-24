@@ -1264,11 +1264,21 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
   );
 
   it.effect.each([
-    { runtimeMode: "full-access" as const, turnIdKind: "present" as const },
-    { runtimeMode: "auto-accept-edits" as const, turnIdKind: "null" as const },
+    {
+      runtimeMode: "full-access" as const,
+      turnIdKind: "present" as const,
+      decision: "acceptAlways" as const,
+      approval: "always",
+    },
+    {
+      runtimeMode: "auto-accept-edits" as const,
+      turnIdKind: "null" as const,
+      decision: "accept" as const,
+      approval: "once",
+    },
   ])(
-    "handles MCP access approvals in $runtimeMode with a $turnIdKind turn id",
-    ({ runtimeMode, turnIdKind }) =>
+    "asks about an app in $runtimeMode with a $turnIdKind turn id, and answers $approval",
+    ({ runtimeMode, turnIdKind, decision, approval }) =>
       Effect.gen(function* () {
         let reply: unknown;
         const { harness, thread } = yield* openCodexHarness({
@@ -1295,25 +1305,23 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
         const turn = yield* thread.startTurn("Read the dashboard in Chrome.", {
           runtimePolicy: { runtimeMode },
         });
-        if (runtimeMode === "full-access") {
-          const terminal = yield* turn.awaitTerminal();
-          assert.equal(terminal.status, "completed");
-          assert.isEmpty(harness.requests());
-          assert.deepEqual(reply, { action: "accept", content: { approval: "once" } });
-          return;
-        }
         const request = yield* turn.awaitRequest();
+        assert.isUndefined(reply);
         assert.equal(request.kind, "mcp-elicitation");
-        const approval = harness
+        const card = harness
           .turnItems()
           .findLast((item) => item.type === "approval_request" && item.requestId === request.id);
-        assert.deepInclude(approval, {
+        assert.deepInclude(card, {
           appName: "Google Chrome",
           prompt: "Allow ChatGPT to use Google Chrome?",
         });
-        yield* turn.respond({ requestId: request.id, decision: "accept" });
+        yield* turn.respond({ requestId: request.id, decision });
         assert.equal((yield* turn.awaitTerminal()).status, "completed");
-        assert.deepEqual(reply, { action: "accept", content: { approval: "once" } });
+        assert.deepEqual(reply, {
+          action: "accept",
+          content: { approval },
+          ...(decision === "acceptAlways" ? { _meta: { persist: "always" } } : {}),
+        });
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
@@ -1374,6 +1382,78 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
       yield* turn.respond({ requestId: request.id, decision: "accept" });
       yield* turn.awaitTerminal();
       assert.deepEqual(reply, { action: "accept", content: { approval_choice: "ALLOW_ONCE" } });
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect.each([
+    { name: "no choices", _meta: null, choices: undefined, asks: true },
+    { name: "other words for them", _meta: null, choices: ["allow", "deny"], asks: true },
+    {
+      name: "Codex's own permission",
+      _meta: { codex_approval_kind: "mcp_tool_call" },
+      choices: undefined,
+      asks: false,
+    },
+    {
+      name: "Codex's kind and a request type",
+      _meta: { codex_approval_kind: "mcp_tool_call", codex_request_type: "approval_request" },
+      choices: undefined,
+      asks: true,
+    },
+    {
+      name: "Codex's kind and a sensitive action",
+      _meta: { codex_approval_kind: "mcp_tool_call", codex_sensitive_action: true },
+      choices: undefined,
+      asks: true,
+    },
+    {
+      name: "a permission Codex wants a person for",
+      _meta: { codex_approval_kind: "mcp_tool_call", codex_requires_user_input: true },
+      choices: undefined,
+      asks: true,
+    },
+  ])("asks in Full access about a tool's question with $name: $asks", ({ _meta, choices, asks }) =>
+    Effect.gen(function* () {
+      let reply: unknown;
+      const { harness, thread } = yield* openCodexHarness({
+        scenario: "mcp-server-question",
+        client: {
+          onTurnStart: ({ threadId, turnId, controller }) =>
+            Effect.gen(function* () {
+              reply = yield* controller.sendServerRequest("mcpServer/elicitation/request", {
+                threadId,
+                turnId,
+                serverName: "mail",
+                mode: "form",
+                message: "Approve send_mail?",
+                _meta,
+                requestedSchema: {
+                  type: "object",
+                  properties:
+                    choices === undefined ? {} : { choice: { type: "string", enum: choices } },
+                },
+              });
+              yield* controller.completeTurn({ threadId, turnId, status: "completed" });
+            }),
+        },
+      });
+      const turn = yield* thread.startTurn("Send the message.", {
+        runtimePolicy: { runtimeMode: "full-access" },
+      });
+      const request = yield* turn
+        .awaitRequest()
+        .pipe(Effect.raceFirst(turn.awaitTerminal().pipe(Effect.as(undefined))));
+      if (!asks) {
+        assert.isUndefined(request);
+        assert.isEmpty(harness.requests());
+        assert.deepEqual(reply, { action: "accept", content: {} });
+        return;
+      }
+      assert.isDefined(request, "The turn ended without asking");
+      assert.isUndefined(reply);
+      yield* turn.respond({ requestId: request.id, decision: "decline" });
+      yield* turn.awaitTerminal();
+      assert.deepEqual(reply, { action: "decline" });
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 

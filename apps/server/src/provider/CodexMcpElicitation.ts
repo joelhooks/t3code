@@ -109,15 +109,22 @@ function mcpElicitationFieldOptions(field: typeof McpElicitationFormField.Type) 
   }));
 }
 
-// A server asking for an explicit allow/deny decision needs a person's answer,
-// even when Codex can run the tool without asking for local permission.
-export function mcpElicitationRequiresConfirmation(payload: McpElicitationResponseInput): boolean {
-  const form = mcpElicitationFormFields(payload);
-  return Object.values(form?.properties ?? {}).some((field) => {
-    const values = mcpElicitationFieldOptions(field).map((option) => option.value);
-    return values.includes("ALLOW_ONCE") && values.includes("DENY_ONCE");
-  });
-}
+const isCodexPermissionMetadata = Schema.is(
+  Schema.Struct({
+    codex_approval_kind: Schema.Literal("mcp_tool_call"),
+    codex_requires_user_input: Schema.optionalKey(Schema.Literal(false)),
+    codex_sensitive_action: Schema.optionalKey(Schema.Literal(false)),
+    codex_request_type: Schema.optionalKey(Schema.Undefined),
+  }),
+);
+
+// Full access waives Codex's own permission to call a tool, and no question of a server's. The kind
+// alone does not tell them apart: Codex passes a server's metadata on, and one that asks for a review
+// uses the same kind with a request type or a sensitive action, which Codex's own never has.
+export const mcpElicitationRequiresConfirmation = ({
+  _meta,
+}: Pick<EffectCodexSchema.McpServerElicitationRequestParams, "_meta">): boolean =>
+  !isCodexPermissionMetadata(_meta);
 
 function isMcpElicitationPersistenceField(
   key: string,

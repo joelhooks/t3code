@@ -22,6 +22,7 @@ export async function recoverFailedThreadDraft(message: QueuedThreadMessage): Pr
 
   await mergeComposerDraftContent(targetKey, {
     text: source.text,
+    origin: source.origin,
     context: source.context,
     attachments: [],
   });

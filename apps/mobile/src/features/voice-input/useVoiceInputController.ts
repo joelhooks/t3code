@@ -32,7 +32,11 @@ export function useVoiceInputController(input: {
   readonly onSegments?: VoiceInputTarget["onSegments"];
   readonly hasMarkup?: VoiceInputTarget["hasMarkup"];
   readonly finalizeTranscript?: VoiceInputTarget["finalizeTranscript"];
-  readonly onChangeDraftMessage: (value: string, selection: ComposerEditorSelection) => void;
+  readonly onChangeDraftMessage: (
+    value: string,
+    selection: ComposerEditorSelection,
+    sendsUnseen: boolean,
+  ) => void;
   readonly onChangeSelection: (selection: ComposerEditorSelection) => void;
 }) {
   const global = useGlobalVoiceInput();
@@ -77,7 +81,7 @@ export function useVoiceInputController(input: {
         ownerKey,
         captured.readDraftMessage,
         (text, selection) => {
-          captured.onChangeDraftMessage(text, selection);
+          captured.onChangeDraftMessage(text, selection, session.sendsUnseen);
           if (ownsDraft()) {
             latestInput.current.onChangeSelection(selection);
           }

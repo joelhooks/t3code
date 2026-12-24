@@ -8701,5 +8701,11 @@
   "5effc6199cade99e": ["Verknüpfungen von anderen Rechnern funktionieren dann nicht mehr: ", ["machines"], "."],
   "169e4fc028407576": "Wenn du ihn für eine Umgebung deaktivierst, laden Claude, Codex und GitHub Copilot ihn dort nicht mehr. Andere Agenten laden ihn weiterhin.",
   "f2ed9b1dffc8ebe7": "Öffnet den Entwurf im Eingabefeld für neue Aufgaben.",
-  "0b79382c585d2aed": "Wird gesendet, sobald die Umgebung wieder verbunden ist. Öffnet die Aufgabe zum Bearbeiten."
+  "0b79382c585d2aed": "Wird gesendet, sobald die Umgebung wieder verbunden ist. Öffnet die Aufgabe zum Bearbeiten.",
+  "5d2f6700988eca07": "Deine Markierungen sind bereits im Chat.",
+  "1c3fc892fda58057": [["paused"], " von ", ["active"], " pausiert"],
+  "5b4ded3f0c798907": [["paused", "plural", { "=1": "Pausiert", "other": [["paused"], " pausiert"] }]],
+  "abafb7b57b04ece7": "Pausiert",
+  "f0e51183f84fb04c": ["Weckruf wartet seit ", ["time"]],
+  "cd82d151f45733e1": "Wenn du ihn ausführst, können auch die anderen Überwachungen dieses Threads ihn wieder wecken."
 }

@@ -1,9 +1,12 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Owns a real server process: its exact pid, its signals and its database files.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeHttp from "node:http";
+import type * as NodeNet from "node:net";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 
+import type { AwakesMachineDefinition } from "@t3tools/contracts/awakes";
 import { CommandId, MessageId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { EnvironmentHttpApi } from "@t3tools/contracts/environmentHttp";
 import { ORCHESTRATION_PROTOCOL_VERSION } from "@t3tools/contracts/environment";
@@ -30,9 +33,11 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpApiClient from "effect/http-api/HttpApiClient";
 
+import { processesHolding } from "../src/persistence/openDatabaseFiles.ts";
 import type { AwakesHoldPoint, AwakesKillPoint } from "../src/awakes/faultInjection.ts";
 import type { AwakesSendFault } from "../src/awakes/sendFault.ts";
 import { createWatch, StoredWatch } from "../src/awakes/watchState.ts";
+import { ownedAgentSlice } from "../src/process/agentScope.ts";
 
 class RealServerError extends Schema.TaggedError<RealServerError>()("RealServerError", {
   message: Schema.String,
@@ -53,6 +58,20 @@ const decodeRefusal = json(
     content: Schema.Tuple([
       Schema.Struct({ text: Schema.fromJsonString(Schema.Struct({ message: Schema.String })) }),
     ]),
+  }),
+);
+const decodePublished = json(
+  Schema.Struct({
+    threadId: Schema.String,
+    state: Schema.NullOr(
+      Schema.Struct({
+        phase: Schema.String,
+        threadTitle: Schema.String,
+        projectTitle: Schema.String,
+        deepLink: Schema.String,
+        updatedAt: Schema.String,
+      }),
+    ),
   }),
 );
 /** A line of `RecordingReplayAgent`. */
@@ -85,7 +104,30 @@ const withoutMiseLaunchers = (hostPath: string, nodeFolder: string): string =>
     nodeFolder,
   ].join(NodePath.delimiter);
 
+/**
+ * The processes of one test home, by what no other home has: a control group in its agents' slice, or
+ * a working folder inside it. Empty without /proc, where T3 Code starts nothing that stays.
+ */
+const processesOf = (root: string, slice: string): ReadonlyArray<number> => {
+  const belongs = (pid: string) => {
+    try {
+      return (
+        NodeFS.readlinkSync(`/proc/${pid}/cwd`).startsWith(`${root}/`) ||
+        NodeFS.readFileSync(`/proc/${pid}/cgroup`, "utf8").includes(`/${slice}/`)
+      );
+    } catch {
+      // It ended, or it is another user's.
+      return false;
+    }
+  };
+  if (!NodeFS.existsSync("/proc")) return [];
+  return NodeFS.readdirSync("/proc")
+    .filter((name) => /^\d+$/u.test(name) && belongs(name))
+    .map(Number);
+};
+
 /** Names the wait that hangs; nothing passes by reaching it. */
+const PORT_TRIES = 5;
 const GIVE_UP_AFTER = "30 seconds";
 /** For the one wait that is itself a minute long: the idle gap between two wakes. */
 const LONG_GIVE_UP_AFTER = "90 seconds";
@@ -149,6 +191,27 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
   const claude = at("claude");
   const clockModule = new URL("./MovableClock.ts", import.meta.url).href;
   const clockPath = path.join(home, "clock-offset");
+
+  const published: Array<string> = [];
+  /** Stands in for the service that alerts phones, and only keeps what it is told. */
+  const phones = yield* Effect.acquireRelease(
+    Effect.callback<NodeHttp.Server>((resume) => {
+      const listening = NodeHttp.createServer((request, response) => {
+        let body = "";
+        request.on("data", (chunk) => (body += String(chunk)));
+        request.on("end", () => {
+          published.push(body);
+          response.end();
+        });
+      }).listen(0, "127.0.0.1", () => resume(Effect.succeed(listening)));
+    }),
+    (listening) =>
+      Effect.sync(() => {
+        listening.closeAllConnections();
+        listening.close();
+      }),
+  );
+  const { port: phonesPort } = phones.address() as NodeNet.AddressInfo;
 
   const env = {
     PATH: withoutMiseLaunchers(hostEnvironment.PATH ?? "", path.dirname(node)),
@@ -273,6 +336,15 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
     `SELECT count(*) AS count FROM orchestration_v2_projection_runs
      WHERE status IN ('queued', 'preparing', 'starting', 'running', 'waiting')`,
   ).pipe(Effect.map(([row]) => row?.count));
+  /** What waits in every thread's queue. The mail relay delivers nothing while any of it is held. */
+  const queue = read<{ readonly text: string; readonly held: number | null }>(
+    "statev2.sqlite",
+    `SELECT message.payload_json ->> '$.text' AS text, run.payload_json ->> '$.queueHeld' AS held
+     FROM orchestration_v2_projection_runs AS run
+     JOIN orchestration_v2_projection_messages AS message
+       ON message.message_id = run.payload_json ->> '$.userMessageId'
+     WHERE run.status = 'queued' ORDER BY run.ordinal`,
+  ).pipe(Effect.map((rows) => rows.map(({ text, held }) => ({ text, held: held === 1 }))));
   const watches = read<{ readonly json: string }>(
     "awakes.sqlite",
     "SELECT watch_json AS json FROM awakes_watches ORDER BY watch_json ->> '$.createdAt'",
@@ -324,9 +396,9 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
         wakeRuns: Effect.exit(wakeRuns),
         wakesTaken: Effect.exit(wakesTaken),
       });
-      const log = yield* fs.readFileString(at("server.log")).pipe(Effect.orElseSucceed(() => ""));
+      const log = yield* readLog;
       return yield* new RealServerError({
-        message: `${why} before ${what}. Now: ${yield* Effect.orDie(encodeJson(seen))}\n${log.slice(-2_000)}`,
+        message: `${why} before ${what}. Now: ${yield* Effect.orDie(encodeJson(seen))}\nDatabases open before its start: ${heldBefore || "none"}. Open now: ${(yield* databasesHeld) || "none"}.\n${log.slice(-6_000)}`,
       });
     });
     const found = look.pipe(
@@ -352,16 +424,29 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
         );
   };
 
-  /** Starts `t3 serve` on this home. It is killed when the scope closes, if it still runs. */
-  const start = Effect.fn("RealServer.start")(function* (
-    options: {
-      readonly threadId?: string;
-      readonly killAt?: AwakesKillPoint;
-      readonly holdAt?: AwakesHoldPoint;
-      readonly refuseSend?: AwakesSendFault;
-    } = {},
-  ) {
-    const port = yield* net.reserveLoopbackPort();
+  interface StartOptions {
+    readonly threadId?: string;
+    readonly killAt?: AwakesKillPoint;
+    readonly holdAt?: AwakesHoldPoint;
+    readonly refuseSend?: AwakesSendFault;
+    readonly alertsPhones?: boolean;
+    /** Added to the server's own environment. */
+    readonly env?: NodeJS.ProcessEnv;
+  }
+
+  /** What still had the databases open just before the last start: a killed server can leave some. */
+  let heldBefore = "";
+  const databasesHeld = Effect.sync(() =>
+    (processesHolding(`${stateDir}/`) ?? [])
+      .flatMap(({ files, name, pid }) => {
+        const databases = files.filter((file) => file.includes(".sqlite"));
+        return databases.length === 0 ? [] : [`${name} ${pid}: ${databases.join(", ")}`];
+      })
+      .join("; "),
+  );
+
+  const launch = Effect.fn("RealServer.launch")(function* (options: StartOptions, port: number) {
+    heldBefore = yield* databasesHeld;
     const died = yield* Deferred.make<Death>();
     const child = yield* Effect.acquireRelease(
       Effect.sync(() => {
@@ -401,10 +486,14 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
                 T3CODE_AWAKES_TEST_HOLD_AT: options.holdAt,
                 T3CODE_AWAKES_TEST_KILL_MARKER: killMarker,
               }),
+              ...(options.alertsPhones === true && {
+                T3CODE_AGENT_AWARENESS_MIRROR_URL: `http://127.0.0.1:${phonesPort}`,
+              }),
               ...(options.refuseSend !== undefined && {
                 T3CODE_AWAKES_TEST_FAULT_INJECTION: "1",
                 T3CODE_AWAKES_TEST_REFUSE_SEND: options.refuseSend,
               }),
+              ...options.env,
             },
           },
         );
@@ -428,6 +517,21 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
         Effect.asVoid,
       ),
     } satisfies Running;
+  });
+
+  const readLog = fs.readFileString(at("server.log")).pipe(Effect.orElseSucceed(() => ""));
+
+  /** Starts `t3 serve` on this home. It is killed when the scope closes, if it still runs. */
+  const start = Effect.fn("RealServer.start")(function* (options: StartOptions = {}) {
+    for (let attempt = 1; ; attempt += 1) {
+      const logged = (yield* readLog).length;
+      const server = yield* launch(options, yield* net.reserveLoopbackPort());
+      yield* Effect.raceFirst(server.died, Effect.ignore(ready(server)));
+      // A port is only free until something else takes it, which a busy machine soon does.
+      const lostPort = (yield* readLog).slice(logged).includes("EADDRINUSE");
+      if (!lostPort || attempt === PORT_TRIES) return server;
+      yield* server.died;
+    }
   });
 
   const ended = (server: Running) =>
@@ -469,14 +573,17 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
     cli(["thread", "send", to, text, ...(wait ? ["--wait"] : [])]),
   );
 
-  /** One real turn in which the thread's agent calls the MCP tool. Returns what it was told. */
+  /** One real turn in which the thread's agent calls an MCP tool. Returns what it was told. */
   const callTool = Effect.fn("RealServer.callTool")(function* (
     threadId: string,
     input: { readonly [key: string]: unknown },
+    tool = "awakes_watch",
+    /** What only the Claude stand-in can do: a call by a subagent of its own, or without hooks. */
+    claude: { readonly agentId?: string; readonly bare?: boolean } = {},
   ) {
     yield* fs.writeFileString(
       path.join(home, "call-tool.json"),
-      yield* encodeJson({ tool: "awakes_watch", input }),
+      yield* encodeJson({ tool, input, ...claude }),
     );
     const answers = entries.pipe(Effect.map((all) => all.flatMap(({ answer }) => answer ?? [])));
     const before = (yield* answers).length;
@@ -504,11 +611,11 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
   });
 
   /** Saves a watch as if the thread had armed it, for an agent with no tool. No server may run. */
-  const saveArmed = Effect.fn("RealServer.saveArmed")(function* (input: {
-    readonly label: string;
-    readonly command: string;
-    readonly instruction: string;
-  }) {
+  const saveArmed = Effect.fn("RealServer.saveArmed")(function* (
+    input:
+      | { readonly label: string; readonly command: string; readonly instruction: string }
+      | { readonly label: string; readonly machine: AwakesMachineDefinition },
+  ) {
     const [thread] = yield* read<{ readonly projectId: string }>(
       "statev2.sqlite",
       `SELECT payload_json ->> '$.projectId' AS projectId
@@ -522,14 +629,18 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
         projectId: ProjectId.make(thread.projectId),
         label: input.label,
         definition: {
-          kind: "until",
-          command: input.command,
           cwd: workspace,
           checkTimeoutMs: 30_000,
-          intervalMs: 1_000,
           expiresAt: null,
-          wake: "agent",
-          instruction: input.instruction,
+          ...("machine" in input
+            ? { kind: "machine" as const, machine: input.machine }
+            : {
+                kind: "until" as const,
+                command: input.command,
+                intervalMs: 1_000,
+                wake: "agent" as const,
+                instruction: input.instruction,
+              }),
         },
       },
       yield* Clock.currentTimeMillis,
@@ -584,6 +695,17 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
           createdBy: "user",
           creationSource: "web",
         })),
+      /** Forks the thread where it is now. */
+      fork: (to: string) =>
+        dispatch((commandId) => ({
+          type: "thread.fork",
+          commandId,
+          sourceThreadId: self,
+          targetThreadId: ThreadId.make(to),
+          sourcePoint: { type: "latest_stable" },
+          createdBy: "user",
+          creationSource: "web",
+        })),
       /** What the app's Stop button sends. */
       stop: dispatch((commandId) => ({ type: "thread.stop", commandId, threadId: self })),
       resumeQueue: dispatch((commandId) => ({ type: "queue.resume", commandId, threadId: self })),
@@ -596,6 +718,8 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
         })),
       runWake: (watchId: string) => http.awakes.run({ headers: {}, payload: { watchId } }),
       cancelWatch: (watchId: string) => http.awakes.cancel({ headers: {}, payload: { watchId } }),
+      dropWake: (watchId: string) =>
+        http.awakes.cancel({ headers: {}, payload: { watchId, wakeOnly: true } }),
       /** The app's default list, which leaves out watches that have nothing left to do. */
       listWatches: http.awakes
         .list({ headers: {}, query: { threadId: self } })
@@ -668,6 +792,38 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
         .run(ms);
     });
 
+  // The placeholder that keeps an agent's scope open outlives a killed server, for the next one on the
+  // same home to stop. This home has no next one. Added first, so it runs after all servers ended.
+  const slice = ownedAgentSlice(stateDir);
+  const realRoot = yield* fs.realPath(root);
+  yield* Effect.addFinalizer(() =>
+    eventually(
+      undefined,
+      "everything on its home ended",
+      Effect.sync(() => {
+        const left = processesOf(realRoot, slice);
+        for (const pid of left) {
+          try {
+            process.kill(pid, "SIGKILL");
+          } catch {
+            // It ended by itself.
+          }
+        }
+        return left.length === 0 ? true : undefined;
+      }),
+    ).pipe(
+      Effect.andThen(
+        // systemd keeps the emptied slice; without systemd there is none.
+        Effect.callback<void>((resume) => {
+          NodeChildProcess.execFile("systemctl", ["--user", "stop", slice], () =>
+            resume(Effect.void),
+          );
+        }),
+      ),
+      Effect.orDie,
+    ),
+  );
+
   const threadId = yield* Effect.gen(function* () {
     yield* ready(yield* start());
     yield* cli(["project", "add", workspace]);
@@ -680,6 +836,10 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
 
   return {
     threadId,
+    cli,
+    read,
+    /** The PATH of its servers, for a test that has to put something before it. */
+    path: env.PATH,
     marker: path.join(home, "marker"),
     killMarker,
     holdPath,
@@ -721,6 +881,9 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
     wakeRuns,
     wakeTurns,
     openRuns,
+    /** Every state phones were told of, oldest first. A null one takes the thread's last back. */
+    published: Effect.suspend(() => Effect.forEach(published, (body) => decodePublished(body))),
+    queue,
     notices,
     promptsAtAgent,
   };
