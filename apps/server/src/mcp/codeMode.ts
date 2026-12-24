@@ -86,9 +86,7 @@ const PROGRAM_TOOLS: Readonly<Record<string, true | ReadonlyArray<string>>> = {
 const callRefusal = (tool: string, args: Record<string, unknown>): string | undefined => {
   const allowed = Object.hasOwn(PROGRAM_TOOLS, tool) ? PROGRAM_TOOLS[tool] : undefined;
   if (allowed === true) return undefined;
-  if (allowed === undefined) {
-    return `${tool} cannot run in a program. Call it directly; if it is not loaded, find it with your tool search.`;
-  }
+  if (allowed === undefined) return `${tool} cannot run in a program. Call it directly.`;
   return typeof args.action === "string" && allowed.includes(args.action)
     ? undefined
     : `In a program, ${tool} takes only action ${allowed.join(", ")}. Call it directly for the rest.`;
@@ -111,29 +109,27 @@ export const modeRefusal = (modes: CallerModes): string | undefined =>
     ? undefined
     : `Programs run only in Full access outside Plan mode; this thread is in ${modes.runtimeMode}/${modes.interactionMode}. Call the tool directly.`;
 
-/** A result's field names, such as `{ threads: [{ threadId, title }], total }`. */
-const outline = (schema: unknown, root: unknown, depth: number): string => {
-  const node =
-    Predicate.isObject(schema) && "$ref" in schema && typeof schema.$ref === "string"
-      ? sandbox().resolveSchemaRef(schema.$ref, root)
-      : schema;
-  if (!Predicate.isObject(node)) return "";
-  const { anyOf, oneOf, properties, items } = node as Record<string, unknown>;
+/**
+ * A result's field names, such as `{ threads: [{ threadId, title }], total }`. `depth` counts nested
+ * objects; `steps` ends a schema that only nests lists or unions. A `$ref` shows its name alone.
+ */
+const outline = (schema: unknown, depth: number, steps = 24): string => {
+  if (!Predicate.isObject(schema) || steps === 0) return "";
+  const { anyOf, oneOf, properties, items } = schema as Record<string, unknown>;
   const variants = anyOf ?? oneOf;
   if (Array.isArray(variants)) {
-    const shapes = variants.map((variant) => outline(variant, root, depth)).filter(Boolean);
+    const shapes = variants.map((variant) => outline(variant, depth, steps - 1)).filter(Boolean);
     return [...new Set(shapes)].slice(0, 3).join(" | ");
   }
   if (Predicate.isObject(properties)) {
     if (depth === 0) return "{ … }";
     const fields = Object.entries(properties).map(([name, field]) => {
-      const nested = outline(field, root, depth - 1);
+      const nested = outline(field, depth - 1, steps - 1);
       return nested === "" ? name : `${name}: ${nested}`;
     });
     return `{ ${fields.join(", ")} }`;
   }
-  // A recursive list costs depth too, or a schema that nests only lists would never end.
-  const item = items === undefined || depth === 0 ? "" : outline(items, root, depth);
+  const item = outline(items, depth, steps - 1);
   return item === "" ? "" : `[${item}]`;
 };
 
@@ -151,7 +147,7 @@ export const programDescription = (tool: {
     if (allowed === undefined) return "Direct call only: a tool_execute program cannot call it.";
     const returns =
       [3, 2, 1]
-        .map((depth) => outline(tool.outputSchema, tool.outputSchema, depth))
+        .map((depth) => outline(tool.outputSchema, depth))
         .find((shape) => shape.length <= MAX_OUTLINE_CHARS) ?? "";
     const actions = allowed === true ? "" : ` (only action ${allowed.join(", ")})`;
     return `For several calls, use one tool_execute program: \`await tools.${tool.name}(args)\`${actions} resolves to ${returns || "a value to inspect first"}.`;

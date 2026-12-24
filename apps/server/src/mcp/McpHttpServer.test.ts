@@ -2204,13 +2204,18 @@ it.effect.each([{ codeMode: true }, { codeMode: false }])(
         const ListToolkit = Toolkit.make(
           Tool.make("t3_thread_list", { description: "Lists threads.", success }),
           Tool.make("schedule_task", { description: "Schedules a task.", success }),
+          Tool.make("delegate_task", { description: "Delegates a task.", success }),
         );
         const empty = McpToolAccess.reads(() => Effect.succeed({ threads: [] }));
         const serverLayer = McpHttpServer.layerMcpTransport(
           Layer.mergeAll(
             McpHttpServer.toolkitRegistration(
               ListToolkit,
-              McpToolAccess.toLayer(ListToolkit, { t3_thread_list: empty, schedule_task: empty }),
+              McpToolAccess.toLayer(ListToolkit, {
+                t3_thread_list: empty,
+                schedule_task: empty,
+                delegate_task: empty,
+              }),
             ),
             McpHttpServer.layerToolSearch,
           ),
@@ -2224,11 +2229,15 @@ it.effect.each([{ codeMode: true }, { codeMode: false }])(
           Layer.build,
         );
         const httpClient = yield* HttpClient.HttpClient;
-        const listed = Effect.fnUntraced(function* (exposure: string | undefined) {
+        const listed = Effect.fnUntraced(function* (
+          exposure: string | undefined,
+          extraHeaders: Record<string, string> = {},
+        ) {
           const headers = {
             accept: "application/json, text/event-stream",
             authorization: issued.config.authorizationHeader,
             ...(exposure === undefined ? {} : { "t3-tool-exposure": exposure }),
+            ...extraHeaders,
           };
           const post = (body: object, extra: Record<string, string> = {}) =>
             httpClient.post("/mcp", {
@@ -2262,7 +2271,11 @@ it.effect.each([{ codeMode: true }, { codeMode: false }])(
           return Object.fromEntries(result.tools.map((tool) => [tool.name, tool.description]));
         });
 
-        const plain = { t3_thread_list: "Lists threads.", schedule_task: "Schedules a task." };
+        const plain = {
+          t3_thread_list: "Lists threads.",
+          schedule_task: "Schedules a task.",
+          delegate_task: "Delegates a task.",
+        };
         const marked = yield* listed("code");
         if (codeMode) {
           expect(marked.t3_thread_list).toContain("`await tools.t3_thread_list(args)`");
@@ -2273,6 +2286,10 @@ it.effect.each([{ codeMode: true }, { codeMode: false }])(
           expect(marked).toEqual(plain);
         }
         expect(yield* listed(undefined)).toEqual(plain);
+        // Claiming the mark without being offered programs changes nothing.
+        expect(yield* listed("code", { "t3-direct-tools": "1" })).toEqual({
+          delegate_task: "Delegates a task.",
+        });
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

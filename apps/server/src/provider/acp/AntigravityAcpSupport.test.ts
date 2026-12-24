@@ -221,6 +221,9 @@ describe("Antigravity Auto", () => {
         request("Run mcp_t3-code_tool_call?", { name: "tool_call", arguments: {} }),
         request("Run mcp_t3-code_tool_call?", { name: "tool_search", arguments: {} }),
         request("Run mcp_t3-code_tool_call?", { name: "unknown_tool", arguments: {} }),
+        // One program makes many calls.
+        request("Run mcp_t3-code_tool_execute?", { code: "return 1;" }),
+        request("Run mcp_t3-code_tool_call?", { name: "tool_execute", arguments: {} }),
         request("MCP Tool tool_call", {
           ServerName: "t3-code",
           ToolName: "tool_call",

@@ -993,7 +993,8 @@ function unwrapT3ToolCallProxy(
   if (
     delegated.length === 0 ||
     delegated === T3_MCP_TOOL_CALL_PROXY ||
-    delegated === "tool_search"
+    delegated === "tool_search" ||
+    delegated === "tool_execute"
   ) {
     return identity;
   }

@@ -39,6 +39,7 @@ import {
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import { T3_MCP_TOOL_NAMES } from "@t3tools/shared/t3McpToolPresentation";
 import packageJson from "../../../package.json" with { type: "json" };
+import { TOOL_EXECUTE } from "../../mcp/codeMode.ts";
 import { TOOL_CALL, TOOL_SEARCH } from "../../mcp/McpToolExposure.ts";
 import { ANTIGRAVITY_PLUGIN_MANIFEST_PATHS } from "../Drivers/AntigravitySkills.ts";
 import {
@@ -262,6 +263,8 @@ const isAntigravityT3McpTool = (
   tool: string,
   toolArgs: Record<string, unknown> | undefined,
 ): boolean => {
+  // One program makes many calls, so it is never approved as if it were one.
+  if (tool === TOOL_EXECUTE) return false;
   if (T3_MCP_TOOL_NAMES.has(tool) || tool === TOOL_SEARCH) return true;
   if (tool !== TOOL_CALL) return false;
   const target = typeof toolArgs?.name === "string" ? toolArgs.name.trim() : "";
@@ -269,6 +272,7 @@ const isAntigravityT3McpTool = (
     target.length > 0 &&
     target !== TOOL_CALL &&
     target !== TOOL_SEARCH &&
+    target !== TOOL_EXECUTE &&
     T3_MCP_TOOL_NAMES.has(target)
   );
 };

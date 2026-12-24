@@ -153,6 +153,7 @@ import * as PortScanner from "../../preview/PortScanner.ts";
 import * as WindowsProcessEnvironment from "../../process/windowsProcessEnvironment.ts";
 import { getCodexServiceTierOptionValue } from "../../codexModelOptions.ts";
 import { ServerConfig } from "../../config.ts";
+import { TOOL_EXECUTE } from "../../mcp/codeMode.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import {
@@ -7679,6 +7680,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               loadedConfig.get(payload.threadId)?.hasT3Mcp === true &&
               (server === CODEX_T3_MCP_SERVER || server === CODEX_T3_DIRECT_MCP_SERVER) &&
               tool !== undefined &&
+              tool !== TOOL_EXECUTE &&
               resolveT3McpToolId(tool) === tool
                 ? {
                     projectId: context.input.appThread.projectId,

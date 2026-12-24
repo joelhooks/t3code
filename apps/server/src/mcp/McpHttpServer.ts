@@ -276,38 +276,41 @@ const decodeToolListing = Schema.decodeUnknownOption(
 
 /**
  * Ends each listed tool's description with how a program uses it, so what an agent's own tool
- * search finds needs no second search. Done as the listing leaves for a session that can run
- * programs, because the server encodes each tool once for every client.
+ * search finds needs no second search. Done as a listing with `tool_execute` leaves, because the
+ * server encodes each tool once for every client. A listing it cannot read goes out as it is.
  */
 const withProgramHints = (
   response: HttpServerResponse.HttpServerResponse,
 ): HttpServerResponse.HttpServerResponse => {
   const { body } = response;
   if (body._tag !== "Uint8Array") return response;
-  const text = new TextDecoder().decode(body.body);
-  if (!text.slice(0, 200).includes('"tools":[')) return response;
-  return Option.match(decodeToolListing(text), {
-    onNone: () => response,
-    onSome: (message) =>
-      HttpServerResponse.setBody(
-        response,
-        HttpBody.text(
-          JSON.stringify({
-            ...message,
-            result: {
-              ...message.result,
-              tools: message.result.tools.map((tool) =>
-                tool.name === CodeMode.TOOL_EXECUTE
-                  ? tool
-                  : { ...tool, description: CodeMode.programDescription(tool) },
-              ),
-            },
-          }),
-          body.contentType,
-        ),
-      ),
-  });
+  const message = Option.getOrUndefined(decodeToolListing(new TextDecoder().decode(body.body)));
+  const tools = message?.result.tools ?? [];
+  if (message === undefined || !tools.some(({ name }) => name === CodeMode.TOOL_EXECUTE)) {
+    return response;
+  }
+  const hinted = tools.map((tool) =>
+    tool.name === CodeMode.TOOL_EXECUTE
+      ? tool
+      : { ...tool, description: CodeMode.programDescription(tool) },
+  );
+  return HttpServerResponse.setBody(
+    response,
+    HttpBody.text(
+      JSON.stringify({ ...message, result: { ...message.result, tools: hinted } }),
+      body.contentType,
+    ),
+  );
 };
+
+/** Read before the server answers, which consumes the request; the parsed body is kept. */
+const listsTools = (request: HttpServerRequest.HttpServerRequest) =>
+  request.json.pipe(
+    Effect.map(
+      (message) => Predicate.isObject(message) && Reflect.get(message, "method") === "tools/list",
+    ),
+    Effect.orElseSucceed(() => false),
+  );
 
 const isInputRequired = Schema.is(McpSchema.InputRequired);
 
@@ -574,12 +577,11 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     if (HttpServerResponse.isHttpServerResponse(admitted)) return admitted;
     if (yield* isUndefinedNotification(request)) return HttpServerResponse.empty({ status: 202 });
     const linkExpiresAt = admitted.client?.linkExpiresAt;
+    const hinted = codeMode && admitted.toolExposure === "code" && (yield* listsTools(request));
     return yield* httpEffect.pipe(
       Effect.provideService(McpInvocationContext.McpInvocationContext, admitted),
       Effect.map(normalizeMcpHttpResponse),
-      Effect.map((response) =>
-        codeMode && admitted.toolExposure === "code" ? withProgramHints(response) : response,
-      ),
+      Effect.map((response) => (hinted ? withProgramHints(response) : response)),
       Effect.map((response) => endWithSession(response, request, admitted.client)),
       Effect.map((response) =>
         linkExpiresAt === undefined
@@ -2107,7 +2109,7 @@ const CODE_MODE_DESCRIPTION = `Run one JavaScript program that calls several T3 
 - Find the tools as usual first. Each T3 tool's description says whether a program can call it and what it resolves to; its input schema gives the arguments. Never guess either.
 - Only what you \`return\` or \`console.log\` comes back. Filter and join here; return little.
 - A failed call throws. Independent calls: \`Promise.all\`. At most 50 calls. No files, network, timers or modules.
-- It reads T3, and renames, groups, pins, snoozes and links threads. Call every other T3 tool directly.`;
+- It reads T3, and renames, groups, pins and snoozes threads and links issues and pull requests to them. Call every other T3 tool directly.`;
 
 const textOf = (result: McpSchema.CallToolResult) =>
   result.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");

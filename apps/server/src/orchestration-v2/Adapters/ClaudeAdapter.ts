@@ -16266,6 +16266,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             // Elsewhere each call may need its own approval, which one program would skip.
             codeMode:
               queryPolicy.permissionMode === "bypassPermissions" &&
+              turnInput.runtimePolicy.runtimeMode === "full-access" &&
               (yield* FeatureFlags.isOn("codeMode")),
           });
           const environmentKey = ProviderAdapter.runtimePolicyEnvironmentKey(
