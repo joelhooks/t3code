@@ -1,6 +1,7 @@
 import type {
   AwakesCancelRequest,
   AwakesCompleteRequest,
+  AwakesListResponse,
   AwakesRunRequest,
   AwakesWatchRecord,
 } from "@t3tools/contracts/awakes";
@@ -83,6 +84,32 @@ export function filterActiveAwakes(
 
 /** Whether a wake is held back, which outlives the watch that raised it. */
 export const hasWaitingWake = (watch: AwakesWatchRecord): boolean => watch.waitingWake != null;
+
+const WATCHED_READ_MS = 15_000;
+const UNWATCHED_READ_MS = 2 * 60_000;
+// A watch that just ended can still have its wake held back, with no run to announce it.
+const AWAKE_SETTLES_MS = 10 * 60_000;
+
+/**
+ * How old a thread's watches may get before they are read again. The server pushes nothing, but
+ * only the thread's own agent arms a watch, so none can appear while the thread is idle.
+ */
+export function threadAwakesMaxAgeMs(input: {
+  /** Null until a read succeeded. */
+  readonly response: AwakesListResponse | null;
+  readonly threadBusy: boolean;
+}): number {
+  const { response, threadBusy } = input;
+  if (response === null || threadBusy) return WATCHED_READ_MS;
+  const observedMs = Date.parse(response.observedAt);
+  const mayChange = response.watches.some(
+    (watch) =>
+      watch.status === "active" ||
+      hasWaitingWake(watch) ||
+      !(observedMs - Date.parse(watch.updatedAt) > AWAKE_SETTLES_MS),
+  );
+  return mayChange ? WATCHED_READ_MS : UNWATCHED_READ_MS;
+}
 
 export interface GroupedAwakes {
   /** Watches with a wake to run or drop, longest waiting first. One still active is also below. */

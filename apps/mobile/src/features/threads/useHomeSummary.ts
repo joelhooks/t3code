@@ -21,7 +21,7 @@ const homeSummaryCommand = createHomeSummaryEnvironmentCommand(connectionAtomRun
 const homeSummary = createPolledResource({
   label: "mobile:home-summary",
   intervalMs: 60_000,
-  reuseFresh: true,
+  freshMs: 60_000,
   environmentId: EnvironmentId.make,
   read: (key) =>
     runAtomCommand(

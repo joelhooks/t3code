@@ -25,6 +25,7 @@ import {
   filterActiveAwakes,
   formatAwakeCountdown,
   groupAwakes,
+  threadAwakesMaxAgeMs,
 } from "./awakes.ts";
 
 const watch = (id: string, threadId: string, status: AwakesWatchRecord["status"]) =>
@@ -139,6 +140,39 @@ describe("awakes", () => {
     ];
     expect(filterActiveAwakes(watches).map(({ id }) => id)).toEqual(["a", "c"]);
     expect(awakesForThread(watches, "thread-1").map(({ id }) => id)).toEqual(["a", "b"]);
+  });
+
+  it.each([
+    ["a read that has not succeeded", null, false, 15],
+    ["a busy thread, whose agent may arm one", [], true, 15],
+    ["an active watch", [watch("w", "t", "active")], false, 15],
+    [
+      "an ended watch whose wake waits",
+      [
+        {
+          ...watch("w", "t", "satisfied"),
+          updatedAt: "2026-06-01T11:00:00.000Z",
+          waitingWake: { reason: "stop", retryAt: null },
+        },
+      ],
+      false,
+      15,
+    ],
+    ["a watch that ended a minute ago", [watch("w", "t", "satisfied")], false, 15],
+    [
+      "one that ended an hour ago",
+      [{ ...watch("w", "t", "satisfied"), updatedAt: "2026-06-01T11:00:00.000Z" }],
+      false,
+      120,
+    ],
+    ["an idle thread without one", [], false, 120],
+  ] as const)("reads %s again after the right time", (_, watches, threadBusy, seconds) => {
+    const response = watches && {
+      watches,
+      activeCount: 0,
+      observedAt: "2026-06-01T12:01:00.000Z",
+    };
+    expect(threadAwakesMaxAgeMs({ response, threadBusy })).toBe(seconds * 1_000);
   });
 
   it("keeps an ended watch in sight while its wake waits", () => {
