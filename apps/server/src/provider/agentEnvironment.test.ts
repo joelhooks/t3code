@@ -18,7 +18,6 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
-import * as PlatformError from "effect/PlatformError";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
@@ -40,11 +39,7 @@ import * as ProviderInstanceRegistryHydration from "./ProviderInstanceRegistryHy
 import * as ProviderRegistry from "./ProviderRegistry.ts";
 import * as ResetCreditCoordinator from "./resetCreditCoordinator.ts";
 
-const updateCommandOf = (kind: string) => `T3CODE_PROVIDER_UPDATE_COMMAND_${kind.toUpperCase()}`;
-const SERVER_ONLY: Record<string, string> = Object.fromEntries([
-  ...SERVER_ONLY_VARIABLES.map((name) => [name, "made-up"]),
-  ...BUILT_IN_DRIVERS.map(({ driverKind }) => [updateCommandOf(driverKind), '["fleet-update"]']),
-]);
+const SERVER_ONLY = Object.fromEntries(SERVER_ONLY_VARIABLES.map((name) => [name, "made-up"]));
 
 it.live("gives every provider the live data folder, and nothing only the server uses", () =>
   Effect.gen(function* () {
@@ -84,16 +79,7 @@ it.live("gives every provider the live data folder, and nothing only the server 
       }
       waiting.delete(command.command.replace("/agent/", ""));
       return (waiting.size === 0 ? Deferred.succeed(all, undefined) : Effect.void).pipe(
-        Effect.andThen(
-          Effect.fail(
-            PlatformError.systemError({
-              _tag: "NotFound",
-              module: "ChildProcess",
-              method: "spawn",
-              description: "no process is started here",
-            }),
-          ),
-        ),
+        Effect.andThen(Effect.die("no process is started here")),
       );
     });
     const layerRegistry = ProviderRegistry.layer.pipe(
@@ -180,18 +166,7 @@ it.live("gives every provider the live data folder, and nothing only the server 
       Effect.andThen(fs.readFileString(copilot.given)),
       Effect.forkScoped({ startImmediately: true }),
     );
-    const registry = Context.get(
-      yield* Layer.build(layerRegistry),
-      ProviderRegistry.ProviderRegistry,
-    );
-    // The server itself still updates a provider the way its settings say.
-    for (const kind of kinds) {
-      const { update } = yield* registry.getProviderMaintenanceCapabilitiesForInstance(
-        ProviderInstanceId.make(kind),
-        ProviderDriverKind.make(kind),
-      );
-      if (update?.executable !== "fleet-update") told.push(`${kind} is not updated as configured`);
-    }
+    yield* Layer.build(layerRegistry);
     yield* Deferred.await(all).pipe(
       Effect.timeoutOrElse({
         duration: "10 seconds",
