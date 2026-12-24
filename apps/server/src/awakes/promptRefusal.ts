@@ -38,11 +38,13 @@ const isRefusal = (error: unknown): boolean => {
     return get(error, "operation") !== "decode-payload";
   }
   if (tag === "OpenCodeRuntimeError") {
-    // Its SDK keeps the HTTP reply's status, or the network error, one cause further down.
+    // Its SDK keeps the HTTP reply's status, or the network error, one cause further down. A server
+    // can fail or time out after it began the work, so only the other 4xx replies are refusals.
     const reason = get(get(error, "cause"), "cause");
-    return (
-      typeof get(reason, "status") === "number" || UNSENT_REQUEST_CODES.has(get(reason, "code"))
-    );
+    const status = get(reason, "status");
+    return typeof status === "number"
+      ? status >= 400 && status < 500 && status !== 408
+      : UNSENT_REQUEST_CODES.has(get(reason, "code"));
   }
   return (
     get(error, "refusedBeforePrompt") === true ||

@@ -145,10 +145,13 @@ const make = Effect.gen(function* () {
         Effect.asVoid,
       );
     });
-    // If this cannot be saved, the prompt still reads as on its way, and waits for a person.
-    const refused = Effect.suspend(() =>
-      state !== "sending" ? Effect.void : saveFirst("unsent").pipe(Effect.ignore({ log: "Warn" })),
-    );
+    // If this cannot be saved, the prompt still reads as on its way, and waits for a person. Set
+    // first, since a start that then succeeds must not count as taken.
+    const refused = Effect.suspend(() => {
+      if (state !== "sending") return Effect.void;
+      state = "unsent";
+      return save("unsent").pipe(Effect.ignore({ log: "Warn" }));
+    });
     const reports = turn.session.reportsPromptHandover === true;
     return {
       hooks: {

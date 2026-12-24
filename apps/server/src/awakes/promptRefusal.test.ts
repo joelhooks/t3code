@@ -1,13 +1,23 @@
 import { expect, it } from "@effect/vitest";
 import { MspError } from "@muse-code/sdk";
-import { RunId, ProviderThreadId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  MessageId,
+  ProviderThreadId,
+  RunAttemptId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { CursorAgentSdkRunnerError } from "@t3tools/provider-cursor/server/CursorAgentSdk";
 import { OpenCodeRuntimeError } from "@t3tools/provider-opencode/server/OpenCodeRuntime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as CodexErrors from "effect-codex-app-server/errors";
 
+import * as AwakesStore from "./AwakesStore.ts";
 import { isPromptRefused } from "./promptRefusal.ts";
+import * as WakePrompts from "./WakePrompts.ts";
 
 const driver = ProviderDriverKind.make("codex");
 const codexReply = CodexErrors.CodexAppServerRequestError.fromProtocolError(
@@ -52,7 +62,9 @@ it.each([
     false,
   ],
   ["Cursor's worker exits", cursor(new Error("Cursor SDK worker exited unexpectedly.")), false],
-  ["OpenCode replies with an error", openCode({ status: 500 }), true],
+  ["OpenCode rejects the request", openCode({ status: 400 }), true],
+  ["OpenCode's server fails", openCode({ status: 500 }), false],
+  ["OpenCode's server times out", openCode({ status: 408 }), false],
   ["OpenCode cannot be reached", openCode({ code: "ECONNREFUSED" }), true],
   ["OpenCode's connection drops", openCode({ code: "ECONNRESET" }), false],
   ["OpenCode 2 has no such session", { _tag: "SessionNotFoundError" }, true],
@@ -67,4 +79,49 @@ it.each([
     cause,
   });
   expect(isPromptRefused(failure)).toBe(refused);
+});
+
+/** Keeps prompts in memory, on a disk that fills up once one is on its way. */
+const fullStore = (saved: Array<AwakesStore.WakePrompt["state"]>) =>
+  Layer.succeed(
+    AwakesStore.AwakesStore,
+    AwakesStore.AwakesStore.of({
+      load: Effect.succeed([]),
+      save: () => Effect.void,
+      remove: () => Effect.void,
+      loadPrompts: () => Effect.succeed([]),
+      savePrompt: ({ state }) =>
+        Effect.suspend(() => {
+          if (state === "unsent" && saved.includes("sending")) {
+            return Effect.fail(
+              new AwakesStore.AwakesStoreError({ operation: "save", cause: "Disk full" }),
+            );
+          }
+          saved.push(state);
+          return Effect.void;
+        }),
+      removePrompt: () => Effect.void,
+      prunePrompts: () => Effect.void,
+    }),
+  );
+
+it.effect("a refusal that cannot be saved never turns into a delivery", () => {
+  const saved: Array<AwakesStore.WakePrompt["state"]> = [];
+  return Effect.gen(function* () {
+    const prompt = (yield* WakePrompts.WakePrompts).follow({
+      message: { messageId: MessageId.make("message:awakes:watch:1") },
+      attemptId: RunAttemptId.make("attempt:1"),
+      run: { id: RunId.make("run:1"), threadId: ThreadId.make("thread:1") },
+      providerThread: { id: ProviderThreadId.make("provider-thread:1") },
+      session: { driver },
+    });
+    yield* prompt.track(
+      Effect.gen(function* () {
+        yield* prompt.hooks.onPromptOffer ?? Effect.void;
+        yield* prompt.hooks.onPromptRefused ?? Effect.void;
+      }),
+    );
+    // On its way, which waits for a person.
+    expect(saved).toEqual(["unsent", "sending"]);
+  }).pipe(Effect.provide(WakePrompts.layerWithoutStore.pipe(Layer.provide(fullStore(saved)))));
 });
