@@ -12932,5 +12932,10 @@
   "169e4fc028407576": "Om du stänger av den i en miljö slutar Claude, Codex och GitHub Copilot läsa in den där. Andra agenter gör det fortfarande.",
   "b298e5b4f45ba80f": "Varken Claude, Codex, Grok Build, GitHub Copilot, Kiro, Antigravity eller fx anger någon i sin konfiguration.",
   "ab41235eeda43783": "installerade cli versioner nyare tillgänglig codex claude cursor grok fx kiro opencode copilot",
-  "f6457c64a3cc42bc": "agenter cli codex claude cursor grok fx kiro opencode github copilot antigravity google logga in logga ut installera prenumeration instanser autentisering api-nyckel modeller konfiguration binär sökväg konfigurationskatalog codex_home skugghem slutpunkt argument miljövariabler visningsnamn accentfärg anpassad favorit dold automatisk komprimering inbyggda sessioner importera återuppta"
+  "f6457c64a3cc42bc": "agenter cli codex claude cursor grok fx kiro opencode github copilot antigravity google logga in logga ut installera prenumeration instanser autentisering api-nyckel modeller konfiguration binär sökväg konfigurationskatalog codex_home skugghem slutpunkt argument miljövariabler visningsnamn accentfärg anpassad favorit dold automatisk komprimering inbyggda sessioner importera återuppta",
+  "1c3fc892fda58057": [["paused"], " av ", ["active"], " pausade"],
+  "5b4ded3f0c798907": [["paused", "plural", { "=1": "Pausad", "other": [["paused"], " pausade"] }]],
+  "f0e51183f84fb04c": ["Väckning har väntat i ", ["time"]],
+  "abafb7b57b04ece7": "Pausad",
+  "cd82d151f45733e1": "Om du kör den kan trådens andra bevakningar också väcka den."
 }

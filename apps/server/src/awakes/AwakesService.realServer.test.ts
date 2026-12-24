@@ -5,6 +5,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 
 import * as RealServer from "../../testkit/RealServer.ts";
+import type { AwakesHoldPoint, AwakesKillPoint } from "./faultInjection.ts";
 import type { AwakesSendFault } from "./sendFault.ts";
 
 type World = RealServer.RealServer["Service"];
@@ -35,7 +36,12 @@ const arm = (world: World, label: string) =>
 const startArmed = Effect.fnUntraced(function* (
   world: World,
   labels: ReadonlyArray<string>,
-  options: { readonly refuseSend?: AwakesSendFault } = {},
+  options: {
+    readonly refuseSend?: AwakesSendFault;
+    readonly killAt?: AwakesKillPoint;
+    readonly holdAt?: AwakesHoldPoint;
+    readonly alertsPhones?: boolean;
+  } = {},
 ) {
   yield* world.restore("thread");
   const server = yield* world.start({ threadId: world.threadId, ...options });
@@ -114,6 +120,27 @@ const awaitWait = (world: World, server: RealServer.Running, label: string, reas
     ),
   );
 
+/** The watch alone keeps the wake: the thread's queue, which holds back mail, let it go. */
+const awaitSetAside = Effect.fnUntraced(function* (
+  world: World,
+  server: RealServer.Running,
+  label: string,
+  reason: "stop" | "person" | "failed" = "stop",
+) {
+  yield* world.eventually(
+    server,
+    `the ${label} wake left the queue`,
+    watchOf(world, label).pipe(
+      Effect.map(({ facts: { pending } }) =>
+        pending[0]?.accepted === false && pending[0].wait?.reason === reason ? true : undefined,
+      ),
+    ),
+  );
+  expect((yield* world.queue).filter(({ text }) => text.includes(instructionOf(label)))).toEqual(
+    [],
+  );
+});
+
 const wakeSettled = (world: World, label: string) =>
   Effect.gen(function* () {
     const { status, facts } = yield* watchOf(world, label);
@@ -191,6 +218,40 @@ it.layer(RealServer.layer.pipe(Layer.provideMerge(NodeServices.layer)), {
       expect(yield* world.wakesTaken).toHaveLength(0);
       expect((yield* watchOf(world, "build")).status).toBe("cancelled");
     }),
+  );
+
+  it.effect.each(["match", "expiry"] as const)(
+    "ends a watch whose deadline passed while the server was down with a %s",
+    (ending) =>
+      Effect.gen(function* () {
+        const world = yield* RealServer.RealServer;
+        const { server } = yield* startArmed(world, ["build"]);
+        yield* server.kill;
+        yield* world.rewrite(
+          "awakes.sqlite",
+          // The last check still gets its own time, though the deadline left it none.
+          `UPDATE awakes_watches SET watch_json = json_set(watch_json,
+             '$.definition.expiresAt', (watch_json ->> '$.createdAt') + 1,
+             '$.definition.command', 'sleep 1; ' || (watch_json ->> '$.definition.command'))`,
+        );
+        if (ending === "match") yield* touch(world.fileAt("build"));
+        const again = yield* world.start({ threadId: world.threadId });
+        yield* world.eventually(
+          again,
+          "the watch ended and its wake arrived",
+          watchOf(world, "build").pipe(
+            Effect.map(({ facts }) =>
+              facts.deliveries === 1 && facts.turn === null ? true : undefined,
+            ),
+          ),
+        );
+        expect((yield* watchOf(world, "build")).status).toBe(
+          ending === "match" ? "satisfied" : "expired",
+        );
+        const [text] = yield* world.wakesTaken;
+        expect(text).toContain(ending === "match" ? "is satisfied" : "expired after");
+        expect(yield* world.promptsAtAgent(instructionOf("build"))).toBe(1);
+      }),
   );
 
   it.effect("test 5: takes a cancelled wake out of the queue", () =>
@@ -315,6 +376,39 @@ it.layer(RealServer.layer.pipe(Layer.provideMerge(NodeServices.layer)), {
     }),
   );
 
+  it.effect("offers only what a thread still needs where its provider cannot be checked", () =>
+    Effect.gen(function* () {
+      const world = yield* RealServer.RealServer;
+      const { threadId } = world;
+      yield* world.restore("thread");
+      // As if armed on Claude, before the thread moved to this server's replay agent.
+      yield* world.saveArmed({
+        label: "build",
+        command: `test -f '${world.fileAt("build")}'`,
+        instruction: instructionOf("build"),
+      });
+      const server = yield* world.start({ threadId: "" });
+      yield* world.ready(server);
+      const start = { action: "start", label: "another", command: "true" };
+      const { id } = yield* watchOf(world, "build");
+
+      expect(yield* world.callTool(threadId, { action: "list" })).toContain('"activeCount":1');
+      expect(yield* world.callTool(threadId, { action: "status", watchId: id })).toContain(id);
+      const refused = yield* world.callTool(threadId, start);
+      expect(refused).toContain("this thread can't arm new watches");
+      expect(refused).toContain("schedule_task");
+      // One that never had a watch there does not have the tool.
+      const other = yield* world.startThread;
+      for (const input of [start, { action: "list" }]) {
+        expect(yield* world.callTool(other, input)).toMatch(/not found|InvalidParams|not enabled/i);
+      }
+
+      yield* touch(world.fileAt("build"));
+      yield* expectOneWake(world, server, "build");
+      expect((yield* world.watches).map(({ label }) => label)).toEqual(["build"]);
+    }),
+  );
+
   it.effect("test 12: keeps a wake the provider fails to start until it recovers", () =>
     Effect.gen(function* () {
       const world = yield* RealServer.RealServer;
@@ -358,6 +452,62 @@ it.layer(RealServer.layer.pipe(Layer.provideMerge(NodeServices.layer)), {
     }),
   );
 
+  it.effect.each(["recovers before the next try", "still fails at the next try"] as const)(
+    "test 27: a provider failure holds back no mail, and the wake arrives once, when it %s",
+    (provider) =>
+      Effect.gen(function* () {
+        const world = yield* RealServer.RealServer;
+        const { server, person } = yield* startArmed(world, ["build"]);
+        yield* startLongTurn(world, server, person);
+        yield* queueWake(world, server, "build");
+        // T3 Code holds other messages of its own accord until a later turn completes.
+        const beside = provider === "recovers before the next try" ? [] : ["mail beside it"];
+        for (const text of beside) yield* world.mail(world.threadId, text, false);
+        yield* touch(world.downPath);
+        yield* awaitSetAside(world, server, "build", "failed");
+        yield* endLongTurn(world);
+        const triedTimes = (tries: number) =>
+          world.eventually(
+            server,
+            `the provider had failed ${tries} times`,
+            watchOf(world, "build").pipe(
+              Effect.map(({ facts }) =>
+                facts.pending[0]?.accepted === false && facts.pending[0].failures === tries
+                  ? facts.pending[0].wait
+                  : undefined,
+              ),
+            ),
+          );
+        const first = yield* triedTimes(3);
+        expect((first.until ?? 0) - first.since).toBe(5 * MINUTE);
+        if (provider === "still fails at the next try") {
+          yield* person.advanceClock(5 * MINUTE + SECOND);
+          const second = yield* triedTimes(4);
+          expect((second.until ?? 0) - second.since).toBeGreaterThan(HOUR - MINUTE);
+        }
+        yield* remove(world.downPath);
+        // The relay asks this of the queue before it delivers anything.
+        expect(yield* world.queue).toEqual(beside.map((text) => ({ text, held: true })));
+        yield* world.mail(world.threadId, "ordinary mail");
+        expect(yield* takenOf(world, "ordinary mail")).toHaveLength(1);
+        for (const text of beside) {
+          yield* world.eventually(
+            server,
+            `${text} arrived`,
+            takenOf(world, text).pipe(Effect.map(([mail]) => (mail ? true : undefined))),
+          );
+        }
+        expect(yield* world.promptsAtAgent(instructionOf("build"))).toBe(0);
+        expect((yield* watchOf(world, "build")).facts).toMatchObject({
+          deliveries: 0,
+          pending: [{ wait: { reason: "failed" } }],
+        });
+
+        yield* person.advanceClock(HOUR);
+        yield* expectOneWake(world, server, "build");
+      }),
+  );
+
   /** Lets another agent's turns complete and every timed release pass, and expects no wake. */
   const expectHeldForAPerson = Effect.fnUntraced(function* (
     world: World,
@@ -387,16 +537,21 @@ it.layer(RealServer.layer.pipe(Layer.provideMerge(NodeServices.layer)), {
         yield* raiseWake(world, server, "second");
         if (state !== "queued") {
           yield* touch(world.downPath);
-          yield* awaitWait(world, server, "first", "held");
-          expect(yield* world.wakeRuns).toEqual([{ status: "queued", hold: "provider_failure" }]);
+          yield* awaitSetAside(world, server, "first", "failed");
           yield* remove(world.downPath);
         }
         yield* person.stop;
         yield* endLongTurn(world);
-        yield* awaitWait(world, server, "first", "person");
+        yield* awaitSetAside(world, server, "first");
         yield* expectHeldForAPerson(world, person, 0);
-        expect(yield* world.wakeRuns).toEqual([{ status: "queued", hold: "stop" }]);
-        const held = { status: "satisfied", waitingWake: { retryAt: null } };
+        expect(yield* world.wakeRuns).toEqual([
+          { status: "cancelled", hold: state === "queued" ? "stop" : "provider_failure" },
+        ]);
+        const held = {
+          status: "satisfied",
+          waitingWake: { reason: "stop", retryAt: null },
+          failureMessage: expect.stringContaining("a person stopped this thread"),
+        };
         expect(yield* person.listWatches).toMatchObject([held, held]);
 
         if (state === "queued") yield* person.say("carry on");
@@ -407,6 +562,242 @@ it.layer(RealServer.layer.pipe(Layer.provideMerge(NodeServices.layer)), {
         const [first] = yield* takenOf(world, instructionOf("first"));
         expect(second.startedAt - (first?.completedAt ?? 0)).toBeGreaterThanOrEqual(MINUTE);
         expect(yield* world.wakesTaken).toHaveLength(2);
+      }),
+  );
+
+  it.effect("lets mail queued behind a stopped wake go on", () =>
+    Effect.gen(function* () {
+      const world = yield* RealServer.RealServer;
+      const { server, person } = yield* startArmed(world, ["build"]);
+      const other = yield* world.startThread;
+      yield* startLongTurn(world, server, person);
+      yield* queueWake(world, server, "build");
+      yield* person.stop;
+      yield* endLongTurn(world);
+      yield* world.eventually(
+        server,
+        "the stopped turn ended",
+        takenOf(world, "long job").pipe(
+          Effect.map(([job]) => (job?.completedAt == null ? undefined : true)),
+        ),
+      );
+
+      yield* touch(world.holdPath);
+      yield* world.mail(world.threadId, "agent job", false);
+      yield* world.eventually(
+        server,
+        "the agent's job started",
+        takenOf(world, "agent job").pipe(Effect.map(([job]) => (job ? true : undefined))),
+      );
+      yield* world.mail(world.threadId, "ordinary mail", false);
+      // The relay asks the same of the queue before it delivers anything.
+      expect((yield* world.queue).filter(({ held }) => held)).toEqual([]);
+      yield* endLongTurn(world);
+      yield* world.eventually(
+        server,
+        "the mail arrived",
+        takenOf(world, "ordinary mail").pipe(Effect.map(([mail]) => (mail ? true : undefined))),
+      );
+      expect(yield* world.wakesTaken).toEqual([]);
+      expect(yield* world.callTool(other, { action: "list" })).not.toContain("build");
+
+      yield* person.say("carry on");
+      yield* expectOneWake(world, server, "build");
+    }),
+  );
+
+  it.effect("keeps a wake back that a Stop caught on its way to the agent", () =>
+    Effect.gen(function* () {
+      const world = yield* RealServer.RealServer;
+      const { server, person } = yield* startArmed(world, ["build"], {
+        holdAt: "before_prompt_leaves",
+      });
+      // Arming took turns of its own; only a wake's prompt is held.
+      yield* touch(world.fileAt("build"));
+      yield* world.eventually(
+        server,
+        "the wake was starting",
+        world.wakeRuns.pipe(
+          Effect.map(
+            ([run]) => run?.status === "starting" || run?.status === "running" || undefined,
+          ),
+        ),
+      );
+      yield* person.stop;
+      yield* awaitWait(world, server, "build", "stop");
+      yield* server.kill;
+
+      const again = yield* world.start({ threadId: world.threadId });
+      yield* world.ready(again);
+      const back = yield* world.person(again);
+      yield* expectHeldForAPerson(world, back, 0);
+      expect(yield* world.promptsAtAgent(instructionOf("build"))).toBe(0);
+      yield* back.say("carry on");
+      yield* expectOneWake(world, again, "build");
+    }),
+  );
+
+  it.effect("does not send a wake again whose own turn was stopped", () =>
+    Effect.gen(function* () {
+      const world = yield* RealServer.RealServer;
+      const { server, person } = yield* startArmed(world, ["build"]);
+      yield* touch(world.holdPath);
+      yield* touch(world.fileAt("build"));
+      yield* world.eventually(
+        server,
+        "the agent had the wake",
+        world
+          .promptsAtAgent(instructionOf("build"))
+          .pipe(Effect.map((count) => (count === 1 ? true : undefined))),
+      );
+      yield* person.stop;
+      yield* endLongTurn(world);
+      yield* expectOneWake(world, server, "build");
+      yield* expectHeldForAPerson(world, person, 1);
+      yield* person.say("carry on");
+      yield* world.mail(world.threadId, "mail after");
+      yield* expectOneWake(world, server, "build");
+    }),
+  );
+
+  it.effect.each([
+    ["before_held_wake_is_noted", "sends a message"],
+    ["before_held_wake_leaves_queue", "runs the wake"],
+    ["after_held_wake_left_queue", "drops the wake"],
+    ["after_held_wake_left_queue", "sends a message"],
+  ] as const)("keeps a held wake once when killed %s, until a person %s", ([point, act]) =>
+    Effect.gen(function* () {
+      const world = yield* RealServer.RealServer;
+      const { server, person } = yield* startArmed(world, ["build"], { killAt: point });
+      yield* startLongTurn(world, server, person);
+      yield* queueWake(world, server, "build");
+      // The server can be gone before it answers.
+      yield* person.stop.pipe(Effect.ignore, Effect.raceFirst(server.died));
+      expect(yield* world.ended(server)).toEqual({ code: null, signal: "SIGKILL" });
+      expect((yield* world.queue).map(({ held }) => held)).toEqual(
+        point === "after_held_wake_left_queue" ? [] : [true],
+      );
+      yield* endLongTurn(world);
+
+      const again = yield* world.start({ threadId: world.threadId });
+      yield* world.ready(again);
+      yield* awaitSetAside(world, again, "build");
+      const back = yield* world.person(again);
+      const { id } = yield* watchOf(world, "build");
+      expect(yield* back.listWatches).toMatchObject([
+        { id, deliveries: 0, waitingWake: { reason: "stop", retryAt: null } },
+      ]);
+      yield* expectHeldForAPerson(world, back, 0);
+      if (act === "drops the wake") {
+        yield* back.cancelWatch(id);
+        yield* back.say("carry on");
+        yield* world.mail(world.threadId, "mail after");
+        expect(yield* back.listWatches).toEqual([]);
+        expect(yield* world.promptsAtAgent(instructionOf("build"))).toBe(0);
+        return;
+      }
+      if (act === "sends a message") yield* back.say("carry on");
+      else yield* back.runWake(id);
+      yield* expectOneWake(world, again, "build");
+    }),
+  );
+
+  it.effect.each(["runs it", "drops it"] as const)(
+    "moves a wake over that the last version left held in the queue, and a person %s",
+    (act) =>
+      Effect.gen(function* () {
+        const world = yield* RealServer.RealServer;
+        const { server, person } = yield* startArmed(world, ["build"], {
+          killAt: "before_held_wake_is_noted",
+        });
+        yield* startLongTurn(world, server, person);
+        yield* queueWake(world, server, "build");
+        yield* person.stop.pipe(Effect.ignore, Effect.raceFirst(server.died));
+        yield* world.ended(server);
+        yield* endLongTurn(world);
+        // That version noted the wait as a person's, and not who had stopped the thread.
+        yield* world.rewrite(
+          "awakes.sqlite",
+          `UPDATE awakes_watches SET watch_json = json_set(watch_json, '$.facts.pending[0].wait',
+             json('{"reason":"person","since":1,"until":null,"tries":0}'))`,
+        );
+        yield* world.rewrite(
+          "statev2.sqlite",
+          `UPDATE orchestration_v2_projection_threads
+           SET payload_json = json_remove(payload_json, '$.wakeStop.stoppedBy')`,
+        );
+        expect((yield* world.queue).map(({ held }) => held)).toEqual([true]);
+
+        const updated = yield* world.start({ threadId: world.threadId });
+        yield* world.ready(updated);
+        yield* awaitSetAside(world, updated, "build");
+        const back = yield* world.person(updated);
+        const [waiting] = yield* back.listWatches;
+        expect(waiting?.failureMessage).toContain("this thread was stopped");
+        yield* updated.kill;
+
+        // Moved once: the next start finds nothing left to move.
+        const again = yield* world.start({ threadId: world.threadId });
+        yield* world.ready(again);
+        const returned = yield* world.person(again);
+        yield* expectHeldForAPerson(world, returned, 0);
+        expect(yield* world.wakeRuns).toEqual([{ status: "cancelled", hold: "stop" }]);
+        const { id } = yield* watchOf(world, "build");
+        if (act === "runs it") {
+          yield* returned.runWake(id);
+          yield* expectOneWake(world, again, "build");
+        } else {
+          yield* returned.cancelWatch(id);
+          yield* returned.say("carry on");
+          yield* world.mail(world.threadId, "mail after");
+          expect(yield* world.promptsAtAgent(instructionOf("build"))).toBe(0);
+        }
+      }),
+  );
+
+  it.effect("test 13D: an agent's Stop ends with that agent's next message, and no other's", () =>
+    Effect.gen(function* () {
+      const world = yield* RealServer.RealServer;
+      const { server, person } = yield* startArmed(world, ["build"]);
+      const stopper = yield* world.startThread;
+      const bystander = yield* world.startThread;
+      const { threadId } = world;
+      const stopped = yield* world.callTool(
+        stopper,
+        { threadId, stop: true },
+        "t3_thread_interrupt",
+      );
+      expect(stopped).toContain("no_active_run");
+      yield* raiseWake(world, server, "build");
+      yield* awaitWait(world, server, "build", "stop");
+      yield* world.callTool(bystander, { threadId, message: "from elsewhere" }, "t3_thread_send");
+      yield* expectHeldForAPerson(world, person, 0);
+      expect(yield* takenOf(world, "from elsewhere")).toHaveLength(1);
+      expect((yield* person.listWatches)[0]?.failureMessage).toContain("an agent stopped");
+
+      yield* world.callTool(stopper, { threadId, message: "go on now" }, "t3_thread_send");
+      yield* expectOneWake(world, server, "build");
+    }),
+  );
+
+  it.effect.each(["before", "after"] as const)(
+    "test 13E: no agent lifts a person's Stop made %s an agent's",
+    (order) =>
+      Effect.gen(function* () {
+        const world = yield* RealServer.RealServer;
+        const { server, person } = yield* startArmed(world, ["build"]);
+        const stopper = yield* world.startThread;
+        const { threadId } = world;
+        const agentStops = world.callTool(stopper, { threadId, stop: true }, "t3_thread_interrupt");
+        if (order === "before") yield* person.stop.pipe(Effect.andThen(agentStops));
+        else yield* agentStops.pipe(Effect.andThen(person.stop));
+        yield* raiseWake(world, server, "build");
+        yield* awaitWait(world, server, "build", "stop");
+        yield* world.callTool(stopper, { threadId, message: "go on now" }, "t3_thread_send");
+        yield* expectHeldForAPerson(world, person, 0);
+        expect(yield* takenOf(world, "go on now")).toHaveLength(1);
+        yield* person.say("carry on");
+        yield* expectOneWake(world, server, "build");
       }),
   );
 
@@ -439,6 +830,107 @@ it.layer(RealServer.layer.pipe(Layer.provideMerge(NodeServices.layer)), {
         yield* expectOneWake(world, server, "build");
         expect(yield* person.listWatches).toEqual([]);
       }),
+  );
+
+  it.effect("test 29: alerts a phone once while any wake of a thread waits for a person", () =>
+    Effect.gen(function* () {
+      const world = yield* RealServer.RealServer;
+      const { threadId } = world;
+      const labels = ["first", "second", "third", "fourth"];
+      const { server, person } = yield* startArmed(world, labels, { alertsPhones: true });
+      const stopper = yield* world.startThread;
+      const agentStops = world.callTool(stopper, { threadId, stop: true }, "t3_thread_interrupt");
+      const told = world.published.pipe(
+        Effect.map((all) => all.filter((one) => one.threadId === `wake:${threadId}`)),
+      );
+      const awaitTold = (on: RealServer.Running, count: number) =>
+        world.eventually(
+          on,
+          `phones were told ${count} times`,
+          told.pipe(Effect.map((all) => (all.length === count ? all : undefined))),
+        );
+
+      yield* agentStops;
+      yield* raiseWake(world, server, "first");
+      yield* awaitWait(world, server, "first", "stop");
+      yield* person.advanceClock(MINUTE);
+      const [alert] = yield* awaitTold(server, 1);
+      expect(alert?.state).toMatchObject({
+        phase: "waiting_for_input",
+        threadTitle: expect.stringMatching(/^A wake is waiting in \S/),
+        projectTitle: "Open it to run or drop the wake.",
+        deepLink: expect.stringContaining(encodeURIComponent(threadId)),
+      });
+      yield* raiseWake(world, server, "second");
+      yield* world.mail(threadId, "ordinary mail");
+      yield* person.advanceClock(HOUR);
+      // It still waits after a restart, which is no news.
+      yield* server.kill;
+      const again = yield* world.start({ threadId, alertsPhones: true });
+      yield* world.ready(again);
+      const back = yield* world.person(again);
+      yield* back.advanceClock(HOUR);
+      yield* world.mail(threadId, "later mail");
+      expect(yield* told).toHaveLength(1);
+
+      yield* back.runWake((yield* watchOf(world, "first")).id);
+      yield* expectOneWake(world, again, "first");
+      yield* back.advanceClock(MINUTE);
+      yield* expectOneWake(world, again, "second");
+      expect((yield* awaitTold(again, 2)).at(-1)?.state).toBeNull();
+
+      yield* agentStops;
+      yield* raiseWake(world, again, "third");
+      yield* awaitWait(world, again, "third", "stop");
+      yield* back.advanceClock(MINUTE);
+      const next = (yield* awaitTold(again, 3)).at(-1)?.state;
+      expect(next?.threadTitle).toContain("A wake is waiting in ");
+      expect(next?.updatedAt).not.toBe(alert?.state?.updatedAt);
+      yield* back.say("carry on");
+      yield* world.mail(threadId, "mail between");
+      yield* back.advanceClock(MINUTE + SECOND);
+      yield* expectOneWake(world, again, "third");
+      expect((yield* awaitTold(again, 4)).at(-1)?.state).toBeNull();
+
+      // They know of a Stop they made themselves.
+      yield* back.stop;
+      yield* raiseWake(world, again, "fourth");
+      yield* awaitWait(world, again, "fourth", "stop");
+      yield* world.mail(threadId, "last mail");
+      expect(yield* told).toHaveLength(4);
+    }),
+  );
+
+  it.effect("tells a fork once that the original thread keeps the watches", () =>
+    Effect.gen(function* () {
+      const world = yield* RealServer.RealServer;
+      yield* world.restore("thread");
+      const { threadId } = world;
+      const server = yield* world.start({ threadId: `${threadId},thread:fork-may` });
+      yield* world.ready(server);
+      const person = yield* world.person(server);
+      const told = world.promptsAtAgent("This thread is a fork, and it has no watches.");
+      const invited = world.promptsAtAgent("set it here with awakes_watch");
+
+      yield* world.mail(threadId, "nothing armed yet");
+      yield* person.fork("thread:fork-early");
+      yield* world.mail("thread:fork-early", "first message");
+      expect(yield* told).toBe(0);
+
+      yield* arm(world, "first");
+      yield* person.fork("thread:fork-may");
+      yield* person.fork("thread:fork-may-not");
+      yield* world.mail("thread:fork-may", "first message");
+      expect([yield* told, yield* invited]).toEqual([1, 1]);
+      yield* world.mail("thread:fork-may-not", "first message");
+      expect([yield* told, yield* invited]).toEqual([2, 1]);
+
+      yield* world.mail("thread:fork-may", "second message");
+      yield* world.mail(threadId, "to the original");
+      expect(yield* told).toBe(2);
+      yield* touch(world.fileAt("first"));
+      yield* expectOneWake(world, server, "first");
+    }),
   );
 
   it.effect("test 14: sends three wakes one at a time, with room for an urgent message", () =>

@@ -13276,5 +13276,10 @@
   "169e4fc028407576": "環境でオフにすると、そこでは Claude、Codex、GitHub Copilot が読み込まなくなります。ほかのエージェントは引き続き読み込みます。",
   "b298e5b4f45ba80f": "Claude、Codex、Grok Build、GitHub Copilot、Kiro、Antigravity、fx のいずれの設定にもサーバーがありません。",
   "ab41235eeda43783": "インストール済み CLI バージョン 新しい 利用可能 Codex Claude Cursor Grok fx Kiro OpenCode copilot update",
-  "f6457c64a3cc42bc": "エージェント CLI Codex Claude Cursor Grok fx Kiro OpenCode github copilot Antigravity Google サインイン サインアウト インストール サブスクリプション インスタンス 認証 API キー モデル 構成 バイナリ パス 構成ディレクトリ CODEX_HOME シャドウホーム エンドポイント 引数 環境変数 表示名 アクセントカラー カスタム お気に入り 非表示 自動圧縮 ネイティブセッション インポート 再開 agents"
+  "f6457c64a3cc42bc": "エージェント CLI Codex Claude Cursor Grok fx Kiro OpenCode github copilot Antigravity Google サインイン サインアウト インストール サブスクリプション インスタンス 認証 API キー モデル 構成 バイナリ パス 構成ディレクトリ CODEX_HOME シャドウホーム エンドポイント 引数 環境変数 表示名 アクセントカラー カスタム お気に入り 非表示 自動圧縮 ネイティブセッション インポート 再開 agents",
+  "1c3fc892fda58057": [["active"], "件中", ["paused"], "件が一時停止中"],
+  "5b4ded3f0c798907": [["paused", "plural", { "=1": "一時停止中", "other": [["paused"], "件が一時停止中"] }]],
+  "f0e51183f84fb04c": ["起動が", ["time"], "待機中"],
+  "abafb7b57b04ece7": "一時停止中",
+  "cd82d151f45733e1": "実行すると、このスレッドの他の監視もスレッドを起動できるようになります。"
 }

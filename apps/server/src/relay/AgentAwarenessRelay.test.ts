@@ -32,6 +32,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import type { WakeAlert } from "../awakes/AwakesStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as EnvironmentKeys from "../cloud/environmentKeys.ts";
 import {
@@ -175,6 +176,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
     readonly catchUpThreads?: ReadonlyArray<OrchestrationV2ThreadShell>;
     readonly sharedSecrets?: ServerSecretStore.ServerSecretStore["Service"];
     readonly decisions?: Effect.Effect<ReadonlyArray<DecisionInboxItem>>;
+    readonly wakeAlerts?: AgentAwarenessRelay.AgentAwarenessSource["wakeAlerts"];
   } = {},
 ) {
   const layerPlatform = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
@@ -299,6 +301,12 @@ const makeTestRelay = Effect.fnUntraced(function* (
     threads,
     projects,
     decisionInbox,
+    wakeAlerts: options.wakeAlerts ?? {
+      all: Effect.succeed([]),
+      changes: Stream.empty,
+      get: () => Effect.undefined,
+      sent: () => Effect.void,
+    },
   }).pipe(
     Effect.provide(
       Layer.mergeAll(
@@ -453,6 +461,60 @@ describe("AgentAwarenessRelay", () => {
       assert.isNull(answered.at(-1)?.state);
       const count = answered.length;
       assert.equal((yield* poll([later])).length, count);
+    }),
+  );
+
+  it.effect("tells of a waiting wake once, beside what the thread itself asks", () =>
+    Effect.gen(function* () {
+      const threadId = shell().id;
+      const waiting = yield* Ref.make<ReadonlyArray<WakeAlert>>([
+        { threadId, since: Date.parse(NOW), sentTo: [] },
+      ]);
+      const changes = yield* Queue.unbounded<ThreadId>();
+      const { relay, currentShell, publications } = yield* makeTestRelay({
+        wakeAlerts: {
+          all: Ref.get(waiting),
+          changes: Stream.fromQueue(changes),
+          get: () => Effect.map(Ref.get(waiting), ([alert]) => alert),
+          sent: (alert, destination) =>
+            Ref.set(waiting, [{ ...alert, sentTo: [...alert.sentTo, destination] }]),
+        },
+      });
+      const settle = Effect.gen(function* () {
+        yield* TestClock.adjust("6 seconds");
+        yield* relay.drain;
+      });
+      const toldOf = (id: string) =>
+        publications
+          .filter(({ url }) => url.includes(`/threads/${encodeURIComponent(id)}/`))
+          .map(({ state }) => state?.phase);
+      yield* relay.start();
+      yield* settle;
+      assert.deepEqual(toldOf(`wake:${threadId}`), ["waiting_for_input"]);
+
+      // A phone alerts when a row begins to wait, so the question needs a row of its own.
+      yield* Ref.set(currentShell, {
+        ...shell(),
+        title: "Renamed",
+        pendingRuntimeRequest: {
+          id: RuntimeRequestId.make("question"),
+          kind: "user_input",
+          createdAt: DateTime.makeUnsafe(NOW),
+          blocking: true,
+        },
+      });
+      yield* relay.publishThread(threadId);
+      yield* Queue.offer(changes, threadId);
+      yield* settle;
+      assert.equal(toldOf(threadId).at(-1), "waiting_for_input");
+      assert.lengthOf(toldOf(`wake:${threadId}`), 1);
+
+      yield* Ref.set(waiting, []);
+      yield* Queue.offer(changes, threadId);
+      yield* settle;
+      yield* settle;
+      assert.deepEqual(toldOf(`wake:${threadId}`), ["waiting_for_input", undefined]);
+      assert.equal(toldOf(threadId).at(-1), "waiting_for_input");
     }),
   );
 

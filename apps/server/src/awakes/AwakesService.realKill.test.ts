@@ -169,7 +169,17 @@ it.layer(RealServer.layer.pipe(Layer.provideMerge(NodeServices.layer)), {
       expect(notices).toHaveLength(1);
       expect(notices[0]).toContain("stopped 3 times before this wake reached the agent");
       yield* world.ready(server);
-      expect(yield* world.wakeRuns).toEqual([{ status: "queued", hold: "restart_limit" }]);
+      // Its watch keeps it, so that it holds back nothing else in the thread.
+      yield* world.eventually(
+        server,
+        "the wake left the queue",
+        world.queue.pipe(Effect.map((queue) => (queue.length === 0 ? true : undefined))),
+      );
+      expect(yield* world.wakeRuns).toEqual([{ status: "cancelled", hold: "restart_limit" }]);
+      expect((yield* world.watch).facts.pending).toMatchObject([
+        { wait: { reason: "person", until: null } },
+      ]);
+      expect(yield* world.notices).toEqual(notices);
       expect(yield* world.wakesTaken).toHaveLength(0);
       expect(yield* world.promptsAtAgent(INSTRUCTION)).toBe(0);
     }),
@@ -208,5 +218,91 @@ it.layer(RealServer.layer.pipe(Layer.provideMerge(NodeServices.layer)), {
 
       yield* expectOneWake(world, yield* world.start({ threadId: world.threadId }));
     }),
+  );
+
+  it.effect(
+    "test 28: tries a second watch after a wake was cut short, but no third after two",
+    () =>
+      Effect.gen(function* () {
+        const world = yield* RealServer.RealServer;
+        const fs = yield* FileSystem.FileSystem;
+        yield* world.restore("thread");
+        const labels = ["first", "second", "third"];
+        for (const label of labels) {
+          yield* world.saveArmed({
+            label,
+            command: `test -f '${world.fileAt(label)}'`,
+            instruction: `Act on ${label}.`,
+          });
+        }
+        const waitOf = (label: string) =>
+          world.watches.pipe(
+            Effect.map((all) => all.find((watch) => watch.label === label)?.facts.pending[0]),
+          );
+        // Each of these servers dies whenever it sends a wake, so one that stays up has sent none.
+        const killed = { threadId: world.threadId, killAt: ACCEPTED };
+        const cutShort = Effect.fnUntraced(function* (label: string) {
+          for (const _restart of [1, 2, 3]) {
+            yield* expectKilledAt(world, yield* world.start(killed), ACCEPTED);
+          }
+          const server = yield* world.start(killed);
+          yield* world.ready(server);
+          yield* world.eventually(
+            server,
+            `the ${label} wake was set aside`,
+            waitOf(label).pipe(
+              Effect.map((wake) =>
+                wake?.accepted === false && wake.wait?.cause === "restart_limit" ? true : undefined,
+              ),
+            ),
+          );
+          return server;
+        });
+        yield* fs.writeFileString(world.fileAt("first"), "");
+        yield* expectKilledAt(world, yield* world.start(killed), ACCEPTED);
+        const one = yield* cutShort("first");
+        yield* fs.writeFileString(world.fileAt("second"), "");
+        const person = yield* world.person(one);
+        // The server can be gone before it answers.
+        yield* person.advanceClock(70_000).pipe(Effect.ignore, Effect.raceFirst(one.died));
+        yield* expectKilledAt(world, one, ACCEPTED);
+
+        const two = yield* cutShort("second");
+        yield* fs.writeFileString(world.fileAt("third"), "");
+        const back = yield* world.person(two);
+        yield* world.eventually(
+          two,
+          "the third wake waited behind a broken thread",
+          waitOf("third").pipe(
+            Effect.map((wake) => (wake?.wait?.cause === "broken_thread" ? true : undefined)),
+          ),
+        );
+        yield* back.advanceClock(24 * 60 * 60_000);
+        expect(yield* back.listWatches).toHaveLength(3);
+        expect(yield* world.queue).toEqual([]);
+        expect(yield* world.promptsAtAgent("Act on ")).toBe(0);
+        yield* two.kill;
+
+        const fixed = yield* world.start({ threadId: world.threadId });
+        yield* world.ready(fixed);
+        const returned = yield* world.person(fixed);
+        const [first] = (yield* returned.listWatches).filter(({ label }) => label === "first");
+        yield* returned.runWake(first?.id ?? "missing");
+        const arrived = (label: string) =>
+          world.eventually(
+            fixed,
+            `the ${label} wake arrived`,
+            Effect.gen(function* () {
+              const count = yield* world.promptsAtAgent(`Act on ${label}.`);
+              return count === 1 && (yield* world.openRuns) === 0 ? true : undefined;
+            }),
+          );
+        yield* arrived("first");
+        yield* returned.advanceClock(70_000);
+        yield* arrived("third");
+        expect(yield* returned.listWatches).toMatchObject([
+          { label: "second", waitingWake: { reason: "person", retryAt: null } },
+        ]);
+      }),
   );
 });

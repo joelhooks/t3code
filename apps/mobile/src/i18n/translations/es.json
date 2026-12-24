@@ -8544,5 +8544,10 @@
   "169e4fc028407576": "Al desactivarlo en un entorno, Claude, Codex y GitHub Copilot dejan de cargarlo allí. Los demás agentes siguen haciéndolo.",
   "f2ed9b1dffc8ebe7": "Abre el borrador en el cuadro de mensaje de la tarea nueva.",
   "0b79382c585d2aed": "Se envía cuando el entorno se vuelve a conectar. Abre la tarea para editarla.",
-  "5d2f6700988eca07": "Tus anotaciones ya están en el chat."
+  "5d2f6700988eca07": "Tus anotaciones ya están en el chat.",
+  "1c3fc892fda58057": [["paused"], " de ", ["active"], " en pausa"],
+  "5b4ded3f0c798907": [["paused", "plural", { "=1": "En pausa", "other": [["paused"], " en pausa"] }]],
+  "abafb7b57b04ece7": "En pausa",
+  "f0e51183f84fb04c": ["Activación en espera desde hace ", ["time"]],
+  "cd82d151f45733e1": "Al ejecutarla, las demás vigilancias de este hilo también podrán despertarlo."
 }

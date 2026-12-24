@@ -8519,5 +8519,10 @@
   "169e4fc028407576": "Ao desativá-lo em um ambiente, o Claude, o Codex e o GitHub Copilot deixam de carregá-lo nele. Os outros agentes continuam carregando.",
   "f2ed9b1dffc8ebe7": "Abre o rascunho no editor de nova tarefa.",
   "0b79382c585d2aed": "Envia quando o ambiente se reconectar. Abre a tarefa para edição.",
-  "5d2f6700988eca07": "Suas marcações já estão no chat."
+  "5d2f6700988eca07": "Suas marcações já estão no chat.",
+  "1c3fc892fda58057": [["paused"], " de ", ["active"], " pausados"],
+  "5b4ded3f0c798907": [["paused", "plural", { "=1": "Pausado", "other": [["paused"], " pausados"] }]],
+  "abafb7b57b04ece7": "Pausado",
+  "f0e51183f84fb04c": ["Ativação em espera há ", ["time"]],
+  "cd82d151f45733e1": "Ao executá-la, os outros monitoramentos deste thread também poderão despertá-lo."
 }

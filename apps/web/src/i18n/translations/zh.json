@@ -12217,5 +12217,10 @@
   "169e4fc028407576": "在某个环境中停用后，Claude、Codex 和 GitHub Copilot 将不再在那里加载它。其他智能体仍会加载。",
   "b298e5b4f45ba80f": "Claude、Codex、Grok Build、GitHub Copilot、Kiro、Antigravity 和 fx 的配置中都没有服务器。",
   "ab41235eeda43783": "已安装 cli 版本 更新 可用 codex claude cursor grok fx kiro opencode copilot",
-  "f6457c64a3cc42bc": "智能体 cli codex claude cursor grok fx kiro opencode github copilot antigravity google 登录 退出登录 安装 订阅 实例 身份验证 api 密钥 模型 配置 可执行文件 路径 配置目录 codex_home 影子主目录 端点 参数 环境变量 显示名称 强调色 自定义 收藏 隐藏 自动压缩 原生 运行实例 导入 恢复"
+  "f6457c64a3cc42bc": "智能体 cli codex claude cursor grok fx kiro opencode github copilot antigravity google 登录 退出登录 安装 订阅 实例 身份验证 api 密钥 模型 配置 可执行文件 路径 配置目录 codex_home 影子主目录 端点 参数 环境变量 显示名称 强调色 自定义 收藏 隐藏 自动压缩 原生 运行实例 导入 恢复",
+  "1c3fc892fda58057": [["active"], " 个中有 ", ["paused"], " 个已暂停"],
+  "5b4ded3f0c798907": [["paused", "plural", { "=1": "已暂停", "other": [["paused"], " 个已暂停"] }]],
+  "f0e51183f84fb04c": ["唤醒已等待 ", ["time"]],
+  "abafb7b57b04ece7": "已暂停",
+  "cd82d151f45733e1": "运行它也会让此会话的其他监视能够唤醒它。"
 }

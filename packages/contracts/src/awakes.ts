@@ -71,10 +71,21 @@ export const AwakesWatchRecord = Schema.Struct({
         reason: AwakesWakeWaitReason,
         /** Null when only a person can run it. */
         retryAt: Schema.NullOr(Schema.String),
+        /** Since when it waits. Older servers leave it out. */
+        since: Schema.optionalKey(Schema.String),
+        /** Whether the thread's other wakes wait with it, until a person acts. */
+        holdsOthers: Schema.optionalKey(Schema.Boolean),
+        /** False while its thread moves to another machine, when nothing can start here. */
+        canRun: Schema.optionalKey(Schema.Boolean),
       }),
     ),
   ),
-  /** Why the wake waits, or why the watch ended. */
+  /**
+   * Since when it runs no checks, as its thread may not run commands or is moving to another
+   * machine. Older servers leave it out.
+   */
+  pausedAt: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** Why the wake waits, why the watch is paused, or why it ended. */
   failureMessage: Schema.optionalKey(Schema.NullOr(Schema.String)),
   wakeInstruction: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
@@ -97,7 +108,7 @@ export type AwakesListResponse = typeof AwakesListResponse.Type;
 
 export const AwakesCancelRequest = Schema.Struct({
   watchId: TrimmedNonEmptyString,
-  /** Drops only the waiting wake, so a watch that is still active goes on. */
+  /** Drops only the waiting wake, so an active watch goes on and later wakes still arrive. */
   wakeOnly: Schema.optionalKey(Schema.Boolean),
 });
 export type AwakesCancelRequest = typeof AwakesCancelRequest.Type;

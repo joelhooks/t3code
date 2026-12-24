@@ -1,3 +1,4 @@
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -31,6 +32,14 @@ const WakePrompt = Schema.Struct({
 });
 export type WakePrompt = typeof WakePrompt.Type;
 
+/** A thread whose wakes wait for a person, since when, and which destinations were told. */
+const WakeAlert = Schema.Struct({
+  threadId: ThreadId,
+  since: Schema.Number,
+  sentTo: Schema.Array(Schema.String),
+});
+export type WakeAlert = typeof WakeAlert.Type;
+
 /**
  * Watches live in their own `awakes.sqlite` beside the server's database, so they need no entry in
  * its migration sequence.
@@ -54,6 +63,9 @@ export class AwakesStore extends Context.Service<
       before: number,
       owed: ReadonlySet<string>,
     ) => Effect.Effect<void, AwakesStoreError>;
+    readonly loadAlerts: Effect.Effect<ReadonlyArray<WakeAlert>, AwakesStoreError>;
+    readonly saveAlert: (alert: WakeAlert) => Effect.Effect<void, AwakesStoreError>;
+    readonly removeAlert: (threadId: ThreadId) => Effect.Effect<void, AwakesStoreError>;
   }
 >()("t3/awakes/AwakesStore") {}
 
@@ -61,6 +73,9 @@ const StoredWatchJson = Schema.fromJsonString(StoredWatch);
 const decodeWatch = Schema.decodeUnknownEffect(StoredWatchJson);
 const encodeWatch = Schema.encodeEffect(StoredWatchJson);
 const decodePrompts = Schema.decodeUnknownEffect(Schema.Array(WakePrompt));
+const WakeAlertJson = Schema.fromJsonString(WakeAlert);
+const decodeAlert = Schema.decodeUnknownEffect(WakeAlertJson);
+const encodeAlert = Schema.encodeEffect(WakeAlertJson);
 
 const failedTo = (operation: AwakesStoreError["operation"]) =>
   Effect.mapError((cause: unknown) => new AwakesStoreError({ operation, cause }));
@@ -90,6 +105,12 @@ const make = Effect.gen(function* () {
           )
         `;
         yield* sql`
+          CREATE TABLE IF NOT EXISTS awakes_alerts (
+            thread_id TEXT PRIMARY KEY,
+            alert_json TEXT NOT NULL
+          )
+        `;
+        const createPrompts = sql`
           CREATE TABLE IF NOT EXISTS awakes_prompts (
             message_id TEXT NOT NULL,
             attempt_id TEXT NOT NULL,
@@ -98,6 +119,22 @@ const make = Effect.gen(function* () {
             PRIMARY KEY (message_id, attempt_id)
           )
         `;
+        yield* createPrompts;
+        const keys = yield* sql`SELECT name FROM pragma_table_info('awakes_prompts') WHERE pk > 0`;
+        // The first version kept one attempt for each message, and no later note fits its key.
+        if (keys.length === 1) {
+          yield* sql.withTransaction(
+            Effect.gen(function* () {
+              yield* sql`ALTER TABLE awakes_prompts RENAME TO awakes_prompts_by_message`;
+              yield* createPrompts;
+              yield* sql`
+                INSERT INTO awakes_prompts SELECT message_id, attempt_id, state, at
+                FROM awakes_prompts_by_message
+              `;
+              yield* sql`DROP TABLE awakes_prompts_by_message`;
+            }),
+          );
+        }
       }),
     ),
     failedTo("open"),
@@ -181,7 +218,32 @@ const make = Effect.gen(function* () {
     for (const prompt of old) if (!owed.has(prompt.messageId)) yield* removePrompt(prompt);
   });
 
+  const loadAlerts = Effect.gen(function* () {
+    const sql = yield* database;
+    const rows = yield* sql<{ readonly json: string }>`
+      SELECT alert_json AS "json" FROM awakes_alerts
+    `;
+    return yield* Effect.forEach(rows, ({ json }) => decodeAlert(json));
+  }).pipe(failedTo("load"), Effect.withSpan("AwakesStore.loadAlerts"));
+
+  const saveAlert = Effect.fn("AwakesStore.saveAlert")(function* (alert: WakeAlert) {
+    const sql = yield* database;
+    const json = yield* encodeAlert(alert).pipe(failedTo("save"));
+    yield* sql`
+      INSERT INTO awakes_alerts (thread_id, alert_json) VALUES (${alert.threadId}, ${json})
+      ON CONFLICT (thread_id) DO UPDATE SET alert_json = excluded.alert_json
+    `.pipe(failedTo("save"));
+  });
+
+  const removeAlert = Effect.fn("AwakesStore.removeAlert")(function* (threadId: ThreadId) {
+    const sql = yield* database;
+    yield* sql`DELETE FROM awakes_alerts WHERE thread_id = ${threadId}`.pipe(failedTo("remove"));
+  });
+
   return AwakesStore.of({
+    loadAlerts,
+    saveAlert,
+    removeAlert,
     load,
     save,
     remove,

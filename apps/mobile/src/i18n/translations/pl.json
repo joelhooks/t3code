@@ -9169,5 +9169,10 @@
   "169e4fc028407576": "Po wyłączeniu go w środowisku Claude, Codex i GitHub Copilot przestają go tam wczytywać. Inni agenci nadal to robią.",
   "f2ed9b1dffc8ebe7": "Otwiera szkic w composerze nowego zadania.",
   "0b79382c585d2aed": "Wyśle po ponownym połączeniu środowiska. Otwiera zadanie do edycji.",
-  "5d2f6700988eca07": "Adnotacje są już na czacie."
+  "5d2f6700988eca07": "Adnotacje są już na czacie.",
+  "1c3fc892fda58057": ["Wstrzymane: ", ["paused"], " z ", ["active"]],
+  "5b4ded3f0c798907": [["paused", "plural", { "=1": "Wstrzymana", "other": ["Wstrzymane: ", ["paused"]] }]],
+  "abafb7b57b04ece7": "Wstrzymana",
+  "f0e51183f84fb04c": ["Wybudzenie czeka od ", ["time"]],
+  "cd82d151f45733e1": "Uruchomienie go pozwoli też innym monitorowaniom tego wątku go wybudzać."
 }

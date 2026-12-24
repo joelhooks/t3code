@@ -511,8 +511,10 @@ describe("AgentScope service", () => {
             args: [],
             name: "terminal",
             survivesRestart: true,
+            properties: ["MemoryMax=1G"],
           });
           expect(sliceOf(terminal)).toBe("app-t3code-agents.slice");
+          expect(terminal.args).toContain("--property=MemoryMax=1G");
           expect(terminal.args).toContain("--no-ask-password");
           expect(terminal.args).toContain("--property=OOMPolicy=stop");
           expect(stopsOf(calls)).toHaveLength(1);

@@ -19,7 +19,7 @@ import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import type { Project } from "@t3tools/contracts/project";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { TaskFolder } from "@t3tools/contracts/workspaceFolders";
-import { expect, it } from "@effect/vitest";
+import { afterAll, beforeAll, expect, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as Context from "effect/Context";
@@ -56,6 +56,7 @@ import {
 import * as McpToolkitSupport from "../../../testkit/McpToolkitSupport.ts";
 import * as ProviderReplayHarness from "../../../testkit/ProviderReplayHarness.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import * as AwakesService from "../../awakes/AwakesService.ts";
 import * as DocumentText from "../../provider/DocumentText.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import * as VcsProcess from "../../vcs/VcsProcess.ts";
@@ -179,6 +180,15 @@ const seedProjects = (projects: ReadonlyArray<Project>) =>
 const layerTestHost = Layer.mergeAll(NodeHttpServer.layerTest, VcsProcess.layer).pipe(
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
 );
+
+const previousAwakesEnabled = process.env.T3CODE_AWAKES_ENABLED;
+beforeAll(() => {
+  process.env.T3CODE_AWAKES_ENABLED = "1";
+});
+afterAll(() => {
+  if (previousAwakesEnabled === undefined) delete process.env.T3CODE_AWAKES_ENABLED;
+  else process.env.T3CODE_AWAKES_ENABLED = previousAwakesEnabled;
+});
 
 /** A real orchestrator on an in-memory database, with a capturing provider. */
 const layerOrchestration = (
@@ -410,6 +420,7 @@ const makeLaptop = (
             ),
           );
     const layerHere = ThreadHandoff.layer.pipe(
+      Layer.provideMerge(AwakesService.layer),
       Layer.provideMerge(forwarding),
       Layer.provide(handoffGit),
       Layer.provide(layerTaskFolders),
@@ -438,6 +449,7 @@ const makeLaptop = (
       orchestrator: Context.get(core, Orchestrator.OrchestratorV2),
       threads: Context.get(core, ThreadManagement.ThreadManagementService),
       handoff: Context.get(here, ThreadHandoff.ThreadHandoff),
+      awakes: Context.get(here, AwakesService.AwakesService),
     };
   });
 
@@ -874,6 +886,99 @@ it.live("moves only this No project folder and resumes once after a lost reply",
       expect(there.runs).toHaveLength(1);
     }),
   ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live(
+  "a thread takes along what its watches waited for, and a watch does not stop the move",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const { root, laptopRepo, boxRepo } = yield* makeRepos;
+        const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+        const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns);
+        const turnEnds = yield* Deferred.make<void>();
+        const a = yield* makeLaptop(laptopRepo, turns, Deferred.await(turnEnds));
+        yield* a.handoff.start_();
+        yield* linkTo(a.links, b, "full-access");
+        yield* createThread(a, laptopRepo);
+        yield* a.orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make("command:send:watched"),
+          threadId,
+          messageId: MessageId.make("message:watched"),
+          text: "Watch the build, then move to the box.",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+        });
+        yield* until(a.orchestrator, threadId, (projection) =>
+          projection.runs.some((run) => run.status === "running"),
+        );
+        const queued = yield* until(a.orchestrator, threadId, (projection) =>
+          projection.runs.some((run) => run.status === "queued"),
+        ).pipe(Effect.forkScoped({ startImmediately: true }));
+        for (const [label, command] of [
+          ["build", "true"],
+          ["weather", "false"],
+        ] as const) {
+          yield* a.awakes.arm(threadId, {
+            action: "start",
+            label,
+            command,
+            instruction: `Look at the ${label}.`,
+          });
+        }
+        yield* Fiber.join(queued);
+
+        yield* a.handoff.propose(
+          {
+            environmentId: laptop.environmentId,
+            requestNamespace: "test",
+            thread: {
+              threadId,
+              providerSessionId: "session",
+              providerInstanceId: modelSelection.instanceId,
+            },
+            client: undefined,
+            capabilities: new Set(["orchestration"]),
+            issuedAt: 0,
+          },
+          { environmentId: box.environmentId },
+        );
+        const card = (yield* a.orchestrator.getThreadProjection(threadId)).turnItems.find(
+          (item) => item.type === "handoff_request",
+        );
+        if (card === undefined) return yield* Effect.die("no card");
+        // A wake still behind this turn when it ends would call the accepted move off.
+        const outOfTheWay = yield* until(a.orchestrator, threadId, (projection) =>
+          projection.runs.every((run) => run.status !== "queued"),
+        ).pipe(Effect.forkScoped({ startImmediately: true }));
+        const accepted = yield* a.handoff.start({
+          threadId,
+          environmentId: box.environmentId,
+          projectId: ProjectId.make("project:box"),
+          turnItemId: card.id,
+        });
+        expect(accepted.state).toBe("pending");
+        yield* Fiber.join(outOfTheWay);
+        yield* Deferred.succeed(turnEnds, undefined);
+        const { thread } = yield* until(
+          a.orchestrator,
+          threadId,
+          (projection) => projection.thread.handoff?.state === "departed",
+        );
+        if (thread.handoff?.state !== "departed") return yield* Effect.die("unreachable");
+
+        const there = yield* b.orchestrator.getThreadProjection(thread.handoff.threadId);
+        const told = there.messages.map(({ text }) => text).join("\n");
+        for (const label of ["build", "weather"]) {
+          expect(told).toContain(`## Watch "${label}"`);
+          expect(told).toContain(`Look at the ${label}.`);
+        }
+      }),
+    ).pipe(Effect.provide(layerTestHost)),
 );
 
 it.live("a thread outside git does not arrive without its files", () =>

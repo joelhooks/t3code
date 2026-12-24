@@ -12432,5 +12432,10 @@
   "169e4fc028407576": "환경에서 끄면 그곳에서 Claude, Codex, GitHub Copilot이 불러오지 않습니다. 다른 에이전트는 계속 불러옵니다.",
   "b298e5b4f45ba80f": "Claude, Codex, Grok Build, GitHub Copilot, Kiro, Antigravity, fx 중 어느 설정에도 서버가 없습니다.",
   "ab41235eeda43783": "설치된 CLI 버전 최신 사용 가능 Codex Claude Cursor Grok fx Kiro OpenCode copilot",
-  "f6457c64a3cc42bc": "에이전트 CLI Codex Claude Cursor Grok fx Kiro OpenCode github copilot Antigravity Google 로그인 로그아웃 설치 구독 인스턴스 인증 API 키 모델 구성 바이너리 경로 구성 디렉터리 codex_home 섀도 홈 엔드포인트 인수 환경 변수 표시 이름 강조 색상 사용자 지정 즐겨찾기 숨김 자동 압축 네이티브 세션 가져오기 재개"
+  "f6457c64a3cc42bc": "에이전트 CLI Codex Claude Cursor Grok fx Kiro OpenCode github copilot Antigravity Google 로그인 로그아웃 설치 구독 인스턴스 인증 API 키 모델 구성 바이너리 경로 구성 디렉터리 codex_home 섀도 홈 엔드포인트 인수 환경 변수 표시 이름 강조 색상 사용자 지정 즐겨찾기 숨김 자동 압축 네이티브 세션 가져오기 재개",
+  "1c3fc892fda58057": [["active"], "개 중 ", ["paused"], "개 일시 중지됨"],
+  "5b4ded3f0c798907": [["paused", "plural", { "=1": "일시 중지됨", "other": [["paused"], "개 일시 중지됨"] }]],
+  "f0e51183f84fb04c": ["깨우기 ", ["time"], "째 대기 중"],
+  "abafb7b57b04ece7": "일시 중지됨",
+  "cd82d151f45733e1": "실행하면 이 스레드의 다른 감시도 스레드를 깨울 수 있습니다."
 }

@@ -26,6 +26,8 @@ export interface AgentScopeShape {
     readonly survivesRestart?: boolean | undefined;
     /** Serves several threads, so none of them can force-stop it or be charged its memory. */
     readonly shared?: boolean | undefined;
+    /** More systemd properties for this scope, such as `MemoryMax=1G`, where there are scopes. */
+    readonly properties?: ReadonlyArray<string> | undefined;
   }) => Effect.Effect<AgentScopeCommand>;
   readonly oomKilled: (threadId: string) => Effect.Effect<boolean>;
   /**
