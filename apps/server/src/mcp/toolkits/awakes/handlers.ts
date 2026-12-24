@@ -12,6 +12,7 @@ import { delegatedRefusal, PROVIDER_REFUSAL, subagentRefusal } from "../../../aw
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { readCaller } from "../../threadAccess.ts";
+import { armedTimes } from "./armedTimes.ts";
 import { AwakesToolkit } from "./tools.ts";
 
 const invalidRequest = (message: string) =>
@@ -55,7 +56,8 @@ const arm = Effect.fnUntraced(function* (input: AwakesArmInput) {
     });
   }
   const awakes = yield* AwakesService.AwakesService;
-  return { watch: yield* awakes.arm(threadId, input).pipe(Effect.mapError(toFailure)) };
+  const watch = yield* awakes.arm(threadId, input).pipe(Effect.mapError(toFailure));
+  return { times: armedTimes(input, watch), watch };
 });
 
 /** The calling thread's watch. Another thread's must read as one that does not exist. */

@@ -3429,6 +3429,43 @@ describe("AwakesService", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("runs a saved machine whose sensor is slower than one may be armed now", () =>
+    Effect.gen(function* () {
+      const world = yield* makeWorld;
+      const machine = (intervalSeconds: number) => ({
+        initial: "waiting",
+        sensors: { built: { condition: "built", intervalSeconds } },
+        states: {
+          waiting: { on: { built: "done" } },
+          done: { entry: [{ wake: "Ship it." }], final: true as const },
+        },
+      });
+      const twoDays = machine(2 * 86_400);
+      const { id } = yield* world.server(
+        Effect.gen(function* () {
+          yield* seed(world.folder);
+          const release = { action: "machine", label: "Release" } as const;
+          expect(yield* Effect.flip(arm({ ...release, definition: twoDays }))).toMatchObject({
+            problem: expect.stringContaining("between 1 and 86400"),
+          });
+          return yield* arm({ ...release, definition: machine(86_400) });
+        }),
+      );
+      yield* world.rewriteWatch(id, (watch) =>
+        watch.definition.kind === "machine"
+          ? { ...watch, definition: { ...watch.definition, machine: twoDays } }
+          : watch,
+      );
+      world.passing.add("built");
+      yield* world.server(
+        Effect.gen(function* () {
+          yield* TestClock.adjust("2 days");
+          expect((yield* Queue.take(world.prompts)).text).toContain("Ship it.");
+        }),
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("runs a machine's current sensors, keeps its state over a restart, and finishes", () =>
     Effect.gen(function* () {
       const world = yield* makeWorld;

@@ -51,7 +51,7 @@ const AwakesWatchTool = Tool.make("awakes_watch", {
     oneWatch("cancel"),
   ]),
   success: Schema.Union([
-    Schema.Struct({ watch: AwakesWatchRecord }),
+    Schema.Struct({ times: Schema.optionalKey(Schema.String), watch: AwakesWatchRecord }),
     Schema.Struct({ watches: Schema.Array(AwakesWatchRecord), activeCount: Schema.Number }),
   ]),
   failure: OrchestratorMcpFailure,

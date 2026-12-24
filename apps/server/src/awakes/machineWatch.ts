@@ -1,4 +1,4 @@
-import type { AwakesMachineDefinition } from "@t3tools/contracts/awakes";
+import { AWAKES_LIMITS, type AwakesMachineDefinition } from "@t3tools/contracts/awakes";
 import * as Schema from "effect/Schema";
 import { createMachine, initialTransition, transition } from "xstate";
 import type { AnyStateMachine } from "xstate";
@@ -59,10 +59,10 @@ export interface MachineStep {
   readonly snapshot: MachineSnapshot;
 }
 
-const secondsProblem = (seconds: number) =>
-  Number.isFinite(seconds) && seconds >= LIMITS.minSeconds && seconds <= LIMITS.maxSeconds
+const secondsProblem = (seconds: number, maxSeconds: number) =>
+  Number.isFinite(seconds) && seconds >= LIMITS.minSeconds && seconds <= maxSeconds
     ? undefined
-    : `must be between ${LIMITS.minSeconds} and ${LIMITS.maxSeconds}`;
+    : `must be between ${LIMITS.minSeconds} and ${maxSeconds}`;
 
 const reachesFinalState = (def: AwakesMachineDefinition): boolean => {
   const seen = new Set([def.initial]);
@@ -84,7 +84,7 @@ export const machineProblem = (def: AwakesMachineDefinition): string | undefined
   if (sensors.length > LIMITS.maxSensors) return `sensors: at most ${LIMITS.maxSensors}`;
   for (const [name, sensor] of sensors) {
     if (!NAME.test(name)) return `sensors.${name}: name must match ${NAME.source}`;
-    const problem = secondsProblem(sensor.intervalSeconds);
+    const problem = secondsProblem(sensor.intervalSeconds, AWAKES_LIMITS.maxIntervalMs / 1_000);
     if (problem !== undefined) return `sensors.${name}.intervalSeconds: ${problem}`;
   }
   if (!Object.hasOwn(def.states, def.initial)) return `initial: unknown state "${def.initial}"`;
@@ -101,7 +101,7 @@ export const machineProblem = (def: AwakesMachineDefinition): string | undefined
       }
     }
     if (state.after !== undefined) {
-      const problem = secondsProblem(state.after.seconds);
+      const problem = secondsProblem(state.after.seconds, LIMITS.maxSeconds);
       if (problem !== undefined) return `${field}.after.seconds: ${problem}`;
       if (!Object.hasOwn(def.states, state.after.target)) {
         return `${field}.after.target: unknown target state "${state.after.target}"`;
