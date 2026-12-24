@@ -1,5 +1,5 @@
 import { ORCHESTRATION_PROTOCOL_VERSION } from "@t3tools/contracts/environment";
-import { describe, it } from "@effect/vitest";
+import { describe, expect, it } from "@effect/vitest";
 
 import * as Story from "../testkit/story/Story.ts";
 
@@ -622,6 +622,224 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
       );
     },
   );
+
+  const DESCRIPTOR = "/.well-known/t3/environment";
+  const tooOld = (id: string) =>
+    Story.Host.define(id, {
+      label: id,
+      httpBaseUrl: `https://${id}.example.test`,
+      orchestrationProtocolVersion: ORCHESTRATION_PROTOCOL_VERSION - 1,
+      dpopEnabled: true,
+    });
+
+  it.effect("clears a not-supported mark after an update made without this client", () => {
+    const direct = tooOld("env-marked-direct");
+    const relay = tooOld("env-marked-relay");
+    const tapped = tooOld("env-marked-tapped");
+
+    return Story.make({
+      name: "not-supported-mark-clears",
+      initialCloudAccount: { accountId: "account-1" },
+      hosts: [direct, relay, tapped],
+    })(
+      Story.Relay.linkHost(relay, { status: "online", checkedAt: "2026-06-06T00:00:00Z" }),
+      Story.Client.registerBearer(direct),
+      Story.Client.registerBearer(tapped),
+      Story.Client.registerRelay(relay),
+      Story.advance("10 seconds"),
+      Story.Relay.refreshDiscovery(),
+      Connection.expectEntry(direct, { enabled: true, unsupported: true }),
+      Connection.expectEntry(relay, { enabled: true, unsupported: true }),
+      Connection.expectEntry(tapped, { enabled: true, unsupported: true }),
+
+      Connection.upgradeProtocol(tapped),
+      Connection.tapRetry(tapped),
+      Connection.stepUntil(tapped, { step: "10 millis", maxSteps: 20, connected: true }),
+      Story.Client.expectConnected(tapped),
+
+      // A brief phone app switch does not make T3 Connect discovery look again by itself.
+      Connection.upgradeProtocol(direct),
+      Connection.upgradeProtocol(relay, { syncRelayCheckedAt: "2026-06-06T00:05:00Z" }),
+      Story.Network.wakeup("application-active-probe"),
+      Connection.stepUntil(relay, { step: "10 millis", maxSteps: 50, connected: true }),
+      Story.advance("1 second"),
+      Story.Client.expectConnected(direct),
+      Story.Client.expectConnected(relay),
+      Connection.expectEntry(relay, { unsupported: false }),
+    );
+  });
+
+  it.effect("checks T3 Connect behind two dead addresses, within the same limits", () => {
+    const deadAddresses = (id: string) => [
+      `https://${id}.tail1234.ts.net`,
+      `https://${id}-public.example.test`,
+    ];
+    const away = (id: string) =>
+      Story.Host.define(id, {
+        label: id,
+        httpBaseUrl: `https://${id}.example.test`,
+        aliasOrigins: deadAddresses(id),
+        orchestrationProtocolVersion: ORCHESTRATION_PROTOCOL_VERSION - 1,
+        dpopEnabled: true,
+      });
+    const updated = away("env-away");
+    const off = away("env-away-off");
+    const old = away("env-away-old");
+    const all = [updated, off, old];
+    const checksOverConnect = (count: number) =>
+      Story.Host.configure(old, `checked ${count} times over T3 Connect`, (host) => {
+        const reads = host.httpRequests.filter(
+          ({ url }) => url === `${host.httpBaseUrl}${DESCRIPTOR}`,
+        );
+        expect(reads).toHaveLength(count);
+      });
+
+    return Story.make({
+      name: "not-supported-mark-behind-dead-addresses",
+      initialCloudAccount: { accountId: "account-1" },
+      hosts: all,
+    })(
+      ...all.flatMap((box) => [
+        Story.Relay.linkHost(box),
+        Story.Client.registerRelay(box),
+        ...deadAddresses(box.environmentId).map((httpBaseUrl) =>
+          Story.Client.registerBearer(box, { httpBaseUrl }),
+        ),
+      ]),
+      Story.advance("10 seconds"),
+      ...all.flatMap((box) => [
+        Connection.expectEntry(box, {
+          enabled: true,
+          unsupported: true,
+          targetTag: "BearerConnectionTarget",
+          alternateRouteCount: 2,
+        }),
+        ...deadAddresses(box.environmentId).map((origin) =>
+          Story.Host.setSilent(box, true, origin),
+        ),
+        Story.Host.configure(box, "forget earlier requests", (host) => {
+          host.httpRequests.length = 0;
+        }),
+      ]),
+      Connection.upgradeProtocol(updated),
+      Connection.upgradeProtocol(off),
+
+      Story.Network.wakeup("application-active-probe"),
+      Story.advance("1 second"),
+      Connection.tapRetry(old),
+      Story.advance("12 seconds"),
+      Connection.tapRetry(old),
+      Story.Network.wakeup("application-active-probe"),
+      Story.Network.wakeup("application-active-probe"),
+      Story.Client.setEnabled(off, false),
+      Connection.stepUntil(updated, { step: "1 second", maxSteps: 15, connected: true }),
+      Story.Client.expectConnected(updated),
+      Connection.expectEntry(updated, { unsupported: false }),
+      // One for the return and one that both taps share.
+      checksOverConnect(2),
+      // The later returns add up to one more round after the pause.
+      Story.advance("90 seconds"),
+      checksOverConnect(3),
+      Story.advance("2 minutes"),
+      checksOverConnect(3),
+
+      Connection.expectEntry(old, { enabled: true, unsupported: true }),
+      Connection.expectEntry(off, { enabled: false }),
+      Story.Client.expectPhase(off, "available"),
+      Connection.expectTransport(off, { socketCount: 0 }),
+    );
+  });
+
+  it.effect("keeps a not-supported mark, and an off switch, that a check must not clear", () => {
+    const old = tooOld("env-still-old");
+    const silent = tooOld("env-silent");
+    const other = tooOld("env-other-machine");
+    const off = tooOld("env-turned-off");
+    const offMidCheck = tooOld("env-turned-off-mid-check");
+    const ssh = tooOld("env-ssh");
+    const kept = [old, silent, other];
+
+    return Story.make({
+      name: "not-supported-mark-kept",
+      hosts: [...kept, off, offMidCheck, ssh],
+    })(
+      ...[...kept, off, offMidCheck].map((box) => Story.Client.registerBearer(box)),
+      Connection.registerUnavailableSsh(ssh),
+      Story.advance("1 second"),
+      ...[...kept, off, offMidCheck, ssh].map((box) =>
+        Connection.expectEntry(box, { enabled: true, unsupported: true }),
+      ),
+      Connection.upgradeProtocol(silent),
+      Story.Host.setSilent(silent, true),
+      Connection.upgradeProtocol(other),
+      Story.Host.configure(other, "another machine answers at its address", (host) => {
+        host.endpointBehavior().descriptorOverride = {
+          ...host.descriptor,
+          environmentId: old.environmentId,
+        };
+      }),
+      Connection.upgradeProtocol(off),
+      Story.Client.setEnabled(off, false),
+      Connection.upgradeProtocol(offMidCheck),
+      Connection.setEndpoint(offMidCheck, { httpDelay: "1 second" }),
+      ...[old, other, off].map((box) => Connection.remember(box)),
+
+      Story.Network.wakeup("application-focused"),
+      Story.settle(20),
+      Story.Client.setEnabled(offMidCheck, false),
+      Story.advance("25 seconds"),
+      Connection.expectSshPrepares(ssh, 1),
+      ...[old, other].map((box) =>
+        Connection.expectTransport(box, {
+          httpRequests: { pathname: DESCRIPTOR, increased: true },
+        }),
+      ),
+      ...[...kept, off, ssh].map((box) => Connection.tapRetry(box)),
+      Story.advance("25 seconds"),
+      Connection.expectSshPrepares(ssh, 2),
+
+      ...[...kept, ssh].flatMap((box) => [
+        Connection.expectEntry(box, { enabled: true, unsupported: true }),
+        Story.Client.expectPhase(box, "available"),
+        Connection.expectTransport(box, { socketCount: 0 }),
+      ]),
+      ...[off, offMidCheck].flatMap((box) => [
+        Connection.expectEntry(box, { enabled: false }),
+        Story.Client.expectPhase(box, "available"),
+        Connection.expectTransport(box, { socketCount: 0 }),
+      ]),
+      Connection.expectTransport(off, {
+        httpRequests: { pathname: DESCRIPTOR, count: 1 },
+      }),
+    );
+  });
+
+  it.effect("checks a marked machine once per pause however fast the user switches apps", () => {
+    const box = tooOld("env-app-switching");
+    const checks = (count: number) =>
+      Connection.expectTransport(box, { httpRequests: { pathname: DESCRIPTOR, count } });
+
+    return Story.make({ name: "not-supported-check-limit", hosts: [box] })(
+      Story.Client.registerBearer(box),
+      Story.advance("1 second"),
+      checks(1),
+      ...Array.from({ length: 25 }, () => [
+        Story.Network.wakeup("application-active"),
+        Story.Network.wakeup("application-focused"),
+        Story.advance("1 second"),
+      ]).flat(),
+      checks(2),
+      // A person's Retry does not wait for the pause.
+      Connection.tapRetry(box),
+      Story.settle(20),
+      checks(3),
+      // The returns during the pause add up to one more check, and nothing repeats after it.
+      Story.advance("10 seconds"),
+      checks(4),
+      Story.advance("1 hour"),
+      checks(4),
+    );
+  });
 
   it.effect(
     "keeps followStream alive across in-place updates and route replacement while preserving PR consent on reorder",

@@ -387,7 +387,7 @@ function ThreadUnavailableScreen(props: {
     );
   }
   if (props.reason === "unsupported") {
-    // The supervisor pauses an incompatible environment, so Reconnect could not help here.
+    // Returning to the app checks an incompatible environment again, so this offers no Reconnect.
     return (
       <ThreadRouteMessage
         title={gt`Client not supported`}

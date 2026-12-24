@@ -16,7 +16,7 @@ import {
 import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import type * as RpcSession from "../rpc/session.ts";
-import { createEnvironmentCatalogAtoms } from "./connections.ts";
+import { environmentSessionGenerationAtom } from "./runtime.ts";
 
 const ENVIRONMENT_ID = EnvironmentId.make("catalog-environment");
 
@@ -45,10 +45,10 @@ const makeCatalogHarness = Effect.fn("TestCatalog.makeHarness")(function* () {
   const registry = EnvironmentRegistry.EnvironmentRegistry.of({
     followStream,
   } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
-  const catalog = createEnvironmentCatalogAtoms(
+  const atom = environmentSessionGenerationAtom(
     Atom.runtime(Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, registry)),
+    ENVIRONMENT_ID,
   );
-  const atom = catalog.sessionGenerationAtom(ENVIRONMENT_ID);
   const atoms = AtomRegistry.make();
   const unmount = atoms.mount(atom);
   yield* Effect.addFinalizer(() =>

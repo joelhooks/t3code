@@ -18,6 +18,11 @@ function isApplicationActiveWakeup(reason: ConnectionWakeup): boolean {
   );
 }
 
+/** Every way a client reports a return to the front. A desktop window often only reports focus. */
+export function returnsToForeground(reason: ConnectionWakeup): boolean {
+  return isApplicationActiveWakeup(reason) || reason === "application-focused";
+}
+
 export function resetsRetryBackoff(reason: ConnectionWakeup): boolean {
   return isApplicationActiveWakeup(reason) || reason === "network-changed";
 }
