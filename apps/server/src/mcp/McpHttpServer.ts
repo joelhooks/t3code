@@ -1935,7 +1935,11 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
         if (name.length === 0) {
           return Effect.fail(new McpSchema.InvalidParams({ message: "name is required." }));
         }
-        if (name === McpToolExposure.TOOL_CALL || name === McpToolExposure.TOOL_SEARCH) {
+        if (
+          name === McpToolExposure.TOOL_CALL ||
+          name === McpToolExposure.TOOL_SEARCH ||
+          name === CodeMode.TOOL_EXECUTE
+        ) {
           return Effect.fail(
             new McpSchema.InvalidParams({ message: `Cannot invoke '${name}' via tool_call.` }),
           );

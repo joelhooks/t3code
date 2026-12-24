@@ -33,7 +33,6 @@ const PROGRAM_TOOLS: Readonly<Record<string, true | ReadonlyArray<string>>> = {
   list_scheduled_tasks: true,
   list_thread_issues: true,
   list_thread_pull_requests: true,
-  orchestrator_capabilities: true,
   preview_status: true,
   pull_request_list: true,
   pull_request_read: true,

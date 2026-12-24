@@ -218,6 +218,12 @@ it.effect("programs run only where no call needs its own approval", () =>
       }).pipe(Effect.flip);
       expect(unmarked.message).toContain("not available in this session");
     }
+    const switched = scopeOf(threadA);
+    const former = {
+      ...switched,
+      thread: { ...switched.thread!, providerInstanceId: ProviderInstanceId.make("claude") },
+    };
+    expect((yield* execute(`return 1;`, { scope: former })).error).toContain("no longer owns");
     expect(linked).toEqual([]);
 
     // The person lowers the mode after the first change.
