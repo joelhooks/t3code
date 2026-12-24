@@ -174,7 +174,7 @@ const Instruction = Schema.String.check(
 );
 const Label = TrimmedNonEmptyString.check(Schema.isMaxLength(AWAKES_LIMITS.maxLabelChars));
 const secondsUpTo = (maximumMs: number) =>
-  Schema.Number.check(
+  Schema.Finite.check(
     Schema.isBetween({
       minimum: AWAKES_LIMITS.minIntervalMs / 1_000,
       maximum: maximumMs / 1_000,
@@ -192,7 +192,7 @@ const AwakesMachineEntryAction = Schema.Union([
 const AwakesMachineState = Schema.Struct({
   /** Sensor name to target state, taken when that sensor exits 0. */
   on: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
-  after: Schema.optionalKey(Schema.Struct({ seconds: Schema.Number, target: Schema.String })),
+  after: Schema.optionalKey(Schema.Struct({ seconds: Schema.Finite, target: Schema.String })),
   entry: Schema.optionalKey(Schema.Array(AwakesMachineEntryAction)),
   final: Schema.optionalKey(Schema.Literal(true)),
 });
@@ -203,7 +203,7 @@ export const AwakesMachineDefinition = Schema.Struct({
   states: Schema.Record(Schema.String, AwakesMachineState),
   sensors: Schema.Record(
     Schema.String,
-    Schema.Struct({ condition: Command, intervalSeconds: Schema.Number }),
+    Schema.Struct({ condition: Command, intervalSeconds: Schema.Finite }),
   ),
 });
 export type AwakesMachineDefinition = typeof AwakesMachineDefinition.Type;

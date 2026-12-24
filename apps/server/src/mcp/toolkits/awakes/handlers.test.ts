@@ -17,8 +17,10 @@ import { claudeWatchHooks } from "../../../awakes/subagents.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ProcessRunner from "../../../processRunner.ts";
 import * as McpHttpServer from "../../McpHttpServer.ts";
+import { advertisedJsonSchema } from "../../advertisedJsonSchema.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccessTestkit from "../../McpToolAccess.testkit.ts";
+import { AwakesToolkit } from "./tools.ts";
 
 function setAwakesEnv(options: {
   readonly enabled?: string | undefined;
@@ -244,6 +246,19 @@ it.effect("arms, reads and ends watches through awakes_watch", () =>
     ]);
   }).pipe(Effect.provide(layerServer)),
 );
+
+it("shows agents every time as a plain number, with its limits", () => {
+  // As `Schema.Number` it also offers the text "Infinity", and models then send "300" as text.
+  const { properties } = advertisedJsonSchema(AwakesToolkit.tools.awakes_watch) as {
+    readonly properties: Record<string, unknown>;
+  };
+  expect(properties).toMatchObject({
+    intervalSeconds: { type: "number", minimum: 1, maximum: 86_400 },
+    timeoutSeconds: { type: "number", minimum: 1, maximum: 31_622_400 },
+    checkTimeoutSeconds: { type: "number", minimum: 1, maximum: 600 },
+  });
+  expect(JSON.stringify(properties)).not.toContain("Infinity");
+});
 
 it.effect("answers an armed watch with its times in words", () =>
   Effect.gen(function* () {
