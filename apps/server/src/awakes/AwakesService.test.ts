@@ -411,6 +411,29 @@ const arm = (input: AwakesArmInput) =>
 /** What the Codex adapter reports of an app-server that does not reply in time. */
 class Unanswered extends Schema.TaggedError<Unanswered>()("CodexAppServerUnresponsiveError", {}) {}
 
+/** The wake of a watch that matched, set aside for a person when the server started. */
+const setAside =
+  (cause: "unconfirmed" | "error") =>
+  (watch: StoredWatch): StoredWatch => ({
+    ...watch,
+    status: "satisfied",
+    facts: {
+      ...watch.facts,
+      pending: [
+        {
+          key: "satisfied",
+          outcome: "completed",
+          summary: `${watch.label}: satisfied`,
+          text: `Watch "${watch.label}" is satisfied.`,
+          raisedAt: START,
+          accepted: false,
+          ...(cause === "unconfirmed" ? { unconfirmed: true } : {}),
+          wait: { reason: "person", since: START, until: null, tries: 0, cause },
+        },
+      ],
+    },
+  });
+
 const failure = (failureClass: OrchestrationV2ProviderFailure["class"], resetAt?: string) => ({
   class: failureClass,
   message: "Provider failed.",
@@ -1017,7 +1040,8 @@ describe("AwakesService", () => {
                 yield* TestClock.adjust("179 minutes");
               } else {
                 // It would fail the same way each time, so it waits for someone to look.
-                yield* world.awaitWait("person");
+                const waiting = Option.getOrThrow(yield* world.awaitWait("person"));
+                expect(waiting.facts.pending[0]?.wait?.cause).toBe("error");
                 yield* TestClock.adjust("1 day");
               }
               expect(yield* Queue.size(world.prompts)).toBe(0);
@@ -1412,25 +1436,7 @@ describe("AwakesService", () => {
           };
         }),
       );
-      yield* world.rewriteWatch(doubted.id, (watch) => ({
-        ...watch,
-        status: "satisfied",
-        facts: {
-          ...watch.facts,
-          pending: [
-            {
-              key: "satisfied",
-              outcome: "completed",
-              summary: "Doubted: satisfied",
-              text: "Read the Doubted log.",
-              raisedAt: START,
-              accepted: false,
-              unconfirmed: true,
-              wait: { reason: "person", since: START, until: null, tries: 0 },
-            },
-          ],
-        },
-      }));
+      yield* world.rewriteWatch(doubted.id, setAside("unconfirmed"));
       world.passing.add("b");
       // Another agent's turn begins once the thread was seen idle, and before the wake gets there.
       let collided = false;
@@ -1471,6 +1477,114 @@ describe("AwakesService", () => {
       );
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
+
+  describe("test 28: a thread that sets aside two wakes for the same cause", () => {
+    const armed = (...labels: ReadonlyArray<string>) =>
+      Effect.gen(function* () {
+        const ids = new Map<string, string>();
+        for (const label of labels) ids.set(label, (yield* arm(until(label, label))).id);
+        return (label: string) => ids.get(label) ?? "missing";
+      });
+
+    it.effect.each(["runs one", "drops one", "writes to the thread"] as const)(
+      "holds the others untried, in sight, until a person %s",
+      (act) =>
+        Effect.gen(function* () {
+          const world = yield* makeWorld;
+          const idOf = yield* world.server(
+            seed(world.folder).pipe(Effect.andThen(armed("One", "Two", "Three"))),
+          );
+          for (const label of ["One", "Two"]) {
+            yield* world.rewriteWatch(idOf(label), setAside("error"));
+          }
+          world.passing.add("Three");
+          yield* world.server(
+            Effect.gen(function* () {
+              const awakes = yield* AwakesService.AwakesService;
+              yield* world.awaitSaved(
+                ({ facts }) => facts.pending[0]?.wait?.cause === "broken_thread",
+              );
+              yield* TestClock.adjust("3 hours");
+              yield* say("from another agent", "agent");
+              yield* (yield* Queue.take(world.prompts)).end();
+              yield* awaitRunEnd("from another agent");
+              yield* TestClock.adjust("3 hours");
+              expect(yield* Queue.size(world.prompts)).toBe(0);
+              const waitingWake = { reason: "person", retryAt: null, holdsOthers: true };
+              expect(
+                (yield* awakes.list({ threadId })).watches.toSorted((left, right) =>
+                  left.label.localeCompare(right.label),
+                ),
+              ).toMatchObject([
+                { label: "One", waitingWake },
+                {
+                  label: "Three",
+                  waitingWake,
+                  failureMessage: expect.stringContaining("waiting behind a broken thread"),
+                },
+                { label: "Two", waitingWake },
+              ]);
+
+              if (act === "runs one") yield* awakes.run(idOf("One"));
+              else if (act === "drops one") {
+                yield* awakes.cancel(idOf("One"), { wakeOnly: true, byPerson: true });
+              } else yield* say("carry on");
+              const expected = {
+                "runs one": ['"One"', '"Three"'],
+                "drops one": ['"Three"'],
+                "writes to the thread": ["carry on", '"One"', '"Two"', '"Three"'],
+              }[act];
+              for (const text of expected) {
+                yield* TestClock.adjust("70 seconds");
+                const prompt = yield* Queue.take(world.prompts);
+                expect(prompt.text).toContain(text);
+                yield* prompt.end();
+                if (text.startsWith('"')) {
+                  yield* world.awaitSaved(({ facts }) => facts.lastTurnEndedAt !== null);
+                }
+              }
+              const left = (yield* awakes.list({ threadId })).watches;
+              expect(left.map(({ label }) => label)).toEqual(
+                act === "writes to the thread" ? [] : ["Two"],
+              );
+              if (act !== "writes to the thread") {
+                expect(left).toMatchObject([
+                  { waitingWake: { reason: "person", holdsOthers: false } },
+                ]);
+              }
+            }),
+          );
+          expect(yield* Queue.size(world.prompts)).toBe(0);
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    );
+
+    it.effect("counts again from none once a wake arrives, and counts each cause by itself", () =>
+      Effect.gen(function* () {
+        const world = yield* makeWorld;
+        const arrives = Effect.fnUntraced(function* (label: string) {
+          world.passing.add(label);
+          yield* TestClock.adjust("2 minutes");
+          const prompt = yield* Queue.take(world.prompts);
+          expect(prompt.text).toContain(`"${label}"`);
+          yield* prompt.end();
+          yield* world.awaitTurnEnd();
+        });
+        const idOf = yield* world.server(
+          seed(world.folder).pipe(
+            Effect.andThen(armed("One", "Two", "Three", "Four", "Five", "Six")),
+          ),
+        );
+        yield* world.rewriteWatch(idOf("One"), setAside("error"));
+        // Not two of a kind, so the thread still tries others.
+        yield* world.rewriteWatch(idOf("Two"), setAside("unconfirmed"));
+        yield* world.server(arrives("Three"));
+        // With the one before, these would be two each.
+        yield* world.rewriteWatch(idOf("Four"), setAside("error"));
+        yield* world.rewriteWatch(idOf("Five"), setAside("unconfirmed"));
+        yield* world.server(arrives("Six"));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    );
+  });
 
   describe("pacing", () => {
     it.effect("sends one wake at a time and leaves 60 idle seconds for other messages", () =>

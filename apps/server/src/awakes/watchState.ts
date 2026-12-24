@@ -60,6 +60,16 @@ const WakeWait = Schema.Struct({
   tries: Schema.Number,
   /** Who made the Stop it waits for. Absent when that was not recorded. */
   stoppedBy: Schema.optional(Schema.Literals(["person", "agent"])),
+  /**
+   * Why it waits for a person. A second wake set aside for the same cause means that the thread is
+   * broken, and then the others wait behind it untried. Absent when a wake waits for something else,
+   * or was set aside before causes were recorded.
+   */
+  cause: Schema.optional(
+    Schema.Literals(["unconfirmed", "restart_limit", "error", "broken_thread"]),
+  ),
+  /** A person acted or another wake arrived since, so this one no longer counts towards that. */
+  excused: Schema.optional(Schema.Boolean),
 });
 export type WakeWait = typeof WakeWait.Type;
 
@@ -283,8 +293,11 @@ const owe = (
 ): WatchFacts => {
   const pending = [...facts.pending, ...deliveries.map((delivery) => ({ ...delivery, raisedAt }))];
   const dropped = Math.max(0, pending.length - MAX_PENDING);
-  // The thread already has the first one once it is accepted, or may have, so it is never dropped.
-  const sent = pending[0]?.accepted === true || pending[0]?.unconfirmed === true ? 1 : 0;
+  // The thread already has the first one once it is accepted, or may have, and a person is shown
+  // one that waits for them. None of these is ever dropped.
+  const [first] = pending;
+  const kept = first?.accepted === true || first?.unconfirmed === true;
+  const sent = kept || (first !== undefined && isSetAside(first)) ? 1 : 0;
   return {
     ...facts,
     missedTicks: facts.missedTicks + dropped,
@@ -648,13 +661,32 @@ export const endWatch = (
 const raisedAtOf = (watch: StoredWatch, delivery: Delivery): number =>
   delivery.raisedAt ?? watch.updatedAt;
 
-/** Whether a wake that the agent may already have still waits for a person to decide. */
-export const isInDoubt = ({ accepted, unconfirmed, wait }: Delivery): boolean =>
-  accepted !== true && unconfirmed === true && wait?.reason === "person";
+/** Whether a wake waits for a person on its own account, so that it holds back only its own watch. */
+export const isSetAside = ({ accepted, wait }: Delivery): boolean =>
+  accepted !== true && wait?.reason === "person" && wait.cause !== "broken_thread";
+
+/** Whether two wakes in a row were set aside for the same cause, so that a third would be too. */
+export const isThreadBroken = (threadWatches: ReadonlyArray<StoredWatch>): boolean => {
+  const causes = threadWatches.flatMap(({ facts: { pending } }) => {
+    const [owed] = pending;
+    if (owed === undefined || !isSetAside(owed) || owed.wait?.excused === true) return [];
+    const cause = owed.wait?.cause ?? (owed.unconfirmed === true ? "unconfirmed" : undefined);
+    return cause === undefined ? [] : [cause];
+  });
+  return new Set(causes).size < causes.length;
+};
+
+/** Starts the count of `isThreadBroken` again, and lets go of what waited behind a broken thread. */
+export const excuseWake = (watch: StoredWatch): StoredWatch => {
+  const [owed] = watch.facts.pending;
+  if (owed?.wait?.cause === "broken_thread") return updateWake(watch, { wait: undefined });
+  if (owed?.wait === undefined || !isSetAside(owed) || owed.wait.excused === true) return watch;
+  return updateWake(watch, { wait: { ...owed.wait, excused: true } });
+};
 
 /**
- * What a thread's watches deliver next: the wake it has, the one a person ran, or the oldest. One in
- * doubt comes last, so that it holds back only its own watch.
+ * What a thread's watches deliver next: the wake it has, the one a person ran, or the oldest. One
+ * set aside for a person comes last.
  */
 export const nextWake = (
   watches: ReadonlyArray<StoredWatch>,
@@ -667,7 +699,7 @@ export const nextWake = (
     .toSorted(
       (left, right) =>
         Number(right.delivery.accepted === true) - Number(left.delivery.accepted === true) ||
-        Number(isInDoubt(left.delivery)) - Number(isInDoubt(right.delivery)) ||
+        Number(isSetAside(left.delivery)) - Number(isSetAside(right.delivery)) ||
         Number(right.delivery.runNow === true) - Number(left.delivery.runNow === true) ||
         raisedAtOf(left.watch, left.delivery) - raisedAtOf(right.watch, right.delivery),
     )[0];
@@ -682,13 +714,16 @@ export const wakeWaitOf = (
 ): WakeWait | undefined => {
   const [owed] = watch.facts.pending;
   if (owed === undefined) return undefined;
-  if (isInDoubt(owed)) return owed.wait;
+  if (isSetAside(owed)) return owed.wait;
   const ahead = nextWake(threadWatches)?.delivery.wait;
   return ahead?.until === null ? ahead : (owed.wait ?? ahead);
 };
 
 const IN_DOUBT_NOTICE =
   "T3 Code can't tell whether the agent got this wake, so it waits for you. Run it or send a message in this thread to send it again, or drop it.";
+
+const BROKEN_THREAD_NOTICE =
+  "This wake is waiting behind a broken thread. Two in a row got stuck here, so T3 Code has not tried it. Send a message, or run or drop any wake that waits here, to let it through.";
 
 const waitNotice = (wait: WakeWait): string => {
   const next = wait.until === null ? "" : ` T3 Code tries again at ${iso(wait.until)}.`;
@@ -698,6 +733,7 @@ const waitNotice = (wait: WakeWait): string => {
         ? "A wake is waiting because an agent stopped this thread. It goes on when that agent writes here again, or when you run it or send a message. You can also drop it."
         : `A wake is waiting because ${wait.stoppedBy === "person" ? "a person stopped this thread" : "this thread was stopped"}. Run it or send a message to let it through, or drop it.`;
     case "person":
+      if (wait.cause === "broken_thread") return BROKEN_THREAD_NOTICE;
       return "A wake is waiting for you. Run it or send a message in this thread to let it through, or drop it.";
     case "held":
     case "idle":
@@ -743,9 +779,14 @@ const intervalMs = (definition: WatchDefinition): number => {
 const iso = (at: number) => DateTime.formatIso(DateTime.makeUnsafe(at));
 const isoOrNull = (at: number | null) => (at === null ? null : iso(at));
 
-export const toRecord = (watch: StoredWatch, wait: WakeWait | undefined): AwakesWatchRecord => {
+/** `wait` and `threadBroken` are what the thread's watches together make of this one's wake. */
+export const toRecord = (
+  watch: StoredWatch,
+  wait: WakeWait | undefined,
+  threadBroken: boolean,
+): AwakesWatchRecord => {
   const { definition, facts } = watch;
-  const inDoubt = facts.pending[0] !== undefined && isInDoubt(facts.pending[0]);
+  const inDoubt = wait?.reason === "person" && facts.pending[0]?.unconfirmed === true;
   return {
     id: watch.id,
     threadId: watch.threadId,
@@ -772,7 +813,7 @@ export const toRecord = (watch: StoredWatch, wait: WakeWait | undefined): Awakes
             reason: wait.reason,
             retryAt: isoOrNull(wait.until),
             since: iso(wait.since),
-            holdsOthers: wait.until === null && !inDoubt,
+            holdsOthers: wait.reason === "stop" || (wait.until === null && threadBroken),
           },
     failureMessage:
       wait === undefined ? facts.failure : inDoubt ? IN_DOUBT_NOTICE : waitNotice(wait),

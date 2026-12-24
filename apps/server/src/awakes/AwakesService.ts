@@ -65,7 +65,9 @@ import {
   dueChecks,
   endTurn,
   endWatch,
-  isInDoubt,
+  excuseWake,
+  isSetAside,
+  isThreadBroken,
   nextWake,
   reopenWake,
   runsCommands,
@@ -161,10 +163,13 @@ export class AwakesService extends Context.Service<
     }) => Effect.Effect<AwakesListResponse>;
     readonly get: (watchId: string) => Effect.Effect<AwakesWatchRecord, AwakesWatchNotFoundError>;
     readonly complete: (watchId: string) => Effect.Effect<AwakesWatchRecord, AwakesMutationError>;
-    /** With `wakeOnly`, drops the waiting wake and keeps the watch, or what it still owes, going. */
+    /**
+     * With `wakeOnly`, drops the waiting wake and keeps the watch, or what it still owes, going. A
+     * wake that a person drops also lets the thread's others try again after two got stuck.
+     */
     readonly cancel: (
       watchId: string,
-      options?: { readonly wakeOnly?: boolean | undefined },
+      options?: { readonly wakeOnly?: boolean | undefined; readonly byPerson?: boolean },
     ) => Effect.Effect<AwakesWatchRecord, AwakesMutationError>;
     /**
      * Runs a waiting wake for a person, which also ends the thread's Stop for its wakes. Another
@@ -265,10 +270,12 @@ const make = Effect.gen(function* () {
   }
   const ownedBy = (threadId: ThreadId) =>
     [...watches.values()].filter((watch) => watch.threadId === threadId);
-  const hasWakeInDoubt = (threadId: ThreadId) =>
-    ownedBy(threadId).some(({ facts }) => facts.pending[0] && isInDoubt(facts.pending[0]));
-  const recordOf = (watch: StoredWatch) =>
-    toRecord(watch, wakeWaitOf(watch, ownedBy(watch.threadId)));
+  const hasWakeSetAside = (threadId: ThreadId) =>
+    ownedBy(threadId).some(({ facts }) => facts.pending[0] && isSetAside(facts.pending[0]));
+  const recordOf = (watch: StoredWatch) => {
+    const owned = ownedBy(watch.threadId);
+    return toRecord(watch, wakeWaitOf(watch, owned), isThreadBroken(owned));
+  };
 
   const announce = (event: BridgeEvent, watch: StoredWatch) =>
     bridgeCommand === undefined
@@ -459,6 +466,11 @@ const make = Effect.gen(function* () {
     }
   });
 
+  /** A person acted, or a wake arrived, so the thread's wakes are worth trying again. */
+  const excuseWakes = Effect.fnUntraced(function* (threadId: ThreadId) {
+    for (const { id } of ownedBy(threadId)) yield* update(id, excuseWake);
+  });
+
   /** What the agent may have seen of a wake before, and the notes of runs its thread has lost. */
   const earlierSends = Effect.fn("AwakesService.earlierSends")(function* (
     threadId: ThreadId,
@@ -520,7 +532,7 @@ const make = Effect.gen(function* () {
       attachments: [],
       // Starts an idle thread's turn, and waits for a busy one.
       dispatchMode: { type: "queue_after_active" },
-      ...(hasWakeInDoubt(watch.threadId) ? { requiresIdle: true as const } : {}),
+      ...(hasWakeSetAside(watch.threadId) ? { requiresIdle: true as const } : {}),
       createdBy: "agent",
       creationSource: "server",
     }).pipe(Effect.result);
@@ -567,7 +579,7 @@ const make = Effect.gen(function* () {
   const waitFor = Effect.fnUntraced(function* (
     watch: StoredWatch,
     delivery: Delivery,
-    wait: Pick<WakeWait, "reason" | "until" | "stoppedBy"> &
+    wait: Pick<WakeWait, "reason" | "until" | "stoppedBy" | "cause"> &
       Partial<Pick<WakeWait, "since" | "tries">>,
   ) {
     const now = yield* Clock.currentTimeMillis;
@@ -575,7 +587,8 @@ const make = Effect.gen(function* () {
     if (
       current?.reason !== wait.reason ||
       current.until !== wait.until ||
-      current.stoppedBy !== wait.stoppedBy
+      current.stoppedBy !== wait.stoppedBy ||
+      current.cause !== wait.cause
     ) {
       const since = current?.reason === wait.reason ? current.since : now;
       const next = { since, tries: 0, ...wait };
@@ -629,7 +642,7 @@ const make = Effect.gen(function* () {
         // These fail the same way however often they start.
         case "permission_error":
         case "validation_error":
-          return { reason: "person", since, until: null, tries };
+          return { reason: "person", since, until: null, tries, cause: "error" };
         case "usage_limit": {
           const resetAt = failure.resetAt == null ? Number.NaN : Date.parse(failure.resetAt);
           const until = resetAt > now ? resetAt : now + HOUR;
@@ -689,8 +702,17 @@ const make = Effect.gen(function* () {
     if (run.queueHoldReason === "provider_failure") yield* waitForProvider(watch, delivery);
     else {
       const byStop = run.queueHoldReason === "stop" && thread.wakeStop != null;
-      const wait = byStop ? stopWait(thread) : { reason: "person" as const, until: null };
-      yield* waitFor(watch, delivery, wait);
+      yield* waitFor(
+        watch,
+        delivery,
+        byStop
+          ? stopWait(thread)
+          : {
+              reason: "person",
+              until: null,
+              ...(run.queueHoldReason === "restart_limit" ? { cause: "restart_limit" } : {}),
+            },
+      );
     }
     yield* killPoint("before_held_wake_leaves_queue");
     // Refused once anyone released it in the meantime, and then the next step looks again.
@@ -722,6 +744,7 @@ const make = Effect.gen(function* () {
     switch (progress.type) {
       case "taken":
         yield* update(watch.id, (current) => settleDelivery(current, now, "taken"), "fired");
+        yield* excuseWakes(threadId);
         return STEP_AGAIN;
       case "dropped":
         yield* update(watch.id, (current) => settleDelivery(current, now, "dropped"));
@@ -744,7 +767,13 @@ const make = Effect.gen(function* () {
         return STEP_AGAIN;
       }
       case "unconfirmed": {
-        const wait = { reason: "person", since: progress.endedAt, until: null, tries: 0 } as const;
+        const wait = {
+          reason: "person",
+          since: progress.endedAt,
+          until: null,
+          tries: 0,
+          cause: "unconfirmed",
+        } as const;
         yield* update(watch.id, (current) =>
           updateWake(current, { ...sendAgain, unconfirmed: true, wait }),
         );
@@ -798,28 +827,41 @@ const make = Effect.gen(function* () {
     const { wait } = delivery;
     // Noted here for one that a server stopped, or was replaced, before it could note as much.
     if (progress.type === "unconfirmed" && !delivery.unconfirmed && !delivery.letGo) {
-      yield* waitFor(watch, delivery, { reason: "person", until: null });
+      yield* waitFor(watch, delivery, { reason: "person", until: null, cause: "unconfirmed" });
       yield* update(watch.id, (current) => updateWake(current, { unconfirmed: true }));
       return STEP_AGAIN;
     }
     // Before any Stop, so that an agent that lifts its own does not send this one.
-    if (wait?.reason === "person") return NO_WAIT_LIMIT;
+    if (isSetAside(delivery)) return NO_WAIT_LIMIT;
+    if (isThreadBroken(ownedBy(threadId))) {
+      return yield* waitFor(watch, delivery, {
+        reason: "person",
+        until: null,
+        cause: "broken_thread",
+      });
+    }
+    if (wait?.cause === "broken_thread") {
+      yield* endWait(watch.id);
+      return STEP_AGAIN;
+    }
     if (stopHoldsWakes(thread)) return yield* waitFor(watch, delivery, stopWait(thread));
     yield* endStopWaits(threadId);
     const now = yield* Clock.currentTimeMillis;
     if (wait?.until != null && wait.until > now) return wait.until - now;
-    // The turn of a wake in doubt may have run until that was noted.
+    // The turn of a wake set aside may have run until that was noted.
     const lastTurnEndedAt = Math.max(
       ...ownedBy(threadId).flatMap(({ facts: { lastTurnEndedAt: endedAt, pending } }) => [
         endedAt ?? Number.NEGATIVE_INFINITY,
-        ...(pending[0]?.wait !== undefined && isInDoubt(pending[0]) ? [pending[0].wait.since] : []),
+        ...(pending[0]?.wait !== undefined && isSetAside(pending[0])
+          ? [pending[0].wait.since]
+          : []),
       ]),
     );
     if (Number.isFinite(lastTurnEndedAt) && delivery.runNow !== true) {
       const idleMs = idleMsSince(runs, lastTurnEndedAt, now);
       if (idleMs < IDLE_BETWEEN_WAKES) return IDLE_BETWEEN_WAKES - idleMs;
     }
-    if (hasWakeInDoubt(threadId)) {
+    if (hasWakeSetAside(threadId)) {
       const { runs: open } = yield* threads.getThreadRecords(threadId, ["runs"], {
         runStatuses: [...ThreadManagementService.ACTIVE_RUN_STATUSES, "queued"],
       });
@@ -1181,13 +1223,14 @@ const make = Effect.gen(function* () {
     if (progress.type !== "taken") return watch;
     const now = yield* Clock.currentTimeMillis;
     yield* update(watchId, (current) => settleDelivery(current, now, "taken"), "fired");
+    yield* excuseWakes(watch.threadId);
     return yield* find(watchId);
   });
 
   const end = Effect.fnUntraced(function* (
     watchId: string,
     type: "COMPLETE" | "CANCEL",
-    wakeOnly = false,
+    { wakeOnly = false, byPerson = false } = {},
   ) {
     const { threadId } = yield* find(watchId);
     const lane = yield* laneFor(threadId);
@@ -1208,6 +1251,7 @@ const make = Effect.gen(function* () {
       );
       // The lane tries again if this fails, since the withdrawal is saved with the ending.
       yield* withdrawCancelled(yield* find(watchId)).pipe(Effect.ignore({ log: "Warn" }));
+      if (byPerson && watch.facts.pending.length > 0) yield* excuseWakes(threadId);
       return recordOf(yield* find(watchId));
     }).pipe(lane.lock.withPermits(1));
     // Stops a check still running for a watch that has ended.
@@ -1245,6 +1289,7 @@ const make = Effect.gen(function* () {
           ),
         );
       yield* endStopWaits(threadId);
+      yield* excuseWakes(threadId);
       if (owed.accepted === true) yield* endWait(watchId);
       yield* update(watchId, (watch) =>
         watch.facts.pending[0]?.accepted === true
@@ -1321,7 +1366,7 @@ const make = Effect.gen(function* () {
     get,
     complete: Effect.fn("AwakesService.complete")((watchId) => end(watchId, "COMPLETE")),
     cancel: Effect.fn("AwakesService.cancel")((watchId, options) =>
-      end(watchId, "CANCEL", options?.wakeOnly),
+      end(watchId, "CANCEL", options),
     ),
     run,
   });
