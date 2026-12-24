@@ -2259,7 +2259,10 @@ describe("AwakesService", () => {
                 },
               },
             });
-            yield* world.awaitWait("stop");
+            // The next check is planned from when this one ends, which must not be after the clock moved.
+            yield* world.awaitSaved(
+              ({ facts }) => facts.checks > 0 && facts.pending[0]?.wait?.reason === "stop",
+            );
             yield* setMode("plan");
             yield* TestClock.adjust("2 minutes");
             yield* world.awaitPause;
