@@ -414,7 +414,11 @@ const make = Effect.gen(function* () {
       if (instead !== undefined) return { instead };
       const remainingMs =
         (expiresAt ?? Number.POSITIVE_INFINITY) - (yield* Clock.currentTimeMillis);
-      const timeoutMs = Math.max(1, Math.min(check.timeoutMs, remainingMs));
+      const timeoutMs = Math.min(check.timeoutMs, remainingMs);
+      // Waiting for its turn can take a check to the deadline. The last check then answers for it,
+      // with its full time, or a repeat would lose a tick that was due.
+      const leftToLastCheck = { instead: (watch: StoredWatch) => watch };
+      if (timeoutMs <= 0) return leftToLastCheck;
       const run = checkRunner
         .run(check, threadId, timeoutMs)
         .pipe(Effect.map((exitCode): CheckResult => ({ name: check.name, exitCode })));
@@ -426,6 +430,7 @@ const make = Effect.gen(function* () {
             Effect.orElseSucceed(() => ({ name: check.name, exitCode: null, couldNotRun: true })),
           )
         : run;
+      if (result.exitCode === null && timeoutMs < check.timeoutMs) return leftToLastCheck;
       return { result };
     },
     (run, _check, threadId) => checkRunner.inTurn(threadId)(run),

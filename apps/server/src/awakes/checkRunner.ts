@@ -9,10 +9,21 @@ import * as ProcessRunner from "../processRunner.ts";
 import { checkEnvironment } from "./checkEnvironment.ts";
 import type { SensorCheck } from "./watchState.ts";
 
-/** Checks across all watches that may run at once; the rest wait their turn. */
-const CHECK_CONCURRENCY = 8;
 /** So that one thread's slow checks leave room for the others'. */
 const THREAD_CONCURRENCY = 2;
+const MIN_CONCURRENCY = THREAD_CONCURRENCY + 1;
+const MAX_CONCURRENCY = 8;
+const MEMORY_PER_CHECK = 8 * 1024 ** 3;
+
+/**
+ * Checks across all watches that may run at once; the rest wait their turn. Each may use 1 GB, which
+ * does not count towards the agents' shared limit, so a small machine runs fewer.
+ */
+export const checksAtOnce = (totalMemoryBytes: number) =>
+  Math.min(
+    MAX_CONCURRENCY,
+    Math.max(MIN_CONCURRENCY, Math.floor(totalMemoryBytes / MEMORY_PER_CHECK)),
+  );
 
 /** Room for T3 Code to end a check that timed out, before systemd does it and hides why it ended. */
 const END_GRACE_MS = 10_000;
@@ -85,7 +96,8 @@ export const makeCheckRunner = Effect.gen(function* () {
   const agentScope = yield* AgentScope;
   const hostEnvironment = yield* HostProcess.Environment;
   const isWindows = yield* HostProcess.isWindows;
-  const slots = yield* Semaphore.make(CHECK_CONCURRENCY);
+  const totalMemoryBytes = yield* HostProcess.TotalMemoryBytes;
+  const slots = yield* Semaphore.make(checksAtOnce(totalMemoryBytes()));
   const threadSlots = new Map<ThreadId, Semaphore.Semaphore>();
 
   /** Waits for the thread's own turn first, so it never holds more of the shared ones. */

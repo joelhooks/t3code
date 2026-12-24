@@ -248,7 +248,13 @@ const makeWorld = Effect.gen(function* () {
   };
 
   /** With `real`, checks run as real processes, and `ran` hears of each once it has ended. */
-  const shell: { real: boolean; hold?: Effect.Effect<void> } = { real: false };
+  const shell: {
+    real: boolean;
+    hold?: (
+      command: string,
+      timeout: ProcessRunner.ProcessRunInput["timeout"],
+    ) => Effect.Effect<void>;
+  } = { real: false };
   const realShell = yield* ProcessRunner.make();
   const layerShell = Layer.succeed(ProcessRunner.ProcessRunner, {
     run: (input) =>
@@ -257,7 +263,7 @@ const makeWorld = Effect.gen(function* () {
           return yield* realShell.run(input).pipe(Effect.ensuring(Queue.offer(ran, input)));
         }
         const command = commandOf(input) ?? "";
-        if (shell.hold !== undefined) yield* shell.hold;
+        if (shell.hold !== undefined) yield* shell.hold(command, input.timeout);
         yield* input.stdin === undefined
           ? Queue.offer(ran, input)
           : Queue.offer(bridged, input.stdin);
@@ -2756,9 +2762,8 @@ describe("AwakesService", () => {
       const released = yield* Deferred.make<void>();
       const began = yield* Deferred.make<void>();
       if (checkOutlastsDeadline) {
-        world.shell.hold = Deferred.succeed(began, undefined).pipe(
-          Effect.andThen(Deferred.await(released)),
-        );
+        world.shell.hold = () =>
+          Deferred.succeed(began, undefined).pipe(Effect.andThen(Deferred.await(released)));
       }
       const texts = yield* world.server(
         Effect.gen(function* () {
@@ -3332,6 +3337,93 @@ describe("AwakesService", () => {
           expect(text).toContain('Watch "Sweep" expired');
           expect(text).toContain("It was paused since");
           expect(yield* Queue.size(world.ran)).toBe(0);
+        }),
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect.each([
+    { deadline: "is far off", expiresInMs: 60 * MINUTE },
+    { deadline: "passes meanwhile", expiresInMs: 5 * MINUTE },
+  ])("gives a check that waited for its turn its full time, when the deadline $deadline", (when) =>
+    Effect.gen(function* () {
+      const world = yield* makeWorld;
+      world.passing.add("third");
+      const began = yield* Queue.unbounded<void>();
+      const released = yield* Deferred.make<void>();
+      const timeouts: Array<unknown> = [];
+      world.shell.hold = (command, timeout) =>
+        command === "third"
+          ? Effect.sync(() => timeouts.push(timeout))
+          : Queue.offer(began, undefined).pipe(Effect.andThen(Deferred.await(released)));
+      yield* world.server(
+        Effect.gen(function* () {
+          yield* seed(world.folder);
+          const slow = { condition: "slow", intervalSeconds: 30 };
+          const { id } = yield* arm({
+            action: "machine",
+            label: "Release",
+            expiresInMs: when.expiresInMs,
+            machine: {
+              initial: "waiting",
+              sensors: { slow, slower: slow, third: { condition: "third", intervalSeconds: 30 } },
+              states: {
+                waiting: { on: { slow: "done", slower: "done", third: "done" } },
+                done: { entry: [{ wake: "Ship it." }], final: true },
+              },
+            },
+          });
+          // A thread runs two at a time, so the third waits for one of these.
+          yield* Queue.take(began);
+          yield* Queue.take(began);
+          yield* TestClock.adjust("10 minutes");
+          expect(timeouts).toEqual([]);
+          yield* Deferred.succeed(released, undefined);
+          expect((yield* Queue.take(world.prompts)).text).toContain('sensor "third" passed');
+          expect(timeouts).toEqual([30_000]);
+          const awakes = yield* AwakesService.AwakesService;
+          expect(yield* awakes.get(id)).toMatchObject({ status: "completed", lastExitCode: 0 });
+        }),
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("runs a repeat's check again in full when the deadline cut it short", () =>
+    Effect.gen(function* () {
+      const world = yield* makeWorld;
+      const timeouts: Array<unknown> = [];
+      const began = yield* Deferred.make<void>();
+      world.broken.set("dirty", "hangs");
+      world.passing.add("dirty");
+      world.shell.hold = (_command, timeout) =>
+        Effect.suspend(() => {
+          timeouts.push(timeout);
+          if (timeouts.length === 1) {
+            return Deferred.succeed(began, undefined).pipe(
+              Effect.andThen(Effect.sleep(timeout ?? 0)),
+            );
+          }
+          world.broken.delete("dirty");
+          return Effect.void;
+        });
+      yield* world.server(
+        Effect.gen(function* () {
+          yield* seed(world.folder);
+          yield* arm({
+            action: "repeat",
+            label: "Sweep",
+            intervalMs: MINUTE,
+            expiresInMs: MINUTE,
+            checkTimeoutMs: 2 * MINUTE,
+            instruction: "Sweep the queue.",
+            command: "dirty",
+            first: "now",
+          });
+          yield* Deferred.await(began);
+          yield* TestClock.adjust("1 minute");
+          yield* world.awaitSaved(({ status }) => status !== "active");
+          expect(timeouts).toEqual([MINUTE, 2 * MINUTE]);
+          expect((yield* Queue.take(world.prompts)).text).toContain("so this is its last.");
         }),
       );
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
