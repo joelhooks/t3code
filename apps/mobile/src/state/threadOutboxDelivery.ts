@@ -51,6 +51,7 @@ import {
 } from "./acknowledged-thread-messages";
 import { appAtomRegistry } from "./atom-registry";
 import { DECISION_CONTEXT_KIND } from "@t3tools/client-runtime/cartridges";
+import { queuedMessageOrigin } from "./thread-outbox-model";
 import { markDecisionSideChatContextInjected } from "../features/decision-inbox/decisionSideChatState";
 import { restoredNewTaskDraftKey } from "./new-task-draft-key";
 import {
@@ -421,6 +422,7 @@ export const recoverEditedCreationAfterDelivery = Effect.fn("ThreadOutbox.recove
       yield* storage("hand-back-to-draft", kept.messageId, () =>
         mergeComposerDraftContent(draftKey, {
           text: kept.text,
+          ...queuedMessageOrigin(kept),
           context: kept.context,
           attachments: [],
         }),
@@ -554,6 +556,7 @@ export const restoreRejectedQueuedMessage = Effect.fn("ThreadOutbox.restoreRejec
       yield* storage("restore-to-draft", queuedMessage.messageId, () =>
         mergeComposerDraftContent(draftKey, {
           text: restoredText,
+          ...queuedMessageOrigin(queuedMessage),
           context: restoredContext,
           attachments: queuedMessage.attachments,
         }),
@@ -1074,6 +1077,7 @@ export function createThreadOutboxDelivery(): {
         message: {
           messageId: queuedMessage.messageId,
           role: "user",
+          typedByPerson: queuedMessage.typedByPerson,
           ...serializeComposerMessageForServer(
             queuedMessage.text,
             uploadedComposerContext(
@@ -1274,6 +1278,7 @@ export function createThreadOutboxDelivery(): {
           messageId: queuedMessage.messageId,
           createdAt: queuedMessage.createdAt,
           titleText: queuedMessage.text,
+          typedByPerson: queuedMessage.typedByPerson,
           ...serializeComposerMessageForServer(
             trimMessageText(queuedMessage.text),
             uploadedComposerContext(

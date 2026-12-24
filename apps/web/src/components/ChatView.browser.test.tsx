@@ -13,6 +13,7 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import {
   ORCHESTRATION_V2_WS_METHODS,
+  type OrchestrationV2Command,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2ThreadLaunchInput,
 } from "@t3tools/contracts/orchestrationV2";
@@ -38,8 +39,10 @@ import { deriveTimelineWorking } from "~/components/ChatView.logic";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { environmentThreadDetails } from "~/state/threads";
 import {
+  COMPOSER_DRAFT_STORAGE_KEY,
   composerFileNeedsReattach,
   DraftId,
+  markComposerDraftHtmlCardTainted,
   readComposerDraftPrompt,
   useComposerDraftStore,
 } from "~/composerDraftStore";
@@ -56,6 +59,8 @@ import {
 } from "~/components/chat/preparingComposerImages";
 import { buildAskAboutPullRequestHandoff } from "~/components/pullRequest/pullRequestDetail.logic";
 import { writeHandoffToComposer } from "~/components/pullRequest/usePullRequestActions";
+import { placeLinkedPrompt } from "~/components/promptLinks/linkedPrompt";
+import { chooseAudioDestination } from "~/speech/voiceConsent";
 import { openThreadPopout, threadPopoutWindow } from "~/threadPopoutStore";
 import {
   CLAUDE_PROVIDER,
@@ -132,6 +137,34 @@ vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (i
     import("effect/Layer"),
   ]);
   return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
+});
+
+/** A recorder and a transcriber in place of the microphone and every speech engine. */
+const speech = vi.hoisted(() => ({ transcript: Promise.resolve("") }));
+vi.mock(import("~/speech/appleSpeech"), () => ({
+  readAppleSpeechLocales: () => ["en-US"],
+  resolveAppleSpeechLocale: () => "en-US",
+  supportsAppleSpeechLocale: () => true,
+  useAppleSpeechLocales: () => ["en-US"],
+}));
+vi.mock(import("~/speech/browserVoiceInput"), () => {
+  const platform = () => ({
+    recorder: {
+      uri: "blob:recording",
+      prepareToRecordAsync: async () => {},
+      record() {},
+      stop: async () => {},
+    },
+    transcriber: {
+      prepare: async () => ({ locale: "en", transcribe: () => speech.transcript }),
+    },
+    cancelRecording() {},
+    deleteRecording() {},
+  });
+  return {
+    createAppleSpeechVoiceInputPlatform: platform as never,
+    createBrowserVoiceInputPlatform: platform as never,
+  };
 });
 
 // Null runs the real compression; a test sets it to hold an image in preparation.
@@ -530,44 +563,6 @@ it("a send leaves a queued message alone that was opened for an edit before it e
     ),
   );
 });
-
-it.each(["typed", "recalled"] as const)(
-  "saving a queued message names its source only when the text was typed (%s)",
-  async (kind) => {
-    const history = threadWithHistory(`edit-source-${kind}`, 1);
-    const prompt = "edit-source-recalled: question 0";
-    const queuedRun = {
-      ...history.runs[0]!,
-      id: RunId.make("queued-run"),
-      ordinal: 2,
-      userMessageId: MessageId.make("queued-user"),
-      status: "queued" as const,
-      startedAt: null,
-      completedAt: null,
-    };
-    const thread = { ...history, runs: [...history.runs, queuedRun] };
-    using _environment = installFakeEnvironment([thread], { acceptCommands: true });
-    await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
-    const editor = page.getByTestId("composer-editor");
-    await userEvent.click(page.getByLabelText("Edit queued message"));
-    await expect.element(editor).toHaveTextContent("Queued message");
-    await userEvent.click(editor);
-    await userEvent.keyboard("{ControlOrMeta>}a{/ControlOrMeta}{Backspace}");
-    // An earlier message can hold a card's words, and the box did not see them typed.
-    if (kind === "recalled") {
-      await userEvent.keyboard("{ArrowUp}");
-      await expect.element(editor).toHaveTextContent(prompt);
-    }
-    await userEvent.keyboard("today{Enter}");
-
-    const edits = () =>
-      dispatchedCommands().filter((command) => command.type === "queued-run.edit");
-    await vi.waitFor(() => expect(edits()).toHaveLength(1));
-    expect(
-      edits().map((edit) => [edit.text, "creationSource" in edit ? edit.creationSource : null]),
-    ).toEqual([kind === "typed" ? ["today", "web"] : [`${prompt}today`, null]]);
-  },
-);
 
 it("Enter on an empty prompt resumes an interrupted thread", async () => {
   const history = threadWithHistory("interrupted", 1);
@@ -1614,3 +1609,231 @@ it("a tool call's start and finish reach the timeline without rendering the chat
   await expect.element(page.getByText("Ran ls")).toBeVisible();
   expect(renders, "ChatView rendered for a tool status change").not.toHaveBeenCalled();
 });
+
+const composerEditor = () => page.getByTestId("composer-editor");
+const threadRef = (thread: ReturnType<typeof threadWithHistory>) =>
+  scopeThreadRef(ENVIRONMENT_ID, thread.id);
+type Target = ReturnType<typeof threadRef>;
+type App = Awaited<ReturnType<typeof openApp>>;
+
+/** Drops everything the page holds of the drafts and reads them back from what it saved. */
+async function reloadDrafts() {
+  window.dispatchEvent(new Event("beforeunload"));
+  const saved = localStorage.getItem(COMPOSER_DRAFT_STORAGE_KEY);
+  useComposerDraftStore.setState(useComposerDraftStore.getInitialState(), true);
+  window.dispatchEvent(new Event("beforeunload"));
+  localStorage.setItem(COMPOSER_DRAFT_STORAGE_KEY, saved!);
+  await useComposerDraftStore.persist.rehydrate();
+}
+
+const sent = <Type extends OrchestrationV2Command["type"]>(type: Type) =>
+  dispatchedCommands().filter(
+    (command): command is Extract<OrchestrationV2Command, { readonly type: Type }> =>
+      command.type === type,
+  );
+
+async function paste(text: string) {
+  const clipboardData = new DataTransfer();
+  clipboardData.setData("text/plain", text);
+  composerEditor()
+    .element()
+    .dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+}
+
+const WORDS = "Ship it";
+
+/** Records, and leaves the transcript to come when the returned call says so. */
+async function dictate() {
+  const { promise, resolve } = Promise.withResolvers<string>();
+  speech.transcript = promise;
+  await userEvent.click(page.getByRole("button", { name: "Start voice input" }));
+  await userEvent.click(page.getByRole("button", { name: "Stop voice input" }));
+  return () => resolve(WORDS);
+}
+
+const ROUTES: ReadonlyArray<
+  readonly [
+    name: string,
+    source: "web" | "html_card",
+    typed: true | undefined,
+    fill: (target: Target, router: App["router"]) => Promise<void> | void,
+  ]
+> = [
+  ["typing", "web", true, () => userEvent.keyboard(WORDS)],
+  ["a paste", "web", true, () => paste(WORDS)],
+  ["dictation", "web", true, async () => (await dictate())()],
+  [
+    "dictation that ends off screen",
+    "web",
+    true,
+    async (target, router) => {
+      const finish = await dictate();
+      const open = (threadId: string) =>
+        router.navigate({
+          to: "/$environmentId/$threadId",
+          params: { environmentId: ENVIRONMENT_ID, threadId },
+        });
+      await open("elsewhere");
+      await expect.element(page.getByText("Answer 0 for elsewhere.")).toBeVisible();
+      finish();
+      await vi.waitFor(() => expect(readComposerDraftPrompt(target)).toBe(WORDS));
+      await open(target.threadId);
+    },
+  ],
+  [
+    "a card",
+    "html_card",
+    undefined,
+    (target) =>
+      act(() => {
+        useComposerDraftStore.getState().setPrompt(target, WORDS);
+        markComposerDraftHtmlCardTainted(target);
+      }),
+  ],
+  [
+    "a suggestion",
+    "web",
+    undefined,
+    () => userEvent.click(page.getByRole("button", { name: "Use suggested prompt" })),
+  ],
+  [
+    "a prompt link",
+    "web",
+    undefined,
+    (target) => act(() => placeLinkedPrompt(target, { text: WORDS, hiddenCharacters: 0 })),
+  ],
+  ["a recalled prompt", "web", undefined, () => userEvent.keyboard("{ArrowUp}")],
+  [
+    "a filler nobody marked",
+    "web",
+    undefined,
+    (target) => act(() => useComposerDraftStore.getState().setPrompt(target, WORDS)),
+  ],
+];
+
+it.each(ROUTES)(
+  "after a reload, a message that began with %s goes out as %s, typed by a person: %s",
+  async (name, creationSource, typedByPerson, fill) => {
+    const thread = threadWithHistory(`filled-by-${name.replaceAll(" ", "-")}`, 1);
+    const target = threadRef(thread);
+    using _environment = installFakeEnvironment([thread, threadWithHistory("elsewhere", 1)], {
+      acceptCommands: true,
+      settings: { promptSuggestionsEnabled: true },
+    });
+    chooseAudioDestination({ kind: "device" });
+    using _suggestion = answerRpc(ORCHESTRATION_V2_WS_METHODS.subscribePromptSuggestion, () =>
+      Stream.make({ runId: thread.runs[0]!.id, text: WORDS }).pipe(Stream.concat(Stream.never)),
+    );
+    let before: string;
+    {
+      await using app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+      await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+      await userEvent.click(composerEditor());
+      await fill(target, app.router);
+      await vi.waitFor(() => expect(composerEditor().element().textContent).not.toBe(""));
+      // Whatever began it, the person adds to it.
+      await userEvent.click(composerEditor());
+      await userEvent.keyboard("{ControlOrMeta>}{End}{/ControlOrMeta} now");
+      before = readComposerDraftPrompt(target)!;
+      expect(before).toMatch(/ now$/);
+    }
+    await reloadDrafts();
+
+    await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+    await vi.waitFor(() => expect(composerEditor().element().textContent).toBe(before));
+    await userEvent.click(composerEditor());
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => expect(sent("message.dispatch")).toHaveLength(1));
+    const [message] = sent("message.dispatch");
+    expect([message!.text, message!.creationSource, message!.typedByPerson]).toEqual([
+      before,
+      creationSource,
+      typedByPerson,
+    ]);
+  },
+);
+
+it("a failed send puts typed text back as typed, and a card's as the card's", async () => {
+  for (const kind of ["typed", "card"] as const) {
+    const thread = threadWithHistory(`failed-${kind}`, 1);
+    const target = threadRef(thread);
+    using _environment = installFakeEnvironment([thread], {
+      acceptCommands: true,
+      holdCommand: (command) =>
+        command.type === "message.dispatch" && sent("message.dispatch").length <= 1,
+    });
+    await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+    await userEvent.click(composerEditor());
+    if (kind === "typed") await userEvent.keyboard(WORDS);
+    else {
+      await act(() => {
+        useComposerDraftStore.getState().setPrompt(target, WORDS);
+        markComposerDraftHtmlCardTainted(target);
+      });
+    }
+    await expect.element(composerEditor()).toHaveTextContent(WORDS);
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => expect(sent("message.dispatch")).toHaveLength(1));
+    await rejectPendingCommand("The message was refused.");
+    await expect.element(composerEditor()).toHaveTextContent(WORDS);
+    await userEvent.click(composerEditor());
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => expect(sent("message.dispatch")).toHaveLength(2));
+    expect(
+      sent("message.dispatch").map((sent) => [sent.creationSource, sent.typedByPerson]),
+    ).toEqual(Array(2).fill(kind === "typed" ? ["web", true] : ["html_card", undefined]));
+  }
+});
+
+it("undo after emptying the box does not turn a card's words into the person's", async () => {
+  const thread = threadWithHistory("undone", 1);
+  const target = threadRef(thread);
+  using _environment = installFakeEnvironment([thread], { acceptCommands: true });
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  await userEvent.click(composerEditor());
+  await act(() => {
+    useComposerDraftStore.getState().setPrompt(target, WORDS);
+    markComposerDraftHtmlCardTainted(target);
+  });
+  await expect.element(composerEditor()).toHaveTextContent(WORDS);
+  await userEvent.keyboard("{ControlOrMeta>}a{/ControlOrMeta}{Backspace}");
+  await vi.waitFor(() => expect(readComposerDraftPrompt(target)).toBe(""));
+  await userEvent.keyboard("{ControlOrMeta>}z{/ControlOrMeta}");
+  await vi.waitFor(() => expect(readComposerDraftPrompt(target)).toBe(WORDS));
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(sent("message.dispatch")).toHaveLength(1));
+  expect(sent("message.dispatch")[0]!.typedByPerson).toBeUndefined();
+});
+
+it.each(["typed", "recalled"] as const)(
+  "a queued message's edit counts as typed only when all it changed was (%s)",
+  async (kind) => {
+    const history = threadWithHistory(`edit-${kind}`, 1);
+    const queuedRun = {
+      ...history.runs[0]!,
+      id: RunId.make("queued-run"),
+      ordinal: 2,
+      userMessageId: MessageId.make("queued-user"),
+      status: "queued" as const,
+      startedAt: null,
+      completedAt: null,
+    };
+    const thread = { ...history, runs: [...history.runs, queuedRun] };
+    using _environment = installFakeEnvironment([thread], { acceptCommands: true });
+    await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+    await userEvent.click(page.getByLabelText("Edit queued message"));
+    await expect.element(composerEditor()).toHaveTextContent("Queued message");
+    await userEvent.click(composerEditor());
+    await userEvent.keyboard("{ControlOrMeta>}a{/ControlOrMeta}{Backspace}");
+    // An earlier message can hold a card's words, and the box did not see them typed.
+    if (kind === "recalled") {
+      await userEvent.keyboard("{ArrowUp}");
+      await expect.element(composerEditor()).toHaveTextContent("edit-recalled: question 0");
+    }
+    await userEvent.keyboard("today{Enter}");
+    await vi.waitFor(() => expect(sent("queued-run.edit")).toHaveLength(1));
+    expect(sent("queued-run.edit").map((edit) => [edit.text, edit.typedByPerson])).toEqual([
+      kind === "typed" ? ["today", true] : ["edit-recalled: question 0today", undefined],
+    ]);
+  },
+);

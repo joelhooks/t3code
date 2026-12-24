@@ -5,6 +5,7 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { typedByPerson } from "@t3tools/client-runtime/draft-origin";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { useNavigate } from "@tanstack/react-router";
@@ -184,6 +185,10 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
                     messageId: newMessageId(),
                     role: "user",
                     attachments,
+                    typedByPerson: typedByPerson(
+                      { text: sendSnapshot.draftText, origin: sendSnapshot.origin },
+                      target.text,
+                    ),
                     ...withMessageContext({
                       text: target.text,
                       context,

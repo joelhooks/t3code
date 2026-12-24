@@ -331,6 +331,7 @@ export function defaultWorkspaceMode(
 export async function startNewChat(input: {
   readonly draft: NewChatDraft;
   readonly text: string;
+  readonly typedByPerson?: boolean | undefined;
   readonly attachments: ReadonlyArray<DraftAttachment>;
   /** The records the text's mention chips name. */
   readonly mentions?: OrchestrationMessageContext | undefined;
@@ -389,6 +390,8 @@ export async function startNewChat(input: {
     messageId: MessageId.make(randomUUID()),
     commandId: CommandId.make(randomUUID()),
     text: chips.text,
+    // Chips are added to the text, which is then no longer only the person's.
+    ...(input.typedByPerson && chips.text === text ? { typedByPerson: true } : {}),
     ...(records.length > 0 ? { context: { version: 1 as const, records } } : {}),
     ...(workspaceMode === "worktree" && draft.pullRequestReference
       ? { pullRequestReference: draft.pullRequestReference }

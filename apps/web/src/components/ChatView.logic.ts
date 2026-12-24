@@ -1,5 +1,6 @@
 import { isProviderCheckPending } from "@t3tools/client-runtime/state/provider-instance-display";
 import { toServerClock } from "@t3tools/client-runtime/clock";
+import type { DraftOrigin } from "@t3tools/client-runtime/draft-origin";
 import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
 import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
 import { mSource, getMessages, msg, plural, part } from "gt-react";
@@ -1488,6 +1489,7 @@ export function makeModelDisabledReason(
 /** What the composer held when the user pressed send, after a direct annotation merged in. */
 export interface ComposerSendContents {
   readonly prompt: string;
+  readonly origin?: DraftOrigin | undefined;
   readonly images: ReadonlyArray<ComposerImageAttachment>;
   readonly files: ReadonlyArray<ComposerFileAttachment>;
   readonly terminalContexts: ReadonlyArray<TerminalContextDraft>;
@@ -1528,6 +1530,7 @@ export function snapshotComposerSend(contents: ComposerSendContents) {
     threadContexts: [...contents.threadContexts],
     environmentContexts: [...contents.environmentContexts],
     replyTo: contents.replyTo,
+    origin: contents.origin,
     messageText,
     /** What a failed send puts back in the composer: the reply returns above it, not in the text. */
     draftText: contents.replyTo

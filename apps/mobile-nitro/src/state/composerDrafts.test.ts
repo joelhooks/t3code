@@ -5,6 +5,7 @@ import {
   RunId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
+import { typedByPerson } from "@t3tools/client-runtime/draft-origin";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
   formatComposerContextReference,
@@ -14,12 +15,15 @@ import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { expect, it, vi } from "vite-plus/test";
 
-const { writeCacheFile, removeCacheFiles, environmentClears, unreadableDraft } = vi.hoisted(() => ({
-  unreadableDraft: { text: "Saved by another build", context: { version: 999 } },
-  removeCacheFiles: vi.fn(async (_path: string) => {}),
-  writeCacheFile: vi.fn(async (_name: string, _contents: string) => {}),
-  environmentClears: [] as Array<(environmentId: string) => Promise<void> | void>,
-}));
+const { savedFile, writeCacheFile, removeCacheFiles, environmentClears, unreadableDraft } =
+  vi.hoisted(() => ({
+    /** Set to have a fresh copy of the module read that instead of the drafts below. */
+    savedFile: { contents: undefined as string | undefined },
+    unreadableDraft: { text: "Saved by another build", context: { version: 999 } },
+    removeCacheFiles: vi.fn(async (_path: string) => {}),
+    writeCacheFile: vi.fn(async (_name: string, _contents: string) => {}),
+    environmentClears: [] as Array<(environmentId: string) => Promise<void> | void>,
+  }));
 
 vi.mock("../connection/environmentOwnedData.ts", () => ({
   clearWhenEnvironmentRemoved: (clear: (environmentId: string) => Promise<void> | void) =>
@@ -30,6 +34,7 @@ vi.mock("../platform/native.ts", () => ({
   randomUUID: () => "00000000-0000-4000-8000-000000000001",
   t3Platform: () => ({
     readCacheFile: async () =>
+      savedFile.contents ??
       JSON.stringify({
         version: 1,
         unreadableDrafts: [{ key: "recovered:chat", draft: savedNewChat("Recovered", "old") }],
@@ -81,6 +86,9 @@ const {
   composerDraftContext,
   flushComposerDrafts,
   keepUnsentMessage,
+  markComposerDraftHtmlCardTainted,
+  moveComposerDraft,
+  queuedEditDraftKey,
   readComposerDraft,
   restoreComposerDraft,
   setComposerDraftText,
@@ -321,4 +329,95 @@ it("moves the unsent review note with the draft to the other machine", async () 
   } finally {
     stop();
   }
+});
+
+const typedVerdict = (draft: ReturnType<typeof readComposerDraft>) => ({
+  typedByPerson: typedByPerson(draft, draft.text),
+  htmlCard: draft.origin?.htmlCard,
+});
+
+it.each<
+  readonly [
+    route: string,
+    verdict: { readonly typedByPerson?: true; readonly htmlCard?: true },
+    fill: (key: string) => void,
+  ]
+>([
+  [
+    "typing, a paste or dictation",
+    { typedByPerson: true },
+    (key) => setComposerDraftText(key, "Ship it", true),
+  ],
+  [
+    "a card",
+    { htmlCard: true },
+    (key) => {
+      setComposerDraftText(key, "Ship it");
+      markComposerDraftHtmlCardTainted(key);
+    },
+  ],
+  [
+    "a suggestion, a prompt link, a pull request task, a share or any new filler",
+    {},
+    (key) => setComposerDraftText(key, "Ship it"),
+  ],
+  [
+    "a failed send joined to typed text",
+    {},
+    (key) => {
+      setComposerDraftText(key, "Not yet", true);
+      restoreComposerDraft(key, "Ship it", []);
+    },
+  ],
+  [
+    "a failed typed send joined to typed text",
+    { typedByPerson: true },
+    (key) => {
+      setComposerDraftText(key, "Not yet", true);
+      restoreComposerDraft(key, "Ship it", [], { typedText: "Ship it" });
+    },
+  ],
+  [
+    "a typed message that has not left",
+    { typedByPerson: true },
+    (key) => void keepUnsentMessage(key, "Ship it", [], { typedText: "Ship it" }),
+  ],
+])("after a relaunch, a draft that began with %s has the verdict %o", async (route, own, fill) => {
+  const key = `env:${route}`;
+  fill(key);
+  await flushComposerDrafts();
+
+  // A fresh copy of the module reads the file this one wrote.
+  vi.resetModules();
+  savedFile.contents = writeCacheFile.mock.lastCall![1];
+  const reopened = await import("./composerDrafts.ts");
+  await reopened.waitForComposerDraftsLoaded();
+  const { text } = reopened.readComposerDraft(key);
+  reopened.setComposerDraftText(key, `${text} now`, true);
+  const unset = { typedByPerson: undefined, htmlCard: undefined };
+  expect(typedVerdict(reopened.readComposerDraft(key))).toEqual({ ...unset, ...own });
+
+  reopened.setComposerDraftText(key, "", true);
+  reopened.setComposerDraftText(key, "Wait", true);
+  expect(typedVerdict(reopened.readComposerDraft(key))).toEqual({ ...unset, typedByPerson: true });
+});
+
+it("sent text is forgotten, so a suggestion that repeats it is not typed", () => {
+  setComposerDraftText("env:sent", "Ship it", true);
+  clearComposerDraft("env:sent");
+  setComposerDraftText("env:sent", "Ship it");
+  expect(typedVerdict(readComposerDraft("env:sent")).typedByPerson).toBeUndefined();
+});
+
+it("a move takes the origin along, but an edit that ends does not vouch for the message", () => {
+  setComposerDraftText("env:from", "Ship it", true);
+  moveComposerDraft("env:from", "other:to");
+  expect(typedVerdict(readComposerDraft("other:to")).typedByPerson).toBe(true);
+
+  const editKey = queuedEditDraftKey("env:edited", "run");
+  restoreComposerDraft(editKey, "Ship it", [], { typedText: "Ship it" });
+  setComposerDraftText(editKey, "Ship it now", true);
+  expect(typedVerdict(readComposerDraft(editKey)).typedByPerson).toBe(true);
+  moveComposerDraft(editKey, "env:edited");
+  expect(typedVerdict(readComposerDraft("env:edited")).typedByPerson).toBeUndefined();
 });

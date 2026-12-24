@@ -57,6 +57,15 @@ import {
   scopedThreadKey,
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
+import {
+  type DraftOrigin,
+  loadDraftOrigin,
+  nextDraftOrigin,
+  saveDraftOrigin,
+  SavedDraftOrigin,
+  withHtmlCard,
+  withoutTyped,
+} from "@t3tools/client-runtime/draft-origin";
 import * as Schema from "effect/Schema";
 import * as Equal from "effect/Equal";
 import * as Effect from "effect/Effect";
@@ -416,6 +425,7 @@ type PersistedTerminalContextDraft = typeof PersistedTerminalContextDraft.Type;
 
 const PersistedComposerThreadDraftState = Schema.Struct({
   prompt: Schema.String,
+  origin: Schema.optionalKey(SavedDraftOrigin),
   attachments: Schema.Array(PersistedComposerImageAttachment),
   files: Schema.optionalKey(Schema.Array(PersistedComposerDraftFileAttachment)),
   terminalContexts: Schema.optionalKey(Schema.Array(PersistedTerminalContextDraft)),
@@ -551,6 +561,7 @@ export interface ComposerReplyTarget {
 
 export interface ComposerThreadDraftState {
   prompt: string;
+  origin?: DraftOrigin | undefined;
   images: ComposerImageAttachment[];
   files: ComposerFileAttachment[];
   nonPersistedImageIds: string[];
@@ -755,7 +766,12 @@ interface ComposerDraftStoreState {
   finalizePromotedDraftThread: (threadRef: ComposerThreadTarget) => void;
   clearDraftThread: (threadRef: ComposerThreadTarget) => void;
   setStickyModelSelection: (modelSelection: ModelSelection | null | undefined) => void;
-  setPrompt: (threadRef: ComposerThreadTarget, prompt: string) => void;
+  /** `typed` only when the message box itself produced `prompt` from what the draft held. */
+  setPrompt: (
+    threadRef: ComposerThreadTarget,
+    prompt: string,
+    options?: { readonly typed?: boolean },
+  ) => void;
   setTerminalContexts: (threadRef: ComposerThreadTarget, contexts: TerminalContextDraft[]) => void;
   setModelSelection: (
     threadRef: ComposerThreadTarget,
@@ -1039,6 +1055,7 @@ const EMPTY_THREAD_DRAFT = Object.freeze<ComposerThreadDraftState>({
 function createEmptyThreadDraft(): ComposerThreadDraftState {
   return {
     prompt: "",
+    origin: undefined,
     images: EMPTY_IMAGES,
     files: EMPTY_FILES,
     nonPersistedImageIds: EMPTY_IDS,
@@ -2468,6 +2485,10 @@ function normalizePersistedDraftsByThreadId(
             })();
     nextDraftsByThreadKey[normalizedThreadKey] = {
       prompt,
+      ...saveDraftOrigin({
+        text: prompt,
+        ...loadDraftOrigin(promptCandidate, draftCandidate.origin),
+      }),
       attachments,
       ...(files.length > 0 ? { files } : {}),
       ...(terminalContexts.length > 0 ? { terminalContexts } : {}),
@@ -2624,6 +2645,7 @@ export function partializeComposerDraftStoreState(
     }
     const persistedDraft: Types.DeepMutable<PersistedComposerThreadDraftState> = {
       prompt: draft.prompt,
+      ...saveDraftOrigin({ text: draft.prompt, origin: draft.origin }),
       attachments,
       ...(draft.files.length > 0
         ? {
@@ -2970,6 +2992,7 @@ function toHydratedThreadDraft(
   const hydratedImageIds = new Set(images.map((image) => image.id));
 
   return {
+    ...loadDraftOrigin(persistedDraft.prompt, persistedDraft.origin),
     prompt: ensureInlineContextReferences(persistedDraft.prompt, [
       ...(persistedDraft.reviewComments ?? []).map(reviewCommentContextReference),
       ...(persistedDraft.previewAnnotations ?? []).map(previewAnnotationContextReference),
@@ -3566,12 +3589,9 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             return { draftsByThreadKey: nextDraftsByThreadKey };
           });
         },
-        setPrompt: (threadRef, prompt) => {
+        setPrompt: (threadRef, prompt, options) => {
           const current = get();
           const threadKey = resolveComposerDraftKey(current, threadRef);
-          if (threadKey && prompt.trim() === "") {
-            htmlCardTaintedDraftKeys.delete(threadKey);
-          }
           if (!threadKey || (current.draftsByThreadKey[threadKey]?.prompt ?? "") === prompt) {
             return;
           }
@@ -3580,6 +3600,11 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             const nextDraft: ComposerThreadDraftState = {
               ...existing,
               prompt,
+              origin: nextDraftOrigin(
+                { text: existing.prompt, origin: existing.origin },
+                prompt,
+                options?.typed === true,
+              ),
             };
             const nextDraftsByThreadKey = { ...state.draftsByThreadKey };
             if (shouldRemoveDraft(nextDraft)) {
@@ -4915,6 +4940,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             }
             const nextDraft: ComposerThreadDraftState = {
               ...current,
+              origin: undefined,
               prompt: ensureInlineContextReferences("", [
                 ...current.terminalContexts.map(terminalContextReference),
                 ...current.reviewComments.map(reviewCommentContextReference),
@@ -4957,7 +4983,12 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                   null)
                 : to.environmentId;
             const nextDestination = clearStaleFileUploadMetadata(
-              { ...destination, ...composerDraftContent(source), movedFromDraftKey: fromKey },
+              {
+                ...destination,
+                ...composerDraftContent(source),
+                ...(queuedRunEditThreadRef(fromKey) ? { origin: withoutTyped(source.origin) } : {}),
+                movedFromDraftKey: fromKey,
+              },
               destinationEnvironmentId,
             );
             // Moved images still use these blob URLs at the destination; do not revoke them.
@@ -5480,23 +5511,20 @@ export function subscribeDraftThreadPromotion(input: {
   };
 }
 
-const htmlCardTaintedDraftKeys = new Set<string>();
-
-function resolveHtmlCardTaintKey(threadRef: ComposerThreadTarget): string | null {
-  return resolveComposerDraftKey(useComposerDraftStore.getState(), threadRef);
+/** For the few writers that know the origin of all the text a draft now holds. */
+export function updateComposerDraftOrigin(
+  threadRef: ComposerThreadTarget,
+  update: (origin: DraftOrigin | undefined, prompt: string) => DraftOrigin | undefined,
+): void {
+  useComposerDraftStore.setState((state) => {
+    const key = resolveComposerDraftKey(state, threadRef);
+    const draft = key ? state.draftsByThreadKey[key] : undefined;
+    if (!key || !draft) return state;
+    const origin = update(draft.origin, draft.prompt);
+    return { draftsByThreadKey: { ...state.draftsByThreadKey, [key]: { ...draft, origin } } };
+  });
 }
 
 export function markComposerDraftHtmlCardTainted(threadRef: ComposerThreadTarget): void {
-  const key = resolveHtmlCardTaintKey(threadRef);
-  if (key) htmlCardTaintedDraftKeys.add(key);
-}
-
-export function isComposerDraftHtmlCardTainted(threadRef: ComposerThreadTarget): boolean {
-  const key = resolveHtmlCardTaintKey(threadRef);
-  return key !== null && htmlCardTaintedDraftKeys.has(key);
-}
-
-export function clearComposerDraftHtmlCardTaint(threadRef: ComposerThreadTarget): void {
-  const key = resolveHtmlCardTaintKey(threadRef);
-  if (key) htmlCardTaintedDraftKeys.delete(key);
+  updateComposerDraftOrigin(threadRef, withHtmlCard);
 }

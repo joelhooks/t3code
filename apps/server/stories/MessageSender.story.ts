@@ -138,10 +138,10 @@ describe("Spec: Message sender record", () => {
 
   it.effect("a later typed edit does not hide one whose text nobody vouched for", () => {
     const t1 = Thread.ref("sender-edit-source");
-    const edit = (text: string, creationSource?: "mobile" | "html_card"): CommandBuilder => {
+    const edit = (text: string, typedByPerson?: boolean): CommandBuilder => {
       const command = from(phone, Thread.editQueued(t1, 0, { text }));
       assert.isUndefined(command.peerId);
-      if (command.peerId !== undefined || creationSource === undefined) return command;
+      if (command.peerId !== undefined || typedByPerson === undefined) return command;
       return {
         ...command,
         build: (ctx, threadId) =>
@@ -149,7 +149,7 @@ describe("Spec: Message sender record", () => {
             .build(ctx, threadId)
             .pipe(
               Effect.map((built) =>
-                built.type === "queued-run.edit" ? { ...built, creationSource } : built,
+                built.type === "queued-run.edit" ? { ...built, typedByPerson } : built,
               ),
             ),
       };
@@ -157,19 +157,17 @@ describe("Spec: Message sender record", () => {
     return story(
       Story.runningTurn(t1, "first"),
       Story.when(from(phone, Thread.queue(t1, "draft"))),
-      Story.when(edit("typed", "mobile")),
-      Story.when(edit("typed again", "mobile")),
-      Story.when(edit("from an older app")),
-      Story.when(edit("from a card", "html_card")),
-      Story.when(edit("typed over it", "mobile")),
+      Story.when(edit("typed", true)),
+      Story.when(edit("typed again", true)),
+      Story.when(edit("from a card or an older app")),
+      Story.when(edit("the same again", false)),
+      Story.when(edit("typed over it", true)),
       Story.projection(t1, (p) => {
         const message = p.messages.find(({ text }) => text === "typed over it")!;
         assert.deepEqual(
-          senderOf(message)?.edits?.map(({ source }) => source ?? null),
-          ["mobile", null, "html_card", "mobile"],
+          senderOf(message)?.edits?.map(({ typedByPerson }) => typedByPerson ?? null),
+          [true, null, true],
         );
-        // The message keeps its own source, so a reader has to look at the edits.
-        assert.equal(message.creationSource, "web");
       }),
     );
   });

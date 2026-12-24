@@ -76,6 +76,8 @@ export async function composeDictationMarkup(
 export async function attachMarkupToComposerDraft(input: {
   readonly draftKey: string;
   readonly text: string;
+  /** What the person said, when they spoke. */
+  readonly transcript?: string;
   readonly attachment: DraftComposerImageAttachment | null;
   readonly signal?: AbortSignal;
 }): Promise<boolean> {
@@ -100,7 +102,10 @@ export async function attachMarkupToComposerDraft(input: {
   if (trimmed) {
     const existing = getComposerDraftSnapshot(draftKey).text;
     const separator = existing.trim().length > 0 ? "\n\n" : "";
-    appendComposerDraftText(draftKey, `${separator}${trimmed}`);
+    appendComposerDraftText(draftKey, `${separator}${trimmed}`, {
+      // Marks add a title, tile notes and file names to the words, and an agent can name a file.
+      typed: trimmed === input.transcript?.trim(),
+    });
   }
   return true;
 }

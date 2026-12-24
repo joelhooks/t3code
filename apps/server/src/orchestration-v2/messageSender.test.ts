@@ -104,6 +104,21 @@ describe("who sent a message", () => {
     expect(senderOf(stampCommand(claiming, phone))).toEqual({ version: 1, sentBy: phone });
   });
 
+  it("keeps the client's word that a person typed the text, and only when it gave it", () => {
+    const vouching = { ...send, typedByPerson: true };
+    expect(senderOf(stampCommand(vouching, phone))).toEqual({
+      version: 1,
+      sentBy: phone,
+      typedByPerson: true,
+    });
+    expect(senderOf(stampCommand({ ...send, typedByPerson: false }, phone))).toEqual({
+      version: 1,
+      sentBy: phone,
+    });
+    // An agent's tool can say it too, but it comes in on no client session.
+    expect(senderOf(stampCommand(vouching, undefined))).toBeUndefined();
+  });
+
   it("leaves out what the session does not say", () => {
     const { proofKeyThumbprint: _key, ...unbound } = phone;
     expect(senderOf(stampCommand(send, { ...unbound, deviceType: "unknown" }))?.sentBy).toEqual({
@@ -202,11 +217,11 @@ it.effect("keeps the stamp in the database and out of every wire encoding", () =
     const now = yield* DateTime.now;
     const threadId = ThreadId.make("stored");
     const message = makeMessage(threadId, MessageId.make("stamped"), now, { role: "user" });
-    const sender: MessageSender = { version: 1, sentBy: phone };
+    const sender: MessageSender = { version: 1, sentBy: phone, typedByPerson: true };
     yield* sink.write({
       events: [
         threadCreatedEvent("stored:thread", makeThread(threadId, now), now),
-        messageUpdatedEvent("stored:stamped", withClientSender(message, phone), now),
+        messageUpdatedEvent("stored:stamped", withClientSender(message, phone, true), now),
         messageUpdatedEvent("stored:old", { ...message, id: MessageId.make("old") }, now),
       ],
     });
@@ -235,7 +250,12 @@ it.effect("keeps the stamp in the database and out of every wire encoding", () =
     ].map((value) => JSON.stringify(value));
     for (const text of out) {
       expect(text).toContain("stamped");
-      for (const secret of [phone.proofKeyThumbprint, phone.sessionId, "senderStamp"]) {
+      for (const secret of [
+        phone.proofKeyThumbprint,
+        phone.sessionId,
+        "senderStamp",
+        "typedByPerson",
+      ]) {
         expect(text.includes(secret), secret).toBe(false);
       }
     }

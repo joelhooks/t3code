@@ -80,6 +80,7 @@ import {
   composerContextImportsAtom,
   getComposerDraftAfterSelection,
   useComposerDraft,
+  type ComposerTextWrite,
   useComposerDraftResetGeneration,
   useComposerReplyTarget,
   waitForComposerContextImport,
@@ -237,7 +238,7 @@ export interface ThreadComposerProps {
   readonly canSteerActiveTurn: boolean;
   readonly hidden: boolean;
   readonly editorRef?: RefObject<ComposerEditorHandle | null>;
-  readonly onChangeDraftMessage: (value: string) => void;
+  readonly onChangeDraftMessage: (value: string, options?: ComposerTextWrite) => void;
   readonly onPickDraftMedia: (source: ComposerMediaSource) => Promise<void>;
   readonly onPickDraftFiles: () => Promise<void>;
   readonly onNativePasteImages: (uris: ReadonlyArray<string>) => Promise<boolean>;
@@ -629,7 +630,10 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     readSelection: () => captureComposerDraftInsertion(composerDraftKey),
     hidden: props.hidden,
     onChangeDraftMessage: (text, selection) => {
-      setComposerDraftText(composerDraftKey, text);
+      setComposerDraftText(composerDraftKey, text, {
+        // Marks add a title, tile notes and file names to the words, and an agent can name a file.
+        typed: !draftHasMarkupAttachment(getComposerDraftSnapshot(composerDraftKey).attachments),
+      });
       rememberComposerDraftSelection(composerDraftKey, text, selection);
     },
     onChangeSelection: composerMenu.onSelectionChange,
@@ -1401,7 +1405,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                       return;
                     }
                     const previous = getComposerDraftSnapshot(composerDraftKey).text;
-                    props.onChangeDraftMessage(text);
+                    props.onChangeDraftMessage(text, { typed: true });
                     offerToSecurePastedKeys(previous, text);
                   }}
                   onSelectionChange={(selection) => {
@@ -1429,7 +1433,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                         text: paste.text,
                       });
                       const selection = { start: insertion.cursor, end: insertion.cursor };
-                      props.onChangeDraftMessage(insertion.value);
+                      props.onChangeDraftMessage(insertion.value, { typed: true });
                       composerMenu.onSelectionChange(selection);
                     };
                     const capabilities = props.serverConfig?.environment.capabilities;

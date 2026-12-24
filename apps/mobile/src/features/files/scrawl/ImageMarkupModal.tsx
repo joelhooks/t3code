@@ -429,6 +429,7 @@ function StandaloneImageMarkup(props: {
         const accepted = await attachMarkupToComposerDraft({
           draftKey,
           text: message.text,
+          transcript: input.transcript,
           attachment: message.attachment,
           signal: input.signal,
         });

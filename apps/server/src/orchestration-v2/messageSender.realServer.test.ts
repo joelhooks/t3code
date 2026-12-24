@@ -222,6 +222,7 @@ it.live("records the device each message came in on, and shows it to nobody", ()
       proofKeyThumbprint: device.thumbprint,
     });
     const onPhone = { version: 1, sentBy: session(phone, "mobile") };
+    const typedOnPhone = { ...onPhone, typedByPerson: true };
     yield* Effect.all([phone.clearReceived, tablet.clearReceived]);
 
     const threadId = world.threadId;
@@ -260,7 +261,7 @@ it.live("records the device each message came in on, and shows it to nobody", ()
 
     // The long turn keeps what follows it in the queue, where the tablet edits it.
     yield* fs.writeFileString(world.holdPath, "");
-    yield* phone.dispatch(say("sent", "marmalade first"));
+    yield* phone.dispatch({ ...say("sent", "marmalade first"), typedByPerson: true });
     yield* phone.dispatch(say("edited", "marmalade draft"));
     const [queued] = yield* world.read<{ readonly runId: string }>(
       "statev2.sqlite",
@@ -271,7 +272,7 @@ it.live("records the device each message came in on, and shows it to nobody", ()
       threadId,
       runId: queued!.runId,
       text: "marmalade second",
-      creationSource: "mobile",
+      typedByPerson: true,
     });
     yield* phone.call("orchestration.launchThread", {
       ...forged,
@@ -283,19 +284,25 @@ it.live("records the device each message came in on, and shows it to nobody", ()
       runtimeMode: "full-access",
       interactionMode: "default",
       workspaceStrategy: { type: "root" },
-      initialMessage: { ...forged, messageId: "launch", text: "marmalade launch", attachments: [] },
+      initialMessage: {
+        ...forged,
+        messageId: "launch",
+        text: "marmalade launch",
+        typedByPerson: true,
+        attachments: [],
+      },
     });
     yield* unproven.dispatch(say("unproven", "marmalade third"));
     yield* fs.remove(world.holdPath);
     yield* Effect.forEach(["sent", "edited", "launch", "unproven"], taken);
 
-    expect(yield* stampOf(world, "sent")).toEqual(onPhone);
-    expect(yield* stampOf(world, "launch")).toEqual(onPhone);
+    expect(yield* stampOf(world, "sent")).toEqual(typedOnPhone);
+    expect(yield* stampOf(world, "launch")).toEqual(typedOnPhone);
     const { proofKeyThumbprint: _unproven, ...unprovenSession } = session(unproven, "desktop");
     expect(yield* stampOf(world, "unproven")).toEqual({ version: 1, sentBy: unprovenSession });
     const editedStamp = {
       ...onPhone,
-      edits: [{ at: expect.any(String), by: session(tablet, "tablet"), source: "mobile" }],
+      edits: [{ at: expect.any(String), by: session(tablet, "tablet"), typedByPerson: true }],
     };
     expect(yield* stampOf(world, "edited")).toEqual(editedStamp);
     // The thread's own first message came in on another agent's MCP sign-in.
@@ -352,6 +359,7 @@ it.live("records the device each message came in on, and shows it to nobody", ()
       phone.sessionId,
       tablet.sessionId,
       "senderStamp",
+      "typedByPerson",
       "forged-",
     ]) {
       expect(sentOut.includes(secret), secret).toBe(false);
@@ -425,13 +433,13 @@ it.live("records the device each message came in on, and shows it to nobody", ()
       threadId: "launched",
       initialMessage: { messageId: "launch", text: "marmalade launch", attachments: [] },
     });
-    expect(yield* stampOf(world, "launch")).toEqual(onPhone);
+    expect(yield* stampOf(world, "launch")).toEqual(typedOnPhone);
 
     // The next start reads the same files, and an edit's record is still beside its sender.
     yield* server.kill;
     const restarted = yield* world.start();
     yield* world.ready(restarted);
-    expect(yield* stampOf(world, "sent")).toEqual(onPhone);
+    expect(yield* stampOf(world, "sent")).toEqual(typedOnPhone);
     expect(yield* stampOf(world, "edited")).toEqual(editedStamp);
   }).pipe(
     Effect.scoped,

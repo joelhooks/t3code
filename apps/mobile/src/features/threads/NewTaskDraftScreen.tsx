@@ -1053,7 +1053,7 @@ export function NewTaskDraftScreen(props: {
             <ComposerEditor
               draftKey={flow.draftKey}
               value={flow.prompt}
-              onChangeText={flow.setPrompt}
+              onChangeText={(text) => flow.setPrompt(text, { typed: true })}
               placeholder={gt`Ask anything`}
               multiline
               style={{ minHeight: 64 }}

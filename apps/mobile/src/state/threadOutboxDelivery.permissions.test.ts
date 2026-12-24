@@ -293,6 +293,40 @@ beforeEach(() => {
   );
 });
 
+it.each([true, undefined])(
+  "delivers whether a person typed the text (%s)",
+  async (typedByPerson) => {
+    setOperateGrant("secondary", true);
+    await state.manager.enqueue(message({ typedByPerson }));
+    await runDrain();
+    await state.manager.enqueue(
+      message({
+        typedByPerson,
+        messageId: MessageId.make("typed-new-thread"),
+        threadId: ThreadId.make("typed-new-thread"),
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+        creation: {
+          projectId: ProjectId.make("project"),
+          projectCwd: "/repo",
+          workspaceMode: "local",
+          branch: null,
+          worktreePath: null,
+        },
+      }),
+    );
+    await runDrain();
+    expect(
+      state.start.mock.calls.map(([{ input }]) => [
+        input.bootstrap !== undefined,
+        input.message.typedByPerson,
+      ]),
+    ).toEqual([
+      [false, typedByPerson],
+      [true, typedByPerson],
+    ]);
+  },
+);
+
 describe("queued PR checkout", () => {
   const queuedPullRequest = () =>
     message({

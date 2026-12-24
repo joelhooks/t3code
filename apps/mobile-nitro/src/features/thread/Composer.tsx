@@ -3,6 +3,7 @@ import {
   formatComposerModelMention,
   type ComposerModelMentionOccurrence,
 } from "@t3tools/client-runtime/composer-model-mentions";
+import { type DraftOrigin, typedByPerson } from "@t3tools/client-runtime/draft-origin";
 import {
   isProviderSkillUserInvocable,
   providerSkillInstructions,
@@ -120,14 +121,11 @@ import {
 import { discardAttachmentFiles } from "../../state/attachmentCache.ts";
 import {
   clearComposerDraft,
-  clearComposerDraftHtmlCardTaint,
   clearComposerReplyTarget,
   composerDraftContext,
   flushComposerDrafts,
   freshSessionAtom,
-  isComposerDraftHtmlCardTainted,
   keepUnsentMessage,
-  markComposerDraftHtmlCardTainted,
   queuedEditDraftKey,
   readComposerDraft,
   readComposerReplyTarget,
@@ -547,7 +545,7 @@ const draftLoaders = new Map<
   {
     /** The draft in the editor: the thread's, or that of a queued message being edited. */
     readonly draftKey: string;
-    readonly replace: (text: string, start?: number, end?: number) => void;
+    readonly replace: (text: string, start?: number, end?: number, typed?: boolean) => void;
     readonly selection: RefObject<Selection | null>;
     readonly editor: RefObject<ComposerEditorHandle | null>;
     readonly isFocused: () => boolean;
@@ -630,6 +628,7 @@ export const Composer = memo(function Composer(props: {
     attachments: ReadonlyArray<DraftAttachment>,
     /** The records the text's mention chips name. */
     context: OrchestrationMessageContext | undefined,
+    typedByPerson: boolean | undefined,
   ) => Promise<string | null>;
   readonly placeholder?: string;
   /** True when the thread's workspace folder is missing; blocks sending new messages. */
@@ -791,11 +790,16 @@ export const Composer = memo(function Composer(props: {
     setTrigger((current) => (sameTrigger(current, next) ? current : next));
   };
 
-  const showDraft = (text: string, selectionStart = text.length, selectionEnd = selectionStart) => {
+  const showDraft = (
+    text: string,
+    selectionStart = text.length,
+    selectionEnd = selectionStart,
+    typed = false,
+  ) => {
     draftRef.current = text;
     track(text, { start: selectionStart, end: selectionEnd });
     setDraft(text);
-    setComposerDraftText(draftKey, text);
+    setComposerDraftText(draftKey, text, typed);
     if (text === "") setTextSize((size) => ({ ...size, expanded: false }));
     editor.current?.setDocument({ text, selectionStart, selectionEnd }, chipsFor(text));
   };
@@ -814,11 +818,12 @@ export const Composer = memo(function Composer(props: {
   const restoreDraft = (
     text: string,
     records: ReadonlyArray<ComposerContextRecord>,
+    origin: DraftOrigin | undefined,
     attachmentsToRestore: ReadonlyArray<DraftAttachment> = [],
     restoreReviewComments?: () => void,
   ) => {
     Atom.batch(() => {
-      restoreComposerDraft(draftKey, text, records);
+      restoreComposerDraft(draftKey, text, records, origin);
       if (attachmentsToRestore.length > 0) {
         restoreDraftAttachments(draftKey, environmentId, attachmentsToRestore);
       }
@@ -1039,9 +1044,9 @@ export const Composer = memo(function Composer(props: {
     commitDraft: (text, nextSelection) => {
       const loader = draftLoaders.get(composerKey);
       if (loader) {
-        loader.replace(text, nextSelection.start, nextSelection.end);
+        loader.replace(text, nextSelection.start, nextSelection.end, true);
       } else {
-        setComposerDraftText(composerDraftKey(props.threadRef), text);
+        setComposerDraftText(composerDraftKey(props.threadRef), text, true);
       }
     },
   });
@@ -1228,6 +1233,7 @@ export const Composer = memo(function Composer(props: {
     sendingReviewCommentIds: NonNullable<Parameters<typeof takeReviewComments>[2]>,
   ) => {
     setError(null);
+    const { origin } = readComposerDraft(draftKey);
     const approvals = props.run?.approvals ?? [];
     // A redirect's text answers its approval, so a command there is that text.
     const threadCommand =
@@ -1337,7 +1343,7 @@ export const Composer = memo(function Composer(props: {
     const releaseAttachments = takeDraftAttachments(draftKey, environmentId, sending);
     // Only a message can wait. The outbox keeps a new chat, and a side chat fails at once.
     let messageSent =
-      props.onSend || sideChat ? () => {} : keepUnsentMessage(draftKey, text, records);
+      props.onSend || sideChat ? () => {} : keepUnsentMessage(draftKey, text, records, origin);
     const release = () => {
       messageSent();
       releaseAttachments();
@@ -1352,7 +1358,7 @@ export const Composer = memo(function Composer(props: {
         return;
       }
       setError(failure);
-      restoreDraft(text, records, sending, restoreReviewComments);
+      restoreDraft(text, records, origin, sending, restoreReviewComments);
       if (replyTargetForSend !== null && readComposerReplyTarget(composerKey) === null) {
         setComposerReplyTarget(composerKey, replyTargetForSend);
       }
@@ -1364,13 +1370,15 @@ export const Composer = memo(function Composer(props: {
       // stored draft, so only that clears. Held until it answers, so a running upload finishes.
       clearComposerDraft(draftKey);
       setHandingOff(true);
-      const failure = await props.onSend(text, sending, context).catch((error: unknown) => {
-        // A failed save may follow the chat's queueing, so the text is not restored as a draft.
-        setHandingOff(false);
-        release();
-        setError(error instanceof Error ? error.message : String(error));
-        return undefined;
-      });
+      const failure = await props
+        .onSend(text, sending, context, typedByPerson({ text, origin }, text))
+        .catch((error: unknown) => {
+          // A failed save may follow the chat's queueing, so the text is not restored as a draft.
+          setHandingOff(false);
+          release();
+          setError(error instanceof Error ? error.message : String(error));
+          return undefined;
+        });
       if (failure === undefined) return;
       if (failure === null) {
         release();
@@ -1423,7 +1431,7 @@ export const Composer = memo(function Composer(props: {
       }
       if (!declined) {
         release();
-        restoreDraft(text, records, sending);
+        restoreDraft(text, records, origin, sending);
         return;
       }
     }
@@ -1437,7 +1445,7 @@ export const Composer = memo(function Composer(props: {
     const mergedRecords = [...records, ...(reviewComments.context?.records ?? [])];
     // The comments just left their own file, so the saved message carries them from here.
     messageSent();
-    messageSent = keepUnsentMessage(draftKey, reviewComments.text, mergedRecords);
+    messageSent = keepUnsentMessage(draftKey, reviewComments.text, mergedRecords, origin);
     if (reviewComments.context !== undefined) void flushComposerDrafts();
     if (reviewComments.text.length === 0 && references.length === 0) {
       settle(null);
@@ -1454,11 +1462,10 @@ export const Composer = memo(function Composer(props: {
       compaction.compactsOnSend(reviewComments.text, keptFullHistory);
     setSentOverSuggestion(composerKey, props.run?.promptSuggestion?.runId ?? null);
     if (replyTargetForSend !== null) clearComposerReplyTarget(composerKey);
-    const htmlCardTainted = isComposerDraftHtmlCardTainted(draftKey);
-    if (htmlCardTainted) clearComposerDraftHtmlCardTaint(draftKey);
     const result = await sendMessage({
       ...props.threadRef,
       text: reviewComments.text,
+      typedByPerson: typedByPerson({ text, origin }, reviewComments.text),
       attachments: references,
       ...(mergedRecords.length > 0 ? { context: { version: 1, records: mergedRecords } } : {}),
       ...(replyTargetForSend !== null ? { replyToMessageId: replyTargetForSend.messageId } : {}),
@@ -1466,7 +1473,7 @@ export const Composer = memo(function Composer(props: {
       ...(controls ? { canSteer: controls.canSteer } : {}),
       ...(freshContext ? { freshContext: true } : {}),
       ...(compactFirst ? { compactFirst: true } : {}),
-      creationSource: htmlCardTainted ? "html_card" : "mobile",
+      creationSource: origin?.htmlCard ? "html_card" : "mobile",
       modelSelection: picks.selection,
       onSent: messageSent,
     });
@@ -1478,7 +1485,6 @@ export const Composer = memo(function Composer(props: {
           : null;
     if (failure !== null) {
       setSentOverSuggestion(composerKey, null);
-      if (htmlCardTainted) markComposerDraftHtmlCardTainted(draftKey);
     } else {
       reviewComments.commit();
       if (freshContext) setFreshSessionPending(composerKey, false);
@@ -1631,7 +1637,7 @@ export const Composer = memo(function Composer(props: {
     const range = { start: state.selectionStart, end: state.selectionEnd };
     const insert = () => {
       const insertion = replaceTextSelection({ value: state.text, selection: range, text });
-      replaceDraft(insertion.value, insertion.cursor);
+      replaceDraft(insertion.value, insertion.cursor, insertion.cursor, true);
     };
     const wouldExceedInputLimit = wouldTextPasteExceedLimit({
       valueLength: state.text.length,
@@ -2160,7 +2166,7 @@ export const Composer = memo(function Composer(props: {
                   const previous = draftRef.current;
                   draftRef.current = state.text;
                   setDraft(state.text);
-                  setComposerDraftText(draftKey, state.text);
+                  setComposerDraftText(draftKey, state.text, true);
                   track(state.text, { start: state.selectionStart, end: state.selectionEnd });
                   editor.current?.setChips(state.text, chipsFor(state.text));
                   offerToSecurePastedKeys(previous, state.text);

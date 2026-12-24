@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { ThreadStructure } from "@t3tools/client-runtime/state/models";
+import { typedByPerson } from "@t3tools/client-runtime/draft-origin";
 import {
   makeQueuedRunEditStore,
   makeQueuedRunsAtom,
@@ -58,7 +59,6 @@ import {
   clearComposerDraft,
   composerDraftsAtom,
   composerDraftsReadyAtom,
-  isComposerDraftHtmlCardTainted,
   isEmptyComposerDraft,
   moveComposerDraft,
   queuedEditDraftKey,
@@ -429,6 +429,8 @@ export function beginQueuedRunEdit(ref: ThreadRef, edit: QueuedRunEdit) {
     (edit.context?.records ?? []).filter(
       (record) => !("attachmentId" in record) && referenced.has(record.contextId),
     ),
+    // An edit vouches for its own changes. The server knows who wrote what it opened with.
+    { typedText: edit.originalText },
   );
   queuedRunEdits.begin(key, edit, {
     runs: makeQueuedRunsAtom({
@@ -499,6 +501,7 @@ export async function saveQueuedRunEdit(
   // Switching edits would discard the draft and its files while the upload is in flight.
   const finish = queuedRunEdits.startSave(key);
   if (finish === null) return null;
+  const draft = readComposerDraft(queuedEditDraftKey(key, edit.runId));
   const uploaded = await uploadAttachmentsForSend(ref.environmentId, added).catch(
     (error: unknown) => {
       finish(false);
@@ -515,15 +518,17 @@ export async function saveQueuedRunEdit(
   );
   const recordsChanged =
     addedRecords.length > 0 || keptRecords.length !== (edit.context?.records.length ?? 0);
+  const editedText = restoreAttachmentOnlyBootstrapPrompt(
+    trimMessageText(text),
+    attachments.length > 0,
+  );
   const result = await runAtomCommand(appAtomRegistry, threadEnvironment.editQueuedRun, {
     environmentId: ref.environmentId,
     input: {
       threadId: ref.threadId,
       runId: edit.runId,
-      text: restoreAttachmentOnlyBootstrapPrompt(trimMessageText(text), attachments.length > 0),
-      textSource: isComposerDraftHtmlCardTainted(queuedEditDraftKey(key, edit.runId))
-        ? "html_card"
-        : "mobile",
+      text: editedText,
+      typedByPerson: typedByPerson(draft, editedText),
       ...(edit.followsThreadSelection ? {} : { modelSelection: edit.modelSelection }),
       edit: {
         messageId: edit.messageId,

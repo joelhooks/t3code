@@ -3908,6 +3908,7 @@ const layerWsRpc = (
                       });
                       return yield* ThreadMessageIntake.launchThread({
                         client: currentSession,
+                        typedByPerson: input.initialMessage?.typedByPerson,
                         ...(projectCheckStartedAt && { projectCheckStartedAt }),
                         commandId: input.commandId,
                         ...(input.threadId === undefined ? {} : { threadId: input.threadId }),

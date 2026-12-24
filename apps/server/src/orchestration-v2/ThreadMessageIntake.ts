@@ -370,14 +370,21 @@ export const makeAttachmentSender = Effect.gen(function* () {
 
 export const launchThread = Effect.fn("ThreadMessageIntake.launchThread")(function* ({
   client,
+  typedByPerson,
   ...received
-}: ThreadLaunch.ThreadLaunchInput & { readonly client?: ClientSender }) {
+}: ThreadLaunch.ThreadLaunchInput & {
+  readonly client?: ClientSender;
+  /** What the client said of the first message's text. */
+  readonly typedByPerson?: boolean | undefined;
+}) {
   const input: ThreadLaunch.ThreadLaunchInput =
     client === undefined || received.initialMessage === undefined
       ? received
       : {
           ...received,
-          initialMessage: withClientMark(withClientSender(received.initialMessage, client)),
+          initialMessage: withClientMark(
+            withClientSender(received.initialMessage, client, typedByPerson),
+          ),
         };
   const launches = yield* ThreadLaunch.ThreadLaunchService;
   yield* AttachmentClaims.validateAttachmentLimits(input.initialMessage?.attachments ?? []);

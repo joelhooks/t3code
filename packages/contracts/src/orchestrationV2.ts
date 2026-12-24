@@ -4045,6 +4045,8 @@ export const OrchestrationV2Command = Schema.Union([
     threadId: ThreadId,
     messageId: MessageId,
     text: Schema.String,
+    /** The client's word that a person typed or dictated all of `text`. Absent means not known. */
+    typedByPerson: Schema.optional(Schema.Boolean),
     context: Schema.optional(OrchestrationMessageContext),
     attachments: Schema.Array(ChatAttachment),
     titleSeed: Schema.optional(TrimmedNonEmptyString),
@@ -4167,8 +4169,8 @@ export const OrchestrationV2Command = Schema.Union([
     text: Schema.String,
     // Replaces all attachments; absent preserves them for older clients editing text.
     attachments: Schema.optional(Schema.Array(ChatAttachment)),
-    /** Where the edited text came from. Absent when the client cannot vouch for it, or is older. */
-    creationSource: Schema.optional(OrchestrationV2CreationSource),
+    /** As on `message.dispatch`, but only for what this edit changed. */
+    typedByPerson: Schema.optional(Schema.Boolean),
   }),
   Schema.Struct({
     type: Schema.Literal("runtime-request.respond"),
@@ -4738,6 +4740,8 @@ export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
     Schema.Struct({
       messageId: Schema.optional(MessageId),
       text: Schema.String,
+      /** As on `message.dispatch`. */
+      typedByPerson: Schema.optional(Schema.Boolean),
       context: Schema.optional(OrchestrationMessageContext),
       attachments: Schema.Array(ChatAttachment),
     }),

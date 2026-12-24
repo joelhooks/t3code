@@ -3,7 +3,6 @@ import {
   type OrchestrationV2Command,
   type OrchestrationV2ConversationMessage,
   OrchestrationV2ConversationMessageJson,
-  OrchestrationV2CreationSource,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ServerCommand,
 } from "@t3tools/contracts/orchestrationV2";
@@ -43,20 +42,26 @@ const MessageAnswer = Schema.Struct({
 });
 type MessageAnswer = typeof MessageAnswer.Type;
 
+/** The client's own word that a person typed or dictated the text; absent when it did not say so. */
+const TypedByPerson = Schema.optionalKey(Schema.Literal(true));
+
 export const MessageSender = Schema.Struct({
   version: Schema.Literal(1),
   /** The client session the message came in on. Absent for everything else. */
   sentBy: Schema.optionalKey(SenderSession),
+  /** About the text as `sentBy` sent it, before any edit. */
+  typedByPerson: TypedByPerson,
   /**
-   * Oldest first. `by` is absent when the edit did not come in on a client session. `source` is
-   * the client's word for where the new text came from, absent when it did not vouch for it.
+   * Oldest first. `by` is absent when the edit did not come in on a client session. An edit's
+   * `typedByPerson` covers only what it changed, so the present text is a person's when the message
+   * and every one of its edits have it.
    */
   edits: Schema.optionalKey(
     Schema.Array(
       Schema.Struct({
         at: Schema.String,
         by: Schema.optionalKey(SenderSession),
-        source: Schema.optionalKey(OrchestrationV2CreationSource),
+        typedByPerson: TypedByPerson,
       }),
     ),
   ),
@@ -103,13 +108,10 @@ export const withPersonMark = <C extends object>(command: C, sentByPerson: boole
 export const isMarkedByPerson = (command: object): boolean =>
   (command as { readonly [BY_PERSON]?: true })[BY_PERSON] === true;
 
-const sentBy = ({
-  sessionId,
-  method,
-  subject,
-  deviceType,
-  proofKeyThumbprint,
-}: ClientSender): SenderCarrier => ({
+const sentBy = (
+  { sessionId, method, subject, deviceType, proofKeyThumbprint }: ClientSender,
+  typedByPerson: boolean | undefined,
+): SenderCarrier => ({
   [SENDER]: {
     version: 1,
     sentBy: {
@@ -119,12 +121,18 @@ const sentBy = ({
       ...(deviceType === undefined || deviceType === "unknown" ? {} : { deviceType }),
       ...(proofKeyThumbprint === undefined ? {} : { proofKeyThumbprint }),
     },
+    ...(typedByPerson ? { typedByPerson } : {}),
   },
 });
 
-export const withClientSender = <A extends object>(value: A, client: ClientSender): A => ({
+/** `typedByPerson` is what the client said of the text. */
+export const withClientSender = <A extends object>(
+  value: A,
+  client: ClientSender,
+  typedByPerson?: boolean,
+): A => ({
   ...value,
-  ...sentBy(client),
+  ...sentBy(client, typedByPerson),
 });
 
 const FROM_CLIENT = Symbol("t3/orchestration-v2/fromClient");
@@ -174,7 +182,9 @@ export const stampCommand = <C extends OrchestrationV2Command>(
   switch (command.type) {
     // A guest's words are not the sender's.
     case "message.dispatch":
-      return command.guestMessageId === undefined ? withClientSender(command, client) : command;
+      return command.guestMessageId === undefined
+        ? withClientSender(command, client, command.typedByPerson)
+        : command;
     case "queued-run.edit":
     case "runtime-request.respond":
     case "delegated_task.request":
@@ -192,13 +202,15 @@ export const editedSender = (
 ): SenderCarrier => {
   const sender = senderOf(message) ?? { version: 1 };
   const by = senderOf(command)?.sentBy;
-  const source = by === undefined ? undefined : command.creationSource;
+  const typedByPerson = by !== undefined && command.typedByPerson === true;
   const edits = sender.edits ?? [];
   const last = edits.at(-1);
   // A run of edits by one editor is one entry, so an editor in a loop cannot grow the message.
-  // One from another source stays: the text it left may still be in the message.
+  // One nobody vouched for stays apart: the text it left may still be in the message.
   const repeats =
-    last !== undefined && last.by?.sessionId === by?.sessionId && last.source === source;
+    last !== undefined &&
+    last.by?.sessionId === by?.sessionId &&
+    (last.typedByPerson === true) === typedByPerson;
   return {
     [SENDER]: {
       ...sender,
@@ -207,7 +219,7 @@ export const editedSender = (
         {
           at: DateTime.formatIso(now),
           ...(by === undefined ? {} : { by }),
-          ...(source === undefined ? {} : { source }),
+          ...(typedByPerson ? { typedByPerson } : {}),
         },
       ],
     },

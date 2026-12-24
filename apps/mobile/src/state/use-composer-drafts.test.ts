@@ -31,7 +31,9 @@ import type {
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { onTestFinished, vi } from "vite-plus/test";
+import { typedByPerson } from "@t3tools/client-runtime/draft-origin";
 
+import { attachMarkupToComposerDraft } from "../features/files/scrawl/finalizeDictationMarkup";
 import { buildIncomingShareDraft } from "../features/sharing/incoming-share-model";
 import { composerContextSendBlockReason } from "../lib/composerContext";
 
@@ -158,6 +160,8 @@ vi.mock("../lib/composerImages", async (importOriginal) => ({
 }));
 
 vi.mock("../lib/uuid", () => ({ uuidv4: () => "uuid" }));
+vi.mock("../features/files/scrawl/ScrawlCanvas", () => ({ releaseScrawlCapture: vi.fn() }));
+vi.mock("../features/files/scrawl/dictationMarkupStore", () => ({ dictationMarkupStore: {} }));
 vi.mock("./assets", () => ({ assetEnvironment: {} }));
 vi.mock("./attachments", () => ({ attachmentEnvironment: {} }));
 vi.mock("./session", () => ({ environmentSession: {} }));
@@ -186,8 +190,18 @@ import { appAtomRegistry } from "./atom-registry";
 import { moveQuestionAttachmentsToThread } from "./question-attachment-preparation";
 import { threadOutboxManager } from "./thread-outbox";
 import {
+  decodeQueuedThreadMessage,
+  encodeQueuedThreadMessage,
+  queuedMessageOrigin,
+} from "./thread-outbox-model";
+import {
   appendComposerDraftAttachments,
   captureComposerDraftInsertion,
+  appendComposerDraftText,
+  insertComposerDraftText,
+  markComposerDraftHtmlCardTainted,
+  mergeComposerDraftContent,
+  moveComposerDraftContent,
   countComposerDraftAttachmentsAfterSelection,
   getComposerDraftAfterSelection,
   archiveCloudComposerDrafts,
@@ -2028,5 +2042,164 @@ describe("mobile composer drafts", () => {
 
     clearComposerDraftContent(firstKey);
     expect(getComposerReplyTarget(firstKey)).toBeNull();
+  });
+});
+
+describe("whether a person typed a draft", () => {
+  const WORDS = "Ship it";
+  const typed = { typed: true };
+
+  /** Closes the app and opens it again: only the drafts file is left. */
+  async function restart() {
+    await flushComposerDrafts();
+    appAtomRegistry.set(composerDraftsAtom, {});
+    resetComposerDraftsLoadState();
+    await waitForComposerDraftsLoaded();
+  }
+
+  const verdict = (key: string) => {
+    const draft = getComposerDraftSnapshot(key);
+    return {
+      text: draft.text,
+      typedByPerson: typedByPerson(draft, draft.text),
+      htmlCard: draft.origin?.htmlCard,
+    };
+  };
+
+  it.each<
+    readonly [
+      route: string,
+      verdict: { readonly typedByPerson?: true; readonly htmlCard?: true },
+      fill: (key: string) => unknown,
+    ]
+  >([
+    [
+      "typing, a paste or dictation",
+      { typedByPerson: true },
+      (key) => setComposerDraftText(key, WORDS, typed),
+    ],
+    [
+      "a paste over a selection",
+      { typedByPerson: true },
+      (key) => insertComposerDraftText(key, WORDS, { text: "", start: 0, end: 0 }, typed),
+    ],
+    [
+      "words spoken over a picture without a mark",
+      { typedByPerson: true },
+      (key) =>
+        attachMarkupToComposerDraft({
+          draftKey: key,
+          text: WORDS,
+          transcript: `${WORDS} `,
+          attachment: null,
+        }),
+    ],
+    [
+      "words spoken over marks, with the app's notes on them",
+      {},
+      (key) =>
+        attachMarkupToComposerDraft({
+          draftKey: key,
+          text: `Image Markup · "approved.png"\n\n${WORDS}`,
+          transcript: WORDS,
+          attachment: null,
+        }),
+    ],
+    [
+      "a card",
+      { htmlCard: true },
+      (key) => {
+        setComposerDraftText(key, WORDS);
+        markComposerDraftHtmlCardTainted(key);
+      },
+    ],
+    [
+      "a card that adds to what was typed",
+      { htmlCard: true },
+      (key) => {
+        setComposerDraftText(key, "No.", typed);
+        appendComposerDraftText(key, WORDS);
+        markComposerDraftHtmlCardTainted(key);
+      },
+    ],
+    [
+      "a suggestion, a prompt link, a pull request task, triage or any new filler",
+      {},
+      (key) => setComposerDraftText(key, WORDS),
+    ],
+    [
+      "a share from another app",
+      {},
+      (key) => mergeComposerDraftContent(key, { text: WORDS, attachments: [], sourceShareId: key }),
+    ],
+  ])("after a restart, a draft that began with %s has the verdict %o", async (route, own, fill) => {
+    await waitForComposerDraftsLoaded();
+    const key = `env:${route}`;
+    await fill(key);
+    // Whatever began it, the person adds to it, before and after the restart.
+    const type = (more: string) =>
+      setComposerDraftText(key, getComposerDraftSnapshot(key).text + more, typed);
+    type(" now");
+    await restart();
+    type(", please");
+    expect(verdict(key)).toEqual({
+      text: expect.stringMatching(/Ship it now, please$/),
+      typedByPerson: undefined,
+      htmlCard: undefined,
+      ...own,
+    });
+
+    setComposerDraftText(key, "", typed);
+    setComposerDraftText(key, "Wait", typed);
+    expect(verdict(key)).toEqual({ text: "Wait", typedByPerson: true, htmlCard: undefined });
+  });
+
+  it("sent text is forgotten, so a suggestion that repeats it is not typed", async () => {
+    await waitForComposerDraftsLoaded();
+    setComposerDraftText("env:sent", WORDS, typed);
+    clearComposerDraftContent("env:sent");
+    setComposerDraftText("env:sent", WORDS);
+    expect(verdict("env:sent").typedByPerson).toBeUndefined();
+  });
+
+  it.each([
+    ["typed", { typedByPerson: true, creationSource: "mobile" }, { typedByPerson: true }],
+    ["a card's", { creationSource: "html_card" }, { htmlCard: true }],
+    ["from an older app", {}, {}],
+  ] as const)(
+    "a waiting message that was %s goes back to the box as that",
+    async (name, sent, own) => {
+      await waitForComposerDraftsLoaded();
+      const key = `env:waiting ${name}`;
+      const message = decodeQueuedThreadMessage(
+        encodeQueuedThreadMessage({
+          environmentId: EnvironmentId.make("env"),
+          threadId: ThreadId.make("waiting"),
+          messageId: MessageId.make("message"),
+          commandId: CommandId.make("command"),
+          text: WORDS,
+          attachments: [],
+          createdAt: "2026-01-01T00:00:00.000Z",
+          ...sent,
+        }),
+      );
+      await mergeComposerDraftContent(key, { ...message, ...queuedMessageOrigin(message) });
+      const unset = { text: WORDS, typedByPerson: undefined, htmlCard: undefined };
+      expect(verdict(key)).toEqual({ ...unset, ...own });
+      // Joined to words nobody vouches for, the whole is not a person's.
+      setComposerDraftText(`${key}:held`, "Approved.");
+      await mergeComposerDraftContent(`${key}:held`, {
+        ...message,
+        ...queuedMessageOrigin(message),
+      });
+      expect(verdict(`${key}:held`).typedByPerson).toBeUndefined();
+    },
+  );
+
+  it("a thread's move takes the origin along", async () => {
+    await waitForComposerDraftsLoaded();
+    setComposerDraftText("env:from", WORDS, typed);
+    moveComposerDraftContent("env:from", "other:to");
+    expect(verdict("other:to").typedByPerson).toBe(true);
   });
 });

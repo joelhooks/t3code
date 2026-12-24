@@ -302,7 +302,7 @@ describe("useQueuedRunEdit", () => {
     expect(mocks.editQueuedRun).toHaveBeenCalledExactlyOnceWith(
       // The draft was filled without the message box, so nobody vouches for its text.
       expect.objectContaining({
-        input: expect.objectContaining({ text: fragment, textSource: undefined }),
+        input: expect.objectContaining({ text: fragment, typedByPerson: undefined }),
       }),
     );
   });
@@ -355,7 +355,7 @@ describe("useQueuedRunEdit", () => {
         expect.objectContaining({
           input: expect.objectContaining({
             text: prefix + ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
-            textSource: "web",
+            typedByPerson: undefined,
             edit: expect.objectContaining({ attachments }),
           }),
         }),

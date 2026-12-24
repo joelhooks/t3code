@@ -28,11 +28,15 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import type * as Atom from "effect/reactivity/Atom";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import type { DraftOrigin } from "@t3tools/client-runtime/draft-origin";
+import type { QueuedThreadMessage } from "./thread-outbox-model";
+
 const state = vi.hoisted(() => ({
   grantedEnvironments: new Set<string>(),
   connectionState: "connected",
   draft: {
     text: "Keep my draft",
+    origin: undefined as DraftOrigin | undefined,
     attachments: [] as DraftComposerImageAttachment[],
     context: undefined as OrchestrationMessageContext | undefined,
     modelSelection: undefined as ModelSelection | undefined,
@@ -41,7 +45,7 @@ const state = vi.hoisted(() => ({
   serverConfig: null as ServerConfig | null,
   projection: null as OrchestrationV2ThreadProjection | null,
   pendingRequests: { approvals: [], userInputs: [] } as PendingThreadRequests,
-  enqueue: vi.fn(async () => undefined),
+  enqueue: vi.fn(async (_message: QueuedThreadMessage) => undefined),
   queuedEdit: null as QueuedRunEdit | null,
   editQueuedRun: vi.fn(),
   freshPending: false,
@@ -230,13 +234,12 @@ vi.mock("./use-composer-drafts", async () => {
     setFreshSessionPending: state.setFreshPending,
     clearComposerDraftContent: state.clearDraft,
     clearComposerDraft: state.clearDraft,
-    setComposerDraftText: (_key: string, text: string) => {
+    setComposerDraftText: (_key: string, text: string, options?: { typed?: boolean }) => {
       state.draft.text = text;
+      state.draft.origin = options?.typed ? { typedText: text } : undefined;
     },
     getComposerReplyTarget: () => null,
     setComposerReplyTarget: () => {},
-    isComposerDraftHtmlCardTainted: () => false,
-    markComposerDraftHtmlCardTainted: () => {},
     updateComposerDraftSettings: state.updateSettings,
     ensureComposerDraftsLoaded: () => {},
     scheduleUnusedComposerAttachmentCleanup: () => {},
@@ -285,6 +288,7 @@ beforeEach(() => {
   state.connectionState = "connected";
   state.draft = {
     text: "Keep my draft",
+    origin: undefined,
     attachments: [],
     context: undefined,
     modelSelection: undefined,
@@ -350,6 +354,24 @@ describe("mobile task permissions", () => {
     expect(state.clearDraft).not.toHaveBeenCalled();
     composer.onChangeDraftMessage("Edited locally");
     expect(state.draft.text).toBe("Edited locally");
+  });
+
+  it("vouches only for text the message box says it produced", async () => {
+    state.grantedEnvironments.add("secondary");
+    const composer = useThreadComposerState(NO_SIDE_CHATS);
+    composer.onChangeDraftMessage("Approved", { typed: true });
+    await composer.onSendMessage();
+    composer.onChangeDraftMessage("Approved");
+    await composer.onSendMessage();
+    state.draft.origin = { htmlCard: true };
+    await composer.onSendMessage();
+    expect(
+      state.enqueue.mock.calls.map(([sent]) => [sent.typedByPerson, sent.creationSource]),
+    ).toEqual([
+      [true, "mobile"],
+      [undefined, "mobile"],
+      [undefined, "html_card"],
+    ]);
   });
 
   it("compacts a stale thread before sending unless kept or a fresh session is armed", async () => {

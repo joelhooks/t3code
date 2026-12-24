@@ -1,6 +1,7 @@
 import { ActiveNewTaskContext, ActiveNewTaskEnvironmentContext } from "../../state/active-new-task";
 import { orderPinnedEnvironmentsFirst } from "@t3tools/client-runtime/state/presentation";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { typedByPerson } from "@t3tools/client-runtime/draft-origin";
 import { mSource, msg, useMessages } from "gt-react-native";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 import { normalizeSelectionOptions, trimMessageText } from "@t3tools/shared/model";
@@ -52,6 +53,7 @@ import {
   getComposerDraftSnapshot,
   isNewTaskDraftKey,
   removeComposerDraftAttachment,
+  type ComposerTextWrite,
   replaceComposerDraftAttachments,
   newWorktreeBase,
   retargetNewTaskDraft,
@@ -221,7 +223,7 @@ type NewTaskFlowContextValue = {
       readonly currentCheckoutBranch?: string | null;
     },
   ) => QueuedThreadMessage | null;
-  readonly setPrompt: (value: string) => void;
+  readonly setPrompt: (value: string, options?: ComposerTextWrite) => void;
   readonly replaceAttachments: (attachments: ReadonlyArray<DraftComposerAttachment>) => void;
   /** Appends draft attachments; returns how many the live cap rejected. */
   readonly appendAttachments: (
@@ -569,11 +571,11 @@ export function NewTaskFlowProvider(
   };
 
   const providerGroups = groupByProvider(modelOptions);
-  const setPrompt = (value: string) => {
+  const setPrompt = (value: string, options?: ComposerTextWrite) => {
     if (!selectedProjectDraftKey) {
       return;
     }
-    setComposerDraftText(selectedProjectDraftKey, value);
+    setComposerDraftText(selectedProjectDraftKey, value, options);
   };
   const replaceAttachments = (nextAttachments: ReadonlyArray<DraftComposerAttachment>) => {
     if (!selectedProjectDraftKey) {
@@ -868,6 +870,7 @@ export function NewTaskFlowProvider(
       messageId: MessageId.make(metadata.messageId),
       commandId: CommandId.make(metadata.commandId),
       text,
+      typedByPerson: typedByPerson(draft, text),
       attachments: draft.attachments,
       context: draft.context,
       modelSelection: draftModelSelection,

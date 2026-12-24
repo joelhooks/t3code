@@ -320,6 +320,7 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
     text: string,
     attachments: ReadonlyArray<DraftAttachment>,
     mentions: OrchestrationMessageContext | undefined,
+    typedByPerson: boolean | undefined,
   ) => {
     if (submitting) return m(msg("Starting the thread…"));
     if (cloning) return m(msg("Wait for the project clone to finish."));
@@ -332,6 +333,7 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
       const result = await startNewChat({
         draft: effective,
         text,
+        typedByPerson,
         attachments,
         mentions,
         currentBranch,
