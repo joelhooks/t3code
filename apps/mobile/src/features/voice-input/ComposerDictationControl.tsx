@@ -98,7 +98,7 @@ export function ComposerDictationLevelPill(
               style={preparing ? { opacity: 0.42 } : undefined}
             >
               <View
-                className="w-px bg-border"
+                className="w-px bg-foreground/25"
                 style={{ height: 16, marginLeft: 12, marginRight: 8 }}
               />
               {props.accessory}

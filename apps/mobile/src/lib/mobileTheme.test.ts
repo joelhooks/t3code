@@ -11,6 +11,7 @@ import {
   readDefaultMobileThemeVariables,
   readGeneratedMobileThemeVariables,
 } from "./mobileTheme.test-support";
+import { composerSurfaceColors } from "./composerSurfaceColors";
 import { getMobileThemeRuntimeVariables } from "./mobileThemeVariables";
 
 import {
@@ -171,6 +172,20 @@ describe("mobile themes", () => {
               ).toBeGreaterThanOrEqual(1.2);
             }
           }
+        }
+        const composer = composerSurfaceColors(variables, appearance);
+        expect(
+          contrastRatio(composer.edge, variables["--color-screen"]),
+          `${platform} ${appearance}: composer edge on page`,
+        ).toBeGreaterThanOrEqual(3);
+        for (const role of ["--color-foreground", "--color-placeholder"] as const) {
+          expect(
+            contrastRatio(
+              variables[role],
+              flattenThemeColor(composer.fill, variables["--color-screen"]),
+            ),
+            `${platform} ${appearance}: ${role} in composer`,
+          ).toBeGreaterThanOrEqual(4.5);
         }
         const selected = variables["--color-thread-selected"];
         expect(

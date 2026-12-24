@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { I18nManager, Platform, StyleSheet, type ViewStyle } from "react-native";
+import { I18nManager, Platform, type ViewStyle } from "react-native";
 import Animated, {
   FadeIn,
   type LayoutAnimationFunction,
@@ -19,7 +19,7 @@ import {
   useAndroidFloatingTabs,
   useAppearancePreferences,
 } from "../features/settings/appearance/AppearancePreferencesProvider";
-import { themeColorWithAlpha } from "../lib/mobileTheme";
+import { composerSurfaceColors } from "../lib/composerSurfaceColors";
 import { compactEditorInsets } from "../features/threads/compactEditorInsets";
 import {
   useDeviceType,
@@ -201,10 +201,7 @@ export function ComposerSurface(props: {
 }) {
   const colors = useUniwindTheme();
   const { themeAppearance } = useAppearancePreferences();
-  const darkGlassScrim =
-    Platform.OS === "ios" && themeAppearance === "dark"
-      ? themeColorWithAlpha(colors["--color-screen"], 0.84)
-      : undefined;
+  const { fill, edge } = composerSurfaceColors(colors, themeAppearance);
   const targetBorderRadius =
     typeof props.style.borderRadius === "number" ? props.style.borderRadius : 0;
   const shouldAnimate = props.animateLayout !== false && Platform.OS !== "android";
@@ -240,30 +237,30 @@ export function ComposerSurface(props: {
       <AnimatedGlassSurface
         chrome="none"
         fallbackColor={colors["--color-composer-surface"]}
-        fallbackClassName="border border-composer-border"
         glassEffectStyle="regular"
         pointerEvents="none"
-        tintColor={darkGlassScrim ?? "transparent"}
+        tintColor="transparent"
         layout={layoutTransition}
         style={[{ position: "absolute", inset: 0 }, animatedShapeStyle]}
       >
-        {null}
+        <Animated.View
+          className={props.tone === "warning" ? "bg-warning" : undefined}
+          style={[
+            {
+              position: "absolute",
+              inset: 0,
+              borderWidth: 1,
+              borderColor: edge,
+              ...(Platform.OS === "ios" && !props.tone ? { backgroundColor: fill } : {}),
+            },
+            animatedShapeStyle,
+          ]}
+        />
       </AnimatedGlassSurface>
       <Animated.View
         collapsable={false}
-        className={props.tone === "warning" ? "bg-warning" : undefined}
         layout={layoutTransition}
-        style={[
-          darkGlassScrim && props.tone !== "warning"
-            ? {
-                backgroundColor: darkGlassScrim,
-                borderWidth: StyleSheet.hairlineWidth,
-                borderColor: colors["--color-composer-border"],
-              }
-            : undefined,
-          props.style,
-          animatedShapeStyle,
-        ]}
+        style={[props.style, animatedShapeStyle]}
       >
         {props.children}
       </Animated.View>
