@@ -11,7 +11,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { createMachine, transition } from "xstate";
 
-import { wakeMessageId } from "./wakeMessage.ts";
+import { wakeMessageId, withRepeatWarning } from "./wakeMessage.ts";
 import { type MachineAction, MachineSnapshot, step, timerDueAt } from "./machineWatch.ts";
 
 const gateFields = {
@@ -116,6 +116,8 @@ const WatchFacts = Schema.Struct({
   lastTurnEndedAt: Schema.NullOr(Schema.Number).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
+  /** Where the thread is moving to. Until it is there or stays here, the watch does nothing. */
+  movingTo: Schema.optional(Schema.String),
   /** Messages of a cancelled wake still to take out of the thread's queue. */
   withdraw: Schema.Array(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   /** Wakes taken in the last day: a power cut can lose the thread's own copy. */
@@ -209,10 +211,12 @@ const waitsForTurn = ({ definition, facts }: StoredWatch): boolean =>
 
 /** When the watch next needs a look: its due time or its expiry, whichever comes first. */
 export const wakeAt = (watch: StoredWatch): number =>
-  Math.min(
-    waitsForTurn(watch) ? Number.POSITIVE_INFINITY : jitteredDueAt(watch),
-    watch.definition.expiresAt ?? Number.POSITIVE_INFINITY,
-  );
+  watch.facts.movingTo !== undefined
+    ? Number.POSITIVE_INFINITY
+    : Math.min(
+        waitsForTurn(watch) ? Number.POSITIVE_INFINITY : jitteredDueAt(watch),
+        watch.definition.expiresAt ?? Number.POSITIVE_INFINITY,
+      );
 
 export const createWatch = (
   input: Pick<StoredWatch, "id" | "threadId" | "projectId" | "label" | "definition">,
@@ -720,6 +724,73 @@ export const endWatch = (
       };
 };
 
+/** Pauses a watch while its thread moves to `label`, or lets it go on when that is undefined. */
+export const pauseForMove = (watch: StoredWatch, label: string | undefined): StoredWatch =>
+  watch.facts.movingTo === label ? watch : { ...watch, facts: { ...watch.facts, movingTo: label } };
+
+/** Ends a watch whose thread is gone from here, with what it still owed. */
+export const leaveThread = (
+  watch: StoredWatch,
+  stop: Extract<WatchEvent, { readonly type: "CANCEL" | "FAIL" }>,
+): StoredWatch => {
+  const ended = applyEvent(watch, stop);
+  const failure = stop.type === "CANCEL" ? (stop.reason ?? null) : ended.facts.failure;
+  return {
+    ...ended,
+    updatedAt: stop.at,
+    facts: {
+      ...ended.facts,
+      failure,
+      pending: [],
+      recent: [],
+      turn: null,
+      withdraw: [],
+      movingTo: undefined,
+    },
+  };
+};
+
+const WATCHES_STAYED =
+  "Watches this thread had armed before it moved stayed on the source machine and ended there, so nothing here wakes this thread for them. Check what each one waited for, and wait for it again here only if that is still needed.";
+
+/** What the thread waited for, for the machine it moves to. */
+export const moveReport = (
+  watches: ReadonlyArray<StoredWatch>,
+): { readonly summary: string; readonly sections: ReadonlyArray<string> } | undefined => {
+  const sections = watches.flatMap((watch) => {
+    const { definition, facts, label, status } = watch;
+    const owed = facts.pending.map(({ mayRepeat, text, unconfirmed }) =>
+      mayRepeat === true || unconfirmed === true ? withRepeatWarning(text) : text,
+    );
+    if (status !== "active" && owed.length === 0) return [];
+    const checks =
+      definition.kind === "machine"
+        ? [
+            `It was in state ${quoted(facts.machine?.snapshot.state ?? definition.machine.initial)} of this machine:`,
+            JSON.stringify(definition.machine),
+          ]
+        : [
+            ...(definition.kind === "repeat"
+              ? [`It repeated every ${definition.intervalMs / 1_000} seconds.`]
+              : []),
+            ...dueChecks(watch, 0).map(
+              ({ command, cwd }) => `It ran this command in ${cwd} until it exited 0: ${command}`,
+            ),
+            ...(definition.instruction === null ? [] : [`Then: ${definition.instruction}`]),
+          ];
+    const deadline =
+      definition.expiresAt === null ? [] : [`Its deadline was ${iso(definition.expiresAt)}.`];
+    return [
+      [
+        `## Watch ${quoted(label)}`,
+        ...(status === "active" ? ["It was still waiting.", ...checks, ...deadline] : []),
+        ...owed.map((text) => `It had fired, and this did not reach the thread:\n\n${text}`),
+      ].join("\n\n"),
+    ];
+  });
+  return sections.length === 0 ? undefined : { summary: WATCHES_STAYED, sections };
+};
+
 const raisedAtOf = (watch: StoredWatch, delivery: Delivery): number =>
   delivery.raisedAt ?? watch.updatedAt;
 
@@ -787,6 +858,10 @@ export const wakeWaitOf = (
 ): WakeWait | undefined => {
   const [owed] = watch.facts.pending;
   if (owed === undefined) return undefined;
+  if (watch.facts.movingTo !== undefined) {
+    const since = owed.wait?.since ?? raisedAtOf(watch, owed);
+    return { reason: "held", since, until: null, tries: 0 };
+  }
   if (isSetAside(owed)) return owed.wait;
   const ahead = nextWake(threadWatches)?.delivery.wait;
   return ahead?.until === null ? ahead : (owed.wait ?? ahead);
@@ -794,6 +869,9 @@ export const wakeWaitOf = (
 
 const IN_DOUBT_NOTICE =
   "T3 Code can't tell whether the agent got this wake, so it waits for you. Run it or send a message in this thread to send it again, or drop it.";
+
+const movingNotice = (label: string): string =>
+  `Paused while this thread moves to ${label}. If the move fails, it goes on here. If not, it ends here, and the thread is told there what it waited for.`;
 
 const BROKEN_THREAD_NOTICE =
   "This wake is waiting behind a broken thread. Two in a row got stuck here, so T3 Code has not tried it. Send a message, or run or drop any wake that waits here, to let it through.";
@@ -886,10 +964,16 @@ export const toRecord = (
             reason: wait.reason,
             retryAt: isoOrNull(wait.until),
             since: iso(wait.since),
-            holdsOthers: wait.reason === "stop" || (wait.until === null && threadBroken),
+            holdsOthers: wait.reason === "stop" || (wait.reason === "person" && threadBroken),
           },
     failureMessage:
-      wait === undefined ? facts.failure : inDoubt ? IN_DOUBT_NOTICE : waitNotice(wait),
+      facts.movingTo !== undefined
+        ? movingNotice(facts.movingTo)
+        : wait === undefined
+          ? facts.failure
+          : inDoubt
+            ? IN_DOUBT_NOTICE
+            : waitNotice(wait),
     wakeInstruction: definition.kind === "machine" ? null : definition.instruction,
   };
 };

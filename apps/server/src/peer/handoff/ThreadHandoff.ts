@@ -55,6 +55,7 @@ import * as TaskFolders from "../../workspace/TaskFolders.ts";
 import { projectFolders } from "../../workspace/WorkspaceFolders.ts";
 import * as PeerForwarding from "../PeerForwarding.ts";
 import * as PeerLinks from "../PeerLinks.ts";
+import * as AwakesService from "../../awakes/AwakesService.ts";
 import * as HandoffGit from "./HandoffGit.ts";
 import { UPLOAD_OWNER_REFUSAL } from "./HandoffImport.ts";
 import * as HandoffScratch from "./HandoffScratch.ts";
@@ -228,6 +229,7 @@ const reportMessages = (summary: string, sections: ReadonlyArray<string>) => {
 const make = Effect.gen(function* () {
   const handoffs = yield* Scope.Scope;
   const threads = yield* ThreadManagement.ThreadManagementService;
+  const awakes = yield* AwakesService.AwakesService;
   const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const projects = yield* ProjectService.ProjectService;
@@ -524,6 +526,21 @@ const make = Effect.gen(function* () {
     const inventory = names.length > 4_000 ? branches.map((branch) => `- ${branch}`) : [];
     return reportMessages(summary, [...sections, ...missing, ...inventory]);
   };
+
+  const watchReports = (threadId: ThreadId, label: string) =>
+    awakes.movingOut(threadId, label).pipe(
+      Effect.map((report) =>
+        report === undefined ? [] : reportMessages(report.summary, report.sections),
+      ),
+      Effect.mapError(
+        (cause) =>
+          new ThreadHandoffError({
+            reason: "failed",
+            message: "The thread's watches could not be paused.",
+            cause,
+          }),
+      ),
+    );
 
   const conversation = (threadId: ThreadId, reports: ReadonlyArray<string>) =>
     threads
@@ -863,7 +880,10 @@ const make = Effect.gen(function* () {
         modelSelection: thread.modelSelection,
         runtimeMode: yield* modeWithinLink(handoff.environmentId, thread.runtimeMode),
         interactionMode: thread.interactionMode,
-        messages: yield* conversation(threadId, subagentReports(subagents, extras)),
+        messages: yield* conversation(threadId, [
+          ...subagentReports(subagents, extras),
+          ...(yield* watchReports(threadId, handoff.label)),
+        ]),
         continuationPrompt: continuation.slice(0, 120_000 - lfsNotice.length) + lfsNotice,
         ...(subagentBranches.length === 0 ? {} : { subagentBranches }),
         ...(bundle === undefined ? {} : { bundle }),

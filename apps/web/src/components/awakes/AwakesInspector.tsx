@@ -195,6 +195,10 @@ function WatchDetail(props: {
         <h3 className="text-sm font-semibold wrap-anywhere text-foreground">{watch.label}</h3>
       </header>
 
+      {watch.failureMessage && watch.waitingWake == null ? (
+        <p className="text-xs wrap-anywhere text-warning-foreground">{watch.failureMessage}</p>
+      ) : null}
+
       <WatchPipeline watch={watch} />
 
       {watch.sensorSummary ? (

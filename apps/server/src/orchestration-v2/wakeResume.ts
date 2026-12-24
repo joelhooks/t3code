@@ -168,12 +168,14 @@ export function makeWakeResumeHandlers<
       runStatuses: ["queued"],
     });
     const run = runs.find((candidate) => candidate.id === command.runId);
-    if (run?.status !== "queued" || !wakeLeavesQueue(run) || !isWakeMessageId(run.userMessageId)) {
+    const isMoving = thread.handoff?.state === "pending" || thread.handoff?.state === "departing";
+    if (
+      run?.status !== "queued" ||
+      (!isMoving && !wakeLeavesQueue(run)) ||
+      !isWakeMessageId(run.userMessageId)
+    ) {
       return yield* Effect.fail(
-        deps.failDispatch(
-          command,
-          `Run ${command.runId} is not a held wake that leaves the queue.`,
-        ),
+        deps.failDispatch(command, `Run ${command.runId} is not a wake that leaves the queue.`),
       );
     }
     const now = yield* DateTime.now;
@@ -213,7 +215,7 @@ export function makeWakeResumeHandlers<
         completedAt: now,
         type: "system_notice",
         level: "info",
-        message: "A wake was held, so it left the queue. Its watch kept it.",
+        message: "A wake left the queue, and its watch kept it.",
         ...paused,
         title: WAKE_SET_ASIDE_TITLE,
         updatedAt: now,
