@@ -348,8 +348,8 @@ const make = Effect.gen(function* () {
     handoff: Pick<OrchestrationV2ThreadHandoff, "label" | "state"> | undefined,
   ) {
     const owned = ownedBy(threadId).filter((watch) => isUnfinished(watch) || owesThread(watch));
+    const at = yield* Clock.currentTimeMillis;
     if (handoff?.state === "departed") {
-      const at = yield* Clock.currentTimeMillis;
       for (const { id, facts } of owned) {
         const reason =
           facts.movingTo === undefined
@@ -361,7 +361,7 @@ const make = Effect.gen(function* () {
     }
     const isMoving = handoff?.state === "pending" || handoff?.state === "departing";
     for (const { id } of owned) {
-      yield* update(id, (watch) => pauseForMove(watch, isMoving ? handoff.label : undefined));
+      yield* update(id, (watch) => pauseForMove(watch, isMoving ? handoff.label : undefined, at));
     }
   });
 

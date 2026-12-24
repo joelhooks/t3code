@@ -146,6 +146,7 @@ const WatchFacts = Schema.Struct({
   ),
   /** Where the thread is moving to. Until it is there or stays here, the watch does nothing. */
   movingTo: Schema.optional(Schema.String),
+  movingSince: Schema.optional(Schema.Number),
   /** When this watch's wake last made the thread warn that its watches wake it often. */
   warnedAt: Schema.optional(Schema.Number),
   /** Messages of a cancelled wake still to take out of the thread's queue. */
@@ -844,7 +845,7 @@ export const endWatch = (
   const [owed] = watch.facts.pending;
   const ended =
     watch.status === "active"
-      ? pauseForMove(applyEvent(watch, event), undefined)
+      ? pauseForMove(applyEvent(watch, event), undefined, event.at)
       : {
           ...watch,
           status: "cancelled" as const,
@@ -863,8 +864,21 @@ export const endWatch = (
 };
 
 /** Pauses a watch while its thread moves to `label`, or lets it go on when that is undefined. */
-export const pauseForMove = (watch: StoredWatch, label: string | undefined): StoredWatch =>
-  watch.facts.movingTo === label ? watch : { ...watch, facts: { ...watch.facts, movingTo: label } };
+export const pauseForMove = (
+  watch: StoredWatch,
+  label: string | undefined,
+  at: number,
+): StoredWatch =>
+  watch.facts.movingTo === label
+    ? watch
+    : {
+        ...watch,
+        facts: {
+          ...watch.facts,
+          movingTo: label,
+          movingSince: label === undefined ? undefined : (watch.facts.movingSince ?? at),
+        },
+      };
 
 /** Ends a watch whose thread is gone from here, with what it still owed. */
 export const leaveThread = (
@@ -1017,6 +1031,16 @@ export const wakeWaitOf = (
 const IN_DOUBT_NOTICE =
   "T3 Code can't tell whether the agent got this wake, so it waits for you. Run it or send a message in this thread to send it again, or drop it.";
 
+/** Since when an active watch runs no checks. Paused twice, that is since the first of the two. */
+const pausedFrom = ({ status, updatedAt, facts }: StoredWatch): number | null => {
+  const { movingSince = updatedAt, movingTo, paused } = facts;
+  const since = [
+    ...(paused === undefined ? [] : [paused.since]),
+    ...(movingTo === undefined ? [] : [movingSince]),
+  ];
+  return status !== "active" || since.length === 0 ? null : Math.min(...since);
+};
+
 /** The one text for a watch that is paused twice, as nothing else can change until the move ends. */
 const movingNotice = (label: string, watch: StoredWatch): string => {
   const reason = pauseReason(watch);
@@ -1122,6 +1146,7 @@ export const toRecord = (
             holdsOthers: wait.reason === "stop" || (wait.reason === "person" && threadBroken),
             ...(facts.movingTo === undefined ? {} : { canRun: false }),
           },
+    pausedAt: isoOrNull(pausedFrom(watch)),
     failureMessage:
       facts.movingTo !== undefined
         ? movingNotice(facts.movingTo, watch)

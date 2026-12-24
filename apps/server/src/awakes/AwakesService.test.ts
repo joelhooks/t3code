@@ -2173,6 +2173,9 @@ describe("AwakesService", () => {
                 return paused.size === 2;
               });
 
+              const { pausedAt } = yield* awakes.get(waiting.id);
+              expect(pausedAt).toMatch(/^2026-06-01T12:0/u);
+              yield* TestClock.adjust("5 minutes");
               yield* moveThread(null, "pending");
               yield* moveThread("pending", "departing");
               const report = yield* awakes.movingOut(threadId, "Desk");
@@ -2182,12 +2185,15 @@ describe("AwakesService", () => {
               );
               expect(yield* awakes.get(waiting.id)).toMatchObject({
                 nextDueAt: null,
+                // It has run no checks since the first of the two.
+                pausedAt,
                 failureMessage: expect.stringMatching(
                   /^Paused while this thread moves to Desk\. If the move fails, it stays paused here, because this thread is in plan mode/u,
                 ),
               });
               expect(yield* awakes.get(fired.id)).toMatchObject({
                 waitingWake: { reason: "held", canRun: false },
+                pausedAt: null,
                 failureMessage: expect.stringContaining("it goes on here"),
               });
               expect(
@@ -2203,6 +2209,7 @@ describe("AwakesService", () => {
               yield* world.awaitSaved(({ id, status }) => id === late.id && status === "expired");
               expect(yield* awakes.get(waiting.id)).toMatchObject({
                 status: "active",
+                pausedAt,
                 failureMessage: expect.stringMatching(/^Paused: this thread is in plan mode/u),
               });
               expect(yield* awakes.get(fired.id)).toMatchObject({
@@ -2361,6 +2368,7 @@ describe("AwakesService", () => {
               expect(yield* awakes.get(waiting.id)).toMatchObject({
                 status: "active",
                 nextDueAt: null,
+                pausedAt: expect.stringMatching(/^2026-06-01T12:0/u),
                 failureMessage: paused,
               });
               expect(yield* awakes.get(queued.id)).toMatchObject({
@@ -2375,6 +2383,10 @@ describe("AwakesService", () => {
                 outcome === "fails" ? "departing" : "pending",
                 outcome === "fails" ? "failed" : null,
               );
+              yield* world.awaitSaved(
+                ({ id, facts }) => id === waiting.id && facts.movingTo === undefined,
+              );
+              expect(yield* awakes.get(waiting.id)).toMatchObject({ pausedAt: null });
               for (const label of ["Queued", "Waiting"]) {
                 yield* TestClock.adjust("2 minutes");
                 const prompt = yield* Queue.take(world.prompts);
@@ -3062,6 +3074,7 @@ describe("AwakesService", () => {
               expect(yield* awakes.get(watch.id)).toMatchObject({
                 status: "active",
                 nextDueAt: null,
+                pausedAt: expect.stringMatching(/^2026-06-01T12:0/u),
                 failureMessage: expect.stringContaining(says),
               });
               return watch;
@@ -3084,6 +3097,7 @@ describe("AwakesService", () => {
               expect(yield* Queue.size(world.ran)).toBe(1);
               expect(yield* awakes.get(id)).toMatchObject({
                 status: "satisfied",
+                pausedAt: null,
                 failureMessage: null,
               });
             }),

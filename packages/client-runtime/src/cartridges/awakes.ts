@@ -7,6 +7,7 @@ import type {
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type * as HttpClient from "effect/http/HttpClient";
 import type * as Atom from "effect/reactivity/Atom";
+import { msg, part, plural } from "gt-i18n";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import { executeConnectedEnvironmentHttpRequest } from "../state/environmentHttpAuth.ts";
@@ -93,9 +94,14 @@ export const runLetsOthersThrough = (watch: AwakesWatchRecord): boolean =>
   watch.waitingWake != null &&
   (watch.waitingWake.holdsOthers ?? watch.waitingWake.retryAt === null);
 
+/** Whether the watch runs no checks: its thread may not run commands now, or is moving. */
+export const isPausedAwake = (watch: AwakesWatchRecord): boolean =>
+  watch.status === "active" && watch.pausedAt != null;
+
 export interface GroupedAwakes {
   /** Watches with a wake to run or drop, longest waiting first. One still active is also below. */
   readonly waiting: ReadonlyArray<AwakesWatchRecord>;
+  /** Paused ones first, longest paused first, then the soonest due. */
   readonly active: ReadonlyArray<AwakesWatchRecord>;
   readonly ended: ReadonlyArray<AwakesWatchRecord>;
 }
@@ -113,6 +119,38 @@ export function groupAwakes(watches: ReadonlyArray<AwakesWatchRecord>): GroupedA
     ended: watches.filter((watch) => watch.status !== "active" && !hasWaitingWake(watch)),
   };
 }
+
+export interface AwakesPillFocus {
+  readonly kind: "wake" | "paused" | "watching";
+  readonly watch: AwakesWatchRecord;
+  /** How many of the thread's watches are of this kind. */
+  readonly count: number;
+}
+
+/**
+ * What a thread's pill is about. What a person can act on goes first: a wake to run or drop, then a
+ * paused watch, which only its thread's access or mode sets going again, or the end of its move.
+ */
+export function awakesPillFocus({ waiting, active }: GroupedAwakes): AwakesPillFocus | null {
+  const paused = active.filter(isPausedAwake);
+  for (const [kind, watches] of [
+    ["wake", waiting],
+    ["paused", paused],
+    ["watching", active],
+  ] as const) {
+    const [watch] = watches;
+    if (watch !== undefined) return { kind, watch, count: watches.length };
+  }
+  return null;
+}
+
+/** What a pill says of paused watches, out of all the active ones. */
+export const pausedAwakesLabel = (paused: number, active: number) =>
+  paused < active
+    ? msg({ context: "watches of a thread" })`${{ paused }} of ${{ active }} paused`
+    : msg({
+        context: "watches of a thread",
+      })`${plural({ paused }, { "=1": "Paused", other: part`${{ paused }} paused` })}`;
 
 export function awakesForThread(
   watches: ReadonlyArray<AwakesWatchRecord>,
@@ -197,11 +235,15 @@ export function awakeCountdownTick(deadline: AwakeDeadline | null, nowMs: number
   return atMs - Math.ceil(left / step) * step;
 }
 
-/** Active watches soonest first, so the first one is what the thread is waiting on. */
+/** The first one is what the thread is waiting on. */
 function orderActiveAwakes(
   watches: ReadonlyArray<AwakesWatchRecord>,
 ): ReadonlyArray<AwakesWatchRecord> {
   const dueMs = (watch: AwakesWatchRecord) =>
     Date.parse(awakeDeadline(watch)?.at ?? "") || Number.MAX_SAFE_INTEGER;
-  return [...filterActiveAwakes(watches)].sort((left, right) => dueMs(left) - dueMs(right));
+  const pausedMs = (watch: AwakesWatchRecord) =>
+    isPausedAwake(watch) ? Date.parse(watch.pausedAt ?? "") || 0 : Number.MAX_SAFE_INTEGER;
+  return [...filterActiveAwakes(watches)].sort(
+    (left, right) => pausedMs(left) - pausedMs(right) || dueMs(left) - dueMs(right),
+  );
 }
