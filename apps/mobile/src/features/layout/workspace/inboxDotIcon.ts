@@ -11,6 +11,8 @@ const HEIGHT = 24;
 const CENTER = 16.3;
 const DOT = { x: 24, y: 4.3, radius: 4.25, gap: 1.5 };
 const SUB_ROWS = 4;
+/** UIKit rests a symbol this much higher in the tab than an image of the same size. */
+const SYMBOL_LIFT = 1 / 3;
 
 /** Closed left-right symmetric outline from its left half, listed top to bottom. */
 function outline(left: ReadonlyArray<Corner>): ReadonlyArray<Point> {
@@ -68,7 +70,7 @@ const FILLED_OPENING = outline([
 function cover(coverage: Float32Array, path: ReadonlyArray<Point>, scale: number, weight: number) {
   const width = WIDTH * scale;
   for (let row = 0; row < HEIGHT * scale * SUB_ROWS; row += 1) {
-    const y = (row + 0.5) / SUB_ROWS / scale;
+    const y = (row + 0.5) / SUB_ROWS / scale + SYMBOL_LIFT;
     const crossings: number[] = [];
     path.forEach(([fromX, fromY], index) => {
       const [toX, toY] = path[(index + 1) % path.length]!;
