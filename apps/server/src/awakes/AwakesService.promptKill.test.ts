@@ -256,6 +256,36 @@ it.layer(RealServer.layer.pipe(Layer.provideMerge(NodeServices.layer)), {
     }),
   );
 
+  it.effect("is not sent again, and a new one arrives, when each message had one note", () =>
+    Effect.gen(function* () {
+      const world = yield* RealServer.RealServer;
+      yield* killMidTurn(world);
+      yield* world.rewrite(
+        "awakes.sqlite",
+        `ALTER TABLE awakes_prompts RENAME TO later;
+         CREATE TABLE awakes_prompts (
+           message_id TEXT PRIMARY KEY, attempt_id TEXT NOT NULL, state TEXT NOT NULL,
+           at INTEGER NOT NULL
+         );
+         INSERT INTO awakes_prompts SELECT message_id, attempt_id, state, at FROM later;
+         DROP TABLE later`,
+      );
+      yield* world.saveArmed({ label: "next", command: "true", instruction: "Do the next thing." });
+      const server = yield* world.start({ threadId: world.threadId });
+      yield* world.ready(server);
+      const person = yield* world.person(server);
+      yield* person.advanceClock(2 * 60_000);
+      yield* world.eventually(
+        server,
+        "the next wake arrived",
+        world
+          .promptsAtAgent("Do the next thing.")
+          .pipe(Effect.map((count) => (count === 1 ? true : undefined))),
+      );
+      expect(yield* world.promptsAtAgent(INSTRUCTION)).toBe(1);
+    }),
+  );
+
   it.effect("is not sent again when it was running before prompts were noted", () =>
     Effect.gen(function* () {
       const world = yield* RealServer.RealServer;

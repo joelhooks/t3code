@@ -89,7 +89,7 @@ const make = Effect.gen(function* () {
             watch_json TEXT NOT NULL
           )
         `;
-        yield* sql`
+        const createPrompts = sql`
           CREATE TABLE IF NOT EXISTS awakes_prompts (
             message_id TEXT NOT NULL,
             attempt_id TEXT NOT NULL,
@@ -98,6 +98,22 @@ const make = Effect.gen(function* () {
             PRIMARY KEY (message_id, attempt_id)
           )
         `;
+        yield* createPrompts;
+        const keys = yield* sql`SELECT name FROM pragma_table_info('awakes_prompts') WHERE pk > 0`;
+        // The first version kept one attempt for each message, and no later note fits its key.
+        if (keys.length === 1) {
+          yield* sql.withTransaction(
+            Effect.gen(function* () {
+              yield* sql`ALTER TABLE awakes_prompts RENAME TO awakes_prompts_by_message`;
+              yield* createPrompts;
+              yield* sql`
+                INSERT INTO awakes_prompts SELECT message_id, attempt_id, state, at
+                FROM awakes_prompts_by_message
+              `;
+              yield* sql`DROP TABLE awakes_prompts_by_message`;
+            }),
+          );
+        }
       }),
     ),
     failedTo("open"),
