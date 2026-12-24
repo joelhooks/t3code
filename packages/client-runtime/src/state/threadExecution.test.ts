@@ -4,30 +4,29 @@ import {
   MessageId,
   ProviderThreadId,
   ProviderSessionId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderTurnId,
   RunAttemptId,
   RunId,
   RuntimeRequestId,
+} from "@t3tools/contracts/baseSchemas";
+import {
   WORKSPACE_MISSING_ERROR_CODE,
   type OrchestrationV2RunStatus,
   type OrchestrationV2RuntimeRequest,
   SIGN_IN_STUCK_ERROR_CODE,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import {
   usageLimitBlockedRun,
   usageLimitNoticeResetAt,
 } from "@t3tools/shared/orchestrationV2ThreadError";
 import { describe, expect, it } from "vite-plus/test";
-
 import { v2Projection } from "./orchestrationV2TestFixtures.ts";
 import {
   canResumeThread,
   deriveLatestThreadRun,
   deriveResumableRunId,
-  deriveStallFallbackOffer,
   deriveThreadActivityRun,
   deriveThreadRuntime,
   formatSelectedEffort,
@@ -35,6 +34,7 @@ import {
   presentRunStop,
   threadRuntimeHasInterruptibleRun,
   deriveThreadPendingBackgroundTasks,
+  deriveStallFallbackOffer,
 } from "./threadExecution.ts";
 
 const now = DateTime.makeUnsafe("2026-07-28T10:00:00.000Z");

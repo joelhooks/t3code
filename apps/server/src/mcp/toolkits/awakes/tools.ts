@@ -3,13 +3,15 @@ import {
   AwakesArmRepeatInput,
   AwakesArmUntilInput,
   AwakesWatchRecord,
-  OrchestratorMcpFailure,
-  TrimmedNonEmptyString,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/awakes";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import { TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
 import * as Context from "effect/Context";
 import * as Fiber from "effect/Fiber";
 import * as Schema from "effect/Schema";
-import { McpSchema, Tool, Toolkit } from "effect/ai";
 
 import * as AwakesService from "../../../awakes/AwakesService.ts";
 import { isAwakesAllowedForThread } from "../../../awakes/gate.ts";

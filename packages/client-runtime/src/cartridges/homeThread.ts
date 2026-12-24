@@ -1,12 +1,9 @@
-import {
-  HomeSummaryResponse,
-  ThreadId,
-  type DecisionInboxListResponse,
-  type EnvironmentId,
-} from "@t3tools/contracts";
+import { HomeSummaryResponse } from "@t3tools/contracts/forkHttpApi";
+import { ThreadId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { DecisionInboxListResponse } from "@t3tools/contracts/decisionInbox";
+import type * as HttpClient from "effect/http/HttpClient";
+import * as Atom from "effect/reactivity/Atom";
 import * as Schema from "effect/Schema";
-import type { HttpClient } from "effect/http";
-import { Atom } from "effect/reactivity";
 import { mSource, msg, part, plural, type M } from "gt-i18n";
 
 import { buildDecisionInboxQueue } from "./decisionInboxAnswer.ts";

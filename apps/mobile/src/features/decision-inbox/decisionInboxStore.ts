@@ -26,17 +26,17 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { sideChatHasStarted } from "@t3tools/client-runtime/unconfirmed-side-chat-fork";
-import {
-  EnvironmentId,
-  type DecisionInboxItem,
-  type DecisionInboxListResponse,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  DecisionInboxItem,
+  DecisionInboxListResponse,
+} from "@t3tools/contracts/decisionInbox";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { useAtomValue } from "@effect/atom-react";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import { AsyncResult, Atom } from "effect/reactivity";
 import * as Crypto from "expo-crypto";
 import * as Haptics from "expo-haptics";
 import { msg } from "gt-react-native";

@@ -6,14 +6,13 @@ import type * as NodeStream from "node:stream";
 import * as NodeCryptoPlatform from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
+import { AuthOrchestrationOperateScope, type AuthEnvironmentScope } from "@t3tools/contracts/auth";
+import { AuthSessionId } from "@t3tools/contracts/baseSchemas";
 import {
-  AuthOrchestrationOperateScope,
-  AuthSessionId,
   EnvironmentAuthenticatedAuth,
   EnvironmentAuthenticatedPrincipal,
   EnvironmentHttpApi,
-  type AuthEnvironmentScope,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/environmentHttp";
 import {
   hashDecisionChoices,
   hashDecisionContent,

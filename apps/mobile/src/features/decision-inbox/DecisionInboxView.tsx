@@ -5,12 +5,12 @@ import {
   type DecisionInboxQueue,
   type DecisionQueueSelection,
 } from "@t3tools/client-runtime/cartridges";
-import {
-  AuthOrchestrationOperateScope,
-  type DecisionInboxItem,
-  type DecisionInboxListResponse,
-  type EnvironmentId,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type {
+  DecisionInboxItem,
+  DecisionInboxListResponse,
+} from "@t3tools/contracts/decisionInbox";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { useAtomValue } from "@effect/atom-react";
 import { part, plural, useGT, useMessages } from "gt-react-native";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";

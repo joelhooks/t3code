@@ -13,14 +13,14 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import {
-  AuthOrchestrationOperateScope,
-  type AwakesWatchKind,
-  type AwakesWatchRecord,
-  type AwakesWatchStatus,
-  type EnvironmentId,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type {
+  AwakesWatchKind,
+  AwakesWatchRecord,
+  AwakesWatchStatus,
+} from "@t3tools/contracts/awakes";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useIsFocused } from "@react-navigation/native";
 import { msg, T, useGT, useMessages, type Msg } from "gt-react-native";
 import { useState } from "react";

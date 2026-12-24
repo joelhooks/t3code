@@ -15,15 +15,10 @@ import {
   makeUnconfirmedSideChatForks,
   sideChatHasStarted,
 } from "@t3tools/client-runtime/unconfirmed-side-chat-fork";
-import {
-  canonicalJsonDigest,
-  CommandId,
-  DEFAULT_PROVIDER_INTERACTION_MODE,
-  MessageId,
-  ThreadId,
-  type DecisionInboxItem,
-  type EnvironmentId,
-} from "@t3tools/contracts";
+import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
+import { CommandId, MessageId, ThreadId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { DEFAULT_PROVIDER_INTERACTION_MODE } from "@t3tools/contracts/providerPolicy";
+import type { DecisionInboxItem } from "@t3tools/contracts/decisionInbox";
 import { orchestrationV2WorktreePending } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as SecureStore from "expo-secure-store";
 import { useRef, useState } from "react";

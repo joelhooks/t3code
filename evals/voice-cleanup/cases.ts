@@ -1,4 +1,4 @@
-import { CASUAL_SPEECH_POST_PROCESSING_PROMPT } from "@t3tools/contracts";
+import { CASUAL_SPEECH_POST_PROCESSING_PROMPT } from "@t3tools/contracts/speech";
 
 // Synthetic examples of the correction and draft insertion workflows in the voice input guide.
 export const cases = [

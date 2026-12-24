@@ -1,10 +1,13 @@
 import { describe, expect, it } from "@effect/vitest";
-import { type AwakesWatchRecord, EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { AwakesWatchRecord } from "@t3tools/contracts/awakes";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import * as Effect from "effect/Effect";
-import { HttpClient, HttpClientResponse } from "effect/http";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import { Atom, AtomRegistry } from "effect/reactivity";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import {

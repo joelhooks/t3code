@@ -1,7 +1,7 @@
 import { offersDecisionInbox } from "@t3tools/client-runtime/cartridges";
 import { useAtomValue } from "@effect/atom-react";
 import { msg } from "gt-react-native";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { Platform } from "react-native";
 import {
   MOBILE_RAIL_PRIMARY_CAPACITY,

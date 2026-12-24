@@ -1,10 +1,13 @@
 import { afterEach, beforeEach, expect, it } from "@effect/vitest";
-import { AwakesWatchRecord, EnvironmentId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import { AwakesWatchRecord } from "@t3tools/contracts/awakes";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as McpServer from "effect/ai/McpServer";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Schema from "effect/Schema";
-import { McpSchema, McpServer } from "effect/ai";
 
 import * as McpToolkitSupport from "../../../../testkit/McpToolkitSupport.ts";
 import * as AwakesService from "../../../awakes/AwakesService.ts";

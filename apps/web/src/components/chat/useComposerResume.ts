@@ -1,24 +1,14 @@
 import { useMessages, msg } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-
-import {
-  type ModelSelection,
-  type EnvironmentId,
-  type ProviderInteractionMode,
-  type RunId,
-  type RuntimeMode,
-} from "@t3tools/contracts";
-import {
-  STALL_FALLBACK_PROMPT,
-  type StallFallbackOffer,
-} from "@t3tools/client-runtime/state/thread-execution";
+import type { EnvironmentId, RunId } from "@t3tools/contracts/baseSchemas";
+import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
-import { useRef, useState } from "react";
+import { useState, useRef } from "react";
 import { newMessageId } from "~/lib/utils";
 import type { ComposerHandleRef } from "../../composerHandleContext";
 import { DEFAULT_INTERACTION_MODE } from "../../types";
@@ -28,6 +18,11 @@ import type { makeThreadErrorSetter } from "../ChatView.logic";
 import { draftSendState } from "./chatViewSend";
 import type { useTimelineFollow } from "./useTimelineFollow";
 import type { useUsageLimitsPanel } from "./useUsageLimitsPanel";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import {
+  STALL_FALLBACK_PROMPT,
+  type StallFallbackOffer,
+} from "@t3tools/client-runtime/state/thread-execution";
 
 interface ComposerResumeInput {
   readonly environmentId: EnvironmentId;

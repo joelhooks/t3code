@@ -1,7 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
 import { threadHandoffClosesComposer } from "@t3tools/client-runtime/state/peerLinks";
-import { AuthOrchestrationOperateScope, isProviderNativeSubagentThread } from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { isProviderNativeSubagentThread } from "@t3tools/contracts/orchestrationV2";
+import * as Atom from "effect/reactivity/Atom";
 import { use, useMemo } from "react";
 
 import { scopedThreadKey } from "../../../lib/scopedEntities";

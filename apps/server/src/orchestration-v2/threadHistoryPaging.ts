@@ -1,14 +1,10 @@
+import { NonNegativeInt, type ThreadId, type TurnItemId } from "@t3tools/contracts/baseSchemas";
 import {
   isProviderNativeSubagentThread,
-  isQuietMessageDelivery,
-  type OrchestrationV2MessageDelivery,
-  NonNegativeInt,
   type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
-  type ThreadId,
-  type TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import {
   findTerminalTurnFoldAssistantIndex,
   selectRetainedTurnFoldAssistantIds,
@@ -18,8 +14,11 @@ import {
 } from "@t3tools/shared/turnFoldReplies";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
-
 import { estimateJsonBytes, estimateSerializedBytes, jsonStringBytes } from "./LiveStreamBudget.ts";
+import {
+  isQuietMessageDelivery,
+  type OrchestrationV2MessageDelivery,
+} from "@t3tools/contracts/forkOrchestration";
 
 /**
  * Every window stops at the byte budget. A window that holds a user turn also

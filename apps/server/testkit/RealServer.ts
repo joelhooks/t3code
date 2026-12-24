@@ -3,16 +3,15 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeSqlite from "node:sqlite";
 
-import {
-  CommandId,
-  EnvironmentHttpApi,
-  MessageId,
-  ORCHESTRATION_PROTOCOL_VERSION,
-  type OrchestrationV2Command,
-  type RuntimeMode,
-  ThreadId,
-  WsRpcGroup,
-} from "@t3tools/contracts";
+import { CommandId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentHttpApi } from "@t3tools/contracts/environmentHttp";
+import { ORCHESTRATION_PROTOCOL_VERSION } from "@t3tools/contracts/environment";
+import type { OrchestrationV2Command } from "@t3tools/contracts/orchestrationV2";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import { WsRpcGroup } from "@t3tools/contracts/rpc";
+import * as RpcClient from "effect/rpc/RpcClient";
+import * as RpcSerialization from "effect/rpc/RpcSerialization";
+import * as Socket from "effect/socket/Socket";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
 import * as Context from "effect/Context";
@@ -28,8 +27,6 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpApiClient from "effect/http-api/HttpApiClient";
-import { RpcClient, RpcSerialization } from "effect/rpc";
-import { Socket } from "effect/socket";
 
 import type { AwakesKillPoint } from "../src/awakes/faultInjection.ts";
 import type { AwakesSendFault } from "../src/awakes/sendFault.ts";

@@ -1,15 +1,11 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- parent directory watches need native filename filtering so atomic renames and null filenames are caught without stat churn
 import * as NodeFS from "node:fs";
 
+import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import { CommandId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  AuthOrchestrationOperateScope,
-  AuthOrchestrationReadScope,
-  CommandId,
   DecisionInboxSettlement,
   DecisionInboxUnavailableError,
-  EnvironmentHttpApi,
-  MessageId,
-  ThreadId,
   type DecisionInboxAnswerRequest,
   type DecisionInboxAnswerResponse,
   type DecisionInboxCounts,
@@ -23,7 +19,8 @@ import {
   type DecisionInboxSleepResponse,
   type DecisionInboxUndoRequest,
   type DecisionInboxUndoResponse,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/decisionInbox";
+import { EnvironmentHttpApi } from "@t3tools/contracts/environmentHttp";
 import {
   decisionInboxBucket,
   formatDecisionAnswerText,
@@ -50,7 +47,7 @@ import * as Stream from "effect/Stream";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
-export { DecisionInboxUnavailableError } from "@t3tools/contracts";
+export { DecisionInboxUnavailableError } from "@t3tools/contracts/decisionInbox";
 
 import {
   annotateEnvironmentRequest,

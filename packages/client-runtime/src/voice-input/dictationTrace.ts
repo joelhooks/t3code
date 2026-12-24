@@ -1,4 +1,4 @@
-import type { SpeechCleanupStyle } from "@t3tools/contracts";
+import type { SpeechCleanupStyle } from "@t3tools/contracts/speech";
 import * as DateTime from "effect/DateTime";
 import type { VoiceInputErrorCode } from "./controller.ts";
 

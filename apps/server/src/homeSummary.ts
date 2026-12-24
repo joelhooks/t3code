@@ -1,9 +1,6 @@
-import {
-  AuthOrchestrationReadScope,
-  EnvironmentHttpApi,
-  type HomeSummaryCounts,
-  type HomeSummaryResponse,
-} from "@t3tools/contracts";
+import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import { EnvironmentHttpApi } from "@t3tools/contracts/environmentHttp";
+import type { HomeSummaryCounts, HomeSummaryResponse } from "@t3tools/contracts/forkHttpApi";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";

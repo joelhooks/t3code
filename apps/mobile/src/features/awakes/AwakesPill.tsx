@@ -5,7 +5,7 @@ import {
   groupAwakes,
 } from "@t3tools/client-runtime/cartridges";
 import { toServerClock } from "@t3tools/client-runtime/clock";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useIsFocused } from "@react-navigation/native";
 import { part, plural, useGT } from "gt-react-native";
 import { Pressable, View } from "react-native";

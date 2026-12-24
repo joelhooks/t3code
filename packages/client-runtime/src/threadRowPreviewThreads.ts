@@ -1,18 +1,18 @@
 import { presentThreadShell, type EnvironmentProject } from "./state/models.ts";
 import type { EnvironmentThreadShell } from "./state/shell.ts";
-import { groupDifferences } from "./state/threadGroups.ts";
 import {
   EnvironmentId,
-  IssueTrackerKind,
-  type OrchestrationV2ThreadShell,
   ProjectId,
-  type ProviderInstanceId,
   RunId,
   RuntimeRequestId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { IssueTrackerKind } from "@t3tools/contracts/issue";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import { mSource, msg, type M } from "gt-i18n";
+import { groupDifferences } from "./state/threadGroups.ts";
 
 /** The states a sample thread can be in; each maps to the status the sidebar row derives. */
 export type PreviewStatus =

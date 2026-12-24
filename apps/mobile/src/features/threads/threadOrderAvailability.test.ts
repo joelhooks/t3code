@@ -1,13 +1,12 @@
 import { describe, expect, it } from "vite-plus/test";
-import { EnvironmentId } from "@t3tools/contracts";
-
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   computeThreadMoveAvailability,
   createThreadMovePlanner,
+  type OrderRow,
   findThreadDragSource,
   threadDragDisabled,
   threadDropDestination,
-  type OrderRow,
 } from "./threadOrder";
 
 function makeRow(id: string, environmentId: string, key: string | null, pinned: boolean): OrderRow {

@@ -2,7 +2,7 @@ import type {
   PortfolioQuotaProvider,
   PortfolioSnapshotResponse,
   PortfolioWorkstream,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/portfolio";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

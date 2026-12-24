@@ -1,13 +1,12 @@
 import { sortPortfolioWorkstreams } from "@t3tools/client-runtime/cartridges";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import {
-  EnvironmentId,
-  ThreadId,
-  type PortfolioManagerLink,
-  type PortfolioMilestoneStatus,
-  type PortfolioWorkstream,
-  type PortfolioWorkstreamStatus,
-} from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  PortfolioManagerLink,
+  PortfolioMilestoneStatus,
+  PortfolioWorkstream,
+  PortfolioWorkstreamStatus,
+} from "@t3tools/contracts/portfolio";
 import { Link } from "@tanstack/react-router";
 import { msg, part, plural, T, useGT, useMessages } from "gt-react";
 import { ArrowUpRightIcon, ChevronRightIcon } from "lucide-react";

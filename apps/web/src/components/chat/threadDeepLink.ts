@@ -1,9 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
 import { parseDeepLinkTarget, type DeepLinkTarget } from "@t3tools/client-runtime/deep-links";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import { MessageId, type EnvironmentId, type ThreadId } from "@t3tools/contracts";
+import { MessageId, type EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as Atom from "effect/reactivity/Atom";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { htmlRenderFromToolItem, sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
-import { Atom, type AtomRegistry } from "effect/reactivity";
 
 import type { TimelineEntry } from "../../session-logic";
 import { environmentThreadDetails, threadEnvironment } from "../../state/threads";

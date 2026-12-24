@@ -1,4 +1,4 @@
-import type { AwakesMachineDefinition } from "@t3tools/contracts";
+import type { AwakesMachineDefinition } from "@t3tools/contracts/awakes";
 import * as Schema from "effect/Schema";
 import { createMachine, initialTransition, transition } from "xstate";
 import type { AnyStateMachine } from "xstate";

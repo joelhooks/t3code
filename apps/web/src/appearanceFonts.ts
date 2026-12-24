@@ -8,7 +8,7 @@ import {
   MIN_CODE_FONT_SIZE,
   MIN_INTERFACE_FONT_SIZE,
   MIN_PROMPT_FONT_SIZE,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settings";
 
 const BUNDLED_SANS_FONT_FAMILY = "Geist";
 export const BUNDLED_MONO_FONT_FAMILY = "Geist Mono";

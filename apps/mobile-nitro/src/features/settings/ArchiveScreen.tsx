@@ -17,7 +17,8 @@ import {
   makeArchivedThreadsEnvironmentKey,
 } from "@t3tools/client-runtime/state/threads";
 import { threadSearchSubject } from "@t3tools/client-runtime/state/thread-search";
-import { AuthOrchestrationOperateScope, type EnvironmentId } from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   threadGroupCollapsed,
   toggleThreadGroupCollapse,
@@ -34,7 +35,7 @@ import {
 } from "@t3tools/shared/paletteSearch";
 import * as Arr from "effect/Array";
 import * as Order from "effect/Order";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { Fragment, useEffect, useState } from "react";
 import { msg } from "gt-i18n";
 import { Platform } from "nitro-ui-core";

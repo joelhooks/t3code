@@ -1,4 +1,4 @@
-import type { SpeechCleanupStyle } from "@t3tools/contracts";
+import type { SpeechCleanupStyle } from "@t3tools/contracts/speech";
 import { translatableMessage } from "@t3tools/client-runtime/errors";
 import { msg } from "gt-react-native";
 

@@ -1,15 +1,14 @@
+import type { MessageId } from "@t3tools/contracts/baseSchemas";
 import {
   latestProviderTurnForAttempt,
-  PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
-  type MessageId,
+  withMessageSenderNote,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
-  withMessageSenderNote,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import type { ProviderAdapterSessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
-
+import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts/chatAttachment";
 import { quoteSlashCommands } from "./ContextHandoffDelivery.ts";
 
 export function delegatedCompletionText(taskIds: ReadonlyArray<string>): string {

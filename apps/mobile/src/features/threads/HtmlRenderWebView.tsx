@@ -1,37 +1,41 @@
+import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
+import { useNavigation } from "@react-navigation/native";
+import { type EnvironmentId, CommandId, MessageId } from "@t3tools/contracts/baseSchemas";
+import {
+  HTML_RENDER_NATIVE_OPEN_IMAGE_SCRIPT,
+  htmlRenderFileName,
+  htmlRenderFrameHeight,
+  htmlRenderThemeFragment,
+  htmlRenderThemeMessage,
+  readHtmlRenderImageRequest,
+  type HtmlRenderReference,
+  type HtmlRenderTheme,
+  createHtmlRenderReplyHandler,
+  readHtmlRenderReplyRequest,
+  htmlRenderSettledMessage,
+} from "@t3tools/shared/htmlRender";
+import { T, useGT, msg, useMessages } from "gt-react-native";
+import { useEffect, useRef, useState, memo, useContext } from "react";
+import { Platform, Pressable, View, type ColorValue } from "react-native";
+import { WebView, type WebViewMessageEvent } from "react-native-webview";
+import { SymbolView } from "../../components/ui/AppSymbol";
+import { FilePreviewModal, type FilePreviewSource } from "../../components/ui/FilePreviewModal";
+import { AppText as Text } from "../../components/ui/AppText";
+import { mobileHtmlRenderTheme } from "../../lib/htmlRenderTheme";
+import { useCutWebViewLoad } from "../../lib/useCutWebViewLoad";
+import { useOpenPullRequest } from "../../native/useOpenPullRequest";
+import { refreshAssetUrl, useAssetUrlState, useNewSession } from "../../state/assets";
+import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
+import { webViewDecelerationRate } from "../../lib/webViewDecelerationRate";
 import {
   recordHtmlCardAction,
   settledHtmlCardSyncKey,
   toHtmlRenderSettledState,
   type SettledHtmlCardEntry,
 } from "@t3tools/client-runtime/cartridges";
-import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
-import { useNavigation } from "@react-navigation/native";
-import {
-  AuthOrchestrationOperateScope,
-  CommandId,
-  isProviderNativeSubagentThread,
-  MessageId,
-  type EnvironmentId,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
-import {
-  createHtmlRenderReplyHandler,
-  readHtmlRenderReplyRequest,
-  HTML_RENDER_NATIVE_OPEN_IMAGE_SCRIPT,
-  htmlRenderFileName,
-  htmlRenderFrameHeight,
-  htmlRenderSettledMessage,
-  htmlRenderThemeFragment,
-  htmlRenderThemeMessage,
-  readHtmlRenderImageRequest,
-  type HtmlRenderReference,
-  type HtmlRenderTheme,
-} from "@t3tools/shared/htmlRender";
-import { msg, T, useGT, useMessages } from "gt-react-native";
-import { memo, useContext, useEffect, useRef, useState } from "react";
-import { Platform, Pressable, View, type ColorValue } from "react-native";
-import type { WebView, WebViewMessageEvent } from "react-native-webview";
-
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { isProviderNativeSubagentThread } from "@t3tools/contracts/orchestrationV2";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as Dialog from "../../components/ui/Dialog";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { useStableCallback } from "../../lib/useStableCallback";
@@ -49,18 +53,9 @@ import {
   waitForComposerDraftsLoaded,
 } from "../../state/use-composer-drafts";
 import { ScrawlMaskContext } from "../files/scrawl/ScrawlPrivacy";
-import { SymbolView } from "../../components/ui/AppSymbol";
-import { FilePreviewModal, type FilePreviewSource } from "../../components/ui/FilePreviewModal";
-import { AppText as Text } from "../../components/ui/AppText";
-import { mobileHtmlRenderTheme } from "../../lib/htmlRenderTheme";
 import { tryOpenInAppLink } from "../../lib/openExternalUrl";
-import { useCutWebViewLoad } from "../../lib/useCutWebViewLoad";
-import { useOpenPullRequest } from "../../native/useOpenPullRequest";
-import { refreshAssetUrl, useAssetUrlState, useNewSession } from "../../state/assets";
 import type { ScrawlCanvasProps } from "../files/scrawl/ScrawlCanvas";
 import { ScrawlWebView } from "../files/scrawl/ScrawlWebView";
-import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
-import { webViewDecelerationRate } from "../../lib/webViewDecelerationRate";
 import {
   getSettledHtmlCard,
   recordSettledHtmlCard,

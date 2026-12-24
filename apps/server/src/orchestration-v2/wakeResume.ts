@@ -4,8 +4,8 @@ import type {
   OrchestrationV2Run,
   OrchestrationV2ServerCommand,
   OrchestrationV2ThreadProjection,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { latestExecutedRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

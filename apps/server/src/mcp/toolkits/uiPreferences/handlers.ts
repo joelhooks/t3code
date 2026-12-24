@@ -1,11 +1,11 @@
 import {
   EMPTY_AGENT_UI_PREFERENCES_STATE,
-  OrchestratorMcpFailure,
   applyAgentUiPreferencesPatch,
   undoAgentUiPreferencesPatch,
   validateAndNormalizeAgentUiPreferencesPatch,
   type AgentUiPreferencesState,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/agentUiPreferences";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

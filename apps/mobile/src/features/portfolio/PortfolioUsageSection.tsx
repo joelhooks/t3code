@@ -3,13 +3,12 @@ import {
   sortPortfolioWorkstreams,
   type QuotaPace,
 } from "@t3tools/client-runtime/cartridges";
-import {
-  EnvironmentId,
-  ThreadId,
-  type PortfolioMilestone,
-  type PortfolioQuotaProvider,
-  type PortfolioWorkstream,
-} from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  PortfolioMilestone,
+  PortfolioQuotaProvider,
+  PortfolioWorkstream,
+} from "@t3tools/contracts/portfolio";
 import { msg, part, plural, useGT, useMessages } from "gt-react-native";
 import { Fragment, use, useState } from "react";
 import { Pressable, View } from "react-native";

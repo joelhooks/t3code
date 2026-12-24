@@ -1,4 +1,4 @@
-import type { PortfolioWorkstream } from "@t3tools/contracts";
+import type { PortfolioWorkstream } from "@t3tools/contracts/portfolio";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

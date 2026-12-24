@@ -3,7 +3,7 @@ import type {
   DecisionInboxChoice,
   DecisionInboxItem,
   DecisionInboxUrgency,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/decisionInbox";
 import { sha256 } from "@noble/hashes/sha2";
 import { bytesToHex } from "@noble/hashes/utils";
 

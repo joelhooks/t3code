@@ -3,7 +3,8 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import type { AwakesWatchRecord, ScopedThreadRef } from "@t3tools/contracts";
+import type { AwakesWatchRecord } from "@t3tools/contracts/awakes";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { connectionAtomRuntime } from "~/connection/runtime";

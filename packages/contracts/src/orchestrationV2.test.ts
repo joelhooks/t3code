@@ -6,8 +6,6 @@ import * as Effect from "effect/Effect";
 import {
   EnvironmentId,
   MessageId,
-  normalizeThreadSendExecution,
-  OrchestratorMcpThreadSendInput,
   NodeId,
   PlanId,
   RunAttemptId,
@@ -16,7 +14,7 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
   TurnItemId,
-} from "./index.ts";
+} from "./baseSchemas.ts";
 import { ThreadTurnRepositoryDiff } from "./checkpointDiff.ts";
 import { isMessageCopyForThread } from "./forkOrchestration.ts";
 import {
@@ -38,6 +36,7 @@ import {
   OrchestrationV2CreationSource,
   withMessageSenderNote,
 } from "./orchestrationV2.ts";
+import { normalizeThreadSendExecution, OrchestratorMcpThreadSendInput } from "./orchestratorMcp.ts";
 
 const now = DateTime.makeUnsafe("2026-04-20T00:00:00.000Z");
 

@@ -1,6 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
-import { PortfolioSnapshotResponse } from "@t3tools/contracts";
+import { PortfolioSnapshotResponse } from "@t3tools/contracts/portfolio";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";

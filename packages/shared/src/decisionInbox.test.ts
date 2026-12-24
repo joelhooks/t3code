@@ -1,4 +1,4 @@
-import type { DecisionInboxChoice, DecisionInboxItem } from "@t3tools/contracts";
+import type { DecisionInboxChoice, DecisionInboxItem } from "@t3tools/contracts/decisionInbox";
 import * as Hex from "effect/encoding/Hex";
 import { describe, expect, it } from "vite-plus/test";
 

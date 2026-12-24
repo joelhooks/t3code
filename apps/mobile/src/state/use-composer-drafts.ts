@@ -2,34 +2,43 @@ import { leadingBoundary } from "@t3tools/client-runtime/composer-editor/inline-
 import { withoutVoiceReferences } from "@t3tools/client-runtime/user-message";
 import { useAtomValue } from "@effect/atom-react";
 import { getMessages, msg } from "gt-react-native";
-
 import {
   EnvironmentId as EnvironmentIdSchema,
-  ModelSelection as ModelSelectionSchema,
+  ForwardCompatibleArray,
+  ForwardCompatibleOptional,
+  ProjectId as ProjectIdSchema,
+  type EnvironmentId,
+  type ProjectId,
+  type ThreadId,
+  type MessageId,
+} from "@t3tools/contracts/baseSchemas";
+import { PROVIDER_SEND_TURN_MAX_ATTACHMENTS } from "@t3tools/contracts/chatAttachment";
+import {
   ComposerContextId,
   ComposerContextRecord,
   COMPOSER_CONTEXT_MAX_RECORDS,
-  ForwardCompatibleArray,
-  ForwardCompatibleOptional,
   OrchestrationMessageContext,
-  PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
-  ProjectId as ProjectIdSchema,
-  ProviderInteractionMode as ProviderInteractionModeSchema,
+} from "@t3tools/contracts/composerContext";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import {
   ProviderOptionSelection as ProviderOptionSelectionSchema,
-  RuntimeMode as RuntimeModeSchema,
-  type EnvironmentId,
-  type MessageId,
-  type ModelSelection,
-  type ProjectId,
-  type ProviderInteractionMode,
   type ProviderOptionSelection,
+} from "@t3tools/contracts/model";
+import {
+  ModelSelection as ModelSelectionSchema,
+  type ModelSelection,
+} from "@t3tools/contracts/modelSelection";
+import {
+  ProviderInteractionMode as ProviderInteractionModeSchema,
+  RuntimeMode as RuntimeModeSchema,
+  type ProviderInteractionMode,
   type RuntimeMode,
-  type ScopedThreadRef,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/providerPolicy";
 import * as Schema from "effect/Schema";
 import { useEffect, useState } from "react";
-import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import * as Option from "effect/Option";
 import { lazyScopedThreadKeySet, parseScopedThreadKey } from "@t3tools/client-runtime/environment";
 import type {
@@ -42,7 +51,6 @@ import {
   UnreadableSavedDraft,
 } from "@t3tools/client-runtime/state/saved-drafts";
 import { draftModelPickMatchesThread } from "@t3tools/shared/model";
-
 import { writeFileAtomically } from "../lib/atomic-file";
 import { createComposerContextHistory, referencedComposerContext } from "../lib/composerContext";
 import { isQueuedEditDraftKey } from "./queued-edit-draft-key";

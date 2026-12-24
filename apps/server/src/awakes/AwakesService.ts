@@ -7,14 +7,18 @@ import {
   AwakesWakeRefusedError,
   AwakesWatchNotActiveError,
   AwakesWatchNotFoundError,
+} from "@t3tools/contracts/awakes";
+import {
   CommandId,
   MessageId,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2ThreadShell,
   type RunAttemptId,
   type RunId,
   type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";

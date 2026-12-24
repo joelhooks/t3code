@@ -1,4 +1,4 @@
-import type { SpeechCleanupStyle } from "@t3tools/contracts";
+import type { SpeechCleanupStyle } from "@t3tools/contracts/speech";
 import { msg } from "gt-i18n";
 import { MarkedText, translatableMessage } from "../errors/translatable.ts";
 import * as Schema from "effect/Schema";

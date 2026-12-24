@@ -3,10 +3,10 @@ import type {
   AwakesCompleteRequest,
   AwakesRunRequest,
   AwakesWatchRecord,
-  ThreadId,
-} from "@t3tools/contracts";
-import type { HttpClient } from "effect/http";
-import type { Atom } from "effect/reactivity";
+} from "@t3tools/contracts/awakes";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type * as HttpClient from "effect/http/HttpClient";
+import type * as Atom from "effect/reactivity/Atom";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import { executeConnectedEnvironmentHttpRequest } from "../state/environmentHttpAuth.ts";

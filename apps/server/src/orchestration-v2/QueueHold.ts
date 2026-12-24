@@ -1,8 +1,8 @@
 import type {
   OrchestrationV2AppThread,
-  OrchestrationV2QueueHoldReason,
   OrchestrationV2Run,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type { OrchestrationV2QueueHoldReason } from "@t3tools/contracts/forkOrchestration";
 import * as DateTime from "effect/DateTime";
 
 const PERSON_ONLY: ReadonlySet<OrchestrationV2QueueHoldReason> = new Set(["stop", "restart_limit"]);

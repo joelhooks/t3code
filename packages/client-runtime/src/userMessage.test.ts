@@ -1,21 +1,14 @@
 import { describe, expect, it } from "vite-plus/test";
-
+import { GuestMessageId, EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ComposerContextId } from "@t3tools/contracts/composerContext";
 import {
-  ComposerContextId,
-  EnvironmentId,
-  GuestMessageId,
-  MessageId,
-  ThreadId,
-} from "@t3tools/contracts";
-
-import { mSource } from "gt-i18n";
-import { v2MessageRow } from "./state/orchestrationV2TestFixtures.ts";
-import {
-  formatReplyPreviewText,
-  messageDeliveryLines,
   resolveUserMessageFileCards,
   resolveUserMessagePresentation,
+  formatReplyPreviewText,
+  messageDeliveryLines,
 } from "./userMessage.ts";
+import { mSource } from "gt-i18n";
+import { v2MessageRow } from "./state/orchestrationV2TestFixtures.ts";
 
 describe("resolveUserMessageFileCards", () => {
   const file = {

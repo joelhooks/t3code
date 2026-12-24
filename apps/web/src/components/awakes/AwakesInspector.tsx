@@ -1,11 +1,8 @@
 import { formatAwakeCountdown } from "@t3tools/client-runtime/cartridges";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
-import {
-  AuthOrchestrationOperateScope,
-  type AwakesWatchRecord,
-  type AwakesWatchStatus,
-  type EnvironmentId,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { AwakesWatchRecord, AwakesWatchStatus } from "@t3tools/contracts/awakes";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { ArrowRightIcon, CheckIcon } from "lucide-react";
 import { Fragment, useState, type ReactNode } from "react";

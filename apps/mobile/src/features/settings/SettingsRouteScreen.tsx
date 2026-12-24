@@ -1,12 +1,10 @@
-import { MOBILE_RAIL_PRIMARY_CAPACITY } from "../layout/workspace/navigation-tab-order";
 import {
   NAVIGATION_TAB_ICONS,
-  resolveNavigationTabLabel,
   useHiddenNavigationTabs,
+  resolveNavigationTabLabel,
   useHomeTabLabel,
   useOverflowNavigationTabs,
 } from "../layout/workspace/navigation-tabs";
-import { useDecisionInboxUrgentCount } from "../decision-inbox/decisionInboxStore";
 import { currentWorkspaceSelections } from "../layout/workspace/workspace-selection-store";
 import { rememberedSettingsPage } from "../layout/workspace/workspace-tab-navigation";
 import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab";
@@ -17,18 +15,14 @@ import {
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { useAuth, useUser } from "@clerk/expo";
-import { useAtomValue } from "@effect/atom-react";
 import { useNavigationState } from "@react-navigation/native";
 import { use, type ComponentProps } from "react";
 import { Platform, View } from "react-native";
 import { useNativeColumnLayoutMetrics } from "../../native/native-layout-metrics";
 import { deriveProjectGroupLabel } from "@t3tools/client-runtime/state/project-grouping";
-import { hasToolsSettings } from "@t3tools/client-runtime/tools-settings";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-
 import { hasCloudPublicConfig, resolveCloudPublicConfig } from "../cloud/publicConfig";
 import { useAdaptiveWorkspaceLayout } from "../layout/adaptive-workspace-context";
-import { mcpFailuresByEnvironmentAtom } from "../../state/presentation";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
 import { SettingsRow } from "./components/SettingsRow";
 import { SettingsSection, SettingsSidebarContext } from "./components/SettingsSection";
@@ -40,6 +34,8 @@ import { filterSettingsSections, type SettingsSearchRow } from "./settings-searc
 import { usePaneRole } from "../../components/ui/Pane";
 import { msg, useGT, useMessages } from "gt-react-native";
 import { openAccount } from "../layout/account-presentation";
+import { MOBILE_RAIL_PRIMARY_CAPACITY } from "../layout/workspace/navigation-tab-order";
+import { useDecisionInboxUrgentCount } from "../decision-inbox/decisionInboxStore";
 
 export function SettingsRouteScreen() {
   const list = useSettingsListPlacement();
@@ -139,6 +135,7 @@ function ConfiguredSettingsRouteScreen() {
           onPress: openAccount,
         },
         environmentsRow(gt`Environments`, Object.keys(savedConnectionsById).length),
+        accessRow(gt`Sharing & access`, Object.keys(savedConnectionsById).length),
         notificationsRow(gt`Notifications`),
       ]}
     />
@@ -161,6 +158,7 @@ function LocalSettingsRouteScreen() {
     <SettingsList
       connections={[
         environmentsRow(gt`Environments`, Object.keys(savedConnectionsById).length),
+        accessRow(gt`Sharing & access`, Object.keys(savedConnectionsById).length),
         ...(resolveCloudPublicConfig().agentAwareness.url
           ? [notificationsRow(gt`Notifications`)]
           : []),
@@ -177,6 +175,16 @@ function environmentsRow(label: string, count: number): SettingsListRow {
     value: `${count}`,
     valuePosition: "trailing",
     target: "SettingsEnvironments",
+  };
+}
+
+function accessRow(label: string, environmentCount: number): SettingsListRow {
+  return {
+    id: "SettingsAccess",
+    icon: "person.2",
+    label,
+    disabled: environmentCount === 0,
+    target: "SettingsAccess",
   };
 }
 
@@ -245,7 +253,6 @@ function useSettingsIndexSections(): SettingsListSection[] {
   );
   const hiddenTabs = useHiddenNavigationTabs();
   const { selectedTargets, projectGroups, selectedProjectKey } = useSettingsEnvironmentFilter();
-  const mcpFailures = useAtomValue(mcpFailuresByEnvironmentAtom);
   const noServerTargets = selectedTargets.length === 0;
   const selectedProject = projectGroups.find((group) => group.key === selectedProjectKey);
   const scopedProjectMembers =
@@ -297,14 +304,7 @@ function useSettingsIndexSections(): SettingsListSection[] {
         serverPage("SettingsProviderAccounts", "person.crop.circle", gt`Providers`),
         serverPage("SettingsThreads", "text.bubble", gt`Threads`),
         page("SettingsScheduledTasks", "clock", gt`Scheduled tasks`),
-        // As on web, only once an environment has MCP servers, one that failed, or the gateway on.
-        ...(selectedTargets.some(
-          (target) =>
-            hasToolsSettings(target.serverConfig.settings) ||
-            mcpFailures.some((entry) => entry.environmentId === target.environmentId),
-        )
-          ? [serverPage("SettingsTools", "wrench.and.screwdriver", gt`Tools`)]
-          : []),
+        serverPage("SettingsTools", "wrench.and.screwdriver", gt`Tools`),
       ],
     },
     {

@@ -1,6 +1,4 @@
 import {
-  advanceVoiceScope,
-  INITIAL_VOICE_SCOPE_LEVEL,
   postProcessEnvironmentTranscript,
   VoiceInputController,
   resolveVoiceInputState,
@@ -10,27 +8,26 @@ import {
   type VoiceRecordingHandler,
   type VoiceInputFailure,
   type VoiceInputState,
+  advanceVoiceScope,
+  INITIAL_VOICE_SCOPE_LEVEL,
 } from "@t3tools/client-runtime/voice-input";
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentInternalError } from "@t3tools/contracts/environmentHttp";
+import { type ClientSettings, DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type {
   CloudSpeechModelId,
   CloudSpeechProvider,
-  ClientSettings,
-  EnvironmentId,
   EnvironmentSpeechStatus,
   SpeechCustomWords,
   SpeechPostProcessingOptions,
   SpeechStreamText,
   SpeechTranscriptionOptions,
-} from "@t3tools/contracts";
-import { DEFAULT_CLIENT_SETTINGS, EnvironmentInternalError } from "@t3tools/contracts";
-import { speechCleanupStyle, speechCleanupPrompt } from "@t3tools/shared/speechCleanup";
+} from "@t3tools/contracts/speech";
 import { resolveSpeechVocabulary } from "@t3tools/shared/speech";
 import * as Schema from "effect/Schema";
 import { useEffect, useSyncExternalStore } from "react";
-
 import { toastManager } from "../components/ui/toast";
-import { getClientSettings } from "../hooks/useSettings";
 import { chooseRecordingMicrophone } from "./browserMicrophones";
 import {
   createAppleSpeechVoiceInputPlatform,
@@ -45,6 +42,8 @@ import {
 } from "./voiceConsent";
 import { getMessages, msg, useMessages } from "gt-react";
 import { translatableError } from "@t3tools/client-runtime/errors";
+import { speechCleanupStyle, speechCleanupPrompt } from "@t3tools/shared/speechCleanup";
+import { getClientSettings } from "../hooks/useSettings";
 
 const isEnvironmentInternalError = Schema.is(EnvironmentInternalError);
 

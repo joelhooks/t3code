@@ -1,5 +1,5 @@
 import { startUsageTelemetry } from "@t3tools/client-runtime/cartridges";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Application from "expo-application";
 import * as Device from "expo-device";
 import { Platform } from "react-native";

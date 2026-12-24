@@ -14,7 +14,7 @@ import {
   type DecisionInboxRowGroup,
   type DecisionInboxRowItem,
   type DecisionInboxUrgency as DecisionInboxUrgencyValue,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/decisionInbox";
 import { hashDecisionContent } from "@t3tools/shared/decisionInbox";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";

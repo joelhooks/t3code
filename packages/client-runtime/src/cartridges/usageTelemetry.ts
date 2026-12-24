@@ -1,5 +1,5 @@
 // oxlint-disable effecttsgo/global-timers, effecttsgo/global-date -- Device-local time, cancellation and delivery run on the client outside the command runtime.
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as Effect from "effect/Effect";
 import type { AtomCommand } from "../state/runtime.ts";
 import { scopedThreadKey } from "../environment/scoped.ts";

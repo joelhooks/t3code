@@ -1,6 +1,6 @@
 import { useViewabilityAmount } from "@legendapp/list/react-native";
 import type { ThreadFeedEntry } from "@t3tools/client-runtime/work-log/thread-feed";
-import type { ChatAttachment } from "@t3tools/contracts";
+import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import { voiceMessageDuration } from "@t3tools/shared/speech";
 import { VIDEO_FILE_EXTENSIONS, videoMimeType } from "@t3tools/shared/video";
 import { useCallback, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";

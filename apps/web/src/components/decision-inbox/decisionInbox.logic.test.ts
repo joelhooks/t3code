@@ -1,4 +1,7 @@
-import type { DecisionInboxItem, DecisionInboxListResponse } from "@t3tools/contracts";
+import type {
+  DecisionInboxItem,
+  DecisionInboxListResponse,
+} from "@t3tools/contracts/decisionInbox";
 import { mSource } from "gt-react";
 import { describe, expect, it } from "vite-plus/test";
 

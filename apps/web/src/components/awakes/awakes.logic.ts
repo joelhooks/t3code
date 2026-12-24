@@ -1,4 +1,4 @@
-import type { AwakesWatchRecord } from "@t3tools/contracts";
+import type { AwakesWatchRecord } from "@t3tools/contracts/awakes";
 
 const timeOf = (iso: string | null | undefined): number | null => {
   const time = iso ? Date.parse(iso) : Number.NaN;

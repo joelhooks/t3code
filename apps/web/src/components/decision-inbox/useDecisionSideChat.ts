@@ -15,14 +15,10 @@ import {
   makeUnconfirmedSideChatForks,
   sideChatHasStarted,
 } from "@t3tools/client-runtime/unconfirmed-side-chat-fork";
-import {
-  canonicalJsonDigest,
-  CommandId,
-  type DecisionInboxItem,
-  type EnvironmentId,
-  type ScopedThreadRef,
-  ThreadId,
-} from "@t3tools/contracts";
+import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
+import { CommandId, type EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { DecisionInboxItem } from "@t3tools/contracts/decisionInbox";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { orchestrationV2WorktreePending } from "@t3tools/shared/orchestrationV2ThreadError";
 import { useRef, useState } from "react";
 

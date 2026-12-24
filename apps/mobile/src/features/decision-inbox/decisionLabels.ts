@@ -2,7 +2,7 @@ import {
   decisionAgeWholeDays,
   type DecisionInboxFailure,
 } from "@t3tools/client-runtime/cartridges";
-import type { DecisionInboxGuardClass, DecisionInboxItem } from "@t3tools/contracts";
+import type { DecisionInboxGuardClass, DecisionInboxItem } from "@t3tools/contracts/decisionInbox";
 import { msg, type Msg } from "gt-react-native";
 
 import type { MessageResolver } from "../../i18n/messages";

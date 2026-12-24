@@ -3,7 +3,7 @@ import type {
   DecisionInboxItem,
   DecisionInboxListResponse,
   DecisionInboxStatus,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/decisionInbox";
 
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";

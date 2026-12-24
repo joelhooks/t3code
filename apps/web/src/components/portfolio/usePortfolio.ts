@@ -3,7 +3,8 @@ import {
   parseCachedPortfolio,
   serializeCachedPortfolio,
 } from "@t3tools/client-runtime/cartridges";
-import type { EnvironmentId, PortfolioSnapshotResponse } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { PortfolioSnapshotResponse } from "@t3tools/contracts/portfolio";
 import { useEffect, useState } from "react";
 
 import { connectionAtomRuntime } from "~/connection/runtime";

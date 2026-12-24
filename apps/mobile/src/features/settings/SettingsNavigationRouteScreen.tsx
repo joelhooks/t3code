@@ -1,36 +1,36 @@
 import { useGT, useMessages } from "gt-react-native";
 import { useAtomValue } from "@effect/atom-react";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import { useAdaptiveWorkspaceLayout } from "../layout/adaptive-workspace-context";
 import { Platform, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
-  MOBILE_RAIL_PRIMARY_CAPACITY,
-  isUnhideableNavigationTab,
   moveNavigationTab,
   navigationCustomizationAvailable,
   toggleNavigationTabVisibility,
+  MOBILE_RAIL_PRIMARY_CAPACITY,
+  isUnhideableNavigationTab,
 } from "../layout/workspace/navigation-tab-order";
-import { useAdaptiveWorkspaceLayout } from "../layout/adaptive-workspace-context";
 import { AppText as Text } from "../../components/ui/AppText";
 import { IconButton } from "../../components/ui/IconButton";
 import { Button } from "../../components/ui/Button";
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { SymbolView } from "../../components/ui/AppSymbol";
-import { clearAgentUiPreferenceOverrides } from "../../state/agent-ui-preferences";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
   NAVIGATION_TAB_ICONS,
-  resolveNavigationTabLabel,
+  useNavigationTabOrder,
   useEnabledNavigationTabs,
+  resolveNavigationTabLabel,
   useHiddenNavigationTabs,
   useHomeTabLabel,
   useNavigationTabOptions,
-  useNavigationTabOrder,
 } from "../layout/workspace/navigation-tabs";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
 import { resolveWorkspaceTabOrder } from "../layout/workspace/workspace-tabs-state";
+import { clearAgentUiPreferenceOverrides } from "../../state/agent-ui-preferences";
 
 export function SettingsNavigationRouteScreen() {
   const gt = useGT();

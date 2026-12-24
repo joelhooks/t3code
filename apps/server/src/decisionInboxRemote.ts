@@ -14,7 +14,7 @@ import {
   type DecisionInboxStatus,
   type DecisionInboxUndoRequest,
   type DecisionInboxUrgency,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/decisionInbox";
 import { hashDecisionContent } from "@t3tools/shared/decisionInbox";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";

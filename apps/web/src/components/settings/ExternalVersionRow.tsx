@@ -1,5 +1,5 @@
 import { managedUpdatesDenial } from "@t3tools/client-runtime/contract-labels";
-import type { DesktopUpdateChannel, DesktopUpdateState } from "@t3tools/contracts";
+import type { DesktopUpdateChannel, DesktopUpdateState } from "@t3tools/contracts/ipc";
 import { desktopUpdateChannelOf } from "@t3tools/shared/cliRelease";
 import { useGT, useMessages } from "gt-react";
 

@@ -6,8 +6,9 @@ import {
   type DecisionSideChatLink,
   type DecisionSideChatRecord,
 } from "@t3tools/client-runtime/cartridges";
-import type { DecisionInboxItem, EnvironmentId, ThreadId } from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+import type { DecisionInboxItem } from "@t3tools/contracts/decisionInbox";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as Atom from "effect/reactivity/Atom";
 
 import { appAtomRegistry } from "../../state/atom-registry";
 

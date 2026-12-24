@@ -16,13 +16,8 @@ import {
 } from "./adaptive-workspace-context";
 import { threadSelectionDeferral } from "./deferred-navigation";
 import { uuidv4 } from "../../lib/uuid";
-import {
-  pendingDecisionInboxDeepLinkAtom,
-  requestDecisionInboxPopToRoot,
-} from "../decision-inbox/decisionInboxStore";
-import { dismissKeyboard } from "../../lib/dismissKeyboard";
-import { scopedThreadKey } from "../../lib/scopedEntities";
-import { EnvironmentId, ThreadId, type SidebarProjectGroupingMode } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { SidebarProjectGroupingMode } from "@t3tools/contracts/settings";
 import { useAtomValue } from "@effect/atom-react";
 import {
   CommonActions,
@@ -55,8 +50,7 @@ import Animated, {
   useSharedValue,
   withTiming,
 } from "react-native-reanimated";
-import { AsyncResult } from "effect/reactivity";
-
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import {
   constrainAuxiliaryPaneWidth,
   deriveFileInspectorPaneLayout,
@@ -85,10 +79,7 @@ import {
   useHardwareKeyboardCommand,
 } from "../keyboard/hardwareKeyboardCommands";
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
-import { MOBILE_RAIL_PRIMARY_CAPACITY } from "./workspace/navigation-tab-order";
 import { useEnabledNavigationTabs } from "./workspace/navigation-tabs";
-import { useConfiguredHomeThread } from "../threads/homeThread";
-import { requestThreadScrollToEnd } from "../threads/threadMessageJump";
 import { floatingTabsMetrics } from "./workspace/floating-workspace-tabs";
 import {
   AndroidWorkspaceNavigation,
@@ -126,7 +117,6 @@ import {
   NativeWorkspaceModeContext,
   NativeWorkspaceInspectorContext,
 } from "../../native/v5-workspace-context";
-
 import { useNativeLayoutMetrics } from "../../native/native-layout-metrics";
 import { AndroidHingeObserver } from "../../native/AndroidHingeObserver";
 import { WindowHingeContext } from "../../native/window-hinge-context";
@@ -150,6 +140,15 @@ import {
 import { workspaceRoutesOf, workspaceTabRoutesOf } from "./workspace-overlay-routes";
 import { SettingsWorkspaceLayout } from "../settings/SettingsWorkspaceLayout";
 import { WorkspaceThreadSidebar } from "./workspace/WorkspaceThreadSidebar";
+import {
+  pendingDecisionInboxDeepLinkAtom,
+  requestDecisionInboxPopToRoot,
+} from "../decision-inbox/decisionInboxStore";
+import { dismissKeyboard } from "../../lib/dismissKeyboard";
+import { scopedThreadKey } from "../../lib/scopedEntities";
+import { MOBILE_RAIL_PRIMARY_CAPACITY } from "./workspace/navigation-tab-order";
+import { useConfiguredHomeThread } from "../threads/homeThread";
+import { requestThreadScrollToEnd } from "../threads/threadMessageJump";
 import { ScrawlBlockedContext, ScrawlMask } from "../files/scrawl/ScrawlPrivacy";
 import { scrawlPageInspector } from "../files/scrawl/scrawlWorkspaceRoute";
 

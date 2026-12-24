@@ -1,8 +1,13 @@
+import { useAtomValue } from "@effect/atom-react";
+import { decodeUndeclaredUtf8Html } from "@t3tools/client-runtime/file-preview";
+import * as Effect from "effect/Effect";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import { File } from "expo-file-system";
 import { T, useGT } from "gt-react-native";
 import { useRef, useState } from "react";
-import { View } from "react-native";
+import { Platform, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppText as Text } from "../../components/ui/AppText";
 import { FilePreviewLoading } from "./FilePreviewFeedback";
@@ -23,6 +28,13 @@ interface LoadHandlers {
   readonly onLoadError?: (() => void) | undefined;
 }
 
+/** Null when the web view can load the file by its URL. */
+const localHtmlAtom = Atom.family((uri: string) =>
+  Atom.make(
+    Effect.promise(() => new File(uri).bytes().then(decodeUndeclaredUtf8Html, () => null)),
+  ).pipe(Atom.withLabel("local-html-preview")),
+);
+
 export function WorkspaceFileWebPreview(
   props: LoadHandlers & {
     readonly uri: string | null;
@@ -33,7 +45,22 @@ export function WorkspaceFileWebPreview(
   if (props.uri === null) {
     return <FilePreviewLoading message={gt`Preparing preview...`} background="card" />;
   }
+  // WKWebView reads a local page that declares no encoding as Windows-1252; Android assumes UTF-8.
+  if (Platform.OS === "ios" && props.uri.startsWith("file:")) {
+    return <LocalHtmlPreview key={props.uri} {...props} uri={props.uri} />;
+  }
   return <DocumentWebPreview key={props.uri} {...props} uri={props.uri} />;
+}
+
+function LocalHtmlPreview(
+  props: LoadHandlers & { readonly uri: string; readonly scrawl?: ScrawlCanvasProps },
+) {
+  const gt = useGT();
+  const html = useAtomValue(localHtmlAtom(props.uri));
+  if (AsyncResult.isInitial(html)) {
+    return <FilePreviewLoading message={gt`Preparing preview...`} background="card" />;
+  }
+  return <DocumentWebPreview {...props} html={AsyncResult.getOrElse(html, () => null)} />;
 }
 
 function isOtherSiteWebLink(url: string, documentUri: string): boolean {
@@ -46,7 +73,11 @@ function isOtherSiteWebLink(url: string, documentUri: string): boolean {
 }
 
 function DocumentWebPreview(
-  props: LoadHandlers & { readonly uri: string; readonly scrawl?: ScrawlCanvasProps },
+  props: LoadHandlers & {
+    readonly uri: string;
+    readonly html?: string | null;
+    readonly scrawl?: ScrawlCanvasProps;
+  },
 ) {
   const headerInset = useContentTopInset();
   const gt = useGT();
@@ -95,7 +126,9 @@ function DocumentWebPreview(
         <ScrawlWebView
           scrawl={props.scrawl}
           suspended={linkedPdf !== null}
-          source={{ uri: props.uri }}
+          source={
+            props.html == null ? { uri: props.uri } : { html: props.html, baseUrl: props.uri }
+          }
           // react-native-webview defaults to "never", which starts the page under the header.
           contentInsetAdjustmentBehavior="automatic"
           decelerationRate={webViewDecelerationRate}

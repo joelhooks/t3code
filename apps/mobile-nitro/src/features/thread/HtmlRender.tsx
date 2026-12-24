@@ -1,31 +1,34 @@
-import { recordHtmlCardAction } from "@t3tools/client-runtime/cartridges";
+import type { AssetResource } from "@t3tools/contracts/assets";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  AuthOrchestrationOperateScope,
-  isProviderNativeSubagentThread,
-  type AssetResource,
-  type EnvironmentId,
-  type ThreadId,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
-import {
-  createHtmlRenderReplyHandler,
-  readHtmlRenderReplyRequest,
   htmlRenderFileName,
   htmlRenderFrameHeight,
   htmlRenderThemeFragment,
   htmlRenderThemeMessage,
   type HtmlRenderReference,
   type HtmlRenderTheme,
+  createHtmlRenderReplyHandler,
+  readHtmlRenderReplyRequest,
 } from "@t3tools/shared/htmlRender";
 import { themeColorWithAlpha } from "@t3tools/shared/mobileTheme";
 import { msg } from "gt-i18n";
 import { useEffect, useRef, useState } from "react";
 import { type StackNavigationProp, useNavigation, useRoute } from "nitro-ui-navigation";
 import { Text, View } from "nitro-ui-renderer";
-
 import { useMessages } from "../../i18n/messages.ts";
 import type { DetailRoutes } from "../../routes.ts";
 import { refreshAssetUrl, useAssetUrlState, useNewSession } from "../../state/assets.ts";
+import { ActivityIndicator } from "../../ui/ActivityIndicator.tsx";
+import { Icon } from "../../ui/Icon.tsx";
+import { Pressable } from "../../ui/Pressable.tsx";
+import { useTheme } from "../../ui/theme.ts";
+import { type PostToPage, WebView } from "../../ui/WebView.tsx";
+import { useTimelineEmbedWidth } from "./embedWidth.ts";
+import { useHtmlRenderTheme } from "./htmlRenderTheme.ts";
+import { recordHtmlCardAction } from "@t3tools/client-runtime/cartridges";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { isProviderNativeSubagentThread } from "@t3tools/contracts/orchestrationV2";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   markComposerDraftHtmlCardTainted,
   readComposerDraft,
@@ -37,13 +40,6 @@ import { readEnvironmentScope } from "../../state/server.ts";
 import { environmentThreadShells, sendMessage } from "../../state/threads.ts";
 import { confirmAlert } from "../../ui/uikit.ts";
 import { focusComposer, queueComposerDraft } from "./Composer.tsx";
-import { ActivityIndicator } from "../../ui/ActivityIndicator.tsx";
-import { Icon } from "../../ui/Icon.tsx";
-import { Pressable } from "../../ui/Pressable.tsx";
-import { useTheme } from "../../ui/theme.ts";
-import { type PostToPage, WebView } from "../../ui/WebView.tsx";
-import { useTimelineEmbedWidth } from "./embedWidth.ts";
-import { useHtmlRenderTheme } from "./htmlRenderTheme.ts";
 
 const ROW_BOTTOM_MARGIN = 8;
 const ACTION_ROW_HEIGHT = 32;
@@ -341,6 +337,7 @@ export function TimelineHtmlRender(props: {
   readonly render: HtmlRenderReference;
 }) {
   const theme = useTheme();
+  const m = useMessages();
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
   const width = useTimelineEmbedWidth();
   const { attachmentId, title } = props.render;
@@ -367,6 +364,7 @@ export function TimelineHtmlRender(props: {
                 title,
               })
             }
+            accessibilityTitle={m(msg`Open ${{ title }}`)}
             layout={{
               width: 28,
               height: 28,

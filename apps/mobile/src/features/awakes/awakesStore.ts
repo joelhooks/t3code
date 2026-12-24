@@ -5,14 +5,11 @@ import {
 } from "@t3tools/client-runtime/cartridges";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import {
-  EnvironmentId,
-  type AwakesListResponse,
-  type AwakesWatchRecord,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { AwakesListResponse, AwakesWatchRecord } from "@t3tools/contracts/awakes";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import * as Atom from "effect/reactivity/Atom";
 import { useAtomValue } from "@effect/atom-react";
-import { Atom } from "effect/reactivity";
 
 import { connectionAtomRuntime } from "../../connection/runtime";
 import { appAtomRegistry } from "../../state/atom-registry";

@@ -2,7 +2,7 @@ import {
   CASUAL_SPEECH_POST_PROCESSING_PROMPT,
   type SpeechCleanupStyle,
   type SpeechPostProcessingPromptSettings,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/speech";
 
 export function speechCleanupStyle(settings: {
   readonly speechCleanupStyle?: SpeechCleanupStyle;

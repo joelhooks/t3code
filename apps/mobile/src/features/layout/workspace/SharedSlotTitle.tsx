@@ -1,15 +1,14 @@
 import { msg, useGT, useMessages } from "gt-react-native";
 import { Platform, Pressable } from "react-native";
 import { useAtomValue } from "@effect/atom-react";
-import { AsyncResult } from "effect/reactivity";
-import { effectiveMobilePreferencesAtom } from "../../../state/agent-ui-preferences";
-
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { SymbolView } from "../../../components/ui/AppSymbol";
 import { AppText as Text } from "../../../components/ui/AppText";
 import { Menu } from "../../../components/ui/Menu";
 import { useAndroidControlSizing } from "../../../components/ui/useAndroidControlSizing";
 import { isSharedSlotTab, type SharedSlotTab } from "./navigation-tab-order";
 import { useSelectWorkspaceTab } from "./useSelectWorkspaceTab";
+import { effectiveMobilePreferencesAtom } from "../../../state/agent-ui-preferences";
 
 const TITLES = {
   pullRequests: msg("Pull requests"),
