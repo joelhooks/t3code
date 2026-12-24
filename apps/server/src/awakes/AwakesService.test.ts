@@ -380,6 +380,15 @@ const wakeRuns = Effect.map(threadRuns, ({ runs }) =>
   runs.filter(({ userMessageId }) => userMessageId.startsWith("message:awakes:")),
 );
 
+/** What watches show in the thread without waking it. */
+const notices = Effect.map(threadRuns, ({ messages }) =>
+  messages.flatMap(({ id, text, delivery, runId }) =>
+    id.startsWith("notice:awakes:") && delivery?.wake === "never" && runId === null ? [text] : [],
+  ),
+);
+const awaitShown = (world: Effect.Success<typeof makeWorld>, count = 1) =>
+  world.awaitSaved(({ facts }) => facts.notices.length === 0 && facts.deliveries === count);
+
 /** A folder outside any repository, so turns take no checkpoints in the checkout running this. */
 const seed = Effect.fnUntraced(function* (
   folder: string,
@@ -1960,6 +1969,131 @@ describe("AwakesService", () => {
     );
   });
 
+  describe("a watch that only notifies", () => {
+    const notify = (label: string) =>
+      ({ ...until(label, `test -f ${label}`), wake: "notify" }) satisfies AwakesArmInput;
+
+    it.effect("shows in a busy or a stopped thread, and starts, queues and holds nothing", () =>
+      Effect.gen(function* () {
+        const world = yield* makeWorld;
+        world.provider.endsOnInterrupt = true;
+        yield* world.server(
+          Effect.gen(function* () {
+            const awakes = yield* AwakesService.AwakesService;
+            yield* seed(world.folder);
+            yield* say("work");
+            yield* Queue.take(world.prompts);
+
+            world.passing.add("test -f Busy");
+            const busy = yield* arm(notify("Busy"));
+            yield* awaitShown(world);
+            const met = (label: string) =>
+              `Watch "${label}" is satisfied: its check exited 0 after 1 check.\n\nRead the ${label} log.`;
+            expect(yield* notices).toEqual([met("Busy")]);
+            expect(yield* awakes.get(busy.id)).toMatchObject({
+              status: "satisfied",
+              waitingWake: null,
+            });
+
+            yield* stop;
+            world.passing.add("test -f Stopped");
+            yield* arm(notify("Stopped"));
+            yield* awaitShown(world);
+            const expiring = yield* arm({ ...notify("Late"), expiresInMs: 2 * MINUTE });
+            yield* Queue.take(world.ran);
+            yield* world.awaitSaved(({ id, facts }) => id === expiring.id && facts.checks === 1);
+            yield* TestClock.adjust("3 minutes");
+            yield* awaitShown(world);
+            const shown = yield* notices;
+            expect(shown.slice(0, 2)).toEqual([met("Busy"), met("Stopped")]);
+            expect(shown[2]).toContain('Watch "Late" expired');
+            expect(shown[2]).not.toContain("Follow the instruction");
+
+            const { runs } = yield* threadRuns;
+            expect(runs).toHaveLength(1);
+            yield* say("carry on");
+            expect((yield* Queue.take(world.prompts)).text).toBe("carry on");
+            expect(yield* wakeMessages).toEqual([]);
+          }),
+        );
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    );
+
+    it.effect("tries again until the thread shows it, once, and wakes go on meanwhile", () =>
+      Effect.gen(function* () {
+        const world = yield* makeWorld;
+        world.passing.add("test -f Note");
+        world.passing.add("test -f ready");
+        let refusals = 2;
+        yield* world.server(
+          Effect.gen(function* () {
+            yield* seed(world.folder);
+            yield* arm(notify("Note"));
+            yield* world.awaitSaved(({ facts }) => facts.notices[0]?.tries === 1);
+            yield* arm(until());
+            yield* (yield* Queue.take(world.prompts)).end();
+            yield* world.awaitTurnEnd();
+            expect(yield* notices).toEqual([]);
+            yield* Effect.raceFirst(
+              awaitShown(world),
+              TestClock.adjust("1 minute").pipe(Effect.forever),
+            );
+            expect(refusals).toBe(-1);
+            expect(yield* notices).toHaveLength(1);
+          }),
+          {
+            dispatch: (real) => (command) =>
+              command.type === "message.record" && refusals-- > 0
+                ? Effect.fail(
+                    new OrchestratorDispatchError({
+                      commandId: command.commandId,
+                      commandType: command.type,
+                      cause: "The database is busy.",
+                    }),
+                  )
+                : real(command),
+          },
+        );
+        yield* world.server(
+          Effect.gen(function* () {
+            yield* say("later");
+            yield* Queue.take(world.prompts);
+            expect(yield* notices).toHaveLength(1);
+          }),
+        );
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    );
+
+    it.effect("takes over what an older server still owed, unless the thread has it", () =>
+      Effect.gen(function* () {
+        const world = yield* makeWorld;
+        const { id } = yield* world.server(
+          Effect.gen(function* () {
+            yield* seed(world.folder);
+            return yield* arm(notify("Old"));
+          }),
+        );
+        yield* world.rewriteWatch(id, (watch) => ({
+          ...watch,
+          status: "satisfied",
+          facts: {
+            ...watch.facts,
+            pending: [
+              { key: "satisfied", outcome: "updated", summary: "Old", text: "It is done." },
+            ],
+          },
+        }));
+        yield* world.server(
+          Effect.gen(function* () {
+            yield* awaitShown(world);
+            expect(yield* notices).toEqual(["It is done."]);
+            expect((yield* threadRuns).runs).toEqual([]);
+          }),
+        );
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    );
+  });
+
   describe("pacing", () => {
     it.effect("sends one wake at a time and leaves 60 idle seconds for other messages", () =>
       Effect.gen(function* () {
@@ -2309,13 +2443,13 @@ describe("AwakesService", () => {
               },
             },
           });
-          const prompt = yield* Queue.take(world.prompts);
-          expect(prompt.text).toContain('entered state "deploying"');
           expect((yield* Queue.take(world.ran)).args).toEqual(["built"]);
           // The new state's sensor runs at once, and the old state's stops.
           expect((yield* Queue.take(world.ran)).args).toEqual(["live"]);
-          yield* prompt.end();
-          yield* world.awaitTurnEnd();
+          yield* awaitShown(world);
+          expect(yield* notices).toEqual([
+            'Watch "Release" entered state "deploying" (sensor "built" passed).\n\nBuilt.',
+          ]);
           return watch;
         }),
       );

@@ -56,7 +56,7 @@ import { awakesRefusal } from "./refusal.ts";
 import { dispatchWake } from "./sendFault.ts";
 import { delegatedRefusal } from "./subagents.ts";
 import * as WakeAlerts from "./WakeAlerts.ts";
-import { wakeMessageId, warnsOfRepeat, withRepeatWarning } from "./wakeMessage.ts";
+import { noticeMessageId, wakeMessageId, warnsOfRepeat, withRepeatWarning } from "./wakeMessage.ts";
 import * as WakePrompts from "./WakePrompts.ts";
 import { idleMsSince, type WakeProgress, wakeProgress } from "./wakeProgress.ts";
 import {
@@ -70,6 +70,7 @@ import {
   endWatch,
   excuseWake,
   isBehindDeadline,
+  isOldNotice,
   isSetAside,
   lastChecks,
   isThreadBroken,
@@ -79,9 +80,12 @@ import {
   needsPerson,
   nextWake,
   reopenWake,
+  retryNotice,
   runsCommands,
   type SensorCheck,
   settleDelivery,
+  settleNotice,
+  showInstead,
   type StoredWatch,
   toRecord,
   updateWake,
@@ -222,11 +226,11 @@ const hasLeftThread = ({ type }: WakeProgress): boolean =>
   type === "missing" || type === "failed" || type === "stopped" || type === "unconfirmed";
 
 const isUnfinished = (watch: StoredWatch) =>
-  watch.status === "active" || watch.facts.pending.length > 0;
+  watch.status === "active" || watch.facts.pending.length + watch.facts.notices.length > 0;
 
 /** Something of this watch's is still in its thread, or on the way there. */
 const owesThread = ({ facts }: StoredWatch) =>
-  facts.pending.length > 0 || facts.turn !== null || facts.withdraw.length > 0;
+  facts.pending.length + facts.notices.length + facts.withdraw.length > 0 || facts.turn !== null;
 
 const delayAt = (delays: ReadonlyArray<number>, tries: number): number =>
   delays[Math.min(tries, delays.length - 1)] ?? HOUR;
@@ -957,6 +961,40 @@ const make = Effect.gen(function* () {
     }
   });
 
+  /**
+   * Shows what a watch has to say without a turn, whatever the thread is doing: a Stop or a busy
+   * agent holds back wakes, and this is not one. A failed try never holds back a wake either.
+   */
+  const showNotices = Effect.fn("AwakesService.showNotices")(function* (watch: StoredWatch) {
+    const { id, threadId, facts } = watch;
+    if (facts.movingTo !== undefined) return;
+    for (const { key, text, tries = 0, until = 0 } of facts.notices) {
+      const now = yield* Clock.currentTimeMillis;
+      if (until > now) continue;
+      const commandId = CommandId.make(`server:awakes:notice:${id}:${key}:${tries}`);
+      const shown = yield* threads
+        .dispatch({
+          type: "message.record",
+          commandId,
+          threadId,
+          messageId: noticeMessageId(id, key),
+          text,
+          delivery: { wake: "never", sender: { label: "Watch" } },
+        })
+        .pipe(Effect.result);
+      if (Result.isSuccess(shown) || (yield* threads.hasAcceptedReceipt(commandId))) {
+        yield* update(id, (current) => settleNotice(current, key), "fired");
+        continue;
+      }
+      yield* Effect.logWarning("A watch's notice was not shown", {
+        watchId: id,
+        cause: shown.failure,
+      });
+      const retry = { tries: tries + 1, until: now + delayAt(FAILED_WAKE_DELAYS, tries) };
+      yield* update(id, (current) => retryNotice(current, key, retry));
+    }
+  });
+
   /** One step for a thread: at most one of its wakes is ever in the thread at a time. */
   const deliverNext = Effect.fn("AwakesService.deliverNext")(function* (lane: Lane) {
     const { threadId } = lane;
@@ -974,6 +1012,7 @@ const make = Effect.gen(function* () {
       return NO_WAIT_LIMIT;
     }
     yield* noteMove(threadId, thread.handoff);
+    yield* Effect.forEach(ownedBy(threadId), showNotices, { discard: true });
     yield* Effect.forEach(owned, withdrawCancelled, { discard: true });
     for (const { id, facts } of owned) {
       if (facts.turn === null) continue;
@@ -1463,11 +1502,20 @@ const make = Effect.gen(function* () {
         yield* update(watch.id, (current) => reopenWake(current, delivery, reopenedBy(progress)));
       }
     });
+    /** A server from before notices sent them as wakes. Any the thread has goes on as one. */
+    const showOldNotices = Effect.fnUntraced(function* (watch: StoredWatch) {
+      for (const delivery of watch.facts.pending.filter(isOldNotice)) {
+        const messageId = wakeMessageId(watch.id, delivery.key);
+        if ((yield* readProgress(watch.threadId, messageId)).type !== "missing") continue;
+        yield* update(watch.id, (current) => showInstead(current, delivery));
+      }
+    });
     // Startup recovery decides what became of unstarted runs, so watches wait for it.
     yield* forkParked(
       Effect.gen(function* () {
         for (const watch of watches.values()) {
           yield* reopenLostWakes(watch).pipe(Effect.ignore({ log: "Warn" }));
+          yield* showOldNotices(watch).pipe(Effect.ignore({ log: "Warn" }));
         }
         // After recovery, which reads these. An old one still owed says not to send it by itself.
         const owed = [...watches.values()].flatMap(({ id, facts }) =>
