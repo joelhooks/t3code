@@ -83,6 +83,7 @@ import {
   MCP_TOOL_EXPOSURE_HEADER,
   parseMcpToolExposureMode,
 } from "@t3tools/provider-core/server/mcpSession";
+import * as CodeMode from "./codeMode.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
 import { PreviewControlsToolkit } from "./toolkits/previewControls/tools.ts";
 import * as PreviewControlsHandlers from "./toolkits/previewControls/handlers.ts";
@@ -248,6 +249,69 @@ const isUndefinedNotification = Effect.fnUntraced(function* (
   );
 });
 
+const decodeToolListing = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.StructWithRest(
+      Schema.Struct({
+        result: Schema.StructWithRest(
+          Schema.Struct({
+            tools: Schema.Array(
+              Schema.StructWithRest(
+                Schema.Struct({
+                  name: Schema.String,
+                  description: Schema.optional(Schema.String),
+                  outputSchema: Schema.optional(Schema.Unknown),
+                }),
+                [Schema.Record(Schema.String, Schema.Unknown)],
+              ),
+            ),
+          }),
+          [Schema.Record(Schema.String, Schema.Unknown)],
+        ),
+      }),
+      [Schema.Record(Schema.String, Schema.Unknown)],
+    ),
+  ),
+);
+
+/**
+ * Ends each listed tool's description with how a program uses it, so what an agent's own tool
+ * search finds needs no second search. Done as a listing with `tool_execute` leaves, because the
+ * server encodes each tool once for every client. A listing it cannot read goes out as it is.
+ */
+const withProgramHints = (
+  response: HttpServerResponse.HttpServerResponse,
+): HttpServerResponse.HttpServerResponse => {
+  const { body } = response;
+  if (body._tag !== "Uint8Array") return response;
+  const message = Option.getOrUndefined(decodeToolListing(new TextDecoder().decode(body.body)));
+  const tools = message?.result.tools ?? [];
+  if (message === undefined || !tools.some(({ name }) => name === CodeMode.TOOL_EXECUTE)) {
+    return response;
+  }
+  const hinted = tools.map((tool) =>
+    tool.name === CodeMode.TOOL_EXECUTE
+      ? tool
+      : { ...tool, description: CodeMode.programDescription(tool) },
+  );
+  return HttpServerResponse.setBody(
+    response,
+    HttpBody.text(
+      JSON.stringify({ ...message, result: { ...message.result, tools: hinted } }),
+      body.contentType,
+    ),
+  );
+};
+
+/** Read before the server answers, which consumes the request; the parsed body is kept. */
+const listsTools = (request: HttpServerRequest.HttpServerRequest) =>
+  request.json.pipe(
+    Effect.map(
+      (message) => Predicate.isObject(message) && Reflect.get(message, "method") === "tools/list",
+    ),
+    Effect.orElseSucceed(() => false),
+  );
+
 const isInputRequired = Schema.is(McpSchema.InputRequired);
 
 // Session tokens are `<payload>.<signature>`; registry tokens are a bare base64url secret.
@@ -340,6 +404,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   const clients = yield* Effect.serviceOption(McpClientAuthenticator);
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const runtimeModeCeiling = serverSettings.managedPolicy?.limits?.maxRuntimeMode;
+  const codeMode = yield* FeatureFlags.isOn("codeMode");
   const linksDisabled = managedCapabilityDenial(serverSettings.managedPolicy, "linkedEnvironments");
   // A managed policy turns links off here: they wait until it no longer does.
   const linkedEnvironmentsOff = HttpServerResponse.jsonUnsafe(
@@ -512,9 +577,11 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     if (HttpServerResponse.isHttpServerResponse(admitted)) return admitted;
     if (yield* isUndefinedNotification(request)) return HttpServerResponse.empty({ status: 202 });
     const linkExpiresAt = admitted.client?.linkExpiresAt;
+    const hinted = codeMode && admitted.toolExposure === "code" && (yield* listsTools(request));
     return yield* httpEffect.pipe(
       Effect.provideService(McpInvocationContext.McpInvocationContext, admitted),
       Effect.map(normalizeMcpHttpResponse),
+      Effect.map((response) => (hinted ? withProgramHints(response) : response)),
       Effect.map((response) => endWithSession(response, request, admitted.client)),
       Effect.map((response) =>
         linkExpiresAt === undefined
@@ -1877,6 +1944,25 @@ const withoutUndeclaredToolSummary = (
   return rest;
 };
 
+/** The client behind this request, for calls made on its behalf inside the server. */
+const callingClient = (context: Context.Context<never>) => {
+  const request = Context.getOrUndefined(context, McpSchema.McpRequestContext);
+  const clientInfo = request?.clientInfo ?? enabledWhenFallbackClient.clientInfo;
+  const capabilities = request?.clientCapabilities ?? {};
+  const { protocolVersion } = enabledWhenFallbackClient;
+  return (
+    Context.getOrUndefined(context, McpSchema.McpServerClient) ??
+    McpSchema.McpServerClient.of({
+      clientId: 0,
+      clientCapabilities: capabilities,
+      clientInfo,
+      protocolVersion,
+      initializePayload: { protocolVersion, capabilities, clientInfo },
+      getClient: Effect.die("Stateless MCP requests do not expose a client RPC handle."),
+    })
+  );
+};
+
 /**
  * Runs a deferred T3 MCP tool by name for ACP harnesses that freeze their tool list
  * per turn. Registered directly on `McpServer` so image results pass through intact.
@@ -1939,7 +2025,11 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
         if (name.length === 0) {
           return Effect.fail(new McpSchema.InvalidParams({ message: "name is required." }));
         }
-        if (name === McpToolExposure.TOOL_CALL || name === McpToolExposure.TOOL_SEARCH) {
+        if (
+          name === McpToolExposure.TOOL_CALL ||
+          name === McpToolExposure.TOOL_SEARCH ||
+          name === CodeMode.TOOL_EXECUTE
+        ) {
           return Effect.fail(
             new McpSchema.InvalidParams({ message: `Cannot invoke '${name}' via tool_call.` }),
           );
@@ -1953,21 +2043,7 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
             new McpSchema.InvalidParams({ message: "arguments must be a JSON object." }),
           );
         }
-        const requestContext = Context.getOrUndefined(fiber.context, McpSchema.McpRequestContext);
-        const client =
-          Context.getOrUndefined(fiber.context, McpSchema.McpServerClient) ??
-          McpSchema.McpServerClient.of({
-            clientId: 0,
-            clientCapabilities: requestContext?.clientCapabilities ?? {},
-            clientInfo: requestContext?.clientInfo ?? enabledWhenFallbackClient.clientInfo,
-            protocolVersion: enabledWhenFallbackClient.protocolVersion,
-            initializePayload: {
-              protocolVersion: enabledWhenFallbackClient.protocolVersion,
-              capabilities: requestContext?.clientCapabilities ?? {},
-              clientInfo: requestContext?.clientInfo ?? enabledWhenFallbackClient.clientInfo,
-            },
-            getClient: Effect.die("Stateless MCP requests do not expose a client RPC handle."),
-          });
+        const client = callingClient(fiber.context);
         return server
           .callTool({
             name,
@@ -2019,6 +2095,162 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
   });
 });
 
+const decodeProgram = Schema.decodeUnknownEffect(
+  Schema.Struct({
+    code: Schema.String.check(Schema.isMaxLength(CodeMode.MAX_CODE_CHARS)),
+    timeoutMs: Schema.optional(
+      Schema.Int.check(Schema.isBetween({ minimum: 1_000, maximum: CodeMode.MAX_TIMEOUT_MS })),
+    ),
+  }),
+);
+
+const CODE_MODE_DESCRIPTION = `Run one JavaScript program that calls several T3 Code tools. Use it when a task needs more than two or three T3 calls, or only part of a big result: reading many threads, joining lists, renaming in bulk. For one or two calls, call the tools directly.
+- \`code\` is the body of an async function: \`const { threads } = await tools.t3_thread_list({ limit: 50 }); return threads.map((t) => t.title);\`
+- Find the tools as usual first. Each T3 tool's description says whether a program can call it and what it resolves to; its input schema gives the arguments. Never guess either.
+- Only what you \`return\` or \`console.log\` comes back. Filter and join here; return little.
+- A failed call throws. Independent calls: \`Promise.all\`. At most 50 calls. No files, network, timers or modules.
+- It reads T3, and renames, groups, pins and snoozes threads and links issues and pull requests to them. Call every other T3 tool directly.`;
+
+const textOf = (result: McpSchema.CallToolResult) =>
+  result.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
+
+const parseJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
+const decodeToolFailure = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ message: Schema.String })),
+);
+
+/**
+ * Runs a program over T3's tools. Every call it makes goes through `server.callTool` as this
+ * caller, so it meets the same checks, records and limits as the agent calling that tool.
+ */
+const registerToolExecute = Effect.fn("McpHttpServer.registerToolExecute")(function* () {
+  const server = yield* McpServer.McpServer;
+  const threads = yield* ThreadManagementService.ThreadManagementService;
+  const programs = CodeMode.make();
+  yield* server.addTool({
+    tool: new McpSchema.Tool({
+      name: CodeMode.TOOL_EXECUTE,
+      description: CODE_MODE_DESCRIPTION,
+      inputSchema: {
+        type: "object",
+        properties: {
+          code: { type: "string" },
+          timeoutMs: {
+            type: "integer",
+            description: `Default ${CodeMode.DEFAULT_TIMEOUT_MS}, at most ${CodeMode.MAX_TIMEOUT_MS}.`,
+          },
+        },
+        required: ["code"],
+      },
+      annotations: { readOnlyHint: false, openWorldHint: true },
+      _meta: { "anthropic/alwaysLoad": true },
+    }),
+    annotations: Context.make(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients),
+    handle: Effect.fnUntraced(function* (payload) {
+      const context = yield* Effect.context<never>();
+      const invocation = Context.getOrUndefined(context, McpInvocationContext.McpInvocationContext);
+      const thread = invocation?.thread;
+      if (invocation === undefined || thread === undefined) {
+        return yield* new McpSchema.InvalidParams({
+          message: "tool_execute requires an active T3 thread session.",
+        });
+      }
+      // Only the adapter knows whether its harness asks before each call. It sends `code` when not.
+      if (invocation.toolExposure !== "code") {
+        return yield* new McpSchema.InvalidParams({
+          message: "tool_execute is not available in this session. Call the tools directly.",
+        });
+      }
+      const input = yield* decodeProgram(payload).pipe(
+        Effect.mapError((error) => new McpSchema.InvalidParams({ message: error.message })),
+      );
+      const client = callingClient(context);
+      const refusal = Effect.suspend(() => threads.getThreadShell(thread.threadId)).pipe(
+        Effect.map((shell) =>
+          shell === null ||
+          shell.deletedAt !== null ||
+          shell.archivedAt !== null ||
+          shell.providerInstanceId !== thread.providerInstanceId
+            ? "This session no longer owns its thread."
+            : CodeMode.modeRefusal({
+                runtimeMode: shell.runtimeMode,
+                interactionMode: shell.interactionMode,
+                runtimeModeCeiling: invocation.runtimeModeCeiling,
+              }),
+        ),
+        Effect.orElseSucceed(() => "The calling thread could not be read."),
+      );
+      const tools = server.tools.filter(({ annotations }) =>
+        isToolRegistrationEnabled(annotations, client.initializePayload),
+      );
+      const callTool = Effect.fnUntraced(function* (
+        name: string,
+        args: Record<string, unknown>,
+      ): Effect.fn.Return<CodeMode.CallOutcome> {
+        // The person can lower the thread's mode while a program runs.
+        const stopped = yield* refusal;
+        if (stopped !== undefined) return { ok: false, message: stopped };
+        return yield* server.callTool({ name, arguments: args }).pipe(
+          Effect.provideService(McpSchema.McpServerClient, client),
+          Effect.provideService(McpInvocationContext.McpInvocationContext, {
+            ...invocation,
+            inProgram: true,
+          }),
+          Effect.map((result): CodeMode.CallOutcome => {
+            const text = textOf(result);
+            if (result.isError === true) {
+              const failure = Option.getOrUndefined(decodeToolFailure(text));
+              return { ok: false, message: failure?.message ?? (text || `${name} failed.`) };
+            }
+            return {
+              ok: true,
+              value: result.structuredContent ?? Option.getOrElse(parseJson(text), () => text),
+            };
+          }),
+          Effect.catch((error) => {
+            const tool = tools.find((candidate) => candidate.tool.name === name)?.tool;
+            return Effect.succeed({
+              ok: false as const,
+              message:
+                isMcpInvalidParams(error) && tool !== undefined
+                  ? `${error.message}\nExpected inputSchema: ${encodeJsonText(tool.inputSchema)}`
+                  : error.message,
+            });
+          }),
+        );
+      });
+      const runPromise = Effect.runPromiseWith(context);
+      const refused = yield* refusal;
+      const result: CodeMode.ProgramResult =
+        refused !== undefined
+          ? { ok: false, error: refused, calls: [] }
+          : yield* Effect.promise((signal) =>
+              programs.run({
+                code: input.code,
+                timeoutMs: input.timeoutMs ?? CodeMode.DEFAULT_TIMEOUT_MS,
+                tools: tools.map(({ tool }) => tool.name),
+                call: (name, args, callSignal) =>
+                  runPromise(callTool(name, args), { signal: callSignal }),
+                signal,
+              }),
+            );
+      const fitted = CodeMode.fitResult(result, CodeMode.MAX_RESULT_BYTES);
+      return new McpSchema.CallToolResult({
+        isError: !fitted.ok,
+        structuredContent: fitted,
+        content: [{ type: "text", text: encodeJsonText(fitted) }],
+      });
+    }),
+  });
+});
+
+/** Off unless `T3CODE_FEATURE_FLAGS` has `code_mode`; then nothing a client lists changes. */
+const layerToolExecute = Layer.unwrap(
+  Effect.map(FeatureFlags.isOn("codeMode"), (codeMode) =>
+    codeMode ? Layer.effectDiscard(registerToolExecute()) : Layer.empty,
+  ),
+);
+
 /**
  * A provider session sending `MCP_TOOL_EXPOSURE_HEADER` (`deferred` or `deferred-proxy`)
  * lists only its core set (plus any tools dynamically loaded in `deferred` mode).
@@ -2040,8 +2272,12 @@ const layerDeferredListing = McpServer.visibility(
         return false;
       }
       const mode = parseMcpToolExposureMode(headers[MCP_TOOL_EXPOSURE_HEADER]);
-      if (mode === undefined || providerSessionId === undefined) {
-        return target !== McpToolExposure.TOOL_SEARCH && target !== McpToolExposure.TOOL_CALL;
+      if (mode === undefined || mode === "code" || providerSessionId === undefined) {
+        return (
+          target !== McpToolExposure.TOOL_SEARCH &&
+          target !== McpToolExposure.TOOL_CALL &&
+          (mode === "code" || target !== CodeMode.TOOL_EXECUTE)
+        );
       }
       return exposure.isListed(providerSessionId, target, mode);
     });
@@ -2053,6 +2289,7 @@ const layerDeferredListing = McpServer.visibility(
 export const layerToolSearch = Layer.mergeAll(
   servedToolkitRegistration(ToolSearchToolkit, ToolSearchHandlers.layer),
   Layer.effectDiscard(registerToolCall()),
+  layerToolExecute,
   layerDeferredListing,
 ).pipe(Layer.provide(layerToolExposure));
 

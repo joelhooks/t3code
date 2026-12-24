@@ -5,10 +5,9 @@ import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 
 /**
- * Sent by MCP clients that cannot defer tools themselves. `"deferred"` lists a core set plus
- * `tool_search` (for clients that reload on `notifications/tools/list_changed`); `"deferred-proxy"`
- * keeps a fixed core set plus `tool_search` (with schemas) and `tool_call` (for clients that
- * freeze their toolbox per turn).
+ * How a client wants T3's tools listed: `"deferred"` reloads its list as `tool_search` finds tools,
+ * `"deferred-proxy"` cannot, so it calls them through `tool_call`, and `"code"` lists them all with
+ * `tool_execute`, for clients with no code mode of their own.
  */
 export const MCP_TOOL_EXPOSURE_HEADER = "t3-tool-exposure";
 /** Sent on Codex's direct-only MCP registration so `tools/list` returns only its direct pair. */
@@ -18,13 +17,15 @@ export const CODEX_DIRECT_ONLY_T3_TOOL_SET: ReadonlySet<string> = new Set(
   CODEX_DIRECT_ONLY_T3_TOOLS,
 );
 
-export type McpToolExposureMode = "deferred" | "deferred-proxy";
+export type McpToolExposureMode = "deferred" | "deferred-proxy" | "code";
 
 export function parseMcpToolExposureMode(
   value: string | undefined,
 ): McpToolExposureMode | undefined {
   const trimmed = value?.trim();
-  return trimmed === "deferred" || trimmed === "deferred-proxy" ? trimmed : undefined;
+  return trimmed === "deferred" || trimmed === "deferred-proxy" || trimmed === "code"
+    ? trimmed
+    : undefined;
 }
 
 /**

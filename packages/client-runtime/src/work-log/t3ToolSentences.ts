@@ -2026,6 +2026,23 @@ const T3_TOOL_SENTENCES: ReadonlyMap<string, T3ToolSentence> = new Map<string, T
     },
   ],
   [
+    "Run\nRunning\nRan\na T3 program",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Running a T3 program",
+            completed: "Ran a T3 program",
+            failed: "Failed to run a T3 program",
+            declined: "Declined to run a T3 program",
+            stopped: "Stopped running a T3 program",
+            other: "Running a T3 program",
+          },
+        )}`,
+    },
+  ],
+  [
     "Search\nSearching\nSearched\nT3 tools",
     {
       detail: ({ status }: { status: string }) =>

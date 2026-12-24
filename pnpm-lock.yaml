@@ -1151,6 +1151,9 @@ importers:
       '@cursor/sdk':
         specifier: 1.7.0
         version: 1.7.0(patch_hash=47a9f46b03981430fe70c5ba27df1918bd979e5d93385d4e0f7898c6b46b6b12)(zod@4.6.7)
+      '@earendil-works/pi-codemode':
+        specifier: 1.10.0
+        version: 1.10.0
       '@effect/platform-node':
         specifier: 4.2.0
         version: 4.2.0(effect@4.2.0(patch_hash=d4ec8893d28ee89bb884a206b9585a610945b518118e7d2bf764007994cbf0ea))(redis@6.2.1)

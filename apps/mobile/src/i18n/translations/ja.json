@@ -8275,12 +8275,17 @@
   "b7a6a8d6c37949f6": [["name"], " を別のマシンに移動"],
   "d181b3bad4079daa": [["count", "plural", { "other": [["count"], " 件の T3 フィードバックを作成しました"] }]],
   "e7c9da1231bedb7a": [["count", "plural", { "other": [["count"], " 件の T3 フィードバックの作成を試みました"] }]],
+  "97013349154856ee": [["count", "plural", { "other": ["T3 プログラムを ", ["count"], " 件実行しました"] }]],
+  "de49829857f1be1d": [["count", "plural", { "other": ["T3 プログラムの実行を ", ["count"], " 件試みました"] }]],
   "99d5c1ebf7b55fa5": [
     [
       "status",
       "select",
       { "completed": "T3 フィードバックを作成しました", "declined": "T3 フィードバックの作成は拒否されました", "failed": "T3 フィードバックを作成できませんでした", "inProgress": "T3 フィードバックを作成しています", "other": "T3 フィードバックを作成しています", "stopped": "T3 フィードバックの作成を中止しました" }
     ]
+  ],
+  "582cb5dcb7e7b135": [
+    ["status", "select", { "completed": "T3 プログラムを実行しました", "declined": "T3 プログラムの実行は拒否されました", "failed": "T3 プログラムを実行できませんでした", "inProgress": "T3 プログラムを実行しています", "other": "T3 プログラムを実行しています", "stopped": "T3 プログラムの実行を中止しました" }]
   ],
   "7691b8f075264bbf": [["count", "plural", { "other": ["T3 ツールを ", ["count"], " 回検索しました"] }]],
   "8da6d26f2524bdc3": [["count", "plural", { "other": ["T3 ツールの検索を ", ["count"], " 回試みました"] }]],

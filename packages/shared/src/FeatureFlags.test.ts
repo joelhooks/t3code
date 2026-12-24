@@ -12,6 +12,7 @@ it.effect("resolves T3CODE_FEATURE_FLAGS lists", () =>
       [undefined, {}],
       [" secret_providers , typo_flag ", { secretProviders: true }],
       ["home_widgets", { homeWidgets: true }],
+      ["code_mode", { codeMode: true }],
       [
         "secret_providers=0,github_app_client_id=Iv23=x",
         { githubAppClientId: Option.some("Iv23=x") },
@@ -23,6 +24,7 @@ it.effect("resolves T3CODE_FEATURE_FLAGS lists", () =>
       assert.deepStrictEqual(yield* FeatureFlags.resolve(list), {
         secretProviders: false,
         homeWidgets: false,
+        codeMode: false,
         githubAppClientId: Option.none(),
         ...expected,
       });

@@ -13085,8 +13085,13 @@
   "9f218771174cc38d": "Monogramm",
   "d181b3bad4079daa": [["count", "plural", { "one": [["count"], " T3-Feedbackbericht verfasst"], "other": [["count"], " T3-Feedbackberichte verfasst"] }]],
   "e7c9da1231bedb7a": [["count", "plural", { "one": ["Versucht, ", ["count"], " T3-Feedbackbericht zu verfassen"], "other": ["Versucht, ", ["count"], " T3-Feedbackberichte zu verfassen"] }]],
+  "97013349154856ee": [["count", "plural", { "one": [["count"], " T3-Programm ausgeführt"], "other": [["count"], " T3-Programme ausgeführt"] }]],
+  "de49829857f1be1d": [["count", "plural", { "one": ["Versucht, ", ["count"], " T3-Programm auszuführen"], "other": ["Versucht, ", ["count"], " T3-Programme auszuführen"] }]],
   "99d5c1ebf7b55fa5": [
     ["status", "select", { "completed": "T3-Feedback verfasst", "declined": "Verfassen von T3-Feedback abgelehnt", "failed": "T3-Feedback konnte nicht verfasst werden", "inProgress": "T3-Feedback wird verfasst", "other": "T3-Feedback wird verfasst", "stopped": "Verfassen von T3-Feedback abgebrochen" }]
+  ],
+  "582cb5dcb7e7b135": [
+    ["status", "select", { "completed": "T3-Programm ausgeführt", "declined": "Ausführen eines T3-Programms abgelehnt", "failed": "T3-Programm konnte nicht ausgeführt werden", "inProgress": "T3-Programm wird ausgeführt", "other": "T3-Programm wird ausgeführt", "stopped": "Ausführen eines T3-Programms abgebrochen" }]
   ],
   "7691b8f075264bbf": [["count", "plural", { "one": ["T3-Tools ", ["count"], "-mal durchsucht"], "other": ["T3-Tools ", ["count"], "-mal durchsucht"] }]],
   "8da6d26f2524bdc3": [["count", "plural", { "one": ["Versucht, T3-Tools ", ["count"], "-mal zu durchsuchen"], "other": ["Versucht, T3-Tools ", ["count"], "-mal zu durchsuchen"] }]],

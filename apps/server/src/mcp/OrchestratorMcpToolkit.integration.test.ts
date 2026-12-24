@@ -903,17 +903,22 @@ describe("orchestrator MCP toolkit", () => {
         let text = finalItem!.text ?? "";
         let nextTextOffset = finalItem?.nextTextOffset ?? null;
         while (nextTextOffset !== null) {
+          const page = {
+            threadId: delegated.childThreadId,
+            itemId: finalItem!.itemId,
+            textOffset: nextTextOffset,
+            maxCharsPerItem: 50_000,
+          };
+          // A program may drop what it read, so its read leaves the result to be delivered.
+          yield* invoke("t3_thread_read", page, { ...invocation, inProgram: true });
           const beforeContinuation = yield* orchestrator.getThreadProjection(parentThreadId);
           expect(
             beforeContinuation.subagents.find((task) => task.id === queuedFollowup.taskId)
               ?.completionDelivery?.state,
           ).toBe("claimed");
-          const continuation = yield* invoke("t3_thread_read", {
-            threadId: delegated.childThreadId,
-            itemId: finalItem!.itemId,
-            textOffset: nextTextOffset,
-            maxCharsPerItem: 50_000,
-          }).pipe(Effect.withTracer(tracer));
+          const continuation = yield* invoke("t3_thread_read", page).pipe(
+            Effect.withTracer(tracer),
+          );
           const nextPage = yield* decodeThreadRead(continuation.structuredContent);
           text += nextPage.items[0]?.text ?? "";
           nextTextOffset = nextPage.items[0]?.nextTextOffset ?? null;

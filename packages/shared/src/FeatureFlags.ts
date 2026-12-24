@@ -3,6 +3,7 @@ import * as ConfigProvider from "effect/ConfigProvider";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 
 import * as HostProcess from "./HostProcess.ts";
 
@@ -16,6 +17,8 @@ const config = Config.all({
   secretProviders: Config.Boolean("secret_providers").pipe(Config.withDefault(false)),
   /** Agent-made phone Home Screen widgets, which only the unreleased Nitro app can place yet. */
   homeWidgets: Config.Boolean("home_widgets").pipe(Config.withDefault(false)),
+  /** Agents call T3's own tools from a program (`tool_execute`) instead of one at a time. */
+  codeMode: Config.Boolean("code_mode").pipe(Config.withDefault(false)),
   /** The public client ID of the T3 Code for GitHub app; unset turns its sign-in off. */
   githubAppClientId: Config.option(Config.String("github_app_client_id")),
 });
@@ -25,6 +28,13 @@ export type FeatureFlagValues = Config.Success<typeof config>;
 export class FeatureFlags extends Context.Service<FeatureFlags, FeatureFlagValues>()(
   "@t3tools/shared/FeatureFlags",
 ) {}
+
+/** Whether an on/off flag is set, for layers that also build where no flags are provided. */
+export const isOn = (flag: "homeWidgets" | "codeMode") =>
+  Effect.map(
+    Effect.serviceOption(FeatureFlags),
+    Option.exists((flags) => flags[flag]),
+  );
 
 /** The `name=value` pairs of a flags list, with a bare name read as `true`. */
 function parseList(list: string | undefined): Record<string, string> {

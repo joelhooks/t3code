@@ -3224,6 +3224,8 @@ export function claudeMcpQueryOverrides(input: {
   readonly mcpSession: McpProviderSession.McpProviderSessionConfig | undefined;
   readonly readOnlySandbox: boolean;
   readonly allowedTools?: ReadonlyArray<string>;
+  /** Also lists `tool_execute`, which runs a program over T3's tools. */
+  readonly codeMode?: boolean;
 }): {
   readonly allowedTools?: ReadonlyArray<string>;
   readonly mcpServers?: ClaudeQueryOptions["mcpServers"];
@@ -3248,6 +3250,9 @@ export function claudeMcpQueryOverrides(input: {
         url: session.endpoint,
         headers: {
           Authorization: session.authorizationHeader,
+          ...(input.codeMode === true
+            ? { [McpProviderSession.MCP_TOOL_EXPOSURE_HEADER]: "code" }
+            : {}),
         },
         timeout: CLAUDE_T3_MCP_TOOL_TIMEOUT_MS,
       },
@@ -16258,6 +16263,11 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             ...(queryPolicy.allowedTools === undefined
               ? {}
               : { allowedTools: queryPolicy.allowedTools }),
+            // Elsewhere each call may need its own approval, which one program would skip.
+            codeMode:
+              queryPolicy.permissionMode === "bypassPermissions" &&
+              turnInput.runtimePolicy.runtimeMode === "full-access" &&
+              (yield* FeatureFlags.isOn("codeMode")),
           });
           const environmentKey = ProviderAdapter.runtimePolicyEnvironmentKey(
             turnInput.runtimePolicy,
