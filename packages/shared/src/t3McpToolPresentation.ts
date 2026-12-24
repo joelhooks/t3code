@@ -613,6 +613,12 @@ export function resolveT3McpToolDefinition(
   ) {
     return T3_MCP_TOOLS.t3_thread_configuration!;
   }
+  if (
+    name === "schedule_task" &&
+    (fields?.scheduledTaskId ?? asSummaryInput(fields?.args)?.scheduledTaskId) != null
+  ) {
+    return T3_MCP_TOOLS.update_scheduled_task!;
+  }
   const action = fields?.action;
   const actionTool = typeof action === "string" ? ACTION_TOOLS[name]?.(action) : undefined;
   return actionTool !== undefined && Object.hasOwn(T3_MCP_TOOLS, actionTool)
@@ -620,12 +626,10 @@ export function resolveT3McpToolDefinition(
     : T3_MCP_TOOLS[name]!;
 }
 
-/** Tools whose summary depends on which fields a call sets. */
+/** Tools whose summary depends on the action a call names, while their label does not. */
 const ACTION_SUMMARIES: Readonly<
   Record<string, (input: SummaryInput) => T3McpToolSummaryAction | undefined>
 > = {
-  schedule_task: ({ scheduledTaskId }) =>
-    scheduledTaskId === undefined ? "schedule-create" : "schedule-update",
   awakes_watch: ({ action }) =>
     action === "list" || action === "status"
       ? "schedule-list"

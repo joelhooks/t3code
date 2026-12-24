@@ -829,7 +829,7 @@ export const Thread = {
       readonly worktreePath?: string | null;
       readonly expectedWorktreePath?: string | null;
       readonly expectedEmpty?: boolean;
-      readonly continuation?: { readonly text: string } | "resume";
+      readonly continuation?: "resume";
     },
   ): CommandBuilder => ({
     _tag: "CommandBuilder",
@@ -841,7 +841,6 @@ export const Thread = {
         continuation === undefined
           ? undefined
           : {
-              ...(continuation === "resume" ? {} : continuation),
               resumeRunId: yield* orFail(
                 activeRunId(yield* projectionOf(ctx.orchestrator, tid)),
                 "thread.metadata.update: no run to continue",

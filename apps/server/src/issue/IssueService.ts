@@ -92,9 +92,10 @@ class DetailRead implements Equal.Equal {
 }
 
 /** One issue as one tracker account sees it; the host's credential is the server's own. */
-function detailCacheKey(project: ProjectTrackerBinding, key: string): string {
+function detailCacheKey(project: ProjectTrackerBinding, key: string, brief: boolean): string {
   return [project.tracker, project.host, project.accountId ?? "", project.scope, key]
     .map((part) => part.toLowerCase())
+    .concat(brief ? "brief" : [])
     .join(" ");
 }
 
@@ -226,7 +227,10 @@ export class IssueService extends Context.Service<
     readonly summaries: (
       input: IssueSummariesInput,
     ) => Effect.Effect<ReadonlyArray<IssueSummary>, IssueError>;
-    readonly detail: (input: IssueDetailInput) => Effect.Effect<IssueDetail, IssueError>;
+    /** A `brief` detail may lack reactions, events and permissions, for a faster answer. */
+    readonly detail: (
+      input: IssueDetailInput & { readonly brief?: boolean },
+    ) => Effect.Effect<IssueDetail, IssueError>;
     readonly linkMetadata: (input: IssueRef) => Effect.Effect<TrackerIssueLink, IssueError>;
     readonly comments: (
       input: IssueCommentsPageInput,
@@ -282,9 +286,11 @@ const make = Effect.gen(function* () {
     project: ProjectTrackerBinding,
     key: string,
   ) {
-    const own = detailCacheKey(project, key);
-    for (const held of new Set([own, yield* GitHubAgentCall.cacheKey(own)])) {
-      yield* Cache.invalidate(details, new DetailRead(held, Effect.never));
+    for (const brief of [false, true]) {
+      const own = detailCacheKey(project, key, brief);
+      for (const held of new Set([own, yield* GitHubAgentCall.cacheKey(own)])) {
+        yield* Cache.invalidate(details, new DetailRead(held, Effect.never));
+      }
     }
   });
 
@@ -721,24 +727,28 @@ const make = Effect.gen(function* () {
       Effect.tap((project) =>
         input.refresh === true ? invalidateDetail(project, input.key) : Effect.void,
       ),
-      Effect.flatMap((project) =>
-        // An issue carries what its reader may do, and an agent's call reads as another account.
-        Effect.flatMap(GitHubAgentCall.cacheKey(detailCacheKey(project, input.key)), (key) =>
-          Cache.get(
-            details,
-            new DetailRead(
-              key,
+      Effect.flatMap(
+        Effect.fnUntraced(function* (project) {
+          const read = Effect.fnUntraced(function* (brief: boolean) {
+            return new DetailRead(
+              // An issue carries what its reader may do, and an agent's call reads as another account.
+              yield* GitHubAgentCall.cacheKey(detailCacheKey(project, input.key, brief)),
               project.api
                 .getIssue({
                   cwd: project.project.workspaceRoot,
                   host: project.host,
                   scope: project.scope,
                   key: input.key,
+                  brief,
                 })
                 .pipe(Effect.mapError(toIssueError("detail"))),
-            ),
-          ),
-        ).pipe(Effect.map((issue) => toDetail(project, issue))),
+            );
+          });
+          const whole = yield* read(false);
+          // A whole detail already here serves a brief one too.
+          const useWhole = input.brief !== true || (yield* Cache.has(details, whole));
+          return toDetail(project, yield* Cache.get(details, useWhole ? whole : yield* read(true)));
+        }),
       ),
     );
 

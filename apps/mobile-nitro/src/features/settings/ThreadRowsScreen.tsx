@@ -465,6 +465,7 @@ export function ThreadRowsScreen() {
                     ),
                     context: {
                       project: sample.project,
+                      projectDisplayName: sample.project.title,
                       projectIconFallbacks: undefined,
                       environmentLabel: showsEnvironments
                         ? sample.remote
