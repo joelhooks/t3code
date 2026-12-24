@@ -19,6 +19,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as McpToolAccessTestkit from "../mcp/McpToolAccess.testkit.ts";
 import { OrchestratorDispatchError } from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import {
   holdMayEndItself,
   inheritedHold,
@@ -399,6 +400,7 @@ const runSequence = Effect.fnUntraced(function* (seed: number) {
           removeAlert: () => Effect.void,
         }),
         Layer.succeed(ProjectStore.ProjectStoreV2, {} as never),
+        Layer.succeed(ProviderAdapterRegistry.ProviderAdapterRegistryV2, {} as never),
         Layer.succeed(ProcessRunner.ProcessRunner, {
           run: ({ onStdoutChunk }) => {
             onStdoutChunk?.(new TextEncoder().encode(CHECK_STARTED));

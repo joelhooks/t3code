@@ -43,6 +43,7 @@ import * as Stream from "effect/Stream";
 
 import type * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import { stopHoldsWakes, threadNotIdle, wakeLeavesQueue } from "../orchestration-v2/QueueHold.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
@@ -57,7 +58,7 @@ import { commandsBlockedBy, pausedForMs, pauseWatch, resumeWatch } from "./pause
 import { awakesRefusal } from "./refusal.ts";
 import { secretRefusal } from "./secretText.ts";
 import { dispatchWake } from "./sendFault.ts";
-import { delegatedRefusal } from "./subagents.ts";
+import { delegatedRefusal, mayArmWatches } from "./subagents.ts";
 import * as WakeAlerts from "./WakeAlerts.ts";
 import {
   isWakeMessageId,
@@ -103,6 +104,7 @@ import {
   warnOfOften,
   type WatchDefinition,
   type WatchEvent,
+  withoutArmingAgain,
 } from "./watchState.ts";
 
 /** Gets each watch event as one JSON line on stdin, so an outside bus can follow along. */
@@ -262,6 +264,7 @@ const make = Effect.gen(function* () {
   const wakeAlerts = yield* WakeAlerts.WakeAlerts;
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const projects = yield* ProjectStore.ProjectStoreV2;
+  const adapters = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
   const processRunner = yield* ProcessRunner.ProcessRunner;
   const random = yield* SecureRandom.SecureRandom;
   const fileSystem = yield* FileSystem.FileSystem;
@@ -569,6 +572,19 @@ const make = Effect.gen(function* () {
     };
   });
 
+  /** Leaves out the advice to arm a watch again where the thread would be refused. */
+  const textFor = Effect.fnUntraced(function* (threadId: ThreadId, text: string) {
+    const plain = withoutArmingAgain(text);
+    if (plain === text) return text;
+    const mayArm = yield* Effect.gen(function* () {
+      const thread = yield* readThread(threadId);
+      if (thread === null) return false;
+      const { tools } = yield* (yield* adapters.get(thread.providerInstanceId)).getCapabilities();
+      return mayArmWatches(thread, tools);
+    }).pipe(Effect.orElseSucceed(() => false));
+    return mayArm ? text : plain;
+  });
+
   /** Returns when to look again. */
   const send = Effect.fn("AwakesService.send")(function* (
     watch: StoredWatch,
@@ -587,7 +603,9 @@ const make = Effect.gen(function* () {
       );
     }
     // A check can have added to it since the lane chose it, and from here on none can.
-    const { text, outcome, summary } = watches.get(watch.id)?.facts.pending[0] ?? delivery;
+    const owed = watches.get(watch.id)?.facts.pending[0] ?? delivery;
+    const { outcome, summary } = owed;
+    const text = yield* textFor(watch.threadId, owed.text);
     yield* Effect.forEach(earlier.lost, wakePrompts.forget, { discard: true });
     yield* killPoint("after_match_before_send");
     const commandId = CommandId.make(

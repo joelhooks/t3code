@@ -66,6 +66,10 @@ afterEach(() => {
 });
 
 const threadId = ThreadId.make("thread:awakes");
+/** Lets the thread arm watches on this file's provider, whose callers T3 Code cannot check. */
+const nameThread = () => {
+  process.env.T3CODE_AWAKES_ALLOWED_THREADS = threadId;
+};
 const START = Date.parse("2026-06-01T12:00:00.000Z");
 const MINUTE = 60_000;
 const BRIDGE_ENV = { T3CODE_AWAKES_BRIDGE_COMMAND: "notify-bus" };
@@ -2940,10 +2944,47 @@ describe("AwakesService", () => {
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     );
 
+    it.effect.each([
+      { thread: "may arm watches", named: true },
+      { thread: "may not, as its provider cannot be checked", named: false },
+    ])("ends an expired wake with what fits a thread that $thread", ({ named }) =>
+      Effect.gen(function* () {
+        if (named) nameThread();
+        const world = yield* makeWorld;
+        yield* world.server(
+          Effect.gen(function* () {
+            yield* seed(world.folder);
+            for (const [input, ending, again] of [
+              [
+                until("Build", "never"),
+                "Read the Build log.\n\nIt is no longer running. Follow the instruction above.",
+                " If it doesn't say what to do on expiry, arm it again only if it's still needed.",
+              ],
+              [
+                { ...until("Release", "never"), instruction: undefined },
+                "It is no longer running.",
+                " Arm it again only if it's still needed.",
+              ],
+            ] as const) {
+              yield* arm({ ...input, expiresInMs: MINUTE });
+              yield* world.awaitSaved(({ facts }) => facts.checks > 0);
+              yield* TestClock.adjust("2 minutes");
+              const wake = yield* Queue.take(world.prompts);
+              expect(wake.text.endsWith(named ? `${ending}${again}` : ending)).toBe(true);
+              yield* wake.end();
+              yield* world.awaitTurnEnd();
+              yield* TestClock.adjust("2 minutes");
+            }
+          }),
+        );
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    );
+
     it.effect(
       "tells the thread when a watch expires, carrying its instruction and cutting any oversized saved one",
       () =>
         Effect.gen(function* () {
+          nameThread();
           const closing =
             "It is no longer running. Follow the instruction above. If it doesn't say what to do on expiry, arm it again only if it's still needed.";
 

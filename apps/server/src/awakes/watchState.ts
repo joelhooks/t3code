@@ -522,10 +522,15 @@ const settleTick = (
   };
 };
 
-const EXPIRED_END_WITH_INSTRUCTION =
-  "It is no longer running. Follow the instruction above. If it doesn't say what to do on expiry, arm it again only if it's still needed.";
-const EXPIRED_END_WITHOUT_INSTRUCTION =
-  "It is no longer running. Arm it again only if it's still needed.";
+const ARM_AGAIN_UNLESS_TOLD =
+  " If it doesn't say what to do on expiry, arm it again only if it's still needed.";
+const ARM_AGAIN = " Arm it again only if it's still needed.";
+const EXPIRED_END_WITH_INSTRUCTION = `It is no longer running. Follow the instruction above.${ARM_AGAIN_UNLESS_TOLD}`;
+const EXPIRED_END_WITHOUT_INSTRUCTION = `It is no longer running.${ARM_AGAIN}`;
+
+/** The text of a wake for a thread that may not arm a watch any more, such as on another provider. */
+export const withoutArmingAgain = (text: string): string =>
+  text.replaceAll(ARM_AGAIN_UNLESS_TOLD, "").replaceAll(ARM_AGAIN, "");
 
 const lastCheckNote = (results: ReadonlyArray<CheckResult>): string => {
   if (results.some(({ couldNotRun }) => couldNotRun === true)) {
