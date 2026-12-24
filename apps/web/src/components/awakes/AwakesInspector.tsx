@@ -2,6 +2,7 @@ import {
   formatAwakeCountdown,
   formatAwakeElapsed,
   hasWaitingWake,
+  isPausedAwake,
   runLetsOthersThrough,
 } from "@t3tools/client-runtime/cartridges";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -9,7 +10,7 @@ import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { AwakesWatchRecord, AwakesWatchStatus } from "@t3tools/contracts/awakes";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
-import { ArrowRightIcon, CheckIcon } from "lucide-react";
+import { ArrowRightIcon, CheckIcon, PauseIcon } from "lucide-react";
 import { Fragment, useState, type ReactNode } from "react";
 
 import { RelativeTime } from "~/components/RelativeTime";
@@ -281,9 +282,15 @@ function WatchDetail(props: {
 /** The record names only the current state, so later machine states cannot be listed here. */
 function WatchPipeline({ watch }: { readonly watch: AwakesWatchRecord }) {
   const gt = useGT();
-  const current =
-    watch.currentState ||
-    (watch.kind === "repeat" ? gt`Waiting for the next follow-up` : gt`Waiting for exit 0`);
+  const paused = isPausedAwake(watch);
+  const state = watch.currentState ? (
+    <span className="font-mono wrap-anywhere">{watch.currentState}</span>
+  ) : null;
+  const current = paused
+    ? gt({ context: "watch status" })`Paused`
+    : watch.kind === "repeat"
+      ? gt`Waiting for the next follow-up`
+      : gt`Waiting for exit 0`;
   const steps: ReadonlyArray<{ readonly key: string; readonly node: ReactNode }> = [
     {
       key: "armed",
@@ -296,7 +303,18 @@ function WatchPipeline({ watch }: { readonly watch: AwakesWatchRecord }) {
     },
     {
       key: "current",
-      node: <span className="wrap-anywhere text-foreground">{current}</span>,
+      node: (
+        <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-foreground">
+          {paused ? (
+            <PauseIcon
+              aria-hidden
+              className="size-3 shrink-0 fill-current text-warning-foreground"
+            />
+          ) : null}
+          {paused || state === null ? <span className="text-balance">{current}</span> : null}
+          {state}
+        </span>
+      ),
     },
     {
       key: "wake",
@@ -304,7 +322,7 @@ function WatchPipeline({ watch }: { readonly watch: AwakesWatchRecord }) {
     },
   ];
   return (
-    <ol aria-label={gt`Watch progress`} className="flex min-w-0 items-stretch gap-1.5 text-xs">
+    <ol aria-label={gt`Watch progress`} className="flex min-w-0 items-stretch gap-1 text-xs">
       {steps.map((step, index) => (
         <Fragment key={step.key}>
           {index > 0 ? (
@@ -315,10 +333,14 @@ function WatchPipeline({ watch }: { readonly watch: AwakesWatchRecord }) {
           <li
             aria-current={step.key === "current" ? "step" : undefined}
             className={cn(
-              "flex min-w-0 items-center rounded-md border px-2 py-1.5",
+              "flex items-center rounded-md border px-2 py-1.5",
+              // The steps around the current one give way first. None gets narrower than its longest word.
               step.key === "current"
-                ? "flex-1 border-ring bg-card font-mono ring-1 ring-ring"
-                : "border-border",
+                ? cn(
+                    "min-w-min grow bg-card",
+                    paused ? "border-warning" : "border-ring ring-1 ring-ring",
+                  )
+                : "shrink-[9999] border-border",
             )}
           >
             {step.node}

@@ -1,21 +1,7 @@
-import type { AwakesWatchRecord } from "@t3tools/contracts/awakes";
-
 const timeOf = (iso: string | null | undefined): number | null => {
   const time = iso ? Date.parse(iso) : Number.NaN;
   return Number.isFinite(time) ? time : null;
 };
-
-/** The time worth waiting for: a repeat's next follow-up, or when any other watch gives up. */
-export const awakeDeadline = (watch: AwakesWatchRecord): string | null =>
-  (watch.kind === "repeat" ? watch.nextDueAt : (watch.expiresAt ?? watch.nextDueAt)) ?? null;
-
-/** Soonest deadline first, so the pill names the watch that ends its wait next. */
-export function sortAwakesByDeadline(
-  watches: ReadonlyArray<AwakesWatchRecord>,
-): ReadonlyArray<AwakesWatchRecord> {
-  const rank = (watch: AwakesWatchRecord) => timeOf(awakeDeadline(watch)) ?? Number.MAX_VALUE;
-  return [...watches].sort((left, right) => rank(left) - rank(right));
-}
 
 /** Percent of the wait that has passed, or null when it has no measurable span. */
 export function awakeProgress(

@@ -78,7 +78,9 @@ export const AwakesWatchRecord = Schema.Struct({
       }),
     ),
   ),
-  /** Why the wake waits, or why the watch ended. */
+  /** Since when it runs no checks, as its thread may not run commands. Older servers leave it out. */
+  pausedAt: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** Why the wake waits, why the watch is paused, or why it ended. */
   failureMessage: Schema.optionalKey(Schema.NullOr(Schema.String)),
   wakeInstruction: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });

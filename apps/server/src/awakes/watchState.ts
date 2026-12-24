@@ -830,6 +830,7 @@ export const toRecord = (
             since: iso(wait.since),
             holdsOthers: wait.reason === "stop" || (wait.until === null && threadBroken),
           },
+    pausedAt: paused === null ? null : isoOrNull(facts.paused?.since ?? null),
     failureMessage:
       [wait === undefined ? facts.failure : inDoubt ? IN_DOUBT_NOTICE : waitNotice(wait), paused]
         .filter((notice) => notice !== null)

@@ -2219,6 +2219,7 @@ describe("AwakesService", () => {
               expect(yield* awakes.get(watch.id)).toMatchObject({
                 status: "active",
                 nextDueAt: null,
+                pausedAt: expect.stringMatching(/^2026-06-01T12:0/u),
                 failureMessage: expect.stringContaining(says),
               });
               return watch;
@@ -2241,6 +2242,7 @@ describe("AwakesService", () => {
               expect(yield* Queue.size(world.ran)).toBe(1);
               expect(yield* awakes.get(id)).toMatchObject({
                 status: "satisfied",
+                pausedAt: null,
                 failureMessage: null,
               });
             }),

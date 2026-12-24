@@ -9,6 +9,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as SubscriptionRef from "effect/SubscriptionRef";
+import { mSource } from "gt-i18n";
 
 import {
   AVAILABLE_CONNECTION_STATE,
@@ -22,9 +23,11 @@ import {
   awakeCountdownTick,
   awakesForThread,
   createAwakesEnvironmentCommands,
+  awakesPillFocus,
   filterActiveAwakes,
   formatAwakeCountdown,
   groupAwakes,
+  pausedAwakesLabel,
   runLetsOthersThrough,
 } from "./awakes.ts";
 
@@ -160,6 +163,52 @@ describe("awakes", () => {
     expect(waiting.map(({ id }) => id)).toEqual(["held", "repeat"]);
     expect(active.map(({ id }) => id)).toEqual(["repeat", "running"]);
     expect(ended.map(({ id }) => id)).toEqual(["ran"]);
+  });
+
+  it("puts what a person can act on first in the pill", () => {
+    const active = (id: string, expiresAt: string) => ({
+      ...watch(id, "thread-1", "active"),
+      expiresAt,
+    });
+    const running = active("running", "2026-06-01T13:00:00.000Z");
+    const paused = {
+      ...active("paused", "2026-06-01T15:00:00.000Z"),
+      pausedAt: "2026-06-01T11:50:00.000Z",
+      failureMessage: "Paused: its thread is in plan mode.",
+    };
+    const longer = { ...paused, id: "longer", pausedAt: "2026-06-01T11:00:00.000Z" };
+    const held = {
+      ...paused,
+      id: "held",
+      waitingWake: { reason: "person", retryAt: null } as const,
+    };
+    // Paused when it ran out, which it no longer is.
+    const ended = { ...paused, id: "ended", status: "expired" as const };
+    // Before the server said so in a field, it was only in the notice.
+    const { pausedAt: _pausedAt, ...older } = paused;
+    const focusOf = (...watches: ReadonlyArray<AwakesWatchRecord>) => {
+      const focus = awakesPillFocus(groupAwakes(watches));
+      return focus && [focus.kind, focus.watch.id, focus.count];
+    };
+    expect(focusOf()).toBeNull();
+    expect(focusOf(ended)).toBeNull();
+    expect(focusOf(running)).toEqual(["watching", "running", 1]);
+    expect(focusOf(older)).toEqual(["watching", "paused", 1]);
+    expect(focusOf(running, paused, longer)).toEqual(["paused", "longer", 2]);
+    expect(focusOf(running, paused, held)).toEqual(["wake", "held", 1]);
+    expect(groupAwakes([running, paused, longer]).active.map(({ id }) => id)).toEqual([
+      "longer",
+      "paused",
+      "running",
+    ]);
+  });
+
+  it.each([
+    [1, 1, "Paused"],
+    [2, 2, "2 paused"],
+    [1, 2, "1 of 2 paused"],
+  ])("says of %i paused out of %i: %s", (paused, active, label) => {
+    expect(mSource(pausedAwakesLabel(paused, active))).toBe(label);
   });
 
   it.each([

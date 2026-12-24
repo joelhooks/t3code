@@ -6,6 +6,7 @@ import {
   formatAwakeElapsed,
   groupAwakes,
   hasWaitingWake,
+  isPausedAwake,
   runLetsOthersThrough,
 } from "@t3tools/client-runtime/cartridges";
 import { toServerClock } from "@t3tools/client-runtime/clock";
@@ -60,6 +61,11 @@ const STATUS_LABELS: Record<AwakesWatchStatus, string | Msg> = {
   cancelled: msg({ context: "watch status" })`Cancelled`,
   failed: msg({ context: "watch status" })`Failed`,
 };
+
+const PAUSED_LABEL = msg({ context: "watch status" })`Paused`;
+
+const statusLabel = (watch: AwakesWatchRecord) =>
+  isPausedAwake(watch) ? PAUSED_LABEL : STATUS_LABELS[watch.status];
 
 export function AwakesInspectorSheet(props: {
   readonly threadRef: ScopedThreadRef;
@@ -151,7 +157,7 @@ function WatchRow(props: {
   const m = useMessages();
   const palette = useAccentPalette();
   const { watch } = props;
-  const deadline = watch.status === "active" ? awakeDeadline(watch) : null;
+  const deadline = watch.status === "active" && !isPausedAwake(watch) ? awakeDeadline(watch) : null;
   const nowMs = useVisibleSecondClock(deadline !== null, (clientMs) =>
     awakeCountdownTick(deadline, toServerClock(props.environmentId, clientMs)),
   );
@@ -180,7 +186,7 @@ function WatchRow(props: {
         </Text>
       </View>
       <Text className="shrink-0 text-xs tabular-nums text-foreground-muted">
-        {deadline ? formatAwakeCountdown(deadline.at, nowMs) : m(STATUS_LABELS[watch.status])}
+        {deadline ? formatAwakeCountdown(deadline.at, nowMs) : m(statusLabel(watch))}
       </Text>
     </Pressable>
   );
@@ -327,7 +333,7 @@ function WatchInspector(props: {
                     : "text-foreground-muted",
               )}
             >
-              {m(STATUS_LABELS[watch.status])}
+              {m(statusLabel(watch))}
             </Text>
           </View>
         </View>
@@ -335,7 +341,13 @@ function WatchInspector(props: {
           {watch.label}
         </Text>
         {watch.failureMessage && !hasWaitingWake(watch) ? (
-          <Text selectable className="text-sm text-danger-foreground">
+          <Text
+            selectable
+            className={cn(
+              "text-sm",
+              isActive ? "text-warning-foreground" : "text-danger-foreground",
+            )}
+          >
             {watch.failureMessage}
           </Text>
         ) : null}
