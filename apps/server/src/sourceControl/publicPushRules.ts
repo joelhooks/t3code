@@ -56,8 +56,11 @@ export interface PublicPushRule {
   readonly kind: "path" | "content";
   readonly pattern: RegExp;
   readonly why: string;
-  /** A secret is never waived, and never shown whole. */
+  /** A secret is never shown, and never waived unless it is a guess. */
   readonly secret: boolean;
+  readonly isGuess?: boolean;
+  /** Only lines of files with such a path are looked at, and no message or name. */
+  readonly inFile?: RegExp;
 }
 
 export interface PublicPushFinding {
@@ -69,6 +72,7 @@ export interface PublicPushFinding {
   readonly excerpt: string;
   readonly why: string;
   readonly secret: boolean;
+  readonly isGuess?: boolean;
 }
 
 const path = (id: string, pattern: RegExp, why: string): PublicPushRule => ({
@@ -97,6 +101,11 @@ const secret = (id: string, pattern: RegExp, why: string): PublicPushRule => ({
 // bound on what it reads before it fails.
 const BUILT_IN: ReadonlyArray<PublicPushRule> = [
   path("brain-path", /(^|\/)\.brain(\/|-private)/, "notes there belong in a private repository"),
+  path(
+    "env-file",
+    /(?:^|\/)\.env(?:\.production)?(?:\.local)?$/,
+    "settings files with real values stay out of public repositories",
+  ),
   path("agent-state", /(^|\/)\.(pi|agent)\//, "agent state is private to its machine"),
   content(
     "home-path",
@@ -173,6 +182,18 @@ const BUILT_IN: ReadonlyArray<PublicPushRule> = [
     /\btskey-[a-z]{3,12}-[A-Za-z0-9]{8,32}-[A-Za-z0-9]{16,}/,
     "a Tailscale key",
   ),
+  // Many keys have no shape of their own, so these go by the name before them. A guess, so a path
+  // can waive it.
+  {
+    ...secret(
+      "env-secret",
+      /^\s{0,16}(?:export\s{1,8})?(?!(?:NEXT_PUBLIC|VITE|EXPO_PUBLIC|PUBLIC|GATSBY|REACT_APP|NUXT_PUBLIC)_)[A-Za-z0-9_]{0,80}_(?:KEY|TOKEN|SECRET|PASSWORD)\s{0,8}=\s{0,8}["']?(?!op:\/\/)(?![a-z_.-]{16,128}(?:["'\s#]|$))(?![A-Z_.-]{16,128}(?:["'\s#]|$))(?!(.)\1{15})(?![^\s"'#]{0,128}(?:[Yy]our|YOUR|[Ee]xample|EXAMPLE|[Cc]hange|CHANGE|[Pp]laceholder|[Dd]ummy|[Ff]ake|xxx|XXX))[^\s"'#$<>{}]{16,}/,
+      "a secret in a settings file",
+    ),
+    isGuess: true,
+    inFile:
+      /(?:^|\/)\.env(?:\.(?!example|sample|template|dist|schema|defaults?|test|testing|ci)[A-Za-z0-9_-]+)*$/i,
+  },
 ];
 
 /** The names of private machines. */
@@ -222,6 +243,7 @@ export function publicPushRules(
 
 const excerpt = (rule: PublicPushRule, text: string): string => {
   const match = rule.pattern.exec(text)?.[0] ?? "";
+  if (rule.inFile !== undefined) return `${/[A-Za-z0-9_]+(?=\s*=)/.exec(match)?.[0] ?? ""}=…`;
   if (rule.secret) return `${match.slice(0, 4)}… (${match.length} characters)`;
   return match.length > 120 ? `${match.slice(0, 117)}...` : match;
 };
@@ -251,6 +273,7 @@ const found = (
         excerpt: excerpt(rule, reading),
         why: rule.why,
         secret: rule.secret,
+        ...(rule.isGuess === true ? { isGuess: true } : {}),
       },
     ];
   });
@@ -259,11 +282,17 @@ const found = (
 /** What the rules find in a commit's message, the paths it adds or changes, and the lines it adds. */
 export const checkPublicPush = (rules: ReadonlyArray<PublicPushRule>) => {
   const inContent = rules.filter((rule) => rule.kind === "content");
+  const anywhere = rules.filter((rule) => rule.inFile === undefined);
+  const inText = inContent.filter((rule) => rule.inFile === undefined);
   return {
-    message: (commit: string, text: string) => found(inContent, text, { commit, file: null }),
-    path: (commit: string, file: string) => found(rules, file, { commit, file }),
+    message: (commit: string, text: string) => found(inText, text, { commit, file: null }),
+    path: (commit: string, file: string) => found(anywhere, file, { commit, file }),
     addedLine: (commit: string, file: string, line: number, text: string) =>
-      found(inContent, text, { commit, file, line }),
+      found(
+        inContent.filter((rule) => rule.inFile === undefined || rule.inFile.test(file)),
+        text,
+        { commit, file, line },
+      ),
   };
 };
 
@@ -274,7 +303,7 @@ export const decodeAllowedPaths = Schema.decodeUnknownEffect(
 );
 
 export const isWaivable = (finding: PublicPushFinding): boolean =>
-  !finding.secret && finding.file !== null;
+  (!finding.secret || finding.isGuess === true) && finding.file !== null;
 
 export const isWaived = (finding: PublicPushFinding, allowed: ReadonlyArray<string>): boolean =>
   isWaivable(finding) &&

@@ -148,6 +148,28 @@ describe("the rules for a public push", () => {
     for (const parts of samples.leaves) expect(rulesIn(parts), parts[0]).toEqual([]);
   });
 
+  it("finds a secret in a settings file by its name, which a path can waive", () => {
+    const foundIn = ({
+      file,
+      parts,
+    }: {
+      readonly file: string;
+      readonly parts: ReadonlyArray<string>;
+    }) => check.addedLine("sha", file, 1, parts.join(""));
+    for (const sample of samples.settingsFinds) {
+      const found = foundIn(sample);
+      expect(
+        found.map((finding) => finding.rule),
+        sample.parts[0],
+      ).toEqual(["env-secret"]);
+      expect(found[0]!.excerpt).toMatch(/^[A-Z_]+=…$/);
+      expect(PublicPushRules.isWaived(found[0]!, [sample.file])).toBe(true);
+    }
+    for (const sample of samples.settingsLeaves) expect(foundIn(sample), sample.file).toEqual([]);
+    expect(check.path("sha", "apps/web/.env.production")).toHaveLength(1);
+    expect(check.path("sha", "apps/web/.env.example")).toEqual([]);
+  });
+
   it("leaves alone what only looks like it", () => {
     for (const text of ["the quill on my desk", "sk-short", "100.128.0.1", "/Users/", "xoxo-hello"])
       expect(check.addedLine("sha", "a.txt", 1, text)).toEqual([]);

@@ -250,5 +250,35 @@
     ["tskey-", "auth-xxxxx"],
     ["the task-", "abcdefghijklmnopqrstuvwxyz"],
     ["secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,"]
+  ],
+  "settingsFinds": [
+    { "file": ".env.production", "parts": ["HONEYCOMB_API_KEY=", "a1B2c3D4e5F6", "g7H8i9J0k1L2"] },
+    {
+      "file": "apps/web/.env.development",
+      "parts": ["export MAIL_TOKEN='", "a1B2c3D4e5F6", "g7H8i9J0k1L2", "'"]
+    },
+    { "file": ".env", "parts": ["LOOPS_API_KEY = \"", "0123456789", "abcdef", "\" # mail"] },
+    { "file": ".env.local", "parts": ["DB_PASSWORD=", "correct9horse", "8battery"] },
+    { "file": "a/.env.staging", "parts": ["NEXTAUTH_SECRET=", "XkPqLmZ", "tRwVbNcYd"] }
+  ],
+  "settingsLeaves": [
+    { "file": ".env.example", "parts": ["HONEYCOMB_API_KEY=", "a1B2c3D4e5F6", "g7H8i9J0k1L2"] },
+    {
+      "file": "apps/web/.env.test",
+      "parts": ["HONEYCOMB_API_KEY=", "a1B2c3D4e5F6", "g7H8i9J0k1L2"]
+    },
+    { "file": "src/config.ts", "parts": ["HONEYCOMB_API_KEY=", "a1B2c3D4e5F6", "g7H8i9J0k1L2"] },
+    {
+      "file": ".env.production",
+      "parts": ["NEXT_PUBLIC_POSTHOG_KEY=", "a1B2c3D4e5F6", "g7H8i9J0k1L2"]
+    },
+    { "file": ".env.production", "parts": ["VITE_MAP_TOKEN=", "a1B2c3D4e5F6", "g7H8i9J0k1L2"] },
+    { "file": ".env", "parts": ["API_KEY=your-api-key-1234567890"] },
+    { "file": ".env", "parts": ["API_KEY=op://vault/item/field1234"] },
+    { "file": ".env", "parts": ["API_KEY=${OTHER_API_KEY_12345}"] },
+    { "file": ".env", "parts": ["API_KEY=replace_me_with_a_real_one"] },
+    { "file": ".env", "parts": ["API_KEY=short1"] },
+    { "file": ".env", "parts": ["API_KEY="] },
+    { "file": ".env", "parts": ["LOG_LEVEL=", "a1B2c3D4e5F6", "g7H8i9J0k1L2"] }
   ]
 }
