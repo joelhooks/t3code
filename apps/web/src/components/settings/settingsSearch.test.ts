@@ -6,6 +6,7 @@ import {
   getSettingsSearchTargetScope,
   isSettingsSearchScopeAvailable,
   searchSettings,
+  settingsForThisPlatform,
   SETTINGS_NAV_LABELS,
   SETTINGS_SECTION_LABELS,
   type SettingsSearchItem,
@@ -138,6 +139,11 @@ describe("searchSettings", () => {
       "agent-feedback",
     ]);
     expect(available.map((item) => item.id).filter((id) => gatedIds.has(id))).toEqual([]);
+  });
+
+  it("leaves out the T3 Code store apps in RATcode", () => {
+    const storeApps = { ...ITEMS[0]!, id: "mobile-app", storeListingOnly: true };
+    expect(settingsForThisPlatform([ITEMS[0]!, storeApps])).toEqual([ITEMS[0]]);
   });
 
   it("finds keybinding commands by label, command id, and default key", () => {

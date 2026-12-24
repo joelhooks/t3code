@@ -49,6 +49,7 @@ import {
   isStandardDesktopUpdateState,
   type StandardDesktopUpdateState,
 } from "./ExternalVersionRow";
+import { RATCODE_STORE_PROMPTS_OFF } from "@t3tools/client-runtime/app-store";
 import { MobileAppSettingsRow } from "./MobileAppSettingsRow";
 import {
   canCheckForUpdate,
@@ -2851,7 +2852,7 @@ export function AboutSettingsPanel() {
             />
           </>
         )}
-        <MobileAppSettingsRow />
+        {RATCODE_STORE_PROMPTS_OFF ? null : <MobileAppSettingsRow />}
         {primaryEnvironmentId === null ? null : (
           <SettingsRow
             {...setting("welcome-page")}
