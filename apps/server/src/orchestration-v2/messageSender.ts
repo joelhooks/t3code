@@ -54,7 +54,8 @@ export const MessageSender = Schema.Struct({
   /**
    * Oldest first. `by` is absent when the edit did not come in on a client session. An edit's
    * `typedByPerson` covers only what it changed, so the present text is a person's when the message
-   * and every one of its edits have it.
+   * and every one of its edits have it. A list that would grow past `MAX_EDITS` starts with one entry
+   * for all the older ones: `earlier` counts them, and it names no editor and vouches for nothing.
    */
   edits: Schema.optionalKey(
     Schema.Array(
@@ -62,6 +63,7 @@ export const MessageSender = Schema.Struct({
         at: Schema.String,
         by: Schema.optionalKey(SenderSession),
         typedByPerson: TypedByPerson,
+        earlier: Schema.optionalKey(Schema.Number),
       }),
     ),
   ),
@@ -194,6 +196,16 @@ export const stampCommand = <C extends OrchestrationV2Command>(
   }
 };
 
+/** An editor that keeps switching sources would otherwise add to the message without end. */
+const MAX_EDITS = 20;
+
+const capEdits = (edits: NonNullable<MessageSender["edits"]>): typeof edits => {
+  const [oldest, next, ...rest] = edits;
+  return edits.length <= MAX_EDITS || oldest === undefined || next === undefined
+    ? edits
+    : [{ at: next.at, earlier: (oldest.earlier ?? 1) + 1 }, ...rest];
+};
+
 /** The edited message's stamp: its sender stays, and `command`'s session joins the edits. */
 export const editedSender = (
   message: OrchestrationV2ConversationMessage,
@@ -214,14 +226,14 @@ export const editedSender = (
   return {
     [SENDER]: {
       ...sender,
-      edits: [
+      edits: capEdits([
         ...(repeats ? edits.slice(0, -1) : edits),
         {
           at: DateTime.formatIso(now),
           ...(by === undefined ? {} : { by }),
           ...(typedByPerson ? { typedByPerson } : {}),
         },
-      ],
+      ]),
     },
   };
 };

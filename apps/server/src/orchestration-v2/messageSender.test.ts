@@ -14,6 +14,7 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import {
   type OrchestrationV2Command,
+  type OrchestrationV2ConversationMessage,
   type OrchestrationV2DomainEvent,
   OrchestrationV2StoredEvent,
   OrchestrationV2ThreadProjection,
@@ -41,6 +42,7 @@ import * as EventSink from "./EventSink.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import {
   type ClientSender,
+  editedSender,
   type MessageSender,
   questionReplySender,
   senderOf,
@@ -117,6 +119,49 @@ describe("who sent a message", () => {
     });
     // An agent's tool can say it too, but it comes in on no client session.
     expect(senderOf(stampCommand(vouching, undefined))).toBeUndefined();
+  });
+
+  it.each([
+    ["one session that vouches for every other edit", [phone, phone], [true, false]],
+    [
+      "two sessions that vouch for all of them",
+      [phone, { ...phone, subject: "tablet" }],
+      [true, true],
+    ],
+  ])("folds the oldest edits of %s into one that vouches for nothing", (_name, by, vouches) => {
+    const sender = (count: number) => {
+      const message: OrchestrationV2ConversationMessage = withClientSender(
+        makeMessage(send.threadId, send.messageId, DateTime.makeUnsafe(0), { role: "user" }),
+        phone,
+        true,
+      );
+      for (let edit = 1; edit <= count; edit++) {
+        const command = stampCommand(
+          {
+            type: "queued-run.edit",
+            commandId: CommandId.make("edit"),
+            threadId: send.threadId,
+            runId: RunId.make("run"),
+            text: "yes",
+            typedByPerson: vouches[edit % 2]!,
+          },
+          { ...by[edit % 2]!, sessionId: AuthSessionId.make(`session-${by[edit % 2]!.subject}`) },
+        );
+        Object.assign(message, editedSender(message, command, DateTime.makeUnsafe(edit)));
+      }
+      return senderOf(message)!;
+    };
+    const full = sender(20);
+    expect(full.edits).toHaveLength(20);
+    expect(full.edits!.some((edit) => edit.earlier !== undefined)).toBe(false);
+
+    const capped = sender(50);
+    expect(capped).toMatchObject({ sentBy: phone, typedByPerson: true });
+    expect(capped.edits).toHaveLength(20);
+    expect(capped.edits![0]).toEqual({ at: "1970-01-01T00:00:00.031Z", earlier: 31 });
+    // The newest are as they were.
+    expect(capped.edits!.at(-1)!.at).toBe("1970-01-01T00:00:00.050Z");
+    expect(capped.edits!.every((edit) => edit.typedByPerson)).toBe(false);
   });
 
   it("leaves out what the session does not say", () => {
