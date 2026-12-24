@@ -14,6 +14,9 @@ const CHECK_CONCURRENCY = 8;
 /** So that one thread's slow checks leave room for the others'. */
 const THREAD_CONCURRENCY = 2;
 
+/** Room for T3 Code to end a check that timed out, before systemd does it and hides why it ended. */
+const END_GRACE_MS = 10_000;
+
 const SCOPE_NAME = "awakes";
 const SCOPE_PROPERTIES = [
   // By default the journal gets the whole command line.
@@ -128,6 +131,8 @@ export const makeCheckRunner = Effect.gen(function* () {
       name: SCOPE_NAME,
       env,
       properties: SCOPE_PROPERTIES,
+      // Ends what is left of a check that has lost both T3 Code and the helper above.
+      background: { maxRuntimeMs: timeoutMs + END_GRACE_MS },
     });
     let head = "";
     const { code, stderr } = yield* processRunner

@@ -45,14 +45,16 @@ const withFakeSystemd = <A, E>(
     readonly cgroupRoot: string;
     readonly memory: { total: number; swapKb: number };
   }) => Effect.Effect<A, E>,
-  // A user manager older than systemd 253 rejects OOMPolicy on scopes.
+  // A user manager older than systemd 253 rejects OOMPolicy on scopes, and before 244 RuntimeMaxSec.
   {
     oomPolicy = true,
+    runtimeMax = true,
     leftovers = false,
     liveOwner = false,
     slow = false,
   }: {
     readonly oomPolicy?: boolean;
+    readonly runtimeMax?: boolean;
     readonly leftovers?: boolean;
     readonly liveOwner?: boolean;
     /** Every systemd call takes a second on the test clock, which runs alongside `body`. */
@@ -87,6 +89,9 @@ const withFakeSystemd = <A, E>(
         Effect.sync(() => {
           calls.push(args);
           if (!oomPolicy && args.some((arg) => arg.startsWith("--property=OOMPolicy="))) {
+            return output("", 1);
+          }
+          if (!runtimeMax && args.some((arg) => arg.startsWith("--property=RuntimeMaxSec="))) {
             return output("", 1);
           }
           const [, verb, unit = ""] = args;
@@ -521,6 +526,38 @@ describe("AgentScope service", () => {
         }),
       { leftovers: true },
     ),
+  );
+
+  it.effect.each([
+    { systemd: 253, oomPolicy: true, runtimeMax: true },
+    { systemd: 244, oomPolicy: false, runtimeMax: true },
+    { systemd: 243, oomPolicy: false, runtimeMax: false },
+  ])(
+    "keeps background work away from the agents only where systemd $systemd can end it",
+    ({ oomPolicy, runtimeMax }) =>
+      withFakeSystemd(
+        ({ scope, stateDir }) =>
+          Effect.gen(function* () {
+            const agent = yield* scope.wrap({ command: "agent", args: [], name: "t" });
+            expect(sliceOf(agent)).toBe(ownedAgentSlice(stateDir));
+            expect(agent.args.join(" ")).not.toContain("RuntimeMaxSec");
+
+            const background = yield* scope.wrap({
+              command: "agent",
+              args: [],
+              name: "t",
+              background: { maxRuntimeMs: 40_000 },
+            });
+            expect(unitOf(background)).toBe(background.unit);
+            expect(sliceOf(background)).toBe(
+              runtimeMax ? "background.slice" : ownedAgentSlice(stateDir),
+            );
+            expect(background.args.filter((arg) => arg.includes("RuntimeMaxSec"))).toEqual(
+              runtimeMax ? ["--property=RuntimeMaxSec=40000ms"] : [],
+            );
+          }),
+        { oomPolicy, runtimeMax },
+      ),
   );
 
   it.effect("startup waits only for the cleanup of leftover agents", () =>

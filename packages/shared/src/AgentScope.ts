@@ -28,6 +28,12 @@ export interface AgentScopeShape {
     readonly shared?: boolean | undefined;
     /** More systemd properties for this scope, such as `MemoryMax=1G`, where there are scopes. */
     readonly properties?: ReadonlyArray<string> | undefined;
+    /**
+     * Runs in `background.slice`, so that its memory is never a reason to kill an agent. Nothing
+     * stops that slice when the server starts, so systemd ends the scope after `maxRuntimeMs`.
+     * A systemd that can't (before 244) runs it among the agents, which the server does stop.
+     */
+    readonly background?: { readonly maxRuntimeMs: number } | undefined;
   }) => Effect.Effect<AgentScopeCommand>;
   readonly oomKilled: (threadId: string) => Effect.Effect<boolean>;
   /**

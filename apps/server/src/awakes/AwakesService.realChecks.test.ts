@@ -133,7 +133,7 @@ for (const { host, scoped, skip } of hosts) {
           yield* arm(
             world,
             "look",
-            `{ env; echo; cg=/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null); basename "$cg"; cat "$cg/memory.max" "$cg/pids.max"; } > '${seen}.part' 2>/dev/null; mv '${seen}.part' '${seen}'`,
+            `{ env; echo; cg=/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null); basename "$(dirname "$cg")"; basename "$cg"; cat "$cg/memory.max" "$cg/pids.max"; } > '${seen}.part' 2>/dev/null; mv '${seen}.part' '${seen}'`,
           );
           const text = yield* world.eventually(
             server,
@@ -151,7 +151,9 @@ for (const { host, scoped, skip } of hosts) {
             expect(variables.some((line) => line.startsWith(`${name}=`))).toBe(true);
           }
           if (scoped) {
-            expect(limits).toMatch(/^t3code-awakes-[0-9a-f]{8}\.scope\n1073741824\n256$/u);
+            expect(limits).toMatch(
+              /^background\.slice\nt3code-awakes-[0-9a-f]{8}\.scope\n1073741824\n256$/u,
+            );
           }
         }),
       );
@@ -180,6 +182,44 @@ for (const { host, scoped, skip } of hosts) {
           yield* awaitForked(world, server);
           yield* server.kill;
           yield* world.eventually(undefined, "its children ended", allGone(world.fileAt("pids")));
+        }),
+      );
+
+      it.effect.skipIf(!scoped)("leave nothing running when T3 Code and their helper die", () =>
+        Effect.gen(function* () {
+          const world = yield* RealServer.RealServer;
+          const fs = yield* FileSystem.FileSystem;
+          const server = yield* startServer(world, scoped);
+          const cgroup = world.fileAt("cgroup");
+          yield* arm(
+            world,
+            "forks",
+            `sed -n 's/^0:://p' /proc/self/cgroup > '${cgroup}'; ${forking(world, scoped)}`,
+            { checkTimeoutMs: 15 * SECOND },
+          );
+          yield* awaitForked(world, server);
+          const [scope = ""] = yield* linesOf(cgroup);
+          expect(scope).toMatch(/\/t3code-awakes-[0-9a-f]{8}\.scope$/u);
+          const members = linesOf(`/sys/fs/cgroup${scope}/cgroup.procs`);
+          const helper = yield* world.eventually(
+            server,
+            "the check's helper ran",
+            Effect.gen(function* () {
+              for (const pid of yield* members) {
+                const argv = yield* fs.readFileString(`/proc/${pid}/cmdline`);
+                if (argv.includes("\0t3-check-end\0")) return pid;
+              }
+              return undefined;
+            }),
+          );
+          process.kill(Number(helper), "SIGKILL");
+          yield* server.kill;
+          yield* world.eventually(
+            undefined,
+            "only the child outside the process group was left",
+            members.pipe(Effect.map((pids) => (pids.length === 1 ? true : undefined))),
+          );
+          yield* world.eventually(undefined, "systemd ended it", allGone(world.fileAt("pids")));
         }),
       );
 
