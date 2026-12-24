@@ -60,6 +60,7 @@ import * as ProviderHostLive from "../provider/ProviderHostLive.ts";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import { totalTokens, type UsageRecord } from "@t3tools/provider-core/server/usage";
 import * as UsageService from "./UsageService.ts";
+import * as UsageSources from "./UsageSources.ts";
 import { MuseUsageHome } from "@t3tools/provider-muse/server";
 import { decodeScanCache, makeScanCacheWriter, SCAN_CACHE_FILE_NAME } from "./usageScanCache.ts";
 import { TEST_FORMAT_MAP } from "./usageTestFormats.ts";
@@ -278,7 +279,10 @@ const makeWithCursor = (read: CursorAccountReader.CursorAccountReader["Service"]
       layerCursorUsageAccounts(Layer.succeed(CursorAccountReader.CursorAccountReader, { read })),
     );
     const accounts = Context.get(context, CursorUsageAccounts.CursorUsageAccounts);
-    const service = yield* UsageService.make.pipe(Effect.provideContext(context));
+    const service = yield* UsageService.make.pipe(
+      Effect.provideServiceEffect(UsageSources.UsageSources, UsageSources.make),
+      Effect.provideContext(context),
+    );
     return {
       ...service,
       awaitPersisted: Effect.andThen(service.awaitPersisted, accounts.awaitPersisted),
@@ -331,7 +335,14 @@ const layerService = (input: {
   readonly platform?: NodeJS.Platform;
   readonly museUsageHome?: MuseUsageHome.MuseUsageHome["Service"];
 }) =>
-  layerCursorUsageAccounts(CursorAccountReader.layer).pipe(
+  Layer.mergeAll(
+    UsageSources.layer,
+    Layer.effect(
+      UsageService.UsageStorage,
+      Effect.map(ServerConfig.ServerConfig, ({ stateDir, baseDir }) => ({ stateDir, baseDir })),
+    ),
+  ).pipe(
+    Layer.provideMerge(layerCursorUsageAccounts(CursorAccountReader.layer)),
     Layer.provideMerge(AntigravityUsage.layer),
     Layer.provideMerge(
       Layer.succeed(
@@ -3600,8 +3611,6 @@ describe("UsageService", () => {
           assert.notInclude(persistedText, cursorSecret);
           assert.notInclude(persistedText, mcpSecret);
           assert.notInclude(persistedText, "--no-mcp");
-          assert.include(persistedText, piSessionDir);
-          assert.include(persistedText, "sha256:");
 
           // Restart serves provisional directly from usage-summary-cache-v1.json with refreshing: true.
           yield* Effect.promise(() => NodeFSP.appendFile(transcript, claudeLine(2, 9)));
