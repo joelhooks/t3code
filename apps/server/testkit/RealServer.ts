@@ -86,6 +86,7 @@ const decodeEntry = json(
 );
 
 /** Names the wait that hangs; nothing passes by reaching it. */
+const PORT_TRIES = 5;
 const GIVE_UP_AFTER = "30 seconds";
 /** For the one wait that is itself a minute long: the idle gap between two wakes. */
 const LONG_GIVE_UP_AFTER = "90 seconds";
@@ -352,7 +353,7 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
         wakeRuns: Effect.exit(wakeRuns),
         wakesTaken: Effect.exit(wakesTaken),
       });
-      const log = yield* fs.readFileString(at("server.log")).pipe(Effect.orElseSucceed(() => ""));
+      const log = yield* readLog;
       return yield* new RealServerError({
         message: `${why} before ${what}. Now: ${yield* Effect.orDie(encodeJson(seen))}\n${log.slice(-2_000)}`,
       });
@@ -380,19 +381,17 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
         );
   };
 
-  /** Starts `t3 serve` on this home. It is killed when the scope closes, if it still runs. */
-  const start = Effect.fn("RealServer.start")(function* (
-    options: {
-      readonly threadId?: string;
-      readonly killAt?: AwakesKillPoint;
-      readonly holdAt?: AwakesHoldPoint;
-      readonly refuseSend?: AwakesSendFault;
-      readonly alertsPhones?: boolean;
-      /** Added to the server's own environment. */
-      readonly env?: NodeJS.ProcessEnv;
-    } = {},
-  ) {
-    const port = yield* net.reserveLoopbackPort();
+  interface StartOptions {
+    readonly threadId?: string;
+    readonly killAt?: AwakesKillPoint;
+    readonly holdAt?: AwakesHoldPoint;
+    readonly refuseSend?: AwakesSendFault;
+    readonly alertsPhones?: boolean;
+    /** Added to the server's own environment. */
+    readonly env?: NodeJS.ProcessEnv;
+  }
+
+  const launch = Effect.fn("RealServer.launch")(function* (options: StartOptions, port: number) {
     const died = yield* Deferred.make<Death>();
     const child = yield* Effect.acquireRelease(
       Effect.sync(() => {
@@ -463,6 +462,21 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
         Effect.asVoid,
       ),
     } satisfies Running;
+  });
+
+  const readLog = fs.readFileString(at("server.log")).pipe(Effect.orElseSucceed(() => ""));
+
+  /** Starts `t3 serve` on this home. It is killed when the scope closes, if it still runs. */
+  const start = Effect.fn("RealServer.start")(function* (options: StartOptions = {}) {
+    for (let attempt = 1; ; attempt += 1) {
+      const logged = (yield* readLog).length;
+      const server = yield* launch(options, yield* net.reserveLoopbackPort());
+      yield* Effect.raceFirst(server.died, Effect.ignore(ready(server)));
+      // A port is only free until something else takes it, which a busy machine soon does.
+      const lostPort = (yield* readLog).slice(logged).includes("EADDRINUSE");
+      if (!lostPort || attempt === PORT_TRIES) return server;
+      yield* server.died;
+    }
   });
 
   const ended = (server: Running) =>
