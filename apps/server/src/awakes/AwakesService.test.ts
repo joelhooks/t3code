@@ -1255,7 +1255,9 @@ describe("AwakesService", () => {
                 yield* world.awaitSaved(({ facts }) => facts.pending[0]?.accepted === false);
               }
               yield* stop;
-              yield* world.awaitWait("stop");
+              yield* world.awaitSaved(({ facts: { pending } }) => {
+                return pending[0]?.accepted === false && pending[0].wait?.reason === "stop";
+              });
               expect(yield* wakeRuns).toMatchObject([{ status: "cancelled" }]);
               if (state === "queued") {
                 yield* busy.end();
