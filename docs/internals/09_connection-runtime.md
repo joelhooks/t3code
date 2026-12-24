@@ -30,8 +30,8 @@ consume the runtime. Keeping retry and session ownership here prevents competing
 - Android stops JS timers while the app is in the background (iOS runs them only during its short
   background grace). Pings, debounces, and periodic checks go quiet there, so anything that must
   reach a host as the app backgrounds is sent from the AppState event, not behind a timer.
-- The iOS app gives that grace back after a few seconds, because holding it to iOS's limit costs
-  battery on every app switch. Work that must finish after the person leaves has to be listed in
+- The iOS app holds that grace to iOS's limit even when idle, because a frozen app rarely gets its
+  connection back. Work that must finish after the person leaves has to be listed in
   [`backgroundWork.ts`](../../apps/mobile/src/features/background-grace/backgroundWork.ts).
 - The [registry](../../packages/client-runtime/src/connection/registry.ts) scopes connections by
   environment. An involuntary disconnect keeps the registration and cached projections; explicit
