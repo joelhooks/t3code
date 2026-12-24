@@ -9,6 +9,7 @@ import {
   ProjectId,
   ProviderSessionId,
   RunId,
+  RuntimeRequestId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
@@ -55,6 +56,8 @@ import {
   interruptThreadTurn,
   promoteQueuedRun,
   revertThreadCheckpoint,
+  respondToThreadApproval,
+  respondToThreadUserInput,
   resumeThreadQueue,
   startThreadTurn,
   stopThreadSession,
@@ -752,6 +755,34 @@ describe("V2 environment commands", () => {
           targetRunId: RunId.make("running"),
         }),
     },
+    {
+      name: "Stop of a named run",
+      method: ORCHESTRATION_V2_WS_METHODS.dispatchCommand,
+      send: (commandId: CommandId) =>
+        interruptThreadTurn({ commandId, threadId: v2ThreadId, runId: RunId.make("running") }),
+    },
+    {
+      name: "approval",
+      method: ORCHESTRATION_V2_WS_METHODS.dispatchCommand,
+      send: (commandId: CommandId) =>
+        respondToThreadApproval({
+          commandId,
+          threadId: v2ThreadId,
+          requestId: RuntimeRequestId.make("request"),
+          decision: "accept",
+        }),
+    },
+    {
+      name: "answered question",
+      method: ORCHESTRATION_V2_WS_METHODS.dispatchCommand,
+      send: (commandId: CommandId) =>
+        respondToThreadUserInput({
+          commandId,
+          threadId: v2ThreadId,
+          requestId: RuntimeRequestId.make("request"),
+          answers: { choice: "yes" },
+        }),
+    },
   ] as const;
 
   const sendFailingFirstAttempt = Effect.fn("TestEnvironmentCommands.sendFailingFirstAttempt")(
@@ -781,12 +812,13 @@ describe("V2 environment commands", () => {
         supervisor.session,
         Option.some({ ...healthySession, client: failingClient }),
       );
-      const sendFiber = yield* turnSend
-        .send(CommandId.make("command-turn-send"))
-        .pipe(
-          Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
-          Effect.forkChild,
-        );
+      const sendFiber = yield* Effect.gen(function* () {
+        const commandId = CommandId.make("command-turn-send");
+        return yield* turnSend.send(commandId);
+      }).pipe(
+        Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+        Effect.forkChild,
+      );
       yield* Deferred.await(firstAttemptFailed);
       yield* SubscriptionRef.set(
         supervisor.session,
