@@ -1,0 +1,171 @@
+import { describe, expect, it } from "vite-plus/test";
+
+import { createPowerSession, type ObservedConnection } from "./powerSession.ts";
+
+const START = Date.parse("2026-01-01T12:00:00.000Z");
+const connected = (generation: number, confirmedResumes = 0): ObservedConnection => ({
+  phase: "connected",
+  generation,
+  confirmedResumes,
+});
+
+function setup(saved: string | null = null, build = "1") {
+  let now = START;
+  let disk = saved;
+  const sent: Array<ReturnType<ReturnType<typeof createPowerSession>["read"]>> = [];
+  const session = createPowerSession({
+    build,
+    saved,
+    now: () => now,
+    save: (contents) => {
+      disk = contents;
+    },
+    send: (summary) => sent.push(summary),
+  });
+  return {
+    session,
+    sent,
+    disk: () => disk,
+    pass: (seconds: number) => {
+      now += seconds * 1000;
+    },
+  };
+}
+
+describe("a phone session's counters", () => {
+  it("sends one summary on leaving, at most once an hour, and loses nothing in between", () => {
+    const { session, sent, pass } = setup();
+    session.returned();
+    pass(600);
+    session.count("dictations");
+    session.left();
+    session.backgroundTime(5, ["message"]);
+    pass(1_800);
+    session.returned();
+    expect(sent).toEqual([]);
+    pass(1_300);
+    session.count("dictations");
+    session.count("charsIn", 5_000);
+    session.left();
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({
+      build: "1",
+      foregroundSeconds: 1_900,
+      backgroundSeconds: 5,
+      leaves: 2,
+      keptAwakeBy: { message: 1 },
+      counts: { dictations: 2, charsIn: 5_000 },
+    });
+    session.returned();
+    pass(60);
+    session.left();
+    expect(sent).toHaveLength(1);
+    expect(session.read()).toMatchObject({ foregroundSeconds: 60, leaves: 1, counts: {} });
+  });
+
+  it("says whether each connection survived a time away, and how long its replacement took", () => {
+    const { session, pass } = setup();
+    session.returned();
+    session.connection("kept", connected(1));
+    session.connection("replaced", connected(1));
+    session.connection("reopened", connected(4, 2));
+    session.connection("host away", { phase: "backoff", generation: 1 });
+    session.left();
+    pass(40);
+    session.returned();
+    pass(0.02);
+    session.connection("kept", connected(1, 1));
+    // The screen went on showing "connected" while the new one was made.
+    pass(0.48);
+    session.connection("replaced", connected(2));
+    session.connection("reopened", { phase: "connecting", generation: 5, confirmedResumes: 2 });
+    pass(1.5);
+    session.connection("reopened", connected(5, 2));
+    // Only the first answer after a return counts.
+    session.connection("kept", connected(2, 1));
+    expect(session.read().returns).toEqual([
+      { away: 40, kept: true, ms: 20, reconnecting: false },
+      { away: 40, kept: false, ms: 500, reconnecting: false },
+      { away: 40, kept: false, ms: 2_000, reconnecting: true },
+    ]);
+  });
+
+  it("does not call a connection kept that was replaced while the app was away", () => {
+    const { session, pass } = setup();
+    session.returned();
+    session.connection("host", connected(1));
+    session.left();
+    pass(3);
+    session.connection("host", connected(2));
+    pass(20);
+    session.returned();
+    session.connection("host", connected(2, 1));
+    expect(session.read().returns).toEqual([{ away: 23, kept: false, ms: 0, reconnecting: false }]);
+  });
+
+  it("notes a connection that was not back before the person left again", () => {
+    const { session, pass } = setup();
+    session.returned();
+    session.connection("host", connected(1));
+    session.left();
+    pass(90);
+    session.returned();
+    session.connection("host", { phase: "connecting", generation: 2 });
+    pass(7);
+    session.left();
+    expect(session.read().returns).toEqual([
+      { away: 90, kept: null, ms: 7_000, reconnecting: true },
+    ]);
+  });
+
+  it("counts new connections by what made them necessary", () => {
+    const { session, pass } = setup();
+    session.returned();
+    // The first connection after a start replaces nothing.
+    session.connection("host", { phase: "connecting", generation: 1 });
+    session.connection("host", connected(1));
+    session.connection("host", { phase: "backoff", generation: 1, failure: "timeout" });
+    session.connection("host", { ...connected(2), failure: null });
+    session.left();
+    pass(300);
+    session.returned();
+    session.connection("host", connected(3));
+    pass(60);
+    session.connection("host", connected(4));
+    expect(session.read().reconnects).toEqual({ timeout: 1, return: 1, unknown: 1 });
+  });
+
+  it("tells a kill on screen from one in the background, and keeps the counters", () => {
+    const first = setup();
+    first.session.returned();
+    first.session.count("memoryWarnings");
+    first.pass(30);
+    first.session.left();
+    first.pass(600);
+
+    const afterBackground = setup(first.disk());
+    afterBackground.session.returned();
+    expect(afterBackground.session.read()).toMatchObject({
+      foregroundSeconds: 30,
+      counts: { memoryWarnings: 1 },
+      starts: [
+        { endedIn: null, sameBuild: true },
+        { endedIn: "background", sameBuild: true },
+      ],
+    });
+
+    const afterForeground = setup(afterBackground.disk(), "2");
+    expect(afterForeground.session.read().starts.at(-1)).toEqual({
+      endedIn: "foreground",
+      sameBuild: false,
+      quietSeconds: 0,
+    });
+  });
+
+  it("starts over from an unreadable file", () => {
+    const { session } = setup('{"since": 12');
+    session.returned();
+    session.left();
+    expect(session.read()).toMatchObject({ leaves: 1, starts: [{ endedIn: null }] });
+  });
+});

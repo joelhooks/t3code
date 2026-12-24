@@ -3,6 +3,8 @@ import * as Layer from "effect/Layer";
 import * as Socket from "effect/socket/Socket";
 import { requireOptionalNativeModule } from "expo";
 
+import { powerCounts } from "../lib/powerCounts";
+
 type EventType = "open" | "message" | "error" | "close";
 
 interface NativeEvents {
@@ -83,6 +85,7 @@ export class Connection implements Socket.WebSocketLike {
     }
     // Browsers drop writes after close instead of throwing.
     if (this.readyState !== Connection.OPEN) return;
+    powerCounts.charsOut += data.length;
     if (typeof data === "string") {
       this.#sockets.native.sendText(this.#id, data);
     } else {
@@ -104,6 +107,7 @@ export class Connection implements Socket.WebSocketLike {
 
   handleMessage(event: NativeEvents["message"]): void {
     if (this.readyState !== Connection.OPEN) return;
+    powerCounts.charsIn += (event.text ?? event.data)?.length ?? 0;
     this.#dispatch("message", { type: "message", data: event.text ?? event.data });
   }
 
@@ -152,6 +156,7 @@ export class Sockets {
   }
 
   register(id: number, socket: Connection): void {
+    powerCounts.socketsOpened += 1;
     this.#open.set(id, socket);
   }
 

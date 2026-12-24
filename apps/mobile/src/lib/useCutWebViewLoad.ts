@@ -2,6 +2,8 @@ import { useEffect, useRef } from "react";
 import { Platform } from "react-native";
 import type { WebViewProgressEvent } from "react-native-webview/lib/WebViewTypes";
 
+import { powerCounts } from "./powerCounts";
+
 /**
  * Calls `onCut` when a page's download is cut after the page began to show, which
  * react-native-webview does not report on iOS. Progress then ends without the load end that
@@ -15,8 +17,11 @@ export function useCutWebViewLoad(onCut: (url: string) => void) {
     clearTimeout(timer.current);
     timer.current = undefined;
   };
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears the pending timer when the web view goes away
-  useEffect(() => () => clearTimeout(timer.current), []);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- counts the web view, and clears the pending timer when it goes away
+  useEffect(() => {
+    powerCounts.webViews += 1;
+    return () => clearTimeout(timer.current);
+  }, []);
   return {
     handleLoadStart: () => {
       stop();

@@ -1,4 +1,5 @@
 import { recordSplashBackstop } from "@t3tools/client-runtime/cartridges";
+import { startPowerTelemetryReporter } from "./features/diagnostics/powerTelemetryReporter";
 import { startUsageTelemetryReporter } from "./features/diagnostics/usageTelemetryReporter";
 import {
   noteRootTouchCancel,
@@ -334,6 +335,7 @@ const appServiceDisposers = [
   installSubscriptionUsageRefresh(),
   installPermissionUpdateNotice(),
   startUsageTelemetryReporter(),
+  startPowerTelemetryReporter(),
   installThreadOutboxDelivery(),
   installIdleThreadPages(),
   installComposerAttachmentUploads(),
