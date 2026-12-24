@@ -67,7 +67,9 @@ import {
   endTurn,
   endWatch,
   excuseWake,
+  isBehindDeadline,
   isSetAside,
+  lastChecks,
   isThreadBroken,
   needsPerson,
   nextWake,
@@ -1019,19 +1021,33 @@ const make = Effect.gen(function* () {
   const tick = Effect.fn("AwakesService.tick")(function* (watch: StoredWatch, now: number) {
     const apply = (event: WatchEvent) => update(watch.id, (current) => applyEvent(current, event));
     const { expiresAt } = watch.definition;
-    if (expiresAt !== null && expiresAt <= now) return yield* apply({ type: "EXPIRE", at: now });
-    const checks = dueChecks(watch, now);
+    const expires = expiresAt !== null && expiresAt <= now;
+    if (expires && isBehindDeadline(watch)) {
+      return yield* apply({ type: "TICK", at: expiresAt, results: [] });
+    }
+    const checks = expires ? lastChecks(watch) : dueChecks(watch, now);
     if (checks.length > 0) {
       const stop = stopEvent(watch, yield* readThread(watch.threadId), now);
       if (stop !== undefined) return yield* apply(stop);
     }
-    const remainingMs = expiresAt === null ? Number.POSITIVE_INFINITY : expiresAt - now;
+    const remainingMs = expiresAt === null || expires ? Number.POSITIVE_INFINITY : expiresAt - now;
     const results = yield* Effect.forEach(
       checks,
-      (check) => runCheck(check, watch.threadId, remainingMs),
+      (check) => {
+        const run = runCheck(check, watch.threadId, remainingMs);
+        // Its time is up, so a check that cannot run gets no second try.
+        return expires
+          ? Effect.orElseSucceed(run, () => ({
+              name: check.name,
+              exitCode: null,
+              couldNotRun: true,
+            }))
+          : run;
+      },
       { concurrency: "unbounded" },
     );
-    yield* apply({ type: "TICK", at: yield* Clock.currentTimeMillis, results });
+    const at = yield* Clock.currentTimeMillis;
+    yield* apply({ type: expires ? "EXPIRE" : "TICK", at, results });
   });
 
   // One fiber lives as long as its watch checks, so a span here would never end; ticks have theirs.

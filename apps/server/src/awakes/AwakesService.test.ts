@@ -107,6 +107,8 @@ const makeWorld = Effect.gen(function* () {
   } = { mode: "take" };
   const opens = yield* Queue.unbounded<void>();
   const passing = new Set<string>();
+  /** Commands that time out, or that cannot run at all. */
+  const broken = new Map<string, "hangs" | "cannot run">();
   const ran = yield* Queue.unbounded<ProcessRunner.ProcessRunInput>();
   const bridged = yield* Queue.unbounded<string>();
   const saved = yield* Queue.unbounded<StoredWatch>();
@@ -235,23 +237,32 @@ const makeWorld = Effect.gen(function* () {
 
   const layerShell = Layer.succeed(ProcessRunner.ProcessRunner, {
     run: (input) =>
-      (input.stdin === undefined
-        ? Queue.offer(ran, input)
-        : Queue.offer(bridged, input.stdin)
-      ).pipe(
-        Effect.as({
+      Effect.gen(function* () {
+        const command = input.args[0] ?? "";
+        yield* input.stdin === undefined
+          ? Queue.offer(ran, input)
+          : Queue.offer(bridged, input.stdin);
+        if (broken.get(command) === "cannot run") {
+          return yield* new ProcessRunner.ProcessSpawnError({
+            command: input.command,
+            argumentCount: input.args.length,
+            cwd: input.cwd,
+            cause: new Error("Its folder is gone."),
+          });
+        }
+        const timedOut = broken.get(command) === "hangs";
+        const passes = input.stdin !== undefined || passing.has(command);
+        return {
           stdout: "",
           stderr: "",
-          code: ChildProcessSpawner.ExitCode(
-            input.stdin !== undefined || passing.has(input.args[0] ?? "") ? 0 : 1,
-          ),
-          timedOut: false,
+          code: timedOut ? null : ChildProcessSpawner.ExitCode(passes ? 0 : 1),
+          timedOut,
           stdoutTruncated: false,
           stderrTruncated: false,
           stdoutInvalidUtf8: false,
           stderrInvalidUtf8: false,
-        }),
-      ),
+        };
+      }),
   });
   const layerStore = Layer.effect(
     AwakesStore.AwakesStore,
@@ -343,6 +354,7 @@ const makeWorld = Effect.gen(function* () {
     server,
     provider,
     passing,
+    broken,
     prompts,
     starts,
     opens,
@@ -1729,6 +1741,81 @@ describe("AwakesService", () => {
         yield* world.rewriteWatch(idOf("Four"), setAside("error"));
         yield* world.rewriteWatch(idOf("Five"), setAside("unconfirmed"));
         yield* world.server(arrives("Six"));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    );
+  });
+
+  describe("a deadline that passed while the server was down", () => {
+    const machine = {
+      action: "machine",
+      label: "Deploy",
+      expiresInMs: 60 * MINUTE,
+      machine: {
+        initial: "building",
+        sensors: {
+          built: { condition: "built", intervalSeconds: 60 },
+          live: { condition: "live", intervalSeconds: 60 },
+        },
+        states: {
+          building: { on: { built: "done" }, after: { seconds: 1_800, target: "slow" } },
+          slow: { entry: [{ wake: "The build is slow." }], on: { live: "done" } },
+          done: { entry: [{ wake: "Check the site." }], final: true },
+        },
+      },
+    } satisfies AwakesArmInput;
+    const repeat = {
+      action: "repeat",
+      label: "Sweep",
+      intervalMs: 40 * MINUTE,
+      expiresInMs: 60 * MINUTE,
+      instruction: "Sweep the queue.",
+    } satisfies AwakesArmInput;
+    const expiring = { ...until("Build", "ready"), expiresInMs: 60 * MINUTE };
+
+    it.effect.each([
+      ["a check that passes by then", expiring, "passes", "satisfied", ["is satisfied"]],
+      ["a check that still fails", expiring, "fails", "expired", ["last exit code was 1.\n"]],
+      ["a check that times out", expiring, "hangs", "expired", ["after the deadline, timed out."]],
+      ["a check that cannot run", expiring, "cannot run", "expired", ["could not run."]],
+      ["a follow-up it still owed", repeat, "passes", "expired", ["so this is its last."]],
+      [
+        "a timer, and a check that passes by then",
+        machine,
+        "passes",
+        "completed",
+        ["The build is slow.", "Check the site."],
+      ],
+    ] as const)("ends with one last look: %s", ([_name, input, check, status, texts]) =>
+      Effect.gen(function* () {
+        const world = yield* makeWorld;
+        const { id } = yield* world.server(
+          Effect.gen(function* () {
+            yield* seed(world.folder);
+            const watch = yield* arm(input);
+            if (input.action !== "repeat") yield* Queue.take(world.ran);
+            return watch;
+          }),
+        );
+        for (const command of ["ready", "live"]) {
+          if (check === "passes") world.passing.add(command);
+          else if (check !== "fails") world.broken.set(command, check);
+        }
+        yield* TestClock.adjust("10 hours");
+        yield* world.server(
+          Effect.gen(function* () {
+            const awakes = yield* AwakesService.AwakesService;
+            for (const text of texts) {
+              const prompt = yield* Queue.take(world.prompts);
+              expect(prompt.text).toContain(text);
+              yield* prompt.end();
+              yield* world.awaitSaved(({ facts }) => facts.lastTurnEndedAt !== null);
+              yield* TestClock.adjust("70 seconds");
+            }
+            expect(yield* awakes.get(id)).toMatchObject({ status });
+            yield* TestClock.adjust("2 hours");
+          }),
+        );
+        expect(yield* Queue.size(world.prompts)).toBe(0);
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     );
   });

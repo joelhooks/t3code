@@ -155,11 +155,14 @@ export interface CheckResult {
   readonly name: string;
   /** Null when the check timed out or could not run. */
   readonly exitCode: number | null;
+  /** It could not run at all, which only the last check at a deadline may report. */
+  readonly couldNotRun?: boolean;
 }
 
 export type WatchEvent =
   | { readonly type: "TICK"; readonly at: number; readonly results: ReadonlyArray<CheckResult> }
-  | { readonly type: "EXPIRE"; readonly at: number }
+  /** The deadline passed, with what the last checks said. One that passed is a match instead. */
+  | { readonly type: "EXPIRE"; readonly at: number; readonly results: ReadonlyArray<CheckResult> }
   | { readonly type: "COMPLETE"; readonly at: number }
   | { readonly type: "CANCEL"; readonly at: number; readonly reason?: string }
   | { readonly type: "FAIL"; readonly at: number; readonly message: string };
@@ -271,6 +274,34 @@ export const dueChecks = (
     : [{ name: GATE, command: gate.command, cwd: gate.cwd, timeoutMs: gate.checkTimeoutMs }];
 };
 
+/**
+ * The checks to run once more before a watch expires, however long ago that was: the server can have
+ * been down since. A repeat gets the follow-up it still owed, but no new one.
+ */
+export const lastChecks = (watch: StoredWatch): ReadonlyArray<SensorCheck> => {
+  const { definition, facts } = watch;
+  const { expiresAt } = definition;
+  if (definition.kind === "repeat") return owesLastTick(watch) ? dueChecks(watch, 0) : [];
+  if (definition.kind !== "machine" || facts.machine === null || expiresAt === null) {
+    return dueChecks(watch, expiresAt ?? 0);
+  }
+  const { snapshot, sensorDueAt } = facts.machine;
+  const due = Object.fromEntries(Object.keys(sensorDueAt).map((name) => [name, expiresAt]));
+  const now = { ...facts, machine: { snapshot, sensorDueAt: due } };
+  return dueChecks({ ...watch, facts: now }, expiresAt);
+};
+
+/** Whether a machine still has to move, by the time of its deadline, before its last checks. */
+export const isBehindDeadline = ({ definition, facts }: StoredWatch): boolean => {
+  if (definition.kind !== "machine" || definition.expiresAt === null) return false;
+  if (facts.machine === null) return true;
+  const due = timerDueAt(definition.machine, facts.machine.snapshot);
+  return due !== undefined && due <= definition.expiresAt;
+};
+
+const owesLastTick = (watch: StoredWatch): boolean =>
+  !waitsForTurn(watch) && jitteredDueAt(watch) <= (watch.definition.expiresAt ?? 0);
+
 const quoted = (label: string) => JSON.stringify(label);
 const followUp = (instruction: string | null) => (instruction === null ? "" : `\n\n${instruction}`);
 const count = (value: number, noun: string) => `${value} ${noun}${value === 1 ? "" : "s"}`;
@@ -333,6 +364,7 @@ const settleTick = (
   watch: StoredWatch,
   now: number,
   results: ReadonlyArray<CheckResult>,
+  expires = false,
 ): Settled => {
   const { definition, label } = watch;
   const last = results.at(-1);
@@ -410,7 +442,7 @@ const settleTick = (
           key: `tick@${facts.nextDueAt}`,
           outcome: "completed",
           summary: label,
-          text: `Watch ${quoted(label)} is due${definition.gate === null ? "" : " and its check exited 0"}. It repeats on its own, so do not re-arm it; end it with awakes_watch action "complete" once its goal is met.\n\n${definition.instruction}`,
+          text: `Watch ${quoted(label)} is due${definition.gate === null ? "" : " and its check exited 0"}. ${expires ? "It has reached its end, so this is its last." : 'It repeats on its own, so do not re-arm it; end it with awakes_watch action "complete" once its goal is met.'}\n\n${definition.instruction}`,
         })
       : advanced,
   };
@@ -421,14 +453,27 @@ const EXPIRED_END_WITH_INSTRUCTION =
 const EXPIRED_END_WITHOUT_INSTRUCTION =
   "It is no longer running. Arm it again only if it's still needed.";
 
-const settleExpiry = ({ definition, facts, label }: StoredWatch, now: number): WatchFacts => {
+const lastCheckNote = (results: ReadonlyArray<CheckResult>): string => {
+  if (results.some(({ couldNotRun }) => couldNotRun === true)) {
+    return " Its last check, after the deadline, could not run.";
+  }
+  return results.some(({ exitCode }) => exitCode === null)
+    ? " Its last check, after the deadline, timed out."
+    : "";
+};
+
+const settleExpiry = (
+  { definition, facts, label }: StoredWatch,
+  now: number,
+  results: ReadonlyArray<CheckResult>,
+): WatchFacts => {
   // A repeat watch running out is its normal end; the others ended without what they waited for.
   if (definition.kind === "repeat") return facts;
   const last =
     definition.kind === "machine"
       ? ` It was in state ${quoted(facts.machine?.snapshot.state ?? definition.machine.initial)}.`
       : ` The last exit code was ${facts.lastExitCode ?? "unknown"}.`;
-  const header = `Watch ${quoted(label)} expired after ${count(facts.checks, "check")} without finishing.${last}`;
+  const header = `Watch ${quoted(label)} expired after ${count(facts.checks, "check")} without finishing.${last}${lastCheckNote(results)}`;
   const instruction =
     definition.kind === "until" &&
     definition.instruction !== null &&
@@ -471,10 +516,27 @@ const lifecycle = createMachine({
           const { status, facts } = settleTick(watch, at, results);
           return { target: status, context: { watch: { ...watch, facts } } };
         },
-        EXPIRE: ({ context: { watch }, event }: LifecycleInput) => ({
-          target: "expired",
-          context: { watch: { ...watch, facts: settleExpiry(watch, event.at) } },
-        }),
+        EXPIRE: ({ context: { watch }, event }: LifecycleInput) => {
+          const { at, results } = eventOf(event, "EXPIRE");
+          const { expiresAt, kind } = watch.definition;
+          // A repeat or a machine gets what was due by the deadline, and nothing from after it.
+          const asOf = kind === "until" ? at : (expiresAt ?? at);
+          const last =
+            kind === "repeat" && !owesLastTick(watch)
+              ? { status: "active" as const, facts: watch.facts }
+              : settleTick(watch, asOf, results, true);
+          return last.status === "active"
+            ? {
+                target: "expired",
+                context: {
+                  watch: {
+                    ...watch,
+                    facts: settleExpiry({ ...watch, facts: last.facts }, at, results),
+                  },
+                },
+              }
+            : { target: last.status, context: { watch: { ...watch, facts: last.facts } } };
+        },
         COMPLETE: ({ context: { watch } }: LifecycleInput) => ({
           target: "completed",
           context: { watch: { ...watch, facts: { ...watch.facts, pending: [], recent: [] } } },

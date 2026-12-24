@@ -220,6 +220,38 @@ it.layer(RealServer.layer.pipe(Layer.provideMerge(NodeServices.layer)), {
     }),
   );
 
+  it.effect.each(["match", "expiry"] as const)(
+    "ends a watch whose deadline passed while the server was down with a %s",
+    (ending) =>
+      Effect.gen(function* () {
+        const world = yield* RealServer.RealServer;
+        const { server } = yield* startArmed(world, ["build"]);
+        yield* server.kill;
+        yield* world.rewrite(
+          "awakes.sqlite",
+          `UPDATE awakes_watches SET watch_json = json_set(watch_json, '$.definition.expiresAt',
+             (watch_json ->> '$.createdAt') + 1)`,
+        );
+        if (ending === "match") yield* touch(world.fileAt("build"));
+        const again = yield* world.start({ threadId: world.threadId });
+        yield* world.eventually(
+          again,
+          "the watch ended and its wake arrived",
+          watchOf(world, "build").pipe(
+            Effect.map(({ facts }) =>
+              facts.deliveries === 1 && facts.turn === null ? true : undefined,
+            ),
+          ),
+        );
+        expect((yield* watchOf(world, "build")).status).toBe(
+          ending === "match" ? "satisfied" : "expired",
+        );
+        const [text] = yield* world.wakesTaken;
+        expect(text).toContain(ending === "match" ? "is satisfied" : "expired after");
+        expect(yield* world.promptsAtAgent(instructionOf("build"))).toBe(1);
+      }),
+  );
+
   it.effect("test 5: takes a cancelled wake out of the queue", () =>
     Effect.gen(function* () {
       const world = yield* RealServer.RealServer;
