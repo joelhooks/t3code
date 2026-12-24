@@ -61,6 +61,8 @@ import { decodeJsonResult } from "@t3tools/shared/schemaJson";
 import { resolveSpawnCommand, runsGitWithoutConsole } from "@t3tools/shared/shell";
 import { parseT3ProjectFile } from "@t3tools/shared/t3ProjectFile";
 import { resolveProjectFileBackedSetting } from "@t3tools/shared/projectSettings";
+import { GitHubAgentCall } from "@t3tools/source-control-github/server/GitHubAgentCall";
+import { unsetServerOnlyVariables } from "../sourceControl/serverOnlyVariables.ts";
 import { gitCommandDuration, gitCommandsTotal, withMetrics } from "../observability/Metrics.ts";
 import { collapseBinaryFormatPatches, isBinaryFormat } from "./binaryFormatDiff.ts";
 import { gitBool } from "./checkpointCaptureIndex.ts";
@@ -1879,9 +1881,14 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
 
   const executeRaw: GitVcsDriver.GitVcsDriver["Service"]["execute"] = Effect.fnUntraced(
     function* (input) {
+      // An agent's push goes only where its caller checked, and a submodule has remotes of its own.
+      const onlyThisRepository =
+        input.pushes === true && input.args[0] === "push" && (yield* GitHubAgentCall) !== null;
       const commandInput = {
         ...input,
-        args: [...input.args],
+        args: onlyThisRepository
+          ? ["push", "--recurse-submodules=no", ...input.args.slice(1)]
+          : [...input.args],
       } as const;
       const timeoutMs = input.timeoutMs === undefined ? DEFAULT_TIMEOUT_MS : input.timeoutMs;
       const maxOutputBytes = input.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
@@ -1910,6 +1917,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         const baseEnv = {
           ...hostEnv,
           ...unsetInheritedRepositoryEnv(hostEnv, hostPlatform),
+          // Git hands its environment to the checkout's hooks.
+          ...unsetServerOnlyVariables(hostEnv),
           // Concurrent status polls must not take index.lock to save refreshed indexes.
           GIT_OPTIONAL_LOCKS: "0",
           ...input.env,
@@ -6707,6 +6716,80 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       : null;
   });
 
+  /** Publishing retargets the upstream, so its comparison base is kept first. */
+  const keepBranchBase = Effect.fn("keepBranchBase")(function* (
+    cwd: string,
+    branch: string,
+    upstream: { remoteName: string; branchName: string; upstreamRef: string } | null,
+  ) {
+    if (!upstream || (yield* readBranchBase(cwd, branch)) !== null) return;
+    yield* writeConfigValue({
+      cwd,
+      key: branchBaseConfigKey(branch),
+      value: upstream.branchName,
+    });
+    if (yield* readConfigValue(cwd, `branch.${branch}.t3-merge-base-ref`)) return;
+    yield* writeConfigValue({
+      cwd,
+      key: `branch.${branch}.t3-merge-base-ref`,
+      value:
+        upstream.remoteName === "."
+          ? `refs/heads/${upstream.branchName}`
+          : `refs/remotes/${upstream.upstreamRef}`,
+    });
+  });
+
+  /** Where the remote's fetch settings keep `branchName`, as a push to it by name would update. */
+  const trackingRefOf = Effect.fn("trackingRefOf")(function* (
+    cwd: string,
+    target: GitVcsDriver.GitPushTarget,
+  ) {
+    const source = `refs/heads/${target.branchName}`;
+    const listed = yield* executeGit(
+      "GitVcsDriver.trackingRefOf",
+      cwd,
+      ["config", "--get-all", `remote.${target.remoteName}.fetch`],
+      { allowNonZeroExit: true },
+    );
+    for (const refspec of listed.stdout.split("\n")) {
+      const [from = "", to = ""] = refspec.replace(/^\+/, "").split(":");
+      if (to === "" || from.startsWith("^")) continue;
+      if (from === source) return to;
+      const [before = "", after] = from.split("*");
+      if (
+        after !== undefined &&
+        source.length >= before.length + after.length &&
+        source.startsWith(before) &&
+        source.endsWith(after)
+      ) {
+        // A function, since a branch may be named with what `replace` reads as a pattern.
+        return to.replace("*", () => source.slice(before.length, source.length - after.length));
+      }
+    }
+    return null;
+  });
+
+  const recordPush: GitVcsDriver.GitVcsDriver["Service"]["recordPush"] = Effect.fn("recordPush")(
+    function* ({ cwd, branch, hasUpstream, target, commit }) {
+      const trackingRef = yield* trackingRefOf(cwd, target);
+      if (trackingRef !== null) {
+        yield* executeGit("GitVcsDriver.recordPush", cwd, [
+          "update-ref",
+          "-m",
+          "update by push",
+          trackingRef,
+          commit,
+        ]);
+      }
+      const destination = yield* resolvePushDestination(cwd, branch, hasUpstream);
+      if (destination?.publishes !== true) return;
+      yield* keepBranchBase(cwd, branch, destination.upstream);
+      yield* recordPushedUpstream(cwd, branch, target.remoteName, target.branchName);
+    },
+    // The commits are on the remote either way, and the next fetch reads them back.
+    Effect.catch((cause) => Effect.logWarning("pushed, but could not record it", { cause })),
+  );
+
   const pushCurrentBranch: GitVcsDriver.GitVcsDriver["Service"]["pushCurrentBranch"] = Effect.fn(
     "pushCurrentBranch",
   )(function* (cwd, fallbackBranch, options) {
@@ -6841,24 +6924,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
 
     if (destination?.publishes) {
       const { remoteName, branchName: publishBranch, upstream } = destination;
-      // Publishing retargets the upstream, so preserve its comparison base first.
-      if (upstream && (yield* readBranchBase(cwd, branch)) === null) {
-        yield* writeConfigValue({
-          cwd,
-          key: branchBaseConfigKey(branch),
-          value: upstream.branchName,
-        });
-        if (!(yield* readConfigValue(cwd, `branch.${branch}.t3-merge-base-ref`))) {
-          yield* writeConfigValue({
-            cwd,
-            key: `branch.${branch}.t3-merge-base-ref`,
-            value:
-              upstream.remoteName === "."
-                ? `refs/heads/${upstream.branchName}`
-                : `refs/remotes/${upstream.upstreamRef}`,
-          });
-        }
-      }
+      yield* keepBranchBase(cwd, branch, upstream);
       yield* executeGitWithStableDiagnostics(
         upstream
           ? "GitVcsDriver.pushCurrentBranch.pushOwnBranch"
@@ -12257,6 +12323,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     }),
     pushHooks,
     resolvePushTarget,
+    recordPush: Effect.fnUntraced(function* (input) {
+      return yield* withListRefsInvalidation(input.cwd, recordPush(input));
+    }),
     pushCurrentBranch: Effect.fnUntraced(function* (cwd, fallbackBranch, options) {
       return yield* withListRefsInvalidation(cwd, pushCurrentBranch(cwd, fallbackBranch, options));
     }),

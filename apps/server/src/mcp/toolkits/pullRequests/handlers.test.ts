@@ -37,6 +37,7 @@ import * as Stream from "effect/Stream";
 import * as McpSchema from "effect/ai/McpSchema";
 import type * as Tool from "effect/ai/Tool";
 
+import { layerAgentGitHubUnset } from "../../../../testkit/AgentGitHubHarness.ts";
 import * as McpToolkitSupport from "../../../../testkit/McpToolkitSupport.ts";
 import {
   gitManagerTestLayer,
@@ -313,6 +314,7 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
       }),
     ),
     NodeServices.layer,
+    layerAgentGitHubUnset,
     ServerSettings.layerTest({}, options.managedPolicy),
     Layer.succeed(
       ThreadManagement.ThreadManagementService,

@@ -16,6 +16,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 
+import { layerAgentGitHubUnset } from "../../testkit/AgentGitHubHarness.ts";
 import { makePullRequestServiceHarness } from "../../testkit/PullRequestServiceHarness.ts";
 import * as IssueService from "../issue/IssueService.ts";
 import * as IssueTrackerRegistry from "../issue/IssueTrackerRegistry.ts";
@@ -180,7 +181,9 @@ const makeForge = (
               ),
             ).pipe(Layer.provide(issueServiceLayer));
       return WorkflowForge.layer.pipe(
-        Layer.provide(Layer.mergeAll(issuesLayer, prHarness.layer, projectServiceLayer)),
+        Layer.provide(
+          Layer.mergeAll(issuesLayer, prHarness.layer, projectServiceLayer, layerAgentGitHubUnset),
+        ),
       );
     }),
   );

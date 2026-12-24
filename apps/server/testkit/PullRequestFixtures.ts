@@ -104,6 +104,9 @@ export function gitManagerTestLayer(
     preparePullRequestThread: unused("GitManager.preparePullRequestThread"),
     runStackedAction: unused("GitManager.runStackedAction"),
     createPullRequest: unused("GitManager.createPullRequest"),
+    pullRequestTarget: () => Effect.succeed(null),
+    prepareAgentPush: () => Effect.succeed(null),
+    recordAgentPush: () => Effect.void,
     subscribePullRequestStateChanges: Effect.succeed(Stream.empty),
     ...overrides,
   });

@@ -13,6 +13,7 @@ import * as Option from "effect/Option";
 import * as IssueService from "../../../issue/IssueService.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as ThreadIssueService from "../../../orchestration-v2/ThreadIssueService.ts";
+import * as AgentGitHub from "../../../sourceControl/AgentGitHub.ts";
 import { endedNote } from "../../../sourceControl/mergedListPage.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -60,6 +61,22 @@ const make = Effect.gen(function* () {
   const engine = yield* Orchestrator.OrchestratorV2;
   const issues = yield* IssueService.IssueService;
   const threadIssues = yield* ThreadIssueService.ThreadIssueService;
+  const agentGitHub = yield* AgentGitHub.AgentGitHub;
+
+  /** Runs a write an agent asked for as T3 Code's GitHub app; other trackers are untouched. */
+  const asAgent = (
+    tool: AgentGitHub.AgentWork<never>["tool"],
+    target: { readonly tracker: string; readonly host: string; readonly scope: string },
+    operation: string,
+    action: string,
+  ) =>
+    agentGitHub.run({
+      tool,
+      target: { kind: target.tracker, host: target.host, repository: target.scope },
+      permissions: AgentGitHub.NEEDS.issue(),
+      action,
+      refuse: ({ detail, cause }) => new IssueOperationError({ operation, detail, cause }),
+    });
 
   /** The caller's own thread, read when a tool defaults to it. */
   const callerThread = Effect.fn("IssuesToolkit.callerThread")(function* () {
@@ -254,13 +271,15 @@ const make = Effect.gen(function* () {
     create_issue: McpToolAccess.writesWithCapability((input) =>
       Effect.gen(function* () {
         const scope = yield* requireProjectScope(input.projectId, { scope: input.scope });
-        const created = yield* issues.create({
-          ...scope,
-          title: input.title,
-          body: input.body ?? "",
-          labels: input.labels ?? [],
-          assignees: input.assignees ?? [],
-        });
+        const created = yield* issues
+          .create({
+            ...scope,
+            title: input.title,
+            body: input.body ?? "",
+            labels: input.labels ?? [],
+            assignees: input.assignees ?? [],
+          })
+          .pipe(asAgent("create_issue", scope, "create", "file an issue"));
         return {
           ...scope,
           key: created.key,
@@ -272,17 +291,21 @@ const make = Effect.gen(function* () {
     comment_on_issue: McpToolAccess.writesWithCapability((input) =>
       Effect.gen(function* () {
         const target = yield* resolveTarget(input);
-        yield* issues.comment({ ...refOf(target), body: input.body, audience: input.audience });
+        yield* issues
+          .comment({ ...refOf(target), body: input.body, audience: input.audience })
+          .pipe(asAgent("comment_on_issue", target, "comment", "comment on an issue"));
         return identityOf(target);
       }),
     ),
     set_issue_state: McpToolAccess.writesWithCapability((input) =>
       Effect.gen(function* () {
         const target = yield* resolveTarget(input);
-        yield* issues.setState({
-          ...refOf(target),
-          state: input.state,
-        });
+        yield* issues
+          .setState({
+            ...refOf(target),
+            state: input.state,
+          })
+          .pipe(asAgent("set_issue_state", target, "setState", "change an issue's state"));
         return identityOf(target);
       }),
     ),

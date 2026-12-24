@@ -55,6 +55,7 @@ import {
   type TrackerIssueLink,
 } from "@t3tools/source-control-core/server/IssueTracker";
 import { asIssueTrackerAccount } from "@t3tools/source-control-core/server/IssueTrackerHost";
+import * as GitHubAgentCall from "@t3tools/source-control-github/server/GitHubAgentCall";
 import { parseUrl } from "@t3tools/shared/url";
 
 import * as IssueTrackerBindings from "../persistence/IssueTrackerBindings.ts";
@@ -276,9 +277,16 @@ const make = Effect.gen(function* () {
     capacity: DETAIL_CACHE_CAPACITY,
     timeToLive: (exit) => (Exit.isSuccess(exit) ? DETAIL_CACHE_TTL : Duration.zero),
   });
-  /** After a write, the next read must see it. */
-  const invalidateDetail = (project: ProjectTrackerBinding, key: string) =>
-    Cache.invalidate(details, new DetailRead(detailCacheKey(project, key), Effect.never));
+  /** After a write, the next read must see it: the writer's, and the user's of an agent's write. */
+  const invalidateDetail = Effect.fnUntraced(function* (
+    project: ProjectTrackerBinding,
+    key: string,
+  ) {
+    const own = detailCacheKey(project, key);
+    for (const held of new Set([own, yield* GitHubAgentCall.cacheKey(own)])) {
+      yield* Cache.invalidate(details, new DetailRead(held, Effect.never));
+    }
+  });
 
   const resolveStandaloneBindings = Effect.fn("IssueService.resolveStandaloneBindings")(function* (
     binding: IssueTrackerProjectBinding | undefined,
@@ -714,18 +722,21 @@ const make = Effect.gen(function* () {
         input.refresh === true ? invalidateDetail(project, input.key) : Effect.void,
       ),
       Effect.flatMap((project) =>
-        Cache.get(
-          details,
-          new DetailRead(
-            detailCacheKey(project, input.key),
-            project.api
-              .getIssue({
-                cwd: project.project.workspaceRoot,
-                host: project.host,
-                scope: project.scope,
-                key: input.key,
-              })
-              .pipe(Effect.mapError(toIssueError("detail"))),
+        // An issue carries what its reader may do, and an agent's call reads as another account.
+        Effect.flatMap(GitHubAgentCall.cacheKey(detailCacheKey(project, input.key)), (key) =>
+          Cache.get(
+            details,
+            new DetailRead(
+              key,
+              project.api
+                .getIssue({
+                  cwd: project.project.workspaceRoot,
+                  host: project.host,
+                  scope: project.scope,
+                  key: input.key,
+                })
+                .pipe(Effect.mapError(toIssueError("detail"))),
+            ),
           ),
         ).pipe(Effect.map((issue) => toDetail(project, issue))),
       ),

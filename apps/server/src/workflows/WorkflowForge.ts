@@ -30,6 +30,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as IssueService from "../issue/IssueService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
+import * as AgentGitHub from "../sourceControl/AgentGitHub.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 import {
   normalizeThreadPullRequestKey,
@@ -409,6 +410,44 @@ export const layer = Layer.effect(
     const issues = yield* IssueService.IssueService;
     const pullRequests = yield* PullRequestService.PullRequestService;
     const projects = yield* ProjectService.ProjectService;
+    const agentGitHub = yield* AgentGitHub.AgentGitHub;
+
+    /**
+     * A workflow is automated work whoever started it, so what it changes on GitHub goes out as
+     * T3 Code's app. Marked at each call, not at the run, so a step that resumes after a restart
+     * is covered like any other.
+     */
+    const asAgent = (work: Omit<AgentGitHub.AgentWork<WorkflowForgeError>, "refuse">) =>
+      agentGitHub.run({
+        ...work,
+        refuse: ({ detail, cause }) => new WorkflowForgeError({ reason: detail, cause }),
+      });
+    const onIssue = (
+      tool: "workflow.issue.comment" | "workflow.issue.create" | "workflow.issue.set_state",
+      issue: Pick<IssueRef, "tracker" | "scope"> & { readonly host: string },
+      action: string,
+    ) =>
+      asAgent({
+        tool,
+        target: { kind: issue.tracker, host: issue.host, repository: issue.scope },
+        permissions: AgentGitHub.NEEDS.issue(),
+        action,
+      });
+    const onPullRequest = Effect.fnUntraced(function* (ref: PullRequestRef) {
+      const project = yield* projects.getShell(ref.projectId).pipe(
+        Effect.map(Option.getOrUndefined),
+        Effect.orElseSucceed(() => undefined),
+      );
+      const host = (ref.host ?? "").toLowerCase();
+      return {
+        kind:
+          sourceControlDefinitions.findByPublicHost(host)?.kind ??
+          project?.repositoryIdentity?.provider ??
+          "unknown",
+        host,
+        repository: ref.repository,
+      };
+    });
 
     const projectIdOf = Effect.fn("WorkflowForge.projectIdOf")(function* (project: string) {
       if (!isProjectPath(project)) return ProjectId.make(project);
@@ -575,26 +614,24 @@ export const layer = Layer.effect(
         }),
         comment: Effect.fn("WorkflowForge.issues.comment")(function* (issue, body) {
           const ref = yield* issueRef(issue);
-          yield* issues
-            .comment({ ...ref, body })
-            .pipe(
-              Effect.mapError(
-                (cause) =>
-                  new WorkflowForgeError({ reason: "Could not comment on the issue", cause }),
-              ),
-            );
+          yield* issues.comment({ ...ref, body }).pipe(
+            Effect.mapError(
+              (cause) =>
+                new WorkflowForgeError({ reason: "Could not comment on the issue", cause }),
+            ),
+            onIssue("workflow.issue.comment", ref, "comment on an issue"),
+          );
           yield* issueTouched(ref, issue);
         }),
         setState: Effect.fn("WorkflowForge.issues.setState")(function* (issue, state) {
           const ref = yield* issueRef(issue);
-          yield* issues
-            .setState({ ...ref, state })
-            .pipe(
-              Effect.mapError(
-                (cause) =>
-                  new WorkflowForgeError({ reason: "Could not change the issue's state", cause }),
-              ),
-            );
+          yield* issues.setState({ ...ref, state }).pipe(
+            Effect.mapError(
+              (cause) =>
+                new WorkflowForgeError({ reason: "Could not change the issue's state", cause }),
+            ),
+            onIssue("workflow.issue.set_state", ref, "change an issue's state"),
+          );
           yield* issueTouched(ref, issue);
         }),
         create: Effect.fn("WorkflowForge.issues.create")(function* (input) {
@@ -622,6 +659,7 @@ export const layer = Layer.effect(
               Effect.mapError(
                 (cause) => new WorkflowForgeError({ reason: "Could not file the issue", cause }),
               ),
+              onIssue("workflow.issue.create", scope, "file an issue"),
             );
           yield* noteReference({
             ...issueReference({ ...scope, key: created.key }),
@@ -659,6 +697,12 @@ export const layer = Layer.effect(
                   cause,
                 }),
             ),
+            asAgent({
+              tool: "workflow.pull_request.comment",
+              target: yield* onPullRequest(ref),
+              permissions: AgentGitHub.NEEDS.pull_request_comment(),
+              action: "comment on a pull request",
+            }),
           );
           yield* pullRequestTouched(ref, seenOf(pullRequest));
         }),
@@ -675,6 +719,12 @@ export const layer = Layer.effect(
                 (cause) =>
                   new WorkflowForgeError({ reason: `Could not ${action} the pull request`, cause }),
               ),
+              asAgent({
+                tool: "workflow.pull_request.act",
+                target: yield* onPullRequest(ref),
+                permissions: AgentGitHub.NEEDS.pull_request_action(action),
+                action: `${action} a pull request`,
+              }),
             );
           yield* pullRequestTouched(ref, seenOf(pullRequest));
         }),

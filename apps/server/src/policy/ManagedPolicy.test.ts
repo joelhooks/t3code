@@ -276,6 +276,22 @@ it.layer(layerPolicy)("ManagedPolicy.load", (it) => {
       host.PATH = "/opt/new/bin:/usr/bin";
       assert.strictEqual(managedHost.PATH, "/opt/new/bin:/usr/bin");
       assert.strictEqual(providerHostEnvironment(undefined, host), host);
+      // Hidden from agents with no policy too, on a copy that a PATH refresh still reaches.
+      const withHelper = {
+        PATH: "/usr/bin",
+        T3CODE_AGENT_GITHUB_CREDENTIAL_COMMAND: "/helper",
+        T3CODE_AGENT_GITHUB_PUSH_RULES: "/rules.json",
+      };
+      const hidden = providerHostEnvironment(undefined, withHelper);
+      withHelper.PATH = "/opt/new/bin";
+      assert.deepEqual(
+        { ...hidden },
+        {
+          PATH: "/opt/new/bin",
+          T3CODE_AGENT_GITHUB_CREDENTIAL_COMMAND: undefined,
+          T3CODE_AGENT_GITHUB_PUSH_RULES: undefined,
+        },
+      );
     }),
   );
 

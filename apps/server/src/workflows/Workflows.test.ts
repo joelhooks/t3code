@@ -21,6 +21,13 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { expect } from "vite-plus/test";
 
+import {
+  AGENT_PROJECT_ID,
+  layerInstantHelper,
+  loginsOf,
+  makeAgentGitHubHarness,
+  writesOf,
+} from "../../testkit/AgentGitHubHarness.ts";
 import { daily, every, Tick, webhook, WebhookRequest } from "./triggers.ts";
 import { issues, pullRequests } from "./forgeApi.ts";
 import { cancel, runs, signalAll, start, withdraw } from "./stepServices.ts";
@@ -53,6 +60,8 @@ import WorkflowRunResultPreviewsMigration from "../persistence/Migrations/131_Wo
 import * as WorkflowEngine from "./WorkflowEngine.ts";
 import {
   Issue,
+  layer as layerWorkflowForge,
+  plainForge,
   PullRequest,
   pullRequestReferenceOf,
   type SubjectInput,
@@ -1101,6 +1110,8 @@ const harness = Effect.fnUntraced(function* (
   store?: typeof WorkflowStore.layer,
   agentService: (agents: ReturnType<typeof fakeAgents>) => WorkflowAgents["Service"] = (agents) =>
     agents.service,
+  /** The real forge in place of the fake one. */
+  realForge?: WorkflowForge["Service"],
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -1154,7 +1165,7 @@ const harness = Effect.fnUntraced(function* (
   const engineOf = (registered: ReadonlyArray<WorkflowDefinition>) =>
     WorkflowEngine.layer(registered, store).pipe(
       Layer.provide(Layer.succeed(WorkflowAgents, agentService(agents))),
-      Layer.provide(Layer.succeed(WorkflowForge, forge.service)),
+      Layer.provide(Layer.succeed(WorkflowForge, realForge ?? forge.service)),
       Layer.provide(database),
       Layer.provide(NodeCrypto.layer),
     );
@@ -1314,6 +1325,73 @@ it.effect("a signal to a paused run is kept for the resume and does not run the 
       }),
     );
     assert.deepStrictEqual(yield* Ref.get(counts), { "bad tries": 3, bad: 1 });
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a step resumed after a restart still acts on GitHub as the app, not the user", () =>
+  Effect.gen(function* () {
+    let down = true;
+    const github = yield* makeAgentGitHubHarness({
+      answer: (request) =>
+        down && request.operation === "AddComment" ? new Response("", { status: 502 }) : undefined,
+      // Answers at once: this suite's clock runs ahead of a real process.
+      layerSpawner: layerInstantHelper(),
+    });
+    const forge = yield* WorkflowForge.pipe(
+      Effect.provide(
+        layerWorkflowForge.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              github.layerIssues,
+              github.layerPullRequests,
+              github.layerProjects,
+              github.layerAgentGitHub,
+            ),
+          ),
+        ),
+      ),
+    );
+    const commenter = workflow(
+      "commenter",
+      { version: 1, payload: Schema.Struct({ id: Schema.String }) },
+      () =>
+        step(
+          "comment",
+          { returns: Schema.Void, ...once },
+          pullRequests.comment(
+            {
+              projectId: AGENT_PROJECT_ID,
+              host: "github.com",
+              repository: "acme/web",
+              number: 7,
+            },
+            "Hi",
+          ),
+        ),
+    );
+    const { boot } = yield* harness(undefined, undefined, plainForge(forge));
+    const runId = yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const { runId } = yield* workflows.start("commenter", { id: "a" }, { idempotencyKey: "a" });
+        yield* workflows.waitFor(runId, status("paused"));
+        return runId;
+      }),
+      [commenter],
+    );
+    const before = github.github.requests.length;
+    assert.isAbove(before, 0);
+    down = false;
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        yield* workflows.resume(runId);
+        yield* workflows.waitFor(runId, status("completed"));
+      }),
+      [commenter],
+    );
+    assert.deepStrictEqual(writesOf(github.github.requests.slice(before)), ["AddComment"]);
+    assert.deepStrictEqual(loginsOf(github.github.requests), ["app"]);
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 

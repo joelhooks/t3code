@@ -150,6 +150,8 @@ function gitHubProviderFailure(
       return {
         reason: GitHubRequestPolicy.isForbiddenResponse(error) ? "forbidden" : "failed",
       };
+    case "GitHubAgentWriteRefusedError":
+      return { reason: "forbidden" };
     case "GitHubApiNotFoundError":
       return { reason: "not-found", accessHint: error.accessHint };
     default:

@@ -1,3 +1,4 @@
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -5,6 +6,7 @@ import * as Option from "effect/Option";
 import type * as Redacted from "effect/Redacted";
 
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
+import { isAgentGitHubSet } from "./AgentGitHubCredentials.ts";
 import { SourceControlDrivers } from "./builtInDrivers.ts";
 
 /** What the forge of a checkout adds to the environment of the agents working in it. */
@@ -36,6 +38,8 @@ export const layer = Layer.effect(
     if (Option.isNone(identities) || Option.isNone(drivers)) {
       return none;
     }
+    const actsAsApp = isAgentGitHubSet(yield* HostProcess.Environment);
+    let saidSo = false;
     return AgentSourceControlEnvironment.of({
       forCheckout: Effect.fn("AgentSourceControlEnvironment.forCheckout")(function* (cwd) {
         // A checkout whose repository cannot be read gets nothing from its forge.
@@ -45,7 +49,17 @@ export const layer = Layer.effect(
         if (identity?.provider === undefined) return NONE;
         const driver = yield* drivers.value.get(identity.provider);
         if (driver?.agentEnvironment === undefined) return NONE;
-        return yield* driver.agentEnvironment(cwd);
+        const environment = yield* driver.agentEnvironment(cwd);
+        // Agents act on GitHub as its app here, which a person's token in their shell would undo.
+        if (!actsAsApp || environment["GH_TOKEN"] === undefined) return environment;
+        if (!saidSo) {
+          saidSo = true;
+          yield* Effect.logInfo(
+            "Agents act on GitHub as its app, so the login chosen in Settings is not put in their shells",
+          );
+        }
+        const { GH_TOKEN: _, ...rest } = environment;
+        return rest;
       }),
     });
   }),

@@ -54,7 +54,11 @@ import type {
   PullRequestRef,
 } from "@t3tools/contracts/pullRequest";
 import type { SourceControlWritingStyleSettings } from "@t3tools/contracts/settings";
-import { SourceControlProviderError, type ChangeRequest } from "@t3tools/contracts/sourceControl";
+import {
+  SourceControlProviderError,
+  type ChangeRequest,
+  SourceControlProviderKind,
+} from "@t3tools/contracts/sourceControl";
 import type { ThreadPullRequestKey } from "@t3tools/contracts/threadPullRequest";
 import {
   hasProjectSettingsOverrides,
@@ -67,6 +71,7 @@ import {
   sanitizeFeatureBranchName,
 } from "@t3tools/shared/git";
 import { isSshRemoteUrl } from "@t3tools/shared/sourceControl";
+import { GitHubAgentCall } from "@t3tools/source-control-github/server/GitHubAgentCall";
 import {
   type ChangeRequestTerminology,
   UNKNOWN_SOURCE_CONTROL_CLIENT,
@@ -94,6 +99,7 @@ import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import type { ProviderChangeRequestActivity } from "@t3tools/source-control-core/server/PullRequestProvider";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
+import * as AgentPush from "./agentPush.ts";
 import { createdPullRequestKey } from "./linkCreatedPullRequest.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { extractBranchNameFromRemoteRef } from "./remoteRefs.ts";
@@ -182,6 +188,13 @@ export class GitPullRequestNotOpenedError extends Schema.TaggedError<GitPullRequ
 }
 
 const isPushHooksUnapproved = Schema.is(GitVcsDriver.PushHooksUnapprovedError);
+
+/** Making a draft takes more access than opening one, which an agent's call does not hold. */
+export const DRAFT_NEEDS_UPDATE =
+  "This call only makes a new pull request a draft. To make this one a draft, call pull_request_update with ready: false.";
+
+/** The hooks a push may run: those of the approved digest, or none. */
+export type GitPushHooksChoice = { readonly approvedDigest: string | null } | "off";
 
 export interface GitCreatePullRequestResult {
   readonly status: "created" | "opened_existing";
@@ -287,7 +300,40 @@ export class GitManager extends Context.Service<
       input: GitRunStackedActionInput,
       options?: GitRunStackedActionOptions,
     ) => Effect.Effect<GitRunStackedActionResult, GitManagerServiceError>;
-    /** Pushes the checkout's branch when needed, then opens its PR or returns the one already open. */
+    /** Where `createPullRequest` would open a PR, asking no host. Null where no one needs to know. */
+    readonly pullRequestTarget: (input: {
+      readonly cwd: string;
+      readonly headBranch?: string | undefined;
+    }) => Effect.Effect<
+      {
+        readonly kind: SourceControlProviderKind;
+        readonly host: string;
+        readonly repository: string;
+      } | null,
+      GitManagerServiceError
+    >;
+    /**
+     * For an agent acting as the GitHub app: checks the branch `createPullRequest` would push and
+     * runs its hooks, so `AgentGitHub.push` can send it. Null when nothing needs to go to GitHub.
+     */
+    readonly prepareAgentPush: (input: {
+      readonly cwd: string;
+      readonly headBranch?: string | undefined;
+      readonly baseBranch?: string | undefined;
+      readonly private?: boolean | undefined;
+      readonly pushHooks?: GitPushHooksChoice | undefined;
+      /** What GitHub was just seen to have the branch at, to push whatever the checkout knows. */
+      readonly onGitHub?: string | null | undefined;
+    }) => Effect.Effect<
+      AgentPush.PreparedAgentPush | null,
+      GitManagerServiceError | GitPushHooksUnapprovedError
+    >;
+    /** Leaves the checkout as its own push would, once `AgentGitHub.push` sent what was prepared. */
+    readonly recordAgentPush: (push: AgentPush.PreparedAgentPush) => Effect.Effect<void>;
+    /**
+     * Pushes the checkout's branch when needed, then opens its PR or returns the one already open.
+     * For an agent acting as the GitHub app nothing is pushed to GitHub here: see `agentPush`.
+     */
     readonly createPullRequest: (input: {
       readonly cwd: string;
       /**
@@ -312,7 +358,9 @@ export class GitManager extends Context.Service<
        * only when `approvedDigest` is the digest of what it would run, and otherwise fails with
        * `GitPushHooksUnapprovedError` before pushing. "off", or no hook to run, pushes with none.
        */
-      readonly pushHooks?: { readonly approvedDigest: string | null } | "off" | undefined;
+      readonly pushHooks?: GitPushHooksChoice | undefined;
+      /** What `AgentGitHub.push` sent, or saw on GitHub: the pull request is for that, whatever the checkout is at now. */
+      readonly agentPush?: AgentPush.PreparedAgentPush | undefined;
     }) => Effect.Effect<
       GitCreatePullRequestResult,
       GitManagerServiceError | GitPushHooksUnapprovedError | GitPullRequestNotOpenedError
@@ -3219,12 +3267,22 @@ export const make = Effect.gen(function* () {
       readonly headBranch: string;
     }) => Effect.Effect<{ readonly title: string; readonly body: string }, E>,
     expectedBranch?: string,
+    /** The branch to open for, when the checkout is not to be asked. */
+    known?: Pick<
+      GitVcsDriver.GitRemoteStatusDetails,
+      "branch" | "upstreamRef" | "hasUpstream" | "aheadCount"
+    >,
   ) {
     // The caller pushed or refreshed the upstream just before this, so the local refs are current.
     const [provider, details] = yield* Effect.all(
       [
         sourceControlProvider(cwd),
-        gitCore.statusDetailsRemote(cwd, { refreshUpstream: false, includeAheadOfDefault: false }),
+        known === undefined
+          ? gitCore.statusDetailsRemote(cwd, {
+              refreshUpstream: false,
+              includeAheadOfDefault: false,
+            })
+          : Effect.succeed(known),
       ],
       { concurrency: "unbounded" },
     );
@@ -3492,6 +3550,7 @@ export const make = Effect.gen(function* () {
       preferredName: companion.repository.split("/")[0] || "private",
       url: companion.url,
     });
+    yield* agentPush.requireOtherForge(cwd, branch, remoteName);
     // Recorded before the push, so a later push of this branch, by T3 or by plain `git push`,
     // goes to the companion too and never publishes the branch.
     const pushRemoteKey = `branch.${branch}.pushRemote`;
@@ -3613,6 +3672,86 @@ export const make = Effect.gen(function* () {
         Effect.mapError((cause) => new GitPullRequestNotOpenedError({ ...attributes, cause })),
       );
 
+  const agentPush = AgentPush.makeAgentPush({
+    git: gitCore,
+    fileSystem,
+    path,
+    providers: sourceControlProviders,
+    provider: sourceControlProvider,
+    needsPush: createPrNeedsPush,
+  });
+
+  const prepareAgentPush: GitManager["Service"]["prepareAgentPush"] = Effect.fn(
+    "GitManager.prepareAgentPush",
+  )(function* (input) {
+    // The private companion is never GitHub's, and `createPullRequest` checks that it is not.
+    if (input.private === true) return null;
+    const cwd =
+      input.headBranch === undefined
+        ? input.cwd
+        : yield* worktreeOfBranch(input.cwd, input.headBranch);
+    // Without a fetch, which would be the user's login asking.
+    const status = yield* gitCore.statusDetailsLocal(cwd, { includeNumstat: false });
+    const { branch } = status;
+    yield* requireHeadBranch({ ...input, cwd }, branch);
+    if (branch === null) return null;
+    return yield* agentPush
+      .prepare({
+        cwd,
+        status: { ...status, branch },
+        baseBranch: input.baseBranch,
+        onGitHub: input.onGitHub,
+        hooksUnapproved: (cause) => pushHooksUnapproved(branch, cause),
+      })
+      .pipe(withPushHooks(input.pushHooks));
+  });
+  const recordAgentPush: GitManager["Service"]["recordAgentPush"] = (push) =>
+    gitCore
+      .recordPush({
+        cwd: push.cwd,
+        branch: push.localBranch,
+        hasUpstream: push.hasUpstream,
+        target: push.remote,
+        commit: push.commit,
+      })
+      .pipe(
+        // Nobody was asked about hooks for this, and the push it records ran none of its own.
+        Effect.provideService(GitVcsDriver.RepositoryHooks, { _tag: "none" }),
+        Effect.ensuring(invalidateStatus(push.cwd)),
+      );
+
+  /**
+   * Opens the pull request of a branch `AgentGitHub.push` sent, or saw on GitHub. That says which
+   * branch it is: the checkout may be elsewhere by now, and its Git would ask with the user's login.
+   */
+  const openForAgentPush = (
+    input: Parameters<GitManager["Service"]["createPullRequest"]>[0],
+    push: AgentPush.PreparedAgentPush,
+  ) => {
+    const { remoteName, branchName } = push.remote;
+    const upstreamRef = `${remoteName}/${branchName}`;
+    return openPrFromBranch(
+      push.cwd,
+      null,
+      () => Effect.void,
+      { remoteName, upstreamRef },
+      input.baseBranch,
+      input.draft === true,
+      () => Effect.succeed({ title: input.title, body: input.body }),
+      undefined,
+      { branch: push.localBranch, upstreamRef, hasUpstream: true, aheadCount: 0 },
+    ).pipe(
+      notOpenedAfter({
+        cwd: push.cwd,
+        branch: push.localBranch,
+        ...(push.published === null
+          ? { push: "pushed", pushedTo: push.repository }
+          : { push: "not_needed" }),
+      }),
+      Effect.onExit((exit) => (Exit.isSuccess(exit) ? invalidateStatus(push.cwd) : Effect.void)),
+    );
+  };
+
   const pushAndOpenPullRequest = Effect.fn("GitManager.pushAndOpenPullRequest")(function* (
     input: Parameters<GitManager["Service"]["createPullRequest"]>[0],
   ) {
@@ -3623,6 +3762,11 @@ export const make = Effect.gen(function* () {
     yield* requireHeadBranch(input, status.branch);
     const needsPush = yield* createPrNeedsPush(input.cwd, status);
     if (needsPush && status.branch) {
+      const target = yield* gitCore.resolvePushTarget(input.cwd, {
+        ...status,
+        branch: status.branch,
+      });
+      yield* agentPush.requireOtherForge(input.cwd, status.branch, target?.remoteName);
       const hooks = yield* requireApprovedPushHooks(input.cwd, status.branch).pipe(
         Effect.forkScoped,
       );
@@ -3746,6 +3890,32 @@ export const make = Effect.gen(function* () {
     return worktree;
   });
 
+  const withPushHooks =
+    (pushHooks: GitPushHooksChoice | undefined) =>
+    <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      pushHooks === undefined
+        ? effect
+        : effect.pipe(
+            Effect.provideService(
+              GitVcsDriver.RepositoryHooks,
+              pushHooks === "off"
+                ? { _tag: "none" }
+                : { _tag: "approved-push", digest: pushHooks.approvedDigest },
+            ),
+          );
+
+  const pullRequestTarget: GitManager["Service"]["pullRequestTarget"] = Effect.fn(
+    "GitManager.pullRequestTarget",
+  )(function* (input) {
+    const cwd =
+      input.headBranch === undefined
+        ? input.cwd
+        : yield* worktreeOfBranch(input.cwd, input.headBranch);
+    const provider = yield* sourceControlProvider(cwd);
+    if (provider.changeRequestTarget === undefined) return null;
+    return { kind: provider.kind, ...(yield* provider.changeRequestTarget({ cwd })) };
+  });
+
   // A user is waiting on these, so a host's background rate-limit pause must not refuse them.
   const asUserAction = Effect.provideService(SourceControlRateLimit.Interactive, true);
 
@@ -3753,21 +3923,18 @@ export const make = Effect.gen(function* () {
     "GitManager.createPullRequest",
   )(function* (request) {
     const input =
-      request.headBranch === undefined
-        ? request
-        : { ...request, cwd: yield* worktreeOfBranch(request.cwd, request.headBranch) };
+      request.agentPush !== undefined
+        ? { ...request, cwd: request.agentPush.cwd }
+        : request.headBranch === undefined
+          ? request
+          : { ...request, cwd: yield* worktreeOfBranch(request.cwd, request.headBranch) };
     const opening =
-      input.private === true ? openPrivatePullRequest(input) : pushAndOpenPullRequest(input);
-    const opened = yield* input.pushHooks === undefined
-      ? opening
-      : opening.pipe(
-          Effect.provideService(
-            GitVcsDriver.RepositoryHooks,
-            input.pushHooks === "off"
-              ? { _tag: "none" }
-              : { _tag: "approved-push", digest: input.pushHooks.approvedDigest },
-          ),
-        );
+      input.agentPush !== undefined
+        ? openForAgentPush(input, input.agentPush)
+        : input.private === true
+          ? openPrivatePullRequest(input)
+          : pushAndOpenPullRequest(input);
+    const opened = yield* opening.pipe(withPushHooks(input.pushHooks));
     const openedAsDraft =
       opened.status === "created" &&
       (yield* sourceControlProvider(input.cwd)).createsDraftChangeRequests === true &&
@@ -3821,7 +3988,10 @@ export const make = Effect.gen(function* () {
       const isDraft =
         result.status === "opened_existing" &&
         (yield* pullRequests.summary({ ...ref, allowStale: false })).isDraft;
-      if (!isDraft) yield* pullRequests.runAction({ ...ref, action: "draft" });
+      if (isDraft) return undefined;
+      const agent = yield* GitHubAgentCall;
+      if (agent !== null && agent.credential !== null) return DRAFT_NEEDS_UPDATE;
+      yield* pullRequests.runAction({ ...ref, action: "draft" });
       return undefined;
     },
     (effect) => effect.pipe(Effect.catch((cause) => Effect.succeed(cause.message))),
@@ -5280,6 +5450,9 @@ export const make = Effect.gen(function* () {
     preparePullRequestThread,
     runStackedAction,
     createPullRequest,
+    pullRequestTarget,
+    prepareAgentPush,
+    recordAgentPush,
     subscribePullRequestStateChanges: PubSub.subscribe(pullRequestStateChanges).pipe(
       Effect.map((subscription) => Stream.fromSubscription(subscription)),
     ),

@@ -4,6 +4,7 @@ import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Base64 from "effect/encoding/Base64";
 
+import * as GitHubAgentCall from "./GitHubAgentCall.ts";
 import * as GitHubAppAccess from "./GitHubAppAccess.ts";
 import * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
 
@@ -47,6 +48,7 @@ export const cascadeRebaseStack = Effect.fn("cascadeRebaseStack")(function* (inp
   const appAccess = yield* GitHubAppAccess.GitHubAppAccess;
   const { process } = yield* SourceControlHost.SourceControlHost;
   const fileSystem = yield* FileSystem.FileSystem;
+  yield* GitHubAgentCall.refusePush({ host: input.host, operation: "cascadeRebaseStack" });
   // A push takes one credential up front, so it must be one that reaches the repository.
   const { token } = yield* appAccess.credentialFor(input.host, input.repository);
   const first = input.layers[0];

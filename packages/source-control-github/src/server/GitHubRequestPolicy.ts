@@ -14,6 +14,7 @@ import * as SourceControlRateLimit from "@t3tools/source-control-core/server/Sou
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 
+import * as GitHubAgentCall from "./GitHubAgentCall.ts";
 import * as GitHubAppSignIn from "./GitHubAppSignIn.ts";
 import * as GitHubCredentials from "./GitHubCredentials.ts";
 import * as GitHubQuota from "./GitHubQuota.ts";
@@ -58,9 +59,16 @@ export class GitHubApiRequestError extends Schema.TaggedError<GitHubApiRequestEr
 
 export class GitHubApiAuthenticationError extends Schema.TaggedError<GitHubApiAuthenticationError>()(
   "GitHubApiAuthenticationError",
-  { host: Schema.String, operation: Schema.String },
+  {
+    host: Schema.String,
+    operation: Schema.String,
+    credential: Schema.optionalKey(GitHubCredentials.GitHubCredentialSource),
+  },
 ) {
   override get message(): string {
+    if (this.credential === "agent") {
+      return `GitHub refused T3 Code's GitHub app credential for ${this.host}. ${GitHubAgentCall.AGENT_REFUSAL_NEXT}`;
+    }
     return `GitHub refused the credential for ${this.host}. Run \`gh auth login --hostname ${this.host}\` and retry.`;
   }
 }
@@ -119,7 +127,7 @@ export class GitHubApiNotFoundError extends Schema.TaggedError<GitHubApiNotFound
     const hint = this.accessHint;
     return hint === undefined
       ? this.withinRepository
-      : `GitHub could not find the requested resource, or the credential cannot see it.${this.said} ${hint} ${GitHubCredentials.ACCESS_HINT_STAKES}`;
+      : `GitHub could not find the requested resource, or the credential cannot see it.${this.said} ${hint} ${GitHubCredentials.accessHintStakes(this.credential)}`;
   }
 }
 
@@ -149,6 +157,7 @@ export const isForbiddenResponse = (error: GitHubApiResponseError): boolean =>
 export type GitHubApiError =
   | GitHubCredentials.GitHubCredentialUnavailableError
   | GitHubAppSignIn.GitHubAppSessionError
+  | GitHubAgentCall.GitHubAgentWriteRefusedError
   | GitHubApiRequestError
   | GitHubApiAuthenticationError
   | GitHubApiRateLimitError
@@ -260,6 +269,8 @@ export interface GitHubRequest {
   readonly allowReserve: boolean;
   /** Covers sending and reading the answer. Defaults to 30 seconds. */
   readonly timeout?: Duration.Input | undefined;
+  /** A request that does not say it only reads is a write, which `GitHubAgentCall` limits. */
+  readonly reads?: boolean;
 }
 
 /** REST/GraphQL share credentials, slots, quota reserves and host-wide pauses. */
@@ -536,9 +547,14 @@ export const make = Effect.gen(function* () {
         }
         case "Unauthorized":
           // The source may hold a newer token than the one that was refused.
-          yield* appSignIn.invalidate(host, Redacted.value(held.token));
-          yield* credentials.invalidate(host);
-          return yield* new GitHubApiAuthenticationError(context);
+          if (held.source !== "agent") {
+            yield* appSignIn.invalidate(host, Redacted.value(held.token));
+            yield* credentials.invalidate(host);
+          }
+          return yield* new GitHubApiAuthenticationError({
+            ...context,
+            ...(held.source === undefined ? {} : { credential: held.source }),
+          });
         case "NotFound":
           return yield* new GitHubApiNotFoundError({
             ...context,
@@ -554,11 +570,16 @@ export const make = Effect.gen(function* () {
       }
     });
 
+    const agentCall = yield* GitHubAgentCall.GitHubAgentCall;
+
     /** One send under `held`; `Retry` hands an app-refused request to the user's credential. */
     const attempt = (held: ChosenCredential) =>
       slots
         .withPermit(
           Effect.gen(function* () {
+            if (input.reads !== true) {
+              yield* GitHubAgentCall.requireAppCredential({ ...context, token: held.token });
+            }
             const lease = yield* quota
               .admit(host, input.resource, { allowReserve: input.allowReserve })
               .pipe(
@@ -586,7 +607,7 @@ export const make = Effect.gen(function* () {
                   ),
               }),
             );
-            if (held.fromApp && refusedToApp(answer)) {
+            if (held.fromApp && agentCall === null && refusedToApp(answer)) {
               const personal = yield* Effect.option(
                 personalCredential(host, (yield* GitHubCredentialRepository)?.repository ?? null),
               );

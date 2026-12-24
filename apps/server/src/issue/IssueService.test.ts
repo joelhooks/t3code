@@ -21,6 +21,7 @@ import {
   type TrackerIssueDetail,
 } from "@t3tools/source-control-core/server/IssueTracker";
 import { IssueTrackerAccount } from "@t3tools/source-control-core/server/IssueTrackerHost";
+import { GitHubAgentCall } from "@t3tools/source-control-github/server/GitHubAgentCall";
 
 import * as ServerConfig from "../config.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
@@ -436,6 +437,39 @@ describe("IssueService", () => {
       expect(resolved).toMatchObject({ projectId: "web", scope: "acme/api", writable: false });
       expect(yield* service.detail(resolved)).toMatchObject({ key: "5", writable: false });
     }).pipe(Effect.scoped),
+  );
+
+  it.effect("keeps an agent's reading of an issue from the user, and clears both on a write", () =>
+    Effect.gen(function* () {
+      const reads: Array<string> = [];
+      const service = yield* makeService({
+        projects: [project({ id: "web", repository: "acme/web" })],
+        trackers: [
+          fakeTracker({
+            getIssue: (input) =>
+              Effect.map(GitHubAgentCall, (call) => {
+                const viewer = call === null ? "julius" : "acme-agent[bot]";
+                reads.push(viewer);
+                return { ...issue(input.key), viewer };
+              }),
+          }),
+        ],
+      });
+      const ref = { projectId: "web" as ProjectId, tracker: GITHUB, scope: "acme/web", key: "42" };
+      const asAgent = Effect.provideService(GitHubAgentCall, { credential: null });
+      const viewers = Effect.gen(function* () {
+        const own = yield* service.detail(ref);
+        const agents = yield* service.detail(ref).pipe(asAgent);
+        return [own.viewer, agents.viewer];
+      });
+      expect(yield* viewers).toEqual(["julius", "acme-agent[bot]"]);
+      expect(yield* viewers).toEqual(["julius", "acme-agent[bot]"]);
+      expect(reads).toHaveLength(2);
+
+      yield* service.comment({ ...ref, body: "Fixed." }).pipe(asAgent);
+      yield* viewers;
+      expect(reads).toHaveLength(4);
+    }),
   );
 
   it.effect("shares one tracker read of an issue until a write or an explicit refresh", () =>
