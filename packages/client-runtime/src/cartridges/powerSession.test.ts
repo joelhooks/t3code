@@ -205,6 +205,100 @@ describe("a phone session's counters", () => {
     });
   });
 
+  it("reports at once when the phone gets hot, and when it cools down again", () => {
+    const { session, pass } = setup();
+    session.returned();
+    expect(session.heat(0)).toBeNull();
+    pass(600);
+    expect(session.heat(1)).toBeNull();
+    session.count("charsIn", 9_000);
+    session.requests({ "GET homeSummary": 10 });
+    pass(300);
+    expect(session.heat(2)).toEqual({
+      event: "heat",
+      device: "ios-phone",
+      build: "1",
+      at: START + 900_000,
+      from: "fair",
+      to: "serious",
+      seenLate: false,
+      onScreenSeconds: 900,
+      since: START,
+      foregroundSeconds: 900,
+      reconnects: {},
+      counts: { charsIn: 9_000 },
+      requests: { "GET homeSummary": 10 },
+    });
+    expect(session.heat(2)).toBeNull();
+    pass(60);
+    expect(session.heat(3)).toMatchObject({ from: "serious", to: "critical" });
+    pass(30);
+    expect(session.heat(1)).toMatchObject({ from: "critical", to: "fair" });
+    pass(10);
+    session.left();
+    // Nothing is known of the time away.
+    pass(1_000);
+    expect(session.read().heatSeconds).toEqual({
+      nominal: 600,
+      fair: 310,
+      serious: 60,
+      critical: 30,
+    });
+  });
+
+  it("notices on return that the phone got hot while the app was away", () => {
+    const { session, pass } = setup();
+    const snapshot = (thermal: number) => ({
+      battery: 0.5,
+      pluggedIn: 0,
+      lowPower: 0,
+      thermal,
+      thermalChanges: 0,
+    });
+    session.returned();
+    expect(session.power(snapshot(0))).toBeNull();
+    session.left();
+    pass(120);
+    session.returned();
+    expect(session.power(snapshot(2))).toMatchObject({
+      from: "nominal",
+      to: "serious",
+      seenLate: true,
+      onScreenSeconds: 0,
+    });
+  });
+
+  it("sends only a few heat reports a day, also after a restart, but still a critical one", () => {
+    const { session, pass, disk } = setup();
+    session.returned();
+    const sent = [];
+    for (let n = 0; n < 20; n++) {
+      pass(300);
+      sent.push(session.heat(n % 2 === 0 ? 2 : 1));
+    }
+    expect(sent.filter((event) => event !== null)).toHaveLength(6);
+    expect(session.read().counts.heatReportsLeftOut).toBe(14);
+    const next = setup(disk());
+    next.session.returned();
+    expect(next.session.heat(2)).toBeNull();
+    expect(next.session.heat(3)).not.toBeNull();
+    next.pass(25 * 60 * 60);
+    expect(next.session.heat(2)).not.toBeNull();
+  });
+
+  it("keeps the most frequent requests by name", () => {
+    const { session } = setup();
+    session.requests({
+      often: 40,
+      ...Object.fromEntries(Array.from({ length: 40 }, (_, n) => [`rare${n}`, 1])),
+    });
+    session.requests({ often: 2 });
+    const { requests } = session.read();
+    expect(requests.often).toBe(42);
+    expect(Object.keys(requests)).toHaveLength(26);
+    expect(requests.other).toBe(16);
+  });
+
   it("tells a restart of JavaScript from a new start of the app", () => {
     const first = setup(null, "1", 111);
     const reloaded = setup(first.disk(), "1", 111);

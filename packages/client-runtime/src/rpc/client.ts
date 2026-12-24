@@ -30,6 +30,7 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as RpcClientError from "effect/rpc/RpcClientError";
 
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
+import { countRequest } from "../state/requestCounts.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import type { RpcSession } from "../rpc/session.ts";
 
@@ -246,6 +247,7 @@ export const requestInSession = Effect.fn("EnvironmentRpc.request", { attributes
       "rpc.method": tag,
     });
     yield* authorizeRequest(tag, input);
+    countRequest(tag);
     const observer = yield* EnvironmentRpcRequestObserver;
     const method = session.client[tag] as (
       input: EnvironmentRpcInput<TTag>,

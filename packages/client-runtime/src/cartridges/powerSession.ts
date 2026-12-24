@@ -3,6 +3,17 @@ const SEND_EVERY_MS = 60 * 60_000;
 const RETURN_MS = 30_000;
 const MAX_RETURNS = 200;
 const MAX_STARTS = 20;
+const MAX_REQUEST_NAMES = 25;
+/** Each wakes the radio of a phone that is hot already. */
+const MAX_HEAT_REPORTS = 6;
+/** Critical is worth a few more. */
+const MAX_CRITICAL_REPORTS = 10;
+const DAY_MS = 24 * 60 * 60_000;
+
+/** In iOS's order and words. */
+const HEAT = ["nominal", "fair", "serious", "critical"] as const;
+type Heat = (typeof HEAT)[number];
+const SERIOUS = 2;
 
 export interface ObservedConnection {
   readonly phase: string;
@@ -56,9 +67,30 @@ type Counter =
   | "webViews"
   | "memoryWarnings"
   | "thermalChanges"
+  | "heatReportsLeftOut"
   | "socketsOpened"
   | "charsIn"
   | "charsOut";
+
+/** One phone getting hot, or cooling down again, with what the app had done since its last summary. */
+interface HeatReport {
+  readonly event: "heat";
+  readonly device: string;
+  readonly build: string;
+  readonly at: number;
+  /** Null when it was hot from the start. */
+  readonly from: Heat | null;
+  readonly to: Heat;
+  /** It changed while the app was away; `at` is when it came back. */
+  readonly seenLate: boolean;
+  /** Without a break. */
+  readonly onScreenSeconds: number;
+  readonly since: number;
+  readonly foregroundSeconds: number;
+  readonly reconnects: Readonly<Record<string, number>>;
+  readonly counts: Readonly<Partial<Record<Counter, number>>>;
+  readonly requests: Readonly<Record<string, number>>;
+}
 
 interface PowerSummary {
   readonly event: "session";
@@ -83,6 +115,10 @@ interface PowerSummary {
   /** How many readings found low power mode on. */
   readonly lowPowerSeen?: number;
   readonly worstThermal?: number;
+  /** On screen only. */
+  readonly heatSeconds: Readonly<Partial<Record<Heat, number>>>;
+  /** How many went out, by method or API group. */
+  readonly requests: Readonly<Record<string, number>>;
 }
 
 type Totals = Omit<PowerSummary, "event" | "device" | "until">;
@@ -91,6 +127,7 @@ interface Saved extends Totals {
   readonly phase: "foreground" | "background";
   readonly at: number;
   readonly process?: number | undefined;
+  readonly heatReports?: ReadonlyArray<number>;
 }
 
 const emptyTotals = (build: string, since: number): Totals => ({
@@ -104,6 +141,8 @@ const emptyTotals = (build: string, since: number): Totals => ({
   returns: [],
   starts: [],
   counts: {},
+  heatSeconds: {},
+  requests: {},
 });
 
 function parseSaved(contents: string | null): Saved | null {
@@ -113,6 +152,15 @@ function parseSaved(contents: string | null): Saved | null {
   } catch {
     return null;
   }
+}
+
+function mostFrequent(requests: Readonly<Record<string, number>>): Record<string, number> {
+  const sorted = Object.entries(requests).sort(([, a], [, b]) => b - a);
+  const rest = sorted.slice(MAX_REQUEST_NAMES).reduce((sum, [, times]) => sum + times, 0);
+  return {
+    ...Object.fromEntries(sorted.slice(0, MAX_REQUEST_NAMES)),
+    ...(rest > 0 ? { other: rest } : {}),
+  };
 }
 
 const plusOne = (counts: Readonly<Record<string, number>>, key: string) => ({
@@ -137,7 +185,8 @@ export function createPowerSession(options: {
 }) {
   const { build, now } = options;
   const last = parseSaved(options.saved);
-  let totals = last ?? emptyTotals(build, now());
+  // The first carries what a version before a field did not save.
+  let totals: Totals = { ...emptyTotals(build, now()), ...last };
   totals = {
     ...totals,
     starts: [
@@ -157,6 +206,9 @@ export function createPowerSession(options: {
   let returnedAt = 0;
   let cameBackAt: number | null = null;
   let reading: (PowerSnapshot & { readonly at: number }) | null = null;
+  let heat: number | null = null;
+  let heatSince = 0;
+  let heatReports = last?.heatReports ?? [];
   const connections = new Map<string, ObservedConnection>();
   let whenLeft: ReadonlyMap<string, ObservedConnection> = new Map();
   /** Connections that were up when the person left and have not answered since the return. */
@@ -167,7 +219,16 @@ export function createPowerSession(options: {
 
   const save = (phase: Saved["phase"]) => {
     const { process } = options;
-    options.save(JSON.stringify({ ...totals, build, phase, at: now(), process } satisfies Saved));
+    const saved: Saved = { ...totals, build, phase, at: now(), process, heatReports };
+    options.save(JSON.stringify(saved));
+  };
+  const addHeatTime = () => {
+    const state = heat === null || onScreenSince === null ? undefined : HEAT[heat];
+    if (state !== undefined) {
+      const seconds = (totals.heatSeconds[state] ?? 0) + (now() - heatSince) / 1000;
+      totals = { ...totals, heatSeconds: { ...totals.heatSeconds, [state]: seconds } };
+    }
+    heatSince = now();
   };
   const read = (): PowerSummary => ({
     event: "session",
@@ -188,6 +249,10 @@ export function createPowerSession(options: {
     ...(totals.batteryNow === undefined ? {} : { batteryNow: totals.batteryNow }),
     ...(totals.lowPowerSeen ? { lowPowerSeen: totals.lowPowerSeen } : {}),
     ...(totals.worstThermal ? { worstThermal: totals.worstThermal } : {}),
+    heatSeconds: Object.fromEntries(
+      Object.entries(totals.heatSeconds).map(([state, seconds]) => [state, Math.round(seconds)]),
+    ),
+    requests: mostFrequent(totals.requests),
   });
   const addUse = (use: BatteryUse | undefined, percent: number, seconds: number): BatteryUse => ({
     percent: Math.round(((use?.percent ?? 0) + percent) * 10) / 10,
@@ -205,12 +270,58 @@ export function createPowerSession(options: {
     totals = { ...totals, returns: [...totals.returns, entry].slice(-MAX_RETURNS) };
   };
 
+  const setHeat = (next: number, seenLate: boolean): HeatReport | null => {
+    const to = HEAT[next];
+    if (to === undefined || next === heat) return null;
+    addHeatTime();
+    const before = heat;
+    heat = next;
+    totals = { ...totals, worstThermal: Math.max(totals.worstThermal ?? 0, next) };
+    if (Math.max(before ?? 0, next) < SERIOUS) return null;
+    const at = now();
+    heatReports = heatReports.filter((sent) => at - sent < DAY_MS);
+    const most = to === "critical" ? MAX_CRITICAL_REPORTS : MAX_HEAT_REPORTS;
+    if (heatReports.length >= most) {
+      count("heatReportsLeftOut", 1);
+      return null;
+    }
+    heatReports = [...heatReports, at];
+    save(onScreenSince === null ? "background" : "foreground");
+    const onScreenSeconds = onScreenSince === null ? 0 : (at - onScreenSince) / 1000;
+    return {
+      event: "heat",
+      device: options.device,
+      build,
+      at,
+      from: before === null ? null : HEAT[before]!,
+      to,
+      seenLate,
+      onScreenSeconds: Math.round(onScreenSeconds),
+      since: totals.since,
+      foregroundSeconds: Math.round(totals.foregroundSeconds + onScreenSeconds),
+      reconnects: totals.reconnects,
+      counts: totals.counts,
+      requests: mostFrequent(totals.requests),
+    };
+  };
+
   save("foreground");
   return {
     read,
+    /** Call as iOS reports a change. What it returns is worth sending at once. */
+    heat: (next: number) => setHeat(next, false),
+    /** Adds requests made since the last call, by name. */
+    requests(more: Readonly<Record<string, number>>) {
+      const requests = { ...totals.requests };
+      for (const [name, times] of Object.entries(more)) {
+        requests[name] = (requests[name] ?? 0) + times;
+      }
+      totals = { ...totals, requests };
+    },
     returned() {
       if (onScreenSince !== null) return;
       onScreenSince = now();
+      heatSince = onScreenSince;
       returnedAt = onScreenSince;
       if (leftAt !== null) {
         cameBackAt = onScreenSince;
@@ -230,6 +341,7 @@ export function createPowerSession(options: {
     left() {
       if (onScreenSince === null) return;
       const time = now();
+      addHeatTime();
       const onScreen = (time - onScreenSince) / 1000;
       totals = {
         ...totals,
@@ -257,14 +369,13 @@ export function createPowerSession(options: {
     },
     count: (counter: Counter, by = 1) => count(counter, by),
     /** Call right after each leave and return, so the time since the last reading is of one kind. */
-    power(next: PowerSnapshot) {
+    power(next: PowerSnapshot): HeatReport | null {
       const before = reading;
       reading = { ...next, at: now() };
       count("thermalChanges", next.thermalChanges - (before?.thermalChanges ?? 0));
       totals = {
         ...totals,
         lowPowerSeen: (totals.lowPowerSeen ?? 0) + (next.lowPower ? 1 : 0),
-        worstThermal: Math.max(totals.worstThermal ?? 0, next.thermal),
         ...(next.battery < 0 ? {} : { batteryNow: Math.round(next.battery * 100) }),
       };
       const known = before !== null && before.battery >= 0 && next.battery >= 0;
@@ -276,7 +387,9 @@ export function createPowerSession(options: {
             ? { ...totals, batteryAway: addUse(totals.batteryAway, percent, seconds) }
             : { ...totals, batteryOnScreen: addUse(totals.batteryOnScreen, percent, seconds) };
       }
+      const hot = setHeat(next.thermal, true);
       save(leftAt === null ? "foreground" : "background");
+      return hot;
     },
     /** Call with each change of a connection. `id` stays in memory. */
     connection(id: string, next: ObservedConnection) {

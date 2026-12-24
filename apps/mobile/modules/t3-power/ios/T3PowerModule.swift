@@ -4,9 +4,12 @@ import UIKit
 public final class T3PowerModule: Module {
   public func definition() -> ModuleDefinition {
     Name("T3Power")
+    Events("heat")
 
     /// Nothing is watched or kept before this, so a build without telemetry never collects.
-    AsyncFunction("start") { () async in await PowerState.shared.start() }
+    AsyncFunction("start") { [weak self] () async in
+      await PowerState.shared.start { state in self?.sendEvent("heat", ["state": state]) }
+    }
     AsyncFunction("snapshot") { () async -> [String: Double] in await PowerState.shared.snapshot() }
     AsyncFunction("reports") { () -> [[String: Any]] in PowerReports.shared.waiting() }
     AsyncFunction("removeReports") { (ids: [String]) in PowerReports.shared.remove(ids) }
@@ -21,8 +24,11 @@ private final class PowerState {
   private let processStartedAt = Date().timeIntervalSince1970 * 1000
   private var thermalChanges = 0
   private var started = false
+  private var onHeat: ((Int) -> Void)?
 
-  func start() {
+  /// A restarted JS calls this again with a new module, which takes over.
+  func start(onHeat: @escaping (Int) -> Void) {
+    self.onHeat = onHeat
     guard !started else { return }
     started = true
     UIDevice.current.isBatteryMonitoringEnabled = true
@@ -33,7 +39,10 @@ private final class PowerState {
 
   // Posted on any queue.
   @objc nonisolated private func thermalStateChanged() {
-    Task { @MainActor in self.thermalChanges += 1 }
+    Task { @MainActor in
+      self.thermalChanges += 1
+      self.onHeat?(ProcessInfo.processInfo.thermalState.rawValue)
+    }
   }
 
   /// `battery` is 0 to 1, and below 0 when unknown, as in a simulator.

@@ -3,6 +3,8 @@ import {
   phoneReport,
   type TelemetryUploads,
 } from "@t3tools/client-runtime/cartridges";
+import { requestCounts } from "@t3tools/client-runtime/state/request-counts";
+import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
 import { dictationTrace } from "@t3tools/client-runtime/voice-input";
 import * as Application from "expo-application";
 import * as Option from "effect/Option";
@@ -16,7 +18,9 @@ import { writeFileAtomically } from "../../lib/atomic-file";
 import { powerCounts } from "../../lib/powerCounts";
 import { loadPowerModule } from "../../native/power";
 import { appAtomRegistry } from "../../state/atom-registry";
+import { environmentThreadShells } from "../../state/threads";
 import { workspaceConnections } from "../../state/workspace";
+import { heldVoiceSession } from "../voice-input/heldVoiceSession";
 import { phoneTelemetry } from "./telemetryUploads";
 
 async function sessionFile() {
@@ -25,6 +29,9 @@ async function sessionFile() {
 }
 
 const device = `${Platform.OS}-${Device.deviceType === Device.DeviceType.TABLET ? "tablet" : "phone"}`;
+
+/** Long enough to tell a running stream from a quiet connection. */
+const STREAM_SAMPLE_MS = 3_000;
 
 let session: ReturnType<typeof createPowerSession> | undefined;
 
@@ -101,14 +108,44 @@ function start(input: {
   });
   session = current;
   let counted = { ...powerCounts };
+  let requested: ReadonlyMap<string, number> = new Map(requestCounts);
+  const addCounts = () => {
+    for (const counter of ["socketsOpened", "charsIn", "charsOut", "webViews"] as const) {
+      current.count(counter, powerCounts[counter] - counted[counter]);
+    }
+    counted = { ...powerCounts };
+    const more = [...requestCounts].map(
+      ([name, times]) => [name, times - (requested.get(name) ?? 0)] as const,
+    );
+    requested = new Map(requestCounts);
+    current.requests(Object.fromEntries(more.filter(([, times]) => times > 0)));
+  };
   let lastDictation = dictationTrace.getSnapshot().at(-1)?.id ?? 0;
+  const sendHeat = (report: ReturnType<typeof current.heat>) => {
+    if (report === null) return;
+    const charsBefore = powerCounts.charsIn;
+    const phase = heldVoiceSession()?.getSnapshot().state.phase ?? "idle";
+    const running = {
+      dictating: phase !== "idle" && phase !== "error",
+      agentsWorking: appAtomRegistry
+        .get(environmentThreadShells.threadShellsAtom)
+        .filter(isThreadWorking).length,
+    };
+    setTimeout(() => {
+      const charsInPerSecond = Math.round(
+        (powerCounts.charsIn - charsBefore) / (STREAM_SAMPLE_MS / 1000),
+      );
+      uploads.add("power", { ...report, ...running, charsInPerSecond });
+      void uploads.flush();
+    }, STREAM_SAMPLE_MS);
+  };
   // One at a time, so readings and reports keep their order.
   let asking = Promise.resolve();
   const ask = () => {
     if (native === null) return;
     asking = asking
       .then(async () => {
-        current.power(await native.snapshot());
+        sendHeat(current.power(await native.snapshot()));
         await collectReports(native, uploads);
       })
       .catch(() => {});
@@ -122,18 +159,20 @@ function start(input: {
       current.returned();
       return ask();
     }
-    for (const counter of ["socketsOpened", "charsIn", "charsOut", "webViews"] as const) {
-      current.count(counter, powerCounts[counter] - counted[counter]);
-    }
-    counted = { ...powerCounts };
+    addCounts();
     current.left();
     ask();
   };
   update();
   const warning = AppState.addEventListener("memoryWarning", () => current.count("memoryWarnings"));
+  const hot = native?.addListener("heat", ({ state }) => {
+    addCounts();
+    sendHeat(current.heat(state));
+  });
   const stops = [
     subscribeAppState(update),
     () => warning.remove(),
+    () => hot?.remove(),
     dictationTrace.subscribe(() => {
       const latest = dictationTrace.getSnapshot().at(-1)?.id ?? 0;
       current.count("dictations", Math.max(0, latest - lastDictation));
