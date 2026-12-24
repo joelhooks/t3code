@@ -5912,18 +5912,23 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             // Forget externally deleted sessions so the next turn recreates them with handoff.
             Effect.catchTags({
               SessionNotFoundError: () =>
-                finishTurn(
-                  state,
-                  {
-                    status: "failed",
-                    failure: makeProviderFailure({
-                      message:
-                        "The OpenCode session no longer exists. Send the message again to continue in a new session.",
-                      class: "provider_error",
-                    }),
-                  },
-                  "broken",
-                ).pipe(Effect.andThen(Effect.sync(() => threads.delete(sessionId)))),
+                (turnInput.onPromptRefused ?? Effect.void).pipe(
+                  Effect.andThen(
+                    finishTurn(
+                      state,
+                      {
+                        status: "failed",
+                        failure: makeProviderFailure({
+                          message:
+                            "The OpenCode session no longer exists. Send the message again to continue in a new session.",
+                          class: "provider_error",
+                        }),
+                      },
+                      "broken",
+                    ),
+                  ),
+                  Effect.andThen(Effect.sync(() => threads.delete(sessionId))),
+                ),
             }),
             Effect.tapError((cause) =>
               state.active === turn

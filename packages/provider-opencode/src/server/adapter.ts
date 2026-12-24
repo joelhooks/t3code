@@ -4795,6 +4795,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
         );
 
         const runtimeSession: ProviderAdapter.ProviderAdapterSessionRuntime = {
+          reportsPromptHandover: true,
           instanceId: options.instanceId,
           driver: OPENCODE_PROVIDER,
           providerSessionId: input.providerSessionId,
@@ -5175,8 +5176,17 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                 },
                 admissionAbortController!,
                 turnInput.message.text,
-                turnInput.onPromptOffer,
+                Effect.andThen(
+                  turnInput.onPromptOffer ?? Effect.void,
+                  turnInput.promptHandover?.sending ?? Effect.void,
+                ),
               ).pipe(
+                // An aborted admission also ends normally, sent or not.
+                Effect.tap(() =>
+                  admissionAbortController!.signal.aborted
+                    ? Effect.void
+                    : (turnInput.promptHandover?.taken ?? Effect.void),
+                ),
                 Effect.tapError((cause) =>
                   admissionAbortController!.signal.aborted
                     ? Effect.void

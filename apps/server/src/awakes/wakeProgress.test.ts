@@ -63,7 +63,8 @@ it("goes by how far the prompt got, not by a turn that was only announced", () =
   expect(progress("running", turn, [], sending)).toBe("starting");
   expect(progress("running", [], [], taken)).toBe("taken");
   expect(progress("failed", turn, [], unsent)).toBe("failed");
-  expect(progress("failed", [], [], sending)).toBe("failed");
+  // A provider that refused it had the note put back to unsent, so this one only went quiet.
+  expect(progress("failed", [], [], sending)).toBe("unconfirmed");
   expect(progress("failed", dropped, [], sending)).toBe("failed");
   expect(progress("failed", turn, [], sending)).toBe("unconfirmed");
   expect(progress("cancelled", turn, cut, unsent)).toBe("missing");

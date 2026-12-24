@@ -18,6 +18,7 @@ import type {
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as CodexErrors from "effect-codex-app-server/errors";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -27,6 +28,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -92,6 +94,8 @@ const makeWorld = Effect.gen(function* () {
   const provider: {
     /** With `silent`, the agent shows no sign of a prompt that was sent to it. */
     mode: "take" | "hang" | "silent" | OrchestrationV2ProviderFailure["class"];
+    /** Fails a start after the prompt was offered, and before any turn is announced. */
+    failsWith?: unknown;
     neverOpens?: boolean;
   } = { mode: "take" };
   const opens = yield* Queue.unbounded<void>();
@@ -112,6 +116,16 @@ const makeWorld = Effect.gen(function* () {
       Effect.gen(function* () {
         yield* Queue.offer(starts, turn.message.text);
         if (provider.mode === "hang") return yield* Effect.never;
+        if (provider.failsWith !== undefined) {
+          yield* turn.onPromptOffer ?? Effect.void;
+          return yield* new ProviderAdapter.ProviderAdapterTurnStartError({
+            driver: ProviderDriverKind.make("codex"),
+            threadId: turn.threadId,
+            providerThreadId: turn.providerThread.id,
+            runId: turn.runId,
+            cause: provider.failsWith,
+          });
+        }
         if (provider.mode === "take" || provider.mode === "silent") {
           return yield* turn.onPromptOffer ?? Effect.void;
         }
@@ -392,6 +406,9 @@ const until = (label = "Build", command = "test -f ready") =>
 
 const arm = (input: AwakesArmInput) =>
   Effect.flatMap(AwakesService.AwakesService, (awakes) => awakes.arm(threadId, input));
+
+/** What the Codex adapter reports of an app-server that does not reply in time. */
+class Unanswered extends Schema.TaggedError<Unanswered>()("CodexAppServerUnresponsiveError", {}) {}
 
 const failure = (failureClass: OrchestrationV2ProviderFailure["class"], resetAt?: string) => ({
   class: failureClass,
@@ -856,6 +873,43 @@ describe("AwakesService", () => {
         );
         world.provider.neverOpens = false;
         yield* world.server(expectWarnedWake(world));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    );
+
+    it.effect.each([
+      ["Codex never answers", new Unanswered(), "person"],
+      [
+        "Codex refuses",
+        CodexErrors.CodexAppServerRequestError.fromProtocolError(
+          { code: -32000, message: "No." },
+          "turn/start",
+          "1",
+        ),
+        "failed",
+      ],
+    ] as const)("waits for %s only if the prompt may have landed", ([, cause, wait]) =>
+      Effect.gen(function* () {
+        const world = yield* makeWorld;
+        world.provider.failsWith = cause;
+        world.passing.add("test -f ready");
+        yield* world.server(
+          Effect.gen(function* () {
+            yield* seed(world.folder);
+            const { id } = yield* arm(until());
+            yield* world.awaitWait(wait);
+            delete world.provider.failsWith;
+            yield* TestClock.adjust("10 minutes");
+            const awakes = yield* AwakesService.AwakesService;
+            if (wait === "failed") {
+              const prompt = yield* Queue.take(world.prompts);
+              expect(prompt.text).not.toContain(REPEAT);
+              return;
+            }
+            expect(yield* Queue.size(world.prompts)).toBe(0);
+            yield* awakes.run(id);
+            yield* expectWarnedWake(world);
+          }),
+        );
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     );
   });

@@ -105,9 +105,11 @@ export const wakeProgress = ({
   const cutByRestart =
     run.status === "cancelled" &&
     turnItems.some(({ id, title }) => id === recoveryNotice && title !== WAKE_PAUSED_TITLE);
-  // Without a turn, the provider refused the prompt before there was one to announce.
-  const announced = run.status !== "cancelled" && providerTurns.length < recorded.length;
-  if (state === "sending" && (cutByRestart || announced)) return { type: "unconfirmed", endedAt };
+  // Its note goes back to unsent when the provider refuses it, so this one may have landed.
+  const reportedDropped = recorded.some((turn) => isActive(turn) && !isDeliveredProviderTurn(turn));
+  if (state === "sending" && !reportedDropped && (cutByRestart || run.status !== "cancelled")) {
+    return { type: "unconfirmed", endedAt };
+  }
   if (turnItems.some((item) => item.type === "run_interrupt_request")) {
     return { type: "stopped", requestedAt: DateTime.toEpochMillis(run.requestedAt), endedAt };
   }

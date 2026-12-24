@@ -697,6 +697,8 @@ export interface ProviderAdapterTurnInput {
     readonly sending: Effect.Effect<void, ProviderAdapterTurnStartError>;
     readonly taken: Effect.Effect<void>;
   };
+  /** Run when the provider refuses the prompt after its offer and the start still succeeds. */
+  readonly onPromptRefused?: Effect.Effect<void>;
   readonly modelSelection: ModelSelection;
   readonly runtimePolicy: ProviderAdapterRuntimePolicy;
   readonly appContext?: ReadonlyArray<{

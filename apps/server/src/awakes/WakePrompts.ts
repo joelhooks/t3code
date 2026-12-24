@@ -16,6 +16,7 @@ import type { ProjectionRuntimeRecoveryState } from "../orchestration-v2/Project
 import * as AwakesStore from "./AwakesStore.ts";
 import { holdPoint, killPoint } from "./faultInjection.ts";
 import { isAwakesEnabled } from "./gate.ts";
+import { isPromptRefused } from "./promptRefusal.ts";
 import { isWakeMessageId } from "./wakeMessage.ts";
 
 /** The start of one wake's turn, as the run execution service has it. */
@@ -58,7 +59,7 @@ export class WakePrompts extends Context.Service<
     readonly follow: (turn: WakeTurn) => {
       readonly hooks: Pick<
         ProviderAdapter.ProviderAdapterTurnInput,
-        "onPromptOffer" | "promptHandover"
+        "onPromptOffer" | "promptHandover" | "onPromptRefused"
       >;
       readonly track: <A, E, R>(
         start: Effect.Effect<A, E, R>,
@@ -144,16 +145,27 @@ const make = Effect.gen(function* () {
         Effect.asVoid,
       );
     });
+    // If this cannot be saved, the prompt still reads as on its way, and waits for a person.
+    const refused = Effect.suspend(() =>
+      state !== "sending" ? Effect.void : saveFirst("unsent").pipe(Effect.ignore({ log: "Warn" })),
+    );
     const reports = turn.session.reportsPromptHandover === true;
     return {
-      hooks: reports ? { promptHandover: { sending, taken } } : { onPromptOffer: sending },
+      hooks: {
+        onPromptRefused: refused,
+        ...(reports ? { promptHandover: { sending, taken } } : { onPromptOffer: sending }),
+      },
       track: (start) =>
         killPoint("after_send_before_provider_prompt").pipe(
           Effect.andThen(
             Effect.sync(() => unsaved.delete(keyOf({ messageId, attemptId: turn.attemptId }))),
           ),
           Effect.andThen(saveFirst("unsent")),
-          Effect.andThen(start),
+          Effect.andThen(
+            start.pipe(
+              Effect.tapError((error) => (isPromptRefused(error) ? refused : Effect.void)),
+            ),
+          ),
           Effect.tap(() => (reports ? Effect.void : taken)),
         ),
     };
