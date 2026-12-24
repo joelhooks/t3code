@@ -230,6 +230,12 @@ public final class T3NativeControlsModule: Module {
     dismissFilePresentation(identifier: identifier)
   }
 
+  @JS
+  @MainActor
+  func endBackgroundGrace() async {
+    T3BackgroundGraceSubscriber.end("app")
+  }
+
   // Rotates the interface without Simulator menu UI scripting, which CI
   // runners cannot perform (osascript is denied Accessibility access there).
   @JS

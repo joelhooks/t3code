@@ -3,6 +3,7 @@ import {
   pullRequestChecksRefreshIntervalMs,
   resolvePullRequestDetailChecks,
 } from "@t3tools/client-runtime/pull-request-checks";
+import { isPollingPaused } from "@t3tools/client-runtime/state/polling";
 import type { PullRequestDetail } from "@t3tools/contracts/pullRequest";
 import { useEnvironmentServerConfig } from "../../state/entities";
 import { composerPullRequests } from "../../state/pull-requests";
@@ -35,7 +36,9 @@ export function usePullRequestLiveChecks(
   const { refresh } = checks;
   useFocusEffect(() => {
     if (!enabled) return;
-    const timer = setInterval(refresh, intervalMs);
+    const timer = setInterval(() => {
+      if (!isPollingPaused()) refresh();
+    }, intervalMs);
     return () => clearInterval(timer);
   });
   return live;

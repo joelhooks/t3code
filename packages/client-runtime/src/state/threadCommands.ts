@@ -80,6 +80,7 @@ import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as EnvironmentThreads from "./environmentThreads.ts";
 import * as ThreadCommandQueue from "./threadCommandQueue.ts";
 import * as ThreadShellUpdates from "./threadShellUpdates.ts";
+import { asDirectSend } from "./directSends.ts";
 import { bumpMcpGatewayRevision } from "./mcpGatewayRevision.ts";
 import { withUsageTelemetry } from "../cartridges/usageTelemetry.ts";
 
@@ -388,6 +389,19 @@ export function createThreadEnvironmentAtoms<R, E>(
     pin: rowAction(sent.pin),
     unpin: rowAction(sent.unpin),
     setGroup: rowAction(sent.setGroup),
+    // Lost with a dead connection, and nothing on screen would say so.
+    startTurn: asDirectSend(sent.startTurn),
+    interruptTurn: asDirectSend(sent.interruptTurn),
+    stopSession: asDirectSend(sent.stopSession),
+    respondToApproval: asDirectSend(sent.respondToApproval),
+    respondToUserInput: asDirectSend(sent.respondToUserInput),
+    dismissUserInput: asDirectSend(sent.dismissUserInput),
+    resolveGuestMessage: asDirectSend(sent.resolveGuestMessage),
+    resumeThreadQueue: asDirectSend(sent.resumeThreadQueue),
+    promoteQueuedRun: asDirectSend(sent.promoteQueuedRun),
+    cancelQueuedRun: asDirectSend(sent.cancelQueuedRun),
+    reorderQueuedRun: asDirectSend(sent.reorderQueuedRun),
+    editQueuedRun: asDirectSend(sent.editQueuedRun),
   };
   const optimistic = createOptimisticThreadLifecycle(runtime, snapshotAtom);
   /**

@@ -43,6 +43,7 @@ import {
   ThreadTriageOutboxStore,
 } from "../platform/threadTriageOutboxStore.ts";
 import { isBranchPullRequestLinkedElsewhere } from "../threadPullRequests.ts";
+import { directSends } from "./directSends.ts";
 import type { EnvironmentShellState, EnvironmentShellStatus } from "./shell.ts";
 import {
   applyShellStreamEvent,
@@ -334,8 +335,11 @@ describe("interrupt turn", () => {
       );
       const request = yield* Queue.take(h.requests);
       expect(request.command.type).toBe("run.interrupt");
+      // The phone stays awake for it.
+      expect(directSends.count()).toBe(1);
       yield* Deferred.fail(request.reply, new Error("Run is not interruptible"));
       expect((yield* Fiber.join(result))._tag).toBe("Failure");
+      expect(directSends.count()).toBe(0);
       expect(yield* Queue.take(h.reconciled)).toBe(THREAD_ID);
     }),
   );
