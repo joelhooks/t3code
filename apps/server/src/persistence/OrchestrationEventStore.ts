@@ -35,6 +35,7 @@ import * as SchemaAST from "effect/SchemaAST";
 import * as Stream from "effect/Stream";
 
 import { replayAndBufferProjectedLiveEvents } from "../orchestration-v2/LiveStreamBudget.ts";
+import { withLoadedSender, withStoredSender } from "../orchestration-v2/messageSender.ts";
 import { makeShellChangeLog, type ShellChanges } from "../orchestration-v2/ShellChangeLog.ts";
 
 import {
@@ -364,7 +365,7 @@ const rowToV2StoredEvent = Effect.fnUntraced(function* (row: ApplicationEventRow
     sequence: row.sequence,
     commandId: row.command_id,
   });
-  return { sequence, commandId, event };
+  return { sequence, commandId, event: withLoadedSender(event, payload) };
 });
 
 const rowToProjectEvent = Effect.fnUntraced(function* (row: ApplicationEventRow) {
@@ -647,7 +648,7 @@ const makeEventStore = Effect.gen(function* () {
       ? { occurredAt: DateTime.formatIso(event.occurredAt), payload: event.payload }
       : yield* encodeV2EventJson(event);
     const hint = promptKey === undefined ? undefined : promptHints.get(promptKey);
-    const payloadJson = yield* encodeJson(encoded.payload);
+    const payloadJson = yield* encodeJson(withStoredSender(event, encoded.payload));
     // Deduplicate repeated progress prompts via anchor rows; pruning keeps anchors that retained rows reference.
     const storedPayload =
       hint !== undefined && subagent !== undefined

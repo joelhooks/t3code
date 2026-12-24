@@ -3329,6 +3329,7 @@ export const layerOrchestrationDispatchWsRpc = (options: {
                         {
                           managesProviders:
                             currentSession.scopes.includes(AuthProvidersManageScope),
+                          client: currentSession,
                         },
                       )
                   ).pipe(
@@ -3897,6 +3898,7 @@ const layerWsRpc = (
                         workspaceStrategy,
                       });
                       return yield* ThreadMessageIntake.launchThread({
+                        client: currentSession,
                         ...(projectCheckStartedAt && { projectCheckStartedAt }),
                         commandId: input.commandId,
                         ...(input.threadId === undefined ? {} : { threadId: input.threadId }),

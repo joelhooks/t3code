@@ -91,6 +91,7 @@ import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
+import { senderOf } from "./messageSender.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import { ROLLBACK_FAILED_MESSAGE } from "./CheckpointRollbackService.ts";
 import * as EffectWorker from "./EffectWorker.ts";
@@ -2679,6 +2680,11 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
       );
       assert.isDefined(answer);
       assert.isTrue(canSuggestPrompt({ appThread: answered.thread, message: answer }));
+      // It names no client session: this answer was dispatched without one.
+      assert.deepEqual(senderOf(answer), {
+        version: 1,
+        answer: { to: "question", input: "both" },
+      });
       const answerRun = answered.runs.find((run) => run.userMessageId === answer.id);
       assert.equal(answerRun?.status, "queued");
       assert.isNotTrue(answerRun?.queueHeld);

@@ -576,6 +576,8 @@ const make = Effect.gen(function* () {
 
   return {
     threadId,
+    cli,
+    read,
     marker: path.join(home, "marker"),
     killMarker,
     holdPath,

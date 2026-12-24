@@ -1,0 +1,241 @@
+import { ServerAuthSessionMethod } from "@t3tools/contracts/auth";
+import {
+  type OrchestrationV2Command,
+  type OrchestrationV2ConversationMessage,
+  OrchestrationV2ConversationMessageJson,
+  type OrchestrationV2DomainEvent,
+} from "@t3tools/contracts/orchestrationV2";
+import type { ProviderUserInputAnswers } from "@t3tools/contracts/providerPolicy";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+
+import type { AuthenticatedSession } from "../auth/EnvironmentAuth.ts";
+
+/**
+ * The server's own record of who sent a message, for readers of its database. No contract names it:
+ * clients never send or receive it. In memory it hangs on the message or command under a symbol,
+ * which JSON and schema encoders skip, so a new way out leaks nothing by default. Only the codecs
+ * here write it, as `senderStamp` in the stored JSON.
+ */
+const SENDER = Symbol("t3/orchestration-v2/messageSender");
+
+const SenderSession = Schema.Struct({
+  sessionId: Schema.String,
+  /** How the session proves itself, and what it was issued for. */
+  method: ServerAuthSessionMethod,
+  subject: Schema.String,
+  /** What the client called itself when it signed in; not proof of the device. */
+  deviceType: Schema.optionalKey(Schema.String),
+  /** Present only when the session is bound to a device key, which signed this connection. */
+  proofKeyThumbprint: Schema.optionalKey(Schema.String),
+});
+type SenderSession = typeof SenderSession.Type;
+
+const MessageAnswer = Schema.Struct({
+  to: Schema.Literals(["question", "approval"]),
+  /** Whose words the reply is, where the answers show it. The question's text is always the agent's. */
+  input: Schema.optionalKey(Schema.Literals(["picked", "typed", "both"])),
+});
+type MessageAnswer = typeof MessageAnswer.Type;
+
+export const MessageSender = Schema.Struct({
+  version: Schema.Literal(1),
+  /** The client session the message came in on. Absent for everything else. */
+  sentBy: Schema.optionalKey(SenderSession),
+  /** Oldest first. `by` is absent when the edit did not come in on a client session. */
+  edits: Schema.optionalKey(
+    Schema.Array(Schema.Struct({ at: Schema.String, by: Schema.optionalKey(SenderSession) })),
+  ),
+  /** The message is a reply the server wrote out from an answered request. */
+  answer: Schema.optionalKey(MessageAnswer),
+});
+export type MessageSender = typeof MessageSender.Type;
+
+interface SenderCarrier {
+  readonly [SENDER]?: MessageSender;
+}
+
+export const senderOf = (value: object): MessageSender | undefined =>
+  (value as SenderCarrier)[SENDER];
+
+/** Spread into a message or command made from `source`, where its fields are copied by name. */
+export const carrySender = (source: object): SenderCarrier => {
+  const sender = senderOf(source);
+  return sender === undefined ? {} : { [SENDER]: sender };
+};
+
+/** The client session a command or first message came in on. */
+export type ClientSender = Pick<
+  AuthenticatedSession,
+  "sessionId" | "method" | "subject" | "deviceType" | "proofKeyThumbprint"
+>;
+
+const sentBy = ({
+  sessionId,
+  method,
+  subject,
+  deviceType,
+  proofKeyThumbprint,
+}: ClientSender): SenderCarrier => ({
+  [SENDER]: {
+    version: 1,
+    sentBy: {
+      sessionId,
+      method,
+      subject,
+      ...(deviceType === undefined || deviceType === "unknown" ? {} : { deviceType }),
+      ...(proofKeyThumbprint === undefined ? {} : { proofKeyThumbprint }),
+    },
+  },
+});
+
+export const withClientSender = <A extends object>(value: A, client: ClientSender): A => ({
+  ...value,
+  ...sentBy(client),
+});
+
+/** Stamps the commands that put a person's words in a thread. A guest's words are not the sender's. */
+export const stampCommand = <C extends OrchestrationV2Command>(
+  command: C,
+  client: ClientSender | undefined,
+): C => {
+  if (client === undefined) return command;
+  switch (command.type) {
+    case "message.dispatch":
+      return command.guestMessageId === undefined ? withClientSender(command, client) : command;
+    case "queued-run.edit":
+    case "runtime-request.respond":
+    case "delegated_task.request":
+      return withClientSender(command, client);
+    default:
+      return command;
+  }
+};
+
+/** The edited message's stamp: its sender stays, and `command`'s session joins the edits. */
+export const editedSender = (
+  message: OrchestrationV2ConversationMessage,
+  command: object,
+  now: DateTime.Utc,
+): SenderCarrier => {
+  const sender = senderOf(message) ?? { version: 1 };
+  const by = senderOf(command)?.sentBy;
+  const edits = sender.edits ?? [];
+  // A run of edits by one editor is one entry, so an editor in a loop cannot grow the message.
+  const earlier =
+    edits.length > 0 && edits.at(-1)?.by?.sessionId === by?.sessionId ? edits.slice(0, -1) : edits;
+  return {
+    [SENDER]: {
+      ...sender,
+      edits: [...earlier, { at: DateTime.formatIso(now), ...(by === undefined ? {} : { by }) }],
+    },
+  };
+};
+
+interface AnsweredQuestion {
+  readonly id: string;
+  readonly options: ReadonlyArray<{ readonly label: string; readonly value?: string | undefined }>;
+  readonly initialAnswer?: string | undefined;
+}
+
+/**
+ * Words that match what the agent offered count as picked, typed or not. Undefined when it cannot
+ * be told: a reworked prefill, or files, whose paths are added to the answers.
+ */
+const answerInput = (
+  questions: ReadonlyArray<AnsweredQuestion>,
+  answers: ProviderUserInputAnswers | undefined,
+  filesByQuestionId: Readonly<Record<string, ReadonlyArray<unknown>>> | undefined,
+): MessageAnswer["input"] => {
+  const inputs = new Set<"picked" | "typed">();
+  for (const { id, options, initialAnswer } of questions) {
+    const prefill = initialAnswer?.trim() || undefined;
+    if ((filesByQuestionId?.[id]?.length ?? 0) > 0) return undefined;
+    const answer = answers?.[id];
+    // Only a checklist sends an empty list; its reply reads "None selected".
+    if (Array.isArray(answer) && answer.length === 0) inputs.add("picked");
+    for (const entry of Array.isArray(answer) ? answer : [answer]) {
+      if (typeof entry !== "string" || entry.trim() === "") continue;
+      const words = entry.trim();
+      const offered =
+        words === prefill ||
+        options.some((option) => option.value?.trim() === words || option.label.trim() === words);
+      if (!offered && prefill !== undefined) return undefined;
+      inputs.add(offered ? "picked" : "typed");
+    }
+  }
+  return inputs.size === 2 ? "both" : inputs.values().next().value;
+};
+
+/** The stamp of the message the server writes for an answered question. */
+export const questionReplySender = (
+  command: Extract<OrchestrationV2Command, { readonly type: "runtime-request.respond" }>,
+  questions: ReadonlyArray<AnsweredQuestion>,
+  answers: ProviderUserInputAnswers | undefined,
+): SenderCarrier => {
+  const input = answerInput(questions, answers, command.attachmentsByQuestionId);
+  return {
+    [SENDER]: {
+      version: 1,
+      ...senderOf(command),
+      answer: { to: "question", ...(input === undefined ? {} : { input }) },
+    },
+  };
+};
+
+/** The stamp of the message the server writes for a declined approval's feedback, always typed. */
+export const approvalReplySender = (command: object): SenderCarrier => ({
+  [SENDER]: {
+    version: 1,
+    ...senderOf(command),
+    answer: { to: "approval", input: "typed" },
+  },
+});
+
+const StoredMessage = Schema.fromJsonString(
+  OrchestrationV2ConversationMessageJson.mapFields((fields) => ({
+    ...fields,
+    senderStamp: Schema.optional(Schema.Unknown),
+  })),
+);
+const encodeStored = Schema.encodeEffect(StoredMessage);
+const decodeStored = Schema.decodeUnknownEffect(StoredMessage);
+const decodeSender = Schema.decodeUnknownOption(MessageSender);
+
+// A stamp this server cannot read counts as none; it never costs the message.
+const readStored = (stamp: unknown): SenderCarrier => {
+  const sender = stamp === undefined ? Option.none() : decodeSender(stamp);
+  return Option.isNone(sender) ? {} : { [SENDER]: sender.value };
+};
+
+export const encodeMessagePayload = (message: OrchestrationV2ConversationMessage) =>
+  encodeStored({ ...message, senderStamp: senderOf(message) });
+
+export const decodeMessagePayload = (payloadJson: unknown) =>
+  decodeStored(payloadJson).pipe(
+    Effect.map((stored): OrchestrationV2ConversationMessage => {
+      if (stored.senderStamp === undefined) return stored;
+      const { senderStamp, ...message } = stored;
+      return { ...message, ...readStored(senderStamp) };
+    }),
+  );
+
+/** `payload` is the event's encoded payload, on its way into the event log. */
+export const withStoredSender = (event: OrchestrationV2DomainEvent, payload: object): object => {
+  const senderStamp = event.type === "message.updated" ? senderOf(event.payload) : undefined;
+  return senderStamp === undefined ? payload : { ...payload, senderStamp };
+};
+
+/** `payload` is the event's stored payload, which the event codec read without its stamp. */
+export const withLoadedSender = (
+  event: OrchestrationV2DomainEvent,
+  payload: unknown,
+): OrchestrationV2DomainEvent => {
+  if (event.type !== "message.updated") return event;
+  const { senderStamp } = payload as { readonly senderStamp?: unknown };
+  return senderStamp === undefined
+    ? event
+    : { ...event, payload: { ...event.payload, ...readStored(senderStamp) } };
+};
