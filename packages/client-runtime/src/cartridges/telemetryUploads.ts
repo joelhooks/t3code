@@ -78,7 +78,7 @@ export function createTelemetryUploads(options: {
   /** Events that go alone, with more time. */
   const patient = new WeakSet<Waiting>();
   let unsaved = false;
-  let saving = false;
+  let saving: Promise<void> | undefined;
   let stopped = false;
 
   const trim = () => {
@@ -94,17 +94,25 @@ export function createTelemetryUploads(options: {
         })
     : undefined;
 
-  async function save() {
-    unsaved = true;
-    if (!store || saving) return;
-    saving = true;
+  async function writeAll(to: TelemetryStore) {
     // Saving before the load would replace what the last run left behind.
     await loaded;
-    while (unsaved) {
+    let failed = false;
+    while (unsaved && !failed) {
       unsaved = false;
-      await store.save(JSON.stringify(waiting)).catch(() => {});
+      await to.save(JSON.stringify(waiting)).catch(() => {
+        failed = true;
+      });
     }
-    saving = false;
+    // Tried again with the next event.
+    if (failed) unsaved = true;
+    saving = undefined;
+  }
+
+  function save(): Promise<void> {
+    unsaved = true;
+    if (!store) return Promise.resolve();
+    return (saving ??= writeAll(store));
   }
 
   function schedule(delay: number) {
@@ -265,6 +273,12 @@ export function createTelemetryUploads(options: {
       else if (waiting.length >= ENOUGH && Date.now() >= retryAt) void flush();
     },
     flush,
+    /** Whether every event so far is on disk, trying once more if it is not. */
+    async saved(): Promise<boolean> {
+      await saving;
+      if (unsaved) await save();
+      return store !== undefined && !unsaved;
+    },
     /** Call as the app leaves the screen. A few new events can wait for the next time. */
     async leaving() {
       await loaded;
