@@ -234,6 +234,118 @@ do {
   check(view.text == "hi ok", "Redo did not cut again: \(view.text)")
 }
 
+// The app sends, moves, switches or replaces a draft by handing the editor a new document. Undo must
+// not bring the old text back: the app would take it for typing. Every case reports before any of
+// them fails, and on stderr, so the log survives an undo that traps.
+do {
+  let cards = [
+    "Approved, ship it",
+    "Approved ✅,\nship 👩‍💻 @README.md it",
+    "Approved\r\nship cafe\u{0301}",
+  ]
+  let deletions: [(name: String, run: ((UITextView) -> Void)?)] = [
+    ("untouched", nil),
+    ("partly cut", { $0.cut(nil) }),
+    ("partly backspaced", { $0.deleteBackward() }),
+  ]
+  let writes: [(name: String, next: String, resetGeneration: Int)] = [
+    ("sent", "", 1),
+    ("moved away", "", 0),
+    ("replaced", "Something else", 0),
+    ("switched to another draft", "Approved by me", 1),
+  ]
+  var failures: [String] = []
+
+  func report(_ line: String) {
+    FileHandle.standardError.write(Data(("undo: " + line + "\n").utf8))
+  }
+  func expect(_ passed: Bool, _ line: String) {
+    report((passed ? "ok      " : "FAILED  ") + line)
+    if !passed { failures.append(line) }
+  }
+  // Swift's == calls two spellings of an accent equal; the app compares code units.
+  func same(_ left: String, _ right: String) -> Bool { left.utf16.elementsEqual(right.utf16) }
+  // UIKit closes an undo group when the run loop turns, as it does between a person's actions.
+  func settle() { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05)) }
+  func revision(_ view: T3ComposerEditorView) -> Int { view.readState()["eventCount"] as! Int }
+  func chips(in text: String) -> String {
+    let range = (text as NSString).range(of: "@README.md")
+    return range.location == NSNotFound ? "[]" : mention("README.md", at: range.location)
+  }
+  func filled(_ card: String) -> T3ComposerEditorView {
+    let view = makeEditor("")
+    view.setControlledDocumentJson(document(card, revision: revision(view), tokensJson: chips(in: card)))
+    settle()
+    return view
+  }
+  // Leaves "Approved", and the parent's echo of it, as after a person's own edit.
+  func deleteTail(_ view: T3ComposerEditorView, _ delete: (UITextView) -> Void) {
+    let shown = view.editor.attributedText.length
+    view.editor.selectedRange = NSRange(location: 8, length: shown - 8)
+    delete(view.editor)
+    check(view.text == "Approved", "Harness could not delete the tail: \(view.text)")
+    view.setControlledDocumentJson(document("Approved", revision: revision(view), isNativeEcho: true))
+    settle()
+  }
+
+  for card in cards {
+    let view = filled(card)
+    expect(same(view.text, card), "the editor reports \(String(reflecting: view.text)) for \(String(reflecting: card))")
+    expect(view.editor.undoManager != nil, "the editor has an undo manager")
+
+    // A person's own deletion stays undoable, which also shows that undo works in this harness.
+    for (name, delete) in deletions {
+      guard let delete else { continue }
+      let view = filled(card)
+      deleteTail(view, delete)
+      let canUndo = view.editor.undoManager?.canUndo == true
+      view.editor.undoManager?.undo()
+      settle()
+      let line = "\(name): the person's own undo (possible: \(canUndo)) gives \(String(reflecting: view.text))"
+      // Backspace may register nothing without a keyboard. Cut always does.
+      if canUndo || name == "partly cut" {
+        expect(same(view.text, card), line)
+        expect(
+          same(view.onComposerChange.payloads.last?["value"] as? String ?? "", card),
+          "\(name): the app is told exactly that text"
+        )
+      } else {
+        report("skipped \(line)")
+      }
+    }
+
+    for (deletion, delete) in deletions {
+      for write in writes {
+        let view = filled(card)
+        if let delete { deleteTail(view, delete) }
+        view.setControlledDocumentJson(document(write.next, revision: revision(view), resetGeneration: write.resetGeneration))
+        check(view.text == write.next, "The app's write was not applied: \(view.text)")
+        settle()
+        let canUndo = view.editor.undoManager?.canUndo == true
+        let told = view.onComposerChange.payloads.count
+        view.editor.undoManager?.undo()
+        settle()
+        let later = view.onComposerChange.payloads.dropFirst(told).compactMap { $0["value"] as? String }
+        expect(
+          same(view.text, write.next) && later.allSatisfy { same($0, write.next) },
+          "\(deletion), \(write.name), undo (possible: \(canUndo)): box \(String(reflecting: view.text)), app told \(later)"
+        )
+      }
+    }
+  }
+
+  // Not a requirement: whether typing stays undoable once the app adds a dictated word to it.
+  let view = makeEditor("")
+  view.editor.insertText("hello")
+  settle()
+  let before = view.editor.undoManager?.canUndo == true
+  view.setControlledDocumentJson(document("hello spoken", revision: revision(view), dictationId: 1))
+  settle()
+  report("note    typing can be undone: \(before); after dictation: \(view.editor.undoManager?.canUndo == true)")
+
+  check(failures.isEmpty, "Undo after an app write failed in \(failures.count) cases")
+}
+
 print("composer editor tests passed")
 
 private let dropEditor = ComposerTextView()
