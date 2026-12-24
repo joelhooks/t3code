@@ -123,6 +123,16 @@ describe("the rules for a public push", () => {
     expect(check.addedLine("sha", "a.txt", 1, path)).toEqual([]);
   });
 
+  it("finds the server's own home folder, and leaves an example one alone", () => {
+    const home = joined("/ho", "me/zorb");
+    const found = (own: string) =>
+      PublicPushRules.checkPublicPush(PublicPushRules.publicPushRules({}, own))
+        .addedLine("sha", "a.txt", 1, `see ${home}/notes and /home/user/notes`)
+        .map((finding) => finding.excerpt);
+    expect(found(home)).toEqual([`${home}/`]);
+    expect(found("/root")).toEqual([]);
+  });
+
   // The push command of the people who run this server has the same patterns and samples.
   it("knows every key in the shared samples, and nothing that only looks like one", () => {
     const rulesIn = (parts: ReadonlyArray<string>) =>

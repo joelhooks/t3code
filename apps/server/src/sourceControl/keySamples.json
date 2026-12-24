@@ -123,20 +123,46 @@
     { "rule": "npm-token", "parts": ["np", "m_", "a1B2a1B2a1B2a1B2a1B2a1B2a1B2a1B2a1B2"] },
     { "rule": "private-key", "parts": ["-----BEGIN ", "EC PRIVATE", " KEY-----"] },
     {
-      "rule": "database-url",
+      "rule": "url-password",
       "parts": ["postgres", "ql://app:", "n7Kq2pX9vB4m", "@ep-cool-1.eu.neon.tech/main"]
     },
     {
-      "rule": "database-url",
+      "rule": "url-password",
       "parts": ["mysql", "://u8x:", "pw9ZkQ2mR7tL5", "@aws.connect.psdb.cloud/shop?ssl=true"]
     },
     {
-      "rule": "database-url",
+      "rule": "url-password",
       "parts": ["mongodb", "+srv://app:", "Zk29dLmQ77xPw", "@cluster0.ab1cd.mongodb.net"]
     },
     {
-      "rule": "database-url",
+      "rule": "url-password",
       "parts": ["redis", "://:", "p4Ss9wQe81LmZ0", "@cache.internal-host.net:6379"]
+    },
+    {
+      "rule": "url-password",
+      "parts": ["https", "://deploy:", "n7Kq2pX9vB4m", "@registry.internal-host.net/v2"]
+    },
+    {
+      "rule": "axiom-token",
+      "parts": ["AXIOM_TOKEN=", "xa", "at-", "0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9"]
+    },
+    {
+      "rule": "axiom-token",
+      "parts": ["NEXT_PUBLIC_AXIOM_TOKEN=", "xa", "pt-", "0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9"]
+    },
+    { "rule": "google-key", "parts": ["AI", "za", "A1b2C3d4E5f6G7h8I9j0", "a1B2c3D4e5F6g7H"] },
+    { "rule": "gitlab-token", "parts": ["gl", "pat-", "A1b2C3d4E5f6G7h8I9j0", "k1L2"] },
+    {
+      "rule": "hugging-face-token",
+      "parts": ["h", "f_", "A1b2C3d4E5f6G7h8I9j0", "A1b2C3d4E5f6G7h8I9j0"]
+    },
+    {
+      "rule": "url-password",
+      "parts": ["postgres", "://app:", "QwErTyPlMnBv", "@db.internal-host.net/main"]
+    },
+    {
+      "rule": "url-password",
+      "parts": ["https", "://ab12cd34:", "99aa88bb", "@gems.paid-host.net/"]
     }
   ],
   "leaves": [
@@ -158,6 +184,16 @@
     ["AWS_SECRET_ACCESS_KEY=$AWS_SECRET"],
     ["ops_", "events_total"],
     ["signkey-", "test-local"],
-    ["AGE-SECRET-KEY-", "1..."]
+    ["AGE-SECRET-KEY-", "1..."],
+    ["NEXT_PUBLIC_AXIOM_TOKEN=", "xa", "at-", "0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9"],
+    ["NEXT_PUBLIC_AXIOM_TOKEN: \"", "xa", "at-", "0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9", "\""],
+    ["https://user:password@example.com/path"],
+    ["https://", "x-access-token:${TOKEN_1234567}@github.com/a/b"],
+    ["accept_", "hf_token_storage_for_the_custom_model"],
+    ["mysql://user:some-plain.words@aws.connect.psdb.cloud/db"],
+    ["postgres://USER:DB_PASSWORD@HOST:5432/db"],
+    ["postgres://app:", "n7Kq2pX9vB4m", "@db.example.com/main"],
+    ["postgres://app:", "n7Kq2pX9vB4m", "@pg.test/main"],
+    ["redis://:", "n7Kq2pX9vB4m", "@cache.invalid:6379"]
   ]
 }

@@ -139,7 +139,7 @@ const BUILT_IN: ReadonlyArray<PublicPushRule> = [
   ),
   secret(
     "axiom-token",
-    /\bxa[ap]t-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/,
+    /(?:\bxapt-|(?<!NEXT_PUBLIC_[A-Z0-9_]{0,40}["']?\s{0,4}[=:]\s{0,4}["']?)\bxaat-)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/,
     "an Axiom token",
   ),
   secret("inngest-key", /\bsignkey-(?:prod|test)-[0-9a-f]{32,}/, "an Inngest signing key"),
@@ -161,10 +161,13 @@ const BUILT_IN: ReadonlyArray<PublicPushRule> = [
   ),
   secret("onepassword-token", /\bops_eyJ[A-Za-z0-9_-]{40,}/, "a 1Password service account token"),
   secret(
-    "database-url",
-    /\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?):\/\/[^\s:/@"'`]{0,64}:(?=[^\s@]{0,128}[A-Za-z])(?=[^\s@]{0,128}\d)[^\s:/@"'`$<>{}*]{12,128}@(?!(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|host)\b)[^\s/@"'`$<>{}]+/,
-    "a database address with its password",
+    "url-password",
+    /\b[a-z][a-z0-9+.-]{1,20}:\/\/[^\s:/@"'`]{0,64}:(?!(?:[a-z]{1,32}(?:[-_.][a-z]{1,32}){0,6}|[A-Z]{1,32}(?:[-_.][A-Z]{1,32}){0,6})@)[^\s:/@"'`$<>{}*\\]{8,128}@(?!(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|host|(?:[a-z0-9-]{1,63}\.){0,6}(?:example(?:\.(?:com|org|net))?|test|invalid|local))(?![a-z0-9.-]))[^\s/@"'`$<>{}]+/,
+    "an address with its password",
   ),
+  secret("google-key", /\bAIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])/, "a Google API key"),
+  secret("gitlab-token", /\bglpat-[A-Za-z0-9_-]{20,}/, "a GitLab token"),
+  secret("hugging-face-token", /\bhf_[A-Za-z0-9]{30,}/, "a Hugging Face token"),
 ];
 
 /** The names of private machines. */
@@ -180,11 +183,20 @@ const escaped = (names: ReadonlyArray<string>) =>
 
 export function publicPushRules(
   config: typeof PrivateNames.Type = {},
+  home = "",
 ): ReadonlyArray<PublicPushRule> {
+  // Other people's `/home/<name>/` are mostly examples, so of those only the server's own counts.
+  const builtIn = /^\/home\/[^/]+$/.test(home)
+    ? BUILT_IN.map((rule) =>
+        rule.id === "home-path"
+          ? { ...rule, pattern: new RegExp(`${rule.pattern.source}|${escaped([home])}\\/`) }
+          : rule,
+      )
+    : BUILT_IN;
   const clean = (names: ReadonlyArray<string> = []) =>
     names.map((name) => name.trim().toLowerCase()).filter((name) => name !== "");
   const names = clean(config.privateHostnames);
-  if (names.length === 0) return BUILT_IN;
+  if (names.length === 0) return builtIn;
   const onlyAsHost = new Set(clean(config.hostContextOnly));
   const words = names.filter((name) => !onlyAsHost.has(name));
   const hosts = escaped(names.filter((name) => onlyAsHost.has(name)));
@@ -198,7 +210,7 @@ export function publicPushRules(
         ]),
   ];
   return [
-    ...BUILT_IN,
+    ...builtIn,
     content("tailnet-hostname", new RegExp(patterns.join("|"), "i"), "a private machine's name"),
   ];
 }
