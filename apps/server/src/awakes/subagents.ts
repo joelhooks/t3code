@@ -41,6 +41,10 @@ export const mayArmWatches = (
 export const WATCH_INSTRUCTIONS =
   "To wait for something you didn't start, other than a pull request or a reply, or that must survive a restart, arm `awakes_watch`; Monitor is for what you started that ends soon.";
 
+/** For the subagents of a thread that may arm a watch. They can't, and would poll instead. */
+export const HELPER_WAIT_INSTRUCTIONS =
+  "Don't wait for something you didn't start. Tell your parent what to check, its value now and the value to wait for.";
+
 /** For a thread that has the tool only for the watches it armed on another provider. */
 export const PROVIDER_REFUSAL = `T3 Code can't tell this provider's subagents from the agent that started them, so this thread can't arm new watches. Those it has go on, and \`list\`, \`status\`, \`complete\` and \`cancel\` work. ${WORKS_INSTEAD}`;
 
