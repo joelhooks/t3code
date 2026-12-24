@@ -235,6 +235,38 @@ it.effect("refuses commands from a thread without full access, and machines that
   }).pipe(Effect.provide(layerServer)),
 );
 
+it.effect("arms nothing from text with a secret in it, and never repeats the secret", () =>
+  Effect.gen(function* () {
+    const secret = ["gh", "p_", "A1b2C3d4E5f6G7h8I9j0", "A1b2C3d4E5f6G7h8I9j0"].join("");
+    for (const [field, args] of [
+      ["label", { ...until, label: secret }],
+      ["command", { ...until, command: `curl -u me:${secret} https://api.example.com` }],
+      ["instruction", { ...until, instruction: `Sign in with ${secret}.` }],
+      [
+        "machine.sensors.built.condition",
+        {
+          action: "machine",
+          label: "Release",
+          machine: { ...machine, sensors: { built: { condition: secret, intervalSeconds: 30 } } },
+        },
+      ],
+      // The check of the machine itself would otherwise answer with the unknown state's name.
+      [
+        "machine.initial",
+        { action: "machine", label: "Release", machine: { ...machine, initial: secret } },
+      ],
+    ] as const) {
+      const refused = failureText(yield* awakes(args));
+      expect(refused).toContain(`\`${field}\` looks like it contains a GitHub token`);
+      expect(refused).not.toContain(secret.slice(4));
+    }
+    expect((yield* awakes({ action: "list", includeCompleted: true })).structuredContent).toEqual({
+      watches: [],
+      activeCount: 0,
+    });
+  }).pipe(Effect.provide(layerServer)),
+);
+
 it.effect("is found by tool_search and runs through tool_call", () =>
   Effect.gen(function* () {
     const found = yield* call("tool_search", { query: "wait until a command passes" });

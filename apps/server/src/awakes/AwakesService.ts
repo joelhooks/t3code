@@ -52,6 +52,7 @@ import { isAwakesEnabled } from "./gate.ts";
 import { machineProblem } from "./machineWatch.ts";
 import { commandsBlockedBy, pausedForMs, pauseWatch, resumeWatch } from "./pause.ts";
 import { awakesRefusal } from "./refusal.ts";
+import { secretRefusal } from "./secretText.ts";
 import { dispatchWake } from "./sendFault.ts";
 import { wakeMessageId, warnsOfRepeat, withRepeatWarning } from "./wakeMessage.ts";
 import * as WakePrompts from "./WakePrompts.ts";
@@ -1088,7 +1089,7 @@ const make = Effect.gen(function* () {
 
   const arm: AwakesService["Service"]["arm"] = Effect.fn("AwakesService.arm")(
     function* (threadId, input) {
-      const refusal = awakesRefusal(threadId, input.action);
+      const refusal = awakesRefusal(threadId, input.action) ?? secretRefusal(input);
       if (refusal !== undefined) {
         return yield* new AwakesArmRejectedError({ threadId, problem: refusal });
       }
