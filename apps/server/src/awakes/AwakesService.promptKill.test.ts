@@ -404,9 +404,10 @@ it.layer(RealServer.layer.pipe(Layer.provideMerge(NodeServices.layer)), {
       yield* atAgent(world, again, FIRST, 2);
       yield* idle(world, again);
       yield* back.advanceClock(MINUTE + SECOND);
+      // Before its turn opens the thread is idle too, and the gap after it would not start yet.
+      yield* atAgent(world, again, LATER, 1);
       yield* idle(world, again);
       yield* back.advanceClock(MINUTE + SECOND);
-      yield* atAgent(world, again, LATER, 1);
       yield* atAgent(world, again, "Act on the third marker.", 1);
       yield* world.eventually(
         again,
