@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { whileSending } from "@t3tools/client-runtime/state/direct-sends";
 import { threadHandoffClosesComposer } from "@t3tools/client-runtime/state/peerLinks";
 import {
   isAtomCommandOutcomeUnknown,
@@ -43,7 +44,6 @@ import {
   useEnvironmentSessionId,
 } from "../../../state/session";
 import { environmentThreadDetails, threadEnvironment } from "../../../state/threads";
-import { whileSendingMarkup } from "../../background-grace/markupsBeingSent";
 
 export type ScrawlPayload = {
   readonly id: string;
@@ -224,7 +224,7 @@ export function useScrawlDelivery(ref: ScopedThreadRef) {
   const canSend = permitted && modelAvailable && thread?.id === ref.threadId;
   const send = (payload: ScrawlPayload, signal: AbortSignal): Promise<ScrawlDeliveryResult> =>
     canSend && thread
-      ? whileSendingMarkup(
+      ? whileSending(
           deliverScrawl(
             ref,
             payload,

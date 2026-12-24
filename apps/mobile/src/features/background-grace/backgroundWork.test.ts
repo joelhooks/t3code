@@ -8,7 +8,8 @@ const idle = {
   isSendingMessage: false,
   waitingSince: [],
   uploads: [{ status: "ready" }, { status: "failed", reason: "offline" }],
-  markupsBeingSent: 0,
+  decisions: [{ tag: "failed" }, { tag: "accepted" }],
+  directSends: 0,
   now: NOW,
 } as const;
 
@@ -25,9 +26,13 @@ it.each([
   ],
   ["a message held for a host that is away", { waitingSince: ["2026-01-01T11:00:00.000Z"] }, []],
   [
-    "an upload and a markup",
-    { uploads: [{ status: "uploading", progress: 0.5 }], markupsBeingSent: 1 },
-    ["upload", "markup"],
+    "an upload, a decision and an answered question at once",
+    {
+      uploads: [{ status: "uploading", progress: 0.5 }],
+      decisions: [{ tag: "submitting" }],
+      directSends: 1,
+    },
+    ["upload", "decision", "direct-send"],
   ],
 ] as const)("%s", (_name, input, expected) => {
   expect(backgroundWork({ ...idle, ...input })).toEqual(expected);

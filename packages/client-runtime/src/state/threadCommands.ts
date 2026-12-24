@@ -80,6 +80,7 @@ import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as EnvironmentThreads from "./environmentThreads.ts";
 import * as ThreadCommandQueue from "./threadCommandQueue.ts";
 import * as ThreadShellUpdates from "./threadShellUpdates.ts";
+import { asDirectSend } from "./directSends.ts";
 import { bumpMcpGatewayRevision } from "./mcpGatewayRevision.ts";
 import { withUsageTelemetry } from "../cartridges/usageTelemetry.ts";
 
@@ -296,13 +297,19 @@ export function createThreadEnvironmentAtoms<R, E>(
     setInteractionMode: threadCommand("set-interaction-mode", setThreadInteractionMode),
     setToolOverrides: threadCommand("set-tool-overrides", setThreadToolOverrides),
     confirmSideChatTurn: threadCommand("confirm-side-chat-turn", confirmSideChatTurn),
-    startTurn: withUsageTelemetry("turn_send", threadCommand("start-turn", startThreadTurn)),
-    interruptTurn: threadCommand("interrupt-turn", interruptTurn),
-    respondToApproval: withUsageTelemetry(
-      "approval_respond",
-      threadCommand("respond-to-approval", respondToThreadApproval),
+    startTurn: asDirectSend(
+      withUsageTelemetry("turn_send", threadCommand("start-turn", startThreadTurn)),
     ),
-    respondToUserInput: threadCommand("respond-to-user-input", respondToThreadUserInput),
+    interruptTurn: threadCommand("interrupt-turn", interruptTurn),
+    respondToApproval: asDirectSend(
+      withUsageTelemetry(
+        "approval_respond",
+        threadCommand("respond-to-approval", respondToThreadApproval),
+      ),
+    ),
+    respondToUserInput: asDirectSend(
+      threadCommand("respond-to-user-input", respondToThreadUserInput),
+    ),
     dismissUserInput: threadCommand("dismiss-user-input", dismissThreadUserInput),
     revertCheckpoint: threadCommand("revert-checkpoint", revertThreadCheckpoint),
     stopSession: threadCommand("stop-session", stopThreadSession),

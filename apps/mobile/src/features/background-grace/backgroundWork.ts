@@ -7,7 +7,7 @@ import type { VoiceInputPhase } from "@t3tools/client-runtime/voice-input";
  */
 const FRESH_MESSAGE_MS = 60_000;
 
-export type BackgroundWork = "dictation" | "message" | "upload" | "markup";
+export type BackgroundWork = "dictation" | "message" | "upload" | "decision" | "direct-send";
 
 /** What would be cut off if iOS suspended the app now. */
 export function backgroundWork(input: {
@@ -16,7 +16,9 @@ export function backgroundWork(input: {
   /** When each waiting message was written, without those open in an editor. */
   readonly waitingSince: ReadonlyArray<string>;
   readonly uploads: ReadonlyArray<AttachmentUploadStatus>;
-  readonly markupsBeingSent: number;
+  readonly decisions: ReadonlyArray<{ readonly tag: string }>;
+  /** Answers, approvals and marked-up pages, which skip the outbox. */
+  readonly directSends: number;
   readonly now: number;
 }): ReadonlyArray<BackgroundWork> {
   const work: BackgroundWork[] = [];
@@ -28,6 +30,7 @@ export function backgroundWork(input: {
     work.push("message");
   }
   if (input.uploads.some((upload) => upload.status === "uploading")) work.push("upload");
-  if (input.markupsBeingSent > 0) work.push("markup");
+  if (input.decisions.some((decision) => decision.tag === "submitting")) work.push("decision");
+  if (input.directSends > 0) work.push("direct-send");
   return work;
 }

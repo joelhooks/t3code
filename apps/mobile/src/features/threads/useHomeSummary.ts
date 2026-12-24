@@ -12,7 +12,6 @@ import {
   persistHomeSummaryCacheAtom,
   readMemoryHomeSummary,
 } from "../../state/home-summary-cache";
-import { isAppActive } from "../../lib/appState";
 import { environmentPresentations } from "../../state/presentation";
 import { useAtomCommand } from "../../state/use-atom-command";
 
@@ -67,9 +66,7 @@ export function useHomeSummary(environmentId: EnvironmentId | null): HomeSummary
     const subscription = AppState.addEventListener("change", (nextState) => {
       if (nextState === "active") refresh();
     });
-    const timer = setInterval(() => {
-      if (isAppActive()) refresh();
-    }, HOME_SUMMARY_REFRESH_MS);
+    const timer = setInterval(refresh, HOME_SUMMARY_REFRESH_MS);
     return () => {
       cancelled = true;
       controller.abort();
