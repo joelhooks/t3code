@@ -43,7 +43,7 @@ export function ScrawlWebView({
   ...props
 }: WebViewProps & {
   readonly ref?: RefObject<WebView<object> | null>;
-  readonly source: { readonly uri: string };
+  readonly source: { readonly uri: string } | { readonly html: string; readonly baseUrl: string };
   readonly scrawl?: ScrawlCanvasProps;
   readonly backgroundColor?: string;
   readonly suspended?: boolean;
@@ -52,7 +52,8 @@ export function ScrawlWebView({
   const viewRef = ref ?? localRef;
   const frameRef = scrawl?.frameRef;
   const [document, setDocument] = useState<"loading" | "ready" | "unavailable">("loading");
-  const original = (url: string) => withoutFragment(url) === withoutFragment(props.source.uri);
+  const sourceUrl = "uri" in props.source ? props.source.uri : props.source.baseUrl;
+  const original = (url: string) => withoutFragment(url) === withoutFragment(sourceUrl);
   const loaded = document === "ready" && !suspended;
   const [size, setSize] = useState({ width: 0, height: 0 });
   const ready = loaded && size.width > 0 && size.height > 0;

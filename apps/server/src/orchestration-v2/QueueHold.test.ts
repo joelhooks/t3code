@@ -1,5 +1,6 @@
 import { expect, it } from "@effect/vitest";
-import type { OrchestrationV2QueueHoldReason, OrchestrationV2Run } from "@t3tools/contracts";
+import type { OrchestrationV2QueueHoldReason } from "@t3tools/contracts/forkOrchestration";
+import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
 
 import { holdMayEndItself, holdQueuedRun, inheritedHold } from "./QueueHold.ts";
 

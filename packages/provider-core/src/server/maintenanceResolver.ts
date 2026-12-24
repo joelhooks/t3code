@@ -1,9 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Synchronous hashing keeps env values out of cache keys.
 import * as NodeCrypto from "node:crypto";
-export type {
-  ProviderMaintenanceCapabilities,
-  ProviderMaintenanceCommandAction,
-} from "@t3tools/provider-core/server/maintenance";
 import type {
   ProviderMaintenanceCapabilities,
   ProviderMaintenanceCommandAction,
@@ -11,9 +7,8 @@ import type {
 import {
   ProviderDriverKind,
   type ProviderInstanceEnvironment,
-  type ServerProvider,
-  type ServerProviderVersionAdvisory,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/providerInstance";
+import type { ServerProvider, ServerProviderVersionAdvisory } from "@t3tools/contracts/server";
 import { stripAppImageRuntimeEnv } from "@t3tools/shared/appImageRuntimeEnv";
 import { compareSemverVersions, satisfiesSemverRange } from "@t3tools/shared/semver";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -36,9 +31,12 @@ import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
-
 import { collectUint8StreamText } from "./collectStreamText.ts";
 import * as ProviderLatestVersions from "./ProviderLatestVersions.ts";
+export type {
+  ProviderMaintenanceCapabilities,
+  ProviderMaintenanceCommandAction,
+} from "@t3tools/provider-core/server/maintenance";
 
 const LATEST_VERSION_TIMEOUT_MS = 4_000;
 const PROBE_TIMEOUT_MS = 10_000;

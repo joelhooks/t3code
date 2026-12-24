@@ -1,11 +1,9 @@
+import type { MessageId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import type {
-  MessageId,
   OrchestrationV2AppThread,
   OrchestrationV2ConversationMessage,
-  OrchestrationV2MessageDelivery,
-  ThreadId,
-  TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type { OrchestrationV2MessageDelivery } from "@t3tools/contracts/forkOrchestration";
 import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
 import * as Effect from "effect/Effect";
 

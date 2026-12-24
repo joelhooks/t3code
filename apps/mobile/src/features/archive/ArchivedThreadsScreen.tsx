@@ -4,30 +4,22 @@ import type {
   EnvironmentProject,
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
-import { archivedThreadSections } from "@t3tools/client-runtime/state/threads";
-import { threadGroupCollapsed } from "@t3tools/client-runtime/state/thread-groups";
-import { useThreadListShelfPreferences } from "../threads/use-thread-list-shelf-preferences";
-import { ThreadGroupIcon } from "../threads/ThreadGroupEditSheet";
 import { LegendList } from "@legendapp/list/react-native";
-import {
-  AuthOrchestrationOperateScope,
-  type EnvironmentId,
-  type EnvironmentMachineKind,
-  type ThreadGroup,
-  resolveEnvironmentMachineKind,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentMachineKind } from "@t3tools/contracts/environment";
+import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
 import { useNavigation } from "@react-navigation/native";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppBar, listSearchMode } from "../../components/ui/AppBar";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { T, useGT } from "gt-react-native";
 import { useMemo, useRef, type ComponentProps } from "react";
-import { Platform, Pressable, useWindowDimensions, View } from "react-native";
+import { Platform, useWindowDimensions, View, Pressable } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { RefreshControl } from "../../components/ui/RefreshControl";
 import { GestureDetector, useNativeGesture } from "react-native-gesture-handler";
 import type { SwipeableMethods } from "react-native-gesture-handler/ReanimatedSwipeable";
-
 import { AppText as Text } from "../../components/ui/AppText";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { EnvironmentMachineSymbol } from "../../components/EnvironmentMachineSymbol";
@@ -39,6 +31,11 @@ import { useEnvironmentScope } from "../../state/session";
 import { ThreadSwipeable } from "../home/thread-swipe-actions";
 import type { ArchivedThreadGroup, ArchivedThreadSortOrder } from "./archivedThreadList";
 import { SettingsScreenContent } from "../settings/components/SettingsScreen";
+import { archivedThreadSections } from "@t3tools/client-runtime/state/threads";
+import { threadGroupCollapsed } from "@t3tools/client-runtime/state/thread-groups";
+import { useThreadListShelfPreferences } from "../threads/use-thread-list-shelf-preferences";
+import { ThreadGroupIcon } from "../threads/ThreadGroupEditSheet";
+import type { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
 
 export interface ArchivedThreadsHeaderEnvironment {
   readonly environmentId: EnvironmentId;

@@ -1,6 +1,6 @@
 import { recordThreadOpen, startUsageTelemetry } from "@t3tools/client-runtime/cartridges";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { isElectron } from "../env";
 import type { AppRouter } from "../router";
 import { readHomeThreadId } from "./homeThread";

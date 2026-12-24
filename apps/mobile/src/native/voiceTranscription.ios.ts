@@ -1,4 +1,4 @@
-import type { SpeechCleanupStyle } from "@t3tools/contracts";
+import type { SpeechCleanupStyle } from "@t3tools/contracts/speech";
 import { cleanSpeechTranscript } from "@t3tools/shared/speechCleanup";
 import * as Schema from "effect/Schema";
 import { requireOptionalNativeModule } from "expo";

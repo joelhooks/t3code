@@ -1,10 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
-import {
-  EnvironmentId,
-  OrchestrationMessageContext,
-  ThreadId,
-  type DecisionInboxItem,
-} from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { OrchestrationMessageContext } from "@t3tools/contracts/composerContext";
+import type { DecisionInboxItem } from "@t3tools/contracts/decisionInbox";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import * as Schema from "effect/Schema";
 

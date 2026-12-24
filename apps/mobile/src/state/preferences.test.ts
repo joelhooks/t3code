@@ -1,15 +1,19 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
-import { MobileDatabase, type StoredPreferencesJson } from "../persistence/mobile-database";
-import { MobileSecureStorage } from "../persistence/mobile-secure-storage";
-import { Atom, AtomRegistry } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { vi } from "vite-plus/test";
-import { ProviderInstanceId } from "@t3tools/contracts";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { RegistryContext } from "@effect/atom-react";
 import { createElement } from "react";
 import { renderToString } from "react-dom/server";
+import { createMobilePreferencesState } from "./preferences";
+import { useAtomCommand } from "./use-atom-command";
+import * as MobilePreferences from "../persistence/mobile-preferences";
+import * as Option from "effect/Option";
+import { MobileDatabase, type StoredPreferencesJson } from "../persistence/mobile-database";
+import { MobileSecureStorage } from "../persistence/mobile-secure-storage";
 
 vi.mock("expo-secure-store", () => ({
   getItemAsync: vi.fn(),
@@ -27,10 +31,6 @@ vi.mock("../lib/runtime", async () => {
     layer: Layer.empty,
   };
 });
-
-import { createMobilePreferencesState } from "./preferences";
-import { useAtomCommand } from "./use-atom-command";
-import * as MobilePreferences from "../persistence/mobile-preferences";
 
 function makePreferencesState(
   service: Omit<MobilePreferences.MobilePreferencesStore["Service"], "update"> &

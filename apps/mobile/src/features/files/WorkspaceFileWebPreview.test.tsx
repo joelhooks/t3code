@@ -61,6 +61,7 @@ vi.mock("react-native", () => {
     Linking: { openURL },
   };
 });
+vi.mock("expo-file-system", () => ({ File: vi.fn() }));
 vi.mock("react-native-webview", () => ({
   WebView: (props: MockPage) => {
     native.page = props;

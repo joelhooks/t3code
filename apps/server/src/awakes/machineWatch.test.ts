@@ -1,4 +1,4 @@
-import type { AwakesMachineDefinition } from "@t3tools/contracts";
+import type { AwakesMachineDefinition } from "@t3tools/contracts/awakes";
 import { describe, expect, it } from "vite-plus/test";
 
 import { machineProblem, step } from "./machineWatch.ts";

@@ -1,4 +1,7 @@
-import type { DecisionInboxItem, DecisionInboxListResponse } from "@t3tools/contracts";
+import type {
+  DecisionInboxItem,
+  DecisionInboxListResponse,
+} from "@t3tools/contracts/decisionInbox";
 import {
   hashDecisionChoices,
   hashDecisionContent,

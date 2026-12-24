@@ -1,13 +1,12 @@
-import {
-  type CommandId,
-  isQuietMessageDelivery,
-  type OrchestrationV2AppThread,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2InternalCommand,
-  type OrchestrationV2ServerCommand,
-  type OrchestrationV2ThreadProjection,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { CommandId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { isQuietMessageDelivery } from "@t3tools/contracts/forkOrchestration";
+import type {
+  OrchestrationV2AppThread,
+  OrchestrationV2DomainEvent,
+  OrchestrationV2InternalCommand,
+  OrchestrationV2ServerCommand,
+  OrchestrationV2ThreadProjection,
+} from "@t3tools/contracts/orchestrationV2";
 import type * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

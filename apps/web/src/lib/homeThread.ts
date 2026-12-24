@@ -1,4 +1,5 @@
-import type { EnvironmentId, HomeSummaryResponse } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { HomeSummaryResponse } from "@t3tools/contracts/forkHttpApi";
 import {
   createHomeSummaryEnvironmentCommand,
   homeThreadIds,

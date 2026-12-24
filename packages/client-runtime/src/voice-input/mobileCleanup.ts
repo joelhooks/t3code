@@ -1,5 +1,8 @@
 import type { CleanupPath, DictationContext, dictationTrace } from "./dictationTrace.ts";
-import { DEFAULT_SPEECH_POST_PROCESSING_PROMPT, type SpeechCleanupStyle } from "@t3tools/contracts";
+import {
+  DEFAULT_SPEECH_POST_PROCESSING_PROMPT,
+  type SpeechCleanupStyle,
+} from "@t3tools/contracts/speech";
 import { cleanSpeechTranscript, speechCleanupPrompt } from "@t3tools/shared/speechCleanup";
 import * as Effect from "effect/Effect";
 import type { PreparedConnection } from "../connection/model.ts";

@@ -1,15 +1,11 @@
+import { ProviderDriverKind, type ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
-  AntigravitySettings,
-  ClaudeSettings,
-  CodexSettings,
-  ProviderDriverKind,
   type ProviderInstallCancelInput,
   type ProviderInstallState,
-  type ProviderInstanceId,
-  ProviderSetupError,
   type ProviderSetupInput,
-} from "@t3tools/contracts";
-import * as HostProcess from "@t3tools/shared/HostProcess";
+  ProviderSetupError,
+} from "@t3tools/contracts/providerSetup";
+import { AntigravitySettings, ClaudeSettings, CodexSettings } from "@t3tools/contracts/settings";
 import { resolveCommandPath } from "@t3tools/shared/shell";
 import type { VendorCliInstallDriver } from "@t3tools/shared/vendorCliInstall";
 import * as Context from "effect/Context";
@@ -20,8 +16,6 @@ import * as Path from "effect/Path";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-
-import { ManagedInstallEnvironment } from "./managedRelease.ts";
 import * as CodexInstallation from "./CodexInstallation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as AntigravityInstallation from "./AntigravityInstallation.ts";
@@ -33,6 +27,8 @@ import {
   mergeProviderInstanceEnvironment,
   withVendorCliInstallPath,
 } from "@t3tools/provider-core/server/instanceEnvironment";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import { ManagedInstallEnvironment } from "./managedRelease.ts";
 import {
   readProviderUpdateCommandOverride,
   withUnresolvedProviderUpdateCommandOverride,

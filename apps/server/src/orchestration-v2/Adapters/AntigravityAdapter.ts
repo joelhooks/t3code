@@ -1,12 +1,8 @@
-import {
-  ANTIGRAVITY_DEFAULT_MODEL,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  type ModelSelection,
-  ProviderSetupError,
-  type ServerProviderModel,
-  SIGN_IN_STUCK_ERROR_CODE,
-} from "@t3tools/contracts";
+import { ANTIGRAVITY_DEFAULT_MODEL } from "@t3tools/contracts/model";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ProviderSetupError } from "@t3tools/contracts/providerSetup";
+import type { ServerProviderModel } from "@t3tools/contracts/server";
 import type { SelfInvocation } from "@t3tools/shared/nodeRuntime";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
@@ -18,7 +14,6 @@ import * as Fiber from "effect/Fiber";
 import * as Semaphore from "effect/Semaphore";
 import * as Scope from "effect/Scope";
 import * as EffectAcpErrors from "effect-acp/errors";
-
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
 import type { AntigravityAuth } from "../../provider/AntigravityAuth.ts";
@@ -31,10 +26,10 @@ import {
   antigravitySteersWithPrompt,
   applyAntigravityAcpModelSelection,
   buildAntigravityPrompt,
-  isAntigravitySignInStuck,
   legacyAntigravityFamily,
   type AntigravityAcpRuntimeInput,
   waitForAntigravityProfileMcpServers,
+  isAntigravitySignInStuck,
 } from "../../provider/acp/AntigravityAcpSupport.ts";
 import {
   ANTIGRAVITY_SUBAGENT_BATCH_TITLE,
@@ -80,8 +75,8 @@ import {
   type AcpAdapterFlavor,
   type AcpAdapterRuntimeInput,
 } from "@t3tools/provider-acp/server/adapter";
-
 import { AntigravityProviderCapabilities } from "../../provider/acp/AntigravityConfig.ts";
+import { SIGN_IN_STUCK_ERROR_CODE } from "@t3tools/contracts/orchestrationV2";
 
 const ANTIGRAVITY_IDLE_TIMEOUT_MS = 30 * 60_000;
 const ANTIGRAVITY_PROVIDER = ProviderDriverKind.make("antigravity");
@@ -130,6 +125,7 @@ function subagentModelSelection(
 export interface AntigravityAdapterOptions {
   readonly instanceId: ProviderInstanceId;
   readonly selfInvocation: SelfInvocation;
+  readonly environment?: NodeJS.ProcessEnv;
   readonly makeRuntime: (
     input: AntigravityAdapterRuntimeInput,
   ) => Effect.Effect<
@@ -598,6 +594,7 @@ export const makeAntigravityAdapter = Effect.fn("makeAntigravityAdapter")(functi
     instanceId: options.instanceId,
     flavor: makeAntigravityAcpAdapterFlavor({ ...options, ...services }),
     selfInvocation: options.selfInvocation,
+    ...(options.environment === undefined ? {} : { environment: options.environment }),
     ...(options.nativeLogging === undefined ? {} : { nativeLogging: options.nativeLogging }),
     ...(options.continuationRequests === undefined
       ? {}

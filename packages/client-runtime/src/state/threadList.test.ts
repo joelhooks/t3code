@@ -1,9 +1,9 @@
-import { EnvironmentId, ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { describe, expect, it } from "vite-plus/test";
-
 import type { EnvironmentThreadShell } from "./models.ts";
+import { partitionThreadList, buildThreadListItems } from "./threadList.ts";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { homeThreadChildren } from "../cartridges/homeThread.ts";
-import { buildThreadListItems, partitionThreadList } from "./threadList.ts";
 
 function shell(id: string, snoozedUntil: string | null): EnvironmentThreadShell {
   const thread: Partial<EnvironmentThreadShell> = {

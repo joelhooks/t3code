@@ -7,11 +7,13 @@ import {
   type SettledHtmlCardEntry,
   type SettledHtmlCardsMap,
 } from "@t3tools/client-runtime/cartridges";
-import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import { AsyncResult, Atom } from "effect/reactivity";
 
 import { connectionAtomRuntime } from "../../connection/runtime";
 import * as MobileDatabase from "../../persistence/mobile-database";

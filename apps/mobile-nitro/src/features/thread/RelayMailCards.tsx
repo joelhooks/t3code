@@ -8,7 +8,7 @@ import {
   type RelayBatch,
   type RelayLetter,
 } from "@t3tools/client-runtime/relay-mail";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useState } from "react";
 import { Image, Text, View } from "nitro-ui-renderer";
 import { useMessages } from "../../i18n/messages.ts";

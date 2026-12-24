@@ -6,9 +6,10 @@ import {
   type AgentUiPreferencesLastPatch,
   type AgentUiPreferencesState,
   type AgentUiPreferencesValues,
-  type EnvironmentId,
-} from "@t3tools/contracts";
-import { AsyncResult, Atom } from "effect/reactivity";
+} from "@t3tools/contracts/agentUiPreferences";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 
 import { createMobileThemePairPatch } from "../lib/mobileTheme";
 import type { Preferences } from "../persistence/mobile-preferences";

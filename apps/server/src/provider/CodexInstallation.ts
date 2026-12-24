@@ -1,14 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Effect has no incremental digest.
-import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
-import {
-  readProviderUpdateCommandOverride,
-  withUnresolvedProviderUpdateCommandOverride,
-} from "@t3tools/provider-core/server/maintenanceResolver";
-import {
-  ProviderDriverKind,
-  type ProviderInstallState,
-  type ServerProviderCompatibilityAdvisory,
-} from "@t3tools/contracts";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import type { ProviderInstallState } from "@t3tools/contracts/providerSetup";
+import type { ServerProviderCompatibilityAdvisory } from "@t3tools/contracts/server";
 import { stripAppImageRuntimeEnv } from "@t3tools/shared/appImageRuntimeEnv";
 import { cliArchiveTarCommand, parseChecksums } from "@t3tools/shared/cliRelease";
 import { compareSemverVersions } from "@t3tools/shared/semver";
@@ -30,18 +23,26 @@ import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
-import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
-import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as NodeCrypto from "node:crypto";
 import * as ServerConfig from "../config.ts";
-import * as ServerSettings from "../serverSettings.ts";
 import {
   isLauncherExecutable,
   localBinaryFingerprint,
   makeLocalBinaryProbeCache,
 } from "./localBinaryProbe.ts";
-import { managedUpdateOverride, selectManagedRelease } from "./managedRelease.ts";
+import { selectManagedRelease, managedUpdateOverride } from "./managedRelease.ts";
 import * as ModelManifest from "./ModelManifest.ts";
+import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
+import {
+  readProviderUpdateCommandOverride,
+  withUnresolvedProviderUpdateCommandOverride,
+} from "@t3tools/provider-core/server/maintenanceResolver";
+import * as ServerSettings from "../serverSettings.ts";
 import { deriveProviderInstanceConfigMap } from "./ProviderInstanceRegistryHydration.ts";
 
 const DRIVER = ProviderDriverKind.make("codex");

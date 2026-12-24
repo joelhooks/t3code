@@ -1,6 +1,6 @@
 import { useNavigation, usePreventRemove } from "@react-navigation/native";
 import { VoiceTranscriptionError } from "@t3tools/client-runtime/voice-input";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useGT } from "gt-react-native";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Keyboard, View, type ViewInstance } from "react-native";

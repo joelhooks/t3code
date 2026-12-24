@@ -1,5 +1,4 @@
 import {
-  isProviderStall,
   latestExecutedRun,
   latestRootProviderFailure,
   latestRootProviderFailureItem,
@@ -7,30 +6,27 @@ import {
   threadErrorSummary,
   usageLimitRunPresentedAsLatest,
   usageLimitNoticeResetAt,
+  isProviderStall,
 } from "@t3tools/shared/orchestrationV2ThreadError";
+import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { PROVIDER_DISPLAY_NAMES, type ProviderOptionDescriptor } from "@t3tools/contracts/model";
+import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   isOrchestrationV2WorkActive,
   isProviderNativeSubagentThread,
   latestProviderTurnForAttempt,
-  PROVIDER_DISPLAY_NAMES,
-  ModelSelection,
-  type ProviderDriverKind,
-  ProviderInstanceId,
+  orchestrationV2RunWorkStartedAt,
+  WORKSPACE_MISSING_ERROR_CODE,
   type OrchestrationV2NotificationSource,
   type OrchestrationV2PendingBackgroundTask,
   type OrchestrationV2ProviderGoal,
   type OrchestrationV2ProviderSession,
-  type ProviderOptionDescriptor,
-  type ServerProvider,
-  type ServerProviderModel,
   type OrchestrationV2ExecutionNode,
   type OrchestrationV2LimitRecovery,
   type OrchestrationV2ThreadProjection,
-  orchestrationV2RunWorkStartedAt,
-  WORKSPACE_MISSING_ERROR_CODE,
-  type RunId,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import { type ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider, ServerProviderModel } from "@t3tools/contracts/server";
 import {
   backgroundWorkHoldsCompletion,
   derivePendingBackgroundWork,
@@ -47,7 +43,6 @@ import {
 import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2ManualContinuation";
 import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import * as DateTime from "effect/DateTime";
-
 import {
   threadRuntimeIsActive,
   type EnvironmentThreadShell,
@@ -59,9 +54,8 @@ import {
 } from "./models.ts";
 import { commandDisplayText } from "../work-log/commandLabel.ts";
 import { formatSubagentDisplayTitle } from "./subagentDisplay.ts";
-import { mSource, msg, plural, part, type Msg } from "gt-i18n";
+import { mSource, msg, plural, part, type Msg, type M } from "gt-i18n";
 import { markedTextEnglish } from "../errors/translatable.ts";
-import type { M } from "gt-i18n";
 
 const ACTIVITY_RUN_STATUSES = new Set(["preparing", "starting", "running", "waiting"]);
 const INTERRUPTIBLE_RUN_STATUSES = new Set(["preparing", "starting", "running"]);
@@ -71,7 +65,7 @@ const LIVE_PROVIDER_SESSION_STATUSES = new Set(["ready", "running", "waiting"]);
 
 /** The startup a send to this instance waits on, or null when its session is live and idle. */
 export function pendingProviderStartup(
-  projection: ThreadStructure | null,
+  projection: Pick<ThreadStructure, "thread" | "providerSessions"> | null,
   instanceId: ProviderInstanceId,
 ): { readonly phase: string | undefined } | null {
   const session = projection?.providerSessions.findLast(
@@ -196,7 +190,7 @@ export function presentProviderStarting(input: {
 
 // A session shared by several threads names the one thread its phase describes.
 function startupPhaseFor(
-  projection: ThreadStructure,
+  projection: Pick<ThreadStructure, "thread">,
   session: OrchestrationV2ProviderSession | undefined,
 ) {
   return session?.startupPhaseThreadId === undefined ||
@@ -334,7 +328,9 @@ export function deriveProviderSubagentStatus(
   };
 }
 
-export function deriveReportedModelSelection(projection: ThreadStructure): ModelSelection | null {
+export function deriveReportedModelSelection(
+  projection: Pick<ThreadStructure, "thread" | "providerThreads">,
+): ModelSelection | null {
   const providerThread = projection.providerThreads.find(
     (candidate) =>
       candidate.id === projection.thread.activeProviderThreadId &&
@@ -1016,6 +1012,18 @@ export function isBackgroundWorkStopPending(
 const LIVE_RUN_STATUSES = new Set(["queued", "preparing", "starting", "running"]);
 
 /**
+ * The shell's background work, or null while only the loaded detail can tell: the shell tracks
+ * work outside the history window but suppresses the roster during a live run.
+ */
+export function shellPendingBackgroundTasks(
+  shell: Pick<EnvironmentThreadShell, "pendingBackgroundTasks" | "runtime"> | null,
+) {
+  return shell !== null && shell.runtime?.activeRunId == null && shell.runtime?.status !== "queued"
+    ? shell.pendingBackgroundTasks
+    : null;
+}
+
+/**
  * Background work the provider still runs after an earlier run ended. It
  * stays listed while a later run is live; that live run's own items are its
  * foreground work, so they never count as background. The provider roster is
@@ -1025,10 +1033,8 @@ export function deriveThreadPendingBackgroundTasks(
   projection: ThreadStructure | null,
   shell: Pick<EnvironmentThreadShell, "pendingBackgroundTasks" | "runtime"> | null = null,
 ) {
-  // The shell tracks work outside the history window but suppresses the roster during a live run.
-  if (shell !== null && shell.runtime?.activeRunId == null && shell.runtime?.status !== "queued") {
-    return shell.pendingBackgroundTasks;
-  }
+  const tracked = shellPendingBackgroundTasks(shell);
+  if (tracked !== null) return tracked;
   if (projection === null) return [];
   const sessionError =
     projection.providerSessions.findLast(

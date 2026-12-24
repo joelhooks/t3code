@@ -7,8 +7,11 @@ import {
   type DecisionInboxSleepRequest,
   type DecisionInboxUndoRequest,
   type DecisionInboxUrgency,
-  type EnvironmentId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/decisionInbox";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type * as HttpClient from "effect/http/HttpClient";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import type * as Atom from "effect/reactivity/Atom";
 import {
   compareWaitingDecisions,
   decisionChoicesBytes,
@@ -26,8 +29,6 @@ import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as Hex from "effect/encoding/Hex";
-import type { HttpClient } from "effect/http";
-import { AsyncResult, type Atom } from "effect/reactivity";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import { executeConnectedEnvironmentHttpRequest } from "../state/environmentHttpAuth.ts";

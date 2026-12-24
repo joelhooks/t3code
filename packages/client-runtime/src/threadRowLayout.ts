@@ -9,9 +9,9 @@ import {
   type SidebarRowLine,
   type StoredSidebarRowLayout,
 } from "@t3tools/shared/sidebarRowLayout";
-import type { ServerSettings } from "@t3tools/contracts";
-import type { ThreadGroupRow } from "./state/threadGroups.ts";
+import type { ServerSettings } from "@t3tools/contracts/settings";
 import { msg } from "gt-i18n";
+import { threadGroupRowLayout, type ThreadGroupRow } from "./state/threadGroups.ts";
 
 export type {
   SidebarRowCollapsibleLine,
@@ -386,6 +386,6 @@ export function mobileThreadRowLayouts(
   return {
     rowLayout,
     layoutFor: (outline: ThreadGroupRow | undefined) =>
-      outline ? (groupLayout ?? outline.differences.layout) : rowLayout,
+      outline ? (groupLayout ?? threadGroupRowLayout(outline.differences, rowLayout)) : rowLayout,
   };
 }

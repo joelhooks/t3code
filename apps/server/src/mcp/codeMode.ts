@@ -1,7 +1,7 @@
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import { resolveSchemaRef, schemaToType } from "@earendil-works/pi-codemode/declarations";
 import { searchCatalog } from "@earendil-works/pi-codemode/discovery";
-import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts";
+import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as Predicate from "effect/Predicate";
 
 /** Runs a program over T3's own tools. Registered only while the `code_mode` feature flag is on. */

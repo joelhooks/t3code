@@ -1,25 +1,16 @@
-import { relayMailForMessage, type RelayMailView } from "@t3tools/client-runtime/relay-mail";
-import { RelayMailCards } from "./RelayMailCards";
 import { useAtomValue } from "@effect/atom-react";
 import {
   linkPastedSecretReferences,
   secretRequestPrivacyNote,
 } from "@t3tools/client-runtime/secret-request";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { CollapsibleUserMessageBody } from "./CollapsibleUserMessageBody";
 import { msg, part, plural, T, useGT, useLocale, useMessages } from "gt-react-native";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { readAloudController } from "../read-aloud/playback";
-import { alertReadAloudError, ReadAloudButton } from "../read-aloud/ReadAloudButton";
+import { ReadAloudButton, alertReadAloudError } from "../read-aloud/ReadAloudButton";
 import { ReadAloudMarkdownText } from "../read-aloud/ReadAloudMarkdownText";
-import { useReadAloudSettings } from "../read-aloud/useReadAloudSettings";
-import {
-  requestThreadMessageJump,
-  subscribeThreadMessageJump,
-  threadScrollToEndSeq,
-} from "./threadMessageJump";
-import type { ComposerReplyTarget } from "../../state/use-composer-drafts";
 import {
   markReadAloudUserScroll,
   readAloudFeedScrolled,
@@ -34,13 +25,38 @@ import { ListSection } from "../../components/ui/ListSection";
 import { collectMobileAssistantTextSelectors } from "../../lib/assistantCitationSelection";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
-import { useTimelineVisibleTurnItems } from "../../state/use-thread-detail";
-import { ASSISTANT_CITATION_MAX_TEXT_LENGTH, type AssistantCitation } from "@t3tools/contracts";
+import {
+  ASSISTANT_CITATION_MAX_TEXT_LENGTH,
+  type AssistantCitation,
+} from "@t3tools/contracts/assistantCitations";
+import { AuthFilesystemReadScope } from "@t3tools/contracts/auth";
+import {
+  type ThreadId,
+  type EnvironmentId,
+  type RunId,
+  type ScheduledTaskId,
+  MessageId,
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  ChatAttachment,
+  ChatFileAttachment,
+  ChatImageAttachment,
+} from "@t3tools/contracts/chatAttachment";
+import type {
+  OrchestrationMessageContext,
+  ReviewCommentContextRecord,
+} from "@t3tools/contracts/composerContext";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import {
+  idleCompactionOf,
+  isOrchestrationV2WorkActive,
+  type OrchestrationV2ProjectedTurnItem,
+} from "@t3tools/contracts/orchestrationV2";
+import { isThreadMoveMessage } from "@t3tools/contracts/orchestratorMcp";
 import { useOpenPullRequest } from "../../native/useOpenPullRequest";
 import { useWorkspaceSettledContentWidth } from "../layout/workspace-content-width";
 import { useVisibleSecondClock } from "./use-visible-second-clock";
 import { ThreadMarkdownVideo } from "./ThreadMarkdownVideo";
-import { PlayableMediaVisibility, rowMayContainPlayableMedia } from "./PlayableMediaVisibility";
 import { useMarkdownImageSource } from "../../native/useMarkdownImageSource";
 import {
   enrichedContextLinkCustomization,
@@ -83,43 +99,24 @@ import * as Haptics from "expo-haptics";
 import { KeyboardAwareLegendList } from "@legendapp/list/keyboard";
 import { KeyboardController } from "react-native-keyboard-controller";
 import type { LegendListRef } from "@legendapp/list/react-native";
-import { assetImageCacheKey } from "@t3tools/client-runtime/state/asset-image-cache-key";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { HandoffEndpoints } from "@t3tools/client-runtime/handoff";
 import {
   IDLE_COMPACTING_LABELS,
   fileQuotePreview,
-  formatReplyPreviewText,
   resolveUserMessageDelivery,
   resolveUserMessageFileCards,
+  resolveUserMessagePresentation,
+  splitUserMessageFileQuotes,
+  withoutVoiceReferences,
+  formatReplyPreviewText,
   isUserPromptMessage,
   deliveryBadgeLabels,
   messageDeliveryLines,
   type MessageDeliveryPresentation,
-  resolveUserMessagePresentation,
-  splitUserMessageFileQuotes,
-  withoutVoiceReferences,
 } from "@t3tools/client-runtime/user-message";
 import { canForkProjectedAssistantItem } from "@t3tools/client-runtime/state/thread-workflows";
 import type { WorkflowOpening } from "@t3tools/client-runtime/state/subagentRuntime";
-import {
-  AuthFilesystemReadScope,
-  idleCompactionOf,
-  isOrchestrationV2WorkActive,
-  type OrchestrationMessageContext,
-  type ReviewCommentContextRecord,
-  type ThreadId,
-  type ChatAttachment,
-  type ChatFileAttachment,
-  type ChatImageAttachment,
-  type EnvironmentId,
-  isThreadMoveMessage,
-  MessageId,
-  type OrchestrationV2ProjectedTurnItem,
-  type RunId,
-  type ScheduledTaskId,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
 import type { ToolCallVisibility } from "@t3tools/contracts/settings";
 import { encodeComposerContextFragment } from "@t3tools/shared/composerContextClipboard";
 import {
@@ -166,7 +163,6 @@ import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { textDirection } from "@t3tools/shared/textDirection";
 import { useFocusEffect, useIsFocused, useNavigation } from "@react-navigation/native";
 import { useNativeWorkspaceColumnsSupported } from "../../native/NativeWorkspaceColumns";
-import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
 import { useDeviceType } from "../../native/native-layout-metrics";
 import { useStableCallback } from "../../lib/useStableCallback";
 import { isDuoDevice } from "../../lib/device-type";
@@ -224,10 +220,10 @@ import {
 } from "../../lib/sentImageHandoff";
 import { messageImageGallery } from "./messageImageGallery";
 import {
-  getCachedDecodedImageSize,
   MARKDOWN_IMAGE_MAX_WIDTH,
-  rememberDecodedImageSize,
   resolveMarkdownImageDisplaySize,
+  getCachedDecodedImageSize,
+  rememberDecodedImageSize,
 } from "./markdownImageSize";
 import { FilePreviewModal, type FilePreviewSource } from "../../components/ui/FilePreviewModal";
 import { inlineFilePreviewKind, isPdfFile } from "../../lib/filePreview";
@@ -238,11 +234,11 @@ import { NativeScrollViewMarker } from "../../native/NativeScrollViewMarker";
 import Animated, {
   FadeIn,
   FadeInDown,
+  type SharedValue,
   useAnimatedStyle,
   useSharedValue,
   withSequence,
   withTiming,
-  type SharedValue,
 } from "react-native-reanimated";
 import { useUniwindTheme } from "../../lib/useUniwindTheme";
 import { scopedThreadKey } from "../../lib/scopedEntities";
@@ -266,7 +262,6 @@ import {
   type NativeMarkdownTextStyle,
   type SelectableMarkdownSkill,
 } from "../../native/SelectableMarkdownText";
-
 import { AppText as Text } from "../../components/ui/AppText";
 import { Toast } from "../../components/ui/Toast";
 import { VideoPreviewModal, type VideoPreviewSource } from "../../components/ui/VideoPreviewModal";
@@ -316,7 +311,7 @@ import {
   threadFeedCompactionLabels,
   failedFeedRunIds,
   deriveThreadFeedPresentation,
-  nextExpandedRuns,
+  feedReplyIsInProgress,
   threadFeedRunIsUnsettled,
   isContextCompactionActivityGroup,
   isContextHandoffActivityGroup,
@@ -331,7 +326,14 @@ import {
   type WorkRowCopyRequest,
   messageFoldRunId,
   threadFeedEntryMatchesSource,
+  nextRunFolds,
 } from "@t3tools/client-runtime/work-log/thread-feed";
+import {
+  expandRunFold,
+  INITIAL_RUN_FOLDS,
+  toggleRunFold,
+  type RunFolds,
+} from "@t3tools/client-runtime/work-log/run-folds";
 import {
   historyGapSeamsByRow,
   INITIAL_THREAD_HISTORY_AUTO_LOAD_STATE,
@@ -374,7 +376,6 @@ import { resolveThreadFeedFixedItemSize } from "./thread-feed-item-size";
 import { htmlRenderFrameHeight } from "@t3tools/shared/htmlRender";
 import { htmlRenderRowHeight, ThreadHtmlRender } from "./HtmlRenderWebView";
 import { ThreadMcpApp } from "./McpAppWebView";
-import { ScrawlMask, ScrawlMaskContext } from "../files/scrawl/ScrawlPrivacy";
 import { assetEnvironment, useAssetUrl, useRefreshAssetUrl } from "../../state/assets";
 import { useAtomQueryRunner } from "../../state/use-atom-query-runner";
 import {
@@ -398,8 +399,8 @@ import {
   resolveThreadLink,
   useEnvironmentPreviewTunnelOff,
   useLiveThreadLinkLabels,
-  readThreadShell,
   useQuietThreadShellSelector,
+  readThreadShell,
 } from "../../state/entities";
 import { useThreadChipIcons } from "./useThreadChipIcons";
 import { useEnvironmentPresentation } from "../../state/presentation";
@@ -458,12 +459,26 @@ import { openSettings } from "../settings/settings-navigation";
 import { loopbackUrlForDevice } from "../browser/browserTabs";
 import { useOpenLocalPreview } from "../browser/useOpenLocalPreview";
 import {
-  shouldReanchorThreadFeedToEndOnTabActivate,
   THREAD_FEED_MAINTAIN_SCROLL_AT_END,
   THREAD_FEED_MAINTAIN_SCROLL_AT_END_THRESHOLD,
+  shouldReanchorThreadFeedToEndOnTabActivate,
 } from "./threadFeedEndFollow";
 import { useMessageTimeFormatter } from "./useMessageTimeFormatter";
 import { perfProbe, type PerfProbe } from "../development/perf-probe-hooks";
+import { relayMailForMessage, type RelayMailView } from "@t3tools/client-runtime/relay-mail";
+import { RelayMailCards } from "./RelayMailCards";
+import { useReadAloudSettings } from "../read-aloud/useReadAloudSettings";
+import {
+  requestThreadMessageJump,
+  subscribeThreadMessageJump,
+  threadScrollToEndSeq,
+} from "./threadMessageJump";
+import type { ComposerReplyTarget } from "../../state/use-composer-drafts";
+import { useTimelineVisibleTurnItems } from "../../state/use-thread-detail";
+import { PlayableMediaVisibility, rowMayContainPlayableMedia } from "./PlayableMediaVisibility";
+import { assetImageCacheKey } from "@t3tools/client-runtime/state/asset-image-cache-key";
+import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
+import { ScrawlMask, ScrawlMaskContext } from "../files/scrawl/ScrawlPrivacy";
 import { classifyScrollOffsetBucket } from "@t3tools/client-runtime/cartridges";
 import {
   feedScrollTrace,
@@ -2548,6 +2563,7 @@ function renderFeedEntry(
     readonly workRowSizing: ReturnType<typeof deriveThreadWorkLogSizing>;
     readonly workGroupScrollPositions: Map<string, ThreadWorkGroupScrollPosition>;
     readonly unsettledTurnId: RunId | null;
+    readonly runlessWorkActive: boolean;
     readonly compactionLabelsByEntryId: ReadonlyMap<string, { title: string; compacting: string }>;
     readonly locale: string;
     readonly onCancelPendingWorkRowCopy: () => void;
@@ -2909,7 +2925,11 @@ function renderFeedEntry(
     // Android does not reposition children after maxWidth clamps bubbles; definite width prevents wide-block overlap.
     const hasWideBlock = hasWideMarkdownBlock(renderedText, WIDE_MARKDOWN_BLOCK_OPTIONS);
     const showAssistantMeta =
-      entry.terminalAssistant && message.runId !== props.unsettledTurnId && !message.streaming;
+      entry.terminalAssistant &&
+      !feedReplyIsInProgress(message, {
+        unsettledRunId: props.unsettledTurnId,
+        runlessWorkActive: props.runlessWorkActive,
+      });
     const modelSwitch =
       message.projectedItem?.item.type === "user_message"
         ? message.projectedItem.item.modelSwitch
@@ -4114,17 +4134,18 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     readonly copiedRowId: string | null;
     readonly expandedWorkGroups: Record<string, boolean>;
     readonly expandedWorkRows: Record<string, boolean>;
-    readonly expandedTurnIds: ReadonlySet<RunId>;
+    readonly runFolds: RunFolds;
     readonly revealedMessageId: MessageId | null;
   }>({
     copiedRowId: null,
     expandedWorkGroups: {},
     expandedWorkRows: {},
-    expandedTurnIds: new Set(),
+    runFolds: INITIAL_RUN_FOLDS,
     revealedMessageId: null,
   });
-  const { copiedRowId, expandedWorkGroups, expandedWorkRows, expandedTurnIds, revealedMessageId } =
+  const { copiedRowId, expandedWorkGroups, expandedWorkRows, runFolds, revealedMessageId } =
     interactionState;
+  const expandedTurnIds = runFolds.expandedRunIds;
   const markdownLinkRequest = useRef<AbortController | null>(null);
   const onInlinePlaybackStart = () => {
     markdownLinkRequest.current?.abort();
@@ -4698,8 +4719,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
                 ...(target.relativePath
                   ? {
                       relativePath:
-                        resolveWorkspaceRelativeFilePath(props.workspaceRoot, fullPath) ??
-                        target.relativePath,
+                        resolveWorkspaceRelativeFilePath(props.workspaceRoot, fullPath) ?? fullPath,
                     }
                   : {}),
               },
@@ -4886,6 +4906,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   );
   const reviewCommentColors = useReviewCommentColors();
   const unsettledTurnId = threadFeedRunIsUnsettled(props.latestRun) ? props.latestRun.runId : null;
+  const runlessWorkActive = props.runlessWorkActive ?? false;
   const compactionLabelsByEntryId = useMemo(
     () => threadFeedCompactionLabels(props.feed, m),
     [props.feed, m],
@@ -4911,6 +4932,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     dispatchingMessageId: props.dispatchingMessageId,
     canEditPending: props.onEditPendingMessage !== null,
     unsettledTurnId,
+    runlessWorkActive,
     copiedRowId,
     expandedWorkGroups,
     expandedWorkRows,
@@ -5113,7 +5135,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   if (jumpRunId && !expandedTurnIds.has(jumpRunId)) {
     setInteractionState((current) => ({
       ...current,
-      expandedTurnIds: new Set(current.expandedTurnIds).add(jumpRunId),
+      runFolds: expandRunFold(current.runFolds, jumpRunId),
     }));
   }
   const handedOffSetup =
@@ -5496,16 +5518,14 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     if (previousLatestRun === props.latestRun) return;
     previousLatestRunRef.current = props.latestRun;
     setInteractionState((current) => {
-      const expanded = nextExpandedRuns(
-        current.expandedTurnIds,
+      const runFolds = nextRunFolds(
+        current.runFolds,
         previousLatestRun,
         props.latestRun,
         readerRunIdRef.current,
         presentedFeed,
       );
-      return expanded === current.expandedTurnIds
-        ? current
-        : { ...current, expandedTurnIds: expanded };
+      return runFolds === current.runFolds ? current : { ...current, runFolds };
     });
   }, [props.latestRun, presentedFeed]);
 
@@ -5632,7 +5652,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       list.cancelScroll();
       list.anchorVisibleContent({ key: anchorKey });
     }
-    if (list && !reduceMotion) {
+    if (list && !working && !reduceMotion) {
       const state = list.getState();
       const anchorIndex = state.indexByKey(anchorKey);
       if (anchorIndex !== undefined) {
@@ -5671,7 +5691,8 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const preserveDisclosurePosition = useStableCallback(captureDisclosurePosition);
 
   const handleItemSizeChanged = (info: { readonly itemKey: string; readonly size: number }) => {
-    if (disclosureMotionRef.current && !disclosureMotionRef.current.playing) {
+    // A stream can resize rows every frame. Let an idle toggle finish if work starts mid-hold.
+    if (!working && disclosureMotionRef.current && !disclosureMotionRef.current.playing) {
       settleDisclosureAfterLayout();
     }
     const reflowAnchor = reflowAnchorRef.current;
@@ -5795,15 +5816,10 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
 
   const onToggleTurnFold = (runId: RunId) => {
     preserveDisclosurePosition(`run-fold:${runId}`);
-    setInteractionState((current) => {
-      const next = new Set(current.expandedTurnIds);
-      if (next.has(runId)) {
-        next.delete(runId);
-      } else {
-        next.add(runId);
-      }
-      return { ...current, expandedTurnIds: next };
-    });
+    setInteractionState((current) => ({
+      ...current,
+      runFolds: toggleRunFold(current.runFolds, runId),
+    }));
   };
 
   const onPressPreview = useStableCallback((source: FilePreviewSource) => {
@@ -5993,6 +6009,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             workRowSizing,
             workGroupScrollPositions,
             unsettledTurnId,
+            runlessWorkActive,
             compactionLabelsByEntryId,
             locale,
             onCancelPendingWorkRowCopy: cancelPendingWorkRowCopy,

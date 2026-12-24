@@ -3,7 +3,7 @@ import {
   decisionItemKey,
   resolveDecisionQueueSelection,
 } from "@t3tools/client-runtime/cartridges";
-import type { DecisionInboxItem } from "@t3tools/contracts";
+import type { DecisionInboxItem } from "@t3tools/contracts/decisionInbox";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

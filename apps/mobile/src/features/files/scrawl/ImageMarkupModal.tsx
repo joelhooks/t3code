@@ -1,5 +1,5 @@
 import { VoiceTranscriptionError } from "@t3tools/client-runtime/voice-input";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { File } from "expo-file-system";
 import { Image } from "expo-image";
 import { msg, part, plural, useGT, useMessages } from "gt-react-native";

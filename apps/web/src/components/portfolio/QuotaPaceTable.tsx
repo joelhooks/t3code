@@ -3,7 +3,7 @@ import {
   formatAwakeCountdown,
   type QuotaPace,
 } from "@t3tools/client-runtime/cartridges";
-import type { PortfolioQuotaProvider } from "@t3tools/contracts";
+import type { PortfolioQuotaProvider } from "@t3tools/contracts/portfolio";
 import { part, plural, T, useGT } from "gt-react";
 import type { CSSProperties } from "react";
 

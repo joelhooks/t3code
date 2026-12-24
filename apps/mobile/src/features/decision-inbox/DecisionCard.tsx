@@ -8,7 +8,8 @@ import {
   unansweredDecisionChoiceCount,
   type DecisionAnswerDraft,
 } from "@t3tools/client-runtime/cartridges";
-import type { DecisionInboxItem, EnvironmentId } from "@t3tools/contracts";
+import type { DecisionInboxItem } from "@t3tools/contracts/decisionInbox";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { T, useGT, useMessages, Var } from "gt-react-native";
 import { useEffect, useLayoutEffect, useState, type ReactNode, type RefObject } from "react";
 import {

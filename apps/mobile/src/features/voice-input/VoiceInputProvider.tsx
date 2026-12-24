@@ -1,16 +1,15 @@
-import { jexCleanup } from "../../native/jexCleanup";
 import { useMessages } from "gt-react-native";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { useAtomValue } from "@effect/atom-react";
-import { AudioModule, IOSOutputFormat, RecordingPresets, type RecordingStatus } from "expo-audio";
+import { AudioModule, RecordingPresets, type RecordingStatus, IOSOutputFormat } from "expo-audio";
 import { File } from "expo-file-system";
-import * as Haptics from "expo-haptics";
 import { activateKeepAwakeAsync, deactivateKeepAwake } from "expo-keep-awake";
 import { useCallback, useSyncExternalStore } from "react";
-import { AccessibilityInfo, Platform } from "react-native";
-import { Effect } from "effect";
-import { Atom, AtomRegistry, AsyncResult } from "effect/reactivity";
-
+import { Platform, AccessibilityInfo } from "react-native";
+import * as Effect from "effect/Effect";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import {
   type MicrophoneEntry,
   microphoneOrder,
@@ -18,27 +17,25 @@ import {
   rememberMicrophones,
 } from "../../lib/microphonePriority";
 import { getLocalVoiceTranscriber } from "../../native/voiceTranscription";
-import { jexParakeet } from "../../native/jexParakeet";
 import { createVoiceRecorder } from "../../native/voiceRecorder";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
-import { startDictationTelemetryReporter } from "../diagnostics/dictationTelemetryReporter";
 import { getNativeShowcaseScene } from "../showcase/nativeShowcaseScene";
 import {
-  prepareMobileSpeechCleanup,
   resolveVoiceInputState,
   voiceInputBlocksSubmission,
   type VoiceTranscriber,
+  prepareMobileSpeechCleanup,
 } from "@t3tools/client-runtime/voice-input";
 import { createLazyVoiceRecorder } from "./lazyVoiceRecorder";
 import { VoiceInputSession } from "./voiceInputSession";
 import { createVoiceRecordingPermission } from "./voiceRecordingPermission";
 import {
   cloudVoiceKeysAtom,
-  cleanupConnectionAtom,
-  runSpeech,
   voiceGrantAtom,
   voiceRouteAtom,
   voiceSpeechStatusAtom,
+  cleanupConnectionAtom,
+  runSpeech,
 } from "./voiceDestination";
 import { subscribeAppActive } from "../../lib/appState";
 import { makePermissionStatusAtom } from "../../lib/permissionStatusAtom";
@@ -48,6 +45,10 @@ import {
   activateAudioSession,
   releaseAudioSession,
 } from "../../lib/audioSession";
+import { jexCleanup } from "../../native/jexCleanup";
+import * as Haptics from "expo-haptics";
+import { jexParakeet } from "../../native/jexParakeet";
+import { startDictationTelemetryReporter } from "../diagnostics/dictationTelemetryReporter";
 
 // The native constructor expects platform-flattened options, as built by useAudioRecorder.
 const { ios: IOS_RECORDING_OPTIONS, android: ANDROID_RECORDING_OPTIONS } =

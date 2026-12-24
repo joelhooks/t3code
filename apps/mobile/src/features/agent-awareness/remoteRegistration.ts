@@ -1,13 +1,10 @@
-import { type LiveActivity } from "expo-widgets";
+import type { LiveActivity } from "expo-widgets";
 import {
   configureAndroidAgentNotifications,
   clearAndroidAgentNotifications,
 } from "./androidNotifications";
 import Constants from "expo-constants";
 import * as Notifications from "expo-notifications";
-import * as HttpClient from "effect/http/HttpClient";
-import * as HttpClientRequest from "effect/http/HttpClientRequest";
-import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -17,21 +14,19 @@ import { getMessages } from "gt-react-native";
 import {
   type RelayDeviceRegistrationRequest,
   RelayAgentActivitySnapshotResponse,
+  type RelayLiveActivityRegistrationRequest,
   RelayAgentActivitySnapshotEndpoint,
   RelayRegisterDeviceEndpoint,
   RelayRegisterLiveActivityEndpoint,
   RelayUnregisterDeviceEndpoint,
-  type RelayLiveActivityRegistrationRequest,
 } from "@t3tools/contracts/relay";
 import { findErrorTraceId } from "@t3tools/client-runtime/errors";
 import { ManagedRelay } from "@t3tools/client-runtime/relay";
-import { attentionOnlyActivity } from "@t3tools/shared/agentAwareness";
 import {
   isAtomCommandInterrupted,
   settleAsyncResult,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-
 import { runtime } from "../../lib/runtime";
 import { MobilePreferencesStore, type Preferences } from "../../persistence/mobile-preferences";
 import * as MobileStorage from "../../persistence/mobile-storage";
@@ -50,6 +45,10 @@ import {
 import { resolveCloudPublicConfig } from "../cloud/publicConfig";
 import { supportsAgentAwarenessPush } from "./capabilities";
 import { makeRelayDeviceRegistrationRequest, resolveApsEnvironment } from "./registrationPayload";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import { attentionOnlyActivity } from "@t3tools/shared/agentAwareness";
 
 const REMOTE_ACTIVITY_REGISTRATION_RETRY_MS = 15_000;
 

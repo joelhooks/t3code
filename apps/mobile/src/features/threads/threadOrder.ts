@@ -1,5 +1,5 @@
 import * as ThreadOrder from "@t3tools/client-runtime/state/thread-order";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { mSource } from "gt-react-native";
 
 export {

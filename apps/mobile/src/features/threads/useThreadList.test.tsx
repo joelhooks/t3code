@@ -4,25 +4,27 @@ import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import type { OlderSettledShelfEnvironment } from "@t3tools/client-runtime/state/threads";
 import { presentThreadShell } from "@t3tools/client-runtime/state/shell";
 import * as DateTime from "effect/DateTime";
-import { EnvironmentId, ProjectId, ThreadId, type ServerConfig } from "@t3tools/contracts";
-import * as Layer from "effect/Layer";
-import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ServerConfig } from "@t3tools/contracts/server";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { expect, it, vi } from "vite-plus/test";
-
-import type { Preferences } from "../../persistence/mobile-preferences";
-import { mobilePreferencesAtom } from "../../state/preferences";
 import { createThreadListEnvironmentsAtom } from "../../state/thread-list-environments";
 import { olderSettledThreads } from "../../state/threads";
 import { makeRawThreadShell } from "../../test-fixtures";
-import { resolveCloudPublicConfig } from "../cloud/publicConfig";
 import { useThreadRowProviderInstanceResolver } from "./thread-provider-instance";
 import {
   buildThreadListRowItems,
   threadListRowsAreEqual,
 } from "@t3tools/client-runtime/state/thread-list";
 import { isSimpleActiveInsertion } from "./thread-list-scroll-anchor";
-import { useThreadListShelfPreferences } from "./use-thread-list-shelf-preferences";
 import { useThreadList, useThreadListSnoozePresets } from "./useThreadList";
+import * as Layer from "effect/Layer";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import type { Preferences } from "../../persistence/mobile-preferences";
+import { mobilePreferencesAtom } from "../../state/preferences";
+import { resolveCloudPublicConfig } from "../cloud/publicConfig";
+import { useThreadListShelfPreferences } from "./use-thread-list-shelf-preferences";
 
 vi.mock("react-native", () => ({
   AppState: { addEventListener: vi.fn(() => ({ remove: vi.fn() })) },

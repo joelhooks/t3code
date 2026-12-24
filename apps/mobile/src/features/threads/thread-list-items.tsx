@@ -1,4 +1,7 @@
-import type { ThreadGroupRow } from "@t3tools/client-runtime/state/thread-groups";
+import {
+  type ThreadGroupRow,
+  threadGroupPinnable,
+} from "@t3tools/client-runtime/state/thread-groups";
 import { useAtomValue } from "@effect/atom-react";
 import * as Dialog from "../../components/ui/Dialog";
 import type { ThreadRowProviderInstance } from "./thread-provider-instance";
@@ -20,8 +23,6 @@ import { CustomSnoozeSheet } from "./CustomSnoozeSheet";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { threadArrangementOpenAtom } from "../../state/thread-order";
 import { staleThreadRowEnvironmentIdsAtom, threadEnvironment } from "../../state/threads";
-import { scopedThreadKey } from "../../lib/scopedEntities";
-import { saveMobilePreferences } from "../../state/preferences";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useVisibleSecondClock } from "./use-visible-second-clock";
 import type { ThreadMoveDestination } from "./threadOrder";
@@ -35,12 +36,10 @@ import {
   resolveThreadWorkingStartedAt,
   workingDurationShownMs,
 } from "@t3tools/client-runtime/state/models";
-import {
-  type EnvironmentId,
-  type EnvironmentMachineKind,
-  type ThreadGroup,
-  type ThreadIssueLink,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentMachineKind } from "@t3tools/contracts/environment";
+import type { ThreadIssueLink } from "@t3tools/contracts/issue";
+import type { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { issueChoiceLabels } from "@t3tools/client-runtime/issue-presentation";
@@ -82,25 +81,36 @@ import {
   type TextLayoutEvent,
 } from "react-native";
 import type { SwipeableMethods } from "react-native-gesture-handler/ReanimatedSwipeable";
-
 import type { ThreadListProvider } from "../../state/thread-list-environments";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
-import { ThreadAwakesDot } from "../awakes/ThreadAwakesDot";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Menu } from "../../components/ui/Menu";
 import { EnvironmentMachineSymbol } from "../../components/EnvironmentMachineSymbol";
 import { ThreadGroupIcon, ThreadGroupTint } from "./ThreadGroupEditSheet";
 import { ProjectFavicon } from "../../components/ProjectFavicon";
 import { groupIconFallbacks, sameProjects } from "@t3tools/client-runtime/state/project-grouping";
-import type {
-  ProjectFolderDot,
-  ThreadListGroupHeading,
-  ThreadListProjectFolderListItem,
-  ThreadListProjectFolderMoreListItem,
-  ThreadListVariant,
+import {
+  type ProjectFolderDot,
+  type ThreadListGroupHeading,
+  type ThreadListProjectFolderListItem,
+  type ThreadListProjectFolderMoreListItem,
+  type ThreadListVariant,
+  layoutThreadListRowMenuActions,
+  resolveThreadListProviderStack,
+  resolveThreadListRowStatus,
+  resolveThreadListSnoozeGateExpiryMs,
+  resolveThreadListSnoozeMenuSelection,
+  resolveThreadListSnoozePresets,
+  resolveThreadListStatus,
+  resolveThreadListSwipeActions,
+  resolveThreadSwipeButtons,
+  THREAD_LIST_SETTLED_PAGE_COUNT,
+  threadHasUnseenCompletion,
+  threadListMinute,
+  type ThreadListStatus,
+  type ThreadSwipePreferences,
 } from "@t3tools/client-runtime/state/thread-list";
 import type { HomeProjectScope } from "../home/homeThreadList";
-import { ScrawlMask } from "../files/scrawl/ScrawlPrivacy";
 import {
   ProviderIcon,
   ProviderInstanceIcon,
@@ -140,23 +150,6 @@ import {
   type ThreadGroupHeadingChoice,
 } from "./threadGroupActions";
 import type { BulkThreadListHandlers } from "./ThreadListSelectionBar";
-import {
-  layoutThreadListRowMenuActions,
-  resolveThreadListProviderStack,
-  resolveThreadListRowStatus,
-  resolveThreadListSnoozeGateExpiryMs,
-  resolveThreadListSnoozeMenuSelection,
-  resolveThreadListSnoozePresets,
-  resolveThreadListStatus,
-  resolveThreadListSwipeActions,
-  resolveThreadSwipeButtons,
-  THREAD_LIST_SETTLED_PAGE_COUNT,
-  threadHasUnseenCompletion,
-  threadListMinute,
-  type ThreadListStatus,
-  type ThreadSwipePreferences,
-} from "@t3tools/client-runtime/state/thread-list";
-import { threadGroupPinnable } from "@t3tools/client-runtime/state/thread-groups";
 import { threadCanArchive } from "../home/threadArchive";
 import {
   threadCanChangeProject,
@@ -182,6 +175,10 @@ import {
   type SidebarRowLayout,
   type SidebarRowToken,
 } from "@t3tools/client-runtime/thread-row-layout";
+import { scopedThreadKey } from "../../lib/scopedEntities";
+import { saveMobilePreferences } from "../../state/preferences";
+import { ThreadAwakesDot } from "../awakes/ThreadAwakesDot";
+import { ScrawlMask } from "../files/scrawl/ScrawlPrivacy";
 
 interface StatusLabel {
   // Null when the icon and timer carry the status on their own.

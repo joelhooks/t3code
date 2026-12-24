@@ -1,4 +1,4 @@
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { HtmlRenderReplyRequest } from "@t3tools/shared/htmlRender";
 import { createContext } from "react";
 

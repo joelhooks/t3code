@@ -3,10 +3,10 @@ import {
   type PortfolioQuotaProvider,
   type PortfolioWorkstream,
   type PortfolioWorkstreamStatus,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/portfolio";
+import type * as HttpClient from "effect/http/HttpClient";
+import type * as Atom from "effect/reactivity/Atom";
 import * as Schema from "effect/Schema";
-import type { HttpClient } from "effect/http";
-import type { Atom } from "effect/reactivity";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import { executeConnectedEnvironmentHttpRequest } from "../state/environmentHttpAuth.ts";

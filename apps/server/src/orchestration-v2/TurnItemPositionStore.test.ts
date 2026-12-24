@@ -1,17 +1,13 @@
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
-import {
-  MessageId,
-  type OrchestrationV2DomainEvent,
-  RunId,
-  ThreadId,
-  TurnItemId,
-} from "@t3tools/contracts";
-import * as DateTime from "effect/DateTime";
+import { RunId, ThreadId, TurnItemId, MessageId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
-
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
+import * as DateTime from "effect/DateTime";
 import {
   makeRun,
   makeThread,
@@ -19,11 +15,9 @@ import {
   threadCreatedEvent,
   turnItemUpdatedEvent,
 } from "../../testkit/PersistenceFixtures.ts";
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
-import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 
 const layerTest = TurnItemPositionStore.layer.pipe(
   Layer.provideMerge(SqlitePersistence.layerMemory),

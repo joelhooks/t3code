@@ -11,16 +11,15 @@ import {
   threadSteersDuringCompaction,
 } from "@t3tools/client-runtime/state/thread-workflows";
 import type { EnvironmentThreadState } from "@t3tools/client-runtime/state/threads";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { CommandId, MessageId } from "@t3tools/contracts/baseSchemas";
 import {
-  AuthOrchestrationOperateScope,
-  CommandId,
   isProviderNativeSubagentThread,
-  MessageId,
-  type ModelSelection,
   OrchestrationV2DispatchCommandError,
-  type ScopedThreadRef,
-  type ThreadGuestShare,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ThreadGuestShare } from "@t3tools/contracts/guestShare";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";

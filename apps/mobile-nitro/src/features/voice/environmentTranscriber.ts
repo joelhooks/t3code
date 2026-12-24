@@ -1,4 +1,4 @@
-import type { SpeechCleanupStyle } from "@t3tools/contracts";
+import type { SpeechCleanupStyle } from "@t3tools/contracts/speech";
 import {
   VoiceTranscriptionError,
   throwIfVoiceTranscriptionAborted,

@@ -1,3 +1,4 @@
+import { INITIAL_RUN_FOLDS, toggleRunFold } from "./runFolds.ts";
 import {
   CheckpointId,
   CheckpointScopeId,
@@ -5,18 +6,19 @@ import {
   MessageId,
   RuntimeRequestId,
   NodeId,
-  ProviderInstanceId,
-  ProviderDriverKind,
   ProviderThreadId,
   ProviderTurnId,
   RunId,
   RunAttemptId,
   ThreadId,
   TurnItemId,
-  type OrchestrationV2RunAttempt,
-  type OrchestrationV2ProjectedTurnItem,
-  type OrchestrationV2TurnItem,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2RunAttempt,
+  OrchestrationV2ProjectedTurnItem,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId, ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import { v2Projection } from "../state/orchestrationV2TestFixtures.ts";
 import { mergeOlderHistoryIntoProjection } from "../state/threadHistoryMerge.ts";
 import { summarizeToolGroup } from "./presentation.ts";
@@ -32,9 +34,10 @@ import {
   workEntryRowLabel,
   threadFeedCompactionLabels,
   createThreadFeedCache,
+  feedReplyIsInProgress,
   deriveThreadFeedPresentation,
   messageFoldRunId,
-  nextExpandedRuns,
+  nextRunFolds,
   threadFeedEntryMatchesSource,
   type ThreadFeedCache,
   type ThreadFeedEntry,
@@ -1321,11 +1324,13 @@ describe("buildThreadFeed", () => {
 
     const running = { ...latestRun, status: "running" as const, completedAt: null };
     const next = { ...running, runId: RunId.make("run-2") };
-    const reading = nextExpandedRuns(new Set(), running, latestRun, runId, collapsed);
-    expect(nextExpandedRuns(reading, latestRun, next, runId, collapsed)).toBe(reading);
-    expect(nextExpandedRuns(new Set(), running, next, runId, collapsed)).toEqual(reading);
-    expect(nextExpandedRuns(new Set(), running, latestRun, null, collapsed)).toEqual(new Set());
-    const expanded = deriveThreadFeedPresentation(feed, latestRun, reading);
+    const reading = nextRunFolds(INITIAL_RUN_FOLDS, running, latestRun, runId, collapsed);
+    expect(nextRunFolds(reading, latestRun, next, runId, collapsed)).toBe(reading);
+    expect(nextRunFolds(INITIAL_RUN_FOLDS, running, next, runId, collapsed)).toEqual(reading);
+    expect(nextRunFolds(INITIAL_RUN_FOLDS, running, latestRun, null, collapsed)).toBe(
+      INITIAL_RUN_FOLDS,
+    );
+    const expanded = deriveThreadFeedPresentation(feed, latestRun, reading.expandedRunIds);
     expect(expanded.map((entry) => entry.type)).toEqual([
       "message",
       "run-fold",
@@ -1506,10 +1511,12 @@ describe("buildThreadFeed", () => {
       status: "completed" as const,
       completedAt: "2026-06-20T00:00:09.000Z",
     };
-    const open = nextExpandedRuns(new Set(), running, ended, runId, collapsed);
-    expect(open).toEqual(new Set([runId, foldRunId]));
+    const open = nextRunFolds(INITIAL_RUN_FOLDS, running, ended, runId, collapsed);
+    expect(open.expandedRunIds).toEqual(new Set([runId, foldRunId]));
     const next = { ...running, runId: RunId.make("run-2") };
-    expect(nextExpandedRuns(open, ended, next, null, collapsed)).toEqual(new Set());
+    expect(nextRunFolds(open, ended, next, null, collapsed)).toEqual(INITIAL_RUN_FOLDS);
+    const opened = toggleRunFold(INITIAL_RUN_FOLDS, runId);
+    expect(nextRunFolds(opened, ended, next, null, collapsed)).toBe(opened);
     expect(
       deriveThreadFeedPresentation(feed, null, new Set([foldRunId!])).map((entry) =>
         entry.type === "message" ? entry.id : entry.type,
@@ -4105,4 +4112,14 @@ it("names the running command while a Read sent with it waits its turn", () => {
     live: true,
     summary: "Running vp",
   });
+});
+
+it("holds back a run-less reply's footer only while run-less work is active", () => {
+  const imported = { runId: null, streaming: false };
+  const idle = { unsettledRunId: null, runlessWorkActive: false };
+  expect(feedReplyIsInProgress(imported, idle)).toBe(false);
+  expect(feedReplyIsInProgress(imported, { ...idle, unsettledRunId: RunId.make("run") })).toBe(
+    false,
+  );
+  expect(feedReplyIsInProgress(imported, { ...idle, runlessWorkActive: true })).toBe(true);
 });

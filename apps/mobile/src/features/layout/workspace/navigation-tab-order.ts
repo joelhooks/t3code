@@ -2,7 +2,7 @@ import {
   AGENT_UI_RAIL_PRIMARY_CAPACITY,
   AGENT_UI_UNHIDEABLE_TABS,
   enforcePinnedNavigationTabSlots,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/agentUiPreferences";
 import { msg, type Msg } from "gt-react-native";
 
 export const NAVIGATION_TAB_ORDER = [

@@ -1,3 +1,4 @@
+import { runFoldsAfterLatestRunChange, type RunFolds } from "./runFolds.ts";
 import type { ThreadPendingApproval, ThreadPendingUserInput } from "../state/threadRequests.ts";
 import { getProjectionArrayReplacementIndex } from "../state/orchestrationV2Projection.ts";
 import type { ThreadHistoryRow } from "../state/threadHistoryMerge.ts";
@@ -58,31 +59,30 @@ import {
   type T3McpToolPresentation,
 } from "@t3tools/shared/t3McpToolPresentation";
 import { resolveT3McpToolPresentation } from "@t3tools/shared/t3McpToolPresentationCopy";
-import type {
-  ChatAttachment,
-  EnvironmentId,
-  MessageId,
-  OrchestrationV2Actor,
-  OrchestrationV2CreationSource,
-  OrchestrationV2ExecutionNode,
-  OrchestrationMessageContext,
-  OrchestrationV2GetTurnItemInput,
-  OrchestrationV2ProjectedTurnItem,
-  OrchestrationV2RunAttempt,
-  OrchestrationV2RunStatus,
-  OrchestrationV2TurnItem,
-  OrchestrationV2UserMessageInputIntent,
-  RunAttemptId,
-  ScheduledTaskId,
-  TurnItemId,
-} from "@t3tools/contracts";
 import {
-  idleCompactionOf,
-  isCompactionCommandMessage,
-  isQuietMessageDelivery,
+  type EnvironmentId,
+  type MessageId,
+  type RunAttemptId,
+  type ScheduledTaskId,
+  type TurnItemId,
   RunId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import type { OrchestrationMessageContext } from "@t3tools/contracts/composerContext";
+import {
+  type OrchestrationV2Actor,
+  type OrchestrationV2CreationSource,
+  type OrchestrationV2ExecutionNode,
+  type OrchestrationV2GetTurnItemInput,
+  type OrchestrationV2ProjectedTurnItem,
+  type OrchestrationV2RunAttempt,
+  type OrchestrationV2RunStatus,
+  type OrchestrationV2TurnItem,
+  type OrchestrationV2UserMessageInputIntent,
+  idleCompactionOf,
+  isCompactionCommandMessage,
+} from "@t3tools/contracts/orchestrationV2";
 import {
   classifyToolActivity,
   collectToolFilePaths,
@@ -109,10 +109,11 @@ import * as DateTime from "effect/DateTime";
 import { mSource, msg, plural, part, type M, type Msg } from "gt-i18n";
 import { runStopReasonLabel } from "../contractLabels.ts";
 import {
-  isUserPromptMessage,
   IDLE_COMPACTION_TITLES,
   IDLE_COMPACTING_LABELS,
+  isUserPromptMessage,
 } from "../userMessage.ts";
+import { isQuietMessageDelivery } from "@t3tools/contracts/forkOrchestration";
 
 export type PendingApproval = ThreadPendingApproval;
 export type PendingUserInput = ThreadPendingUserInput;
@@ -161,12 +162,16 @@ export interface ThreadFeedActivity {
 }
 
 export interface ThreadFeedMessage {
-  readonly context?: import("@t3tools/contracts").OrchestrationMessageContext | undefined;
+  readonly context?:
+    | import("@t3tools/contracts/composerContext").OrchestrationMessageContext
+    | undefined;
   readonly id: MessageId;
   readonly role: "user" | "assistant";
   readonly text: string;
   readonly attachments: ReadonlyArray<ChatAttachment>;
-  readonly mediaSizes?: import("@t3tools/contracts").OrchestrationV2MessageMediaSizes | undefined;
+  readonly mediaSizes?:
+    | import("@t3tools/contracts/orchestrationV2").OrchestrationV2MessageMediaSizes
+    | undefined;
   readonly runId: RunId | null;
   readonly streaming: boolean;
   readonly inputIntent?: OrchestrationV2UserMessageInputIntent;
@@ -174,9 +179,9 @@ export interface ThreadFeedMessage {
   readonly creationSource?: OrchestrationV2CreationSource;
   readonly scheduledTaskId?: ScheduledTaskId;
   readonly senderThreadId?: ThreadId;
-  readonly delivery?: import("@t3tools/contracts").OrchestrationV2MessageDelivery;
-  readonly linkedSender?: import("@t3tools/contracts").OrchestrationV2LinkedSender;
-  readonly idleCompaction?: import("@t3tools/contracts").OrchestrationV2IdleCompaction;
+  readonly delivery?: import("@t3tools/contracts/forkOrchestration").OrchestrationV2MessageDelivery;
+  readonly linkedSender?: import("@t3tools/contracts/orchestrationV2").OrchestrationV2LinkedSender;
+  readonly idleCompaction?: import("@t3tools/contracts/orchestrationV2").OrchestrationV2IdleCompaction;
   readonly visibility: OrchestrationV2ProjectedTurnItem["visibility"];
   readonly sourceThreadId: ThreadId;
   readonly createdAt: string;
@@ -1534,38 +1539,42 @@ function steerFoldRunId(runId: RunId, steerEntryId: string): RunId {
   return RunId.make(`${runId}:steer:${steerEntryId}`);
 }
 
-export function nextExpandedRuns(
-  expanded: ReadonlySet<RunId>,
+/** Keeps the turn being read open when it ends, until the next run starts with the reader elsewhere. */
+export function nextRunFolds(
+  folds: RunFolds,
   previous: ThreadFeedLatestRun | null,
   latest: ThreadFeedLatestRun | null,
   readerRunId: RunId | null,
   presented: ReadonlyArray<{ readonly type: string; readonly runId?: RunId | null }>,
-): ReadonlySet<RunId> {
-  if (!previous || !latest) return expanded;
+): RunFolds {
+  if (!previous || !latest) return folds;
   const { runId } = previous;
   const changed = latest.runId !== runId;
-  const reading = readerRunId === runId;
-  if (changed && !reading) {
-    if (!expanded.has(runId)) return expanded;
-    const next = new Set(expanded);
-    next.delete(runId);
-    for (const key of next) {
-      if (key.startsWith(`${runId}:steer:`)) next.delete(key);
-    }
-    return next;
+  const steerPrefix = `${runId}:steer:`;
+  if (readerRunId !== runId) {
+    const next = runFoldsAfterLatestRunChange(folds, previous, latest);
+    if (!changed || next === folds) return next;
+    return {
+      ...next,
+      expandedRunIds: new Set(
+        [...next.expandedRunIds].filter((key) => !key.startsWith(steerPrefix)),
+      ),
+    };
   }
-  const interrupted = !changed && previous.status === "running" && latest.status === "interrupted";
   // The next run can arrive in the same update that settles the one on screen.
   const ending =
     threadFeedRunIsUnsettled(previous) && (changed || !threadFeedRunIsUnsettled(latest));
-  if (!interrupted && !(reading && ending)) return expanded;
-  const next = new Set(expanded).add(runId);
-  if (reading) {
-    for (const row of presented) {
-      if (row.type === "run-fold" && row.runId?.startsWith(`${runId}:steer:`)) next.add(row.runId);
-    }
+  if (!ending) return folds;
+  const expandedRunIds = new Set(folds.expandedRunIds).add(runId);
+  for (const row of presented) {
+    if (row.type === "run-fold" && row.runId?.startsWith(steerPrefix))
+      expandedRunIds.add(row.runId);
   }
-  return next.size === expanded.size ? expanded : next;
+  if (expandedRunIds.size === folds.expandedRunIds.size) return folds;
+  return {
+    expandedRunIds,
+    autoExpandedRunId: folds.expandedRunIds.has(runId) ? folds.autoExpandedRunId : runId,
+  };
 }
 
 function feedEntryFoldRunId(entry: ThreadFeedEntry, runlessKey: RunId | null): RunId | null {
@@ -1768,10 +1777,37 @@ function deriveFeedFoldRetainedAssistantIds(
 }
 
 /** A note the agent sent alongside its turn, which is never the turn's answer. */
-export function isAsyncFeedMessage(message: ThreadFeedMessage): boolean {
+function isAsyncFeedMessage(message: ThreadFeedMessage): boolean {
   return (
     message.projectedItem?.item.type === "assistant_message" &&
     message.projectedItem.item.delivery === "async"
+  );
+}
+
+/** The last reply of each response. Replies with no run, as in imported threads, answer the prompt above them. */
+export function terminalAnswerIds(feed: ReadonlyArray<ThreadFeedEntry>): ReadonlySet<MessageId> {
+  const lastAnswerByResponse = new Map<string, MessageId>();
+  let runlessKey = "runless";
+  for (const entry of feed) {
+    if (entry.type !== "message") continue;
+    const { message } = entry;
+    if (message.role === "user") {
+      runlessKey = `runless:${message.id}`;
+    } else if (!isAsyncFeedMessage(message)) {
+      lastAnswerByResponse.set(message.runId ?? runlessKey, message.id);
+    }
+  }
+  return new Set(lastAnswerByResponse.values());
+}
+
+/** Whether a reply's response is still being written, so its footer has to wait. */
+export function feedReplyIsInProgress(
+  message: Pick<ThreadFeedMessage, "runId" | "streaming">,
+  active: { readonly unsettledRunId: RunId | null; readonly runlessWorkActive: boolean },
+): boolean {
+  return (
+    message.streaming ||
+    (message.runId === null ? active.runlessWorkActive : message.runId === active.unsettledRunId)
   );
 }
 
@@ -3274,12 +3310,13 @@ function appendToolGroupRows(
     });
     return;
   }
-  const primarySourceActivity = activities.find(
+  const headerActivities = live ? [latestActivity] : activities;
+  const primarySourceActivity = headerActivities.find(
     (activity) => activity.workEntry.toolSource !== undefined,
   );
   const primarySourceKey = primarySourceActivity?.workEntry.toolSource?.key;
   const primarySourceIcon = primarySourceKey
-    ? (activities.find(
+    ? (headerActivities.find(
         (activity) =>
           activity.workEntry.toolSource?.key === primarySourceKey &&
           activity.workEntry.toolIcon !== undefined,
@@ -3288,12 +3325,12 @@ function appendToolGroupRows(
   const groupToolSurface =
     primarySourceActivity?.workEntry.toolSurface ??
     latestActivity.workEntry.toolSurface ??
-    activities.findLast((activity) => activity.workEntry.toolSurface !== undefined)?.workEntry
+    headerActivities.findLast((activity) => activity.workEntry.toolSurface !== undefined)?.workEntry
       .toolSurface;
   const groupToolIcon =
     primarySourceIcon ??
     latestActivity.workEntry.toolIcon ??
-    activities.findLast((activity) => activity.workEntry.toolIcon !== undefined)?.workEntry
+    headerActivities.findLast((activity) => activity.workEntry.toolIcon !== undefined)?.workEntry
       .toolIcon;
   const summaryToolIcon = live
     ? resolveWorkEntryToolPresentation(latestActivity.workEntry, undefined, resolve)?.icon
@@ -3308,9 +3345,7 @@ function appendToolGroupRows(
     hiddenCount: activities.length,
     expanded,
     summary,
-    summaryKind: toolGroupSummaryKind(
-      (live ? [latestActivity] : activities).map((activity) => activity.workEntry),
-    ),
+    summaryKind: toolGroupSummaryKind(headerActivities.map((activity) => activity.workEntry)),
     ...(groupToolSurface ? { toolSurface: groupToolSurface } : {}),
     ...(groupToolIcon ? { toolIcon: groupToolIcon } : {}),
     ...(primarySourceKey ? { toolSourceKey: primarySourceKey } : {}),

@@ -1,20 +1,18 @@
+import { type EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   isListedThreadLineage,
-  type DecisionInboxItem,
-  type EnvironmentId,
   isProviderNativeSubagentThread,
   type OrchestrationV2ThreadShell,
-  type Project,
-  ThreadId,
-} from "@t3tools/contracts";
-import type { RelayAgentActivityAggregateState } from "@t3tools/contracts/relay";
+} from "@t3tools/contracts/orchestrationV2";
+import type { Project } from "@t3tools/contracts/project";
 import * as DateTime from "effect/DateTime";
-
 import {
   backgroundWorkHoldsCompletion,
   backgroundWorkNeedsUserAction,
   monitorHoldsWakeCompletion,
 } from "./orchestrationV2PendingBackgroundWork.ts";
+import type { DecisionInboxItem } from "@t3tools/contracts/decisionInbox";
+import type { RelayAgentActivityAggregateState } from "@t3tools/contracts/relay";
 import { decisionInboxBucket } from "./decisionInbox.ts";
 
 export type AgentAwarenessPhase =
@@ -214,12 +212,15 @@ export function projectThreadAwarenessV2(
   input: ProjectThreadAwarenessV2Input,
 ): AgentAwarenessState | null {
   const { environmentId, project, thread } = input;
-  if (!isListedThreadLineage(thread.lineage)) return null;
+  const sideChat = thread.lineage.sideChat === true;
+  if (!sideChat && !isListedThreadLineage(thread.lineage)) return null;
   const subagentRequest = input.pendingSubagentRequest ?? null;
   const phase = resolveThreadAwarenessPhaseV2(thread, subagentRequest);
   if (phase === null) {
     return null;
   }
+  // A side chat only announces its result; its waits reach the user through its parent.
+  if (sideChat && phase !== "completed" && phase !== "failed") return null;
   // A stopped run, or a scheduled check that said nothing, has no result to announce.
   if (
     phase === "completed" &&

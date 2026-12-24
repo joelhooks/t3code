@@ -1,4 +1,5 @@
-import { type AwakesArmInput, OrchestratorMcpFailure } from "@t3tools/contracts";
+import type { AwakesArmInput } from "@t3tools/contracts/awakes";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 
 import * as AwakesService from "../../../awakes/AwakesService.ts";

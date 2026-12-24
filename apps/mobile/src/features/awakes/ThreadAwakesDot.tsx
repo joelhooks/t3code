@@ -1,8 +1,8 @@
 import { threadKey } from "@t3tools/client-runtime/state/entities";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as Atom from "effect/reactivity/Atom";
 import { useAtomValue } from "@effect/atom-react";
 import { useIsFocused } from "@react-navigation/native";
-import { Atom } from "effect/reactivity";
 import { View } from "react-native";
 
 import { usePaneRole } from "../../components/ui/Pane";

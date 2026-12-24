@@ -1,6 +1,3 @@
-import { HomeThreadDock } from "./HomeThreadDock.tsx";
-import { useHomeThread } from "./homeThread.ts";
-import { excludeAnchoredHomeThreads } from "@t3tools/client-runtime/cartridges";
 import { foldSearchText } from "@t3tools/shared/path";
 import { useAtomValue } from "@effect/atom-react";
 import type {
@@ -70,17 +67,14 @@ import {
   sameProjects,
 } from "@t3tools/client-runtime/state/project-grouping";
 import { createThreadRowProviderInstanceResolver } from "@t3tools/client-runtime/state/thread-provider-instance";
-import { mobileThreadRowLayouts } from "@t3tools/client-runtime/thread-row-layout";
-import {
-  type EnvironmentId,
-  type EnvironmentMachineKind,
-  type ProjectId,
-  THREAD_JUMP_KEYBINDING_COMMANDS,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentMachineKind } from "@t3tools/contracts/environment";
+import { THREAD_JUMP_KEYBINDING_COMMANDS } from "@t3tools/contracts/keybindings";
 import { foldSearchQuery, rankMessageMatches } from "@t3tools/shared/paletteSearch";
 import { msg } from "gt-i18n";
 import {
   useCallback,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -88,8 +82,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { Platform } from "nitro-ui-core";
-import { useNavigation } from "nitro-ui-navigation";
-import type { StackNavigationProp } from "nitro-ui-navigation";
+import { useNavigation, type StackNavigationProp } from "nitro-ui-navigation";
 import {
   ListDataSource,
   List,
@@ -99,7 +92,6 @@ import {
   type ViewRef,
   View,
 } from "nitro-ui-renderer";
-
 import { useMessages } from "../../i18n/messages.ts";
 import { useIsFocused } from "../../lib/screenState.ts";
 import {
@@ -158,6 +150,7 @@ import {
 } from "../../ui/NavigationBar.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { impactHaptic, isListScrolling, waitForScrollIdle } from "../../ui/uikit.ts";
+import { reviewPrompt } from "../appStore/reviewPrompt.ts";
 import { HostPressurePill } from "./HostPressurePill.tsx";
 import * as Actions from "./threadListActions.ts";
 import { ThreadListSelectionBar } from "./ThreadListSelectionBar.tsx";
@@ -201,6 +194,10 @@ import {
 } from "./ThreadListRow.tsx";
 import { useBottomInset, useListBottomPadding } from "../../ui/bottomInsets.ts";
 import { useSafeArea } from "../../ui/safeArea.ts";
+import { HomeThreadDock } from "./HomeThreadDock.tsx";
+import { useHomeThread } from "./homeThread.ts";
+import { excludeAnchoredHomeThreads } from "@t3tools/client-runtime/cartridges";
+import { mobileThreadRowLayouts } from "@t3tools/client-runtime/thread-row-layout";
 
 type ShelfKind = "working" | "snoozed" | "settled";
 
@@ -258,6 +255,8 @@ type Rows = {
   };
   empty: { readonly title: string; readonly detail: string };
 };
+
+const LIST_END_GAP = 16;
 
 const SHELF_PREFERENCE = {
   working: "threadListWorkingShelfExpanded",
@@ -639,6 +638,10 @@ function ChatsContent() {
   const splitRole = useSplitRole();
   const splitExpanded = useIsSplitExpanded();
   const inSidebar = splitRole === "sidebar" && splitExpanded;
+  // Split views keep the thread open beside the list, so nothing marks the end of reading it.
+  const listAlone = focused && !inSidebar;
+  // Asks the store for its rating sheet when a finished thread closes; drops the ask if covered.
+  useEffect(() => (listAlone ? reviewPrompt.threadListShown() : undefined), [listAlone]);
   const selectedSplitDetail = useSelectedSplitDetail("Chats");
   const openSplitThreadKey =
     splitRole === "sidebar" &&
@@ -1405,7 +1408,7 @@ function ChatsContent() {
     ...(Platform.OS === "ios" && mightFitShelves ? ["top" as const] : []),
   ).top;
   const bottomInset = useBottomInset();
-  const listBottomPadding = useListBottomPadding(16, noticeClearance);
+  const listBottomPadding = useListBottomPadding(LIST_END_GAP, noticeClearance);
   const listHeight =
     height -
     listBottomPadding -

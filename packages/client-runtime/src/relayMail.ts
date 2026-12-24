@@ -1,4 +1,4 @@
-import { RelayMail } from "@t3tools/contracts";
+import { RelayMail } from "@t3tools/contracts/forkOrchestration";
 import * as Schema from "effect/Schema";
 import * as Option from "effect/Option";
 import { msg } from "gt-i18n";

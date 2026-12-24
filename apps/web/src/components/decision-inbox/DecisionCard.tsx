@@ -15,14 +15,14 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import {
-  AuthOrchestrationOperateScope,
-  type DecisionInboxChoice,
-  type DecisionInboxGuardClass,
-  type DecisionInboxRowGroup,
-  type DecisionInboxSettlement,
-  type EnvironmentId,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type {
+  DecisionInboxChoice,
+  DecisionInboxGuardClass,
+  DecisionInboxRowGroup,
+  DecisionInboxSettlement,
+} from "@t3tools/contracts/decisionInbox";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { formatDayShort } from "@t3tools/shared/usageFormat";
 import { msg, T, useGT, useLocale, useMessages } from "gt-react";
 import {

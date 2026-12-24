@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { fitImageAttachmentSize } from "@t3tools/client-runtime/image-attachment-size";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { File } from "expo-file-system";
 import { Image } from "expo-image";
 import { useEffect, useRef, useState } from "react";

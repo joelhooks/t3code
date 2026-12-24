@@ -1,10 +1,9 @@
-import {
-  EnvironmentId,
-  ThreadId,
-  type DecisionInboxItem,
-  type OrchestrationMessageContext,
-  type UnknownContextRecord,
-} from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { DecisionInboxItem } from "@t3tools/contracts/decisionInbox";
+import type {
+  OrchestrationMessageContext,
+  UnknownContextRecord,
+} from "@t3tools/contracts/composerContext";
 import {
   formatComposerContextReference,
   sanitizeComposerContextLabel,

@@ -1,12 +1,8 @@
 import { useNavigation } from "@react-navigation/native";
 import type { ThreadStructureVisibleTurnItem } from "@t3tools/client-runtime/state/models";
 import type { ThreadFeedEntry } from "@t3tools/client-runtime/work-log/thread-feed";
-import {
-  MessageId,
-  type EnvironmentId,
-  type ScopedThreadRef,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { MessageId, type EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { htmlRenderFileName, type HtmlRenderReference } from "@t3tools/shared/htmlRender";
 import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
 import { useEffect, useEffectEvent, useRef, useSyncExternalStore } from "react";

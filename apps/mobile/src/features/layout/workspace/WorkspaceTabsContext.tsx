@@ -1,41 +1,41 @@
 import { RegistryContext, useAtomMount, useAtomValue } from "@effect/atom-react";
-import { homeThreadIds, matchesAnchoredThread } from "@t3tools/client-runtime/cartridges";
-import { EnvironmentId } from "@t3tools/contracts";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import {
   createContext,
   use,
-  useLayoutEffect,
   useMemo,
-  useRef,
   useState,
   type Dispatch,
   type ReactNode,
+  useLayoutEffect,
+  useRef,
 } from "react";
-
-import { effectiveMobilePreferencesAtom } from "../../../state/agent-ui-preferences";
 import { saveMobilePreferences } from "../../../state/preferences";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import {
-  enabledNavigationTabs,
   isSharedSlotTab,
-  resolveHiddenNavigationTabs,
   resolveSelectedNavigationTab,
+  enabledNavigationTabs,
+  resolveHiddenNavigationTabs,
 } from "./navigation-tab-order";
-import { useInboxTabAvailable } from "./navigation-tabs";
-import { syncTelemetryActiveTab } from "../../diagnostics/uxNavigationTelemetry";
-import { mobileHomeThreadId } from "../../threads/homeThread";
 import {
   initialWorkspaceTabsState,
   resolveWorkspaceTabOrder,
-  workspaceRootThread,
-  workspaceTabForRoutes,
   workspaceTabsReducer,
   type WorkspaceSearchTab,
   type WorkspaceTab,
   type WorkspaceTabsAction,
   type WorkspaceTabsState,
+  workspaceRootThread,
+  workspaceTabForRoutes,
 } from "./workspace-tabs-state";
+import { homeThreadIds, matchesAnchoredThread } from "@t3tools/client-runtime/cartridges";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { effectiveMobilePreferencesAtom } from "../../../state/agent-ui-preferences";
+import { useInboxTabAvailable } from "./navigation-tabs";
+import { syncTelemetryActiveTab } from "../../diagnostics/uxNavigationTelemetry";
+import { mobileHomeThreadId } from "../../threads/homeThread";
 
 // The context carries no tab state, so its value survives tab switches. Every mounted tab reads it,
 // and a value that changed per switch re-rendered all of them, hidden ones included.

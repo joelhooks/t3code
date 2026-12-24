@@ -1,7 +1,8 @@
 import { createHomeSummaryEnvironmentCommand } from "@t3tools/client-runtime/cartridges";
-import type { EnvironmentId, HomeSummaryResponse } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { HomeSummaryResponse } from "@t3tools/contracts/forkHttpApi";
+import * as Atom from "effect/reactivity/Atom";
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
-import { Atom } from "effect/reactivity";
 import { useEffect, useState } from "react";
 import { AppState } from "react-native";
 

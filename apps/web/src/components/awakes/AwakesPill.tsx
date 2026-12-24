@@ -1,5 +1,6 @@
 import { formatAwakeCountdown, groupAwakes } from "@t3tools/client-runtime/cartridges";
-import type { AwakesWatchRecord, ScopedThreadRef } from "@t3tools/contracts";
+import type { AwakesWatchRecord } from "@t3tools/contracts/awakes";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { part, plural, useGT } from "gt-react";
 import { ChevronRightIcon } from "lucide-react";
 import { useState } from "react";

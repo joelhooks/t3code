@@ -1,11 +1,12 @@
-import { isUserPromptMessage } from "@t3tools/client-runtime/user-message";
-import type { ThreadId, WorktreeSetupSnapshot } from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { WorktreeSetupSnapshot } from "@t3tools/contracts/worktreeSetup";
 import {
   holdWorktreeSetupSnapshot,
   worktreeSetupSettledTurn,
   type HeldWorktreeSetup,
 } from "@t3tools/client-runtime/worktree-setup";
 import type { ThreadFeedRow } from "./pending-thread-feed";
+import { isUserPromptMessage } from "@t3tools/client-runtime/user-message";
 
 /** A subscription can close or replay an older value during the setup handoff. */
 export function resolveWorktreeSetupSnapshot(

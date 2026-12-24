@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { ThreadId, MessageId, RunId } from "@t3tools/contracts";
+import { ThreadId, MessageId, RunId } from "@t3tools/contracts/baseSchemas";
 import { relayMailForMessage, relayGlyph, relayMetaLine, relaySenderLabel } from "./relayMail.ts";
 import { resolveUserMessagePresentation } from "./userMessage.ts";
 

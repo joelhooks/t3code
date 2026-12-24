@@ -1,7 +1,7 @@
 import { recordSplashBackstop } from "@t3tools/client-runtime/cartridges";
 import { resolveLocaleSelection } from "@t3tools/client-runtime/locales";
 import { useAtomValue } from "@effect/atom-react";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { getNativeLocales, GTProvider, setLocale } from "gt-react-native";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { View } from "react-native";

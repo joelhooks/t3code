@@ -6,7 +6,7 @@ import {
   resolveHomeDisplayLabel,
 } from "@t3tools/client-runtime/cartridges";
 import { useAtomValue } from "@effect/atom-react";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useMemo } from "react";
 
 import { mobilePreferencesAtom } from "../../state/preferences";

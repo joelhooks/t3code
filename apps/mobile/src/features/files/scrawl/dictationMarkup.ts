@@ -3,7 +3,7 @@ import {
   type ActiveTurnComposerAction,
 } from "@t3tools/client-runtime/state/composer-dispatch";
 import type { VoiceTranscriptSegment } from "@t3tools/client-runtime/voice-input";
-import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts";
+import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts/chatAttachment";
 
 import type { DraftComposerAttachment } from "../../../lib/composerImages";
 import type { FollowUpBehavior } from "../../../lib/followUpBehavior";

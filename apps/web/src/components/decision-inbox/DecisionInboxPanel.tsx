@@ -5,7 +5,9 @@ import {
   type DecisionInboxSection,
   type DecisionInboxWaitingGroup,
 } from "@t3tools/client-runtime/cartridges";
-import type { DecisionInboxItem, EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
+import type { DecisionInboxItem } from "@t3tools/contracts/decisionInbox";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { part, plural, T, useGT, useMessages, Var } from "gt-react";
 import { CheckCircle2Icon, ChevronDownIcon, InboxIcon, TriangleAlertIcon } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";

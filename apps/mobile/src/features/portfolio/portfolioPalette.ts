@@ -1,5 +1,5 @@
 import type { QuotaPace } from "@t3tools/client-runtime/cartridges";
-import type { PortfolioMilestoneStatus } from "@t3tools/contracts";
+import type { PortfolioMilestoneStatus } from "@t3tools/contracts/portfolio";
 
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { useAccentPalette } from "../settings/appearance/useAccentPalette";

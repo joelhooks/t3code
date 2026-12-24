@@ -1,16 +1,16 @@
-import { prepareMobileSpeechCleanup } from "@t3tools/client-runtime/voice-input";
-import { EnvironmentId } from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import * as Atom from "effect/reactivity/Atom";
 import { expect, it, vi } from "vite-plus/test";
 import { appAtomRegistry } from "../../state/atom-registry";
 import {
-  runSpeech,
-  cleanupConnectionAtom,
   chooseVoiceDestination,
   voiceGrantAtom,
   voiceRouteAtom,
+  runSpeech,
+  cleanupConnectionAtom,
 } from "./voiceDestination";
 import { readVoiceGrant } from "./voiceGrantStorage";
+import { prepareMobileSpeechCleanup } from "@t3tools/client-runtime/voice-input";
 
 const mocks = vi.hoisted(() => ({
   read: vi.fn<() => Promise<string | null>>(async () => null),

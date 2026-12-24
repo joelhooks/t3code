@@ -21,11 +21,13 @@ import {
   type EnvironmentShellState,
   type EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
-import type { DecisionInboxItem, EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { DecisionInboxItem } from "@t3tools/contracts/decisionInbox";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import { AsyncResult, Atom } from "effect/reactivity";
 import { useEffect } from "react";
 
 import { connectionAtomRuntime } from "../../connection/runtime";

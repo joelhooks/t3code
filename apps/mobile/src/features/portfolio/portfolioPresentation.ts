@@ -2,7 +2,7 @@ import type {
   PortfolioManagerLink,
   PortfolioSnapshotResponse,
   PortfolioWorkstream,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/portfolio";
 
 /** A 680pt pane, less the page's gutters. */
 const TWO_COLUMN_MIN_WIDTH = 640;

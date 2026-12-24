@@ -1,7 +1,8 @@
-import type { AssetResource, EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
-
+import type { AssetResource } from "@t3tools/contracts/assets";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { FileBackedComposerAttachment } from "../../lib/composerImages";
 import type { AttachPreviewFile, MediaActionsSource } from "../../lib/mediaActionsSource";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 
 interface FilePreviewMetadata {
   readonly kind: "image" | "pdf" | "document";

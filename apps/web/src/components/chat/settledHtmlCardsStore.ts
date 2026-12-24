@@ -7,7 +7,7 @@ import {
   type SettledHtmlCardEntry,
   type SettledHtmlCardsMap,
 } from "@t3tools/client-runtime/cartridges";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { create } from "zustand";
 
 const SETTLED_HTML_CARDS_STORAGE_KEY = "t3code:settled-html-cards:v1";
