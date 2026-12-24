@@ -4633,6 +4633,8 @@ it.effect(
       const unchangedBootstrap = yield* Queue.take(unchangedEvents);
       assert.equal(unchangedBootstrap.type, "snapshotUnchanged");
       if (unchangedBootstrap.type !== "snapshotUnchanged") return;
+      assert.match(heldConfig.serverRunId ?? "", /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
+      assert.equal(unchangedBootstrap.serverRunId, heldConfig.serverRunId);
       yield* server.write(0, { _tag: "Ack", requestId: unchangedId });
 
       yield* server.write(0, {

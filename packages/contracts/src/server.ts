@@ -1272,6 +1272,12 @@ export const ServerConfig = Schema.Struct({
    */
   serverTime: Schema.optionalKey(IsoDateTime),
   /**
+   * Random, new each time the server starts, and good only for comparing: a client that
+   * reconnects can tell the same run from a restart. Clients do not cache it. Older servers
+   * omit it.
+   */
+  serverRunId: Schema.optionalKey(Schema.String),
+  /**
    * Never sent in a config snapshot: the theme stream emits the current set
    * before any change, so a snapshot carrying it too would hand every
    * subscriber the same array twice per connect.
@@ -1423,6 +1429,7 @@ export const ServerConfigStreamSnapshotUnchangedEvent = Schema.Struct({
   version: Schema.Literal(1),
   type: Schema.Literal("snapshotUnchanged"),
   serverTime: Schema.optionalKey(IsoDateTime),
+  serverRunId: Schema.optionalKey(Schema.String),
   lastEventLoopStall: Schema.optionalKey(ServerEventLoopStall),
   providerCheckStamps: Schema.optionalKey(ForwardCompatibleArray(ServerProviderCheckStamp)),
 });
@@ -1459,6 +1466,7 @@ const encodeServerSettingsJson = Schema.encodeSync(Schema.toCodecJson(ServerSett
 export function serverConfigSnapshotDigest(config: ServerConfig): string {
   const {
     serverTime: _serverTime,
+    serverRunId: _serverRunId,
     lastEventLoopStall: _lastEventLoopStall,
     environmentThemes: _environmentThemes,
     usageLimitSources: _usageLimitSources,
@@ -1498,6 +1506,7 @@ export function serverConfigSnapshotUnchangedEvent(
     version: 1,
     type: "snapshotUnchanged",
     ...(config.serverTime === undefined ? {} : { serverTime: config.serverTime }),
+    ...(config.serverRunId === undefined ? {} : { serverRunId: config.serverRunId }),
     ...(config.lastEventLoopStall === undefined
       ? {}
       : { lastEventLoopStall: config.lastEventLoopStall }),
@@ -1516,6 +1525,7 @@ export function expandSnapshotUnchangedConfig(
     hostPressure: _pressure,
     lastEventLoopStall: _stall,
     serverTime: _serverTime,
+    serverRunId: _serverRunId,
     ...base
   } = cachedConfig;
   const providers =
@@ -1529,6 +1539,7 @@ export function expandSnapshotUnchangedConfig(
       ? {}
       : { lastEventLoopStall: event.lastEventLoopStall }),
     ...(event.serverTime === undefined ? {} : { serverTime: event.serverTime }),
+    ...(event.serverRunId === undefined ? {} : { serverRunId: event.serverRunId }),
   };
 }
 

@@ -102,7 +102,10 @@ const makeEnvironmentQueryHarness = Effect.fn("TestEnvironmentQuery.makeHarness"
     rpcSession,
     isFinal,
     onAnswer,
+    onlyReconnected,
   }: {
+    /** Collects the reason each run was given; without it the query does not ask for one. */
+    readonly onlyReconnected?: Array<boolean>;
     readonly refreshTrigger?: Atom.Atom<unknown>;
     readonly refreshIntervalMs?: number;
     readonly onAnswer?: QueryAnswerHandler<undefined, A>;
@@ -158,12 +161,17 @@ const makeEnvironmentQueryHarness = Effect.fn("TestEnvironmentQuery.makeHarness"
     label: "test.environment-query",
     staleTimeMs: 60_000,
     ...(persistence === undefined ? {} : { persistence }),
-    execute: () => execute,
+    execute: (_input, _emit, _previous, reconnected) =>
+      Effect.suspend(() => {
+        onlyReconnected?.push(reconnected);
+        return execute;
+      }),
     ...(refreshTrigger === undefined ? {} : { refreshTrigger: () => refreshTrigger }),
     ...(refreshIntervalMs === undefined ? {} : { refreshIntervalMs }),
     ...(idleTtlMs === undefined ? {} : { idleTtlMs }),
     ...(isFinal === undefined ? {} : { isFinal }),
     ...(onAnswer === undefined ? {} : { onAnswer }),
+    ...(onlyReconnected === undefined ? {} : { tellsReconnects: () => true }),
   });
 
   return {
@@ -2294,6 +2302,77 @@ describe("environment query lifecycle", () => {
           suspendOnWaiting: true,
         }),
       ).toBe("updated");
+    }),
+  );
+
+  it.effect("says when a new connection is the only reason a query runs again", () =>
+    Effect.gen(function* () {
+      const reasons: Array<boolean> = [];
+      let held = false;
+      const harness = yield* makeEnvironmentQueryHarness(
+        Effect.suspend(() => (held ? Effect.never : Effect.succeed(reasons.length))),
+        { onlyReconnected: reasons, idleTtlMs: 600_000 },
+      );
+      const registry = AtomRegistry.make();
+      yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
+      const read = readEnvironmentQuery(registry, harness.atom);
+      let generation = 1;
+      const lose = Effect.gen(function* () {
+        yield* SubscriptionRef.set(harness.supervisorSession, Option.none());
+        yield* SubscriptionRef.set(
+          harness.supervisorState,
+          queryConnectionState({ phase: "connecting", stage: "opening" }),
+        );
+        yield* Effect.yieldNow;
+      });
+      const connect = Effect.gen(function* () {
+        generation += 1;
+        yield* SubscriptionRef.set(
+          harness.supervisorSession,
+          Option.some({ ...QUERY_RPC_SESSION }),
+        );
+        yield* SubscriptionRef.set(harness.supervisorState, queryConnectionState({ generation }));
+        yield* Effect.yieldNow;
+      });
+      const reasonsSince = () => reasons.splice(0);
+
+      const unmount = registry.mount(harness.atom);
+      yield* read;
+      expect(reasonsSince(), "first read").toEqual([false]);
+
+      yield* lose;
+      yield* connect;
+      yield* read;
+      expect(reasonsSince(), "reconnected").toEqual([true]);
+
+      registry.refresh(harness.atom);
+      yield* read;
+      expect(reasonsSince(), "refreshed").toEqual([false]);
+
+      held = true;
+      registry.refresh(harness.atom);
+      yield* Effect.yieldNow;
+      held = false;
+      yield* lose;
+      yield* connect;
+      yield* read;
+      expect(reasonsSince(), "the answer was on its way as the connection broke").toEqual([
+        false,
+        false,
+      ]);
+
+      yield* lose;
+      registry.refresh(harness.atom);
+      yield* connect;
+      yield* read;
+      expect(reasonsSince(), "refreshed while offline").toEqual([false]);
+
+      unmount();
+      registry.refresh(harness.atom);
+      yield* lose;
+      yield* connect;
+      yield* read;
+      expect(reasonsSince(), "refreshed while nothing showed it").toEqual([false]);
     }),
   );
 

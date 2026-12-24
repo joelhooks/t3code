@@ -59,6 +59,11 @@ active connections stay manageable without extending the credential's lifetime.
   failed subscription "reconnecting" when the transport is healthy.
 - Cached projections stay readable offline, but must never imply a live connection or overwrite
   newer live data on reconnect.
+- A new connection reruns every open query, however fresh its answer, because changes during the gap
+  were missed. The exceptions are signed links to content that cannot have changed
+  ([assetUrlMinter.ts](../../packages/client-runtime/src/state/assetUrlMinter.ts)), and only while
+  the server names the same `serverRunId`. Never add permissions, requests waiting for a person, run
+  state, or anything another client can change to that list.
 - **Shell snapshots are intentionally partial.** Servers omit idle subagent children and older
   settled threads on demand; left-out rows load via thread-family, shelf, and search queries. A
   missing shell row therefore never proves a thread is deleted—code that deletes data or worktrees

@@ -1,12 +1,15 @@
 import { describe, expect, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
 import {
   type AssetCreateUrlResult,
   type AssetResource,
   AssetWorkspaceAssetNotFoundError,
 } from "@t3tools/contracts/assets";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { AuthOrchestrationReadScope, AuthTerminalReadScope } from "@t3tools/contracts/auth";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -28,6 +31,7 @@ import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import { resolveMediaSource } from "../mediaSource.ts";
 import type * as RpcSession from "../rpc/session.ts";
 import * as Story from "../../testkit/story/Story.ts";
+import type { FakeHost } from "../../testkit/FakeHost.ts";
 import { type HostRef, makeAtomRuntime } from "../../testkit/story/Runner.ts";
 import {
   AssetUrlMinter,
@@ -118,6 +122,193 @@ describe("project favicon URLs", () => {
   });
 });
 
+describe("links across connections", () => {
+  const HOUR_MS = 60 * 60_000;
+  const box = Story.Host.define("links", {
+    label: "Links",
+    httpBaseUrl: "https://links.example.test",
+    serverConfig: { serverRunId: "run-1" },
+  });
+  const attachment: AssetResource = { _tag: "attachment", attachmentId: "attachment-1" };
+  const shown: ReadonlyArray<AssetResource> = [
+    attachment,
+    { _tag: "media-file", threadId: ThreadId.make("thread-1"), path: "/workspace/chart.png" },
+  ];
+
+  /** Shows an attachment, a workspace file and a project icon, and records each link signed. */
+  const showLinks = () => {
+    const signed: Array<{ readonly tag: string; readonly atMs: number }> = [];
+    let registry: AtomRegistry.AtomRegistry | undefined;
+    let attachmentUrl: Atom.Atom<AsyncResult.AsyncResult<AssetCreateUrlResult, unknown>>;
+    const show = Story.do("show three links", (state) =>
+      Effect.gen(function* () {
+        const host = state.host(box);
+        host.setRpcHandler(WS_METHODS.assetsCreateUrl, ({ socket, request }) =>
+          Effect.gen(function* () {
+            const { resource } = request.payload as { readonly resource: AssetResource };
+            const atMs = yield* Clock.currentTimeMillis;
+            signed.push({ tag: resource._tag, atMs });
+            if (denied) {
+              socket.sendExitFail(request.id, {
+                _tag: "EnvironmentAuthorizationError",
+                requiredScope: AuthOrchestrationReadScope,
+                message: "Not allowed.",
+              });
+              return;
+            }
+            socket.sendExitSuccess(request.id, {
+              relativeUrl: `/api/assets/token-${atMs}/file`,
+              expiresAt: atMs + HOUR_MS,
+            });
+          }),
+        );
+        const runtime = yield* makeAtomRuntime(state);
+        const assets = createAssetEnvironmentAtoms(runtime);
+        const favicon = createProjectFaviconUrlAtomFamily({ runtime });
+        const environmentId = box.environmentId;
+        registry = yield* Effect.acquireRelease(Effect.sync(AtomRegistry.make), (value) =>
+          Effect.sync(() => value.dispose()),
+        );
+        attachmentUrl = assets.createUrl({ environmentId, input: { resource: attachment } });
+        for (const resource of shown) {
+          registry.mount(assets.createUrl({ environmentId, input: { resource } }));
+        }
+        registry.mount(favicon({ environmentId, cwd: "/workspace" }));
+      }),
+    );
+    let denied = false;
+    return {
+      signed,
+      show,
+      deny: () => (denied = true),
+      attachment: () => registry!.get(attachmentUrl),
+    };
+  };
+  const expectSigned = (links: ReturnType<typeof showLinks>, expected: ReadonlyArray<string>) =>
+    Story.do(`signed: ${expected.join(", ")}`, () =>
+      Effect.sync(() =>
+        expect(
+          links.signed
+            .splice(0)
+            .map(({ tag }) => tag)
+            .toSorted(),
+        ).toEqual(expected),
+      ),
+    );
+  const ALL = ["attachment", "media-file", "project-favicon"];
+  const restartAs = (serverRunId: string | undefined) => (host: FakeHost) => {
+    const { serverRunId: _last, ...config } = host.serverConfig;
+    host.serverConfig = { ...config, ...(serverRunId === undefined ? {} : { serverRunId }) };
+  };
+
+  it.effect.each([
+    ["the same run keeps what cannot have changed", () => {}, 1, ["media-file"]],
+    ["a restarted, updated or different server signs all again", restartAs("run-2"), 1, ALL],
+    ["a server that does not name its run signs all again", restartAs(undefined), 1, ALL],
+    ["links that are too old are signed again", () => {}, 25, ALL],
+  ] as const)("%s", ([name, change, awayMinutes, expected]) => {
+    const links = showLinks();
+    return Story.make({ name, hosts: [box] })(
+      Story.Client.registerBearer(box),
+      Story.Client.awaitConnected(box),
+      links.show,
+      Story.settle(100),
+      expectSigned(links, ALL),
+      Story.Host.setSilent(box, true),
+      Story.Host.dropSockets(box, { code: 1012 }),
+      Story.advance(`${awayMinutes} minutes`),
+      Story.do("back", (state) => Effect.sync(() => change(state.host(box)))),
+      Story.Host.setSilent(box, false),
+      Story.Network.wakeup("application-active-long"),
+      Story.advance("5 seconds"),
+      Story.Client.awaitConnected(box, { minGeneration: 2 }),
+      Story.settle(100),
+      expectSigned(links, expected),
+    );
+  });
+
+  it.effect("access withdrawn while away ends a link the client still holds", () => {
+    const links = showLinks();
+    return Story.make({ name: "links-access-withdrawn", hosts: [box] })(
+      Story.Client.registerBearer(box),
+      Story.Client.awaitConnected(box),
+      links.show,
+      Story.settle(100),
+      expectSigned(links, ALL),
+      Story.do("withdraw the right to read threads", (state) =>
+        Effect.sync(() => {
+          links.deny();
+          state
+            .host(box)
+            .setSessionOverride({ authenticated: true, scopes: [AuthTerminalReadScope] });
+        }),
+      ),
+      Story.Host.dropSockets(box, { code: 1012 }),
+      Story.advance("5 seconds"),
+      Story.Client.awaitConnected(box, { minGeneration: 2 }),
+      Story.settle(100),
+      expectSigned(links, ALL),
+      Story.do("the picture has no usable link", () =>
+        Effect.sync(() => expect(links.attachment()._tag).toBe("Failure")),
+      ),
+    );
+  });
+
+  it.effect("a picture left open gets a new link before its kept one runs out", () => {
+    const links = showLinks();
+    let previous = 0;
+    // The query's renewal runs on a plain timer, so both clocks have to move.
+    const pass = (minutes: number) =>
+      Array.from({ length: minutes }, () => [
+        Story.advance("1 minute"),
+        Story.do("timers", () => Effect.sync(() => vi.advanceTimersByTime(60_000))),
+        Story.settle(20),
+      ]).flat();
+    return Story.make({ name: "links-run-out", hosts: [box] })(
+      Story.do("fake timers", () =>
+        Effect.acquireRelease(
+          Effect.sync(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })),
+          () => Effect.sync(() => vi.useRealTimers()),
+        ),
+      ),
+      Story.Client.registerBearer(box),
+      Story.Client.awaitConnected(box),
+      links.show,
+      Story.settle(100),
+      expectSigned(links, ALL),
+      ...pass(24),
+      Story.Host.dropSockets(box, { code: 1012 }),
+      Story.advance("5 seconds"),
+      Story.Client.awaitConnected(box, { minGeneration: 2 }),
+      Story.settle(100),
+      expectSigned(links, ["media-file"]),
+      // Too old to be kept a second time: its next renewal would come too late.
+      ...pass(15),
+      Story.Host.dropSockets(box, { code: 1012 }),
+      Story.advance("5 seconds"),
+      Story.Client.awaitConnected(box, { minGeneration: 3 }),
+      Story.settle(100),
+      ...Array.from({ length: 40 }, () => [
+        ...pass(1),
+        Story.do("the shown link still works", () =>
+          Effect.gen(function* () {
+            const url = links.attachment();
+            const now = yield* Clock.currentTimeMillis;
+            if (!AsyncResult.isSuccess(url)) return expect(url._tag).toBe("Success");
+            expect(url.value.expiresAt - now).toBeGreaterThan(0);
+            previous = Math.max(previous, url.value.expiresAt);
+          }),
+        ),
+      ]).flat(),
+      Story.do("it was renewed", () =>
+        Effect.gen(function* () {
+          expect(previous - (yield* Clock.currentTimeMillis)).toBeGreaterThan(30 * 60_000);
+        }),
+      ),
+    );
+  });
+});
+
 /**
  * Environments whose `assets.createUrl` never answers until the test releases a call.
  * `started` receives the environment of each call as it begins, and `inFlight` counts
@@ -140,6 +331,7 @@ const makeAssetUrlHarness = Effect.fn("TestAssetUrl.makeHarness")(function* (
   >();
   const makeSession = (environmentId: EnvironmentId) =>
     ({
+      initialConfig: Effect.succeed({}),
       client: {
         [WS_METHODS.assetsCreateUrl]: () =>
           Effect.gen(function* () {

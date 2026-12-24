@@ -2,6 +2,7 @@ import {
   type AuthSessionState,
   type EnvironmentAuthorizationError,
   sessionGrantsScope,
+  type AuthEnvironmentScope,
 } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { clientRpcRequiredScopes } from "@t3tools/contracts/clientRpcPermissions";
@@ -219,6 +220,11 @@ export class EnvironmentSessions extends Context.Service<
     ) => Stream.Stream<Option.Option<RpcSession>>;
     /** Established sessions so far; a failed one-shot read can watch it to run again. */
     readonly sessionGeneration: (environmentId: EnvironmentId) => Stream.Stream<number>;
+    /** Whether the live connection's session grants `scope`; false while that is unknown. */
+    readonly grants: (
+      environmentId: EnvironmentId,
+      scope: AuthEnvironmentScope,
+    ) => Effect.Effect<boolean>;
     /** Fails unless the host's session grants every scope `method` needs for `input`. */
     readonly authorize: (
       environmentId: EnvironmentId,
@@ -413,6 +419,21 @@ const make = Effect.gen(function* () {
       }),
     );
 
+  const settledSessionState = (environmentId: EnvironmentId) =>
+    sessionState(environmentId).pipe(
+      Effect.timeoutOption(AUTHORIZE_TIMEOUT),
+      Effect.map(Option.flatten),
+      Effect.orElseSucceed(() => Option.none<AuthSessionState>()),
+    );
+
+  const grants = Effect.fn("EnvironmentSessions.grants")(function* (
+    environmentId: EnvironmentId,
+    scope: AuthEnvironmentScope,
+  ) {
+    const state = yield* settledSessionState(environmentId);
+    return Option.isSome(state) && sessionGrantsScope(state.value, scope);
+  });
+
   const authorize = Effect.fn("EnvironmentSessions.authorize")(function* (
     environmentId: EnvironmentId,
     method: string,
@@ -420,11 +441,7 @@ const make = Effect.gen(function* () {
   ) {
     const scopes = clientRpcRequiredScopes(method, input);
     if (scopes.length === 0) return;
-    const state = yield* sessionState(environmentId).pipe(
-      Effect.timeoutOption(AUTHORIZE_TIMEOUT),
-      Effect.map(Option.flatten),
-      Effect.orElseSucceed(() => Option.none<AuthSessionState>()),
-    );
+    const state = yield* settledSessionState(environmentId);
     const missing = scopes.find(
       (scope) => Option.isNone(state) || !sessionGrantsScope(state.value, scope),
     );
@@ -436,6 +453,7 @@ const make = Effect.gen(function* () {
     preparedConnection: changes((entry) => entry.prepared),
     transportSession: changes((entry) => entry.session),
     sessionGeneration: changes((entry) => entry.generation),
+    grants,
     authorize,
   });
 });

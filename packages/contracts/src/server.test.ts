@@ -986,6 +986,7 @@ describe("sparse ServerSettings wire encoding", () => {
     const clientCachedConfig: ServerConfig = {
       ...baseConfig,
       serverTime: "2026-06-01T12:05:00.000Z",
+      serverRunId: "run-before",
       lastEventLoopStall: { detectedAt: "2026-06-01T12:04:00.000Z", durationMs: 2500, cpuCount: 8 },
       settings: { ...baseConfig.settings, automaticGitFetchInterval: Duration.millis(30_000) },
       providers: [
@@ -1025,6 +1026,13 @@ describe("sparse ServerSettings wire encoding", () => {
     );
     expect(rebuilt.serverTime).toBe("2026-06-01T12:10:00.000Z");
     expect(rebuilt.lastEventLoopStall).toBeUndefined();
+    expect(rebuilt.serverRunId, "an older server names no run").toBeUndefined();
+    expect(
+      expandSnapshotUnchangedConfig(
+        clientCachedConfig,
+        serverConfigSnapshotUnchangedEvent({ ...baseConfig, serverRunId: "run-now" }),
+      ).serverRunId,
+    ).toBe("run-now");
     expect(rebuilt.providers[0]).toMatchObject({
       checkedAt: "2026-06-01T12:10:00.000Z",
       loadedCatalogDigest: "cat-digest-1",

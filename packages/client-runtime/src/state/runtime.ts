@@ -111,7 +111,15 @@ interface EnvironmentQueryAtomOptions<Input, A, E, R> extends Omit<
     input: Input,
     emit: (value: A) => Effect.Effect<void>,
     previous: Option.Option<A>,
+    onlyReconnected: boolean,
   ) => Effect.Effect<A, E, R>;
+  /**
+   * Tells `execute` in `onlyReconnected` that a new connection is the one reason it runs again:
+   * the last answer arrived and nobody asked for another. False for every other query. What
+   * may change during the gap must load again, above all permissions, requests waiting for a
+   * person and whether a turn runs.
+   */
+  readonly tellsReconnects?: (input: Input) => boolean;
   readonly persistence?: QueryPersistence<A>;
   readonly staleTimeMs?: number;
   readonly idleTtlMs?: number;
@@ -801,6 +809,32 @@ export function environmentSessionGenerationAtom<R, ER>(
   return family(environmentId);
 }
 
+/** Tells a query that runs again because its connection was replaced from one asked to. */
+function makeQueryReruns() {
+  // Per registry, as query results are.
+  let runs = new WeakMap<
+    AtomRegistry.AtomRegistry,
+    { readonly connection: EnvironmentConnection | null; readonly answered: boolean }
+  >();
+  return {
+    start: (registry: AtomRegistry.AtomRegistry, connection: EnvironmentConnection | null) => {
+      const last = runs.get(registry);
+      const answered = last !== undefined && last.connection !== connection && last.answered;
+      runs.set(registry, { connection, answered });
+      return answered;
+    },
+    answered: (registry: AtomRegistry.AtomRegistry, connection: EnvironmentConnection | null) => {
+      if (runs.get(registry)?.connection === connection) {
+        runs.set(registry, { connection, answered: true });
+      }
+    },
+    // Also for a query nothing shows, which only runs on its next read.
+    askAgain: () => {
+      runs = new WeakMap();
+    },
+  };
+}
+
 export function createEnvironmentQueryAtomFamily<R, ER, Input, A, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry.EnvironmentRegistry | R, ER>,
   options: EnvironmentQueryAtomOptions<
@@ -822,6 +856,7 @@ export function createEnvironmentQueryAtomFamily<R, ER, Input, A, E>(
   const cacheFamily = Atom.family((key: string) => {
     const target = parseEnvironmentRpcKey<Input>(key);
     const idleTtlMs = options.idleTtlMs ?? 5 * 60_000;
+    const reruns = options.tellsReconnects?.(target.input) === true ? makeQueryReruns() : null;
     const queryAtom = runtime
       .atom<
         A,
@@ -831,6 +866,7 @@ export function createEnvironmentQueryAtomFamily<R, ER, Input, A, E>(
         | EnvironmentRpcUnavailableError
       >((get) => {
         const connection = get(connectionAtom(target.environmentId));
+        const onlyReconnected = reruns?.start(get.registry, connection) ?? false;
         // A refetch that returns equal content keeps the previous value's
         // references, so readers of the data skip re-rendering on idle polls.
         const share = (value: A): A =>
@@ -873,8 +909,14 @@ export function createEnvironmentQueryAtomFamily<R, ER, Input, A, E>(
                           get.self<AsyncResult.AsyncResult<A, unknown>>(),
                           AsyncResult.value,
                         ),
+                        onlyReconnected,
                       )
-                      .pipe(pendingOnceSessionReplaced(session.value)),
+                      .pipe(
+                        Effect.tap(() =>
+                          Effect.sync(() => reruns?.answered(get.registry, connection)),
+                        ),
+                        pendingOnceSessionReplaced(session.value),
+                      ),
                   )
                 : Effect.never;
             case "connecting":
@@ -947,7 +989,14 @@ export function createEnvironmentQueryAtomFamily<R, ER, Input, A, E>(
         });
       })
       .pipe(Atom.setIdleTTL(idleTtlMs));
-    return queryAtom;
+    if (reruns === null) return queryAtom;
+    return Atom.readable(
+      (get) => get(queryAtom),
+      (refresh) => {
+        reruns.askAgain();
+        refresh(queryAtom);
+      },
+    );
   });
   type QueryAtom = ReturnType<typeof cacheFamily>;
   const entriesByCache = new WeakMap<
