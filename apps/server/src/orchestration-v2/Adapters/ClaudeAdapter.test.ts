@@ -23,7 +23,7 @@ import type {
 } from "@anthropic-ai/claude-agent-sdk/sdk-tools";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, describe, it, vi } from "@effect/vitest";
+import { assert, describe, it } from "@effect/vitest";
 import {
   CheckpointId,
   EnvironmentId,
@@ -469,16 +469,6 @@ const yieldTicks = (ticks: number): Effect.Effect<void> =>
   Effect.gen(function* () {
     for (let tick = 0; tick < ticks; tick++) yield* Effect.yieldNow;
   });
-
-/** Turns watches on for the threads named, or off, whatever this process inherited. */
-const setWatches = (threads: string | undefined) =>
-  Effect.acquireRelease(
-    Effect.sync(() => {
-      vi.stubEnv("T3CODE_AWAKES_ENABLED", threads === undefined ? "0" : "1");
-      vi.stubEnv("T3CODE_AWAKES_ALLOWED_THREADS", threads);
-    }),
-    () => Effect.sync(() => vi.unstubAllEnvs()),
-  );
 
 const makeMcpSession = (
   threadId: ThreadId,
@@ -2308,20 +2298,17 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
-  it.effect("only a thread that may arm a watch is told to, and no other prompt changes", () =>
+  it.effect("only a session that may arm a watch is told to, and no other prompt changes", () =>
     Effect.gen(function* () {
       const threadId = ThreadId.make("thread-watch-words");
-      const appendFor = Effect.fnUntraced(function* (
-        watches: string | undefined,
-        session: Partial<McpProviderSession.McpProviderSessionConfig> = {},
-        appThread: Partial<OrchestrationV2AppThread> = {},
-      ) {
-        yield* setWatches(watches);
+      const appendFor = Effect.fnUntraced(function* (capability: string | undefined) {
         const h = yield* makeClaudeHarness({ threadId });
         yield* (yield* McpProviderSessions.McpProviderSessions).set(
-          makeMcpSession(threadId, session),
+          makeMcpSession(threadId, {
+            capabilities: new Set(capability === undefined ? [] : [capability]),
+          }),
         );
-        yield* h.startTurn("Tell me when the export is done.", { appThread });
+        yield* h.startTurn("Tell me when the export is done.");
         const prompt = h.claude.latestOptions()?.systemPrompt;
         assert(typeof prompt === "object" && "append" in prompt && prompt.append !== undefined);
         return prompt.append;
@@ -2329,28 +2316,10 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
 
       const before = yield* appendFor(undefined);
       assert.notInclude(before, "awakes_watch");
-      const told = yield* appendFor(threadId);
+      const told = yield* appendFor("watches");
       assert.include(told, ` ${WATCH_INSTRUCTIONS}\n`);
       assert.equal(told.replace(` ${WATCH_INSTRUCTIONS}`, ""), before);
-
-      assert.equal(yield* appendFor("thread-other"), before);
-      assert.equal(yield* appendFor(threadId, { subagent: true }), before);
-      const parent = ThreadId.make("thread-parent");
-      const environmentId = EnvironmentId.make("elsewhere");
-      const delegated: ReadonlyArray<Partial<OrchestrationV2AppThread>> = [
-        {
-          lineage: {
-            parentThreadId: parent,
-            relationshipToParent: "subagent",
-            rootThreadId: parent,
-          },
-        },
-        { delegatedFrom: { environmentId, threadId: parent, title: "Parent" } },
-        { workflowRun: { environmentId, runId: "1", workflow: "release", step: "build" } },
-      ];
-      for (const appThread of delegated) {
-        assert.equal(yield* appendFor(threadId, {}, appThread), before);
-      }
+      assert.equal(yield* appendFor("own-watches"), before);
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 

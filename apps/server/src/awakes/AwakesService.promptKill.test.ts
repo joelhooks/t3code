@@ -591,19 +591,25 @@ it.layer(RealServer.layerClaude.pipe(Layer.provideMerge(NodeServices.layer)), {
       const world = yield* RealServer.RealServer;
       const { threadId } = world;
       yield* world.restore("thread");
-      const server = yield* world.start({ threadId });
+      // Every thread that may, as in a general release.
+      const server = yield* world.start({ threadId: "" });
       yield* world.ready(server);
       const arming = { action: "start", label: "build", command: "false" };
-      const refused = yield* world.callTool(threadId, arming, "awakes_watch", "subagent-1");
+      const subagent = { agentId: "subagent-1" };
+      const refused = yield* world.callTool(threadId, arming, "awakes_watch", subagent);
       expect(refused).toContain("never a subagent");
-      expect(yield* world.watches).toEqual([]);
-      const listed = yield* world.callTool(
-        threadId,
-        { action: "list" },
-        "awakes_watch",
-        "subagent-1",
+      // Without its hooks Claude refuses nobody, so T3 Code itself has to, whoever asks.
+      for (const caller of [subagent, {}]) {
+        const bare = { ...caller, bare: true };
+        expect(yield* world.callTool(threadId, arming, "awakes_watch", bare)).toContain(
+          "T3 Code armed no watch",
+        );
+      }
+      const list = { action: "list" };
+      expect(yield* world.callTool(threadId, list, "awakes_watch", subagent)).toContain(
+        "activeCount",
       );
-      expect(listed).toContain("activeCount");
+      expect(yield* world.watches).toEqual([]);
       yield* world.callTool(threadId, arming);
       expect((yield* world.watches).map(({ label }) => label)).toEqual(["build"]);
     }),

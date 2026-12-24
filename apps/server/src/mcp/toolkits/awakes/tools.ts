@@ -14,17 +14,20 @@ import * as Fiber from "effect/Fiber";
 import * as Schema from "effect/Schema";
 
 import * as AwakesService from "../../../awakes/AwakesService.ts";
-import { isAwakesAllowedForThread } from "../../../awakes/gate.ts";
+import { isAwakesEnabled } from "../../../awakes/gate.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
 const awakesToolEnabled = (): boolean => {
+  if (!isAwakesEnabled()) return false;
   if (!McpInvocationContext.hiddenFromOutsideClients()) return false;
   if (!McpInvocationContext.hiddenFromSubagents()) return false;
   const fiber = Fiber.getCurrent();
   const scope =
     fiber && Context.getOrUndefined(fiber.context, McpInvocationContext.McpInvocationContext);
-  return isAwakesAllowedForThread(scope?.thread?.threadId);
+  // Outside a request nobody is listing it for themselves, as when the list is measured.
+  if (scope === undefined) return true;
+  return scope.capabilities.has("watches") || scope.capabilities.has("own-watches");
 };
 
 const oneWatch = <const Action extends string>(action: Action) =>
@@ -61,7 +64,7 @@ const AwakesWatchTool = Tool.make("awakes_watch", {
   .annotate(Tool.Title, "Watch and wake this thread")
   .annotate(Tool.Destructive, true)
   .annotate(Tool.OpenWorld, true)
-  // A watch wakes the thread that armed it, and stays hidden unless T3CODE_AWAKES_ENABLED opts in.
+  // Hidden unless T3CODE_AWAKES_ENABLED opts in, and then as `mayArmWatches` decides.
   .annotate(McpSchema.EnabledWhen, awakesToolEnabled);
 
 export const AwakesToolkit = Toolkit.make(AwakesWatchTool);

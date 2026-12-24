@@ -17,7 +17,7 @@ import {
   formatReadToolLabel,
   formatSearchToolLabel,
 } from "@t3tools/shared/toolActivity";
-import { claudeWatchHooks, mayArmWatches, WATCH_INSTRUCTIONS } from "../../awakes/subagents.ts";
+import { claudeWatchHooks, WATCH_INSTRUCTIONS } from "../../awakes/subagents.ts";
 import { field, text } from "../unknownField.ts";
 import { shouldPrepareBackgroundCompaction } from "../BackgroundCompaction.ts";
 import { mergeWorkflowAgentMetadata, type WorkflowAgentMetadata } from "../workflowAgentAnswers.ts";
@@ -2917,7 +2917,7 @@ export function makeClaudeQueryOptions(input: {
   /** The thread's T3 MCP session holds the `device` capability. */
   readonly deviceToolsAvailable?: boolean;
   readonly homeWidgetsAvailable?: boolean;
-  /** This thread may arm a watch, as `mayArmWatches` decides. */
+  /** The thread's T3 MCP session holds the `watches` capability. */
   readonly watchesAvailable?: boolean;
   readonly tools?: ClaudeAgentSdkQueryTools;
   readonly allowedTools?: ReadonlyArray<string>;
@@ -16607,7 +16607,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               yield* Effect.serviceOption(FeatureFlags.FeatureFlags),
               (flags) => flags.homeWidgets,
             ),
-            watchesAvailable: mayArmWatches(turnInput.appThread, mcpSession),
+            watchesAvailable: mcpSession?.capabilities?.has("watches") === true,
             permissionMode: queryPolicy.permissionMode,
             ...(queryPolicy.allowDangerouslySkipPermissions === undefined
               ? {}
