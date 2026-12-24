@@ -925,14 +925,26 @@ public final class T3ComposerEditorView: ExpoView, UITextViewDelegate, UITextDro
       tokens = nextTokens
     }
     let previousSelection = sourceSelection()
+    let previousText = textView.serializedText()
     value = document.value
     requestedSelection = document.selection
     applyControlledDocument(force: tokensNeedRebuild)
+    // Undo must not bring back text the app sent, moved or replaced. Dictation answers the person,
+    // and an unfinished composition has kept the text as it was.
+    if isReset || (document.dictationId == nil && textView.markedTextRange == nil
+      && replacesWholeText(previousText, with: value)) {
+      textView.undoManager?.removeAllActions()
+    }
     applyRequestedSelection()
     cancelFocusingTapRestoreIfSelectionMoved(from: previousSelection)
     if tokensMatchCurrentValue() {
       tokensNeedRebuild = false
     }
+  }
+
+  /// False for text the app only adds to, completes or trims, such as a mention, and for a redraw.
+  private func replacesWholeText(_ previous: String, with next: String) -> Bool {
+    !previous.isEmpty && previous.first != next.first && previous.last != next.last
   }
 
   func setThemeJson(_ themeJson: String) {
