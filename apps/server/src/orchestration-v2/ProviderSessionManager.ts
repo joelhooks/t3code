@@ -1,3 +1,6 @@
+import * as AwakesStore from "../awakes/AwakesStore.ts";
+import { isAwakesAllowedForThread } from "../awakes/gate.ts";
+import { mayArmWatches } from "../awakes/subagents.ts";
 import * as NodeUtil from "node:util";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
@@ -831,6 +834,7 @@ export const layerWithOptions = (
         (mcpCredentialReservations.get(mcpReservationKey(threadId, mcpCredentialId)) ?? 0) > 0;
       const mcpGateway = yield* Effect.serviceOption(McpGateway.McpGateway);
       const commandRelay = yield* Effect.serviceOption(CommandRelay.CommandRelay);
+      const awakesStore = yield* Effect.serviceOption(AwakesStore.AwakesStore);
       const mcpGatewayEnabled =
         Option.isSome(serverSettings) &&
         managedCapabilityDenial(serverSettings.value.managedPolicy, "mcpGateway") === undefined;
@@ -885,6 +889,14 @@ export const layerWithOptions = (
             : {}),
         };
       };
+      /** A thread keeps the tool for watches it armed before it moved to a provider that can't. */
+      const hasOwnWatches = (threadId: ThreadId) =>
+        Option.isNone(awakesStore) || !isAwakesAllowedForThread(threadId)
+          ? Effect.succeed(false)
+          : awakesStore.value.load.pipe(
+              Effect.map((saved) => saved.some((watch) => watch.threadId === threadId)),
+              Effect.orElseSucceed(() => false),
+            );
       /** Serialize prepares per thread so concurrent rotations cannot revoke each other's credentials. */
       const prepareMcpSession = (
         threadId: ThreadId,
@@ -910,18 +922,26 @@ export const layerWithOptions = (
             ]);
             if (browserToolsAvailable) capabilities.add("preview");
             if (deviceToolsAvailable) capabilities.add("device");
-            const backgroundWait = yield* registry.get(providerInstanceId).pipe(
+            const adapterTools = yield* registry.get(providerInstanceId).pipe(
               Effect.flatMap((adapter) => adapter.getCapabilities()),
-              Effect.map((adapter) => adapter.tools.supportsBackgroundWait === true),
+              Effect.map((adapter) => adapter.tools),
               Effect.option,
+            );
+            const backgroundWait = Option.map(
+              adapterTools,
+              (tools) => tools.supportsBackgroundWait === true,
             );
             if (Option.getOrElse(backgroundWait, () => false)) {
               capabilities.add("background-wait");
             }
-            const subagent = yield* projectionStore.getThread(threadId).pipe(
-              Effect.map((thread) => thread.lineage.relationshipToParent === "subagent"),
-              Effect.orElseSucceed(() => false),
+            const thread = yield* projectionStore.getThread(threadId).pipe(Effect.option);
+            const subagent =
+              Option.getOrUndefined(thread)?.lineage.relationshipToParent === "subagent";
+            const watches = Option.map(Option.all([thread, adapterTools]), ([appThread, tools]) =>
+              mayArmWatches(appThread, tools),
             );
+            if (Option.getOrElse(watches, () => false)) capabilities.add("watches");
+            else if (yield* hasOwnWatches(threadId)) capabilities.add("own-watches");
             const existing = yield* mcpSessions.read(threadId);
             if (existing !== undefined) {
               // Reserve before async validation so release cannot revoke between validation and reservation.
@@ -946,6 +966,8 @@ export const layerWithOptions = (
                 // A failed capability read cannot tell that the live credential is wrong.
                 (Option.isNone(backgroundWait) ||
                   resolved.capabilities.has("background-wait") === backgroundWait.value) &&
+                (Option.isNone(watches) ||
+                  resolved.capabilities.has("watches") === watches.value) &&
                 // A credential issued while the lineage read failed is replaced once it works.
                 (resolved.thread.subagent === true) === subagent
               ) {

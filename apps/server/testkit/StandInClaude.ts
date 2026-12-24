@@ -84,7 +84,12 @@ let t3: { readonly url: string; readonly headers?: Record<string, string> } | un
 const hookAnswers = new Map<string, (answer: HookAnswer) => void>();
 
 /** Asks the hooks that match, as the program does before each tool runs. */
-const askHooks = async (tool: string, input: unknown, agentId: string | undefined) => {
+const askHooks = async (
+  tool: string,
+  input: unknown,
+  toolUseId: string,
+  agentId: string | undefined,
+) => {
   for (const { matcher, hookCallbackIds } of hooks.PreToolUse ?? []) {
     if (matcher !== undefined && matcher !== tool) continue;
     for (const callbackId of hookCallbackIds) {
@@ -103,7 +108,7 @@ const askHooks = async (tool: string, input: unknown, agentId: string | undefine
             cwd: process.cwd(),
             tool_name: tool,
             tool_input: input,
-            tool_use_id: requestId,
+            tool_use_id: toolUseId,
             ...(agentId === undefined ? {} : { agent_id: agentId, agent_type: "general-purpose" }),
           },
         },
@@ -116,7 +121,7 @@ const askHooks = async (tool: string, input: unknown, agentId: string | undefine
 };
 
 /** A subagent's calls go out over its parent's own connection. */
-const callMcp = async (name: string, input: unknown) => {
+const callMcp = async (name: string, input: unknown, toolUseId: string) => {
   if (t3 === undefined) return "no T3 Code tools";
   const { headers, url } = t3;
   let session: string | null = null;
@@ -138,19 +143,24 @@ const callMcp = async (name: string, input: unknown) => {
   const params = { protocolVersion: "2025-06-18", capabilities: {}, clientInfo };
   await post({ id: 1, method: "initialize", params });
   await post({ method: "notifications/initialized" });
-  return await post({ id: 2, method: "tools/call", params: { name, arguments: input } });
+  const _meta = { "claudecode/toolUseId": toolUseId, progressToken: 2 };
+  return await post({ id: 2, method: "tools/call", params: { name, arguments: input, _meta } });
 };
 
 const callTool = async () => {
   if (!NodeFS.existsSync(callPath)) return;
-  const { agentId, input, tool } = JSON.parse(NodeFS.readFileSync(callPath, "utf8")) as {
+  const { agentId, bare, input, tool } = JSON.parse(NodeFS.readFileSync(callPath, "utf8")) as {
     readonly agentId?: string;
+    /** As with `--bare`, where the program asks no hooks at all. */
+    readonly bare?: boolean;
     readonly input: unknown;
     readonly tool: string;
   };
   NodeFS.rmSync(callPath);
-  const refusal = await askHooks(`mcp__t3-code__${tool}`, input, agentId);
-  record({ answer: refusal ?? (await callMcp(tool, input)) });
+  const toolUseId = `toolu_${NodeCrypto.randomUUID()}`;
+  const refusal =
+    bare === true ? undefined : await askHooks(`mcp__t3-code__${tool}`, input, toolUseId, agentId);
+  record({ answer: refusal ?? (await callMcp(tool, input, toolUseId)) });
 };
 
 let opened = false;

@@ -12,6 +12,8 @@ import * as Schema from "effect/Schema";
 import * as McpToolkitSupport from "../../../../testkit/McpToolkitSupport.ts";
 import * as AwakesService from "../../../awakes/AwakesService.ts";
 import { CHECK_STARTED } from "../../../awakes/checkRunner.ts";
+import { isAwakesAllowedForThread } from "../../../awakes/gate.ts";
+import { claudeWatchHooks } from "../../../awakes/subagents.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ProcessRunner from "../../../processRunner.ts";
 import * as McpHttpServer from "../../McpHttpServer.ts";
@@ -32,8 +34,9 @@ function setAwakesEnv(options: {
 }
 
 const previousAwakesEnabled = process.env.T3CODE_AWAKES_ENABLED;
-beforeEach(() => {
+beforeEach(async () => {
   setAwakesEnv({ enabled: "1" });
+  await vouch();
 });
 afterEach(() => {
   setAwakesEnv({ enabled: previousAwakesEnabled });
@@ -53,13 +56,38 @@ const client = McpSchema.McpServerClient.of({
     capabilities: {},
     clientInfo: { name: "awakes", version: "1" },
   },
+  requestMetadata: { "claudecode/toolUseId": "own-call" },
   getClient: Effect.die("unused"),
 });
 
 const taskThreadId = ThreadId.make("thread:awakes-mcp-task");
 const remoteTaskThreadId = ThreadId.make("thread:awakes-mcp-remote-task");
 
-const call = (tool: string, args: Record<string, unknown>, caller: ThreadId = threadId) =>
+/** Has Claude's hook see the main agent make a call, whose id every call below carries. */
+const vouch = () => {
+  const input = {
+    hook_event_name: "PreToolUse",
+    session_id: "session",
+    transcript_path: "",
+    cwd: "/work",
+    tool_name: "mcp__t3-code__awakes_watch",
+    tool_input: { action: "start" },
+    tool_use_id: "own-call",
+  } as const;
+  const { signal } = new AbortController();
+  return claudeWatchHooks("t3-code").PreToolUse?.[0]?.hooks[0]?.(input, "own-call", { signal });
+};
+
+/** What T3 Code's session manager gives such a thread's session. */
+const watchesOf = (caller: ThreadId): ReadonlyArray<McpInvocationContext.McpCapability> =>
+  caller === taskThreadId || !isAwakesAllowedForThread(caller) ? [] : ["watches"];
+
+const call = (
+  tool: string,
+  args: Record<string, unknown>,
+  caller: ThreadId = threadId,
+  capabilities = watchesOf(caller),
+) =>
   Effect.flatMap(McpServer.McpServer, (server) =>
     server.callTool({ name: tool, arguments: args }),
   ).pipe(
@@ -74,14 +102,17 @@ const call = (tool: string, args: Record<string, unknown>, caller: ThreadId = th
       },
       client: undefined,
       issuedAt: 0,
-      capabilities: new Set(["orchestration"] as const),
+      capabilities: new Set<McpInvocationContext.McpCapability>(["orchestration", ...capabilities]),
       toolExposure: "deferred-proxy",
     }),
     Effect.provideService(McpSchema.McpServerClient, client),
   );
 
-const awakes = (args: Record<string, unknown>, caller?: ThreadId) =>
-  call("awakes_watch", args, caller);
+const awakes = (
+  args: Record<string, unknown>,
+  caller?: ThreadId,
+  capabilities?: ReadonlyArray<McpInvocationContext.McpCapability>,
+) => call("awakes_watch", args, caller, capabilities);
 
 const failureText = (result: McpSchema.CallToolResult) => {
   const [content] = result.content;
@@ -292,7 +323,7 @@ it.effect("is hidden from a delegated task, and refuses one from another machine
     expect(yield* Effect.flip(awakes(until, taskThreadId))).toMatchObject({
       _tag: "InvalidParams",
     });
-    expect(failureText(yield* awakes(until, remoteTaskThreadId))).toContain(
+    expect(failureText(yield* awakes(until, remoteTaskThreadId, ["own-watches"]))).toContain(
       "A delegated task cannot arm a watch",
     );
     expect((yield* awakes({ action: "list" }, remoteTaskThreadId)).structuredContent).toMatchObject(
@@ -301,6 +332,35 @@ it.effect("is hidden from a delegated task, and refuses one from another machine
       },
     );
   }).pipe(Effect.provide(layerServer)),
+);
+
+it.effect(
+  "lets a thread whose provider cannot be checked see and end its watches, not arm one",
+  () =>
+    Effect.gen(function* () {
+      const { id } = yield* watchOf(yield* awakes(until));
+      const own = ["own-watches"] as const;
+      const query = { query: "wait until a command passes" };
+      expect((yield* call("tool_search", query, threadId, own)).structuredContent).toMatchObject({
+        tools: [{ name: "awakes_watch" }],
+      });
+      const refused = failureText(yield* awakes(until, threadId, own));
+      expect(refused).toContain("this thread can't arm new watches");
+      expect(refused).toContain("`schedule_task`");
+      expect((yield* awakes({ action: "list" }, threadId, own)).structuredContent).toMatchObject({
+        activeCount: 1,
+      });
+      expect(
+        yield* watchOf(yield* awakes({ action: "cancel", watchId: id }, threadId, own)),
+      ).toMatchObject({ status: "cancelled" });
+
+      expect((yield* call("tool_search", query, threadId, [])).structuredContent).toMatchObject({
+        tools: [],
+      });
+      expect(yield* Effect.flip(awakes(until, threadId, []))).toMatchObject({
+        _tag: "InvalidParams",
+      });
+    }).pipe(Effect.provide(layerServer)),
 );
 
 it.effect("is found by tool_search and runs through tool_call", () =>

@@ -474,6 +474,8 @@ export const OrchestrationV2ToolCapabilities = Schema.Struct({
   supportsDynamicToolCallbacks: Schema.Boolean,
   /** The agent can mark background work it resumes from, so the thread holds as waiting. */
   supportsBackgroundWait: Schema.optional(Schema.Boolean),
+  /** T3 can tell a native subagent's MCP call from its parent's, though they share a session. */
+  identifiesSubagentCalls: Schema.optional(Schema.Boolean),
 });
 export type OrchestrationV2ToolCapabilities = typeof OrchestrationV2ToolCapabilities.Type;
 

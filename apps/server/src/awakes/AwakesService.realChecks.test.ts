@@ -31,6 +31,8 @@ const hosts = [
   { host: "in a systemd scope", scoped: true, skip: !hasScopes },
 ] as const;
 
+const SECOND_THREAD = "thread:second";
+
 const startServer = Effect.fnUntraced(function* (
   world: World,
   scoped: boolean,
@@ -49,8 +51,8 @@ const startServer = Effect.fnUntraced(function* (
   const server = yield* world.start({
     threadId: world.threadId,
     env: {
-      // Every thread, for the test that has two.
-      T3CODE_AWAKES_ALLOWED_THREADS: "",
+      // By name, as T3 Code cannot check the callers of these threads' agent.
+      T3CODE_AWAKES_ALLOWED_THREADS: `${world.threadId},${SECOND_THREAD}`,
       ...(scoped && { XDG_RUNTIME_DIR: runtimeDir, PATH: `${bin}:${hostEnvironment.PATH}` }),
       ...env,
     },
@@ -186,7 +188,7 @@ for (const { host, scoped, skip } of hosts) {
           const world = yield* RealServer.RealServer;
           const fs = yield* FileSystem.FileSystem;
           const server = yield* startServer(world, scoped);
-          const other = yield* world.startThread;
+          yield* (yield* world.person(server)).fork(SECOND_THREAD);
           const started = world.fileAt("started");
           const go = world.fileAt("go");
           const slow = (label: string, threadId?: string) =>
@@ -207,7 +209,7 @@ for (const { host, scoped, skip } of hosts) {
           yield* slow("first");
           yield* slow("second");
           yield* slow("third");
-          yield* slow("elsewhere", other);
+          yield* slow("elsewhere", SECOND_THREAD);
           expect((yield* awaitStarted(["first", "second", "elsewhere"])).sort()).toEqual([
             "elsewhere",
             "first",

@@ -376,6 +376,39 @@ it.layer(RealServer.layer.pipe(Layer.provideMerge(NodeServices.layer)), {
     }),
   );
 
+  it.effect("offers only what a thread still needs where its provider cannot be checked", () =>
+    Effect.gen(function* () {
+      const world = yield* RealServer.RealServer;
+      const { threadId } = world;
+      yield* world.restore("thread");
+      // As if armed on Claude, before the thread moved to this server's replay agent.
+      yield* world.saveArmed({
+        label: "build",
+        command: `test -f '${world.fileAt("build")}'`,
+        instruction: instructionOf("build"),
+      });
+      const server = yield* world.start({ threadId: "" });
+      yield* world.ready(server);
+      const start = { action: "start", label: "another", command: "true" };
+      const { id } = yield* watchOf(world, "build");
+
+      expect(yield* world.callTool(threadId, { action: "list" })).toContain('"activeCount":1');
+      expect(yield* world.callTool(threadId, { action: "status", watchId: id })).toContain(id);
+      const refused = yield* world.callTool(threadId, start);
+      expect(refused).toContain("this thread can't arm new watches");
+      expect(refused).toContain("schedule_task");
+      // One that never had a watch there does not have the tool.
+      const other = yield* world.startThread;
+      for (const input of [start, { action: "list" }]) {
+        expect(yield* world.callTool(other, input)).toMatch(/not found|InvalidParams|not enabled/i);
+      }
+
+      yield* touch(world.fileAt("build"));
+      yield* expectOneWake(world, server, "build");
+      expect((yield* world.watches).map(({ label }) => label)).toEqual(["build"]);
+    }),
+  );
+
   it.effect("test 12: keeps a wake the provider fails to start until it recovers", () =>
     Effect.gen(function* () {
       const world = yield* RealServer.RealServer;

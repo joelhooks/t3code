@@ -2052,6 +2052,7 @@ export const layer: Layer.Layer<
         : yield* forkNote({
             store: awakesStore,
             thread: projection.thread,
+            tools: session.providerSession.capabilities.tools,
             run,
             wasTold: () =>
               projection.runs.some(

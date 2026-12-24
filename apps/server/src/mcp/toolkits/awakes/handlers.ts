@@ -1,11 +1,14 @@
 import type { AwakesArmInput } from "@t3tools/contracts/awakes";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import * as McpSchema from "effect/ai/McpSchema";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 
 import * as AwakesService from "../../../awakes/AwakesService.ts";
 import { commandsBlockedBy } from "../../../awakes/pause.ts";
 import { awakesRefusal, commandsRefusal } from "../../../awakes/refusal.ts";
+import { delegatedRefusal, PROVIDER_REFUSAL, subagentRefusal } from "../../../awakes/subagents.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { readCaller } from "../../threadAccess.ts";
@@ -39,7 +42,13 @@ const requireAwakesAllowed = Effect.fnUntraced(function* (action: string) {
 
 const arm = Effect.fnUntraced(function* (input: AwakesArmInput) {
   const threadId = yield* requireAwakesAllowed(input.action);
-  if (runsCommands(input) && commandsBlockedBy((yield* readCaller()).limits) !== undefined) {
+  const context = yield* readCaller();
+  const request = yield* Effect.serviceOption(McpSchema.McpRequestContext);
+  const refusal = context.scope.capabilities.has("watches")
+    ? subagentRefusal(threadId, Option.getOrUndefined(request)?.requestMetadata)
+    : ((context.caller && delegatedRefusal(context.caller)) ?? PROVIDER_REFUSAL);
+  if (refusal !== undefined) return yield* invalidRequest(refusal);
+  if (runsCommands(input) && commandsBlockedBy(context.limits) !== undefined) {
     return yield* new OrchestratorMcpFailure({
       code: "capability_denied",
       message: commandsRefusal(),

@@ -27,6 +27,10 @@ const ALL_MCP_CAPABILITIES = [
   "pull-requests",
   "issues",
   "background-wait",
+  /** The thread may arm watches. */
+  "watches",
+  /** The thread may not, and has some from when it could. */
+  "own-watches",
 ] as const;
 export type McpCapability = (typeof ALL_MCP_CAPABILITIES)[number];
 
