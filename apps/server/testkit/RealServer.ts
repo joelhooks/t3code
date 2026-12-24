@@ -768,6 +768,8 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
 
   return {
     threadId,
+    /** The PATH of its servers, for a test that has to put something before it. */
+    path: env.PATH,
     marker: path.join(home, "marker"),
     killMarker,
     holdPath,

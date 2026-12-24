@@ -42,7 +42,7 @@ const startServer = Effect.fnUntraced(function* (
   // A server also sets limits on the slice all of this machine's agents share. This one must not.
   yield* fs.writeFileString(
     `${bin}/systemctl`,
-    `#!/bin/sh\ncase "$*" in *set-property*) exit 0 ;; esac\nPATH='${hostEnvironment.PATH}' exec systemctl "$@"\n`,
+    `#!/bin/sh\ncase "$*" in *set-property*) exit 0 ;; esac\nPATH='${world.path}' exec systemctl "$@"\n`,
   );
   yield* fs.chmod(`${bin}/systemctl`, 0o755);
   const server = yield* world.start({
@@ -50,7 +50,7 @@ const startServer = Effect.fnUntraced(function* (
     env: {
       // By name, as T3 Code cannot check the callers of these threads' agent.
       T3CODE_AWAKES_ALLOWED_THREADS: `${world.threadId},${SECOND_THREAD}`,
-      ...(scoped && { XDG_RUNTIME_DIR: runtimeDir, PATH: `${bin}:${hostEnvironment.PATH}` }),
+      ...(scoped && { XDG_RUNTIME_DIR: runtimeDir, PATH: `${bin}:${world.path}` }),
       ...env,
     },
   });
