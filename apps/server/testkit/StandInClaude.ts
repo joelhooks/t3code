@@ -165,7 +165,7 @@ const callTool = async () => {
 
 let opened = false;
 const answer = async (prompt: Input) => {
-  record({ frame: { method: "session/prompt", params: prompt.message } });
+  record({ pids: [process.pid], frame: { method: "session/prompt", params: prompt.message } });
   if (!opened) {
     opened = true;
     say({
@@ -182,6 +182,8 @@ const answer = async (prompt: Input) => {
   }
   say({ type: "command_lifecycle", command_uuid: prompt.uuid, state: "started" });
   await callTool();
+  // Keeps working until something kills it.
+  if (NodeFS.existsSync(NodePath.join(folder, "hold-answers"))) return;
   say({
     type: "assistant",
     parent_tool_use_id: null,

@@ -624,6 +624,10 @@ export const WORKSPACE_MISSING_ERROR_CODE = "t3_workspace_missing";
 export const PROMPT_STALLED_ERROR_CODE = "t3_prompt_stalled";
 /** The provider's sign-in never answered, also after T3 replaced the agent. */
 export const SIGN_IN_STUCK_ERROR_CODE = "t3_sign_in_stuck";
+/** The kernel or systemd-oomd killed the agent for the memory it used. */
+export const OUT_OF_MEMORY_ERROR_CODE = "oom_kill";
+/** The server stopped during the turn, and nothing continues it. */
+export const CUT_BY_RESTART_ERROR_CODE = "t3_cut_by_restart";
 
 const MISSING_WORKSPACE_MESSAGE_PREFIX =
   "This thread's workspace folder no longer exists or is not a directory: ";

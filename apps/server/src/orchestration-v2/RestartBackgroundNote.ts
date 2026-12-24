@@ -3,6 +3,7 @@ import type { MessageId, NodeId, RunId } from "@t3tools/contracts/baseSchemas";
 import {
   isDeliveredProviderTurn,
   latestProviderTurnForAttempt,
+  OUT_OF_MEMORY_ERROR_CODE,
   type OrchestrationV2AppThread,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2PendingBackgroundTask,
@@ -529,6 +530,57 @@ export function continuationFailedBeforePrompt(
   );
 }
 
+type FailureItems = Parameters<typeof latestRootProviderFailure>[1];
+
+const ranOutOfMemory = (run: OrchestrationV2Run, turnItems: FailureItems) =>
+  latestRootProviderFailure(run, turnItems)?.code === OUT_OF_MEMORY_ERROR_CODE;
+
+/** Whether a run that this one carries on already ran out of memory. */
+function ranOutOfMemoryBefore(
+  run: OrchestrationV2Run,
+  projection: {
+    readonly runs: ReadonlyArray<OrchestrationV2Run>;
+    readonly turnItems: FailureItems;
+  },
+): boolean {
+  const visited = new Set([run.id]);
+  let current = run;
+  for (;;) {
+    const previousId = current.restartContinuationOfRunId ?? current.usageLimitContinuationOfRunId;
+    const previous = projection.runs.find((candidate) => candidate.id === previousId);
+    if (previous === undefined || visited.has(previous.id)) return false;
+    if (ranOutOfMemory(previous, projection.turnItems)) return true;
+    visited.add(previous.id);
+    current = previous;
+  }
+}
+
+/** The agent was killed for memory after it had the prompt, so its session can go on. */
+export function isMemoryKillSource(
+  run: OrchestrationV2Run,
+  projection: {
+    readonly providerTurns: ReadonlyArray<
+      Pick<ProviderTurnState, "runAttemptId" | "promptDropped">
+    >;
+    readonly turnItems: FailureItems;
+  },
+): boolean {
+  return (
+    ranOutOfMemory(run, projection.turnItems) &&
+    projection.providerTurns.some(
+      (turn) => turn.runAttemptId === run.activeAttemptId && isDeliveredProviderTurn(turn),
+    )
+  );
+}
+
+/** Once per chain: the same step can use up the memory again, and that would never end. */
+export function resumesAfterMemoryKill(
+  run: OrchestrationV2Run,
+  projection: Parameters<typeof isMemoryKillSource>[1] & Parameters<typeof ranOutOfMemoryBefore>[1],
+): boolean {
+  return isMemoryKillSource(run, projection) && !ranOutOfMemoryBefore(run, projection);
+}
+
 const CONTINUATION_START_RETRY_DELAYS_MS = [60_000, 180_000];
 
 /** Backoff before restarting a continuation that failed to start, or undefined to let it fail. */
@@ -551,6 +603,7 @@ export function continuationStartRetryDelayMs(
     failureClass === "validation_error"
   )
     return;
+  if (ranOutOfMemory(run, projection.turnItems) && ranOutOfMemoryBefore(run, projection)) return;
   let failedStarts = 0;
   for (
     let current: OrchestrationV2Run | undefined = run;

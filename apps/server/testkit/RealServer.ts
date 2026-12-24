@@ -371,12 +371,34 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
     Effect.map((text) => text.split("\n").filter((line) => line !== "")),
     Effect.flatMap(Effect.forEach((line) => decodeEntry(line))),
   );
+  /** Every run of a thread in order: its prompt, how it ended, and the code of its error. */
+  const runsOf = (thread: string) =>
+    read<{ readonly text: string; readonly status: string; readonly error: string | null }>(
+      "statev2.sqlite",
+      `SELECT message.payload_json ->> '$.text' AS text, run.status AS status,
+         (SELECT item.payload_json ->> '$.failure.code'
+          FROM orchestration_v2_projection_turn_items AS item
+          WHERE item.run_id = run.run_id AND item.payload_json ->> '$.type' = 'error') AS error
+       FROM orchestration_v2_projection_runs AS run
+       JOIN orchestration_v2_projection_messages AS message
+         ON message.message_id = run.payload_json ->> '$.userMessageId'
+       WHERE run.thread_id = '${thread}' ORDER BY run.ordinal`,
+    );
   /** What reached the agent itself, whatever the server recorded of it. */
   const promptsAtAgent = Effect.fnUntraced(function* (text: string) {
     const prompts = yield* Effect.forEach(yield* entries, ({ frame }) =>
       frame?.method === "session/prompt" ? encodeJson(frame.params) : Effect.succeed(""),
     );
     return prompts.filter((prompt) => prompt.includes(text)).length;
+  });
+  /** The pid of the stand-in Claude that took the last prompt with this text. */
+  const agentWith = Effect.fnUntraced(function* (text: string) {
+    let agent: number | undefined;
+    for (const { frame, pids } of yield* entries) {
+      if (frame?.method !== "session/prompt") continue;
+      if ((yield* encodeJson(frame.params)).includes(text)) agent = pids?.[0];
+    }
+    return agent;
   });
 
   /**
@@ -430,7 +452,7 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
     readonly holdAt?: AwakesHoldPoint;
     readonly refuseSend?: AwakesSendFault;
     readonly alertsPhones?: boolean;
-    /** Added to the server's own environment. */
+    /** Set last, such as a `PATH` with stand-ins for the system's own programs. */
     readonly env?: NodeJS.ProcessEnv;
   }
 
@@ -875,6 +897,7 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
     watch,
     watches,
     promptsTaken,
+    runsOf,
     wakesTaken,
     wakeReceipts,
     approvals,
@@ -886,6 +909,7 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
     queue,
     notices,
     promptsAtAgent,
+    agentWith,
   };
 });
 

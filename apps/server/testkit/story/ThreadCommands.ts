@@ -469,6 +469,22 @@ export const Thread = {
     }),
   }),
 
+  snooze: (threadId: ThreadId, forMs: number): CommandBuilder => ({
+    _tag: "CommandBuilder",
+    label: "thread.snooze",
+    threadId,
+    build: Effect.fn("Story.Thread.snooze")(function* (ctx, tid) {
+      return {
+        type: "thread.snooze" as const,
+        commandId: ctx.nextCommandId("snooze"),
+        threadId: tid,
+        snoozedUntil: DateTime.formatIso(
+          DateTime.add(yield* DateTime.now, { milliseconds: forMs }),
+        ),
+      };
+    }),
+  }),
+
   settle: (
     threadId: ThreadId,
     options: { readonly expectedLatestRunIndex?: number } = {},

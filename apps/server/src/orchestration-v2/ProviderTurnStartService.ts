@@ -611,6 +611,11 @@ export const layer: Layer.Layer<
                   Effect.succeed({ subagents: [], nodes: [], turnItems: [] }),
               }),
             ),
+        loadContinuationRecords: () =>
+          projectionStore.getThreadRecords(input.threadId, ["runs", "providerTurns", "turnItems"], {
+            providerTurnAttemptIds: [input.attemptId],
+            turnItemTypes: ["error"],
+          }),
         loadRunInterruptReason: () =>
           projectionStore
             .getThreadRecords(input.threadId, ["turnItems"], {
@@ -3749,6 +3754,7 @@ export const layer: Layer.Layer<
             }),
           ),
         loadUnsettledWork: runControls.loadUnsettledWork,
+        loadContinuationRecords: runControls.loadContinuationRecords,
         message: {
           messageId: message.id,
           text: userText,
