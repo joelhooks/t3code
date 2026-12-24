@@ -9,6 +9,7 @@ import {
 } from "@t3tools/contracts/usage";
 import {
   refreshUsage,
+  usageReadFailureText,
   usageSummaryInput,
   withoutUsageProviders,
 } from "@t3tools/client-runtime/state/usage";
@@ -19,7 +20,7 @@ import {
 import { mergeUsage, type EnvironmentUsage, type MergedUsage } from "@t3tools/shared/usageMerge";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
-import { mSource, msg, useMessages } from "gt-react-native";
+import { mSource, useMessages } from "gt-react-native";
 import { use, useCallback, useMemo } from "react";
 
 import { useAtomValueWhileVisible } from "../features/home/home-route-visibility";
@@ -93,7 +94,7 @@ const usageByWindowAtom = Atom.family((windowKey: string) =>
                 summary,
                 config: get(serverEnvironment.configValueAtom(environmentId)),
               }),
-        error: result._tag === "Failure" ? msg("This environment could not report usage.") : null,
+        error: result._tag === "Failure" ? usageReadFailureText(result) : null,
         summary,
       });
     }

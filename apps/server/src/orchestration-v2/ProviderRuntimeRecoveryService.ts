@@ -7,6 +7,7 @@ import {
   type RunId,
 } from "@t3tools/contracts/baseSchemas";
 import {
+  CUT_BY_RESTART_ERROR_CODE,
   isProviderNativeSubagentThread,
   isOrchestrationV2WorkActive,
   type OrchestrationV2DomainEvent,
@@ -31,6 +32,7 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { adoptStepTurn } from "../workflows/WorkflowStore.ts";
 import {
+  MAX_CONTINUATION_CHAIN,
   restartContinuationBlocked,
   restartContinuationRun,
   restartStopRequested,
@@ -53,6 +55,7 @@ import type { OrchestrationV2QueueHoldReason } from "@t3tools/contracts/forkOrch
 import { isAwakesEnabled } from "../awakes/gate.ts";
 import { isWakeMessageId, WAKE_PAUSED_TITLE, withRepeatWarning } from "../awakes/wakeMessage.ts";
 import * as WakePrompts from "../awakes/WakePrompts.ts";
+import { isNativeMaintenanceCommand } from "./CommandPolicy.ts";
 import { holdQueuedRun } from "./QueueHold.ts";
 
 export class ProviderRuntimeRecoveryError extends Schema.TaggedError<ProviderRuntimeRecoveryError>()(
@@ -461,6 +464,17 @@ export const make = Effect.gen(function* () {
           )
           .map((message) => message.id),
       );
+      // From an agent or a schedule: nobody sees that it never started, or sends it again.
+      const unattendedMessageIds = new Set(
+        queuedMessages
+          .filter(
+            (message) =>
+              message.notification === undefined &&
+              message.delegatedCompletion === undefined &&
+              (message.scheduledTaskId !== undefined || message.creationSource === "mcp"),
+          )
+          .map((message) => message.id),
+      );
       const systemMessageIds = new Set(
         queuedMessages
           .filter(
@@ -509,6 +523,11 @@ export const make = Effect.gen(function* () {
       const resends: Array<EffectOutbox.PendingOrchestrationEffectV2> = [];
       for (const run of resendCandidates) {
         const isWake = isKeptWake(run);
+        // Before a Stop, which an agent may lift: only a person may send this one again.
+        if (projection.cutWakes.unconfirmed.has(run.id)) {
+          requeuedWakes.set(run.id, "restart_limit");
+          continue;
+        }
         if (
           (!isWake && restartContinuationBlocked(projection, run, now, false)) ||
           (yield* restartStopRequested(projections.getThreadRecords, projection.thread, run).pipe(
@@ -523,10 +542,6 @@ export const make = Effect.gen(function* () {
           ))
         ) {
           if (isWake) requeuedWakes.set(run.id, "stop");
-          continue;
-        }
-        if (projection.cutWakes.unconfirmed.has(run.id)) {
-          requeuedWakes.set(run.id, "restart_limit");
           continue;
         }
         const resendCommandId = CommandId.make(`command:restart-resend:${run.id}`);
@@ -764,7 +779,7 @@ export const make = Effect.gen(function* () {
             type: "system_notice",
             message: projection.cutWakes.unconfirmed.has(runId)
               ? "The server stopped while it was handing this wake to the agent, which may already have it, so it waits for you to run it again or drop it."
-              : `The server stopped ${MAX_RESENDS} times before this wake reached the agent, so it waits for you to resume the queue.`,
+              : `The server stopped ${MAX_RESENDS} times before this wake reached the agent, so it waits for you to run it or drop it.`,
           },
         });
       }
@@ -884,6 +899,72 @@ export const make = Effect.gen(function* () {
           });
         }
       }
+      const continuationRun =
+        continueAfterRestart && trigger === "startup"
+          ? restartContinuationRun(
+              { ...projection, providerSessions: sessionsLiveAtStart(projection, stoppedThisPass) },
+              now,
+            )
+          : undefined;
+      let processLossCount = 1;
+      // Normal upgrades must not exhaust an unfinished turn's crash allowance.
+      if (
+        continuationRun?.restartContinuationOfRunId !== undefined &&
+        continuationRun.status !== "completed" &&
+        continuationRun.status !== "waiting"
+      ) {
+        const previous = yield* outbox
+          .get(`effect:restart-continuation:${continuationRun.restartContinuationOfRunId}`)
+          .pipe(
+            Effect.mapError(
+              (cause) =>
+                new ProviderRuntimeRecoveryError({
+                  operation: "reconcile",
+                  threadId: projection.thread.id,
+                  cause,
+                }),
+            ),
+          );
+        if (Option.isSome(previous) && previous.value.request.type === "provider-runtime.continue")
+          processLossCount += previous.value.request.processLossCount ?? 0;
+      }
+      const overLimit = processLossCount > MAX_CONTINUATION_CHAIN;
+      /** Neither a person nor a continuation explains that this turn ended. */
+      const stopsUnexplained = Effect.fnUntraced(
+        function* (run: OrchestrationV2ThreadProjection["runs"][number]) {
+          if (
+            (run.status !== "running" &&
+              (run.status !== "starting" ||
+                (run.restartContinuationOfRunId === undefined &&
+                  !unattendedMessageIds.has(run.userMessageId)))) ||
+            // Its parent hears how it ended.
+            projection.thread.lineage.relationshipToParent === "subagent" ||
+            (run.id === continuationRun?.id && !overLimit) ||
+            restartContinuationBlocked(projection, run, now, false)
+          )
+            return false;
+          // A clean shutdown prepares the continuation before it ends the run.
+          const prepared = yield* outbox.get(`effect:restart-continuation:${run.id}`);
+          if (Option.exists(prepared, ({ status }) => status === "pending")) return false;
+          const prompt = (yield* projections.getMessagesById(projection.thread.id, [
+            run.userMessageId,
+          ])).get(run.userMessageId);
+          if (prompt !== undefined && isNativeMaintenanceCommand(prompt)) return false;
+          return !(yield* restartStopRequested(
+            projections.getThreadRecords,
+            projection.thread,
+            run,
+          ));
+        },
+        Effect.mapError(
+          (cause) =>
+            new ProviderRuntimeRecoveryError({
+              operation: "read-projections",
+              threadId: projection.thread.id,
+              cause,
+            }),
+        ),
+      );
       for (const run of runs) {
         // A cancelled run is skipped by the next send. Keep an unbound worktree setup
         // retryable like Stop does, or that send would start in the project checkout.
@@ -892,7 +973,9 @@ export const make = Effect.gen(function* () {
           run.workspacePreparation?.type === "worktree" &&
           projection.thread.worktreePath === null
             ? "interrupted"
-            : "cancelled";
+            : (yield* stopsUnexplained(run))
+              ? "failed"
+              : "cancelled";
         events.push({
           id: yield* allocateEventId(),
           type: "run.updated",
@@ -1047,10 +1130,23 @@ export const make = Effect.gen(function* () {
                 }
               : {
                   id: ids.derive.runSignalTurnItem({ runId: run.id, signal: "server-recovery" }),
-                  type: "system_notice" as const,
-                  status: "completed" as const,
                   title: trigger === "startup" ? "Server restarted" : "Server shut down",
-                  message: detail,
+                  ...(status === "failed"
+                    ? {
+                        type: "error" as const,
+                        status,
+                        failure: {
+                          class: "unknown" as const,
+                          message: `The server ${trigger === "startup" ? "restarted" : "shut down"} before this turn finished${overLimit && run.id === continuationRun?.id ? ", as it did in the turns before it" : ""}. Send a message to go on.`,
+                          code: CUT_BY_RESTART_ERROR_CODE,
+                          retryable: null,
+                        },
+                      }
+                    : {
+                        type: "system_notice" as const,
+                        status: "completed" as const,
+                        message: detail,
+                      }),
                 }),
           },
         });
@@ -1224,49 +1320,21 @@ export const make = Effect.gen(function* () {
           },
         });
       }
-      const continuationRun =
-        continueAfterRestart && trigger === "startup"
-          ? restartContinuationRun(
-              { ...projection, providerSessions: sessionsLiveAtStart(projection, stoppedThisPass) },
-              now,
-            )
-          : undefined;
-      let processLossCount = 1;
-      // Normal upgrades must not exhaust an unfinished turn's crash allowance.
-      if (
-        continuationRun?.restartContinuationOfRunId !== undefined &&
-        continuationRun.status !== "completed" &&
-        continuationRun.status !== "waiting"
-      ) {
-        const previous = yield* outbox
-          .get(`effect:restart-continuation:${continuationRun.restartContinuationOfRunId}`)
-          .pipe(
-            Effect.mapError(
-              (cause) =>
-                new ProviderRuntimeRecoveryError({
-                  operation: "reconcile",
-                  threadId: projection.thread.id,
-                  cause,
-                }),
-            ),
-          );
-        if (Option.isSome(previous) && previous.value.request.type === "provider-runtime.continue")
-          processLossCount += previous.value.request.processLossCount ?? 0;
-      }
-      const effects: Array<EffectOutbox.PendingOrchestrationEffectV2> = continuationRun
-        ? [
-            {
-              id: `effect:restart-continuation:${continuationRun.id}`,
-              commandId,
-              threadId: projection.thread.id,
-              request: {
-                type: "provider-runtime.continue",
-                sourceRunId: continuationRun.id,
-                processLossCount,
+      const effects: Array<EffectOutbox.PendingOrchestrationEffectV2> =
+        continuationRun && !overLimit
+          ? [
+              {
+                id: `effect:restart-continuation:${continuationRun.id}`,
+                commandId,
+                threadId: projection.thread.id,
+                request: {
+                  type: "provider-runtime.continue",
+                  sourceRunId: continuationRun.id,
+                  processLossCount,
+                },
               },
-            },
-          ]
-        : [];
+            ]
+          : [];
       const stoppedSessions = projection.providerSessions.filter(
         (candidate) => candidate.status !== "stopped" && candidate.status !== "error",
       ).length;

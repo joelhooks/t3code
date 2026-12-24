@@ -1,6 +1,9 @@
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
+  USAGE_SCAN_OUT_OF_MEMORY,
+  USAGE_SCAN_STOPPED,
   UsageProviderKind,
+  UsageReadError,
   type UsageModelFilter,
   type UsageSummary,
   type UsageSummaryInput,
@@ -19,6 +22,7 @@ import { executeAtomQuery, runAtomCommand, squashAtomCommandFailure } from "./ru
 import type { createServerEnvironmentAtoms } from "./server.ts";
 
 const isEnvironmentRpcUnavailable = Schema.is(EnvironmentRpcUnavailableError);
+const isUsageReadError = Schema.is(UsageReadError);
 
 /** The Usage tab asks each environment with that environment's configured model filter. */
 export function usageSummaryInput(
@@ -73,6 +77,19 @@ export function resetCreditFailureText(
     (failed ? errorDisplayMessage(squashAtomCommandFailure(result), resolve) : null) ??
     resolve(msg("Could not use the reset credit."))
   );
+}
+
+/** Marked copy for a usage read that failed; the server only sends its reason in English. */
+export function usageReadFailureText(failure: { readonly cause: Cause.Cause<unknown> }): string {
+  const error = Cause.squash(failure.cause);
+  const detail = isUsageReadError(error) ? error.detail : undefined;
+  if (detail === USAGE_SCAN_OUT_OF_MEMORY) {
+    return msg("Adding up usage ran out of memory. Refresh to try again.");
+  }
+  if (detail === USAGE_SCAN_STOPPED) {
+    return msg("The usage scan stopped before it finished. Refresh to try again.");
+  }
+  return msg("This environment could not report usage.");
 }
 
 /** One key per environment selection; JSON keeps an id containing a comma whole. */

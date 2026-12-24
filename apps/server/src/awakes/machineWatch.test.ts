@@ -59,6 +59,10 @@ describe("machineWatch", () => {
     [{ states: { waiting: { on: { built: "gone" } } } }, 'unknown target state "gone"'],
     [{ states: { waiting: { after: { seconds: 0, target: "waiting" } } } }, "after.seconds"],
     [
+      { sensors: { ...deploy.sensors, built: { condition: "true", intervalSeconds: 86_401 } } },
+      "sensors.built.intervalSeconds: must be between 1 and 86400",
+    ],
+    [
       { states: { waiting: { on: { built: "waiting" } }, done: { final: true as const } } },
       "no final state is reachable",
     ],
@@ -66,7 +70,18 @@ describe("machineWatch", () => {
     expect(machineProblem({ ...deploy, ...change })).toContain(problem);
   });
 
-  it("accepts a definition that can finish", () => {
+  it("accepts a definition that can finish, with a sensor once a day and a timer of a month", () => {
+    const { waiting, ...states } = deploy.states;
     expect(machineProblem(deploy)).toBeUndefined();
+    expect(
+      machineProblem({
+        ...deploy,
+        sensors: { ...deploy.sensors, live: { condition: "true", intervalSeconds: 86_400 } },
+        states: {
+          ...states,
+          waiting: { ...waiting, after: { seconds: 30 * 86_400, target: "stuck" } },
+        },
+      }),
+    ).toBeUndefined();
   });
 });

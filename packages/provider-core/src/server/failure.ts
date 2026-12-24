@@ -10,6 +10,7 @@ import type {
 } from "@t3tools/contracts/baseSchemas";
 import {
   GoogleAccountVerificationUrl,
+  OUT_OF_MEMORY_ERROR_CODE,
   type OrchestrationV2ProviderFailure,
   type OrchestrationV2ProviderFailureClass,
   type OrchestrationV2ProviderRetry,
@@ -416,6 +417,14 @@ export function makeProviderFailure(input: {
     ...(verificationUrl === undefined ? {} : { verificationUrl }),
   };
 }
+
+export const memoryKillFailure = (
+  failure: OrchestrationV2ProviderFailure,
+): OrchestrationV2ProviderFailure => ({
+  ...failure,
+  message: "Killed: out of memory.",
+  code: OUT_OF_MEMORY_ERROR_CODE,
+});
 
 export function makeProviderFailureTurnItem(input: {
   // Defaults to the turn's single failure row.

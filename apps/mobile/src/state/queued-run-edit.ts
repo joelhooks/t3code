@@ -171,7 +171,8 @@ export function beginQueuedRunEdit(
     ...collectComposerModelMentions(text).filter((mention) => /\s/u.test(text[mention.end] ?? "")),
   ]);
   clearComposerDraft(draftKey);
-  setComposerDraftText(draftKey, originalText);
+  // An edit vouches for its own changes. The server knows who wrote what it opened with.
+  setComposerDraftText(draftKey, originalText, { typed: true });
   if (edit.modelSelection && !edit.followsThreadSelection)
     updateComposerDraftSettings(draftKey, { modelSelection: edit.modelSelection });
   setComposerDraftContext(

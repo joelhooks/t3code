@@ -143,7 +143,7 @@ export function ComposerEditor({
       );
       if (signal.aborted) return false;
       if (!result) {
-        insertComposerDraftText(draftKey, clipboard.text, insertion);
+        insertComposerDraftText(draftKey, clipboard.text, insertion, { typed: true });
         return true;
       }
       const records = result.context.records.map((record) => {

@@ -85,11 +85,12 @@ export function ScrawlDocument(props: {
     }
     switch (result) {
       case "sent":
+      case "already-sent":
       case "cancelled":
         releasePayloadAttachment(payload);
         retryPayloadRef.current = null;
         setRetryPayload(null);
-        setNotice(null);
+        setNotice(result === "already-sent" ? gt`Your markup is already in the chat.` : null);
         break;
       case "unconfirmed":
         releasePayloadAttachment(payload);

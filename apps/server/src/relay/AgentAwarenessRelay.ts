@@ -19,8 +19,11 @@ import {
   type SubagentRequestAwareness,
   projectDecisionInboxAwareness,
   projectThreadAwarenessV2,
+  projectWaitingWakeAwareness,
   subagentUserWait,
+  threadOfWakeActivity,
   turnItemCanChangeUserWait,
+  wakeActivityThreadId,
 } from "@t3tools/shared/agentAwareness";
 import { decisionInboxBucket } from "@t3tools/shared/decisionInbox";
 import { turnItemUpdateCanEndBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
@@ -50,7 +53,9 @@ import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as HttpApiClient from "effect/http-api/HttpApiClient";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as WakeAlerts from "../awakes/WakeAlerts.ts";
 import {
+  AGENT_ACTIVITY_MIRROR_PENDING_SECRET,
   AGENT_ACTIVITY_PENDING_REMOVALS_SECRET,
   isAgentActivityPublishingEnabledValue,
   PUBLISH_AGENT_ACTIVITY_SECRET,
@@ -212,6 +217,10 @@ const RELAY_AGENT_ACTIVITY_HEARTBEAT_INTERVAL_MS = 4 * 60 * 1000;
 // Waiting phases are left out: Android keys alerts by phase and time, so a fresh time would re-alert.
 function isHeartbeatPhase(phase: RelayAgentActivityState["phase"] | undefined): boolean {
   return phase === "starting" || phase === "running";
+}
+
+function isResultPhase(phase: RelayAgentActivityState["phase"] | undefined): boolean {
+  return phase === "completed" || phase === "failed";
 }
 
 function isWaitingPhase(phase: RelayAgentActivityState["phase"] | undefined): boolean {
@@ -475,6 +484,7 @@ export interface AgentAwarenessSource {
   >;
   readonly projects: Pick<ProjectService.ProjectService["Service"], "getById" | "snapshot">;
   readonly decisionInbox: Pick<DecisionInbox.DecisionInbox["Service"], "list">;
+  readonly wakeAlerts: Pick<WakeAlerts.WakeAlerts["Service"], "all" | "changes" | "get" | "sent">;
 }
 
 const readMirror = Effect.gen(function* () {
@@ -509,22 +519,16 @@ const readMirror = Effect.gen(function* () {
     const request = HttpClientRequest.post(baseUrl + path).pipe(
       HttpClientRequest.bodyJsonUnsafe({ environmentId, threadId, state }),
     );
-    yield* http.execute(token ? HttpClientRequest.bearerToken(request, token) : request).pipe(
-      Effect.flatMap(HttpClientResponse.filterStatusOk),
-      Effect.timeout("5 seconds"),
-      Effect.catchCause((cause) =>
-        Cause.hasInterruptsOnly(cause)
-          ? Effect.void
-          : Effect.logWarning("agent activity mirror publish failed", { environmentId, threadId }),
-      ),
-    );
+    yield* http
+      .execute(token ? HttpClientRequest.bearerToken(request, token) : request)
+      .pipe(Effect.flatMap(HttpClientResponse.filterStatusOk), Effect.timeout("5 seconds"));
   });
 }).pipe(Effect.orElseSucceed(() => null));
 
 // Each destination owns its queue, confirmation windows and deduplication. A slow mirror
 // cannot hold up Connect, and a rejected or rate-limited Connect link cannot silence the mirror.
 const makePublisher = Effect.fn("AgentAwarenessRelay.makePublisher")(function* (
-  { threads, projects }: AgentAwarenessSource,
+  { threads, projects, wakeAlerts }: AgentAwarenessSource,
   mirror: Effect.Success<typeof readMirror>,
   decisionInboxActivity: Ref.Ref<DecisionInboxActivity | null>,
 ) {
@@ -534,6 +538,7 @@ const makePublisher = Effect.fn("AgentAwarenessRelay.makePublisher")(function* (
   const signingKey = yield* EnvironmentSigningKey;
   const scope = yield* Effect.scope;
   const startedAt = (yield* DateTime.now).epochMilliseconds;
+  const destination = mirror ? "mirror" : "connect";
   const catchUpRequests = yield* Queue.dropping<void>(1);
   const catchUpIdle = yield* Latch.make(true);
   const publishedStateByThreadRef = yield* Ref.make(new Map<ThreadId, string>());
@@ -549,37 +554,33 @@ const makePublisher = Effect.fn("AgentAwarenessRelay.makePublisher")(function* (
   // Android keys alerts by phase and time. Keep each child's first alert time
   // even when a sibling's newer request temporarily takes over the parent row.
   const subagentRequests = new Map<ThreadId, WaitingChild>();
-  // Removals and terminal updates the relay has not confirmed. Persisted because a restart loses
-  // the hold and retry timers, and nothing else re-sends them; the relay would show a live row
-  // as running until its TTL.
+  // Threads whose end the relay has not confirmed, from the moment it shows them live. Persisted
+  // because a server that dies loses the hold and retry timers, or never saw the end, and nothing
+  // else re-sends it; the relay would show a live row as running until its TTL.
+  const pendingRemovalsSecret = mirror
+    ? AGENT_ACTIVITY_MIRROR_PENDING_SECRET
+    : AGENT_ACTIVITY_PENDING_REMOVALS_SECRET;
   const pendingRemovals = new Set<ThreadId>(
-    mirror
-      ? []
-      : yield* secrets.get(AGENT_ACTIVITY_PENDING_REMOVALS_SECRET).pipe(
-          Effect.map((bytes) =>
-            Option.isSome(bytes)
-              ? Option.getOrElse(
-                  decodePendingRemovals(new TextDecoder().decode(bytes.value)),
-                  () => [],
-                )
-              : [],
-          ),
-          Effect.orElseSucceed((): ReadonlyArray<ThreadId> => []),
-        ),
+    yield* secrets.get(pendingRemovalsSecret).pipe(
+      Effect.map((bytes) =>
+        Option.isSome(bytes)
+          ? Option.getOrElse(decodePendingRemovals(new TextDecoder().decode(bytes.value)), () => [])
+          : [],
+      ),
+      Effect.orElseSucceed((): ReadonlyArray<ThreadId> => []),
+    ),
   );
   const savePendingRemovals = Effect.suspend(() =>
     encodePendingRemovals([...pendingRemovals]),
   ).pipe(
-    Effect.flatMap((json) =>
-      secrets.set(AGENT_ACTIVITY_PENDING_REMOVALS_SECRET, new TextEncoder().encode(json)),
-    ),
+    Effect.flatMap((json) => secrets.set(pendingRemovalsSecret, new TextEncoder().encode(json))),
     Effect.catch((error) =>
       Effect.logWarning("failed to save pending agent activity removals", { error }),
     ),
   );
   const setPendingRemoval = (threadId: ThreadId, pending: boolean) =>
     Effect.suspend(() => {
-      if (mirror || pendingRemovals.has(threadId) === pending) return Effect.void;
+      if (pendingRemovals.has(threadId) === pending) return Effect.void;
       if (pending) pendingRemovals.add(threadId);
       else pendingRemovals.delete(threadId);
       return savePendingRemovals;
@@ -626,7 +627,7 @@ const makePublisher = Effect.fn("AgentAwarenessRelay.makePublisher")(function* (
 
   // Confirm through the same worker so tombstones cannot race live updates; recovery clears the deadline.
   const publishConfirmDeadlines = new Map<ThreadId, number>();
-  // Threads whose confirmation holds a completion, so a thread that settles during the hold still alerts.
+  // Threads whose confirmation holds a result, so a thread that settles during the hold still alerts.
   const heldCompletions = new Set<ThreadId>();
   let schedulePublishConfirm: (threadId: ThreadId) => Effect.Effect<void> = () => Effect.void;
   // Bumped when the link is forgotten, so nothing armed or in flight under it reaches the next.
@@ -696,7 +697,7 @@ const makePublisher = Effect.fn("AgentAwarenessRelay.makePublisher")(function* (
         cancelPublishRetries,
         resetPublishedConnection,
         secrets
-          .remove(AGENT_ACTIVITY_PENDING_REMOVALS_SECRET)
+          .remove(pendingRemovalsSecret)
           .pipe(
             Effect.catch((error) =>
               Effect.logWarning("failed to clear pending agent activity removals", { error }),
@@ -804,10 +805,25 @@ const makePublisher = Effect.fn("AgentAwarenessRelay.makePublisher")(function* (
     const inboxActivity = isDecisionInbox ? yield* Ref.get(decisionInboxActivity) : null;
     // A removal left over from the last run waits for the first inbox read.
     if (isDecisionInbox && inboxActivity === null) return;
+    const wakeThreadId = threadOfWakeActivity(threadId);
     // Read only this thread; full shell reads would make each activity event scale with all threads.
-    const threadShell = isDecisionInbox ? null : yield* readAwarenessThread(threadId);
-    if (!isDecisionInbox) yield* trackSubagentRequest(threadId, threadShell);
+    const threadShell =
+      isDecisionInbox || wakeThreadId !== null ? null : yield* readAwarenessThread(threadId);
+    if (!isDecisionInbox && wakeThreadId === null) {
+      yield* trackSubagentRequest(threadId, threadShell);
+    }
+    const wake = wakeThreadId === null ? null : yield* readWaitingWake(environmentId, wakeThreadId);
     const publishedStateByThread = yield* Ref.get(publishedStateByThreadRef);
+    if (
+      wake?.alert?.sentTo.includes(destination) === true &&
+      !publishedStateByThread.has(threadId)
+    ) {
+      // An earlier server told this destination, and telling it again would ring the phone again.
+      yield* Ref.update(publishedStateByThreadRef, (publishedStates) =>
+        new Map(publishedStates).set(threadId, wake.identity),
+      );
+      return;
+    }
     const relayMayHoldRow =
       hasLivePublishedState(publishedStateByThread, threadId) || pendingRemovals.has(threadId);
     if (
@@ -830,8 +846,9 @@ const makePublisher = Effect.fn("AgentAwarenessRelay.makePublisher")(function* (
     const project = Option.isSome(thread)
       ? yield* projects.getById(thread.value.projectId)
       : Option.none<Project>();
+    const standIn = wake ?? inboxActivity;
     const snapshot =
-      inboxActivity === null
+      standIn === null
         ? resolveAgentAwarenessRelayPublishSnapshot({
             environmentId,
             thread,
@@ -840,20 +857,20 @@ const makePublisher = Effect.fn("AgentAwarenessRelay.makePublisher")(function* (
           })
         : {
             projectId: null,
-            state: inboxActivity.state,
+            state: standIn.state,
             subagentWait: null,
             waitRequestId: null,
             reason: "snapshot" as const,
           };
-    const publishIdentity = agentAwarenessPublishIdentity(
-      snapshot.state,
-      snapshot.waitRequestId,
-      threadShell?.latestRunId,
-    );
-    if (
-      (snapshot.state?.phase === "completed" || snapshot.state?.phase === "failed") &&
-      !relayMayHoldRow
-    ) {
+    const publishIdentity =
+      wake?.identity ??
+      agentAwarenessPublishIdentity(
+        snapshot.state,
+        snapshot.waitRequestId,
+        threadShell?.latestRunId,
+      );
+    const isTerminalOrRemoved = snapshot.state === null || isResultPhase(snapshot.state.phase);
+    if (isResultPhase(snapshot.state?.phase) && !relayMayHoldRow) {
       if (Option.isNone(thread) || !terminalWorkSinceStart(thread.value, startedAt)) return;
     }
     const heartbeatDue =
@@ -870,7 +887,7 @@ const makePublisher = Effect.fn("AgentAwarenessRelay.makePublisher")(function* (
       // Clear moot deadlines so later transient nulls cannot skip their deferral window.
       publishConfirmDeadlines.delete(threadId);
       heldCompletions.delete(threadId);
-      yield* setPendingRemoval(threadId, false);
+      yield* setPendingRemoval(threadId, !isTerminalOrRemoved);
       yield* Effect.logDebug("agent activity publish skipped; projected state unchanged", {
         environmentId,
         threadId,
@@ -880,23 +897,19 @@ const makePublisher = Effect.fn("AgentAwarenessRelay.makePublisher")(function* (
     }
 
     // Confirm tombstones over live state to avoid removing active cards.
-    // Confirm completion: a run can end moments before its continuation starts, and the relay
-    // alerts on every move into completed.
-    const isTerminalOrRemoved =
-      snapshot.state === null ||
-      snapshot.state.phase === "completed" ||
-      snapshot.state.phase === "failed";
+    // Confirm a result: a run can end moments before its continuation starts, and the relay
+    // alerts on every move into completed or failed.
+
     // A running side chat publishes nothing, so its old result clears at once: the relay alerts
     // only on a move into a result, and a quick next run would otherwise stay silent.
     const sideChatResumed =
       Option.isSome(thread) &&
       thread.value.lineage.sideChat === true &&
       thread.value.activeRunId !== null;
-    const requiresConfirmation =
-      snapshot.state === null ? !sideChatResumed : snapshot.state.phase === "completed";
+    const requiresConfirmation = snapshot.state === null ? !sideChatResumed : isTerminalOrRemoved;
     if (isTerminalOrRemoved && relayMayHoldRow) yield* setPendingRemoval(threadId, true);
     if (requiresConfirmation) {
-      if (snapshot.state?.phase === "completed") heldCompletions.add(threadId);
+      if (snapshot.state !== null) heldCompletions.add(threadId);
       const nowMs = (yield* DateTime.now).epochMilliseconds;
       const deadline = publishConfirmDeadlines.get(threadId);
       if (deadline === undefined) {
@@ -921,7 +934,7 @@ const makePublisher = Effect.fn("AgentAwarenessRelay.makePublisher")(function* (
         statePhase: snapshot.state?.phase ?? null,
         shell: describeThreadShellForAwareness(thread),
       });
-      // Settled during the hold, not resumed: alert the current completion, then clear the card
+      // Settled during the hold, not resumed: alert the current result, then clear the card
       // on a new window. Only settlement may hide it; queued or silent runs also project to null.
       const unsettled =
         snapshot.state === null &&
@@ -935,7 +948,7 @@ const makePublisher = Effect.fn("AgentAwarenessRelay.makePublisher")(function* (
               pendingSubagentRequest: null,
             })
           : null;
-      if (unsettled?.state?.phase === "completed") {
+      if (unsettled?.state != null && isResultPhase(unsettled.state.phase)) {
         const completion = unsettled.state;
         yield* setPendingRemoval(threadId, true);
         yield* publishState({
@@ -992,12 +1005,15 @@ const makePublisher = Effect.fn("AgentAwarenessRelay.makePublisher")(function* (
         ? { ...projectedState, updatedAt: DateTime.formatIso(yield* DateTime.now) }
         : projectedState;
     // The relay may keep a result even if its answer is lost, so the next run still clears it.
-    if (isTerminalOrRemoved && state !== null) yield* setPendingRemoval(threadId, true);
+    if (state !== null) yield* setPendingRemoval(threadId, true);
     yield* publishState({
       projectId: snapshot.projectId,
       state,
       reason: snapshot.reason,
     }).pipe(withRelayClientTracing);
+    if (state !== null && wake?.alert !== undefined) {
+      yield* wakeAlerts.sent(wake.alert, destination);
+    }
     if (state !== null && childWait !== null) {
       childWait.child.alert = { requestId: childWait.requestId, updatedAt: state.updatedAt };
     }
@@ -1019,13 +1035,34 @@ const makePublisher = Effect.fn("AgentAwarenessRelay.makePublisher")(function* (
     yield* Ref.update(publishedStateByThreadRef, (publishedStates) =>
       new Map(publishedStates).set(threadId, publishIdentity),
     );
-    yield* setPendingRemoval(threadId, false);
+    yield* setPendingRemoval(threadId, !isTerminalOrRemoved);
   });
 
   const readAwarenessThread = (threadId: ThreadId) =>
     threads
       .getAgentAwarenessSnapshot(threadId)
       .pipe(Effect.map((snapshot) => snapshot.threads[0] ?? null));
+
+  const readWaitingWake = Effect.fnUntraced(function* (
+    environmentId: EnvironmentId,
+    threadId: ThreadId,
+  ) {
+    const alert = yield* wakeAlerts.get(threadId);
+    const thread = alert === undefined ? null : yield* readAwarenessThread(threadId);
+    if (alert === undefined || thread === null || thread.archivedAt !== null) {
+      return { state: null, identity: CLEARED_PUBLISH_IDENTITY };
+    }
+    return {
+      state: projectWaitingWakeAwareness({
+        environmentId,
+        thread,
+        since: DateTime.formatIso(DateTime.makeUnsafe(alert.since)),
+      }),
+      // Not the title too, or renaming the thread would alert again.
+      identity: `wake:${alert.since}`,
+      alert,
+    };
+  });
 
   // The subagent helpers below are untraced: they run per event inside
   // publishThreadUnsafe, whose span already covers them.
@@ -1212,6 +1249,7 @@ const makePublisher = Effect.fn("AgentAwarenessRelay.makePublisher")(function* (
         threads: activitySnapshot.threads,
       }),
       ...pendingRemovals,
+      ...(yield* wakeAlerts.all).map(({ threadId }) => wakeActivityThreadId(threadId)),
     ]);
     if (activeThreadIds.size === 0) {
       yield* Effect.logDebug("agent activity snapshot has no publishable threads");
@@ -1429,6 +1467,11 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
         ),
       );
     }
+    yield* forkParked(
+      Stream.runForEach(source.wakeAlerts.changes, (threadId) =>
+        enqueue(wakeActivityThreadId(threadId)),
+      ),
+    );
     const isForegroundItem = makeForegroundWorkTracker();
     yield* forkParked(
       Stream.runForEach(source.threads.streamReactorEvents("withTurnItems"), (event) => {
@@ -1462,7 +1505,8 @@ export const make = Effect.gen(function* () {
   const threads = yield* ThreadManagement.ThreadManagementService;
   const projects = yield* ProjectService.ProjectService;
   const decisionInbox = yield* DecisionInbox.DecisionInbox;
-  return yield* makeWithSource({ threads, projects, decisionInbox });
+  const wakeAlerts = yield* WakeAlerts.WakeAlerts;
+  return yield* makeWithSource({ threads, projects, decisionInbox, wakeAlerts });
 });
 
-export const layer = Layer.effect(AgentAwarenessRelay, make);
+export const layer = Layer.effect(AgentAwarenessRelay, make).pipe(Layer.provide(WakeAlerts.layer));

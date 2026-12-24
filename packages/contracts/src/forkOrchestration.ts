@@ -2,6 +2,7 @@ import * as Schema from "effect/Schema";
 
 import {
   EnvironmentId,
+  IsoDateTime,
   MessageId,
   NonBlankString,
   RunId,
@@ -65,6 +66,27 @@ export const OrchestrationV2QueueHoldReason = Schema.Literals([
   "joined",
 ]);
 export type OrchestrationV2QueueHoldReason = typeof OrchestrationV2QueueHoldReason.Type;
+
+const WakeStopAgent = Schema.Struct({
+  threadId: ThreadId,
+  /** Absent for a thread of this environment. */
+  environmentId: Schema.optional(EnvironmentId),
+});
+export type OrchestrationV2WakeStopAgent = typeof WakeStopAgent.Type;
+
+/** The last Stop. Every wake waits, also one raised later, until the thread is resumed. */
+export const OrchestrationV2WakeStop = Schema.Struct({
+  stoppedAt: IsoDateTime,
+  /**
+   * The agents whose Stops still stand, or a person, whose Stop no agent lifts. A Stop saved before
+   * this was recorded has neither and counts as a person's.
+   */
+  stoppedBy: Schema.optional(Schema.Union([Schema.Literal("person"), Schema.Array(WakeStopAgent)])),
+  resumedAt: Schema.optional(IsoDateTime),
+  /** The agent whose message lifted its own Stop, for wakes only. Absent when a person resumed. */
+  resumedBy: Schema.optional(WakeStopAgent),
+});
+export type OrchestrationV2WakeStop = typeof OrchestrationV2WakeStop.Type;
 
 export const RelayMail = Schema.Struct({
   threadId: ThreadId,

@@ -31,6 +31,9 @@ export async function runCliCommand() {
       // Exit 2 identifies document rejections; OS and process failures remain retryable.
       process.exitCode = 2;
     }
+  } else if (command === "__usage-scan") {
+    const { runUsageScanWorker } = await import("./usage/usageScanWorker.ts");
+    await runUsageScanWorker(process.argv.slice(3));
   } else if (command === "__service-preflight") {
     // The launcher checks the staged runtime again on the user's restart path.
     enableCliCompileCache();

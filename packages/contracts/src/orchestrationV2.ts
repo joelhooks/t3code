@@ -56,6 +56,7 @@ import {
   isQuietMessageDelivery,
   OrchestrationV2MessageDelivery,
   OrchestrationV2QueueHoldReason,
+  OrchestrationV2WakeStop,
   RelayMail,
 } from "./forkOrchestration.ts";
 import { ThreadGuestShare } from "./guestShare.ts";
@@ -476,6 +477,8 @@ export const OrchestrationV2ToolCapabilities = Schema.Struct({
   supportsDynamicToolCallbacks: Schema.Boolean,
   /** The agent can mark background work it resumes from, so the thread holds as waiting. */
   supportsBackgroundWait: Schema.optional(Schema.Boolean),
+  /** T3 can tell a native subagent's MCP call from its parent's, though they share a session. */
+  identifiesSubagentCalls: Schema.optional(Schema.Boolean),
 });
 export type OrchestrationV2ToolCapabilities = typeof OrchestrationV2ToolCapabilities.Type;
 
@@ -621,6 +624,10 @@ export const WORKSPACE_MISSING_ERROR_CODE = "t3_workspace_missing";
 export const PROMPT_STALLED_ERROR_CODE = "t3_prompt_stalled";
 /** The provider's sign-in never answered, also after T3 replaced the agent. */
 export const SIGN_IN_STUCK_ERROR_CODE = "t3_sign_in_stuck";
+/** The kernel or systemd-oomd killed the agent for the memory it used. */
+export const OUT_OF_MEMORY_ERROR_CODE = "oom_kill";
+/** The server stopped during the turn, and nothing continues it. */
+export const CUT_BY_RESTART_ERROR_CODE = "t3_cut_by_restart";
 
 const MISSING_WORKSPACE_MESSAGE_PREFIX =
   "This thread's workspace folder no longer exists or is not a directory: ";
@@ -710,12 +717,7 @@ export const OrchestrationV2AppThread = Schema.Struct({
   lastSnoozeWakeAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   limitRecovery: Schema.optional(Schema.NullOr(OrchestrationV2LimitRecovery)),
   guestShare: Schema.optional(Schema.NullOr(ThreadGuestShare)),
-  /** The last Stop. Every wake waits, also one raised later, until a person resumes the thread. */
-  wakeStop: Schema.optional(
-    Schema.NullOr(
-      Schema.Struct({ stoppedAt: IsoDateTime, resumedAt: Schema.optional(IsoDateTime) }),
-    ),
-  ),
+  wakeStop: Schema.optional(Schema.NullOr(OrchestrationV2WakeStop)),
   pinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   pinOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
@@ -4065,6 +4067,12 @@ export const OrchestrationV2Command = Schema.Union([
     threadId: ThreadId,
     messageId: MessageId,
     text: Schema.String,
+    /**
+     * The client's word that all of `text` came from its message box, by typing, pasting or
+     * dictation. A model may have cleaned up what was dictated, so these need not be the person's
+     * exact words. Absent means not known.
+     */
+    typedByPerson: Schema.optional(Schema.Boolean),
     context: Schema.optional(OrchestrationMessageContext),
     attachments: Schema.Array(ChatAttachment),
     titleSeed: Schema.optional(TrimmedNonEmptyString),
@@ -4078,6 +4086,8 @@ export const OrchestrationV2Command = Schema.Union([
     usageLimitRecoveryRequestId: Schema.optional(CommandId),
     deliveryIntent: Schema.optional(Schema.Literals(["auto", "steer", "restart"])),
     explicitQueue: Schema.optional(Schema.Literal(true)),
+    /** Refused while a turn runs or is next in line, rather than queued behind it. */
+    requiresIdle: Schema.optional(Schema.Literal(true)),
     delegatedCompletion: Schema.optional(
       Schema.Struct({
         parentRunId: RunId,
@@ -4187,6 +4197,8 @@ export const OrchestrationV2Command = Schema.Union([
     text: Schema.String,
     // Replaces all attachments; absent preserves them for older clients editing text.
     attachments: Schema.optional(Schema.Array(ChatAttachment)),
+    /** As on `message.dispatch`, but only for what this edit changed. */
+    typedByPerson: Schema.optional(Schema.Boolean),
   }),
   Schema.Struct({
     type: Schema.Literal("runtime-request.respond"),
@@ -4324,11 +4336,23 @@ const OrchestrationV2InternalCommand = Schema.Union([
     threadId: ThreadId,
     runId: RunId,
   }),
-  /** A person ran a waiting wake. It ends the Stop for wakes and leaves other held messages. */
+  /**
+   * Takes a wake out of the queue for its watch to keep: one held for a person or by a provider
+   * failure, or any while the thread is about to move.
+   */
+  Schema.Struct({
+    type: Schema.Literal("queued-wake.set-aside"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    runId: RunId,
+  }),
+  /** A person ran a waiting wake. It ends the Stop for wakes and leaves everything else held. */
   Schema.Struct({
     type: Schema.Literal("thread.wakes.resume"),
     commandId: CommandId,
     threadId: ThreadId,
+    /** That wake's own run, while the queue still has it. */
+    runId: Schema.optional(RunId),
   }),
   // Guest share commands the server issues after checking T3 Connect and the guest token.
   Schema.Struct({
@@ -4756,6 +4780,8 @@ export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
     Schema.Struct({
       messageId: Schema.optional(MessageId),
       text: Schema.String,
+      /** As on `message.dispatch`. */
+      typedByPerson: Schema.optional(Schema.Boolean),
       context: Schema.optional(OrchestrationMessageContext),
       attachments: Schema.Array(ChatAttachment),
     }),
@@ -5170,6 +5196,8 @@ export class OrchestrationV2DispatchCommandError extends Schema.TaggedError<Orch
     message: Schema.String,
     detail: Schema.optional(Schema.String),
     cause: Schema.optional(Schema.Defect()),
+    // Nothing was saved: the message id is in use, as when a retry's first send had arrived.
+    messageIdTaken: Schema.optional(Schema.Literal(true)),
   },
 ) {}
 

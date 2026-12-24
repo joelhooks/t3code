@@ -1,6 +1,7 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, expect, it } from "@effect/vitest";
+import { LIVE_DATA_DIRS_ENV } from "@t3tools/contracts/desktopBootstrap";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
@@ -129,6 +130,40 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("layerCliConfig",
         assert.instanceOf(opened.failure, SqlitePersistence.ServerOwnsDatabaseError);
       }
     }).pipe(Effect.scoped, Effect.provide(layerT3Home)),
+  );
+
+  it.effect(
+    "an agent's command never migrates the database it runs under, also with no server",
+    () =>
+      Effect.gen(function* () {
+        const { stateDir } = yield* ServerConfig.ServerConfig;
+        const recorded = BUILD_MIGRATION_HEAD - 1;
+        yield* migrateTo(recorded);
+        const open = (layer: typeof SqlitePersistence.layerCliConfig, folder: string) =>
+          Effect.void.pipe(
+            Effect.provide(layer),
+            Effect.provideService(HostProcess.Environment, { [LIVE_DATA_DIRS_ENV]: folder }),
+            Effect.flip,
+          );
+        // `t3 project` opens it the server's way when no server runs.
+        for (const layer of [
+          SqlitePersistence.layerCliConfig,
+          SqlitePersistence.layerOfflineConfig,
+        ]) {
+          expect((yield* open(layer, stateDir))._tag).toBe("LiveHomeError");
+          expect(yield* latestRecordedMigrationId).toBe(recorded);
+        }
+        yield* Effect.void.pipe(
+          Effect.provide(SqlitePersistence.layerCliConfig),
+          Effect.provideService(HostProcess.Environment, { [LIVE_DATA_DIRS_ENV]: "/elsewhere" }),
+        );
+        expect(yield* latestRecordedMigrationId).toBe(BUILD_MIGRATION_HEAD);
+        // With nothing left to migrate, the agent's own `t3` works there again.
+        yield* Effect.void.pipe(
+          Effect.provide(SqlitePersistence.layerCliConfig),
+          Effect.provideService(HostProcess.Environment, { [LIVE_DATA_DIRS_ENV]: stateDir }),
+        );
+      }).pipe(Effect.provide(layerT3Home)),
   );
 
   it.effect("rejects a newer schema before changing the journal mode or clearing statistics", () =>

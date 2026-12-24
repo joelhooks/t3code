@@ -184,6 +184,41 @@ export function projectDecisionInboxAwareness(input: {
   };
 }
 
+const WAKE_ACTIVITY_PREFIX = "wake:";
+
+/**
+ * The activity row that says a thread's wake waits for a person. No real thread has this id. The
+ * thread keeps its own row: a wait there would hide a question its agent asks meanwhile, since a
+ * phone alerts only when a row begins to wait.
+ */
+export const wakeActivityThreadId = (threadId: ThreadId): ThreadId =>
+  ThreadId.make(`${WAKE_ACTIVITY_PREFIX}${threadId}`);
+
+export const threadOfWakeActivity = (threadId: ThreadId): ThreadId | null =>
+  threadId.startsWith(WAKE_ACTIVITY_PREFIX)
+    ? ThreadId.make(threadId.slice(WAKE_ACTIVITY_PREFIX.length))
+    : null;
+
+/** Phones show the thread title over the project title, so together these are the whole alert. */
+export function projectWaitingWakeAwareness(input: {
+  readonly environmentId: EnvironmentId;
+  readonly thread: Pick<OrchestrationV2ThreadShell, "id" | "modelSelection" | "title">;
+  readonly since: string;
+}): AgentAwarenessState {
+  const { environmentId, thread } = input;
+  return {
+    environmentId,
+    threadId: wakeActivityThreadId(thread.id),
+    projectTitle: "Open it to run or drop the wake.",
+    threadTitle: `A wake is waiting in ${thread.title}`,
+    phase: "waiting_for_input",
+    headline: headlineForPhase("waiting_for_input"),
+    modelTitle: thread.modelSelection.model,
+    updatedAt: input.since,
+    deepLink: buildAgentAwarenessDeepLink({ environmentId, threadId: thread.id }),
+  };
+}
+
 export interface ProjectThreadAwarenessV2Input {
   readonly environmentId: EnvironmentId;
   readonly project: Pick<Project, "title">;

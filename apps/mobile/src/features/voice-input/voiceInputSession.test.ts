@@ -601,12 +601,16 @@ describe("global voice input", () => {
         }),
       );
       let draft = "hello";
+      let unseen: boolean | undefined;
       const sentDrafts: string[] = [];
       await session.start(
         createVoiceInputTarget(
           "first",
           () => draft,
-          (text) => (draft = text),
+          (text) => {
+            draft = text;
+            unseen = session.sendsUnseen;
+          },
           {
             start: 5,
             end: 5,
@@ -633,6 +637,9 @@ describe("global voice input", () => {
       const transcribed = outcome === "spoken" || outcome === "left";
       expect(sentDrafts).toEqual(outcome === "spoken" ? ["hello spoken text"] : []);
       expect(draft).toBe(transcribed ? "hello spoken text" : "hello");
+      // Words that wait in the draft are read there. Those a queued send takes are not.
+      expect(unseen).toBe(transcribed ? outcome === "spoken" : undefined);
+      expect(session.sendsUnseen).toBe(false);
       expect(session.getSnapshot().pendingSendOwnerKey).toBeNull();
     },
   );

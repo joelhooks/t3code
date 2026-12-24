@@ -1,5 +1,15 @@
 import { leadingBoundary } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import { withoutVoiceReferences } from "@t3tools/client-runtime/user-message";
+import {
+  type DraftOrigin,
+  joinedDraftOrigin,
+  loadDraftOrigin,
+  nextDraftOrigin,
+  noteReplacedDraft,
+  saveDraftOrigin,
+  SavedDraftOrigin,
+  withHtmlCard,
+} from "@t3tools/client-runtime/draft-origin";
 import { useAtomValue } from "@effect/atom-react";
 import { getMessages, msg } from "gt-react-native";
 import {
@@ -571,6 +581,7 @@ const isComposerDraftPersistenceError = Schema.is(ComposerDraftPersistenceError)
 
 export interface ComposerDraft {
   readonly text: string;
+  readonly origin?: DraftOrigin | undefined;
   readonly context?: OrchestrationMessageContext;
   readonly attachments: ReadonlyArray<DraftComposerAttachment>;
   readonly importedShareIds?: ReadonlyArray<string>;
@@ -591,6 +602,7 @@ export interface ComposerDraftProject {
 
 export interface ComposerDraftContent {
   readonly text: string;
+  readonly origin?: DraftOrigin | undefined;
   readonly context?: OrchestrationMessageContext;
   readonly attachments: ReadonlyArray<DraftComposerAttachment>;
   readonly sourceShareId?: string;
@@ -649,6 +661,7 @@ const PersistedComposerContextSchema = Schema.Struct({
 
 const ComposerDraftSchema = Schema.Struct({
   text: Schema.String,
+  origin: Schema.optional(SavedDraftOrigin),
   context: Schema.optional(PersistedComposerContextSchema),
   attachments: Schema.Array(DraftComposerAttachmentSchema),
   importedShareIds: Schema.optional(Schema.Array(Schema.String)),
@@ -660,7 +673,16 @@ const ComposerDraftSchema = Schema.Struct({
   project: Schema.optional(ComposerDraftProjectSchema),
 });
 
-const decodeComposerDraft = Schema.decodeUnknownOption(ComposerDraftSchema);
+const decodeSavedComposerDraft = Schema.decodeUnknownOption(ComposerDraftSchema);
+const decodeComposerDraft = (value: unknown): Option.Option<ComposerDraft> =>
+  Option.map(decodeSavedComposerDraft(value), ({ origin, ...draft }) => ({
+    ...draft,
+    ...loadDraftOrigin(draft.text, origin),
+  }));
+const savedComposerDraft = ({ origin, ...draft }: ComposerDraft) => ({
+  ...draft,
+  ...saveDraftOrigin({ text: draft.text, origin }),
+});
 const decodeModelSelection = Schema.decodeUnknownOption(ModelSelectionSchema);
 const decodeModelOptionMemory = Schema.decodeUnknownOption(
   Schema.Record(
@@ -733,10 +755,19 @@ const EMPTY_DRAFT: ComposerDraft = {
   attachments: [],
 };
 
-export const composerDraftsAtom = Atom.make<Record<string, ComposerDraft>>({}).pipe(
-  Atom.keepAlive,
-  Atom.withLabel("mobile:composer-drafts"),
-);
+const savedDraftsAtom = Atom.make<Record<string, ComposerDraft>>({}).pipe(Atom.keepAlive);
+
+/** Every write passes through here, so no way of clearing or replacing a draft can skip the note. */
+export const composerDraftsAtom = Atom.writable(
+  (get) => get(savedDraftsAtom),
+  (ctx, next: Record<string, ComposerDraft>) => {
+    const current = ctx.get(savedDraftsAtom);
+    for (const [key, draft] of Object.entries(current)) {
+      if (next[key] !== draft) noteReplacedDraft(draft, next[key]);
+    }
+    ctx.set(savedDraftsAtom, next);
+  },
+).pipe(Atom.keepAlive, Atom.withLabel("mobile:composer-drafts"));
 
 /**
  * Whether persisted drafts have merged in. Hydration starts with the app's
@@ -942,6 +973,7 @@ function mergeSavedComposerDraft(existing: ComposerDraft, saved: ComposerDraft):
     ...saved,
     ...existing,
     text,
+    origin: joinedDraftOrigin(text, [existing, saved]),
     context: mergeReferencedComposerContext(text, saved.context, existing.context),
     // A concurrent import must not lose files, even above the send limit.
     attachments: mergeSavedDraftAttachments(existing.attachments, saved.attachments),
@@ -1081,7 +1113,9 @@ async function writePersistedComposerState(
     const file = await getComposerDraftsFile();
     operation = "encode";
     const nonEmptyDrafts = Object.fromEntries(
-      Object.entries(drafts).filter(([, draft]) => !isEmptyDraft(draft)),
+      Object.entries(drafts)
+        .filter(([, draft]) => !isEmptyDraft(draft))
+        .map(([key, draft]) => [key, savedComposerDraft(draft)]),
     );
     const document = {
       schemaVersion: COMPOSER_DRAFTS_SCHEMA_VERSION,
@@ -1098,7 +1132,12 @@ async function writePersistedComposerState(
               Object.entries(cloudDrafts.signedOut).map(([id, saved]) => [
                 id,
                 {
-                  drafts: saved.drafts,
+                  drafts: Object.fromEntries(
+                    Object.entries(saved.drafts).map(([key, draft]) => [
+                      key,
+                      savedComposerDraft(draft),
+                    ]),
+                  ),
                   ...(saved.unreadableDrafts?.length
                     ? { unreadableDrafts: saved.unreadableDrafts }
                     : {}),
@@ -1665,27 +1704,33 @@ export function setStickyComposerModelSelection(modelSelection: ModelSelection):
   schedulePersistComposerState();
 }
 
-const htmlCardTaintedDraftKeys = new Set<string>();
-
 export function markComposerDraftHtmlCardTainted(draftKey: string): void {
-  htmlCardTaintedDraftKeys.add(draftKey);
+  updateComposerDrafts((current) => {
+    const draft = current[draftKey];
+    return draft
+      ? { ...current, [draftKey]: { ...draft, origin: withHtmlCard(draft.origin) } }
+      : current;
+  });
 }
 
-export function isComposerDraftHtmlCardTainted(draftKey: string): boolean {
-  return htmlCardTaintedDraftKeys.has(draftKey);
+export interface ComposerTextWrite {
+  /** Only when the message box itself produced the text, by typing, pasting or dictation. */
+  readonly typed?: boolean;
 }
 
-export function clearComposerDraftHtmlCardTaint(draftKey: string): void {
-  htmlCardTaintedDraftKeys.delete(draftKey);
-}
-
-export function setComposerDraftText(draftKey: string, value: string): void {
-  if (value.trim() === "") htmlCardTaintedDraftKeys.delete(draftKey);
+export function setComposerDraftText(
+  draftKey: string,
+  value: string,
+  options?: ComposerTextWrite,
+): void {
   let removed: ReadonlyArray<DraftComposerAttachment> = [];
   updateComposerDrafts((current) => {
     const existing = normalizeDraft(current[draftKey]);
     const context = referencedComposerContext(value, existing.context);
-    const draft = withReferencedContextFiles(existing, value, context);
+    const draft = {
+      ...withReferencedContextFiles(existing, value, context),
+      origin: nextDraftOrigin(existing, value, options?.typed === true),
+    };
     removed = existing.attachments.filter((attachment) => !draft.attachments.includes(attachment));
     return withComposerDraft(current, draftKey, draft);
   });
@@ -1696,23 +1741,30 @@ export function insertComposerDraftText(
   draftKey: string,
   value: string,
   target: ComposerDraftInsertion,
+  options?: ComposerTextWrite,
 ): void {
   const draft = getComposerDraftSnapshot(draftKey);
   const { start, end } = contextInsertionRange(draftKey, draft, target);
   const text = draft.text.slice(0, start) + value + draft.text.slice(end);
   const caret = caretAfterInsertion(draftKey, draft.text, { start, end }, value.length);
-  setComposerDraftText(draftKey, text);
+  setComposerDraftText(draftKey, text, options);
   rememberComposerDraftSelection(draftKey, text, caret);
 }
 
-export function appendComposerDraftText(draftKey: string, value: string): void {
+export function appendComposerDraftText(
+  draftKey: string,
+  value: string,
+  options?: ComposerTextWrite,
+): void {
   updateComposerDrafts((current) => {
     const existing = normalizeDraft(current[draftKey]);
+    const text = `${existing.text}${value}`;
     return {
       ...current,
       [draftKey]: {
         ...existing,
-        text: `${existing.text}${value}`,
+        text,
+        origin: nextDraftOrigin(existing, text, options?.typed === true),
       },
     };
   });
@@ -2047,6 +2099,7 @@ export function moveComposerDraftContent(from: string, to: string): void {
     const moved = withComposerDraft(current, to, {
       ...destination,
       text: source.text,
+      origin: source.origin,
       attachments: source.attachments,
       ...(source.context === undefined ? {} : { context: source.context }),
     });
@@ -2069,6 +2122,7 @@ export function clearComposerDraftContentState(
   const {
     importedShareIds: _importedShareIds,
     context: _context,
+    origin: _origin,
     modelSelection,
     workspaceSelection,
     project: _project,
@@ -2183,6 +2237,8 @@ export function mergeComposerDraftContentState(
       {
         ...existing,
         text,
+        origin:
+          content.text === "" ? existing.origin : joinedDraftOrigin(text, [existing, content]),
         attachments,
         context,
         ...(importedShareIds ? { importedShareIds } : {}),
@@ -2330,7 +2386,6 @@ export function clearComposerDraftContent(
   const previousAttachments = getComposerDraftSnapshot(draftKey).attachments;
   markComposerDraftReset(draftKey);
   clearComposerReplyTarget(draftKey);
-  htmlCardTaintedDraftKeys.delete(draftKey);
   updateComposerDrafts((current) => clearComposerDraftContentState(current, draftKey, options));
   if (!options?.deferAttachmentCleanup) {
     scheduleUnusedComposerAttachmentCleanup(previousAttachments);
@@ -2344,7 +2399,6 @@ export function clearComposerDraft(
   abortComposerDraftOperations(draftKey);
   markComposerDraftReset(draftKey);
   clearComposerReplyTarget(draftKey);
-  htmlCardTaintedDraftKeys.delete(draftKey);
   const previousAttachments = getComposerDraftSnapshot(draftKey).attachments;
   updateComposerDrafts((current) => {
     if (!current[draftKey]) {

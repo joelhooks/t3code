@@ -34,6 +34,8 @@ export interface ProcessRunInput {
   /** Waiting for the preceding poll counts against this call's timeout. */
   readonly pollSemaphore?: Semaphore.Semaphore | undefined;
   readonly env?: NodeJS.ProcessEnv | undefined;
+  /** False makes `env` the child's whole environment, without this process's own. */
+  readonly extendEnv?: boolean | undefined;
   readonly stdin?: string | undefined;
   /** Receives every stdout chunk, including bytes beyond the buffered output limit. */
   readonly onStdoutChunk?: ((chunk: Uint8Array) => void) | undefined;
@@ -305,7 +307,7 @@ const runProcessCore = Effect.fn("processRunner.runProcessCore")(function* (
   const maxOutputBytes = input.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
   const outputMode = input.outputMode ?? "error";
   const truncatedMarker = input.truncatedMarker ?? "";
-  const extendEnv = input.env !== undefined;
+  const extendEnv = input.env !== undefined && input.extendEnv !== false;
   const spawnCommand = yield* resolveSpawnCommand(
     input.command,
     input.args,

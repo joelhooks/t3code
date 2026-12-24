@@ -6,6 +6,7 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { isSkillReloadCommand } from "@t3tools/client-runtime/providerSkills";
+import { isTypedEdit } from "@t3tools/client-runtime/draft-origin";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { saveMobilePreferences } from "../../state/preferences";
@@ -80,6 +81,7 @@ import {
   composerContextImportsAtom,
   getComposerDraftAfterSelection,
   useComposerDraft,
+  type ComposerTextWrite,
   useComposerDraftResetGeneration,
   useComposerReplyTarget,
   waitForComposerContextImport,
@@ -237,7 +239,7 @@ export interface ThreadComposerProps {
   readonly canSteerActiveTurn: boolean;
   readonly hidden: boolean;
   readonly editorRef?: RefObject<ComposerEditorHandle | null>;
-  readonly onChangeDraftMessage: (value: string) => void;
+  readonly onChangeDraftMessage: (value: string, options?: ComposerTextWrite) => void;
   readonly onPickDraftMedia: (source: ComposerMediaSource) => Promise<void>;
   readonly onPickDraftFiles: () => Promise<void>;
   readonly onNativePasteImages: (uris: ReadonlyArray<string>) => Promise<boolean>;
@@ -628,8 +630,14 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     selection: composerMenu.selection,
     readSelection: () => captureComposerDraftInsertion(composerDraftKey),
     hidden: props.hidden,
-    onChangeDraftMessage: (text, selection) => {
-      setComposerDraftText(composerDraftKey, text);
+    onChangeDraftMessage: (text, selection, sendsUnseen) => {
+      setComposerDraftText(composerDraftKey, text, {
+        // Not words that go out before they are shown. Nor words with marks, which come with a
+        // title, tile notes and file names, and an agent can name a file.
+        typed:
+          !sendsUnseen &&
+          !draftHasMarkupAttachment(getComposerDraftSnapshot(composerDraftKey).attachments),
+      });
       rememberComposerDraftSelection(composerDraftKey, text, selection);
     },
     onChangeSelection: composerMenu.onSelectionChange,
@@ -1400,9 +1408,11 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                       );
                       return;
                     }
-                    const previous = getComposerDraftSnapshot(composerDraftKey).text;
-                    props.onChangeDraftMessage(text);
-                    offerToSecurePastedKeys(previous, text);
+                    const previous = getComposerDraftSnapshot(composerDraftKey);
+                    props.onChangeDraftMessage(text, {
+                      typed: isTypedEdit(previous, text),
+                    });
+                    offerToSecurePastedKeys(previous.text, text);
                   }}
                   onSelectionChange={(selection) => {
                     const accepted = acceptedSuggestionRef.current;
@@ -1429,7 +1439,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                         text: paste.text,
                       });
                       const selection = { start: insertion.cursor, end: insertion.cursor };
-                      props.onChangeDraftMessage(insertion.value);
+                      props.onChangeDraftMessage(insertion.value, { typed: true });
                       composerMenu.onSelectionChange(selection);
                     };
                     const capabilities = props.serverConfig?.environment.capabilities;

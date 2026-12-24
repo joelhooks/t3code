@@ -112,6 +112,7 @@ import { resolveProviderCatalog } from "../../provider/ModelManifest.ts";
 import * as ProviderInstallationGate from "../../provider/ProviderInstallationGate.ts";
 import { withInlineContext } from "../ContextHandoffDelivery.ts";
 import { WorkflowAgentTranscriptReadObserver } from "../workflowAgentTranscript.ts";
+import { HELPER_WAIT_INSTRUCTIONS, WATCH_INSTRUCTIONS } from "../../awakes/subagents.ts";
 import * as ClaudeAdapter from "./ClaudeAdapter.ts";
 import {
   ClaudeSdkFrames,
@@ -1079,6 +1080,7 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
       readonly deviceToolsAvailable: boolean;
       readonly browserToolsAvailable?: boolean;
       readonly agentFeedback?: "off" | "on-request" | "auto";
+      readonly watchesAvailable?: boolean;
     }) => {
       const opts = ClaudeAdapter.makeClaudeQueryOptions({
         modelSelection: {
@@ -1094,6 +1096,7 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
         deviceToolsAvailable: input.deviceToolsAvailable,
         browserToolsAvailable: input.browserToolsAvailable ?? false,
         agentFeedback: input.agentFeedback ?? "off",
+        watchesAvailable: input.watchesAvailable ?? false,
         environment: {},
       });
       return Promise.all(
@@ -1142,6 +1145,29 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
       );
     }
     assert.deepEqual(await subagentContext({ mcp: true, deviceToolsAvailable: false }), []);
+    // Only where the parent can arm a watch, so that it can take the wait over.
+    for (const deviceToolsAvailable of [false, true]) {
+      assert.deepEqual(
+        await subagentContext({ mcp: true, deviceToolsAvailable, watchesAvailable: true }),
+        [
+          {
+            hookSpecificOutput: {
+              hookEventName: "SubagentStart",
+              additionalContext: [
+                HELPER_WAIT_INSTRUCTIONS,
+                ...(deviceToolsAvailable
+                  ? [T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH]
+                  : []),
+              ].join("\n\n"),
+            },
+          },
+        ],
+      );
+    }
+    assert.deepEqual(
+      await subagentContext({ mcp: false, deviceToolsAvailable: false, watchesAvailable: true }),
+      [],
+    );
     assert.deepEqual(
       await subagentContext({
         mcp: false,
@@ -2295,6 +2321,31 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
         assert.lengthOf(recoveryCalls, 2);
         assert.equal(recoveryCalls[0]?.cwd, recoveryCalls[1]?.cwd);
       }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("only a session that may arm a watch is told to, and no other prompt changes", () =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("thread-watch-words");
+      const appendFor = Effect.fnUntraced(function* (capability: string | undefined) {
+        const h = yield* makeClaudeHarness({ threadId });
+        yield* (yield* McpProviderSessions.McpProviderSessions).set(
+          makeMcpSession(threadId, {
+            capabilities: new Set(capability === undefined ? [] : [capability]),
+          }),
+        );
+        yield* h.startTurn("Tell me when the export is done.");
+        const prompt = h.claude.latestOptions()?.systemPrompt;
+        assert(typeof prompt === "object" && "append" in prompt && prompt.append !== undefined);
+        return prompt.append;
+      }, Effect.scoped);
+
+      const before = yield* appendFor(undefined);
+      assert.notInclude(before, "awakes_watch");
+      const told = yield* appendFor("watches");
+      assert.include(told, ` ${WATCH_INSTRUCTIONS}\n`);
+      assert.equal(told.replace(` ${WATCH_INSTRUCTIONS}`, ""), before);
+      assert.equal(yield* appendFor("own-watches"), before);
+    }).pipe(Effect.provide(layerAdapterTest)),
   );
 
   it.effect(

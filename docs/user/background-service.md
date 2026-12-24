@@ -89,6 +89,14 @@ Run `t3 service status` on the host to see the log path and health checks:
 
 For T3 Connect issues, see [T3 Connect troubleshooting](./t3-connect-troubleshooting.md).
 
+### An agent says it can't start a server or use the database
+
+T3 Code keeps its agents from starting a second server on the data it is using, and from updating that database with a different version of `t3`. Either could keep your own T3 Code from starting. Everything else agents do with `t3` works as usual.
+
+- **To test T3 Code**, the agent needs a data folder of its own: `t3 serve --base-dir /path/to/another-folder`.
+- **If T3 Code is down**, `t3 service restart` starts the background service, also when an agent runs it.
+- **If you run T3 Code without the background service**, start it yourself, from a terminal outside T3 Code or by opening the desktop app.
+
 ## Reclaim database space
 
 T3 Code automatically prunes old internal history while keeping conversations. To keep large databases small, turn on **Settings → Labs → Delete old tool calls** on each machine. Once its database passes 1 GiB, T3 Code then permanently deletes tool calls, their output and reasoning that nobody has needed for a while:

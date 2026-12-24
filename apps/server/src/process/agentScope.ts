@@ -31,6 +31,8 @@ const AGENTS_PARENT_SLICE = "app-t3code.slice";
 // has those controllers: current systemd delegates cpu, rarely io. TasksMax keeps agents
 // below logind's 33% per-user task limit, leaving forks for the server.
 const AGENTS_PARENT_PROPERTIES = ["CPUWeight=10", "IOWeight=10", "TasksMax=25%"];
+// systemd's own slice for work nobody waits on. systemd-oomd is often told to watch app.slice.
+const BACKGROUND_SLICE = "background.slice";
 
 export function ownedAgentSlice(stateDir: string): string {
   const hash = NodeCrypto.createHash("sha256").update(stateDir).digest("hex").slice(0, 12);
@@ -277,7 +279,10 @@ export const make = Effect.gen(function* () {
       ]).pipe(Effect.map((result) => result._tag === "Some" && result.value.code === 0));
     // Scopes take OOMPolicy from systemd 253; older managers still get scopes.
     const supportsOomPolicy = yield* probe([...SCOPE_OPTIONS, "--property=OOMPolicy=stop"]);
-    if (!supportsOomPolicy && !(yield* probe(SCOPE_OPTIONS))) {
+    // And RuntimeMaxSec from 244.
+    const supportsRuntimeMax =
+      supportsOomPolicy || (yield* probe([...SCOPE_OPTIONS, "--property=RuntimeMaxSec=60"]));
+    if (!supportsRuntimeMax && !(yield* probe(SCOPE_OPTIONS))) {
       yield* Effect.logInfo("Agent scopes are off: no systemd user manager");
       return undefined;
     }
@@ -347,6 +352,7 @@ export const make = Effect.gen(function* () {
       systemctl,
       runtimeDir,
       supportsOomPolicy,
+      supportsRuntimeMax,
       applyMemoryLimits,
     };
   });
@@ -681,6 +687,8 @@ export const make = Effect.gen(function* () {
       env,
       survivesRestart,
       shared,
+      properties = [],
+      background,
     }) {
       const resolved = yield* resolve(command, env ?? hostEnvironment);
       if (resolved === null) return { command, args };
@@ -695,10 +703,12 @@ export const make = Effect.gen(function* () {
       const owned = threadId !== undefined && !(continuing && shared === true);
       if (threadId !== undefined)
         yield* track(scope.systemctl, threadId, owned ? unit : undefined, shared === true);
+      const limited = scope.supportsRuntimeMax ? background : undefined;
+      const agentSlice = survivesRestart === true ? AGENT_SLICE : ownedSlice;
       const systemdScope: AgentSystemdScope = {
         systemdRun: scope.systemdRun,
         runtimeDir: scope.runtimeDir,
-        slice: survivesRestart === true ? AGENT_SLICE : ownedSlice,
+        slice: limited === undefined ? agentSlice : BACKGROUND_SLICE,
         unit,
         // Without an owning thread nothing reads the result, so let systemd
         // unload the unit even when it fails.
@@ -708,6 +718,8 @@ export const make = Effect.gen(function* () {
             ? [`--property=OOMPolicy=${continuing ? "continue" : "stop"}`]
             : []),
           ...(owned ? [] : ["--collect"]),
+          ...(limited === undefined ? [] : [`--property=RuntimeMaxSec=${limited.maxRuntimeMs}ms`]),
+          ...properties.map((property) => `--property=${property}`),
         ],
       };
       return {

@@ -1,17 +1,7 @@
-// oxlint-disable-next-line effecttsgo/node-builtin-import -- A synchronous digest inside the pure usage summary builder.
+// oxlint-disable effecttsgo/node-builtin-import -- A synchronous digest inside the pure usage summary builder, and Node's string limit.
+import * as NodeBuffer from "node:buffer";
 import * as NodeCrypto from "node:crypto";
 import {
-  defaultInstanceIdForDriver,
-  ProviderInstanceId,
-  type ProviderInstanceConfig,
-} from "@t3tools/contracts/providerInstance";
-import {
-  providerInstanceConfigEnabledFlag,
-  resolveProviderInstanceEnabled,
-  type ServerSettings as ServerSettingsValue,
-} from "@t3tools/contracts/settings";
-import {
-  type UsageAccessRequest,
   type UsageProviderKind,
   type UsageSource,
   type UsagePricing,
@@ -21,7 +11,6 @@ import {
   UsageReadError,
 } from "@t3tools/contracts/usage";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -31,27 +20,15 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
-import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
-import * as HttpClient from "effect/http/HttpClient";
-import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
 import { ATOMIC_WRITE_TEMP_PREFIX, writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { formatMalformedUsageWarning } from "@t3tools/shared/usageFormat";
-import * as ServerConfig from "../config.ts";
-import * as ServerSettings from "../serverSettings.ts";
-import { BUILT_IN_USAGE_DRIVERS, type BuiltInUsageReadersEnv } from "../provider/builtInDrivers.ts";
-import type { ProviderDriver } from "@t3tools/provider-core/server/driver";
-import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
-import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
-import type {
-  ProviderUsageInstance,
-  TranscriptUsageFormat,
-  UsageRecord,
-} from "@t3tools/provider-core/server/usage";
+import { BUILT_IN_USAGE_DRIVERS } from "../provider/builtInDrivers.ts";
+import type { TranscriptUsageFormat, UsageRecord } from "@t3tools/provider-core/server/usage";
 import { grokUsageFormat } from "./grokTranscriptUsage.ts";
 import {
   canonicalModelFilter,
@@ -69,10 +46,8 @@ import {
   type RateTable,
   sameRateTable,
 } from "./usagePricing.ts";
-import { piLaunchSessionDir } from "@t3tools/provider-pi/server/usage";
 import {
   DESKTOP_HOST_SCOPE_ENV,
-  hashCacheDiscriminator,
   listTranscriptFiles,
   readDirectoryVolumeId,
   readPhysicalSourceId,
@@ -83,14 +58,14 @@ import {
   dedupeWithinFile,
   LEGACY_SCAN_CACHE_FILE_NAMES,
   LEGACY_SCAN_CACHE_FILE_NAMES_WITH_CHANGES,
-  makeScanCacheWriter,
   SCAN_CACHE_FILE_NAME,
-  scanCacheBase,
   type CachedFile,
   type ScanCache,
 } from "./usageScanCache.ts";
+import { makeScanStore } from "./usageScanStore.ts";
+import * as UsageSources from "./UsageSources.ts";
 
-const LITELLM_RATES_URL =
+export const LITELLM_RATES_URL =
   "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json";
 const LITELLM_RATES_API_URL =
   "https://api.github.com/repos/BerriAI/litellm/contents/model_prices_and_context_window.json?ref=main";
@@ -104,6 +79,8 @@ const MTIME_SLACK_MS = 36 * 60 * 60 * 1000;
 const MAX_HOURLY_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 const STALE_TEMP_DIRECTORY_MS = 60 * 60 * 1000;
+// How long a cache an older version left behind may still become readable again.
+const UNREADABLE_LEGACY_CACHE_MS = 30 * 24 * 60 * 60 * 1000;
 
 const TRANSCRIPT_READ_CONCURRENCY = 4;
 const TRANSCRIPT_DIR_CONCURRENCY = 4;
@@ -115,10 +92,6 @@ const FILE_ROLLUP_CONTEXT_LIMIT = 2;
 
 const transcriptReaders = BUILT_IN_USAGE_DRIVERS.flatMap((driver) =>
   driver.usage?.kind === "transcripts" ? [{ driver, reader: driver.usage }] : [],
-);
-
-const scanReaders = BUILT_IN_USAGE_DRIVERS.flatMap((driver) =>
-  driver.usage?.kind === "scan" ? [{ driver, reader: driver.usage }] : [],
 );
 
 const providerRateModels = new Map(
@@ -172,20 +145,8 @@ const decodeScanCacheFile = Schema.decodeUnknownEffect(ScanCacheJson);
 
 function decodeSnapshot(document: unknown) {
   const files = decodeScanCache(document, transcriptFormats);
-  const saved = document as {
-    readonly baseId?: unknown;
-    readonly files?: unknown;
-    readonly order?: unknown;
-  } | null;
-  const paths =
-    typeof saved?.files === "object" && saved.files !== null ? Object.keys(saved.files) : undefined;
-  return {
-    files,
-    paths: paths ?? [],
-    order: saved?.order,
-    id: typeof saved?.baseId === "string" ? saved.baseId : undefined,
-    complete: paths?.length === files.size,
-  };
+  const saved = document as { readonly baseId?: unknown } | null;
+  return { files, id: typeof saved?.baseId === "string" ? saved.baseId : undefined };
 }
 
 const encodeUsageRecordKey = Schema.encodeSync(ScanCacheJson);
@@ -195,26 +156,6 @@ const CachedSource = Schema.Struct({
   // Keep canonical roots when a symlink disappears, so its cached files still belong here.
   transcriptDirs: Schema.optional(Schema.Record(Schema.String, Schema.String)),
 });
-
-// The retired Grok driver always resolves as disabled, so its usage follows the saved flags instead.
-function grokInstanceEnabled(
-  instance: Pick<ProviderInstanceConfig, "enabled" | "config">,
-): boolean {
-  const configEnabled = providerInstanceConfigEnabledFlag(instance.config);
-  return (
-    instance.enabled !== false &&
-    configEnabled !== false &&
-    (instance.enabled === true || configEnabled === true)
-  );
-}
-
-function usageInstanceEnabled(
-  instance: Pick<ProviderInstanceConfig, "driver" | "enabled" | "config">,
-): boolean {
-  return instance.driver === "grok"
-    ? grokInstanceEnabled(instance)
-    : resolveProviderInstanceEnabled(instance);
-}
 
 function isLaterRead(a: CachedFile, b: CachedFile): boolean {
   return a.mtimeMs > b.mtimeMs || (a.mtimeMs === b.mtimeMs && a.size > b.size);
@@ -344,13 +285,18 @@ export class UsageService extends Context.Service<
   }
 >()("t3/usage/UsageService") {}
 
+/** Where a scan keeps its caches. */
+export class UsageStorage extends Context.Service<
+  UsageStorage,
+  { readonly stateDir: string; readonly baseDir: string }
+>()("t3/usage/UsageService/UsageStorage") {}
+
 export const make = Effect.gen(function* () {
   const serviceScope = yield* Effect.scope;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const config = yield* ServerConfig.ServerConfig;
-  const settingsService = yield* ServerSettings.ServerSettingsService;
-  const httpClient = yield* HttpClient.HttpClient;
+  const config = yield* UsageStorage;
+  const server = yield* UsageSources.UsageSources;
   const hostEnvironment = yield* HostProcess.Environment;
   const hostPlatform = yield* HostProcess.Platform;
   const hostScope = hostEnvironment[DESKTOP_HOST_SCOPE_ENV]?.trim();
@@ -371,7 +317,6 @@ export const make = Effect.gen(function* () {
       return id;
     });
   const hostname = yield* HostProcess.Hostname;
-  const readerContext = yield* Effect.context<BuiltInUsageReadersEnv>();
 
   const fileCache: ScanCache = new Map();
   let fileCacheVersion = 0;
@@ -519,7 +464,7 @@ export const make = Effect.gen(function* () {
 
   const ratesCachePath = path.join(config.stateDir, "usage-model-rates.json");
   const scanCachePath = path.join(config.stateDir, SCAN_CACHE_FILE_NAME);
-  const changesPath = `${scanCachePath}.changes`;
+  const scanStore = yield* makeScanStore(scanCachePath, transcriptFormats);
   const summaryCachePath = path.join(config.stateDir, SUMMARY_DISK_CACHE_FILE_NAME);
   const statFingerprint = (filePath: string) =>
     fileSystem.stat(filePath).pipe(
@@ -529,7 +474,7 @@ export const make = Effect.gen(function* () {
       })),
       Effect.catchCause(() => Effect.succeed({ size: 0, mtimeMs: 0 })),
     );
-  const writeCacheFile = (filePath: string, contents: string | Iterable<string>) =>
+  const writeCacheFile = (filePath: string, contents: string) =>
     writeFileStringAtomically({ filePath, contents }).pipe(
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),
@@ -586,14 +531,11 @@ export const make = Effect.gen(function* () {
   });
 
   const fetchRates = (url: string, accept = "application/json") =>
-    httpClient.get(url, { headers: { accept } }).pipe(
-      Effect.flatMap(HttpClientResponse.filterStatusOk),
-      Effect.flatMap((response) => response.json),
+    server.fetchRates({ url, accept }).pipe(
       Effect.map((document) => {
         const parsed = parseRateTable(document);
         return parsed.size > 0 ? { document, parsed } : null;
       }),
-      Effect.timeout(10_000),
       Effect.catchCause(() => Effect.succeed(null)),
     );
 
@@ -730,85 +672,8 @@ export const make = Effect.gen(function* () {
     Effect.withSpan("UsageService.refreshRates"),
   );
 
-  const readSettings = settingsService.getSettings.pipe(
-    Effect.catchCause(
-      (cause) =>
-        new UsageReadError({
-          reason: "scanFailed",
-          detail: "Server settings could not be read.",
-          cause: Cause.squash(cause),
-        }),
-    ),
-  );
-
-  // Only enabled instances, and only those the user allowed; the rest are never read.
-  const usageInstances = Effect.fn("UsageService.usageInstances")(function* <Config>(
-    driver: ProviderDriver<Config, unknown, unknown>,
-    settings: ServerSettingsValue,
-    access: "allowed" | "unasked" = "allowed",
-  ) {
-    const entries = Object.entries(settings.providerInstances).filter(
-      ([, instance]) => instance.driver === driver.driverKind,
-    );
-    const defaultId = defaultInstanceIdForDriver(driver.driverKind);
-    if (
-      driver.metadata.hasDefaultInstance !== false &&
-      !Object.hasOwn(settings.providerInstances, defaultId)
-    ) {
-      entries.push([defaultId, { driver: driver.driverKind }]);
-    }
-    const decodeConfig = Schema.decodeUnknownOption(driver.configSchema);
-    return yield* Effect.forEach(
-      entries.filter(
-        ([, instance]) =>
-          usageInstanceEnabled(instance) &&
-          (access === "allowed"
-            ? instance.usageAccess === "allowed"
-            : instance.usageAccess === undefined),
-      ),
-      Effect.fnUntraced(function* ([id, instance]) {
-        const instanceConfig: ProviderUsageInstance<Config> = {
-          instanceId: ProviderInstanceId.make(id),
-          config: Option.getOrUndefined(decodeConfig(instance.config ?? {})),
-          environment: yield* mergeProviderInstanceEnvironment(
-            instance.environment,
-            hostEnvironment,
-          ),
-          configured: Object.hasOwn(settings.providerInstances, id),
-        };
-        return instanceConfig;
-      }),
-    );
-  });
-
-  // Enabled instances nobody has answered for yet. Finding a transcript folder only resolves paths.
-  const accessRequests = Effect.fn("UsageService.accessRequests")(function* (
-    settings: ServerSettingsValue,
-  ) {
-    const requests: Array<UsageAccessRequest> = [];
-    for (const driver of BUILT_IN_USAGE_DRIVERS) {
-      const reader = driver.usage;
-      if (reader === undefined) continue;
-      for (const instance of yield* usageInstances(driver, settings, "unasked")) {
-        const paths =
-          reader.kind === "transcripts"
-            ? (yield* reader.directories(instance, { awaitRefresh: false })).flatMap((entry) =>
-                entry.refreshing ? [] : (entry.transcriptDirs ?? [entry.dir]),
-              )
-            : [];
-        requests.push({
-          instanceId: instance.instanceId,
-          driver: driver.driverKind,
-          provider: reader.provider,
-          paths,
-        });
-      }
-    }
-    return requests;
-  });
-
   const resolveTranscriptDirs = Effect.fn("UsageService.resolveTranscriptDirs")(function* (
-    settings: ServerSettingsValue,
+    settings: UsageSources.UsageScanSettings,
     retentionCutoffMs: number,
     awaitRefresh: boolean,
   ) {
@@ -829,45 +694,11 @@ export const make = Effect.gen(function* () {
           );
         }),
       );
-    const sources = yield* Effect.forEach(transcriptReaders, ({ driver, reader }) =>
-      Effect.gen(function* () {
-        const directories = yield* Effect.forEach(
-          yield* usageInstances(driver, settings),
-          (instance) => reader.directories(instance, { awaitRefresh }),
-        );
-        return {
-          provider: reader.provider,
-          format: reader.format,
-          directories: directories.flat(),
-        };
-      }),
-    );
-    // The retired ACP driver still has transcripts on disk. Honor existing usage grants.
-    const grokDirectories = yield* Effect.forEach(
-      Object.values(settings.providerInstances).filter(
-        (instance) =>
-          instance.driver === "grok" &&
-          instance.usageAccess === "allowed" &&
-          usageInstanceEnabled(instance),
-      ),
-      (instance) =>
-        Effect.gen(function* () {
-          const environment = yield* mergeProviderInstanceEnvironment(
-            instance.environment?.filter(({ name }) => name.toUpperCase() === "GROK_HOME"),
-            hostEnvironment,
-          );
-          const home = yield* HostProcess.HomeDirectory;
-          return {
-            dir: path.resolve(
-              expandHomePath(environment.GROK_HOME?.trim() || path.join(home, ".grok"), home),
-              "sessions",
-            ),
-            fileName: "updates.jsonl",
-          };
-        }),
-    );
-    sources.push({ provider: "grok", format: grokUsageFormat, directories: grokDirectories });
-    for (const { provider, format, directories } of sources) {
+    for (const { provider, directories } of yield* server.transcriptDirectories({
+      settingsId: settings.id,
+      awaitRefresh,
+    })) {
+      const format = transcriptFormats.get(provider)!;
       for (const { dir: directory, transcriptDirs, fileName, refreshing } of directories) {
         if (refreshing) {
           const key = `${provider}\0${directory}`;
@@ -971,39 +802,28 @@ export const make = Effect.gen(function* () {
     return { dirs, pending };
   });
 
-  let base: ReturnType<typeof scanCacheBase> | undefined;
   let scanCacheLoaded = false;
   const unmergedLegacyPaths = new Set<string>();
   // Share first loads so concurrent readers cannot scan against a still-empty cache.
   const ensureScanCacheLoaded = yield* Effect.cached(
     Effect.gen(function* () {
       const readDocument = (filePath: string) =>
-        fileSystem.readFileString(filePath).pipe(
-          Effect.flatMap((raw) => decodeScanCacheFile(raw)),
+        fileSystem.stat(filePath).pipe(
+          // No version could load a file longer than a string, so there is nothing to wait for.
+          Effect.flatMap((info) =>
+            Number(info.size) > NodeBuffer.constants.MAX_STRING_LENGTH
+              ? Effect.succeed(null)
+              : fileSystem
+                  .readFileString(filePath)
+                  .pipe(Effect.flatMap((raw) => decodeScanCacheFile(raw))),
+          ),
           Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)),
           Effect.catchCause(() => Effect.succeed("unreadable" as const)),
         );
-      const saved = yield* readDocument(scanCachePath);
-      let document = saved === "unreadable" ? null : saved;
-      const current = document !== null;
-      const snapshot = decodeSnapshot(document);
-      let decoded = snapshot.files;
-      let complete = snapshot.complete;
-      if (snapshot.id !== undefined) {
-        const loaded = scanCacheBase(snapshot.id, decoded, snapshot.paths);
-        if (complete) base = loaded;
-        const changes = yield* readDocument(changesPath);
-        if (changes !== null && changes !== "unreadable") {
-          const patch = decodeSnapshot(changes);
-          if (patch.id === snapshot.id) {
-            for (const [path, entry] of patch.files) decoded.set(path, entry);
-            const restored = loaded.restoreOrder(decoded, patch);
-            complete = complete && patch.complete && restored !== undefined;
-            decoded = restored ?? decoded;
-            document = changes;
-          }
-        }
-      }
+      const saved = yield* scanStore.load;
+      let document: unknown = saved?.extra ?? null;
+      const current = saved !== undefined;
+      const decoded = saved?.files ?? new Map<string, CachedFile>();
       // An older server sharing this directory may have saved usage this cache never held, and an
       // older version's changes file holds usage its snapshot lacks, deleted transcripts included.
       // One that could not be read stays on disk with its snapshot, and is merged on a later start,
@@ -1049,7 +869,10 @@ export const make = Effect.gen(function* () {
           cacheDirty = true;
         }
       }
-      for (const [path, entry] of decoded) setFileCache(path, entry);
+      for (const [path, entry] of decoded) {
+        setFileCache(path, entry);
+        yield* Effect.yieldNow;
+      }
       if (current && !cacheDirty) persistedFileCacheVersion = fileCacheVersion;
       scanCacheLoaded = true;
       const sources = decodeCachedSources(document);
@@ -1057,7 +880,7 @@ export const make = Effect.gen(function* () {
         for (const [key, source] of Object.entries(sources.value.sources))
           sourceCache.set(key, source);
         // Coverage describes the saved files, so it needs every one, in this version's format.
-        if (current && complete && fileCache.size > 0) {
+        if (saved?.complete === true && fileCache.size > 0) {
           for (const [key, since] of Object.entries(sources.value.coveredSince ?? {}))
             coveredSince.set(key, since);
         }
@@ -1076,107 +899,24 @@ export const make = Effect.gen(function* () {
   let summaryCacheDirty = false;
   let scanCacheChangedSinceBoot = false;
   let persistedFingerprint: string | undefined;
-  const summaryFingerprint = Effect.gen(function* () {
-    const [scan, changes, rates] = yield* Effect.all([
-      statFingerprint(scanCachePath),
-      statFingerprint(changesPath),
-      statFingerprint(ratesCachePath),
-    ]);
-    return scan.size > 0
-      ? [scan, changes, rates].map(({ size, mtimeMs }) => `${size}:${mtimeMs}`).join("/")
-      : undefined;
+  const summaryFingerprint = Effect.fnUntraced(function* (scan: string | undefined) {
+    if (scan === undefined) return undefined;
+    const rates = yield* statFingerprint(ratesCachePath);
+    return `${scan}/${rates.size}:${rates.mtimeMs}`;
   });
+  const savedSummaryFingerprint = scanStore.revision.pipe(Effect.flatMap(summaryFingerprint));
 
-  const SAFE_USAGE_ENV_KEYS = new Set([
-    "CLAUDE_CONFIG_DIR",
-    "CODEX_HOME",
-    "COPILOT_HOME",
-    "HOME",
-    "USERPROFILE",
-    "PI_CODING_AGENT_DIR",
-    "PI_CODING_AGENT_SESSION_DIR",
-    "GROK_HOME",
-    "OPENCODE_DATA_DIR",
-    "XDG_DATA_HOME",
-    "ANTIGRAVITY_DATA_DIR",
-    "MUSE_HOME",
-  ]);
-
-  const persistedSummarySettings = (settings: ServerSettingsValue) => ({
-    usageHistoryRetentionDays: settings.usageHistoryRetentionDays,
-    usagePriceOverrides: settings.usagePriceOverrides,
-    usageModelAliases: settings.usageModelAliases,
-    providerInstances: Object.entries(settings.providerInstances)
-      .map(([id, instance]) => {
-        const instanceConfig =
-          typeof instance.config === "object" && instance.config !== null
-            ? (instance.config as Record<string, unknown>)
-            : undefined;
-        const normalizeEnvName = (name: string) =>
-          hostPlatform === "win32" ? name.toUpperCase() : name;
-        const safeEnvMap = new Map<string, string | null>();
-        if (instance.driver === "githubCopilot" && hostEnvironment.COPILOT_HOME) {
-          safeEnvMap.set(
-            "COPILOT_HOME",
-            `sha256:${hashCacheDiscriminator(hostEnvironment.COPILOT_HOME)}`,
-          );
-        }
-        for (const variable of instance.environment ?? []) {
-          const normalizedName = normalizeEnvName(variable.name);
-          if (!SAFE_USAGE_ENV_KEYS.has(normalizedName)) continue;
-          // Like mergeProviderInstanceEnvironment, an unresolved secret reference unsets the name.
-          if (typeof variable.value !== "string") {
-            safeEnvMap.set(normalizedName, null);
-            continue;
-          }
-          const encodedValue = variable.sensitive
-            ? `sha256:${hashCacheDiscriminator(variable.value)}`
-            : variable.value;
-          safeEnvMap.set(normalizedName, encodedValue);
-        }
-        const safeEnv = [...safeEnvMap.entries()].sort(([a], [b]) => a.localeCompare(b));
-        const piSessionDir =
-          instance.driver === "pi" && typeof instanceConfig?.["launchArgs"] === "string"
-            ? (piLaunchSessionDir(instanceConfig["launchArgs"]) ?? null)
-            : null;
-        const cursorKeyVar =
-          instance.driver === "cursor"
-            ? instance.environment?.findLast(
-                (variable) => normalizeEnvName(variable.name) === "CURSOR_API_KEY",
-              )
-            : undefined;
-        const cursorKey = typeof cursorKeyVar?.value === "string" ? cursorKeyVar.value.trim() : "";
-        // An unresolved secret unsets the name instead of inheriting it, so it needs its own key.
-        const cursorAccountDiscriminator =
-          cursorKeyVar !== undefined && typeof cursorKeyVar.value !== "string"
-            ? "unresolved"
-            : cursorKey.length > 0
-              ? `sha256:${hashCacheDiscriminator(cursorKey)}`
-              : null;
-        return [
-          id,
-          instance.driver,
-          usageInstanceEnabled(instance),
-          instance.usageAccess ?? null,
-          typeof instanceConfig?.["setupMode"] === "string" ? instanceConfig["setupMode"] : null,
-          typeof instanceConfig?.["homePath"] === "string" ? instanceConfig["homePath"] : null,
-          typeof instanceConfig?.["binaryPath"] === "string" ? instanceConfig["binaryPath"] : null,
-          piSessionDir,
-          cursorAccountDiscriminator,
-          safeEnv,
-        ] as const;
-      })
-      .sort(([a], [b]) => a.localeCompare(b)),
-  });
-
-  const persistedSummaryKey = (input: UsageSummaryInput, settings: ServerSettingsValue) =>
+  const persistedSummaryKey = (
+    input: UsageSummaryInput,
+    settings: UsageSources.UsageScanSettings,
+  ) =>
     JSON.stringify([
       input.timeZone,
       input.sinceDay,
       input.untilDay,
       input.resolution ?? "day",
       input.modelFilter ?? null,
-      persistedSummarySettings(settings),
+      settings.id,
     ]);
 
   const rememberPersistedSummary = (
@@ -1203,7 +943,7 @@ export const make = Effect.gen(function* () {
       const raw = yield* fileSystem.readFileString(summaryCachePath);
       const saved = yield* decodePersistedSummaryCache(raw);
       if (saved.contractVersion !== USAGE_CONTRACT_VERSION) return;
-      if (saved.fingerprint !== (yield* summaryFingerprint)) return;
+      if (saved.fingerprint !== (yield* savedSummaryFingerprint)) return;
       persistedFingerprint = saved.fingerprint;
       for (const entry of saved.entries) {
         if (!persistedSummaries.has(entry.key)) {
@@ -1227,7 +967,10 @@ export const make = Effect.gen(function* () {
   const removeSupersededCacheFiles = Effect.gen(function* () {
     for (const fileName of LEGACY_SCAN_CACHE_FILE_NAMES) {
       const legacyPath = path.join(config.stateDir, fileName);
-      if (unmergedLegacyPaths.has(legacyPath)) continue;
+      if (unmergedLegacyPaths.has(legacyPath)) {
+        const { mtimeMs } = yield* statFingerprint(legacyPath);
+        if (mtimeMs > (yield* Clock.currentTimeMillis) - UNREADABLE_LEGACY_CACHE_MS) continue;
+      }
       yield* fileSystem.remove(legacyPath).pipe(Effect.ignore);
       yield* fileSystem.remove(`${legacyPath}.changes`).pipe(Effect.ignore);
     }
@@ -1258,19 +1001,11 @@ export const make = Effect.gen(function* () {
       cacheDirty = false;
       const snapshotFileCacheVersion = fileCacheVersion;
       yield* Effect.gen(function* () {
-        const changes = base?.changes(fileCache);
-        const snapshot =
-          changes === undefined ? scanCacheBase(NodeCrypto.randomUUID(), fileCache) : base!;
-        const contents = makeScanCacheWriter()(changes?.files ?? fileCache, {
-          order: changes?.order,
-          baseId: snapshot.id,
+        yield* scanStore.save(fileCache, {
           sources: Object.fromEntries(sourceCache),
           coveredSince: Object.fromEntries(coveredSince),
         });
-        yield* writeCacheFile(changes === undefined ? scanCachePath : changesPath, contents);
-        base = snapshot;
         persistedFileCacheVersion = snapshotFileCacheVersion;
-        if (changes === undefined) yield* fileSystem.remove(changesPath).pipe(Effect.ignore);
       }).pipe(
         Effect.andThen(
           Effect.suspend(() => {
@@ -1293,7 +1028,7 @@ export const make = Effect.gen(function* () {
       persistedFileCacheVersion === fileCacheVersion &&
       persistedRatesVersion === ratesVersion
     ) {
-      const fingerprint = yield* summaryFingerprint;
+      const fingerprint = yield* summaryFingerprint(scanStore.savedRevision());
       // Keep summaryCacheDirty set if the scan cache snapshot is not on disk yet or drifted from
       // in-memory state, so the next flush writes both together.
       if (
@@ -1373,16 +1108,6 @@ export const make = Effect.gen(function* () {
           cacheDirty || summaryCacheDirty
             ? trackPersist(persistCaches).pipe(Effect.flatMap(Fiber.await))
             : Effect.void,
-        ),
-      ),
-      Effect.andThen(
-        Effect.forEach(
-          scanReaders,
-          ({ reader }) =>
-            reader.awaitPersisted === undefined
-              ? Effect.void
-              : reader.awaitPersisted(config.stateDir).pipe(Effect.provideContext(readerContext)),
-          { concurrency: "unbounded", discard: true },
         ),
       ),
       Effect.asVoid,
@@ -1724,7 +1449,7 @@ export const make = Effect.gen(function* () {
   const collectDirs = Effect.fn("UsageService.collectDirs")(function* (
     { dirs, pending }: Effect.Success<ReturnType<typeof resolveTranscriptDirs>>,
     windowStartMs: number,
-    settings: ServerSettingsValue,
+    settings: UsageSources.UsageScanSettings,
     retentionCutoffMs: number,
     awaitRefresh: boolean,
     transcriptsFromMemory: boolean,
@@ -1743,24 +1468,22 @@ export const make = Effect.gen(function* () {
       oldestReusedScanAtMs = lastScanReaderFreshAtMs;
     }
 
-    const scans = Effect.forEach(
-      scanReaders,
-      ({ driver, reader }) =>
-        usageInstances(driver, settings).pipe(
-          Effect.flatMap((instances) =>
-            reader.scan({
-              instances,
-              settings,
-              windowStartMs,
-              retentionCutoffMs,
-              awaitRefresh,
-              fromMemory: scansFromMemory,
-              ...(scanReadersCouldReuse && maxStaleMs !== undefined ? { maxStaleMs } : {}),
-              stateDir: config.stateDir,
-            }),
-          ),
-          Effect.flatMap((sources) =>
-            Effect.forEach(sources, ({ volumeId, ...source }) =>
+    const scans = server
+      .scan({
+        settingsId: settings.id,
+        windowStartMs,
+        retentionCutoffMs,
+        awaitRefresh,
+        fromMemory: scansFromMemory,
+        ...(scanReadersCouldReuse && maxStaleMs !== undefined ? { maxStaleMs } : {}),
+      })
+      .pipe(
+        Effect.flatMap((scanned) =>
+          Effect.forEach(
+            scanned.flatMap(({ provider, sources }) =>
+              sources.map((source) => ({ ...source, provider })),
+            ),
+            ({ volumeId, ...source }) =>
               Effect.map(
                 // A reader's own volumeId names a remote account, not a local directory.
                 volumeId === undefined
@@ -1772,17 +1495,13 @@ export const make = Effect.gen(function* () {
                 ([resolved, sourceId]): ScannedDir => ({
                   ...source,
                   files: source.files?.map((file) => ({ ...file, malformedRecords: [] })) ?? null,
-                  provider: reader.provider,
                   volumeId: resolved,
                   ...(sourceId === undefined ? {} : { physicalSourceId: sourceId }),
                 }),
               ),
-            ),
           ),
-          Effect.provideContext(readerContext),
         ),
-      { concurrency: "unbounded" },
-    );
+      );
 
     // Scan independent transcript directories concurrently with bounded concurrency; Effect.forEach preserves order.
     const [transcripts, scanDirs] = yield* Effect.all(
@@ -1821,7 +1540,7 @@ export const make = Effect.gen(function* () {
       ],
       { concurrency: "unbounded" },
     );
-    const flattenedScanDirs = scanDirs.flat();
+    const flattenedScanDirs = scanDirs;
     if (
       !scansFromMemory &&
       !scanReadersCouldReuse &&
@@ -1843,7 +1562,7 @@ export const make = Effect.gen(function* () {
 
   const summaryCacheKey = (
     input: UsageSummaryInput,
-    settings: ServerSettingsValue,
+    settings: UsageSources.UsageScanSettings,
     ratesVer: number,
     cacheVer: number,
   ) =>
@@ -1871,7 +1590,7 @@ export const make = Effect.gen(function* () {
 
   const scanSummary = Effect.fn("UsageService.scanSummary")(function* (
     input: UsageSummaryInput,
-    settings: ServerSettingsValue,
+    settings: UsageSources.UsageScanSettings,
     provisional: boolean,
   ) {
     if (input.sinceDay > input.untilDay) {
@@ -1922,7 +1641,7 @@ export const make = Effect.gen(function* () {
       yield* ensurePersistedSummariesLoaded;
       const saved = persistedSummaries.get(persistedSummaryKey(input, settings))?.summary;
       if (saved !== undefined && persistedFingerprint !== undefined) {
-        if (persistedFingerprint === (yield* summaryFingerprint)) {
+        if (persistedFingerprint === (yield* savedSummaryFingerprint)) {
           const countedSources = new Set<string>();
           for (const bucket of saved.buckets) {
             countedSources.add(`${bucket.provider}\0${bucket.sourcePath ?? ""}`);
@@ -1996,9 +1715,7 @@ export const make = Effect.gen(function* () {
 
     const awaitRefresh = input.awaitRefresh === true;
     const collect = Effect.gen(function* () {
-      const resolved = yield* resolveTranscriptDirs(settings, retentionCutoffMs, awaitRefresh).pipe(
-        Effect.provideContext(readerContext),
-      );
+      const resolved = yield* resolveTranscriptDirs(settings, retentionCutoffMs, awaitRefresh);
       // A window no complete scan has read would show partial totals, so every directory must cover it.
       // Saved files are keyed by path, so two providers reading one directory keep only one parse.
       const allTranscriptDirs = resolved.dirs.flatMap((source) => source.transcriptDirs);
@@ -2011,10 +1728,7 @@ export const make = Effect.gen(function* () {
         );
       // With no enabled usage grant, no reader can return history, so a cold provisional answer
       // skips the remote pricing fetch while still loading saved rates and their background refresh.
-      const hasAllowedUsageInstance = Object.values(settings.providerInstances).some(
-        (instance) => instance.usageAccess === "allowed" && usageInstanceEnabled(instance),
-      );
-      const skipsPricing = provisional && !fromMemory && !hasAllowedUsageInstance;
+      const skipsPricing = provisional && !fromMemory && !settings.hasAllowedInstance;
       const [, collected] = yield* Effect.all(
         [
           fromMemory
@@ -2265,10 +1979,11 @@ export const make = Effect.gen(function* () {
         }
       }
       if (pending.size === 0) continue;
-      const resolved = yield* reader
-        .resolveServiceTiers([...pending])
-        .pipe(Effect.provideContext(readerContext));
-      for (const [record, speed] of resolved) {
+      const records = [...pending];
+      const speeds = yield* server.resolveServiceTiers({ provider: reader.provider, records });
+      for (const [index, record] of records.entries()) {
+        const speed = speeds[index];
+        if (speed === undefined) continue;
         const { unresolvedServiceTierTurnId: _turnId, ...rest } = record;
         resolvedRecords.set(record, { ...rest, speed });
         resolvedAny = true;
@@ -2516,42 +2231,39 @@ export const make = Effect.gen(function* () {
       });
     }
 
-    yield* settingsService
-      .withSettingsSnapshot((currentSettings) =>
-        Effect.sync(() => {
-          if (settings.usageHistoryRetentionDays === currentSettings.usageHistoryRetentionDays) {
-            let pruned = 0;
-            for (const [filePath, entry] of fileCache) {
-              if (entry.mtimeMs < retentionCutoffMs && deleteFileCache(filePath)) {
-                pruned += 1;
-                scanFileCacheVersion += 1;
-              }
-            }
-            if (pruned > 0) {
-              cacheDirty = true;
-              // Pruned files are no longer saved, so nothing before the cutoff stays covered.
-              for (const [key, since] of coveredSince) {
-                if (since < retentionCutoffMs) coveredSince.set(key, retentionCutoffMs);
-              }
-              for (const [key, entries] of lastFullScans) {
-                lastFullScans.set(
-                  key,
-                  entries.map((entry) =>
-                    entry.windowStartMs < retentionCutoffMs
-                      ? { ...entry, windowStartMs: retentionCutoffMs }
-                      : entry,
-                  ),
-                );
-              }
+    yield* server.settings().pipe(
+      Effect.map((currentSettings) => {
+        if (settings.usageHistoryRetentionDays === currentSettings.usageHistoryRetentionDays) {
+          let pruned = 0;
+          for (const [filePath, entry] of fileCache) {
+            if (entry.mtimeMs < retentionCutoffMs && deleteFileCache(filePath)) {
+              pruned += 1;
+              scanFileCacheVersion += 1;
             }
           }
-        }),
-      )
-      .pipe(
-        Effect.catchCause((cause) =>
-          Effect.logWarning("failed to read settings before pruning the usage cache", { cause }),
-        ),
-      );
+          if (pruned > 0) {
+            cacheDirty = true;
+            // Pruned files are no longer saved, so nothing before the cutoff stays covered.
+            for (const [key, since] of coveredSince) {
+              if (since < retentionCutoffMs) coveredSince.set(key, retentionCutoffMs);
+            }
+            for (const [key, entries] of lastFullScans) {
+              lastFullScans.set(
+                key,
+                entries.map((entry) =>
+                  entry.windowStartMs < retentionCutoffMs
+                    ? { ...entry, windowStartMs: retentionCutoffMs }
+                    : entry,
+                ),
+              );
+            }
+          }
+        }
+      }),
+      Effect.catchCause((cause) =>
+        Effect.logWarning("failed to read settings before pruning the usage cache", { cause }),
+      ),
+    );
 
     const aggregated = aggregator.finish();
     // Reused scans keep their scan time: clients let the newest read win when two servers share a directory.
@@ -2560,9 +2272,7 @@ export const make = Effect.gen(function* () {
         ? DateTime.makeUnsafe(effectiveScannedAtMs)
         : yield* DateTime.now;
     const finishedAtMs = yield* Clock.currentTimeMillis;
-    const pendingAccessRequests = yield* accessRequests(settings).pipe(
-      Effect.provideContext(readerContext),
-    );
+    const pendingAccessRequests = yield* server.accessRequests({ settingsId: settings.id });
     const revision = computeUsageSummaryRevision(input, aggregated.buckets);
 
     const summary = {
@@ -2612,7 +2322,7 @@ export const make = Effect.gen(function* () {
 
   const readWindow = Effect.fn("UsageService.readWindow")(function* (
     input: UsageSummaryInput,
-    settings: ServerSettingsValue,
+    settings: UsageSources.UsageScanSettings,
     provisional: boolean,
   ) {
     const { summary, fromMemory } = yield* scanSummary(input, settings, provisional);
@@ -2626,7 +2336,7 @@ export const make = Effect.gen(function* () {
 
   const scanKey = (
     input: UsageSummaryInput,
-    settings: ServerSettingsValue,
+    settings: UsageSources.UsageScanSettings,
     provisional: boolean,
   ): string =>
     JSON.stringify([
@@ -2649,7 +2359,7 @@ export const make = Effect.gen(function* () {
     const { modelFilter: requestedFilter, ifRevision, ...unfiltered } = requested;
     const modelFilter = canonicalModelFilter(requestedFilter);
     const input = modelFilter === undefined ? unfiltered : { ...unfiltered, modelFilter };
-    const settings = yield* readSettings;
+    const settings = yield* server.settings();
     const provisional = input.provisional === true && input.awaitRefresh !== true;
     const key = scanKey(input, settings, provisional);
     const deferred = yield* Effect.uninterruptible(
@@ -2707,5 +2417,3 @@ function computeUsageSummaryRevision(input: UsageSummaryInput, buckets: unknown)
     )
     .digest("base64url");
 }
-
-export const layer = Layer.effect(UsageService, make);
