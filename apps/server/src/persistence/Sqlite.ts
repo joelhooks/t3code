@@ -21,6 +21,7 @@ import { missingDatabaseError } from "./databaseMigrationHead.ts";
 import { initializeV2Database } from "./initializeV2Database.ts";
 import { processesHolding } from "./openDatabaseFiles.ts";
 import * as ServerConfig from "../config.ts";
+import { refuseLiveHome } from "../liveHome.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
 
 export const WAL_SIZE_LIMIT_BYTES = 128 * 1024 * 1024;
@@ -245,9 +246,23 @@ const makeLayerConfig = <E, R>(
 
 export const layerConfig = makeLayerConfig(layerFromPath);
 
+const migrateForCommand = Effect.fn("SqlitePersistence.migrateForCommand")(function* <A, E, R>(
+  migrate: Effect.Effect<A, E, R>,
+) {
+  const { stateDir } = yield* ServerConfig.ServerConfig;
+  yield* refuseLiveHome(stateDir, "migrate the database");
+  return yield* migrate;
+});
+
 /** For CLI commands: pending migrations run only while no server owns the T3 home. */
 export const layerCliConfig = makeLayerConfig(
-  makeLayerFromPath(() => makeLayerSetup(runMigrationsAsOwner(), { cli: true }), {
-    workers: false,
-  }),
+  makeLayerFromPath(
+    () => makeLayerSetup(migrateForCommand(runMigrationsAsOwner()), { cli: true }),
+    { workers: false },
+  ),
+);
+
+/** For a command that already holds the T3 home in the place of a server. */
+export const layerOfflineConfig = makeLayerConfig(
+  makeLayerFromPath(() => makeLayerSetup(migrateForCommand(runMigrations()))),
 );

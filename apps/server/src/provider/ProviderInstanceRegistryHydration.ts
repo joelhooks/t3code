@@ -33,6 +33,7 @@ import * as ProviderHostLive from "./ProviderHostLive.ts";
 import type * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import type * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as ServerConfig from "../config.ts";
+import { liveDataDirsWith } from "../liveHome.ts";
 import type * as PortScanner from "../preview/PortScanner.ts";
 
 type ProviderInstanceRegistryHydrationEnv =
@@ -195,9 +196,12 @@ export const layer: Layer.Layer<
         : deriveProviderInstanceConfigMap(initialSettings);
 
     // Drivers launch from the host environment, minus launch overrides a policy ignores.
+    const serverEnvironment = yield* HostProcess.Environment;
+    const { stateDir } = yield* ServerConfig.ServerConfig;
     const hostEnvironment = ManagedProviders.providerHostEnvironment(
       serverSettings.managedPolicy,
-      yield* HostProcess.Environment,
+      serverEnvironment,
+      liveDataDirsWith(serverEnvironment, stateDir),
     );
     // Instances of drivers the policy leaves out stay listed, as unavailable, so their threads
     // explain why instead of losing their provider.

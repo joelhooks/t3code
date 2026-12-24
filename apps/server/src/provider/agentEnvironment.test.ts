@@ -1,6 +1,7 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it, vi } from "@effect/vitest";
+import { LIVE_DATA_DIRS_ENV } from "@t3tools/contracts/desktopBootstrap";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
@@ -8,6 +9,7 @@ import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderL
 import * as OpenCodeRuntime from "@t3tools/provider-opencode/server/OpenCodeRuntime";
 import * as OpenCodeServerLedger from "@t3tools/provider-opencode/server/OpenCodeServerLedger";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
@@ -39,7 +41,7 @@ import * as ResetCreditCoordinator from "./resetCreditCoordinator.ts";
 
 const SERVER_ONLY = Object.fromEntries(SERVER_ONLY_VARIABLES.map((name) => [name, "made-up"]));
 
-it.live("keeps the settings only the server uses out of every provider's environment", () =>
+it.live("gives every provider the live data folder, and nothing only the server uses", () =>
   Effect.gen(function* () {
     // Where the server has it too, for a launch that extends the server's environment.
     for (const [name, value] of Object.entries(SERVER_ONLY)) vi.stubEnv(name, value);
@@ -60,6 +62,10 @@ it.live("keeps the settings only the server uses out of every provider's environ
       kinds.filter((kind) => !later.includes(kind) && kind !== "githubCopilot"),
     );
     const told: Array<string> = [];
+    const config = yield* Layer.build(
+      ServerConfig.layerTest(process.cwd(), { prefix: "t3-agent-env-" }),
+    );
+    const live = yield* fs.realPath(Context.get(config, ServerConfig.ServerConfig).stateDir);
     const all = yield* Deferred.make<void>();
     const spawner = ChildProcessSpawner.make((command) => {
       if (!ChildProcess.isStandardCommand(command)) return Effect.die("no process is started here");
@@ -67,6 +73,9 @@ it.live("keeps the settings only the server uses out of every provider's environ
       const given = extendEnv === true ? { ...process.env, ...env } : env;
       for (const name of Object.keys(SERVER_ONLY)) {
         if (given[name] !== undefined) told.push(`${command.command} ${name}`);
+      }
+      if (command.command.startsWith("/agent/") && given[LIVE_DATA_DIRS_ENV] !== live) {
+        told.push(`${command.command} no ${LIVE_DATA_DIRS_ENV}`);
       }
       waiting.delete(command.command.replace("/agent/", ""));
       return (waiting.size === 0 ? Deferred.succeed(all, undefined) : Effect.void).pipe(
@@ -117,7 +126,7 @@ it.live("keeps the settings only the server uses out of every provider's environ
         }),
       ),
       Layer.provideMerge(ServerSecretStore.layer),
-      Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-agent-env-" })),
+      Layer.provideMerge(Layer.succeedContext(config)),
       Layer.provideMerge(
         Layer.succeed(
           HttpClient.HttpClient,
@@ -168,6 +177,7 @@ it.live("keeps the settings only the server uses out of every provider's environ
       .split("\n")
       .map((line) => line.replace(/=.*/u, ""));
     expect(names).toContain("HOME");
+    expect(names).toContain(LIVE_DATA_DIRS_ENV);
     told.push(...names.filter((name) => name in SERVER_ONLY));
     expect(told).toEqual([]);
   }).pipe(Effect.provide(NodeServices.layer)),

@@ -7,6 +7,7 @@ import * as Layer from "effect/Layer";
 import packageJson from "../package.json" with { type: "json" };
 import { pointServicePathAtRuntime, resolveLauncherPath } from "./cloud/pinnedRuntime.ts";
 import * as ServerConfig from "./config.ts";
+import { refuseLiveHome } from "./liveHome.ts";
 import { fixPath } from "./os-jank.ts";
 import * as ProcessLauncher from "./process/ProcessLauncher.ts";
 import * as SpawnWorker from "./process/SpawnWorker.ts";
@@ -16,6 +17,7 @@ import * as ServerOwnership from "./serverOwnership.ts";
 const layerServer = Layer.unwrap(
   Effect.gen(function* () {
     const config = yield* ServerConfig.ServerConfig;
+    yield* refuseLiveHome(config.stateDir, "start a server");
     // Before anything opens the database: one server per T3 home.
     const ownership = yield* ServerOwnership.acquireServerOwnership(config.serverRuntimeStatePath);
     yield* ServerOwnership.claimServerOwnerMachine(config.serverRuntimeStatePath);

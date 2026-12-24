@@ -25,11 +25,17 @@ const PERSONAL_SERVICES = [
   "T3CODE_DECISION_INBOX_ANSWER_COMMAND",
   "T3CODE_AGENT_AWARENESS_MIRROR_URL",
 ];
+/**
+ * Where this server listens. A test server that took them over would be open to the same network,
+ * and keep the real one from starting again. `t3` reads the address from the T3 home instead.
+ */
+const ADDRESS = ["T3CODE_PORT", "T3CODE_HOST", "T3CODE_LAN"];
 export const SERVER_ONLY_VARIABLES = [
   AGENT_GITHUB_SETTING,
   PUSH_RULES_SETTING,
   ...DECISION_INBOX_LOGIN,
   ...PERSONAL_SERVICES,
+  ...ADDRESS,
   // Whoever holds it can send alerts to the person's phone.
   "T3CODE_AGENT_AWARENESS_MIRROR_TOKEN",
 ];
