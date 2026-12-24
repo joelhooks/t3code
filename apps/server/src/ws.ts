@@ -146,6 +146,7 @@ import {
   CanRememberProjectApproval,
   CommandSentByPerson,
 } from "./orchestration-v2/CommandPolicy.ts";
+import { isPersonSession } from "./orchestration-v2/messageSender.ts";
 import * as PeerClientPairing from "./peer/PeerClientPairing.ts";
 import * as PeerLinkRequests from "./peer/PeerLinkRequests.ts";
 import * as PeerLinks from "./peer/PeerLinks.ts";
@@ -3341,7 +3342,7 @@ export const layerOrchestrationDispatchWsRpc = (options: {
                       CanRememberProjectApproval,
                       currentSession.scopes.includes(AuthSettingsWriteScope),
                     ),
-                    Effect.provideService(CommandSentByPerson, true),
+                    Effect.provideService(CommandSentByPerson, isPersonSession(currentSession)),
                   ),
                 )
                 .pipe(

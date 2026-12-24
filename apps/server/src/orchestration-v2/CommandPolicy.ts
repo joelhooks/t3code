@@ -24,8 +24,9 @@ export const CanRememberProjectApproval = Context.Reference<boolean>(
 );
 
 /**
- * Whether a person sent this command from a T3 client. Only the client RPC route sets it, so
- * agents, linked environments, scheduled tasks and the server's own work all count as not a person.
+ * Whether a person sent this command from a T3 client. Only the client RPC route sets it, and not for
+ * a session issued to a program, so agents, linked environments, scheduled tasks and the server's
+ * own work all count as not a person.
  */
 export const CommandSentByPerson = Context.Reference<boolean>(
   "t3/orchestration-v2/CommandSentByPerson",

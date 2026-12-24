@@ -72,6 +72,16 @@ export type ClientSender = Pick<
   "sessionId" | "method" | "subject" | "deviceType" | "proofKeyThumbprint"
 >;
 
+/**
+ * False for the sessions this server issues to programs, which it stores as "bot". On a browser's
+ * cookie "bot" is only a guess from its user agent, and some phones have it in their name.
+ */
+export const isPersonSession = ({
+  deviceType,
+  method,
+}: Pick<ClientSender, "deviceType" | "method">): boolean =>
+  deviceType !== "bot" || method === "browser-session-cookie";
+
 const sentBy = ({
   sessionId,
   method,
