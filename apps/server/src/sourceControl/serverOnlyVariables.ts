@@ -6,6 +6,20 @@ export const AGENT_GITHUB_SETTING = "T3CODE_AGENT_GITHUB_CREDENTIAL_COMMAND";
  * repository.
  */
 export const PUSH_RULES_SETTING = "T3CODE_AGENT_GITHUB_PUSH_RULES";
+/** What the server signs in to the decision inbox with, where it speaks for the person. */
+const DECISION_INBOX_LOGIN = [
+  "T3CODE_DECISION_INBOX_TOKEN",
+  "T3CODE_DECISION_INBOX_ACCESS_CLIENT_ID",
+  "T3CODE_DECISION_INBOX_ACCESS_CLIENT_SECRET",
+  "T3CODE_DECISION_INBOX_SIDE_CHAT_SECRET",
+];
+export const SERVER_ONLY_VARIABLES = [
+  AGENT_GITHUB_SETTING,
+  PUSH_RULES_SETTING,
+  ...DECISION_INBOX_LOGIN,
+  // Whoever holds it can send alerts to the person's phone.
+  "T3CODE_AGENT_AWARENESS_MIRROR_TOKEN",
+];
 
 /**
  * Unsets what only the server acts on, for a program an agent has a say in. Undefined rather than
@@ -13,7 +27,8 @@ export const PUSH_RULES_SETTING = "T3CODE_AGENT_GITHUB_PUSH_RULES";
  */
 export const unsetServerOnlyVariables = (environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv =>
   Object.fromEntries(
-    [AGENT_GITHUB_SETTING, PUSH_RULES_SETTING]
-      .filter((name) => environment[name] !== undefined)
-      .map((name) => [name, undefined]),
+    SERVER_ONLY_VARIABLES.filter((name) => environment[name] !== undefined).map((name) => [
+      name,
+      undefined,
+    ]),
   );

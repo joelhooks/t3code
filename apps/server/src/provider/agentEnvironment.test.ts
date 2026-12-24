@@ -22,7 +22,7 @@ import * as ServerConfig from "../config.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as PortScanner from "../preview/PortScanner.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import { AGENT_GITHUB_SETTING, PUSH_RULES_SETTING } from "../sourceControl/serverOnlyVariables.ts";
+import { SERVER_ONLY_VARIABLES } from "../sourceControl/serverOnlyVariables.ts";
 import * as AntigravityInstallation from "./AntigravityInstallation.ts";
 import * as CodexInstallation from "./CodexInstallation.ts";
 import * as CodexManagedTokenBroker from "./CodexManagedTokenBroker.ts";
@@ -34,9 +34,9 @@ import * as ProviderInstanceRegistryHydration from "./ProviderInstanceRegistryHy
 import * as ProviderRegistry from "./ProviderRegistry.ts";
 import * as ResetCreditCoordinator from "./resetCreditCoordinator.ts";
 
-const SERVER_ONLY = { [AGENT_GITHUB_SETTING]: "/helper", [PUSH_RULES_SETTING]: "/rules.json" };
+const SERVER_ONLY = Object.fromEntries(SERVER_ONLY_VARIABLES.map((name) => [name, "made-up"]));
 
-it.live("keeps the GitHub app's settings out of every provider's environment", () =>
+it.live("keeps the settings only the server uses out of every provider's environment", () =>
   Effect.gen(function* () {
     // Where the server has it too, for a launch that extends the server's environment.
     for (const [name, value] of Object.entries(SERVER_ONLY)) vi.stubEnv(name, value);
