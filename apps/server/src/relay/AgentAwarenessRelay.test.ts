@@ -1438,7 +1438,7 @@ it.effect.each([429, 503] as const)(
     }),
 );
 
-const runTerminalRestartCase = (phase: "completed" | "failed") =>
+const runTerminalRestartCase = (phase: "completed" | "failed", endSeen = true) =>
   Effect.gen(function* () {
     let relayReachable = true;
     const respond = () =>
@@ -1482,12 +1482,13 @@ const runTerminalRestartCase = (phase: "completed" | "failed") =>
       Effect.gen(function* () {
         const before = yield* makeTestRelay({ respond, sharedSecrets });
         yield* before.relay.publishThread(THREAD_ID);
+        assert.equal(before.publications[0]?.state?.phase, "running");
+        if (!endSeen) return;
         relayReachable = false;
         yield* Ref.set(before.currentShell, terminalShell);
         yield* before.relay.publishThread(THREAD_ID);
         yield* TestClock.adjust("5 seconds");
         yield* before.relay.drain;
-        assert.equal(before.publications[0]?.state?.phase, "running");
         assert.equal(before.publications.at(-1)?.state?.phase, phase);
       }),
     );
@@ -1522,6 +1523,61 @@ it.effect("sends an unconfirmed completed update after a restart", () =>
 
 it.effect("sends an unconfirmed failed update after a restart", () =>
   runTerminalRestartCase("failed"),
+);
+
+it.effect("tells of a failed turn and of a waiting wake once each across restarts", () =>
+  Effect.gen(function* () {
+    const { secrets: sharedSecrets } = yield* makeTestRelay();
+    const endedAt = yield* DateTime.now;
+    const waiting = yield* Ref.make<ReadonlyArray<WakeAlert>>([
+      { threadId: THREAD_ID, since: DateTime.toEpochMillis(endedAt), sentTo: [] },
+    ]);
+    const wakeAlerts: AgentAwarenessRelay.AgentAwarenessSource["wakeAlerts"] = {
+      all: Ref.get(waiting),
+      // As after a real start, which looks at every waiting wake again.
+      changes: Stream.fromEffect(Effect.succeed(THREAD_ID)),
+      get: () => Effect.map(Ref.get(waiting), ([alert]) => alert),
+      sent: (alert, destination) =>
+        Ref.set(waiting, [{ ...alert, sentTo: [...alert.sentTo, destination] }]),
+    };
+    const failed = shell({
+      status: "failed",
+      latestRunId: RunId.make("run-1"),
+      latestRunCompletedAt: DateTime.add(endedAt, { minutes: 1 }),
+    });
+    // Each server's scope closes like a process exit, dropping its timers.
+    const serve = (current: OrchestrationV2ThreadShell) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const server = yield* makeTestRelay({
+            sharedSecrets,
+            wakeAlerts,
+            catchUpThreads: [current],
+          });
+          yield* Ref.set(server.currentShell, current);
+          yield* server.relay.start();
+          for (const step of ["1 second", "6 seconds", "6 seconds"] as const) {
+            yield* TestClock.adjust(step);
+            yield* server.relay.drain;
+          }
+          return server.publications
+            .map(({ state }) => `${state?.threadId} ${state?.phase}`)
+            .toSorted();
+        }),
+      );
+    assert.deepEqual(yield* serve(shell()), [
+      `${THREAD_ID} running`,
+      `wake:${THREAD_ID} waiting_for_input`,
+    ]);
+    // Owed from before, and ended since this start: two reasons, one alert. The wake is no news.
+    assert.deepEqual(yield* serve(failed), [`${THREAD_ID} failed`]);
+    yield* TestClock.adjust("2 minutes");
+    assert.deepEqual(yield* serve(failed), []);
+  }),
+);
+
+it.effect("sends a failure after a restart when the server died before it saw the run end", () =>
+  runTerminalRestartCase("failed", false),
 );
 
 it.effect("catches up after startup without polling after success", () =>

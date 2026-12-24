@@ -1,4 +1,9 @@
 import { assert, describe, it } from "@effect/vitest";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  CUT_BY_RESTART_ERROR_CODE,
+  OUT_OF_MEMORY_ERROR_CODE,
+} from "@t3tools/contracts/orchestrationV2";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 
 describe("Spec: Server Restart Continuation & Recovery", () => {
@@ -54,14 +59,58 @@ describe("Spec: Server Restart Continuation & Recovery", () => {
     },
   );
 
-  it.effect("cancels an interrupted turn without continuing when continuation is disabled", () => {
-    const t1 = Thread.ref("restart-disabled");
-    return noContinueStory(
-      Story.runningTurn(t1, "refactor parser"),
+  it.effect.each(["startup", "shutdown"] as const)(
+    "ends a turn cut at %s as a failure when continuation is disabled",
+    (trigger) => {
+      const t1 = Thread.ref("restart-disabled");
+      return noContinueStory(
+        Story.runningTurn(t1, "refactor parser"),
+        Story.reconcile(trigger),
+        Story.runs(t1, ["failed"]),
+        Story.shell(t1, (shell) => assert.equal(shell.lastErrorCode, CUT_BY_RESTART_ERROR_CODE)),
 
-      // Server restarts with continuation disabled -> cancelled, no new startTurn.
+        // The provider did nothing wrong, so the next messages are not held.
+        Story.when(Thread.queue(t1, "carry on")),
+        Story.turnStarts(t1, "carry on"),
+      );
+    },
+  );
+
+  // A person's own message goes back to the queue instead, where they see it.
+  it.effect.each([
+    { resends: 0, story: noContinueStory },
+    { resends: 3, story: autoContinueStory },
+  ])("ends an agent's message as a failure when restarts cut $resends resends", (scenario) => {
+    const t1 = Thread.ref("restart-agent-message");
+    const cutBeforeItsPrompt = [
+      Story.call(Provider.startTurn, { threadId: t1, text: /check the build$/ }),
+      Story.advance("1 second"),
+      Story.reconcile("startup", { abortInFlightCalls: true }),
+    ];
+    return scenario.story(
+      Story.when(Thread.create(t1)),
+      Story.when(Thread.send(t1, "check the build", { createdBy: "agent", creationSource: "mcp" })),
+      ...Array.from({ length: scenario.resends }, () => cutBeforeItsPrompt).flat(),
+      ...cutBeforeItsPrompt,
+      Story.runs(t1, ["failed"]),
+      Story.shell(t1, (shell) => assert.equal(shell.lastErrorCode, CUT_BY_RESTART_ERROR_CODE)),
+    );
+  });
+
+  it.effect("cancels a cut turn that a person had stopped or snoozed", () => {
+    const stopped = Thread.ref("restart-disabled-stopped");
+    const snoozed = Thread.ref("restart-disabled-snoozed");
+    return noContinueStory(
+      Story.runningTurn(stopped, "refactor parser"),
+      Story.when(Thread.stop(stopped)),
+      Story.call(Provider.interruptTurn, { threadId: stopped }),
+      Story.reconcile("startup", { abortInFlightCalls: true }),
+      Story.runs(stopped, ["cancelled"]),
+
+      Story.runningTurn(snoozed, "refactor lexer"),
+      Story.when(Thread.snooze(snoozed, 60 * 60_000)),
       Story.reconcile("startup"),
-      Story.runs(t1, ["cancelled"]),
+      Story.runs(snoozed, ["cancelled"]),
     );
   });
 
@@ -168,10 +217,103 @@ describe("Spec: Server Restart Continuation & Recovery", () => {
         // The 4th process loss exceeds the continuation cap even outside the 5m loop window.
         Story.advance("8 minutes"),
         Story.reconcile("startup"),
-        Story.runs(t1, ["cancelled", "cancelled", "cancelled", "cancelled"]),
+        Story.runs(t1, ["cancelled", "cancelled", "cancelled", "failed"]),
+        Story.shell(t1, (shell) => assert.equal(shell.lastErrorCode, CUT_BY_RESTART_ERROR_CODE)),
       );
     },
   );
+});
+
+describe("Spec: A Turn Whose Agent Ran Out of Memory", () => {
+  const story = Story.make({ name: "memory-kill", continueThreadsAfterServerUpdate: true });
+  const memoryKill = (threadId: ThreadId) =>
+    Provider.turnFailed(threadId, {
+      message: "Killed: out of memory.",
+      class: "transport_error",
+      code: OUT_OF_MEMORY_ERROR_CODE,
+    });
+  const RESUMED = /ran out of memory[^]*Continue where you left off/;
+
+  it.effect("resumes once, and stops when the resumed turn is killed too", () => {
+    const t1 = Thread.ref("memory-twice");
+    return story(
+      Story.runningTurn(t1, "build everything"),
+      Story.emit(memoryKill(t1)),
+      Story.turnStarts(t1, RESUMED),
+      Story.runs(t1, ["failed", "running"]),
+      Story.emit(memoryKill(t1)),
+      Story.runs(t1, ["failed", "failed"]),
+
+      // The person's next message starts a chain of its own.
+      Story.when(Thread.send(t1, "try the small build")),
+      Story.turnStarts(t1, "try the small build"),
+      Story.emit(memoryKill(t1)),
+      Story.turnStarts(t1, RESUMED),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.runs(t1, ["failed", "failed", "failed", "completed"]),
+    );
+  });
+
+  it.effect("counts the one resume across a restart in between", () => {
+    const t1 = Thread.ref("memory-restart-between");
+    return story(
+      Story.runningTurn(t1, "build everything"),
+      Story.emit(memoryKill(t1)),
+      Story.turnStarts(t1, RESUMED),
+      Story.reconcile("startup"),
+      Story.turnStarts(t1, /^Continue where you left off/),
+      Story.emit(memoryKill(t1)),
+      Story.runs(t1, ["failed", "cancelled", "failed"]),
+    );
+  });
+
+  it.effect("does not resume a turn a person stopped in the same second", () => {
+    const t1 = Thread.ref("memory-stopped");
+    return story(
+      Story.runningTurn(t1, "build everything"),
+      Story.when(Thread.stop(t1)),
+      Story.call(Provider.interruptTurn, { threadId: t1 }),
+      Story.emit(memoryKill(t1)),
+      Story.succeed(Provider.interruptTurn),
+      Story.runs(t1, ["failed"]),
+    );
+  });
+
+  it.effect("resumes ahead of a waiting message, which stays held", () => {
+    const t1 = Thread.ref("memory-queued");
+    return story(
+      Story.runningTurn(t1, "build everything"),
+      Story.when(Thread.queue(t1, "then write it up")),
+      Story.emit(memoryKill(t1)),
+      Story.turnStarts(t1, RESUMED),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.runs(t1, ["failed", "queued:held", "completed"]),
+    );
+  });
+
+  it.effect("ends as a failure where threads may not continue by themselves", () => {
+    const t1 = Thread.ref("memory-disabled");
+    return Story.make({ name: "memory-off", continueThreadsAfterServerUpdate: false })(
+      Story.runningTurn(t1, "build everything"),
+      Story.emit(memoryKill(t1)),
+      Story.runs(t1, ["failed"]),
+    );
+  });
+
+  it.effect("leaves an agent that died any other way to the person", () => {
+    const t1 = Thread.ref("memory-other-death");
+    return story(
+      Story.runningTurn(t1, "build everything"),
+      Story.emit(
+        Provider.turnFailed(t1, {
+          message: "Claude Code process terminated by signal SIGKILL.",
+          class: "transport_error",
+          code: "process_killed_by_signal",
+        }),
+      ),
+      Story.runs(t1, ["failed"]),
+    );
+  });
 });
 
 describe("Spec: Provider Runtime Recovery", () => {
@@ -338,12 +480,12 @@ describe("Spec: Provider Runtime Recovery", () => {
       Story.when(Thread.queue(t1, "queued-after-crash")),
 
       Story.reconcile("startup"),
-      Story.runs(t1, ["cancelled", "queued:held"]),
+      Story.runs(t1, ["failed", "queued:held"]),
 
       Story.when(Thread.resumeQueue(t1)),
       Story.turnStarts(t1, "queued-after-crash"),
       Story.emit(Provider.turnCompleted(t1)),
-      Story.runs(t1, ["cancelled", "completed"]),
+      Story.runs(t1, ["failed", "completed"]),
     );
   });
 

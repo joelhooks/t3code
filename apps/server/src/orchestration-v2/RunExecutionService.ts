@@ -30,8 +30,10 @@ import {
   type OrchestrationV2Run,
   type OrchestrationV2RunAttempt,
   type OrchestrationV2Subagent,
+  type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
+import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as Context from "effect/Context";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
@@ -48,6 +50,7 @@ import * as Schema from "effect/Schema";
 import * as SqlError from "effect/sql/SqlError";
 import * as Stream from "effect/Stream";
 
+import { isWakeMessageId } from "../awakes/wakeMessage.ts";
 import * as WakePrompts from "../awakes/WakePrompts.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
@@ -74,7 +77,9 @@ import {
   knownProviderFailureMessage,
   makeProviderFailure,
   makeProviderFailureTurnItem,
+  memoryKillFailure,
 } from "@t3tools/provider-core/server/failure";
+import { resumesAfterMemoryKill } from "./RestartBackgroundNote.ts";
 import { makeInterruptResultTurnItem } from "./runInterruptResult.ts";
 import * as RunFinalizationService from "./RunFinalizationService.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
@@ -784,6 +789,11 @@ export interface RunExecutionServiceV2StartRootRunInput {
     threadId: ThreadId,
     nodeIds: ReadonlyArray<NodeId>,
   ) => Effect.Effect<UnsettledWork, ProjectionStoreV2Error>;
+  /** What decides whether a run whose agent was killed for memory resumes by itself. */
+  readonly loadContinuationRecords?: () => Effect.Effect<
+    Pick<OrchestrationV2ThreadProjection, "runs" | "providerTurns" | "turnItems">,
+    ProjectionStoreV2Error
+  >;
   /**
    * Runs the turn in a fresh native session when its start found the native session gone,
    * returning that session's thread, or undefined to let the start fail.
@@ -845,6 +855,7 @@ export const layer: Layer.Layer<
     const scope = yield* Effect.scope;
     const launches = yield* DelegateLaunches.DelegateLaunches;
     const wakePrompts = yield* WakePrompts.WakePrompts;
+    const agentScope = yield* AgentScope;
     const checkpointService = yield* CheckpointService.CheckpointServiceV2;
     const viewers = yield* ThreadViewers;
     const eventSink = yield* EventSink.EventSinkV2;
@@ -891,6 +902,35 @@ export const layer: Layer.Layer<
     const readMediaSizes = (markdown: string, workspaceRoot: string) =>
       readWithinDeadline(readMessageMediaSizes(markdown, workspaceRoot));
 
+    const resumesByItself = Effect.fn("RunExecutionService.resumesByItself")(
+      function* (
+        run: OrchestrationV2Run,
+        failureItem: OrchestrationV2TurnItem | undefined,
+        load: ReturnType<
+          NonNullable<RunExecutionServiceV2StartRootRunInput["loadContinuationRecords"]>
+        >,
+      ) {
+        const records = yield* load;
+        const turnItems =
+          failureItem === undefined ? records.turnItems : [...records.turnItems, failureItem];
+        if (!resumesAfterMemoryKill(run, { ...records, turnItems })) return false;
+        if (!isWakeMessageId(run.userMessageId)) return true;
+        // Its watch, or a person, decides about a wake whose prompt may not have landed.
+        const prompts = yield* wakePrompts.read(run.userMessageId);
+        const prompt = prompts.find(({ attemptId }) => attemptId === run.activeAttemptId);
+        return prompt === undefined || prompt.state === "taken";
+      },
+      (effect, run) =>
+        effect.pipe(
+          Effect.catch((cause) =>
+            Effect.logWarning("Could not tell whether a failed run may resume by itself", {
+              runId: run.id,
+              cause,
+            }).pipe(Effect.as(false)),
+          ),
+        ),
+    );
+
     const writeFinalRunEvents = Effect.fn("RunExecutionService.writeFinalRunEvents")(
       function* (input: {
         readonly run: OrchestrationV2Run;
@@ -912,6 +952,7 @@ export const layer: Layer.Layer<
         readonly terminal: ProviderTerminalEvent;
         readonly completedAt?: DateTime.Utc;
         readonly failureItemPersisted: boolean;
+        readonly loadContinuationRecords: RunExecutionServiceV2StartRootRunInput["loadContinuationRecords"];
         readonly refreshAfterTurn: Effect.Effect<void>;
         readonly writeIfRunCurrent?: {
           readonly activeAttemptId: RunAttemptId;
@@ -1067,6 +1108,34 @@ export const layer: Layer.Layer<
             payload: { ...item, status: "completed", completedAt, updatedAt: completedAt },
           });
         }
+        const failureItem =
+          input.terminal.status === "failed" && !input.failureItemPersisted
+            ? makeProviderFailureTurnItem({
+                ...(input.terminal.failureItemId === undefined
+                  ? {}
+                  : { id: input.terminal.failureItemId }),
+                driver: input.terminal.driver,
+                threadId: input.run.threadId,
+                runId: input.run.id,
+                nodeId: input.rootNode.id,
+                providerThreadId: input.terminal.providerThreadId,
+                providerTurnId: input.terminal.providerTurnId,
+                itemOrdinal: input.terminal.failureItemOrdinal,
+                failure:
+                  // Preparation fails before this run's agent starts; a kill would be an older one's.
+                  input.loadContinuationRecords !== undefined &&
+                  (yield* agentScope.oomKilled(input.run.threadId))
+                    ? memoryKillFailure(input.terminal.failure)
+                    : input.terminal.failure,
+                occurredAt: completedAt,
+              })
+            : undefined;
+        const resumes =
+          input.terminal.status === "failed" &&
+          input.terminal.promptDropped !== true &&
+          input.abandonedProviderTurn?.promptDropped !== true &&
+          input.loadContinuationRecords !== undefined &&
+          (yield* resumesByItself(finalizedRun, failureItem, input.loadContinuationRecords()));
         const runEventId = yield* allocateEventId();
         const nodeEventId = yield* allocateEventId();
         const providerThreadEventId = yield* allocateEventId();
@@ -1089,6 +1158,21 @@ export const layer: Layer.Layer<
                 scopeId: input.checkpointScope.id,
               },
             },
+            // Committed with the failure, so a server that dies right after it still resumes.
+            ...(resumes
+              ? [
+                  {
+                    id: `effect:restart-continuation:${input.run.id}`,
+                    commandId: CommandId.make(`command:memory-kill-continuation:${input.run.id}`),
+                    threadId: input.run.threadId,
+                    request: {
+                      type: "provider-runtime.continue" as const,
+                      sourceRunId: input.run.id,
+                      cause: "provider_exit" as const,
+                    },
+                  },
+                ]
+              : []),
           ],
           events: [
             ...cascadedSubagentEvents,
@@ -1180,8 +1264,9 @@ export const layer: Layer.Layer<
                   },
                 ]
               : []),
-            ...(input.terminal.status === "failed" && !input.failureItemPersisted
-              ? [
+            ...(failureItem === undefined
+              ? []
+              : [
                   {
                     id: yield* allocateEventId(),
                     type: "turn-item.updated" as const,
@@ -1190,23 +1275,9 @@ export const layer: Layer.Layer<
                     nodeId: input.rootNode.id,
                     providerInstanceId: input.run.providerInstanceId,
                     occurredAt: completedAt,
-                    payload: makeProviderFailureTurnItem({
-                      ...(input.terminal.failureItemId === undefined
-                        ? {}
-                        : { id: input.terminal.failureItemId }),
-                      driver: input.terminal.driver,
-                      threadId: input.run.threadId,
-                      runId: input.run.id,
-                      nodeId: input.rootNode.id,
-                      providerThreadId: input.terminal.providerThreadId,
-                      providerTurnId: input.terminal.providerTurnId,
-                      itemOrdinal: input.terminal.failureItemOrdinal,
-                      failure: input.terminal.failure,
-                      occurredAt: completedAt,
-                    }),
+                    payload: failureItem,
                   },
-                ]
-              : []),
+                ]),
             {
               id: runEventId,
               type: "run.updated",
@@ -1411,6 +1482,7 @@ export const layer: Layer.Layer<
                   input.providerTurnOrdinal * 100 + 1,
                 ),
                 failureItemPersisted: false,
+                loadContinuationRecords: undefined,
                 refreshAfterTurn,
                 writeIfRunCurrent: {
                   activeAttemptId: input.attemptId,
@@ -1588,6 +1660,7 @@ export const layer: Layer.Layer<
                 ...(restoredHandoffs === undefined ? {} : { restoredHandoffs }),
                 terminal: settledTerminal,
                 failureItemPersisted: settledTerminal.status === "failed",
+                loadContinuationRecords: input.loadContinuationRecords,
                 refreshAfterTurn,
               });
             },
@@ -2666,6 +2739,7 @@ export const layer: Layer.Layer<
                         ...(droppedPrompt ? { promptDropped: true as const } : {}),
                       },
                       failureItemPersisted: false,
+                      loadContinuationRecords: input.loadContinuationRecords,
                       refreshAfterTurn,
                     });
                   yield* writeFailedRun(abandonedProviderTurn).pipe(
@@ -2886,6 +2960,7 @@ export const layer: Layer.Layer<
                       (yield* Ref.get(latestTurnItemOrdinal)) + 1,
                     ),
                     failureItemPersisted: false,
+                    loadContinuationRecords: input.loadContinuationRecords,
                     refreshAfterTurn,
                   });
                 }),
