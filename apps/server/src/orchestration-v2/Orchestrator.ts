@@ -179,6 +179,7 @@ import { CheckpointServiceV2 } from "./CheckpointService.ts";
 import {
   CanRememberProjectApproval,
   CommandPolicyV2,
+  CommandSentByPerson,
   followUpOwnerRun,
   goalCommandStopsActiveRun,
   isActiveRun,
@@ -15137,6 +15138,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         commandId: command.commandId,
         commandType: command.type,
         cause: "A guest's message cannot be edited. Cancel it instead.",
+      });
+    }
+    // The message keeps its author, so anyone else's words would be stored as that person's.
+    if (queuedMessage.createdBy === "user" && !(yield* CommandSentByPerson)) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause:
+          "A person wrote this queued message, so an agent cannot edit it. Nothing was changed. Send your own message instead, or ask the person to edit theirs.",
       });
     }
     const modelSelection = command.modelSelection ?? queuedRunModelSelection(projection, queuedRun);

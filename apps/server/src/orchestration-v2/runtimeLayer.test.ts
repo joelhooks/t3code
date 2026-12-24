@@ -118,6 +118,7 @@ import * as PreviewManager from "../preview/Manager.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import * as ResourceCleanupService from "./ResourceCleanupService.ts";
 import * as ThreadLaunchService from "./ThreadLaunchService.ts";
+import { CommandSentByPerson } from "./CommandPolicy.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
@@ -881,14 +882,16 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
           status: "queued",
           attachments: [shared, dropped],
         });
-        yield* orchestrator.dispatch({
-          type: "queued-run.edit",
-          commandId: CommandId.make(`${key}:edit`),
-          threadId,
-          runId: queuedRunId,
-          text: "Send queued work without files",
-          attachments: [],
-        });
+        yield* orchestrator
+          .dispatch({
+            type: "queued-run.edit",
+            commandId: CommandId.make(`${key}:edit`),
+            threadId,
+            runId: queuedRunId,
+            text: "Send queued work without files",
+            attachments: [],
+          })
+          .pipe(Effect.provideService(CommandSentByPerson, true));
         yield* worker.drain();
 
         assert.isFalse(yield* fileSystem.exists(filePath(dropped)));

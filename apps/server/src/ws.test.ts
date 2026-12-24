@@ -14,6 +14,7 @@ import { assert, it } from "@effect/vitest";
 import {
   AuthAccessReadScope,
   AuthEnvironmentScope,
+  AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   AuthSettingsWriteScope,
   type AuthAccessStreamEvent,
@@ -23,6 +24,7 @@ import {
   CheckpointId,
   CheckpointRef,
   CheckpointScopeId,
+  CommandId,
   NodeId,
   EnvironmentId,
   EventId,
@@ -128,6 +130,7 @@ import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import * as PairingGrantStore from "./auth/PairingGrantStore.ts";
 import * as RpcAuthorization from "./auth/RpcAuthorization.ts";
 import * as ProviderInstanceRegistry from "./provider/ProviderInstanceRegistry.ts";
+import * as DocumentText from "./provider/DocumentText.ts";
 import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
 import * as RemoteOpenTargets from "./environment/RemoteOpenTargets.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
@@ -139,10 +142,12 @@ import * as RpcInstrumentation from "./observability/RpcInstrumentation.ts";
 import * as HostResources from "./resourceTelemetry/HostResources.ts";
 import * as SecretResolver from "./secrets/SecretResolver.ts";
 import { USAGE_LIMITS_COMMAND } from "@t3tools/shared/usageLimits";
+import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
 import * as ServerSettings from "./serverSettings.ts";
 
 import { CodexProviderCapabilities } from "./orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as CommandOutputHub from "./orchestration-v2/CommandOutputHub.ts";
+import { CommandSentByPerson } from "./orchestration-v2/CommandPolicy.ts";
 import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts";
 import * as ThreadViewers from "./orchestration-v2/ThreadViewers.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
@@ -4659,6 +4664,60 @@ it.effect(
       assert.isTrue(expandCompactServerConfig(changedBootstrap.config).settings.defaultAutoPull);
       yield* server.write(0, { _tag: "Interrupt", requestId: changedId, interruptors: [] });
     }).pipe(Effect.provide(Layer.fresh(layerConfigSources)), Effect.scoped),
+);
+
+it.effect("a client's commands reach the orchestrator as a person's", () =>
+  Effect.gen(function* () {
+    const sentByPerson: Array<boolean> = [];
+    const services = Layer.mergeAll(
+      overrideService(ThreadManagement.ThreadManagementService, {
+        dispatch: () =>
+          Effect.gen(function* () {
+            sentByPerson.push(yield* CommandSentByPerson);
+            return { sequence: 1, storedEvents: [] };
+          }),
+      }),
+      DocumentText.layer,
+      Layer.effect(
+        ServerRuntimeStartup.ServerRuntimeStartup,
+        ServerRuntimeStartup.makeCommandGate.pipe(
+          Effect.tap((gate) => gate.signalCommandReady),
+          Effect.map((gate) =>
+            ServerRuntimeStartup.ServerRuntimeStartup.of({
+              awaitCommandReady: gate.awaitCommandReady,
+              markHttpListening: Effect.void,
+              enqueueCommand: gate.enqueueCommand,
+            }),
+          ),
+        ),
+      ),
+      layerTestAnalytics,
+    );
+    const scopes = [AuthOrchestrationOperateScope];
+    const client = yield* RpcTest.makeClient(
+      pickWsRpcs([ORCHESTRATION_V2_WS_METHODS.dispatchCommand]),
+    ).pipe(
+      Effect.provide(
+        Ws.layerOrchestrationDispatchWsRpc({
+          currentSession: {
+            sessionId: AuthSessionId.make("person-session"),
+            subject: "person",
+            method: "browser-session-cookie",
+            scopes,
+          },
+          clientAnalyticsProps: {},
+        }).pipe(Layer.provide(services), Layer.merge(RpcAuthorization.layer(scopes))),
+      ),
+    );
+    yield* client[ORCHESTRATION_V2_WS_METHODS.dispatchCommand]({
+      type: "queued-run.edit",
+      commandId: CommandId.make("person-edit"),
+      threadId: ThreadId.make("thread-person-edit"),
+      runId: RunId.make("run-person-edit"),
+      text: "Edited",
+    });
+    assert.deepEqual(sentByPerson, [true]);
+  }).pipe(Effect.provide(layerConfigSources), Effect.scoped),
 );
 
 const targetedProjectionRpcs = pickWsRpcs([ORCHESTRATION_V2_WS_METHODS.getThreadProjection]);
