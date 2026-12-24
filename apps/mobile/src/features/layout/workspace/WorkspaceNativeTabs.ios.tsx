@@ -44,6 +44,13 @@ import { useAppearancePreferences } from "../../settings/appearance/AppearancePr
 import { useAccentPalette } from "../../settings/appearance/useAccentPalette";
 import { inboxDotIcon } from "./inboxDotIcon";
 
+// A crown is gold in every theme, so Home's selected color doesn't follow the accent.
+const goldCrown = (gold: string) => {
+  const item = { selected: { tabBarItemIconColor: gold } };
+  return { stacked: item, inline: item, compactInline: item };
+};
+const GOLD_CROWN = { dark: goldCrown("#fbbf24"), light: goldCrown("#b27c00") };
+
 const PULL_REQUEST_ICON = require("../../../../assets/icons/pull-request.png");
 const ISSUE_ICON = require("../../../../assets/icons/issue.png");
 
@@ -345,6 +352,8 @@ export function WorkspaceNativeTabs(props: {
                           ? (dotIcons?.selectedIcon ?? { type: "sfSymbol", name: "tray.fill" })
                           : undefined
                     : undefined,
+                  standardAppearance:
+                    !settings && tab === "home" ? GOLD_CROWN[themeAppearance] : undefined,
                   overrideScrollViewContentInsetAdjustmentBehavior: false,
                 }}
               >
