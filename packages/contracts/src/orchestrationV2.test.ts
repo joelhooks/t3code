@@ -827,6 +827,16 @@ describe("creationSource provenance helpers", () => {
         scheduledTaskId: ScheduledTaskId.make("task-1"),
       }),
     ).toBe(false);
+    expect(
+      isEligibleHumanRulingMessage({
+        createdBy: "user",
+        creationSource: "web",
+        context: { guest: { name: "Ada" } },
+      }),
+    ).toBe(false);
+    expect(
+      isEligibleHumanRulingMessage({ createdBy: "user", creationSource: "web", context: {} }),
+    ).toBe(true);
   });
 });
 

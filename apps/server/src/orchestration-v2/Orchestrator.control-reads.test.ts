@@ -48,6 +48,7 @@ import * as DelegatedTaskQuestionReactor from "./DelegatedTaskQuestionReactor.ts
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as EventSink from "./EventSink.ts";
+import { CommandSentByPerson } from "./CommandPolicy.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
@@ -3441,13 +3442,15 @@ const checkQueueAndStopReads = (type: "thread.stop" | "run.interrupt") =>
     const queuedRun = (yield* projections.getThreadProjection(threadId)).runs.at(-1)!;
     assert.equal(queuedRun.status, "queued");
     yield* observed(
-      orchestrator.dispatch({
-        type: "queued-run.edit",
-        commandId: CommandId.make("edit:long-history-reads"),
-        threadId,
-        runId: queuedRun.id,
-        text: "Request queued, edited",
-      }),
+      orchestrator
+        .dispatch({
+          type: "queued-run.edit",
+          commandId: CommandId.make("edit:long-history-reads"),
+          threadId,
+          runId: queuedRun.id,
+          text: "Request queued, edited",
+        })
+        .pipe(Effect.provideService(CommandSentByPerson, true)),
     );
     walks.push(...(yield* historyWalks("queued-run.edit")));
     stopReads.length = 0;

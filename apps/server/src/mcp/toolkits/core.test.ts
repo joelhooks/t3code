@@ -36,14 +36,17 @@ import * as McpServer from "effect/ai/McpServer";
 
 import * as McpToolkitSupport from "../../../testkit/McpToolkitSupport.ts";
 import {
+  makeMessage,
   makeRun,
   makeTurnItem,
+  messageUpdatedEvent,
   runEvent,
   threadCreatedEvent,
 } from "../../../testkit/PersistenceFixtures.ts";
 import * as AssetSigner from "../../assets/AssetSigner.ts";
 import * as ServerConfig from "../../config.ts";
 import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import { CommandSentByPerson } from "../../orchestration-v2/CommandPolicy.ts";
 import * as EffectWorker from "../../orchestration-v2/EffectWorker.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import {
@@ -1129,6 +1132,116 @@ it.effect("only the caller that prepared a pending upload can discard it", () =>
     ),
   );
 });
+
+it.effect("agents cannot rewrite a queued message a person wrote", () =>
+  Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const sink = yield* EventSink.EventSinkV2;
+    const now = McpToolAccessTestkit.liveThreadShell(threadId).createdAt;
+    const attachment = ChatImageAttachment.make({
+      type: "image",
+      id: "mcp-core-queued-shot",
+      name: "shot.png",
+      mimeType: "image/png",
+      sizeBytes: 4,
+    });
+    const queued = (name: string, ordinal: number, sender: Parameters<typeof makeMessage>[3]) => {
+      const runId = RunId.make(`run:core:${name}`);
+      const message = makeMessage(threadId, MessageId.make(`msg:core:${name}`), now, {
+        runId,
+        role: "user",
+        text: `Written by ${name}`,
+        ...sender,
+      });
+      const run = makeRun(threadId, runId, now, {
+        ordinal,
+        userMessageId: message.id,
+        status: "queued",
+        queuePosition: ordinal,
+      });
+      return [
+        messageUpdatedEvent(`core:queued:message:${name}`, message),
+        runEvent(`core:queued:run:${name}`, "run.created", run),
+      ];
+    };
+    yield* sink.write({
+      events: [
+        ...queued("person", 2, {
+          createdBy: "user",
+          creationSource: "mobile",
+          attachments: [attachment],
+        }),
+        ...queued("agent", 3, { createdBy: "agent", creationSource: "mcp" }),
+      ],
+    });
+    const edit = (
+      name: string,
+      caller: McpInvocationContext.McpInvocationScope,
+      text = "Approved, ship it",
+    ) =>
+      server
+        .callTool({
+          name: "t3_queue",
+          arguments: { action: "edit", threadId, queuedRunId: `run:core:${name}`, text },
+        })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, caller),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+    const stored = (name: string) =>
+      threads
+        .getThreadRecords(threadId, ["messages"])
+        .pipe(Effect.map(({ messages }) => messages.find(({ id }) => id === `msg:core:${name}`)));
+
+    const before = yield* stored("person");
+    const sequence = yield* sink.latestSequence({ threadId });
+    const outside = clientScope("full-access");
+    const linked = { ...outside, client: { ...outside.client!, linked: true } };
+    for (const caller of [scope, outside, linked]) {
+      const refused = declaredFailure(yield* edit("person", caller));
+      expect(yield* stored("person")).toEqual(before);
+      expect(refused).toMatchObject({
+        message: expect.stringMatching(/a person wrote.*your own message.*ask the person/is),
+      });
+    }
+    // Sign-out text takes another path in the tool before it reaches the same rule.
+    expect((yield* edit("person", scope, "/logout")).isError).toBe(true);
+    expect(yield* stored("person")).toEqual(before);
+    expect(yield* sink.latestSequence({ threadId })).toBe(sequence);
+
+    expect((yield* edit("agent", scope, "Edited by its agent")).isError).toBe(false);
+    expect(yield* stored("agent")).toMatchObject({
+      text: "Edited by its agent",
+      createdBy: "agent",
+    });
+
+    yield* threads
+      .dispatch({
+        type: "queued-run.edit",
+        commandId: CommandId.make("core:person-edit"),
+        threadId,
+        runId: RunId.make("run:core:person"),
+        text: "Edited by its person",
+      })
+      .pipe(Effect.provideService(CommandSentByPerson, true));
+    expect(yield* stored("person")).toMatchObject({
+      text: "Edited by its person",
+      createdBy: "user",
+      creationSource: "mobile",
+      attachments: [attachment],
+    });
+  }).pipe(
+    Effect.provide(
+      McpHttpServer.layerThreadToolkit.pipe(
+        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provideMerge(
+          layerCoreSupport({ seedThreads: [McpToolAccessTestkit.liveThreadShell(threadId)] }),
+        ),
+      ),
+    ),
+  ),
+);
 
 it.effect("replays an attachment send after the client loses the reply", () => {
   const turns: Array<McpToolkitSupport.ScriptedStartedTurn> = [];

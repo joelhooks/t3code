@@ -23,6 +23,15 @@ export const CanRememberProjectApproval = Context.Reference<boolean>(
   { defaultValue: () => false },
 );
 
+/**
+ * Whether a person sent this command from a T3 client. Only the client RPC route sets it, so
+ * agents, linked environments, scheduled tasks and the server's own work all count as not a person.
+ */
+export const CommandSentByPerson = Context.Reference<boolean>(
+  "t3/orchestration-v2/CommandSentByPerson",
+  { defaultValue: () => false },
+);
+
 export const SteeringExecutionPolicyV2 = Schema.Literals(["active_steering", "interrupt_restart"]);
 export type SteeringExecutionPolicyV2 = typeof SteeringExecutionPolicyV2.Type;
 
