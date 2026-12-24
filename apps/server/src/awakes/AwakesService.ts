@@ -18,6 +18,7 @@ import {
 import type {
   OrchestrationV2AppThread,
   OrchestrationV2DomainEvent,
+  OrchestrationV2Run,
   OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -41,7 +42,7 @@ import * as Stream from "effect/Stream";
 
 import type * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
-import { stopHoldsWakes, threadNotIdle } from "../orchestration-v2/QueueHold.ts";
+import { stopHoldsWakes, threadNotIdle, wakeLeavesQueue } from "../orchestration-v2/QueueHold.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as ProcessRunner from "../processRunner.ts";
@@ -660,29 +661,44 @@ const make = Effect.gen(function* () {
     };
   };
 
+  /** A provider failure held it, which stands for the two quick tries that a failed start gets. */
+  const waitForProvider = Effect.fnUntraced(function* (watch: StoredWatch, delivery: Delivery) {
+    // Noted by a server that stopped before the wake left the queue.
+    if (delivery.wait?.reason === "failed") return;
+    const since = yield* Clock.currentTimeMillis;
+    const tries = Math.max((delivery.failures ?? 0) + 1, 3);
+    const until = since + delayAt(FAILED_WAKE_DELAYS, tries - 1);
+    const wait = { reason: "failed", since, until, tries } as const;
+    yield* update(watch.id, (current) =>
+      updateWake(current, { failures: tries, runNow: undefined, wait }),
+    );
+  });
+
   /**
-   * Takes a wake that only a person can release out of the thread's queue, where it would hold back
-   * everything behind it. Its wait is saved first, so it never leaves both places at once.
+   * Takes a held wake out of the thread's queue, where it would hold back everything behind it. Its
+   * wait is saved first, so it never leaves both places at once.
    */
   const setAside = Effect.fn("AwakesService.setAside")(function* (
     watch: StoredWatch,
     delivery: Delivery,
-    { runId }: Extract<WakeProgress, { readonly type: "held" }>,
+    run: OrchestrationV2Run,
+    thread: OrchestrationV2AppThread,
   ) {
     const { threadId } = watch;
     yield* killPoint("before_held_wake_is_noted");
-    const { thread, runs } = yield* threads.getThreadRecords(threadId, ["runs"], {
-      runIds: [runId],
-    });
-    const byStop = runs[0]?.queueHoldReason === "stop" && thread.wakeStop != null;
-    yield* waitFor(watch, delivery, byStop ? stopWait(thread) : { reason: "person", until: null });
+    if (run.queueHoldReason === "provider_failure") yield* waitForProvider(watch, delivery);
+    else {
+      const byStop = run.queueHoldReason === "stop" && thread.wakeStop != null;
+      const wait = byStop ? stopWait(thread) : { reason: "person" as const, until: null };
+      yield* waitFor(watch, delivery, wait);
+    }
     yield* killPoint("before_held_wake_leaves_queue");
     // Refused once anyone released it in the meantime, and then the next step looks again.
     yield* threads.dispatch({
       type: "queued-wake.set-aside",
       commandId: yield* systemCommandId("set-aside"),
       threadId,
-      runId,
+      runId: run.id,
     });
     yield* killPoint("after_held_wake_left_queue");
     return STEP_AGAIN;
@@ -737,10 +753,15 @@ const make = Effect.gen(function* () {
       case "starting":
         yield* endWait(watch.id);
         return PROMPT_ON_ITS_WAY;
-      case "held":
-        return progress.mayEndItself
-          ? yield* releaseLater(watch, delivery, progress.runId, "held")
-          : yield* setAside(watch, delivery, progress);
+      case "held": {
+        const { thread, runs } = yield* threads.getThreadRecords(threadId, ["runs"], {
+          runIds: [progress.runId],
+        });
+        const [run] = runs;
+        return run !== undefined && wakeLeavesQueue(run)
+          ? yield* setAside(watch, delivery, run, thread)
+          : yield* releaseLater(watch, delivery, progress.runId, "held");
+      }
       case "queued": {
         const { runs } = yield* threads.getThreadRecords(threadId, ["runs"], {
           runStatuses: ThreadManagementService.ACTIVE_RUN_STATUSES,

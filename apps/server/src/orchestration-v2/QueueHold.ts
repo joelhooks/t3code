@@ -21,6 +21,15 @@ export const holdMayEndItself = (
   !PERSON_ONLY.has(run.queueHoldReason);
 
 /**
+ * Whether a held wake leaves the queue, where it would hold back everything else, for its watch to
+ * keep until a person acts or the provider is due another try.
+ */
+export const wakeLeavesQueue = (
+  run: Pick<OrchestrationV2Run, "queueHeld" | "queueHoldReason">,
+): boolean =>
+  run.queueHeld === true && (!holdMayEndItself(run) || run.queueHoldReason === "provider_failure");
+
+/**
  * Stop replaces any reason but the restart limit: an agent can lift its own Stop, and a wake that
  * restarts kept cutting, or that the agent may already have, still waits for a person then.
  */

@@ -1034,7 +1034,7 @@ describe("AwakesService", () => {
         }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     );
 
-    it.effect("releases its own wake from a queue a provider failure held, not the user's", () =>
+    it.effect("takes its own wake from a queue a provider failure held, not the user's", () =>
       Effect.gen(function* () {
         const world = yield* makeWorld;
         world.passing.add("test -f ready");
@@ -1047,9 +1047,9 @@ describe("AwakesService", () => {
             yield* arm(until());
             yield* world.awaitSaved(({ facts }) => facts.pending[0]?.accepted === true);
             yield* busy.end(failure("provider_error"));
-            yield* world.awaitWait("held");
+            yield* world.awaitSaved(({ facts }) => facts.pending[0]?.accepted === false);
             expect(yield* wakeRuns).toMatchObject([
-              { queueHeld: true, queueHoldReason: "provider_failure" },
+              { status: "cancelled", queueHoldReason: "provider_failure" },
             ]);
             yield* TestClock.adjust("5 minutes");
             expect((yield* Queue.take(world.prompts)).text).toContain('"Build"');
@@ -1085,13 +1085,11 @@ describe("AwakesService", () => {
               );
               if (state !== "queued") {
                 yield* busy.end(failure("provider_error"));
-                yield* world.awaitWait("held");
+                yield* world.awaitSaved(({ facts }) => facts.pending[0]?.accepted === false);
               }
               yield* stop;
-              yield* world.awaitSaved(({ facts }) => facts.pending[0]?.accepted === false);
-              expect(yield* wakeRuns).toMatchObject([
-                { status: "cancelled", queueHoldReason: "stop" },
-              ]);
+              yield* world.awaitWait("stop");
+              expect(yield* wakeRuns).toMatchObject([{ status: "cancelled" }]);
               if (state === "queued") {
                 yield* busy.end();
                 yield* awaitRunEnd("busy");

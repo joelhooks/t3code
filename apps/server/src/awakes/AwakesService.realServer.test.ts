@@ -124,7 +124,7 @@ const awaitSetAside = Effect.fnUntraced(function* (
   world: World,
   server: RealServer.Running,
   label: string,
-  reason: "stop" | "person" = "stop",
+  reason: "stop" | "person" | "failed" = "stop",
 ) {
   yield* world.eventually(
     server,
@@ -384,6 +384,62 @@ it.layer(RealServer.layer.pipe(Layer.provideMerge(NodeServices.layer)), {
     }),
   );
 
+  it.effect.each(["recovers before the next try", "still fails at the next try"] as const)(
+    "test 27: a provider failure holds back no mail, and the wake arrives once, when it %s",
+    (provider) =>
+      Effect.gen(function* () {
+        const world = yield* RealServer.RealServer;
+        const { server, person } = yield* startArmed(world, ["build"]);
+        yield* startLongTurn(world, server, person);
+        yield* queueWake(world, server, "build");
+        // T3 Code holds other messages of its own accord until a later turn completes.
+        const beside = provider === "recovers before the next try" ? [] : ["mail beside it"];
+        for (const text of beside) yield* world.mail(world.threadId, text, false);
+        yield* touch(world.downPath);
+        yield* awaitSetAside(world, server, "build", "failed");
+        yield* endLongTurn(world);
+        const triedTimes = (tries: number) =>
+          world.eventually(
+            server,
+            `the provider had failed ${tries} times`,
+            watchOf(world, "build").pipe(
+              Effect.map(({ facts }) =>
+                facts.pending[0]?.accepted === false && facts.pending[0].failures === tries
+                  ? facts.pending[0].wait
+                  : undefined,
+              ),
+            ),
+          );
+        const first = yield* triedTimes(3);
+        expect((first.until ?? 0) - first.since).toBe(5 * MINUTE);
+        if (provider === "still fails at the next try") {
+          yield* person.advanceClock(5 * MINUTE + SECOND);
+          const second = yield* triedTimes(4);
+          expect((second.until ?? 0) - second.since).toBeGreaterThan(HOUR - MINUTE);
+        }
+        yield* remove(world.downPath);
+        // The relay asks this of the queue before it delivers anything.
+        expect(yield* world.queue).toEqual(beside.map((text) => ({ text, held: true })));
+        yield* world.mail(world.threadId, "ordinary mail");
+        expect(yield* takenOf(world, "ordinary mail")).toHaveLength(1);
+        for (const text of beside) {
+          yield* world.eventually(
+            server,
+            `${text} arrived`,
+            takenOf(world, text).pipe(Effect.map(([mail]) => (mail ? true : undefined))),
+          );
+        }
+        expect(yield* world.promptsAtAgent(instructionOf("build"))).toBe(0);
+        expect((yield* watchOf(world, "build")).facts).toMatchObject({
+          deliveries: 0,
+          pending: [{ wait: { reason: "failed" } }],
+        });
+
+        yield* person.advanceClock(HOUR);
+        yield* expectOneWake(world, server, "build");
+      }),
+  );
+
   /** Lets another agent's turns complete and every timed release pass, and expects no wake. */
   const expectHeldForAPerson = Effect.fnUntraced(function* (
     world: World,
@@ -413,15 +469,16 @@ it.layer(RealServer.layer.pipe(Layer.provideMerge(NodeServices.layer)), {
         yield* raiseWake(world, server, "second");
         if (state !== "queued") {
           yield* touch(world.downPath);
-          yield* awaitWait(world, server, "first", "held");
-          expect(yield* world.wakeRuns).toEqual([{ status: "queued", hold: "provider_failure" }]);
+          yield* awaitSetAside(world, server, "first", "failed");
           yield* remove(world.downPath);
         }
         yield* person.stop;
         yield* endLongTurn(world);
         yield* awaitSetAside(world, server, "first");
         yield* expectHeldForAPerson(world, person, 0);
-        expect(yield* world.wakeRuns).toEqual([{ status: "cancelled", hold: "stop" }]);
+        expect(yield* world.wakeRuns).toEqual([
+          { status: "cancelled", hold: state === "queued" ? "stop" : "provider_failure" },
+        ]);
         const held = {
           status: "satisfied",
           waitingWake: { reason: "stop", retryAt: null },

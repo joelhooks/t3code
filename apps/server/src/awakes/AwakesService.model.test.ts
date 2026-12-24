@@ -19,7 +19,12 @@ import * as TestClock from "effect/testing/TestClock";
 import * as McpToolAccessTestkit from "../mcp/McpToolAccess.testkit.ts";
 import { OrchestratorDispatchError } from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
-import { holdMayEndItself, inheritedHold, stopHoldsWakes } from "../orchestration-v2/QueueHold.ts";
+import {
+  holdMayEndItself,
+  inheritedHold,
+  stopHoldsWakes,
+  wakeLeavesQueue,
+} from "../orchestration-v2/QueueHold.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as AwakesService from "./AwakesService.ts";
@@ -192,7 +197,7 @@ const makeThread = Effect.gen(function* () {
     if (run !== undefined) {
       if (command.type === "queued-run.cancel") run.status = "cancelled";
       if (command.type === "queued-wake.set-aside") {
-        if (run.status !== "queued" || !run.queueHeld || holdMayEndItself(run)) {
+        if (run.status !== "queued" || !wakeLeavesQueue(run)) {
           return yield* new OrchestratorDispatchError({
             commandId: command.commandId,
             commandType: command.type,
@@ -341,9 +346,7 @@ const makeThread = Effect.gen(function* () {
   } as never);
 
   const blocksMail = () =>
-    runs.some(
-      (run) => isWake(run) && run.status === "queued" && run.queueHeld && !holdMayEndItself(run),
-    );
+    runs.some((run) => isWake(run) && run.status === "queued" && wakeLeavesQueue(run));
   return {
     layer,
     provider,
@@ -431,7 +434,7 @@ const runSequence = Effect.fnUntraced(function* (seed: number) {
     const stopped = takenAtStop === null ? [] : armed.filter((id) => !takenAtStop?.has(id));
     const broken = [
       ...thread.problems,
-      ...(thread.blocksMail() ? ["a wake held for a person stayed in the queue"] : []),
+      ...(thread.blocksMail() ? ["a held wake stayed in the queue"] : []),
       ...armed.filter((id) => taken(id) > 1).map(() => "a prompt was taken twice"),
       ...stopped.filter((id) => taken(id) > 0).map(() => "a Stop was undone"),
       ...stopped

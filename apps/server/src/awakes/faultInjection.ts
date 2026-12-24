@@ -8,7 +8,7 @@ export type AwakesKillPoint =
   | "after_match_before_send"
   /** The thread accepted the wake; the provider has not been handed its prompt. */
   | "after_send_before_provider_prompt"
-  /** The thread's queue holds a wake for a person; its watch has not noticed. */
+  /** The thread's queue holds a wake that its watch should keep; the watch has not noticed. */
   | "before_held_wake_is_noted"
   /** The watch says what the wake waits for; the queue still has it. */
   | "before_held_wake_leaves_queue"
