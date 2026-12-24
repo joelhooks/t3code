@@ -70,14 +70,65 @@ export function noteReplacedDraft(before: DraftText, after: DraftText | undefine
   }
 }
 
-/** What `text` puts into `before`, taken as one change. */
-function insertedText(before: string, text: string): string {
-  const shorter = Math.min(before.length, text.length);
-  let start = 0;
-  while (start < shorter && before[start] === text[start]) start++;
-  let end = 0;
-  while (end < shorter - start && before.at(-1 - end) === text.at(-1 - end)) end++;
-  return text.slice(start, text.length - end);
+/**
+ * The longest length up to `limit` at which two texts are alike. `alike` compares one stretch, and
+ * halving leaves that to the engine's own comparison: a loop over a long draft is slow on phones.
+ */
+function longestAlike(limit: number, alike: (from: number, to: number) => boolean): number {
+  let known = 0;
+  let most = limit;
+  while (known < most) {
+    const next = Math.ceil((known + most) / 2);
+    if (alike(known, next)) known = next;
+    else most = next - 1;
+  }
+  return known;
+}
+
+/** How far `text` starts and ends like `before`, and the least it can have added. */
+function compareEnds(before: string, text: string) {
+  const [a, b] = [before.length, text.length];
+  const shorter = Math.min(a, b);
+  const start = longestAlike(
+    shorter,
+    (from, to) => before.slice(from, to) === text.slice(from, to),
+  );
+  const end = longestAlike(
+    shorter,
+    (from, to) => before.slice(a - to, a - from) === text.slice(b - to, b - from),
+  );
+  return { start, end, added: b - start - Math.min(end, shorter - start) };
+}
+
+/** What can join the character before it, or is not a whole character by itself. */
+const JOINS = /[\p{M}\u1160-\u11ff\ud800-\udfff\u{10000}-\u{10ffff}]/u;
+
+/**
+ * Whether at most one character is new, however the texts are spelled. Looks only at the characters
+ * around the change, so a long draft is not normalized for each key.
+ */
+function addsOneCharacter(before: string, text: string): boolean {
+  const { start, added } = compareEnds(before, text);
+  if (added > 1 || text.charAt(start - 1) === "\r") return false;
+  const around = `${before.charAt(start)} ${text.slice(start, start + 2)}`;
+  return !JOINS.test(around) && asCompared(around) === around;
+}
+
+/**
+ * Whether going from `before` to `text` may have put a replaced text back: it stands between a start
+ * and an end that `before` had too. One change can fit several places, so every place is tried.
+ */
+function bringsBack(before: string, text: string): boolean {
+  const { start, end, added } = compareEnds(before, text);
+  // One character at a time is typing.
+  if (added < 2) return false;
+  for (const replaced of replacedTexts) {
+    const size = replaced.length;
+    if (size > text.length || text.length - size > before.length) continue;
+    const first = Math.max(0, text.length - end - size);
+    if (first <= start && text.slice(first, start + size).includes(replaced)) return true;
+  }
+  return false;
 }
 
 /**
@@ -86,13 +137,10 @@ function insertedText(before: string, text: string): string {
  * unvouched, and is back in one step, is not typing, whether it is the whole box or lands beside
  * words written since. Pastes and dictation the app itself receives do not come through here.
  */
-export function isTypedEdit(draft: DraftText, text: string): boolean {
-  const inserted = insertedText(draft.text, text);
-  return !(
-    inserted.length > 1 &&
-    (replacedTexts.has(asCompared(text)) || replacedTexts.has(asCompared(inserted)))
-  );
-}
+export const isTypedEdit = (draft: DraftText, text: string): boolean =>
+  replacedTexts.size === 0 ||
+  addsOneCharacter(draft.text, text) ||
+  !bringsBack(asCompared(draft.text), asCompared(text));
 
 export const withHtmlCard = (origin: DraftOrigin | undefined): DraftOrigin => ({
   ...origin,
