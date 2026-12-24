@@ -12,6 +12,8 @@ import {
   formatHomeDockSummary,
   formatHomeTrayBadgeLabel,
   homeChildrenAtom,
+  homeIdentityAtom,
+  homeParentAtom,
   homeThreadIds,
   isHomeThreadChildOfIds,
   matchesAnchoredThread,
@@ -94,6 +96,36 @@ describe("Home thread", () => {
         iconFillRule: "invalid",
       }).iconFillRule,
     ).toBeNull();
+  });
+
+  it("holds Home's identity through a turn, so the layout around every screen does not re-render", () => {
+    const registry = AtomRegistry.make();
+    try {
+      const home = makeShell("home", { title: "Home Thread" });
+      const shells = Atom.make<readonly EnvironmentThreadShell[]>([home]);
+      const identity = homeIdentityAtom("env-a:home", shells);
+      let parentChanges = 0;
+      let identityChanges = 0;
+      registry.subscribe(homeParentAtom("env-a:home", shells), () => (parentChanges += 1));
+      registry.subscribe(identity, () => (identityChanges += 1));
+      const turn: ReadonlyArray<Partial<EnvironmentThreadShell>> = [
+        { hasPendingApprovals: false, updatedAt: "2026-01-01T00:00:01.000Z" },
+        { hasPendingApprovals: true },
+        { hasPendingApprovals: false },
+        { hasPendingUserInput: true },
+        { hasPendingUserInput: false },
+        { updatedAt: "2026-01-01T00:00:09.000Z" },
+      ];
+      for (const change of turn) registry.set(shells, [{ ...home, ...change }]);
+      expect({ parentChanges, identityChanges }).toEqual({ parentChanges: 6, identityChanges: 0 });
+
+      registry.set(shells, [{ ...home, title: "Base" }]);
+      expect(registry.get(identity)?.title).toBe("Base");
+      registry.set(shells, []);
+      expect(registry.get(identity)).toBeNull();
+    } finally {
+      registry.dispose();
+    }
   });
 
   it("uses the configured visual label only for the matching Home thread", () => {

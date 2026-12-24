@@ -11,7 +11,6 @@ import {
   prepareDecisionAnswerRequest,
   resolveDecisionAnswerDraft,
   resolveDecisionInboxLiveState,
-  resolveHomeDisplayLabel,
   serializeCachedDecisionInbox,
   withDecisionStatus,
   type DecisionAnswerDraft,
@@ -47,12 +46,10 @@ import { dismissKeyboard } from "../../lib/dismissKeyboard";
 import * as MobileDatabase from "../../persistence/mobile-database";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { createPolledResource, type PolledState } from "../../state/polled-resource";
-import { mobilePreferencesAtom } from "../../state/preferences";
 import { serverEnvironment } from "../../state/server";
 import { environmentThreadShells, threadEnvironment } from "../../state/threads";
 import { useWorkspaceEnvironments } from "../../state/workspace";
-import { resolveCloudPublicConfig } from "../cloud/publicConfig";
-import { useHomeThread } from "../threads/homeThread";
+import { useConfiguredHomeThread } from "../threads/homeThread";
 import {
   clearDecisionSideChatLink,
   getDecisionSideChatLinkForItem,
@@ -277,11 +274,7 @@ export function clearPendingDecisionInboxDeepLink(id?: number): void {
 
 /** Resolves which environment and Home thread back the Inbox tab. */
 export function useDecisionInboxTarget() {
-  const preferences = useAtomValue(mobilePreferencesAtom);
-  const homePreference = AsyncResult.isSuccess(preferences)
-    ? preferences.value.homeThreadId
-    : undefined;
-  const home = useHomeThread(homePreference);
+  const { homeParent: home, homeLabel } = useConfiguredHomeThread();
   const environments = useWorkspaceEnvironments();
   const environmentOverride = useAtomValue(decisionInboxEnvironmentOverrideAtom);
   const overrideEnvironment =
@@ -297,7 +290,7 @@ export function useDecisionInboxTarget() {
   const environmentId =
     overrideEnvironment?.environmentId ??
     (environmentOverride !== null && environments.length === 0 ? environmentOverride : null) ??
-    home.homeParent?.environmentId ??
+    home?.environmentId ??
     fallbackEnvironment?.environmentId ??
     null;
   const activeEnvironment =
@@ -305,14 +298,9 @@ export function useDecisionInboxTarget() {
       ? null
       : (environments.find((environment) => environment.environmentId === environmentId) ?? null);
   const connected = activeEnvironment?.connectionState === "connected";
-  const visualConfig = resolveCloudPublicConfig().homeThread;
-  const homeLabel =
-    home.homeParent !== null
-      ? resolveHomeDisplayLabel(home.homeParent, visualConfig)
-      : (visualConfig.label ?? null);
   return {
     environmentId,
-    homeParent: home.homeParent,
+    home,
     homeLabel,
     connected,
   };

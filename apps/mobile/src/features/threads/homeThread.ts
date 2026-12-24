@@ -1,5 +1,6 @@
 import {
   homeChildrenAtom,
+  homeIdentityAtom,
   homeParentAtom,
   homeThreadIds,
   resolveEffectiveHomeThreadId,
@@ -41,6 +42,7 @@ export function useHomeThread(preference: string | null | undefined) {
   );
 }
 
+/** Names and opens Home; unlike `useHomeThread` it does not follow what Home is doing. */
 export function useConfiguredHomeThread() {
   const preferences = useAtomValue(mobilePreferencesAtom);
   const preference = AsyncResult.isSuccess(preferences)
@@ -52,7 +54,7 @@ export function useConfiguredHomeThread() {
     [preference, visualConfig.threadId],
   );
   const homeParent = useAtomValue(
-    useMemo(() => homeParentAtom(id, environmentThreadShells.quietThreadShellsAtom), [id]),
+    useMemo(() => homeIdentityAtom(id, environmentThreadShells.quietThreadShellsAtom), [id]),
   );
   const homeLabel =
     homeParent !== null
