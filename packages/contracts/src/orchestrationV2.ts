@@ -4306,11 +4306,13 @@ const OrchestrationV2InternalCommand = Schema.Union([
     threadId: ThreadId,
     runId: RunId,
   }),
-  /** A person ran a waiting wake. It ends the Stop for wakes and leaves other held messages. */
+  /** A person ran a waiting wake. It ends the Stop for wakes and leaves everything else held. */
   Schema.Struct({
     type: Schema.Literal("thread.wakes.resume"),
     commandId: CommandId,
     threadId: ThreadId,
+    /** That wake's own run, while the queue still has it. */
+    runId: Schema.optional(RunId),
   }),
   // Guest share commands the server issues after checking T3 Connect and the guest token.
   Schema.Struct({

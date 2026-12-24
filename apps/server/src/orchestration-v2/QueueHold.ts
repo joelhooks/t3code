@@ -118,7 +118,7 @@ export const wakesResumed = <Thread extends StoppableThread>(
   return { ...thread, wakeStop: { ...wakeStop, resumedAt: DateTime.formatIso(now) } };
 };
 
-/** A person ran one wake, which lets the thread's others through too, whatever they waited for. */
+/** A person ran one wake, which ends a Stop and lets wakes past what else is held in the queue. */
 export const wakesResumedByRun = <
   Thread extends Pick<OrchestrationV2AppThread, "createdAt" | "wakeStop">,
 >(

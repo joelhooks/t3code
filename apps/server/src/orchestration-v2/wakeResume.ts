@@ -74,14 +74,18 @@ export function makeWakeResumeHandlers<
     StartNextQueuedRunError
   >,
 ) {
-  /** Ends a Stop for the thread's wakes, in its queue or not. Other held messages stay held. */
+  /**
+   * Ends a Stop for the thread's wakes, in its queue or not. Other held messages stay held, and so
+   * does a wake that `releases` leaves out.
+   */
   const resumeWakes = Effect.fn("Orchestrator.resumeWakes")(function* (input: {
     readonly command: OrchestrationV2ServerCommand;
     readonly events: Ref.Ref<Array<OrchestrationV2DomainEvent>>;
     readonly projection: Pick<OrchestrationV2ThreadProjection, "thread" | "runs">;
     readonly now: DateTime.Utc;
+    readonly releases?: (run: OrchestrationV2Run) => boolean;
   }) {
-    const { projection, now } = input;
+    const { projection, now, releases = () => true } = input;
     const emitEvent = deps.emit(input.events, input.command);
     const thread = wakesResumed(projection.thread, now);
     if (thread !== projection.thread) {
@@ -93,7 +97,10 @@ export function makeWakeResumeHandlers<
       });
     }
     const runs = projection.runs.map((run) =>
-      run.status === "queued" && run.queueHeld === true && isWakeMessageId(run.userMessageId)
+      run.status === "queued" &&
+      run.queueHeld === true &&
+      isWakeMessageId(run.userMessageId) &&
+      releases(run)
         ? releaseQueuedRun(run)
         : run,
     );
@@ -128,9 +135,15 @@ export function makeWakeResumeHandlers<
       return yield* Effect.fail(deps.failDispatch(command, refusal));
     }
     const now = yield* DateTime.now;
-    const { thread } = yield* resumeWakes({ command, events, projection, now });
+    const { thread } = yield* resumeWakes({
+      command,
+      events,
+      projection,
+      now,
+      releases: (run) => run.id === command.runId || run.queueHoldReason === "stop",
+    });
     // Always an event: a command without one ends before it starts the queue, which can be idle
-    // with a wake, and the time of it lets go of wakes that waited for a person.
+    // with a wake.
     yield* deps.emit(
       events,
       command,

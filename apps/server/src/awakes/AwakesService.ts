@@ -41,7 +41,7 @@ import * as Stream from "effect/Stream";
 
 import type * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
-import { resumedByPerson, stopHoldsWakes } from "../orchestration-v2/QueueHold.ts";
+import { stopHoldsWakes } from "../orchestration-v2/QueueHold.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as ProcessRunner from "../processRunner.ts";
@@ -166,8 +166,8 @@ export class AwakesService extends Context.Service<
       options?: { readonly wakeOnly?: boolean | undefined },
     ) => Effect.Effect<AwakesWatchRecord, AwakesMutationError>;
     /**
-     * Runs a waiting wake for a person, which also ends the thread's Stop for its wakes. Agents get
-     * no tool for this, or one could undo a Stop.
+     * Runs a waiting wake for a person, which also ends the thread's Stop for its wakes. Another
+     * that waits for a person still does. Agents get no tool for this, or one could undo a Stop.
      */
     readonly run: (
       watchId: string,
@@ -805,23 +805,20 @@ const make = Effect.gen(function* () {
     return STEP_AGAIN;
   });
 
-  /** Lets go of wakes that waited for a person once one has written to the thread or resumed it. */
+  /**
+   * Lets go of wakes that waited for a person once one has written to the thread. Ending a Stop is
+   * not enough: running one wake does that too, and says nothing about another.
+   */
   const letGoOnceAsked = Effect.fnUntraced(function* (shell: OrchestrationV2ThreadShell) {
     const waiting = ownedBy(shell.id).flatMap(({ id, facts: { pending } }) =>
       pending[0]?.accepted !== true && pending[0]?.wait?.reason === "person"
         ? [{ id, since: pending[0].wait.since }]
         : [],
     );
-    if (waiting.length === 0) return;
-    const { thread } = yield* threads.getThreadRecords(shell.id, ["runs"], { runIds: [] });
-    const spokeAt = shell.latestUserAuthoredMessageAt;
-    const resumedAt = resumedByPerson(thread) ? thread.wakeStop?.resumedAt : undefined;
-    const actedAt = Math.max(
-      spokeAt == null ? Number.NEGATIVE_INFINITY : DateTime.toEpochMillis(spokeAt),
-      resumedAt === undefined ? Number.NEGATIVE_INFINITY : Date.parse(resumedAt),
-    );
+    if (waiting.length === 0 || shell.latestUserAuthoredMessageAt == null) return;
+    const spokeAt = DateTime.toEpochMillis(shell.latestUserAuthoredMessageAt);
     for (const { id, since } of waiting) {
-      if (actedAt <= since) continue;
+      if (spokeAt <= since) continue;
       yield* update(id, (watch) => updateWake(watch, { wait: undefined, letGo: true }));
     }
   });
@@ -1189,14 +1186,20 @@ const make = Effect.gen(function* () {
     const { threadId } = yield* find(watchId);
     const lane = yield* laneFor(threadId);
     return yield* Effect.gen(function* () {
-      if ((yield* settled(watchId)).facts.pending.length === 0) {
-        return yield* new AwakesWakeNotWaitingError({ watchId });
-      }
+      const [owed] = (yield* settled(watchId)).facts.pending;
+      if (owed === undefined) return yield* new AwakesWakeNotWaitingError({ watchId });
+      const progress =
+        owed.accepted === true
+          ? yield* readProgress(threadId, wakeMessageId(watchId, owed.key)).pipe(
+              Effect.orElseSucceed((): WakeProgress => ({ type: "missing" })),
+            )
+          : undefined;
       yield* threads
         .dispatch({
           type: "thread.wakes.resume",
           commandId: yield* systemCommandId("run"),
           threadId,
+          ...(progress?.type === "held" ? { runId: progress.runId } : {}),
         })
         .pipe(
           Effect.tapError((cause) => Effect.logWarning("A waiting wake did not run", { cause })),
@@ -1209,9 +1212,7 @@ const make = Effect.gen(function* () {
           ),
         );
       yield* endStopWaits(threadId);
-      // One already in the thread goes first, and resuming let it go too.
-      const head = nextWake(ownedBy(threadId));
-      if (head?.delivery.accepted === true) yield* endWait(head.watch.id);
+      if (owed.accepted === true) yield* endWait(watchId);
       yield* update(watchId, (watch) =>
         watch.facts.pending[0]?.accepted === true
           ? watch

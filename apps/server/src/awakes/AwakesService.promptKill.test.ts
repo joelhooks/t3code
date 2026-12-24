@@ -445,4 +445,58 @@ it.layer(RealServer.layer.pipe(Layer.provideMerge(NodeServices.layer)), {
       }
     }),
   );
+
+  it.effect("test 30: stays when a person runs another wake, which ends a Stop", () =>
+    Effect.gen(function* () {
+      const world = yield* RealServer.RealServer;
+      const { server, person, shown, id } = yield* startInDoubt(world);
+      const { since } = (yield* shown).waitingWake ?? {};
+      yield* person.stop;
+      yield* touch(world.fileAt("other"));
+      const waitsForStop = (label: string) =>
+        world.eventually(
+          server,
+          `the ${label} watch waited for the Stop`,
+          world.watches.pipe(
+            Effect.map((all) => {
+              const watch = all.find((one) => one.label === label);
+              return watch?.facts.pending[0]?.wait?.reason === "stop" ? watch.id : undefined;
+            }),
+          ),
+        );
+      const other = yield* waitsForStop("other");
+      yield* touch(world.fileAt("third"));
+      yield* world.eventually(
+        server,
+        "the third watch had fired",
+        pendingOf(world, "third").pipe(
+          Effect.map(({ length }) => (length === 1 ? true : undefined)),
+        ),
+      );
+      yield* person.runWake(other);
+      yield* atAgent(world, server, "Act on the other marker.", 1);
+      yield* idle(world, server);
+
+      // The Stop is over for the thread's other watches too.
+      yield* person.advanceClock(MINUTE + 6 * SECOND);
+      yield* atAgent(world, server, "Act on the third marker.", 1);
+      yield* idle(world, server);
+      yield* person.advanceClock(24 * 60 * MINUTE);
+      yield* world.mail(world.threadId, "ordinary mail");
+      expect(yield* world.promptsAtAgent(FIRST)).toBe(1);
+      expect(
+        (yield* person.listWatches).filter(({ waitingWake }) => waitingWake != null),
+      ).toMatchObject([{ id, waitingWake: { reason: "person", retryAt: null, since } }]);
+
+      yield* person.runWake(id);
+      yield* atAgent(world, server, FIRST, 2);
+      yield* world.eventually(
+        server,
+        "nothing waited any more",
+        person.listWatches.pipe(
+          Effect.map((all) => (all.every((watch) => watch.waitingWake == null) ? true : undefined)),
+        ),
+      );
+    }),
+  );
 });
