@@ -192,6 +192,10 @@ export const UsageSummary = Schema.Struct({
 });
 export type UsageSummary = typeof UsageSummary.Type;
 
+/** `UsageReadError.detail` values a client explains in its own words. */
+export const USAGE_SCAN_OUT_OF_MEMORY = "Adding up usage ran out of memory.";
+export const USAGE_SCAN_STOPPED = "The usage scan stopped before it finished.";
+
 export class UsageReadError extends Schema.TaggedError<UsageReadError>()("UsageReadError", {
   reason: Schema.Literals(["scanFailed", "invalidWindow"]),
   detail: TrimmedNonEmptyString,

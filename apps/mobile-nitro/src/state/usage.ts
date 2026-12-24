@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
   refreshUsage,
+  usageReadFailureText,
   usageSummaryInput,
   withoutUsageProviders,
 } from "@t3tools/client-runtime/state/usage";
@@ -21,7 +22,7 @@ import {
 import { mergeUsage, type EnvironmentUsage, type MergedUsage } from "@t3tools/shared/usageMerge";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
-import { mSource, msg } from "gt-i18n";
+import { mSource } from "gt-i18n";
 import { useMemo } from "react";
 
 import { useMessages } from "../i18n/messages.ts";
@@ -98,7 +99,7 @@ const usageByWindowAtom = Atom.family((windowKey: string) =>
                 summary,
                 config: get(serverEnvironment.configValueAtom(environmentId)),
               }),
-        error: result._tag === "Failure" ? msg("This environment could not report usage.") : null,
+        error: result._tag === "Failure" ? usageReadFailureText(result) : null,
         summary,
       });
     }

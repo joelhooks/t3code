@@ -8524,5 +8524,7 @@
   "5b4ded3f0c798907": [["paused", "plural", { "=1": "Pausado", "other": [["paused"], " pausados"] }]],
   "abafb7b57b04ece7": "Pausado",
   "f0e51183f84fb04c": ["Ativação em espera há ", ["time"]],
-  "cd82d151f45733e1": "Ao executá-la, os outros monitoramentos deste thread também poderão despertá-lo."
+  "cd82d151f45733e1": "Ao executá-la, os outros monitoramentos deste thread também poderão despertá-lo.",
+  "604741414efd493a": "A memória acabou ao somar o uso. Atualize para tentar novamente.",
+  "762736c873759954": "A análise de uso parou antes de terminar. Atualize para tentar novamente."
 }
