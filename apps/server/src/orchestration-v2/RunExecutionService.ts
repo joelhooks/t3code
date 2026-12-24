@@ -48,8 +48,7 @@ import * as Schema from "effect/Schema";
 import * as SqlError from "effect/sql/SqlError";
 import * as Stream from "effect/Stream";
 
-import { killPoint } from "../awakes/faultInjection.ts";
-import { isWakeMessageId } from "../awakes/wakeMessage.ts";
+import * as WakePrompts from "../awakes/WakePrompts.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
@@ -823,6 +822,7 @@ export const layer: Layer.Layer<
   RunExecutionServiceV2,
   never,
   | DelegateLaunches.DelegateLaunches
+  | WakePrompts.WakePrompts
   | CheckpointService.CheckpointServiceV2
   | ThreadViewers
   | EventSink.EventSinkV2
@@ -841,6 +841,7 @@ export const layer: Layer.Layer<
   Effect.gen(function* () {
     const scope = yield* Effect.scope;
     const launches = yield* DelegateLaunches.DelegateLaunches;
+    const wakePrompts = yield* WakePrompts.WakePrompts;
     const checkpointService = yield* CheckpointService.CheckpointServiceV2;
     const viewers = yield* ThreadViewers;
     const eventSink = yield* EventSink.EventSinkV2;
@@ -2748,7 +2749,9 @@ export const layer: Layer.Layer<
         );
         if (prepared === null) return;
         const { providerEventFiber, appContext, shouldStart } = prepared;
+        const wakePrompt = wakePrompts.follow(input);
         const turnInput = {
+          ...wakePrompt.hooks,
           appThread: input.appThread,
           threadId: input.run.threadId,
           runId: input.run.id,
@@ -2823,10 +2826,7 @@ export const layer: Layer.Layer<
                             ),
                     ),
                   );
-        if (isWakeMessageId(input.message.messageId)) {
-          yield* killPoint("after_send_before_provider_prompt");
-        }
-        yield* Effect.andThen(shouldStart, startTurn).pipe(
+        yield* Effect.andThen(shouldStart, wakePrompt.track(startTurn)).pipe(
           Effect.tap(() => launches.accepted(input.attempt.id)),
           // Wait for acceptance so abandoned startup cannot leave a refresher
           // on the already-detached ingestion fiber.

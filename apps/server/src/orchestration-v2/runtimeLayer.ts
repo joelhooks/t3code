@@ -2,6 +2,7 @@ import * as WorktreeBranchSync from "./WorktreeBranchSync.ts";
 import * as GuestShareService from "../guest/GuestShareService.ts";
 import * as UsageLimitRecoveryWorker from "./UsageLimitRecoveryWorker.ts";
 import * as AwakesService from "../awakes/AwakesService.ts";
+import * as WakePrompts from "../awakes/WakePrompts.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as Layer from "effect/Layer";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
@@ -168,6 +169,7 @@ const layerProviderAuthServiceProvided = ProviderAuthService.layer.pipe(
 const layerRunExecutionServiceProvided = RunExecutionService.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
+      WakePrompts.layer,
       DelegateLaunches.layer,
       McpAppModelContext.layer,
       PreviewAgentActivity.layer,
@@ -379,6 +381,7 @@ const layerEffectWorkerProvided = EffectWorker.layer.pipe(
 const layerProviderRuntimeRecoveryProvided = ProviderRuntimeRecoveryService.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
+      WakePrompts.layer,
       DelegateLaunches.layer,
       layerEffectWorkerProvided,
       layerStores,
@@ -416,6 +419,7 @@ const layerMcpSignInProvided = McpSignIn.layer.pipe(
  * Production provides them with `layerLeaves`; tests provide their own, so both run this graph.
  */
 export const layerCore = Layer.mergeAll(
+  WakePrompts.layer,
   DelegateLaunches.layer,
   BackgroundCompactionService.layer,
   layerOrchestratorProvided,

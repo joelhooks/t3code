@@ -15206,6 +15206,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           context: ActiveClaudeTurnContext,
         ) {
           context.promptEcho = "confirmed";
+          yield* context.input.promptHandover?.taken ?? Effect.void;
           const liveQuery = yield* Ref.get(queryContext);
           const held = context.heldRootFrames.splice(0);
           if (liveQuery === null) {
@@ -15277,6 +15278,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             }
             if (lifecycle.state === "started") {
               context.promptStarted = true;
+              yield* context.input.promptHandover?.taken ?? Effect.void;
             }
             // Previously recorded prompt uuids complete without starting a turn.
             if (lifecycle.state === "completed" && !context.promptStarted) {
@@ -15358,6 +15360,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             });
             return;
           }
+          if (message.type === "result") yield* context.input.promptHandover?.taken ?? Effect.void;
           if (liveQuery.promptEchoMode !== "early") {
             yield* handleRoutedSdkMessage(input);
             return;
@@ -17334,6 +17337,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             if (userMessage !== null && !turnInput.resume) {
               yield* turnInput.onPromptOffer ?? Effect.void;
               yield* attachTurn;
+              yield* (turnInput.promptHandover?.sending ?? Effect.void).pipe(
+                Effect.tapError(() => Ref.set(activeTurn, null)),
+              );
               yield* offerUserMessage;
               return;
             }
@@ -18447,6 +18453,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             return phase === undefined ? session : { ...session, startupPhase: phase };
           },
           getModelContextWindow: (selection) => claudeContextWindow(selection) ?? undefined,
+          reportsPromptHandover: true,
           events: Stream.fromEffectRepeat(Queue.take(events)),
           backgroundTasksEndWithProcess: true,
           // Finished background work owes Claude a wake. From waking up to its first answer, only the

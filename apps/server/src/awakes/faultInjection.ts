@@ -9,15 +9,25 @@ export type AwakesKillPoint =
   /** The thread accepted the wake; the provider has not been handed its prompt. */
   | "after_send_before_provider_prompt";
 
+export type AwakesHoldPoint =
+  /** The turn is announced, where the adapter does that first; the prompt has not left. */
+  | "before_prompt_leaves"
+  /** The agent showed that it has the prompt; nothing on disk says so. */
+  | "before_prompt_recorded";
+
 /**
  * Crash tests name one point and the server SIGKILLs itself there, as a power cut or the OOM killer
  * would: no finalizer runs. Needs both variables, so neither alone can stop a real server.
  */
 export const faultsEnabled = process.env.T3CODE_AWAKES_TEST_FAULT_INJECTION === "1";
 const armedPoint = faultsEnabled ? process.env.T3CODE_AWAKES_TEST_KILL_AT : undefined;
+const heldPoint = faultsEnabled ? process.env.T3CODE_AWAKES_TEST_HOLD_AT : undefined;
 
 /** Tells the test this death from any other SIGKILL. */
 const marker = process.env.T3CODE_AWAKES_TEST_KILL_MARKER;
+const mark = (point: AwakesKillPoint | AwakesHoldPoint) => {
+  if (marker !== undefined) NodeFS.appendFileSync(marker, `${point} ${process.pid}\n`);
+};
 
 export const killPoint: (point: AwakesKillPoint) => Effect.Effect<void> =
   armedPoint === undefined
@@ -25,6 +35,20 @@ export const killPoint: (point: AwakesKillPoint) => Effect.Effect<void> =
     : (point) =>
         Effect.sync(() => {
           if (point !== armedPoint) return;
-          if (marker !== undefined) NodeFS.appendFileSync(marker, `${point} ${process.pid}\n`);
+          mark(point);
           process.kill(process.pid, "SIGKILL");
+        });
+
+/**
+ * Stops that step for good while the rest of the server goes on, so a test can wait until the server
+ * has saved what it needs and then kill it.
+ */
+export const holdPoint: (point: AwakesHoldPoint) => Effect.Effect<void> =
+  heldPoint === undefined
+    ? () => Effect.void
+    : (point) =>
+        Effect.suspend(() => {
+          if (point !== heldPoint) return Effect.void;
+          mark(point);
+          return Effect.never;
         });

@@ -80,6 +80,8 @@ const Delivery = Schema.Struct({
   wait: Schema.optional(WakeWait),
   /** A person asked for it, so it goes before older wakes and skips the idle gap. */
   runNow: Schema.optional(Schema.Boolean),
+  /** The agent may already have it, so every later send says so. */
+  mayRepeat: Schema.optional(Schema.Boolean),
 });
 export type Delivery = typeof Delivery.Type;
 
@@ -596,12 +598,12 @@ export const updateWake = (watch: StoredWatch, change: Partial<Delivery>): Store
 export const reopenWake = (
   watch: StoredWatch,
   delivery: Delivery,
-  accepted: boolean,
+  reopened: Pick<Delivery, "accepted" | "mayRepeat">,
 ): StoredWatch => ({
   ...watch,
   facts: {
     ...watch.facts,
-    pending: [{ ...delivery, accepted }, ...watch.facts.pending],
+    pending: [{ ...delivery, ...reopened }, ...watch.facts.pending],
     deliveries: Math.max(0, watch.facts.deliveries - 1),
     recent: watch.facts.recent.filter((entry) => entry.delivery.key !== delivery.key),
     turn: watch.facts.turn === wakeMessageId(watch.id, delivery.key) ? null : watch.facts.turn,

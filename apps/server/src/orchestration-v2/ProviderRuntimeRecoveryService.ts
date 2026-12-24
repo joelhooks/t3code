@@ -51,7 +51,8 @@ import {
 } from "./RestartBackgroundNote.ts";
 import type { OrchestrationV2QueueHoldReason } from "@t3tools/contracts/forkOrchestration";
 import { isAwakesEnabled } from "../awakes/gate.ts";
-import { isWakeMessageId } from "../awakes/wakeMessage.ts";
+import { isWakeMessageId, WAKE_PAUSED_TITLE, withRepeatWarning } from "../awakes/wakeMessage.ts";
+import * as WakePrompts from "../awakes/WakePrompts.ts";
 import { holdQueuedRun } from "./QueueHold.ts";
 
 export class ProviderRuntimeRecoveryError extends Schema.TaggedError<ProviderRuntimeRecoveryError>()(
@@ -188,6 +189,7 @@ const cancelledItem = (
 export const make = Effect.gen(function* () {
   const settings = yield* ServerSettings.ServerSettingsService;
   const launches = yield* Effect.serviceOption(DelegateLaunches.DelegateLaunches);
+  const wakePrompts = yield* Effect.serviceOption(WakePrompts.WakePrompts);
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const eventSink = yield* EventSink.EventSinkV2;
   const ids = yield* IdAllocator.IdAllocatorV2;
@@ -213,9 +215,12 @@ export const make = Effect.gen(function* () {
   /**
    * A run is marked running before its provider accepts the prompt, so only a provider turn of
    * one of its attempts proves the prompt arrived. Recovery treats the others as never started.
+   * Watches note more exactly how far the prompts of their wakes got.
    */
   const rewindUnacceptedRuns = Effect.fn("ProviderRuntimeRecoveryService.rewindUnacceptedRuns")(
-    function* (projection: ProjectionStore.ProjectionRuntimeRecoveryState) {
+    function* (stored: ProjectionStore.ProjectionRuntimeRecoveryState) {
+      const cutWakes = yield* WakePrompts.cutWakes(wakePrompts, stored);
+      const projection = { ...cutWakes.projection, cutWakes };
       const runIdByAttempt = new Map(
         projection.runs.flatMap((run) =>
           (run.status === "running" || (run.status === "starting" && run.startedAt !== null)) &&
@@ -229,11 +234,13 @@ export const make = Effect.gen(function* () {
       const accept = (turns: ReadonlyArray<{ readonly runAttemptId: RunAttemptId | null }>) => {
         for (const turn of turns) {
           const runId =
-            turn.runAttemptId === null ? undefined : runIdByAttempt.get(turn.runAttemptId);
+            turn.runAttemptId === null || cutWakes.unproven.has(turn.runAttemptId)
+              ? undefined
+              : runIdByAttempt.get(turn.runAttemptId);
           if (runId !== undefined) unaccepted.delete(runId);
         }
       };
-      accept(projection.providerTurns);
+      accept([...projection.providerTurns, ...cutWakes.taken]);
       if (unaccepted.size === 0) return projection;
       for (const attempt of projection.attempts) {
         if (unaccepted.has(attempt.runId)) runIdByAttempt.set(attempt.id, attempt.runId);
@@ -518,6 +525,10 @@ export const make = Effect.gen(function* () {
           if (isWake) requeuedWakes.set(run.id, "stop");
           continue;
         }
+        if (projection.cutWakes.unconfirmed.has(run.id)) {
+          requeuedWakes.set(run.id, "restart_limit");
+          continue;
+        }
         const resendCommandId = CommandId.make(`command:restart-resend:${run.id}`);
         const earlierResends = yield* outbox.listByCommandId(resendCommandId).pipe(
           Effect.mapError(
@@ -625,6 +636,18 @@ export const make = Effect.gen(function* () {
           });
         }
       }
+      for (const { runId, ...turn } of projection.cutWakes.turns) {
+        events.push({
+          id: yield* allocateEventId(),
+          type: "provider-turn.updated",
+          threadId: projection.thread.id,
+          runId,
+          nodeId: turn.nodeId,
+          providerInstanceId: projection.thread.providerInstanceId,
+          occurredAt: now,
+          payload: { ...turn, completedAt: now },
+        });
+      }
       const retryableItems =
         retryableRuns.length === 0
           ? []
@@ -643,6 +666,30 @@ export const make = Effect.gen(function* () {
                     }),
                 ),
               )).turnItems;
+      for (const message of queuedMessages) {
+        const runId = message.runId;
+        if (runId === null || !projection.cutWakes.unconfirmed.has(runId)) continue;
+        if (!requeuedWakes.has(runId)) continue;
+        const item = retryableItems.find(
+          (candidate) => candidate.type === "user_message" && candidate.messageId === message.id,
+        );
+        // Whoever releases it, the agent reads this and the thread shows the same.
+        const text = withRepeatWarning(message.text);
+        const scope = { threadId: projection.thread.id, runId, occurredAt: now };
+        events.push({
+          ...scope,
+          id: yield* allocateEventId(),
+          type: "message.updated",
+          payload: { ...message, text, updatedAt: now },
+        });
+        if (item?.type !== "user_message") continue;
+        events.push({
+          ...scope,
+          id: yield* allocateEventId(),
+          type: "turn-item.updated",
+          payload: { ...item, text, updatedAt: now },
+        });
+      }
       for (const item of retryableItems) {
         if (item.type !== "user_message" || !retryableMessageIds.has(item.messageId)) continue;
         events.push({
@@ -710,12 +757,14 @@ export const make = Effect.gen(function* () {
             parentItemId: null,
             ordinal: 0,
             status: "completed",
-            title: "Wake paused",
+            title: WAKE_PAUSED_TITLE,
             startedAt: now,
             completedAt: now,
             updatedAt: now,
             type: "system_notice",
-            message: `The server stopped ${MAX_RESENDS} times before this wake reached the agent, so it waits for you to resume the queue.`,
+            message: projection.cutWakes.unconfirmed.has(runId)
+              ? "The server stopped while it was handing this wake to the agent, which may already have it, so it waits for you to run it again or drop it."
+              : `The server stopped ${MAX_RESENDS} times before this wake reached the agent, so it waits for you to resume the queue.`,
           },
         });
       }

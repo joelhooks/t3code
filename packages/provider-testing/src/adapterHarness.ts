@@ -213,6 +213,8 @@ export interface StartTurnOptions {
   readonly appContext?: ProviderAdapter.ProviderAdapterTurnInput["appContext"];
   readonly inlineContextLength?: number;
   readonly onPromptOffer?: ProviderAdapter.ProviderAdapterTurnInput["onPromptOffer"];
+  readonly promptHandover?: ProviderAdapter.ProviderAdapterTurnInput["promptHandover"];
+  readonly onPromptRefused?: ProviderAdapter.ProviderAdapterTurnInput["onPromptRefused"];
   readonly nativeThreadHasTurns?: boolean;
   readonly restartContinuationOfRunId?: RunId;
   readonly carriedSteerMessageIds?: ReadonlyArray<MessageId>;
@@ -768,6 +770,12 @@ export const open = Effect.fn("AdapterHarness.open")(function* (
           ...(turnOptions.onPromptOffer === undefined
             ? {}
             : { onPromptOffer: turnOptions.onPromptOffer }),
+          ...(turnOptions.promptHandover === undefined
+            ? {}
+            : { promptHandover: turnOptions.promptHandover }),
+          ...(turnOptions.onPromptRefused === undefined
+            ? {}
+            : { onPromptRefused: turnOptions.onPromptRefused }),
           ...(turnOptions.nativeThreadHasTurns === undefined
             ? {}
             : { nativeThreadHasTurns: turnOptions.nativeThreadHasTurns }),

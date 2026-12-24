@@ -687,6 +687,18 @@ export interface ProviderAdapterTurnInput {
    * fails, fail the start without sending the prompt.
    */
   readonly onPromptOffer?: Effect.Effect<void, ProviderAdapterTurnStartError>;
+  /**
+   * Follows a prompt that a crash must neither lose nor repeat. Only a session with
+   * `reportsPromptHandover` runs it: `sending` once the turn is announced, as the last step before
+   * the prompt leaves, and `taken` at each sign that the agent has it. If `sending` fails, fail
+   * the start without sending the prompt.
+   */
+  readonly promptHandover?: {
+    readonly sending: Effect.Effect<void, ProviderAdapterTurnStartError>;
+    readonly taken: Effect.Effect<void>;
+  };
+  /** Run when the provider refuses the prompt after its offer and the start still succeeds. */
+  readonly onPromptRefused?: Effect.Effect<void>;
   readonly modelSelection: ModelSelection;
   readonly runtimePolicy: ProviderAdapterRuntimePolicy;
   readonly appContext?: ReadonlyArray<{
@@ -896,6 +908,11 @@ export interface ProviderAdapterSessionRuntime {
   readonly providerSession: OrchestrationV2ProviderSession;
   /** False keeps conversations alive when the provider cannot restore them after a restart. */
   readonly canResumeAfterRestart?: boolean;
+  /**
+   * Set by a session whose `startTurn` can return before the agent has the prompt, so it runs
+   * `promptHandover` instead. Returning from any other `startTurn` means the agent has it.
+   */
+  readonly reportsPromptHandover?: true;
   /** How long an idle session stays open, when the provider does useful work while idle. */
   readonly idleTimeoutMs?: number;
   /** A running session may outlive the login whose allowance it reports. */

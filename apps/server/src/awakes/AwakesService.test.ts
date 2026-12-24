@@ -18,6 +18,7 @@ import type {
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as CodexErrors from "effect-codex-app-server/errors";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -27,6 +28,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -89,9 +91,19 @@ const makeWorld = Effect.gen(function* () {
   const prompts = yield* Queue.unbounded<Prompt>();
   /** Starts that reached the provider, taken or not. */
   const starts = yield* Queue.unbounded<string>();
-  const provider: { mode: "take" | "hang" | OrchestrationV2ProviderFailure["class"] } = {
-    mode: "take",
-  };
+  const provider: {
+    /**
+     * With `silent`, the agent shows no sign of a prompt that was sent to it. With `unsent`, the
+     * turn is announced and its prompt never leaves.
+     */
+    mode: "take" | "hang" | "silent" | "unsent" | OrchestrationV2ProviderFailure["class"];
+    /** Fails a start after the prompt was offered, and before any turn is announced. */
+    failsWith?: unknown;
+    neverOpens?: boolean;
+    /** Ends a turn that is interrupted, as a provider does. */
+    endsOnInterrupt?: boolean;
+  } = { mode: "take" };
+  const opens = yield* Queue.unbounded<void>();
   const passing = new Set<string>();
   const ran = yield* Queue.unbounded<ProcessRunner.ProcessRunInput>();
   const bridged = yield* Queue.unbounded<string>();
@@ -109,7 +121,20 @@ const makeWorld = Effect.gen(function* () {
       Effect.gen(function* () {
         yield* Queue.offer(starts, turn.message.text);
         if (provider.mode === "hang") return yield* Effect.never;
-        if (provider.mode === "take") return;
+        if (provider.failsWith !== undefined) {
+          yield* turn.onPromptOffer ?? Effect.void;
+          return yield* new ProviderAdapter.ProviderAdapterTurnStartError({
+            driver: ProviderDriverKind.make("codex"),
+            threadId: turn.threadId,
+            providerThreadId: turn.providerThread.id,
+            runId: turn.runId,
+            cause: provider.failsWith,
+          });
+        }
+        if (provider.mode === "unsent") return;
+        if (provider.mode === "take" || provider.mode === "silent") {
+          return yield* turn.onPromptOffer ?? Effect.void;
+        }
         return yield* new ProviderAdapter.ProviderAdapterTurnStartError({
           driver: ProviderDriverKind.make("codex"),
           threadId: turn.threadId,
@@ -163,11 +188,45 @@ const makeWorld = Effect.gen(function* () {
   const recordingAdapter: ProviderAdapter.ProviderAdapter["Service"] = {
     ...adapter,
     openSession: (input) =>
-      adapter.openSession(input).pipe(
+      Queue.offer(opens, undefined).pipe(
+        Effect.andThen(
+          Effect.suspend(() => (provider.neverOpens ? Effect.never : adapter.openSession(input))),
+        ),
         Effect.map((session) => ({
           ...session,
-          startTurn: (turn) => session.startTurn(turn).pipe(Effect.tap(() => takePrompt(turn))),
+          ...(provider.mode === "silent" || provider.mode === "unsent"
+            ? { reportsPromptHandover: true as const }
+            : {}),
+          startTurn: (turn) =>
+            session.startTurn(turn).pipe(
+              Effect.tap(() =>
+                provider.mode === "unsent"
+                  ? Effect.void
+                  : (turn.promptHandover?.sending ?? Effect.void),
+              ),
+              Effect.tap(() =>
+                provider.mode === "silent" || provider.mode === "unsent"
+                  ? Effect.void
+                  : (turn.promptHandover?.taken ?? Effect.void),
+              ),
+              Effect.tap(() => takePrompt(turn)),
+            ),
           steerTurn: () => Effect.void,
+          interruptTurn: (interrupt) =>
+            Effect.suspend(() => {
+              const started = turns.at(-1);
+              if (provider.endsOnInterrupt !== true || started === undefined) return Effect.void;
+              return Queue.offer(started.events, {
+                type: "turn.terminal",
+                driver: ProviderDriverKind.make("codex"),
+                providerThreadId: interrupt.providerThread.id,
+                providerTurnId: interrupt.providerTurnId,
+                runOrdinal: started.turn.runOrdinal,
+                threadDisposition: "reusable",
+                status: "interrupted",
+                failure: null,
+              }).pipe(Effect.asVoid);
+            }),
         })),
       ),
   };
@@ -229,6 +288,8 @@ const makeWorld = Effect.gen(function* () {
           Layer.provideMerge(
             McpToolkitSupport.makeMcpTestBaseLayer({
               name: "awakes",
+              // Where the config above puts it, so both keep one watch file across restarts.
+              stateDir: path.join(home, "userdata"),
               adapterRegistry: ProviderAdapterRegistry.layerFromAdapters([recordingAdapter]),
               databaseLayer: SqlitePersistence.layerFromPath(databasePath).pipe(
                 Layer.provide(NodeServices.layer),
@@ -281,6 +342,7 @@ const makeWorld = Effect.gen(function* () {
     passing,
     prompts,
     starts,
+    opens,
     ran,
     nextBridged,
     awaitSaved,
@@ -371,6 +433,9 @@ const until = (label = "Build", command = "test -f ready") =>
 
 const arm = (input: AwakesArmInput) =>
   Effect.flatMap(AwakesService.AwakesService, (awakes) => awakes.arm(threadId, input));
+
+/** What the Codex adapter reports of an app-server that does not reply in time. */
+class Unanswered extends Schema.TaggedError<Unanswered>()("CodexAppServerUnresponsiveError", {}) {}
 
 const failure = (failureClass: OrchestrationV2ProviderFailure["class"], resetAt?: string) => ({
   class: failureClass,
@@ -652,6 +717,342 @@ describe("AwakesService", () => {
         // Nothing was lost this time, so nothing is sent.
         yield* world.server(TestClock.adjust("2 minutes"));
         expect(yield* Queue.size(world.prompts)).toBe(0);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    );
+  });
+
+  describe("a wake the agent may already have", () => {
+    const REPEAT = "This wake may have reached you before.";
+    const isWake = ({ text }: { readonly text: string }) => text.includes("is satisfied");
+
+    /** Sends a wake whose turn is announced and fails without a sign that the agent has it. */
+    const untilHeld = Effect.fnUntraced(function* (
+      world: Effect.Success<typeof makeWorld>,
+      watch = until(),
+    ) {
+      world.provider.mode = "silent";
+      world.passing.add("test -f ready");
+      yield* seed(world.folder);
+      const { id } = yield* arm(watch);
+      const prompt = yield* Queue.take(world.prompts);
+      expect(prompt.text).not.toContain(REPEAT);
+      yield* prompt.end(failure("provider_error"));
+      yield* world.awaitWait("person");
+      expect(yield* (yield* AwakesService.AwakesService).get(id)).toMatchObject({
+        deliveries: 0,
+        waitingWake: { reason: "person", retryAt: null },
+      });
+      world.provider.mode = "take";
+      return id;
+    });
+    const refuse = (
+      command: Parameters<Threads["dispatch"]>[0],
+      kind: "recorded" | "thrown",
+      real: Threads["dispatch"],
+    ) =>
+      kind === "thrown" || command.type !== "message.dispatch"
+        ? new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "The thread was busy.",
+          })
+        : real({
+            ...command,
+            dispatchMode: { type: "steer_active", targetRunId: RunId.make("run:missing") },
+          });
+    /** The wake's prompt, with the warning, and the same text in the thread. */
+    const expectWarnedWake = Effect.fnUntraced(function* (world: Effect.Success<typeof makeWorld>) {
+      const prompt = yield* Queue.take(world.prompts);
+      expect(prompt.text).toContain('"Build"');
+      expect(prompt.text).toContain(REPEAT);
+      const [message, ...others] = yield* wakeMessages;
+      expect(others).toEqual([]);
+      expect(message?.text.startsWith(REPEAT)).toBe(true);
+      expect(prompt.text).toContain(message?.text);
+      yield* prompt.end();
+      yield* world.awaitTurnEnd();
+      expect(yield* Queue.size(world.prompts)).toBe(0);
+    });
+
+    it.effect.each([
+      ["a message", undefined],
+      ["Run", undefined],
+      ["a message", "recorded"],
+      ["Run", "recorded"],
+      ["a message", "thrown"],
+      ["Run", "thrown"],
+    ] as const)(
+      "reaches it with a warning after %s, though the send is first refused: %s",
+      ([by, kind]) =>
+        Effect.gen(function* () {
+          const world = yield* makeWorld;
+          let refusals = 0;
+          yield* world.server(
+            Effect.gen(function* () {
+              const awakes = yield* AwakesService.AwakesService;
+              const id = yield* untilHeld(world);
+              refusals = kind === undefined ? 0 : 1;
+              if (by === "Run") yield* awakes.run(id);
+              else {
+                yield* TestClock.adjust("1 second");
+                yield* say("Anything new?");
+                const mine = yield* Queue.take(world.prompts);
+                expect(isWake(mine)).toBe(false);
+                if (kind !== undefined) yield* world.awaitWait("refused");
+                yield* mine.end();
+              }
+              if (kind !== undefined) {
+                if (by === "Run") yield* world.awaitWait("refused");
+                expect(yield* awakes.get(id)).toMatchObject({ deliveries: 0 });
+                yield* TestClock.adjust("5 seconds");
+              }
+              yield* expectWarnedWake(world);
+              expect(yield* awakes.get(id)).toMatchObject({ deliveries: 1 });
+            }),
+            {
+              dispatch: (real) => (command) => {
+                const isResend =
+                  refusals > 0 &&
+                  command.type === "message.dispatch" &&
+                  command.messageId.startsWith("message:awakes:");
+                if (!isResend || kind === undefined) return real(command);
+                refusals -= 1;
+                return refuse(command, kind, real);
+              },
+            },
+          );
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    );
+
+    it.effect("reaches it once when the server stops right before the resend", () =>
+      Effect.gen(function* () {
+        const world = yield* makeWorld;
+        const reached = yield* Deferred.make<void>();
+        let stops = false;
+        yield* world.server(
+          Effect.gen(function* () {
+            const id = yield* untilHeld(world);
+            stops = true;
+            yield* (yield* AwakesService.AwakesService).run(id);
+            yield* Deferred.await(reached);
+          }),
+          {
+            dispatch: (real) => (command) =>
+              stops && command.type === "message.dispatch"
+                ? Deferred.succeed(reached, undefined).pipe(Effect.andThen(Effect.never))
+                : real(command),
+          },
+        );
+        yield* world.server(expectWarnedWake(world));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    );
+
+    it.effect.each(["before", "after"] as const)(
+      "is not lost when the send is refused once and the server then stops just %s its prompt",
+      (when) =>
+        Effect.gen(function* () {
+          const world = yield* makeWorld;
+          let refusals = 0;
+          const id = yield* world.server(
+            Effect.gen(function* () {
+              const held = yield* untilHeld(world);
+              refusals = 1;
+              world.provider.mode = when === "before" ? "hang" : "silent";
+              yield* Queue.takeAll(world.starts);
+              yield* (yield* AwakesService.AwakesService).run(held);
+              yield* world.awaitWait("refused");
+              yield* TestClock.adjust("5 seconds");
+              yield* Queue.take(world.starts);
+              if (when === "after") yield* Queue.take(world.prompts);
+              return held;
+            }),
+            {
+              dispatch: (real) => (command) => {
+                if (refusals === 0 || command.type !== "message.dispatch") return real(command);
+                refusals -= 1;
+                return refuse(command, "recorded", real);
+              },
+            },
+          );
+          world.provider.mode = "take";
+          yield* world.server(
+            Effect.gen(function* () {
+              if (when === "after") {
+                yield* world.awaitWait("person");
+                yield* (yield* AwakesService.AwakesService).run(id);
+              }
+              yield* expectWarnedWake(world);
+            }),
+          );
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    );
+
+    it.effect.each([
+      ["silent", undefined],
+      ["silent", "recorded"],
+      ["silent", "thrown"],
+      ["unsent", undefined],
+      ["unsent", "recorded"],
+      ["unsent", "thrown"],
+    ] as const)(
+      "is not taken for another message that restarts its turn (prompt: %s, resend first refused: %s)",
+      ([mode, kind]) =>
+        Effect.gen(function* () {
+          const world = yield* makeWorld;
+          world.provider.mode = mode;
+          world.provider.endsOnInterrupt = true;
+          world.passing.add("test -f ready");
+          let refusals = 0;
+          yield* world.server(
+            Effect.gen(function* () {
+              yield* seed(world.folder);
+              const { id } = yield* arm(until());
+              yield* Queue.take(world.prompts);
+              const [run] = yield* wakeRuns;
+              if (run === undefined) return yield* Effect.die("the wake has no run");
+              yield* TestClock.adjust("1 second");
+              yield* (yield* ThreadManagementService.ThreadManagementService).dispatch({
+                type: "message.dispatch",
+                commandId: CommandId.make("restart"),
+                threadId,
+                messageId: MessageId.make("restart"),
+                text: "Do this instead",
+                attachments: [],
+                dispatchMode: { type: "restart_active", targetRunId: run.id },
+                createdBy: "user",
+                creationSource: "web",
+              });
+              const instead = yield* Queue.take(world.prompts);
+              expect(isWake(instead)).toBe(false);
+              const awakes = yield* AwakesService.AwakesService;
+              expect(yield* awakes.get(id)).toMatchObject({ deliveries: 0 });
+              yield* TestClock.adjust("1 second");
+              refusals = kind === undefined ? 0 : 1;
+              yield* instead.end();
+              if (mode === "silent") {
+                yield* world.awaitWait("person");
+                world.provider.mode = "take";
+                yield* awakes.run(id);
+              } else world.provider.mode = "take";
+              if (kind !== undefined) {
+                yield* world.awaitWait("refused");
+                expect(yield* awakes.get(id)).toMatchObject({ deliveries: 0 });
+                yield* TestClock.adjust("5 seconds");
+              }
+              if (mode === "silent") return yield* expectWarnedWake(world);
+              const wake = yield* Queue.take(world.prompts);
+              expect(isWake(wake)).toBe(true);
+              expect(wake.text).not.toContain(REPEAT);
+              yield* wake.end();
+              yield* world.awaitTurnEnd();
+              expect(yield* Queue.size(world.prompts)).toBe(0);
+            }),
+            {
+              dispatch: (real) => (command) => {
+                const isResend =
+                  refusals > 0 &&
+                  command.type === "message.dispatch" &&
+                  command.messageId.startsWith("message:awakes:");
+                if (!isResend || kind === undefined) return real(command);
+                refusals -= 1;
+                return refuse(command, kind, real);
+              },
+            },
+          );
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    );
+
+    it.effect("still waits when a power cut loses only its later run", () =>
+      Effect.gen(function* () {
+        const world = yield* makeWorld;
+        const id = yield* world.server(untilHeld(world));
+        yield* world.backUpThreads;
+        yield* world.server(
+          Effect.gen(function* () {
+            yield* (yield* AwakesService.AwakesService).run(id);
+            yield* expectWarnedWake(world);
+          }),
+        );
+        yield* world.loseLastSaves;
+        yield* TestClock.adjust("2 minutes");
+        yield* world.server(
+          Effect.gen(function* () {
+            yield* world.awaitWait("person");
+            const awakes = yield* AwakesService.AwakesService;
+            expect(yield* awakes.get(id)).toMatchObject({ deliveries: 0 });
+            yield* awakes.run(id);
+            yield* expectWarnedWake(world);
+          }),
+        );
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    );
+
+    it.effect("is not taken for a lost run whose place its new run got", () =>
+      Effect.gen(function* () {
+        const world = yield* makeWorld;
+        yield* world.server(
+          Effect.gen(function* () {
+            yield* seed(world.folder);
+            yield* arm(until());
+            yield* Queue.take(world.ran);
+          }),
+        );
+        yield* world.backUpThreads;
+        world.passing.add("test -f ready");
+        yield* TestClock.adjust("2 minutes");
+        yield* world.server(
+          Effect.gen(function* () {
+            yield* (yield* Queue.take(world.prompts)).end();
+            yield* world.awaitTurnEnd();
+          }),
+        );
+        yield* world.loseLastSaves;
+        yield* Queue.takeAll(world.opens);
+        // The new run gets the lost one's ids, and the server stops before it notes anything.
+        world.provider.neverOpens = true;
+        yield* world.server(
+          TestClock.adjust("2 minutes").pipe(Effect.andThen(Queue.take(world.opens))),
+        );
+        world.provider.neverOpens = false;
+        yield* world.server(expectWarnedWake(world));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    );
+
+    it.effect.each([
+      ["Codex never answers", new Unanswered(), "person"],
+      [
+        "Codex refuses",
+        CodexErrors.CodexAppServerRequestError.fromProtocolError(
+          { code: -32000, message: "No." },
+          "turn/start",
+          "1",
+        ),
+        "failed",
+      ],
+    ] as const)("waits for %s only if the prompt may have landed", ([, cause, wait]) =>
+      Effect.gen(function* () {
+        const world = yield* makeWorld;
+        world.provider.failsWith = cause;
+        world.passing.add("test -f ready");
+        yield* world.server(
+          Effect.gen(function* () {
+            yield* seed(world.folder);
+            const { id } = yield* arm(until());
+            yield* world.awaitWait(wait);
+            delete world.provider.failsWith;
+            // A longer jump would also run out the deadlines of the start it sets off.
+            yield* TestClock.adjust(wait === "failed" ? "5 seconds" : "10 minutes");
+            const awakes = yield* AwakesService.AwakesService;
+            if (wait === "failed") {
+              const prompt = yield* Queue.take(world.prompts);
+              expect(prompt.text).not.toContain(REPEAT);
+              return;
+            }
+            expect(yield* Queue.size(world.prompts)).toBe(0);
+            yield* awakes.run(id);
+            yield* expectWarnedWake(world);
+          }),
+        );
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     );
   });

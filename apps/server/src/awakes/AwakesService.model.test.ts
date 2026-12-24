@@ -23,6 +23,7 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import * as ProcessRunner from "../processRunner.ts";
 import * as AwakesService from "./AwakesService.ts";
 import * as AwakesStore from "./AwakesStore.ts";
+import * as WakePrompts from "./WakePrompts.ts";
 import type { StoredWatch } from "./watchState.ts";
 
 const previousAwakesEnabled = process.env.T3CODE_AWAKES_ENABLED;
@@ -251,7 +252,7 @@ const makeThread = Effect.gen(function* () {
     getMessagesById: (_threadId: string, [id]: ReadonlyArray<string>) =>
       Effect.sync(() => {
         const runId = id === undefined ? undefined : runOfMessage.get(id);
-        return new Map(runId === undefined ? [] : [[id, { id, runId }]]);
+        return new Map(runId === undefined ? [] : [[id, { id, runId, text: "" }]]);
       }),
     getThreadRecords: (
       _threadId: string,
@@ -301,6 +302,7 @@ const runSequence = Effect.fnUntraced(function* (seed: number) {
   const thread = yield* makeThread;
   const saved = new Map<string, StoredWatch>();
   const layerService = AwakesService.layerWithoutStore.pipe(
+    Layer.provide(WakePrompts.layerWithoutStore),
     Layer.provide(
       Layer.mergeAll(
         thread.layer,
@@ -308,6 +310,10 @@ const runSequence = Effect.fnUntraced(function* (seed: number) {
           load: Effect.sync(() => [...saved.values()]),
           save: (watch) => Effect.sync(() => void saved.set(watch.id, watch)),
           remove: (ids) => Effect.sync(() => ids.forEach((id) => saved.delete(id))),
+          loadPrompts: () => Effect.succeed([]),
+          savePrompt: () => Effect.void,
+          removePrompt: () => Effect.void,
+          prunePrompts: () => Effect.void,
         }),
         Layer.succeed(ProjectStore.ProjectStoreV2, {} as never),
         Layer.succeed(ProcessRunner.ProcessRunner, {

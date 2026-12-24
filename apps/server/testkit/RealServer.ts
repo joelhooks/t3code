@@ -3,7 +3,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeSqlite from "node:sqlite";
 
-import { CommandId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, MessageId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { EnvironmentHttpApi } from "@t3tools/contracts/environmentHttp";
 import { ORCHESTRATION_PROTOCOL_VERSION } from "@t3tools/contracts/environment";
 import type { OrchestrationV2Command } from "@t3tools/contracts/orchestrationV2";
@@ -14,6 +14,7 @@ import * as RpcSerialization from "effect/rpc/RpcSerialization";
 import * as Socket from "effect/socket/Socket";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -28,9 +29,9 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpApiClient from "effect/http-api/HttpApiClient";
 
-import type { AwakesKillPoint } from "../src/awakes/faultInjection.ts";
+import type { AwakesHoldPoint, AwakesKillPoint } from "../src/awakes/faultInjection.ts";
 import type { AwakesSendFault } from "../src/awakes/sendFault.ts";
-import { StoredWatch } from "../src/awakes/watchState.ts";
+import { createWatch, StoredWatch } from "../src/awakes/watchState.ts";
 
 class RealServerError extends Schema.TaggedError<RealServerError>()("RealServerError", {
   message: Schema.String,
@@ -43,6 +44,7 @@ const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const decodeRuntime = json(Schema.Struct({ pid: Schema.Number }));
 const decodeStarted = json(Schema.Struct({ threadId: Schema.String }));
 const decodeWatch = json(StoredWatch);
+const encodeWatch = Schema.encodeEffect(Schema.fromJsonString(StoredWatch));
 /** What the tool command prints for a call that T3 Code refused. */
 const decodeRefusal = json(
   Schema.Struct({
@@ -108,9 +110,10 @@ export interface Taken {
 
 /**
  * One T3 home in a temp folder and the real `t3 serve` processes that run on it, one at a time. The
- * agent is the free dev replay agent, so real turns run without a model or the network.
+ * agent is the free dev replay agent, or a stand-in for the Claude program under the real Claude
+ * adapter, so real turns run without a model or the network.
  */
-const make = Effect.gen(function* () {
+const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const net = yield* NetService.NetService;
@@ -125,6 +128,8 @@ const make = Effect.gen(function* () {
   const holdPath = path.join(home, "hold-prompts");
   const bin = yield* path.fromFileUrl(new URL("../src/bin.ts", import.meta.url));
   const agent = yield* path.fromFileUrl(new URL("./RecordingReplayAgent.ts", import.meta.url));
+  const standIn = yield* path.fromFileUrl(new URL("./StandInClaude.ts", import.meta.url));
+  const claude = at("claude");
   const clockModule = new URL("./MovableClock.ts", import.meta.url).href;
   const clockPath = path.join(home, "clock-offset");
 
@@ -139,16 +144,27 @@ const make = Effect.gen(function* () {
   yield* Effect.forEach([stateDir, workspace, env.TMPDIR, env.HOME, at("saved")], (directory) =>
     fs.makeDirectory(directory, { recursive: true }),
   );
-  yield* fs.writeFileString(
-    path.join(stateDir, "settings.json"),
-    yield* encodeJson({
+  yield* fs.writeFileString(claude, `#!/bin/sh\nexec '${node}' '${standIn}' '${home}' "$@"\n`);
+  yield* fs.chmod(claude, 0o755);
+  const writeSettings = Effect.fnUntraced(function* (continueThreadsAfterServerUpdate: boolean) {
+    const settings = yield* encodeJson({
       keepAwakeWhileAgentsWork: false,
-      defaultModelSelection: { instanceId: "devReplay", model: "multi-turn" },
+      continueThreadsAfterServerUpdate,
+      defaultModelSelection:
+        agentKind === "claude"
+          ? { instanceId: "claudeAgent", model: "claude-haiku-4-5" }
+          : { instanceId: "devReplay", model: "multi-turn" },
       providerInstances: {
         ...Object.fromEntries(
           REAL_PROVIDERS.map((driver) => [
             driver,
-            { driver, enabled: false, ...(driver === "codex" && { config: { binaryPath: "-" } }) },
+            driver === "claudeAgent" && agentKind === "claude"
+              ? { driver, enabled: true, config: { binaryPath: claude } }
+              : {
+                  driver,
+                  enabled: false,
+                  ...(driver === "codex" && { config: { binaryPath: "-" } }),
+                },
           ]),
         ),
         devReplay: {
@@ -158,8 +174,10 @@ const make = Effect.gen(function* () {
           config: { source: "local", commandPath: node, commandArgs: [agent, home] },
         },
       },
-    }),
-  );
+    });
+    yield* fs.writeFileString(path.join(stateDir, "settings.json"), settings);
+  });
+  yield* writeSettings(true);
 
   const read = <Row>(database: string, sql: string) =>
     Effect.try({
@@ -212,6 +230,19 @@ const make = Effect.gen(function* () {
      WHERE payload_json ->> '$.userMessageId' LIKE 'message:awakes:%'
      ORDER BY ordinal`,
   ).pipe(Effect.map((rows) => rows.map(({ status, hold }) => ({ status, hold }))));
+  /** The status of every turn recorded for a wake, ended ones included. */
+  const wakeTurns = read<{
+    readonly status: string;
+  }>(
+    "statev2.sqlite",
+    `SELECT turn.status AS status
+     FROM orchestration_v2_projection_provider_turns AS turn
+     JOIN orchestration_v2_projection_run_attempts AS attempt
+       ON attempt.attempt_id = turn.run_attempt_id
+     JOIN orchestration_v2_projection_runs AS run ON run.run_id = attempt.run_id
+     WHERE run.payload_json ->> '$.userMessageId' LIKE 'message:awakes:%'
+     ORDER BY turn.started_at`,
+  ).pipe(Effect.map((rows) => rows.map(({ status }) => status)));
   const notices = read<{ readonly message: string }>(
     "statev2.sqlite",
     `SELECT payload_json ->> '$.message' AS message
@@ -307,6 +338,7 @@ const make = Effect.gen(function* () {
     options: {
       readonly threadId?: string;
       readonly killAt?: AwakesKillPoint;
+      readonly holdAt?: AwakesHoldPoint;
       readonly refuseSend?: AwakesSendFault;
     } = {},
   ) {
@@ -343,6 +375,11 @@ const make = Effect.gen(function* () {
               ...(options.killAt !== undefined && {
                 T3CODE_AWAKES_TEST_FAULT_INJECTION: "1",
                 T3CODE_AWAKES_TEST_KILL_AT: options.killAt,
+                T3CODE_AWAKES_TEST_KILL_MARKER: killMarker,
+              }),
+              ...(options.holdAt !== undefined && {
+                T3CODE_AWAKES_TEST_FAULT_INJECTION: "1",
+                T3CODE_AWAKES_TEST_HOLD_AT: options.holdAt,
                 T3CODE_AWAKES_TEST_KILL_MARKER: killMarker,
               }),
               ...(options.refuseSend !== undefined && {
@@ -445,6 +482,47 @@ const make = Effect.gen(function* () {
       ({ label }) => label === input.label,
     );
     return armed ?? (yield* new RealServerError({ message: `No watch was armed: ${answer}` }));
+  });
+
+  /** Saves a watch as if the thread had armed it, for an agent with no tool. No server may run. */
+  const saveArmed = Effect.fn("RealServer.saveArmed")(function* (input: {
+    readonly label: string;
+    readonly command: string;
+    readonly instruction: string;
+  }) {
+    const [thread] = yield* read<{ readonly projectId: string }>(
+      "statev2.sqlite",
+      `SELECT payload_json ->> '$.projectId' AS projectId
+       FROM orchestration_v2_projection_threads WHERE thread_id = '${threadId}'`,
+    );
+    if (thread === undefined) return yield* new RealServerError({ message: "No thread is saved." });
+    const watch = createWatch(
+      {
+        id: `awake-${input.label.replaceAll(" ", "-")}`,
+        threadId: ThreadId.make(threadId),
+        projectId: ProjectId.make(thread.projectId),
+        label: input.label,
+        definition: {
+          kind: "until",
+          command: input.command,
+          cwd: workspace,
+          checkTimeoutMs: 30_000,
+          intervalMs: 1_000,
+          expiresAt: null,
+          wake: "agent",
+          instruction: input.instruction,
+        },
+      },
+      yield* Clock.currentTimeMillis,
+    );
+    const saved = yield* encodeWatch(watch);
+    yield* Effect.sync(() => {
+      using file = new NodeSqlite.DatabaseSync(path.join(stateDir, "awakes.sqlite"));
+      file.exec(
+        "CREATE TABLE IF NOT EXISTS awakes_watches (watch_id TEXT PRIMARY KEY, watch_json TEXT NOT NULL)",
+      );
+      file.prepare("INSERT INTO awakes_watches VALUES (?, ?)").run(watch.id, saved);
+    });
   });
 
   /** The person at the app: signed in like the web client, over the same socket and HTTP API. */
@@ -552,6 +630,13 @@ const make = Effect.gen(function* () {
     }
   });
 
+  /** Changes a stopped server's file, to what another server or a badly timed death would leave. */
+  const rewrite = (database: "awakes.sqlite" | "statev2.sqlite", sql: string) =>
+    Effect.sync(() => {
+      using file = new NodeSqlite.DatabaseSync(path.join(stateDir, database));
+      file.exec(sql);
+    });
+
   /** Makes a stopped server's last wake turn older, as if the machine had been off that long. */
   const ageLastTurn = (ms: number) =>
     Effect.sync(() => {
@@ -586,6 +671,8 @@ const make = Effect.gen(function* () {
     ended,
     ready,
     arm,
+    saveArmed,
+    continueAfterRestart: writeSettings,
     callTool,
     mail,
     person,
@@ -604,6 +691,7 @@ const make = Effect.gen(function* () {
     hasSaved,
     restore,
     restoreMainDatabase,
+    rewrite,
     ageLastTurn,
     watch,
     watches,
@@ -612,17 +700,25 @@ const make = Effect.gen(function* () {
     wakeReceipts,
     approvals,
     wakeRuns,
+    wakeTurns,
     openRuns,
     notices,
     promptsAtAgent,
   };
 });
 
-export class RealServer extends Context.Service<RealServer, Effect.Success<typeof make>>()(
-  "t3/testkit/RealServer",
-) {}
+export class RealServer extends Context.Service<
+  RealServer,
+  Effect.Success<ReturnType<typeof make>>
+>()("t3/testkit/RealServer") {}
 
-export const layer = Layer.effect(RealServer, make).pipe(
-  Layer.provide(NetService.layer),
-  Layer.provideMerge(FetchHttpClient.layer),
-);
+const layerWith = (agentKind: "replay" | "claude") =>
+  Layer.effect(RealServer, make(agentKind)).pipe(
+    Layer.provide(NetService.layer),
+    Layer.provideMerge(FetchHttpClient.layer),
+  );
+
+export const layer = layerWith("replay");
+
+/** The real Claude adapter and SDK over a stand-in for the program they launch. */
+export const layerClaude = layerWith("claude");
