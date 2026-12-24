@@ -137,11 +137,14 @@ export function isEligibleHumanRulingMessage(message: {
   readonly createdBy?: OrchestrationV2Actor | null | undefined;
   readonly creationSource?: OrchestrationV2CreationSource | null | undefined;
   readonly scheduledTaskId?: ScheduledTaskId | null | undefined;
+  /** A guest's words stay the guest's, also once a person sends them on. */
+  readonly context?: { readonly guest?: unknown } | null | undefined;
 }): boolean {
   return (
     message.createdBy === "user" &&
     isHumanComposerCreationSource(message.creationSource) &&
-    message.scheduledTaskId == null
+    message.scheduledTaskId == null &&
+    message.context?.guest == null
   );
 }
 
