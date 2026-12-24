@@ -416,7 +416,6 @@ import { HELD_COMPOSER_SEND_BANNER_ID } from "./ComposerHeldSendBanner";
 import { ComposerControlsBar } from "./ComposerControlsBar";
 import { composerCommandKeyHandler } from "./composerCommandKey";
 import { promptSuggestionToAccept, usePromptSuggestion } from "./usePromptSuggestion";
-import { writeTypedPrompt } from "./typedPrompt";
 import { useFreshSessionArmed } from "./freshSessionArms";
 
 function consumePasteAsTextShortcut(deadline: { current: number }): boolean {
@@ -1716,8 +1715,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const showMobilePendingAnswerActions =
     isMobileViewport && !isComposerCollapsedMobile && activePendingProgress !== null;
 
-  const setPrompt = (nextPrompt: string, options?: { readonly typed?: boolean }) => {
-    setComposerDraftPrompt(composerDraftTarget, nextPrompt, options);
+  const setPrompt = (nextPrompt: string) => {
+    setComposerDraftPrompt(composerDraftTarget, nextPrompt);
   };
 
   const addComposerImage = (image: ComposerImageAttachment) =>
@@ -2126,7 +2125,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     onTypingGuardDraftChange();
     if (textChanged) pendingPromptHistoryRef.current = null;
     promptRef.current = nextPrompt;
-    writeTypedPrompt(composerDraftTarget, nextPrompt, fromHistory);
+    setPrompt(nextPrompt);
     if (promptHistoryPositionRef.current?.position.recalled !== nextPrompt) {
       promptHistoryPositionRef.current = null;
     }
@@ -2272,8 +2271,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       expandedCursorAfterReplace?: number;
       selectionAfterReplace?: { start: number; end: number };
       focusEditorAfterReplace?: boolean;
-      /** Only for a paste or a dictated transcript, which are the person's own words. */
-      typed?: boolean;
       citationComment?: {
         start: number;
         sourceAnchor: AssistantCitationSourceAnchor;
@@ -2332,7 +2329,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         isLiteralPendingAnswer,
       );
     } else {
-      setPrompt(next.text, { typed: options?.typed === true });
+      setPrompt(next.text);
       onTypingGuardDraftChange();
     }
     setComposerCursor(nextCursor);
@@ -2442,7 +2439,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           readStoredText: () => readComposerDraftPrompt(composerDraftTarget),
           commitStoredText: (text) => {
             const live = resolveLiveComposerDraftTarget(composerDraftTarget);
-            if (live !== null) setComposerDraftPrompt(live, text, { typed: true });
+            if (live !== null) setComposerDraftPrompt(live, text);
           },
           // The route, not the draft target: a queued-message edit has a draft id but no route.
           open: openDraftRoute,
@@ -2465,7 +2462,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         expectedText: snapshot.value,
         selectionAfterReplace: selection,
         focusEditorAfterReplace: false,
-        typed: true,
       });
     },
   });
@@ -3743,10 +3739,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             },
             focusEditorAfterReplace: false,
           }
-        : {
-            typed: options?.clipboardPaste !== undefined,
-            ...(options?.focus === false ? { focusEditorAfterReplace: false } : {}),
-          },
+        : options?.focus === false
+          ? { focusEditorAfterReplace: false }
+          : undefined,
     );
   };
   const insertComposerTextStable = useStableCallback(insertComposerText);

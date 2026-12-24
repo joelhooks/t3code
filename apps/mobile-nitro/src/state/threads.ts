@@ -367,8 +367,6 @@ const BUSY_THREAD_STATUSES: ReadonlySet<string> = new Set([
 export function sendMessage(
   input: ThreadRef & {
     readonly text: string;
-    /** From `draft-origin`. Leave it out for text the message box did not produce. */
-    readonly typedByPerson?: boolean | undefined;
     /** Uploaded attachment references, in composer order. */
     readonly attachments?: ReadonlyArray<ChatAttachment>;
     /** Records the text's context chips name, such as review comments. */
@@ -442,7 +440,6 @@ export function sendMessage(
             input.text,
             (input.attachments ?? []).length > 0,
           ),
-          typedByPerson: input.typedByPerson,
           attachments: input.attachments ?? [],
           ...(input.context === undefined ? {} : { context: input.context }),
           ...(input.replyToMessageId === undefined

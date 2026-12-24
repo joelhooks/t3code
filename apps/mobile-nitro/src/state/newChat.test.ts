@@ -118,15 +118,12 @@ beforeEach(() => {
   });
 });
 
-const send = (
-  overrides: { readonly isGitRepo?: boolean; readonly typedByPerson?: boolean } = {},
-) => {
+const send = (overrides: { readonly isGitRepo?: boolean } = {}) => {
   const draft = appAtomRegistry.get(newChatDraftAtom);
   if (draft === null) throw new Error("no draft");
   return startNewChat({
     draft: { ...draft, threadId: ThreadId.make("thread") },
     text: "hello",
-    typedByPerson: overrides.typedByPerson,
     attachments: [],
     currentBranch: "main",
     isGitRepo: overrides.isGitRepo ?? true,
@@ -216,12 +213,8 @@ it("keeps the pull request chip for retry when the outbox could not be read", as
   enqueueNewChat.mockResolvedValueOnce(null);
 
   expect((await send()).failure).toEqual(expect.any(String));
-  expect((await send({ typedByPerson: true })).failure).toBeNull();
+  expect((await send()).failure).toBeNull();
   expect(enqueueNewChat.mock.calls[1]?.[0].context?.records).toEqual([chip]);
-  // The chip is in the text now, so a person typed only part of it.
-  expect(enqueueNewChat.mock.calls[1]?.[0].typedByPerson).toBeUndefined();
-  await send({ typedByPerson: true });
-  expect(enqueueNewChat.mock.calls[2]?.[0].typedByPerson).toBe(true);
 });
 
 it("holds an incoming share until the sent draft is reset, and releases it when the send throws", async () => {

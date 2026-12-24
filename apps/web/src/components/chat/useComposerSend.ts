@@ -88,7 +88,10 @@ import { buildThreadRouteParams } from "../../threadRoutes";
 import {
   beginBackgroundDraftSubmissionByRef,
   clearBackgroundDraftSubmissionByRef,
+  clearComposerDraftHtmlCardTaint,
   finalizePromotedDraftThreadByRef,
+  isComposerDraftHtmlCardTainted,
+  markComposerDraftHtmlCardTainted,
   markPromotedDraftThreadByRef,
   restoreFailedDraftThread,
   checkoutPullRequestUrlToLink,
@@ -183,7 +186,6 @@ import type {
 } from "@t3tools/client-runtime/state/shell";
 import type { Dispatch } from "react";
 import type { ComposerThreadTarget } from "../../composerDraftStore";
-import { typedByPerson } from "@t3tools/client-runtime/draft-origin";
 import type { ProviderInstanceEntry } from "../../providerInstances";
 import type { SessionPhase } from "../../types";
 import type { DraftSessionState } from "../../composerDraftStore";
@@ -755,7 +757,6 @@ export function useComposerSend(input: ComposerSendInput) {
       const snapshot = snapshotComposerSend({
         ...sendCtx,
         prompt,
-        origin: useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.origin,
         sendableTerminalContexts,
         replyTo,
       });
@@ -1087,7 +1088,6 @@ export function useComposerSend(input: ComposerSendInput) {
     const threadIdForSend = activeThread.id;
     const sendSnapshot = snapshotComposerSend({
       prompt: promptForSend,
-      origin: useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.origin,
       images: composerImages,
       files: composerFiles,
       terminalContexts: composerTerminalContexts,
@@ -1779,23 +1779,21 @@ export function useComposerSend(input: ComposerSendInput) {
       if (decisionPayload !== null) {
         markDecisionSideChatContextInjected(environmentId, threadIdForSend, true);
       }
-      const sentText = decisionPayload?.text ?? outgoingMessageText;
+      const sendThreadRef = scopeThreadRef(environmentId, threadIdForSend);
+      const htmlCardTainted = isComposerDraftHtmlCardTainted(sendThreadRef);
+      if (htmlCardTainted) clearComposerDraftHtmlCardTaint(sendThreadRef);
       const launch = startThreadTurn({
         environmentId,
         input: {
           threadId: threadIdForSend,
-          creationSource: sendSnapshot.origin?.htmlCard ? "html_card" : "web",
+          creationSource: htmlCardTainted ? "html_card" : "web",
           message: {
             messageId: messageIdForSend,
             role: "user",
             attachments: turnAttachmentsResult.value,
             ...(replyToMessageId === undefined ? {} : { replyToMessageId }),
-            typedByPerson: typedByPerson(
-              { text: sendSnapshot.draftText, origin: sendSnapshot.origin },
-              sentText,
-            ),
             ...withMessageContext({
-              text: sentText,
+              text: decisionPayload?.text ?? outgoingMessageText,
               context: decisionPayload?.context ?? outgoingTurnContext,
             }),
           },
@@ -1837,6 +1835,9 @@ export function useComposerSend(input: ComposerSendInput) {
       }
       const startResult = await startPromise;
       if (startResult._tag === "Failure") {
+        if (htmlCardTainted) {
+          markComposerDraftHtmlCardTainted(sendThreadRef);
+        }
         if (decisionPayload !== null) {
           markDecisionSideChatContextInjected(environmentId, threadIdForSend, false);
         }

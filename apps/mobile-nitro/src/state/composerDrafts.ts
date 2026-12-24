@@ -15,16 +15,6 @@ import {
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import {
-  type DraftOrigin,
-  joinedDraftOrigin,
-  loadDraftOrigin,
-  nextDraftOrigin,
-  saveDraftOrigin,
-  SavedDraftOrigin,
-  withHtmlCard,
-  withoutTyped,
-} from "@t3tools/client-runtime/draft-origin";
-import {
   mergeSavedDraftAttachments,
   readSavedDrafts,
   UnreadableSavedDraft,
@@ -74,10 +64,8 @@ export interface ComposerDraft {
   readonly newChatFromCache?: true;
   readonly newChatPicks?: typeof NewChatPicks.Type;
   readonly text: string;
-  readonly origin?: DraftOrigin | undefined;
   readonly records: ReadonlyArray<ComposerContextRecord>;
 }
-type DraftContent = Pick<ComposerDraft, "text" | "origin" | "records">;
 
 const EMPTY_DRAFT: ComposerDraft = { text: "", records: [] };
 
@@ -95,7 +83,6 @@ export function isEmptyComposerDraft(draft: ComposerDraft | undefined): boolean 
 
 const SavedDraft = Schema.Struct({
   text: Schema.String,
-  origin: Schema.optionalKey(SavedDraftOrigin),
   context: Schema.optional(OrchestrationMessageContext),
   newChat: Schema.optionalKey(NewChat),
   newChatPicks: Schema.optionalKey(NewChatPicks),
@@ -126,7 +113,11 @@ export const composerDraftsAtom = Atom.map(state, (value) => value.drafts);
 export const composerDraftsReadyAtom = Atom.map(state, (value) => value.ready);
 
 /** Messages that have not left yet. The file keeps them ahead of what was typed since. */
-const unsentMessages = new Set<DraftContent & { readonly key: string }>();
+const unsentMessages = new Set<{
+  readonly key: string;
+  readonly text: string;
+  readonly records: ReadonlyArray<ComposerContextRecord>;
+}>();
 
 // Drafts no composer can show. They are written back as they were read.
 let unreadableDrafts: ReadonlyArray<UnreadableSavedDraft> = [];
@@ -157,16 +148,12 @@ function load() {
         const read = readSavedDrafts(document.value, decodeDraft);
         unreadableDrafts = read.unreadableDrafts;
         for (const [key, draft] of read.drafts) {
-          const content = {
-            text: draft.text,
-            ...loadDraftOrigin(draft.text, draft.origin),
-            records: draft.context?.records ?? [],
-          };
+          const records = draft.context?.records ?? [];
           const existing = saved[key];
           const newChat = existing?.newChat ?? draft.newChat;
           const newChatPicks = mergeNewChatPicks(existing?.newChatPicks, draft.newChatPicks);
           saved[key] = {
-            ...(existing ? putAhead(existing, content) : content),
+            ...(existing ? putAhead(existing, draft.text, records) : { text: draft.text, records }),
             ...(newChat ? { newChat, newChatFromCache: true } : {}),
             ...(newChatPicks ? { newChatPicks } : {}),
           };
@@ -190,8 +177,7 @@ function load() {
             ? ""
             : reference.source,
         );
-        if (isEmptyComposerDraft(drafts[threadKey]))
-          drafts[threadKey] = { ...draft, text, origin: withoutTyped(draft.origin) };
+        if (isEmptyComposerDraft(drafts[threadKey])) drafts[threadKey] = { ...draft, text };
       }
       appAtomRegistry.set(state, { drafts, ready: true });
     });
@@ -205,8 +191,8 @@ function save() {
     .then(() => {
       const current = { ...appAtomRegistry.get(state).drafts };
       // Newest first, because each goes on top of the one before.
-      for (const { key, ...message } of [...unsentMessages].reverse()) {
-        current[key] = putAhead(current[key] ?? EMPTY_DRAFT, message);
+      for (const { key, text, records } of [...unsentMessages].reverse()) {
+        current[key] = putAhead(current[key] ?? EMPTY_DRAFT, text, records);
       }
       const drafts = Object.fromEntries(
         Object.entries(current).flatMap(([key, draft]) =>
@@ -217,7 +203,6 @@ function save() {
                   key,
                   {
                     text: draft.text,
-                    ...saveDraftOrigin(draft),
                     ...(draft.newChat ? { newChat: draft.newChat } : {}),
                     ...(draft.newChatPicks ? { newChatPicks: draft.newChatPicks } : {}),
                     // One draft over the limit would stop the save of all of them.
@@ -301,17 +286,27 @@ export function setNewChatTarget(
 export function forgetNewChatTarget(key: string): void {
   const { newChat, newChatPicks } = readComposerDraft(key);
   if (newChat === undefined && newChatPicks === undefined) return;
-  update(key, ({ text, origin, records }) => ({ text, origin, records }));
+  update(key, ({ text, records }) => ({ text, records }));
 }
+
+const htmlCardTaintedDraftKeys = new Set<string>();
 
 export function markComposerDraftHtmlCardTainted(key: string): void {
-  update(key, (draft) => ({ ...draft, origin: withHtmlCard(draft.origin) }));
+  htmlCardTaintedDraftKeys.add(key);
 }
 
-/** `typed` only when the message box itself produced `text`, by typing, pasting or dictation. */
-export function setComposerDraftText(key: string, text: string, typed = false): void {
+export function isComposerDraftHtmlCardTainted(key: string): boolean {
+  return htmlCardTaintedDraftKeys.has(key);
+}
+
+export function clearComposerDraftHtmlCardTaint(key: string): void {
+  htmlCardTaintedDraftKeys.delete(key);
+}
+
+export function setComposerDraftText(key: string, text: string): void {
+  if (text.trim() === "") htmlCardTaintedDraftKeys.delete(key);
   if (readComposerDraft(key).text === text) return;
-  update(key, (draft) => ({ ...draft, text, origin: nextDraftOrigin(draft, text, typed) }));
+  update(key, (draft) => ({ ...draft, text }));
 }
 
 /**
@@ -372,10 +367,7 @@ export function clearComposerDraft(key: string): void {
   clearComposerReplyTarget(key);
   const draft = readComposerDraft(key);
   if (draft.text === "" && draft.records.length === 0) return;
-  update(key, ({ text: _text, origin: _origin, records: _records, ...newChat }) => ({
-    ...EMPTY_DRAFT,
-    ...newChat,
-  }));
+  update(key, ({ text: _text, records: _records, ...newChat }) => ({ ...EMPTY_DRAFT, ...newChat }));
 }
 
 /** Keeps a sent message in the file, though its composer is clear, until the returned call. */
@@ -383,9 +375,8 @@ export function keepUnsentMessage(
   key: string,
   text: string,
   records: ReadonlyArray<ComposerContextRecord>,
-  origin?: DraftOrigin,
 ): () => void {
-  const message = { key, text, records, origin };
+  const message = { key, text, records };
   unsentMessages.add(message);
   scheduleSave();
   return () => {
@@ -396,8 +387,7 @@ export function keepUnsentMessage(
 /** Moves `from`'s text and records over `to`'s, e.g. an edit whose queued message started. */
 export function moveComposerDraft(from: string, to: string): void {
   const draft = readComposerDraft(from);
-  const origin = from.includes(QUEUED_EDIT_MARKER) ? withoutTyped(draft.origin) : draft.origin;
-  update(to, () => ({ ...draft, origin }));
+  update(to, () => draft);
   clearComposerDraft(from);
 }
 
@@ -425,18 +415,19 @@ clearWhenEnvironmentRemoved(async (environmentId) => {
   scheduleSave();
 });
 
-function putAhead(draft: ComposerDraft, ahead: DraftContent): ComposerDraft {
-  const { text, records } = ahead;
-  const joined =
-    text === "" || draft.text === text
-      ? draft.text
-      : draft.text === ""
-        ? text
-        : `${text}\n\n${draft.text}`;
+function putAhead(
+  draft: ComposerDraft,
+  text: string,
+  records: ReadonlyArray<ComposerContextRecord>,
+): ComposerDraft {
   return {
     ...draft,
-    text: joined,
-    origin: joinedDraftOrigin(joined, [ahead, draft]),
+    text:
+      text === "" || draft.text === text
+        ? draft.text
+        : draft.text === ""
+          ? text
+          : `${text}\n\n${draft.text}`,
     records: [
       ...records,
       ...draft.records.filter(
@@ -451,9 +442,8 @@ export function restoreComposerDraft(
   key: string,
   text: string,
   records: ReadonlyArray<ComposerContextRecord>,
-  origin?: DraftOrigin,
 ): void {
-  update(key, (draft) => putAhead(draft, { text, records, origin }));
+  update(key, (draft) => putAhead(draft, text, records));
 }
 
 const freshSessionFamily = Atom.family((_key: string) => Atom.make(false).pipe(Atom.keepAlive));

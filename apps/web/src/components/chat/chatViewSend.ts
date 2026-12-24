@@ -2,7 +2,6 @@ import { CommandId, type EnvironmentId, type ThreadId } from "@t3tools/contracts
 import { PROVIDER_SEND_TURN_MAX_ATTACHMENTS } from "@t3tools/contracts/chatAttachment";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import { joinedDraftOrigin } from "@t3tools/client-runtime/draft-origin";
 import {
   wasBootstrapThreadDeleted,
   wasBootstrapThreadNotCreated,
@@ -28,7 +27,6 @@ import {
   type ComposerImageAttachment,
   type ComposerThreadTarget,
   terminalContextDedupKey,
-  updateComposerDraftOrigin,
   useComposerDraftStore,
   DraftId,
 } from "../../composerDraftStore";
@@ -403,12 +401,6 @@ export function restoreComposerDraft(
   store.setPrompt(
     draftTarget,
     current?.prompt.trim() ? `${current.prompt}\n\n${snapshot.draftText}` : snapshot.draftText,
-  );
-  updateComposerDraftOrigin(draftTarget, (_origin, prompt) =>
-    joinedDraftOrigin(prompt, [
-      { text: current?.prompt ?? "", origin: current?.origin },
-      { text: snapshot.draftText, origin: snapshot.origin },
-    ]),
   );
   store.setReplyTo(draftTarget, current?.replyTo ?? snapshot.replyTo);
   store.addImages(draftTarget, images);
