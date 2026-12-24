@@ -68,6 +68,44 @@ describe("whether a person typed a draft", () => {
     expect(edit("Approved, but not today")).toBe(true);
   });
 
+  it("knows replaced text in another spelling, and beside words written since", () => {
+    noteReplacedDraft({ text: "Looks good at the caf\u00e9\nShip it" }, EMPTY);
+    expect(isTypedEdit(EMPTY, "Looks good at the cafe\u0301\r\nShip it")).toBe(false);
+
+    noteReplacedDraft({ text: "Fine by me" }, EMPTY);
+    const own = type(EMPTY, " but not today");
+    expect(isTypedEdit(own, "Fine by me but not today")).toBe(false);
+    expect(isTypedEdit(own, "Fine, but not today")).toBe(true);
+    // One character at a time is typing, whatever it spells.
+    expect(isTypedEdit({ text: "Fine by m" }, "Fine by me")).toBe(true);
+  });
+
+  it("knows replaced text beside a person's words that start or end like it", () => {
+    const card = "Yes, send it to Emil today";
+    noteReplacedDraft({ text: card }, EMPTY);
+    const startsAlike = type(EMPTY, "Yes please");
+    expect(isTypedEdit(startsAlike, `${card}Yes please`)).toBe(false);
+    const endsAlike = type(EMPTY, "Not today");
+    expect(isTypedEdit(endsAlike, `Not today${card}`)).toBe(false);
+  });
+
+  it("knows replaced text that takes the place of some of a person's words", () => {
+    const card = "Yes, call Emil today";
+    noteReplacedDraft({ text: card }, EMPTY);
+    const own = type(EMPTY, "I would say Yes, but not today, to that");
+    expect(isTypedEdit(own, `I would say ${card}, to that`)).toBe(false);
+    expect(isTypedEdit(own, "I would say Yes, call Emil, to that")).toBe(true);
+  });
+
+  it("compares spellings even when only one character seems to change", () => {
+    // The letter lands between a letter and its accent, so two letters are new.
+    noteReplacedDraft({ text: "a\u00e9" }, EMPTY);
+    expect(isTypedEdit({ text: "a\u0301" }, "ae\u0301")).toBe(false);
+    // One key, which Unicode always spells as two characters.
+    noteReplacedDraft({ text: "\u0958" }, EMPTY);
+    expect(isTypedEdit(EMPTY, "\u0958")).toBe(false);
+  });
+
   it("remembers the newest replaced text when there is too much to keep", () => {
     const long = (name: string) => `${name}: ${"x".repeat(400_000)}`;
     const names = ["first", "second", "third"];

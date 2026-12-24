@@ -50,41 +50,99 @@ const MAX_REPLACED_CHARS = 1_000_000;
 const replacedTexts = new Set<string>();
 let replacedChars = 0;
 const cost = (text: string) => text.length + 100;
+// A native editor may hand back another spelling of an accent or a line break than it was given.
+const asCompared = (text: string) => text.replace(/\r\n?/g, "\n").normalize("NFC");
 
 /**
- * Call for every write to a draft, whoever makes it, before it lands. Shared by all drafts, because
- * one editor view, and so one undo history, can show several in turn.
+ * Call for every write to a draft, whoever makes it, before it lands. Shared by all drafts, as one
+ * editor view shows several in turn. iOS and Android drop their undo history when the app replaces
+ * the text, so there this is the second line of defence. When the person empties the box, their undo
+ * still works and this is the only one.
  */
 export function noteReplacedDraft(before: DraftText, after: DraftText | undefined): void {
   if (before.text === after?.text || isBlank(before.text) || isTyped(before)) return;
-  if (replacedTexts.delete(before.text)) replacedChars -= cost(before.text);
-  replacedTexts.add(before.text);
-  replacedChars += cost(before.text);
+  const text = asCompared(before.text);
+  if (replacedTexts.delete(text)) replacedChars -= cost(text);
+  replacedTexts.add(text);
+  replacedChars += cost(text);
   for (const oldest of replacedTexts) {
-    if (replacedChars <= MAX_REPLACED_CHARS || oldest === before.text) break;
+    if (replacedChars <= MAX_REPLACED_CHARS || oldest === text) break;
     replacedTexts.delete(oldest);
     replacedChars -= cost(oldest);
   }
 }
 
-/** Whether `text` puts more than one character into `before` at once. */
-function insertsAtOnce(before: string, text: string): boolean {
-  const shorter = Math.min(before.length, text.length);
-  let start = 0;
-  while (start < shorter && before[start] === text[start]) start++;
-  let end = 0;
-  while (end < shorter - start && before.at(-1 - end) === text.at(-1 - end)) end++;
-  return text.length - start - end > 1;
+/**
+ * The longest length up to `limit` at which two texts are alike. `alike` compares one stretch, and
+ * halving leaves that to the engine's own comparison: a loop over a long draft is slow on phones.
+ */
+function longestAlike(limit: number, alike: (from: number, to: number) => boolean): number {
+  let known = 0;
+  let most = limit;
+  while (known < most) {
+    const next = Math.ceil((known + most) / 2);
+    if (alike(known, next)) known = next;
+    else most = next - 1;
+  }
+  return known;
+}
+
+/** How far `text` starts and ends like `before`, and the least it can have added. */
+function compareEnds(before: string, text: string) {
+  const [a, b] = [before.length, text.length];
+  const shorter = Math.min(a, b);
+  const start = longestAlike(
+    shorter,
+    (from, to) => before.slice(from, to) === text.slice(from, to),
+  );
+  const end = longestAlike(
+    shorter,
+    (from, to) => before.slice(a - to, a - from) === text.slice(b - to, b - from),
+  );
+  return { start, end, added: b - start - Math.min(end, shorter - start) };
+}
+
+/** What can join the character before it, or is not a whole character by itself. */
+const JOINS = /[\p{M}\u1160-\u11ff\ud800-\udfff\u{10000}-\u{10ffff}]/u;
+
+/**
+ * Whether at most one character is new, however the texts are spelled. Looks only at the characters
+ * around the change, so a long draft is not normalized for each key.
+ */
+function addsOneCharacter(before: string, text: string): boolean {
+  const { start, added } = compareEnds(before, text);
+  if (added > 1 || text.charAt(start - 1) === "\r") return false;
+  const around = `${before.charAt(start)} ${text.slice(start, start + 2)}`;
+  return !JOINS.test(around) && asCompared(around) === around;
+}
+
+/**
+ * Whether going from `before` to `text` may have put a replaced text back: it stands between a start
+ * and an end that `before` had too. One change can fit several places, so every place is tried.
+ */
+function bringsBack(before: string, text: string): boolean {
+  const { start, end, added } = compareEnds(before, text);
+  // One character at a time is typing.
+  if (added < 2) return false;
+  for (const replaced of replacedTexts) {
+    const size = replaced.length;
+    if (size > text.length || text.length - size > before.length) continue;
+    const first = Math.max(0, text.length - end - size);
+    if (first <= start && text.slice(first, start + size).includes(replaced)) return true;
+  }
+  return false;
 }
 
 /**
  * Whether a change the native editor reports is typing. It reports an undo like any other change,
  * and an undo can bring back a card's text after it was sent or cleared. So text that left a draft
- * unvouched, and is back in one step, is not typing. Pastes and dictation the app itself receives do
- * not come through here.
+ * unvouched, and is back in one step, is not typing, whether it is the whole box or lands beside
+ * words written since. Pastes and dictation the app itself receives do not come through here.
  */
 export const isTypedEdit = (draft: DraftText, text: string): boolean =>
-  !(replacedTexts.has(text) && insertsAtOnce(draft.text, text));
+  replacedTexts.size === 0 ||
+  addsOneCharacter(draft.text, text) ||
+  !bringsBack(asCompared(draft.text), asCompared(text));
 
 export const withHtmlCard = (origin: DraftOrigin | undefined): DraftOrigin => ({
   ...origin,
