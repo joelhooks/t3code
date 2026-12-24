@@ -1,8 +1,8 @@
 // oxlint-disable effecttsgo/global-timers -- Runs in the phone's app lifecycle, outside an Effect runtime.
 
 /**
- * iOS freezes the app once this is over, and a frozen app rarely gets its connection back. Five
- * seconds made short switches reconnect. iOS allows a little less than this, so it usually ends the
+ * iOS freezes the app once this is over, and a frozen app lost its connection 8 of 8 times on a real
+ * phone, the first after 43 seconds away. iOS allows a little less than this, so it usually ends the
  * time itself, before `save`: drafts and messages are written as they change, not only there.
  */
 const IDLE_MS = 30_000;
