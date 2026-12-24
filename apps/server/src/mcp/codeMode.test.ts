@@ -173,9 +173,6 @@ const linkAll = (names: ReadonlyArray<string>) =>
 it.effect("a program reaches T3's tools and nothing else on this machine", () =>
   Effect.gen(function* () {
     const { execute, renamed } = yield* world;
-    const found = yield* execute(`return await search("list threads");`);
-    expect(found.result).toContain("tools.t3_thread_list(");
-    expect(found.result).toContain("{ threads: [{ title }] }");
     const combined = yield* execute(
       `const { threads } = await tools.t3_thread_list({}); for (const { title } of threads) await tools.t3_thread_update({ action: "rename", title: title + "!" }); return threads.length;`,
     );
@@ -286,10 +283,6 @@ it.effect("a runaway or abandoned program is stopped and frees its place", () =>
     expect(greedy.error).toContain("memory");
     expect(flood.error).toContain("50 calls");
     expect(linked.length).toBe(50);
-    const nosy = yield* execute(
-      `for (let i = 0; i < 50_000; i++) search("list threads"); return 1;`,
-    );
-    expect(nosy.error).toContain("10 searches");
     expect(Buffer.byteLength(JSON.stringify(chatty), "utf8")).toBeLessThanOrEqual(24_000);
 
     for (let i = 0; i < 6; i++) {

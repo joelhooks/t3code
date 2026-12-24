@@ -2104,7 +2104,7 @@ const decodeProgram = Schema.decodeUnknownEffect(
 
 const CODE_MODE_DESCRIPTION = `Run one JavaScript program that calls several T3 Code tools. Use it when a task needs more than two or three T3 calls, or only part of a big result: reading many threads, joining lists, renaming in bulk. For one or two calls, call the tools directly.
 - \`code\` is the body of an async function: \`const { threads } = await tools.t3_thread_list({ limit: 50 }); return threads.map((t) => t.title);\`
-- The description of each T3 tool says whether a program can call it and what it resolves to. Find tools as usual. Without that, \`return await search("read threads");\` in a program prints the same text and the arguments. Never guess them.
+- Find the tools as usual first. Each T3 tool's description says whether a program can call it and what it resolves to; its input schema gives the arguments. Never guess either.
 - Only what you \`return\` or \`console.log\` comes back. Filter and join here; return little.
 - A failed call throws. Independent calls: \`Promise.all\`. At most 50 calls. No files, network, timers or modules.
 - It reads T3, and renames, groups, pins, snoozes and links threads. Call every other T3 tool directly.`;
@@ -2178,15 +2178,9 @@ const registerToolExecute = Effect.fn("McpHttpServer.registerToolExecute")(funct
         ),
         Effect.orElseSucceed(() => "The calling thread could not be read."),
       );
-      const tools = server.tools
-        .filter(({ annotations }) =>
-          isToolRegistrationEnabled(annotations, client.initializePayload),
-        )
-        .map(({ tool }) => ({
-          name: tool.name,
-          description: CodeMode.programDescription(tool),
-          inputSchema: tool.inputSchema,
-        }));
+      const tools = server.tools.filter(({ annotations }) =>
+        isToolRegistrationEnabled(annotations, client.initializePayload),
+      );
       const callTool = Effect.fnUntraced(function* (
         name: string,
         args: Record<string, unknown>,
@@ -2212,7 +2206,7 @@ const registerToolExecute = Effect.fn("McpHttpServer.registerToolExecute")(funct
             };
           }),
           Effect.catch((error) => {
-            const tool = tools.find((candidate) => candidate.name === name);
+            const tool = tools.find((candidate) => candidate.tool.name === name)?.tool;
             return Effect.succeed({
               ok: false as const,
               message:
@@ -2232,7 +2226,7 @@ const registerToolExecute = Effect.fn("McpHttpServer.registerToolExecute")(funct
               programs.run({
                 code: input.code,
                 timeoutMs: input.timeoutMs ?? CodeMode.DEFAULT_TIMEOUT_MS,
-                tools,
+                tools: tools.map(({ tool }) => tool.name),
                 call: (name, args, callSignal) =>
                   runPromise(callTool(name, args), { signal: callSignal }),
                 signal,

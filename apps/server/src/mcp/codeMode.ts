@@ -1,11 +1,10 @@
 import * as NodeModule from "node:module";
 
 import type * as Codemode from "@earendil-works/pi-codemode";
-import type * as CodemodeDiscovery from "@earendil-works/pi-codemode/discovery";
 import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as Predicate from "effect/Predicate";
 
-let loaded: (typeof Codemode & typeof CodemodeDiscovery) | undefined;
+let loaded: typeof Codemode | undefined;
 
 /**
  * The sandbox starts a worker file and reads WebAssembly beside its own module, so it loads from
@@ -15,11 +14,7 @@ const sandbox = () => {
   if (loaded !== undefined) return loaded;
   const manifest = NodeModule.findPackageJSON("@earendil-works/pi-codemode", import.meta.url);
   if (manifest === undefined) throw new Error("The code mode sandbox is not installed.");
-  const require = NodeModule.createRequire(manifest);
-  loaded = {
-    ...(require("./dist/index.js") as typeof Codemode),
-    ...(require("./dist/discovery.js") as typeof CodemodeDiscovery),
-  };
+  loaded = NodeModule.createRequire(manifest)("./dist/index.js") as typeof Codemode;
   return loaded;
 };
 
@@ -31,13 +26,10 @@ export const MAX_TIMEOUT_MS = 120_000;
 export const MAX_CODE_CHARS = 32_000;
 export const MAX_RESULT_BYTES = 24_000;
 const MAX_CALLS = 50;
-const MAX_SEARCHES = 10;
-const MAX_QUERY_CHARS = 200;
 const MAX_CONCURRENT_CALLS = 8;
 const MAX_PROGRAMS = 4;
 const MEMORY_LIMIT_BYTES = 32 * 1024 * 1024;
 const MAX_ERROR_CHARS = 1_000;
-const MAX_SEARCH_RESULTS = 5;
 const MAX_OUTLINE_CHARS = 1_300;
 
 /**
@@ -145,15 +137,9 @@ const outline = (schema: unknown, root: unknown, depth: number): string => {
   return item === "" ? "" : `[${item}]`;
 };
 
-export interface ProgramTool {
-  readonly name: string;
-  readonly description: string;
-  readonly inputSchema: unknown;
-}
-
 /**
- * A tool's description, ending with how a program calls it or that it cannot. A client's own tool
- * search loads this text and `search()` prints it, so the two cannot disagree.
+ * A tool's description, ending with how a program calls it or that it cannot. The agent's own tool
+ * search loads this text, so finding a tool is all it takes to use it from a program.
  */
 export const programDescription = (tool: {
   readonly name: string;
@@ -173,37 +159,6 @@ export const programDescription = (tool: {
   return `${tool.description ?? ""}\n${hint()}`.trim();
 };
 
-const argumentsOf = (tool: ProgramTool) =>
-  Predicate.isObject(tool.inputSchema)
-    ? sandbox().schemaToType(tool.inputSchema as Record<string, unknown>, { maxChars: 3_000 })
-    : "unknown";
-
-/** What `search(query)` answers inside a program, over every tool this caller has. */
-const describeMatches = (tools: ReadonlyArray<ProgramTool>, query: string) => {
-  const matches = sandbox().searchCatalog(
-    {
-      tools: tools.map(({ name, description, inputSchema }) => ({
-        name,
-        description,
-        inputSchema: inputSchema as Record<string, unknown>,
-      })),
-      namespaces: [],
-    },
-    query,
-    MAX_SEARCH_RESULTS,
-  );
-  const found = matches.flatMap(({ name }) => tools.find((tool) => tool.name === name) ?? []);
-  return found.length === 0
-    ? "No T3 tool matches. Try other words."
-    : found
-        .map((tool) =>
-          Object.hasOwn(PROGRAM_TOOLS, tool.name)
-            ? `${tool.name}: ${tool.description}\nargs: ${argumentsOf(tool)}`
-            : `${tool.name}: ${tool.description}`,
-        )
-        .join("\n\n");
-};
-
 /** What one tool call gave the host: a value the program reads, or a failure it can catch. */
 export type CallOutcome =
   | { readonly ok: true; readonly value: unknown }
@@ -212,8 +167,8 @@ export type CallOutcome =
 export interface ProgramInput {
   readonly code: string;
   readonly timeoutMs: number;
-  /** The tools this caller may use now, described with `programDescription`. */
-  readonly tools: ReadonlyArray<ProgramTool>;
+  /** The names of the tools this caller may use now; a program sees those in `PROGRAM_TOOLS`. */
+  readonly tools: ReadonlyArray<string>;
   /** Makes the call exactly as the agent would, after checking the thread may still run programs. */
   readonly call: (
     tool: string,
@@ -262,7 +217,6 @@ export const make = () => {
 
   const run = async (input: ProgramInput): Promise<ProgramResult> => {
     const records: Array<CallRecord> = [];
-    let searches = 0;
     const stop = new AbortController();
     const onAbort = () => stop.abort(input.signal.reason);
     if (input.signal.aborted) onAbort();
@@ -313,25 +267,13 @@ export const make = () => {
       });
     };
 
-    // Ranking runs on the server's own thread, so a loop of searches would hold up everyone.
-    const search = (query: unknown) => {
-      if (searches >= MAX_SEARCHES) {
-        const error = new Error(`A program can make ${MAX_SEARCHES} searches.`);
-        stop.abort(error);
-        throw error;
-      }
-      searches += 1;
-      return describeMatches(input.tools, String(query).slice(0, MAX_QUERY_CHARS));
-    };
-
-    const available = input.tools.filter(({ name }) => Object.hasOwn(PROGRAM_TOOLS, name));
+    const available = input.tools.filter((name) => Object.hasOwn(PROGRAM_TOOLS, name));
     try {
       const outcome = await new (sandbox().CodemodeSandbox)({
-        tools: available.map(({ name }) => ({
+        tools: available.map((name) => ({
           name,
           execute: (args, { signal }) => callTool(name, args, signal),
         })),
-        globals: [{ name: "search", execute: search }],
         timeoutMs: input.timeoutMs,
         memoryLimitBytes: MEMORY_LIMIT_BYTES,
         acquireWorker,
