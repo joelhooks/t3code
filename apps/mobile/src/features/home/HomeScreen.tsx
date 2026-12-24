@@ -1058,6 +1058,7 @@ export function HomeScreen(props: HomeScreenProps) {
         topInset={Platform.OS === "ios" && !hoistIosFiltersAboveHomeDock ? hoistedTopInset : 0}
         surface={sidebarSurface ? "sidebar" : "screen"}
         compact={homeDockCompact}
+        visible={props.visible && tabActive}
         onOpenThread={props.onSelectThread}
       />
     </>

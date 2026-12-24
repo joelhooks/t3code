@@ -901,6 +901,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
       topInset={Platform.OS === "ios" ? barInset : 0}
       surface="sidebar"
       compact={homeDockCompact}
+      visible={listActive}
       onOpenThread={openHomeThread}
     />
   ) : null;

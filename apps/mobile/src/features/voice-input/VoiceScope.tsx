@@ -2,12 +2,11 @@ import {
   formatVoiceElapsed,
   observeVoiceRibbon,
   projectVoiceRibbon,
-  type VoiceRibbonFrame,
   voiceRibbonSvgPath,
   type VoiceInputPhase,
   type VoiceInputMeter,
 } from "@t3tools/client-runtime/voice-input";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { View } from "react-native";
 import Svg, { Path } from "react-native-svg";
 
@@ -33,17 +32,6 @@ export function VoiceScope({
   const preparing = phase === "preparing";
   const processing = phase === "transcribing" || phase === "post-processing";
 
-  const [frame, setFrame] = useState<VoiceRibbonFrame>(() => ({
-    history: audioLevels.getSnapshot(),
-    phase: 0,
-  }));
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- synchronize the SVG with the external audio meter
-  useEffect(
-    () => observeVoiceRibbon(audioLevels, phase, reduced, setFrame),
-    [audioLevels, phase, reduced],
-  );
-
   const width = compact ? COMPACT_WIDTH : measuredWidth;
   const height = compact ? 14 : 22;
 
@@ -59,15 +47,36 @@ export function VoiceScope({
   const primaryStroke = compact ? 1.35 : 1.65;
   const secondaryStroke = compact ? 1.15 : 1.45;
 
-  const ribbon =
-    width > 0
-      ? projectVoiceRibbon(frame.history, width, height, frame.phase, {
-          reducedMotion: reduced,
-          processing,
-          preparing,
-          compact: Boolean(compact),
-        })
-      : null;
+  const primary = useRef<Path>(null);
+  const secondary = useRef<Path>(null);
+
+  // Speech redraws the ribbon on every display frame. React would re-render the whole SVG tree each
+  // time, so frames go straight to the two paths.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- draws the external audio meter into the native paths
+  useLayoutEffect(() => {
+    if (width <= 0) return;
+    let secondaryShown = true;
+    return observeVoiceRibbon(audioLevels, phase, reduced, (frame) => {
+      const ribbon = projectVoiceRibbon(frame.history, width, height, frame.phase, {
+        reducedMotion: reduced,
+        processing,
+        preparing,
+        compact: compact === true,
+      });
+      primary.current?.setNativeProps({
+        d: voiceRibbonSvgPath(ribbon.primary),
+        strokeOpacity: ribbon.primaryOpacity,
+      });
+      const showSecondary = ribbon.secondaryOpacity > 0;
+      if (showSecondary || secondaryShown) {
+        secondary.current?.setNativeProps({
+          d: voiceRibbonSvgPath(ribbon.secondary),
+          strokeOpacity: ribbon.secondaryOpacity,
+        });
+      }
+      secondaryShown = showSecondary;
+    });
+  }, [audioLevels, phase, reduced, width, height, processing, preparing, compact]);
 
   return (
     <View
@@ -78,23 +87,23 @@ export function VoiceScope({
       style={compact ? { width, height } : { height }}
       onLayout={compact ? undefined : (event) => setMeasuredWidth(event.nativeEvent.layout.width)}
     >
-      {ribbon && width > 0 ? (
+      {width > 0 ? (
         <Svg width={width} height={height}>
-          {ribbon.secondaryOpacity > 0 ? (
-            <Path
-              d={voiceRibbonSvgPath(ribbon.secondary)}
-              stroke={secondaryColor}
-              strokeOpacity={ribbon.secondaryOpacity}
-              strokeWidth={secondaryStroke}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              fill="none"
-            />
-          ) : null}
           <Path
-            d={voiceRibbonSvgPath(ribbon.primary)}
+            ref={secondary}
+            d="M 0 0"
+            strokeOpacity={0}
+            stroke={secondaryColor}
+            strokeWidth={secondaryStroke}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            fill="none"
+          />
+          <Path
+            ref={primary}
+            d="M 0 0"
+            strokeOpacity={0}
             stroke={primaryColor}
-            strokeOpacity={ribbon.primaryOpacity}
             strokeWidth={primaryStroke}
             strokeLinecap="round"
             strokeLinejoin="round"
