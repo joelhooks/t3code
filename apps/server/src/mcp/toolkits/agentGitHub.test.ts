@@ -733,7 +733,11 @@ it.layer(layerBaseSupport, { excludeTestServices: true })("agents' GitHub identi
     Effect.gen(function* () {
       const on = yield* harness({
         answer: ({ path }) =>
-          path === "graphql" ? Response.json({ data: { repository: { issue: null } } }) : undefined,
+          path === "graphql"
+            ? Response.json({
+                data: { repository: { issue: null, planningStatuses: { nodes: [] } } },
+              })
+            : undefined,
       });
       const { exit, requests } = yield* on.received(on.agent(tool, params));
       expect(messageOf(exit)).toContain(
@@ -2237,13 +2241,32 @@ it.layer(layerBaseSupport, { excludeTestServices: true })("agents' GitHub identi
         yield* repo.publish(true);
         const on = yield* harness({
           cwd: repo.cwd,
-          answer: ({ operation, path }) =>
-            answerBranch(repo, path) ??
-            (operation === "PullRequestsByHead"
-              ? Response.json({
-                  data: { _0_repository: { pullRequests: { nodes: [OPEN_PULL_REQUEST] } } },
-                })
-              : undefined),
+          answer: ({ method, operation, path }) => {
+            // GitHub is asked to open it first, and says there is one for this branch already.
+            if (method === "POST" && path.endsWith("/pulls")) {
+              return Response.json(
+                {
+                  message: "Validation Failed",
+                  errors: [
+                    {
+                      resource: "PullRequest",
+                      code: "custom",
+                      message: "A pull request already exists for acme:feature.",
+                    },
+                  ],
+                },
+                { status: 422 },
+              );
+            }
+            return (
+              answerBranch(repo, path) ??
+              (operation === "PullRequestsByHead"
+                ? Response.json({
+                    data: { _0_repository: { pullRequests: { nodes: [OPEN_PULL_REQUEST] } } },
+                  })
+                : undefined)
+            );
+          },
         });
         const { exit, requests } = yield* on.received(
           on.agent("pull_request_create", { ...opening, draft: true }),
@@ -2251,7 +2274,7 @@ it.layer(layerBaseSupport, { excludeTestServices: true })("agents' GitHub identi
         expect(messageOf(exit)).toContain("https://github.com/acme/web/pull/7");
         expect(messageOf(exit)).toContain("call pull_request_update with ready: false");
         expect(messageOf(exit)).not.toContain("leave it open");
-        expect(writesOf(requests)).toEqual([]);
+        expect(writesOf(requests)).toEqual(["repos/acme/web/pulls"]);
         expect(loginsOf(requests)).toEqual(["app"]);
       }).pipe(Effect.provide(layerGit)),
     );

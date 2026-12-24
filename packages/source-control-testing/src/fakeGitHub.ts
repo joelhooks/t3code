@@ -80,6 +80,7 @@ export const OPEN_PULL_REQUEST = {
     nodes: [
       {
         commit: {
+          checkSuites: { totalCount: 0, nodes: [] },
           statusCheckRollup: {
             state: "FAILURE",
             contexts: {
@@ -124,6 +125,11 @@ const repository = {
   issue,
   planningStatuses: { nodes: [] },
   ref: { rules: { nodes: [], pageInfo: onePage }, refUpdateRule: null },
+  defaultBranchRef: {
+    name: "main",
+    rules: { nodes: [], pageInfo: onePage },
+    refUpdateRule: null,
+  },
   assignableUsers: {
     pageInfo: { hasNextPage: false },
     nodes: [actor, { ...actor, login: "monalisa" }],
@@ -186,7 +192,11 @@ const repo = {
   owner: { type: "Organization", login: "acme" },
 };
 
-function restBody(method: string, path: string, draft: unknown): unknown {
+function restBody(
+  method: string,
+  path: string,
+  sent: Readonly<Record<string, unknown>> | null,
+): unknown {
   const name = path.split("?")[0]!;
   if (name === "user") return { id: 1, login: "octocat" };
   if (name.includes("/contents/")) return undefined;
@@ -209,12 +219,12 @@ function restBody(method: string, path: string, draft: unknown): unknown {
       title: "Opened",
       html_url: "https://github.com/acme/web/pull/8",
       state: "open",
-      draft: draft === true,
+      draft: sent?.["draft"] === true,
       merged_at: null,
       closed_at: null,
       updated_at: "2026-07-02T00:00:00Z",
       head: { ref: "feature", sha: HEAD_SHA, repo },
-      base: { ref: "main", repo },
+      base: { ref: sent?.["base"] ?? "main", repo },
     };
   }
   if (method === "POST" && name.endsWith("/issues")) {
@@ -271,7 +281,7 @@ export function makeFakeGitHub(
       return Response.json({ message: "Resource not accessible by integration" }, { status: 403 });
     }
     if (/\bdiff\b/.test(sent.headers["accept"] ?? "")) return new Response(DIFF);
-    const rest = graphql ? null : restBody(request.method, request.path, body?.["draft"]);
+    const rest = graphql ? null : restBody(request.method, request.path, body);
     if (rest === undefined) return Response.json({ message: "Not Found" }, { status: 404 });
     return Response.json(
       !graphql ? rest : { data: request.writes ? mutationData(query) : queryData(query) },
