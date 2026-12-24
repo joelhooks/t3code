@@ -17,7 +17,7 @@ import {
   type ReactNode,
   type SetStateAction,
 } from "react";
-import { View, type NativeSyntheticEvent } from "react-native";
+import { PixelRatio, View, type NativeSyntheticEvent } from "react-native";
 import { Tabs, type TabSelectedEvent, type TabSelectionRejectedEvent } from "react-native-screens";
 
 import { WorkspaceTabsContext, useWorkspaceTabs } from "./WorkspaceTabsContext";
@@ -40,7 +40,16 @@ import { WorkspaceTabDock } from "./WorkspaceTabDock";
 import { useAdaptiveWorkspaceLayout, useWorkspacePaneState } from "../AdaptiveWorkspaceLayout";
 import { useSelectWorkspaceTab } from "./useSelectWorkspaceTab";
 import { useDecisionInboxUrgentCount } from "../../decision-inbox/decisionInboxStore";
+import { useAppearancePreferences } from "../../settings/appearance/AppearancePreferencesProvider";
 import { useAccentPalette } from "../../settings/appearance/useAccentPalette";
+import { inboxDotIcon } from "./inboxDotIcon";
+
+// A crown is gold in every theme, so Home's selected color doesn't follow the accent.
+const goldCrown = (gold: string) => {
+  const item = { selected: { tabBarItemIconColor: gold } };
+  return { stacked: item, inline: item, compactInline: item };
+};
+const GOLD_CROWN = { dark: goldCrown("#fbbf24"), light: goldCrown("#b27c00") };
 
 const PULL_REQUEST_ICON = require("../../../../assets/icons/pull-request.png");
 const ISSUE_ICON = require("../../../../assets/icons/issue.png");
@@ -210,6 +219,24 @@ export function WorkspaceNativeTabs(props: {
     workspaceUsesColumns(workspace.state.selectedTab, workspace.settingsOpen) &&
     !panes.primarySidebarVisible;
   const { activeTab: activeTabTintColor } = useAccentPalette();
+  const { themeAppearance } = useAppearancePreferences();
+  const showsInboxDot = urgentInboxCount > 0;
+  const inboxDotIcons = useMemo(() => {
+    if (!showsInboxDot) return null;
+    const dark = themeAppearance === "dark";
+    // UIKit's own badge red and unselected tab color, which an image in its own colors must carry.
+    const shared = { dot: dark ? "#ff4245" : "#ff383c", scale: PixelRatio.get() };
+    const image = (filled: boolean, tint: string) =>
+      ({
+        type: "imageSource",
+        imageSource: inboxDotIcon({ ...shared, filled, tint }),
+        renderingMode: "original",
+      }) as const;
+    return {
+      icon: image(false, dark ? "#ffffff" : "#000000"),
+      selectedIcon: image(true, activeTabTintColor),
+    };
+  }, [activeTabTintColor, showsInboxDot, themeAppearance]);
   const selectedTab = workspace.state.selectedTab;
   const selectedSlot = workspace.settingsOpen
     ? -1
@@ -287,19 +314,16 @@ export function WorkspaceNativeTabs(props: {
                 : (overflow ?? selectedTab)
               : primaryTabs[index];
             if (!tab) return null;
+            const label = settings ? gt`Settings` : resolveNavigationTabLabel(tab, homeLabel, m);
+            const dotIcons = !settings && tab === "inbox" ? inboxDotIcons : null;
             return (
               <Tabs.Screen
                 // Stable slot controllers keep UIKit's stacks attached when a section moves into Settings.
                 key={slot}
                 screenKey={slot}
                 title=""
-                badgeValue={
-                  !settings && tab === "inbox" && urgentInboxCount > 0
-                    ? String(urgentInboxCount)
-                    : undefined
-                }
                 tabBarItemAccessibilityLabel={
-                  settings ? gt`Settings` : resolveNavigationTabLabel(tab, homeLabel, m)
+                  dotIcons ? `${label}, ${gt`${{ count: urgentInboxCount }} urgent`}` : label
                 }
                 ios={{
                   prewarmRequest: prewarmRequests.get(slot) ?? 0,
@@ -318,16 +342,18 @@ export function WorkspaceNativeTabs(props: {
                             imageSource: ISSUE_ICON,
                             renderingMode: "template",
                           }
-                        : { type: "sfSymbol", name: NAVIGATION_TAB_ICONS[tab] },
+                        : (dotIcons?.icon ?? { type: "sfSymbol", name: NAVIGATION_TAB_ICONS[tab] }),
                   selectedIcon: !settings
                     ? tab === "home"
                       ? { type: "sfSymbol", name: "crown.fill" }
                       : tab === "threads"
                         ? { type: "sfSymbol", name: "text.bubble.fill" }
                         : tab === "inbox"
-                          ? { type: "sfSymbol", name: "tray.fill" }
+                          ? (dotIcons?.selectedIcon ?? { type: "sfSymbol", name: "tray.fill" })
                           : undefined
                     : undefined,
+                  standardAppearance:
+                    !settings && tab === "home" ? GOLD_CROWN[themeAppearance] : undefined,
                   overrideScrollViewContentInsetAdjustmentBehavior: false,
                 }}
               >
