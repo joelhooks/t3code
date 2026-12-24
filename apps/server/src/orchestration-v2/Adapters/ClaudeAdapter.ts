@@ -17,7 +17,11 @@ import {
   formatReadToolLabel,
   formatSearchToolLabel,
 } from "@t3tools/shared/toolActivity";
-import { claudeWatchHooks, WATCH_INSTRUCTIONS } from "../../awakes/subagents.ts";
+import {
+  claudeWatchHooks,
+  HELPER_WAIT_INSTRUCTIONS,
+  WATCH_INSTRUCTIONS,
+} from "../../awakes/subagents.ts";
 import { field, text } from "../unknownField.ts";
 import { shouldPrepareBackgroundCompaction } from "../BackgroundCompaction.ts";
 import { mergeWorkflowAgentMetadata, type WorkflowAgentMetadata } from "../workflowAgentAnswers.ts";
@@ -3029,6 +3033,13 @@ export function makeClaudeQueryOptions(input: {
   const browserInstructions =
     input.mcpServers !== undefined && input.browserToolsAvailable === true;
   const deviceInstructions = input.mcpServers !== undefined && input.deviceToolsAvailable === true;
+  const subagentContext = [
+    ...(input.mcpServers?.[CLAUDE_T3_MCP_SERVER] !== undefined && input.watchesAvailable === true
+      ? [HELPER_WAIT_INSTRUCTIONS]
+      : []),
+    ...(browserInstructions ? [CLAUDE_BROWSER_INSTRUCTIONS] : []),
+    ...(deviceInstructions ? [T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH] : []),
+  ];
   const environment =
     input.claudeInChrome === true && browserInstructions && input.environment !== undefined
       ? { ...input.environment, CLAUDE_CODE_ENABLE_CFC: "1" }
@@ -3111,29 +3122,15 @@ export function makeClaudeQueryOptions(input: {
         ...launchAppendSystemPrompt,
       ].join("\n\n"),
     },
-    ...(deviceInstructions ||
-    browserInstructions ||
+    ...(subagentContext.length > 0 ||
     input.onStop !== undefined ||
     watchHooks.PreToolUse !== undefined
       ? {
           hooks: {
             ...watchHooks,
-            ...(deviceInstructions || browserInstructions
+            ...(subagentContext.length > 0
               ? {
-                  SubagentStart: [
-                    {
-                      hooks: [
-                        subagentInstructions(
-                          [
-                            ...(browserInstructions ? [CLAUDE_BROWSER_INSTRUCTIONS] : []),
-                            ...(deviceInstructions
-                              ? [T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH]
-                              : []),
-                          ].join("\n\n"),
-                        ),
-                      ],
-                    },
-                  ],
+                  SubagentStart: [{ hooks: [subagentInstructions(subagentContext.join("\n\n"))] }],
                 }
               : {}),
             ...(input.onStop === undefined ? {} : { Stop: [{ hooks: [input.onStop] }] }),
