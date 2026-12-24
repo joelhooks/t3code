@@ -13,7 +13,12 @@ it.effect("counts a send from its start until it succeeds, fails or is given up"
     const stop = directSends.subscribe(() => seen.push(directSends.count()));
     const answered = yield* Deferred.make<string>();
     const answer = asDirectSend({ label: "answer", run: () => Deferred.await(answered) });
-    const refused = asDirectSend({ label: "refused", run: () => Effect.fail("refused") });
+    const refused = asDirectSend({
+      label: "refused",
+      run: () => Effect.fail("refused"),
+      permission: "answer",
+    });
+    assert.equal(refused.permission, "answer");
 
     const sending = yield* Effect.forkChild(answer.run(registry, {}), { startImmediately: true });
     const abandoned = yield* Effect.forkChild(answer.run(registry, {}), { startImmediately: true });
