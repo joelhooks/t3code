@@ -78,7 +78,7 @@ import * as Orchestrator from "./Orchestrator.ts";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
 import { DispatchModeLimit } from "./DispatchModeLimit.ts";
-import { carrySender } from "./messageSender.ts";
+import { carryClientMark, carrySender } from "./messageSender.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
@@ -1705,6 +1705,7 @@ const make = Effect.gen(function* () {
                   .message({ threadId: candidateThreadId, ordinal: 1 })
                   .pipe(Effect.mapError(mapError(input, "dispatch-message", candidateThreadId)))),
               ...carrySender(input.initialMessage),
+              ...carryClientMark(input.initialMessage),
               text: input.initialMessage.text,
               ...(input.initialMessage.scheduledTaskId === undefined
                 ? {}

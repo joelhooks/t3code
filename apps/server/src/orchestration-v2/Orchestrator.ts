@@ -311,6 +311,8 @@ import {
   carrySender,
   editedSender,
   isMarkedByPerson,
+  MESSAGE_ID_TAKEN,
+  messageIdFromClient,
   questionReplySender,
   withPersonMark,
 } from "./messageSender.ts";
@@ -20182,6 +20184,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
     if (Option.isSome(existingReceipt)) {
       return yield* replayCommandReceipt(command, existingReceipt.value);
+    }
+
+    const newMessageId = messageIdFromClient(command);
+    if (
+      newMessageId !== undefined &&
+      (yield* projectionStore.hasMessage(newMessageId).pipe(mapDispatchError(command)))
+    ) {
+      return yield* new OrchestratorCommandRejectedError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: MESSAGE_ID_TAKEN,
+      });
     }
 
     // Recheck under the lock; the user may have raised modes since sender preflight.

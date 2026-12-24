@@ -16,7 +16,12 @@ import * as Orchestrator from "./Orchestrator.ts";
 
 import * as AttachmentClaims from "./AttachmentClaims.ts";
 import { isProviderSignOutPrompt } from "./CommandPolicy.ts";
-import { type ClientSender, stampCommand, withClientSender } from "./messageSender.ts";
+import {
+  type ClientSender,
+  stampCommand,
+  withClientMark,
+  withClientSender,
+} from "./messageSender.ts";
 import { ProjectionStoreThreadNotFoundError } from "./ProjectionStore.ts";
 import * as ThreadLaunch from "./ThreadLaunchService.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
@@ -370,7 +375,10 @@ export const launchThread = Effect.fn("ThreadMessageIntake.launchThread")(functi
   const input: ThreadLaunch.ThreadLaunchInput =
     client === undefined || received.initialMessage === undefined
       ? received
-      : { ...received, initialMessage: withClientSender(received.initialMessage, client) };
+      : {
+          ...received,
+          initialMessage: withClientMark(withClientSender(received.initialMessage, client)),
+        };
   const launches = yield* ThreadLaunch.ThreadLaunchService;
   yield* AttachmentClaims.validateAttachmentLimits(input.initialMessage?.attachments ?? []);
   if (!input.initialMessage?.attachments.some(AttachmentClaims.attachmentIsPendingUpload)) {

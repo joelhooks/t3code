@@ -5,7 +5,9 @@ import {
   OrchestrationV2ConversationMessageJson,
   OrchestrationV2CreationSource,
   type OrchestrationV2DomainEvent,
+  type OrchestrationV2ServerCommand,
 } from "@t3tools/contracts/orchestrationV2";
+import type { MessageId } from "@t3tools/contracts/baseSchemas";
 import type { ProviderUserInputAnswers } from "@t3tools/contracts/providerPolicy";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -125,13 +127,52 @@ export const withClientSender = <A extends object>(value: A, client: ClientSende
   ...sentBy(client),
 });
 
-/** Stamps the commands that put a person's words in a thread. A guest's words are not the sender's. */
+const FROM_CLIENT = Symbol("t3/orchestration-v2/fromClient");
+
+/** Unlike a sender, this is about one command: neither a message nor what follows it up keeps it. */
+export const withClientMark = <A extends object>(value: A): A => ({
+  ...value,
+  [FROM_CLIENT]: true,
+});
+const isFromClient = (value: object): boolean =>
+  (value as { readonly [FROM_CLIENT]?: true })[FROM_CLIENT] === true;
+export const carryClientMark = (source: object): object =>
+  isFromClient(source) ? { [FROM_CLIENT]: true } : {};
+
+/**
+ * The id a client chose for the message this command adds. A message is stored under its id alone,
+ * so taking one that exists would replace that message and its sender. The server reuses ids for its
+ * own follow-ups; those carry no client mark, and no field of a command can stand in for it.
+ */
+export const messageIdFromClient = (
+  command: OrchestrationV2ServerCommand,
+): MessageId | undefined => {
+  switch (command.type) {
+    case "message.dispatch":
+      return isFromClient(command) ? command.messageId : undefined;
+    case "thread.create":
+      return command.initialMessage !== undefined && isFromClient(command.initialMessage)
+        ? command.initialMessage.messageId
+        : undefined;
+    case "thread.metadata.update":
+      return isFromClient(command) ? command.continuation?.messageId : undefined;
+    default:
+      return undefined;
+  }
+};
+
+export const MESSAGE_ID_TAKEN =
+  "A message with this id already exists, so this one was not saved. The earlier message is unchanged. If this was a retry, the first send arrived: check the thread. To send something new, use a new message id.";
+
+/** Marks what a client sent, and stamps what puts a person's words in a thread. */
 export const stampCommand = <C extends OrchestrationV2Command>(
-  command: C,
+  received: C,
   client: ClientSender | undefined,
 ): C => {
-  if (client === undefined) return command;
+  if (client === undefined) return received;
+  const command = withClientMark(received);
   switch (command.type) {
+    // A guest's words are not the sender's.
     case "message.dispatch":
       return command.guestMessageId === undefined ? withClientSender(command, client) : command;
     case "queued-run.edit":

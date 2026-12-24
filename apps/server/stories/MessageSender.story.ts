@@ -119,6 +119,23 @@ describe("Spec: Message sender record", () => {
     );
   });
 
+  it.effect("an edit alone does not make an unstamped message anyone's", () => {
+    const t1 = Thread.ref("sender-edit-unstamped");
+    return story(
+      Story.runningTurn(t1, "first"),
+      Story.when(Thread.queue(t1, "from before the record")),
+      Story.when(from(phone, Thread.editQueued(t1, 0, { text: "edited since" }))),
+      Story.projection(t1, (p) => {
+        const sender = senderOf(p.messages.find(({ text }) => text === "edited since")!);
+        assert.isUndefined(sender?.sentBy);
+        assert.deepEqual(
+          sender?.edits?.map(({ by }) => by),
+          [phone],
+        );
+      }),
+    );
+  });
+
   it.effect("a later typed edit does not hide one whose text nobody vouched for", () => {
     const t1 = Thread.ref("sender-edit-source");
     const edit = (text: string, creationSource?: "mobile" | "html_card"): CommandBuilder => {

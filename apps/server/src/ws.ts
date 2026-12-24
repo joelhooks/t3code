@@ -146,7 +146,7 @@ import {
   CanRememberProjectApproval,
   CommandSentByPerson,
 } from "./orchestration-v2/CommandPolicy.ts";
-import { isPersonSession } from "./orchestration-v2/messageSender.ts";
+import { isPersonSession, MESSAGE_ID_TAKEN } from "./orchestration-v2/messageSender.ts";
 import * as PeerClientPairing from "./peer/PeerClientPairing.ts";
 import * as PeerLinkRequests from "./peer/PeerLinkRequests.ts";
 import * as PeerLinks from "./peer/PeerLinks.ts";
@@ -3978,7 +3978,10 @@ const layerWsRpc = (
                         new OrchestrationV2ThreadLaunchError({
                           commandId: input.commandId,
                           projectId: input.projectId,
-                          message: "Failed to launch thread",
+                          message:
+                            userFacingDispatchErrorMessage(cause) === MESSAGE_ID_TAKEN
+                              ? MESSAGE_ID_TAKEN
+                              : "Failed to launch thread",
                           cause,
                           ...(isOrchestratorThreadAlreadyExistsError(cause.cause)
                             ? { threadIdTaken: true as const }

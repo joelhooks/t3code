@@ -152,8 +152,19 @@ const pairDevice = Effect.fn("pairDevice")(function* (
         return Effect.void;
       }),
     );
+  /** Sends what the server should refuse, and returns all it answered. */
+  const refused = (tag: string, payload: unknown) =>
+    Effect.callback<unknown>((resume) => {
+      waiting.set(send(tag, payload), (exit) => resume(Effect.succeed(exit)));
+    }).pipe(
+      Effect.map((exit) => {
+        expect(exit, tag).toMatchObject({ _tag: "Failure" });
+        return JSON.stringify(exit);
+      }),
+    );
   let commands = 0;
   return {
+    refused,
     thumbprint: key.thumbprint,
     sessionId,
     received,
@@ -346,20 +357,17 @@ it.live("records the device each message came in on, and shows it to nobody", ()
       expect(sentOut.includes(secret), secret).toBe(false);
     }
 
-    // Another session reuses the ids of the phone's messages, once on each route.
+    // Another session may not take the id of the phone's message, however it brings it.
     const rowOf = (messageId: string) =>
-      world.read<{ readonly threadId: string; readonly text: string; readonly sender: string }>(
+      world.read<{ readonly threadId: string; readonly runId: string; readonly payload: string }>(
         "statev2.sqlite",
-        `SELECT thread_id AS threadId, payload_json ->> '$.text' AS text,
-           payload_json ->> '$.senderStamp.sentBy.sessionId' AS sender
+        `SELECT thread_id AS threadId, run_id AS runId, payload_json AS payload
          FROM orchestration_v2_projection_messages WHERE message_id = '${messageId}'`,
       );
-    yield* phone.dispatch(say("reused-by-send", "the phone's words"));
-    yield* phone.dispatch(say("reused-by-launch", "the phone's words"));
-    yield* Effect.forEach(["reused-by-send", "reused-by-launch"], taken);
-    yield* tablet.dispatch(say("reused-by-send", "the tablet's words"));
-    yield* tablet.call("orchestration.launchThread", {
-      commandId: "reuse",
+    const kept = yield* rowOf("sent");
+    const reuse = { ...say("sent", "the tablet's words"), commandId: "reuse:send" };
+    const launch = {
+      commandId: "reuse:launch",
       threadId: "reusing",
       projectId,
       title: "Reusing",
@@ -367,19 +375,57 @@ it.live("records the device each message came in on, and shows it to nobody", ()
       runtimeMode: "full-access",
       interactionMode: "default",
       workspaceStrategy: { type: "root" },
-      initialMessage: {
-        messageId: "reused-by-launch",
-        text: "the tablet's words",
-        attachments: [],
-      },
+      initialMessage: { messageId: "sent", text: "the tablet's words", attachments: [] },
+    };
+    const dispatchTag = "orchestration.dispatchCommand";
+    for (const [tag, payload] of [
+      [dispatchTag, reuse],
+      // From another thread, which would move the message there.
+      [dispatchTag, { ...reuse, commandId: "reuse:other-thread", threadId: "launched" }],
+      // Fields and command ids of the server's own follow-ups are a client's to write, too.
+      [
+        dispatchTag,
+        {
+          ...reuse,
+          commandId: `command:unread-steer:${kept[0]!.runId}:sent`,
+          steerFollowUpOfRunId: kept[0]!.runId,
+        },
+      ],
+      [
+        dispatchTag,
+        {
+          type: "thread.metadata.update",
+          commandId: "reuse:continuation",
+          threadId: "launched",
+          continuation: { messageId: "sent", resumeRunId: kept[0]!.runId },
+        },
+      ],
+      ["orchestration.launchThread", launch],
+      ["orchestration.launchThread", { ...launch, commandId: "reuse:retry" }],
+    ] as const) {
+      expect(yield* tablet.refused(tag, payload)).toContain(
+        "A message with this id already exists",
+      );
+      expect(yield* rowOf("sent")).toEqual(kept);
+    }
+
+    // The phone's own retry of one command gets the first answer again, on either route.
+    const once = { ...say("once", "sent once"), commandId: "phone:once" };
+    const first = yield* phone.call(dispatchTag, once);
+    expect(yield* phone.call(dispatchTag, once)).toEqual(first);
+    expect(
+      yield* world.read(
+        "statev2.sqlite",
+        "SELECT 1 FROM orchestration_v2_projection_runs WHERE payload_json ->> '$.userMessageId' = 'once'",
+      ),
+    ).toHaveLength(1);
+    yield* phone.call("orchestration.launchThread", {
+      ...launch,
+      commandId: "launch",
+      threadId: "launched",
+      initialMessage: { messageId: "launch", text: "marmalade launch", attachments: [] },
     });
-    // Neither send is refused: each takes the row over, and the stamp goes with the new words.
-    expect(yield* rowOf("reused-by-send")).toEqual([
-      { threadId, text: "the tablet's words", sender: tablet.sessionId },
-    ]);
-    expect(yield* rowOf("reused-by-launch")).toEqual([
-      { threadId: "reusing", text: "the tablet's words", sender: tablet.sessionId },
-    ]);
+    expect(yield* stampOf(world, "launch")).toEqual(onPhone);
 
     // The next start reads the same files, and an edit's record is still beside its sender.
     yield* server.kill;
