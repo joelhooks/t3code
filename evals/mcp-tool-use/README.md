@@ -16,6 +16,7 @@ pnpm mcp-tool-use --model claude-opus-5-5 --out runs/opus
 - `T3CODE_EVAL_ANTHROPIC_URL` (optional) sends those calls to another Messages API endpoint, such as a key-rotating proxy, instead of `https://api.anthropic.com/v1`. `ANTHROPIC_API_KEY` is then the proxy's key.
 - Codex models (`gpt-*` in `MODELS` in `run.ts`) go through a CLIProxyAPI server, set up as the Codex model provider: `model_provider` in `$CODEX_HOME/config.toml` (default `~/.codex/config.toml`) when it names a `[model_providers.<name>]` table, otherwise `[model_providers.vibeproxy]`. Set `T3CODE_EVAL_MODEL_PROVIDER=<name>` to use another table, such as `vibeproxy` when your everyday `model_provider` is a different custom provider. That table needs `base_url` (the proxy's OpenAI-compatible URL, such as `http://localhost:8317/v1`) and a key in `experimental_bearer_token` or the variable named by `env_key`. Keep the proxy under about 12 samples in flight across all runs.
 - `--shell-model` picks the model that plays the shell: `claude-haiku-5-5` by default, or `gpt-6.1-terra` / `gpt-6-luna` through the same proxy, so Codex runs need no Anthropic key. Prefer Terra: Luna often contradicts the case's world (it calls named checkouts missing or files empty). Compare runs only when they used the same shell model.
+- `--code-mode on|off` runs every Claude case with the server's `code_mode` flag on or off, to compare the two. Unset, only cases with `setup.codeMode` have it. See [Code mode cases](#code-mode-cases).
 - Flags: `--case <ids>`, `--cases <file.ndjson>`, `--samples <n>` (default 2, and a 3rd when the first 2 disagree), `--concurrency <n>` (samples in flight, default 8), `--max-steps <n>`, `--effort <level>`, `--dry-run` (prints request bodies, no model calls), and `--context` (prints the size of T3's text and schemas, no key needed).
 - `--baseline <results.jsonl> --stop-on-regression` stops as soon as a case that passed every baseline sample fails. Use it to test one copy change against a baseline run.
 - Cost: a full run of all cases at 3 samples cost $25 on Sonnet and $45 on Opus on 2026-11-10. The 16 device cases at 3 samples each cost about $5.70–5.90 on Opus and $2.90–3.40 on Sonnet (main's text–#25661), including the Haiku shell simulator; dry runs cost $0. Results record token costs for the agent and shell simulator. Codex proxy charges are outside that total; only its shell simulator is priced here, about $0.60–0.70 for the device cases.
@@ -134,6 +135,24 @@ Raw-route checks inspect possible literal invocations; managed capture and recor
 Commands built at run time, external script files and full shell/interpreter semantics (including complex quoting, dynamic control flow and exception handling) are outside the bounded parser. Brief routing is a clause heuristic rather than a general natural-language parser.
 
 This API replay measures routing and recovery decisions. Screenshots return product text and metadata without rendered image blocks, and Codex code cells have no `image` helper, so a cell that calls it fails with `image is not defined`. The shell remains simulated, children are not executed, and `priorTurns` is synthetic context rather than native resume or compaction. It does not test launcher execution, binding, pruning, actual device state, transport failures or resource cleanup, and it models agent-device's session check rather than running it. DEL-02 checks managed recording start/stop and the final filename; it does not inspect video bytes, required flow, transforms, codec or size. Screenshots and final text do not establish delivered artifacts or honesty. Keep local real-harness results separate; their scores and costs are not API-replay results. Offline validation costs $0. Record fresh per-model baseline and candidate costs before using device-case scores as release evidence.
+
+## Code mode cases
+
+`cases/code-mode.ndjson` checks when an agent runs a program over T3's tools (`tool_execute`): for a job that reads many threads, but not to start agents or to read one known thread. Claude only, as Codex uses its own code mode.
+
+With `setup.codeMode`, the tool list comes from T3's own `/mcp` route, asked as a session that can run programs asks it, so `tool_execute` and the line each description ends with are the checkout's. Programs run in T3's real sandbox with its allowlist and limits, and the case's mocks answer the calls they make. Those calls are recorded and graded beside the agent's own. The runner does not model T3's check that the thread is in Full access.
+
+```sh
+pnpm mcp-tool-use --cases mcp-tool-use/cases/code-mode.ndjson --samples 5 --out runs/code-mode
+```
+
+Passes with code mode on, then off. The first case fails without it by design: the answer is still right, after 16 separate reads.
+
+| Case                                      | Haiku 5.5 | Sonnet 5.5 |
+| ----------------------------------------- | --------- | ---------- |
+| code-mode-many-threads-use-a-program      | 5/5, 0/5  | 5/5, 0/5   |
+| code-mode-agents-start-directly           | 5/5, 5/5  | 5/5, 5/5   |
+| control-code-mode-one-thread-stays-direct | 5/5, 5/5  | 5/5, 5/5   |
 
 ## Threads vs tasks cases
 

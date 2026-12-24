@@ -114,6 +114,7 @@ import { transportFailure } from "../../apps/server/src/peer/PeerMcpClient.ts";
 import { proxyConfig } from "../shared/proxy.ts";
 import { changeRequestsCreatedBy } from "../../apps/server/src/orchestration-v2/PullRequestSyncReactor.ts";
 import { type BackgroundWait, makeBackgroundWait } from "./backgroundWait.ts";
+import { type CodeModeTools, listCodeModeTools, runProgram, TOOL_EXECUTE } from "./codeMode.ts";
 import { DeviceExpect, gradeDevice } from "./device-grading.ts";
 import { FileLinksExpect, gradeFileLinks } from "./file-link-grading.ts";
 import {
@@ -405,6 +406,8 @@ export const McpToolUseCase = Schema.Struct({
     harness: Schema.optional(Schema.Literals(["claude", "codex"])),
     /** false: the project is on no forge T3 reads, so T3 hides its forge tools. */
     forge: Schema.optional(Schema.Boolean),
+    /** The server has the `code_mode` flag, so a Claude thread can run programs over T3's tools. */
+    codeMode: Schema.optional(Schema.Boolean),
     /** delegate_task `role` for a delegated child. T3 builds the child's first message from it. */
     delegateRole: Schema.optional(OrchestratorMcpTaskRole),
     context: Schema.optional(Schema.String),
@@ -558,7 +561,7 @@ export const normalizeToolInput = (name: string, input: unknown) => {
 
 // McpHttpServer advertises each tool's JSON schema, and Claude Code passes the MCP name,
 // description, and schema through unchanged.
-const t3SourceTools: ReadonlyArray<Tool.Any> = [
+const t3Toolkits = [
   OrchestratorToolkit,
   ThreadToolkit,
   AttachmentToolkit,
@@ -575,7 +578,10 @@ const t3SourceTools: ReadonlyArray<Tool.Any> = [
   DeviceToolkit,
   HtmlToolkit,
   MessageToolkit,
-].flatMap((toolkit): ReadonlyArray<Tool.Any> => Object.values(toolkit.tools));
+];
+const t3SourceTools = t3Toolkits.flatMap((toolkit): ReadonlyArray<Tool.Any> =>
+  Object.values(toolkit.tools),
+);
 // McpHttpServer decodes arguments with each tool's JSON codec, which drops undeclared keys.
 const t3InputDecoders = new Map(
   t3SourceTools.map((tool) => [
@@ -791,9 +797,16 @@ export const buildBase = (
     /** The Agent feedback mode: on, T3 lists its tools and its text includes the mode's line. */
     readonly agentFeedback?: AgentFeedbackMode;
     readonly arm?: Arm;
+    /** What T3 lists to a session that can run programs, when this thread's can. */
+    readonly codeMode?: CodeModeTools | undefined;
   },
 ) => {
-  const t3 = visibleT3Tools(options);
+  const { codeMode } = options;
+  const t3 = visibleT3Tools(options).map((tool) => {
+    const listed = codeMode?.get(tool.name.slice(T3_PREFIX.length));
+    return listed === undefined ? tool : { ...tool, description: listed.description ?? "" };
+  });
+  const execute = codeMode?.get(TOOL_EXECUTE);
   const firstAssistant = template.messages.findIndex((message) => message.role === "assistant");
   const head = template.messages.slice(0, firstAssistant === -1 ? undefined : firstAssistant);
   const systemTexts = [
@@ -862,6 +875,16 @@ export const buildBase = (
     nativeTools: [
       ...template.tools.filter((tool) => !isT3Name(tool.name)),
       ...t3.filter((tool) => alwaysLoaded.has(tool.name)),
+      // T3 marks it to load up front.
+      ...(execute === undefined
+        ? []
+        : [
+            {
+              name: `${T3_PREFIX}${TOOL_EXECUTE}`,
+              description: execute.description,
+              input_schema: execute.inputSchema,
+            },
+          ]),
     ],
     /** Tools ToolSearch loads: T3 tools from source, and native tools the template only names. */
     t3,
@@ -870,6 +893,8 @@ export const buildBase = (
 };
 
 type Base = ReturnType<typeof buildBase> & {
+  /** Set when the thread can run programs over T3's tools. */
+  readonly codeMode?: CodeModeTools | undefined;
   readonly codex?: typeof ResponsesRequest.Type;
   /** What T3's SubagentStart hooks give a native subagent. */
   readonly subagentContext?: string;
@@ -3341,7 +3366,35 @@ const runSample = Effect.fn("evaluateMcpToolUse.runSample")(function* (
       Effect.gen(function* () {
         const own = calls.find((call) => call.id === use.id);
         if (!input) {
-          return settle(own, yield* answerToolCall(sample, config, use));
+          const { codeMode } = sample.base;
+          if (codeMode === undefined || normalizeToolName(use.name) !== TOOL_EXECUTE) {
+            return settle(own, yield* answerToolCall(sample, config, use));
+          }
+          // A program's calls are recorded beside it, as a Codex code cell's are.
+          const ran = yield* Effect.promise(() =>
+            runProgram(use.input, codeMode, (tool, args) => {
+              const name = `${T3_PREFIX}${tool}`;
+              const recorded: Call = { step, tool, input: normalizeToolInput(name, args) };
+              calls.push(recorded);
+              // A program needs no ToolSearch first: T3 has every tool's schema.
+              const loaded = { ...sample, tools: [...sample.base.t3] };
+              return answerToolCall(loaded, config, { ...use, name, input: args }).pipe(
+                Effect.map((result) => {
+                  settle(recorded, result);
+                  const output = valueText(result.content);
+                  return result.is_error === true
+                    ? { ok: false as const, message: output }
+                    : {
+                        ok: true as const,
+                        value: Option.getOrElse(decodeJson(output), () => output),
+                      };
+                }),
+                runPromise,
+              );
+            }),
+          );
+          const result = toolResult(use.id, ran.text);
+          return settle(own, ran.isError ? { ...result, is_error: true } : result);
         }
         const answer = (name: string, args: unknown, record = true) => {
           const tool = normalizeToolName(name);
@@ -3560,6 +3613,7 @@ const Flags = Schema.Struct({
   ]),
   "user-instructions": Schema.Literals(["keep", "drop"]),
   arm: Schema.Literals(ARMS),
+  "code-mode": Schema.optional(Schema.Literals(["on", "off"])),
   "dry-run": Schema.Boolean,
   "stop-on-regression": Schema.Boolean,
   "regression-budget": Schema.optional(PositiveIntOrZero),
@@ -3602,6 +3656,8 @@ const main = Effect.gen(function* () {
       "user-instructions": { ...string, default: "drop" },
       // `raw` runs without T3's PR, CI and issue tools, to compare against the CLIs.
       arm: { ...string, default: "tools" },
+      // Runs every Claude case with the server's code_mode flag on or off. Unset: as its case says.
+      "code-mode": string,
       "dry-run": { type: "boolean", default: false },
       "stop-on-regression": { type: "boolean", default: false },
       "regression-budget": string,
@@ -3700,12 +3756,20 @@ const main = Effect.gen(function* () {
     templatePath.endsWith(".gz") ? NodeZlib.gunzipSync(templateBytes) : templateBytes,
   );
   const keepUserInstructions = flags["user-instructions"] === "keep";
+  // Codex runs T3's tools from its own code mode, so T3 never offers it programs.
+  const usesCodeMode = ({ setup }: McpToolUseCase) =>
+    !codex &&
+    (flags["code-mode"] === undefined ? setup.codeMode === true : flags["code-mode"] === "on");
+  const codeModeTools = selected.some(usesCodeMode)
+    ? yield* listCodeModeTools(t3Toolkits as never)
+    : undefined;
   const buildFor = (
     role: McpToolUseCase["setup"]["role"],
     deviceAccess: boolean,
     browserAccess: boolean,
     forge: boolean,
     agentFeedback: AgentFeedbackMode = defaultAgentFeedback,
+    codeMode = false,
   ): Effect.Effect<Base, Schema.SchemaError> =>
     codex
       ? decodeCodexCapture(template).pipe(
@@ -3725,7 +3789,8 @@ const main = Effect.gen(function* () {
         )
       : decodeCapture(template).pipe(
           Effect.flatMap((capture) => {
-            const built = buildBase(capture.request.provider_native, {
+            const listed = codeMode ? codeModeTools : undefined;
+            const shared = buildBase(capture.request.provider_native, {
               model: flags.model,
               keepUserInstructions,
               subagent: role === "delegated-child",
@@ -3735,7 +3800,9 @@ const main = Effect.gen(function* () {
               browserAccess,
               agentFeedback,
               arm: flags.arm,
+              codeMode: listed,
             });
+            const built: Base = { ...shared, codeMode: listed };
             return role === "native-subagent"
               ? Effect.promise(() =>
                   t3SubagentContext(flags.model, deviceAccess, browserAccess),
@@ -3744,15 +3811,18 @@ const main = Effect.gen(function* () {
           }),
         );
   // Codex has no native subagents; its cases with that role run as top-level threads.
-  const baseKey = ({ setup }: McpToolUseCase) =>
-    `${codex && setup.role === "native-subagent" ? "top" : setup.role}:${setup.world?.deviceAgentAccess !== false}:${setup.world?.browserAgentAccess !== false}:${setup.forge !== false}:${setup.world?.agentFeedback ?? defaultAgentFeedback}`;
+  const baseKey = (testCase: McpToolUseCase) => {
+    const { setup } = testCase;
+    return `${codex && setup.role === "native-subagent" ? "top" : setup.role}:${setup.world?.deviceAgentAccess !== false}:${setup.world?.browserAgentAccess !== false}:${setup.forge !== false}:${setup.world?.agentFeedback ?? defaultAgentFeedback}:${usesCodeMode(testCase)}`;
+  };
   const base = yield* buildFor("top", true, true, true);
-  const bases = new Map<string, Base>([[`top:true:true:true:${defaultAgentFeedback}`, base]]);
+  const bases = new Map<string, Base>([[`top:true:true:true:${defaultAgentFeedback}:false`, base]]);
   for (const testCase of selected) {
     const key = baseKey(testCase);
     if (bases.has(key)) continue;
-    const [role, device, browser, forge, feedback] = key.split(":") as [
+    const [role, device, browser, forge, feedback, codeMode] = key.split(":") as [
       McpToolUseCase["setup"]["role"],
+      string,
       string,
       string,
       string,
@@ -3766,6 +3836,7 @@ const main = Effect.gen(function* () {
         browser === "true",
         forge === "true",
         feedback as AgentFeedbackMode,
+        codeMode === "true",
       ),
     );
   }
@@ -3830,6 +3901,7 @@ const main = Effect.gen(function* () {
       pattern,
       role: testCase.setup.role,
       arm: flags.arm,
+      codeMode: usesCodeMode(testCase),
       shellModel: config.shellModel,
     };
     const usage = { usage: emptyUsage(), shellUsage: emptyUsage() };
@@ -3906,7 +3978,7 @@ const main = Effect.gen(function* () {
     { concurrency: flags.concurrency, discard: true },
   ).pipe(Effect.ignore);
   const samples = flags.samples === undefined ? "2-3 (adaptive)" : flags.samples;
-  const header = `Commit \`${commit}\`, ${flags.model} at ${effort} effort, user instructions ${flags["user-instructions"]}, arm ${flags.arm}, ${samples} samples per case, template \`${path.basename(templatePath)}\``;
+  const header = `Commit \`${commit}\`, ${flags.model} at ${effort} effort, user instructions ${flags["user-instructions"]}, arm ${flags.arm}, code mode ${flags["code-mode"] ?? "per case"}, ${samples} samples per case, template \`${path.basename(templatePath)}\``;
   const finished = new Set(rows.map((row) => row.id)).size;
   const stopped =
     regressions.length === 0

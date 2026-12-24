@@ -29,6 +29,9 @@ import {
 } from "./run.ts";
 import { briefRoute, gradeDevice } from "./device-grading.ts";
 import { taskPrompt } from "../../apps/server/src/mcp/delegatedTaskModes.ts";
+import { OrchestratorToolkit } from "../../apps/server/src/mcp/toolkits/orchestrator/tools.ts";
+import { ThreadToolkit } from "../../apps/server/src/mcp/toolkits/thread/tools.ts";
+import { listCodeModeTools, runProgram, TOOL_EXECUTE } from "./codeMode.ts";
 
 it("grades Codex shell and subagent calls with the shared rules", () => {
   const calls = [
@@ -1003,4 +1006,33 @@ it.effect("fleet case worlds survive decoding and reach the product-backed runne
       if (id === "OWN-01") assert.equal(tools.owners[0]!.session, "t3-a062c547ef0b6bf8ee839b67");
     }
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("code mode cases get T3's own tool list and sandbox", () =>
+  Effect.gen(function* () {
+    const tools = yield* listCodeModeTools([OrchestratorToolkit, ThreadToolkit] as never);
+    expect(tools.get(TOOL_EXECUTE)?.description).toContain("Run one JavaScript program");
+    expect(tools.get("t3_thread_read")?.description).toContain(
+      "`await tools.t3_thread_read(args)`",
+    );
+    expect(tools.get("delegate_task")?.description).toContain("Direct call only");
+
+    const asked: Array<string> = [];
+    const run = (code: string) =>
+      Effect.promise(() =>
+        runProgram({ code }, tools, async (tool) => {
+          asked.push(tool);
+          return { ok: true, value: { threads: [{ title: "Billing" }] } };
+        }),
+      );
+    const listed = yield* run(
+      "const { threads } = await tools.t3_thread_list({}); return threads[0].title;",
+    );
+    expect(listed).toEqual({
+      text: '{"ok":true,"result":"Billing","calls":["1 t3_thread_list ok"]}',
+      isError: false,
+    });
+    expect((yield* run('return await tools.delegate_task({ task: "x" });')).isError).toBe(true);
+    expect(asked).toEqual(["t3_thread_list"]);
+  }),
 );
