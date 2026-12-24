@@ -19,6 +19,7 @@ import {
   OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
@@ -28,8 +29,10 @@ import * as SqlClient from "effect/sql/SqlClient";
 import {
   makeMessage,
   makeProviderSession,
+  makeRun,
   makeThread,
   messageUpdatedEvent,
+  runEvent,
   threadCreatedEvent,
 } from "../../testkit/PersistenceFixtures.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
@@ -44,6 +47,7 @@ import {
   stampCommand,
   withClientSender,
 } from "./messageSender.ts";
+import { CommandSentByPerson } from "./CommandPolicy.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 
@@ -113,6 +117,80 @@ describe("who sent a message", () => {
     const guest = { ...send, guestMessageId: GuestMessageId.make("guest-message") };
     expect(senderOf(stampCommand(guest, phone))).toBeUndefined();
   });
+});
+
+it.effect("a person's dispatch starts nothing that counts as that person", () => {
+  const inside: Array<boolean> = [];
+  const forked: Array<Deferred.Deferred<boolean>> = [];
+  const layer = ProviderReplayHarness.layerWithRegistry(
+    { name: "message-sender-person" },
+    ProviderAdapterRegistry.layerFromAdapters([]),
+    {
+      databaseLayer: SqlitePersistence.layerMemory,
+      runEffectWorker: false,
+      wrapProjectionStore: (store) => ({
+        ...store,
+        getThreadRecords: (threadId, fields, filter) =>
+          Effect.gen(function* () {
+            inside.push(yield* CommandSentByPerson);
+            const seen = yield* Deferred.make<boolean>();
+            forked.push(seen);
+            yield* Effect.forkDetach(Deferred.completeWith(seen, CommandSentByPerson));
+            return yield* store.getThreadRecords(threadId, fields, filter);
+          }),
+      }),
+    },
+  );
+  return Effect.gen(function* () {
+    const sink = yield* EventSink.EventSinkV2;
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const now = yield* DateTime.now;
+    const threadId = ThreadId.make("person");
+    const runId = RunId.make("run:person");
+    const message = makeMessage(threadId, MessageId.make("person:queued"), now, {
+      runId,
+      role: "user",
+      text: "first words",
+    });
+    yield* sink.write({
+      events: [
+        threadCreatedEvent("person:thread", makeThread(threadId, now), now),
+        messageUpdatedEvent("person:message", message, now),
+        runEvent(
+          "person:run",
+          "run.created",
+          makeRun(threadId, runId, now, {
+            ordinal: 1,
+            userMessageId: message.id,
+            status: "queued",
+            queuePosition: 1,
+          }),
+          now,
+        ),
+      ],
+    });
+    const edit = (text: string) =>
+      orchestrator.dispatch({
+        type: "queued-run.edit",
+        commandId: CommandId.make(text),
+        threadId,
+        runId,
+        text,
+      });
+    const text = orchestrator
+      .getThreadProjection(threadId)
+      .pipe(Effect.map(({ messages }) => messages[0]?.text));
+
+    expect((yield* edit("not a person's").pipe(Effect.result))._tag).toBe("Failure");
+    expect(yield* text).toBe("first words");
+    inside.length = 0;
+    forked.length = 0;
+    yield* edit("a person's").pipe(Effect.provideService(CommandSentByPerson, true));
+    expect(yield* text).toBe("a person's");
+    expect(inside.length).toBeGreaterThan(0);
+    expect(new Set(inside)).toEqual(new Set([false]));
+    expect(new Set(yield* Effect.forEach(forked, Deferred.await))).toEqual(new Set([false]));
+  }).pipe(Effect.provide(layer));
 });
 
 it.effect("keeps the stamp in the database and out of every wire encoding", () =>

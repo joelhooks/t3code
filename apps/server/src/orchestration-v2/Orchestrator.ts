@@ -310,7 +310,9 @@ import {
   approvalReplySender,
   carrySender,
   editedSender,
+  isMarkedByPerson,
   questionReplySender,
+  withPersonMark,
 } from "./messageSender.ts";
 import { makeQuietMessageHandlers } from "./quietMessages.ts";
 import { makeWakeResumeHandlers } from "./wakeResume.ts";
@@ -15167,7 +15169,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
     // The message keeps its author, so anyone else's words would be stored as that person's.
-    if (queuedMessage.createdBy === "user" && !(yield* CommandSentByPerson)) {
+    if (queuedMessage.createdBy === "user" && !isMarkedByPerson(command)) {
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
         commandType: command.type,
@@ -21525,7 +21527,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     awaitRestartContinuation: Effect.fn("OrchestratorV2.awaitRestartContinuation")(function (run) {
       return effectOutbox.awaitSettled(`effect:restart-continuation:${run.id}`).pipe(Effect.ignore);
     }),
-    dispatch: dispatchWithReceipt,
+    // dispatchCommandWithReceipt owns the dispatch span.
+    dispatch: Effect.fnUntraced(function* (command) {
+      const marked = withPersonMark(command, yield* CommandSentByPerson);
+      return yield* dispatchWithReceipt(marked).pipe(
+        Effect.provideService(CommandSentByPerson, false),
+      );
+    }),
     autoArmLimitRecovery: Effect.fn("OrchestratorV2.autoArmLimitRecovery")(function (input) {
       return threadDispatch.withLock(
         input.threadId,

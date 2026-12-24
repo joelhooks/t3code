@@ -3342,7 +3342,11 @@ export const layerOrchestrationDispatchWsRpc = (options: {
                       CanRememberProjectApproval,
                       currentSession.scopes.includes(AuthSettingsWriteScope),
                     ),
-                    Effect.provideService(CommandSentByPerson, isPersonSession(currentSession)),
+                    // A retry starts background work of its own rather than dispatching the command.
+                    Effect.provideService(
+                      CommandSentByPerson,
+                      command.type !== "prepared-run.retry" && isPersonSession(currentSession),
+                    ),
                   ),
                 )
                 .pipe(

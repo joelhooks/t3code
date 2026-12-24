@@ -92,6 +92,15 @@ export const isPersonSession = ({
 }: Pick<ClientSender, "deviceType" | "method">): boolean =>
   deviceType !== "bot" || method === "browser-session-cookie";
 
+const BY_PERSON = Symbol("t3/orchestration-v2/sentByPerson");
+
+/** Holds `CommandSentByPerson` for this one command, so nothing its dispatch starts inherits it. */
+export const withPersonMark = <C extends object>(command: C, sentByPerson: boolean): C =>
+  sentByPerson ? { ...command, [BY_PERSON]: true } : command;
+
+export const isMarkedByPerson = (command: object): boolean =>
+  (command as { readonly [BY_PERSON]?: true })[BY_PERSON] === true;
+
 const sentBy = ({
   sessionId,
   method,
