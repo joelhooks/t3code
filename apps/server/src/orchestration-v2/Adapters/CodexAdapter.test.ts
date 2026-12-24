@@ -33,7 +33,7 @@ import type { ProviderApprovalDecision } from "@t3tools/contracts/providerPolicy
 import { ProviderSetupError } from "@t3tools/contracts/providerSetup";
 import type { ServerProviderModel } from "@t3tools/contracts/server";
 import { CodexSettings, ServerSettingsError } from "@t3tools/contracts/settings";
-import { assert, describe, it, vi } from "@effect/vitest";
+import { assert, describe, it } from "@effect/vitest";
 import * as CodexError from "effect-codex-app-server/errors";
 import * as CodexSchema from "effect-codex-app-server/schema";
 import * as Cause from "effect/Cause";
@@ -56,7 +56,6 @@ import * as TestClock from "effect/testing/TestClock";
 import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
-import { T3_CODE_WATCH_INSTRUCTIONS } from "@t3tools/provider-core/server/orchestrationInstructions";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
@@ -376,54 +375,6 @@ describe("CodexAdapter runtime policy", () => {
     }),
   );
 });
-
-it.effect("a Codex thread is told to arm watches only while it may", () =>
-  Effect.gen(function* () {
-    type Context = Record<string, { readonly value: string }>;
-    const contextFor = Effect.fnUntraced(function* (watches: string, subagent: boolean) {
-      yield* Effect.acquireRelease(
-        Effect.sync(() => {
-          vi.stubEnv("T3CODE_AWAKES_ENABLED", watches);
-          vi.stubEnv("T3CODE_AWAKES_ALLOWED_THREADS", undefined);
-        }),
-        () => Effect.sync(() => vi.unstubAllEnvs()),
-      );
-      let context: Context = {};
-      const { thread } = yield* openCodexHarness({
-        scenario: "watch-words",
-        client: {
-          onTurnStart: ({ threadId, turnId, controller }) => {
-            const start = controller.requests().find(({ method }) => method === "turn/start");
-            context = (start!.params as { readonly additionalContext: Context }).additionalContext;
-            return controller.completeTurn({ threadId, turnId, status: "completed" });
-          },
-        },
-      });
-      yield* (yield* McpProviderSessions.McpProviderSessions).set({
-        environmentId: EnvironmentId.make("test"),
-        threadId: thread.threadId,
-        providerSessionId: "watch-words",
-        providerInstanceId: ProviderInstanceId.make("codex"),
-        endpoint: "http://127.0.0.1:43123/mcp",
-        authorizationHeader: "Bearer test",
-        browserToolsAvailable: true,
-        subagent,
-      });
-      yield* thread.turn("Tell me when the export is done.");
-      return context;
-    }, Effect.scoped);
-
-    const before = yield* contextFor("0", false);
-    const told = yield* contextFor("1", false);
-    const key = "t3_code_orchestration_02";
-    const line = `- ${T3_CODE_WATCH_INSTRUCTIONS}\n`;
-    assert.notInclude(before[key]!.value, "awakes_watch");
-    assert.include(told[key]!.value, line);
-    const without = { ...told[key]!, value: told[key]!.value.replace(line, "") };
-    assert.deepEqual({ ...told, [key]: without }, before);
-    assert.deepEqual(yield* contextFor("1", true), before);
-  }).pipe(Effect.provide(layerAdapterTest)),
-);
 
 describe("CodexAdapter native protocol logging", () => {
   it.effect("logs decoded app-server frames once with credentials redacted", () =>

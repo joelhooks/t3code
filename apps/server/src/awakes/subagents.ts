@@ -23,7 +23,11 @@ export const delegatedRefusal = ({
     ? `A delegated task cannot arm a watch, since ending its turn to wait looks finished. ${INSTEAD}`
     : undefined;
 
-/** Whether to tell a thread's agent to arm watches: its session lists the tool, and T3 takes the watch. */
+/** For a thread `mayArmWatches` allows. The rest have no `awakes_watch`, or are refused one. */
+export const WATCH_INSTRUCTIONS =
+  "To wait for something you didn't start, other than a pull request, or that must survive a restart, arm `awakes_watch`; Monitor is for what you started that ends soon.";
+
+/** Whether a thread's session lists `awakes_watch` and T3 takes the watches it arms. */
 export const mayArmWatches = (
   thread: Pick<OrchestrationV2ThreadShell, "delegatedFrom" | "id" | "lineage" | "workflowRun">,
   session: { readonly subagent?: boolean } | undefined,

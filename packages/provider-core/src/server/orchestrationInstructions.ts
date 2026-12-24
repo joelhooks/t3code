@@ -12,24 +12,15 @@ const THEME_ROUTING = `- A user who asks by name to restyle T3 Code itself means
 const WIDGET_ROUTING = `- A widget for the user's own phone Home Screen: \`t3_widget_set\`, never widget code. Code only for a widget their project's app ships.
 `;
 
-/** Only for a session that may arm a watch: the rest have no `awakes_watch`, or are refused one. */
-export const T3_CODE_WATCH_INSTRUCTIONS =
-  "To wait for something you didn't start, other than a pull request, arm `awakes_watch`, never a loop or Monitor.";
-
 export interface T3CodeOrchestrationOptions {
   readonly themeRouting?: boolean;
-  readonly watchRouting?: boolean;
   readonly widgetRouting?: boolean;
 }
 
 // Codex truncates entries over 4,000 bytes; keep each section self-contained and below that limit.
 export const t3CodeOrchestrationSections = (
   nativeSubagents = true,
-  {
-    themeRouting = false,
-    watchRouting = false,
-    widgetRouting = false,
-  }: T3CodeOrchestrationOptions = {},
+  { themeRouting = false, widgetRouting = false }: T3CodeOrchestrationOptions = {},
 ): ReadonlyArray<string> => [
   `## T3 Code orchestration
 
@@ -60,7 +51,7 @@ ${widgetRouting ? WIDGET_ROUTING : ""}${themeRouting ? THEME_ROUTING : ""}- ${
       ? `Asked by name to change what T3 Code's own sidebar thread rows show: \`t3_theme_set\` does that too`
       : `\`t3_theme_set\` also arranges T3 Code's own sidebar thread rows. Asked by name to change what they show: use it`
   }, never settings.json, and T3's source only when asked to edit it. Any other sidebar is the project's: edit its files.
-${watchRouting ? `- ${T3_CODE_WATCH_INSTRUCTIONS}\n` : ""}- T3 tools may load late. Try the name once before calling it absent.`,
+- T3 tools may load late. Try the name once before calling it absent.`,
   `### Visuals and preview
 
 - Answer data with a trend or comparison with a chart and show any visual asked for here: pass an HTML file or inline HTML to \`html_preview\`, then \`html_render\`. A screenshot file or text reply doesn't show it. Never start a server for it. Local images: absolute paths, unresized. Page tools write only on user request. Never use them to show results. An image to post, send or use elsewhere: a \`.png\` file path, never \`html_render\`.

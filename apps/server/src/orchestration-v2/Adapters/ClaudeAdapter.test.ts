@@ -60,7 +60,6 @@ import type * as McpProviderSession from "@t3tools/provider-core/server/mcpSessi
 import {
   T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
-  T3_CODE_WATCH_INSTRUCTIONS,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
 import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -113,6 +112,7 @@ import { resolveProviderCatalog } from "../../provider/ModelManifest.ts";
 import * as ProviderInstallationGate from "../../provider/ProviderInstallationGate.ts";
 import { withInlineContext } from "../ContextHandoffDelivery.ts";
 import { WorkflowAgentTranscriptReadObserver } from "../workflowAgentTranscript.ts";
+import { WATCH_INSTRUCTIONS } from "../../awakes/subagents.ts";
 import * as ClaudeAdapter from "./ClaudeAdapter.ts";
 import {
   ClaudeSdkFrames,
@@ -2330,8 +2330,8 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
       const before = yield* appendFor(undefined);
       assert.notInclude(before, "awakes_watch");
       const told = yield* appendFor(threadId);
-      assert.include(told, ` ${T3_CODE_WATCH_INSTRUCTIONS}\n`);
-      assert.equal(told.replace(` ${T3_CODE_WATCH_INSTRUCTIONS}`, ""), before);
+      assert.include(told, ` ${WATCH_INSTRUCTIONS}\n`);
+      assert.equal(told.replace(` ${WATCH_INSTRUCTIONS}`, ""), before);
 
       assert.equal(yield* appendFor("thread-other"), before);
       assert.equal(yield* appendFor(threadId, { subagent: true }), before);

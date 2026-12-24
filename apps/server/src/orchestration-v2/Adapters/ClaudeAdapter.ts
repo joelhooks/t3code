@@ -17,7 +17,7 @@ import {
   formatReadToolLabel,
   formatSearchToolLabel,
 } from "@t3tools/shared/toolActivity";
-import { claudeWatchHooks, mayArmWatches } from "../../awakes/subagents.ts";
+import { claudeWatchHooks, mayArmWatches, WATCH_INSTRUCTIONS } from "../../awakes/subagents.ts";
 import { field, text } from "../unknownField.ts";
 import { shouldPrepareBackgroundCompaction } from "../BackgroundCompaction.ts";
 import { mergeWorkflowAgentMetadata, type WorkflowAgentMetadata } from "../workflowAgentAnswers.ts";
@@ -276,7 +276,6 @@ import type { ManagedServerProvider } from "@t3tools/provider-core/server/snapsh
 import {
   T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
-  T3_CODE_WATCH_INSTRUCTIONS,
   t3CodeOrchestrationInstructions,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
@@ -2866,7 +2865,7 @@ const LISTED_BACKGROUND_TASK_IDS_MAX = 256;
 const claudeWaitInstructions = (watches: boolean) => `
 ### Waiting
 
-To wait for background work (not dev servers), call \`t3_background_wait\` before your turn ends. If only the user can end it (sign-in), add \`needsUserAction: true\`.${watches ? ` ${T3_CODE_WATCH_INSTRUCTIONS}` : ""}
+To wait for background work (not dev servers), call \`t3_background_wait\` before your turn ends. If only the user can end it (sign-in), add \`needsUserAction: true\`.${watches ? ` ${WATCH_INSTRUCTIONS}` : ""}
 `;
 
 // Claude Code words every `Query.backgroundTasks` move as the user's, and only T3 calls it.
