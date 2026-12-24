@@ -40,6 +40,7 @@ const startArmed = Effect.fnUntraced(function* (
     readonly refuseSend?: AwakesSendFault;
     readonly killAt?: AwakesKillPoint;
     readonly holdAt?: AwakesHoldPoint;
+    readonly alertsPhones?: boolean;
   } = {},
 ) {
   yield* world.restore("thread");
@@ -762,6 +763,71 @@ it.layer(RealServer.layer.pipe(Layer.provideMerge(NodeServices.layer)), {
         yield* expectOneWake(world, server, "build");
         expect(yield* person.listWatches).toEqual([]);
       }),
+  );
+
+  it.effect("test 29: alerts a phone once while any wake of a thread waits for a person", () =>
+    Effect.gen(function* () {
+      const world = yield* RealServer.RealServer;
+      const { threadId } = world;
+      const labels = ["first", "second", "third", "fourth"];
+      const { server, person } = yield* startArmed(world, labels, { alertsPhones: true });
+      const stopper = yield* world.startThread;
+      const agentStops = world.callTool(stopper, { threadId, stop: true }, "t3_thread_interrupt");
+      const told = world.published.pipe(
+        Effect.map((all) => all.filter((one) => one.threadId === `wake:${threadId}`)),
+      );
+      const awaitTold = (on: RealServer.Running, count: number) =>
+        world.eventually(
+          on,
+          `phones were told ${count} times`,
+          told.pipe(Effect.map((all) => (all.length === count ? all : undefined))),
+        );
+
+      yield* agentStops;
+      yield* raiseWake(world, server, "first");
+      const [alert] = yield* awaitTold(server, 1);
+      expect(alert?.state).toMatchObject({
+        phase: "waiting_for_input",
+        threadTitle: expect.stringMatching(/^A wake is waiting in \S/),
+        projectTitle: "Open it to run or drop the wake.",
+        deepLink: expect.stringContaining(encodeURIComponent(threadId)),
+      });
+      yield* raiseWake(world, server, "second");
+      yield* world.mail(threadId, "ordinary mail");
+      yield* person.advanceClock(HOUR);
+      // It still waits after a restart, which is no news.
+      yield* server.kill;
+      const again = yield* world.start({ threadId, alertsPhones: true });
+      yield* world.ready(again);
+      const back = yield* world.person(again);
+      yield* back.advanceClock(HOUR);
+      yield* world.mail(threadId, "later mail");
+      expect(yield* told).toHaveLength(1);
+
+      yield* back.runWake((yield* watchOf(world, "first")).id);
+      yield* expectOneWake(world, again, "first");
+      yield* back.advanceClock(MINUTE);
+      yield* expectOneWake(world, again, "second");
+      expect((yield* awaitTold(again, 2)).at(-1)?.state).toBeNull();
+
+      yield* agentStops;
+      yield* raiseWake(world, again, "third");
+      const next = (yield* awaitTold(again, 3)).at(-1)?.state;
+      expect(next?.threadTitle).toContain("A wake is waiting in ");
+      expect(next?.updatedAt).not.toBe(alert?.state?.updatedAt);
+      yield* back.say("carry on");
+      yield* world.mail(threadId, "mail between");
+      yield* back.advanceClock(MINUTE + SECOND);
+      yield* expectOneWake(world, again, "third");
+      expect((yield* awaitTold(again, 4)).at(-1)?.state).toBeNull();
+
+      // They know of a Stop they made themselves.
+      yield* back.stop;
+      yield* raiseWake(world, again, "fourth");
+      yield* awaitWait(world, again, "fourth", "stop");
+      yield* world.mail(threadId, "last mail");
+      expect(yield* told).toHaveLength(4);
+    }),
   );
 
   it.effect("test 14: sends three wakes one at a time, with room for an urgent message", () =>

@@ -45,6 +45,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as AwakesService from "./AwakesService.ts";
 import * as AwakesStore from "./AwakesStore.ts";
+import * as WakeAlerts from "./WakeAlerts.ts";
 import type { StoredWatch } from "./watchState.ts";
 
 const previousAwakesEnabled = process.env.T3CODE_AWAKES_ENABLED;
@@ -284,6 +285,7 @@ const makeWorld = Effect.gen(function* () {
     return effect.pipe(
       Effect.provide(
         AwakesService.layerWithoutStore.pipe(
+          Layer.provide(WakeAlerts.layerWithoutStore),
           Layer.provide(Layer.mergeAll(layerThreads, layerShell, layerStore)),
           Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(options.env ?? {}))),
           Layer.provideMerge(

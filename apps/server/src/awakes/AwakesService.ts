@@ -53,6 +53,7 @@ import { isAwakesEnabled } from "./gate.ts";
 import { machineProblem } from "./machineWatch.ts";
 import { awakesRefusal } from "./refusal.ts";
 import { dispatchWake } from "./sendFault.ts";
+import * as WakeAlerts from "./WakeAlerts.ts";
 import { wakeMessageId, warnsOfRepeat, withRepeatWarning } from "./wakeMessage.ts";
 import * as WakePrompts from "./WakePrompts.ts";
 import { idleMsSince, type WakeProgress, wakeProgress } from "./wakeProgress.ts";
@@ -68,6 +69,7 @@ import {
   excuseWake,
   isSetAside,
   isThreadBroken,
+  needsPerson,
   nextWake,
   reopenWake,
   runsCommands,
@@ -229,6 +231,7 @@ const retryDelayMs = (attempt: number) => Math.min(RETRY_BASE_MS * 2 ** attempt,
 const make = Effect.gen(function* () {
   const store = yield* AwakesStore.AwakesStore;
   const wakePrompts = yield* WakePrompts.WakePrompts;
+  const wakeAlerts = yield* WakeAlerts.WakeAlerts;
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const projects = yield* ProjectStore.ProjectStoreV2;
   const processRunner = yield* ProcessRunner.ProcessRunner;
@@ -949,6 +952,10 @@ const make = Effect.gen(function* () {
       : yield* sendWhenDue(next.watch, next.delivery);
   });
 
+  /** Only once the lane has settled: between its steps a wake can lose one wait for another. */
+  const noteAlert = (threadId: ThreadId) =>
+    Effect.suspend(() => wakeAlerts.note(threadId, ownedBy(threadId).some(needsPerson)));
+
   // Lives as long as the server, so its steps have the spans.
   const runLane = Effect.fnUntraced(function* (lane: Lane) {
     let failures = 0;
@@ -970,6 +977,7 @@ const make = Effect.gen(function* () {
         Effect.catchDefect(noteFailure),
       );
       if (step === STEP_AGAIN) continue;
+      yield* noteAlert(lane.threadId);
       lane.awaitsPrompt = step === PROMPT_ON_ITS_WAY;
       const waitMs = step === PROMPT_ON_ITS_WAY ? NO_WAIT_LIMIT : step;
       const signalled = Queue.take(lane.signal);
@@ -1371,6 +1379,9 @@ const make = Effect.gen(function* () {
           if (watch.status === "active") yield* startFiber(watch.id);
           if (owesThread(watch)) yield* wakeLane(watch.threadId);
         }
+        for (const { threadId } of yield* wakeAlerts.all) {
+          if (!lanes.has(threadId)) yield* noteAlert(threadId);
+        }
       }),
     );
   }
@@ -1391,5 +1402,5 @@ const make = Effect.gen(function* () {
 export const layerWithoutStore = Layer.effect(AwakesService, make);
 
 export const layer = layerWithoutStore.pipe(
-  Layer.provide(Layer.mergeAll(AwakesStore.layer, WakePrompts.layer)),
+  Layer.provide(Layer.mergeAll(AwakesStore.layer, WakePrompts.layer, WakeAlerts.layer)),
 );

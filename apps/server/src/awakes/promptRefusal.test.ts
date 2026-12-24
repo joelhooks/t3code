@@ -89,6 +89,9 @@ const fullStore = (saved: Array<AwakesStore.WakePrompt["state"]>) =>
       load: Effect.succeed([]),
       save: () => Effect.void,
       remove: () => Effect.void,
+      loadAlerts: Effect.succeed([]),
+      saveAlert: () => Effect.void,
+      removeAlert: () => Effect.void,
       loadPrompts: () => Effect.succeed([]),
       savePrompt: ({ state }) =>
         Effect.suspend(() => {

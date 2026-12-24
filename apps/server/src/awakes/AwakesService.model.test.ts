@@ -29,6 +29,7 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import * as ProcessRunner from "../processRunner.ts";
 import * as AwakesService from "./AwakesService.ts";
 import * as AwakesStore from "./AwakesStore.ts";
+import * as WakeAlerts from "./WakeAlerts.ts";
 import { WAKE_SET_ASIDE_TITLE } from "./wakeMessage.ts";
 import * as WakePrompts from "./WakePrompts.ts";
 import type { StoredWatch } from "./watchState.ts";
@@ -380,7 +381,7 @@ const runSequence = Effect.fnUntraced(function* (seed: number) {
   const thread = yield* makeThread;
   const saved = new Map<string, StoredWatch>();
   const layerService = AwakesService.layerWithoutStore.pipe(
-    Layer.provide(WakePrompts.layerWithoutStore),
+    Layer.provide(Layer.merge(WakePrompts.layerWithoutStore, WakeAlerts.layerWithoutStore)),
     Layer.provide(
       Layer.mergeAll(
         thread.layer,
@@ -392,6 +393,9 @@ const runSequence = Effect.fnUntraced(function* (seed: number) {
           savePrompt: () => Effect.void,
           removePrompt: () => Effect.void,
           prunePrompts: () => Effect.void,
+          loadAlerts: Effect.succeed([]),
+          saveAlert: () => Effect.void,
+          removeAlert: () => Effect.void,
         }),
         Layer.succeed(ProjectStore.ProjectStoreV2, {} as never),
         Layer.succeed(ProcessRunner.ProcessRunner, {

@@ -19,8 +19,11 @@ import {
   type SubagentRequestAwareness,
   projectDecisionInboxAwareness,
   projectThreadAwarenessV2,
+  projectWaitingWakeAwareness,
   subagentUserWait,
+  threadOfWakeActivity,
   turnItemCanChangeUserWait,
+  wakeActivityThreadId,
 } from "@t3tools/shared/agentAwareness";
 import { decisionInboxBucket } from "@t3tools/shared/decisionInbox";
 import { turnItemUpdateCanEndBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
@@ -50,6 +53,7 @@ import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as HttpApiClient from "effect/http-api/HttpApiClient";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as WakeAlerts from "../awakes/WakeAlerts.ts";
 import {
   AGENT_ACTIVITY_PENDING_REMOVALS_SECRET,
   isAgentActivityPublishingEnabledValue,
@@ -475,6 +479,7 @@ export interface AgentAwarenessSource {
   >;
   readonly projects: Pick<ProjectService.ProjectService["Service"], "getById" | "snapshot">;
   readonly decisionInbox: Pick<DecisionInbox.DecisionInbox["Service"], "list">;
+  readonly wakeAlerts: Pick<WakeAlerts.WakeAlerts["Service"], "all" | "changes" | "get" | "sent">;
 }
 
 const readMirror = Effect.gen(function* () {
@@ -524,7 +529,7 @@ const readMirror = Effect.gen(function* () {
 // Each destination owns its queue, confirmation windows and deduplication. A slow mirror
 // cannot hold up Connect, and a rejected or rate-limited Connect link cannot silence the mirror.
 const makePublisher = Effect.fn("AgentAwarenessRelay.makePublisher")(function* (
-  { threads, projects }: AgentAwarenessSource,
+  { threads, projects, wakeAlerts }: AgentAwarenessSource,
   mirror: Effect.Success<typeof readMirror>,
   decisionInboxActivity: Ref.Ref<DecisionInboxActivity | null>,
 ) {
@@ -534,6 +539,7 @@ const makePublisher = Effect.fn("AgentAwarenessRelay.makePublisher")(function* (
   const signingKey = yield* EnvironmentSigningKey;
   const scope = yield* Effect.scope;
   const startedAt = (yield* DateTime.now).epochMilliseconds;
+  const destination = mirror ? "mirror" : "connect";
   const catchUpRequests = yield* Queue.dropping<void>(1);
   const catchUpIdle = yield* Latch.make(true);
   const publishedStateByThreadRef = yield* Ref.make(new Map<ThreadId, string>());
@@ -804,10 +810,25 @@ const makePublisher = Effect.fn("AgentAwarenessRelay.makePublisher")(function* (
     const inboxActivity = isDecisionInbox ? yield* Ref.get(decisionInboxActivity) : null;
     // A removal left over from the last run waits for the first inbox read.
     if (isDecisionInbox && inboxActivity === null) return;
+    const wakeThreadId = threadOfWakeActivity(threadId);
     // Read only this thread; full shell reads would make each activity event scale with all threads.
-    const threadShell = isDecisionInbox ? null : yield* readAwarenessThread(threadId);
-    if (!isDecisionInbox) yield* trackSubagentRequest(threadId, threadShell);
+    const threadShell =
+      isDecisionInbox || wakeThreadId !== null ? null : yield* readAwarenessThread(threadId);
+    if (!isDecisionInbox && wakeThreadId === null) {
+      yield* trackSubagentRequest(threadId, threadShell);
+    }
+    const wake = wakeThreadId === null ? null : yield* readWaitingWake(environmentId, wakeThreadId);
     const publishedStateByThread = yield* Ref.get(publishedStateByThreadRef);
+    if (
+      wake?.alert?.sentTo.includes(destination) === true &&
+      !publishedStateByThread.has(threadId)
+    ) {
+      // An earlier server told this destination, and telling it again would ring the phone again.
+      yield* Ref.update(publishedStateByThreadRef, (publishedStates) =>
+        new Map(publishedStates).set(threadId, wake.identity),
+      );
+      return;
+    }
     const relayMayHoldRow =
       hasLivePublishedState(publishedStateByThread, threadId) || pendingRemovals.has(threadId);
     if (
@@ -830,8 +851,9 @@ const makePublisher = Effect.fn("AgentAwarenessRelay.makePublisher")(function* (
     const project = Option.isSome(thread)
       ? yield* projects.getById(thread.value.projectId)
       : Option.none<Project>();
+    const standIn = wake ?? inboxActivity;
     const snapshot =
-      inboxActivity === null
+      standIn === null
         ? resolveAgentAwarenessRelayPublishSnapshot({
             environmentId,
             thread,
@@ -840,16 +862,18 @@ const makePublisher = Effect.fn("AgentAwarenessRelay.makePublisher")(function* (
           })
         : {
             projectId: null,
-            state: inboxActivity.state,
+            state: standIn.state,
             subagentWait: null,
             waitRequestId: null,
             reason: "snapshot" as const,
           };
-    const publishIdentity = agentAwarenessPublishIdentity(
-      snapshot.state,
-      snapshot.waitRequestId,
-      threadShell?.latestRunId,
-    );
+    const publishIdentity =
+      wake?.identity ??
+      agentAwarenessPublishIdentity(
+        snapshot.state,
+        snapshot.waitRequestId,
+        threadShell?.latestRunId,
+      );
     if (
       (snapshot.state?.phase === "completed" || snapshot.state?.phase === "failed") &&
       !relayMayHoldRow
@@ -998,6 +1022,9 @@ const makePublisher = Effect.fn("AgentAwarenessRelay.makePublisher")(function* (
       state,
       reason: snapshot.reason,
     }).pipe(withRelayClientTracing);
+    if (state !== null && wake?.alert !== undefined) {
+      yield* wakeAlerts.sent(wake.alert, destination);
+    }
     if (state !== null && childWait !== null) {
       childWait.child.alert = { requestId: childWait.requestId, updatedAt: state.updatedAt };
     }
@@ -1026,6 +1053,27 @@ const makePublisher = Effect.fn("AgentAwarenessRelay.makePublisher")(function* (
     threads
       .getAgentAwarenessSnapshot(threadId)
       .pipe(Effect.map((snapshot) => snapshot.threads[0] ?? null));
+
+  const readWaitingWake = Effect.fnUntraced(function* (
+    environmentId: EnvironmentId,
+    threadId: ThreadId,
+  ) {
+    const alert = yield* wakeAlerts.get(threadId);
+    const thread = alert === undefined ? null : yield* readAwarenessThread(threadId);
+    if (alert === undefined || thread === null || thread.archivedAt !== null) {
+      return { state: null, identity: CLEARED_PUBLISH_IDENTITY };
+    }
+    return {
+      state: projectWaitingWakeAwareness({
+        environmentId,
+        thread,
+        since: DateTime.formatIso(DateTime.makeUnsafe(alert.since)),
+      }),
+      // Not the title too, or renaming the thread would alert again.
+      identity: `wake:${alert.since}`,
+      alert,
+    };
+  });
 
   // The subagent helpers below are untraced: they run per event inside
   // publishThreadUnsafe, whose span already covers them.
@@ -1212,6 +1260,7 @@ const makePublisher = Effect.fn("AgentAwarenessRelay.makePublisher")(function* (
         threads: activitySnapshot.threads,
       }),
       ...pendingRemovals,
+      ...(yield* wakeAlerts.all).map(({ threadId }) => wakeActivityThreadId(threadId)),
     ]);
     if (activeThreadIds.size === 0) {
       yield* Effect.logDebug("agent activity snapshot has no publishable threads");
@@ -1429,6 +1478,11 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
         ),
       );
     }
+    yield* forkParked(
+      Stream.runForEach(source.wakeAlerts.changes, (threadId) =>
+        enqueue(wakeActivityThreadId(threadId)),
+      ),
+    );
     const isForegroundItem = makeForegroundWorkTracker();
     yield* forkParked(
       Stream.runForEach(source.threads.streamReactorEvents("withTurnItems"), (event) => {
@@ -1462,7 +1516,8 @@ export const make = Effect.gen(function* () {
   const threads = yield* ThreadManagement.ThreadManagementService;
   const projects = yield* ProjectService.ProjectService;
   const decisionInbox = yield* DecisionInbox.DecisionInbox;
-  return yield* makeWithSource({ threads, projects, decisionInbox });
+  const wakeAlerts = yield* WakeAlerts.WakeAlerts;
+  return yield* makeWithSource({ threads, projects, decisionInbox, wakeAlerts });
 });
 
-export const layer = Layer.effect(AgentAwarenessRelay, make);
+export const layer = Layer.effect(AgentAwarenessRelay, make).pipe(Layer.provide(WakeAlerts.layer));

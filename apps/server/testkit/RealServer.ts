@@ -1,6 +1,8 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Owns a real server process: its exact pid, its signals and its database files.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeHttp from "node:http";
+import type * as NodeNet from "node:net";
 import * as NodeSqlite from "node:sqlite";
 
 import type { AwakesMachineDefinition } from "@t3tools/contracts/awakes";
@@ -53,6 +55,20 @@ const decodeRefusal = json(
     content: Schema.Tuple([
       Schema.Struct({ text: Schema.fromJsonString(Schema.Struct({ message: Schema.String })) }),
     ]),
+  }),
+);
+const decodePublished = json(
+  Schema.Struct({
+    threadId: Schema.String,
+    state: Schema.NullOr(
+      Schema.Struct({
+        phase: Schema.String,
+        threadTitle: Schema.String,
+        projectTitle: Schema.String,
+        deepLink: Schema.String,
+        updatedAt: Schema.String,
+      }),
+    ),
   }),
 );
 /** A line of `RecordingReplayAgent`. */
@@ -133,6 +149,27 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
   const claude = at("claude");
   const clockModule = new URL("./MovableClock.ts", import.meta.url).href;
   const clockPath = path.join(home, "clock-offset");
+
+  const published: Array<string> = [];
+  /** Stands in for the service that alerts phones, and only keeps what it is told. */
+  const phones = yield* Effect.acquireRelease(
+    Effect.callback<NodeHttp.Server>((resume) => {
+      const listening = NodeHttp.createServer((request, response) => {
+        let body = "";
+        request.on("data", (chunk) => (body += String(chunk)));
+        request.on("end", () => {
+          published.push(body);
+          response.end();
+        });
+      }).listen(0, "127.0.0.1", () => resume(Effect.succeed(listening)));
+    }),
+    (listening) =>
+      Effect.sync(() => {
+        listening.closeAllConnections();
+        listening.close();
+      }),
+  );
+  const { port: phonesPort } = phones.address() as NodeNet.AddressInfo;
 
   const env = {
     PATH: hostEnvironment.PATH,
@@ -350,6 +387,7 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
       readonly killAt?: AwakesKillPoint;
       readonly holdAt?: AwakesHoldPoint;
       readonly refuseSend?: AwakesSendFault;
+      readonly alertsPhones?: boolean;
     } = {},
   ) {
     const port = yield* net.reserveLoopbackPort();
@@ -391,6 +429,9 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
                 T3CODE_AWAKES_TEST_FAULT_INJECTION: "1",
                 T3CODE_AWAKES_TEST_HOLD_AT: options.holdAt,
                 T3CODE_AWAKES_TEST_KILL_MARKER: killMarker,
+              }),
+              ...(options.alertsPhones === true && {
+                T3CODE_AGENT_AWARENESS_MIRROR_URL: `http://127.0.0.1:${phonesPort}`,
               }),
               ...(options.refuseSend !== undefined && {
                 T3CODE_AWAKES_TEST_FAULT_INJECTION: "1",
@@ -719,6 +760,8 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
     wakeRuns,
     wakeTurns,
     openRuns,
+    /** Every state phones were told of, oldest first. A null one takes the thread's last back. */
+    published: Effect.suspend(() => Effect.forEach(published, (body) => decodePublished(body))),
     queue,
     notices,
     promptsAtAgent,

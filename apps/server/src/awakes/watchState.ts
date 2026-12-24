@@ -665,6 +665,17 @@ const raisedAtOf = (watch: StoredWatch, delivery: Delivery): number =>
 export const isSetAside = ({ accepted, wait }: Delivery): boolean =>
   accepted !== true && wait?.reason === "person" && wait.cause !== "broken_thread";
 
+/**
+ * Whether a person should hear that the watch's wake waits for them. Not after a person's own Stop,
+ * as they know, nor after one that did not record who made it.
+ */
+export const needsPerson = ({ facts: { pending } }: StoredWatch): boolean => {
+  const [owed] = pending;
+  if (owed === undefined || owed.accepted === true) return false;
+  const { wait } = owed;
+  return wait?.reason === "person" || (wait?.reason === "stop" && wait.stoppedBy === "agent");
+};
+
 /** Whether two wakes in a row were set aside for the same cause, so that a third would be too. */
 export const isThreadBroken = (threadWatches: ReadonlyArray<StoredWatch>): boolean => {
   const causes = threadWatches.flatMap(({ facts: { pending } }) => {
