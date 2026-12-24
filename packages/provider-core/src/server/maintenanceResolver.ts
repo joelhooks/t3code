@@ -155,9 +155,32 @@ const decodeUpdateCommand = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.NonEmptyArray(Schema.String)),
 );
 
+const UPDATE_COMMAND_PREFIX = "T3CODE_PROVIDER_UPDATE_COMMAND_";
+
 function providerUpdateCommandEnvKey(provider: ProviderDriverKind) {
-  return `T3CODE_PROVIDER_UPDATE_COMMAND_${provider.toUpperCase().replaceAll("-", "_")}`;
+  return `${UPDATE_COMMAND_PREFIX}${provider.toUpperCase().replaceAll("-", "_")}`;
 }
+
+const WITHHELD = Symbol("withheldUpdateCommands");
+type HostEnvironment = NodeJS.ProcessEnv & { readonly [WITHHELD]?: NodeJS.ProcessEnv };
+
+/**
+ * Unsets the host's update commands for the programs that inherit `environment`, and keeps them for
+ * the functions below: a copy of an environment has its symbols too, and a process never does.
+ */
+export function withholdProviderUpdateCommands(environment: NodeJS.ProcessEnv): HostEnvironment {
+  const commands = Object.entries(environment).filter(([name]) =>
+    name.startsWith(UPDATE_COMMAND_PREFIX),
+  );
+  if (commands.length === 0) return {};
+  return {
+    ...Object.fromEntries(commands.map(([name]) => [name, undefined])),
+    [WITHHELD]: Object.fromEntries(commands),
+  };
+}
+
+const updateCommandIn = (environment: HostEnvironment | undefined, key: string) =>
+  (environment?.[key] ?? environment?.[WITHHELD]?.[key])?.trim();
 
 export function withUnresolvedProviderUpdateCommandOverride(
   provider: ProviderDriverKind,
@@ -166,7 +189,7 @@ export function withUnresolvedProviderUpdateCommandOverride(
   hostEnv: NodeJS.ProcessEnv,
 ): NodeJS.ProcessEnv {
   const key = providerUpdateCommandEnvKey(provider);
-  if (hostEnv[key]?.trim() || !environment || environment.length === 0) return env;
+  if (updateCommandIn(hostEnv, key) || !environment || environment.length === 0) return env;
   const unresolved = environment.some(
     (variable) => variable.name.toUpperCase() === key && typeof variable.value !== "string",
   );
@@ -179,7 +202,7 @@ export function readProviderUpdateCommandOverride(
   hostEnv?: NodeJS.ProcessEnv,
 ) {
   const key = providerUpdateCommandEnvKey(provider);
-  const value = hostEnv?.[key]?.trim() || env[key]?.trim();
+  const value = updateCommandIn(hostEnv, key) || updateCommandIn(env, key);
   if (!value) return null;
 
   const disabled = value.toLowerCase() === "off";

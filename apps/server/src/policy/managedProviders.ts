@@ -26,6 +26,7 @@ import { cursorClient } from "@t3tools/provider-cursor/client";
 import { fxClient } from "@t3tools/provider-fx/client";
 import { kiroClient } from "@t3tools/provider-kiro/client";
 import { museClient } from "@t3tools/provider-muse/client";
+import { withholdProviderUpdateCommands } from "@t3tools/provider-core/server/maintenanceResolver";
 import { openCodeClient } from "@t3tools/provider-opencode/client";
 import { piClient } from "@t3tools/provider-pi/client";
 import type { ProviderClientDefinition } from "@t3tools/provider-core/client";
@@ -171,6 +172,7 @@ export const providerHostEnvironment = (
 ): NodeJS.ProcessEnv => {
   const changed: NodeJS.ProcessEnv = {
     ...unsetServerOnlyVariables(environment),
+    ...withholdProviderUpdateCommands(environment),
     ...(liveDataDirs !== undefined && { [LIVE_DATA_DIRS_ENV]: liveDataDirs }),
   };
   if (summary === undefined && Object.keys(changed).length === 0) return environment;
