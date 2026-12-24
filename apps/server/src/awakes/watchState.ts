@@ -98,6 +98,18 @@ const Delivery = Schema.Struct({
   unconfirmed: Schema.optional(Schema.Boolean),
   /** The agent may already have it, so every later send says so. */
   mayRepeat: Schema.optional(Schema.Boolean),
+  /**
+   * The thread was never offered it, so what the watch raises next can still join it. Cleared before
+   * the send, since nothing added to the text after that would reach the agent.
+   */
+  unsent: Schema.optional(Schema.Boolean),
+  /** What `text` was made of when it says more than one thing. Those left out only count. */
+  folded: Schema.optional(
+    Schema.Struct({
+      parts: Schema.Array(Schema.Struct({ text: Schema.String, times: Schema.Number })),
+      leftOut: Schema.Number,
+    }),
+  ),
 });
 export type Delivery = typeof Delivery.Type;
 
@@ -108,6 +120,8 @@ const Notice = Schema.Struct({
   /** Failed tries. Each names a new command, since the thread refuses an id it refused before. */
   tries: Schema.optional(Schema.Number),
   until: Schema.optional(Schema.Number),
+  /** About the thread's watches together, so it is not one of this watch's deliveries. */
+  isWarning: Schema.optional(Schema.Boolean),
 });
 export type Notice = typeof Notice.Type;
 
@@ -129,6 +143,8 @@ const WatchFacts = Schema.Struct({
   ),
   /** Where the thread is moving to. Until it is there or stays here, the watch does nothing. */
   movingTo: Schema.optional(Schema.String),
+  /** When this watch's wake last made the thread warn that its watches wake it often. */
+  warnedAt: Schema.optional(Schema.Number),
   /** Messages of a cancelled wake still to take out of the thread's queue. */
   withdraw: Schema.Array(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   /** Wakes taken in the last day: a power cut can lose the thread's own copy. */
@@ -183,9 +199,11 @@ export type WatchEvent =
 const GATE = "check";
 /** A machine state with no sensors and no timer is looked at this often. */
 const IDLE_RECHECK_MS = 86_400_000;
-/** Deliveries one watch may owe at once; a machine catching up after downtime keeps the newest. */
-const MAX_PENDING = 20;
 const MAX_NOTICES = 20;
+/** Taken wakes to keep for a power cut that loses the thread's own copy. */
+const MAX_RECENT = 20;
+/** Half of what one turn may take, as a warning and the turn's own context can still join it. */
+const MAX_FOLDED_CHARS = 60_000;
 const PHASE_SHARE = 0.2;
 const TICK_JITTER_SHARE = 0.1;
 
@@ -334,23 +352,54 @@ const advanceRepeat = (facts: WatchFacts, intervalMs: number, now: number): Watc
   };
 };
 
+/** Adds what a watch raised to its wake that still waits. The same thing again only counts. */
+const fold = (label: string, waiting: Delivery, next: Delivery): Delivery => {
+  const known = waiting.folded ?? { parts: [{ text: waiting.text, times: 1 }], leftOut: 0 };
+  const again = known.parts.find(({ text }) => text === next.text);
+  // Moved to the end, so that the last thing it says is always the last that happened.
+  const all = [
+    ...known.parts.filter((part) => part !== again),
+    { text: next.text, times: (again?.times ?? 0) + 1 },
+  ];
+  let chars = 0;
+  const fits = all.findLastIndex(({ text }) => (chars += text.length) > MAX_FOLDED_CHARS) + 1;
+  const parts = all.slice(fits);
+  const timesOf = (some: typeof all) => some.reduce((sum, { times }) => sum + times, 0);
+  const leftOut = known.leftOut + timesOf(all.slice(0, fits));
+  const total = leftOut + timesOf(parts);
+  const contents =
+    leftOut === 0
+      ? "This is all of it"
+      : `The oldest ${leftOut === 1 ? "one is" : `${leftOut} are`} left out, and this is the rest`;
+  return {
+    ...waiting,
+    outcome: waiting.outcome === "failed" ? "failed" : next.outcome,
+    summary: `${next.summary} (${total})`,
+    text: [
+      `Watch ${quoted(label)} came due ${total} times before it could wake you. ${contents}, the latest last.`,
+      ...parts.map(
+        ({ text, times }, index) =>
+          `## ${index + 1}${times === 1 ? "" : ` (${times} times)`}\n\n${text}`,
+      ),
+    ].join("\n\n"),
+    folded: { parts, leftOut },
+  };
+};
+
+/** Owes the thread a wake. Only one per watch ever waits here, so more that comes due joins it. */
 const owe = (
   facts: WatchFacts,
+  label: string,
   raisedAt: number,
   ...deliveries: ReadonlyArray<Delivery>
 ): WatchFacts => {
-  const pending = [...facts.pending, ...deliveries.map((delivery) => ({ ...delivery, raisedAt }))];
-  const dropped = Math.max(0, pending.length - MAX_PENDING);
-  // The thread already has the first one once it is accepted, or may have, and a person is shown
-  // one that waits for them. None of these is ever dropped.
-  const [first] = pending;
-  const kept = first?.accepted === true || first?.unconfirmed === true;
-  const sent = kept || (first !== undefined && isSetAside(first)) ? 1 : 0;
-  return {
-    ...facts,
-    missedTicks: facts.missedTicks + dropped,
-    pending: [...pending.slice(0, sent), ...pending.slice(sent + dropped)],
-  };
+  const pending = [...facts.pending];
+  for (const delivery of deliveries) {
+    const waiting = pending.at(-1);
+    if (waiting?.unsent === true) pending[pending.length - 1] = fold(label, waiting, delivery);
+    else pending.push({ ...delivery, raisedAt, unsent: true });
+  }
+  return { ...facts, pending };
 };
 
 const show = (facts: WatchFacts, ...notices: ReadonlyArray<Notice>): WatchFacts =>
@@ -433,6 +482,7 @@ const settleTick = (
           },
           ...actions.flatMap(({ kind, key, text }) => (kind === "notify" ? [{ key, text }] : [])),
         ),
+        label,
         now,
         ...actions.flatMap(({ kind, key, text, state }) =>
           kind === "wake"
@@ -452,7 +502,7 @@ const settleTick = (
       status: "satisfied",
       facts: onlyShows(definition)
         ? show(facts, { key: "satisfied", text })
-        : owe(facts, now, {
+        : owe(facts, label, now, {
             key: "satisfied",
             outcome: "completed",
             summary: `${label}: satisfied`,
@@ -464,7 +514,7 @@ const settleTick = (
   return {
     status: "active",
     facts: passed
-      ? owe(advanced, now, {
+      ? owe(advanced, label, now, {
           key: `tick@${facts.nextDueAt}`,
           outcome: "completed",
           summary: label,
@@ -516,7 +566,7 @@ const settleExpiry = (
       : instruction.length > limit
         ? `${header}\n\n${instruction.slice(0, limit)}\n\nThe saved instruction was truncated to its first ${limit.toLocaleString("en-US")} characters (${count(instruction.length - limit, "character")} cut).\n\n${EXPIRED_END_WITH_INSTRUCTION}`
         : `${header}\n\n${instruction}\n\n${EXPIRED_END_WITH_INSTRUCTION}`;
-  return owe(facts, now, {
+  return owe(facts, label, now, {
     key: "expired",
     outcome: "failed",
     summary: `${label}: expired`,
@@ -598,7 +648,7 @@ const lifecycle = createMachine({
                 ...watch,
                 facts: onlyShows(watch.definition)
                   ? show(facts, { key: "failed", text })
-                  : owe(facts, event.at, {
+                  : owe(facts, watch.label, event.at, {
                       key: "failed",
                       outcome: "failed",
                       summary: `${watch.label}: stopped`,
@@ -656,7 +706,7 @@ export const settleDelivery = (
       },
     };
   }
-  const { wait: _wait, ...delivery } = settled;
+  const { wait: _wait, folded: _folded, ...delivery } = settled;
   // Repeat ticks all say the same, so only the last is worth sending again.
   const recent = definition.kind === "repeat" ? [] : facts.recent;
   return {
@@ -668,7 +718,7 @@ export const settleDelivery = (
       deliveries: facts.deliveries + 1,
       turn: wakeMessageId(watch.id, delivery.key),
       recent: [...recent.filter(({ at }) => at > now - RECENT_MS), { delivery, at: now }].slice(
-        -MAX_PENDING,
+        -MAX_RECENT,
       ),
     },
   };
@@ -677,13 +727,31 @@ export const settleDelivery = (
 /** Takes a notice the thread now shows off the watch. */
 export const settleNotice = (watch: StoredWatch, key: string): StoredWatch => {
   const notices = watch.facts.notices.filter((notice) => notice.key !== key);
+  const isWarning = watch.facts.notices.some((notice) => notice.key === key && notice.isWarning);
   return notices.length === watch.facts.notices.length
     ? watch
     : {
         ...watch,
-        facts: { ...watch.facts, notices, deliveries: watch.facts.deliveries + 1 },
+        facts: {
+          ...watch.facts,
+          notices,
+          deliveries: watch.facts.deliveries + (isWarning ? 0 : 1),
+        },
       };
 };
+
+/** Warns the person that the thread's watches wake it often. Nothing waits for it. */
+export const warnOfOften = (watch: StoredWatch, now: number, wakes: number): StoredWatch => ({
+  ...watch,
+  facts: {
+    ...show(watch.facts, {
+      key: `often@${now}`,
+      text: `Watches woke this thread ${wakes} times in the last hour. Each wake is a turn, and other agents' mail has to fit in between. Check whether every watch here is still needed, or could check less often.`,
+      isWarning: true,
+    }),
+    warnedAt: now,
+  },
+});
 
 export const retryNotice = (
   watch: StoredWatch,

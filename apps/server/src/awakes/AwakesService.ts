@@ -56,7 +56,13 @@ import { awakesRefusal } from "./refusal.ts";
 import { dispatchWake } from "./sendFault.ts";
 import { delegatedRefusal } from "./subagents.ts";
 import * as WakeAlerts from "./WakeAlerts.ts";
-import { noticeMessageId, wakeMessageId, warnsOfRepeat, withRepeatWarning } from "./wakeMessage.ts";
+import {
+  isWakeMessageId,
+  noticeMessageId,
+  wakeMessageId,
+  warnsOfRepeat,
+  withRepeatWarning,
+} from "./wakeMessage.ts";
 import * as WakePrompts from "./WakePrompts.ts";
 import { idleMsSince, type WakeProgress, wakeProgress } from "./wakeProgress.ts";
 import {
@@ -92,6 +98,7 @@ import {
   wakeAt,
   type WakeWait,
   wakeWaitOf,
+  warnOfOften,
   type WatchDefinition,
   type WatchEvent,
 } from "./watchState.ts";
@@ -125,6 +132,8 @@ const IDLE_BETWEEN_WAKES = MINUTE;
 const SETTLE_AFTER_TURN = 5 * SECOND;
 /** Enough to cover every turn since the last wake on a thread that chats in short turns. */
 const RECENT_RUNS = 50;
+/** More wakes than this in an hour is worth a warning. It is the mail relay's own hourly limit. */
+const OFTEN_WAKES = 12;
 /** A delivery step's answers that are not a delay: look again at once, or wait for news. */
 const STEP_AGAIN = 0;
 const NO_WAIT_LIMIT = Number.POSITIVE_INFINITY;
@@ -565,9 +574,13 @@ const make = Effect.gen(function* () {
     const earlier = yield* earlierSends(watch.threadId, messageId);
     const mayRepeat = delivery.mayRepeat === true || unconfirmed || earlier.mayRepeat;
     // Saved before the notes that say so go, since the server can stop anywhere here.
-    if (mayRepeat && delivery.mayRepeat !== true) {
-      yield* update(watch.id, (current) => updateWake(current, { mayRepeat }));
+    if (delivery.unsent === true || (mayRepeat && delivery.mayRepeat !== true)) {
+      yield* update(watch.id, (current) =>
+        updateWake(current, { unsent: undefined, ...(mayRepeat ? { mayRepeat } : {}) }),
+      );
     }
+    // A check can have added to it since the lane chose it, and from here on none can.
+    const { text, outcome, summary } = watches.get(watch.id)?.facts.pending[0] ?? delivery;
     yield* Effect.forEach(earlier.lost, wakePrompts.forget, { discard: true });
     yield* killPoint("after_match_before_send");
     const commandId = CommandId.make(
@@ -578,11 +591,11 @@ const make = Effect.gen(function* () {
       commandId,
       threadId: watch.threadId,
       messageId,
-      text: mayRepeat ? withRepeatWarning(delivery.text) : delivery.text,
+      text: mayRepeat ? withRepeatWarning(text) : text,
       notification: {
         source: { kind: "monitor" },
-        outcome: delivery.outcome,
-        summary: delivery.summary,
+        outcome,
+        summary,
       },
       attachments: [],
       // Starts an idle thread's turn, and waits for a busy one.
@@ -782,6 +795,30 @@ const make = Effect.gen(function* () {
     return STEP_AGAIN;
   });
 
+  /** Counted from the thread's own runs, as a watch that ended keeps none of its wakes. */
+  const warnWhenOften = Effect.fn("AwakesService.warnWhenOften")(function* (
+    watch: StoredWatch,
+    now: number,
+  ) {
+    const { threadId } = watch;
+    const since = now - HOUR;
+    if (ownedBy(threadId).some(({ facts }) => (facts.warnedAt ?? 0) > since)) return;
+    const { runs } = yield* threads.getThreadRecords(threadId, ["runs"], {
+      latestRunLimit: RECENT_RUNS,
+    });
+    const wakes = new Set(
+      runs.flatMap(({ startedAt, userMessageId }) =>
+        isWakeMessageId(userMessageId) &&
+        startedAt !== null &&
+        DateTime.toEpochMillis(startedAt) > since
+          ? [userMessageId]
+          : [],
+      ),
+    );
+    if (wakes.size <= OFTEN_WAKES) return;
+    yield* update(watch.id, (current) => warnOfOften(current, now, wakes.size));
+  });
+
   /** Follows a wake the thread accepted until the agent has it. */
   const follow = Effect.fn("AwakesService.follow")(function* (
     watch: StoredWatch,
@@ -801,6 +838,7 @@ const make = Effect.gen(function* () {
       case "taken":
         yield* update(watch.id, (current) => settleDelivery(current, now, "taken"), "fired");
         yield* excuseWakes(threadId);
+        yield* warnWhenOften(watch, now).pipe(Effect.ignore({ log: "Warn" }));
         return STEP_AGAIN;
       case "dropped":
         yield* update(watch.id, (current) => settleDelivery(current, now, "dropped"));
@@ -968,7 +1006,7 @@ const make = Effect.gen(function* () {
   const showNotices = Effect.fn("AwakesService.showNotices")(function* (watch: StoredWatch) {
     const { id, threadId, facts } = watch;
     if (facts.movingTo !== undefined) return;
-    for (const { key, text, tries = 0, until = 0 } of facts.notices) {
+    for (const { key, text, isWarning, tries = 0, until = 0 } of facts.notices) {
       const now = yield* Clock.currentTimeMillis;
       if (until > now) continue;
       const commandId = CommandId.make(`server:awakes:notice:${id}:${key}:${tries}`);
@@ -983,7 +1021,8 @@ const make = Effect.gen(function* () {
         })
         .pipe(Effect.result);
       if (Result.isSuccess(shown) || (yield* threads.hasAcceptedReceipt(commandId))) {
-        yield* update(id, (current) => settleNotice(current, key), "fired");
+        const event = isWarning === true ? undefined : "fired";
+        yield* update(id, (current) => settleNotice(current, key), event);
         continue;
       }
       yield* Effect.logWarning("A watch's notice was not shown", {

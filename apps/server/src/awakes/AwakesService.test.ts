@@ -1814,9 +1814,11 @@ describe("AwakesService", () => {
         yield* world.server(
           Effect.gen(function* () {
             const awakes = yield* AwakesService.AwakesService;
-            for (const text of texts) {
+            // What comes due before the first of them goes out joins it.
+            let told = "";
+            while (texts.some((text) => !told.includes(text))) {
               const prompt = yield* Queue.take(world.prompts);
-              expect(prompt.text).toContain(text);
+              told += prompt.text;
               yield* prompt.end();
               yield* world.awaitSaved(({ facts }) => facts.lastTurnEndedAt !== null);
               yield* TestClock.adjust("70 seconds");
@@ -2182,6 +2184,172 @@ describe("AwakesService", () => {
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     );
   });
+
+  describe("a watch that comes due again before its wake could go", () => {
+    const loop = {
+      action: "machine",
+      label: "Loop",
+      expiresInMs: 4.5 * MINUTE,
+      machine: {
+        initial: "ping",
+        sensors: { stop: { condition: "stop", intervalSeconds: 600 } },
+        states: {
+          ping: {
+            entry: [{ wake: "Ping." }],
+            after: { seconds: 60, target: "pong" },
+            on: { stop: "done" },
+          },
+          pong: { entry: [{ wake: "Pong." }], after: { seconds: 60, target: "ping" } },
+          done: { final: true },
+        },
+      },
+    } satisfies AwakesArmInput;
+    const long = (letter: string) => letter.repeat(AWAKES_LIMITS.maxInstructionChars);
+    const steps = ["a", "b", "c", "d", "e", "f"];
+    const chain = {
+      action: "machine",
+      label: "Chain",
+      machine: {
+        initial: "a",
+        sensors: {},
+        states: Object.fromEntries(
+          steps.map((step, index) => {
+            const target = steps[index + 1];
+            const entry = [{ wake: long(step) }];
+            return [
+              step,
+              target === undefined
+                ? { entry, final: true as const }
+                : { entry, after: { seconds: 60, target } },
+            ];
+          }),
+        ),
+      },
+    } satisfies AwakesArmInput;
+
+    /** The two wakes of a machine whose first one waited in the queue of a busy thread. */
+    const wakesAfterBusyTurn = Effect.fnUntraced(function* (input: AwakesArmInput) {
+      const world = yield* makeWorld;
+      const texts = yield* world.server(
+        Effect.gen(function* () {
+          yield* seed(world.folder);
+          yield* say("busy");
+          const busy = yield* Queue.take(world.prompts);
+          yield* arm(input);
+          yield* world.awaitSaved(({ facts }) => facts.pending[0]?.accepted === true);
+          yield* Effect.raceFirst(
+            world.awaitSaved(({ status }) => status !== "active"),
+            TestClock.adjust("30 seconds").pipe(Effect.forever),
+          );
+          expect(yield* wakeMessages).toHaveLength(1);
+          yield* busy.end();
+          const first = yield* Queue.take(world.prompts);
+          yield* first.end();
+          yield* world.awaitTurnEnd();
+          yield* TestClock.adjust("70 seconds");
+          const second = yield* Queue.take(world.prompts);
+          yield* second.end();
+          yield* TestClock.adjust("1 hour");
+          return [first.text, second.text];
+        }),
+      );
+      expect(yield* Queue.size(world.prompts)).toBe(0);
+      return texts;
+    });
+
+    it.effect("tells the agent all of it in one more wake, and counts what repeats", () =>
+      Effect.gen(function* () {
+        const [first, second] = yield* wakesAfterBusyTurn(loop);
+        expect(first).toContain("Ping.");
+        expect(second?.split("\n\n")).toEqual([
+          'Watch "Loop" came due 5 times before it could wake you. This is all of it, the latest last.',
+          "## 1 (2 times)",
+          'Watch "Loop" entered state "pong" (its timer ended).',
+          "Pong.",
+          "## 2 (2 times)",
+          'Watch "Loop" entered state "ping" (its timer ended).',
+          "Ping.",
+          "## 3",
+          expect.stringContaining('Watch "Loop" expired'),
+        ]);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    );
+
+    it.effect("leaves out the oldest of more than a turn can take, and says so", () =>
+      Effect.gen(function* () {
+        const [, second = ""] = yield* wakesAfterBusyTurn(chain);
+        expect(second).toContain("came due 5 times");
+        expect(second).toContain("The oldest 3 are left out, and this is the rest");
+        expect(steps.filter((step) => second.includes(long(step)))).toEqual(["e", "f"]);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    );
+
+    it.effect("adds nothing to a wake that is already on its way", () =>
+      Effect.gen(function* () {
+        const world = yield* makeWorld;
+        const offered = yield* Deferred.make<void>();
+        const goOn = yield* Deferred.make<void>();
+        yield* world.server(
+          Effect.gen(function* () {
+            yield* seed(world.folder);
+            yield* arm(loop);
+            yield* Deferred.await(offered);
+            yield* Effect.raceFirst(
+              world.awaitSaved(({ facts }) => facts.pending.length === 2),
+              TestClock.adjust("30 seconds").pipe(Effect.forever),
+            );
+            yield* Deferred.succeed(goOn, undefined);
+            const first = yield* Queue.take(world.prompts);
+            expect(first.text).not.toContain("Pong.");
+            yield* first.end();
+            yield* world.awaitTurnEnd();
+            yield* TestClock.adjust("70 seconds");
+            const second = yield* Queue.take(world.prompts);
+            expect(second.text).toContain("Pong.");
+          }),
+          {
+            dispatch: (real) => (command) =>
+              command.type === "message.dispatch" && command.notification !== undefined
+                ? Deferred.succeed(offered, undefined).pipe(
+                    Effect.andThen(Deferred.await(goOn)),
+                    Effect.andThen(real(command)),
+                  )
+                : real(command),
+          },
+        );
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    );
+  });
+
+  it.effect("warns once in the thread when watches wake it more than 12 times in an hour", () =>
+    Effect.gen(function* () {
+      const world = yield* makeWorld;
+      yield* world.server(
+        Effect.gen(function* () {
+          yield* seed(world.folder);
+          yield* arm({
+            action: "repeat",
+            label: "Sweep",
+            intervalMs: AWAKES_LIMITS.minRepeatIntervalMs,
+            expiresInMs: 120 * MINUTE,
+            instruction: "Sweep the queue.",
+            first: "now",
+          });
+          const warnings: Array<number> = [];
+          for (let wake = 1; wake <= 15; wake += 1) {
+            const prompt = yield* Queue.take(world.prompts);
+            expect(prompt.text).toContain("Sweep the queue.");
+            yield* prompt.end();
+            yield* world.awaitTurnEnd(wake);
+            warnings.push((yield* notices).length);
+            yield* TestClock.adjust("70 seconds");
+          }
+          expect(warnings).toEqual([...Array(12).fill(0), 1, 1, 1]);
+          expect((yield* notices)[0]).toContain("Watches woke this thread 13 times");
+        }),
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
 
   describe("endings", () => {
     it.effect("stops checking once cancelled, and a watch ends only once", () =>
