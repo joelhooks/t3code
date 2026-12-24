@@ -322,6 +322,8 @@ export interface EditQueuedRunInput extends ThreadCommandInput {
   readonly modelSelection?: ModelSelection;
   readonly runId: RunId;
   readonly text: string;
+  /** Every caller has to say; undefined when it cannot vouch that a person put the text there. */
+  readonly textSource: OrchestrationV2CreationSource | undefined;
   /**
    * Full replacement attachment list for the queued message. Omitted =
    * text-only edit that leaves attachments untouched.
@@ -1380,6 +1382,7 @@ export const editQueuedRun = Effect.fn("EnvironmentCommands.editQueuedRun")(func
     threadId: input.threadId,
     runId: input.runId,
     text: input.text,
+    ...(input.textSource === undefined ? {} : { creationSource: input.textSource }),
     ...(input.modelSelection ? { modelSelection: input.modelSelection } : {}),
     ...(attachments === undefined ? {} : { attachments }),
     ...(input.edit?.context && attachments

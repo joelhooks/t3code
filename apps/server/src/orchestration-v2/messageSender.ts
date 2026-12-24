@@ -3,6 +3,7 @@ import {
   type OrchestrationV2Command,
   type OrchestrationV2ConversationMessage,
   OrchestrationV2ConversationMessageJson,
+  OrchestrationV2CreationSource,
   type OrchestrationV2DomainEvent,
 } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderUserInputAnswers } from "@t3tools/contracts/providerPolicy";
@@ -44,9 +45,18 @@ export const MessageSender = Schema.Struct({
   version: Schema.Literal(1),
   /** The client session the message came in on. Absent for everything else. */
   sentBy: Schema.optionalKey(SenderSession),
-  /** Oldest first. `by` is absent when the edit did not come in on a client session. */
+  /**
+   * Oldest first. `by` is absent when the edit did not come in on a client session. `source` is
+   * the client's word for where the new text came from, absent when it did not vouch for it.
+   */
   edits: Schema.optionalKey(
-    Schema.Array(Schema.Struct({ at: Schema.String, by: Schema.optionalKey(SenderSession) })),
+    Schema.Array(
+      Schema.Struct({
+        at: Schema.String,
+        by: Schema.optionalKey(SenderSession),
+        source: Schema.optionalKey(OrchestrationV2CreationSource),
+      }),
+    ),
   ),
   /** The message is a reply the server wrote out from an answered request. */
   answer: Schema.optionalKey(MessageAnswer),
@@ -127,19 +137,29 @@ export const stampCommand = <C extends OrchestrationV2Command>(
 /** The edited message's stamp: its sender stays, and `command`'s session joins the edits. */
 export const editedSender = (
   message: OrchestrationV2ConversationMessage,
-  command: object,
+  command: Extract<OrchestrationV2Command, { readonly type: "queued-run.edit" }>,
   now: DateTime.Utc,
 ): SenderCarrier => {
   const sender = senderOf(message) ?? { version: 1 };
   const by = senderOf(command)?.sentBy;
+  const source = by === undefined ? undefined : command.creationSource;
   const edits = sender.edits ?? [];
+  const last = edits.at(-1);
   // A run of edits by one editor is one entry, so an editor in a loop cannot grow the message.
-  const earlier =
-    edits.length > 0 && edits.at(-1)?.by?.sessionId === by?.sessionId ? edits.slice(0, -1) : edits;
+  // One from another source stays: the text it left may still be in the message.
+  const repeats =
+    last !== undefined && last.by?.sessionId === by?.sessionId && last.source === source;
   return {
     [SENDER]: {
       ...sender,
-      edits: [...earlier, { at: DateTime.formatIso(now), ...(by === undefined ? {} : { by }) }],
+      edits: [
+        ...(repeats ? edits.slice(0, -1) : edits),
+        {
+          at: DateTime.formatIso(now),
+          ...(by === undefined ? {} : { by }),
+          ...(source === undefined ? {} : { source }),
+        },
+      ],
     },
   };
 };

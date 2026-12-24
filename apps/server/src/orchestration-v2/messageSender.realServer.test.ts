@@ -260,6 +260,7 @@ it.live("records the device each message came in on, and shows it to nobody", ()
       threadId,
       runId: queued!.runId,
       text: "marmalade second",
+      creationSource: "mobile",
     });
     yield* phone.call("orchestration.launchThread", {
       ...forged,
@@ -283,7 +284,7 @@ it.live("records the device each message came in on, and shows it to nobody", ()
     expect(yield* stampOf(world, "unproven")).toEqual({ version: 1, sentBy: unprovenSession });
     const editedStamp = {
       ...onPhone,
-      edits: [{ at: expect.any(String), by: session(tablet, "tablet") }],
+      edits: [{ at: expect.any(String), by: session(tablet, "tablet"), source: "mobile" }],
     };
     expect(yield* stampOf(world, "edited")).toEqual(editedStamp);
     // The thread's own first message came in on another agent's MCP sign-in.
@@ -344,6 +345,41 @@ it.live("records the device each message came in on, and shows it to nobody", ()
     ]) {
       expect(sentOut.includes(secret), secret).toBe(false);
     }
+
+    // Another session reuses the ids of the phone's messages, once on each route.
+    const rowOf = (messageId: string) =>
+      world.read<{ readonly threadId: string; readonly text: string; readonly sender: string }>(
+        "statev2.sqlite",
+        `SELECT thread_id AS threadId, payload_json ->> '$.text' AS text,
+           payload_json ->> '$.senderStamp.sentBy.sessionId' AS sender
+         FROM orchestration_v2_projection_messages WHERE message_id = '${messageId}'`,
+      );
+    yield* phone.dispatch(say("reused-by-send", "the phone's words"));
+    yield* phone.dispatch(say("reused-by-launch", "the phone's words"));
+    yield* Effect.forEach(["reused-by-send", "reused-by-launch"], taken);
+    yield* tablet.dispatch(say("reused-by-send", "the tablet's words"));
+    yield* tablet.call("orchestration.launchThread", {
+      commandId: "reuse",
+      threadId: "reusing",
+      projectId,
+      title: "Reusing",
+      modelSelection: { instanceId: "devReplay", model: "multi-turn" },
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      workspaceStrategy: { type: "root" },
+      initialMessage: {
+        messageId: "reused-by-launch",
+        text: "the tablet's words",
+        attachments: [],
+      },
+    });
+    // Neither send is refused: each takes the row over, and the stamp goes with the new words.
+    expect(yield* rowOf("reused-by-send")).toEqual([
+      { threadId, text: "the tablet's words", sender: tablet.sessionId },
+    ]);
+    expect(yield* rowOf("reused-by-launch")).toEqual([
+      { threadId: "reusing", text: "the tablet's words", sender: tablet.sessionId },
+    ]);
 
     // The next start reads the same files, and an edit's record is still beside its sender.
     yield* server.kill;

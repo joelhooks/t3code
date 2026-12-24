@@ -531,6 +531,44 @@ it("a send leaves a queued message alone that was opened for an edit before it e
   );
 });
 
+it.each(["typed", "recalled"] as const)(
+  "saving a queued message names its source only when the text was typed (%s)",
+  async (kind) => {
+    const history = threadWithHistory(`edit-source-${kind}`, 1);
+    const prompt = "edit-source-recalled: question 0";
+    const queuedRun = {
+      ...history.runs[0]!,
+      id: RunId.make("queued-run"),
+      ordinal: 2,
+      userMessageId: MessageId.make("queued-user"),
+      status: "queued" as const,
+      startedAt: null,
+      completedAt: null,
+    };
+    const thread = { ...history, runs: [...history.runs, queuedRun] };
+    using _environment = installFakeEnvironment([thread], { acceptCommands: true });
+    await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+    const editor = page.getByTestId("composer-editor");
+    await userEvent.click(page.getByLabelText("Edit queued message"));
+    await expect.element(editor).toHaveTextContent("Queued message");
+    await userEvent.click(editor);
+    await userEvent.keyboard("{ControlOrMeta>}a{/ControlOrMeta}{Backspace}");
+    // An earlier message can hold a card's words, and the box did not see them typed.
+    if (kind === "recalled") {
+      await userEvent.keyboard("{ArrowUp}");
+      await expect.element(editor).toHaveTextContent(prompt);
+    }
+    await userEvent.keyboard("today{Enter}");
+
+    const edits = () =>
+      dispatchedCommands().filter((command) => command.type === "queued-run.edit");
+    await vi.waitFor(() => expect(edits()).toHaveLength(1));
+    expect(
+      edits().map((edit) => [edit.text, "creationSource" in edit ? edit.creationSource : null]),
+    ).toEqual([kind === "typed" ? ["today", "web"] : [`${prompt}today`, null]]);
+  },
+);
+
 it("Enter on an empty prompt resumes an interrupted thread", async () => {
   const history = threadWithHistory("interrupted", 1);
   const interruptedRun = { ...history.runs[0]!, status: "interrupted" as const };

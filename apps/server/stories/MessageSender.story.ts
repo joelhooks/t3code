@@ -119,6 +119,44 @@ describe("Spec: Message sender record", () => {
     );
   });
 
+  it.effect("a later typed edit does not hide one whose text nobody vouched for", () => {
+    const t1 = Thread.ref("sender-edit-source");
+    const edit = (text: string, creationSource?: "mobile" | "html_card"): CommandBuilder => {
+      const command = from(phone, Thread.editQueued(t1, 0, { text }));
+      assert.isUndefined(command.peerId);
+      if (command.peerId !== undefined || creationSource === undefined) return command;
+      return {
+        ...command,
+        build: (ctx, threadId) =>
+          command
+            .build(ctx, threadId)
+            .pipe(
+              Effect.map((built) =>
+                built.type === "queued-run.edit" ? { ...built, creationSource } : built,
+              ),
+            ),
+      };
+    };
+    return story(
+      Story.runningTurn(t1, "first"),
+      Story.when(from(phone, Thread.queue(t1, "draft"))),
+      Story.when(edit("typed", "mobile")),
+      Story.when(edit("typed again", "mobile")),
+      Story.when(edit("from an older app")),
+      Story.when(edit("from a card", "html_card")),
+      Story.when(edit("typed over it", "mobile")),
+      Story.projection(t1, (p) => {
+        const message = p.messages.find(({ text }) => text === "typed over it")!;
+        assert.deepEqual(
+          senderOf(message)?.edits?.map(({ source }) => source ?? null),
+          ["mobile", null, "html_card", "mobile"],
+        );
+        // The message keeps its own source, so a reader has to look at the edits.
+        assert.equal(message.creationSource, "web");
+      }),
+    );
+  });
+
   it.effect("survives a steer the provider declined or never read", () => {
     const t1 = Thread.ref("sender-steer");
     return story(

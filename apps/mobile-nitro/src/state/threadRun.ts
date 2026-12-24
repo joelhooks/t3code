@@ -58,6 +58,7 @@ import {
   clearComposerDraft,
   composerDraftsAtom,
   composerDraftsReadyAtom,
+  isComposerDraftHtmlCardTainted,
   isEmptyComposerDraft,
   moveComposerDraft,
   queuedEditDraftKey,
@@ -520,6 +521,9 @@ export async function saveQueuedRunEdit(
       threadId: ref.threadId,
       runId: edit.runId,
       text: restoreAttachmentOnlyBootstrapPrompt(trimMessageText(text), attachments.length > 0),
+      textSource: isComposerDraftHtmlCardTainted(queuedEditDraftKey(key, edit.runId))
+        ? "html_card"
+        : "mobile",
       ...(edit.followsThreadSelection ? {} : { modelSelection: edit.modelSelection }),
       edit: {
         messageId: edit.messageId,

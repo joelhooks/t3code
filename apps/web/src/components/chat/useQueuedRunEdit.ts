@@ -84,6 +84,7 @@ import {
   prepareQueuedEditAttachments,
   recoverQueuedMessageEdit,
 } from "./queuedMessageEdit";
+import { queuedEditSource, startQueuedEditTyping } from "./queuedEditTyping";
 import type { EditQueuedRunRequest } from "./QueuedRunsControl";
 import type { QueuedMessageStashMove } from "./useComposerStash";
 
@@ -128,6 +129,7 @@ async function submitQueuedRunEdit(input: {
   readonly editing: EditingQueuedRun;
   readonly content: QueuedRunEditContent;
   readonly modelSelection?: ModelSelection;
+  readonly textSource: "web" | undefined;
   readonly editQueuedRun: ReturnType<typeof useEditQueuedRunCommand>;
   readonly draftChanged: () => boolean;
 }): Promise<string | null> {
@@ -199,6 +201,7 @@ async function submitQueuedRunEdit(input: {
         threadId: editing.threadId,
         runId: editing.runId,
         text: restoreAttachmentOnlyBootstrapPrompt(editText, uploads.length > 0),
+        textSource: input.textSource,
         ...(input.modelSelection ? { modelSelection: input.modelSelection } : {}),
         edit: {
           messageId: editing.messageId,
@@ -358,6 +361,7 @@ export function useQueuedRunEdit(input: {
       store.clearComposerContent(target);
       store.clearDraftThread(target);
       store.setPrompt(target, text);
+      startQueuedEditTyping(target, text);
       if (run && !followsThreadSelection)
         store.setModelSelection(target, run.modelSelection, {
           explicit: true,
@@ -651,6 +655,7 @@ export function useQueuedRunEdit(input: {
       draftTarget,
       editing,
       content,
+      textSource: queuedEditSource(draftTarget),
       ...(!editing.followsThreadSelection || draftBeforeSave?.modelSelectionExplicit
         ? { modelSelection: content.modelSelection }
         : {}),
