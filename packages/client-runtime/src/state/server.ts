@@ -66,6 +66,7 @@ import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import { safeErrorLogAttributes } from "../errors/safeLog.ts";
 import * as Persistence from "../platform/persistence.ts";
+import { asDirectSend } from "./directSends.ts";
 import { persistQuery, type QueryPersistence } from "./queryPersistence.ts";
 import { sameData } from "./sameData.ts";
 import {
@@ -2213,28 +2214,32 @@ export function createServerEnvironmentAtoms<R, E>(
     }),
     // Off the config lane: answering a card must not queue behind settings
     // edits. One answer per card at a time.
-    answerSecretRequest: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:server:secrets:answer-request",
-      tag: WS_METHODS.secretsAnswerRequest,
-      concurrency: {
-        mode: "singleFlight",
-        key: ({ environmentId, input }) =>
-          JSON.stringify([environmentId, input.threadId, input.turnItemId]),
-      },
-    }),
+    answerSecretRequest: asDirectSend(
+      createEnvironmentRpcCommand(runtime, {
+        label: "environment-data:server:secrets:answer-request",
+        tag: WS_METHODS.secretsAnswerRequest,
+        concurrency: {
+          mode: "singleFlight",
+          key: ({ environmentId, input }) =>
+            JSON.stringify([environmentId, input.threadId, input.turnItemId]),
+        },
+      }),
+    ),
     storePastedSecret: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:secrets:store-pasted",
       tag: WS_METHODS.secretsStorePasted,
     }),
-    answerFeedbackRequest: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:server:agent-feedback:answer-request",
-      tag: WS_METHODS.agentFeedbackAnswerRequest,
-      concurrency: {
-        mode: "singleFlight",
-        key: ({ environmentId, input }) =>
-          JSON.stringify([environmentId, input.threadId, input.turnItemId]),
-      },
-    }),
+    answerFeedbackRequest: asDirectSend(
+      createEnvironmentRpcCommand(runtime, {
+        label: "environment-data:server:agent-feedback:answer-request",
+        tag: WS_METHODS.agentFeedbackAnswerRequest,
+        concurrency: {
+          mode: "singleFlight",
+          key: ({ environmentId, input }) =>
+            JSON.stringify([environmentId, input.threadId, input.turnItemId]),
+        },
+      }),
+    ),
     /**
      * Runs one manual Refresh of a Usage query. Its reads wait until `run` calls `ready`, then
      * skip provisional and reused scans when `ready(true)` until `run` ends. A Refresh of a held

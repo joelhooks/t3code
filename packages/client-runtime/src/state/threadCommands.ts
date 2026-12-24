@@ -297,19 +297,13 @@ export function createThreadEnvironmentAtoms<R, E>(
     setInteractionMode: threadCommand("set-interaction-mode", setThreadInteractionMode),
     setToolOverrides: threadCommand("set-tool-overrides", setThreadToolOverrides),
     confirmSideChatTurn: threadCommand("confirm-side-chat-turn", confirmSideChatTurn),
-    startTurn: asDirectSend(
-      withUsageTelemetry("turn_send", threadCommand("start-turn", startThreadTurn)),
-    ),
+    startTurn: withUsageTelemetry("turn_send", threadCommand("start-turn", startThreadTurn)),
     interruptTurn: threadCommand("interrupt-turn", interruptTurn),
-    respondToApproval: asDirectSend(
-      withUsageTelemetry(
-        "approval_respond",
-        threadCommand("respond-to-approval", respondToThreadApproval),
-      ),
+    respondToApproval: withUsageTelemetry(
+      "approval_respond",
+      threadCommand("respond-to-approval", respondToThreadApproval),
     ),
-    respondToUserInput: asDirectSend(
-      threadCommand("respond-to-user-input", respondToThreadUserInput),
-    ),
+    respondToUserInput: threadCommand("respond-to-user-input", respondToThreadUserInput),
     dismissUserInput: threadCommand("dismiss-user-input", dismissThreadUserInput),
     revertCheckpoint: threadCommand("revert-checkpoint", revertThreadCheckpoint),
     stopSession: threadCommand("stop-session", stopThreadSession),
@@ -395,6 +389,19 @@ export function createThreadEnvironmentAtoms<R, E>(
     pin: rowAction(sent.pin),
     unpin: rowAction(sent.unpin),
     setGroup: rowAction(sent.setGroup),
+    // Lost with a dead connection, and nothing on screen would say so.
+    startTurn: asDirectSend(sent.startTurn),
+    interruptTurn: asDirectSend(sent.interruptTurn),
+    stopSession: asDirectSend(sent.stopSession),
+    respondToApproval: asDirectSend(sent.respondToApproval),
+    respondToUserInput: asDirectSend(sent.respondToUserInput),
+    dismissUserInput: asDirectSend(sent.dismissUserInput),
+    resolveGuestMessage: asDirectSend(sent.resolveGuestMessage),
+    resumeThreadQueue: asDirectSend(sent.resumeThreadQueue),
+    promoteQueuedRun: asDirectSend(sent.promoteQueuedRun),
+    cancelQueuedRun: asDirectSend(sent.cancelQueuedRun),
+    reorderQueuedRun: asDirectSend(sent.reorderQueuedRun),
+    editQueuedRun: asDirectSend(sent.editQueuedRun),
   };
   const optimistic = createOptimisticThreadLifecycle(runtime, snapshotAtom);
   /**
