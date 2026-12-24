@@ -44,6 +44,11 @@ model.
   `settings:write`, whether it arrives in a settings patch or a project update. A scheduled
   task's gate script is the same kind of host command and rides on the task's
   `orchestration:operate` save; agents cannot set one because MCP `schedule_task` omits it.
+- **A message's sender record is for readers of the database only.** The server stores which client
+  session sent or edited a message as `senderStamp` in the message's stored JSON, from its own
+  authenticated session ([`messageSender.ts`](../../apps/server/src/orchestration-v2/messageSender.ts)).
+  It names sessions and device keys, so it goes to no client, agent or linked environment: keep it
+  out of the contracts. The device type in it is the client's own word, not proof of the device.
 - **Backward-compatible scope evolution.** Token exchange intersects requested scopes with the
   pairing grant, dropping retired/unknown names and failing before consuming a link if none remain.
   Stored grants are never expanded when scopes split. Auth responses preserve legacy `scopes`
