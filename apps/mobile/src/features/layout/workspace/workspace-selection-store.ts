@@ -5,6 +5,7 @@ import {
 } from "@t3tools/client-runtime/cartridges";
 import type { NavigationState } from "@react-navigation/native";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { AsyncResult } from "effect/reactivity";
 import * as Linking from "expo-linking";
 import { AppState, Dimensions, Platform } from "react-native";
 
@@ -24,6 +25,7 @@ import { rootStackState, type RootStackNavigation } from "../../../lib/root-stac
 import { workspaceRoutesOf } from "../workspace-overlay-routes";
 import type { WorkspaceSelections } from "../../../persistence/mobile-preferences";
 import { appAtomRegistry } from "../../../state/atom-registry";
+import { mobilePreferencesAtom } from "../../../state/preferences";
 import { environmentPresentations } from "../../../state/presentation";
 import { environmentShell } from "../../../state/shell";
 import { environmentThreadShells, startOpeningEnvironmentThread } from "../../../state/threads";
@@ -35,7 +37,7 @@ import {
   type WorkspaceSelectionCheck,
 } from "./workspace-tab-navigation";
 
-// Only iOS columns reopen a remembered page; Android always opens a tab on its list.
+// Only iOS reopens a remembered page; Android always opens a tab on its list.
 const REMEMBERS = Platform.OS === "ios";
 
 // Read synchronously when a tab opens, so it lives in memory and is saved when the app leaves
@@ -43,6 +45,7 @@ const REMEMBERS = Platform.OS === "ios";
 let selections: WorkspaceSelections = {};
 let saved = selections;
 let hydration: Promise<void> | null = null;
+// Which chat is Home until the preferences atom has loaded.
 let savedHomeThreadPreference: string | null | undefined;
 // The chat a tab switch or a cold start reopened by itself, until the user opens something.
 let reopened: WorkspaceSelections["threads"];
@@ -100,6 +103,11 @@ export function currentWorkspaceSelections() {
   return selections;
 }
 
+/** The Threads tab shows its list, so that is what it returns to until a chat opens. */
+export function recordThreadsListShown() {
+  if (REMEMBERS && !selections.threadsList) selections = { ...selections, threadsList: true };
+}
+
 /**
  * The navigation container's `onReady` and `onStateChange`: remembers the page each tab is
  * showing. The initial state, such as a cold start's reopened chat, reaches only `onReady`.
@@ -107,9 +115,12 @@ export function currentWorkspaceSelections() {
 export function recordWorkspaceSelections(state: NavigationState | undefined) {
   if (!REMEMBERS || !state) return;
   const routes = state.routes.slice(0, state.index + 1);
+  const preferences = appAtomRegistry.get(mobilePreferencesAtom);
   const anchoredIds = homeThreadIds(
     resolveEffectiveHomeThreadId(
-      savedHomeThreadPreference,
+      AsyncResult.isSuccess(preferences)
+        ? preferences.value.homeThreadId
+        : savedHomeThreadPreference,
       resolveCloudPublicConfig().homeThread.threadId,
     ),
   );

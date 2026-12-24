@@ -577,8 +577,8 @@ function AdaptiveWorkspaceLayoutContent(
   };
   /**
    * The one way to open a workspace tab: replaces the workspace with the tab's list and, when the
-   * window has columns, the page it last showed, keeping any sheet on top. An overlay sidebar
-   * stays open over that page.
+   * window has columns, the page it last showed, keeping any sheet on top. Without columns, iOS
+   * Threads returns to the chat it was left on. An overlay sidebar stays open over that page.
    */
   const openWorkspaceTab = (
     tab: WorkspaceTab | "settings",
@@ -608,7 +608,7 @@ function AdaptiveWorkspaceLayoutContent(
       requestDecisionInboxPopToRoot();
     }
     const homeThread =
-      resolvedTab === "home" && configuredHome.homeParent !== null
+      configuredHome.homeParent !== null
         ? {
             environmentId: String(configuredHome.homeParent.environmentId),
             threadId: String(configuredHome.homeParent.id),
@@ -636,6 +636,7 @@ function AdaptiveWorkspaceLayoutContent(
         overlays,
         seedPullRequest: withKnownPullRequestSummary,
         homeThread,
+        returnsToChat: Platform.OS === "ios",
       },
     );
     if (resolvedTab === "threads") {

@@ -25,6 +25,7 @@ import {
 import { useInboxTabAvailable } from "./navigation-tabs";
 import { syncTelemetryActiveTab } from "../../diagnostics/uxNavigationTelemetry";
 import { mobileHomeThreadId } from "../../threads/homeThread";
+import { recordThreadsListShown } from "./workspace-selection-store";
 import {
   initialWorkspaceTabsState,
   resolveWorkspaceTabOrder,
@@ -196,6 +197,15 @@ export function WorkspaceTabsProvider(props: {
   }, [stateAtom]);
   // Keeps the tab state alive without re-rendering this provider on each change.
   useAtomMount(stateAtom);
+  const onlyListOpen = props.workspaceRoutes?.every((route) => route.name === "Home") === true;
+  const threadsListShown = useAtomValue(
+    stateAtom,
+    (state) => onlyListOpen && state.selectedTab === "threads",
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the tab's memory outlives this provider, and Back can reach the list without a handler of ours
+  useLayoutEffect(() => {
+    if (threadsListShown) recordThreadsListShown();
+  }, [threadsListShown]);
   const savePreferences = useAtomCommand(saveMobilePreferences);
   const dispatch = (action: WorkspaceTabsAction) => {
     const nextState = workspaceTabsReducer(registry.get(latestStateAtom.current), action);

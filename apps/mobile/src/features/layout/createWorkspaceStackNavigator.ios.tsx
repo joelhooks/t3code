@@ -587,6 +587,7 @@ function WorkspaceStackView(props: ViewProps & { readonly nativeColumns: boolean
                 check: workspaceSelectionCheck,
                 seedPullRequest: withKnownPullRequestSummary,
                 homeThread,
+                returnsToChat: true,
               }) as Route | undefined)
             : undefined;
           const detail = headerOnly ? (page ? [page] : []) : projection.detail;
