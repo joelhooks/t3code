@@ -995,14 +995,18 @@ const buildCodexBase = (
 };
 
 /** Moves a base to a case's `world.cwd`: the harness prompt, the shell and file pills follow. */
-const inWorldCwd = (base: Base, cwd: string | undefined): Base =>
+export const inWorldCwd = (base: Base, cwd: string | undefined): Base =>
   cwd === undefined
     ? base
-    : (JSON.parse(
-        JSON.stringify(base).replaceAll(base.environment.cwd, () =>
-          JSON.stringify(cwd).slice(1, -1),
-        ),
-      ) as Base);
+    : {
+        ...(JSON.parse(
+          JSON.stringify(base).replaceAll(base.environment.cwd, () =>
+            JSON.stringify(cwd).slice(1, -1),
+          ),
+        ) as Base),
+        // A Map does not survive JSON, and T3's tool list names no path.
+        codeMode: base.codeMode,
+      };
 
 /** Replay prior calls in Codex's wire format, including Claude-shaped file operations. */
 const codexCall = (name: string, input: unknown) => {

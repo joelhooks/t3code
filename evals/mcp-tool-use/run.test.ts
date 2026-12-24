@@ -15,6 +15,7 @@ import {
   failedEarly,
   executeCodex,
   gradeSample,
+  inWorldCwd,
   makeSample,
   McpToolUseCase,
   mockOutput,
@@ -1034,5 +1035,8 @@ it.effect("code mode cases get T3's own tool list and sandbox", () =>
     });
     expect((yield* run('return await tools.delegate_task({ task: "x" });')).isError).toBe(true);
     expect(asked).toEqual(["t3_thread_list"]);
+
+    const base = buildBase(template, { model: "claude-sonnet-5-5", keepUserInstructions: false });
+    expect(inWorldCwd({ ...base, codeMode: tools }, "/home/user/other").codeMode).toBe(tools);
   }),
 );
