@@ -9,6 +9,7 @@ import { useAtomMount, useAtomValue } from "@effect/atom-react";
 
 import { isAppActive, subscribeAppActive } from "../lib/appState";
 import { appAtomRegistry } from "./atom-registry";
+import { pollWhileActive } from "./poll-while-active";
 import { environmentPresentations } from "./presentation";
 
 export interface PolledState<A> {
@@ -41,12 +42,15 @@ export function createPolledResource<A, E>(options: {
   readonly label: string;
   /** Longer than a read can take: a newer read discards the one before it. */
   readonly intervalMs: number;
+  /** Showing it again within the interval keeps the last read instead of reading again. */
+  readonly reuseFresh?: boolean;
   readonly environmentId: (key: string) => EnvironmentId;
   readonly read: (key: string) => Promise<AtomCommandResult<A, E>>;
   readonly onValue?: (key: string, value: A) => void;
 }) {
   const latestRead = new Map<string, number>();
   const lastPersistedAt = new Map<string, number>();
+  const lastReadAt = new Map<string, number>();
   const supersedeReads = (key: string) => {
     const read = (latestRead.get(key) ?? 0) + 1;
     latestRead.set(key, read);
@@ -60,8 +64,11 @@ export function createPolledResource<A, E>(options: {
   );
   const refresh = async (key: string): Promise<void> => {
     const read = supersedeReads(key);
+    lastReadAt.set(key, Date.now());
     const result = await options.read(key);
-    if (latestRead.get(key) !== read || isAtomCommandInterrupted(result)) return;
+    if (latestRead.get(key) !== read) return;
+    if (result._tag === "Failure") lastReadAt.delete(key);
+    if (isAtomCommandInterrupted(result)) return;
     if (result._tag === "Success") {
       const current = appAtomRegistry.get(stateAtom(key));
       const now = Date.now();
@@ -91,6 +98,18 @@ export function createPolledResource<A, E>(options: {
         "connected"
       )
         return;
+      if (options.reuseFresh) {
+        get.addFinalizer(
+          pollWhileActive({
+            intervalMs: options.intervalMs,
+            lastReadAt: () => lastReadAt.get(key) ?? null,
+            read: () => void refresh(key),
+            isActive: isAppActive,
+            subscribeActive: subscribeAppActive,
+          }),
+        );
+        return;
+      }
       void refresh(key);
       const timer = setInterval(() => {
         if (isAppActive()) void refresh(key);

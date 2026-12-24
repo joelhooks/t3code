@@ -57,6 +57,8 @@ export function HomeThreadDock(props: {
   readonly topInset?: number | undefined;
   readonly surface?: "screen" | "sidebar" | undefined;
   readonly compact?: boolean | undefined;
+  /** Whether the list it tops is on screen. */
+  readonly visible: boolean;
   readonly onOpenThread: (thread: EnvironmentThreadShell) => void;
 }) {
   const gt = useGT();
@@ -68,7 +70,7 @@ export function HomeThreadDock(props: {
   const nowMs = useNowMinuteMs(expanded);
 
   const environmentId = props.parent?.environmentId ?? null;
-  const serverSummary = useHomeSummary(environmentId);
+  const serverSummary = useHomeSummary(environmentId, props.visible);
   const focused = useIsFocused();
   const inbox = useDecisionInbox(environmentId, usePaneRole() === "sidebar" || focused);
 
