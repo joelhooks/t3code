@@ -36,6 +36,7 @@ import * as HttpApiClient from "effect/http-api/HttpApiClient";
 import type { AwakesHoldPoint, AwakesKillPoint } from "../src/awakes/faultInjection.ts";
 import type { AwakesSendFault } from "../src/awakes/sendFault.ts";
 import { createWatch, StoredWatch } from "../src/awakes/watchState.ts";
+import { ownedAgentSlice } from "../src/process/agentScope.ts";
 
 class RealServerError extends Schema.TaggedError<RealServerError>()("RealServerError", {
   message: Schema.String,
@@ -101,6 +102,28 @@ const withoutMiseLaunchers = (hostPath: string, nodeFolder: string): string =>
       ),
     nodeFolder,
   ].join(NodePath.delimiter);
+
+/**
+ * The processes of one test home, by what no other home has: a control group in its agents' slice, or
+ * a working folder inside it. Empty without /proc, where T3 Code starts nothing that stays.
+ */
+const processesOf = (root: string, slice: string): ReadonlyArray<number> => {
+  const belongs = (pid: string) => {
+    try {
+      return (
+        NodeFS.readlinkSync(`/proc/${pid}/cwd`).startsWith(`${root}/`) ||
+        NodeFS.readFileSync(`/proc/${pid}/cgroup`, "utf8").includes(`/${slice}/`)
+      );
+    } catch {
+      // It ended, or it is another user's.
+      return false;
+    }
+  };
+  if (!NodeFS.existsSync("/proc")) return [];
+  return NodeFS.readdirSync("/proc")
+    .filter((name) => /^\d+$/u.test(name) && belongs(name))
+    .map(Number);
+};
 
 /** Names the wait that hangs; nothing passes by reaching it. */
 const PORT_TRIES = 5;
@@ -755,6 +778,38 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
         )
         .run(ms);
     });
+
+  // The placeholder that keeps an agent's scope open outlives a killed server, for the next one on the
+  // same home to stop. This home has no next one. Added first, so it runs after all servers ended.
+  const slice = ownedAgentSlice(stateDir);
+  const realRoot = yield* fs.realPath(root);
+  yield* Effect.addFinalizer(() =>
+    eventually(
+      undefined,
+      "everything on its home ended",
+      Effect.sync(() => {
+        const left = processesOf(realRoot, slice);
+        for (const pid of left) {
+          try {
+            process.kill(pid, "SIGKILL");
+          } catch {
+            // It ended by itself.
+          }
+        }
+        return left.length === 0 ? true : undefined;
+      }),
+    ).pipe(
+      Effect.andThen(
+        // systemd keeps the emptied slice; without systemd there is none.
+        Effect.callback<void>((resume) => {
+          NodeChildProcess.execFile("systemctl", ["--user", "stop", slice], () =>
+            resume(Effect.void),
+          );
+        }),
+      ),
+      Effect.orDie,
+    ),
+  );
 
   const threadId = yield* Effect.gen(function* () {
     yield* ready(yield* start());
