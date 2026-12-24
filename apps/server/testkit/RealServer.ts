@@ -32,6 +32,7 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpApiClient from "effect/http-api/HttpApiClient";
 
+import { processesHolding } from "../src/persistence/openDatabaseFiles.ts";
 import type { AwakesHoldPoint, AwakesKillPoint } from "../src/awakes/faultInjection.ts";
 import type { AwakesSendFault } from "../src/awakes/sendFault.ts";
 import { createWatch, StoredWatch } from "../src/awakes/watchState.ts";
@@ -355,7 +356,7 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
       });
       const log = yield* readLog;
       return yield* new RealServerError({
-        message: `${why} before ${what}. Now: ${yield* Effect.orDie(encodeJson(seen))}\n${log.slice(-2_000)}`,
+        message: `${why} before ${what}. Now: ${yield* Effect.orDie(encodeJson(seen))}\nDatabases open before its start: ${heldBefore || "none"}. Open now: ${(yield* databasesHeld) || "none"}.\n${log.slice(-6_000)}`,
       });
     });
     const found = look.pipe(
@@ -391,7 +392,19 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
     readonly env?: NodeJS.ProcessEnv;
   }
 
+  /** What still had the databases open just before the last start: a killed server can leave some. */
+  let heldBefore = "";
+  const databasesHeld = Effect.sync(() =>
+    (processesHolding(`${stateDir}/`) ?? [])
+      .flatMap(({ files, name, pid }) => {
+        const databases = files.filter((file) => file.includes(".sqlite"));
+        return databases.length === 0 ? [] : [`${name} ${pid}: ${databases.join(", ")}`];
+      })
+      .join("; "),
+  );
+
   const launch = Effect.fn("RealServer.launch")(function* (options: StartOptions, port: number) {
+    heldBefore = yield* databasesHeld;
     const died = yield* Deferred.make<Death>();
     const child = yield* Effect.acquireRelease(
       Effect.sync(() => {
