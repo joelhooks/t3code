@@ -44,6 +44,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as AwakesService from "./AwakesService.ts";
 import * as AwakesStore from "./AwakesStore.ts";
+import { CHECK_COMMAND } from "./checkRunner.ts";
 import type { StoredWatch } from "./watchState.ts";
 
 const previousAwakesEnabled = process.env.T3CODE_AWAKES_ENABLED;
@@ -63,6 +64,8 @@ const threadId = ThreadId.make("thread:awakes");
 const START = Date.parse("2026-06-01T12:00:00.000Z");
 const MINUTE = 60_000;
 const BRIDGE_ENV = { T3CODE_AWAKES_BRIDGE_COMMAND: "notify-bus" };
+
+const commandOf = ({ env }: ProcessRunner.ProcessRunInput) => env?.[CHECK_COMMAND];
 
 type Threads = ThreadManagementService.ThreadManagementService["Service"];
 
@@ -214,7 +217,7 @@ const makeWorld = Effect.gen(function* () {
           stdout: "",
           stderr: "",
           code: ChildProcessSpawner.ExitCode(
-            input.stdin !== undefined || passing.has(input.args[0] ?? "") ? 0 : 1,
+            input.stdin !== undefined || passing.has(commandOf(input) ?? "") ? 0 : 1,
           ),
           timedOut: false,
           stdoutTruncated: false,
@@ -451,9 +454,9 @@ describe("AwakesService", () => {
           yield* seed(world.folder);
           expect(yield* arm(until())).toMatchObject({ status: "active", kind: "until", threadId });
           expect(yield* Queue.take(world.ran)).toMatchObject({
-            args: ["test -f ready"],
             cwd: world.folder,
-            env: { T3CODE_THREAD_ID: threadId },
+            env: { T3CODE_THREAD_ID: threadId, [CHECK_COMMAND]: "test -f ready" },
+            extendEnv: false,
           });
         }),
       );
@@ -1840,9 +1843,9 @@ describe("AwakesService", () => {
           });
           const prompt = yield* Queue.take(world.prompts);
           expect(prompt.text).toContain('entered state "deploying"');
-          expect((yield* Queue.take(world.ran)).args).toEqual(["built"]);
+          expect(commandOf(yield* Queue.take(world.ran))).toBe("built");
           // The new state's sensor runs at once, and the old state's stops.
-          expect((yield* Queue.take(world.ran)).args).toEqual(["live"]);
+          expect(commandOf(yield* Queue.take(world.ran))).toBe("live");
           yield* prompt.end();
           yield* world.awaitTurnEnd();
           return watch;

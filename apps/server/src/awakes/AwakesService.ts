@@ -47,6 +47,7 @@ import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingEr
 import * as ProcessRunner from "../processRunner.ts";
 import { forkParked, withoutParentSpan } from "../serverActivation.ts";
 import * as AwakesStore from "./AwakesStore.ts";
+import { makeCheckRunner } from "./checkRunner.ts";
 import { killPoint } from "./faultInjection.ts";
 import { isAwakesEnabled } from "./gate.ts";
 import { machineProblem } from "./machineWatch.ts";
@@ -88,8 +89,6 @@ const BRIDGE_QUEUE = 256;
 
 const DEFAULT_INTERVAL_MS = 30_000;
 const DEFAULT_CHECK_TIMEOUT_MS = 30_000;
-/** Checks across all watches that may run at once; the rest wait their turn. */
-const CHECK_CONCURRENCY = 8;
 /** Sleeps are cut into steps this long, so a host that slept notices an overdue watch soon after. */
 const MAX_SLEEP_MS = 60_000;
 const RETRY_BASE_MS = 5_000;
@@ -232,7 +231,7 @@ const make = Effect.gen(function* () {
   const lanes = new Map<ThreadId, Lane>();
   const laneFibers = yield* FiberMap.make<ThreadId>();
   const fibers = yield* FiberMap.make<string>();
-  const checkSlots = yield* Semaphore.make(CHECK_CONCURRENCY);
+  const checkRunner = yield* makeCheckRunner;
   // Checks, deliveries and endings all change a watch, each from the state the last one left.
   const writeLock = yield* Semaphore.make(1);
 
@@ -345,20 +344,11 @@ const make = Effect.gen(function* () {
       if (instead !== undefined) return { instead };
       const remainingMs =
         (expiresAt ?? Number.POSITIVE_INFINITY) - (yield* Clock.currentTimeMillis);
-      const output = yield* processRunner.run({
-        command: shell,
-        args: [check.command],
-        shell: true,
-        cwd: check.cwd,
-        env: { T3CODE_THREAD_ID: threadId },
-        timeout: Math.max(1, Math.min(check.timeoutMs, remainingMs)),
-        timeoutBehavior: "timedOutResult",
-        maxOutputBytes: 4_096,
-        outputMode: "truncate",
-      });
-      return { result: { name: check.name, exitCode: output.code } satisfies CheckResult };
+      const timeoutMs = Math.max(1, Math.min(check.timeoutMs, remainingMs));
+      const exitCode = yield* checkRunner.run(check, threadId, timeoutMs);
+      return { result: { name: check.name, exitCode } satisfies CheckResult };
     },
-    (run) => checkSlots.withPermits(1)(run),
+    (run, _check, threadId) => checkRunner.inTurn(threadId)(run),
   );
 
   const readProgress = Effect.fn("AwakesService.readProgress")(function* (
@@ -986,7 +976,7 @@ const make = Effect.gen(function* () {
       if (attempts >= MAX_CHECK_ATTEMPTS) {
         attempts = 0;
         const at = yield* Clock.currentTimeMillis;
-        const message = `its check could not run ${MAX_CHECK_ATTEMPTS} times in a row. Check that its folder still exists.`;
+        const message = `its check could not run ${MAX_CHECK_ATTEMPTS} times in a row. Check that its folder still exists and that it needs less than 1 GB of memory.`;
         yield* update(watchId, (current) =>
           applyEvent(current, { type: "FAIL", at, message }),
         ).pipe(Effect.ignore({ log: "Warn" }));

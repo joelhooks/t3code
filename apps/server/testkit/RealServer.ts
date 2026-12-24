@@ -337,6 +337,8 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
       readonly killAt?: AwakesKillPoint;
       readonly holdAt?: AwakesHoldPoint;
       readonly refuseSend?: AwakesSendFault;
+      /** Added to the server's own environment. */
+      readonly env?: NodeJS.ProcessEnv;
     } = {},
   ) {
     const port = yield* net.reserveLoopbackPort();
@@ -383,6 +385,7 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
                 T3CODE_AWAKES_TEST_FAULT_INJECTION: "1",
                 T3CODE_AWAKES_TEST_REFUSE_SEND: options.refuseSend,
               }),
+              ...options.env,
             },
           },
         );
