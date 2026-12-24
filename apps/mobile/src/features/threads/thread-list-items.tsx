@@ -2861,7 +2861,11 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     );
 
   if (props.homeChild)
-    return <View className="pl-5">{rowContent(() => {}, rowAccessibility())}</View>;
+    return (
+      <View className="pl-5">
+        {rowContent(() => {}, selectionMode ? undefined : rowAccessibility())}
+      </View>
+    );
   if (props.preview || selectionMode)
     return (
       <View style={swipeContainerStyle}>
