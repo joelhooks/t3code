@@ -1,7 +1,7 @@
 import type { HookCallback, HookCallbackMatcher } from "@anthropic-ai/claude-agent-sdk";
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 
-import { isAwakesEnabled } from "./gate.ts";
+import { isAwakesAllowedForThread, isAwakesEnabled } from "./gate.ts";
 
 const INSTEAD =
   "Report what you wait for and end your turn, so that the agent that gave you this work can arm the watch.";
@@ -22,6 +22,20 @@ export const delegatedRefusal = ({
   workflowRun !== undefined
     ? `A delegated task cannot arm a watch, since ending its turn to wait looks finished. ${INSTEAD}`
     : undefined;
+
+/** For a thread `mayArmWatches` allows. The rest have no `awakes_watch`, or are refused one. */
+export const WATCH_INSTRUCTIONS =
+  "To wait for something you didn't start, other than a pull request, or that must survive a restart, arm `awakes_watch`; Monitor is for what you started that ends soon.";
+
+/** Whether a thread's session lists `awakes_watch` and T3 takes the watches it arms. */
+export const mayArmWatches = (
+  thread: Pick<OrchestrationV2ThreadShell, "delegatedFrom" | "id" | "lineage" | "workflowRun">,
+  session: { readonly subagent?: boolean } | undefined,
+): boolean =>
+  session !== undefined &&
+  session.subagent !== true &&
+  isAwakesAllowedForThread(thread.id) &&
+  delegatedRefusal(thread) === undefined;
 
 const ARMS: ReadonlySet<unknown> = new Set(["start", "repeat", "machine"]);
 
