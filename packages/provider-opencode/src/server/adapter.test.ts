@@ -805,6 +805,39 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
     }),
   );
 
+  it.effect("does not report a prompt as taken when its admission is cut short", () =>
+    Effect.gen(function* () {
+      const sent = yield* Deferred.make<void>();
+      const { harness, session, thread } = yield* openHarness({
+        suffix: "cut-admission",
+        session: {
+          promptAsync: (_input: unknown, { signal }: { signal: AbortSignal }) =>
+            new Promise((_resolve, reject) => {
+              signal.addEventListener("abort", () => reject(signal.reason));
+              Deferred.doneUnsafe(sent, Effect.void);
+            }),
+        },
+      });
+      const handover: Array<string> = [];
+      const starting = yield* thread
+        .startTurn("hello", {
+          promptHandover: {
+            sending: Effect.sync(() => void handover.push("sending")),
+            taken: Effect.sync(() => void handover.push("taken")),
+          },
+        })
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(sent);
+      const { providerTurn } = yield* harness.awaitEventOf("provider_turn.updated");
+      yield* session.interruptTurn({
+        providerThread: thread.currentProviderThread(),
+        providerTurnId: providerTurn.id,
+      });
+      assert.isTrue(Exit.isSuccess(yield* Fiber.await(starting)));
+      assert.deepEqual(handover, ["sending"]);
+    }),
+  );
+
   it.effect.each([
     [
       { message: "provider says no", statusCode: 503, responseBody: "<title>Unavailable</title>" },

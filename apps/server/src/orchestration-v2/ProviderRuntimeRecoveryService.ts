@@ -51,7 +51,7 @@ import {
 } from "./RestartBackgroundNote.ts";
 import type { OrchestrationV2QueueHoldReason } from "@t3tools/contracts/forkOrchestration";
 import { isAwakesEnabled } from "../awakes/gate.ts";
-import { isWakeMessageId, WAKE_PAUSED_TITLE } from "../awakes/wakeMessage.ts";
+import { isWakeMessageId, WAKE_PAUSED_TITLE, withRepeatWarning } from "../awakes/wakeMessage.ts";
 import * as WakePrompts from "../awakes/WakePrompts.ts";
 import { holdQueuedRun } from "./QueueHold.ts";
 
@@ -667,6 +667,30 @@ export const make = Effect.gen(function* () {
                     }),
                 ),
               )).turnItems;
+      for (const message of queuedMessages) {
+        const runId = message.runId;
+        if (runId === null || !projection.cutWakes.unconfirmed.has(runId)) continue;
+        if (!requeuedWakes.has(runId)) continue;
+        const item = retryableItems.find(
+          (candidate) => candidate.type === "user_message" && candidate.messageId === message.id,
+        );
+        // Whoever releases it, the agent reads this and the thread shows the same.
+        const text = withRepeatWarning(message.text);
+        const scope = { threadId: projection.thread.id, runId, occurredAt: now };
+        events.push({
+          ...scope,
+          id: yield* allocateEventId(),
+          type: "message.updated",
+          payload: { ...message, text, updatedAt: now },
+        });
+        if (item?.type !== "user_message") continue;
+        events.push({
+          ...scope,
+          id: yield* allocateEventId(),
+          type: "turn-item.updated",
+          payload: { ...item, text, updatedAt: now },
+        });
+      }
       for (const item of retryableItems) {
         if (item.type !== "user_message" || !retryableMessageIds.has(item.messageId)) continue;
         events.push({

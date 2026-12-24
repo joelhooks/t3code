@@ -294,7 +294,7 @@ const makeThread = Effect.gen(function* () {
     getMessagesById: (_threadId: string, [id]: ReadonlyArray<string>) =>
       Effect.sync(() => {
         const runId = id === undefined ? undefined : runOfMessage.get(id);
-        return new Map(runId === undefined ? [] : [[id, { id, runId }]]);
+        return new Map(runId === undefined ? [] : [[id, { id, runId, text: "" }]]);
       }),
     getThreadRecords: (
       _threadId: string,

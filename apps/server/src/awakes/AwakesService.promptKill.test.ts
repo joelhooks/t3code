@@ -11,6 +11,7 @@ type World = RealServer.RealServer["Service"];
 
 const LABEL = "marker file";
 const INSTRUCTION = "Read the marker and carry on.";
+const REPEAT = "This wake may have reached you before.";
 const BEFORE_IT_LEAVES: AwakesHoldPoint = "before_prompt_leaves";
 const BEFORE_IT_IS_RECORDED: AwakesHoldPoint = "before_prompt_recorded";
 
@@ -74,6 +75,7 @@ const expectOneWake = Effect.fnUntraced(function* (world: World) {
   expect(yield* world.promptsAtAgent(INSTRUCTION)).toBe(1);
   // The wake itself, and nothing about carrying on: "Hello" was the only other prompt.
   expect(yield* world.promptsAtAgent("{")).toBe(2);
+  expect(yield* world.promptsAtAgent(REPEAT)).toBe(0);
 });
 
 /** Restarts, and waits until the wake is shown as waiting for a person. */
@@ -119,16 +121,21 @@ const cases = (name: string, layer: typeof RealServer.layer) =>
           }),
       );
 
-      it.effect.each([true, false])(
-        "waits for a person when the prompt had left (continue after restart: %s)",
-        (continueAfterRestart) =>
+      it.effect.each([
+        ["Run", true],
+        ["a message", false],
+        ["Drop", false],
+      ] as const)(
+        "waits for a person when the prompt had left, until %s (continue after restart: %s)",
+        ([release, continueAfterRestart]) =>
           Effect.gen(function* () {
             const world = yield* RealServer.RealServer;
             yield* killAt(world, BEFORE_IT_IS_RECORDED, continueAfterRestart);
             const { server, person, watchId } = yield* expectHeld(world);
 
-            if (continueAfterRestart) yield* person.runWake(watchId);
-            else yield* person.cancelWatch(watchId);
+            if (release === "Run") yield* person.runWake(watchId);
+            else if (release === "Drop") yield* person.cancelWatch(watchId);
+            else yield* person.say("Anything new?");
             yield* world.eventually(
               server,
               "nothing was left waiting",
@@ -139,7 +146,12 @@ const cases = (name: string, layer: typeof RealServer.layer) =>
                   : undefined;
               }),
             );
-            expect(yield* world.promptsAtAgent(INSTRUCTION)).toBe(continueAfterRestart ? 2 : 1);
+            const again = release === "Drop" ? 0 : 1;
+            expect(yield* world.promptsAtAgent(INSTRUCTION)).toBe(1 + again);
+            expect(yield* world.promptsAtAgent(REPEAT)).toBe(again);
+            if (again === 0) return;
+            const shown = (yield* world.promptsTaken).filter(({ text }) => text.includes(LABEL));
+            for (const { text } of shown) expect(text.startsWith(REPEAT)).toBe(true);
           }),
       );
     },

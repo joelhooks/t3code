@@ -1774,7 +1774,12 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       });
       assert.equal((yield* thread.turn("hi")).terminal.status, "completed");
       assert.equal(h.subagents()[0]?.status, "running");
-      yield* thread.startTurn("hi").pipe(Effect.ignore);
+      // The start still succeeds, so this is all that says the prompt was refused.
+      let refusals = 0;
+      yield* thread
+        .startTurn("hi", { onPromptRefused: Effect.sync(() => void (refusals += 1)) })
+        .pipe(Effect.ignore);
+      assert.equal(refusals, 1);
       assert.deepInclude(yield* h.awaitEventOf("turn.terminal", (e) => e.status === "failed"), {
         threadDisposition: "broken",
       });

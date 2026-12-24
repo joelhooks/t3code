@@ -86,6 +86,8 @@ const Delivery = Schema.Struct({
   letGo: Schema.optional(Schema.Boolean),
   /** T3 Code can't tell whether the agent got it. The thread's other watches may pass it. */
   unconfirmed: Schema.optional(Schema.Boolean),
+  /** The agent may already have it, so every later send says so. */
+  mayRepeat: Schema.optional(Schema.Boolean),
 });
 export type Delivery = typeof Delivery.Type;
 
@@ -602,12 +604,12 @@ export const updateWake = (watch: StoredWatch, change: Partial<Delivery>): Store
 export const reopenWake = (
   watch: StoredWatch,
   delivery: Delivery,
-  accepted: boolean,
+  reopened: Pick<Delivery, "accepted" | "mayRepeat">,
 ): StoredWatch => ({
   ...watch,
   facts: {
     ...watch.facts,
-    pending: [{ ...delivery, accepted }, ...watch.facts.pending],
+    pending: [{ ...delivery, ...reopened }, ...watch.facts.pending],
     deliveries: Math.max(0, watch.facts.deliveries - 1),
     recent: watch.facts.recent.filter((entry) => entry.delivery.key !== delivery.key),
     turn: watch.facts.turn === wakeMessageId(watch.id, delivery.key) ? null : watch.facts.turn,

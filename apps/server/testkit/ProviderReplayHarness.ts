@@ -66,6 +66,7 @@ import {
 
 export function makeReplayServerConfig(
   scenario: string,
+  keptStateDir?: string,
 ): Effect.Effect<
   ServerConfig.ServerConfig["Service"],
   PlatformError.PlatformError,
@@ -78,7 +79,7 @@ export function makeReplayServerConfig(
     const baseDir = yield* fs.makeTempDirectoryScoped({
       prefix: `t3-orchestration-v2-replay-${safeScenario}-`,
     });
-    const stateDir = path.join(baseDir, "userdata");
+    const stateDir = keptStateDir ?? path.join(baseDir, "userdata");
     const logsDir = path.join(stateDir, "logs");
     const providerLogsDir = path.join(logsDir, "provider");
     const terminalLogsDir = path.join(logsDir, "terminals");
@@ -190,6 +191,8 @@ export const enabledInstanceSettings = (variant: {
 });
 
 export interface ProviderReplayLayerOptions {
+  /** A folder that outlives this server, for a test that starts another on it. */
+  readonly stateDir?: string;
   readonly databaseLayer?: Layer.Layer<
     SqlClient.SqlClient,
     Migrator.MigrationError | PlatformError.PlatformError | SqlError.SqlError
@@ -290,7 +293,7 @@ export function layerWithRegistry<Error>(
 ) {
   const layerServerConfig = Layer.effect(
     ServerConfig.ServerConfig,
-    makeReplayServerConfig(scenario.name).pipe(Effect.orDie),
+    makeReplayServerConfig(scenario.name, options.stateDir).pipe(Effect.orDie),
   ).pipe(Layer.provide(NodeServices.layer));
   // A thread without a worktree would otherwise fall back to process.cwd(), so checkpoints
   // would run git against the checkout running the tests and race its other users.
