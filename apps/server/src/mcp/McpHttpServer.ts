@@ -1828,11 +1828,9 @@ const layerToolExposure = Layer.effect(
           name: tool.name,
           description: tool.description ?? "",
           inputSchema: tool.inputSchema,
-          outputSchema: tool.outputSchema,
           isEnabled: () => isToolRegistrationEnabled(annotations),
         })),
       () => server.notifications["notifications/tools/list_changed"]({}),
-      yield* FeatureFlags.isOn("codeMode"),
     );
   }),
 );
@@ -2009,16 +2007,15 @@ const decodeProgram = Schema.decodeUnknownEffect(
     timeoutMs: Schema.optional(
       Schema.Int.check(Schema.isBetween({ minimum: 1_000, maximum: CodeMode.MAX_TIMEOUT_MS })),
     ),
-    resume: Schema.optional(Schema.String),
   }),
 );
 
-const CODE_MODE_DESCRIPTION = `Run JavaScript that calls T3 Code tools. Use it for two or more T3 calls, or to keep only part of a big result. \`code\` is the body of an async function: \`const { threads } = await tools.t3_thread_list({ limit: 20 }); return threads.map((t) => t.title);\`
-- Get signatures from tool_search first; never guess arguments or result fields.
+const CODE_MODE_DESCRIPTION = `Run JavaScript that calls T3 Code tools. Use it when a task needs several T3 calls, or only part of a big result: reading many threads, joining lists, renaming in bulk. For one call, call the tool directly.
+- \`code\` is the body of an async function. First \`return await search("list and read threads");\` for signatures and result fields; never guess them.
+- Then e.g. \`const { threads } = await tools.t3_thread_list({ limit: 50 }); return threads.map((t) => t.title);\`
 - Only what you \`return\` or \`console.log\` comes back. Filter and join here; return little.
-- A failed call throws. Independent calls: \`Promise.all\`. No files, network, timers or modules.
-- Changes made before a failure stay made. Fix the program and send it with the \`resume\` id you got; finished changes are not repeated.
-- Call these directly, never here: request_secret, send_to_user, html_render, delegate_task, new threads, schedule_task, waits, pull_request_create and pull_request_merge.`;
+- A failed call throws. Independent calls: \`Promise.all\`. At most 50 calls. No files, network, timers or modules.
+- It reads T3, and renames, groups, pins, snoozes and links threads. Call every other T3 tool directly.`;
 
 const textOf = (result: McpSchema.CallToolResult) =>
   result.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
@@ -2035,8 +2032,7 @@ const decodeToolFailure = Schema.decodeUnknownOption(
 const registerToolExecute = Effect.fn("McpHttpServer.registerToolExecute")(function* () {
   const server = yield* McpServer.McpServer;
   const threads = yield* ThreadManagementService.ThreadManagementService;
-  // Run ids from before a restart must not name a run of this one.
-  const programs = CodeMode.make((yield* Clock.currentTimeMillis).toString(36));
+  const programs = CodeMode.make();
   yield* server.addTool({
     tool: new McpSchema.Tool({
       name: CodeMode.TOOL_EXECUTE,
@@ -2049,7 +2045,6 @@ const registerToolExecute = Effect.fn("McpHttpServer.registerToolExecute")(funct
             type: "integer",
             description: `Default ${CodeMode.DEFAULT_TIMEOUT_MS}, at most ${CodeMode.MAX_TIMEOUT_MS}.`,
           },
-          resume: { type: "string", description: "runId of the stopped run to continue." },
         },
         required: ["code"],
       },
@@ -2070,11 +2065,11 @@ const registerToolExecute = Effect.fn("McpHttpServer.registerToolExecute")(funct
         Effect.mapError((error) => new McpSchema.InvalidParams({ message: error.message })),
       );
       const client = callingClient(context);
-      const refusal = threads.getThreadShell(thread.threadId).pipe(
+      const refusal = Effect.suspend(() => threads.getThreadShell(thread.threadId)).pipe(
         Effect.map((shell) =>
           shell === null || shell.deletedAt !== null
             ? "The calling thread was not found."
-            : CodeMode.refusalFor({
+            : CodeMode.modeRefusal({
                 runtimeMode: shell.runtimeMode,
                 interactionMode: shell.interactionMode,
                 runtimeModeCeiling: invocation.runtimeModeCeiling,
@@ -2082,34 +2077,16 @@ const registerToolExecute = Effect.fn("McpHttpServer.registerToolExecute")(funct
         ),
         Effect.orElseSucceed(() => "The calling thread could not be read."),
       );
-      const reply = (
-        result: CodeMode.ProgramResult,
-        images: ReadonlyArray<CodeMode.ProgramImage> = [],
-      ) => {
-        // Antigravity cuts inline results near 10 KB.
-        const fitted = CodeMode.fitResult(
-          result,
-          invocation.toolExposure === "deferred-proxy" ? 8_000 : 24_000,
-        );
-        return new McpSchema.CallToolResult({
-          isError: !fitted.ok,
-          structuredContent: fitted,
-          content: [
-            { type: "text", text: encodeJsonText(fitted) },
-            ...images.map((image) => ({ type: "image" as const, ...image })),
-          ],
-        });
-      };
-      const refused = yield* refusal;
-      if (refused !== undefined) return reply({ ok: false, error: refused, calls: [] });
-
-      const enabled = server.tools.filter(
-        ({ tool, annotations }) =>
-          tool.name !== McpToolExposure.TOOL_CALL &&
-          tool.name !== McpToolExposure.TOOL_SEARCH &&
-          tool.name !== CodeMode.TOOL_EXECUTE &&
+      const tools = server.tools
+        .filter(({ annotations }) =>
           isToolRegistrationEnabled(annotations, client.initializePayload),
-      );
+        )
+        .map(({ tool }) => ({
+          name: tool.name,
+          description: tool.description ?? "",
+          inputSchema: tool.inputSchema,
+          outputSchema: tool.outputSchema,
+        }));
       const callTool = Effect.fnUntraced(function* (
         name: string,
         args: Record<string, unknown>,
@@ -2129,13 +2106,10 @@ const registerToolExecute = Effect.fn("McpHttpServer.registerToolExecute")(funct
             return {
               ok: true,
               value: result.structuredContent ?? Option.getOrElse(parseJson(text), () => text),
-              images: result.content.flatMap((block) =>
-                block.type === "image" ? [{ data: block.data, mimeType: block.mimeType }] : [],
-              ),
             };
           }),
           Effect.catch((error) => {
-            const tool = enabled.find((candidate) => candidate.tool.name === name)?.tool;
+            const tool = tools.find((candidate) => candidate.name === name);
             return Effect.succeed({
               ok: false as const,
               message:
@@ -2147,22 +2121,30 @@ const registerToolExecute = Effect.fn("McpHttpServer.registerToolExecute")(funct
         );
       });
       const runPromise = Effect.runPromiseWith(context);
-      const { result, images } = yield* Effect.promise((signal) =>
-        programs.run({
-          threadId: thread.threadId,
-          code: input.code,
-          timeoutMs: input.timeoutMs ?? CodeMode.DEFAULT_TIMEOUT_MS,
-          resume: input.resume,
-          tools: enabled.map(({ tool }) => ({
-            name: tool.name,
-            readOnly: tool.annotations?.readOnlyHint === true,
-          })),
-          call: (name, args, callSignal) =>
-            runPromise(callTool(name, args), { signal: callSignal }),
-          signal,
-        }),
+      const refused = yield* refusal;
+      const result: CodeMode.ProgramResult =
+        refused !== undefined
+          ? { ok: false, error: refused, calls: [] }
+          : yield* Effect.promise((signal) =>
+              programs.run({
+                code: input.code,
+                timeoutMs: input.timeoutMs ?? CodeMode.DEFAULT_TIMEOUT_MS,
+                tools,
+                call: (name, args, callSignal) =>
+                  runPromise(callTool(name, args), { signal: callSignal }),
+                signal,
+              }),
+            );
+      // Antigravity cuts inline results near 10 KB.
+      const fitted = CodeMode.fitResult(
+        result,
+        invocation.toolExposure === "deferred-proxy" ? 8_000 : 24_000,
       );
-      return reply(result, images);
+      return new McpSchema.CallToolResult({
+        isError: !fitted.ok,
+        structuredContent: fitted,
+        content: [{ type: "text", text: encodeJsonText(fitted) }],
+      });
     }),
   });
 });
@@ -2182,7 +2164,6 @@ const layerToolExecute = Layer.unwrap(
 const layerDeferredListing = McpServer.visibility(
   Effect.gen(function* () {
     const exposure = yield* McpToolExposure.McpToolExposure;
-    const codeMode = yield* FeatureFlags.isOn("codeMode");
     // Untraced: it runs once per tool on every list request.
     return Effect.fnUntraced(function* ({ method, target, headers }: McpServer.MiddlewareOptions) {
       if (method !== "tools/list") return true;
@@ -2196,11 +2177,11 @@ const layerDeferredListing = McpServer.visibility(
         return false;
       }
       const mode = parseMcpToolExposureMode(headers[MCP_TOOL_EXPOSURE_HEADER]);
-      if (mode === undefined || providerSessionId === undefined || (mode === "code" && !codeMode)) {
+      if (mode === undefined || mode === "code" || providerSessionId === undefined) {
         return (
           target !== McpToolExposure.TOOL_SEARCH &&
           target !== McpToolExposure.TOOL_CALL &&
-          target !== CodeMode.TOOL_EXECUTE
+          (mode === "code" || target !== CodeMode.TOOL_EXECUTE)
         );
       }
       return exposure.isListed(providerSessionId, target, mode);

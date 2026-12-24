@@ -10,8 +10,8 @@ import type * as Effect from "effect/Effect";
 
 /**
  * How a client wants T3's tools listed: `"deferred"` reloads its list as `tool_search` finds tools,
- * `"deferred-proxy"` cannot, so it calls them through `tool_call`, and `"code"` calls them from
- * `tool_execute` programs (ignored unless the `code_mode` flag is on).
+ * `"deferred-proxy"` cannot, so it calls them through `tool_call`, and `"code"` lists them all with
+ * `tool_execute`, for clients with no code mode of their own.
  */
 export const MCP_TOOL_EXPOSURE_HEADER = "t3-tool-exposure";
 /** Sent on Codex's direct-only MCP registration so `tools/list` returns only its direct pair. */

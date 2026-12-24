@@ -17,6 +17,7 @@ import { McpSchema, McpServer, Tool, Toolkit } from "effect/ai";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as CodeMode from "./codeMode.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
 import type * as McpInvocationContext from "./McpInvocationContext.ts";
 import { McpInvocationContext as Invocation } from "./McpInvocationContext.ts";
@@ -24,7 +25,6 @@ import * as McpToolAccess from "./McpToolAccess.ts";
 import * as McpToolAccessTestkit from "./McpToolAccess.testkit.ts";
 
 const threadA = ThreadId.make("thread-a");
-const threadB = ThreadId.make("thread-b");
 
 const scopeOf = (
   threadId: ThreadId,
@@ -57,55 +57,64 @@ const mcpClient = McpSchema.McpServerClient.of({
 });
 
 const world = Effect.gen(function* () {
-  const added: Array<string> = [];
+  const linked: Array<string> = [];
+  const renamed: Array<string> = [];
   const modes: { runtimeMode: RuntimeMode; interactionMode: ProviderInteractionMode } = {
     runtimeMode: "full-access",
     interactionMode: "default",
   };
-  const broken = new Set<string>();
-  let onAdd: (name: string) => void = () => {};
-  const failure = { failure: OrchestratorMcpFailure, failureMode: "return" } as const;
-  const named = {
-    parameters: Schema.Struct({ name: Schema.String }),
+  let onLink: () => void = () => {};
+  const common = {
+    failure: OrchestratorMcpFailure,
+    failureMode: "return" as const,
     dependencies: [Invocation, ThreadManagementService.ThreadManagementService],
-    ...failure,
   };
+  const done = Schema.Struct({ ok: Schema.Boolean });
   const toolkit = Toolkit.make(
-    Tool.make("list_items", {
-      description: "Lists items.",
-      success: Schema.Struct({ items: Schema.Array(Schema.String) }),
-      ...failure,
+    Tool.make("t3_thread_list", {
+      description: "Lists threads.",
+      success: Schema.Struct({ threads: Schema.Array(Schema.Struct({ title: Schema.String })) }),
+      ...common,
     }).annotate(Tool.Readonly, true),
-    Tool.make("add_item", { success: Schema.Struct({ name: Schema.String }), ...named }),
-    Tool.make("hang", { success: Schema.Struct({ ok: Schema.Boolean }), ...named }),
-    Tool.make("request_secret", { success: Schema.Struct({ ok: Schema.Boolean }), ...failure }),
-    Tool.make("hidden", { success: Schema.Struct({ ok: Schema.Boolean }), ...failure }).annotate(
+    Tool.make("link_issue", {
+      parameters: Schema.Struct({ name: Schema.String }),
+      success: done,
+      ...common,
+    }),
+    Tool.make("t3_thread_update", {
+      parameters: Schema.Struct({ action: Schema.String, title: Schema.optional(Schema.String) }),
+      success: done,
+      ...common,
+    }),
+    Tool.make("task_status", { success: done, ...common }),
+    Tool.make("request_secret", { success: done, ...common }),
+    Tool.make("list_issues", { success: done, ...common }).annotate(
       McpSchema.EnabledWhen,
       () => false,
     ),
   );
+  const ok = Effect.succeed({ ok: true });
   const handlers = McpToolAccess.toLayer(toolkit, {
-    list_items: McpToolAccess.reads(() => Effect.succeed({ items: ["one", "two"] })),
-    add_item: McpToolAccess.writes(({ name }: { readonly name: string }) =>
+    t3_thread_list: McpToolAccess.reads(() =>
+      Effect.succeed({ threads: [{ title: "one" }, { title: "two" }] }),
+    ),
+    link_issue: McpToolAccess.writes(({ name }: { readonly name: string }) =>
       Effect.suspend(() => {
-        if (broken.has(name)) {
-          return Effect.fail(
-            new OrchestratorMcpFailure({ code: "invalid_request", message: `${name} is broken` }),
-          );
-        }
-        added.push(name);
-        onAdd(name);
-        return Effect.succeed({ name });
+        linked.push(name);
+        onLink();
+        return name === "broken"
+          ? Effect.fail(
+              new OrchestratorMcpFailure({ code: "invalid_request", message: "broken is broken" }),
+            )
+          : ok;
       }),
     ),
-    hang: McpToolAccess.writes(({ name }: { readonly name: string }) =>
-      Effect.sync(() => {
-        added.push(name);
-        onAdd(name);
-      }).pipe(Effect.andThen(Effect.never)),
+    t3_thread_update: McpToolAccess.writes(({ title }: { readonly title?: string | undefined }) =>
+      Effect.sync(() => renamed.push(title ?? "")).pipe(Effect.andThen(ok)),
     ),
-    request_secret: McpToolAccess.reads(() => Effect.succeed({ ok: true })),
-    hidden: McpToolAccess.reads(() => Effect.succeed({ ok: true })),
+    task_status: McpToolAccess.reads(() => Effect.never),
+    request_secret: McpToolAccess.reads(() => ok),
+    list_issues: McpToolAccess.reads(() => ok),
   });
   const layerThreads = Layer.effect(
     ThreadManagementService.ThreadManagementService,
@@ -128,7 +137,6 @@ const world = Effect.gen(function* () {
   const execute = (
     code: string,
     options: {
-      readonly resume?: string | undefined;
       readonly timeoutMs?: number;
       readonly scope?: McpInvocationContext.McpInvocationScope;
     } = {},
@@ -139,51 +147,44 @@ const world = Effect.gen(function* () {
           name: "tool_execute",
           arguments: {
             code,
-            ...(options.resume === undefined ? {} : { resume: options.resume }),
             ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
           },
         }),
       ),
-      Effect.map(
-        (result) =>
-          result.structuredContent as {
-            readonly ok: boolean;
-            readonly result?: unknown;
-            readonly error?: string;
-            readonly calls: ReadonlyArray<string>;
-            readonly runId?: string;
-          },
-      ),
+      Effect.map((result) => result.structuredContent as CodeMode.ProgramResult),
       Effect.provideService(Invocation, options.scope ?? scopeOf(threadA)),
       Effect.provideService(McpSchema.McpServerClient, mcpClient),
       Effect.provideContext(services),
     );
   return {
-    added,
-    broken,
+    linked,
+    renamed,
     modes,
     execute,
-    whenAdded: (listener: (name: string) => void) => {
-      onAdd = listener;
+    whenLinked: (listener: () => void) => {
+      onLink = listener;
     },
   };
 });
 
-const addAll = (names: ReadonlyArray<string>) =>
-  `for (const name of ${JSON.stringify(names)}) await tools.add_item({ name }); return "done";`;
+const linkAll = (names: ReadonlyArray<string>) =>
+  `for (const name of ${JSON.stringify(names)}) await tools.link_issue({ name }); return "done";`;
 
 it.effect("a program reaches T3's tools and nothing else on this machine", () =>
   Effect.gen(function* () {
-    const { execute, added } = yield* world;
+    const { execute, renamed } = yield* world;
+    const found = yield* execute(`return await search("list threads");`);
+    expect(found.result).toContain("tools.t3_thread_list(");
+    expect(found.result).toContain("{ threads: [{ title }] }");
     const combined = yield* execute(
-      `const { items } = await tools.list_items({}); for (const item of items) await tools.add_item({ name: item + "!" }); return items.length;`,
+      `const { threads } = await tools.t3_thread_list({}); for (const { title } of threads) await tools.t3_thread_update({ action: "rename", title: title + "!" }); return threads.length;`,
     );
     expect(combined).toEqual({
       ok: true,
       result: 2,
-      calls: ["1 list_items ok", "2 add_item ok (change)", "3 add_item ok (change)"],
+      calls: ["1 t3_thread_list ok", "2 t3_thread_update ok", "3 t3_thread_update ok"],
     });
-    expect(added).toEqual(["one!", "two!"]);
+    expect(renamed).toEqual(["one!", "two!"]);
 
     const ambient = yield* execute(
       `const root = Function("return this")(); return ["process","require","fetch","setTimeout","WebAssembly","Deno","Bun","navigator"].filter((name) => root[name] !== undefined);`,
@@ -195,7 +196,7 @@ it.effect("a program reaches T3's tools and nothing else on this machine", () =>
 
 it.effect("programs run only where no call needs its own approval", () =>
   Effect.gen(function* () {
-    const { execute, added, modes, whenAdded } = yield* world;
+    const { execute, linked, modes, whenLinked } = yield* world;
     for (const lower of [
       { runtimeMode: "approval-required", interactionMode: "default" },
       { runtimeMode: "auto-accept-edits", interactionMode: "default" },
@@ -203,108 +204,92 @@ it.effect("programs run only where no call needs its own approval", () =>
       { runtimeMode: "full-access", interactionMode: "plan" },
     ] as const) {
       Object.assign(modes, lower);
-      expect((yield* execute(addAll(["no"]))).error).toContain("only in Full access");
+      expect((yield* execute(linkAll(["no"]))).error).toContain("only in Full access");
     }
     Object.assign(modes, { runtimeMode: "full-access", interactionMode: "default" });
     const ceiling = scopeOf(threadA, { runtimeModeCeiling: "auto" });
-    expect((yield* execute(addAll(["no"]), { scope: ceiling })).ok).toBe(false);
-    expect(added).toEqual([]);
+    expect((yield* execute(linkAll(["no"]), { scope: ceiling })).ok).toBe(false);
+    expect(linked).toEqual([]);
 
     // The person lowers the mode after the first change.
-    whenAdded(() => {
+    whenLinked(() => {
       modes.runtimeMode = "approval-required";
     });
-    const lowered = yield* execute(addAll(["first", "second"]));
-    expect(added).toEqual(["first"]);
+    const lowered = yield* execute(linkAll(["first", "second"]));
+    expect(linked).toEqual(["first"]);
     expect(lowered.error).toContain("only in Full access");
   }).pipe(Effect.scoped),
 );
 
-it.effect(
-  "tools that need the person, or are hidden from the caller, cannot run in a program",
-  () =>
-    Effect.gen(function* () {
-      const { execute } = yield* world;
-      const secret = yield* execute(`return await tools.request_secret({});`);
-      expect(secret.error).toContain("Call it directly");
-      expect((yield* execute(`return await tools.hidden({});`)).ok).toBe(false);
-      expect((yield* execute(`return await tools.tool_call({ name: "hidden" });`)).ok).toBe(false);
-      expect((yield* execute(`return await tools.tool_execute({ code: "" });`)).ok).toBe(false);
-    }).pipe(Effect.scoped),
+it.effect("a program cannot call what is not allowed in one, or not offered to its caller", () =>
+  Effect.gen(function* () {
+    const { execute, renamed } = yield* world;
+    for (const code of [
+      `return await tools.request_secret({});`,
+      `return await tools["request_secret"]({});`,
+      `return await tools.list_issues({});`,
+      `return await tools.tool_call({ name: "request_secret" });`,
+      `return await tools.tool_execute({ code: "" });`,
+      `return await tools.t3_thread_update({ action: "regenerate" });`,
+      `return await tools.t3_thread_update({ action: ["rename"] });`,
+      `let n = 0; return await tools.t3_thread_update({ get action() { return n++ ? "regenerate" : "rename"; } });`,
+    ]) {
+      const { ok, calls } = yield* execute(code);
+      expect([code, ok && !calls.join().includes("t3_thread_update ok")]).toEqual([code, false]);
+    }
+    // The getter ran once, as the program's JSON left the sandbox, so what was checked is what ran.
+    expect(renamed.length).toBeLessThanOrEqual(1);
+  }).pipe(Effect.scoped),
 );
 
-it.effect("a resumed program does not repeat the changes that already happened", () =>
+it.effect("a failed program reports what each call did", () =>
   Effect.gen(function* () {
-    const { execute, added, broken } = yield* world;
-    broken.add("c");
-    const program = addAll(["a", "b", "b", "c", "d"]);
-    const stopped = yield* execute(program);
+    const { execute } = yield* world;
+    const stopped = yield* execute(linkAll(["a", "broken", "c"]));
     expect(stopped.ok).toBe(false);
-    expect(stopped.calls).toEqual([
-      "1 add_item ok (change)",
-      "2 add_item ok (change)",
-      "3 add_item ok (change)",
-      "4 add_item failed (change): c is broken",
-    ]);
-
-    // A blind retry is refused, and so is another thread's resume.
-    expect((yield* execute(program)).error).toContain("already ran");
-    const stolen = yield* execute(program, { resume: stopped.runId, scope: scopeOf(threadB) });
-    expect(stolen.error).toContain("No unfinished run");
-    expect(added).toEqual(["a", "b", "b"]);
-
-    // It stops again before reaching everything it had done, and still forgets nothing.
-    const early = yield* execute(`await tools.add_item({ name: "a" }); throw new Error("typo");`, {
-      resume: stopped.runId,
-    });
-    expect(early.runId).toBeDefined();
-    broken.clear();
-    const finished = yield* execute(program, { resume: early.runId });
-    expect(finished.ok).toBe(true);
-    expect(added).toEqual(["a", "b", "b", "c", "d"]);
+    expect(stopped.calls).toEqual(["1 link_issue ok", "2 link_issue failed: broken is broken"]);
+    expect(stopped.next).toContain("safe to repeat");
+    const loose = yield* execute(`tools.task_status({}); return 1;`);
+    expect(loose).toMatchObject({ ok: false, calls: ["1 task_status unfinished"] });
   }).pipe(Effect.scoped),
 );
 
-it.effect("a change cut off by the deadline or a disconnect is unknown, never repeated", () =>
+it.effect("a runaway or abandoned program is stopped and frees its place", () =>
   Effect.gen(function* () {
-    const { execute, added, whenAdded } = yield* world;
-    const timedOut = yield* execute(`await tools.hang({ name: "slow" });`, { timeoutMs: 1_000 });
-    expect(timedOut.error).toContain("timed out");
-    expect(timedOut.calls).toEqual(["1 hang unknown (change)"]);
-    const resumed = yield* execute(`await tools.hang({ name: "slow" });`, {
-      resume: timedOut.runId,
-    });
-    expect(resumed.error).toContain("may have happened");
-    expect(added).toEqual(["slow"]);
-
-    const other = scopeOf(threadB);
-    const program = `await tools.hang({ name: "gone" });`;
-    const started = yield* Deferred.make<void>();
-    whenAdded(() => Deferred.doneUnsafe(started, Effect.void));
-    const fiber = yield* execute(program, { scope: other }).pipe(Effect.forkChild);
-    yield* Deferred.await(started);
-    yield* Fiber.interrupt(fiber);
-    // The client's own retry of a dropped request sends the same program.
-    expect((yield* execute(program, { scope: other })).error).toContain("already r");
-    expect(added).toEqual(["slow", "gone"]);
-  }).pipe(Effect.scoped),
-);
-
-it.effect("a runaway program is stopped", () =>
-  Effect.gen(function* () {
-    const { execute, added } = yield* world;
-    const spinning = yield* execute(`for (;;) {}`, { timeoutMs: 1_000 });
+    const { execute, linked, whenLinked } = yield* world;
+    const [spinning, greedy, flood, chatty] = yield* Effect.all(
+      [
+        execute(`for (;;) {}`, { timeoutMs: 1_000 }),
+        execute(`const all = []; for (;;) all.push("x".repeat(1_000_000) + all.length);`),
+        execute(
+          `for (let i = 0; ; i++) { try { await tools.link_issue({ name: "n" + i }); } catch {} }`,
+        ),
+        execute(`for (let i = 0; i < 1e6; i++) console.log("é".repeat(1000)); return 1;`),
+      ],
+      { concurrency: "unbounded" },
+    );
     expect(spinning.error).toContain("timed out");
-    const greedy = yield* execute(
-      `const all = []; for (;;) all.push("x".repeat(1_000_000) + all.length);`,
-      { timeoutMs: 20_000 },
-    );
     expect(greedy.error).toContain("memory");
-    const flood = yield* execute(
-      `for (let i = 0; ; i++) { try { await tools.add_item({ name: "n" + i }); } catch {} }`,
-      { timeoutMs: 20_000 },
-    );
     expect(flood.error).toContain("50 calls");
-    expect(added.length).toBe(50);
+    expect(linked.length).toBe(50);
+    expect(Buffer.byteLength(JSON.stringify(chatty), "utf8")).toBeLessThanOrEqual(24_000);
+
+    for (let i = 0; i < 6; i++) {
+      const started = yield* Deferred.make<void>();
+      whenLinked(() => Deferred.doneUnsafe(started, Effect.void));
+      const fiber = yield* execute(
+        `await tools.link_issue({ name: "go" }); await tools.task_status({});`,
+      ).pipe(Effect.forkChild);
+      yield* Deferred.await(started);
+      yield* Fiber.interrupt(fiber);
+    }
+    expect((yield* execute(`return 1;`)).ok).toBe(true);
   }).pipe(Effect.scoped),
 );
+
+it("what a program returned is cut to the size limit in bytes", () => {
+  const result = { ok: true, result: "語".repeat(4_000), calls: ["1 t3_thread_list ok"] };
+  const fitted = CodeMode.fitResult(result, 8_000);
+  expect(Buffer.byteLength(JSON.stringify(fitted), "utf8")).toBeLessThanOrEqual(8_000);
+  expect(fitted.calls).toEqual(result.calls);
+});

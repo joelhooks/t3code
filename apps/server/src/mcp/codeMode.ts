@@ -1,6 +1,6 @@
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
-import { schemaToType } from "@earendil-works/pi-codemode/declarations";
-import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { resolveSchemaRef, schemaToType } from "@earendil-works/pi-codemode/declarations";
+import { searchCatalog } from "@earendil-works/pi-codemode/discovery";
 import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts";
 import * as Predicate from "effect/Predicate";
 
@@ -13,51 +13,74 @@ export const MAX_CODE_CHARS = 32_000;
 const MAX_CALLS = 50;
 const MAX_CONCURRENT_CALLS = 8;
 const MAX_PROGRAMS = 4;
-const MAX_IMAGES = 4;
-const MAX_CALL_RESULT_CHARS = 1_000_000;
-const MEMORY_LIMIT_BYTES = 64 * 1024 * 1024;
-const MAX_SAVED_RUNS = 64;
-const MAX_SAVED_RESULT_CHARS = 32_000;
+const MEMORY_LIMIT_BYTES = 32 * 1024 * 1024;
 const MAX_ERROR_CHARS = 1_000;
+const MAX_SEARCH_RESULTS = 5;
+const MAX_OUTLINE_CHARS = 1_300;
 
 /**
- * Tools a program may not call. Each one needs the person, ends or holds the turn, starts agents,
- * renders as its own row, or cannot be taken back, so it must stay a visible call of its own.
+ * What a program may call: `true` for every call, or the `action` values it may pass. Each reads, or
+ * sets a named value, so running a program again after a failure or a lost reply changes nothing
+ * more. A tool missing here, such as one that asks the person or starts agents, is called directly.
  */
-export const DIRECT_ONLY_TOOLS: ReadonlySet<string> = new Set([
-  // Needs the person.
-  "request_secret",
-  "pull_request_create",
-  "t3_environment_link",
-  // Shown to the person as its own row.
-  "send_to_user",
-  "html_render",
-  "device_open",
-  "device_screenshot",
-  "decision_AnnotateDecision_send",
-  "decision_WakeDecision_send",
-  // Ends, holds or answers the turn.
-  "t3_background_wait",
-  "t3_submit_output",
-  "t3_thread_wait",
-  "t3_thread_handoff",
-  "t3_worktree_handoff",
-  // Starts agents, which spend money.
-  "delegate_task",
-  "create_threads",
-  "t3_thread_launch",
-  "schedule_task",
-  "run_scheduled_task_now",
-  "t3_workflow",
-  // Changes what agents may reach, or cannot be taken back.
-  "pull_request_merge",
-  "t3_environment_unlink",
-  "t3_environment_preferences_update",
-  "t3_mcp_server_update",
-  "t3_project_delete",
-  "t3_thread_force_stop",
-  "t3_feedback",
-]);
+export const PROGRAM_TOOLS: Readonly<Record<string, true | ReadonlyArray<string>>> = {
+  ci_logs: true,
+  device_list: true,
+  list_issues: true,
+  list_scheduled_tasks: true,
+  list_thread_issues: true,
+  list_thread_pull_requests: true,
+  orchestrator_capabilities: true,
+  preview_status: true,
+  pull_request_list: true,
+  pull_request_read: true,
+  read_issue: true,
+  read_pull_request_guide: true,
+  t3_environment_links: true,
+  t3_environment_read: true,
+  t3_mcp_servers_read: true,
+  t3_preview_list: true,
+  t3_project_list: true,
+  t3_project_read: true,
+  t3_theme_read: true,
+  t3_thread_list: true,
+  t3_thread_read: true,
+  t3_thread_search: true,
+  t3_worktree_list: true,
+  t3_worktree_status: true,
+  task_status: true,
+
+  link_issue: true,
+  link_pull_request: true,
+  link_pull_requests: true,
+  t3_queue: ["list", "read"],
+  t3_thread_group: ["group", "ungroup"],
+  // Settling and archiving can run the project's scripts and stop work.
+  t3_thread_organize: [
+    "pin",
+    "unpin",
+    "snooze",
+    "unsnooze",
+    "unsettle",
+    "unarchive",
+    "mark_unread",
+  ],
+  // Regenerating a title starts a model.
+  t3_thread_update: ["rename"],
+  unlink_issue: true,
+  unlink_pull_request: true,
+  unlink_pull_requests: true,
+};
+
+/** Why `tool` cannot be called with `args` from a program, if it cannot. */
+export const callRefusal = (tool: string, args: Record<string, unknown>): string | undefined => {
+  const allowed = Object.hasOwn(PROGRAM_TOOLS, tool) ? PROGRAM_TOOLS[tool] : undefined;
+  if (allowed === true) return undefined;
+  if (allowed === undefined) return `${tool} cannot run in a program. Call it directly.`;
+  return typeof args.action === "string" && allowed.includes(args.action)
+    ? undefined
+    : `In a program, ${tool} takes only action ${allowed.join(", ")}. Call it directly for the rest.`;
+};
 
 export interface CallerModes {
   readonly runtimeMode: RuntimeMode;
@@ -69,64 +92,87 @@ export interface CallerModes {
  * One approved program would stand in for every approval its calls need, so programs run only
  * where no call is approved one by one.
  */
-export const refusalFor = (modes: CallerModes): string | undefined =>
+export const modeRefusal = (modes: CallerModes): string | undefined =>
   modes.runtimeMode === "full-access" &&
   modes.interactionMode === "default" &&
   (modes.runtimeModeCeiling === undefined || modes.runtimeModeCeiling === "full-access")
     ? undefined
     : `Programs run only in Full access outside Plan mode; this thread is in ${modes.runtimeMode}/${modes.interactionMode}. Call the tool directly.`;
 
-/** `tools.<name>(args)` as a program calls it. Types too long to help render as `unknown`. */
-export const toolSignature = (tool: {
-  readonly name: string;
-  readonly inputSchema: unknown;
-  readonly outputSchema?: unknown;
-}): string => {
-  const type = (schema: unknown, maxChars: number) =>
-    Predicate.isObject(schema)
-      ? schemaToType(schema as Record<string, unknown>, { maxChars })
-      : "unknown";
-  return `tools.${tool.name}(args: ${type(tool.inputSchema, 3_000)}): Promise<${type(tool.outputSchema, 2_000)}>`;
+/** A result's field names, such as `{ threads: [{ threadId, title }], total }`. */
+const outline = (schema: unknown, root: unknown, depth: number): string => {
+  const node =
+    Predicate.isObject(schema) && "$ref" in schema && typeof schema.$ref === "string"
+      ? resolveSchemaRef(schema.$ref, root)
+      : schema;
+  if (!Predicate.isObject(node)) return "";
+  const { anyOf, oneOf, properties, items } = node as Record<string, unknown>;
+  const variants = anyOf ?? oneOf;
+  if (Array.isArray(variants)) {
+    const shapes = variants.map((variant) => outline(variant, root, depth)).filter(Boolean);
+    return [...new Set(shapes)].slice(0, 3).join(" | ");
+  }
+  if (Predicate.isObject(properties)) {
+    if (depth === 0) return "{ … }";
+    const fields = Object.entries(properties).map(([name, field]) => {
+      const nested = outline(field, root, depth - 1);
+      return nested === "" ? name : `${name}: ${nested}`;
+    });
+    return `{ ${fields.join(", ")} }`;
+  }
+  // A recursive list costs depth too, or a schema that nests only lists would never end.
+  const item = items === undefined || depth === 0 ? "" : outline(items, root, depth);
+  return item === "" ? "" : `[${item}]`;
 };
-
-/** `unknown` is a change that was cut off, so it may or may not have happened. */
-type CallStatus = "ok" | "failed" | "cancelled" | "unknown" | "replayed";
-
-interface CallRecord {
-  readonly tool: string;
-  readonly key: string;
-  readonly changes: boolean;
-  status: CallStatus;
-  error?: string;
-  value?: unknown;
-}
-
-interface SavedRun {
-  readonly threadId: ThreadId;
-  readonly code: string;
-  readonly changes: ReadonlyArray<CallRecord>;
-}
-
-export interface ProgramImage {
-  readonly data: Uint8Array;
-  readonly mimeType: string;
-}
-
-/** What one tool call gave the host: a value the program reads, or a failure it can catch. */
-export type CallOutcome =
-  | { readonly ok: true; readonly value: unknown; readonly images: ReadonlyArray<ProgramImage> }
-  | { readonly ok: false; readonly message: string };
 
 export interface ProgramTool {
   readonly name: string;
-  readonly readOnly: boolean;
+  readonly description: string;
+  readonly inputSchema: unknown;
+  readonly outputSchema?: unknown;
 }
 
+/** `tools.<name>(args)` as a program calls it, with the field names of what it resolves to. */
+export const toolSignature = (tool: Omit<ProgramTool, "description">): string => {
+  const input = Predicate.isObject(tool.inputSchema)
+    ? schemaToType(tool.inputSchema as Record<string, unknown>, { maxChars: 3_000 })
+    : "unknown";
+  const output =
+    [3, 2, 1]
+      .map((depth) => outline(tool.outputSchema, tool.outputSchema, depth))
+      .find((shape) => shape.length <= MAX_OUTLINE_CHARS) ?? "";
+  return `tools.${tool.name}(args: ${input}): Promise<${output || "unknown"}>`;
+};
+
+/** What `search(query)` answers inside a program. */
+const describeMatches = (tools: ReadonlyArray<ProgramTool>, query: string) => {
+  const matches = searchCatalog(
+    {
+      tools: tools.map(({ name, description, inputSchema }) => ({
+        name,
+        description,
+        inputSchema: inputSchema as Record<string, unknown>,
+      })),
+      namespaces: [],
+    },
+    query,
+    MAX_SEARCH_RESULTS,
+  );
+  const found = matches.flatMap(({ name }) => tools.find((tool) => tool.name === name) ?? []);
+  return found.length === 0
+    ? `No tool a program can call matches. Programs can call: ${tools.map(({ name }) => name).join(", ")}. Call other T3 tools directly.`
+    : found.map((tool) => `${tool.description}\n${toolSignature(tool)}`).join("\n\n");
+};
+
+/** What one tool call gave the host: a value the program reads, or a failure it can catch. */
+export type CallOutcome =
+  | { readonly ok: true; readonly value: unknown }
+  | { readonly ok: false; readonly message: string };
+
 export interface ProgramInput {
-  readonly threadId: ThreadId;
   readonly code: string;
   readonly timeoutMs: number;
-  readonly resume: string | undefined;
+  /** The tools this caller may use now; a program sees those in `PROGRAM_TOOLS`. */
   readonly tools: ReadonlyArray<ProgramTool>;
   /** Makes the call exactly as the agent would, after checking the thread may still run programs. */
   readonly call: (
@@ -142,89 +188,44 @@ export interface ProgramResult {
   readonly result?: unknown;
   readonly logs?: ReadonlyArray<string>;
   readonly error?: string;
-  /** One line per call, in the order the program made them. */
+  /** One line per call, in the order the program made them, so the thread shows what ran. */
   readonly calls: ReadonlyArray<string>;
-  readonly runId?: string;
   readonly next?: string;
 }
 
-const stableJson = (value: unknown): string =>
-  JSON.stringify(value, (_key, nested: unknown) =>
-    Predicate.isObject(nested) && !Array.isArray(nested)
-      ? Object.fromEntries(Object.entries(nested).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
-      : nested,
-  ) ?? "";
-
 const cut = (text: string, max: number) => (text.length <= max ? text : `${text.slice(0, max)}…`);
 
-const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
-
-const callLine = (record: CallRecord, index: number) =>
-  `${index + 1} ${record.tool} ${record.status}${record.changes ? " (change)" : ""}${
-    record.error === undefined ? "" : `: ${cut(record.error, 200)}`
-  }`;
-
-/** Whether a change of this run happened, or may have. */
-const maybeDone = (record: CallRecord) =>
-  record.changes &&
-  (record.status === "ok" || record.status === "replayed" || record.status === "unknown");
+/** `unfinished`: the program ended first, so the call may or may not have gone through. */
+interface CallRecord {
+  readonly tool: string;
+  status: "ok" | "failed" | "unfinished";
+  error?: string;
+}
 
 /**
  * Runs programs in a QuickJS VM on a worker thread. A program reaches nothing but the calls in
  * `ProgramInput.call`: the VM has no files, network, environment, timers or modules.
  */
-export const make = (runIdPrefix: string) => {
+export const make = () => {
   let running = 0;
-  let started = 0;
-  // Changes made by programs that did not finish, so a retry does not make them twice. A server
-  // restart forgets them; `next` tells the agent to check before it repeats anything.
-  const saved = new Map<string, SavedRun>();
-  const active = new Map<ThreadId, string>();
 
-  const save = (runId: string, run: SavedRun) => {
-    saved.set(runId, run);
-    for (const oldest of saved.keys()) {
-      if (saved.size <= MAX_SAVED_RUNS) break;
-      saved.delete(oldest);
+  const acquireWorker = () => {
+    if (running >= MAX_PROGRAMS) {
+      throw new Error("Too many programs are running here. Try again, or call the tools directly.");
     }
+    running += 1;
+    // Released when the worker is gone, since one still exiting still costs a core.
+    return () => {
+      running -= 1;
+    };
   };
 
-  const refuse = (
-    error: string,
-  ): { result: ProgramResult; images: ReadonlyArray<ProgramImage> } => ({
-    result: { ok: false, error, calls: [] },
-    images: [],
-  });
-
-  const run = async (input: ProgramInput) => {
-    if (active.has(input.threadId)) {
-      return refuse("This thread is already running a program. Wait for it, then try again.");
-    }
-    const resumed = input.resume === undefined ? undefined : saved.get(input.resume);
-    if (input.resume !== undefined && resumed?.threadId !== input.threadId) {
-      return refuse(
-        `No unfinished run ${input.resume} for this thread. Read the current state before you repeat a change.`,
-      );
-    }
-    if (input.resume === undefined) {
-      for (const [runId, previous] of saved) {
-        if (previous.threadId === input.threadId && previous.code === input.code) {
-          return refuse(
-            `This program already ran and stopped after making changes. Pass resume: "${runId}" so they are not made again.`,
-          );
-        }
-      }
-    }
-
-    started += 1;
-    const runId = `${runIdPrefix}-${started}`;
+  const run = async (input: ProgramInput): Promise<ProgramResult> => {
     const records: Array<CallRecord> = [];
-    const images: Array<ProgramImage> = [];
     const stop = new AbortController();
     const onAbort = () => stop.abort(input.signal.reason);
     if (input.signal.aborted) onAbort();
     else input.signal.addEventListener("abort", onAbort, { once: true });
-    const unclaimed = [...(resumed?.changes ?? [])];
 
     let calling = 0;
     const waiting: Array<() => void> = [];
@@ -241,141 +242,109 @@ export const make = (runIdPrefix: string) => {
       }
     };
 
-    const callTool = async (tool: ProgramTool, args: unknown, signal: AbortSignal) => {
+    const callTool = async (tool: string, args: unknown, signal: AbortSignal) => {
       if (records.length >= MAX_CALLS) {
         const error = new Error(`A program can make ${MAX_CALLS} calls. Split the work.`);
         // Stops the VM too: a loop that catches the error would keep the server answering it.
         stop.abort(error);
         throw error;
       }
-      const input_ = args ?? {};
-      if (!Predicate.isObject(input_) || Array.isArray(input_)) {
-        throw new Error(`tools.${tool.name} takes one object.`);
-      }
-      const record: CallRecord = {
-        tool: tool.name,
-        key: `${tool.name} ${stableJson(input_)}`,
-        changes: !tool.readOnly,
-        status: "cancelled",
-      };
+      const record: CallRecord = { tool, status: "unfinished" };
       records.push(record);
       const fail = (message: string): never => {
         record.status = "failed";
-        record.error = cut(message, MAX_ERROR_CHARS);
+        record.error = cut(message, 120);
         throw new Error(message);
       };
-      if (DIRECT_ONLY_TOOLS.has(tool.name)) {
-        return fail(`${tool.name} cannot run in a program. Call it directly.`);
+      const fields = args ?? {};
+      if (!Predicate.isObject(fields) || Array.isArray(fields)) {
+        return fail(`tools.${tool} takes one object.`);
       }
-      const index = record.changes ? unclaimed.findIndex(({ key }) => key === record.key) : -1;
-      const earlier = index === -1 ? undefined : unclaimed.splice(index, 1)[0];
-      if (earlier !== undefined) {
-        record.status = earlier.status === "unknown" ? "unknown" : "replayed";
-        record.value = earlier.value;
-        if (earlier.status === "unknown") {
-          record.error = `Run ${input.resume} was cut off during this change, so it may have happened. Check, then continue without repeating it.`;
-          throw new Error(record.error);
-        }
-        return earlier.value;
-      }
+      const refusal = callRefusal(tool, fields as Record<string, unknown>);
+      if (refusal !== undefined) return fail(refusal);
       return withSlot(async () => {
         if (signal.aborted) throw new Error("The program ended.");
-        if (record.changes) record.status = "unknown";
-        const outcome = await input.call(tool.name, input_ as Record<string, unknown>, signal);
-        // A cut-off change stays `unknown`: its outcome is the interruption, not the tool's answer.
+        const outcome = await input.call(tool, fields as Record<string, unknown>, signal);
         if (signal.aborted) throw new Error("The program ended.");
         if (!outcome.ok) return fail(outcome.message);
-        const json = JSON.stringify(outcome.value) ?? "null";
         record.status = "ok";
-        if (record.changes && json.length <= MAX_SAVED_RESULT_CHARS) record.value = outcome.value;
-        images.push(...outcome.images.slice(0, MAX_IMAGES - images.length));
-        if (json.length > MAX_CALL_RESULT_CHARS) {
-          throw new Error(`${tool.name} returned too much for a program. Ask it for less.`);
-        }
         return outcome.value;
       });
     };
 
-    active.set(input.threadId, runId);
+    const available = input.tools.filter(({ name }) => Object.hasOwn(PROGRAM_TOOLS, name));
     try {
-      const sandbox = new CodemodeSandbox({
-        tools: input.tools.map((tool) => ({
-          name: tool.name,
-          execute: (args, { signal }) => callTool(tool, args, signal),
+      const outcome = await new CodemodeSandbox({
+        tools: available.map(({ name }) => ({
+          name,
+          execute: (args, { signal }) => callTool(name, args, signal),
         })),
+        globals: [
+          { name: "search", execute: (query) => describeMatches(available, String(query)) },
+        ],
         timeoutMs: input.timeoutMs,
         memoryLimitBytes: MEMORY_LIMIT_BYTES,
-        // A worker still exiting still costs a core, so it holds its slot until it is gone.
-        acquireWorker: () => {
-          if (running >= MAX_PROGRAMS) {
-            throw new Error(
-              "Too many programs are running here. Try again, or call tools directly.",
-            );
-          }
-          running += 1;
-          return () => {
-            running -= 1;
-          };
-        },
-      });
-      const outcome = await sandbox.execute(input.code, { signal: stop.signal });
+        acquireWorker,
+      }).execute(input.code, { signal: stop.signal });
       const logs = outcome.output.flatMap((item) => (item.type === "text" ? [item.text] : []));
-      const undecided = records.filter(
-        ({ status, error }) => status === "unknown" && error === undefined,
+      const calls = records.map(
+        ({ tool, status, error }, index) =>
+          `${index + 1} ${tool} ${status}${error === undefined ? "" : `: ${error}`}`,
       );
-      const failed = !outcome.ok || undecided.length > 0;
-      // What a resumed run did not reach still happened, so the next resume must know it too.
-      const changes = [...records.filter(maybeDone), ...unclaimed];
-      const resumable = failed && changes.length > 0;
-      if (input.resume !== undefined) saved.delete(input.resume);
-      if (resumable) save(runId, { threadId: input.threadId, code: input.code, changes });
-      const result: ProgramResult = {
-        ok: !failed,
-        ...(outcome.ok && outcome.value !== undefined ? { result: outcome.value } : {}),
-        ...(logs.length === 0 ? {} : { logs }),
-        ...(outcome.ok
-          ? undecided.length === 0
-            ? {}
-            : {
-                error:
-                  "The program ended before every change it started had an answer. Await each call.",
+      const shared = { ...(logs.length === 0 ? {} : { logs }), calls };
+      if (!outcome.ok) {
+        return {
+          ok: false,
+          error: cut(`${outcome.error.kind}: ${outcome.error.message}`, MAX_ERROR_CHARS),
+          ...shared,
+          ...(records.some(({ status }) => status !== "failed")
+            ? {
+                next: "Calls marked ok stay done. Every call here is safe to repeat: fix the program and send it again.",
               }
-          : { error: cut(`${outcome.error.kind}: ${outcome.error.message}`, MAX_ERROR_CHARS) }),
-        calls: records.map(callLine),
-        ...(resumable
+            : {}),
+        };
+      }
+      const unfinished = records.some(({ status }) => status === "unfinished");
+      return {
+        ok: !unfinished,
+        ...(outcome.value === undefined ? {} : { result: outcome.value }),
+        ...(unfinished
           ? {
-              runId,
-              next: `Changes marked ok are done; unknown ones may be. To continue, send the fixed program with resume: "${runId}": the same calls return their earlier results instead of running again.`,
+              error:
+                "The program returned before every call it started had finished. Await each call.",
             }
           : {}),
+        ...shared,
       };
-      return { result, images };
-    } catch (error) {
-      return refuse(`The program could not start: ${errorText(error)}`);
     } finally {
       input.signal.removeEventListener("abort", onAbort);
-      active.delete(input.threadId);
     }
   };
 
   return { run };
 };
 
-/** Fits `result` in `maxBytes`, cutting what the program returned before the record of its calls. */
+/** Fits the encoded `result` in `maxBytes`, cutting what the program returned before its calls. */
 export const fitResult = (result: ProgramResult, maxBytes: number): ProgramResult => {
   const size = (value: unknown) => Buffer.byteLength(JSON.stringify(value) ?? "", "utf8");
   if (size(result) <= maxBytes) return result;
-  const { result: returned, logs, ...rest } = result;
-  const room = Math.max(500, maxBytes - size(rest) - 400);
+  const { result: returned, logs, calls, ...rest } = result;
+  const output = JSON.stringify({
+    ...(returned === undefined ? {} : { returned }),
+    ...(logs === undefined ? {} : { logs }),
+  });
+  const next = `Output was cut. Return less.${rest.next === undefined ? "" : ` ${rest.next}`}`;
+  for (
+    let chars = Math.min(output.length, maxBytes);
+    chars > 100;
+    chars = Math.floor(chars / 1.5)
+  ) {
+    const fitted = { ...rest, result: cut(output, chars), calls, next };
+    if (size(fitted) <= maxBytes) return fitted;
+  }
   return {
     ...rest,
-    result: cut(
-      JSON.stringify({
-        ...(returned === undefined ? {} : { returned }),
-        ...(logs ? { logs } : {}),
-      }),
-      Math.floor(room / 2),
-    ),
-    next: `Output was cut. Return less.${rest.next === undefined ? "" : ` ${rest.next}`}`,
+    calls: [...calls.slice(0, 10), `… ${calls.length} calls in all`],
+    next,
   };
 };

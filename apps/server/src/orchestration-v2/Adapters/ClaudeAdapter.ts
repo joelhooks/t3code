@@ -3221,7 +3221,7 @@ export function claudeMcpQueryOverrides(input: {
   readonly mcpSession: McpProviderSession.McpProviderSessionConfig | undefined;
   readonly readOnlySandbox: boolean;
   readonly allowedTools?: ReadonlyArray<string>;
-  /** Lists `tool_execute` and the tools it cannot call, in place of every T3 tool. */
+  /** Also lists `tool_execute`, which runs a program over T3's tools. */
   readonly codeMode?: boolean;
 }): {
   readonly allowedTools?: ReadonlyArray<string>;
