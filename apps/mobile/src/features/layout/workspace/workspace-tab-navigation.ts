@@ -16,6 +16,7 @@ type RouteLike = {
 type ThreadSelection = NonNullable<WorkspaceSelections["threads"]>;
 type PullRequestSelection = NonNullable<WorkspaceSelections["pullRequests"]>;
 type IssueSelection = NonNullable<WorkspaceSelections["issues"]>;
+type HomeThread = { readonly environmentId: string; readonly threadId: string };
 
 /** Opened when Settings has columns and none of its pages has been opened yet. */
 export const DEFAULT_SETTINGS_PAGE = "SettingsEnvironments" satisfies SettingsPageTarget;
@@ -188,17 +189,21 @@ export function workspaceSelectionsIn(
     (next.threads?.environmentId !== environmentId ||
       next.threads.threadId !== threadId ||
       next.threads.key !== keyOf(thread) ||
-      next.threadsDraft)
+      next.threadsDraft ||
+      next.threadsList)
   ) {
-    const { threadsDraft: _, ...rest } = next;
+    const { threadsDraft: _, threadsList: _list, ...rest } = next;
     next = { ...rest, threads: { environmentId, threadId, key: keyOf(thread) } };
   } else if (
     thread?.key !== undefined &&
     !threadId &&
-    (next.threadsDraft?.key !== thread.key || next.threadsDraft.params !== thread.params)
+    (next.threadsDraft?.key !== thread.key ||
+      next.threadsDraft.params !== thread.params ||
+      next.threadsList)
   ) {
     const pushed = thread !== first;
-    next = { ...next, threadsDraft: { key: thread.key, params: thread.params, pushed } };
+    const { threadsList: _, ...rest } = next;
+    next = { ...rest, threadsDraft: { key: thread.key, params: thread.params, pushed } };
   }
   const pullRequestRoute = routes.findLast((route) => route.name === "PullRequest");
   const pullRequest = pullRequestSelection(pullRequestRoute?.params);
@@ -255,6 +260,7 @@ function detailRoute(
   selections: WorkspaceSelections,
   check: WorkspaceSelectionCheck,
   seedPullRequest?: (identity: Omit<PullRequestSelection, "key">) => object,
+  homeThread?: HomeThread,
 ): RouteLike | undefined {
   if (tab === "threads") {
     const draft = selections.threadsDraft;
@@ -270,7 +276,8 @@ function detailRoute(
       );
     }
     const thread = selections.threads;
-    if (!thread || !check.thread(thread)) return undefined;
+    // A chat made Home after it was remembered belongs to the Home tab.
+    if (!thread || sameChat(thread, homeThread) || !check.thread(thread)) return undefined;
     return (
       state.routes.find((route) => showsThread(route, thread)) ?? {
         key: thread.key,
@@ -304,9 +311,28 @@ function detailRoute(
   );
 }
 
+function sameChat(thread: HomeThread, other: HomeThread | undefined) {
+  return thread.environmentId === other?.environmentId && thread.threadId === other.threadId;
+}
+
+/**
+ * Whether Threads opens on its last chat without columns: it does when the chat was still open
+ * as the user left the tab, not when they had gone back to the list. Pressed in a chat of its
+ * own it opens the list, like any selected tab pressed again.
+ */
+function threadsReturnsToChat(
+  state: { readonly routes: readonly RouteLike[] },
+  selections: WorkspaceSelections,
+  homeThread: HomeThread | undefined,
+) {
+  const first = firstWorkspacePage(state.routes);
+  const inHome = homeThread !== undefined && first !== undefined && showsThread(first, homeThread);
+  return !selections.threadsList && (first?.name !== "Thread" || inHome);
+}
+
 function homeThreadRoute(
   state: { readonly routes: readonly RouteLike[] },
-  homeThread: { readonly environmentId: string; readonly threadId: string } | undefined,
+  homeThread: HomeThread | undefined,
 ): RouteLike | undefined {
   if (!homeThread) return undefined;
   return (
@@ -319,8 +345,9 @@ function homeThreadRoute(
 
 /**
  * Root stack for opening a workspace tab. Columns reopen the tab's last page (Settings falls back
- * to its default); without columns, `home` opens the configured Home thread directly and other
- * tabs open on their list. Existing routes keep their keys and `overlays` stay on top.
+ * to its default); without columns, `home` opens the configured Home thread directly, Threads
+ * returns to the chat it was left on with `returnsToChat`, and other tabs open on their list.
+ * Existing routes keep their keys and `overlays` stay on top.
  */
 export function workspaceTabNavigationState<
   State extends { readonly routes: readonly RouteLike[] },
@@ -333,7 +360,8 @@ export function workspaceTabNavigationState<
     readonly check: WorkspaceSelectionCheck;
     readonly overlays?: readonly RouteLike[];
     readonly seedPullRequest?: (identity: Omit<PullRequestSelection, "key">) => object;
-    readonly homeThread?: { readonly environmentId: string; readonly threadId: string };
+    readonly homeThread?: HomeThread;
+    readonly returnsToChat?: boolean;
   },
 ) {
   const overlays = options.overlays ?? [];
@@ -357,8 +385,19 @@ export function workspaceTabNavigationState<
   const page =
     tab === "home"
       ? homeThreadRoute(state, options.homeThread)
-      : options.columns && (tab === "threads" || tab === "pullRequests" || tab === "issues")
-        ? detailRoute(state, tab, selections, options.check, options.seedPullRequest)
+      : (options.columns && (tab === "pullRequests" || tab === "issues")) ||
+          (tab === "threads" &&
+            (options.columns ||
+              (options.returnsToChat &&
+                threadsReturnsToChat(state, selections, options.homeThread))))
+        ? detailRoute(
+            state,
+            tab,
+            selections,
+            options.check,
+            options.seedPullRequest,
+            options.homeThread,
+          )
         : undefined;
   const kept = page === firstWorkspacePage(state.routes) || !page || !state.routes.includes(page);
   const detail = kept ? page : { ...page, key: undefined };
@@ -375,7 +414,8 @@ export function workspaceTabPage(
     readonly columns: boolean;
     readonly check: WorkspaceSelectionCheck;
     readonly seedPullRequest?: (identity: Omit<PullRequestSelection, "key">) => object;
-    readonly homeThread?: { readonly environmentId: string; readonly threadId: string };
+    readonly homeThread?: HomeThread;
+    readonly returnsToChat?: boolean;
   },
 ) {
   const page = workspaceTabNavigationState(state, tab, selections, options).routes.find(

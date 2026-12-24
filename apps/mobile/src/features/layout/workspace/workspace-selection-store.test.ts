@@ -53,6 +53,7 @@ vi.mock("../../../lib/layout", () => ({ deriveLayout: () => ({ usesSplitView: tr
 vi.mock("../../../connection/catalog", () => ({
   environmentCatalog: { catalogValueAtom: { isReady: false } },
 }));
+vi.mock("../../../state/preferences", () => ({ mobilePreferencesAtom: {} }));
 vi.mock("../../../state/presentation", () => ({ environmentPresentations: {} }));
 vi.mock("../../../state/atom-registry", () => ({
   appAtomRegistry: { get: (atom: unknown) => atom },

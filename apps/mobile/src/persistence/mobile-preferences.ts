@@ -115,6 +115,8 @@ const WorkspaceSelections = Schema.Struct({
       key: Schema.optional(Schema.String),
     }),
   ),
+  /** The Threads tab was last on its list, with no chat opened since. */
+  threadsList: Schema.optional(Schema.Boolean),
   settings: Schema.optional(Schema.String),
   settingsKey: Schema.optional(Schema.String),
   /** A draft the threads tab showed after its last chat; only meaningful in its session. */

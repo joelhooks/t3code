@@ -281,6 +281,7 @@ function nativeTabs(columns: boolean) {
   let selections: WorkspaceSelections = {};
   let tapped: WorkspaceTab = "threads";
   const stacks = new Map<string, readonly string[]>();
+  const gone = new Set<string>();
   const act = (action: object) => {
     const next = router.getStateForAction(state, action as never, options);
     if (!next) return undefined;
@@ -295,6 +296,8 @@ function nativeTabs(columns: boolean) {
       .filter((route) => route.name !== "Home" && route.name !== "Settings")
       .map((route) => route.key);
     stacks.set(slot, has);
+    // What the tabs provider records when the Threads tab shows its list.
+    if (slot === "threads" && state.index === 0) selections = { ...selections, threadsList: true };
     return { slot, had, has };
   };
   const reset = (payload: object) => act({ type: "RESET", payload: { ...payload, stale: false } });
@@ -315,11 +318,13 @@ function nativeTabs(columns: boolean) {
       return reset(
         workspaceTabNavigationState(state, tab, selections, {
           columns: columns && workspaceUsesColumns(tab === "settings" ? "threads" : tab),
-          check: available,
+          check: { ...available, thread: ({ threadId }) => !gone.has(threadId) },
           homeThread,
+          returnsToChat: true,
         }),
       );
     },
+    remove: (threadId: string) => void gone.add(threadId),
   };
 }
 type NativeStep = ReturnType<ReturnType<typeof nativeTabs>["back"]>;
@@ -330,6 +335,78 @@ function popsFromTheTop(step: NativeStep) {
   const kept = step.has.filter((key) => step.had.includes(key));
   return kept.every((key, index) => step.had[index] === key && step.has[index] === key);
 }
+
+describe("Threads on a folded Duo or phone", () => {
+  const chatA = { environmentId: "env", threadId: "thread-a" };
+  const chatB = { environmentId: "env", threadId: "thread-b" };
+  const list = { name: "Home" };
+
+  it("hops between the Home chat and the chat Threads was left on, on the same screen", () => {
+    const app = nativeTabs(false);
+    app.open({ name: "Thread", params: chatA });
+    const { key } = app.shown();
+    for (const away of ["home", "home", "inbox", "pullRequests", "settings"] as const) {
+      app.tab(away);
+      app.tab("threads");
+      expect(app.shown()).toMatchObject({ key, name: "Thread", params: chatA });
+    }
+  });
+
+  it("opens the list when pressed in a chat, and stays on it until another chat opens", () => {
+    const app = nativeTabs(false);
+    app.open({ name: "Thread", params: chatA });
+    app.tab("home");
+    app.tab("threads");
+    app.tab("threads");
+    expect(app.shown()).toMatchObject(list);
+    app.tab("home");
+    app.tab("threads");
+    expect(app.shown()).toMatchObject(list);
+    app.open({ name: "Thread", params: chatB });
+    app.tab("home");
+    app.tab("threads");
+    expect(app.shown()).toMatchObject({ params: chatB });
+  });
+
+  // regression: upstream's first version threw people who had gone Back to the list into the chat
+  it("returns to the list after Back, from the chat or from the Home chat", () => {
+    const app = nativeTabs(false);
+    app.open({ name: "Thread", params: chatA });
+    app.back();
+    app.tab("inbox");
+    app.tab("threads");
+    expect(app.shown()).toMatchObject(list);
+    app.open({ name: "Thread", params: chatA });
+    app.tab("home");
+    app.back();
+    expect(app.shown()).toMatchObject(list);
+    app.tab("home");
+    app.tab("threads");
+    expect(app.shown()).toMatchObject(list);
+  });
+
+  it("opens the list without a chat to return to", () => {
+    const app = nativeTabs(false);
+    app.tab("home");
+    app.tab("threads");
+    expect(app.shown()).toMatchObject(list);
+    app.open({ name: "Thread", params: chatA });
+    app.tab("home");
+    app.remove(chatA.threadId);
+    app.tab("threads");
+    expect(app.shown()).toMatchObject(list);
+  });
+
+  it("does not return to a chat that has since become the Home chat", () => {
+    const opened = workspaceTabNavigationState(
+      { routes: [home, thread] },
+      "threads",
+      workspaceSelectionsIn([home, thread], {}),
+      { columns: false, check: available, homeThread: thread.params, returnsToChat: true },
+    );
+    expect(names(opened)).toEqual(["Home"]);
+  });
+});
 
 describe("native stacks across tabs", () => {
   const chatA = { environmentId: "env", threadId: "thread-a" };
