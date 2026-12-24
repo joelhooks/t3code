@@ -1,4 +1,5 @@
 import {
+  canRunWake,
   formatAwakeCountdown,
   formatAwakeElapsed,
   hasWaitingWake,
@@ -161,9 +162,11 @@ function WaitingWake(props: {
         >
           {gt({ context: "button, discards a waiting wake" })`Drop`}
         </Button>
-        <Button size="xs" disabled={pending || !canOperate} onClick={() => void run("run")}>
-          <T>Run wake</T>
-        </Button>
+        {canRunWake(watch) ? (
+          <Button size="xs" disabled={pending || !canOperate} onClick={() => void run("run")}>
+            <T>Run wake</T>
+          </Button>
+        ) : null}
       </footer>
     </article>
   );

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// oxlint-disable effecttsgo/node-builtin-import -- A bare stdio program the server launches as Claude.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-fetch -- A bare stdio program the server launches as Claude.
 /**
  * Stands in for the Claude program under the real SDK and adapter: no model, account or network. It
  * writes down every prompt it reads, then answers it as the program does, naming the prompt it answers.
@@ -21,7 +21,28 @@ interface Input {
   readonly uuid?: string;
   readonly message?: { readonly content?: unknown };
   readonly request_id?: string;
-  readonly request?: { readonly subtype?: string };
+  readonly request?: {
+    readonly subtype?: string;
+    readonly hooks?: Record<
+      string,
+      ReadonlyArray<{
+        readonly matcher?: string;
+        readonly hookCallbackIds: ReadonlyArray<string>;
+      }>
+    >;
+    readonly servers?: Record<
+      string,
+      { readonly url: string; readonly headers?: Record<string, string> }
+    >;
+  };
+  readonly response?: { readonly request_id?: string; readonly response?: HookAnswer };
+}
+
+interface HookAnswer {
+  readonly hookSpecificOutput?: {
+    readonly permissionDecision?: string;
+    readonly permissionDecisionReason?: string;
+  };
 }
 
 /** The same lines as `RecordingReplayAgent`, so a test reads either agent alike. */
@@ -56,8 +77,84 @@ const answers: Record<string, object> = {
   mcp_set_servers: { added: [], removed: [], errors: {} },
 };
 
+/** One T3 Code tool call to make during the next turn, by the agent or by a subagent it runs. */
+const callPath = NodePath.join(folder, "call-tool.json");
+let hooks: NonNullable<NonNullable<Input["request"]>["hooks"]> = {};
+let t3: { readonly url: string; readonly headers?: Record<string, string> } | undefined;
+const hookAnswers = new Map<string, (answer: HookAnswer) => void>();
+
+/** Asks the hooks that match, as the program does before each tool runs. */
+const askHooks = async (tool: string, input: unknown, agentId: string | undefined) => {
+  for (const { matcher, hookCallbackIds } of hooks.PreToolUse ?? []) {
+    if (matcher !== undefined && matcher !== tool) continue;
+    for (const callbackId of hookCallbackIds) {
+      const requestId = NodeCrypto.randomUUID();
+      const answered = new Promise<HookAnswer>((resolve) => hookAnswers.set(requestId, resolve));
+      send({
+        type: "control_request",
+        request_id: requestId,
+        request: {
+          subtype: "hook_callback",
+          callback_id: callbackId,
+          input: {
+            hook_event_name: "PreToolUse",
+            session_id: sessionId,
+            transcript_path: "",
+            cwd: process.cwd(),
+            tool_name: tool,
+            tool_input: input,
+            tool_use_id: requestId,
+            ...(agentId === undefined ? {} : { agent_id: agentId, agent_type: "general-purpose" }),
+          },
+        },
+      });
+      const { hookSpecificOutput: decision } = await answered;
+      if (decision?.permissionDecision === "deny") return decision.permissionDecisionReason;
+    }
+  }
+  return undefined;
+};
+
+/** A subagent's calls go out over its parent's own connection. */
+const callMcp = async (name: string, input: unknown) => {
+  if (t3 === undefined) return "no T3 Code tools";
+  const { headers, url } = t3;
+  let session: string | null = null;
+  const post = async (body: object) => {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: {
+        ...headers,
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        ...(session === null ? {} : { "mcp-session-id": session }),
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", ...body }),
+    });
+    session = response.headers.get("mcp-session-id") ?? session;
+    return await response.text();
+  };
+  const clientInfo = { name: "claude-code", version: "2.1.300" };
+  const params = { protocolVersion: "2025-06-18", capabilities: {}, clientInfo };
+  await post({ id: 1, method: "initialize", params });
+  await post({ method: "notifications/initialized" });
+  return await post({ id: 2, method: "tools/call", params: { name, arguments: input } });
+};
+
+const callTool = async () => {
+  if (!NodeFS.existsSync(callPath)) return;
+  const { agentId, input, tool } = JSON.parse(NodeFS.readFileSync(callPath, "utf8")) as {
+    readonly agentId?: string;
+    readonly input: unknown;
+    readonly tool: string;
+  };
+  NodeFS.rmSync(callPath);
+  const refusal = await askHooks(`mcp__t3-code__${tool}`, input, agentId);
+  record({ answer: refusal ?? (await callMcp(tool, input)) });
+};
+
 let opened = false;
-const answer = (prompt: Input) => {
+const answer = async (prompt: Input) => {
   record({ frame: { method: "session/prompt", params: prompt.message } });
   if (!opened) {
     opened = true;
@@ -74,6 +171,7 @@ const answer = (prompt: Input) => {
     });
   }
   say({ type: "command_lifecycle", command_uuid: prompt.uuid, state: "started" });
+  await callTool();
   say({
     type: "assistant",
     parent_tool_use_id: null,
@@ -111,8 +209,14 @@ record({ pids: [process.pid] });
 const input = NodeReadline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 input.on("line", (line) => {
   const frame = JSON.parse(line) as Input;
-  if (frame.type === "user") return answer(frame);
+  if (frame.type === "user") return void answer(frame);
+  if (frame.type === "control_response") {
+    const { request_id: id = "", response = {} } = frame.response ?? {};
+    return hookAnswers.get(id)?.(response);
+  }
   if (frame.type !== "control_request") return;
+  hooks = frame.request?.hooks ?? hooks;
+  t3 = frame.request?.servers?.["t3-code"] ?? t3;
   send({
     type: "control_response",
     response: {

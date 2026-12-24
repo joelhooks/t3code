@@ -509,10 +509,12 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
     threadId: string,
     input: { readonly [key: string]: unknown },
     tool = "awakes_watch",
+    /** Has a subagent in the agent's own session make the call. Only the Claude stand-in can. */
+    agentId?: string,
   ) {
     yield* fs.writeFileString(
       path.join(home, "call-tool.json"),
-      yield* encodeJson({ tool, input }),
+      yield* encodeJson({ tool, input, agentId }),
     );
     const answers = entries.pipe(Effect.map((all) => all.flatMap(({ answer }) => answer ?? [])));
     const before = (yield* answers).length;
@@ -621,6 +623,17 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
           text,
           attachments: [],
           dispatchMode: { type: "queue_after_active" },
+          createdBy: "user",
+          creationSource: "web",
+        })),
+      /** Forks the thread where it is now. */
+      fork: (to: string) =>
+        dispatch((commandId) => ({
+          type: "thread.fork",
+          commandId,
+          sourceThreadId: self,
+          targetThreadId: ThreadId.make(to),
+          sourcePoint: { type: "latest_stable" },
           createdBy: "user",
           creationSource: "web",
         })),

@@ -5,6 +5,7 @@ import {
   formatAwakeCountdown,
   formatAwakeElapsed,
   groupAwakes,
+  canRunWake,
   hasWaitingWake,
   runLetsOthersThrough,
 } from "@t3tools/client-runtime/cartridges";
@@ -269,13 +270,15 @@ function WaitingWake(props: {
         </Text>
       ) : null}
       <View className="flex-row flex-wrap gap-2">
-        <Button
-          tone="primary"
-          label={gt`Run wake`}
-          loading={pending === "run"}
-          disabled={!canOperate || pending !== null}
-          onPress={() => void act("run")}
-        />
+        {canRunWake(watch) ? (
+          <Button
+            tone="primary"
+            label={gt`Run wake`}
+            loading={pending === "run"}
+            disabled={!canOperate || pending !== null}
+            onPress={() => void act("run")}
+          />
+        ) : null}
         <Button
           tone="danger"
           label={gt({ context: "button, discards a waiting wake" })`Drop`}

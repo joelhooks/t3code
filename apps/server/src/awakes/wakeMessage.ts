@@ -6,6 +6,10 @@ const PREFIX = "message:awakes:";
 export const wakeMessageId = (watchId: string, key: string): MessageId =>
   MessageId.make(`${PREFIX}${watchId}:${key}`);
 
+/** Not a wake's prefix: the mail relay takes any message with that one for the start of a turn. */
+export const noticeMessageId = (watchId: string, key: string): MessageId =>
+  MessageId.make(`notice:awakes:${watchId}:${key}`);
+
 /** Titles the notice of a wake that a restart left waiting for a person. */
 export const WAKE_PAUSED_TITLE = "Wake paused";
 

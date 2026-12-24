@@ -19,6 +19,7 @@ import type {
   OrchestrationV2AppThread,
   OrchestrationV2DomainEvent,
   OrchestrationV2Run,
+  OrchestrationV2ThreadHandoff,
   OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -56,8 +57,15 @@ import { commandsBlockedBy, pausedForMs, pauseWatch, resumeWatch } from "./pause
 import { awakesRefusal } from "./refusal.ts";
 import { secretRefusal } from "./secretText.ts";
 import { dispatchWake } from "./sendFault.ts";
+import { delegatedRefusal } from "./subagents.ts";
 import * as WakeAlerts from "./WakeAlerts.ts";
-import { wakeMessageId, warnsOfRepeat, withRepeatWarning } from "./wakeMessage.ts";
+import {
+  isWakeMessageId,
+  noticeMessageId,
+  wakeMessageId,
+  warnsOfRepeat,
+  withRepeatWarning,
+} from "./wakeMessage.ts";
 import * as WakePrompts from "./WakePrompts.ts";
 import { idleMsSince, type WakeProgress, wakeProgress } from "./wakeProgress.ts";
 import {
@@ -70,19 +78,29 @@ import {
   endTurn,
   endWatch,
   excuseWake,
+  isBehindDeadline,
+  isOldNotice,
   isSetAside,
+  lastChecks,
   isThreadBroken,
+  leaveThread,
+  moveReport,
   needsPersonFrom,
   nextWake,
+  pauseForMove,
   reopenWake,
+  retryNotice,
   type SensorCheck,
   settleDelivery,
+  settleNotice,
+  showInstead,
   type StoredWatch,
   toRecord,
   updateWake,
   wakeAt,
   type WakeWait,
   wakeWaitOf,
+  warnOfOften,
   type WatchDefinition,
   type WatchEvent,
 } from "./watchState.ts";
@@ -114,6 +132,8 @@ const IDLE_BETWEEN_WAKES = MINUTE;
 const SETTLE_AFTER_TURN = 5 * SECOND;
 /** Enough to cover every turn since the last wake on a thread that chats in short turns. */
 const RECENT_RUNS = 50;
+/** More wakes than this in an hour is worth a warning. It is the mail relay's own hourly limit. */
+const OFTEN_WAKES = 12;
 /** A delivery step's answers that are not a delay: look again at once, or wait for news. */
 const STEP_AGAIN = 0;
 const NO_WAIT_LIMIT = Number.POSITIVE_INFINITY;
@@ -186,6 +206,14 @@ export class AwakesService extends Context.Service<
       | AwakesWakeRefusedError
       | AwakesStore.AwakesStoreError
     >;
+    /**
+     * Pauses the thread's watches before it moves to `label`, and returns what they waited for, to
+     * tell the thread there. It stays true until the move ends, as nothing here fires meanwhile.
+     */
+    readonly movingOut: (
+      threadId: ThreadId,
+      label: string,
+    ) => Effect.Effect<ReturnType<typeof moveReport>, AwakesStore.AwakesStoreError>;
   }
 >()("t3/awakes/AwakesService") {}
 
@@ -207,11 +235,11 @@ const hasLeftThread = ({ type }: WakeProgress): boolean =>
   type === "missing" || type === "failed" || type === "stopped" || type === "unconfirmed";
 
 const isUnfinished = (watch: StoredWatch) =>
-  watch.status === "active" || watch.facts.pending.length > 0;
+  watch.status === "active" || watch.facts.pending.length + watch.facts.notices.length > 0;
 
 /** Something of this watch's is still in its thread, or on the way there. */
 const owesThread = ({ facts }: StoredWatch) =>
-  facts.pending.length > 0 || facts.turn !== null || facts.withdraw.length > 0;
+  facts.pending.length + facts.notices.length + facts.withdraw.length > 0 || facts.turn !== null;
 
 const delayAt = (delays: ReadonlyArray<number>, tries: number): number =>
   delays[Math.min(tries, delays.length - 1)] ?? HOUR;
@@ -314,6 +342,29 @@ const make = Effect.gen(function* () {
       return next === undefined || next === watch ? Effect.void : commit(next, event);
     }).pipe(writeLock.withPermits(1));
 
+  /** A wake sent now would call the move off, or be refused, so watches wait for its outcome. */
+  const noteMove = Effect.fnUntraced(function* (
+    threadId: ThreadId,
+    handoff: Pick<OrchestrationV2ThreadHandoff, "label" | "state"> | undefined,
+  ) {
+    const owned = ownedBy(threadId).filter((watch) => isUnfinished(watch) || owesThread(watch));
+    if (handoff?.state === "departed") {
+      const at = yield* Clock.currentTimeMillis;
+      for (const { id, facts } of owned) {
+        const reason =
+          facts.movingTo === undefined
+            ? `This thread moved to ${handoff.label}, where nobody told it what this watch waited for.`
+            : `This thread moved to ${handoff.label}, and was told there what this watch waited for.`;
+        yield* update(id, (watch) => leaveThread(watch, { type: "CANCEL", at, reason }));
+      }
+      return;
+    }
+    const isMoving = handoff?.state === "pending" || handoff?.state === "departing";
+    for (const { id } of owned) {
+      yield* update(id, (watch) => pauseForMove(watch, isMoving ? handoff.label : undefined));
+    }
+  });
+
   const prune = Effect.fn("AwakesService.prune")(function* () {
     const before = (yield* Clock.currentTimeMillis) - RETAIN_ENDED_MS;
     const stale = [...watches.values()].filter(
@@ -332,7 +383,7 @@ const make = Effect.gen(function* () {
   const stopEvent = (
     thread: OrchestrationV2ThreadShell | null,
     at: number,
-  ): WatchEvent | undefined => {
+  ): Extract<WatchEvent, { readonly type: "CANCEL" }> | undefined => {
     if (thread === null || thread.deletedAt !== null) {
       return { type: "CANCEL", at, reason: "Its thread was deleted." };
     }
@@ -352,16 +403,27 @@ const make = Effect.gen(function* () {
     return blocked === undefined ? undefined : pauseWatch(blocked, at);
   });
 
+  /** The last check has no deadline left to keep, and no second try when it cannot run. */
   const runCheck = Effect.fn("AwakesService.runCheck")(
-    function* (check: SensorCheck, threadId: ThreadId, expiresAt: number | null) {
+    function* (check: SensorCheck, threadId: ThreadId, expiresAt: number | null, isLast: boolean) {
       // Read only once it is this check's turn: the thread can change while it waits for that.
       const instead = yield* insteadOfRunning(threadId);
       if (instead !== undefined) return { instead };
       const remainingMs =
         (expiresAt ?? Number.POSITIVE_INFINITY) - (yield* Clock.currentTimeMillis);
       const timeoutMs = Math.max(1, Math.min(check.timeoutMs, remainingMs));
-      const exitCode = yield* checkRunner.run(check, threadId, timeoutMs);
-      return { result: { name: check.name, exitCode } satisfies CheckResult };
+      const run = checkRunner
+        .run(check, threadId, timeoutMs)
+        .pipe(Effect.map((exitCode): CheckResult => ({ name: check.name, exitCode })));
+      const result = yield* isLast
+        ? run.pipe(
+            Effect.tapError((cause) =>
+              Effect.logWarning("A watch's last check could not run", { threadId, cause }),
+            ),
+            Effect.orElseSucceed(() => ({ name: check.name, exitCode: null, couldNotRun: true })),
+          )
+        : run;
+      return { result };
     },
     (run, _check, threadId) => checkRunner.inTurn(threadId)(run),
   );
@@ -519,9 +581,13 @@ const make = Effect.gen(function* () {
     const earlier = yield* earlierSends(watch.threadId, messageId);
     const mayRepeat = delivery.mayRepeat === true || unconfirmed || earlier.mayRepeat;
     // Saved before the notes that say so go, since the server can stop anywhere here.
-    if (mayRepeat && delivery.mayRepeat !== true) {
-      yield* update(watch.id, (current) => updateWake(current, { mayRepeat }));
+    if (delivery.unsent === true || (mayRepeat && delivery.mayRepeat !== true)) {
+      yield* update(watch.id, (current) =>
+        updateWake(current, { unsent: undefined, ...(mayRepeat ? { mayRepeat } : {}) }),
+      );
     }
+    // A check can have added to it since the lane chose it, and from here on none can.
+    const { text, outcome, summary } = watches.get(watch.id)?.facts.pending[0] ?? delivery;
     yield* Effect.forEach(earlier.lost, wakePrompts.forget, { discard: true });
     yield* killPoint("after_match_before_send");
     const commandId = CommandId.make(
@@ -532,11 +598,11 @@ const make = Effect.gen(function* () {
       commandId,
       threadId: watch.threadId,
       messageId,
-      text: mayRepeat ? withRepeatWarning(delivery.text) : delivery.text,
+      text: mayRepeat ? withRepeatWarning(text) : text,
       notification: {
         source: { kind: "monitor" },
-        outcome: delivery.outcome,
-        summary: delivery.summary,
+        outcome,
+        summary,
       },
       attachments: [],
       // Starts an idle thread's turn, and waits for a busy one.
@@ -709,7 +775,8 @@ const make = Effect.gen(function* () {
     const { threadId } = watch;
     yield* killPoint("before_held_wake_is_noted");
     if (run.queueHoldReason === "provider_failure") yield* waitForProvider(watch, delivery);
-    else {
+    // Taken out for a move, it waits for nothing of its own.
+    else if (run.queueHeld === true) {
       const byStop = run.queueHoldReason === "stop" && thread.wakeStop != null;
       yield* waitFor(
         watch,
@@ -735,6 +802,30 @@ const make = Effect.gen(function* () {
     return STEP_AGAIN;
   });
 
+  /** Counted from the thread's own runs, as a watch that ended keeps none of its wakes. */
+  const warnWhenOften = Effect.fn("AwakesService.warnWhenOften")(function* (
+    watch: StoredWatch,
+    now: number,
+  ) {
+    const { threadId } = watch;
+    const since = now - HOUR;
+    if (ownedBy(threadId).some(({ facts }) => (facts.warnedAt ?? 0) > since)) return;
+    const { runs } = yield* threads.getThreadRecords(threadId, ["runs"], {
+      latestRunLimit: RECENT_RUNS,
+    });
+    const wakes = new Set(
+      runs.flatMap(({ startedAt, userMessageId }) =>
+        isWakeMessageId(userMessageId) &&
+        startedAt !== null &&
+        DateTime.toEpochMillis(startedAt) > since
+          ? [userMessageId]
+          : [],
+      ),
+    );
+    if (wakes.size <= OFTEN_WAKES) return;
+    yield* update(watch.id, (current) => warnOfOften(current, now, wakes.size));
+  });
+
   /** Follows a wake the thread accepted until the agent has it. */
   const follow = Effect.fn("AwakesService.follow")(function* (
     watch: StoredWatch,
@@ -754,6 +845,7 @@ const make = Effect.gen(function* () {
       case "taken":
         yield* update(watch.id, (current) => settleDelivery(current, now, "taken"), "fired");
         yield* excuseWakes(threadId);
+        yield* warnWhenOften(watch, now).pipe(Effect.ignore({ log: "Warn" }));
         return STEP_AGAIN;
       case "dropped":
         yield* update(watch.id, (current) => settleDelivery(current, now, "dropped"));
@@ -799,11 +891,20 @@ const make = Effect.gen(function* () {
           runIds: [progress.runId],
         });
         const [run] = runs;
-        return run !== undefined && wakeLeavesQueue(run)
+        return run !== undefined && (wakeLeavesQueue(run) || watch.facts.movingTo !== undefined)
           ? yield* setAside(watch, delivery, run, thread)
           : yield* releaseLater(watch, delivery, progress.runId, "held");
       }
       case "queued": {
+        if (watch.facts.movingTo !== undefined) {
+          const { thread, runs } = yield* threads.getThreadRecords(threadId, ["runs"], {
+            runIds: [progress.runId],
+          });
+          // A move waits for the turn to end, and a message queued behind it calls the move off.
+          return runs[0] === undefined
+            ? NO_WAIT_LIMIT
+            : yield* setAside(watch, delivery, runs[0], thread);
+        }
         const { runs } = yield* threads.getThreadRecords(threadId, ["runs"], {
           runStatuses: ThreadManagementService.ACTIVE_RUN_STATUSES,
         });
@@ -905,6 +1006,41 @@ const make = Effect.gen(function* () {
     }
   });
 
+  /**
+   * Shows what a watch has to say without a turn, whatever the thread is doing: a Stop or a busy
+   * agent holds back wakes, and this is not one. A failed try never holds back a wake either.
+   */
+  const showNotices = Effect.fn("AwakesService.showNotices")(function* (watch: StoredWatch) {
+    const { id, threadId, facts } = watch;
+    if (facts.movingTo !== undefined) return;
+    for (const { key, text, isWarning, tries = 0, until = 0 } of facts.notices) {
+      const now = yield* Clock.currentTimeMillis;
+      if (until > now) continue;
+      const commandId = CommandId.make(`server:awakes:notice:${id}:${key}:${tries}`);
+      const shown = yield* threads
+        .dispatch({
+          type: "message.record",
+          commandId,
+          threadId,
+          messageId: noticeMessageId(id, key),
+          text,
+          delivery: { wake: "never", sender: { label: "Watch" } },
+        })
+        .pipe(Effect.result);
+      if (Result.isSuccess(shown) || (yield* threads.hasAcceptedReceipt(commandId))) {
+        const event = isWarning === true ? undefined : "fired";
+        yield* update(id, (current) => settleNotice(current, key), event);
+        continue;
+      }
+      yield* Effect.logWarning("A watch's notice was not shown", {
+        watchId: id,
+        cause: shown.failure,
+      });
+      const retry = { tries: tries + 1, until: now + delayAt(FAILED_WAKE_DELAYS, tries) };
+      yield* update(id, (current) => retryNotice(current, key, retry));
+    }
+  });
+
   /** One step for a thread: at most one of its wakes is ever in the thread at a time. */
   const deliverNext = Effect.fn("AwakesService.deliverNext")(function* (lane: Lane) {
     const { threadId } = lane;
@@ -916,15 +1052,13 @@ const make = Effect.gen(function* () {
       for (const { id } of owned.filter(owesThread)) {
         yield* update(id, (watch) => {
           const stop = stopEvent(thread, now);
-          const stopped = stop === undefined ? watch : applyEvent(watch, stop);
-          return {
-            ...stopped,
-            facts: { ...stopped.facts, pending: [], recent: [], turn: null, withdraw: [] },
-          };
+          return stop === undefined ? watch : leaveThread(watch, stop);
         });
       }
       return NO_WAIT_LIMIT;
     }
+    yield* noteMove(threadId, thread.handoff);
+    yield* Effect.forEach(ownedBy(threadId), showNotices, { discard: true });
     yield* Effect.forEach(owned, withdrawCancelled, { discard: true });
     for (const { id, facts } of owned) {
       if (facts.turn === null) continue;
@@ -943,6 +1077,9 @@ const make = Effect.gen(function* () {
     yield* letGoOnceAsked(thread);
     const next = nextWake(ownedBy(threadId));
     if (next === undefined) return NO_WAIT_LIMIT;
+    if (next.watch.facts.movingTo !== undefined && next.delivery.accepted !== true) {
+      return NO_WAIT_LIMIT;
+    }
     return next.delivery.accepted === true
       ? yield* follow(next.watch, next.delivery)
       : yield* sendWhenDue(next.watch, next.delivery);
@@ -953,8 +1090,11 @@ const make = Effect.gen(function* () {
    * how long an alert that is not due yet still has to wait.
    */
   const noteAlert = Effect.fnUntraced(function* (threadId: ThreadId) {
-    const from = ownedBy(threadId).flatMap((watch) => needsPersonFrom(watch) ?? []);
-    const early = Math.min(...from) - (yield* Clock.currentTimeMillis);
+    const waiting = ownedBy(threadId).filter((watch) => needsPersonFrom(watch) !== undefined);
+    const from = waiting.flatMap((watch) => needsPersonFrom(watch) ?? []);
+    // Nobody can run a wake while its thread moves, and the move's end looks at this again.
+    const isMoving = waiting.some(({ facts }) => facts.movingTo !== undefined);
+    const early = isMoving ? NO_WAIT_LIMIT : Math.min(...from) - (yield* Clock.currentTimeMillis);
     // One already given stands while anything waits for a person, or it would be given twice.
     const isEarly = from.length > 0 && early > 0 && (yield* wakeAlerts.get(threadId)) === undefined;
     yield* wakeAlerts.note(threadId, from.length > 0 && !isEarly);
@@ -1022,24 +1162,57 @@ const make = Effect.gen(function* () {
   };
 
   const tick = Effect.fn("AwakesService.tick")(function* (watch: StoredWatch, now: number) {
-    const apply = (event: WatchEvent) => update(watch.id, (current) => applyEvent(current, event));
+    // The event that a move began can be missed.
+    yield* noteMove(watch.threadId, (yield* readThread(watch.threadId))?.handoff);
+    if (watches.get(watch.id)?.facts.movingTo !== undefined) return;
+    // A check can still run when its thread starts to move, and then what it says no longer counts.
+    const change = (next: (current: StoredWatch) => StoredWatch) =>
+      update(watch.id, (current) =>
+        current.facts.movingTo === undefined ? next(current) : current,
+      );
+    /** One tick, which ends a pause unless a check that is due still did not run. */
+    const moveOn =
+      (event: Extract<WatchEvent, { readonly type: "TICK" }>) => (current: StoredWatch) => {
+        const next = applyEvent(current, event);
+        return event.results.length > 0 || dueChecks(next, event.at).length === 0
+          ? resumeWatch(next)
+          : next;
+      };
     const { expiresAt } = watch.definition;
-    if (expiresAt !== null && expiresAt <= now) return yield* apply({ type: "EXPIRE", at: now });
+    const expires = expiresAt !== null && expiresAt <= now;
+    if (expires && isBehindDeadline(watch)) {
+      return yield* change(moveOn({ type: "TICK", at: expiresAt, results: [] }));
+    }
+    const checks = expires ? lastChecks(watch) : dueChecks(watch, now);
     const outcomes = yield* Effect.forEach(
-      dueChecks(watch, now),
-      (check) => runCheck(check, watch.threadId, expiresAt),
+      checks,
+      (check) => runCheck(check, watch.threadId, expires ? null : expiresAt, expires),
       { concurrency: "unbounded" },
     );
     const results = outcomes.flatMap(({ result }) => (result === undefined ? [] : [result]));
     const instead = outcomes.find((outcome) => outcome.instead !== undefined)?.instead;
-    // What did run still counts, and the rest stays due.
-    if (instead !== undefined && results.length === 0) return yield* update(watch.id, instead);
     const at = yield* Clock.currentTimeMillis;
-    yield* update(watch.id, (current) => {
-      const next = applyEvent(current, { type: "TICK", at, results });
-      return results.length > 0 || dueChecks(next, at).length === 0 ? resumeWatch(next) : next;
-    });
+    if (expires) {
+      // One that is paused by now runs out as such, whatever its command would have said.
+      return yield* change((current) =>
+        applyEvent(
+          instead === undefined && results.length > 0
+            ? resumeWatch(current)
+            : (instead?.(current) ?? current),
+          { type: "EXPIRE", at, results },
+        ),
+      );
+    }
+    // What did run still counts, and the rest stays due.
+    if (instead !== undefined && results.length === 0) return yield* change(instead);
+    yield* change(moveOn({ type: "TICK", at, results }));
   });
+
+  const checkMove = (threadId: ThreadId) =>
+    readThread(threadId).pipe(
+      Effect.flatMap((thread) => noteMove(threadId, thread?.handoff)),
+      Effect.ignore({ log: "Warn" }),
+    );
 
   // One fiber lives as long as its watch checks, so a span here would never end; ticks have theirs.
   const runWatch = Effect.fnUntraced(function* (watchId: string) {
@@ -1050,6 +1223,8 @@ const make = Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis;
       const waitMs = wakeAt(watch) - now;
       if (waitMs > 0) {
+        // The event that ends a move resumes the watch. This is for one that was missed.
+        if (watch.facts.movingTo !== undefined) yield* checkMove(watch.threadId);
         yield* Effect.sleep(Math.min(waitMs, MAX_SLEEP_MS));
         continue;
       }
@@ -1187,6 +1362,10 @@ const make = Effect.gen(function* () {
           problem: "A watch needs a live thread to wake.",
         });
       }
+      const delegated = delegatedRefusal(thread);
+      if (delegated !== undefined) {
+        return yield* new AwakesArmRejectedError({ threadId, problem: delegated });
+      }
       const now = yield* Clock.currentTimeMillis;
       const definition = yield* define(thread, input, now);
       const uuid = yield* random.uuidV4().pipe(Effect.orDie);
@@ -1202,8 +1381,9 @@ const make = Effect.gen(function* () {
       );
       yield* prune().pipe(Effect.ignore({ log: "Warn" }));
       yield* commit(watch, "armed").pipe(writeLock.withPermits(1));
+      yield* noteMove(threadId, thread.handoff);
       yield* startFiber(watch.id);
-      return recordOf(watch);
+      return recordOf(yield* find(watch.id).pipe(Effect.orDie));
     },
   );
 
@@ -1292,6 +1472,11 @@ const make = Effect.gen(function* () {
     return yield* Effect.gen(function* () {
       const [owed] = (yield* settled(watchId)).facts.pending;
       if (owed === undefined) return yield* new AwakesWakeNotWaitingError({ watchId });
+      const { movingTo } = (yield* find(watchId)).facts;
+      if (movingTo !== undefined) {
+        const problem = `This thread is moving to ${movingTo}, so nothing can start here.`;
+        return yield* new AwakesWakeRefusedError({ watchId, problem });
+      }
       const progress =
         owed.accepted === true
           ? yield* readProgress(threadId, wakeMessageId(watchId, owed.key)).pipe(
@@ -1334,6 +1519,15 @@ const make = Effect.gen(function* () {
     }).pipe(lane.lock.withPermits(1));
   });
 
+  const movingOut: AwakesService["Service"]["movingOut"] = Effect.fn("AwakesService.movingOut")(
+    function* (threadId, label) {
+      const lane = yield* laneFor(threadId);
+      // After any send under way, or a wake could reach this thread and be reported to the other.
+      yield* noteMove(threadId, { state: "departing", label }).pipe(lane.lock.withPermits(1));
+      return moveReport(ownedBy(threadId));
+    },
+  );
+
   if (isAwakesEnabled()) {
     yield* store.load.pipe(
       Effect.map((saved) => {
@@ -1343,7 +1537,12 @@ const make = Effect.gen(function* () {
       Effect.ignore({ log: "Warn" }),
     );
     yield* threads.streamReactorEvents("lifecycle").pipe(
-      Stream.runForEach(followThread),
+      Stream.runForEach((event) =>
+        (event.type === "thread.metadata-updated"
+          ? noteMove(event.threadId, event.payload.handoff).pipe(Effect.ignore({ log: "Warn" }))
+          : Effect.void
+        ).pipe(Effect.andThen(followThread(event))),
+      ),
       Effect.catchCause((cause) =>
         Cause.hasInterruptsOnly(cause)
           ? Effect.interrupt
@@ -1373,11 +1572,20 @@ const make = Effect.gen(function* () {
         yield* update(watch.id, (current) => reopenWake(current, delivery, reopenedBy(progress)));
       }
     });
+    /** A server from before notices sent them as wakes. Any the thread has goes on as one. */
+    const showOldNotices = Effect.fnUntraced(function* (watch: StoredWatch) {
+      for (const delivery of watch.facts.pending.filter(isOldNotice)) {
+        const messageId = wakeMessageId(watch.id, delivery.key);
+        if ((yield* readProgress(watch.threadId, messageId)).type !== "missing") continue;
+        yield* update(watch.id, (current) => showInstead(current, delivery));
+      }
+    });
     // Startup recovery decides what became of unstarted runs, so watches wait for it.
     yield* forkParked(
       Effect.gen(function* () {
         for (const watch of watches.values()) {
           yield* reopenLostWakes(watch).pipe(Effect.ignore({ log: "Warn" }));
+          yield* showOldNotices(watch).pipe(Effect.ignore({ log: "Warn" }));
         }
         // After recovery, which reads these. An old one still owed says not to send it by itself.
         const owed = [...watches.values()].flatMap(({ id, facts }) =>
@@ -1386,6 +1594,10 @@ const make = Effect.gen(function* () {
         yield* wakePrompts
           .prune((yield* Clock.currentTimeMillis) - RETAIN_ENDED_MS, new Set(owed))
           .pipe(Effect.ignore({ log: "Warn" }));
+        const waiting = [...watches.values()].filter((watch) => isUnfinished(watch));
+        for (const threadId of new Set(waiting.map((watch) => watch.threadId))) {
+          yield* checkMove(threadId);
+        }
         for (const watch of watches.values()) {
           if (watch.status === "active") yield* startFiber(watch.id);
           if (owesThread(watch)) yield* wakeLane(watch.threadId);
@@ -1406,6 +1618,7 @@ const make = Effect.gen(function* () {
       end(watchId, "CANCEL", options),
     ),
     run,
+    movingOut,
   });
 });
 

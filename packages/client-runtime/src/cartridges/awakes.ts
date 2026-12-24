@@ -84,6 +84,10 @@ export function filterActiveAwakes(
 /** Whether a wake is held back, which outlives the watch that raised it. */
 export const hasWaitingWake = (watch: AwakesWatchRecord): boolean => watch.waitingWake != null;
 
+/** Whether a person's Run could start the wake. A server from before `canRun` answers when asked. */
+export const canRunWake = (watch: AwakesWatchRecord): boolean =>
+  watch.waitingWake != null && watch.waitingWake.canRun !== false;
+
 /** Whether a person's Run lets the thread's other wakes through as well. */
 export const runLetsOthersThrough = (watch: AwakesWatchRecord): boolean =>
   watch.waitingWake != null &&

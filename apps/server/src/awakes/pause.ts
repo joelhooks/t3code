@@ -50,14 +50,25 @@ const PAUSE_ENDS = {
   plan: "Take the thread out of plan mode and the watch goes on by itself.",
 } as const satisfies Record<PauseReason, string>;
 
-/** For the panel. An ended watch is not paused any more. */
-export const pauseNotice = ({ status, facts: { paused } }: StoredWatch): string | null =>
-  paused === undefined || status !== "active"
+/** An ended watch is not paused any more. */
+const pauseOf = ({ status, facts: { paused } }: StoredWatch) =>
+  status === "active" ? paused : undefined;
+
+export const pauseReason = (watch: StoredWatch): string | null => {
+  const paused = pauseOf(watch);
+  return paused === undefined ? null : PAUSE_REASONS[paused.reason];
+};
+
+/** For the panel. */
+export const pauseNotice = (watch: StoredWatch): string | null => {
+  const paused = pauseOf(watch);
+  return paused === undefined
     ? null
     : `Paused: ${PAUSE_REASONS[paused.reason]}. ${PAUSE_ENDS[paused.reason]}`;
+};
 
-/** For the wake of a watch that ran out while paused: its checks could not have passed. */
-export const expiredWhilePaused = ({ facts: { paused } }: StoredWatch): string =>
+/** For the agent, when a paused watch runs out or its thread moves: its checks could not pass. */
+export const pausedSince = ({ facts: { paused } }: StoredWatch): string =>
   paused === undefined
     ? ""
     : ` It was paused since ${DateTime.formatIso(DateTime.makeUnsafe(paused.since))}, because ${PAUSE_REASONS[paused.reason]}.`;

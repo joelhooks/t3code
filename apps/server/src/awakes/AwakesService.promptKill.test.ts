@@ -582,3 +582,30 @@ it.layer(RealServer.layer.pipe(Layer.provideMerge(NodeServices.layer)), {
     }),
   );
 });
+
+it.layer(RealServer.layerClaude.pipe(Layer.provideMerge(NodeServices.layer)), {
+  excludeTestServices: true,
+})("a subagent in Claude's own session", (it) => {
+  it.effect("cannot arm a watch, which would wake its parent, but its parent can", () =>
+    Effect.gen(function* () {
+      const world = yield* RealServer.RealServer;
+      const { threadId } = world;
+      yield* world.restore("thread");
+      const server = yield* world.start({ threadId });
+      yield* world.ready(server);
+      const arming = { action: "start", label: "build", command: "false" };
+      const refused = yield* world.callTool(threadId, arming, "awakes_watch", "subagent-1");
+      expect(refused).toContain("never a subagent");
+      expect(yield* world.watches).toEqual([]);
+      const listed = yield* world.callTool(
+        threadId,
+        { action: "list" },
+        "awakes_watch",
+        "subagent-1",
+      );
+      expect(listed).toContain("activeCount");
+      yield* world.callTool(threadId, arming);
+      expect((yield* world.watches).map(({ label }) => label)).toEqual(["build"]);
+    }),
+  );
+});

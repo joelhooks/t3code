@@ -56,6 +56,9 @@ const client = McpSchema.McpServerClient.of({
   getClient: Effect.die("unused"),
 });
 
+const taskThreadId = ThreadId.make("thread:awakes-mcp-task");
+const remoteTaskThreadId = ThreadId.make("thread:awakes-mcp-remote-task");
+
 const call = (tool: string, args: Record<string, unknown>, caller: ThreadId = threadId) =>
   Effect.flatMap(McpServer.McpServer, (server) =>
     server.callTool({ name: tool, arguments: args }),
@@ -67,6 +70,7 @@ const call = (tool: string, args: Record<string, unknown>, caller: ThreadId = th
         threadId: caller,
         providerSessionId: "awakes-session",
         providerInstanceId: ProviderInstanceId.make("codex"),
+        subagent: caller === taskThreadId,
       },
       client: undefined,
       issuedAt: 0,
@@ -99,6 +103,15 @@ const layerThreads = Layer.effect(
             runtimeMode: id === supervisedThreadId ? "approval-required" : "full-access",
           }),
           worktreePath: import.meta.dirname,
+          ...(id === remoteTaskThreadId
+            ? {
+                delegatedFrom: {
+                  environmentId: EnvironmentId.make("env-elsewhere"),
+                  threadId,
+                  title: "Elsewhere",
+                },
+              }
+            : {}),
         }),
     }),
   ),
@@ -267,6 +280,26 @@ it.effect("arms nothing from text with a secret in it, and never repeats the sec
       watches: [],
       activeCount: 0,
     });
+  }).pipe(Effect.provide(layerServer)),
+);
+
+it.effect("is hidden from a delegated task, and refuses one from another machine", () =>
+  Effect.gen(function* () {
+    const query = { query: "wait until a command passes" };
+    expect((yield* call("tool_search", query, taskThreadId)).structuredContent).toMatchObject({
+      tools: [],
+    });
+    expect(yield* Effect.flip(awakes(until, taskThreadId))).toMatchObject({
+      _tag: "InvalidParams",
+    });
+    expect(failureText(yield* awakes(until, remoteTaskThreadId))).toContain(
+      "A delegated task cannot arm a watch",
+    );
+    expect((yield* awakes({ action: "list" }, remoteTaskThreadId)).structuredContent).toMatchObject(
+      {
+        watches: [],
+      },
+    );
   }).pipe(Effect.provide(layerServer)),
 );
 

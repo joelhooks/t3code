@@ -25,6 +25,7 @@ import {
   filterActiveAwakes,
   formatAwakeCountdown,
   groupAwakes,
+  canRunWake,
   runLetsOthersThrough,
 } from "./awakes.ts";
 
@@ -160,6 +161,14 @@ describe("awakes", () => {
     expect(waiting.map(({ id }) => id)).toEqual(["held", "repeat"]);
     expect(active.map(({ id }) => id)).toEqual(["repeat", "running"]);
     expect(ended.map(({ id }) => id)).toEqual(["ran"]);
+  });
+
+  it("offers no Run while the thread moves, and offers it on an older server", () => {
+    const held = watch("held", "thread-1", "satisfied");
+    const waitingWake = { reason: "held", retryAt: null } as const;
+    expect(canRunWake(held)).toBe(false);
+    expect(canRunWake({ ...held, waitingWake })).toBe(true);
+    expect(canRunWake({ ...held, waitingWake: { ...waitingWake, canRun: false } })).toBe(false);
   });
 
   it.each([

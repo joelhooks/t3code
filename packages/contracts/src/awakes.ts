@@ -75,6 +75,8 @@ export const AwakesWatchRecord = Schema.Struct({
         since: Schema.optionalKey(Schema.String),
         /** Whether the thread's other wakes wait with it, until a person acts. */
         holdsOthers: Schema.optionalKey(Schema.Boolean),
+        /** False while its thread moves to another machine, when nothing can start here. */
+        canRun: Schema.optionalKey(Schema.Boolean),
       }),
     ),
   ),

@@ -220,6 +220,38 @@ it.layer(RealServer.layer.pipe(Layer.provideMerge(NodeServices.layer)), {
     }),
   );
 
+  it.effect.each(["match", "expiry"] as const)(
+    "ends a watch whose deadline passed while the server was down with a %s",
+    (ending) =>
+      Effect.gen(function* () {
+        const world = yield* RealServer.RealServer;
+        const { server } = yield* startArmed(world, ["build"]);
+        yield* server.kill;
+        yield* world.rewrite(
+          "awakes.sqlite",
+          `UPDATE awakes_watches SET watch_json = json_set(watch_json, '$.definition.expiresAt',
+             (watch_json ->> '$.createdAt') + 1)`,
+        );
+        if (ending === "match") yield* touch(world.fileAt("build"));
+        const again = yield* world.start({ threadId: world.threadId });
+        yield* world.eventually(
+          again,
+          "the watch ended and its wake arrived",
+          watchOf(world, "build").pipe(
+            Effect.map(({ facts }) =>
+              facts.deliveries === 1 && facts.turn === null ? true : undefined,
+            ),
+          ),
+        );
+        expect((yield* watchOf(world, "build")).status).toBe(
+          ending === "match" ? "satisfied" : "expired",
+        );
+        const [text] = yield* world.wakesTaken;
+        expect(text).toContain(ending === "match" ? "is satisfied" : "expired after");
+        expect(yield* world.promptsAtAgent(instructionOf("build"))).toBe(1);
+      }),
+  );
+
   it.effect("test 5: takes a cancelled wake out of the queue", () =>
     Effect.gen(function* () {
       const world = yield* RealServer.RealServer;
@@ -831,6 +863,38 @@ it.layer(RealServer.layer.pipe(Layer.provideMerge(NodeServices.layer)), {
       yield* awaitWait(world, again, "fourth", "stop");
       yield* world.mail(threadId, "last mail");
       expect(yield* told).toHaveLength(4);
+    }),
+  );
+
+  it.effect("tells a fork once that the original thread keeps the watches", () =>
+    Effect.gen(function* () {
+      const world = yield* RealServer.RealServer;
+      yield* world.restore("thread");
+      const { threadId } = world;
+      const server = yield* world.start({ threadId: `${threadId},thread:fork-may` });
+      yield* world.ready(server);
+      const person = yield* world.person(server);
+      const told = world.promptsAtAgent("This thread is a fork, and it has no watches.");
+      const invited = world.promptsAtAgent("set it here with awakes_watch");
+
+      yield* world.mail(threadId, "nothing armed yet");
+      yield* person.fork("thread:fork-early");
+      yield* world.mail("thread:fork-early", "first message");
+      expect(yield* told).toBe(0);
+
+      yield* arm(world, "first");
+      yield* person.fork("thread:fork-may");
+      yield* person.fork("thread:fork-may-not");
+      yield* world.mail("thread:fork-may", "first message");
+      expect([yield* told, yield* invited]).toEqual([1, 1]);
+      yield* world.mail("thread:fork-may-not", "first message");
+      expect([yield* told, yield* invited]).toEqual([2, 1]);
+
+      yield* world.mail("thread:fork-may", "second message");
+      yield* world.mail(threadId, "to the original");
+      expect(yield* told).toBe(2);
+      yield* touch(world.fileAt("first"));
+      yield* expectOneWake(world, server, "first");
     }),
   );
 

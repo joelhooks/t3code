@@ -4299,7 +4299,10 @@ const OrchestrationV2InternalCommand = Schema.Union([
     threadId: ThreadId,
     runId: RunId,
   }),
-  /** Takes a wake held for a person or by a provider failure out of the queue. Its watch keeps it. */
+  /**
+   * Takes a wake out of the queue for its watch to keep: one held for a person or by a provider
+   * failure, or any while the thread is about to move.
+   */
   Schema.Struct({
     type: Schema.Literal("queued-wake.set-aside"),
     commandId: CommandId,
