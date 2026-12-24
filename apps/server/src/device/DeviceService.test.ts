@@ -42,6 +42,7 @@ import * as DeviceService from "./DeviceService.ts";
 import { agentDeviceSession, releaseAgentDeviceSession } from "./AgentDeviceTarget.ts";
 
 const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
+const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
 const pngChunk = (type: string, length: number) => {
   const chunk = new Uint8Array(12 + length);
@@ -132,6 +133,57 @@ it.effect.each([{ emulatorTooling: false, adbFails: false }])(
       // Without emulator tooling, the failed avdmanager probe is noise.
       if (!emulatorTooling) expect(listed.detail).toBeUndefined();
     }),
+);
+
+it.effect("lists a simulator someone named before its first boot, but no stock ones", () =>
+  Effect.gen(function* () {
+    const simulator = (udid: string, name: string, type: string, state = "Shutdown") => ({
+      udid,
+      name,
+      state,
+      deviceTypeIdentifier: `com.apple.CoreSimulator.SimDeviceType.${type}`,
+    });
+    const used = {
+      id: "used",
+      name: "My Duo",
+      platform: "ios",
+      version: "iOS 27.3",
+      booted: true,
+      physical: false,
+    } as const;
+    const operations = makeDeviceHubOperations({
+      hostId: LOCAL_DEVICE_HOST_ID,
+      origin: "http://device.test",
+      http: HttpClient.make((request) =>
+        Effect.succeed(
+          HttpClientResponse.fromWeb(request, Response.json({ simulators: [used], emulators: [] })),
+        ),
+      ),
+      run: (_command, args) =>
+        Effect.succeed({
+          code: args.includes("simctl") ? 0 : 1,
+          stdout: encodeJson({
+            devices: {
+              "com.apple.CoreSimulator.SimRuntime.iOS-27-3": [
+                simulator("used", "My Duo", "iPhone-Duo", "Booted"),
+                simulator("new", "Release Duo 2", "iPhone-Duo"),
+                simulator("stock", "iPhone SE (3rd generation)", "iPhone-SE-3rd-generation"),
+                simulator("stock-suffix", "iPad Pro 13-inch (M5)", "iPad-Pro-13-inch-M5-12GB"),
+              ],
+              "com.apple.CoreSimulator.SimRuntime.tvOS-26-5": [
+                simulator("tv", "Living room", "Apple-TV-4K"),
+              ],
+            },
+          }),
+          stderr: "",
+        }),
+      platformAvailable: (platform) => Effect.succeed(platform === "ios"),
+    });
+    expect((yield* operations.list).devices).toEqual([
+      used,
+      { ...used, id: "new", name: "Release Duo 2", booted: false },
+    ]);
+  }),
 );
 
 const fixture = Effect.fn("fixture")(function* (

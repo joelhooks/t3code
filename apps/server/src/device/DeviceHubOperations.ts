@@ -46,6 +46,7 @@ const ADB_DEVICES_TIMEOUT = Duration.seconds(10);
 const ANDROID_SPAWN_REGISTER_TIMEOUT = Duration.seconds(30);
 // Let the hub's 30 s simctl timeout report its cause first.
 const LIST_TIMEOUT_SECONDS = 40;
+const SIMCTL_LIST_TIMEOUT_MS = 10_000;
 // expo-device-hub 0.19.1 reports a failed simulator listing only as text; its error ids are hashes.
 const SIMULATOR_LIST_FAILED =
   /^\[apple-utils\] (?:Failed to (?:run `xcrun simctl list devices|parse JSON output:|list devices:)|`xcrun simctl list devices --json` did not respond within )/;
@@ -68,6 +69,49 @@ const HubDevice = Schema.Struct({
   booted: Schema.Boolean,
   physical: Schema.Boolean,
 });
+const SimctlDevices = Schema.Struct({
+  devices: Schema.Record(
+    Schema.String,
+    Schema.Array(
+      Schema.Struct({
+        udid: Schema.String,
+        name: Schema.String,
+        state: Schema.String,
+        deviceTypeIdentifier: Schema.optional(Schema.String),
+      }),
+    ),
+  ),
+});
+const decodeSimctlDevices = Schema.decodeUnknownOption(Schema.fromJsonString(SimctlDevices));
+const IOS_RUNTIME = /\.SimRuntime\.iOS-(\d+(?:-\d+)*)$/;
+const slug = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, "");
+
+/**
+ * The simulators someone made and named. The others are the dozens of stock ones each Xcode
+ * brings, which are named after their model.
+ */
+const namedSimulators = (simctlJson: string): ReadonlyArray<HostDevice> =>
+  Object.entries(
+    Option.getOrElse(decodeSimctlDevices(simctlJson), () => ({ devices: {} })).devices,
+  ).flatMap(([runtime, simulators]) => {
+    const version = IOS_RUNTIME.exec(runtime)?.[1];
+    if (version === undefined) return [];
+    return simulators.flatMap(({ udid, name, state, deviceTypeIdentifier }) =>
+      slug(deviceTypeIdentifier?.split(".").at(-1) ?? "").startsWith(slug(name))
+        ? []
+        : [
+            {
+              id: udid,
+              name,
+              platform: "ios" as const,
+              version: `iOS ${version.replaceAll("-", ".")}`,
+              booted: state === "Booted",
+              physical: false,
+            },
+          ],
+    );
+  });
+
 const HubDeviceList = Schema.Struct({
   simulators: Schema.Array(HubDevice),
   emulators: Schema.Array(HubDevice),
@@ -295,6 +339,16 @@ export const makeDeviceHubOperations = (options: {
     const simulatorsUnlisted =
       hubList.simulators.length === 0 &&
       (hubList.errors ?? []).some((error) => SIMULATOR_LIST_FAILED.test(error.message));
+    if (!simulatorsUnlisted && (yield* options.platformAvailable("ios"))) {
+      // The hub leaves out a simulator until its first boot, so a new one could never be opened.
+      // Best effort: the hub's own listing just worked and stands without this.
+      const simctl = yield* run("xcrun", ["simctl", "list", "devices", "available", "--json"], {
+        timeoutMs: SIMCTL_LIST_TIMEOUT_MS,
+      });
+      for (const simulator of simctl.code === 0 ? namedSimulators(simctl.stdout) : []) {
+        if (!devices.some(({ id }) => id === simulator.id)) devices.push(simulator);
+      }
+    }
     return {
       devices,
       detail: details.join("\n") || undefined,
