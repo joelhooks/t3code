@@ -4,30 +4,31 @@ import type { AwakesArmInput } from "@t3tools/contracts/awakes";
 import samples from "../sourceControl/keySamples.json" with { type: "json" };
 import { secretRefusal } from "./secretText.ts";
 
-const start = (command: string) => ({ action: "start", label: "Build", command }) as const;
+const start = (command: string) =>
+  ({ action: "start", label: "Build", condition: command }) as const;
 
 /** Every text an agent can put in a watch, by the field its refusal names. */
 const watchesWith: ReadonlyArray<readonly [string, (text: string) => AwakesArmInput]> = [
   ["label", (label) => ({ ...start("true"), label })],
-  ["command", start],
+  ["condition", start],
   ["instruction", (instruction) => ({ ...start("true"), instruction })],
   [
-    "command",
-    (command) => ({
+    "condition",
+    (condition) => ({
       action: "repeat",
       label: "Sweep",
-      intervalMs: 60_000,
-      expiresInMs: 600_000,
+      intervalSeconds: 60,
+      timeoutSeconds: 600,
       instruction: "Sweep.",
-      command,
+      condition,
     }),
   ],
   [
-    "machine.sensors.built.condition",
+    "definition.sensors.built.condition",
     (condition) => ({
       action: "machine",
       label: "Release",
-      machine: {
+      definition: {
         initial: "done",
         sensors: { built: { condition, intervalSeconds: 30 } },
         states: { done: { final: true } },
@@ -37,11 +38,11 @@ const watchesWith: ReadonlyArray<readonly [string, (text: string) => AwakesArmIn
   ...(["wake", "notify"] as const).map(
     (kind) =>
       [
-        "machine.states.done.entry[0]",
+        "definition.states.done.entry[0]",
         (text: string): AwakesArmInput => ({
           action: "machine",
           label: "Release",
-          machine: {
+          definition: {
             initial: "done",
             sensors: {},
             states: {
@@ -52,11 +53,11 @@ const watchesWith: ReadonlyArray<readonly [string, (text: string) => AwakesArmIn
       ] as const,
   ),
   [
-    "machine.states",
+    "definition.states",
     (name) => ({
       action: "machine",
       label: "Release",
-      machine: { initial: "done", sensors: {}, states: { [name]: { final: true } } },
+      definition: { initial: "done", sensors: {}, states: { [name]: { final: true } } },
     }),
   ],
 ];

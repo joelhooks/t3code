@@ -27,8 +27,8 @@ const arm = (world: World, label: string) =>
   world.arm(world.threadId, {
     action: "start",
     label,
-    command: `echo checked >> '${world.fileAt(`${label}-checks`)}'; test -f '${world.fileAt(label)}'`,
-    intervalMs: SECOND,
+    condition: `echo checked >> '${world.fileAt(`${label}-checks`)}'; test -f '${world.fileAt(label)}'`,
+    intervalSeconds: 1,
     instruction: instructionOf(label),
   });
 
@@ -196,7 +196,7 @@ it.layer(RealServer.layer.pipe(Layer.provideMerge(NodeServices.layer)), {
       const world = yield* RealServer.RealServer;
       const { server } = yield* startArmed(world, ["build"]);
       const { id } = yield* watchOf(world, "build");
-      const answer = yield* world.callTool(world.threadId, { action: "cancel", watchId: id });
+      const answer = yield* world.callTool(world.threadId, { action: "cancel", id: id });
       expect(answer).toContain("cancelled");
       const checks = yield* checksOf(world, "build");
 
@@ -349,13 +349,13 @@ it.layer(RealServer.layer.pipe(Layer.provideMerge(NodeServices.layer)), {
     Effect.gen(function* () {
       const world = yield* RealServer.RealServer;
       const { person } = yield* startArmed(world, []);
-      const start = { action: "start", label: "build", command: "true" };
+      const start = { action: "start", label: "build", condition: "true" };
 
       const repeat = yield* world.callTool(world.threadId, {
         action: "repeat",
         label: "sweep",
-        intervalMs: HOUR,
-        expiresInMs: 24 * HOUR,
+        intervalSeconds: 3_600,
+        timeoutSeconds: 86_400,
         instruction: "Sweep the queue.",
       });
       expect(repeat).toContain('"repeat"');
@@ -389,11 +389,11 @@ it.layer(RealServer.layer.pipe(Layer.provideMerge(NodeServices.layer)), {
       });
       const server = yield* world.start({ threadId: "" });
       yield* world.ready(server);
-      const start = { action: "start", label: "another", command: "true" };
+      const start = { action: "start", label: "another", condition: "true" };
       const { id } = yield* watchOf(world, "build");
 
       expect(yield* world.callTool(threadId, { action: "list" })).toContain('"activeCount":1');
-      expect(yield* world.callTool(threadId, { action: "status", watchId: id })).toContain(id);
+      expect(yield* world.callTool(threadId, { action: "status", id: id })).toContain(id);
       const refused = yield* world.callTool(threadId, start);
       expect(refused).toContain("this thread can't arm new watches");
       expect(refused).toContain("schedule_task");

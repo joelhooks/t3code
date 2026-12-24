@@ -536,8 +536,8 @@ const until = (label = "Build", command = "test -f ready") =>
   ({
     action: "start",
     label,
-    command,
-    intervalMs: MINUTE,
+    condition: command,
+    intervalSeconds: 60,
     instruction: `Read the ${label} log.`,
   }) satisfies AwakesArmInput;
 
@@ -1632,10 +1632,10 @@ describe("AwakesService", () => {
             const { id } = yield* arm({
               action: "repeat",
               label: "Sweep",
-              intervalMs: 10 * MINUTE,
-              expiresInMs: 600 * MINUTE,
+              intervalSeconds: 600,
+              timeoutSeconds: 36_000,
               instruction: "Sweep the queue.",
-              first: "now",
+              immediate: true,
             });
             yield* world.awaitSaved(({ facts }) => facts.pending[0]?.accepted === true);
             yield* stop;
@@ -1977,8 +1977,8 @@ describe("AwakesService", () => {
     const machine = {
       action: "machine",
       label: "Deploy",
-      expiresInMs: 60 * MINUTE,
-      machine: {
+      timeoutSeconds: 3_600,
+      definition: {
         initial: "building",
         sensors: {
           built: { condition: "built", intervalSeconds: 60 },
@@ -1994,11 +1994,11 @@ describe("AwakesService", () => {
     const repeat = {
       action: "repeat",
       label: "Sweep",
-      intervalMs: 40 * MINUTE,
-      expiresInMs: 60 * MINUTE,
+      intervalSeconds: 2_400,
+      timeoutSeconds: 3_600,
       instruction: "Sweep the queue.",
     } satisfies AwakesArmInput;
-    const expiring = { ...until("Build", "ready"), expiresInMs: 60 * MINUTE };
+    const expiring = { ...until("Build", "ready"), timeoutSeconds: 3_600 };
 
     it.effect.each([
       ["a check that passes by then", expiring, "passes", "satisfied", ["is satisfied"]],
@@ -2052,7 +2052,7 @@ describe("AwakesService", () => {
   });
 
   describe("a deadline of a watch whose thread may not have commands run", () => {
-    const expiring = { ...until("Build", "ready"), expiresInMs: 60 * MINUTE };
+    const expiring = { ...until("Build", "ready"), timeoutSeconds: 3_600 };
 
     it.effect.each([
       { name: "paused before the server went down", mode: "plan", known: true },
@@ -2134,7 +2134,7 @@ describe("AwakesService", () => {
         yield* world.server(
           Effect.gen(function* () {
             yield* seed(world.folder);
-            yield* arm({ ...expiring, command, cwd: folder });
+            yield* arm({ ...expiring, condition: command, cwd: folder });
             yield* world.awaitSaved(({ facts }) => facts.checks === 1);
           }),
         );
@@ -2168,7 +2168,7 @@ describe("AwakesService", () => {
               const waiting = yield* arm(until("Waiting", "waiting"));
               const late = yield* arm({
                 ...until("Late", "waiting"),
-                expiresInMs: 30 * MINUTE,
+                timeoutSeconds: 1_800,
               });
               const checked = new Set<string>();
               yield* world.awaitSaved(({ id, facts }) => {
@@ -2254,8 +2254,8 @@ describe("AwakesService", () => {
             yield* arm({
               action: "machine",
               label: "Release",
-              expiresInMs: 30 * MINUTE,
-              machine: {
+              timeoutSeconds: 1_800,
+              definition: {
                 initial: "building",
                 sensors: { built: { condition: "built", intervalSeconds: 60 } },
                 states: {
@@ -2311,7 +2311,7 @@ describe("AwakesService", () => {
           const { id } = yield* arm({
             action: "machine",
             label: "Steps",
-            machine: {
+            definition: {
               initial: "a",
               sensors: {},
               states: {
@@ -2452,7 +2452,7 @@ describe("AwakesService", () => {
             yield* world.awaitWait("stop");
             const waiting = yield* arm({
               ...until("Waiting", "waiting"),
-              expiresInMs: 90 * MINUTE,
+              timeoutSeconds: 5_400,
             });
             yield* moveThread(null, "departing");
             yield* awaitPaused(world, "Waiting");
@@ -2520,7 +2520,7 @@ describe("AwakesService", () => {
             world.passing.add("test -f Stopped");
             yield* arm(notify("Stopped"));
             yield* awaitShown(world);
-            const expiring = yield* arm({ ...notify("Late"), expiresInMs: 2 * MINUTE });
+            const expiring = yield* arm({ ...notify("Late"), timeoutSeconds: 120 });
             yield* Queue.take(world.ran);
             yield* world.awaitSaved(({ id, facts }) => id === expiring.id && facts.checks === 1);
             yield* TestClock.adjust("3 minutes");
@@ -2672,10 +2672,10 @@ describe("AwakesService", () => {
             const { id } = yield* arm({
               action: "repeat",
               label: "Sweep",
-              intervalMs: 10 * MINUTE,
-              expiresInMs: 65 * MINUTE,
+              intervalSeconds: 600,
+              timeoutSeconds: 3_900,
               instruction: "Sweep the queue.",
-              first: "now",
+              immediate: true,
             });
             expect((yield* world.nextBridged).event).toBe("armed");
             const first = yield* Queue.take(world.prompts);
@@ -2708,8 +2708,8 @@ describe("AwakesService", () => {
     const loop = {
       action: "machine",
       label: "Loop",
-      expiresInMs: 4.5 * MINUTE,
-      machine: {
+      timeoutSeconds: 270,
+      definition: {
         initial: "ping",
         sensors: { stop: { condition: "stop", intervalSeconds: 600 } },
         states: {
@@ -2728,7 +2728,7 @@ describe("AwakesService", () => {
     const chain = {
       action: "machine",
       label: "Chain",
-      machine: {
+      definition: {
         initial: "a",
         sensors: {},
         states: Object.fromEntries(
@@ -2868,10 +2868,10 @@ describe("AwakesService", () => {
           yield* arm({
             action: "repeat",
             label: "Sweep",
-            intervalMs: AWAKES_LIMITS.minRepeatIntervalMs,
-            expiresInMs: 120 * MINUTE,
+            intervalSeconds: AWAKES_LIMITS.minRepeatIntervalMs / 1_000,
+            timeoutSeconds: 7_200,
             instruction: "Sweep the queue.",
-            first: "now",
+            immediate: true,
           });
           const warnings: Array<number> = [];
           for (let wake = 1; wake <= 15; wake += 1) {
@@ -2986,7 +2986,7 @@ describe("AwakesService", () => {
                 " Arm it again only if it's still needed.",
               ],
             ] as const) {
-              yield* arm({ ...input, expiresInMs: MINUTE });
+              yield* arm({ ...input, timeoutSeconds: 60 });
               yield* world.awaitSaved(({ facts }) => facts.checks > 0);
               yield* TestClock.adjust("2 minutes");
               const wake = yield* Queue.take(world.prompts);
@@ -3013,7 +3013,7 @@ describe("AwakesService", () => {
             Effect.gen(function* () {
               const awakes = yield* AwakesService.AwakesService;
               yield* seed(normalWorld.folder);
-              const { id } = yield* arm({ ...until("Build"), expiresInMs: 90_000 });
+              const { id } = yield* arm({ ...until("Build"), timeoutSeconds: 90 });
               yield* Queue.take(normalWorld.ran);
               yield* TestClock.adjust("2 minutes");
               const prompt = yield* Queue.take(normalWorld.prompts);
@@ -3040,7 +3040,7 @@ describe("AwakesService", () => {
               const { id } = yield* arm({
                 ...until("Exact"),
                 instruction: exact,
-                expiresInMs: 90_000,
+                timeoutSeconds: 90,
               });
               yield* Queue.take(exactWorld.ran);
               yield* TestClock.adjust("2 minutes");
@@ -3067,7 +3067,7 @@ describe("AwakesService", () => {
           const oversizedId = yield* oversizedWorld.server(
             Effect.gen(function* () {
               yield* seed(oversizedWorld.folder);
-              const { id } = yield* arm({ ...until("Oversized"), expiresInMs: 90_000 });
+              const { id } = yield* arm({ ...until("Oversized"), timeoutSeconds: 90 });
               yield* Queue.take(oversizedWorld.ran);
               return id;
             }),
@@ -3116,8 +3116,8 @@ describe("AwakesService", () => {
               const { id } = yield* arm({
                 action: "machine",
                 label: "Release",
-                expiresInMs: 90_000,
-                machine: {
+                timeoutSeconds: 90,
+                definition: {
                   initial: "building",
                   sensors: { built: { condition: "built", intervalSeconds: 30 } },
                   states: {
@@ -3244,11 +3244,11 @@ describe("AwakesService", () => {
             yield* arm({
               action: "repeat",
               label: "Sweep",
-              intervalMs: MINUTE,
-              expiresInMs: 10 * MINUTE,
+              intervalSeconds: 60,
+              timeoutSeconds: 600,
               instruction: "Sweep the queue.",
-              command: "test -f dirty",
-              first: "now",
+              condition: "test -f dirty",
+              immediate: true,
             });
             yield* world.awaitPause;
             yield* TestClock.adjust("10 minutes");
@@ -3273,7 +3273,7 @@ describe("AwakesService", () => {
           const release = yield* arm({
             action: "machine",
             label: "Release",
-            machine: {
+            definition: {
               initial: "building",
               sensors: { built: { condition: "built", intervalSeconds: 30 } },
               states: { building: { on: { built: "done" } }, done: { final: true } },
@@ -3282,11 +3282,11 @@ describe("AwakesService", () => {
           const sweep = yield* arm({
             action: "repeat",
             label: "Sweep",
-            intervalMs: MINUTE,
-            expiresInMs: 10 * MINUTE,
+            intervalSeconds: 60,
+            timeoutSeconds: 600,
             instruction: "Sweep the queue.",
-            command: "dirty",
-            first: "now",
+            condition: "dirty",
+            immediate: true,
           });
           const build = yield* arm(until());
           const paused = new Set<string>();
@@ -3347,7 +3347,7 @@ describe("AwakesService", () => {
           const watch = yield* arm({
             action: "machine",
             label: "Release",
-            machine: {
+            definition: {
               initial: "building",
               sensors: {
                 built: { condition: "built", intervalSeconds: 30 },

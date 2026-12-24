@@ -30,28 +30,28 @@ const secretIn = (text: string): string | undefined => {
 type Field = readonly [name: string, text: string | undefined];
 
 const machineFields = ({
-  machine,
+  definition,
 }: Extract<AwakesArmInput, { action: "machine" }>): ReadonlyArray<Field> => {
-  const states = Object.entries(machine.states);
-  const sensors = Object.entries(machine.sensors);
+  const states = Object.entries(definition.states);
+  const sensors = Object.entries(definition.sensors);
   return [
     // First, since the fields after these are called by them.
-    ["machine.initial", machine.initial],
-    ...sensors.map(([name]): Field => ["machine.sensors", name]),
+    ["definition.initial", definition.initial],
+    ...sensors.map(([name]): Field => ["definition.sensors", name]),
     ...states.flatMap(([name, { on, after }]): ReadonlyArray<Field> => [
-      ["machine.states", name],
+      ["definition.states", name],
       ...Object.entries(on ?? {})
         .flat()
-        .map((text): Field => ["machine.states", text]),
-      ["machine.states", after?.target],
+        .map((text): Field => ["definition.states", text]),
+      ["definition.states", after?.target],
     ]),
     ...sensors.map(([name, { condition }]): Field => [
-      `machine.sensors.${name}.condition`,
+      `definition.sensors.${name}.condition`,
       condition,
     ]),
     ...states.flatMap(([name, { entry }]) =>
       (entry ?? []).map((action, index): Field => [
-        `machine.states.${name}.entry[${index}]`,
+        `definition.states.${name}.entry[${index}]`,
         "wake" in action ? action.wake : action.notify,
       ]),
     ),
@@ -69,14 +69,14 @@ export const secretRefusal = (input: AwakesArmInput): string | undefined => {
     ...(input.action === "machine"
       ? machineFields(input)
       : ([
-          ["command", input.command],
+          ["condition", input.condition],
           ["instruction", input.instruction],
         ] as const)),
   ];
   for (const [field, text] of fields) {
     const kind = text === undefined ? undefined : secretIn(text);
     if (kind === undefined) continue;
-    return `\`${field}\` looks like it contains ${kind}, so the watch was not armed. T3 Code saves this text and shows it in the thread. Leave the secret out and read it at run time: a command can get it from a secret store or a private file, and an instruction can say where it is kept.`;
+    return `\`${field}\` looks like it contains ${kind}, so the watch was not armed. T3 Code saves this text and shows it in the thread. Leave the secret out and read it at run time: a condition can get it from a secret store or a private file, and an instruction can say where it is kept.`;
   }
   return undefined;
 };

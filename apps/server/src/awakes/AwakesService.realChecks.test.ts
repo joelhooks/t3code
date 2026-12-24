@@ -14,9 +14,6 @@ import * as RealServer from "../../testkit/RealServer.ts";
 
 type World = RealServer.RealServer["Service"];
 
-const SECOND = 1_000;
-const HOUR = 3_600 * SECOND;
-
 const hostEnvironment = HostProcess.Environment.defaultValue();
 const runtimeDir = hostEnvironment.XDG_RUNTIME_DIR;
 const hasScopes =
@@ -66,14 +63,14 @@ const arm = (
   world: World,
   label: string,
   command: string,
-  options: { readonly threadId?: string; readonly checkTimeoutMs?: number } = {},
+  options: { readonly threadId?: string; readonly checkTimeoutSeconds?: number } = {},
 ) =>
   world.arm(options.threadId ?? world.threadId, {
     action: "start",
     label,
-    command,
-    intervalMs: HOUR,
-    checkTimeoutMs: options.checkTimeoutMs ?? 60 * SECOND,
+    condition: command,
+    intervalSeconds: 3_600,
+    checkTimeoutSeconds: options.checkTimeoutSeconds ?? 60,
   });
 
 const linesOf = (path: string) =>
@@ -160,7 +157,7 @@ for (const { host, scoped, skip } of hosts) {
         Effect.gen(function* () {
           const world = yield* RealServer.RealServer;
           const server = yield* startServer(world, scoped);
-          yield* arm(world, "forks", forking(world, scoped), { checkTimeoutMs: 5 * SECOND });
+          yield* arm(world, "forks", forking(world, scoped), { checkTimeoutSeconds: 5 });
           yield* awaitForked(world, server);
           yield* world.eventually(
             server,

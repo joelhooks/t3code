@@ -926,7 +926,7 @@ it.live(
           yield* a.awakes.arm(threadId, {
             action: "start",
             label,
-            command,
+            condition: command,
             instruction: `Look at the ${label}.`,
           });
         }

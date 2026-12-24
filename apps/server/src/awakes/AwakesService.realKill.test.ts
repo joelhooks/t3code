@@ -21,8 +21,8 @@ const startArmed = Effect.fnUntraced(function* (world: World) {
   yield* world.arm(world.threadId, {
     action: "start",
     label: LABEL,
-    command: `test -f '${world.marker}'`,
-    intervalMs: 1_000,
+    condition: `test -f '${world.marker}'`,
+    intervalSeconds: 1,
     instruction: INSTRUCTION,
   });
   return server;

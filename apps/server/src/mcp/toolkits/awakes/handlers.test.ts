@@ -175,7 +175,7 @@ const layerServer = Layer.mergeAll(
   Layer.provide(McpToolkitSupport.makeMcpTestBaseLayer({ name: "awakes-mcp" })),
 );
 
-const until = { action: "start", label: "Build", command: "test -f ready" };
+const until = { action: "start", label: "Build", condition: "test -f ready" };
 const machine = {
   initial: "building",
   sensors: { built: { condition: "test -f built", intervalSeconds: 30 } },
@@ -193,13 +193,15 @@ it.effect("arms, reads and ends watches through awakes_watch", () =>
       yield* awakes({
         action: "repeat",
         label: "Sweep",
-        intervalMs: 600_000,
-        expiresInMs: 3_600_000,
+        intervalSeconds: 600,
+        timeoutSeconds: 3_600,
         instruction: "Sweep the queue.",
       }),
     );
+    expect(sweep.intervalMs).toBe(600_000);
+    expect(Date.parse(sweep.expiresAt ?? "") - Date.parse(sweep.createdAt)).toBe(3_600_000);
     const release = yield* watchOf(
-      yield* awakes({ action: "machine", label: "Release", machine }, otherThreadId),
+      yield* awakes({ action: "machine", label: "Release", definition: machine }, otherThreadId),
     );
     expect(release).toMatchObject({ kind: "machine", currentState: "building" });
 
@@ -216,20 +218,20 @@ it.effect("arms, reads and ends watches through awakes_watch", () =>
 
     // Another thread's watch reads as one that does not exist.
     for (const action of ["status", "cancel", "complete"]) {
-      const refused = failureText(yield* awakes({ action, watchId: release.id }));
-      const missing = failureText(yield* awakes({ action, watchId: "awake-missing" }));
+      const refused = failureText(yield* awakes({ action, id: release.id }));
+      const missing = failureText(yield* awakes({ action, id: "awake-missing" }));
       expect(refused).toContain("This thread has no watch with id");
       expect(refused?.replaceAll(release.id, "awake-missing")).toBe(missing);
     }
     expect(
-      yield* watchOf(yield* awakes({ action: "status", watchId: release.id }, otherThreadId)),
+      yield* watchOf(yield* awakes({ action: "status", id: release.id }, otherThreadId)),
     ).toMatchObject({ label: "Release", status: "active" });
 
-    expect(yield* watchOf(yield* awakes({ action: "cancel", watchId: build.id }))).toMatchObject({
+    expect(yield* watchOf(yield* awakes({ action: "cancel", id: build.id }))).toMatchObject({
       status: "cancelled",
       nextDueAt: null,
     });
-    expect(yield* watchOf(yield* awakes({ action: "complete", watchId: sweep.id }))).toMatchObject({
+    expect(yield* watchOf(yield* awakes({ action: "complete", id: sweep.id }))).toMatchObject({
       status: "completed",
     });
     expect((yield* awakes({ action: "list" })).structuredContent).toMatchObject({
@@ -243,19 +245,73 @@ it.effect("arms, reads and ends watches through awakes_watch", () =>
   }).pipe(Effect.provide(layerServer)),
 );
 
+it.effect(
+  "does nothing for a call with an old name or a time in the wrong unit, and says why",
+  () =>
+    Effect.gen(function* () {
+      const sweep = { action: "repeat", label: "Sweep", instruction: "Sweep the queue." };
+      const { id } = yield* watchOf(yield* awakes(until));
+      for (const [args, ...says] of [
+        [
+          { action: "start", label: "Old", command: "made-up", intervalMs: 300_000 },
+          "this call did nothing",
+          "`command` is now `condition`;",
+          "`intervalMs: 300000` is now `intervalSeconds: 300`, in seconds and not milliseconds.",
+        ],
+        [
+          { ...sweep, intervalMs: "300000", expiresInMs: 86_400_000, first: "now" },
+          "`intervalSeconds: 300`",
+          "`timeoutSeconds: 86400`",
+          "`first: now` is now `immediate: true`",
+        ],
+        // Someone who sent 300 as milliseconds meant something else, so no value is suggested.
+        [{ ...until, intervalMs: 300 }, "`intervalMs` is now `intervalSeconds`, in seconds"],
+        [
+          { ...until, checkTimeoutMs: 5_000, first: "afterInterval" },
+          "`checkTimeoutSeconds: 5`",
+          "leave out `first`",
+        ],
+        [{ action: "machine", label: "Old", machine }, "`machine` is now `definition`."],
+        [{ action: "cancel", watchId: id }, "`watchId` is now `id`."],
+        [
+          { ...until, intervalMs: 300_000, intervalSeconds: 300 },
+          "`intervalMs` and `intervalSeconds` are the same setting, so send only `intervalSeconds`, in seconds",
+        ],
+        [
+          { ...until, command: "made-up" },
+          "`command` and `condition` are the same setting, so send only `condition`",
+        ],
+        // Five minutes, a day and a minute, typed as milliseconds under the new names.
+        [{ ...until, intervalSeconds: 300_000 }, "86400"],
+        [{ ...until, timeoutSeconds: 86_400_000 }, "31622400"],
+        [{ ...sweep, intervalSeconds: 60_000, timeoutSeconds: 3_600 }, "`timeoutSeconds` (3600)"],
+      ] as const) {
+        const answer = yield* awakes(args).pipe(
+          Effect.map(failureText),
+          Effect.catch((error) => Effect.succeed(error.message)),
+        );
+        for (const text of says) expect(answer).toContain(text);
+        expect(answer).not.toContain("made-up");
+      }
+      expect((yield* awakes({ action: "list" })).structuredContent).toMatchObject({
+        watches: [{ id, status: "active" }],
+      });
+    }).pipe(Effect.provide(layerServer)),
+);
+
 it.effect("refuses commands from a thread without full access, and machines that cannot end", () =>
   Effect.gen(function* () {
     // The server runs these itself, so allowing them would bypass the thread's approvals.
     for (const args of [
       until,
-      { action: "machine", label: "Release", machine },
+      { action: "machine", label: "Release", definition: machine },
       {
         action: "repeat",
         label: "Gated",
-        intervalMs: 600_000,
-        expiresInMs: 3_600_000,
+        intervalSeconds: 600,
+        timeoutSeconds: 3_600,
         instruction: "Look.",
-        command: "true",
+        condition: "true",
       },
     ]) {
       expect(failureText(yield* awakes(args, supervisedThreadId))).toContain("capability_denied");
@@ -264,8 +320,8 @@ it.effect("refuses commands from a thread without full access, and machines that
       {
         action: "repeat",
         label: "Plain",
-        intervalMs: 600_000,
-        expiresInMs: 3_600_000,
+        intervalSeconds: 600,
+        timeoutSeconds: 3_600,
         instruction: "Look.",
       },
       supervisedThreadId,
@@ -274,7 +330,7 @@ it.effect("refuses commands from a thread without full access, and machines that
 
     const endless = { ...machine, states: { building: { on: { built: "building" } } } };
     expect(
-      failureText(yield* awakes({ action: "machine", label: "Release", machine: endless })),
+      failureText(yield* awakes({ action: "machine", label: "Release", definition: endless })),
     ).toContain("no final state is reachable");
     expect(failureText(yield* awakes({ ...until, cwd: "missing-folder" }))).toContain(
       "is not a folder",
@@ -287,20 +343,23 @@ it.effect("arms nothing from text with a secret in it, and never repeats the sec
     const secret = ["gh", "p_", "A1b2C3d4E5f6G7h8I9j0", "A1b2C3d4E5f6G7h8I9j0"].join("");
     for (const [field, args] of [
       ["label", { ...until, label: secret }],
-      ["command", { ...until, command: `curl -u me:${secret} https://api.example.com` }],
+      ["condition", { ...until, condition: `curl -u me:${secret} https://api.example.com` }],
       ["instruction", { ...until, instruction: `Sign in with ${secret}.` }],
       [
-        "machine.sensors.built.condition",
+        "definition.sensors.built.condition",
         {
           action: "machine",
           label: "Release",
-          machine: { ...machine, sensors: { built: { condition: secret, intervalSeconds: 30 } } },
+          definition: {
+            ...machine,
+            sensors: { built: { condition: secret, intervalSeconds: 30 } },
+          },
         },
       ],
       // The check of the machine itself would otherwise answer with the unknown state's name.
       [
-        "machine.initial",
-        { action: "machine", label: "Release", machine: { ...machine, initial: secret } },
+        "definition.initial",
+        { action: "machine", label: "Release", definition: { ...machine, initial: secret } },
       ],
     ] as const) {
       const refused = failureText(yield* awakes(args));
@@ -351,7 +410,7 @@ it.effect(
         activeCount: 1,
       });
       expect(
-        yield* watchOf(yield* awakes({ action: "cancel", watchId: id }, threadId, own)),
+        yield* watchOf(yield* awakes({ action: "cancel", id: id }, threadId, own)),
       ).toMatchObject({ status: "cancelled" });
 
       expect((yield* call("tool_search", query, threadId, [])).structuredContent).toMatchObject({
@@ -400,8 +459,8 @@ it.effect(
           yield* awakes({
             action: "repeat",
             label: "Blocked",
-            intervalMs: 600_000,
-            expiresInMs: 3_600_000,
+            intervalSeconds: 600,
+            timeoutSeconds: 3_600,
             instruction: "No.",
           }),
         ),

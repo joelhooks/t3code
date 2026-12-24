@@ -31,8 +31,8 @@ const currentThread = McpInvocationContext.McpInvocationContext.pipe(
 const runsCommands = (input: AwakesArmInput) =>
   input.action === "start" ||
   (input.action === "repeat"
-    ? input.command !== undefined
-    : Object.keys(input.machine.sensors).length > 0);
+    ? input.condition !== undefined
+    : Object.keys(input.definition.sensors).length > 0);
 
 const requireAwakesAllowed = Effect.fnUntraced(function* (action: string) {
   const threadId = yield* currentThread;
@@ -83,7 +83,7 @@ export const layer = McpToolAccess.toLayer(AwakesToolkit, {
       Effect.gen(function* () {
         const threadId = yield* requireAwakesAllowed(input.action);
         if (input.action === "status") {
-          return { watch: yield* ownWatch(threadId, input.watchId) };
+          return { watch: yield* ownWatch(threadId, input.id) };
         }
         if (input.action !== "list") return yield* Effect.die("unreachable");
         const awakes = yield* AwakesService.AwakesService;
@@ -104,7 +104,7 @@ export const layer = McpToolAccess.toLayer(AwakesToolkit, {
               return yield* arm(input);
             case "complete":
             case "cancel":
-              return yield* end(input.action, input.watchId);
+              return yield* end(input.action, input.id);
             default:
               return yield* Effect.die("unreachable");
           }
