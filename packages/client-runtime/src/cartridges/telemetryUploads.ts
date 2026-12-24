@@ -7,6 +7,10 @@ const MAX_UPLOAD_BYTES = 64 * 1024;
 /** Each costs a request, so a receiver that refuses everything is asked again another time. */
 const MAX_REFUSALS = 20;
 const UPLOAD_TIMEOUT_MS = 3_000;
+/** For one event that did not make it in that time and cannot be split. */
+const PATIENT_TIMEOUT_MS = 20_000;
+/** A few events. */
+const MIN_UPLOAD_BYTES = 2 * 1024;
 const FIRST_RETRY_MS = 3_000;
 const LAST_RETRY_MS = 60_000;
 
@@ -70,6 +74,9 @@ export function createTelemetryUploads(options: {
   let retryDelay = FIRST_RETRY_MS;
   let retryAt = 0;
   let refusals = 0;
+  let maxBytes = MAX_UPLOAD_BYTES;
+  /** Events that go alone, with more time. */
+  const patient = new WeakSet<Waiting>();
   let unsaved = false;
   let saving = false;
   let stopped = false;
@@ -120,7 +127,7 @@ export function createTelemetryUploads(options: {
       bytes += byteLength(item.event) + 1;
       return (
         index === MAX_UPLOAD ||
-        (index > 0 && bytes > MAX_UPLOAD_BYTES) ||
+        (index > 0 && (bytes > maxBytes || patient.has(first) || patient.has(item))) ||
         item.kind !== first.kind ||
         item.build !== first.build ||
         item.appVersion !== first.appVersion
@@ -130,10 +137,19 @@ export function createTelemetryUploads(options: {
     return end === -1 ? [...waiting] : waiting.slice(0, end);
   }
 
-  async function post(batch: ReadonlyArray<Waiting>): Promise<"taken" | "refused" | "failed"> {
+  async function post(
+    batch: ReadonlyArray<Waiting>,
+  ): Promise<"taken" | "refused" | "slow" | "failed"> {
     const controller = new AbortController();
     request = controller;
-    const timeout = setTimeout(() => controller.abort(), UPLOAD_TIMEOUT_MS);
+    let slow = false;
+    const timeout = setTimeout(
+      () => {
+        slow = true;
+        controller.abort();
+      },
+      patient.has(batch[0]!) ? PATIENT_TIMEOUT_MS : UPLOAD_TIMEOUT_MS,
+    );
     const events = batch.map((item) => item.event);
     try {
       const response = await (options.fetch ?? globalThis.fetch)(url, {
@@ -152,42 +168,77 @@ export function createTelemetryUploads(options: {
       // The same upload would be refused again. Anything else can pass: a token, a limit, a restart.
       return response.status === 400 || response.status === 413 ? "refused" : "failed";
     } catch {
-      return "failed";
+      return slow ? "slow" : "failed";
     } finally {
       clearTimeout(timeout);
       request = undefined;
     }
   }
 
+  /** What did not make it in time is not sent again as it was, which could go on for good. */
+  function makeSmaller(batch: ReadonlyArray<Waiting>) {
+    const [item, ...others] = batch;
+    if (others.length > 0) {
+      const bytes = byteLength(
+        bodyOf(
+          item!,
+          batch.map(({ event }) => event),
+        ),
+      );
+      maxBytes = Math.max(MIN_UPLOAD_BYTES, Math.floor(bytes / 2));
+    } else if (!patient.has(item!)) {
+      patient.add(item!);
+    } else {
+      // Not even then, so the others go first.
+      waiting = [...waiting.filter((other) => other !== item), item!];
+      void save();
+    }
+  }
+
   /**
    * Sends a batch, a refused one in halves down to the event at fault, which is dropped: kept at the
-   * front it would hold back everything behind it for good. False when the rest has to wait.
+   * front it would hold back everything behind it for good.
    */
-  async function deliver(batch: ReadonlyArray<Waiting>): Promise<boolean> {
-    if (stopped || refusals >= MAX_REFUSALS) return false;
+  async function deliver(batch: ReadonlyArray<Waiting>): Promise<"done" | "slow" | "failed"> {
+    if (stopped || refusals >= MAX_REFUSALS) return "failed";
     const answer = await post(batch);
-    if (answer === "failed") return false;
+    if (answer === "slow") makeSmaller(batch);
+    if (answer === "slow" || answer === "failed") return answer;
     if (answer === "refused") refusals += 1;
     if (answer === "refused" && batch.length > 1) {
       const middle = Math.ceil(batch.length / 2);
-      return (await deliver(batch.slice(0, middle))) && deliver(batch.slice(middle));
+      const first = await deliver(batch.slice(0, middle));
+      return first === "done" ? deliver(batch.slice(middle)) : first;
     }
     const done = new Set(batch);
     waiting = waiting.filter((item) => !done.has(item));
     void save();
-    return true;
+    return "done";
   }
 
   async function sendAll() {
     await loaded;
     refusals = 0;
+    let gotThrough = false;
+    let wasSlow = false;
+    let slowInARow = 0;
     while (waiting.length > 0 && !stopped) {
-      if (!(await deliver(nextBatch()))) {
-        retryAt = Date.now() + retryDelay;
-        return;
+      const answer = await deliver(nextBatch());
+      if (answer === "done") {
+        gotThrough = true;
+        slowInARow = 0;
+        // Back towards the full size, but in one go only until something is too slow.
+        if (!wasSlow) maxBytes = Math.min(MAX_UPLOAD_BYTES, maxBytes * 2);
+        retryDelay = FIRST_RETRY_MS;
+        retryAt = 0;
+        continue;
       }
-      retryDelay = FIRST_RETRY_MS;
-      retryAt = 0;
+      wasSlow = true;
+      slowInARow += 1;
+      // With nothing through, the network may be gone: one try is enough until the next time.
+      if (answer === "slow" && gotThrough && slowInARow < 2) continue;
+      retryAt = Date.now() + retryDelay;
+      return;
     }
   }
 
