@@ -17,7 +17,9 @@ import * as RealServer from "../../testkit/RealServer.ts";
  * these stand in for systemd: the journal then says that systemd-oomd did it.
  */
 const SYSTEM_PROGRAMS = {
-  "systemd-run": 'while [ "$1" != "--" ]; do shift; done; shift; exec "$@"',
+  // Starts the agent alone: only a real scope would end the sleeper that holds it open.
+  "systemd-run":
+    'while [ "$1" != "--" ]; do shift; done; shift; [ "$4" = t3-agent ] && shift 4; exec "$@"',
   systemctl: `case "$*" in *LoadState*) printf 'LoadState=loaded\\nActiveState=active\\nResult=success\\nOOMPolicy=continue\\nControlGroup=\\n' ;; esac`,
   journalctl: "echo 'systemd-oomd killed some process(es) in this unit.'",
 };
