@@ -31,10 +31,14 @@ import {
   restartCancelledBackgroundWorkNote,
   restartContinuationBlockReason,
   restartContinuationNote,
+  resumesAfterMemoryKill,
 } from "./RestartBackgroundNote.ts";
 
 const CONTINUE_PROMPT =
   "Continue where you left off. Your last turn was cut short, so a command or other action it started may have finished or may still be running. Before you repeat one that changes state, confirm it did not take effect and is not still running; if you cannot tell, say so instead of repeating it.";
+
+const OUT_OF_MEMORY_PROMPT =
+  "Your process was killed because it ran out of memory. Do not repeat the step that used it up the same way: make it smaller or run its parts one at a time. If that is not possible, stop and say so.";
 
 const MAX_CONTINUATION_CHAIN = 3;
 const CONTINUATION_LOOP_WINDOW_MS = 5 * 60 * 1_000;
@@ -213,7 +217,7 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
     const projection = yield* threads.getThreadRecords(
       input.threadId,
       ["messages", "runs", "providerTurns", "attempts", "runtimeRequests", "turnItems"],
-      { messageIds: [messageId], turnItemTypes: ["secret_request"] },
+      { messageIds: [messageId], turnItemTypes: ["secret_request", "error"] },
     );
     if (
       !resolveProjectSettings(enabled, projection.thread.projectId).settings
@@ -224,7 +228,9 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
       return yield* skip("already-dispatched");
     const source = projection.runs.find((run) => run.id === input.sourceRunId);
     if (!source) return yield* skip("source-not-found");
+    const ranOutOfMemory = resumesAfterMemoryKill(source, projection);
     if (
+      !ranOutOfMemory &&
       !isRestartContinuationSource(source, projection.providerTurns) &&
       !continuationFailedBeforePrompt(source, projection.providerTurns)
     )
@@ -233,7 +239,7 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
       projection,
       source,
       yield* DateTime.now,
-      isRestartNoteSource(source, projection.providerTurns),
+      ranOutOfMemory || isRestartNoteSource(source, projection.providerTurns),
     );
     if (reason) return yield* skip(reason);
     if (
@@ -288,12 +294,11 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
       note.work.length === 0
         ? undefined
         : restartCancelledBackgroundWorkNote(note.work, input.cause);
-    const text =
-      noteText === undefined
-        ? CONTINUE_PROMPT
-        : note.settled
-          ? noteText
-          : `${noteText}\n\n${CONTINUE_PROMPT}`;
+    const text = [
+      ...(ranOutOfMemory ? [OUT_OF_MEMORY_PROMPT] : []),
+      ...(noteText === undefined ? [] : [noteText]),
+      ...(noteText !== undefined && note.settled ? [] : [CONTINUE_PROMPT]),
+    ].join("\n\n");
     yield* threads
       .dispatch({
         type: "message.dispatch",
@@ -304,8 +309,9 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
         notification: {
           source: { kind: "system" },
           outcome: "updated",
-          summary:
-            input.cause === "provider_exit"
+          summary: ranOutOfMemory
+            ? "The agent ran out of memory, and T3 Code resumed this turn"
+            : input.cause === "provider_exit"
               ? "The agent runtime exited and stopped background work"
               : note.settled
                 ? "T3 Code restarted and stopped background work"

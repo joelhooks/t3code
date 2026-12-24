@@ -25,6 +25,7 @@ In the desktop app, change **Settings → About → Update track** to switch con
 
 - Threads waiting for your approval/answer/secret—or archived, snoozed, or settled—are not auto-resumed.
 - After 3 consecutive crash recoveries of an unfinished turn, the thread waits for your next message.
+- If the system kills an agent for using too much memory, its turn resumes once with a warning not to repeat the same heavy step. If that happens again, the thread stops with an error and notifies you.
 - Updating from V1? Read [Threads from older T3 Code versions](./thread-migration.md).
 
 ## Update a connected server manually

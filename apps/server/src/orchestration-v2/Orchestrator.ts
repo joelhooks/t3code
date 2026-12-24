@@ -212,6 +212,7 @@ import {
   delegatedTaskResultRun,
   delegatedTaskRuns,
   isAwaitedWork,
+  isMemoryKillSource,
   isRestartContinuationSource,
   isRestartNoteSource,
   latestRestartContinuation,
@@ -4112,7 +4113,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const projection = yield* projectionStore.getThreadRecords(
       threadId,
       ["runs", "providerTurns", "turnItems"],
-      { turnItemTypes: ["error"], turnItemRunIds: [runId] },
+      { turnItemTypes: ["error"] },
     );
     const run = projection.runs.find((candidate) => candidate.id === runId);
     if (run === undefined) return;
@@ -9012,9 +9013,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (command.restartContinuationOfRunId !== undefined) {
       const source = projection.runs.find((run) => run.id === command.restartContinuationOfRunId);
       const now = yield* DateTime.now;
+      // readCommandProjection omits these items, so read this source run's directly.
+      const { turnItems } = yield* projectionStore
+        .getThreadRecords(command.threadId, ["turnItems"], {
+          turnItemTypes: ["secret_request", "error"],
+          turnItemRunId: command.restartContinuationOfRunId,
+        })
+        .pipe(mapDispatchError(command));
+      const ranOutOfMemory =
+        source !== undefined &&
+        isMemoryKillSource(source, { providerTurns: projection.providerTurns, turnItems });
       if (
         !source ||
         !(
+          ranOutOfMemory ||
           isRestartContinuationSource(source, projection.providerTurns) ||
           continuationFailedBeforePrompt(source, projection.providerTurns)
         ) ||
@@ -9027,19 +9039,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             runRanAfter(run, source),
         ) ||
         restartContinuationBlockReason(
-          {
-            ...projection,
-            // readCommandProjection omits secret_request items, so read this source run's directly.
-            turnItems: (yield* projectionStore
-              .getThreadRecords(command.threadId, ["turnItems"], {
-                turnItemTypes: ["secret_request"],
-                turnItemRunId: source.id,
-              })
-              .pipe(mapDispatchError(command))).turnItems,
-          },
+          { ...projection, turnItems },
           source,
           now,
-          isRestartNoteSource(source, projection.providerTurns),
+          ranOutOfMemory || isRestartNoteSource(source, projection.providerTurns),
         ) !== undefined ||
         (yield* stopReachedRun(command, command.threadId, source.id))
       ) {
@@ -16429,8 +16432,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       // A resumed queue can have a lower ordinal than a pending continuation source.
       // Stop must reach those sources even when interrupting the resumed run succeeds.
       if (
-        ((run.status === "cancelled" ||
-          (run.status === "failed" && run.restartContinuationOfRunId !== undefined)) &&
+        ((run.status === "cancelled" || run.status === "failed") &&
           (yield* awaitsRestartContinuation(run).pipe(mapDispatchError(input.command)))) ||
         (yield* awaitsRecoveredQuestion(thread.id, run).pipe(mapDispatchError(input.command)))
       ) {
