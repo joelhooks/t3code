@@ -17,7 +17,7 @@ import {
   formatReadToolLabel,
   formatSearchToolLabel,
 } from "@t3tools/shared/toolActivity";
-import { claudeWatchHooks } from "../../awakes/subagents.ts";
+import { claudeWatchHooks, mayArmWatches } from "../../awakes/subagents.ts";
 import { field, text } from "../unknownField.ts";
 import { shouldPrepareBackgroundCompaction } from "../BackgroundCompaction.ts";
 import { mergeWorkflowAgentMetadata, type WorkflowAgentMetadata } from "../workflowAgentAnswers.ts";
@@ -276,6 +276,7 @@ import type { ManagedServerProvider } from "@t3tools/provider-core/server/snapsh
 import {
   T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
+  T3_CODE_WATCH_INSTRUCTIONS,
   t3CodeOrchestrationInstructions,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
@@ -2862,10 +2863,10 @@ const LISTED_BACKGROUND_TASK_IDS_MAX = 256;
 
 // Claude Code defers most MCP tools behind ToolSearch, and the system prompt tells it when
 // to reach for t3_background_wait.
-const CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS = `
+const claudeWaitInstructions = (watches: boolean) => `
 ### Waiting
 
-To wait for background work (not dev servers), call \`t3_background_wait\` before your turn ends. If only the user can end it (sign-in), add \`needsUserAction: true\`.
+To wait for background work (not dev servers), call \`t3_background_wait\` before your turn ends. If only the user can end it (sign-in), add \`needsUserAction: true\`.${watches ? ` ${T3_CODE_WATCH_INSTRUCTIONS}` : ""}
 `;
 
 // Claude Code words every `Query.backgroundTasks` move as the user's, and only T3 calls it.
@@ -2917,6 +2918,8 @@ export function makeClaudeQueryOptions(input: {
   /** The thread's T3 MCP session holds the `device` capability. */
   readonly deviceToolsAvailable?: boolean;
   readonly homeWidgetsAvailable?: boolean;
+  /** This thread may arm a watch, as `mayArmWatches` decides. */
+  readonly watchesAvailable?: boolean;
   readonly tools?: ClaudeAgentSdkQueryTools;
   readonly allowedTools?: ReadonlyArray<string>;
   readonly disallowedTools?: ReadonlyArray<string>;
@@ -3100,7 +3103,7 @@ export function makeClaudeQueryOptions(input: {
             : t3CodeOrchestrationInstructions({
                 widgetRouting: input.homeWidgetsAvailable === true,
               }) +
-              CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS +
+              claudeWaitInstructions(input.watchesAvailable === true) +
               CLAUDE_SEND_TO_USER_INSTRUCTIONS +
               (browserInstructions ? `\n${CLAUDE_BROWSER_INSTRUCTIONS}\n` : "") +
               (deviceInstructions
@@ -16605,6 +16608,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               yield* Effect.serviceOption(FeatureFlags.FeatureFlags),
               (flags) => flags.homeWidgets,
             ),
+            watchesAvailable: mayArmWatches(turnInput.appThread, mcpSession),
             permissionMode: queryPolicy.permissionMode,
             ...(queryPolicy.allowDangerouslySkipPermissions === undefined
               ? {}
