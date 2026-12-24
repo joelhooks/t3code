@@ -59,6 +59,8 @@ const hasUserManager =
   NodeChildProcess.spawnSync("systemd-run", ["--user", "--scope", "--collect", "--", "true"])
     .status === 0;
 
+// systemd hands its units the person's XDG_CONFIG_HOME, where T3's service has its unit file. A test
+// that starts that service must see the real home read-only (ProtectHome=read-only, PrivateUsers=yes).
 describe.skipIf(!hasUserManager)("a process with an agent's variables", () => {
   const folder = "/nowhere/t3-live-home-test/userdata";
   const attempt = `
