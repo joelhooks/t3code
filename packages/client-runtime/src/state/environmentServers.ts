@@ -188,6 +188,7 @@ export const makeEnvironmentServerConfigState = Effect.fn("EnvironmentServerConf
     ) {
       // A cached stall would read as a fresh freeze on the next launch, and
       // serverTime changes every connect, which would rewrite the cache each time.
+      // serverRunId speaks only for a live connection.
       // Pressure is live-only.
       const {
         environmentThemes: _themes,
@@ -195,6 +196,7 @@ export const makeEnvironmentServerConfigState = Effect.fn("EnvironmentServerConf
         lastEventLoopStall: _stall,
         hostPressure: _pressure,
         serverTime: _serverTime,
+        serverRunId: _serverRunId,
         ...cacheable
       } = config;
       if (lastPersisted !== undefined && sameCacheValue(lastPersisted, cacheable)) {

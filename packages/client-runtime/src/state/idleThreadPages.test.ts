@@ -1,8 +1,15 @@
 import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import { describe, expect, it } from "vite-plus/test";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { threadsThatWentIdle } from "./idleThreadPages.ts";
+import {
+  PHONE_PAGE_SAVES,
+  startIdleThreadPageSaver,
+  threadsThatWentIdle,
+} from "./idleThreadPages.ts";
+import { setPollingPaused } from "./polling.ts";
 
 const environmentId = EnvironmentId.make("environment-1");
 const now = "2026-06-01T01:00:00.000Z";
@@ -16,6 +23,8 @@ function thread(
     readonly hasPendingApprovals?: boolean;
     readonly settled?: boolean;
     readonly snoozedUntil?: string;
+    readonly completedAt?: string;
+    readonly lastVisitedAt?: string;
   } = {},
 ) {
   const working = state === "working";
@@ -29,12 +38,13 @@ function thread(
     interactionMode: "default" as const,
     settledOverride: options.settled ? ("settled" as const) : null,
     snoozedUntil: options.snoozedUntil ?? null,
+    lastVisitedAt: options.lastVisitedAt ?? null,
     latestRun: {
       runId,
       status: options.status ?? (working ? ("running" as const) : ("completed" as const)),
       requestedAt: null,
       startedAt: null,
-      completedAt: working ? null : "2026-06-01T00:30:00.000Z",
+      completedAt: working ? null : (options.completedAt ?? "2026-06-01T00:30:00.000Z"),
       assistantMessageId: null,
     },
     runtime: {
@@ -127,5 +137,118 @@ describe("threadsThatWentIdle", () => {
     );
     expect(ids(stillPaused)).toEqual([]);
     expect(ids(threadsThatWentIdle(stillPaused.seen, [thread("a", "idle")], now))).toEqual(["a"]);
+  });
+});
+
+describe("startIdleThreadPageSaver on a phone", () => {
+  afterEach(() => {
+    setPollingPaused(false);
+    vi.useRealTimers();
+  });
+
+  function setup(names: ReadonlyArray<string>, saves?: typeof PHONE_PAGE_SAVES) {
+    vi.useFakeTimers({ now: Date.parse(now) });
+    const registry = AtomRegistry.make();
+    const rows = Atom.make<ReadonlyArray<ReturnType<typeof thread>>>(
+      names.map((name) => thread(name, "working")),
+    ).pipe(Atom.keepAlive);
+    const saved: string[] = [];
+    const stop = startIdleThreadPageSaver({
+      registry,
+      threadsAtom: rows as never,
+      save: (ref) => saved.push(ref.threadId),
+      ...(saves === undefined ? {} : { saves }),
+    });
+    return {
+      rows: (next: ReadonlyArray<ReturnType<typeof thread>>) => registry.set(rows, next),
+      saved,
+      stop,
+    };
+  }
+  const at = (minute: number) => `2026-06-01T00:${String(minute).padStart(2, "0")}:00.000Z`;
+
+  it("waits ten seconds, then saves the chat opened last and the newest two", () => {
+    const { rows, saved } = setup(["a", "b", "c", "d", "e"], PHONE_PAGE_SAVES);
+    const finished = [
+      thread("a", "idle", { completedAt: at(10), lastVisitedAt: at(50) }),
+      thread("b", "idle", { completedAt: at(40) }),
+      thread("c", "idle", { completedAt: at(20), lastVisitedAt: at(45) }),
+      thread("d", "idle", { completedAt: at(30) }),
+      thread("e", "idle", { completedAt: at(25) }),
+    ];
+    rows(finished.slice(0, 3));
+    vi.advanceTimersByTime(4_000);
+    rows(finished);
+    vi.advanceTimersByTime(5_999);
+    expect(saved).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(saved).toEqual(["a", "b", "d"]);
+
+    // The others load when they are opened.
+    rows([...finished]);
+    vi.advanceTimersByTime(60_000);
+    expect(saved).toHaveLength(3);
+  });
+
+  it("does not count a chat opened long ago as opened", () => {
+    const { rows, saved } = setup(["a", "b", "c"], PHONE_PAGE_SAVES);
+    rows([
+      thread("a", "idle", { completedAt: at(10), lastVisitedAt: at(1) }),
+      thread("b", "idle", { completedAt: at(40) }),
+      thread("c", "idle", { completedAt: at(20) }),
+    ]);
+    vi.advanceTimersByTime(10_000);
+    expect(saved).toEqual(["b", "c"]);
+  });
+
+  it("starts the wait again when the app slept through it", () => {
+    const { rows, saved } = setup(["a"], PHONE_PAGE_SAVES);
+    rows([thread("a", "idle")]);
+    // iOS freezes the app: its overdue timer fires as soon as the person is back.
+    vi.setSystemTime(Date.parse(now) + 5 * 60_000);
+    vi.advanceTimersByTime(10_000);
+    expect(saved).toEqual([]);
+    vi.advanceTimersByTime(10_000);
+    expect(saved).toEqual(["a"]);
+  });
+
+  it("fetches nothing while the app is off the screen", () => {
+    const { rows, saved } = setup(["a"], PHONE_PAGE_SAVES);
+    rows([thread("a", "idle")]);
+    setPollingPaused(true);
+    vi.advanceTimersByTime(25_000);
+    expect(saved).toEqual([]);
+    setPollingPaused(false);
+    expect(saved).toEqual([]);
+    vi.advanceTimersByTime(10_000);
+    expect(saved).toEqual(["a"]);
+  });
+
+  it("leaves out a chat that went back to work or was settled meanwhile", () => {
+    const { rows, saved } = setup(["a", "b", "c"], PHONE_PAGE_SAVES);
+    rows([thread("a", "idle"), thread("b", "idle"), thread("c", "idle")]);
+    vi.advanceTimersByTime(3_000);
+    rows([
+      thread("a", "working", { run: "run-2" }),
+      thread("b", "idle", { settled: true }),
+      thread("c", "idle"),
+    ]);
+    vi.advanceTimersByTime(7_000);
+    expect(saved).toEqual(["c"]);
+  });
+
+  it("stops waiting once it is stopped", () => {
+    const { rows, saved, stop } = setup(["a"], PHONE_PAGE_SAVES);
+    rows([thread("a", "idle")]);
+    stop();
+    vi.advanceTimersByTime(60_000);
+    expect(saved).toEqual([]);
+  });
+
+  it("saves up to eight at once elsewhere", () => {
+    const names = Array.from({ length: 10 }, (_, index) => `t${index}`);
+    const { rows, saved } = setup(names);
+    rows(names.map((name) => thread(name, "idle")));
+    expect(saved).toHaveLength(8);
   });
 });

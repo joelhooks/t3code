@@ -14,7 +14,10 @@ import { useEnvironmentQuery } from "../../../state/query";
 import { usePaginatedBranches } from "../../../state/queries";
 import { useThreadSelection } from "../../../state/use-thread-selection";
 import { useSelectedThreadGitActions } from "../../../state/use-selected-thread-git-actions";
-import { useSelectedThreadGitState } from "../../../state/use-selected-thread-git-state";
+import {
+  useSelectedThreadBranches,
+  useSelectedThreadGitState,
+} from "../../../state/use-selected-thread-git-state";
 import { useSelectedThreadWorktree } from "../../../state/use-selected-thread-worktree";
 import { vcsEnvironment } from "../../../state/vcs";
 import { useRefreshBranchesOnFocus } from "../use-refresh-branches-on-focus";
@@ -32,6 +35,7 @@ export function GitBranchesSheet(_props: GitBranchesSheetProps) {
   const { selectedThreadCwd } = useSelectedThreadWorktree();
   useRefreshBranchesOnFocus(selectedThread?.environmentId, selectedThreadCwd);
   const gitState = useSelectedThreadGitState();
+  const savedBranches = useSelectedThreadBranches();
   const gitActions = useSelectedThreadGitActions();
   const { canChangeThreadBranch } = gitActions;
 
@@ -55,7 +59,7 @@ export function GitBranchesSheet(_props: GitBranchesSheetProps) {
   // Servers older than refKind return remote refs too.
   const availableBranches =
     branchPages.data === null
-      ? gitState.selectedThreadBranches
+      ? savedBranches
       : branchPages.refs.filter((branch) => !branch.isRemote);
   // Live ref pages stay waiting for changes, so only an unanswered first page is loading.
   const branchesLoading =

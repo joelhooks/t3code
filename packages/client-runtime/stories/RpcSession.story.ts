@@ -923,6 +923,7 @@ describe("Spec: RPC Session, Wire Protocol, and Server Config Stream", () => {
             providers: currentProviders,
             settings: initialSettings,
             serverTime: nextServerTime,
+            serverRunId: "run-1",
           };
         }),
         Rpc.serveConfig(host, ({ config, input }) => {
@@ -957,6 +958,12 @@ describe("Spec: RPC Session, Wire Protocol, and Server Config Stream", () => {
         ),
         Story.advance("1 second"),
 
+        Story.do("the config on disk does not name the server's run", (state) => {
+          const saved = state.storage.serverConfigCache.get(host.environmentId);
+          expect(saved).toBeDefined();
+          expect(saved).not.toHaveProperty("serverRunId");
+        }),
+
         Story.Host.configure(host, "bump provider checkedAt and serverTime", () => {
           nextServerTime = T1;
           currentProviders = [{ ...TEST_PROVIDER, checkedAt: T1 }];
@@ -981,6 +988,7 @@ describe("Spec: RPC Session, Wire Protocol, and Server Config Stream", () => {
           ({ initialConfig }) => {
             expect(answers).toEqual(["snapshot", "snapshotUnchanged"]);
             expect(initialConfig.serverTime).toBe(T1);
+            expect(initialConfig.serverRunId).toBe("run-1");
             expect(initialConfig.providers[0]?.checkedAt).toBe(T1);
             expect(initialConfig.settings.defaultAutoPull).toBe(true);
           },

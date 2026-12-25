@@ -5,8 +5,6 @@ import { useMemo } from "react";
 import { dedupeRemoteBranchesWithLocalMatches } from "@t3tools/shared/git";
 
 import { useBranches } from "./queries";
-import { useEnvironmentQuery } from "./query";
-import { sourceControlEnvironment } from "./sourceControl";
 import { useVcsActionState } from "./use-vcs-action-state";
 import type { GitRepositoryTarget } from "./thread-git-target";
 import { useThreadSelection } from "./use-thread-selection";
@@ -24,32 +22,27 @@ export function useSelectedThreadGitState(repository?: GitRepositoryTarget) {
     cwd: selectedThreadCwd,
   };
   const gitActionState = useVcsActionState(selectedThreadGitTarget);
-  const sourceControlDiscovery = useEnvironmentQuery(
-    selectedThread === null
-      ? null
-      : sourceControlEnvironment.discovery({
-          environmentId: selectedThread.environmentId,
-          input: {},
-        }),
-  );
 
-  const selectedThreadBranchTarget = {
+  return { gitOperationLabel: vcsActionLabelText(gitActionState, messages) };
+}
+
+/**
+ * The first page of local branches in the selected thread's folder, saved copy first. A list the
+ * whole chat would keep loading, so only the branches sheet calls it.
+ */
+export function useSelectedThreadBranches() {
+  const { selectedThread } = useThreadSelection();
+  const { selectedThreadCwd } = useSelectedThreadWorktree();
+  const branches = useBranches({
     environmentId: selectedThread?.environmentId ?? null,
     cwd: selectedThreadCwd,
     query: null,
-  };
-  const selectedThreadBranchState = useBranches(selectedThreadBranchTarget);
-  const selectedThreadBranches = useMemo(
+  });
+  return useMemo(
     () =>
-      dedupeRemoteBranchesWithLocalMatches(selectedThreadBranchState.data?.refs ?? []).filter(
+      dedupeRemoteBranchesWithLocalMatches(branches.data?.refs ?? []).filter(
         (branch) => !branch.isRemote,
       ),
-    [selectedThreadBranchState.data?.refs],
+    [branches.data?.refs],
   );
-
-  return {
-    gitOperationLabel: vcsActionLabelText(gitActionState, messages),
-    sourceControlDiscovery,
-    selectedThreadBranches,
-  };
 }

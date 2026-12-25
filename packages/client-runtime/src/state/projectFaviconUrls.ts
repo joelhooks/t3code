@@ -24,13 +24,12 @@ function projectFaviconResource(cwd: string, path: string | null | undefined) {
   return { _tag: "project-favicon" as const, cwd, ...(path ? { path } : {}) };
 }
 
-/** Each mint signs a new URL, so the shown one is renewed before it expires. */
-const REFRESH_INTERVAL = "30 minutes";
 const IDLE_TIME_TO_LIVE = "60 minutes";
 
 /**
- * A project's icon URL in its environment: minted on each new session, renewed on an interval and
- * on `refresh`, resolved against the current HTTP origin. A failed mint keeps the URL shown.
+ * A project's icon URL in its environment: minted on each new session unless the minter keeps it,
+ * renewed on an interval and on `refresh`, resolved against the current HTTP origin. A failed
+ * mint keeps the URL shown.
  */
 const makeProjectFaviconUrlChanges = (
   target: ProjectFaviconKey,
@@ -41,16 +40,31 @@ const makeProjectFaviconUrlChanges = (
       const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
       const minter = yield* AssetUrlMinter.AssetUrlMinter;
       const resource = projectFaviconResource(target.cwd, target.faviconPath);
-      const mint = Stream.fromEffect(Effect.option(minter.mint({ resource }))).pipe(
-        Stream.repeat(Schedule.spaced(REFRESH_INTERVAL)),
-      );
+      // The `refresh` whose URL arrived. Only then is a new session the one reason to ask again.
+      let answered: number | null = null;
+      const mint = (refresh: number) =>
+        Stream.suspend(() => {
+          let onlyReconnected = answered === refresh;
+          const sign = Effect.suspend(() => {
+            const options = { onlyReconnected };
+            onlyReconnected = false;
+            if (!options.onlyReconnected) answered = null;
+            return minter.mint({ resource }, options).pipe(
+              Effect.tap(() => Effect.sync(() => (answered = refresh))),
+              Effect.option,
+            );
+          });
+          return Stream.fromEffect(sign).pipe(
+            Stream.repeat(Schedule.spaced(AssetUrlMinter.ASSET_URL_RENEWAL_MS)),
+          );
+        });
       const minted = SubscriptionRef.changes(supervisor.session).pipe(
         Stream.map(Option.getOrNull),
         Stream.changes,
         Stream.switchMap((session) =>
           session === null
             ? Stream.empty
-            : SubscriptionRef.changes(refreshes).pipe(Stream.switchMap(() => mint)),
+            : SubscriptionRef.changes(refreshes).pipe(Stream.switchMap(mint)),
         ),
         Stream.filterMap(Option.match({ onNone: () => Result.failVoid, onSome: Result.succeed })),
       );

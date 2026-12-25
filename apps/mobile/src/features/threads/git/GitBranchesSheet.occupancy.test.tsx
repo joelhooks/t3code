@@ -45,10 +45,8 @@ vi.mock("../../../state/use-thread-detail", () => ({
   useSelectedThreadWorktreePath: () => checkout.worktreePath,
 }));
 vi.mock("../../../state/use-selected-thread-git-state", () => ({
-  useSelectedThreadGitState: () => ({
-    selectedThreadBranches: checkout.branches,
-    gitOperationLabel: null,
-  }),
+  useSelectedThreadGitState: () => ({ gitOperationLabel: null }),
+  useSelectedThreadBranches: () => checkout.branches,
 }));
 vi.mock("../../../state/queries", () => ({
   usePaginatedBranches: () => ({ data: null, refs: [], isPending: false }),

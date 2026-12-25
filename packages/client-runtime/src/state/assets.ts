@@ -31,7 +31,6 @@ import { resolveAssetUrl } from "./assetUrlMinter.ts";
 import * as ProjectFaviconUrls from "./projectFaviconUrls.ts";
 import { createEnvironmentQueryAtomFamily, createRuntimeCommand } from "./runtime.ts";
 
-const ASSET_URL_REFRESH_INTERVAL_MS = 30 * 60_000;
 const ASSET_URL_IDLE_TTL_MS = 60 * 60_000;
 
 // Family keys are built here from typed values. Re-decoding them against the wire schema would
@@ -283,10 +282,13 @@ export function createAssetEnvironmentAtoms<R, E>(
     readonly httpBaseUrl: string;
   } | null>,
 ) {
-  const execute = Effect.fn("assets.createUrl")(function* (input: AssetCreateUrlInput) {
+  const execute = Effect.fn("assets.createUrl")(function* (
+    input: AssetCreateUrlInput,
+    onlyReconnected: boolean,
+  ) {
     const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
     const minter = yield* AssetUrlMinter.AssetUrlMinter;
-    const result = yield* minter.mint(input).pipe(Effect.result);
+    const result = yield* minter.mint(input, { onlyReconnected }).pipe(Effect.result);
     if (Result.isSuccess(result)) return result.success;
     const error = result.failure;
     const resource = input.resource;
@@ -316,11 +318,17 @@ export function createAssetEnvironmentAtoms<R, E>(
   });
   const createUrl = createEnvironmentQueryAtomFamily(runtime, {
     label: "environment-data:assets:create-url",
-    execute,
+    execute: (
+      input: AssetCreateUrlInput,
+      _emit: unknown,
+      _previous: unknown,
+      onlyReconnected: boolean,
+    ) => execute(input, onlyReconnected),
+    tellsReconnects: ({ resource }) => AssetUrlMinter.outlivesConnection(resource),
     // Each mint signs a new URL, so a remounted reader reuses its URL until renewal is due.
-    staleTimeMs: ASSET_URL_REFRESH_INTERVAL_MS,
+    staleTimeMs: AssetUrlMinter.ASSET_URL_RENEWAL_MS,
     idleTtlMs: ASSET_URL_IDLE_TTL_MS,
-    refreshIntervalMs: ASSET_URL_REFRESH_INTERVAL_MS,
+    refreshIntervalMs: AssetUrlMinter.ASSET_URL_RENEWAL_MS,
     refreshTrigger: ({ input }) =>
       input.resource._tag === "media-file" ? localMediaEnvironment : undefined,
   });
