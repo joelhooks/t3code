@@ -218,6 +218,7 @@ type RawThreadFeedEntry = (
     }
   | {
       readonly type: "html-render";
+      readonly itemId: TurnItemId;
       readonly id: string;
       readonly createdAt: string;
       readonly runId: RunId | null;
@@ -1492,7 +1493,9 @@ export function threadFeedEntryMatchesSource(
   if (entry.type === "message") return entry.id === sourceId;
   if (entry.type === "sent-message") return entry.itemId === sourceId;
   if (entry.type === "html-render") {
-    return entry.render?.attachmentId === sourceId || entry.id === sourceId;
+    return (
+      entry.itemId === sourceId || entry.render?.attachmentId === sourceId || entry.id === sourceId
+    );
   }
   if (entry.type !== "activity-group") return false;
   const item = entry.activities?.[0]?.projectedItem.item;
@@ -3667,6 +3670,7 @@ export function buildThreadFeed(
     if (render) {
       const entry: RawThreadFeedEntry = {
         type: "html-render",
+        itemId: item.id,
         id: `html-render:${row.visibility}:${row.sourceThreadId}:${row.sourceItemId}`,
         historyEndOrdinal: item.ordinal,
         createdAt,

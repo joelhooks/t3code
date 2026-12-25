@@ -14,7 +14,7 @@ import {
   requestThreadScrollToEnd,
   subscribeThreadMessageJump,
   threadScrollToEndSeq,
-} from "./threadMessageJump";
+} from "@t3tools/client-runtime/thread-message-jump";
 
 const require = NodeModule.createRequire(import.meta.url);
 

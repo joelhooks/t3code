@@ -148,7 +148,7 @@ import { dismissKeyboard } from "../../lib/dismissKeyboard";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { MOBILE_RAIL_PRIMARY_CAPACITY } from "./workspace/navigation-tab-order";
 import { useConfiguredHomeThread } from "../threads/homeThread";
-import { requestThreadScrollToEnd } from "../threads/threadMessageJump";
+import { requestThreadScrollToEnd } from "@t3tools/client-runtime/thread-message-jump";
 import { ScrawlBlockedContext, ScrawlMask } from "../files/scrawl/ScrawlPrivacy";
 import { scrawlPageInspector } from "../files/scrawl/scrawlWorkspaceRoute";
 

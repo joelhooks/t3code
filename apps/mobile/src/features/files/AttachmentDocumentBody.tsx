@@ -37,6 +37,7 @@ export function AttachmentDocumentBody(props: {
   readonly name: string;
   readonly environmentId: EnvironmentId | null;
   readonly attachmentId?: string | undefined;
+  readonly onCite?: ((text: string) => boolean) | undefined;
   readonly htmlRender: boolean;
   readonly threadId?: ThreadId | undefined;
   readonly nativeViewer: "pending" | "open" | "unavailable" | null;
@@ -120,6 +121,7 @@ export function AttachmentDocumentBody(props: {
             : undefined
         }
         attachmentId={props.attachmentId}
+        onCite={props.onCite}
         key={document.uri}
         uri={document.uri}
         title={props.name}

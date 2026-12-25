@@ -15,6 +15,7 @@ export const INERT_LINKS_FRAGMENT_KEY = "t3-inert-links";
 export const FILE_PREVIEW_SCROLL_METHOD = "t3/notifications/file-preview-scroll";
 export const FILE_PREVIEW_RESTORE_SCROLL_METHOD = "t3/file-preview/restore-scroll";
 export const FILE_PREVIEW_SCROLL_RESTORED_METHOD = "t3/notifications/file-preview-scroll-restored";
+export const SELECTION_METHOD = "t3/notifications/selection";
 
 export const SEND_MESSAGE_METHOD = "t3/html-render/send-message";
 export const SET_DRAFT_METHOD = "t3/html-render/set-draft";

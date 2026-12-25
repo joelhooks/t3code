@@ -474,7 +474,7 @@ import {
   requestThreadMessageJump,
   subscribeThreadMessageJump,
   threadScrollToEndSeq,
-} from "./threadMessageJump";
+} from "@t3tools/client-runtime/thread-message-jump";
 import type { ComposerReplyTarget } from "../../state/use-composer-drafts";
 import { useTimelineVisibleTurnItems } from "../../state/use-thread-detail";
 import { PlayableMediaVisibility, rowMayContainPlayableMedia } from "./PlayableMediaVisibility";
@@ -591,7 +591,8 @@ export interface ThreadFeedProps {
   readonly skills?: ReadonlyArray<SelectableMarkdownSkill>;
   readonly onUseArtifactTemplate?: (template: CodexArtifactTemplate) => void;
   readonly relayMail?: RelayMailView | undefined;
-  readonly onCiteAssistantText?: (citation: AssistantCitation) => void;
+  readonly canCiteInThread?: boolean;
+  readonly onCiteAssistantText?: (citation: AssistantCitation) => boolean;
   readonly onReplyToMessage?: (target: ComposerReplyTarget) => void;
   readonly onAttachPreviewFile?: AttachPreviewFile | undefined;
 }
@@ -2545,6 +2546,7 @@ function renderFeedEntry(
     | "onOpenAgents"
     | "onUseArtifactTemplate"
     | "relayMail"
+    | "canCiteInThread"
     | "onCiteAssistantText"
     | "onReplyToMessage"
     | "skills"
@@ -2722,6 +2724,8 @@ function renderFeedEntry(
     return (
       <ThreadHtmlRender
         thread={props.threadRef}
+        citeItemId={props.canCiteInThread ? entry.itemId : undefined}
+        onCiteAssistantText={props.onCiteAssistantText}
         render={entry.render}
         frameWidth={props.contentWidth}
         iconColor={iconSubtleColor}
@@ -4935,6 +4939,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     disclosureLayout,
     relayMail: props.relayMail,
     reduceMotion,
+    canCiteInThread: props.canCiteInThread,
     onCiteAssistantText: props.onCiteAssistantText,
     formatMessageTime,
     worktreeSetup: props.worktreeSetup,
@@ -6011,6 +6016,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             onOpenAgents: props.onOpenAgents,
             relayMail: props.relayMail,
             onUseArtifactTemplate: props.onUseArtifactTemplate,
+            canCiteInThread: props.canCiteInThread === true,
             onCiteAssistantText: props.onCiteAssistantText,
             onReplyToMessage: props.onReplyToMessage,
             threadId: props.threadId,

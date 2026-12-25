@@ -186,6 +186,7 @@ import {
 } from "@t3tools/client-runtime/secret-request";
 import {
   assistantCitationDraftWithinLimit,
+  goToCitedMessage,
   openAssistantCitationSheet,
 } from "./AssistantCitationSheet.tsx";
 import { CompactBeforeSendControl, useCompactBeforeSend } from "./CompactBeforeSend.tsx";
@@ -553,7 +554,7 @@ const draftLoaders = new Map<
     readonly isFocused: () => boolean;
   }
 >();
-const citationInserters = new Map<string, (citation: AssistantCitation) => void>();
+const citationInserters = new Map<string, (citation: AssistantCitation) => boolean>();
 const pendingComposerFocusKeys = new Set<string>();
 
 const draftKeyOf = (ref: ScopedThreadRef) => `${ref.environmentId}:${ref.threadId}`;
@@ -603,18 +604,17 @@ export function focusComposer(ref: ScopedThreadRef): void {
 }
 
 /** Inserts an assistant citation chip into the thread's composer and focuses it. */
-export function insertComposerCitation(ref: ScopedThreadRef, citation: AssistantCitation): void {
+export function insertComposerCitation(ref: ScopedThreadRef, citation: AssistantCitation): boolean {
   const key = draftKeyOf(ref);
-  if (hasQueuedDictationSend(key)) return;
+  if (hasQueuedDictationSend(key)) return false;
   const inserter = citationInserters.get(key);
-  if (inserter) {
-    inserter(citation);
-    return;
-  }
+  if (inserter) return inserter(citation);
   const current = readComposerDraft(key).text;
   const prefix = current.length > 0 && !/\s$/.test(current) ? " " : "";
   const next = `${current}${prefix}${serializeAssistantCitation(citation)} `;
-  if (assistantCitationDraftWithinLimit(next)) setComposerDraftText(key, next);
+  if (!assistantCitationDraftWithinLimit(next)) return false;
+  setComposerDraftText(key, next);
+  return true;
 }
 
 /** The thread's glass composer: a growing multi-line draft, dictation and send. */
@@ -1663,7 +1663,10 @@ export const Composer = memo(function Composer(props: {
   };
 
   const insertCitation = (citation: AssistantCitation) => {
-    if (!editable) return;
+    if (!editable) {
+      void showAlert(m(msg("Could not add quote")), m(msg("Try again in a moment.")));
+      return false;
+    }
     const current = draftRef.current;
     const range = selection.current ?? { start: current.length, end: current.length };
     const prefix = range.start > 0 && !/\s/.test(current[range.start - 1]!) ? " " : "";
@@ -1678,10 +1681,11 @@ export const Composer = memo(function Composer(props: {
           ),
         ),
       );
-      return;
+      return false;
     }
     replaceDraft(next, range.start + inserted.length);
     editor.current?.focus();
+    return true;
   };
   const latestInsertCitation = useRef(insertCitation);
   useLayoutEffect(() => {
@@ -1740,20 +1744,7 @@ export const Composer = memo(function Composer(props: {
           if (change) replaceDraft(change.next, change.caret);
         },
         canChangeComment: (comment) => withComment(comment) !== null,
-        onOpenThread: (target) => {
-          if (
-            target.environmentId === props.threadRef.environmentId &&
-            target.threadId === props.threadRef.threadId
-          ) {
-            return;
-          }
-          navigation.push("Thread", {
-            environmentId: target.environmentId,
-            threadId: target.threadId,
-            title: "",
-            subtitle: "",
-          });
-        },
+        onOpenThread: (target) => goToCitedMessage(navigation, props.threadRef, target),
       });
       return;
     }

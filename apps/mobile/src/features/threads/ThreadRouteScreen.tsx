@@ -112,7 +112,10 @@ import { DecisionSideChatBanner } from "../decision-inbox/DecisionSideChatBanner
 import { DecisionSideChatEmptyState } from "../decision-inbox/DecisionSideChatEmptyState";
 import { requestDecisionInboxDeepLink } from "../decision-inbox/decisionInboxStore";
 import { useDecisionSideChatForThread } from "../decision-inbox/decisionSideChatStore";
-import { requestThreadMessageJump, requestThreadPreviewJump } from "./threadMessageJump";
+import {
+  requestThreadMessageJump,
+  requestThreadPreviewJump,
+} from "@t3tools/client-runtime/thread-message-jump";
 import { useDecisionSideChatActions } from "../decision-inbox/useDecisionSideChat";
 import { useConfiguredHomeThread } from "./homeThread";
 import { STALL_FALLBACK_PROMPT } from "@t3tools/client-runtime/state/thread-execution";

@@ -14,7 +14,7 @@ import {
   finishThreadPreviewJump,
   pendingThreadPreviewJump,
   subscribeThreadMessageJump,
-} from "./threadMessageJump";
+} from "@t3tools/client-runtime/thread-message-jump";
 
 export interface UseThreadPreviewJumpOptions {
   readonly selectedThreadKey: string;

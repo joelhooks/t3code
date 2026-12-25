@@ -34,6 +34,7 @@ export function ScrawlDocument(props: {
   readonly name: string;
   readonly uri: string;
   readonly htmlRender: boolean;
+  readonly onCite?: ((text: string) => boolean) | undefined;
   readonly header: ReactNode;
   readonly onBack: () => void;
   readonly onRetry: () => void;
@@ -224,6 +225,7 @@ export function ScrawlDocument(props: {
               uri={uri}
               title={props.name}
               nested={false}
+              onCite={active ? undefined : props.onCite}
               scrawl={scrawl}
               onLoadError={() => setFailed(true)}
             />
