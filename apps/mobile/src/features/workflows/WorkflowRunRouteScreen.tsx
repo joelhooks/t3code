@@ -98,7 +98,7 @@ function QuestionCard(props: {
   return (
     <Card tone="input">
       {props.inline === true ? null : (
-        <View className="flex-row items-center gap-2">
+        <View className="flex-row flex-wrap items-center gap-x-2">
           <Text className="font-t3-medium text-xs text-warning-foreground">
             {gt({ context: "workflow run status: it waits on a person" })`Needs you`}
           </Text>

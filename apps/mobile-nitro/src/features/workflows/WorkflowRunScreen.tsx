@@ -109,7 +109,7 @@ function QuestionCard(props: {
   return (
     <Card tone="input">
       {props.inline === true ? null : (
-        <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+        <View layout={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
           <Text fontSize={12} fontWeight="medium" color={theme.warningForeground}>
             {m(msg({ context: "workflow run status: it waits on a person" })`Needs you`)}
           </Text>

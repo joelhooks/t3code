@@ -350,12 +350,16 @@ const AUTOMATION_BODY_LAYOUT = {
 } as const;
 const AUTOMATION_META_LAYOUT = {
   flexDirection: "row",
+  flexWrap: "wrap",
   alignItems: "center",
+  justifyContent: "flex-end",
   gap: 8,
   marginRight: 2,
 } as const;
 const AUTOMATION_LINK_LAYOUT = {
   minHeight: 28,
+  flexShrink: 1,
+  maxWidth: "100%",
   justifyContent: "center",
 } as const;
 const USER_META_LAYOUT = {

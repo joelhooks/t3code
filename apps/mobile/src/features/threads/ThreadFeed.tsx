@@ -2152,14 +2152,15 @@ function ThreadAutomationMessageRow(props: {
       </View>
       {props.note}
       {props.expanded ? (
-        <View className="mt-1 flex-row items-center justify-end gap-2 pr-0.5">
+        <View className="mt-1 flex-row flex-wrap items-center justify-end gap-2 self-stretch pr-0.5">
           {props.scheduledTaskId ? (
             <Pressable
               accessibilityRole="link"
               hitSlop={6}
+              className="max-w-full shrink"
               onPress={() => openSettings(navigation, "SettingsScheduledTasks")}
             >
-              <Text className="font-t3-medium text-xs text-foreground-secondary">
+              <Text className="text-right font-t3-medium text-xs text-foreground-secondary">
                 <T>Open automation</T>
               </Text>
             </Pressable>
@@ -2453,7 +2454,7 @@ const AssistantMessageRow = memo(function AssistantMessageRow(props: AssistantMe
         onPlaybackStart={props.onPlaybackStart}
       />
       {showAssistantMeta ? (
-        <View className="mt-1 flex-row items-center gap-1">
+        <View className="mt-1 flex-row flex-wrap items-center gap-1">
           <CopyTextButton
             accessibilityLabel={m(msg("Copy message"))}
             text={renderedText}
