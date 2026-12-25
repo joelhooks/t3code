@@ -466,6 +466,47 @@ describe("Spec: Provider Switch & Context Handoff", () => {
     );
   });
 
+  // regression: pingdotgg/t3code#64194 the message sent after the restart ran without any history
+  it.effect(
+    "hands the history over once when a restart cuts off the prompt that carries it",
+    () => {
+      const t1 = Thread.ref("switch-cut-by-restart");
+      const restarting = Story.make({
+        name: "switch-cut-by-restart",
+        defaultModel: codexModel,
+        continueThreadsAfterServerUpdate: true,
+        providers: {
+          codex: { driver: "codex" },
+          claude: { driver: "claudeAgent", scriptOpenSession: true },
+        },
+      });
+      const { codex: from, claude: to } = restarting.providers;
+      const rule = "the archive stays read-only";
+      const once = (prompt: string) =>
+        new RegExp(`^(?:(?!${rule})[^])*${rule}(?:(?!${rule})[^])*${prompt}$`, "u");
+      return restarting(
+        Story.runningTurn(t1, rule),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.when(Thread.switchProvider(t1, claudeModel)),
+        Story.when(Thread.send(t1, "carry on")),
+        Story.call(from.unloadThread, { threadId: t1 }),
+        Story.succeed(from.unloadThread),
+        Story.call(to.openSession, { threadId: t1 }),
+        Story.advance("1 second"),
+        Story.reconcile("startup", { abortInFlightCalls: true }),
+
+        // The cut message waits in the queue, and a new one goes first.
+        Story.when(Thread.send(t1, "first this")),
+        Story.call(to.openSession, { threadId: t1 }),
+        Story.succeed(to.openSession),
+        Story.turnStarts(t1, once("first this"), { provider: to }),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.when(Thread.resumeQueue(t1)),
+        Story.turnStarts(t1, /^carry on$/u, { provider: to }),
+      );
+    },
+  );
+
   it.effect("tells the next provider which steps finished and which have no clear result", () => {
     const t1 = Thread.ref("stall-unfinished-step");
     return story(
