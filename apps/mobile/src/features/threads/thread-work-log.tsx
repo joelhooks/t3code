@@ -104,6 +104,8 @@ import {
   turnItemOutputImages,
   turnItemOutputText,
 } from "@t3tools/client-runtime/work-log/item-detail";
+import { isProgramItem, programDetail } from "@t3tools/client-runtime/work-log/program-detail";
+import { ProgramDetailSteps } from "./ProgramDetailSteps";
 import { useTurnItemDetail } from "../../state/queries";
 import {
   resolveThreadWorkGroupInitialScroll,
@@ -1095,6 +1097,7 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
     threadEnvironment.mcpSignInStart.permissionAtom(props.environmentId),
   );
   const [mcpSignInOpen, setMcpSignInOpen] = useState(false);
+  const [programRawOpen, setProgramRawOpen] = useState(false);
   const signInNotice = row.projectedItem.item;
   const mcpSignedIn = useAtomValue(
     signInNotice.type === "system_notice" && signInNotice.mcpSignIn !== undefined
@@ -1277,6 +1280,14 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
           : expanded && shownItem.type === "web_search"
             ? toolCallLines({ args: { query: shownItem.patterns?.join(", ") } })
             : null;
+  const program = expanded ? programDetail(shownItem, messages) : null;
+  const programLoading =
+    isProgramItem(shownItem) &&
+    row.fetchesDetail &&
+    fetchedItem === null &&
+    !fetchedDetail.error &&
+    !fetchedDetail.data;
+  const showsCall = program === null ? !programLoading : programRawOpen;
   const failedExitCode =
     call && shownItem.type === "command_execution" && shownItem.exitCode
       ? shownItem.exitCode
@@ -1609,6 +1620,13 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
             className="max-h-60"
             contentContainerStyle={{ paddingRight: 8 }}
           >
+            {program ? (
+              <ProgramDetailSteps
+                detail={program}
+                rawOpen={programRawOpen}
+                onToggleRaw={() => setProgramRawOpen(!programRawOpen)}
+              />
+            ) : null}
             {reasoningText !== null ? (
               <>
                 {reasoningText ? props.renderReasoning(reasoningText) : null}
@@ -1618,7 +1636,7 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
                   </Text>
                 ) : null}
               </>
-            ) : call ? (
+            ) : call && !showsCall ? null : call ? (
               [
                 call.command ? (
                   <CommandCodeText
@@ -1686,7 +1704,7 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
                 )}
               </Text>
             ) : null}
-            {fetchedOutput ? (
+            {fetchedOutput && (program === null || programRawOpen) ? (
               <Text
                 selectable
                 className={cn(

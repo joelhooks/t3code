@@ -20,6 +20,7 @@ import {
   turnItemOutputImages,
   turnItemOutputText,
 } from "./itemDetail.ts";
+import { programDetail } from "./programDetail.ts";
 
 describe("isJsonToolText", () => {
   it.each([
@@ -31,6 +32,43 @@ describe("isJsonToolText", () => {
   ] as const)("classifies %j as JSON: %s", (text, expected) => {
     expect(isJsonToolText(text)).toBe(expected);
   });
+});
+
+it("lists what a program did before its one-sentence error", () => {
+  const program = (result: object) =>
+    programDetail({
+      ...toolItem({ content: `Error: ${JSON.stringify(result)}` }),
+      toolName: "mcp__t3-code__tool_execute",
+    });
+  expect(
+    program({
+      ok: false,
+      error: 'script: No thread "x" here. Check the id.\nExpected inputSchema: {}',
+      calls: [
+        "1 t3_thread_read ok",
+        "2 t3_thread_read ok",
+        "3 t3_thread_update rename ok",
+        "4 t3_thread_organize pin failed: The thread is archived.",
+        '5 t3_thread_read failed: No thread "x" here. Check the id.',
+        "… 12 calls in all",
+      ],
+      next: "Every call here is safe to repeat.",
+    }),
+  ).toEqual({
+    steps: [
+      { text: "Read a T3 thread ×2", failed: false },
+      { text: "Renamed a thread", failed: false },
+      { text: "Failed to pin a thread: The thread is archived.", failed: true },
+      { text: "Failed to read a T3 thread", failed: true },
+      { text: "7 more calls", failed: false },
+    ],
+    error: 'No thread "x" here.',
+  });
+  // Servers from before call lines named their action.
+  expect(program({ ok: true, calls: ["1 t3_thread_organize ok"] })?.steps).toEqual([
+    { text: "Organized a thread", failed: false },
+  ]);
+  expect(program({ message: "something else" })).toBeNull();
 });
 
 it("highlights JSON scalars inline and keeps structured JSON in blocks", () => {

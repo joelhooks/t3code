@@ -33,6 +33,7 @@ import {
   turnItemDetailRevision,
   turnItemOutputText,
 } from "@t3tools/client-runtime/work-log/item-detail";
+import { isProgramItem, programDetail } from "@t3tools/client-runtime/work-log/program-detail";
 import {
   formatItemFullDetail,
   formatLiveThoughtPreview,
@@ -1536,6 +1537,7 @@ function WorkRowDetail(props: {
 }) {
   const { row } = props;
   const m = useMessages();
+  const [programRawOpen, setProgramRawOpen] = useState(false);
   const { threadRef, workspaceRoot } = useActions();
   const theme = useTheme();
   const answer = row.workEntry.questionAnswer;
@@ -1633,6 +1635,10 @@ function WorkRowDetail(props: {
               ? m(msg("Output is no longer available."))
               : m(msg("Loading output…"))
             : null;
+  const program = programDetail(shown, m);
+  const programLoading =
+    isProgramItem(shown) && row.fetchesDetail && AsyncResult.isInitial(fetched);
+  const showsCall = program === null ? !programLoading : programRawOpen;
   const exitCode =
     call && shown.type === "command_execution" && shown.exitCode ? shown.exitCode : null;
   const lines = call
@@ -1646,11 +1652,31 @@ function WorkRowDetail(props: {
     : [];
   return (
     <View layout={{ paddingLeft: 28, paddingTop: 2, paddingBottom: 4, gap: 6 }}>
-      {lines.map((line) => (
-        <DetailText key={line} text={line} tone="foreground" />
-      ))}
+      {program ? (
+        <>
+          {/* oxlint-disable react/no-array-index-key -- A finished program's steps never move. */}
+          {program.steps.map(({ text, failed }, index) => (
+            <DetailText key={index} text={text} tone={failed ? "danger" : "foreground"} />
+          ))}
+          {/* oxlint-enable react/no-array-index-key */}
+          {program.error === null ? null : <DetailText text={program.error} tone="danger" />}
+          <Button
+            tone="text"
+            compact
+            label={
+              programRawOpen
+                ? m(msg("Hide code and raw result"))
+                : m(msg("Show code and raw result"))
+            }
+            onPress={() => setProgramRawOpen(!programRawOpen)}
+          />
+        </>
+      ) : null}
+      {showsCall
+        ? lines.map((line) => <DetailText key={line} text={line} tone="foreground" />)
+        : null}
       {fullDetail ? <DetailText text={fullDetail} /> : null}
-      {output ? <DetailText text={output} /> : null}
+      {output && (program === null || programRawOpen) ? <DetailText text={output} /> : null}
       {shown.type === "command_execution" && shown.savedOutputPath !== undefined ? (
         <CommandOutputNotice path={shown.savedOutputPath} />
       ) : null}

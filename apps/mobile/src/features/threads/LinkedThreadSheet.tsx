@@ -15,6 +15,7 @@ import {
   turnItemDetailRevision,
   turnItemOutputText,
 } from "@t3tools/client-runtime/work-log/item-detail";
+import { isProgramItem, programDetail } from "@t3tools/client-runtime/work-log/program-detail";
 import {
   INITIAL_THREAD_HISTORY_AUTO_LOAD_STATE,
   transitionThreadHistoryAutoLoad,
@@ -45,6 +46,7 @@ import { peerLinkEnvironment } from "../../state/peerLinks";
 import { useEnvironmentQuery } from "../../state/query";
 import { useMarkdownPreviewStyles } from "../files/FileMarkdownPreview";
 import type { LinkedThreadRouteParams } from "./linkedThreadRoute";
+import { ProgramDetailSteps } from "./ProgramDetailSteps";
 import { ReadOnlyComposerBar } from "./ReadOnlyComposerBar";
 import { ThreadInspectorHeader, type ThreadInspectorPresentation } from "./thread-inspector-header";
 import { CommandOutputNotice } from "./thread-command-output";
@@ -56,6 +58,8 @@ function ActivityRow(props: {
 }) {
   const { activity, target } = props;
   const gt = useGT();
+  const messages = useMessages();
+  const [programRawOpen, setProgramRawOpen] = useState(false);
   const [open, setOpen] = useState(false);
   const row = activity.projectedItem;
   // The stream leaves long output out; an open row reads its item in full through the link.
@@ -74,6 +78,13 @@ function ActivityRow(props: {
   );
   const fetchedItem = fetched.data?.item ?? null;
   const shownItem = fetchedItem ?? row.item;
+  const program = open ? programDetail(shownItem, messages) : null;
+  const programLoading =
+    isProgramItem(shownItem) &&
+    activity.fetchesDetail &&
+    fetchedItem === null &&
+    !fetched.error &&
+    !fetched.data;
   // A command or tool call reads as what was called, as on the thread screen; only an item with
   // no call to show falls back to its full detail.
   const call = !open
@@ -128,14 +139,23 @@ function ActivityRow(props: {
           {activity.summary}
         </Text>
       </Pressable>
-      {body ? (
+      {program ? (
+        <View className="mt-1 rounded-lg bg-subtle p-2">
+          <ProgramDetailSteps
+            detail={program}
+            rawOpen={programRawOpen}
+            onToggleRaw={() => setProgramRawOpen(!programRawOpen)}
+          />
+        </View>
+      ) : null}
+      {body && (program === null ? !programLoading : programRawOpen) ? (
         <View className="mt-1 rounded-lg bg-subtle p-2">
           <Text selectable className="font-mono text-xs text-foreground-muted">
             {body}
           </Text>
         </View>
       ) : null}
-      {output ? (
+      {output && (program === null || programRawOpen) ? (
         <View className="mt-1 rounded-lg bg-subtle p-2">
           <Text selectable className="font-mono text-xs text-foreground-muted">
             {output}
