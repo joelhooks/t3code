@@ -3,6 +3,7 @@ import {
   CUT_BY_RESTART_ERROR_CODE,
   SIGN_IN_STUCK_ERROR_CODE,
   WORKSPACE_MISSING_ERROR_CODE,
+  isDeliveredProviderTurn,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2ProviderFailure,
   type OrchestrationV2Run,
@@ -118,7 +119,7 @@ const failedBefore = Effect.fn("MailAfterFailure.failedBefore")(function* (
   threadId: ThreadId,
   failedRun: OrchestrationV2Run,
 ) {
-  const { runs } = yield* projections.getThreadRecords(threadId, ["runs"], {
+  const { thread, runs } = yield* projections.getThreadRecords(threadId, ["runs"], {
     latestRunLimit: RECENT_RUNS,
   });
   const earlier = runs
@@ -138,6 +139,8 @@ const failedBefore = Effect.fn("MailAfterFailure.failedBefore")(function* (
   );
   if (previous?.status !== "failed") return undefined;
   return {
+    thread,
+    runId: previous.id,
     isExplained: turnItems.some(
       (item) =>
         item.runId === previous.id &&
@@ -173,6 +176,41 @@ export const mailAfterFailure = Effect.fn("MailAfterFailure.mailAfterFailure")(f
   if (before !== undefined)
     return before.isExplained ? undefined : ({ type: "heldAfterTwo" } as const);
   return next.queueHeld === true ? undefined : ({ type: "goesOn", run: next } as const);
+});
+
+/**
+ * The mail that went on by itself, when its turn failed before the provider took the prompt. An
+ * invalid message would only fail again, and T3's own notices have retries of theirs.
+ */
+export const mailNotTaken = Effect.fn("MailAfterFailure.mailNotTaken")(function* (
+  projections: Pick<ProjectionStore.ProjectionStoreV2["Service"], "getThreadRecords">,
+  threadId: ThreadId,
+  run: OrchestrationV2Run,
+) {
+  if (run.restartContinuationOfRunId !== undefined) return undefined;
+  const before = yield* failedBefore(projections, threadId, run);
+  if (before === undefined || before.runId !== before.thread.unattendedFailure?.runId)
+    return undefined;
+  const { attempts, providerTurns, turnItems } = yield* projections.getThreadRecords(
+    threadId,
+    ["attempts", "providerTurns", "turnItems"],
+    { turnItemRunIds: [run.id], turnItemTypes: ["error", "user_message"] },
+  );
+  // A steer can replace the attempt that had the prompt.
+  const attemptIds = new Set(attempts.flatMap((it) => (it.runId === run.id ? [it.id] : [])));
+  if (
+    latestRootProviderFailure(run, turnItems)?.class === "validation_error" ||
+    providerTurns.some(
+      (turn) =>
+        turn.runAttemptId !== null &&
+        attemptIds.has(turn.runAttemptId) &&
+        isDeliveredProviderTurn(turn),
+    )
+  )
+    return undefined;
+  return turnItems.find(
+    (item) => item.type === "user_message" && item.messageId === run.userMessageId,
+  );
 });
 
 export const heldAfterTwoMessage = (waiting: number): string =>

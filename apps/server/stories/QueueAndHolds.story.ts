@@ -1,9 +1,10 @@
 import { assert, describe, it } from "@effect/vitest";
-import { ScheduledTaskId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { MessageId, ScheduledTaskId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 
 import { wakeMessageId } from "../src/awakes/wakeMessage.ts";
+import { queuedRunsInDeliveryOrder } from "../src/orchestration-v2/QueuedRunOrder.ts";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 
 const codexModel = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
@@ -384,6 +385,66 @@ describe("Spec: Queue and Holds", () => {
         Story.turnStarts(t1, /four$/),
       );
     });
+
+    it.effect.each(["before", "after"] as const)(
+      "keeps mail whose turn failed %s the provider took its prompt",
+      (when) => {
+        const t1 = Thread.ref("mail-not-taken");
+        const oneId = MessageId.make("message:one");
+        const notice = (p: OrchestrationV2ThreadProjection) =>
+          p.turnItems.flatMap((item) => (item.type === "system_notice" ? [item.message] : []));
+        const waiting = (p: OrchestrationV2ThreadProjection) =>
+          queuedRunsInDeliveryOrder(p).map(
+            (run) => p.messages.find(({ id }) => id === run.userMessageId)?.text,
+          );
+        return story(
+          ...agentTurn(t1),
+          Story.when(
+            Thread.queue(t1, "one", { ...agent, messageId: oneId, freshContext: true }),
+            Thread.queue(t1, "two", agent),
+          ),
+          Story.emit(failed(t1)),
+          ...(when === "before"
+            ? [
+                Story.call(Provider.startTurn, { threadId: t1, text: /one$/ }),
+                Story.fail(
+                  Provider.startTurn,
+                  Provider.startError("overloaded", { refusedBeforePrompt: true }),
+                ),
+                Story.projection(t1, (p) => {
+                  assert.deepEqual(waiting(p), ["one", "two"]);
+                  assert.isTrue(p.runs.every((run) => run.status !== "queued" || run.queueHeld));
+                  assert.lengthOf(
+                    p.messages.filter(({ text }) => text === "one"),
+                    1,
+                  );
+                  assert.equal(p.messages.find(({ text }) => text === "one")?.id, oneId);
+                  assert.lengthOf(
+                    p.turnItems.filter(
+                      (item) => item.type === "user_message" && item.messageId === oneId,
+                    ),
+                    1,
+                  );
+                  assert.match(notice(p).join(), /2 waiting messages are held/);
+                }),
+                Story.when(Thread.resumeQueue(t1)),
+                Story.turnStarts(t1, /one$/),
+                Story.projection(t1, (p) => assert.isTrue(p.runs.at(-1)?.freshContext)),
+                Story.emit(Provider.turnCompleted(t1)),
+              ]
+            : [
+                Story.turnStarts(t1, /one$/),
+                Story.emit(failed(t1)),
+                Story.projection(t1, (p) => {
+                  assert.deepEqual(waiting(p), ["two"]);
+                  assert.match(notice(p).join(), /1 waiting message is held/);
+                }),
+                Story.when(Thread.resumeQueue(t1)),
+              ]),
+          Story.turnStarts(t1, /two$/),
+        );
+      },
+    );
 
     it.effect.each([true, false])(
       "counts a failure before a restart, with continuing after restarts %s",

@@ -325,7 +325,12 @@ import {
   questionReplySender,
   withPersonMark,
 } from "./messageSender.ts";
-import { HELD_AFTER_TWO_TITLE, heldAfterTwoMessage, mailAfterFailure } from "./MailAfterFailure.ts";
+import {
+  HELD_AFTER_TWO_TITLE,
+  heldAfterTwoMessage,
+  mailAfterFailure,
+  mailNotTaken,
+} from "./MailAfterFailure.ts";
 import { makeQuietMessageHandlers } from "./quietMessages.ts";
 import { makeWakeResumeHandlers } from "./wakeResume.ts";
 
@@ -4518,6 +4523,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const requeueUnreadSteers = Effect.fn("Orchestrator.requeueUnreadSteers")(function* (
     threadId: ThreadId,
     runIds?: ReadonlyArray<RunId>,
+    /** A turn's own message that the provider never took. It goes to the front of the queue. */
+    notTaken?: OrchestrationV2TurnItem,
   ) {
     const { turnItems } = yield* projectionStore.getThreadRecords(threadId, ["turnItems"], {
       turnItemTypes: ["user_message", "notification"],
@@ -4525,6 +4532,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...(runIds === undefined ? {} : { turnItemRunIds: runIds }),
     });
     const unread = turnItems.filter(isUnreadSteer);
+    if (notTaken !== undefined) unread.push(notTaken);
     if (unread.length === 0) return;
     // Notification items keep the message's derived item id but omit the message id.
     const projection = yield* projectionStore.getThreadRecords(
@@ -4614,14 +4622,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ),
         ),
       );
-      placed.push({ item, run, message, steer, afterRunOrdinal });
+      placed.push({
+        item,
+        run,
+        message,
+        steer,
+        afterRunOrdinal: item === notTaken ? 0 : afterRunOrdinal,
+      });
     }
     // Each requeue starts the queue once it commits, so earlier places go first.
     placed.sort(
       (left, right) =>
         left.afterRunOrdinal - right.afterRunOrdinal || left.item.ordinal - right.item.ordinal,
     );
-    for (const { run, message, steer, afterRunOrdinal } of placed) {
+    for (const { item, run, message, steer, afterRunOrdinal } of placed) {
       const followUp = {
         ...carrySender(message),
         type: "message.dispatch",
@@ -4640,6 +4654,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ? {}
           : { delegatedCompletion: message.delegatedCompletion }),
         ...(message.notification === undefined ? {} : { notification: message.notification }),
+        ...(item === notTaken && run.freshContext === true ? { freshContext: true as const } : {}),
+        ...(item === notTaken && run.outputSchema !== undefined
+          ? { outputSchema: run.outputSchema }
+          : {}),
         dispatchMode: { type: "queue_after_active" },
         createdBy: message.createdBy,
         creationSource: message.creationSource,
@@ -21107,7 +21125,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               : Effect.void
             ).pipe(
               Effect.andThen(
-                requeueUnreadSteers(threadId, [run.id]).pipe(
+                (run.status === "failed"
+                  ? Effect.flatMap(mailNotTaken(projectionStore, threadId, run), (item) =>
+                      requeueUnreadSteers(threadId, [run.id], item),
+                    )
+                  : requeueUnreadSteers(threadId, [run.id])
+                ).pipe(
                   Effect.catchCause((cause) =>
                     Effect.logWarning("Failed to read unread steers", { threadId, cause }),
                   ),
