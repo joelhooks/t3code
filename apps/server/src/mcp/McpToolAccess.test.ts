@@ -5,6 +5,7 @@ import {
   MessageId,
   NodeId,
   ProjectId,
+  ProviderSessionId,
   ProviderThreadId,
   RunId,
   ThreadId,
@@ -14,6 +15,7 @@ import {
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
 } from "@t3tools/contracts/orchestratorMcp";
+import type { OrchestrationV2ProviderThread } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as Cause from "effect/Cause";
@@ -56,6 +58,13 @@ const backgroundThreadId = ThreadId.make("thread:background");
 const oldProviderThreadId = ThreadId.make("thread:old-provider-background");
 const archivedThreadId = ThreadId.make("thread:archived-background");
 const unknownOwnerThreadId = ThreadId.make("thread:unknown-background-owner");
+/** Each shows Codex, the conversation's provider, while a scheduled job runs beside it. */
+const claudeJobThreadId = ThreadId.make("thread:claude-job");
+const codexJobThreadId = ThreadId.make("thread:codex-job");
+/** Runs a turn, but no record says in whose session. */
+const nobodysThreadId = ThreadId.make("thread:nobodys-turn");
+const jobSessionId = ProviderSessionId.make("session:job");
+const conversationSessionId = ProviderSessionId.make("session:conversation");
 
 const seedThread = (
   projections: ProjectionStore.ProjectionStoreV2["Service"],
@@ -84,6 +93,8 @@ const seedRun = (
   projections: ProjectionStore.ProjectionStoreV2["Service"],
   threadId: ThreadId,
   status: "queued" | "running" | "completed",
+  providerInstanceId = codexInstanceId,
+  providerThreadId: ProviderThreadId | null = null,
 ) => {
   const runId = RunId.make(`run:${threadId}`);
   return projections.apply({
@@ -96,9 +107,9 @@ const seedRun = (
       id: runId,
       threadId,
       ordinal: 1,
-      providerInstanceId: codexInstanceId,
-      modelSelection: { instanceId: codexInstanceId, model: "gpt-5" },
-      providerThreadId: null,
+      providerInstanceId,
+      modelSelection: { instanceId: providerInstanceId, model: "gpt-5" },
+      providerThreadId,
       userMessageId: MessageId.make(`msg:${threadId}`),
       rootNodeId: null,
       activeAttemptId: null,
@@ -112,28 +123,29 @@ const seedRun = (
   });
 };
 
-const seedBackgroundProviderSubagent = (
+const seedProviderThread = (
   projections: ProjectionStore.ProjectionStoreV2["Service"],
   threadId: ThreadId,
   providerInstanceId: ProviderInstanceId,
+  owned: Pick<OrchestrationV2ProviderThread, "providerSessionId" | "pendingBackgroundTasks">,
 ) =>
   Effect.gen(function* () {
-    yield* seedRun(projections, threadId, "completed");
     const driver = ProviderDriverKind.make(
       providerInstanceId === claudeInstanceId ? "claudeAgent" : "codex",
     );
+    const id = ProviderThreadId.make(`provider-thread:${threadId}`);
     yield* projections.apply({
-      id: EventId.make(`provider-thread:${threadId}`),
+      id: EventId.make(id),
       type: "provider-thread.updated",
       threadId,
       driver,
       providerInstanceId,
       occurredAt: EPOCH,
       payload: {
-        id: ProviderThreadId.make(`provider-thread:${threadId}`),
+        id,
         driver,
         providerInstanceId,
-        providerSessionId: null,
+        ...owned,
         appThreadId: threadId,
         ownerNodeId: null,
         nativeThreadRef: null,
@@ -143,12 +155,26 @@ const seedBackgroundProviderSubagent = (
         lastRunOrdinal: 1,
         handoffIds: [],
         forkedFrom: null,
-        pendingBackgroundTasks: [{ taskId: "task:background", kind: "subagent" }],
         createdAt: EPOCH,
         updatedAt: EPOCH,
       },
     });
+    return id;
   });
+
+const seedBackgroundProviderSubagent = (
+  projections: ProjectionStore.ProjectionStoreV2["Service"],
+  threadId: ThreadId,
+  providerInstanceId: ProviderInstanceId,
+) =>
+  seedRun(projections, threadId, "completed").pipe(
+    Effect.andThen(
+      seedProviderThread(projections, threadId, providerInstanceId, {
+        providerSessionId: null,
+        pendingBackgroundTasks: [{ taskId: "task:background", kind: "subagent" }],
+      }),
+    ),
+  );
 
 const seedUnknownOwnerSubagent = (
   projections: ProjectionStore.ProjectionStoreV2["Service"],
@@ -224,6 +250,18 @@ const makeSeededThreadsLayer = () => {
 
       yield* seedThread(projections, unknownOwnerThreadId);
       yield* seedUnknownOwnerSubagent(projections, unknownOwnerThreadId);
+
+      for (const [threadId, provider, providerSessionId] of [
+        [claudeJobThreadId, claudeInstanceId, jobSessionId],
+        [codexJobThreadId, codexInstanceId, jobSessionId],
+        [nobodysThreadId, codexInstanceId, null],
+      ] as const) {
+        yield* seedThread(projections, threadId);
+        const providerThreadId = yield* seedProviderThread(projections, threadId, provider, {
+          providerSessionId,
+        });
+        yield* seedRun(projections, threadId, "running", provider, providerThreadId);
+      }
     }),
   );
   return seed.pipe(Layer.provideMerge(layerBase));
@@ -390,6 +428,15 @@ const call = (
     Effect.provideService(McpSchema.McpServerClient, mcpClient),
   );
 
+const sessionCaller = (
+  threadId: ThreadId,
+  providerInstanceId: ProviderInstanceId,
+  ownerSessionId: ProviderSessionId,
+): McpInvocationContext.McpInvocationScope => {
+  const { thread, ...scope } = threadCaller(threadId);
+  return { ...scope, thread: { ...thread!, providerInstanceId, ownerSessionId } };
+};
+
 const supervised = threadCaller(supervisedThreadId);
 const plan = threadCaller(planThreadId);
 const fullAccess = threadCaller(fullAccessThreadId);
@@ -398,6 +445,13 @@ const background = threadCaller(backgroundThreadId);
 const oldProviderBackground = threadCaller(oldProviderThreadId);
 const archivedBackground = threadCaller(archivedThreadId);
 const unknownOwnerBackground = threadCaller(unknownOwnerThreadId);
+const claudeJob = sessionCaller(claudeJobThreadId, claudeInstanceId, jobSessionId);
+const besideClaudeJob = sessionCaller(claudeJobThreadId, codexInstanceId, conversationSessionId);
+const codexJob = sessionCaller(codexJobThreadId, codexInstanceId, jobSessionId);
+const besideCodexJob = sessionCaller(codexJobThreadId, codexInstanceId, conversationSessionId);
+// Neither run says whose it is: one has no provider thread, the other's has no session.
+const besideUnboundRun = sessionCaller(supervisedThreadId, codexInstanceId, conversationSessionId);
+const besideNobodysRun = sessionCaller(nobodysThreadId, codexInstanceId, conversationSessionId);
 const mismatchedProvider = {
   ...background,
   thread: { ...background.thread!, providerInstanceId: ProviderInstanceId.make("claude") },
@@ -443,6 +497,12 @@ it.layer(probeServer())("local tool access", (it) => {
     ["acts_as_caller", mismatchedProvider, {}, "parent_not_active"],
     ["acts_as_caller", archivedBackground, {}, "parent_not_active"],
     ["acts_as_caller", unknownOwnerBackground, {}, "parent_not_active"],
+    ["acts_as_caller", claudeJob, {}, "ran"],
+    ["acts_as_caller", besideClaudeJob, {}, "parent_not_active"],
+    ["acts_as_caller", codexJob, {}, "ran"],
+    ["acts_as_caller", besideCodexJob, {}, "parent_not_active"],
+    ["acts_as_caller", besideUnboundRun, {}, "parent_not_active"],
+    ["acts_as_caller", besideNobodysRun, {}, "parent_not_active"],
 
     ["writes", supervised, {}, "ran"],
     ["writes", ended, {}, "parent_not_active"],

@@ -37,6 +37,7 @@ import * as Option from "effect/Option";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import { ownsRun } from "../mcp/threadAccess.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 
@@ -261,7 +262,7 @@ const make = Effect.gen(function* () {
       if (
         run === undefined ||
         run.rootNodeId === null ||
-        run.providerInstanceId !== threadScope.thread.providerInstanceId
+        !(yield* ownsRun(threadManagement, threadScope.thread, run))
       ) {
         return yield* new OrchestratorMcpFailure({
           code: "parent_not_active",

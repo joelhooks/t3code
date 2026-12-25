@@ -194,7 +194,8 @@ import {
   DEFAULT_WAIT_TIMEOUT_MS,
   MAX_WAIT_TIMEOUT_MS,
   assertTargetWithinLimits,
-  isLiveCallerShell,
+  isLiveCaller,
+  ownsRun,
   launchCommandId,
   readableDelegatedTaskId,
   targetRequired,
@@ -1940,29 +1941,24 @@ const make = Effect.gen(function* () {
       ? Effect.void
       : assertLiveCaller(scope, parent);
 
-  const assertLiveCaller = (
+  const assertLiveCaller = Effect.fn("OrchestratorMcpService.assertLiveCaller")(function* (
     scope: McpInvocationScope,
     parent: Pick<OrchestrationV2ThreadProjection, "thread" | "runs">,
-  ) => {
+  ) {
     const notActive = failure("parent_not_active", CALLER_NOT_ACTIVE_MESSAGE);
+    if (parent.thread.archivedAt !== null) return yield* notActive;
     const activeRun = ThreadManagementService.latestActiveRun(parent);
-    if (parent.thread.archivedAt === null && activeRun === undefined) {
-      // Decide from this one fresh snapshot: a run may have started since `parent` was read.
-      return threadManagement.getThreadShell(parent.thread.id).pipe(
-        Effect.mapError(threadManagementFailure),
-        Effect.flatMap((shell) =>
-          isLiveCallerShell(shell, scope.thread?.providerInstanceId)
-            ? Effect.void
-            : Effect.fail(notActive),
-        ),
-      );
+    if (activeRun !== undefined) {
+      return (yield* ownsRun(threadManagement, scope.thread, activeRun))
+        ? undefined
+        : yield* notActive;
     }
-    return parent.thread.archivedAt !== null ||
-      activeRun === undefined ||
-      activeRun.providerInstanceId !== scope.thread?.providerInstanceId
-      ? Effect.fail(notActive)
-      : Effect.void;
-  };
+    // Decide from this one fresh snapshot: a run may have started since `parent` was read.
+    const shell = yield* threadManagement
+      .getThreadShell(parent.thread.id)
+      .pipe(Effect.mapError(threadManagementFailure));
+    if (!(yield* isLiveCaller(threadManagement, scope.thread, shell))) return yield* notActive;
+  });
 
   // A background subagent keeps calling tools after the run that started it settles. Its
   // delegations join that latest run, whose completion cohort wakes the thread once they finish.
@@ -1974,7 +1970,7 @@ const make = Effect.gen(function* () {
       if (
         shell?.activeRunId !== null ||
         shell.latestRunId === null ||
-        !isLiveCallerShell(shell, scope.thread?.providerInstanceId)
+        !(yield* isLiveCaller(threadManagement, scope.thread, shell))
       ) {
         return undefined;
       }
@@ -3373,7 +3369,7 @@ const make = Effect.gen(function* () {
       if (
         run === undefined ||
         run.rootNodeId === null ||
-        run.providerInstanceId !== threadScope.thread.providerInstanceId
+        !(yield* ownsRun(threadManagement, threadScope.thread, run))
       ) {
         return yield* failure(
           "parent_not_active",
@@ -3768,7 +3764,7 @@ const make = Effect.gen(function* () {
       if (
         parentRun === undefined ||
         parentRun.rootNodeId === null ||
-        parentRun.providerInstanceId !== scope.thread.providerInstanceId
+        !(yield* ownsRun(threadManagement, scope.thread, parentRun))
       ) {
         return yield* failure(
           "parent_not_active",
@@ -4194,7 +4190,7 @@ const make = Effect.gen(function* () {
         if (
           parentRun === undefined ||
           parentRun.rootNodeId === null ||
-          parentRun.providerInstanceId !== scope.thread.providerInstanceId
+          !(yield* ownsRun(threadManagement, scope.thread, parentRun))
         ) {
           return yield* failure(
             "parent_not_active",

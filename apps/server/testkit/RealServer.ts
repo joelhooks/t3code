@@ -766,6 +766,31 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
           createdBy: "user",
           creationSource: "web",
         })),
+      /** Runs a schedule in the thread once, in a session of its own beside the conversation. */
+      runSchedule: Effect.fnUntraced(function* (
+        prompt: string,
+        provider: "claudeAgent" | "devReplay",
+      ) {
+        const [thread] = yield* read<{ readonly projectId: string }>(
+          "statev2.sqlite",
+          `SELECT payload_json ->> '$.projectId' AS projectId
+           FROM orchestration_v2_projection_threads WHERE thread_id = '${threadId}'`,
+        );
+        const { task } = yield* client["scheduledTasks.upsert"]({
+          title: prompt,
+          prompt,
+          enabled: true,
+          schedule: { type: "interval", everyMs: 24 * 60 * 60 * 1_000 },
+          projectId: ProjectId.make(thread?.projectId ?? ""),
+          threadId: self,
+          threadMode: "fresh_session",
+          workspaceStrategy: { type: "root" },
+          modelSelection: PROVIDER_MODELS[provider],
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        });
+        yield* client["scheduledTasks.runNow"]({ id: task.id });
+      }),
       /** Forks the thread where it is now. */
       fork: (to: string) =>
         dispatch((commandId) => ({

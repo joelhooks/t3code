@@ -5,13 +5,13 @@ import type {
 import { CommandId, EnvironmentId, ThreadId, type ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   isProviderNativeSubagentThread,
+  type OrchestrationV2Run,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
 import {
   OrchestratorMcpFailure,
   orchestratorMcpReadOnlySubagentSend,
 } from "@t3tools/contracts/orchestratorMcp";
-import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
   isRuntimeModeAbove,
   type ProviderInteractionMode,
@@ -282,35 +282,69 @@ export const assertSendableThread = (
       )
     : Effect.void;
 
-/** Background subagents retain credentials until provider exit; archived threads and other instances cannot act. */
-export const isLiveCallerShell = (
+type ThreadRecords = Pick<ThreadManagement.ThreadManagementService["Service"], "getThreadRecords">;
+
+/**
+ * Whether the run is the caller's own session's. A scheduled job's session works beside the
+ * conversation, so neither the provider the thread shows nor the run's provider can tell. A turn
+ * starts only once its session is on record, so a run without one is nobody's.
+ */
+export const ownsRun = Effect.fn("mcp.ownsRun")(function* (
+  threads: ThreadRecords,
+  caller: McpInvocationContext.McpThreadCaller | undefined,
+  run: Pick<OrchestrationV2Run, "threadId" | "providerInstanceId" | "providerThreadId">,
+) {
+  if (run.providerInstanceId !== caller?.providerInstanceId) return false;
+  if (caller.ownerSessionId === undefined) return true;
+  if (run.providerThreadId === null) return false;
+  const { providerThreads } = yield* threads
+    .getThreadRecords(run.threadId, ["providerThreads"], {
+      providerThreadIds: [run.providerThreadId],
+    })
+    .pipe(Effect.mapError(unavailable));
+  return providerThreads[0]?.providerSessionId === caller.ownerSessionId;
+});
+
+/** Background subagents retain credentials until provider exit; archived threads and other sessions cannot act. */
+export const isLiveCaller = Effect.fn("mcp.isLiveCaller")(function* (
+  threads: ThreadRecords,
+  caller: McpInvocationContext.McpThreadCaller | undefined,
   shell: Pick<
     OrchestrationV2ThreadShell,
-    "archivedAt" | "activeRunId" | "providerInstanceId" | "pendingBackgroundTasks"
+    "id" | "archivedAt" | "activeRunId" | "providerInstanceId" | "pendingBackgroundTasks"
   > | null,
-  providerInstanceId: ProviderInstanceId | undefined,
-) =>
-  shell !== null &&
-  shell.archivedAt === null &&
-  shell.providerInstanceId === providerInstanceId &&
-  (shell.activeRunId !== null ||
-    hasPendingBackgroundSubagent(shell.pendingBackgroundTasks, providerInstanceId));
+) {
+  if (shell === null || shell.archivedAt !== null) return false;
+  if (shell.activeRunId !== null) {
+    // The server itself, acting for the provider the thread shows.
+    if (caller !== undefined && caller.ownerSessionId === undefined)
+      return shell.providerInstanceId === caller.providerInstanceId;
+    const { runs } = yield* threads
+      .getThreadRecords(shell.id, ["runs"], { runIds: [shell.activeRunId] })
+      .pipe(Effect.mapError(unavailable));
+    if (runs[0] !== undefined && (yield* ownsRun(threads, caller, runs[0]))) return true;
+  }
+  return (
+    shell.providerInstanceId === caller?.providerInstanceId &&
+    hasPendingBackgroundSubagent(shell.pendingBackgroundTasks, caller.providerInstanceId)
+  );
+});
 
 export const CALLER_NOT_ACTIVE_MESSAGE =
   "Nothing was done: this session has no turn running in this thread, so it can't act for it. The turn was stopped, the thread was archived, or another provider has the thread. It works again in this session's next turn there.";
 
 /** Thread callers need a live run or its background subagent in an unarchived thread. OAuth clients rely on their session and ceiling. */
-export function assertLiveCaller({ caller, scope }: Caller) {
-  if (caller === undefined) return Effect.void;
-  return isLiveCallerShell(caller, scope.thread?.providerInstanceId)
-    ? Effect.void
-    : Effect.fail(
-        new OrchestratorMcpFailure({
-          code: "parent_not_active",
-          message: CALLER_NOT_ACTIVE_MESSAGE,
-        }),
-      );
-}
+export const assertLiveCaller = Effect.fn("mcp.assertLiveCaller")(function* ({
+  caller,
+  scope,
+  threads,
+}: Caller) {
+  if (caller === undefined || (yield* isLiveCaller(threads, scope.thread, caller))) return;
+  return yield* new OrchestratorMcpFailure({
+    code: "parent_not_active",
+    message: CALLER_NOT_ACTIVE_MESSAGE,
+  });
+});
 
 export const assertFullAccess = (context: Caller, message: string) =>
   context.limits.runtimeMode === "full-access" && context.limits.interactionMode === "default"

@@ -172,7 +172,7 @@ const setUp = Effect.gen(function* () {
     settingsPath,
     yield* Schema.encodeEffect(json)({ ...settings, mcpServers }),
   );
-  const server = yield* world.start();
+  const server = yield* world.start({ threadId: world.threadId });
   yield* world.ready(server);
   const person = yield* world.person(server);
   const runEnded = (text: string) =>
@@ -184,24 +184,23 @@ const setUp = Effect.gen(function* () {
         Effect.map((run) => (run?.status === "completed" ? true : undefined)),
       ),
     );
+  /** Whichever agent has the next turn makes this call in it. */
+  const nextTurnCalls = Effect.fnUntraced(function* (tool: string, input: object) {
+    const call = yield* Schema.encodeEffect(json)({ tool, input });
+    yield* fs.writeFileString(world.fileAt("call-tool.json"), call);
+  });
   /** A turn in which the agent renames the chat. Returns what T3 Code told it. */
   const turnThatWrites = Effect.fnUntraced(function* (
     text: string,
     provider: "claudeAgent" | "devReplay",
   ) {
     const before = (yield* world.toolAnswers).length;
-    yield* fs.writeFileString(
-      world.fileAt("call-tool.json"),
-      yield* Schema.encodeEffect(json)({
-        tool: "t3_thread_update",
-        input: { action: "rename", title: `Renamed: ${text}` },
-      }),
-    );
+    yield* nextTurnCalls("t3_thread_update", { action: "rename", title: `Renamed: ${text}` });
     yield* person.say(text, provider);
     yield* runEnded(text);
     return (yield* world.toolAnswers).slice(before).join("\n");
   });
-  return { world, fs, server, person, runEnded, turnThatWrites };
+  return { world, fs, server, person, runEnded, nextTurnCalls, turnThatWrites };
 });
 
 it.layer(RealServer.layerClaude.pipe(Layer.provideMerge(NodeServices.layer)), {
@@ -271,6 +270,46 @@ it.layer(RealServer.layerClaude.pipe(Layer.provideMerge(NodeServices.layer)), {
         expect(connections.filter(({ status }) => status !== 200)).toEqual([]);
         // The process with the work goes on, and can only know the login it started with.
         if (state !== "idle") expect(yield* world.claudeServers).toEqual(first);
+      }),
+  );
+
+  it.effect(
+    "a job's wake has its tools after the chat went on, and the idle chat may not act",
+    () =>
+      Effect.gen(function* () {
+        const { world, fs, server, person, runEnded, nextTurnCalls, turnThatWrites } = yield* setUp;
+        const tide = world.fileAt("tide");
+        yield* nextTurnCalls("awakes_watch", {
+          action: "start",
+          label: "tide",
+          condition: `test -f '${tide}'`,
+          intervalSeconds: 1,
+          instruction: "The tide turned.",
+        });
+        yield* person.runSchedule("Watch the tide", "devReplay");
+        yield* runEnded("Watch the tide");
+        expect((yield* world.watches).map(({ label }) => label)).toEqual(["tide"]);
+
+        // The chat's own session closed long ago, so this opens one while the job's has its login.
+        expect(yield* turnThatWrites("Good morning", "claudeAgent")).toContain(
+          "Renamed: Good morning",
+        );
+        const before = (yield* world.toolAnswers).length;
+        yield* nextTurnCalls("t3_thread_update", { action: "rename", title: "Renamed by the job" });
+        yield* touch(world.holdPath);
+        yield* touch(tide);
+        const told = yield* world.eventually(
+          server,
+          "the job's wake called its tool",
+          world.toolAnswers.pipe(Effect.map((all) => all[before])),
+        );
+        expect(told).toContain('"title":"Renamed by the job"');
+        const { personsServer, read, write } = yield* reach(world);
+        expect(read).toContain("Renamed by the job");
+        expect(personsServer).toContain("Sunny.");
+        expect(write).toContain("parent_not_active");
+        yield* fs.remove(world.holdPath);
+        expect(yield* turnThatWrites("And now?", "claudeAgent")).toContain("Renamed: And now?");
       }),
   );
 
