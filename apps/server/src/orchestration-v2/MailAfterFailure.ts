@@ -67,7 +67,7 @@ const nextMail = (
   return message === undefined || isPersonsMessage(message) || !isReady(next) ? undefined : next;
 };
 
-/** Whether a person wrote in this turn, or in one that it carries on. */
+/** Whether a person wrote, answered or gave a secret in this turn, or in one that it carries on. */
 const personTookPart = Effect.fn("MailAfterFailure.personTookPart")(function* (
   projections: Pick<ProjectionStore.ProjectionStoreV2["Service"], "getThreadRecords" | "getRun">,
   threadId: ThreadId,
@@ -84,11 +84,32 @@ const personTookPart = Effect.fn("MailAfterFailure.personTookPart")(function* (
     runIds.add(previousId);
     run = yield* projections.getRun(threadId, previousId);
   }
-  const { messages } = yield* projections.getThreadRecords(threadId, ["messages"], {
-    messageRunIds: [...runIds],
-    messageRoles: ["user"],
-  });
-  return messages.some(isPersonsMessage);
+  const { messages, turnItems, runtimeRequests } = yield* projections.getThreadRecords(
+    threadId,
+    ["messages", "turnItems", "runtimeRequests"],
+    {
+      messageRunIds: [...runIds],
+      messageRoles: ["user"],
+      turnItemRunIds: [...runIds],
+      turnItemTypes: ["secret_request"],
+      runtimeRequestStatuses: ["resolved"],
+    },
+  );
+  if (
+    messages.some(isPersonsMessage) ||
+    turnItems.some(
+      (item) =>
+        item.type === "secret_request" &&
+        (item.secretStatus === "saved" || item.secretStatus === "declined"),
+    )
+  )
+    return true;
+  const nodeIds = runtimeRequests.flatMap((request) =>
+    request.resolvedByPerson === true ? [request.nodeId] : [],
+  );
+  if (nodeIds.length === 0) return false;
+  const { nodes } = yield* projections.getThreadRecords(threadId, ["nodes"], { nodeIds });
+  return nodes.some((node) => node.runId !== null && runIds.has(node.runId));
 });
 
 /** The last turn before this one that said something about the provider, if it failed too. */

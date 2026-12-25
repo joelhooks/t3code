@@ -1724,6 +1724,8 @@ export const OrchestrationV2RuntimeRequest = Schema.Struct({
   ]),
   createdAt: Schema.DateTimeUtc,
   resolvedAt: Schema.NullOr(Schema.DateTimeUtc),
+  /** A person answered it here. Absent when an agent, a rule or the provider closed it. */
+  resolvedByPerson: Schema.optional(Schema.Literal(true)),
   decision: Schema.optional(ProviderApprovalDecision),
   feedback: Schema.optional(Schema.String),
   answers: Schema.optional(ProviderUserInputAnswers),

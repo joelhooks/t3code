@@ -369,6 +369,35 @@ export const ProviderEvents = {
       }),
     ),
 
+  /** The adapter closes an approval, as an echo of T3's answer or by a rule of its own. */
+  approvalResolved: (threadId: ThreadId, id: string) =>
+    builder(
+      threadId,
+      `approval resolved (${id})`,
+      Effect.fn("Story.Provider.approvalResolved")(function* (turn) {
+        const requestId = RuntimeRequestId.make(id);
+        const now = yield* DateTime.now;
+        const capability = { type: "live" as const, providerSessionId: turn.providerSessionId };
+        const event = runtimeRequest(turn, requestId, "command", capability, now);
+        return {
+          events:
+            event.type === "runtime_request.updated"
+              ? [
+                  {
+                    ...event,
+                    runtimeRequest: {
+                      ...event.runtimeRequest,
+                      status: "resolved" as const,
+                      resolvedAt: now,
+                    },
+                  },
+                ]
+              : [],
+          ingested: runtimeRequestIs(turn, requestId),
+        };
+      }),
+    ),
+
   approvalRequest: (
     threadId: ThreadId,
     input: {

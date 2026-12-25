@@ -238,6 +238,32 @@ describe("Spec: Queue and Holds", () => {
       },
     );
 
+    it.effect.each(["a person", "a rule"] as const)(
+      "counts an approval by %s for who took part",
+      (approver) => {
+        const t1 = Thread.ref("mail-approval");
+        return story(
+          ...agentTurn(t1),
+          Story.when(Thread.queue(t1, "one", agent)),
+          Story.emit(Provider.approvalRequest(t1, { id: "approval" })),
+          ...(approver === "a person"
+            ? [
+                Story.when(
+                  Thread.respond(t1, "approval", { decision: "accept", createdBy: "user" }),
+                ),
+                Story.call(Provider.respondToRuntimeRequest, { threadId: t1 }),
+                Story.succeed(Provider.respondToRuntimeRequest),
+              ]
+            : []),
+          Story.emit(Provider.approvalResolved(t1, "approval")),
+          Story.emit(failed(t1)),
+          ...(approver === "a person"
+            ? [Story.runs(t1, ["failed", "queued:held"])]
+            : [Story.turnStarts(t1, /one$/)]),
+        );
+      },
+    );
+
     it.effect("does not hand a failed turn's sleep to the turn that goes on", () => {
       const t1 = Thread.ref("mail-after-sleep");
       const queued = { ...agent, explicitQueue: true } as const;
