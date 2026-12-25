@@ -1225,6 +1225,24 @@ describe("Spec: A Schedule's Private Session Is Not Part Of A Switch", () => {
     },
   );
 
+  it.effect("T3's tools follow the thread between providers that can't be told to let go", () => {
+    const { story, turn, withoutTools, gotToolsBack, created } = chat("tools-untold", {
+      onlyClaudeHandsOver: true,
+    });
+    return story(
+      created,
+      ...turn("pi", "hello"),
+      withoutTools(),
+      ...turn("codex", "take over"),
+      withoutTools("pi"),
+      ...turn("pi", "back to you"),
+      withoutTools("codex"),
+      ...turn("codex", "and again"),
+      withoutTools("pi"),
+      gotToolsBack("pi", "codex"),
+    );
+  });
+
   it.effect(
     "a session whose own provider took the thread over loses its tools, but no work",
     () => {
