@@ -7261,6 +7261,7 @@
   "b7a6a8d6c37949f6": ["Move ", ["name"], " to another machine"],
   "d181b3bad4079daa": [["count", "plural", { "one": ["Wrote ", ["count"], " T3 feedback report"], "other": ["Wrote ", ["count"], " T3 feedback reports"] }]],
   "e7c9da1231bedb7a": [["count", "plural", { "one": ["Tried to write ", ["count"], " T3 feedback report"], "other": ["Tried to write ", ["count"], " T3 feedback reports"] }]],
+  "04c31d311fd18b3c": [["count", "plural", { "one": ["Ran ", ["count"], " T3 program, ", ["failed"], " failed"], "other": ["Ran ", ["count"], " T3 programs, ", ["failed"], " failed"] }]],
   "97013349154856ee": [["count", "plural", { "one": ["Ran ", ["count"], " T3 program"], "other": ["Ran ", ["count"], " T3 programs"] }]],
   "de49829857f1be1d": [["count", "plural", { "one": ["Tried to run ", ["count"], " T3 program"], "other": ["Tried to run ", ["count"], " T3 programs"] }]],
   "99d5c1ebf7b55fa5": [["status", "select", { "completed": "Wrote T3 feedback", "declined": "Declined to write T3 feedback", "failed": "Failed to write T3 feedback", "inProgress": "Writing T3 feedback", "other": "Writing T3 feedback", "stopped": "Stopped writing T3 feedback" }]],

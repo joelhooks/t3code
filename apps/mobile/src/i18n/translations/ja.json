@@ -8183,6 +8183,7 @@
   "b7a6a8d6c37949f6": [["name"], " を別のマシンに移動"],
   "d181b3bad4079daa": [["count", "plural", { "other": [["count"], " 件の T3 フィードバックを作成しました"] }]],
   "e7c9da1231bedb7a": [["count", "plural", { "other": [["count"], " 件の T3 フィードバックの作成を試みました"] }]],
+  "04c31d311fd18b3c": [["count", "plural", { "other": ["T3 プログラムを ", ["count"], " 件実行、", ["failed"], " 件失敗"] }]],
   "97013349154856ee": [["count", "plural", { "other": ["T3 プログラムを ", ["count"], " 件実行しました"] }]],
   "de49829857f1be1d": [["count", "plural", { "other": ["T3 プログラムの実行を ", ["count"], " 件試みました"] }]],
   "99d5c1ebf7b55fa5": [

@@ -12816,6 +12816,7 @@
   "9f218771174cc38d": "Monograma",
   "d181b3bad4079daa": [["count", "plural", { "one": ["Redactó ", ["count"], " informe de comentarios de T3"], "other": ["Redactó ", ["count"], " informes de comentarios de T3"] }]],
   "e7c9da1231bedb7a": [["count", "plural", { "one": ["Intentó redactar ", ["count"], " informe de comentarios de T3"], "other": ["Intentó redactar ", ["count"], " informes de comentarios de T3"] }]],
+  "04c31d311fd18b3c": [["count", "plural", { "one": ["Ejecutó ", ["count"], " programa de T3, ", ["failed"], " con errores"], "other": ["Ejecutó ", ["count"], " programas de T3, ", ["failed"], " con errores"] }]],
   "97013349154856ee": [["count", "plural", { "one": ["Ejecutó ", ["count"], " programa de T3"], "other": ["Ejecutó ", ["count"], " programas de T3"] }]],
   "de49829857f1be1d": [["count", "plural", { "one": ["Intentó ejecutar ", ["count"], " programa de T3"], "other": ["Intentó ejecutar ", ["count"], " programas de T3"] }]],
   "99d5c1ebf7b55fa5": [

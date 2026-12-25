@@ -11848,6 +11848,7 @@
   "9f218771174cc38d": "字母图标",
   "d181b3bad4079daa": [["count", "plural", { "other": ["已撰写 ", ["count"], " 份 T3 反馈"] }]],
   "e7c9da1231bedb7a": [["count", "plural", { "other": ["尝试撰写 ", ["count"], " 份 T3 反馈"] }]],
+  "04c31d311fd18b3c": [["count", "plural", { "other": ["已运行 ", ["count"], " 个 T3 程序，", ["failed"], " 个失败"] }]],
   "97013349154856ee": [["count", "plural", { "other": ["已运行 ", ["count"], " 个 T3 程序"] }]],
   "de49829857f1be1d": [["count", "plural", { "other": ["尝试运行 ", ["count"], " 个 T3 程序"] }]],
   "99d5c1ebf7b55fa5": [["status", "select", { "completed": "已撰写 T3 反馈", "declined": "已拒绝撰写 T3 反馈", "failed": "撰写 T3 反馈失败", "inProgress": "正在撰写 T3 反馈", "other": "正在撰写 T3 反馈", "stopped": "已停止撰写 T3 反馈" }]],

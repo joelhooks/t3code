@@ -1191,6 +1191,18 @@ export function summarizeT3ToolCalls(
     }
     case "tool-execute": {
       const count = selected.length;
+      if (done && failedCount > 0) {
+        label = resolve(
+          msg`${plural(
+            { count },
+            {
+              one: part`Ran ${{ count }} T3 program, ${{ failed: failedCount }} failed`,
+              other: part`Ran ${{ count }} T3 programs, ${{ failed: failedCount }} failed`,
+            },
+          )}`,
+        );
+        break;
+      }
       label = done
         ? resolve(
             msg`${plural(

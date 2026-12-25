@@ -13063,6 +13063,7 @@
   "9f218771174cc38d": "Monogramm",
   "d181b3bad4079daa": [["count", "plural", { "one": [["count"], " T3-Feedbackbericht verfasst"], "other": [["count"], " T3-Feedbackberichte verfasst"] }]],
   "e7c9da1231bedb7a": [["count", "plural", { "one": ["Versucht, ", ["count"], " T3-Feedbackbericht zu verfassen"], "other": ["Versucht, ", ["count"], " T3-Feedbackberichte zu verfassen"] }]],
+  "04c31d311fd18b3c": [["count", "plural", { "one": [["count"], " T3-Programm ausgeführt, ", ["failed"], " fehlgeschlagen"], "other": [["count"], " T3-Programme ausgeführt, ", ["failed"], " fehlgeschlagen"] }]],
   "97013349154856ee": [["count", "plural", { "one": [["count"], " T3-Programm ausgeführt"], "other": [["count"], " T3-Programme ausgeführt"] }]],
   "de49829857f1be1d": [["count", "plural", { "one": ["Versucht, ", ["count"], " T3-Programm auszuführen"], "other": ["Versucht, ", ["count"], " T3-Programme auszuführen"] }]],
   "99d5c1ebf7b55fa5": [

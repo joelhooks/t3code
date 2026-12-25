@@ -8197,6 +8197,7 @@
   "b7a6a8d6c37949f6": ["Déplacer ", ["name"], " vers une autre machine"],
   "d181b3bad4079daa": [["count", "plural", { "one": [["count"], " rapport de retour T3 rédigé"], "other": [["count"], " rapports de retour T3 rédigés"] }]],
   "e7c9da1231bedb7a": [["count", "plural", { "one": ["Tentative de rédaction de ", ["count"], " rapport de retour T3"], "other": ["Tentative de rédaction de ", ["count"], " rapports de retour T3"] }]],
+  "04c31d311fd18b3c": [["count", "plural", { "one": [["count"], " programme T3 exécuté, ", ["failed"], " en échec"], "other": [["count"], " programmes T3 exécutés, ", ["failed"], " en échec"] }]],
   "97013349154856ee": [["count", "plural", { "one": [["count"], " programme T3 exécuté"], "other": [["count"], " programmes T3 exécutés"] }]],
   "de49829857f1be1d": [["count", "plural", { "one": ["Tentative d’exécution de ", ["count"], " programme T3"], "other": ["Tentative d’exécution de ", ["count"], " programmes T3"] }]],
   "99d5c1ebf7b55fa5": [["status", "select", { "completed": "Retour T3 rédigé", "declined": "Refus de rédiger un retour T3", "failed": "Impossible de rédiger un retour T3", "inProgress": "Rédaction d’un retour T3", "other": "Rédaction d’un retour T3", "stopped": "Arrêt de la rédaction d’un retour T3" }]],
