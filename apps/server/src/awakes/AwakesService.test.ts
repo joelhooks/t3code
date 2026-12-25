@@ -11,6 +11,7 @@ import {
   ProviderTurnId,
   RunId,
   RuntimeRequestId,
+  ScheduledTaskId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import type {
@@ -458,7 +459,11 @@ const seed = Effect.fnUntraced(function* (
   });
 });
 
-const say = Effect.fnUntraced(function* (text: string, from: "user" | "agent" = "user") {
+const say = Effect.fnUntraced(function* (
+  text: string,
+  from: "user" | "agent" = "user",
+  schedule: { readonly freshContext?: true; readonly scheduledTaskId?: ScheduledTaskId } = {},
+) {
   yield* (yield* ThreadManagementService.ThreadManagementService).dispatch({
     type: "message.dispatch",
     commandId: CommandId.make(`say:${text}`),
@@ -469,6 +474,7 @@ const say = Effect.fnUntraced(function* (text: string, from: "user" | "agent" = 
     dispatchMode: { type: "queue_after_active" },
     createdBy: from,
     creationSource: from === "user" ? "web" : "server",
+    ...schedule,
   });
 });
 
@@ -635,6 +641,58 @@ describe("AwakesService", () => {
         }),
       );
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect.each([{ restarts: false }, { restarts: true }])(
+    "wakes the scheduled job that armed it, not the conversation (restart: $restarts)",
+    ({ restarts }) =>
+      Effect.gen(function* () {
+        const world = yield* makeWorld;
+        const turn = Effect.fnUntraced(function* (
+          text: string,
+          during: Effect.Effect<void, never, AwakesService.AwakesService> = Effect.void,
+        ) {
+          const prompt = yield* Queue.take(world.prompts);
+          expect(prompt.text).toContain(text);
+          yield* during;
+          yield* prompt.end();
+          yield* awaitRunEnd(`say:${text}`);
+        });
+        const wakes = Effect.gen(function* () {
+          world.passing.add("test -f ready");
+          yield* TestClock.adjust("2 minutes");
+          expect((yield* Queue.take(world.prompts)).text).toContain("Read the Build log.");
+          const { runs } = yield* threadRuns;
+          const sessionOf = (messageId: string) =>
+            runs.find(({ userMessageId }) => userMessageId === messageId)?.providerThreadId;
+          const [wake] = yield* wakeRuns;
+          expect(wake?.providerThreadId).toBe(sessionOf("say:daily job"));
+          expect(wake?.providerThreadId).not.toBe(sessionOf("say:carry on"));
+        });
+        yield* world.server(
+          Effect.gen(function* () {
+            yield* seed(world.folder);
+            yield* say("hello");
+            yield* turn("hello");
+            yield* say("daily job", "agent", {
+              freshContext: true,
+              scheduledTaskId: ScheduledTaskId.make("task:daily"),
+            });
+            yield* turn(
+              "daily job",
+              arm(until()).pipe(
+                Effect.andThen(world.awaitSaved(({ facts }) => facts.checks === 1)),
+                Effect.orDie,
+                Effect.asVoid,
+              ),
+            );
+            yield* say("carry on");
+            yield* turn("carry on");
+            if (!restarts) yield* wakes;
+          }),
+        );
+        if (restarts) yield* world.server(wakes);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.effect("waits behind a busy turn and counts only once the provider takes the prompt", () =>

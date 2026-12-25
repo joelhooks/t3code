@@ -632,6 +632,8 @@ const make = Effect.gen(function* () {
         summary,
       },
       attachments: [],
+      // A schedule's private session gets its own wake; any other is the thread's conversation.
+      ...(watch.armedBy === undefined ? {} : { askingProviderThreadId: watch.armedBy }),
       // Starts an idle thread's turn, and waits for a busy one.
       dispatchMode: { type: "queue_after_active" },
       ...(hasWakeSetAside(watch.threadId) ? { requiresIdle: true as const } : {}),
@@ -1382,6 +1384,15 @@ const make = Effect.gen(function* () {
     }
   });
 
+  const sessionOfTurn = Effect.fnUntraced(function* (threadId: ThreadId) {
+    const { runs } = yield* threads
+      .getThreadRecords(threadId, ["runs"], {
+        runStatuses: ThreadManagementService.ACTIVE_RUN_STATUSES,
+      })
+      .pipe(Effect.mapError((cause) => new AwakesThreadUnavailableError({ threadId, cause })));
+    return ThreadManagementService.latestActiveRun({ runs })?.providerThreadId ?? null;
+  });
+
   const arm: AwakesService["Service"]["arm"] = Effect.fn("AwakesService.arm")(
     function* (threadId, input) {
       const refusal = awakesRefusal(threadId, input.action) ?? secretRefusal(input);
@@ -1401,6 +1412,7 @@ const make = Effect.gen(function* () {
       }
       const now = yield* Clock.currentTimeMillis;
       const definition = yield* define(thread, input, now);
+      const armedBy = yield* sessionOfTurn(threadId);
       const uuid = yield* random.uuidV4().pipe(Effect.orDie);
       const watch = createWatch(
         {
@@ -1409,6 +1421,7 @@ const make = Effect.gen(function* () {
           projectId: thread.projectId,
           label: input.label,
           definition,
+          ...(armedBy === null ? {} : { armedBy }),
         },
         now,
       );

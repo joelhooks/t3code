@@ -5,7 +5,7 @@ import {
   type AwakesWatchRecord,
   AwakesWatchStatus,
 } from "@t3tools/contracts/awakes";
-import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProjectId, ProviderThreadId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -173,6 +173,8 @@ export const StoredWatch = Schema.Struct({
   createdAt: Schema.Number,
   updatedAt: Schema.Number,
   definition: WatchDefinition,
+  /** The provider session whose turn armed it. Absent when no turn ran, or from before this was saved. */
+  armedBy: Schema.optional(ProviderThreadId),
   facts: WatchFacts,
 });
 export type StoredWatch = typeof StoredWatch.Type;
@@ -253,7 +255,7 @@ export const wakeAt = (watch: StoredWatch): number =>
       );
 
 export const createWatch = (
-  input: Pick<StoredWatch, "id" | "threadId" | "projectId" | "label" | "definition">,
+  input: Pick<StoredWatch, "id" | "threadId" | "projectId" | "label" | "definition" | "armedBy">,
   now: number,
 ): StoredWatch => ({
   ...input,
