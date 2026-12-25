@@ -7,6 +7,7 @@ import {
   type ProjectId,
   type RunId,
   type ThreadId,
+  type TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
 import type {
@@ -19,6 +20,7 @@ import {
   OrchestratorMcpFailure,
   type OrchestratorMcpDelegateTaskInput,
   type OrchestratorMcpTaskCancelResult,
+  type OrchestratorMcpThreadReadResult,
   type OrchestratorMcpThreadRun,
   type OrchestratorMcpThreadBroadcastInput,
   type OrchestratorMcpThreadBroadcastResult,
@@ -39,7 +41,11 @@ import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as Tool from "effect/ai/Tool";
-import { withExecutedModelNote } from "@t3tools/provider-core/server/subagentProjection";
+import {
+  heldAnswers,
+  withExecutedModelNote,
+  withHeldAnswers,
+} from "@t3tools/provider-core/server/subagentProjection";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
@@ -806,6 +812,71 @@ const make = Effect.gen(function* () {
   });
 
   /**
+   * The answers the task gave there before `resultRunId`, latest first. Its thread there answers
+   * several times while its own work runs, and only the last answer is the result. A run that a
+   * person or another thread started there is not the task's.
+   */
+  const earlierAnswers = Effect.fn("RemoteDelegation.earlierAnswers")(function* (
+    scope: ThreadScope,
+    remote: OrchestrationV2RemoteTaskChild,
+    resultRunId: RunId,
+  ) {
+    if (remote.runId === undefined || remote.runId === resultRunId) return [];
+    const { runId: ownRunId } = remote;
+    const runs = new Map<RunId, OrchestratorMcpThreadRun>();
+    const shown = new Map<RunId, { readonly foreign: boolean; answer: TurnItemId | undefined }>();
+    // Position 0 is the message that started the thread, as in `lastReply`.
+    let afterPosition: number | null = 0;
+    while (afterPosition !== null) {
+      const read: OrchestratorMcpThreadReadResult = yield* forwarding.readThread(
+        scope,
+        remote.environmentId,
+        {
+          threadId: remote.threadId,
+          view: "messages",
+          limit: 100,
+          runLimit: 50,
+          maxCharsPerItem: 200,
+          afterPosition,
+        },
+      );
+      for (const run of read.recentRuns) runs.set(run.runId, run);
+      const end = read.items.findIndex((item) => item.runId === resultRunId);
+      for (const item of end === -1 ? read.items : read.items.slice(0, end)) {
+        if (item.runId === null) continue;
+        const run = shown.get(item.runId) ?? {
+          foreign:
+            item.type === "user_message" &&
+            (item.createdBy === "user" ||
+              item.senderThreadId !== undefined ||
+              item.linkedSender !== undefined),
+          answer: undefined,
+        };
+        if (item.type === "assistant_message" && item.text?.trim()) run.answer = item.itemId;
+        shown.set(item.runId, run);
+      }
+      afterPosition = end === -1 && read.hasMore ? read.nextPosition : null;
+    }
+    const inOrder = [...shown.keys()];
+    const ownOrdinal = runs.get(ownRunId)?.ordinal;
+    return [...shown]
+      .filter(([runId, { foreign }], index) => {
+        const run = runs.get(runId);
+        const beforeTheTask =
+          run !== undefined && ownOrdinal !== undefined
+            ? run.ordinal < ownOrdinal
+            : index < inOrder.indexOf(ownRunId);
+        return (
+          (runId === ownRunId || !foreign) &&
+          !beforeTheTask &&
+          (run === undefined || run.status === "completed")
+        );
+      })
+      .flatMap(([, { answer }]) => (answer === undefined ? [] : [answer]))
+      .toReversed();
+  });
+
+  /**
    * Why following a task can never succeed, if that is what `error` means.
    * The far side's message already says what was refused and what to do; a
    * link forgotten here only reads as a bad request, so it is named.
@@ -1124,11 +1195,25 @@ const make = Effect.gen(function* () {
           owner?.result == null
             ? yield* lastReply(scope, remote, runId, status === "failed", status === "completed")
             : { text: owner.result, executedModel: owner.executedModel };
+        const held = owner?.result == null ? yield* earlierAnswers(scope, remote, runId) : [];
+        const readHere = yield* projections.getItemIdsShownByReads({
+          readerThreadId: parentThreadId,
+          threadId,
+          itemIds: held,
+          since: task.startedAt ?? DateTime.makeUnsafe(0),
+        });
         yield* complete(
           parentThreadId,
           taskId,
           terminalStatus(status),
-          reply.text ?? noReply,
+          withHeldAnswers(
+            reply.text ?? noReply,
+            heldAnswers(
+              threadId,
+              held.filter((itemId) => !readHere.has(itemId)),
+              environmentId,
+            ),
+          ),
           "ran-out",
           undefined,
           { runId, executedModel: reply.executedModel },

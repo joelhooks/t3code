@@ -106,7 +106,8 @@ interface TimelineEntry {
   readonly id: TurnItemId;
   readonly runId: RunId;
   readonly text: string;
-  readonly type: "assistant_message" | "error";
+  /** A `user_message` is a person's. */
+  readonly type: "assistant_message" | "error" | "user_message";
 }
 
 interface BoxThread {
@@ -333,6 +334,23 @@ const boxToolkitLayer = (thread: BoxThread, options?: BoxOptions) => {
                 : [runOf(laterEnded ? "completed" : "running", boxLaterRunId, 2)]),
             ],
         providerTurns: model === null ? [] : [providerTurnOf(model)],
+        messages: ((yield* Ref.get(thread.timeline)) ?? [])
+          .filter((entry) => entry.type === "user_message")
+          .map((entry) => ({
+            id: MessageId.make(`message:${entry.id}`),
+            threadId,
+            runId: entry.runId,
+            nodeId: null,
+            createdBy: "user" as const,
+            creationSource: "web" as const,
+            role: "user" as const,
+            text: entry.text,
+            attachments: [],
+            turnId: null,
+            streaming: false,
+            createdAt: DateTime.makeUnsafe(0),
+            updatedAt: DateTime.makeUnsafe(0),
+          })),
       };
     });
   const requireThreadRecords = (threadId: ThreadId) =>
@@ -531,9 +549,7 @@ const boxToolkitLayer = (thread: BoxThread, options?: BoxOptions) => {
           .map((entry, index) => ({ ...entry, position: index + 1 }));
         const visible =
           options.itemId === undefined
-            ? replies.filter(
-                (entry) => options.view === "activity" || entry.type === "assistant_message",
-              )
+            ? replies.filter((entry) => options.view === "activity" || entry.type !== "error")
             : replies.filter((entry) => entry.id === options.itemId);
         const matching = visible
           .filter((entry) => entry.position > (options.afterPosition ?? -1))
@@ -568,13 +584,24 @@ const boxToolkitLayer = (thread: BoxThread, options?: BoxOptions) => {
                       retryable: null,
                     },
                   }
-                : {
-                    ...baseItem,
-                    type: "assistant_message",
-                    messageId: MessageId.make(`message:${id}`),
-                    text,
-                    streaming: false,
-                  };
+                : type === "user_message"
+                  ? {
+                      ...baseItem,
+                      type,
+                      messageId: MessageId.make(`message:${id}`),
+                      createdBy: "user",
+                      creationSource: "web",
+                      inputIntent: "turn_start",
+                      text,
+                      attachments: [],
+                    }
+                  : {
+                      ...baseItem,
+                      type: "assistant_message",
+                      messageId: MessageId.make(`message:${id}`),
+                      text,
+                      streaming: false,
+                    };
             return {
               position,
               visibility: "local" as const,
@@ -1660,12 +1687,59 @@ it.effect("a task whose thread there waits on its own task ends with the answer 
       yield* Deferred.succeed(thread.nestedSettled, undefined);
       expect(yield* taskResult(a, delegated.taskId)).toMatchObject({
         status: "completed",
-        result: "The review found two issues; both are fixed.",
+        result: `The review found two issues; both are fixed.${notDelivered(yield* Ref.get(thread.launched), "item:reply")}`,
       });
       const status = yield* a.call("task_status", { taskId: delegated.taskId });
       expect(status.structuredContent).toMatchObject({
         status: "completed",
         executedModel: null,
+      });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+/** The line on the answers a task gave there that were never sent, latest first. */
+const notDelivered = (threadId: ThreadId | null, ...itemIds: ReadonlyArray<string>) =>
+  `\n\nNot delivered before: this task gave ${itemIds.length === 1 ? "1 earlier answer" : `${itemIds.length} earlier answers`} while its own work was still running, and this result may not repeat what they say. Read before you rely on it: t3_thread_read ${itemIds
+    .map((itemId) =>
+      JSON.stringify({
+        environmentId: box.environmentId,
+        threadId,
+        itemId,
+        maxCharsPerItem: 20_000,
+      }),
+    )
+    .join(" and ")}`;
+
+it.effect("a task that answered there several times names the answers it never sent", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { thread, a } = yield* setupDelegation();
+      const delegated = yield* delegateToBox(a);
+      const said = (id: string, run: string, text = "Any answer") => ({
+        id: TurnItemId.make(id),
+        runId: run === "own" ? boxRunId : run === "result" ? boxLaterRunId : RunId.make(run),
+        text,
+        type: "assistant_message" as const,
+      });
+      yield* Ref.set(thread.timeline, [
+        said("item:own-draft", "own"),
+        said("item:own", "own"),
+        said("item:silent", "wake-1", " "),
+        said("item:wake", "wake-2"),
+        { ...said("item:asked", "somebody"), type: "user_message" },
+        said("item:told-somebody", "somebody"),
+        said("item:result", "result", "The last answer"),
+        said("item:after", "wake-3"),
+      ]);
+      yield* Ref.set(thread.pageSize, 3);
+      yield* Ref.set(thread.nested, true);
+      yield* Ref.set(thread.status, "completed");
+      yield* Deferred.succeed(thread.finished, undefined);
+      yield* Deferred.succeed(thread.nestedSettled, undefined);
+      expect(yield* taskResult(a, delegated.taskId)).toMatchObject({
+        status: "completed",
+        result: `The last answer${notDelivered(yield* Ref.get(thread.launched), "item:wake", "item:own")}`,
       });
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
@@ -2668,7 +2742,7 @@ it.effect("a follow-up whose run there waits on its own task ends with the answe
       yield* Deferred.succeed(thread.nestedSettled, undefined);
       expect(yield* taskResult(a, started)).toMatchObject({
         status: "completed",
-        result: "The review found nothing.",
+        result: `The review found nothing.${notDelivered(yield* Ref.get(thread.launched), "item:later-reply")}`,
       });
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),

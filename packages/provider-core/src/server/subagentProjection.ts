@@ -1,6 +1,7 @@
 import { graphemePrefix } from "@t3tools/shared/graphemes";
 
 import type {
+  EnvironmentId,
   EventId,
   MessageId,
   NodeId,
@@ -449,22 +450,23 @@ export interface HeldAnswers {
   readonly read: string;
 }
 
-/** `itemIds` come latest first. */
+/** `itemIds` come latest first. `environmentId` names the linked environment the thread is in. */
 export function heldAnswers(
   threadId: ThreadId,
   itemIds: ReadonlyArray<TurnItemId>,
+  environmentId?: EnvironmentId,
 ): HeldAnswers | undefined {
   if (itemIds.length === 0) return undefined;
   const reads = itemIds
     .slice(0, MAX_NAMED_ANSWERS)
-    .map((itemId) => JSON.stringify({ threadId, itemId, maxCharsPerItem: 20_000 }));
+    .map((itemId) => JSON.stringify({ environmentId, threadId, itemId, maxCharsPerItem: 20_000 }));
   const older = itemIds.length - reads.length;
   return {
     count: itemIds.length,
     read:
       `t3_thread_read ${reads.join(" and ")}` +
       (older > 0
-        ? `. For ${older} older: t3_thread_read ${JSON.stringify({ threadId, view: "messages" })}`
+        ? `. For ${older} older: t3_thread_read ${JSON.stringify({ environmentId, threadId, view: "messages" })}`
         : ""),
   };
 }
