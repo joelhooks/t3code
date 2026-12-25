@@ -1188,8 +1188,17 @@ describe("AwakesService", () => {
               yield* Queue.take(world.prompts);
               const [run] = yield* wakeRuns;
               if (run === undefined) return yield* Effect.die("the wake has no run");
+              const threads = yield* ThreadManagementService.ThreadManagementService;
+              // Until the provider's turn reads as running, a restart is refused.
+              yield* threads
+                .streamStoredEventsFrom({
+                  threadId,
+                  afterSequence: 0,
+                  eventType: "provider-turn.updated",
+                })
+                .pipe(Stream.runHead);
               yield* TestClock.adjust("1 second");
-              yield* (yield* ThreadManagementService.ThreadManagementService).dispatch({
+              yield* threads.dispatch({
                 type: "message.dispatch",
                 commandId: CommandId.make("restart"),
                 threadId,
