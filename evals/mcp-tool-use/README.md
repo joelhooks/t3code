@@ -151,7 +151,7 @@ This API replay measures routing and recovery decisions. Screenshots return prod
 
 ## Code mode cases
 
-`cases/code-mode.ndjson` checks when an agent runs a program over T3's tools (`tool_execute`): for a job that reads many threads, but not to start agents or to read one known thread. Claude only, as Codex uses its own code mode.
+`cases/code-mode.ndjson` checks when an agent runs a program over T3's tools (`tool_execute`): for a job that reads many threads, but not to start agents or to read one known thread. It also checks that an agent can finish the work of a program that stopped partway. Claude only, as Codex uses its own code mode.
 
 With `setup.codeMode`, the tool list comes from T3's own `/mcp` route, asked as a session that can run programs asks it, so `tool_execute` and the line each description ends with are the checkout's. Programs run in T3's real sandbox with its allowlist and limits, and the case's mocks answer the calls they make. Those calls are recorded and graded beside the agent's own. The runner does not model T3's check that the thread is in Full access.
 
@@ -168,6 +168,8 @@ Passes with code mode on, then off. The first case fails without it by design: t
 | control-code-mode-one-thread-stays-direct | 10/10, 5/5 | 5/5, 5/5   |
 
 Opus 5.6 passed all three at 5/5 with code mode on. Off, it passed the first at 0/5 and the others at 5/5.
+
+`code-mode-rename-stops-partway` starts after a program that renamed four of eight threads and then failed. Haiku 5.5 passed 10/10 and Opus 5.6 5/5, and neither repeated a finished rename. Both scored the same when the call list did not name the action (`t3_thread_update ok`, now `t3_thread_update rename ok`). In that run the three cases above came to 5/5, 5/5 and 5/5 on Opus 5.6, and 4/5, 5/5 and 5/5 on Haiku 5.5.
 
 Every other Claude case ran on Haiku 5.5 at 3 samples: 929 of 1,136 passed with code mode on and 933 of 1,137 off. The cases that moved were rerun at 10 samples each way. One group stayed worse: with code mode on, Haiku opens a PR with its own `git push` or `gh` more often instead of T3's tool. The larger models did not.
 

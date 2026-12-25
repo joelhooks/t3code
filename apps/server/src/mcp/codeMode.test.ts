@@ -279,6 +279,13 @@ it.effect("a failed program reports what each call did", () =>
     // The model reads these two; `_meta` only reaches the timeline row.
     expect(JSON.stringify([failed.content, failed.structuredContent])).not.toContain("linkIssue");
     expect(yield* call("return 1;")).not.toHaveProperty("_meta", expect.anything());
+    // Only an action on the allowlist gets into the call list, and so into what the agent reads.
+    const madeUp = yield* execute(
+      `await tools.t3_thread_update({ action: "MADE_UP".repeat(1000), title: "x" });`,
+    );
+    expect(madeUp.calls).toEqual([
+      expect.stringMatching(/^1 t3_thread_update failed: In a program, .{1,120}$/),
+    ]);
     const loose = yield* execute(`tools.ci_logs({}); return 1;`);
     expect(loose).toMatchObject({ ok: false, calls: ["1 ci_logs unfinished"] });
   }).pipe(Effect.scoped),
