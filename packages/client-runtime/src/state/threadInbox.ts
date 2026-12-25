@@ -7,7 +7,7 @@ import {
   toSortableTimestamp,
 } from "./threadSort.ts";
 import { resolveThreadRequest } from "./threadStatus.ts";
-import { effectiveSnoozed } from "./threadSettled.ts";
+import { effectiveSnoozed, hasUnseenUnattendedFailure } from "./threadSettled.ts";
 
 type WorkingThreadInput = Pick<
   EnvironmentThreadShell,
@@ -20,6 +20,8 @@ type WorkingThreadInput = Pick<
   | "latestRun"
   | "runtime"
   | "remoteWorking"
+  | "unattendedFailure"
+  | "lastVisitedAt"
 >;
 
 export function threadNeedsAttention(thread: WorkingThreadInput): boolean {
@@ -41,7 +43,12 @@ function hasPendingPlan(thread: WorkingThreadInput): boolean {
 }
 
 export function isThreadWorking(thread: WorkingThreadInput): boolean {
-  return (thread.pendingGuestMessageCount ?? 0) === 0 && isThreadRunWorking(thread);
+  return (
+    (thread.pendingGuestMessageCount ?? 0) === 0 &&
+    // The folded Working shelf would hide its Failed mark.
+    !hasUnseenUnattendedFailure(thread) &&
+    isThreadRunWorking(thread)
+  );
 }
 
 /** A guest request changes placement but does not pause the run. */

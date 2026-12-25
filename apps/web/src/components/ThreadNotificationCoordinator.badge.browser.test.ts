@@ -596,6 +596,35 @@ it("notifies like the sidebar when the filtered project has not loaded", async (
   expect(TestNotification.sent.map(({ title }) => title)).toEqual(["Thread completed"]);
 });
 
+it.each([true, false])(
+  "alerts a failure once when waiting mail goes on after it (seen first: %s)",
+  async (seenFirst) => {
+    await using app = setup();
+    const at = "2026-09-13T07:05:00.000Z";
+    const turn = (turnId: string, turnState: string, unattendedFailure: object | null) => ({
+      status: "live",
+      snapshot: Option.some({
+        threads: [
+          {
+            ...toV2ThreadShell({
+              ...thread,
+              latestTurn: { turnId, state: turnState, completedAt: at },
+            }),
+            unattendedFailure,
+          },
+        ],
+      }),
+    });
+    app.start();
+    const failure = { runId: "failed-turn", failedAt: at };
+    if (seenFirst) state.shells.set("one", turn("failed-turn", "error", null));
+    state.shells.set("one", turn("mail", "completed", failure));
+    state.shells.set("one", turn("more-mail", "completed", failure));
+    await vi.waitFor(() => expect(TestNotification.sent.length).toBeGreaterThan(0));
+    expect(TestNotification.sent.map(({ title }) => title)).toEqual(["Thread failed"]);
+  },
+);
+
 it("notifies when a side chat finishes", async () => {
   await using app = setup();
   const sideChat = (latestTurn: (typeof thread)["latestTurn"], hasPendingApprovals = false) => ({

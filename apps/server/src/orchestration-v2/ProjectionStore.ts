@@ -1889,6 +1889,7 @@ export type AgentAwarenessThread = ProjectThreadAwarenessV2Input["thread"] &
     | "archivedAt"
     | "snoozedUntil"
     | "snoozedAt"
+    | "unattendedFailure"
     | "pendingGuestMessageCount"
     | "activeRunId"
     | "latestRunId"
@@ -2747,6 +2748,7 @@ export function threadShellFromProjection(
     activeRunId: activeRun?.id ?? null,
     blockedOnThreadWait: deriveBlockedOnThreadWait({ activeRun, turnItems: projection.turnItems }),
     asleepUntil: deriveAsleepUntil({ activeRun, turnItems: projection.turnItems }),
+    unattendedFailure: projection.thread.unattendedFailure ?? null,
     // Every run, silent and held ones too, as ThreadHandoff.start checks them.
     ...(projection.runs.some((run) =>
       ORCHESTRATION_V2_HANDOFF_BLOCKING_RUN_STATUSES.some((status) => status === run.status),
@@ -3051,6 +3053,7 @@ function shellFromState(input: {
     activeRunId: input.state.activeRunId,
     blockedOnThreadWait: input.state.blockedOnThreadWait,
     asleepUntil: input.state.asleepUntil,
+    unattendedFailure: input.state.thread.unattendedFailure ?? null,
     ...(input.state.handoffBlocked ? { handoffBlocked: true as const } : {}),
     activityRunStatus: input.state.activityRunStatus,
     activityRunStartedAt: input.state.activityRunStartedAt,
@@ -14682,6 +14685,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               archivedAt: state.thread.archivedAt,
               snoozedUntil: state.thread.snoozedUntil ?? null,
               snoozedAt: state.thread.snoozedAt ?? null,
+              unattendedFailure: state.thread.unattendedFailure ?? null,
               pendingGuestMessageCount: pendingGuestMessageCount(state.thread.guestShare),
               activeRunId: state.activeRunId,
               latestRunId: state.latestRunId,

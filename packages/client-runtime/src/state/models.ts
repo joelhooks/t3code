@@ -234,6 +234,7 @@ export interface EnvironmentThreadShell {
   readonly runtime: ThreadRuntimeSummary | null;
   readonly blockedOnThreadWait?: boolean;
   readonly asleepUntil?: string | null;
+  readonly unattendedFailure?: OrchestrationV2ThreadShell["unattendedFailure"];
   readonly latestUserMessageAt: string | null;
   readonly latestUserAuthoredMessageAt?: string | null;
   readonly hasPendingApprovals: boolean;
@@ -421,6 +422,7 @@ export function presentThreadShell(
     runtime,
     blockedOnThreadWait: thread.blockedOnThreadWait ?? false,
     asleepUntil: nullableIso(thread.asleepUntil ?? null),
+    unattendedFailure: thread.unattendedFailure ?? null,
     latestUserMessageAt: nullableIso(thread.latestUserMessageAt),
     ...(thread.latestUserAuthoredMessageAt === undefined
       ? {}

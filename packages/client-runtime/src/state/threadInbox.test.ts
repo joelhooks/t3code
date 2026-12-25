@@ -7,7 +7,7 @@ import {
   isThreadWorking,
   sortInboxThreadsByReturn,
 } from "./threadInbox.ts";
-import { resolveThreadListStatus } from "./threadStatus.ts";
+import { resolveThreadListRowStatus, resolveThreadListStatus } from "./threadStatus.ts";
 
 const environmentId = EnvironmentId.make("environment-1");
 
@@ -237,6 +237,33 @@ describe("resolveThreadListStatus", () => {
         runtime,
       }),
     ).toBe("approval");
+  });
+
+  it("keeps a failure on the row while agents' mail goes on, until the thread is opened", () => {
+    const row = {
+      ...idle,
+      runtime,
+      latestRun: null,
+      unattendedFailure: {
+        runId: RunId.make("run-failed"),
+        failedAt: "2026-03-09T10:00:00.000Z",
+      },
+    };
+    const before = "2026-03-09T09:59:00.000Z";
+    expect(resolveThreadListRowStatus({ ...row, lastVisitedAt: before })).toBe("failed");
+    // The folded Working shelf would hide the mark.
+    const placed = { ...thread("a", true), unattendedFailure: row.unattendedFailure };
+    expect(isThreadWorking({ ...placed, lastVisitedAt: before })).toBe(false);
+    expect(isThreadWorking({ ...placed, lastVisitedAt: "2026-03-09T10:01:00.000Z" })).toBe(true);
+    expect(resolveThreadListRowStatus({ ...row, runtime: null, lastVisitedAt: before })).toBe(
+      "failed",
+    );
+    expect(
+      resolveThreadListRowStatus({ ...row, hasPendingApprovals: true, lastVisitedAt: before }),
+    ).toBe("approval");
+    expect(resolveThreadListRowStatus({ ...row, lastVisitedAt: "2026-03-09T10:01:00.000Z" })).toBe(
+      "working",
+    );
   });
 
   it("reports worktree setup as preparing, and failed only while the latest run failed", () => {

@@ -30,6 +30,7 @@ import type * as AsyncResult from "effect/reactivity/AsyncResult";
 import {
   effectiveSnoozed,
   hasUnseenRunFailure,
+  hasUnseenUnattendedFailure,
   type ThreadSnoozeShell,
 } from "@t3tools/client-runtime/state/thread-settled";
 import {
@@ -912,6 +913,7 @@ type ThreadStatusInput = Pick<
     | Pick<SidebarThreadSummary["source"], "pendingRuntimeRequest" | "latestRunQuiet">
     | undefined;
   blockedOnThreadWait?: boolean | undefined;
+  unattendedFailure?: SidebarThreadSummary["unattendedFailure"];
 };
 
 // Read at event time: subscribing Sidebar to terminal or modifier state re-renders every row.
@@ -1323,6 +1325,14 @@ export function resolveThreadStatusPill(input: {
     };
   }
 
+  const failed = {
+    label: msg("Failed"),
+    colorClass: "text-red-600 dark:text-red-300/90",
+    dotClass: "bg-red-500 dark:bg-red-300/90",
+    pulse: false,
+  };
+  if (hasUnseenUnattendedFailure(thread)) return failed;
+
   if (
     thread.remoteWorking ||
     (thread.runtime?.status === "running" && thread.blockedOnThreadWait !== true) ||
@@ -1358,14 +1368,7 @@ export function resolveThreadStatusPill(input: {
   if (thread.runtime?.status === "running" && thread.blockedOnThreadWait === true) return waiting;
 
   // A failed run goes to the inbox even while background work holds the thread.
-  if (hasUnseenRunFailure(thread)) {
-    return {
-      label: msg("Failed"),
-      colorClass: "text-red-600 dark:text-red-300/90",
-      dotClass: "bg-red-500 dark:bg-red-300/90",
-      pulse: false,
-    };
-  }
+  if (hasUnseenRunFailure(thread)) return failed;
 
   if (backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? [])) return waiting;
 

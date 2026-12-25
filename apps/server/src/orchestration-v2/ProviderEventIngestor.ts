@@ -822,15 +822,28 @@ export const layer: Layer.Layer<
                 }),
               ];
             }
-            case "runtime_request.updated":
+            case "runtime_request.updated": {
+              const { runtimeRequest } = input.event;
+              // An adapter closes the request again from its own copy, which does not know who answered.
+              const stored =
+                runtimeRequest.status === "pending"
+                  ? undefined
+                  : yield* projections.getRuntimeRequest(
+                      input.event.threadId ?? input.threadId,
+                      runtimeRequest.id,
+                    );
               return [
                 yield* makeDomainEvent(input, {
                   type: "runtime-request.updated",
                   ...(input.event.threadId === undefined ? {} : { threadId: input.event.threadId }),
-                  payload: input.event.runtimeRequest,
-                  nodeId: input.event.runtimeRequest.nodeId,
+                  payload:
+                    stored?.resolvedByPerson === true
+                      ? { ...runtimeRequest, resolvedByPerson: true }
+                      : runtimeRequest,
+                  nodeId: runtimeRequest.nodeId,
                 }),
               ];
+            }
             case "plan.updated": {
               const occurredAt = yield* DateTime.now;
               const plan = input.event.plan;

@@ -1,6 +1,6 @@
 import { makeForegroundWorkTracker } from "../orchestration-v2/foregroundWork.ts";
 import type { AgentAwarenessThread } from "../orchestration-v2/ProjectionStore.ts";
-import { ThreadId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { ThreadId, type EnvironmentId, type RunId } from "@t3tools/contracts/baseSchemas";
 import {
   isListedThreadLineage,
   type OrchestrationV2DomainEvent,
@@ -480,7 +480,7 @@ export function resolveAgentAwarenessRelayActiveThreadIds(input: {
 export interface AgentAwarenessSource {
   readonly threads: Pick<
     ThreadManagement.ThreadManagementService["Service"],
-    "getAgentAwarenessSnapshot" | "streamReactorEvents"
+    "getAgentAwarenessSnapshot" | "streamReactorEvents" | "restartContinuationPending"
   >;
   readonly projects: Pick<ProjectService.ProjectService["Service"], "getById" | "snapshot">;
   readonly decisionInbox: Pick<DecisionInbox.DecisionInbox["Service"], "list">;
@@ -629,6 +629,8 @@ const makePublisher = Effect.fn("AgentAwarenessRelay.makePublisher")(function* (
   const publishConfirmDeadlines = new Map<ThreadId, number>();
   // Threads whose confirmation holds a result, so a thread that settles during the hold still alerts.
   const heldCompletions = new Set<ThreadId>();
+  // The failed run each thread last alerted, so one that a later run replaced still alerts, once.
+  const alertedFailures = new Map<ThreadId, RunId>();
   let schedulePublishConfirm: (threadId: ThreadId) => Effect.Effect<void> = () => Effect.void;
   // Bumped when the link is forgotten, so nothing armed or in flight under it reaches the next.
   let linkGeneration = 0;
@@ -862,6 +864,39 @@ const makePublisher = Effect.fn("AgentAwarenessRelay.makePublisher")(function* (
             waitRequestId: null,
             reason: "snapshot" as const,
           };
+    const failure = standIn === null ? threadShell?.unattendedFailure : undefined;
+    if (
+      failure != null &&
+      threadShell !== null &&
+      threadShell.latestRunId !== failure.runId &&
+      alertedFailures.get(threadId) !== failure.runId &&
+      Date.parse(failure.failedAt) > startedAt
+    ) {
+      // Mail that went on by itself replaced the failed turn before its alert was confirmed.
+      const failed = resolveAgentAwarenessRelayPublishSnapshot({
+        environmentId,
+        thread: Option.some({
+          ...threadShell,
+          status: "failed",
+          activityRunStatus: null,
+          pendingRuntimeRequest: null,
+          pendingBackgroundTasks: [],
+          latestRunId: failure.runId,
+          updatedAt: DateTime.makeUnsafe(failure.failedAt),
+        }),
+        project,
+        pendingSubagentRequest: null,
+      });
+      if (failed.state !== null) {
+        yield* setPendingRemoval(threadId, true);
+        yield* publishState({
+          projectId: failed.projectId,
+          state: failed.state,
+          reason: failed.reason,
+        }).pipe(withRelayClientTracing);
+      }
+      alertedFailures.set(threadId, failure.runId);
+    }
     const publishIdentity =
       wake?.identity ??
       agentAwarenessPublishIdentity(
@@ -925,6 +960,16 @@ const makePublisher = Effect.fn("AgentAwarenessRelay.makePublisher")(function* (
         return;
       }
       if (nowMs < deadline) {
+        return;
+      }
+      // A resume that failed to start is tried again. Alert when no try is left.
+      if (
+        snapshot.state?.phase === "failed" &&
+        threadShell?.latestRunId != null &&
+        (yield* threads.restartContinuationPending({ id: threadShell.latestRunId }))
+      ) {
+        publishConfirmDeadlines.set(threadId, nowMs + 5_000);
+        yield* schedulePublishConfirm(threadId);
         return;
       }
       yield* Effect.logInfo("agent activity deferred publish confirmed", {
@@ -1019,6 +1064,9 @@ const makePublisher = Effect.fn("AgentAwarenessRelay.makePublisher")(function* (
     }
     publishConfirmDeadlines.delete(threadId);
     heldCompletions.delete(threadId);
+    if (state?.phase === "failed" && threadShell?.latestRunId != null) {
+      alertedFailures.set(threadId, threadShell.latestRunId);
+    }
     if (isHeartbeatPhase(state?.phase)) {
       heartbeatDueByWorkingThread.set(threadId, false);
     } else {

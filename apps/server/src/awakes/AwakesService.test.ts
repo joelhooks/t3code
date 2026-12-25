@@ -538,6 +538,21 @@ const awaitRunEnd = Effect.fnUntraced(function* (messageId: string) {
     );
 });
 
+const awaitHeld = Effect.fnUntraced(function* (messageId: string) {
+  const threads = yield* ThreadManagementService.ThreadManagementService;
+  yield* threads
+    .streamStoredEventsFrom({ threadId, afterSequence: 0, eventType: "run.updated" })
+    .pipe(
+      Stream.filter(
+        ({ event }) =>
+          event.type === "run.updated" &&
+          event.payload.userMessageId === messageId &&
+          event.payload.queueHeld === true,
+      ),
+      Stream.runHead,
+    );
+});
+
 const until = (label = "Build", command = "test -f ready") =>
   ({
     action: "start",
@@ -1314,6 +1329,83 @@ describe("AwakesService", () => {
             }),
           );
         }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    );
+
+    it.effect.each(["before", "after"] as const)(
+      "sends a held wake when due and unchanged, with an agent's mail queued %s it",
+      (order) =>
+        Effect.gen(function* () {
+          const world = yield* makeWorld;
+          world.passing.add("test -f ready");
+          yield* world.server(
+            Effect.gen(function* () {
+              yield* seed(world.folder);
+              yield* say("busy", "agent");
+              const busy = yield* Queue.take(world.prompts);
+              if (order === "before") {
+                yield* say("agent mail", "agent");
+                // The queue orders the two by the time they were asked for.
+                yield* TestClock.adjust("1 second");
+              }
+              yield* arm(until());
+              yield* world.awaitSaved(({ facts }) => facts.pending[0]?.accepted === true);
+              if (order === "after") yield* say("agent mail", "agent");
+              const [raised] = yield* wakeMessages;
+              yield* busy.end(failure("provider_error"));
+              yield* world.awaitSaved(({ facts }) => facts.pending[0]?.accepted === false);
+              yield* TestClock.adjust("4 minutes");
+              expect(yield* Queue.size(world.prompts)).toBe(0);
+              expect(yield* wakeRuns).toMatchObject([
+                { status: "cancelled", queueHoldReason: "provider_failure" },
+              ]);
+
+              yield* TestClock.adjust("1 minute");
+              const wake = yield* Queue.take(world.prompts);
+              expect(wake.text).toContain('"Build"');
+              expect(yield* wakeMessages).toMatchObject([{ text: raised?.text }]);
+              yield* wake.end();
+              expect((yield* Queue.take(world.prompts)).text).toContain("agent mail");
+            }),
+          );
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    );
+
+    it.effect("delivers a dropped wake once after the agent's mail behind it failed too", () =>
+      Effect.gen(function* () {
+        const world = yield* makeWorld;
+        world.passing.add("test -f ready");
+        yield* world.server(
+          Effect.gen(function* () {
+            const awakes = yield* AwakesService.AwakesService;
+            yield* seed(world.folder);
+            const { id } = yield* arm(until());
+            const wake = yield* Queue.take(world.prompts);
+            yield* say("agent mail", "agent");
+            yield* wake.drop(failure("provider_error"));
+            const mail = yield* Queue.take(world.prompts);
+            expect(mail.text).toContain("agent mail");
+            expect(yield* awakes.get(id)).toMatchObject({ deliveries: 0 });
+            yield* mail.drop(failure("provider_error"));
+            yield* awaitHeld("say:agent mail");
+            yield* world.awaitWait("failed", 1);
+            expect(yield* awakes.get(id)).toMatchObject({ deliveries: 0 });
+
+            // The provider is back, and a watch leaves a minute between two turns.
+            yield* TestClock.adjust("1 minute");
+            const again = yield* Queue.take(world.prompts);
+            expect(again.text).toContain('"Build"');
+            yield* again.end();
+            yield* world.awaitTurnEnd();
+            const mailAgain = yield* Queue.take(world.prompts);
+            expect(mailAgain.text).toBe("agent mail");
+            yield* mailAgain.end();
+            yield* TestClock.adjust("2 hours");
+            expect(yield* Queue.size(world.prompts)).toBe(0);
+            expect(yield* awakes.get(id)).toMatchObject({ deliveries: 1 });
+            expect(yield* wakeMessages).toHaveLength(1);
+          }),
+        );
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     );
 
     it.effect("takes its own wake from a queue a provider failure held, not the user's", () =>

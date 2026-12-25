@@ -221,6 +221,7 @@ import {
   restartContinuationBlockReason,
   runOutcome,
 } from "./RestartBackgroundNote.ts";
+import { unresumedRunEvents } from "./UnresumedRun.ts";
 import {
   isBufferedProviderNotification,
   isLaunchCompletion,
@@ -324,6 +325,12 @@ import {
   questionReplySender,
   withPersonMark,
 } from "./messageSender.ts";
+import {
+  HELD_AFTER_TWO_TITLE,
+  heldAfterTwoMessage,
+  mailAfterFailure,
+  mailNotTaken,
+} from "./MailAfterFailure.ts";
 import { makeQuietMessageHandlers } from "./quietMessages.ts";
 import { makeWakeResumeHandlers } from "./wakeResume.ts";
 
@@ -593,7 +600,9 @@ export interface OrchestratorV2Shape {
   ) => Effect.Effect<boolean, OrchestratorProjectionError>;
   /** Stop on a restart-cancelled run with a recovered question emits no run or request update. */
   readonly awaitRunInterrupt: (threadId: ThreadId, runId: RunId) => Effect.Effect<void>;
-  readonly restartContinuationPending: (run: OrchestrationV2Run) => Effect.Effect<boolean>;
+  readonly restartContinuationPending: (
+    run: Pick<OrchestrationV2Run, "id">,
+  ) => Effect.Effect<boolean>;
   /** Declined continuations emit no thread event; this still wakes waiters. */
   readonly awaitRestartContinuation: (run: OrchestrationV2Run) => Effect.Effect<void>;
   readonly dispatch: (
@@ -3087,6 +3096,78 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   // notifications until the rewind waiter has reacquired the thread lock.
   const rewindStarts = new Map<ThreadId, { runId: RunId; selected: boolean }>();
 
+  /** The waiting message that goes on by itself after this failure; a second failure says why none does. */
+  const mailToSendAfter = Effect.fn("Orchestrator.mailToSendAfter")(function* (
+    projection: Pick<OrchestrationV2ThreadProjection, "thread" | "runs" | "messages" | "turnItems">,
+    failedRunId: RunId | undefined,
+  ) {
+    const run = latestExecutedRun(projection.runs);
+    if (run?.status !== "failed" || run.id !== failedRunId) return undefined;
+    const failure = latestRootProviderFailure(run, projection.turnItems);
+    // A turn that is about to be tried again goes first.
+    if (failure === null || (yield* awaitsRestartContinuation(run))) return undefined;
+    const threadId = projection.thread.id;
+    const mail = yield* mailAfterFailure({
+      projections: projectionStore,
+      threadId,
+      queue: projection,
+      failedRun: run,
+      failure,
+      isReady: (queued) => !pullRequestWatchWakeAwaitsRead(projection, queued),
+    });
+    if (mail === undefined) return undefined;
+    const now = yield* DateTime.now;
+    if (mail.type === "goesOn") {
+      yield* writeSystemEvents([
+        {
+          type: "thread.metadata-updated",
+          threadId,
+          occurredAt: now,
+          payload: {
+            ...projection.thread,
+            unattendedFailure: {
+              runId: run.id,
+              failedAt: DateTime.formatIso(run.completedAt ?? now),
+            },
+          },
+        },
+      ]);
+      return mail.run;
+    }
+    yield* writeSystemEvents([
+      {
+        type: "turn-item.updated",
+        threadId,
+        runId: run.id,
+        ...(run.rootNodeId === null ? {} : { nodeId: run.rootNodeId }),
+        providerInstanceId: run.providerInstanceId,
+        occurredAt: now,
+        payload: {
+          id: idAllocator.derive.runSignalTurnItem({ runId: run.id, signal: "queue-held" }),
+          threadId,
+          runId: run.id,
+          nodeId: run.rootNodeId,
+          providerThreadId: run.providerThreadId,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          // EventSink allocates the real position, after the run's existing items.
+          ordinal: 0,
+          type: "system_notice",
+          status: "completed",
+          title: HELD_AFTER_TWO_TITLE,
+          message: heldAfterTwoMessage(
+            projection.runs.filter((queued) => queued.status === "queued").length,
+          ),
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+        },
+      },
+    ]);
+    return undefined;
+  });
+
   const startNextQueuedRunOnce = Effect.fn("Orchestrator.startNextQueuedRun")(
     function* (
       threadId: ThreadId,
@@ -3099,7 +3180,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         readonly userStarted?: boolean;
       },
     ) {
-      if (!(yield* projectionStore.canStartQueuedRun(threadId))) return;
+      if (!(yield* projectionStore.canStartQueuedRun(threadId))) {
+        const failedRunId = options?.failedRunId;
+        // The failure before this one already held the queue, so only the thread can say why.
+        if (
+          failedRunId !== undefined &&
+          (yield* projectionStore.getHeldQueuedRuns(threadId)).length > 0
+        ) {
+          yield* mailToSendAfter(
+            yield* readCommandProjection(threadId, { keepRunIds: [failedRunId] }),
+            failedRunId,
+          );
+        }
+        return;
+      }
       const recentRuns: ProjectionRecordFilter["recentCommandRuns"] = {
         omitOlderCompletedRuns: true,
         keepRunIds: [options?.failedRunId, options?.endedRunId, options?.queuedRunId].flatMap(
@@ -3228,7 +3322,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           (failureClass === "provider_error" || failureClass === "transport_error")
             ? scheduledRunTaskId(failedRun, projection.turnItems)
             : undefined;
-        const unheld =
+        const unheld: Array<OrchestrationV2Run> =
           worktreeMissing || instanceDisabled
             ? []
             : queuedRunsInDeliveryOrder(projection).filter((run) => {
@@ -3244,6 +3338,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                       message.scheduledTaskId === failedTaskId))
                 );
               });
+        if (!worktreeMissing && !instanceDisabled && unheld.length === 0) {
+          const mail = yield* mailToSendAfter(projection, options?.failedRunId);
+          if (mail !== undefined) unheld.push(mail);
+        }
         const now = yield* DateTime.now;
         yield* writeSystemEvents(
           projection.runs
@@ -4425,6 +4523,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const requeueUnreadSteers = Effect.fn("Orchestrator.requeueUnreadSteers")(function* (
     threadId: ThreadId,
     runIds?: ReadonlyArray<RunId>,
+    /** A turn's own message that the provider never took. It goes to the front of the queue. */
+    notTaken?: OrchestrationV2TurnItem,
   ) {
     const { turnItems } = yield* projectionStore.getThreadRecords(threadId, ["turnItems"], {
       turnItemTypes: ["user_message", "notification"],
@@ -4432,6 +4532,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...(runIds === undefined ? {} : { turnItemRunIds: runIds }),
     });
     const unread = turnItems.filter(isUnreadSteer);
+    if (notTaken !== undefined) unread.push(notTaken);
     if (unread.length === 0) return;
     // Notification items keep the message's derived item id but omit the message id.
     const projection = yield* projectionStore.getThreadRecords(
@@ -4521,14 +4622,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ),
         ),
       );
-      placed.push({ item, run, message, steer, afterRunOrdinal });
+      placed.push({
+        item,
+        run,
+        message,
+        steer,
+        afterRunOrdinal: item === notTaken ? 0 : afterRunOrdinal,
+      });
     }
     // Each requeue starts the queue once it commits, so earlier places go first.
     placed.sort(
       (left, right) =>
         left.afterRunOrdinal - right.afterRunOrdinal || left.item.ordinal - right.item.ordinal,
     );
-    for (const { run, message, steer, afterRunOrdinal } of placed) {
+    for (const { item, run, message, steer, afterRunOrdinal } of placed) {
       const followUp = {
         ...carrySender(message),
         type: "message.dispatch",
@@ -4547,6 +4654,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ? {}
           : { delegatedCompletion: message.delegatedCompletion }),
         ...(message.notification === undefined ? {} : { notification: message.notification }),
+        ...(item === notTaken && run.freshContext === true ? { freshContext: true as const } : {}),
+        ...(item === notTaken && run.outputSchema !== undefined
+          ? { outputSchema: run.outputSchema }
+          : {}),
         dispatchMode: { type: "queue_after_active" },
         createdBy: message.createdBy,
         creationSource: message.creationSource,
@@ -14264,6 +14375,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...runtimeRequest,
         status: "resolved" as const,
         resolvedAt: now,
+        ...(command.createdBy === "user" ? { resolvedByPerson: true as const } : {}),
         ...(command.decision === undefined ? {} : { decision: command.decision }),
         ...(command.feedback === undefined ? {} : { feedback: command.feedback }),
         ...(answers === undefined ? {} : { answers }),
@@ -18111,13 +18223,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     },
   );
 
-  const getRestartContinuation = (run: OrchestrationV2Run) =>
+  const getRestartContinuation = (run: Pick<OrchestrationV2Run, "id">) =>
     effectOutbox.get(`effect:restart-continuation:${run.id}`);
 
   const isPendingRestartContinuation = (effect: EffectOutbox.OrchestrationEffectV2) =>
     effect.status === "pending" || effect.status === "running";
 
-  const awaitsRestartContinuation = (run: OrchestrationV2Run) =>
+  const awaitsRestartContinuation = (run: Pick<OrchestrationV2Run, "id">) =>
     getRestartContinuation(run).pipe(Effect.map(Option.exists(isPendingRestartContinuation)));
 
   const {
@@ -21016,7 +21128,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               : Effect.void
             ).pipe(
               Effect.andThen(
-                requeueUnreadSteers(threadId, [run.id]).pipe(
+                (run.status === "failed"
+                  ? Effect.flatMap(mailNotTaken(projectionStore, threadId, run), (item) =>
+                      requeueUnreadSteers(threadId, [run.id], item),
+                    )
+                  : requeueUnreadSteers(threadId, [run.id])
+                ).pipe(
                   Effect.catchCause((cause) =>
                     Effect.logWarning("Failed to read unread steers", { threadId, cause }),
                   ),
@@ -21536,6 +21653,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
         if (!runs.some((run) => run.restartContinuationOfRunId === sourceRunId)) {
           yield* endRestartLoad(threadId, sourceRunId);
+          yield* threadDispatch.withLock(
+            threadId,
+            unresumedRunEvents({
+              projections: projectionStore,
+              ids: idAllocator,
+              threadId,
+              runId: sourceRunId,
+            }).pipe(
+              Effect.flatMap((events) =>
+                events.length === 0 ? Effect.void : writeSystemEvents(events),
+              ),
+            ),
+          );
         }
       }
       const parentThreadId = yield* appOwnedSubagentParentThreadId(threadId);
