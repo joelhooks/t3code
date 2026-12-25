@@ -3,6 +3,7 @@ import type { MessageId, NodeId, RunId } from "@t3tools/contracts/baseSchemas";
 import {
   isDeliveredProviderTurn,
   latestProviderTurnForAttempt,
+  CUT_BY_RESTART_ERROR_CODE,
   OUT_OF_MEMORY_ERROR_CODE,
   type OrchestrationV2AppThread,
   type OrchestrationV2ConversationMessage,
@@ -596,8 +597,10 @@ export function continuationStartRetryDelayMs(
 ): number | undefined {
   if (!continuationFailedBeforePrompt(run, projection.providerTurns)) return;
   // These fail the same way however often they start.
-  const failureClass = latestRootProviderFailure(run, projection.turnItems)?.class;
+  const failure = latestRootProviderFailure(run, projection.turnItems);
+  const failureClass = failure?.class;
   if (
+    failure?.code === CUT_BY_RESTART_ERROR_CODE ||
     failureClass === "usage_limit" ||
     failureClass === "permission_error" ||
     failureClass === "validation_error"

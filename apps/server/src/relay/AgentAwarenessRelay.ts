@@ -480,7 +480,7 @@ export function resolveAgentAwarenessRelayActiveThreadIds(input: {
 export interface AgentAwarenessSource {
   readonly threads: Pick<
     ThreadManagement.ThreadManagementService["Service"],
-    "getAgentAwarenessSnapshot" | "streamReactorEvents"
+    "getAgentAwarenessSnapshot" | "streamReactorEvents" | "restartContinuationPending"
   >;
   readonly projects: Pick<ProjectService.ProjectService["Service"], "getById" | "snapshot">;
   readonly decisionInbox: Pick<DecisionInbox.DecisionInbox["Service"], "list">;
@@ -925,6 +925,16 @@ const makePublisher = Effect.fn("AgentAwarenessRelay.makePublisher")(function* (
         return;
       }
       if (nowMs < deadline) {
+        return;
+      }
+      // A resume that failed to start is tried again. Alert when no try is left.
+      if (
+        snapshot.state?.phase === "failed" &&
+        threadShell?.latestRunId != null &&
+        (yield* threads.restartContinuationPending({ id: threadShell.latestRunId }))
+      ) {
+        publishConfirmDeadlines.set(threadId, nowMs + 5_000);
+        yield* schedulePublishConfirm(threadId);
         return;
       }
       yield* Effect.logInfo("agent activity deferred publish confirmed", {
