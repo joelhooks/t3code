@@ -298,7 +298,7 @@ const ThreadUpdateTool = Tool.make("t3_thread_update", {
 
 const ThreadSendTool = Tool.make("t3_thread_send", {
   description:
-    "Message a thread within your modes. For readOnly, message its parent. wake:'now' (default) uses mode:'auto' to start, steer or queue. Others: queue (new turn), steer (between tool calls) and restart (interrupt first). A new turn on a finished child returns taskId. wake:'next' (or quiet:true) saves context for the next turn. wake:'never' saves history the agent isn't shown. Both leave questions open and take no mode, freshContext or outputSchema. Optional sender:{label}, replyToMessageId and cc:[{threadId}] (quiet copies after success). Use the returned link verbatim.",
+    "Message a thread within your modes. For readOnly, message its parent. wake:'now' (default) uses mode:'auto' to start, steer or queue. Others: queue (new turn), steer (between tool calls) and restart (interrupt first). A new turn on a finished child returns taskId. wake:'next' (or quiet:true) saves context for the next turn. wake:'never' saves history the agent isn't shown. Both leave questions open and take no mode, freshContext or outputSchema. Optional sender:{label}, replyToMessageId and cc:[{threadId}] (copies after success). Use the returned link verbatim.",
   parameters: OrchestratorMcpThreadSendInput,
   success: OrchestratorMcpThreadSendResult,
   failure: OrchestratorMcpFailure,
