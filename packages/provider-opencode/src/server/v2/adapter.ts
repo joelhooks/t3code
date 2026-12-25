@@ -6382,6 +6382,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
                       state,
                       {
                         status: "failed",
+                        promptDropped: true,
                         failure: makeProviderFailure({
                           message:
                             "The OpenCode session no longer exists. Send the message again to continue in a new session.",
@@ -6397,9 +6398,11 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             Effect.tapError((cause) =>
               state.active === turn
                 ? Effect.gen(function* () {
-                    if (!CLEAR_PROMPT_REJECTIONS.has(cause._tag)) markUnsettled(state);
+                    const refused = CLEAR_PROMPT_REJECTIONS.has(cause._tag);
+                    if (!refused) markUnsettled(state);
                     yield* finishTurn(state, {
                       status: "failed",
+                      ...(refused ? { promptDropped: true } : {}),
                       failure: makeProviderFailure({ cause, class: "provider_error" }),
                     });
                   })

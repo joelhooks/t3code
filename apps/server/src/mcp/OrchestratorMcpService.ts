@@ -25,10 +25,9 @@ import {
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import {
-  ORCHESTRATOR_MCP_HISTORY_ONLY_NOTE,
-  ORCHESTRATOR_MCP_QUIET_NOTE,
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
   OrchestratorMcpFailure,
+  orchestratorMcpSendNote as sendNote,
   orchestratorMcpThreadMovedTo,
   orchestratorMcpThreadReadOnly,
   type OrchestratorMcpCapabilitiesInput,
@@ -3098,12 +3097,18 @@ const make = Effect.gen(function* () {
             })
             .pipe(Effect.mapError(sendFailure));
           yield* rejectDifferentReplay(dispatch);
+          const stored = dispatch.storedEvents.find(
+            ({ event }) => event.type === "message.updated" && event.payload.id === messageId,
+          )?.event;
+          // A retry gets what its first send stored, even if it asks for another wake.
+          const storedWake =
+            stored?.type === "message.updated" ? stored.payload.delivery?.wake : undefined;
           return {
             threadId: input.threadId,
             link: threadLinkFor(scope, input.threadId, target.title),
             messageId,
             delivery: "stored" as const,
-            wake: execution.wake,
+            wake: storedWake === "next" || storedWake === "never" ? storedWake : execution.wake,
           };
         }
         const result = yield* threadManagement
@@ -4753,15 +4758,7 @@ const make = Effect.gen(function* () {
           "thread-send",
           input.cc === undefined ? undefined : { recipients: [{ threadId: input.threadId }] },
         );
-        const withNote = (copied: boolean) => {
-          const quiet = copied || (delivered.delivery === "stored" && delivered.wake === "next");
-          const note = [
-            ...(input.wake === "never" ? [ORCHESTRATOR_MCP_HISTORY_ONLY_NOTE] : []),
-            ...(quiet ? [ORCHESTRATOR_MCP_QUIET_NOTE] : []),
-          ].join(" Copies: ");
-          return note === "" ? delivered : { ...delivered, note };
-        };
-        if (input.cc === undefined) return withNote(false);
+        if (input.cc === undefined) return { ...delivered, ...sendNote(delivered) };
         // Only the sender can see the address list. Each copy identifies itself.
         const ccResults = yield* Effect.forEach(
           input.cc,
@@ -4791,7 +4788,12 @@ const make = Effect.gen(function* () {
           },
           { concurrency: 4 },
         );
-        return { ...withNote(ccResults.some(({ ok }) => ok)), ccResults };
+        const copy = ccResults.find((entry) => entry.ok);
+        return {
+          ...delivered,
+          ...sendNote(delivered, copy?.ok ? copy.result : undefined),
+          ccResults,
+        };
       },
     ),
     broadcastToThreads: Effect.fn("OrchestratorMcpService.broadcastToThreads")(
@@ -4822,14 +4824,8 @@ const make = Effect.gen(function* () {
           },
           { concurrency: 4 },
         );
-        if (input.wake === "now" || !results.some(({ ok }) => ok)) return { results };
-        return {
-          results,
-          note:
-            input.wake === "never"
-              ? ORCHESTRATOR_MCP_HISTORY_ONLY_NOTE
-              : ORCHESTRATOR_MCP_QUIET_NOTE,
-        };
+        const sent = results.find((entry) => entry.ok);
+        return { results, ...(sent?.ok ? sendNote(sent.result) : {}) };
       },
     ),
     waitForThread: Effect.fn("OrchestratorMcpService.waitForThread")(function* (scope, input) {

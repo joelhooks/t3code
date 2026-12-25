@@ -928,6 +928,7 @@ const finishRun = Effect.fn("cli.thread.finishRun")(function* (
     readonly json: boolean;
     readonly followWakes: boolean;
     readonly ccResults?: OrchestratorMcpThreadSendResult["ccResults"];
+    readonly note?: string | undefined;
   },
 ) {
   const outcome = yield* waitForRun(tools, input.threadId, input.runId, input.followWakes);
@@ -951,6 +952,7 @@ const finishRun = Effect.fn("cli.thread.finishRun")(function* (
       error,
       ...(output === undefined ? {} : { output }),
       ...(input.ccResults === undefined ? {} : { ccResults: input.ccResults }),
+      ...(input.note === undefined ? {} : { note: input.note }),
     });
   } else if (reply !== null) {
     yield* Console.log(reply);
@@ -1498,6 +1500,7 @@ const threadSendCommand = Command.make("send", {
             return yield* finishRun(tools, {
               threadId,
               ccResults: sent.ccResults,
+              note: sent.note,
               runId: sent.runId,
               json: flags.json,
               followWakes,

@@ -155,8 +155,7 @@ function normalizeContextHandoffText(value: string): string {
   if (!value.startsWith("Context handoff (")) {
     return value;
   }
-  const userMessageMarker = "\n\nUser message:\n";
-  const userMessageIndex = value.indexOf(userMessageMarker);
+  const userMessageIndex = value.search(/\n\n(?:User message|T3 Code notice):\n/);
   const headerEndIndex = value.indexOf(":\n");
   if (headerEndIndex === -1 || userMessageIndex === -1 || headerEndIndex >= userMessageIndex) {
     return value;

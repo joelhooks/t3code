@@ -311,7 +311,7 @@ describe("orchestrator MCP toolkit", () => {
       const copied = yield* invoke("t3_thread_send", { ...work, cc: [to] });
       expect(copied.structuredContent).toMatchObject({
         runId: expect.any(String),
-        note: ORCHESTRATOR_MCP_QUIET_NOTE,
+        note: `Copies: ${ORCHESTRATOR_MCP_QUIET_NOTE}`,
       });
       const uncopied = { ...work, clientRequestId: "work-denied", cc: [denied] };
       expect((yield* invoke("t3_thread_send", uncopied)).structuredContent).not.toHaveProperty(
@@ -320,6 +320,11 @@ describe("orchestrator MCP toolkit", () => {
       const kept = { ...work, clientRequestId: "kept", wake: "never", cc: [to] };
       expect((yield* invoke("t3_thread_send", kept)).structuredContent).toMatchObject({
         note: `${ORCHESTRATOR_MCP_HISTORY_ONLY_NOTE} Copies: ${ORCHESTRATOR_MCP_QUIET_NOTE}`,
+      });
+      const retried = { ...work, clientRequestId: "kept", wake: "next" };
+      expect((yield* invoke("t3_thread_send", retried)).structuredContent).toMatchObject({
+        wake: "never",
+        note: ORCHESTRATOR_MCP_HISTORY_ONLY_NOTE,
       });
     }).pipe(
       Effect.provide(

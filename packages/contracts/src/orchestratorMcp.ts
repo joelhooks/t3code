@@ -818,6 +818,24 @@ export const ORCHESTRATOR_MCP_HISTORY_ONLY_NOTE =
 export const ORCHESTRATOR_MCP_QUIET_NOTE =
   "Stored messages wake nobody. The agent sees them when something else starts its next turn, maybe hours later. If one needs action, message that thread with wake:'now'.";
 
+type Sent = { readonly delivery: string; readonly wake?: "next" | "never" };
+
+/** What the sender should know about messages that were stored and woke nobody. */
+export function orchestratorMcpSendNote(sent: Sent, copy?: Sent): { readonly note?: string } {
+  const noteOf = (message: Sent | undefined) =>
+    message?.delivery !== "stored"
+      ? undefined
+      : message.wake === "never"
+        ? ORCHESTRATOR_MCP_HISTORY_ONLY_NOTE
+        : ORCHESTRATOR_MCP_QUIET_NOTE;
+  const own = noteOf(sent);
+  const copies = noteOf(copy);
+  const note = [own, copies === own ? undefined : copies && `Copies: ${copies}`]
+    .filter(Boolean)
+    .join(" ");
+  return note === "" ? {} : { note };
+}
+
 const storedMessage = Schema.Struct({
   threadId: ThreadId,
   link: Schema.optional(Schema.String),

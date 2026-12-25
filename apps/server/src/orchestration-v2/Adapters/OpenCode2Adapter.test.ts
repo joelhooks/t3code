@@ -1970,6 +1970,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       assert.equal(refusals, 1);
       assert.deepInclude(yield* h.awaitEventOf("turn.terminal", (e) => e.status === "failed"), {
         threadDisposition: "broken",
+        promptDropped: true,
       });
       assert.equal(h.subagents()[0]?.status, "failed");
       assert.deepEqual(

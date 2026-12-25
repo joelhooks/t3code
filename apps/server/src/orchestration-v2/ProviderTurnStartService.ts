@@ -88,6 +88,7 @@ import {
   isScheduledFreshRun,
   isScheduledFreshSession,
   onlyScheduleWroteTo,
+  startedByScheduledFreshRun,
 } from "./contextBoundary.ts";
 import {
   DEFAULT_HANDOFF_TOKEN_CAP,
@@ -2244,6 +2245,18 @@ export const layer: Layer.Layer<
       ]
         .filter((part) => part !== "")
         .join("\n\n");
+      const isStillPrivate = Effect.map(scheduleRecords, (records) =>
+        onlyScheduleWroteTo(
+          answersPrivateSession
+            ? // The answer itself does not make the session the conversation's.
+              {
+                runs: records.runs,
+                turnItems: records.turnItems.filter((item) => item.runId !== run.id),
+              }
+            : records,
+          providerThread,
+        ),
+      );
       const pendingNotes =
         projection.pendingContextMessages.length === 0 ||
         run.freshContext ||
@@ -2261,8 +2274,7 @@ export const layer: Layer.Layer<
         run.restartContinuationOfRunId !== undefined ||
         run.usageLimitContinuationOfRunId !== undefined ||
         // A schedule's private session would take the conversation's notes away from it.
-        answersPrivateSession ||
-        onlyScheduleWroteTo(yield* scheduleRecords, providerThread)
+        (startedByScheduledFreshRun(projection, providerThread) && (yield* isStillPrivate))
           ? undefined
           : pendingMessageContext(
               projection.pendingContextMessages,

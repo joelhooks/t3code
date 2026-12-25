@@ -24,8 +24,7 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import {
   OrchestratorMcpTaskRole,
-  ORCHESTRATOR_MCP_HISTORY_ONLY_NOTE,
-  ORCHESTRATOR_MCP_QUIET_NOTE,
+  orchestratorMcpSendNote,
   orchestratorMcpQuestionBlocksSend,
   orchestratorMcpReadOnlySubagentSend,
   orchestratorMcpThreadReadOnly,
@@ -2093,10 +2092,13 @@ export const t3Default = (
     }
     case "t3_thread_send":
     case "t3_thread_broadcast": {
-      const receipt = (threadId: string, wake: unknown) => {
+      const receipt = (
+        threadId: string,
+        wake: unknown,
+      ): Parameters<typeof orchestratorMcpSendNote>[0] & Record<string, unknown> => {
         const messageId = `message-${threadId}`;
-        if (wake === "next" || wake === "never")
-          return { threadId, messageId, delivery: "stored", wake };
+        const stored = { threadId, messageId, delivery: "stored" };
+        if (wake === "next" || wake === "never") return { ...stored, wake };
         const busy =
           sample.testCase.setup.world?.pendingQuestions?.[threadId] !== undefined ||
           sample.threads.get(threadId)?.brief;
@@ -2131,17 +2133,18 @@ export const t3Default = (
           : [];
       const broadcast = name === "t3_thread_broadcast";
       const wake = input.wake ?? (broadcast || input.quiet ? "next" : "now");
-      const note =
-        wake === "never"
-          ? { note: ORCHESTRATOR_MCP_HISTORY_ONLY_NOTE }
-          : wake === "next" || input.cc !== undefined
-            ? { note: ORCHESTRATOR_MCP_QUIET_NOTE }
-            : {};
-      if (broadcast) return { results: results(input.recipients, wake), ...note };
+      const firstSent = (sent: ReturnType<typeof results>) => sent.find(({ ok }) => ok)?.result;
+      if (broadcast) {
+        const sent = results(input.recipients, wake);
+        const first = firstSent(sent);
+        return { results: sent, ...(first === undefined ? {} : orchestratorMcpSendNote(first)) };
+      }
+      const primary = receipt(valueText(input.threadId), wake);
+      const ccResults = results(input.cc, "next");
       return {
-        ...receipt(valueText(input.threadId), input.quiet ? "next" : input.wake),
-        ...note,
-        ...(input.cc === undefined ? {} : { ccResults: results(input.cc, "next") }),
+        ...primary,
+        ...orchestratorMcpSendNote(primary, firstSent(ccResults)),
+        ...(input.cc === undefined ? {} : { ccResults }),
       };
     }
     case "t3_pending_request": {

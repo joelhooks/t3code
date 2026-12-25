@@ -1182,8 +1182,9 @@ describe("Spec: A Schedule's Private Session Is Not Part Of A Switch", () => {
       Story.turnStarts(t, /daily job$/, { provider: claude }),
       Story.emit(askToDelete(t)),
       Story.emit(Provider.turnCompleted(t)),
+      Story.when(Thread.record(t, "WAITING_NOTE", "next")),
       Story.when(Thread.respond(t, "ask", { answers: { q: "Yes" } })),
-      Story.turnStarts(t, /Yes$/, { provider: claude }),
+      Story.turnStarts(t, /^(?![\s\S]*WAITING_NOTE)[\s\S]*Yes$/, { provider: claude }),
       Story.emit(Provider.turnCompleted(t)),
       took(),
     );
@@ -1745,6 +1746,29 @@ describe("Spec: A Schedule's Private Session Is Not Part Of A Switch", () => {
       }),
       Story.when(Thread.send(t, "carry on", model("codex"))),
       Story.turnStarts(t, /WAITING_NOTE[\s\S]*User message:\ncarry on$/, { provider: codex }),
+    );
+  });
+
+  it.effect("a watch in a job's session that somebody took over brings the quiet notes", () => {
+    const { story, t, turn, created } = chat("adopted-watch-notes");
+    const { claude } = story.providers;
+    return story(
+      created,
+      ...turn("codex", "hello"),
+      ...turn("claude", "daily job", job("claude")),
+      Story.when(
+        Thread.wake(t, "job watch", ProviderInstanceId.make("claude"), { fromWatch: true }),
+      ),
+      Story.turnStarts(t, /job watch$/, { provider: claude }),
+      Story.when(Thread.steer(t, "look at this too")),
+      Story.call(claude.steerTurn, { threadId: t }),
+      Story.succeed(claude.steerTurn),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.when(Thread.record(t, "WAITING_NOTE", "next")),
+      Story.when(
+        Thread.wake(t, "watch fired", ProviderInstanceId.make("claude"), { fromWatch: true }),
+      ),
+      Story.turnStarts(t, /WAITING_NOTE[\s\S]*watch fired$/, { provider: claude }),
     );
   });
 
