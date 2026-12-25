@@ -14926,6 +14926,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     // A steered command replaces the turn's task, so promoting one only moves it first.
     const isCommand = goalCommand !== null || isSlashCommand(queuedMessage);
+    const askingProviderThreadId = askingScheduledSession(
+      projection,
+      queuedMessage.askingProviderThreadId,
+    )?.id;
+    const answersAnotherSession =
+      askingProviderThreadId !== undefined && target?.providerThreadId !== askingProviderThreadId;
     // The agent would decline this steer and queue it again, so it runs next like a command.
     const needsOwnTurn =
       !isCommand && target !== undefined && isLiveRun(target)
@@ -14942,7 +14948,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             Effect.orElseSucceed(() => false),
           )
         : false;
-    if (isCommand || needsOwnTurn) {
+    if (isCommand || needsOwnTurn || answersAnotherSession) {
       if (command.unattended === true) return yield* unattendedRefusal;
       if (goalCommand !== null) {
         yield* ensureGoalCommandSupported(command, queuedMessage, modelSelection.instanceId);
@@ -14967,7 +14973,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           commandType: command.type,
           cause: isCommand
             ? "Commands can't be sent into a running turn; it will run next."
-            : "Skills can't join a running turn; this message will run when the turn ends.",
+            : answersAnotherSession
+              ? "This answer goes to the session that asked; it will run when the turn ends."
+              : "Skills can't join a running turn; this message will run when the turn ends.",
         });
       }
       yield* emitEvent({
@@ -15098,6 +15106,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...(queuedMessage.linkedSender === undefined
         ? {}
         : { linkedSender: queuedMessage.linkedSender }),
+      ...(askingProviderThreadId === undefined ? {} : { askingProviderThreadId }),
       ...(queuedMessage.delivery === undefined ? {} : { delivery: queuedMessage.delivery }),
       ...(queuedMessage.idleCompaction === undefined
         ? {}

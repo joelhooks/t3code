@@ -15,9 +15,9 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderAdapterProtocolError } from "@t3tools/provider-core/server/ProviderAdapter";
 
-const askToDelete = (t: ThreadId): ProviderEventBuilder => {
-  const request = Provider.userInputRequest(t, { id: "ask", responseMode: "message" });
-  const questions = [{ id: "q", header: "Clean up", question: "Delete these?", options: [] }];
+const askToDelete = (t: ThreadId, id = "ask", question = "Delete these?"): ProviderEventBuilder => {
+  const request = Provider.userInputRequest(t, { id, responseMode: "message" });
+  const questions = [{ id: "q", header: "Clean up", question, options: [] }];
   return {
     ...request,
     build: (turn, ctx) =>
@@ -116,6 +116,71 @@ describe("Spec: Provider Switch & Context Handoff", () => {
       );
     },
   );
+
+  it.effect("[#65699] Send now on an answer never puts it into a turn of another session", () => {
+    const t = Thread.ref("scheduled-ask-send-now");
+    return story(
+      ...scheduledRunAsks(t),
+      Story.when(Thread.send(t, "keep planning")),
+      Story.turnStarts(t, /keep planning$/),
+      Story.when(Thread.queue(t, "and the docs")),
+      Story.when(Thread.respond(t, "ask", { answers: { q: "Yes" } })),
+      Story.when(Thread.promoteQueued(t, 1)),
+      Story.when(Thread.promoteQueued(t, 0)),
+      Story.rejected("OrchestratorDispatchError", /answer/),
+      Story.runs(t, ["completed", "completed", "running", "queued", "queued"]),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.turnStarts(t, /Delete these\?\nYes$/),
+      Story.projection(t, ({ runs }) => {
+        assert.equal(runs[4]?.providerThreadId, runs[1]?.providerThreadId);
+      }),
+    );
+  });
+
+  it.effect("a sleeping conversation turn does not take the answer to a job's question", () => {
+    const t = Thread.ref("scheduled-ask-sleeper");
+    return story(
+      ...scheduledRunAsks(t),
+      Story.when(Thread.send(t, "keep planning")),
+      Story.turnStarts(t, /keep planning$/),
+      Story.emit(Provider.sleep(t, "running")),
+      Story.when(Thread.respond(t, "ask", { answers: { q: "Yes" } })),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.turnStarts(t, /Delete these\?\nYes$/),
+      Story.projection(t, ({ runs }) => {
+        assert.equal(runs[3]?.providerThreadId, runs[1]?.providerThreadId);
+      }),
+    );
+  });
+
+  it.effect("Send now joins an answer to the turn of the session that asked", () => {
+    const t = Thread.ref("scheduled-ask-send-now-own");
+    return story(
+      Story.runningTurn(t, "plan the release"),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.when(Thread.send(t, "check the branches", daily)),
+      Story.turnStarts(t, /check the branches/),
+      Story.emit(askToDelete(t)),
+      Story.emit(askToDelete(t, "ask-tags", "Delete the tags?")),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.when(Thread.send(t, "keep planning")),
+      Story.turnStarts(t, /keep planning$/),
+      Story.when(Thread.respond(t, "ask", { answers: { q: "Yes" } })),
+      Story.when(Thread.respond(t, "ask-tags", { answers: { q: "No" } })),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.turnStarts(t, /Delete these\?\nYes$/),
+      Story.when(Thread.promoteQueued(t, 0)),
+      Story.call(Provider.steerTurn, { threadId: t, text: /Delete the tags\?\nNo$/ }),
+      Story.succeed(Provider.steerTurn),
+      // Never read, it comes back as its own turn and still belongs to the session that asked.
+      Story.emit(Provider.steerUpdated(t, { status: "pending" })),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.turnStarts(t, /Delete the tags\?\nNo$/),
+      Story.projection(t, ({ runs }) => {
+        assert.equal(runs.at(-1)?.providerThreadId, runs[1]?.providerThreadId);
+      }),
+    );
+  });
 
   it.effect("[#63583] resuming a stopped answer turn stays on the session that asked", () => {
     const t = Thread.ref("scheduled-ask-resume");
