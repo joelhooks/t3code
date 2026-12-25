@@ -50,6 +50,7 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as McpSchema from "effect/ai/McpSchema";
 import * as McpServer from "effect/ai/McpServer";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
@@ -1208,7 +1209,7 @@ const taskResult = (laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>, ta
 
 const captureThreadReads = (
   nativeFetch: typeof globalThis.fetch,
-  dropRead?: (input: OrchestratorMcpThreadReadInput) => boolean,
+  dropRead?: (input: OrchestratorMcpThreadReadInput) => boolean | Promise<Response>,
 ) => {
   const reads: Array<OrchestratorMcpThreadReadInput> = [];
   const fetch: typeof globalThis.fetch = (input, init) => {
@@ -1224,8 +1225,9 @@ const captureThreadReads = (
         rpc.params.arguments !== undefined
       ) {
         reads.push(rpc.params.arguments);
-        if (dropRead?.(rpc.params.arguments)) {
-          return Promise.resolve(new Response(null, { status: 503 }));
+        const dropped = dropRead?.(rpc.params.arguments);
+        if (dropped) {
+          return dropped === true ? Promise.resolve(new Response(null, { status: 503 })) : dropped;
         }
       }
     }
@@ -1752,15 +1754,19 @@ it.effect("a task that answered there several times names the answers it never s
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect.each(["cannot be read", "is too long to look through"] as const)(
+it.effect.each(["cannot be read", "never answers", "is too long to look through"] as const)(
   "a task's result arrives although its thread there %s for earlier answers",
   (why) =>
     Effect.gen(function* () {
       const isLookup = (read: OrchestratorMcpThreadReadInput) => read.maxCharsPerItem === 200;
-      const { reads, fetch } = captureThreadReads(
-        yield* FetchHttpClient.Fetch,
-        (read) => why === "cannot be read" && isLookup(read),
-      );
+      const unanswered = yield* Deferred.make<void>();
+      const { reads, fetch } = captureThreadReads(yield* FetchHttpClient.Fetch, (read) => {
+        if (why === "never answers" && isLookup(read)) {
+          Deferred.doneUnsafe(unanswered, Effect.void);
+          return new Promise(() => {});
+        }
+        return why === "cannot be read" && isLookup(read);
+      });
       return yield* Effect.scoped(
         Effect.gen(function* () {
           const { thread, a } = yield* setupDelegation();
@@ -1782,6 +1788,10 @@ it.effect.each(["cannot be read", "is too long to look through"] as const)(
           yield* Ref.set(thread.status, "completed");
           yield* Deferred.succeed(thread.finished, undefined);
           yield* Deferred.succeed(thread.nestedSettled, undefined);
+          if (why === "never answers") {
+            yield* Deferred.await(unanswered);
+            yield* TestClock.adjust("30 seconds");
+          }
           const task = yield* taskResult(a, delegated.taskId);
           const threadId = yield* Ref.get(thread.launched);
           const lookThere = `t3_thread_read ${JSON.stringify({ environmentId: box.environmentId, threadId, view: "messages" })}`;
@@ -1789,11 +1799,13 @@ it.effect.each(["cannot be read", "is too long to look through"] as const)(
           expect(task?.result).toMatch(/^The last answer\n\n/);
           expect(task?.result).toContain(lookThere);
           expect(task?.result).toMatch(
-            why === "cannot be read"
-              ? /T3 could not list the earlier answers this task gave/
-              : /this task gave 9 earlier answers.*T3 did not look through all of them/,
+            why === "is too long to look through"
+              ? /this task gave 9 earlier answers.*T3 did not look through all of them/
+              : /T3 could not list the earlier answers this task gave/,
           );
-          expect(reads.filter(isLookup)).toHaveLength(why === "cannot be read" ? 4 : 10);
+          expect(reads.filter(isLookup)).toHaveLength(
+            { "cannot be read": 4, "never answers": 1, "is too long to look through": 10 }[why],
+          );
         }),
       ).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
     }).pipe(

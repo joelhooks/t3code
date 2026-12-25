@@ -82,6 +82,8 @@ const FOLLOW_MAX_BACKOFF = Duration.minutes(5);
 const FOLLOW_MAX_DEFECTS = 3;
 /** How far a result looks for earlier answers, 100 messages a page. */
 const MAX_EARLIER_ANSWER_PAGES = 10;
+/** How long it looks, retries included. A machine there can also take a read and never answer. */
+const EARLIER_ANSWERS_LIMIT = Duration.seconds(30);
 /** How a follower retries; tests step it by hand. */
 export const FollowRetrySchedule = Context.Reference<Schedule.Schedule<unknown>>(
   "t3/peer/RemoteDelegation/FollowRetrySchedule",
@@ -1232,6 +1234,7 @@ const make = Effect.gen(function* () {
                   itemIds: found.itemIds.filter((itemId) => !read.has(itemId)),
                 })),
                 Effect.retry({ schedule: followRetry, times: 3 }),
+                Effect.timeout(EARLIER_ANSWERS_LIMIT),
                 // The result is here already, and must not wait for what is only said beside it.
                 Effect.catchCauseIf(
                   (cause) => !Cause.hasInterruptsOnly(cause),
