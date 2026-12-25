@@ -9,6 +9,97 @@ const altModel = { instanceId: ProviderInstanceId.make("codex_alt"), model: "gpt
 const claudeModel = { instanceId: ProviderInstanceId.make("claude"), model: "claude-sonnet-4-6" };
 
 describe("Spec: Queue and Holds", () => {
+  describe("a sleeping turn", () => {
+    const story = Story.make({ name: "queue-asleep" });
+    const t1 = Thread.ref("asleep");
+    const steered = (text: string | RegExp) => [
+      Story.call(Provider.steerTurn, { threadId: t1, text }),
+      Story.succeed(Provider.steerTurn),
+    ];
+    const agent = { createdBy: "agent", creationSource: "mcp", explicitQueue: true } as const;
+
+    it.effect("wakes for the queue in order, up to a message that needs its own turn", () =>
+      story(
+        Story.runningTurn(t1, "wait for the build"),
+        Story.when(Thread.queue(t1, "from a person")),
+        Story.when(Thread.queue(t1, "from an agent", agent)),
+        Story.when(Thread.queue(t1, "start over", { freshContext: true })),
+        Story.when(Thread.queue(t1, "behind it")),
+        Story.emit(Provider.sleep(t1, "running")),
+        ...steered("from a person"),
+        ...steered(/from an agent$/),
+        Story.runs(t1, ["running", "cancelled", "cancelled", "queued", "queued"]),
+        Story.shell(t1, (shell) => assert.isNotNull(shell.asleepUntil ?? null)),
+        Story.emit(Provider.sleep(t1, "completed")),
+        Story.shell(t1, (shell) => assert.isNull(shell.asleepUntil ?? null)),
+        Story.when(Thread.queue(t1, "while awake")),
+        Story.runs(t1, ["running", "cancelled", "cancelled", "queued", "queued", "queued"]),
+      ),
+    );
+
+    it.effect("wakes for a message queued while it sleeps, and offers a declined one once", () =>
+      story(
+        Story.runningTurn(t1, "wait for the build"),
+        Story.emit(Provider.sleep(t1, "running")),
+        Story.when(Thread.queue(t1, "news", agent)),
+        Story.call(Provider.steerTurn, { threadId: t1, text: /news$/ }),
+        Story.fail(Provider.steerTurn, Provider.steerDeclined()),
+        Story.runs(t1, ["running", "cancelled", "queued"]),
+        Story.when(Thread.queue(t1, "more news")),
+        Story.runs(t1, ["running", "cancelled", "queued", "queued"]),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.turnStarts(t1, /news$/),
+      ),
+    );
+
+    it.effect("does not wake, or take mail as the answer, while a question is open", () =>
+      story(
+        Story.runningTurn(t1, "wait for the build"),
+        Story.emit(Provider.userInputRequest(t1, { id: "which", responseMode: "message" })),
+        Story.emit(Provider.sleep(t1, "running")),
+        Story.when(Thread.queue(t1, "mail", agent)),
+        Story.runs(t1, ["running", "queued"]),
+        Story.projection(t1, (p) =>
+          assert.deepEqual(
+            p.runtimeRequests.map((request) => request.status),
+            ["pending"],
+          ),
+        ),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.turnStarts(t1, /mail$/),
+      ),
+    );
+
+    it.effect("wakes without the saved mail, which still comes with the next turn", () =>
+      story(
+        Story.runningTurn(t1, "wait for the build"),
+        Story.when(Thread.record(t1, "SAVED_NOTE", "next")),
+        Story.emit(Provider.sleep(t1, "running")),
+        Story.when(Thread.queue(t1, "wake up")),
+        ...steered("wake up"),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.when(Thread.send(t1, "after")),
+        Story.turnStarts(t1, /SAVED_NOTE[\s\S]*after$/),
+      ),
+    );
+
+    it.effect("leaves held messages alone until the hold is released", () =>
+      story(
+        Story.runningTurn(t1, "first"),
+        Story.when(Thread.queue(t1, "held")),
+        Story.when(Thread.interrupt(t1, { holdQueue: true })),
+        ...Story.turnInterrupts(t1),
+        Story.runs(t1, ["interrupted", "queued:held"]),
+        Story.when(Thread.send(t1, "wait", { createdBy: "agent", creationSource: "mcp" })),
+        Story.turnStarts(t1, /wait$/),
+        Story.emit(Provider.sleep(t1, "running")),
+        Story.runs(t1, ["interrupted", "queued:held", "running"]),
+        Story.when(Thread.resumeQueue(t1)),
+        ...steered("held"),
+      ),
+    );
+  });
+
   it.effect.each(["provider_error", "usage_limit"] as const)(
     "holds a queued message after a %s failure until resumed or reset passes",
     (failureClass) => {

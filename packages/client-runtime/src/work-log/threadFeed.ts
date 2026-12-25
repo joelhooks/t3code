@@ -10,6 +10,8 @@ import {
 } from "../turnFoldReplies.ts";
 import {
   turnItemIsWithdrawnReply,
+  endedSleepTitle,
+  turnItemIsSleepUnderWay,
   turnItemIsWorkspacePreparation,
 } from "../state/turnItemPresentation.ts";
 import { formatSubagentDisplayTitle, subagentGroupSummary } from "../state/subagentDisplay.ts";
@@ -340,6 +342,8 @@ type ThreadFeedEntryContent =
       readonly providerStartingLabel?: string;
       /** The starting provider's driver, whose logo replaces the thinking icon. */
       readonly providerStartingDriver?: string;
+      /** The agent sleeps until then. Until it passes, the row says so instead. */
+      readonly asleepUntil?: string;
       readonly streamingSource?: ThreadFeedStreamingTextSource;
     };
 
@@ -352,6 +356,7 @@ export interface ThreadFeedLatestRun {
   readonly providerStartingLabel?: string;
   readonly providerStartingLabelMsg?: string | Msg;
   readonly providerStarting?: { readonly driver: string };
+  readonly asleepUntil?: string;
 }
 
 /** Long Android headers can ANR despite one-line display; cap labels only, preserving expanded and copied text. */
@@ -753,9 +758,11 @@ function itemSummary(
   if (item.type === "compaction") return contextCompactionLabel(item, resolve, locale);
   if (item.type === "error") return providerErrorPresentation(item, resolve, locale).label;
   const title =
+    endedSleepTitle(item, resolve) ??
     (item.type === "dynamic_tool"
       ? dynamicToolTitle(item.toolName, item.input, item.title, resolve)
-      : undefined) ?? item.title?.trim();
+      : undefined) ??
+    item.title?.trim();
   if (item.type === "subagent")
     return formatSubagentDisplayTitle(title || resolve(msg("Subagent")));
   if (title) return toolPresentation?.displayName ?? capitalizePhrase(title);
@@ -2074,7 +2081,8 @@ function latestRunsEqual(left: ThreadFeedLatestRun | null, right: ThreadFeedLate
       left.turnEnded === right.turnEnded &&
       // The English label stands for its message, which is a new object on every derivation.
       left.providerStartingLabel === right.providerStartingLabel &&
-      left.providerStarting?.driver === right.providerStarting?.driver)
+      left.providerStarting?.driver === right.providerStarting?.driver &&
+      left.asleepUntil === right.asleepUntil)
   );
 }
 
@@ -2893,6 +2901,7 @@ export function deriveThreadFeedPresentation(
           waitingOn > 0,
           providerStartingLabel,
           latestRun?.providerStarting?.driver,
+          latestRun?.asleepUntil,
           zenPreview?.streamingSource,
         ),
       );
@@ -3035,6 +3044,7 @@ function thinkingRow(
   waitingOnSubagents: boolean,
   providerStartingLabel: string | undefined,
   providerStartingDriver: string | undefined,
+  asleepUntil: string | undefined,
   streamingSource?: ThreadFeedStreamingTextSource,
 ) {
   if (
@@ -3044,6 +3054,7 @@ function thinkingRow(
     (cachedThinkingRow.waitingOnSubagents ?? false) !== waitingOnSubagents ||
     cachedThinkingRow.providerStartingLabel !== providerStartingLabel ||
     cachedThinkingRow.providerStartingDriver !== providerStartingDriver ||
+    cachedThinkingRow.asleepUntil !== asleepUntil ||
     cachedThinkingRow.streamingSource?.type !== streamingSource?.type ||
     cachedThinkingRow.streamingSource?.itemId !== streamingSource?.itemId
   ) {
@@ -3058,6 +3069,7 @@ function thinkingRow(
       ...(providerStartingLabel === undefined || providerStartingDriver === undefined
         ? {}
         : { providerStartingDriver }),
+      ...(asleepUntil === undefined ? {} : { asleepUntil }),
       ...(streamingSource === undefined ? {} : { streamingSource }),
     };
   }
@@ -3617,7 +3629,7 @@ export function buildThreadFeed(
     const item = row.item;
     if (turnItemIsWorkspacePreparation(item) && !item.deferredWork && !row.workAnchorId) continue;
     if (item.type === "todo_list" || item.type === "checkpoint") continue;
-    if (turnItemIsWithdrawnReply(item)) continue;
+    if (turnItemIsWithdrawnReply(item) || turnItemIsSleepUnderWay(item)) continue;
     if (
       item.type === "user_message" &&
       item.inputIntent === "queued_turn" &&

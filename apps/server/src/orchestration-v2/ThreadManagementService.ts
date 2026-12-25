@@ -1182,7 +1182,10 @@ const make = Effect.gen(function* () {
       );
     const delivery: ThreadManagementSendResult["delivery"] = restartedAsNextTurn
       ? "restarted"
-      : turnItem === null || turnItem.inputIntent === "queued_turn"
+      : turnItem === null ||
+          turnItem.inputIntent === "queued_turn" ||
+          // A sleeping turn can take the message before this read.
+          (mode === "queue" && turnItem.inputIntent === "promoted_queued_to_steer")
         ? "queued"
         : turnItem.inputIntent === "turn_start"
           ? "started"

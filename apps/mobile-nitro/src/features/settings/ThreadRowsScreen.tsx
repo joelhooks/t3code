@@ -455,6 +455,7 @@ export function ThreadRowsScreen() {
                   {
                     thread: sample.thread,
                     wokeAt: sample.wokeAt,
+                    asleepUntil: null,
                     pinned: sample.pinned,
                     outline,
                     hasQueuedMessages: false,

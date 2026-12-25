@@ -6,7 +6,9 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { voiceMessageDuration } from "@t3tools/shared/speech";
+import { asleepUntilLabel } from "@t3tools/client-runtime/state/thread-status";
 import { formatMessageTimestamp } from "@t3tools/shared/messageTimestamp";
+import { useDeadlinePassed } from "../../state/threadList.ts";
 import { commandNotificationLabel } from "@t3tools/shared/toolActivity";
 import { notificationChildThreadId } from "@t3tools/client-runtime/state/thread-execution";
 import {
@@ -1408,8 +1410,12 @@ const ThinkingRow = memo(function ThinkingRow(props: {
       : noStreamingText,
   );
   const liveLabel = liveText !== null ? formatLiveThoughtPreview(liveText) || undefined : undefined;
-  const label =
-    props.entry.providerStartingLabel ?? liveLabel ?? props.entry.label ?? m(msg("Thinking"));
+  const { asleepUntil } = props.entry;
+  const slept = useDeadlinePassed(asleepUntil === undefined ? null : Date.parse(asleepUntil));
+  const asleep = asleepUntil !== undefined && !slept;
+  const label = asleep
+    ? m(asleepUntilLabel(formatMessageTime(asleepUntil)))
+    : (props.entry.providerStartingLabel ?? liveLabel ?? props.entry.label ?? m(msg("Thinking")));
   return (
     <View
       layout={{
@@ -1422,9 +1428,9 @@ const ThinkingRow = memo(function ThinkingRow(props: {
       }}
     >
       <ShimmerWorkContent
-        active
+        active={!asleep}
         label={label}
-        icon={props.entry.waitingOnSubagents ? "robot" : "brain"}
+        icon={asleep ? "moon" : props.entry.waitingOnSubagents ? "robot" : "brain"}
       />
     </View>
   );

@@ -22,6 +22,7 @@ import type {
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
@@ -185,6 +186,49 @@ export const ProviderEvents = {
       Effect.succeed({
         events: [providerTurn(turn, "running", null, usedTokens)],
         ingested: providerTurnIs(turn, "running"),
+      }),
+    ),
+
+  /** Codex's own sleep, two hours long, starts or ends. */
+  sleep: (threadId: ThreadId, status: "running" | "completed") =>
+    builder(
+      threadId,
+      `sleep ${status}`,
+      Effect.fn("Story.Provider.sleep")(function* (turn) {
+        const now = yield* DateTime.now;
+        const id = TurnItemId.make(`item:sleep:${turn.attemptId}`);
+        return {
+          events: [
+            {
+              type: "turn_item.updated",
+              driver: turn.driver,
+              turnItem: {
+                id,
+                threadId: turn.threadId,
+                runId: turn.runId,
+                nodeId: turn.rootNodeId,
+                providerThreadId: turn.providerThreadId,
+                providerTurnId: turn.providerTurnId,
+                nativeItemRef: {
+                  driver: ProviderDriverKind.make("codex"),
+                  nativeId: "sleep",
+                  strength: "strong",
+                },
+                parentItemId: null,
+                ordinal: turn.runOrdinal * 100 + 60,
+                type: "dynamic_tool",
+                status,
+                title: null,
+                toolName: "clock.sleep",
+                input: { duration_ms: 7_200_000 },
+                startedAt: turn.startedAt,
+                completedAt: status === "running" ? null : now,
+                updatedAt: now,
+              },
+            },
+          ],
+          ingested: turnItemIs(turn, id),
+        };
       }),
     ),
 

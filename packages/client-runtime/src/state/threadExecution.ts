@@ -29,6 +29,7 @@ import { type ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/
 import type { ServerProvider, ServerProviderModel } from "@t3tools/contracts/server";
 import {
   backgroundWorkHoldsCompletion,
+  deriveAsleepUntil,
   derivePendingBackgroundWork,
   isPullRequestWatchTask,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
@@ -236,6 +237,15 @@ function summarizeThreadRun(
     (candidate) => candidate.providerInstanceId === run.providerInstanceId,
   );
   const phase = startupPhaseFor(projection, session);
+  const asleepUntil =
+    run.status === "running"
+      ? deriveAsleepUntil({
+          activeRun: run,
+          turnItems: projection.turnItems.filter(
+            (item) => item.type !== "assistant_message" && item.type !== "reasoning",
+          ),
+        })
+      : null;
   return {
     runId: run.id,
     status: run.status,
@@ -260,6 +270,7 @@ function summarizeThreadRun(
           ? {}
           : providerStarting(run, session, phase, providers)
         : { turnEnded: true }),
+    ...(asleepUntil === null ? {} : { asleepUntil: DateTime.formatIso(asleepUntil) }),
     ...(run.sourcePlanRef === undefined ? {} : { sourcePlanRef: run.sourcePlanRef }),
   };
 }

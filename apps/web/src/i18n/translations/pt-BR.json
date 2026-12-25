@@ -13172,5 +13172,7 @@
   "abafb7b57b04ece7": "Pausado",
   "cd82d151f45733e1": "Ao executá-la, os outros monitoramentos deste thread também poderão despertá-lo.",
   "604741414efd493a": "A memória acabou ao somar o uso. Atualize para tentar novamente.",
-  "762736c873759954": "A análise de uso parou antes de terminar. Atualize para tentar novamente."
+  "762736c873759954": "A análise de uso parou antes de terminar. Atualize para tentar novamente.",
+  "b0d58fafd3ef06fb": "Espera concluída",
+  "9c47ce437111f98e": ["Em espera até ", ["time"]]
 }

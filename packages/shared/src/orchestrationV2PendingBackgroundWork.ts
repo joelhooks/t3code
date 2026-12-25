@@ -8,6 +8,8 @@ import {
   isOrchestrationV2WorkActive,
 } from "@t3tools/contracts/orchestrationV2";
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
+import * as DateTime from "effect/DateTime";
+import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 
 import { resolveT3McpToolId } from "./t3McpToolPresentation.ts";
@@ -44,6 +46,45 @@ export function turnItemUpdateCanEndBackgroundWork(
   return BACKGROUND_TURN_ITEM_TYPES.has(item.type) && !isOrchestrationV2WorkActive(item.status);
 }
 
+/** Codex's own `clock.sleep`, which new input to the turn ends early. An MCP tool has a source. */
+export function isCodexNativeSleep(
+  item: Pick<OrchestrationV2TurnItem, "type" | "nativeItemRef" | "toolSource"> & {
+    readonly toolName?: string | null;
+  },
+): boolean {
+  return (
+    item.type === "dynamic_tool" &&
+    item.nativeItemRef?.driver === "codex" &&
+    item.toolName === "clock.sleep" &&
+    item.toolSource === undefined
+  );
+}
+
+/** When the running turn's sleep runs out, or null while it does anything besides sleeping. */
+export function deriveAsleepUntil(input: {
+  readonly activeRun: Pick<OrchestrationV2Run, "id" | "status"> | null;
+  readonly turnItems: ReadonlyArray<OrchestrationV2TurnItem>;
+}): DateTime.Utc | null {
+  if (!deriveBlockedOnThreadWait(input)) return null;
+  let until: DateTime.Utc | null = null;
+  for (const item of input.turnItems) {
+    if (
+      item.type !== "dynamic_tool" ||
+      item.runId !== input.activeRun?.id ||
+      item.status !== "running"
+    ) {
+      continue;
+    }
+    if (!isCodexNativeSleep(item) || item.startedAt === null) return null;
+    const duration = Predicate.isObject(item.input) ? Reflect.get(item.input, "duration_ms") : null;
+    if (typeof duration !== "number") return null;
+    const end = DateTime.make(DateTime.toEpochMillis(item.startedAt) + duration);
+    if (Option.isNone(end)) return null;
+    until = until === null ? end.value : DateTime.max(until, end.value);
+  }
+  return until;
+}
+
 export function deriveBlockedOnThreadWait(input: {
   readonly activeRun: Pick<OrchestrationV2Run, "id" | "status"> | null;
   readonly turnItems: ReadonlyArray<OrchestrationV2TurnItem>;
@@ -63,6 +104,7 @@ export function deriveBlockedOnThreadWait(input: {
     if (item.type !== "dynamic_tool") return false;
     const tool = resolveT3McpToolId(item.toolName);
     if (
+      !isCodexNativeSleep(item) &&
       tool !== "t3_thread_wait" &&
       !(
         tool === "delegate_task" &&

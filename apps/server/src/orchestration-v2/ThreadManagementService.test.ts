@@ -420,6 +420,82 @@ it.effect.each([
   }).pipe(Effect.provide(layer));
 });
 
+// A sleeping turn can take a queued message before its send has read the receipt back.
+it.effect("sendToThread reports a queued message that already joined the turn as queued", () => {
+  const projectId = ProjectId.make("project:queued-joined");
+  const threadId = ThreadId.make("thread:queued-joined");
+  return Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make(`${threadId}:create`),
+      threadId,
+      projectId,
+      title: "Asleep",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const { run, now } = yield* startRunningTurn(threadId);
+    const send = threads.sendToThread({
+      projectId,
+      threadId,
+      commandId: CommandId.make(`${threadId}:mail`),
+      messageId: MessageId.make(`${threadId}:mail`),
+      text: "mail",
+      attachments: [],
+      mode: "queue",
+      createdBy: "agent",
+      creationSource: "mcp",
+    });
+    const sent = yield* send;
+    expect(sent.delivery).toBe("queued");
+    const message = { ...sent.message, runId: run.id };
+    yield* eventSink.write({
+      events: [
+        runEvent("queued-gone", "run.updated", {
+          ...sent.run,
+          status: "cancelled",
+          completedAt: now,
+        }),
+        messageUpdatedEvent("joined", message),
+        turnItemUpdatedEvent("joined-item", {
+          id: IdAllocator.derive.userTurnItem({ messageId: message.id }),
+          type: "user_message",
+          threadId,
+          runId: run.id,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status: "completed",
+          title: null,
+          createdBy: "agent",
+          creationSource: "mcp",
+          messageId: message.id,
+          inputIntent: "promoted_queued_to_steer",
+          text: message.text,
+          attachments: [],
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+        }),
+      ],
+    });
+    const retried = yield* send;
+    expect(retried).toMatchObject({ delivery: "queued", dispatch: { replayed: true } });
+    expect(retried.run.id).toBe(run.id);
+  }).pipe(Effect.provide(makeLayer()));
+});
+
 it.effect("sendToThread steer starts one turn when no turn is running", () => {
   const projectId = ProjectId.make("project:steer-idle");
   return Effect.gen(function* () {

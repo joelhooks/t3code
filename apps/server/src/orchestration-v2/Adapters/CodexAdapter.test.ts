@@ -61,6 +61,10 @@ import type * as ProviderContinuationRequests from "@t3tools/provider-core/serve
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import { PROMPT_SUGGESTION_INSTRUCTION } from "@t3tools/provider-core/server/promptSuggestion";
 import { MCP_APP_OUTPUT_KEY, readMcpAppReference } from "@t3tools/shared/mcpApp";
+import {
+  deriveAsleepUntil,
+  deriveBlockedOnThreadWait,
+} from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 
 import { resolveAttachmentPath, resolveAttachmentPathById } from "../../attachmentStore.ts";
 import * as PortScanner from "../../preview/PortScanner.ts";
@@ -6380,6 +6384,94 @@ describe("CodexAdapter background commands, Stop containment & MCP apps", () => 
       );
       assert.include(stored, "connect-src https://api.weather.test");
       assert.isBelow(stored.indexOf("Content-Security-Policy"), stored.indexOf("<script>"));
+      assert.isFalse(yield* hasPendingBackgroundWork);
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("knows until when Codex sleeps, and not from an MCP tool of the same name", () =>
+    Effect.gen(function* () {
+      const startedAt = 1_798_143_712_041;
+      const { harness, thread } = yield* openCodexHarness({
+        scenario: "codex-sleep-until",
+        client: {
+          onTurnStart: ({ threadId, turnId, controller }) =>
+            Effect.gen(function* () {
+              const start = (item: Record<string, unknown>) =>
+                controller.emitItem({ phase: "started", threadId, turnId, item, atMs: startedAt });
+              yield* start({ type: "sleep", id: "native", durationMs: 6_160_000 });
+              yield* start({
+                type: "mcpToolCall",
+                id: "mcp",
+                server: "clock",
+                tool: "sleep",
+                arguments: { duration_ms: 6_160_000 },
+                status: "inProgress",
+              });
+              yield* controller.completeTurn({ threadId, turnId, status: "interrupted" });
+            }),
+        },
+      });
+      yield* thread.turn("Wait.");
+      const running = harness
+        .eventsOf("turn_item.updated")
+        .flatMap(({ turnItem }) => (turnItem.status === "running" ? [turnItem] : []));
+      const native = running.filter((item) => item.nativeItemRef?.nativeId === "native");
+      const mcp = running.filter((item) => item.nativeItemRef?.nativeId === "mcp");
+      assert.lengthOf(native, 1);
+      assert.lengthOf(mcp, 1);
+      const activeRun = { id: native[0]!.runId!, status: "running" } as const;
+      const until = (turnItems: typeof running) => {
+        const end = deriveAsleepUntil({ activeRun, turnItems });
+        return end === null ? null : DateTime.toEpochMillis(end);
+      };
+      assert.equal(until(native), startedAt + 6_160_000);
+      assert.isNull(until(mcp));
+      assert.isNull(until([...native, ...mcp]));
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("clears an interrupted native sleep even when Codex omits its completion", () =>
+    Effect.gen(function* () {
+      const { harness, thread, hasPendingBackgroundWork } = yield* openCodexHarness({
+        scenario: "codex-interrupted-sleep",
+        client: {
+          onTurnStart: ({ threadId, turnId, controller }) =>
+            Effect.gen(function* () {
+              yield* controller.emitItem({
+                phase: "started",
+                threadId,
+                turnId,
+                item: { type: "sleep", id: "timer", durationMs: 7_200_000 },
+              });
+              yield* controller.completeTurn({ threadId, turnId, status: "interrupted" });
+            }),
+        },
+      });
+      yield* thread.turn("Wait.");
+      const items = harness
+        .eventsOf("turn_item.updated")
+        .flatMap(({ turnItem }) =>
+          turnItem.type === "dynamic_tool" && turnItem.toolName === "clock.sleep" ? [turnItem] : [],
+        );
+      assert.deepEqual(
+        items.map((item) => item.status),
+        ["running", "interrupted"],
+      );
+      const [started, interrupted] = items;
+      assert.ok(started?.runId && interrupted);
+      assert.equal(started.id, interrupted.id);
+      const activeRun = { id: started.runId, status: "running" } as const;
+      const blocked = (...turnItems: typeof items) =>
+        deriveBlockedOnThreadWait({ activeRun, turnItems });
+      assert.isTrue(blocked(started));
+      assert.isFalse(blocked(started, { ...started, toolName: "other.work" }));
+      assert.isFalse(blocked(interrupted));
+      assert.isFalse(
+        blocked({
+          ...started,
+          toolSource: { kind: "integration", key: "mcp:clock", name: "clock" },
+        }),
+      );
       assert.isFalse(yield* hasPendingBackgroundWork);
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );

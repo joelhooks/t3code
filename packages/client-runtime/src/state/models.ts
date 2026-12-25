@@ -122,6 +122,8 @@ export interface ThreadRunSummary {
     readonly instanceId: ProviderInstanceId;
     readonly driver: ProviderDriverKind;
   };
+  /** The agent sleeps until then. In the past, it is about to report back. */
+  readonly asleepUntil?: string;
   readonly sourcePlanRef?: {
     readonly threadId: ThreadId;
     readonly planId: PlanId;
@@ -231,6 +233,7 @@ export interface EnvironmentThreadShell {
   readonly latestRun: ThreadRunSummary | null;
   readonly runtime: ThreadRuntimeSummary | null;
   readonly blockedOnThreadWait?: boolean;
+  readonly asleepUntil?: string | null;
   readonly latestUserMessageAt: string | null;
   readonly latestUserAuthoredMessageAt?: string | null;
   readonly hasPendingApprovals: boolean;
@@ -417,6 +420,7 @@ export function presentThreadShell(
     latestRun,
     runtime,
     blockedOnThreadWait: thread.blockedOnThreadWait ?? false,
+    asleepUntil: nullableIso(thread.asleepUntil ?? null),
     latestUserMessageAt: nullableIso(thread.latestUserMessageAt),
     ...(thread.latestUserAuthoredMessageAt === undefined
       ? {}

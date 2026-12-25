@@ -48,6 +48,8 @@ import type {
 import { threadRuntimeHasInterruptibleRun } from "@t3tools/client-runtime/state/thread-execution";
 import {
   turnItemIsWithdrawnReply,
+  endedSleepTitle,
+  turnItemIsSleepUnderWay,
   turnItemIsWorkspacePreparation,
 } from "@t3tools/client-runtime/state/turn-item-presentation";
 import {
@@ -377,7 +379,7 @@ function projectedWorkEntry(
   locale?: string,
 ): WorkLogEntry {
   const { item } = row;
-  const title = item.title?.trim() || null;
+  const title = endedSleepTitle(item, resolve) ?? (item.title?.trim() || null);
   const common = {
     id: item.id,
     createdAt: projectedItemCreatedAt(row),
@@ -604,6 +606,7 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
   for (const row of input.visibleTurnItems) {
     const { item } = row;
     if (turnItemIsWorkspacePreparation(item) && !item.deferredWork) continue;
+    if (turnItemIsSleepUnderWay(item)) continue;
     if (item.type === "checkpoint") continue;
     if (turnItemIsWithdrawnReply(item)) continue;
     if (

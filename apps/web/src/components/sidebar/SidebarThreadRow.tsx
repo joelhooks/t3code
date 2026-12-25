@@ -68,8 +68,11 @@ import {
   TerminalIcon,
   Undo2Icon,
   UnplugIcon,
+  MoonIcon,
   XIcon,
 } from "lucide-react";
+import { asleepUntilLabel } from "@t3tools/client-runtime/state/thread-status";
+import { useAsleepTime } from "../../hooks/useAsleepTime";
 import {
   memo,
   Fragment,
@@ -713,6 +716,7 @@ const TOP_STATUS_ICONS = {
   failed: CircleAlertFilledIcon,
   done: CircleCheckFilledIcon,
   woke: AlarmClockFilledIcon,
+  asleep: MoonIcon,
 } as const;
 
 export function TopStatusIcon(props: {
@@ -847,9 +851,19 @@ export function resolveSidebarThreadStatus(
 export function ThreadTopStatusLabel(props: {
   topStatus: NonNullable<ReturnType<typeof resolveSidebarThreadStatus>["topStatus"]>;
   status: ThreadListStatus;
-  thread: Pick<SidebarThreadSummary, "environmentId" | "latestRun" | "runtime">;
+  thread: Pick<SidebarThreadSummary, "environmentId" | "latestRun" | "runtime" | "asleepUntil">;
 }) {
   const { topStatus, status, thread } = props;
+  const m = useMessages();
+  const asleepTime = useAsleepTime(status === "waiting" ? thread.asleepUntil : null);
+  if (asleepTime !== null) {
+    return (
+      <span className="inline-flex items-center gap-1 font-medium text-muted-foreground">
+        <TopStatusIcon icon="asleep" />
+        {m(asleepUntilLabel(asleepTime))}
+      </span>
+    );
+  }
   const durationStart =
     status === "preparing" || status === "working"
       ? resolveWorkingStartedAt(thread)

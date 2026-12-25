@@ -1,5 +1,10 @@
+import { msg } from "gt-i18n";
+
 import { resolveThreadConnectionStatus, type EnvironmentThreadShell } from "./models.ts";
 import { hasUnseenRunFailure } from "./threadSettled.ts";
+
+/** Replaces "Working" and "Thinking" while the agent sleeps and until `time` has passed. */
+export const asleepUntilLabel = (time: string) => msg`Asleep until ${{ time }}`;
 
 export type ThreadListStatus =
   | "connecting"

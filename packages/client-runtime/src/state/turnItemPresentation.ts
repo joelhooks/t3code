@@ -5,6 +5,8 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 
 import type { ThreadStructureTurnItem } from "./models.ts";
+import { isCodexNativeSleep } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import { msg, type M } from "gt-i18n";
 
 const WORKSPACE_PREPARATION_INPUT = "Preparing workspace";
 
@@ -17,6 +19,16 @@ export function turnItemIsWorkspacePreparation(item: OrchestrationV2TurnItem): b
         (item.type === "error" &&
           item.failure.code === ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE)))
   );
+}
+
+/** The live row says until when the agent sleeps; the sleep gets a row of its own once it ends. */
+export function turnItemIsSleepUnderWay(item: OrchestrationV2TurnItem): boolean {
+  return item.status === "running" && isCodexNativeSleep(item);
+}
+
+/** What the row of a sleep that ended says; its tool name would read as if it still ran. */
+export function endedSleepTitle(item: OrchestrationV2TurnItem, resolve: M): string | null {
+  return isCodexNativeSleep(item) ? resolve(msg("Slept")) : null;
 }
 
 /** A reply the provider withdrew after a retry replaced it; it has nothing to show. */

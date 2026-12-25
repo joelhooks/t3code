@@ -37,6 +37,8 @@ import {
   type ThreadListThreadRow,
   type ThreadListVariant,
 } from "@t3tools/client-runtime/state/thread-list";
+import { asleepUntilLabel } from "@t3tools/client-runtime/state/thread-status";
+import { formatMessageTimestamp } from "@t3tools/shared/messageTimestamp";
 import { type ThreadGroupRow } from "@t3tools/client-runtime/state/thread-groups";
 import type { ThreadListProvider } from "@t3tools/client-runtime/state/thread-list-environments";
 import {
@@ -73,7 +75,11 @@ import { threadHandoffEnvironment } from "../../state/peerLinks.ts";
 import { projectEnvironment } from "../../state/projects.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment } from "../../state/server.ts";
-import { environmentServerConfigsAtom, useNowAfter } from "../../state/threadList.ts";
+import {
+  environmentServerConfigsAtom,
+  useDeadlinePassed,
+  useNowAfter,
+} from "../../state/threadList.ts";
 import { environmentThreadShells, warmThread } from "../../state/threads.ts";
 import { type MenuEntry, ContextMenu } from "../../ui/ContextMenu.tsx";
 import { Icon, preloadIcons } from "../../ui/Icon.tsx";
@@ -570,11 +576,14 @@ function threadCardStatus(
   thread: StatusThread,
   wokeAt: string | null,
   { selected, syncing = false, multiSelected, anchored = false }: CardContext,
+  /** The sleeping agent wakes then; null while it is awake. */
+  asleepUntil: string | null,
 ) {
   const status = resolveThreadListRowStatus(thread);
   const isUnread = status === "ready" && threadHasUnseenCompletion(thread);
   const showsWoke = status === "ready" && wokeAt !== null;
   const busy = status === "preparing" || status === "working" || status === "waiting";
+  const asleep = status === "waiting" && asleepUntil !== null;
   const recede = shouldRecedeThreadListRow({
     status,
     isUnread,
@@ -586,8 +595,13 @@ function threadCardStatus(
   return {
     status,
     showsWoke,
-    entry:
-      status === "working" && thread.goal?.status === "active"
+    entry: asleep
+      ? {
+          label: asleepUntilLabel(formatMessageTimestamp(asleepUntil)),
+          icon: "moon",
+          color: (theme: Theme) => theme.muted,
+        }
+      : status === "working" && thread.goal?.status === "active"
         ? GOAL_STATUS
         : // A completion read from rows that are still checking in can be old news.
           (STATUS_BY_STATUS[status] ?? (isUnread && !syncing ? DONE_STATUS : undefined)),
@@ -597,7 +611,7 @@ function threadCardStatus(
       : status === "waiting"
         ? (thread.latestRun?.completedAt ?? null)
         : resolveThreadWorkingStartedAt(thread),
-    showsTimer: busy,
+    showsTimer: busy && !asleep,
     recede,
     muteTitle:
       !anchored &&
@@ -739,6 +753,7 @@ interface ThreadCardLive {
 interface ThreadCardProps {
   readonly thread: EnvironmentThreadShell;
   readonly wokeAt: string | null;
+  readonly asleepUntil: string | null;
   readonly pinned: boolean;
   readonly hasQueuedMessages: boolean;
   readonly timeLabel: string;
@@ -827,7 +842,7 @@ function threadCardError(
  */
 export function threadCardLines(props: ThreadCardProps, theme: Theme, m: MessageResolver) {
   const { thread, context, live } = props;
-  const card = threadCardStatus(thread, props.wokeAt, context);
+  const card = threadCardStatus(thread, props.wokeAt, context, props.asleepUntil);
   const pr = threadPrBadge(thread);
   const provider = threadCardProvider(thread, context);
   const fadeOpacity = card.fade ? FADE_OPACITY : 1;
@@ -1022,7 +1037,7 @@ function defaultThreadCard(
   m: MessageResolver,
 ) {
   const { thread, context, live } = props;
-  const card = threadCardStatus(thread, props.wokeAt, context);
+  const card = threadCardStatus(thread, props.wokeAt, context, props.asleepUntil);
   const cardTitleParts = searchTitleParts(thread.title, context.titleQuery);
   const pr = threadPrBadge(thread);
   const provider = threadCardProvider(thread, context);
@@ -1284,6 +1299,10 @@ function ThreadListRowView(props: ThreadRowData) {
     ? resolveThreadListSnoozeGateExpiryMs(thread, { now: thread.latestUserMessageAt ?? "" })
     : null;
   const snoozeGateNowMs = useNowAfter(snoozeGateExpiryMs === null ? null : snoozeGateExpiryMs + 1);
+  const slept = useDeadlinePassed(
+    thread.asleepUntil == null ? null : Date.parse(thread.asleepUntil),
+  );
+  const asleepUntil = slept ? null : (thread.asleepUntil ?? null);
   const resolveSwipeActions = () =>
     resolveThreadListSwipeActions({
       variant,
@@ -1666,7 +1685,9 @@ function ThreadListRowView(props: ThreadRowData) {
       : rowStyles.sidebarTone;
   preloadRowIcons(theme, tone);
   const inFolder = variant === "folder";
-  const folderCard = inFolder ? threadCardStatus(thread, item.item.wokeAt, context) : null;
+  const folderCard = inFolder
+    ? threadCardStatus(thread, item.item.wokeAt, context, asleepUntil)
+    : null;
   const syncDimmed =
     context.syncing === true &&
     (folderCard?.syncDimmed ?? resolveThreadListRowStatus(thread) === "ready");
@@ -1710,6 +1731,7 @@ function ThreadListRowView(props: ThreadRowData) {
             {
               thread,
               wokeAt: item.item.wokeAt,
+              asleepUntil,
               pinned: item.item.pinned,
               hasQueuedMessages: item.hasQueuedMessages,
               timeLabel: item.timeLabel,
@@ -1732,6 +1754,7 @@ function ThreadListRowView(props: ThreadRowData) {
           {
             thread,
             wokeAt: item.item.wokeAt,
+            asleepUntil,
             pinned: item.item.pinned,
             hasQueuedMessages: item.hasQueuedMessages,
             timeLabel: item.timeLabel,

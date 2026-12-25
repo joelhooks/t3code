@@ -76,6 +76,24 @@ describe("Spec: Server Restart Continuation & Recovery", () => {
     },
   );
 
+  it.effect("a restart leaves no sleep behind on the turn it cuts", () => {
+    const t1 = Thread.ref("restart-asleep");
+    return noContinueStory(
+      Story.runningTurn(t1, "wait for the build"),
+      Story.emit(Provider.sleep(t1, "running")),
+      Story.shell(t1, (shell) => assert.isNotNull(shell.asleepUntil ?? null)),
+      Story.reconcile("startup"),
+      Story.runs(t1, ["failed"]),
+      Story.shell(t1, (shell) => assert.isNull(shell.asleepUntil ?? null)),
+      Story.projection(t1, (p) =>
+        assert.deepEqual(
+          p.turnItems.flatMap((item) => (item.type === "dynamic_tool" ? [item.status] : [])),
+          ["cancelled"],
+        ),
+      ),
+    );
+  });
+
   // A person's own message goes back to the queue instead, where they see it.
   it.effect.each([
     { resends: 0, story: noContinueStory },

@@ -37,6 +37,9 @@ const decodeOlderPage = Schema.decodeUnknownSync(
 );
 const decodePatch = Schema.decodeUnknownSync(Schema.toCodecJson(OrchestrationV2ThreadShellPatch));
 const decodeArchivedInput = Schema.decodeUnknownSync(OrchestrationV2GetArchivedShellSnapshotInput);
+const encodeShell = Schema.encodeSync(Schema.toCodecJson(OrchestrationV2ThreadShell));
+const { asleepUntil: _shellField, ...oldShellFields } = OrchestrationV2ThreadShell.fields;
+const decodeOldShell = Schema.decodeSync(Schema.toCodecJson(Schema.Struct(oldShellFields)));
 
 const t0 = DateTime.makeUnsafe("2026-10-01T00:00:00.000Z");
 const t1 = DateTime.makeUnsafe("2026-10-02T12:30:00.000Z");
@@ -98,6 +101,7 @@ function makeFullThreadShell(
     activityRunStartedAt: null,
     activityRunStatus: null,
     blockedOnThreadWait: false,
+    asleepUntil: null,
     status: "idle",
     lastError: null,
     lastErrorClass: null,
@@ -172,6 +176,7 @@ describe("compact shell wire codec", () => {
       activityRunStartedAt: t1,
       latestRunStopRequested: true,
       blockedOnThreadWait: true,
+      asleepUntil: t1,
       pendingGuestMessageCount: 2,
       hasActionableProposedPlan: true,
       providerInstanceHistory: [codexInstance, claudeInstance],
@@ -390,6 +395,14 @@ describe("compact shell wire codec", () => {
     wire.threads[0]!.projectId = wire.ids.length + 5;
 
     expect(() => decodeHttp(wire)).toThrow();
+  });
+
+  // Phones run an app from before a field until their next update.
+  it("lets an app from before `asleepUntil` read a sleeping thread", () => {
+    const { asleepUntil: _known, ...known } = makeFullThreadShell("thread:asleep");
+    const row = encodeShell({ ...known, asleepUntil: t1 });
+    expect(row).toHaveProperty("asleepUntil");
+    expect(decodeOldShell(row)).toEqual(known);
   });
 
   it("keeps wire policy maps and thread patch fields exhaustive against shell schemas", () => {

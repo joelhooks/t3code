@@ -111,6 +111,8 @@ import {
   type ThreadListStatus,
   type ThreadSwipePreferences,
 } from "@t3tools/client-runtime/state/thread-list";
+import { asleepUntilLabel } from "@t3tools/client-runtime/state/thread-status";
+import { useAsleepTime } from "./useAsleepTime";
 import type { HomeProjectScope } from "../home/homeThreadList";
 import {
   ProviderIcon,
@@ -326,6 +328,8 @@ export type ThreadRowStatusValue =
       readonly label: StatusLabel;
       /** When the timer after the label started, or null for no timer. */
       readonly timerStartedAt: string | null;
+      /** The agent sleeps until then, which replaces the label and timer until it passes. */
+      readonly asleepUntil?: string | null | undefined;
     };
 
 /** A thread row's run status, shared by the thread list and the Thread rows preview. */
@@ -335,7 +339,6 @@ export function ThreadRowStatus(props: {
   readonly value: ThreadRowStatusValue;
 }) {
   const gt = useGT();
-  const m = useMessages();
   const { selected, value } = props;
   if (value.kind === "woke") {
     return (
@@ -367,6 +370,45 @@ export function ThreadRowStatus(props: {
       </Pressable>
     );
   }
+  return value.asleepUntil == null ? (
+    <RunStatus {...props} value={value} />
+  ) : (
+    <SleepingRunStatus {...props} value={value} asleepUntil={value.asleepUntil} />
+  );
+}
+
+interface RunStatusProps {
+  readonly environmentId: EnvironmentId;
+  readonly selected: boolean;
+  readonly value: Extract<ThreadRowStatusValue, { readonly kind: "run" }>;
+}
+
+function SleepingRunStatus(props: RunStatusProps & { readonly asleepUntil: string }) {
+  const time = useAsleepTime(props.asleepUntil);
+  return (
+    <RunStatus
+      {...props}
+      value={
+        time === null
+          ? props.value
+          : {
+              kind: "run",
+              label: {
+                label: asleepUntilLabel(time),
+                icon: "moon",
+                className: "text-foreground-muted",
+                iconTintClassName: "accent-foreground-muted",
+              },
+              timerStartedAt: null,
+            }
+      }
+    />
+  );
+}
+
+function RunStatus(props: RunStatusProps) {
+  const m = useMessages();
+  const { selected, value } = props;
   const { label } = value;
   return (
     <View className="flex-row items-center gap-1">
@@ -2440,6 +2482,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
             : status === "waiting"
               ? (thread.latestRun?.completedAt ?? null)
               : null,
+        asleepUntil: status === "waiting" ? thread.asleepUntil : null,
       }}
     />
   ) : undefined;

@@ -1095,6 +1095,9 @@ function backgroundTaskDescription(description: string): string {
   return `${graphemePrefix(description, DEFAULT_THREAD_ITEM_MAX_CHARS - 3).trimEnd()}...`;
 }
 
+const threadSleep = (thread: Pick<OrchestrationV2ThreadShell, "asleepUntil">) =>
+  thread.asleepUntil == null ? {} : { asleepUntil: DateTime.formatIso(thread.asleepUntil) };
+
 // Provider-internal links (parentTaskId, providerInstanceId) stay out of agent results.
 function threadBackgroundWork(
   thread: Pick<OrchestrationV2ThreadShell, "blockedOnThreadWait" | "pendingBackgroundTasks">,
@@ -1193,6 +1196,7 @@ function listItemFromShell(
     pinned: shell.pinnedAt != null,
     ...(scope.threadGroups === true && shell.group ? { group: shell.group } : {}),
     ...threadBackgroundWork(shell),
+    ...threadSleep(shell),
     waitingForInput: shell.pendingRuntimeRequest !== null,
     parentThreadId: shell.lineage.parentThreadId,
     relationshipToParent: shell.lineage.relationshipToParent,
@@ -1235,6 +1239,7 @@ export function threadListRowFor(
     snoozed: _snoozed,
     pinned,
     blockedOnThreadWait,
+    asleepUntil,
     pendingBackgroundTasks,
     waitingForInput,
     parentThreadId,
@@ -1252,6 +1257,7 @@ export function threadListRowFor(
       openPullRequestCount,
       pinned,
       blockedOnThreadWait,
+      asleepUntil,
       pendingBackgroundTasks,
       waitingForInput,
       parentThreadId,
@@ -1354,6 +1360,7 @@ function threadDetail(
     ...(shell.pinnedAt != null ? { pinned: true } : {}),
     ...(scope.threadGroups === true && shell.group ? { group: shell.group } : {}),
     ...(backgroundWork.blockedOnThreadWait ? { blockedOnThreadWait: true } : {}),
+    ...threadSleep(shell),
     ...(pendingBackgroundTasks.length === 0 ? {} : { pendingBackgroundTasks }),
     createdAt: DateTime.formatIso(projection.thread.createdAt),
     updatedAt: DateTime.formatIso(projection.thread.updatedAt),

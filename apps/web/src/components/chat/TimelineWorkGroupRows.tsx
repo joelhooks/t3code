@@ -25,7 +25,9 @@ import { workEntryDisplayIndicatesToolFailure } from "../../session-logic";
 import ChatMarkdown from "../ChatMarkdown";
 import { escapeAsterisksOutsideMath } from "~/markdown/wordsHast";
 import { assetMediaActionsSource } from "./ChatMarkdownMedia";
-import { ChevronDownIcon, ChevronRightIcon, Minimize2Icon, XIcon } from "lucide-react";
+import { asleepUntilLabel } from "@t3tools/client-runtime/state/thread-status";
+import { ChevronDownIcon, ChevronRightIcon, Minimize2Icon, MoonIcon, XIcon } from "lucide-react";
+import { useAsleepTime } from "../../hooks/useAsleepTime";
 import { Button } from "../ui/button";
 import { getVirtualizedScrollFadeClassName } from "../ui/scroll-area";
 import {
@@ -513,11 +515,14 @@ export function ThinkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind:
     liveAnswerPreview,
     providerStartingLabel,
     providerStarting,
+    asleepUntil,
   } = use(TimelineRowActivityCtx);
+  const asleepTime = useAsleepTime(asleepUntil);
   if (isPreparingWorktree || isCompacting) return <WorkLogRow label="" />;
   // A failed group keeps this disclosure while an approval waits, but nothing is thinking then.
-  const live = ctx.pendingApprovals.size === 0;
+  const live = ctx.pendingApprovals.size === 0 && asleepTime === null;
   const label =
+    (asleepTime === null ? null : m(asleepUntilLabel(asleepTime))) ??
     (providerStartingLabel === null ? null : m(providerStartingLabel)) ??
     row.label ??
     liveAnswerPreview ??
@@ -528,7 +533,9 @@ export function ThinkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind:
       dir={textDirection(label)}
       iconName={row.label === undefined ? "brain" : "bot"}
       iconNode={
-        providerStarting === null ? undefined : (
+        asleepTime !== null ? (
+          <MoonIcon aria-hidden className="size-3.5 shrink-0" />
+        ) : providerStarting === null ? undefined : (
           <ProviderStartingIcon
             environmentId={ctx.activeThreadEnvironmentId ?? null}
             instanceId={providerStarting.instanceId}

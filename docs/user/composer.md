@@ -39,7 +39,7 @@ See [images and videos](#images-and-videos-in-messages) for previewing and savin
 
 Choose your default follow-up behavior in **Settings → Chat → Follow-up behavior** (per client):
 
-- **Queue**: Holds the message on the server for the next turn.
+- **Queue**: Holds the message on the server for the next turn. A Codex agent that sleeps to wait for something shows **Asleep until** and the time; a queued message wakes it and joins its turn, unless the message needs a turn of its own, such as a command.
 - **Steer**: Injects the message into the running turn (when supported by the agent).
 
 Shortcuts while a turn is running:
