@@ -11,6 +11,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Logger from "effect/Logger";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
+import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 import * as TestClock from "effect/testing/TestClock";
@@ -984,26 +985,29 @@ it.effect("keeps writes moving while an outside reader pins the WAL, then trims 
       assert.isAbove(yield* walSize, limit);
       outside.exec("COMMIT");
       const checkpointer = checkpointWorkers.at(-1)!;
-      const caughtUp = Effect.callback<void>((resume) => {
-        const onMessage = (message: { type?: unknown; log?: unknown; checkpointed?: unknown }) => {
-          if (
-            message?.type === "checked" &&
-            typeof message.log === "number" &&
-            message.log > 0 &&
-            message.log === message.checkpointed
-          ) {
-            resume(Effect.void);
-          }
-        };
-        checkpointer.on("message", onMessage);
-        checkpointer.ref();
-        return Effect.sync(() => {
+      const checked = yield* Queue.unbounded<{
+        readonly log: number;
+        readonly checkpointed: number;
+      }>();
+      const onMessage = (message: { type?: unknown; log: number; checkpointed: number }) => {
+        if (message.type === "checked") Queue.offerUnsafe(checked, message);
+      };
+      checkpointer.on("message", onMessage);
+      checkpointer.ref();
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
           checkpointer.off("message", onMessage);
           checkpointer.unref();
-        });
-      });
-      // The worker checkpoints the released frames; the next write restarts the WAL at the limit.
-      yield* Effect.all([caughtUp, sql`DELETE FROM blobs WHERE rowid = 1`], { concurrency: 2 });
+        }),
+      );
+      yield* sql`DELETE FROM blobs WHERE rowid = 1`;
+      // A check that ran before this write was in says nothing about it.
+      const written = Number(outside.prepare("PRAGMA wal_checkpoint(NOOP)").get()!.log);
+      yield* Stream.fromQueue(checked).pipe(
+        Stream.takeUntil(({ log, checkpointed }) => log >= written && log === checkpointed),
+        Stream.runDrain,
+      );
+      // The worker has checkpointed all frames; the next write restarts the WAL at the limit.
       yield* sql`DELETE FROM blobs WHERE rowid = 2`;
       assert.isAtMost(yield* walSize, limit);
       assert.deepEqual(yield* sql`SELECT COUNT(*) FROM blobs`.values, [[23]]);
