@@ -147,6 +147,7 @@ export interface ThreadFeedActivity {
     | "eye"
     | "globe"
     | "search"
+    | "running"
     | "stop"
     | "hammer"
     | "lock"
@@ -381,6 +382,9 @@ export function workEntryRowLabel(
   resolve: M = mSource,
 ): string {
   if (entry.itemType === "fork") return entry.label;
+  // Nothing below the row repeats this text, so an open row that cuts it hides it.
+  if (expanded && entry.structuredPayload && noticeSaysItInItsLabel(entry.structuredPayload))
+    return entry.label;
   // A retry's message outlives its outcome, so the collapsed row shows its lifecycle instead.
   if (entry.structuredPayload?.type === "error" && entry.structuredPayload.retry !== undefined) {
     return expanded ? entry.detail || entry.label : entry.label;
@@ -709,6 +713,7 @@ function itemIcon(item: OrchestrationV2TurnItem): ThreadFeedActivity["icon"] {
     case "subagent":
       return "hammer";
     case "system_notice":
+      if (item.stillRunning !== undefined) return "running";
       return item.level === "info" ? "zap" : "warning";
     case "run_interrupt_request":
     case "run_interrupt_result":

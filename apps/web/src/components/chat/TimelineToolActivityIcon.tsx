@@ -10,6 +10,7 @@ import {
   BrainIcon,
   CheckIcon,
   CircleAlertIcon,
+  CirclePlayIcon,
   EyeIcon,
   GlobeIcon,
   ListTodoIcon,
@@ -231,6 +232,8 @@ function WorkEntryIcon({ name, className }: { name: WorkEntryIconName; className
       return <ListTodoIcon className={className} aria-hidden />;
     case "circle-alert":
       return <CircleAlertIcon className={className} aria-hidden />;
+    case "circle-play":
+      return <CirclePlayIcon className={className} aria-hidden />;
     case "eye":
       return <EyeIcon className={className} aria-hidden />;
     case "globe":

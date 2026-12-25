@@ -233,6 +233,7 @@ const ACTIVITY_SYMBOL: Record<ThreadFeedActivity["icon"], string> = {
   eye: "eye",
   globe: "globe",
   search: "magnifyingglass",
+  running: "play.fill",
   stop: "stop.fill",
   hammer: "hammer",
   lock: "lock",

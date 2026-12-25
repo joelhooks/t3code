@@ -266,7 +266,7 @@ function HandoffEndpoint(props: {
           size={12}
         />
       )}
-      <Text numberOfLines={1} className="shrink text-xs text-foreground-muted">
+      <Text numberOfLines={2} className="shrink text-xs text-foreground-muted">
         {label}
       </Text>
     </Pressable>

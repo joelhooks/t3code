@@ -471,7 +471,9 @@ function projectedWorkEntry(
       return {
         ...common,
         label: systemNoticeLabel(item, resolve),
-        ...(item.level === "info" ? {} : { sourceActivityKind: "runtime.warning" }),
+        ...(item.level === "info" || item.stillRunning !== undefined
+          ? {}
+          : { sourceActivityKind: "runtime.warning" }),
       };
     case "error": {
       const presentation = providerErrorPresentation(item, resolve, locale);

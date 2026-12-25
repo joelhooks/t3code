@@ -1,8 +1,11 @@
+import { buildThreadFeed, workEntryRowLabel } from "@t3tools/client-runtime/work-log/thread-feed";
+import { ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import * as DateTime from "effect/DateTime";
 import { msg, part, plural, select } from "gt-i18n";
 import { afterEach, describe, expect, it } from "@effect/vitest";
 
 import "../platform/intlPolyfills.ts";
-import { applyLanguage, currentFormattingLocale, m } from "./messages.ts";
+import { applyLanguage, currentFormattingLocale, m, SUPPORTED_LOCALES } from "./messages.ts";
 
 describe("mobile-nitro i18n (GT v12)", () => {
   afterEach(async () => {
@@ -40,6 +43,52 @@ describe("mobile-nitro i18n (GT v12)", () => {
     await applyLanguage("en", []);
     expect(m(msg("Cancel"))).toBe("Cancel");
   });
+
+  it.each(SUPPORTED_LOCALES)(
+    "shows and copies the whole notice of a provider switch once its row is open, in %s",
+    async (locale) => {
+      await applyLanguage(locale, []);
+      const threadId = ThreadId.make("thread");
+      const id = TurnItemId.make("notice");
+      const at = DateTime.makeUnsafe("2026-08-29T00:00:00.000Z");
+      const names = [
+        "Protokolle des Containers acme-web seit Mitternacht lesen",
+        "Auslieferung von acme-web nach eu-west-2 beobachten",
+        "Nächtliche Sicherung der Kundendatenbank von acme-web prüfen, danach aufräumen",
+      ];
+      const item = {
+        id,
+        threadId,
+        runId: null,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 1,
+        status: "completed" as const,
+        title: null,
+        startedAt: at,
+        completedAt: at,
+        updatedAt: at,
+        type: "system_notice" as const,
+        message: "The server's English",
+        stoppedWork: { from: "Codex", to: "Claude", names },
+      };
+      const [activity] = buildThreadFeed(
+        [{ position: 0, visibility: "local", sourceThreadId: threadId, sourceItemId: id, item }],
+        { resolve: m, locale },
+      ).flatMap((entry) => (entry.type === "activity-group" ? entry.activities : []));
+      const open = workEntryRowLabel(activity!.workEntry, true, m);
+      const text = m(
+        msg`Stopped: ${{ names: names.join(", ") }}. This thread moved from ${{ from: "Codex" }} to ${{ to: "Claude" }}.`,
+      );
+      expect(open).toBe(text);
+      expect(open.length).toBeGreaterThan(210);
+      expect(activity!.getCopyText()).toBe(text);
+      expect(workEntryRowLabel(activity!.workEntry, false, m).length).toBeLessThanOrEqual(203);
+    },
+  );
 
   it("keeps cached plural answers apart for rules that differ", () => {
     const ask = (rules: Intl.PluralRules) => [1, 2].map((count) => rules.select(count));

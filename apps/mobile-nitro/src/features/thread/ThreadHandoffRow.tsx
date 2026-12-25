@@ -309,7 +309,7 @@ export function ThreadHandoffDivider(props: {
         {endpoints.from.map((endpoint, index) => (
           <View
             key={`${endpoint.instanceId}:${endpoint.model ?? ""}`}
-            layout={{ flexDirection: "row", alignItems: "center" }}
+            layout={{ flexDirection: "row", alignItems: "center", maxWidth: "100%" }}
           >
             <HandoffEndpoint {...endpoint} providers={providers} />
             {index < endpoints.from.length - 1 ? (
@@ -353,6 +353,7 @@ function HandoffEndpoint(props: {
       }
       layout={{
         minHeight: 24,
+        maxWidth: "100%",
         flexDirection: "row",
         alignItems: "center",
         justifyContent: "center",
@@ -378,7 +379,7 @@ function HandoffEndpoint(props: {
       <Text
         fontSize={12}
         color={theme.muted}
-        numberOfLines={1}
+        numberOfLines={2}
         iosRenderer="label"
         layout={{ flexShrink: 1 }}
       >

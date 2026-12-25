@@ -8955,15 +8955,15 @@
   "c91ec63c9409a518": "Przenieś na górę",
   "9d72616168a15185": "Przenieś na dół",
   "bb8fcb2e80352e63": ["Przeniesiono wszystko od ", ["since"], "."],
-  "14658ce29aace670": ["Przeniesiono najnowsze wiadomości od ", ["since"], ". Do sprawdzenia w razie potrzeby: ", ["count", "plural", { "one": [["shown"], " starsza"], "few": [["shown"], " starsze"], "many": [["shown"], " starszych"], "other": [["shown"], " starszej"] }], "."],
-  "68eaaf691d7fb3eb": [
+  "278a3ab72e538308": ["Przeniesiono najnowsze wiadomości od ", ["since"], ". Do sprawdzenia w razie potrzeby: ", ["count", "plural", { "one": [["shown"], " starsza"], "few": [["shown"], " starsze"], "many": [["shown"], " starszych"], "other": [["shown"], " starszej"] }], "."],
+  "5765119ab9f20d5f": [
     "Przeniesiono wszystkie instrukcje od ",
     ["since"],
     ". Do sprawdzenia w razie potrzeby: ",
     ["count", "plural", { "one": [["shown"], " odpowiedź lub polecenie"], "few": [["shown"], " odpowiedzi i polecenia"], "many": [["shown"], " odpowiedzi i poleceń"], "other": [["shown"], " odpowiedzi i polecenia"] }],
     "."
   ],
-  "f4b66e866cd85b6c": [
+  "495d4401ecfcf884": [
     "Przeniesiono wszystkie Twoje wiadomości i decyzje od ",
     ["since"],
     ". Do sprawdzenia w razie potrzeby: ",

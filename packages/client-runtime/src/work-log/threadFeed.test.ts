@@ -21,6 +21,7 @@ import type {
 import { ProviderInstanceId, ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import { v2Projection } from "../state/orchestrationV2TestFixtures.ts";
 import { mergeOlderHistoryIntoProjection } from "../state/threadHistoryMerge.ts";
+import { workEntryIconName } from "./entryIcon.ts";
 import { summarizeToolGroup } from "./presentation.ts";
 import { threadMessageJumpStep } from "../threadMessageJump.ts";
 import { getQuestionAnswerHistory } from "./userInput.ts";
@@ -81,6 +82,22 @@ it("names what a provider switch stopped first, and opens no raw record", () => 
   );
   expect(activity?.canExpand).toBe(true);
   expect(activity?.getFullDetail()).toBeNull();
+});
+
+it("shows work that goes on as running, not as failed", () => {
+  const activity = buildThreadFeed([
+    projected(
+      {
+        ...base("running", "2026-08-29T00:00:00.000Z", 1),
+        type: "system_notice" as const,
+        message: "The server's English",
+        stillRunning: { from: "Claude", names: ["npm run dev"] },
+      },
+      0,
+    ),
+  ]).flatMap((entry) => (entry.type === "activity-group" ? entry.activities : []))[0]!;
+  expect(activity.icon).toBe("running");
+  expect(workEntryIconName(activity.workEntry)).toBe("circle-play");
 });
 
 it("shows a captured MCP app for a failed deferred write", () => {

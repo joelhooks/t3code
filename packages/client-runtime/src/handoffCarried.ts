@@ -18,23 +18,23 @@ export function handoffCarriedLabel(
   if (count === 0) return msg`Carried over: everything since ${{ since }}.`;
   const shown = new Intl.NumberFormat(locale).format(count);
   if (requests === 0 || requestsOmitted > 0)
-    return msg`Carried over: the newest messages since ${{ since }}. ${plural(
+    return msg`Carried over: the newest messages since ${{ since }}. Can be looked up: ${plural(
       { count },
       { one: part`${{ shown }} older one`, other: part`${{ shown }} older ones` },
-    )} can be looked up.`;
+    )}.`;
   return fromAgent
-    ? msg`Carried over: all instructions since ${{ since }}. ${plural(
+    ? msg`Carried over: all instructions since ${{ since }}. Can be looked up: ${plural(
         { count },
         {
           one: part`${{ shown }} reply or command`,
           other: part`${{ shown }} replies and commands`,
         },
-      )} can be looked up.`
-    : msg`Carried over: all your messages and decisions since ${{ since }}. ${plural(
+      )}.`
+    : msg`Carried over: all your messages and decisions since ${{ since }}. Can be looked up: ${plural(
         { count },
         {
           one: part`${{ shown }} reply or command`,
           other: part`${{ shown }} replies and commands`,
         },
-      )} can be looked up.`;
+      )}.`;
 }

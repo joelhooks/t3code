@@ -37,6 +37,7 @@ import {
 import * as AwakesStore from "../awakes/AwakesStore.ts";
 import { forkNote } from "../awakes/forkNote.ts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
+import { truncate } from "@t3tools/shared/String";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
@@ -269,6 +270,15 @@ export const findBaselineSourceOrdinal = Effect.fn("findBaselineSourceOrdinal")(
   }
   return undefined;
 });
+
+/** A command can be a whole script. The cut is marked, and after a whole word where one is near. */
+function shortenWorkName(name: string): string {
+  const [first = "", ...more] = name.trim().split("\n");
+  const line = first.trimEnd();
+  const cut = truncate(line, 80);
+  if (cut === line) return more.length === 0 ? line : `${line}…`;
+  return `${cut.slice(0, -"...".length).replace(/(?<=.{40})\s+\S*$/u, "")}…`;
+}
 
 const CUT_TURN_SETTLED = "cut-turn-settled";
 const RETRY_ADMISSION = "retry-admission";
@@ -1709,9 +1719,7 @@ export const layer: Layer.Layer<
         }
         // Secrets go before anything is cut off, or a part of one is left that no longer looks like it.
         const short = (names: ReadonlyArray<string> = []) =>
-          names
-            .map((name) => removeSecrets(name).trim().split("\n", 1)[0]!.slice(0, 80))
-            .filter(Boolean);
+          names.map((name) => shortenWorkName(removeSecrets(name))).filter(Boolean);
         const names = short(handOff.success?.stopped);
         // Every later turn hands over again, but only a move says what runs: this turn brings the
         // history, or the last one ran there. A job's session leaves no history behind.
@@ -1747,7 +1755,11 @@ export const layer: Layer.Layer<
           driver,
           providerInstanceId,
         }: Pick<OrchestrationV2ProviderThread, "driver" | "providerInstanceId">) =>
-          instances?.[providerInstanceId]?.displayName ?? PROVIDER_DISPLAY_NAMES[driver] ?? driver;
+          removeSecrets(
+            instances?.[providerInstanceId]?.displayName ??
+              PROVIDER_DISPLAY_NAMES[driver] ??
+              driver,
+          );
         const stoppedWork = { from: nameOf(replaced), to: nameOf(providerThread), names };
         const notices = [
           ...(names.length === 0

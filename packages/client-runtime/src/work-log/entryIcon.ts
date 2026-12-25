@@ -15,6 +15,7 @@ export type WorkEntryIconName =
   | "check"
   | "list-todo"
   | "circle-alert"
+  | "circle-play"
   | "computer"
   | "code"
   | "device"
@@ -111,6 +112,8 @@ export function workEntryIconName(entry: WorkLogPresentationEntry): WorkEntryIco
     }
   }
   if (entry.itemType === "system_notice") {
+    if (payload?.type === "system_notice" && payload.stillRunning !== undefined)
+      return "circle-play";
     return payload?.type === "system_notice" && payload.level === "info" ? "zap" : "circle-alert";
   }
   if (entry.itemType === "user_input_request" || entry.itemType === "approval_request") {

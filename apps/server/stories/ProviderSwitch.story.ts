@@ -2206,6 +2206,30 @@ describe("Spec: A Schedule's Private Session Is Not Part Of A Switch", () => {
     },
   );
 
+  it.effect("a secret far down a long line stays out, and long names end at a whole word", () => {
+    const key = `ghp_${"a1B2".repeat(9)}`;
+    const long =
+      "Copy the customer database of acme-web from eu-west-2 to the standby machine in eu-north-1";
+    const { story, t, turn, created } = chat("secret-far-down", {
+      leaves: [long, long, "npm run dev\nnpm run seed", `Upload the report ${key}`],
+    });
+    return story(
+      created,
+      ...turn("claude", "hello"),
+      ...turn("codex", "carry on"),
+      Story.projection(t, (p) => {
+        const [notice = ""] = notices(p);
+        const cut = "Copy the customer database of acme-web from eu-west-2 to the standby machine…";
+        assert.equal(
+          notice,
+          `Still running from Claude: ${cut}, ${cut}, npm run dev…, Upload the report [secret removed; ask for it again if you need it]`,
+        );
+        assert.isAbove(notice.indexOf("[secret removed"), 200);
+        assert.notInclude(JSON.stringify(p.turnItems), "ghp_");
+      }),
+    );
+  });
+
   it.effect("a job that is cut off is named also when only its command goes on", () => {
     const { story, t, turn, created } = chat("job-leaves-running", {
       leaves: ["npm run build"],
