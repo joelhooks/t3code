@@ -1124,7 +1124,10 @@ describe("rendered Markdown select all", () => {
     };
     window.addEventListener("copy", read);
     using _listener = { [Symbol.dispose]: () => window.removeEventListener("copy", read) };
-    document.execCommand("copy");
+    // A real key press: the browser lets a script copy only for seconds after the click above.
+    await userEvent.keyboard(
+      isMacPlatform(navigator.platform) ? "{Meta>}c{/Meta}" : "{Control>}c{/Control}",
+    );
     expect(copied).toMatch(/^raph 1\./);
     expect(copied).toContain("Section 600");
     expect(copied).toMatch(/Section 1000\n+Para$/);
