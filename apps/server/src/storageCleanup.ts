@@ -462,6 +462,9 @@ const make = Effect.gen(function* () {
     Effect.orElseSucceed(() => null),
   );
 
+  // Where the last walk of a folder found a nested repository. While one is still there the
+  // folder stays, so the next sweep looks there instead of reading every file up to it.
+  const nestedRepositories = new Map<string, string>();
   const measureWorktree = Effect.fn("storageCleanup.measureWorktree")(
     function* (
       worktreePath: string,
@@ -615,6 +618,41 @@ const make = Effect.gen(function* () {
         if (bytesExceeded || stat.type !== "File") return empty;
         return { ...empty, bytes: reclaimableFileBytes(stat) };
       });
+      const holdsRepository = Effect.fnUntraced(function* (
+        found: NonNullable<Effect.Success<ReturnType<typeof inspect>>>,
+      ) {
+        if (!isNestedRepository(found.target, found.names)) return false;
+        const names = yield* Effect.filter(found.names, (name) =>
+          folders === undefined && name.toLowerCase() === ".git"
+            ? Effect.map(isDanglingGitfile(found.target, name), (dangling) => !dangling)
+            : Effect.succeed(true),
+        );
+        return (
+          isNestedRepository(found.target, names) &&
+          !(yield* isTrackedBareFixture(found.target, names))
+        );
+      });
+      const keptByRepository = (target: string) =>
+        Effect.as(
+          Effect.annotateCurrentSpan({
+            "storage_cleanup.keep_cause": "nested_repository",
+            "storage_cleanup.nested_repository": path.relative(root, target),
+          }),
+          { bytes: null, reason: "contains a nested Git repository" },
+        );
+      const known = nestedRepositories.get(root);
+      if (inspectRepositories && folders === undefined && known !== undefined) {
+        const key = pathKey(known);
+        const inspectedElsewhere = [...ownCheckouts].some(
+          (checkout) => key === checkout || insideKey(checkout, key),
+        );
+        if (!inspectedElsewhere) {
+          const found = yield* inspect(known).pipe(Effect.orElseSucceed(() => null));
+          if (found !== null && (yield* holdsRepository(found)))
+            return yield* keptByRepository(known);
+          nestedRepositories.delete(root);
+        }
+      }
       // Inspections that look for nested repositories stop at the first one, so they take eight paths at a time.
       const batchSize = inspectRepositories ? 8 : 128;
       while (pending.length > 0) {
@@ -634,22 +672,9 @@ const make = Effect.gen(function* () {
         );
         for (const result of inspected) {
           if (result === null) return yield* incomplete("symlinked_directory");
-          if (inspectRepositories && isNestedRepository(result.target, result.names)) {
-            const names = yield* Effect.filter(result.names, (name) =>
-              folders === undefined && name.toLowerCase() === ".git"
-                ? Effect.map(isDanglingGitfile(result.target, name), (dangling) => !dangling)
-                : Effect.succeed(true),
-            );
-            if (
-              isNestedRepository(result.target, names) &&
-              !(yield* isTrackedBareFixture(result.target, names))
-            ) {
-              yield* Effect.annotateCurrentSpan({
-                "storage_cleanup.keep_cause": "nested_repository",
-                "storage_cleanup.nested_repository": path.relative(root, result.target),
-              });
-              return { bytes: null, reason: "contains a nested Git repository" };
-            }
+          if (inspectRepositories && (yield* holdsRepository(result))) {
+            if (folders === undefined) nestedRepositories.set(root, result.target);
+            return yield* keptByRepository(result.target);
           }
           let children = result.children;
           if (!bytesExceeded) {
@@ -1831,6 +1856,18 @@ const make = Effect.gen(function* () {
         }
         const unshipped = yield* unshippedReason;
         if (unshipped !== null) return { keep: unshipped, force: false, bytes: null };
+        // The check adds to the list it is given, so each run gets its own.
+        const checkSubmodules = () =>
+          submoduleRemoval(
+            checkoutPath,
+            rules,
+            [...gitlinks],
+            phase === "teardown" ? nestedCheckouts : undefined,
+          );
+        // Asked before the walk too: unpushed submodule commits keep a checkout for months, and
+        // every sweep would read all its files to reach the same answer.
+        const keptSubmodules = (yield* checkSubmodules()).reason;
+        if (keptSubmodules !== null) return { keep: keptSubmodules, force: false, bytes: null };
         const { bytes, reason: measureReason } = yield* measureWorktreeBounded(
           checkoutPath,
           true,
@@ -1840,13 +1877,8 @@ const make = Effect.gen(function* () {
         // Measuring takes time, and what follows deletes ignored files under these rules.
         if (yield* settingsChanged)
           return { keep: "settings changed since check", force: false, bytes };
-        // Before anything is deleted: a submodule may be the reason this checkout stays whole.
-        const submodules = yield* submoduleRemoval(
-          checkoutPath,
-          rules,
-          gitlinks,
-          phase === "teardown" ? nestedCheckouts : undefined,
-        );
+        // Again before anything is deleted: the submodules may have changed during the walk.
+        const submodules = yield* checkSubmodules();
         if (submodules.reason !== null)
           return { keep: submodules.reason, force: submodules.force, bytes };
         const force =
@@ -2780,7 +2812,13 @@ const make = Effect.gen(function* () {
             undoStoppedRemoval(worktreePath, stoppedAdminDir),
           );
         // A full status walks the whole checkout, so only a removable worktree pays for it.
-        const changes = yield* localChangesReason(worktreePath, settings);
+        const gitlinksBefore: Gitlink[] = [];
+        const changes = yield* localChangesReason(
+          worktreePath,
+          settings,
+          undefined,
+          gitlinksBefore,
+        );
         if (changes !== null) {
           dirtyWorktrees.set(checkoutKey, changes);
           if (deleted && settings.worktreeOnDelete) kept.push(worktreePath);
@@ -2789,6 +2827,9 @@ const make = Effect.gen(function* () {
         }
         const blocked = yield* blockedSinceCheck(false);
         if (blocked !== null) return keep(blocked);
+        // Unpushed submodule commits keep a worktree for months; skip the walk while they do.
+        const keptSubmodules = yield* submoduleRemoval(worktreePath, settings, gitlinksBefore);
+        if (keptSubmodules.reason !== null) return keep(keptSubmodules.reason);
         // Inspect before the lease; provider startup must not wait for directory traversal.
         const inspection = yield* measureWorktree(worktreePath, true);
         if (inspection.reason !== null) return keep(inspection.reason);

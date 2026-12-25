@@ -1136,6 +1136,16 @@ it.live.each(["repository", "uppercase", "bare"] as const)(
             "--is-bare-repository",
           ])).stdout.trim(),
         ).toBe(String(kind === "bare"));
+        // The next sweep looks first where the repository was; elsewhere it still holds work.
+        const moved = `${worktree}/dist/moved`;
+        yield* fs.rename(nested, moved);
+        expect(
+          (yield* service.runNow).entries.find((entry) => entry.path === worktree),
+        ).toMatchObject({ outcome: "kept", reason: "Contains a nested Git repository" });
+        yield* fs.remove(moved, { recursive: true });
+        expect(
+          (yield* service.runNow).entries.find((entry) => entry.path === worktree),
+        ).toMatchObject({ outcome: "removed" });
       }),
     ),
 );
@@ -1222,8 +1232,9 @@ const submoduleCleanupFixture = () =>
 it.live("removes a task folder's clean worktrees and keeps the one with uncommitted work", () =>
   runCleanupTest(
     Effect.gen(function* () {
+      let duringWalk: Effect.Effect<unknown> = Effect.void;
       const { service, fs, repo, command, setTaskFolders, setThreads, setPolicy } =
-        yield* cleanupFixture().pipe(withBigFiles());
+        yield* cleanupFixture().pipe(withBigFiles(() => duringWalk));
       const trackedRepository = Effect.fnUntraced(function* (name: string) {
         const folder = `${repo}/dist/${name}`;
         yield* fs.makeDirectory(folder, { recursive: true });
@@ -1313,6 +1324,42 @@ it.live("removes a task folder's clean worktrees and keeps the one with uncommit
 
       const checkout = `${root}/dist/api`;
       yield* command(checkout, ["checkout", "--", "tracked.txt"]);
+
+      // A submodule commit made while the walk reads the checkout is nowhere else.
+      const before = (yield* command(checkout, ["rev-parse", "HEAD"])).stdout.trim();
+      const module = `${checkout}/module`;
+      const fileProtocol = ["-c", "protocol.file.allow=always"];
+      yield* command(checkout, [...fileProtocol, "submodule", "add", web.path, "module"]);
+      yield* command(checkout, ["commit", "-m", "add module"]);
+      yield* fs.makeDirectory(`${checkout}/node_modules`);
+      yield* fs.writeFileString(`${checkout}/node_modules/big.bin`, "package\n");
+      const author = ["-c", "user.name=t", "-c", "user.email=t@example.test"];
+      duringWalk = command(module, [
+        ...author,
+        "commit-tree",
+        "HEAD^{tree}",
+        "-p",
+        "HEAD",
+        "-m",
+        "local",
+      ]).pipe(
+        Effect.flatMap(({ stdout }) => command(module, ["branch", "-f", "local", stdout.trim()])),
+        Effect.orDie,
+      );
+      const committed = yield* service.runNow;
+      expect(committed.entries.find((entry) => entry.path === checkout)).toMatchObject({
+        outcome: "kept",
+        reason: expect.stringContaining("remote-tracking"),
+      });
+      expect((yield* command(module, ["branch", "--list", "local"])).stdout).toContain("local");
+      duringWalk = Effect.void;
+      yield* command(checkout, ["reset", "--hard", before]);
+      yield* command(checkout, ["clean", "-ffdx"]);
+      yield* fs.remove(
+        `${(yield* command(checkout, ["rev-parse", "--absolute-git-dir"])).stdout.trim()}/modules`,
+        { recursive: true },
+      );
+
       setPolicy("tracked-changes");
       yield* fs.writeFileString(`${checkout}/notes.txt`, "untracked\n");
       yield* command(api.path, ["worktree", "lock", checkout]);
