@@ -2,6 +2,7 @@ import * as Dialog from "../../components/ui/Dialog";
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
+  isSameModelHandoff,
   resolveHandoffEndpoints,
   resolveModelSwitchLabel,
   type HandoffEndpoints,
@@ -142,14 +143,15 @@ export function ThreadHandoffRow(props: {
   const endpoints = useAtomValue(endpointsAtom);
   if (item.type !== "handoff" || endpoints === null) return null;
   const color = item.status === "failed" ? "#e11d48" : props.iconColor;
+  const caughtUp = isSameModelHandoff(endpoints);
   return (
     <View>
       <ThreadHandoffDivider
         environmentId={props.environmentId}
-        endpoints={endpoints}
+        endpoints={caughtUp ? { ...endpoints, from: [] } : endpoints}
         iconColor={color}
         surfaceColor={props.surfaceColor}
-        label={gt`Context handoff`}
+        label={caughtUp ? gt`Caught up on this chat` : gt`Context handoff`}
         failed={item.status === "failed"}
       />
       {carried === null ? null : (

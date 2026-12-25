@@ -28,6 +28,7 @@ import * as DateTime from "effect/DateTime";
 import { TimelineRowCtx } from "./timelineRowContext";
 import { WorkLogButton, WorkLogRow } from "./WorkLog";
 import {
+  isSameModelHandoff,
   resolveHandoffEndpoints,
   type HandoffEndpoints,
   type HandoffTimelineRun,
@@ -868,13 +869,21 @@ export function HandoffRow(props: {
   readonly failed?: boolean;
 }) {
   const gt = useGT();
-  const { from: fromEndpoints, to } = props.endpoints;
+  const { to } = props.endpoints;
+  const caughtUp = isSameModelHandoff(props.endpoints);
+  const fromEndpoints = caughtUp ? [] : props.endpoints.from;
   const settings = useAtomValue(serverEnvironment.settingsValueAtom(props.environmentId));
   const derived = deriveProviderInstanceEntries(props.providers);
   const entries = settings ? applyProviderInstanceSettings(derived, settings, null) : derived;
   return (
     <TimelineSystemDivider
-      label={props.pending ? gt`Context handoff pending` : gt`Context handoff`}
+      label={
+        props.pending
+          ? gt`Context handoff pending`
+          : caughtUp
+            ? gt`Caught up on this chat`
+            : gt`Context handoff`
+      }
       icon={ArrowRightLeftIcon}
       centerDetail
       tone={props.failed ? "danger" : "neutral"}

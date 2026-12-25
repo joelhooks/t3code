@@ -14,6 +14,8 @@ When you switch providers mid-thread, continue after a portable restart, or fork
 
 Known kinds of secrets are taken out of the text on its way to the new model: private keys, keys with a recognizable beginning, bearer tokens, addresses with a login in them, and values after names such as `password:` or `token =`. The new model sees `[secret removed; ask for it again if you need it]`, and your chat stays as it was. This cannot catch everything: a password in an ordinary sentence, a key of an unknown kind or a secret inside an image is not recognized. Use a secret card for those, which is never handed over.
 
+When you come back to a model that missed part of the chat, it gets only the turns it missed. If that is the same model, the row reads "Caught up on this chat" instead of naming a switch.
+
 The line under the handoff says what came along and what was left out. The new model gets the same information, and can look up the rest with T3 Code's thread-reading tool.
 
 A promise an agent made only in its prose is not recognized as open work. If one matters, repeat it in your next message.

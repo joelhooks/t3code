@@ -2,6 +2,7 @@ import { MACHINE_SYMBOLS } from "@t3tools/client-runtime/machine-symbols";
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
+  isSameModelHandoff,
   resolveHandoffEndpoints,
   resolveModelSwitchLabel,
   type HandoffEndpoints,
@@ -236,12 +237,13 @@ export function ThreadHandoffRow(props: {
   );
   const carried = handoffCarriedLabel(useAtomValue(carriedAtom), useLocale());
   if (item.type !== "handoff" || endpoints === null) return null;
+  const caughtUp = isSameModelHandoff(endpoints);
   return (
     <View>
       <ThreadHandoffDivider
         environmentId={props.environmentId}
-        endpoints={endpoints}
-        label={m(msg("Context handoff"))}
+        endpoints={caughtUp ? { ...endpoints, from: [] } : endpoints}
+        label={caughtUp ? m(msg("Caught up on this chat")) : m(msg("Context handoff"))}
         failed={item.status === "failed"}
       />
       {carried === null ? null : (
