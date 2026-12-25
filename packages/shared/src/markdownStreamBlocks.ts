@@ -83,6 +83,7 @@ const QUOTE_MARKERS_PATTERN = /^(?:[ \t]*>)+/gm;
 // The finished blocks of a streamed reply, so the next chunk only rescans from the last block start.
 interface StreamBlockCheckpoint {
   readonly prefix: string;
+  readonly headingIds: boolean;
   readonly finishedBlocks: ReadonlyArray<string>;
   readonly headingKeys: ReadonlySet<string>;
   readonly hadFormattedHeading: boolean;
@@ -148,7 +149,11 @@ interface ScanResult {
   readonly checkpoint: StreamBlockCheckpoint | null;
 }
 
-function scanMarkdownBlocks(text: string, base: StreamBlockCheckpoint | null): ScanResult | null {
+function scanMarkdownBlocks(
+  text: string,
+  base: StreamBlockCheckpoint | null,
+  headingIds: boolean,
+): ScanResult | null {
   const startOffset = base?.prefix.length ?? 0;
   const source = startOffset === 0 ? text : text.slice(startOffset);
   // remark-parse strips a leading BOM before recognizing the first heading.
@@ -204,8 +209,9 @@ function scanMarkdownBlocks(text: string, base: StreamBlockCheckpoint | null): S
     return false;
   };
   const headingNeedsWholeDocument = (line: string, mayUnderline = true) =>
-    (mayUnderline && SETEXT_UNDERLINE_PATTERN.test(line)) ||
-    needsWholeHeading(atxHeadingText(line));
+    headingIds &&
+    ((mayUnderline && SETEXT_UNDERLINE_PATTERN.test(line)) ||
+      needsWholeHeading(atxHeadingText(line)));
   // Only a line right after paragraph text can underline it; elsewhere "---" is a thematic break.
   let afterContentLine = false;
   // A code span can wrap lines, so raw HTML a line's spans seem to hide is rechecked per paragraph.
@@ -340,6 +346,7 @@ function scanMarkdownBlocks(text: string, base: StreamBlockCheckpoint | null): S
     const newBlockStart = startOffset + checkpointStart;
     const checkpoint: StreamBlockCheckpoint = {
       prefix: text.slice(0, newBlockStart),
+      headingIds,
       finishedBlocks,
       headingKeys: clonedHeadingKeys ?? base?.headingKeys ?? EMPTY_HEADING_KEYS,
       hadFormattedHeading: checkpointHadFormattedHeading,
@@ -362,12 +369,13 @@ function scanMarkdownBlocks(text: string, base: StreamBlockCheckpoint | null): S
 }
 
 // The cut is only valid while the line after it still starts a new block, which streaming can undo.
-function findMatchingCheckpoint(text: string): number {
+function findMatchingCheckpoint(text: string, headingIds: boolean): number {
   let bestIndex = -1;
   let bestLength = 0;
   for (let index = streamCheckpoints.length - 1; index >= 0; index--) {
-    const { prefix } = streamCheckpoints[index]!;
+    const { prefix, headingIds: hasHeadingIds } = streamCheckpoints[index]!;
     if (
+      hasHeadingIds === headingIds &&
       prefix.length > bestLength &&
       text.length > prefix.length &&
       text.charCodeAt(0) === prefix.charCodeAt(0) &&
@@ -392,12 +400,17 @@ function findMatchingCheckpoint(text: string): number {
 
 /**
  * Cuts Markdown at blank lines that close every open block, preserving a stable `finished` prefix
- * array across streaming chunks until the next block closes.
+ * array across streaming chunks until the next block closes. A renderer that gives headings no
+ * ids passes `headingIds: false`, so a heading whose id depends on the others does not keep the
+ * text whole.
  */
-export function splitMarkdownStreamBlocks(text: string): MarkdownStreamBlocks | null {
-  const matchIndex = findMatchingCheckpoint(text);
+export function splitMarkdownStreamBlocks(
+  text: string,
+  { headingIds = true }: { readonly headingIds?: boolean } = {},
+): MarkdownStreamBlocks | null {
+  const matchIndex = findMatchingCheckpoint(text, headingIds);
   const matched = matchIndex === -1 ? null : streamCheckpoints[matchIndex]!;
-  const result = scanMarkdownBlocks(text, matched);
+  const result = scanMarkdownBlocks(text, matched, headingIds);
   if (result === null) return null;
   if (result.checkpoint !== null && result.checkpoint !== matched) {
     saveStreamCheckpoint(matchIndex, result.checkpoint);
@@ -425,10 +438,10 @@ interface FoldedBlocks<Block, Finished> {
 }
 
 /**
- * Prepares a growing reply block by block. `block` runs once for each finished block and `join`
- * once for each set of them, so an update that only appends costs what the caller does with
- * `tail`. Returns null when the text has to be prepared whole: it uses syntax that spans blocks,
- * or `block` or `join` returned null because what they prepare does.
+ * Prepares a growing reply block by block for native renderers, which give headings no ids.
+ * `block` runs once for each finished block and `join` once for each set of them, so an appending
+ * update costs what the caller does with `tail`. Returns null when the text has to be prepared
+ * whole: its syntax spans blocks, or `block` or `join` returned null because what they prepare does.
  */
 export function createMarkdownBlockFold<Block extends object, Finished extends object>(
   block: (source: string) => Block | null,
@@ -437,7 +450,7 @@ export function createMarkdownBlockFold<Block extends object, Finished extends o
   // Least recently used first.
   const streams: Array<FoldedBlocks<Block, Finished>> = [];
   return (markdown) => {
-    const split = splitMarkdownStreamBlocks(markdown);
+    const split = splitMarkdownStreamBlocks(markdown, { headingIds: false });
     if (split === null) return null;
     const sources = split.finished;
     let index = streams.findIndex((stream) => stream.sources === sources);

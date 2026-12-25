@@ -58,6 +58,12 @@ const replies = {
     "See /Users/me/x.ts[docs](https://x.dev/a).",
     "And /tmp/b.ts too.",
   ].join("\n\n"),
+  "headings with code, signs, links and repeats": [
+    "## `src/state/threads.ts` & `mint()`\nText right under it with `src/a.ts`.",
+    "Underlined `src/b.ts`\n---\nand https://example.com/a.",
+    "## Setup\n\n- ### `src/c.ts:4`\n\n> ## [docs](https://example.com/b): *how*",
+    "## Setup\n\nEnds with i<n and `src/d.ts`.",
+  ].join("\n\n"),
   "CRLF line endings": "One `src/a.ts`\r\n\r\ntwo https://example.com\r\n",
 };
 
@@ -81,7 +87,14 @@ describe("nativeMarkdown", () => {
     }
   });
 
-  it("prepares a finished block once while the reply grows", () => {
+  it.each([
+    "",
+    "## `src/state/threads.ts`\n\n",
+    "## `mint()`\n\n",
+    "## Before & after\n\n",
+    "## Setup\n\n## Setup\n\n",
+    "Setup\n---\n\n",
+  ])("prepares a finished block once while the reply grows: %j", (headings) => {
     let labelled = 0;
     const options: NativeMarkdownOptions = {
       fileLink,
@@ -91,7 +104,7 @@ describe("nativeMarkdown", () => {
         return href;
       },
     };
-    const reply = "![shot](/tmp/shot.png)\n\nThe next paragraph is still being written";
+    const reply = `${headings}![shot](/tmp/shot.png)\n\nThe next paragraph is still being written`;
     for (let end = reply.indexOf("The") + 1; end <= reply.length; end += 1) {
       nativeMarkdown(reply.slice(0, end), options);
     }

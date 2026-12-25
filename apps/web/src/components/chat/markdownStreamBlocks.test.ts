@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { wordsHast } from "~/markdown/wordsHast";
 import {
+  createMarkdownBlockFold,
   splitMarkdownBlocks,
   splitMarkdownStreamBlocks,
 } from "@t3tools/shared/markdownStreamBlocks";
@@ -95,6 +96,16 @@ describe("splitMarkdownBlocks", () => {
       `## ${heading}\n\n`,
       "Next paragraph.",
     ]);
+  });
+
+  it("numbers repeated headings after a fold has split the same text without ids", () => {
+    const text = "## Setup\n\nFirst.\n\n## Setup\n\nSecond.";
+    const fold = createMarkdownBlockFold(
+      (source) => ({ source }),
+      (blocks) => blocks,
+    );
+    expect(fold(text)?.tail).toBe("Second.");
+    expect(splitMarkdownBlocks(text)).toBeNull();
   });
 
   it("splits only between closed blocks", () => {
