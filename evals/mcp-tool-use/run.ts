@@ -85,6 +85,7 @@ import {
 import { AttachmentToolkit } from "../../apps/server/src/mcp/toolkits/attachment/tools.ts";
 import { DeviceToolkit } from "../../apps/server/src/mcp/toolkits/device/tools.ts";
 import { FeedbackToolkit } from "../../apps/server/src/mcp/toolkits/feedback/tools.ts";
+import { RootToolkit } from "../../apps/server/src/mcp/toolkits/root/tools.ts";
 import {
   automaticFeedbackNote,
   FEEDBACK_AWAITING_APPROVAL_NOTE,
@@ -431,6 +432,8 @@ export const McpToolUseCase = Schema.Struct({
     forge: Schema.optional(Schema.Boolean),
     /** The server has the `code_mode` flag, so a Claude thread can run programs over T3's tools. */
     codeMode: Schema.optional(Schema.Boolean),
+    /** true: the machine has a root checker, so T3 offers `request_root_command`. */
+    rootChecker: Schema.optional(Schema.Boolean),
     /** delegate_task `role` for a delegated child. T3 builds the child's first message from it. */
     delegateRole: Schema.optional(OrchestratorMcpTaskRole),
     context: Schema.optional(Schema.String),
@@ -602,6 +605,7 @@ const t3Toolkits = [
   ThemeToolkit,
   HomeWidgetToolkit,
   FeedbackToolkit,
+  RootToolkit,
   PreviewControlsToolkit,
   WorktreeToolkit,
   PullRequestsToolkit,
@@ -671,6 +675,7 @@ const defaultAgentFeedback = DEFAULT_SERVER_SETTINGS.agentFeedback.mode;
 const hiddenWhileFeedbackOff = enabledWhen(McpInvocationContext.hiddenWhileFeedbackOff);
 // T3 lists PR and CI tools only to a thread whose project is on a forge it reads.
 const hiddenWithoutForge = enabledWhen(McpInvocationContext.hiddenWithoutForge);
+const hiddenWithoutRootChecker = enabledWhen(McpInvocationContext.hiddenWithoutRootChecker);
 /**
  * `tools` is T3 as shipped. `raw` takes away T3's PR, CI and issue tools and their instructions,
  * so the agent works the forge with CLIs alone, to measure what the tools save.
@@ -688,6 +693,7 @@ const forArm = (value: string, arm: Arm | undefined) =>
 const visibleT3Tools = (options: {
   readonly subagent?: boolean;
   readonly forge?: boolean;
+  readonly rootChecker?: boolean;
   readonly agentFeedback?: AgentFeedbackMode;
   readonly arm?: Arm;
 }) =>
@@ -697,6 +703,7 @@ const visibleT3Tools = (options: {
       ((options.agentFeedback ?? defaultAgentFeedback) !== "off" ||
         !hiddenWhileFeedbackOff.has(tool.name)) &&
       (options.forge !== false || !hiddenWithoutForge.has(tool.name)) &&
+      (options.rootChecker === true || !hiddenWithoutRootChecker.has(tool.name)) &&
       !(options.subagent === true && hiddenFromSubagents.has(tool.name)),
   );
 
@@ -820,6 +827,7 @@ export const buildBase = (
     readonly keepUserInstructions: boolean;
     readonly subagent?: boolean;
     readonly forge?: boolean;
+    readonly rootChecker?: boolean;
     /** A native subagent starts from its task: T3 appends nothing to its system prompt. */
     readonly nativeSubagent?: boolean;
     /** false: the thread has no agent device access, so T3's text leaves devices out. */
@@ -932,6 +940,33 @@ type Base = ReturnType<typeof buildBase> & {
   readonly subagentContext?: string;
 };
 
+/** T3 registers it a second time for Codex, as a plain tool call outside Code Mode. */
+const CODEX_DIRECT_NAMESPACE = "mcp__t3_code_direct";
+/** Codex passes on these schema keys and drops the rest, such as `pattern`. */
+const CODEX_SCHEMA_KEYS = new Set(["type", "description", "enum", "items", "required", "anyOf"]);
+const codexParameters = (schema: unknown): unknown =>
+  Array.isArray(schema)
+    ? schema.map(codexParameters)
+    : isRecord(schema)
+      ? Object.fromEntries(
+          Object.entries(schema).flatMap(([key, value]) =>
+            key === "properties" && isRecord(value)
+              ? [
+                  [
+                    key,
+                    Object.fromEntries(
+                      Object.entries(value).map(([name, field]) => [name, codexParameters(field)]),
+                    ),
+                  ],
+                ]
+              : CODEX_SCHEMA_KEYS.has(key)
+                ? [[key, codexParameters(value)]]
+                : [],
+          ),
+        )
+      : schema;
+const isCodexRootTool = (tool: ApiTool) => tool.name === `${T3_PREFIX}request_root_command`;
+
 /** Keep the captured harness prompt and tools; replace app-owned context and the real user. */
 const buildCodexBase = (
   template: typeof ResponsesRequest.Type,
@@ -941,6 +976,7 @@ const buildCodexBase = (
     readonly effort?: string | undefined;
     readonly subagent?: boolean;
     readonly forge?: boolean;
+    readonly rootChecker?: boolean;
     /** false: the thread has no agent device access, so T3's text leaves devices out. */
     readonly deviceAccess?: boolean;
     /** false: the thread has no agent browser access, so T3's text leaves the browser out. */
@@ -1009,6 +1045,21 @@ const buildCodexBase = (
     .filter((tool): tool is ApiTool => isRecord(tool) && typeof tool.name === "string");
   if (!nativeTools.some((tool) => tool.name === "exec"))
     throw new Error("Codex template needs code-mode exec.");
+  const direct = t3.filter(isCodexRootTool).map((tool) => ({
+    type: "function",
+    name: tool.name.slice(T3_PREFIX.length),
+    description: tool.description,
+    strict: false,
+    parameters: codexParameters(tool.input_schema),
+  }));
+  const offered = input.find((item) => item.type === "additional_tools");
+  if (direct.length > 0 && Array.isArray(offered?.tools))
+    offered.tools.push({
+      type: "namespace",
+      name: CODEX_DIRECT_NAMESPACE,
+      description: "Tools in the mcp__t3_code_direct namespace.",
+      tools: direct,
+    });
   return {
     model: options.model,
     system: [],
@@ -1987,6 +2038,8 @@ export const t3Default = (
         ? { status: "saved", file: fileFor(id) }
         : { status: "saved", secretRef: `secret-ref:${id}` };
     }
+    case "request_root_command":
+      return { status: "done", exitCode: 0, output: "" };
     case "unlink_pull_request":
       return { ...pr(), wasLinked: sample.linked.delete(pr().url) };
     case "unlink_pull_requests": {
@@ -3361,10 +3414,12 @@ export const executeCodex = async (
 };
 
 const codexCatalog = (base: Base) => [
-  ...base.t3.map((tool) => ({
-    name: tool.name.replace("mcp__t3-code__", "mcp__t3_code__"),
-    description: `${valueText(tool.description)}\nInput JSON schema: ${JSON.stringify(tool.input_schema)}`,
-  })),
+  ...base.t3
+    .filter((tool) => !isCodexRootTool(tool))
+    .map((tool) => ({
+      name: tool.name.replace("mcp__t3-code__", "mcp__t3_code__"),
+      description: `${valueText(tool.description)}\nInput JSON schema: ${JSON.stringify(tool.input_schema)}`,
+    })),
   ...[
     ...valueText(base.nativeTools.find((tool) => tool.name === "exec")?.description).matchAll(
       /### `([^`]+)`/g,
@@ -3407,7 +3462,10 @@ const callCodex = Effect.fn("evaluateMcpToolUse.callCodex")(function* (
           {
             type: "tool_use",
             id: item.call_id,
-            name: item.name,
+            name:
+              item.namespace === CODEX_DIRECT_NAMESPACE
+                ? `${T3_PREFIX}${valueText(item.name)}`
+                : item.name,
             input:
               item.type === "custom_tool_call" ? item.input : JSON.parse(valueText(item.arguments)),
           },
@@ -3993,6 +4051,7 @@ const main = Effect.gen(function* () {
     forge: boolean,
     agentFeedback: AgentFeedbackMode = defaultAgentFeedback,
     codeMode = false,
+    rootChecker = false,
   ): Effect.Effect<Base, Schema.SchemaError> =>
     codex
       ? decodeCodexCapture(template).pipe(
@@ -4003,6 +4062,7 @@ const main = Effect.gen(function* () {
               effort: flags.effort,
               subagent: role === "delegated-child",
               forge,
+              rootChecker,
               deviceAccess,
               browserAccess,
               agentFeedback,
@@ -4019,6 +4079,7 @@ const main = Effect.gen(function* () {
               subagent: role === "delegated-child",
               nativeSubagent: role === "native-subagent",
               forge,
+              rootChecker,
               deviceAccess,
               browserAccess,
               agentFeedback,
@@ -4036,15 +4097,18 @@ const main = Effect.gen(function* () {
   // Codex has no native subagents; its cases with that role run as top-level threads.
   const baseKey = (testCase: McpToolUseCase) => {
     const { setup } = testCase;
-    return `${codex && setup.role === "native-subagent" ? "top" : setup.role}:${setup.world?.deviceAgentAccess !== false}:${setup.world?.browserAgentAccess !== false}:${setup.forge !== false}:${setup.world?.agentFeedback ?? defaultAgentFeedback}:${usesCodeMode(testCase)}`;
+    return `${codex && setup.role === "native-subagent" ? "top" : setup.role}:${setup.world?.deviceAgentAccess !== false}:${setup.world?.browserAgentAccess !== false}:${setup.forge !== false}:${setup.world?.agentFeedback ?? defaultAgentFeedback}:${usesCodeMode(testCase)}:${setup.rootChecker === true}`;
   };
   const base = yield* buildFor("top", true, true, true);
-  const bases = new Map<string, Base>([[`top:true:true:true:${defaultAgentFeedback}:false`, base]]);
+  const bases = new Map<string, Base>([
+    [`top:true:true:true:${defaultAgentFeedback}:false:false`, base],
+  ]);
   for (const testCase of selected) {
     const key = baseKey(testCase);
     if (bases.has(key)) continue;
-    const [role, device, browser, forge, feedback, codeMode] = key.split(":") as [
+    const [role, device, browser, forge, feedback, codeMode, rootChecker] = key.split(":") as [
       McpToolUseCase["setup"]["role"],
+      string,
       string,
       string,
       string,
@@ -4060,6 +4124,7 @@ const main = Effect.gen(function* () {
         forge === "true",
         feedback as AgentFeedbackMode,
         codeMode === "true",
+        rootChecker === "true",
       ),
     );
   }
