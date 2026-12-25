@@ -9471,13 +9471,17 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 if (!(yield* awaitRequestTurn(handlerGeneration)))
                   return { outcome: { outcome: "cancelled" } } as const;
               }
+              const declineOnceHandedOff = Effect.gen(function* () {
+                if (!handedOff || (yield* Ref.get(activeTurn)) !== null) return undefined;
+                yield* cancelHandedOffWake;
+                return permissionOutcome(undefined);
+              });
               const admitted = yield* runRuntimeCallbackAtGeneration(
                 handlerGeneration,
                 Effect.gen(function* () {
-                  if (handedOff && (yield* Ref.get(activeTurn)) === null) {
-                    yield* cancelHandedOffWake;
-                    return { _tag: "Immediate" as const, response: permissionOutcome(undefined) };
-                  }
+                  const declined = yield* declineOnceHandedOff;
+                  if (declined !== undefined)
+                    return { _tag: "Immediate" as const, response: declined };
                   const context = followsAgentWorkState
                     ? yield* Ref.get(activeTurn)
                     : yield* activeContext;
@@ -9526,7 +9530,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                       transportRequestId,
                       nativeResponseAcknowledgement,
                     );
-                    return response;
+                    // Another provider can take the thread over between the two callbacks.
+                    return (yield* declineOnceHandedOff) ?? response;
                   }),
                 );
                 return Option.isSome(checked) ? checked.value : yield* Effect.never;

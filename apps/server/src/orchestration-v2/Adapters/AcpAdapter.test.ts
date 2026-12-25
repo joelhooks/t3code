@@ -71,6 +71,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as FiberSet from "effect/FiberSet";
 import * as FileSystem from "effect/FileSystem";
 import * as Latch from "effect/Latch";
 import * as Option from "effect/Option";
@@ -4069,6 +4070,42 @@ describe("AcpAdapter", () => {
       assert.deepEqual(yield* ask(), { outcome: { outcome: "selected", optionId: "allow-once" } });
       yield* acp.harness.session.handOffThread!(acp.thread.appThread.id);
       assert.deepEqual(yield* ask(), { outcome: { outcome: "cancelled" } });
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("[#65509] declines an allow that another provider's takeover overtook", () =>
+    Effect.gen(function* () {
+      const acp = yield* openAcpHarness({
+        runtimeMode: "full-access",
+        continuation: true,
+        flavor: { followAgentWorkState: true },
+        runtime: { onPrompt: () => Effect.succeed(END_TURN) },
+      });
+      const fromCallback = yield* FiberSet.makeRuntime();
+      let reads = 0;
+      let takeOverAt = Number.POSITIVE_INFINITY;
+      const ask = () =>
+        acp.controller().requestPermission({
+          sessionId: SESSION_ID,
+          toolCall: { toolCallId: "tool-call-1", title: "Run cmd", kind: "execute" },
+          options: [
+            {
+              optionId: "allow-once",
+              name: "Allow",
+              // Policy picks the option last, after the check that this agent still has the thread.
+              get kind() {
+                reads += 1;
+                if (reads === takeOverAt)
+                  fromCallback(acp.harness.session.handOffThread!(acp.thread.appThread.id));
+                return "allow_once" as const;
+              },
+            },
+          ],
+        });
+      assert.deepEqual(yield* ask(), { outcome: { outcome: "selected", optionId: "allow-once" } });
+      takeOverAt = reads * 2;
+      assert.deepEqual(yield* ask(), { outcome: { outcome: "cancelled" } });
+      assert.equal(reads, takeOverAt);
     }).pipe(Effect.provide(layerTest)),
   );
 
