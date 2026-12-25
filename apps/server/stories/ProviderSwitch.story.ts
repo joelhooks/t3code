@@ -1174,6 +1174,54 @@ describe("Spec: A Schedule's Private Session Is Not Part Of A Switch", () => {
     );
   });
 
+  for (const busy of [false, true]) {
+    it.effect(`an answer reaches the job on its own provider, conversation busy: ${busy}`, () => {
+      const { story, t, turn, created } = chat(`job-answer-${busy}`);
+      const { claude, codex } = story.providers;
+      return story(
+        created,
+        ...turn("codex", "hello"),
+        Story.when(Thread.send(t, "daily job", job("claude"))),
+        Story.turnStarts(t, /daily job$/, { provider: claude }),
+        Story.emit(askToDelete(t)),
+        Story.emit(Provider.turnCompleted(t)),
+        Story.when(Thread.send(t, "carry on", model("codex"))),
+        Story.turnStarts(t, /carry on$/, { provider: codex }),
+        ...(busy ? [] : [Story.emit(Provider.turnCompleted(t))]),
+        Story.when(Thread.respond(t, "ask", { answers: { q: "Yes" } })),
+        ...(busy ? [Story.emit(Provider.turnCompleted(t))] : []),
+        Story.turnStarts(t, /Yes$/, { provider: claude }),
+        Story.projection(t, ({ runs }) => {
+          assert.equal(runs.at(-1)?.providerThreadId, runs[1]?.providerThreadId);
+        }),
+        Story.emit(Provider.turnCompleted(t)),
+        Story.when(Thread.send(t, "next step")),
+        Story.turnStarts(t, /next step$/, { provider: codex }),
+      );
+    });
+  }
+
+  it.effect("an answer whose session was cleared away stays with the conversation", () => {
+    const { story, t, turn, created } = chat("job-answer-cleared");
+    const { claude, codex } = story.providers;
+    return story(
+      created,
+      ...turn("codex", "hello"),
+      Story.when(Thread.send(t, "daily job", job("claude"))),
+      Story.turnStarts(t, /daily job$/, { provider: claude }),
+      Story.emit(askToDelete(t)),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.when(Thread.send(t, "carry on", model("codex"))),
+      Story.turnStarts(t, /carry on$/, { provider: codex }),
+      Story.when(Thread.queue(t, "start over", { freshContext: true })),
+      Story.when(Thread.respond(t, "ask", { answers: { q: "Yes" } })),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.turnStarts(t, /start over$/, { provider: codex }),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.turnStarts(t, /Yes$/, { provider: codex }),
+    );
+  });
+
   it.effect("a job's session that somebody writes to is the conversation's", () => {
     const { story, turn, took, created } = chat("job-adopted");
     return story(
