@@ -1,4 +1,4 @@
-import { CommandId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, type ProviderThreadId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   PullRequestChecksState,
   PullRequestUnavailableError,
@@ -67,6 +67,7 @@ export class PullRequestWatchService extends Context.Service<
       readonly target: PullRequestTarget;
       readonly watching: boolean;
       readonly until?: PullRequestWatchUntil | undefined;
+      readonly startedBy?: ProviderThreadId | undefined;
     }) => Effect.Effect<
       ResolvedTarget & {
         readonly watching: boolean;
@@ -122,6 +123,7 @@ const make = Effect.gen(function* () {
     readonly target: PullRequestTarget;
     readonly watching: boolean;
     readonly until?: PullRequestWatchUntil | undefined;
+    readonly startedBy?: ProviderThreadId | undefined;
   }) {
     const { watching } = input;
     const call = yield* Effect.acquireRelease(
@@ -233,6 +235,7 @@ const make = Effect.gen(function* () {
           watching,
           ...(watching ? { link: { url: target.url, source: "agent" as const } } : {}),
           ...(watching && input.until !== undefined && { until: input.until }),
+          ...(watching && input.startedBy !== undefined && { startedBy: input.startedBy }),
           ...(watching && { expectedEndedWatch }),
           ...(watching && checksPendingAtStart !== undefined
             ? { checksPending: checksPendingAtStart }

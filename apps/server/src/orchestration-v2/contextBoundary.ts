@@ -5,8 +5,20 @@ import type {
   OrchestrationV2ThreadProjection,
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
+import { modelSelectionsEqual } from "@t3tools/shared/model";
+import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 
 import { cancelledBeforeStart } from "./RestartBackgroundNote.ts";
+
+/** What the choice of a session needs to know about every run of a thread. */
+export interface RunTrace extends Pick<
+  OrchestrationV2Run,
+  "id" | "ordinal" | "status" | "providerThreadId" | "providerInstanceId" | "modelSelection"
+> {
+  /** False for a run that ended before its prompt got to the provider. */
+  readonly reachedModel: boolean;
+  readonly broughtHandoff: boolean;
+}
 
 type Prompt = Extract<OrchestrationV2TurnItem, { type: "user_message" }>;
 type PromptIndex = { byRun: Map<string, Prompt>; byMessage: Map<string, Prompt> };
@@ -112,6 +124,104 @@ export function onlyScheduleWroteTo(
       ? item.scheduledTaskId !== undefined
       : continued !== undefined && item.creationSource === "server";
   });
+}
+
+/** The thread's model is the one a job left it on; nobody picked it for the conversation. */
+export function threadModelLeftByJob(
+  projection: Pick<
+    OrchestrationV2ThreadProjection,
+    "thread" | "providerThreads" | "runs" | "turnItems"
+  >,
+  runs: ReadonlyArray<Pick<RunTrace, "status" | "providerThreadId" | "modelSelection">>,
+): boolean {
+  const ranLastOn = runs.findLast(
+    (run) =>
+      run.status !== "queued" &&
+      modelSelectionsEqual(run.modelSelection, projection.thread.modelSelection),
+  );
+  return ranLastOn !== undefined && privateSessionOf(projection, ranLastOn) !== undefined;
+}
+
+/** The schedule's private session a run ran in. Undefined for a run of the conversation. */
+function privateSessionOf(
+  projection: Pick<OrchestrationV2ThreadProjection, "providerThreads" | "runs" | "turnItems">,
+  run: Pick<OrchestrationV2Run, "providerThreadId">,
+): OrchestrationV2ProviderThread | undefined {
+  const session = projection.providerThreads.find((row) => row.id === run.providerThreadId);
+  return session !== undefined && startedByScheduledFreshRun(projection, session)
+    ? session
+    : undefined;
+}
+
+/**
+ * Why a run cut off by a restart is not continued: its session went on, or its conversation moved to
+ * another provider. What a job did meanwhile is no reason for the conversation, nor the reverse.
+ */
+export function ranOnSince(
+  projection: Pick<
+    OrchestrationV2ThreadProjection,
+    "thread" | "providerThreads" | "runs" | "turnItems"
+  >,
+  source: OrchestrationV2Run,
+): "newer-run" | "provider-changed" | undefined {
+  const session = privateSessionOf(projection, source);
+  if (
+    projection.runs.some(
+      (run) =>
+        run.id !== source.id &&
+        run.status !== "queued" &&
+        !cancelledBeforeStart(run) &&
+        runRanAfter(run, source) &&
+        privateSessionOf(projection, run)?.id === session?.id,
+    )
+  ) {
+    return "newer-run";
+  }
+  return session === undefined &&
+    projection.thread.providerInstanceId !== source.providerInstanceId &&
+    !threadModelLeftByJob(projection, projection.runs)
+    ? "provider-changed"
+    : undefined;
+}
+
+/**
+ * The conversation's runs that `session` never saw: they ran on another session, and no run of this
+ * one has brought a handoff since. It does not matter why the conversation came to this session, nor
+ * that later runs went on without what it missed. A job's private session is meant to see none.
+ */
+export function runsMissedBy(
+  projection: Pick<OrchestrationV2ThreadProjection, "providerThreads" | "runs" | "turnItems">,
+  runs: ReadonlyArray<RunTrace>,
+  session: OrchestrationV2ProviderThread,
+): ReadonlyArray<RunTrace> {
+  if (startedByScheduledFreshRun(projection, session)) return [];
+  const native = (row: OrchestrationV2ProviderThread) =>
+    row.nativeThreadRef?.nativeId == null
+      ? undefined
+      : `${row.nativeThreadRef.driver}:${row.nativeThreadRef.nativeId}`;
+  // Accounts of one provider can share a native conversation, each with a row of its own.
+  const own = new Set(
+    projection.providerThreads
+      .filter(
+        (row) =>
+          row.id === session.id || (native(row) !== undefined && native(row) === native(session)),
+      )
+      .map((row) => row.id),
+  );
+  const boundary = contextBoundaryOrdinal(projection);
+  let missed: Array<RunTrace> = [];
+  for (const run of runs) {
+    if (run.ordinal < boundary || run.status === "rolled_back" || !run.reachedModel) continue;
+    if (run.providerThreadId !== null && own.has(run.providerThreadId)) {
+      if (run.broughtHandoff) missed = [];
+    } else if (privateSessionOf(projection, run) === undefined) {
+      missed.push(run);
+    }
+  }
+  // One that still runs has not been answered, so it is not something to hand on.
+  return missed.filter(
+    (run) => !["preparing", "starting", "running", "waiting"].includes(run.status),
+  );
 }
 
 /** Ordinal of the latest started, not rolled back, fresh-context run. Runs before it never reach a provider again. */

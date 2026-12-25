@@ -7,6 +7,7 @@ import {
   NonNegativeInt,
   PositiveInt,
   ProjectId,
+  ProviderThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
 import {
@@ -86,6 +87,8 @@ export type ThreadPullRequestKey = typeof ThreadPullRequestKey.Type;
 
 export const ThreadPullRequestWatch = Schema.Struct({
   startedAt: IsoDateTime,
+  /** The provider session that asked for it last, which its wakes go to when a schedule owns it. */
+  startedBy: Schema.optional(ProviderThreadId),
   /** When the agent last asked for this watch again while it was already on. */
   requestedAt: Schema.optional(IsoDateTime),
   headSha: Schema.NullOr(TrimmedNonEmptyString),

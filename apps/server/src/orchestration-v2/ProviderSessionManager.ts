@@ -2126,6 +2126,47 @@ export const layerWithOptions = (
           ),
         );
 
+      /** What keeps an idle session, as kinds and counts for the log. */
+      const describeIdleHold = Effect.fnUntraced(
+        function* (
+          entry: LiveSessionEntry,
+          found: { readonly runtimeWork: boolean; readonly listeningAgentServer: boolean },
+        ) {
+          const backgroundWork: Record<string, number> = {};
+          if (found.runtimeWork) {
+            for (const threadId of entry.attachedThreadIds) {
+              const { providerThreads } = yield* projectionStore.getThreadRecords(threadId, [
+                "providerThreads",
+              ]);
+              for (const providerThread of providerThreads) {
+                if (providerThread.providerSessionId !== entry.runtime.providerSessionId) continue;
+                for (const { kind } of providerThread.pendingBackgroundTasks ?? [])
+                  backgroundWork[kind] = (backgroundWork[kind] ?? 0) + 1;
+              }
+            }
+            // Such as a wake the agent is still owed: the runtime counts it but lists no task.
+            if (Object.keys(backgroundWork).length === 0) backgroundWork.unlisted = 1;
+          }
+          const preparingCompactions = yield* Ref.get(entry.preparingCompactions);
+          const readyCompactions = (yield* Ref.get(entry.readyCompactions)).size;
+          const undelivered = yield* Effect.filter(entry.idleThreadUnloads.values(), (pending) =>
+            Effect.map(
+              delegatedChildArchive(pending.threadId),
+              (child) => child === "awaiting_delivery",
+            ),
+          );
+          return {
+            ...(found.runtimeWork ? { backgroundWork } : {}),
+            // Not looked for beside background work that ends with the process.
+            ...(found.listeningAgentServer ? { listeningAgentServer: true } : {}),
+            ...(preparingCompactions > 0 ? { preparingCompactions } : {}),
+            ...(readyCompactions > 0 ? { readyCompactions } : {}),
+            ...(undelivered.length > 0 ? { undeliveredChildren: undelivered.length } : {}),
+          };
+        },
+        (effect) => effect.pipe(Effect.catchCause(() => Effect.succeed({ heldBy: "unreadable" }))),
+      );
+
       const releaseIfStillIdle = Effect.fn("ProviderSessionManager.releaseIfStillIdle")(
         function* (input: {
           readonly providerSessionId: ProviderSessionId;
@@ -2171,6 +2212,11 @@ export const layerWithOptions = (
               ),
             );
           if (hasPendingWork) {
+            // Read before the checks below, which still see a turn that starts meanwhile.
+            const hold = yield* describeIdleHold(entry, {
+              runtimeWork: hasPendingRuntimeWork,
+              listeningAgentServer: hasListeningAgentServer,
+            });
             const now = yield* Clock.currentTimeMillis;
             const pinnedSinceMs = entry.pinnedSinceMs ?? now;
             // Closing the process would kill work that ends with it, so only cap pins it would survive.
@@ -2196,13 +2242,14 @@ export const layerWithOptions = (
               yield* Effect.logInfo("orchestration-v2.driver-session.idle-release-deferred", {
                 providerSessionId: input.providerSessionId,
                 pinnedForMs: now - pinnedSinceMs,
-                ...(hasListeningAgentServer ? { listeningAgentServer: true } : {}),
+                ...hold,
               });
               return "retry";
             }
             yield* Effect.logWarning("orchestration-v2.driver-session.idle-release-pin-expired", {
               providerSessionId: input.providerSessionId,
               pinnedForMs: now - pinnedSinceMs,
+              ...hold,
             });
           }
           // Closing skips the threads' own idle unloads, so archive delivered children first.

@@ -258,7 +258,7 @@ const run = Effect.fn("Story.run")(function* (
       nextMessageId: commandContext.nextMessageId,
     });
     const afterSequence = yield* eventSink.latestSequence().pipe(Effect.orDie);
-    yield* Queue.offerAll(turn.session, built.events);
+    yield* Queue.offerAll(built.session ?? turn.session, built.events);
     if (built.end === "eof") yield* Queue.end(turn.session);
     else if (built.end !== undefined) yield* Queue.fail(turn.session, built.end);
     if (built.ingested !== undefined) yield* awaitRecorded(afterSequence, built.ingested);

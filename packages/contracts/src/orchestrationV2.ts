@@ -1742,6 +1742,21 @@ export function isQueuedProviderThreadPlaceholder(
   );
 }
 
+/**
+ * The session a thread is on after `updated` replaced `stored`. Only a run that starts on a session
+ * moves the thread there. A late report of any other session, or the clean-up after a restart, does
+ * not.
+ */
+export function activeProviderThreadAfter(
+  activeProviderThreadId: ProviderThreadId | null,
+  stored: Pick<OrchestrationV2ProviderThread, "lastRunOrdinal"> | undefined,
+  updated: OrchestrationV2ProviderThread,
+): ProviderThreadId | null {
+  if (isQueuedProviderThreadPlaceholder(updated)) return activeProviderThreadId;
+  const runStarted = (updated.lastRunOrdinal ?? 0) > (stored?.lastRunOrdinal ?? 0);
+  return activeProviderThreadId === null || runStarted ? updated.id : activeProviderThreadId;
+}
+
 export const OrchestrationV2RuntimeRequest = Schema.Struct({
   id: RuntimeRequestId,
   nodeId: NodeId,
@@ -4036,6 +4051,7 @@ export const OrchestrationV2Command = Schema.Union([
     threadId: ThreadId,
     ...ThreadPullRequestKey.fields,
     watching: Schema.Boolean,
+    startedBy: Schema.optional(ProviderThreadId),
     /** With `watching`, sets how long the watch holds its thread; absent keeps the current one. */
     until: Schema.optional(PullRequestWatchUntil),
     /** Whether CI was pending with no failure yet when the watch started, so any failure is news. */

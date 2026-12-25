@@ -220,7 +220,13 @@ export const Thread = {
     threadId: ThreadId,
     text: string,
     instanceId: ProviderInstanceId,
-    options: { readonly fromWatch?: true } = {},
+    options: {
+      readonly fromWatch?: true;
+      /** The session the run with this ordinal opened. Default: the provider's newest. */
+      readonly openedBy?: number;
+      /** As a wake that names no session. */
+      readonly unnamed?: true;
+    } = {},
   ): CommandBuilder => ({
     _tag: "CommandBuilder",
     label: "wake " + quote(text),
@@ -229,7 +235,11 @@ export const Thread = {
       const { providerThreads } = yield* projectionOf(ctx.orchestrator, tid);
       const reporting = yield* orFail(
         providerThreads
-          .filter((candidate) => candidate.providerInstanceId === instanceId)
+          .filter(
+            (candidate) =>
+              candidate.providerInstanceId === instanceId &&
+              (options.openedBy === undefined || candidate.firstRunOrdinal === options.openedBy),
+          )
           .toSorted((left, right) => (left.firstRunOrdinal ?? 0) - (right.firstRunOrdinal ?? 0))
           .at(-1),
         `wake: no session on ${instanceId}`,
@@ -251,7 +261,7 @@ export const Thread = {
             },
           },
         ),
-        askingProviderThreadId: reporting.id,
+        ...(options.unnamed ? {} : { askingProviderThreadId: reporting.id }),
       };
     }),
   }),
@@ -783,21 +793,70 @@ export const Thread = {
       }),
   }),
 
-  watchPr: (threadId: ThreadId, number: number): CommandBuilder => ({
+  watchPr: (
+    threadId: ThreadId,
+    number: number,
+    /** The session the run with this ordinal opened asks for it. */
+    options: { readonly by?: number } = {},
+  ): CommandBuilder => ({
     _tag: "CommandBuilder",
     label: `watchPr (#${number})`,
     threadId,
-    build: (ctx, tid) =>
-      Effect.succeed({
-        type: "thread.pull-request.watch",
+    build: Effect.fn("Story.Thread.watchPr")(function* (ctx, tid) {
+      const { providerThreads } = yield* projectionOf(ctx.orchestrator, tid);
+      const startedBy =
+        options.by === undefined
+          ? undefined
+          : providerThreads.find((row) => row.firstRunOrdinal === options.by)?.id;
+      return {
+        ...(startedBy === undefined ? {} : { startedBy }),
+        type: "thread.pull-request.watch" as const,
         commandId: ctx.nextCommandId("watch-pr"),
         threadId: tid,
         host: "github.com",
         repository: "pingdotgg/t3code",
         number,
         watching: true,
-        link: { url: `https://github.com/pingdotgg/t3code/pull/${number}`, source: "agent" },
-      }),
+        link: {
+          url: `https://github.com/pingdotgg/t3code/pull/${number}`,
+          source: "agent" as const,
+        },
+      };
+    }),
+  }),
+
+  /** News on a watched pull request, as PullRequestWatchReactor records it. */
+  pullRequestNews: (threadId: ThreadId, number: number, text: string): CommandBuilder => ({
+    _tag: "CommandBuilder",
+    label: `pullRequestNews (#${number})`,
+    threadId,
+    build: Effect.fn("Story.Thread.pullRequestNews")(function* (ctx, tid) {
+      const { thread } = yield* projectionOf(ctx.orchestrator, tid);
+      const link = (thread.pullRequests ?? []).find((row) => row.number === number);
+      const stored = yield* orFail(link?.watch, `pullRequestNews: #${number} is not watched`);
+      // A read builds the watch from what the host says, so what only the agent set is not in it.
+      const { startedBy: _startedBy, requestedAt: _requestedAt, until: _until, ...watch } = stored;
+      return {
+        type: "thread.pull-request-watch.sync" as const,
+        commandId: ctx.nextCommandId("pr-news"),
+        threadId: tid,
+        host: "github.com",
+        repository: "pingdotgg/t3code",
+        number,
+        startedAt: watch.startedAt,
+        watch,
+        wake: {
+          messageId: ctx.nextMessageId("pr-news"),
+          text,
+          includesRemarks: true,
+          notification: {
+            source: { kind: "monitor" as const },
+            outcome: "updated" as const,
+            summary: `#${number}: news`,
+          },
+        },
+      };
+    }),
   }),
 
   unwatchPr: (threadId: ThreadId, number: number): CommandBuilder => ({

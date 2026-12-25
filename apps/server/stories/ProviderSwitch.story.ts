@@ -7,6 +7,7 @@ import {
 import { ChatAttachmentId, ChatFileAttachment } from "@t3tools/contracts/chatAttachment";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ProviderEventBuilder } from "../testkit/story/ProviderEvents.ts";
+import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 import * as Effect from "effect/Effect";
 import {
@@ -1029,7 +1030,13 @@ describe("Spec: A Schedule's Private Session Is Not Part Of A Switch", () => {
   /** Every session keeps background work, so none closes at a switch; `taken` are those that lost the thread. */
   const chat = (
     name: string,
-    options: { readonly idle?: true; readonly projectDisables?: ReadonlyArray<string> } = {},
+    options: {
+      readonly idle?: true;
+      readonly projectDisables?: ReadonlyArray<string>;
+      /** Only Claude hands a thread over, as in the real adapters. */
+      readonly onlyClaudeHandsOver?: true;
+      readonly reportsSteers?: true;
+    } = {},
   ) => {
     const taken = new Set<ProviderSessionId>();
     const busy = {
@@ -1042,6 +1049,8 @@ describe("Spec: A Schedule's Private Session Is Not Part Of A Switch", () => {
           return ["Read the logs"];
         }),
     } as const;
+    const { handOffThread: _none, ...staying } = busy;
+    const steers = options.reportsSteers ? { reportsSteerAcceptance: true } : {};
     const story = Story.make({
       name,
       defaultModel: model("codex").modelSelection,
@@ -1050,9 +1059,9 @@ describe("Spec: A Schedule's Private Session Is Not Part Of A Switch", () => {
         ? {}
         : { settings: { projectDisables: options.projectDisables } }),
       providers: {
-        codex: { driver: "codex", ...busy },
-        claude: { driver: "claudeAgent", ...busy },
-        pi: { driver: "pi", ...busy },
+        codex: { driver: "codex", ...(options.onlyClaudeHandsOver ? staying : busy), ...steers },
+        claude: { driver: "claudeAgent", ...busy, ...steers },
+        pi: { driver: "pi", ...(options.onlyClaudeHandsOver ? staying : busy) },
       },
     });
     const { codex, claude, pi } = story.providers;
@@ -1332,6 +1341,339 @@ describe("Spec: A Schedule's Private Session Is Not Part Of A Switch", () => {
     );
   }
 
+  /** Whose row changed last, which says nothing about who a wake is for. */
+  const activeIs = (t: ThreadId, run: number) =>
+    Story.projection(t, (p) =>
+      assert.equal(p.thread.activeProviderThreadId, p.runs[run]?.providerThreadId),
+    );
+
+  describe.each(["codex", "claude"] as const)(
+    "after a daily job on %s nobody followed up",
+    (on) => {
+      const wakes = {
+        "its own command": { openedBy: 1 },
+        "a watch": { openedBy: 1, fromWatch: true },
+        "a monitor that names no session": { openedBy: 1, fromWatch: true, unnamed: true },
+      } as const;
+      it.effect.each(Object.keys(wakes) as Array<keyof typeof wakes>)(
+        "%s wakes the conversation",
+        (what) => {
+          const { story, t, turn, created } = chat(`chat-wake-${on}-${what.replaceAll(" ", "-")}`);
+          return story(
+            created,
+            ...turn("codex", "hello"),
+            // A command reads only some of a thread's runs, and this one is not among them.
+            ...turn("codex", "more"),
+            ...turn(on, "daily job", job(on)),
+            activeIs(t, 2),
+            Story.when(Thread.wake(t, "it ended", ProviderInstanceId.make("codex"), wakes[what])),
+            Story.turnStarts(t, /it ended$/, { provider: story.providers.codex }),
+            Story.projection(t, ({ runs }) => {
+              assert.equal(runs[3]?.providerThreadId, runs[0]?.providerThreadId);
+            }),
+          );
+        },
+      );
+
+      it.effect.each(["question", "result"] as const)(
+        "its delegated task's %s wakes the conversation",
+        (what) => {
+          const name = `chat-task-${on}-${what}`;
+          const { story, t, turn, created } = chat(name);
+          const { codex } = story.providers;
+          const child = Thread.ref(`${name}-child`);
+          return story(
+            created,
+            Story.when(Thread.send(t, "hello")),
+            Story.turnStarts(t, /hello$/, { provider: codex }),
+            Story.when(Thread.delegate(t, "review diff", { as: child })),
+            Story.turnStarts(child, /review diff/),
+            Story.emit(Provider.turnCompleted(t)),
+            ...turn(on, "daily job", job(on)),
+            ...(what === "question"
+              ? [Story.emit(askToDelete(child)), Story.when(Thread.delegatedTaskAsks(t, "ask"))]
+              : [
+                  Story.emit(Provider.assistantMessage(child, "FOUND_BUG_42")),
+                  Story.emit(Provider.turnCompleted(child)),
+                ]),
+            Story.turnStarts(t, /asked a question|Delegated task \[completed\]/, {
+              provider: codex,
+            }),
+            Story.projection(t, ({ runs }) => {
+              assert.equal(runs[2]?.providerThreadId, runs[0]?.providerThreadId);
+            }),
+          );
+        },
+      );
+    },
+  );
+
+  /** The session of the running turn starts to work towards a goal. */
+  const withGoal = (t: ThreadId): ProviderEventBuilder => {
+    const report = Provider.backgroundTasks(t, []);
+    return {
+      ...report,
+      build: (turn, ctx) =>
+        Effect.map(report.build(turn, ctx), (built) => ({
+          ...built,
+          events: built.events.map((event) =>
+            event.type === "provider_thread.updated"
+              ? {
+                  ...event,
+                  providerThread: {
+                    ...event.providerThread,
+                    goal: { objective: "ship it", status: "active" as const },
+                  },
+                }
+              : event,
+          ),
+        })),
+    };
+  };
+
+  it.effect.each([
+    { on: "codex", what: "question of its task" },
+    { on: "codex", what: "result of its task" },
+    { on: "codex", what: "end of a thread it launched" },
+    { on: "codex", what: "news on its pull request" },
+    { on: "claude", what: "question of its task" },
+    { on: "claude", what: "result of its task" },
+    { on: "claude", what: "end of a thread it launched" },
+    { on: "claude", what: "news on its pull request" },
+  ] as const)(
+    "the $what is for the conversation, not for the running turn of a job on $on",
+    ({ on, what }) => {
+      const name = `not-into-job-${on}-${what.replaceAll(" ", "-")}`;
+      const { story, t, created } = chat(name, { reportsSteers: true });
+      const { codex, claude } = story.providers;
+      const child = Thread.ref(`${name}-child`);
+      return story(
+        created,
+        Story.when(Thread.send(t, "hello")),
+        Story.turnStarts(t, /hello$/, { provider: codex }),
+        Story.when(Thread.delegate(t, "review diff", { as: child })),
+        Story.turnStarts(child, /review diff/),
+        Story.when(Thread.watchPr(t, 42, { by: 1 })),
+        Story.emit(Provider.turnCompleted(t)),
+        Story.when(Thread.send(t, "daily job", job(on))),
+        Story.turnStarts(t, /daily job$/, { provider: on === "codex" ? codex : claude }),
+        ...{
+          "question of its task": [
+            Story.emit(askToDelete(child)),
+            Story.when(Thread.delegatedTaskAsks(t, "ask")),
+          ],
+          "result of its task": [
+            Story.emit(Provider.assistantMessage(child, "REPORT")),
+            Story.emit(Provider.turnCompleted(child)),
+          ],
+          "end of a thread it launched": [
+            Story.when(
+              Thread.queue(t, "REPORT", {
+                createdBy: "agent",
+                creationSource: "server",
+                notification: {
+                  source: { kind: "system", launchedThreadId: child },
+                  outcome: "completed",
+                  summary: "Launched thread completed",
+                },
+              }),
+            ),
+          ],
+          // Such news joins a running turn only while its session works towards a goal.
+          "news on its pull request": [
+            Story.emit(withGoal(t)),
+            Story.when(Thread.pullRequestNews(t, 42, "REPORT")),
+          ],
+        }[what],
+        Story.runs(t, ["completed", "running", "queued"]),
+        Story.emit(Provider.turnCompleted(t)),
+        Story.turnStarts(t, /asked a question|Delegated task \[completed\]|REPORT/, {
+          provider: codex,
+        }),
+        Story.projection(t, ({ runs }) => {
+          assert.equal(runs[2]?.providerThreadId, runs[0]?.providerThreadId);
+        }),
+      );
+    },
+  );
+
+  it.effect("a provider's own wake stays in its session after the conversation moved on", () => {
+    const { story, t, turn, created } = chat("own-wake-moved-on", {
+      onlyClaudeHandsOver: true,
+    });
+    const { codex } = story.providers;
+    return story(
+      created,
+      ...turn("codex", "hello"),
+      ...turn("pi", "take over"),
+      activeIs(t, 1),
+      Story.when(Thread.wake(t, "it ended", ProviderInstanceId.make("codex"))),
+      Story.turnStarts(t, /it ended$/, { provider: codex }),
+      Story.projection(t, ({ runs, thread }) => {
+        assert.equal(runs[2]?.providerThreadId, runs[0]?.providerThreadId);
+        assert.equal(thread.modelSelection.instanceId, "pi");
+      }),
+    );
+  });
+
+  for (const busy of [false, true]) {
+    it.effect(`a session that handed the thread over takes no turn, new one busy: ${busy}`, () => {
+      const { story, t, turn, took, created } = chat(`own-wake-handed-over-${busy}`);
+      const { codex } = story.providers;
+      return story(
+        created,
+        ...turn("claude", "hello"),
+        Story.when(Thread.send(t, "take over", model("codex"))),
+        Story.turnStarts(t, /take over$/, { provider: codex }),
+        took(1),
+        ...(busy ? [] : [Story.emit(Provider.turnCompleted(t))]),
+        // Claude offers none after the handover. One it offered just before may still arrive.
+        Story.when(Thread.wake(t, "it ended", ProviderInstanceId.make("claude"))),
+        ...(busy ? [Story.emit(Provider.turnCompleted(t))] : []),
+        Story.turnStarts(t, /it ended$/, { provider: codex }),
+      );
+    });
+  }
+
+  it.effect("a job that moves the thread to another worktree goes on itself", () =>
+    Effect.gen(function* () {
+      const worktreePath = yield* checkpointWorkspace("story-job-worktree");
+      const { story, t, turn, created } = chat("job-moves-worktree", { idle: true });
+      const { claude } = story.providers;
+      yield* story(
+        created,
+        ...turn("codex", "hello"),
+        Story.when(Thread.send(t, "daily job", job("claude"))),
+        Story.turnStarts(t, /daily job$/, { provider: claude }),
+        Story.when(
+          Thread.updateMetadata(t, {
+            worktreePath,
+            expectedWorktreePath: null,
+            continuation: "resume",
+          }),
+        ),
+        Story.turnStarts(t, /Handoff succeeded/, { provider: claude }),
+        Story.projection(t, ({ runs }) => {
+          assert.equal(runs.at(-1)?.providerThreadId, runs[1]?.providerThreadId);
+        }),
+      );
+    }),
+  );
+
+  it.effect("a job on its provider gives a session that handed the thread over no turn", () => {
+    const { story, t, turn, created } = chat("handed-over-then-job");
+    return story(
+      created,
+      ...turn("claude", "hello"),
+      ...turn("codex", "take over"),
+      ...turn("claude", "daily job", job("claude")),
+      Story.when(Thread.wake(t, "it ended", ProviderInstanceId.make("claude"), { openedBy: 1 })),
+      Story.turnStarts(t, /it ended$/, { provider: story.providers.codex }),
+      Story.projection(t, ({ runs }) => {
+        assert.equal(runs[3]?.providerThreadId, runs[1]?.providerThreadId);
+      }),
+    );
+  });
+
+  it.effect("a queued wake its job cannot take runs on the conversation's own model", () => {
+    const { story, t, turn, created } = chat("job-watch-off-quiet", {
+      projectDisables: ["claude"],
+    });
+    const { claude, codex } = story.providers;
+    return story(
+      created,
+      ...turn("codex", "hello"),
+      Story.when(Thread.send(t, "daily job", job("claude"))),
+      Story.turnStarts(t, /daily job$/, { provider: claude }),
+      Story.when(
+        Thread.wake(t, "watch fired", ProviderInstanceId.make("claude"), { fromWatch: true }),
+      ),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.turnStarts(t, /watch fired$/, { provider: codex }),
+      Story.projection(t, ({ runs }) => {
+        assert.equal(runs[2]?.providerThreadId, runs[0]?.providerThreadId);
+      }),
+    );
+  });
+
+  it.effect.each(["codex", "claude"] as const)(
+    "a job cut in the middle of its turn by a restart goes on in its own session, chat on %s",
+    (on) => {
+      const { story, t, created } = chat(`job-cut-${on}`);
+      const { claude, codex } = story.providers;
+      const chatsOwn = on === "codex" ? codex : claude;
+      return story(
+        created,
+        Story.when(Thread.send(t, "hello", model(on))),
+        Story.turnStarts(t, /hello$/, { provider: chatsOwn }),
+        Story.emit(Provider.backgroundTasks(t, [{ taskId: "dev", kind: "command" }])),
+        Story.emit(Provider.turnCompleted(t)),
+        Story.when(Thread.send(t, "daily job", job("claude"))),
+        Story.turnStarts(t, /daily job$/, { provider: claude }),
+        activeIs(t, 1),
+        // The conversation's command ends meanwhile. Only a turn moves the thread, not this report.
+        Story.emit(Provider.fromReplacedSession(Provider.backgroundTasks(t, []))),
+        activeIs(t, 1),
+        Story.reconcile("startup"),
+        Story.turnStarts(t, /./, { provider: claude }),
+        Story.projection(t, ({ runs }) => {
+          assert.equal(runs.length, 3);
+          assert.equal(runs[2]?.providerThreadId, runs[1]?.providerThreadId);
+        }),
+      );
+    },
+  );
+
+  it.effect("where only jobs ever ran, a wake goes to the last of them", () => {
+    const { story, t, turn, created } = chat("only-jobs");
+    return story(
+      created,
+      ...turn("claude", "daily job", job("claude")),
+      ...turn("claude", "daily job again", job("claude")),
+      Story.when(
+        Thread.wake(t, "it ended", ProviderInstanceId.make("claude"), {
+          fromWatch: true,
+          unnamed: true,
+        }),
+      ),
+      Story.turnStarts(t, /it ended$/, { provider: story.providers.claude }),
+      Story.projection(t, ({ runs }) => {
+        assert.equal(runs[2]?.providerThreadId, runs[1]?.providerThreadId);
+      }),
+    );
+  });
+
+  it.effect.each([
+    { by: "a job", run: 2, provider: "claude", after: "the conversation went on" },
+    { by: "the conversation", run: 1, provider: "codex", after: "a job ran" },
+  ] as const)(
+    "news on a pull request that $by watches wakes it after $after",
+    ({ run, provider }) => {
+      const { story, t, turn, created } = chat(`pr-watch-${provider}`);
+      const watches = Story.when(Thread.watchPr(t, 42, { by: run }));
+      const { claude, codex } = story.providers;
+      const watcher = provider === "claude" ? claude : codex;
+      const news = (text: string) => [
+        Story.when(Thread.pullRequestNews(t, 42, text)),
+        Story.turnStarts(t, new RegExp(text), { provider: watcher }),
+        Story.projection(t, ({ runs }: OrchestrationV2ThreadProjection) => {
+          assert.equal(runs.at(-1)?.providerThreadId, runs[run - 1]?.providerThreadId);
+        }),
+        Story.emit(Provider.turnCompleted(t)),
+      ];
+      return story(
+        created,
+        ...turn("codex", "hello"),
+        ...(run === 1 ? [watches] : []),
+        ...turn("claude", "daily job", job("claude")),
+        ...(run === 2 ? [watches, ...turn("codex", "carry on")] : []),
+        ...news("checks failed"),
+        // The watch keeps who started it from one wake to the next.
+        ...news("checks passed"),
+      );
+    },
+  );
+
   const jobDelegates = (name: string, options: { readonly steered?: true } = {}) => {
     const { story, t, turn, created } = chat(name);
     const { claude } = story.providers;
@@ -1448,6 +1790,263 @@ describe("Spec: A Schedule's Private Session Is Not Part Of A Switch", () => {
       took(2),
     );
   });
+});
+
+describe("Spec: Only A Turn Moves The Conversation", () => {
+  const model = (instanceId: string) => ({
+    modelSelection: { instanceId: ProviderInstanceId.make(instanceId), model: "any" },
+  });
+  const dev = [{ taskId: "dev", kind: "command" }] as const;
+  const chat = (name: string, options: { readonly quiet?: boolean } = {}) => {
+    const stays = {
+      capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
+      ...(options.quiet
+        ? { idleTimeoutMs: 60_000 }
+        : {
+            backgroundTasksEndWithProcess: true as const,
+            hasPendingBackgroundWork: Effect.succeed(true),
+          }),
+    } as const;
+    const story = Story.make({
+      name,
+      defaultModel: model("codex").modelSelection,
+      providers: {
+        codex: { driver: "codex", ...stays },
+        pi: { driver: "pi", ...stays },
+      },
+    });
+    const t = Thread.ref(name);
+    const { codex, pi } = story.providers;
+    /** A turn that ends while a command of its session still runs. */
+    const turn = (
+      provider: "codex" | "pi",
+      text: string,
+      ends: "" | "compacted" = "",
+      leaves: Parameters<typeof Provider.backgroundTasks>[1] = provider === "codex" ? dev : [],
+    ) => [
+      Story.when(Thread.send(t, text, model(provider))),
+      Story.turnStarts(t, new RegExp(`${text}$`), { provider: provider === "codex" ? codex : pi }),
+      ...(leaves.length === 0 ? [] : [Story.emit(Provider.backgroundTasks(t, leaves))]),
+      ...(ends === "compacted"
+        ? [
+            Story.emit(
+              Provider.turnItem(t, {
+                id: `compaction-${text}`,
+                type: "compaction",
+                driver: ProviderDriverKind.make(provider),
+                status: "completed",
+              }),
+            ),
+          ]
+        : []),
+      Story.emit(Provider.assistantMessage(t, `ANSWER_${text}`)),
+      Story.emit(Provider.turnCompleted(t)),
+    ];
+    return { story, t, turn, codex, pi, created: Story.when(Thread.create(t)) };
+  };
+  it.effect.each(["starts at once", "waited in the queue"] as const)(
+    "a session that ran without what it missed gets exactly that with the next message, which %s",
+    (path) => {
+      const queued = path === "waited in the queue";
+      const { story, t, turn, codex, created } = chat(`net-${queued}`);
+      return story(
+        created,
+        ...turn("codex", "one"),
+        ...turn("pi", "two"),
+        ...turn("pi", "three"),
+        // Its own command ends, and it takes a turn without a word of what happened since.
+        Story.when(Thread.wake(t, "it ended", ProviderInstanceId.make("codex"))),
+        Story.turnStarts(t, /^(?![\s\S]*ANSWER_)[\s\S]*it ended$/, { provider: codex }),
+        ...(queued ? [Story.when(Thread.queue(t, "back", model("codex")))] : []),
+        Story.emit(Provider.turnCompleted(t)),
+        ...(queued ? [] : [Story.when(Thread.send(t, "back", model("codex")))]),
+        Story.turnStarts(
+          t,
+          /^(?![\s\S]*ANSWER_one)[\s\S]*ANSWER_two[\s\S]*ANSWER_three[\s\S]*back$/,
+          { provider: codex },
+        ),
+        Story.projection(t, ({ runs }) => {
+          assert.equal(runs[4]?.providerThreadId, runs[0]?.providerThreadId);
+        }),
+        Story.emit(Provider.turnCompleted(t)),
+        // Once.
+        Story.when(Thread.send(t, "and on", model("codex"))),
+        Story.turnStarts(t, /^(?![\s\S]*ANSWER_)[\s\S]*and on$/, { provider: codex }),
+      );
+    },
+  );
+
+  it.effect(
+    "a compaction that moves a session to a new native id leaves the chat where it is",
+    () => {
+      const { story, t, turn, codex, created } = chat("pointer-compacted-copy");
+      const report = Provider.backgroundTasks(t, dev);
+      return story(
+        created,
+        ...turn("codex", "one"),
+        ...turn("pi", "two"),
+        Story.when(Thread.send(t, "back", model("codex"))),
+        Story.turnStarts(t, /ANSWER_two[\s\S]*back$/, { provider: codex }),
+        Story.emit(Provider.backgroundTasks(t, [...dev, { taskId: "watch", kind: "monitor" }])),
+        Story.emit(Provider.turnCompleted(t)),
+        // No run starts: the session's own row gets the id of its compacted copy.
+        Story.emit({
+          ...report,
+          build: (turnOf, ctx) =>
+            Effect.map(report.build(turnOf, ctx), (built) => ({
+              ...built,
+              events: built.events.map((event) =>
+                event.type === "provider_thread.updated" &&
+                event.providerThread.nativeThreadRef !== null
+                  ? {
+                      ...event,
+                      providerThread: {
+                        ...event.providerThread,
+                        nativeThreadRef: {
+                          ...event.providerThread.nativeThreadRef,
+                          nativeId: "compacted-copy",
+                        },
+                      },
+                    }
+                  : event,
+              ),
+            })),
+        }),
+        Story.when(Thread.send(t, "and on")),
+        Story.call(codex.startTurn, { threadId: t, text: /^(?![\s\S]*ANSWER_)[\s\S]*and on$/ }),
+        Story.succeed(codex.startTurn),
+        Story.projection(t, (p) => {
+          assert.equal(p.runs[3]?.providerThreadId, p.runs[0]?.providerThreadId);
+          const row = p.providerThreads.find(({ id }) => id === p.runs[3]?.providerThreadId);
+          assert.equal(row?.nativeThreadRef?.nativeId, "compacted-copy");
+        }),
+      );
+    },
+  );
+
+  const none = /^(?![\s\S]*ANSWER_)[\s\S]*again$/;
+  it.effect.each([
+    { after: "its turn was stopped", arrives: none },
+    { after: "a restart cut its turn", arrives: none },
+    { after: "its turn never started", arrives: /ANSWER_two[\s\S]*again$/ },
+  ] as const)(
+    "what a session missed comes again only if the model never got it: after $after",
+    ({ after, arrives }) => {
+      const { story, t, turn, codex, created } = chat(`once-${after.replaceAll(" ", "-")}`);
+      const starts = Story.call(codex.startTurn, { threadId: t, text: /ANSWER_two[\s\S]*back$/ });
+      return story(
+        created,
+        ...turn("codex", "one"),
+        ...turn("pi", "two"),
+        Story.when(Thread.send(t, "back", model("codex"))),
+        ...(after === "its turn never started"
+          ? [starts, Story.fail(codex.startTurn, Provider.startError("It did not answer."))]
+          : [
+              Story.turnStarts(t, /ANSWER_two[\s\S]*back$/, { provider: codex }),
+              ...(after === "its turn was stopped"
+                ? [Story.emit(Provider.turnInterrupted(t))]
+                : [
+                    Story.reconcile("startup"),
+                    Story.turnStarts(t, /^(?![\s\S]*ANSWER_)/, { provider: codex }),
+                    Story.emit(Provider.turnCompleted(t)),
+                  ]),
+            ]),
+        Story.when(Thread.send(t, "again", model("codex"))),
+        Story.turnStarts(t, arrives, { provider: codex }),
+      );
+    },
+  );
+
+  it.effect.each([{ kind: "fork" }, { kind: "side chat" }] as const)(
+    "a $kind does not get the history it inherits a second time",
+    ({ kind }) => {
+      const { story, t, turn, codex, created } = chat(`net-${kind.replace(" ", "-")}`);
+      const copy = Thread.ref(`net-${kind.replace(" ", "-")}-copy`);
+      return story(
+        created,
+        ...turn("codex", "one"),
+        ...turn("pi", "two"),
+        ...turn("codex", "three"),
+        Story.when(Thread.fork(t, copy, { sideChat: kind === "side chat" })),
+        Story.when(Thread.send(copy, "go")),
+        Story.call(codex.forkThread, { threadId: copy }),
+        Story.succeed(codex.forkThread),
+        Story.turnStarts(copy, /^(?![\s\S]*ANSWER_two[\s\S]*ANSWER_two)[\s\S]*go$/, {
+          provider: codex,
+        }),
+        Story.emit(Provider.turnCompleted(copy)),
+        Story.when(Thread.send(copy, "and on")),
+        Story.turnStarts(copy, /^(?![\s\S]*ANSWER_)[\s\S]*and on$/, { provider: codex }),
+      );
+    },
+  );
+
+  it.effect.each(["a late report", "a restart after a quiet night"] as const)(
+    "an older session of the same provider does not get the next message after %s",
+    (why) => {
+      const late = why === "a late report";
+      const { story, t, turn, codex, created } = chat(`pointer-same-${late}`, { quiet: !late });
+      return story(
+        created,
+        ...turn("codex", "one"),
+        // Compacted past, the first session is not taken up again, so coming back opens a second.
+        ...turn("pi", "two", "compacted"),
+        ...turn("codex", "three", "", []),
+        Story.projection(t, ({ runs }) => {
+          assert.notEqual(runs[2]?.providerThreadId, runs[0]?.providerThreadId);
+        }),
+        ...(late
+          ? [Story.emit(Provider.fromReplacedSession(Provider.backgroundTasks(t, []), 2))]
+          : // Every session is closed by now, and only the first one's list is left to clean up.
+            [Story.advance("5 minutes"), Story.reconcile("startup")]),
+        Story.when(Thread.send(t, "four")),
+        Story.turnStarts(t, /^(?![\s\S]*ANSWER_)[\s\S]*four$/, { provider: codex }),
+        Story.projection(t, ({ runs }) => {
+          assert.equal(runs[3]?.providerThreadId, runs[2]?.providerThreadId);
+        }),
+      );
+    },
+  );
+
+  const reports = {
+    "a late report": (t: ThreadId) =>
+      Story.emit(Provider.fromReplacedSession(Provider.backgroundTasks(t, []))),
+    "a restart": () => Story.reconcile("startup"),
+  } as const;
+
+  describe.each(Object.keys(reports) as Array<keyof typeof reports>)(
+    "%s of an old session",
+    (why) => {
+      const slug = why.replaceAll(" ", "-");
+
+      it.effect("on another provider leaves the next message where the conversation is", () => {
+        const { story, t, turn, pi, created } = chat(`pointer-other-${slug}`);
+        return story(
+          created,
+          ...turn("codex", "one"),
+          ...turn("pi", "two"),
+          reports[why](t),
+          Story.when(Thread.send(t, "three")),
+          Story.turnStarts(t, /^(?![\s\S]*ANSWER_)[\s\S]*three$/, { provider: pi }),
+          Story.projection(t, ({ runs }) => {
+            assert.equal(runs[2]?.providerThreadId, runs[1]?.providerThreadId);
+          }),
+        );
+      });
+
+      it.effect("does not hide what it missed when a person goes back to it", () => {
+        const { story, t, turn, codex, created } = chat(`pointer-back-${slug}`);
+        return story(
+          created,
+          ...turn("codex", "one"),
+          ...turn("pi", "two"),
+          reports[why](t),
+          Story.when(Thread.send(t, "three", model("codex"))),
+          Story.turnStarts(t, /ANSWER_two[\s\S]*three$/, { provider: codex }),
+        );
+      });
+    },
+  );
 });
 
 describe("Spec: Turn Lifecycle, Runtime Requests & Provider Switch", () => {

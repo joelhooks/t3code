@@ -16,6 +16,7 @@ import type {
 
 import * as ServerSettings from "../serverSettings.ts";
 import { isNativeMaintenanceCommand } from "./CommandPolicy.ts";
+import { ranOnSince } from "./contextBoundary.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import {
   type BackgroundWorkLossCause,
@@ -25,7 +26,6 @@ import {
   continuationFailedBeforePrompt,
   isAwaitedWork,
   isRestartContinuationSource,
-  cancelledBeforeStart,
   isRestartNoteSource,
   neverStarted,
   restartCancelledBackgroundWorkNote,
@@ -216,7 +216,15 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
     const messageId = MessageId.make(`message:restart-continuation:${input.sourceRunId}`);
     const projection = yield* threads.getThreadRecords(
       input.threadId,
-      ["messages", "runs", "providerTurns", "attempts", "runtimeRequests", "turnItems"],
+      [
+        "messages",
+        "runs",
+        "providerThreads",
+        "providerTurns",
+        "attempts",
+        "runtimeRequests",
+        "turnItems",
+      ],
       { messageIds: [messageId], turnItemTypes: ["secret_request", "error"] },
     );
     if (
@@ -242,18 +250,18 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
       ranOutOfMemory || isRestartNoteSource(source, projection.providerTurns),
     );
     if (reason) return yield* skip(reason);
-    if (
-      projection.runs.some(
-        (run) =>
-          run.id !== source.id &&
-          run.status !== "queued" &&
-          !cancelledBeforeStart(run) &&
-          runRanAfter(run, source),
-      )
-    )
-      return yield* skip("newer-run");
-    if (projection.thread.providerInstanceId !== source.providerInstanceId)
-      return yield* skip("provider-changed");
+    // Only a thread with several sessions needs their first prompts to tell a job's from its own.
+    const { turnItems: prompts } =
+      projection.providerThreads.length < 2
+        ? { turnItems: [] }
+        : yield* threads.getThreadRecords(input.threadId, ["turnItems"], {
+            turnItemTypes: ["user_message"],
+            turnItemRunIds: projection.runs
+              .filter((run) => run.ordinal === 1 || run.freshContext === true)
+              .map((run) => run.id),
+          });
+    const ranOn = ranOnSince({ ...projection, turnItems: prompts }, source);
+    if (ranOn !== undefined) return yield* skip(ranOn);
     // A turn that keeps crashing the server would otherwise restart it forever.
     let chainLength = 0;
     const loopWindowStart =

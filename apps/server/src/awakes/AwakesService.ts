@@ -45,6 +45,7 @@ import type * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import { stopHoldsWakes, threadNotIdle, wakeLeavesQueue } from "../orchestration-v2/QueueHold.ts";
+import { callingProviderThread } from "../orchestration-v2/callingSession.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as ProcessRunner from "../processRunner.ts";
@@ -1389,31 +1390,6 @@ const make = Effect.gen(function* () {
     }
   });
 
-  const sessionThatArms = Effect.fnUntraced(
-    function* (threadId: ThreadId, nativeSessionId: string | undefined) {
-      const { runs, providerThreads } = yield* threads.getThreadRecords(
-        threadId,
-        ["runs", "providerThreads"],
-        { runStatuses: ThreadManagementService.ACTIVE_RUN_STATUSES },
-      );
-      // Without the provider's word, the running turn is the best guess.
-      return nativeSessionId === undefined
-        ? ThreadManagementService.latestActiveRun({ runs })?.providerThreadId
-        : providerThreads.find(
-            (row) => row.ownerNodeId === null && row.nativeThreadRef?.nativeId === nativeSessionId,
-          )?.id;
-    },
-    // The watch still wakes the conversation, so not knowing refuses nobody.
-    (effect, threadId) =>
-      effect.pipe(
-        Effect.catchCause((cause) =>
-          Effect.logWarning("Could not tell which session armed a watch", { threadId, cause }).pipe(
-            Effect.as(null),
-          ),
-        ),
-      ),
-  );
-
   const arm: AwakesService["Service"]["arm"] = Effect.fn("AwakesService.arm")(
     function* (threadId, input, caller) {
       const refusal = awakesRefusal(threadId, input.action) ?? secretRefusal(input);
@@ -1433,7 +1409,7 @@ const make = Effect.gen(function* () {
       }
       const now = yield* Clock.currentTimeMillis;
       const definition = yield* define(thread, input, now);
-      const armedBy = yield* sessionThatArms(threadId, caller?.nativeSessionId);
+      const armedBy = yield* callingProviderThread(threads, threadId, caller?.nativeSessionId);
       const uuid = yield* random.uuidV4().pipe(Effect.orDie);
       const watch = createWatch(
         {
@@ -1442,7 +1418,7 @@ const make = Effect.gen(function* () {
           projectId: thread.projectId,
           label: input.label,
           definition,
-          ...(armedBy == null ? {} : { armedBy }),
+          ...(armedBy === undefined ? {} : { armedBy }),
         },
         now,
       );

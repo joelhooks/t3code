@@ -19,6 +19,7 @@ import * as DateTime from "effect/DateTime";
 import {
   contextBoundaryOrdinal,
   providerThreadsRetiredByCompaction,
+  runsMissedBy,
   scheduledRunTaskId,
   turnItemsSinceContextBoundary,
 } from "./contextBoundary.ts";
@@ -193,5 +194,39 @@ describe("providerThreadsRetiredByCompaction", () => {
     );
 
     assert.strictEqual(retired.size, 0);
+  });
+});
+
+describe("runsMissedBy", () => {
+  /** `a` and `b` are sessions; `+` brought a handoff, `!` never reached the model, `x` rolled back. */
+  const missedBy = (session: "a" | "b", history: string) => {
+    const rows = (["a", "b"] as const).map((id) => ({
+      ...providerThread(id, 1, "claude"),
+      nativeThreadRef: null,
+    }));
+    const traces = history.split(" ").map((step, index) => ({
+      ...run(index + 1, step.includes("x") ? "rolled_back" : "completed"),
+      providerThreadId: ProviderThreadId.make(step[0]!),
+      reachedModel: !step.includes("!"),
+      broughtHandoff: step.includes("+"),
+    }));
+    return runsMissedBy(
+      { providerThreads: rows, runs: [], turnItems: [] },
+      traces,
+      rows.find((row) => row.id === session)!,
+    ).map(({ ordinal }) => ordinal);
+  };
+
+  it.each([
+    ["nothing on its own", "a a a", []],
+    ["what ran elsewhere since", "a b b", [2, 3]],
+    ["the same after it ran without it", "a b a a", [2]],
+    ["nothing once a handoff came", "a b a+", []],
+    ["only what came after the handoff", "a b a+ b", [4]],
+    ["it again when the handoff's turn never reached the model", "a b a+!", [2]],
+    ["it again when the handoff's turn was rolled back", "a b a+x", [2]],
+    ["no run that was rolled back or never reached a model", "a bx b!", []],
+  ] as const)("says %s", (_what, history, missed) => {
+    assert.deepStrictEqual(missedBy("a", history), [...missed]);
   });
 });

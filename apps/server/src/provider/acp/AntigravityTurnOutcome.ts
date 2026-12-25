@@ -462,9 +462,15 @@ export const watchAntigravityPromptOutcome = Effect.fn("AntigravityTurnOutcome.w
   profileDirectory: string,
   sessionId: string,
   turnStart?: PromptOutcomeCheck,
+  threadId?: string,
 ) {
   const typedOnly: PromptOutcomeCheck = (result) =>
     DateTime.now.pipe(Effect.map((now) => turnFailure(result.stopReason, undefined, now)));
+  const unread = (reason: string, cause?: unknown) =>
+    Effect.logWarning(
+      "The outcome of this Antigravity turn could not be read. An error that only its session log names is missing.",
+      { threadId, reason, ...(cause === undefined ? {} : { cause }) },
+    );
   if (!NATIVE_SESSION_ID.test(sessionId)) return typedOnly;
   const segments = [...conversationSegments, `${sessionId}.db`];
   const before = yield* Effect.tryPromise({
@@ -488,17 +494,19 @@ export const watchAntigravityPromptOutcome = Effect.fn("AntigravityTurnOutcome.w
     catch: sessionLogError,
   }).pipe(Effect.orElseSucceed(() => undefined));
   if (before === undefined) {
-    yield* Effect.logWarning("The Antigravity session log is not this session's own file.");
+    yield* unread("its session log is not this session's own file");
     return typedOnly;
   }
   const startIndex =
     before.startIndex ??
     (yield* readSteps(NodePath.join(before.root, ...segments), lastStepIndex).pipe(
       Effect.map((index) => index ?? -1),
+      Effect.tapError(({ cause }) =>
+        unread("its session log could not be read before the prompt", cause),
+      ),
       Effect.orElseSucceed(() => undefined),
     ));
   if (startIndex === undefined) {
-    yield* Effect.logWarning("Could not read the Antigravity session log before the prompt.");
     return typedOnly;
   }
   // A turn baseline from an earlier copy of this session's log has no bearing on this one.
@@ -527,13 +535,15 @@ export const watchAntigravityPromptOutcome = Effect.fn("AntigravityTurnOutcome.w
       after !== undefined &&
       (before.identity === undefined ||
         (after.info.dev === before.identity.dev && after.info.ino === before.identity.ino));
+    if (!sameFile && (before.identity !== undefined || after !== undefined))
+      yield* unread("its session log is another file than before the prompt");
     const step = sameFile
       ? yield* readSteps(
           after.path,
           lastStepAfter(startIndex, turnStartIndex, turnStart !== undefined),
         ).pipe(
-          Effect.tapError(() =>
-            Effect.logWarning("Could not read the Antigravity session log after the prompt."),
+          Effect.tapError(({ cause }) =>
+            unread("its session log could not be read after the answer", cause),
           ),
           Effect.orElseSucceed(() => undefined),
         )
