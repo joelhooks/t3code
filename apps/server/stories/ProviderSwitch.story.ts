@@ -1816,6 +1816,96 @@ describe("Spec: A Schedule's Private Session Is Not Part Of A Switch", () => {
       took(2),
     );
   });
+
+  describe.each([
+    ["a crash", "startup"],
+    ["a restart", "restart"],
+  ] as const)("after %s", (_, trigger) => {
+    /** A turn that ends while its own awaited command still runs. */
+    const waits = (
+      { story, t }: Pick<ReturnType<typeof chat>, "story" | "t">,
+      provider: "codex" | "claude",
+      text: string,
+      sent: Parameters<typeof Thread.send>[2],
+    ) => [
+      Story.when(Thread.send(t, text, sent)),
+      Story.turnStarts(t, new RegExp(`${text}$`), {
+        provider: provider === "codex" ? story.providers.codex : story.providers.claude,
+      }),
+      Story.emit(
+        Provider.backgroundTasks(t, [{ taskId: `${text} build`, kind: "command", awaited: true }]),
+      ),
+      Story.emit(Provider.turnCompleted(t)),
+    ];
+    /** The last run went on in the session that run `opened` opened. */
+    const wentOnIn = (t: ThreadId, opened: number) =>
+      Story.projection(t, ({ runs }) => {
+        assert.equal(runs.at(-1)?.providerThreadId, runs[opened]?.providerThreadId);
+      });
+
+    it.effect.each(["claude", "codex"] as const)(
+      "a job on %s goes on in its own session although somebody wrote since",
+      (on) => {
+        const c = chat(`${trigger}-job-${on}`);
+        const { story, t, turn, created } = c;
+        return story(
+          created,
+          ...turn("codex", "hello"),
+          ...waits(c, on, "daily job", job(on)),
+          ...turn("codex", "carry on"),
+          Story.reconcile(trigger),
+          Story.turnStarts(t, /daily job build/, {
+            provider: on === "codex" ? story.providers.codex : story.providers.claude,
+          }),
+          wentOnIn(t, 1),
+          Story.emit(Provider.turnCompleted(t)),
+        );
+      },
+    );
+
+    it.effect("the conversation goes on although a job ran since", () => {
+      const c = chat(`${trigger}-chat`);
+      const { story, t, turn, created } = c;
+      return story(
+        created,
+        ...waits(c, "codex", "hello", model("codex")),
+        ...turn("claude", "daily job", job("claude")),
+        Story.reconcile(trigger),
+        Story.turnStarts(t, /hello build/, { provider: story.providers.codex }),
+        wentOnIn(t, 0),
+        Story.emit(Provider.turnCompleted(t)),
+      );
+    });
+
+    it.effect("a job and the conversation both go on, one after the other", () => {
+      const c = chat(`${trigger}-both`);
+      const { story, t, created } = c;
+      return story(
+        created,
+        ...waits(c, "claude", "daily job", job("claude")),
+        ...waits(c, "codex", "carry on", model("codex")),
+        Story.reconcile(trigger),
+        Story.turnStarts(t, /carry on build/, { provider: story.providers.codex }),
+        Story.emit(Provider.turnCompleted(t)),
+        Story.turnStarts(t, /daily job build/, { provider: story.providers.claude }),
+        wentOnIn(t, 0),
+        Story.emit(Provider.turnCompleted(t)),
+      );
+    });
+
+    it.effect("a conversation that went on elsewhere is not taken up again after a job", () => {
+      const c = chat(`${trigger}-chat-moved`, { onlyClaudeHandsOver: true });
+      const { story, t, turn, created } = c;
+      return story(
+        created,
+        ...waits(c, "codex", "hello", model("codex")),
+        ...turn("pi", "carry on"),
+        ...turn("claude", "daily job", job("claude")),
+        Story.reconcile(trigger),
+        Story.runs(t, ["completed", "completed", "completed"]),
+      );
+    });
+  });
 });
 
 describe("Spec: Only A Turn Moves The Conversation", () => {

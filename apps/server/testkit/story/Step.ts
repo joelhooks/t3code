@@ -74,7 +74,7 @@ export type Step =
   | { readonly _tag: "Advance"; readonly by: Duration.Input }
   | {
       readonly _tag: "Reconcile";
-      readonly trigger: "startup" | "shutdown";
+      readonly trigger: "startup" | "shutdown" | "restart";
       readonly abortInFlightCalls: boolean;
     };
 
@@ -176,9 +176,12 @@ export const resumeQueuedRuns = (): Step => ({ _tag: "ResumeQueuedRuns" });
 
 export const advance = (by: Duration.Input): Step => ({ _tag: "Advance", by });
 
-/** `abortInFlightCalls` models a process death: in-flight provider calls never return. */
+/**
+ * `startup` alone follows a crash; `restart` is an orderly shutdown and the start after it.
+ * `abortInFlightCalls` models a process death: in-flight provider calls never return.
+ */
 export const reconcile = (
-  trigger: "startup" | "shutdown" = "startup",
+  trigger: "startup" | "shutdown" | "restart" = "startup",
   options: { readonly abortInFlightCalls?: boolean } = {},
 ): Step => ({
   _tag: "Reconcile",

@@ -463,10 +463,14 @@ const run = Effect.fn("Story.run")(function* (
           }
           yield* FiberSet.clear(workers);
         }
-        yield* recovery
-          .reconcile(step.trigger)
-          .pipe(Effect.mapError((cause) => new StepFailed({ message: cause.message })));
-        if (step.trigger === "startup") yield* orchestrator.recoverDelegatedTasks;
+        yield* Effect.gen(function* () {
+          if (step.trigger === "restart") {
+            yield* recovery.prepareForShutdown;
+            yield* recovery.reconcile("shutdown");
+          }
+          yield* recovery.reconcile(step.trigger === "shutdown" ? "shutdown" : "startup");
+        }).pipe(Effect.mapError((cause) => new StepFailed({ message: cause.message })));
+        if (step.trigger !== "shutdown") yield* orchestrator.recoverDelegatedTasks;
         return yield* settle;
       }
     }

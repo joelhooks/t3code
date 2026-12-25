@@ -127,37 +127,97 @@ function hasOpenAwaitedWork(
   );
 }
 
+type RestartState = Pick<
+  ProjectionRuntimeRecoveryState,
+  | "thread"
+  | "runs"
+  | "providerThreads"
+  | "providerSessions"
+  | "providerTurns"
+  | "runtimeRequests"
+  | "turnItems"
+>;
+
+type GetThreadRecords<E> = <K extends ProjectionRecordField>(
+  threadId: ThreadId,
+  fields: ReadonlyArray<K>,
+  filter?: ProjectionRecordFilter,
+) => Effect.Effect<ProjectionRecords<K>, E>;
+
+/** The prompts that tell a job's session from the conversation's. */
+const readSessionPrompts = Effect.fnUntraced(function* <E>(
+  getThreadRecords: GetThreadRecords<E>,
+  threadId: ThreadId,
+  projection: Pick<ProjectionRuntimeRecoveryState, "providerThreads" | "runs">,
+) {
+  // Only a thread with several sessions needs them.
+  if (projection.providerThreads.length < 2) return [];
+  const { turnItems } = yield* getThreadRecords(threadId, ["turnItems"], {
+    turnItemTypes: ["user_message"],
+    turnItemRunIds: projection.runs
+      .filter((run) => run.ordinal === 1 || run.freshContext === true)
+      .map((run) => run.id),
+  });
+  return turnItems;
+});
+
+/**
+ * The runs a restart cut that go on: the conversation's latest, and the latest of each scheduled
+ * job's own session. Newest first.
+ */
+export const restartContinuationRuns = Effect.fn("RestartContinuation.restartContinuationRuns")(
+  function* <E>(
+    getThreadRecords: GetThreadRecords<E>,
+    projection: RestartState,
+    now: DateTime.Utc,
+  ) {
+    const latest = new Map<string | null, OrchestrationV2Run>();
+    for (const run of projection.runs) {
+      if (run.status === "queued" || neverStarted(run)) continue;
+      const other = latest.get(run.providerThreadId);
+      if (other === undefined || runRanAfter(run, other)) latest.set(run.providerThreadId, run);
+    }
+    const [newest, ...older] = [...latest.values()].toSorted((left, right) =>
+      runRanAfter(left, right) ? -1 : 1,
+    );
+    if (newest === undefined) return [];
+    const continued = [newest, ...older].filter((run) => canContinue(projection, run, now));
+    const certain = continued.filter(
+      (run) => run === newest && run.providerInstanceId === projection.thread.providerInstanceId,
+    );
+    if (certain.length === continued.length) return certain;
+    const threadId = projection.thread.id;
+    return yield* Effect.gen(function* () {
+      // Recovery reads few runs, which do not show whose session is whose, nor what ran since.
+      const stored = yield* getThreadRecords(threadId, ["runs", "providerThreads"]);
+      const read = new Map(projection.runs.map((run) => [run.id, run]));
+      const history = {
+        thread: projection.thread,
+        providerThreads: stored.providerThreads,
+        runs: stored.runs.map((run) => read.get(run.id) ?? run).filter((run) => !neverStarted(run)),
+        turnItems: yield* readSessionPrompts(getThreadRecords, threadId, stored),
+      };
+      return continued.filter((run) => ranOnSince(history, run) === undefined);
+    }).pipe(
+      // An old row that cannot be read must not stop the server from starting.
+      Effect.catch((cause) =>
+        Effect.logWarning("Could not tell which sessions a restart cut off", {
+          threadId,
+          cause,
+        }).pipe(Effect.as(certain)),
+      ),
+    );
+  },
+);
+
 /** Settled runs require a live session so stale crash records cannot wake them. */
-export function restartContinuationRun(
-  projection: Pick<
-    ProjectionRuntimeRecoveryState,
-    | "thread"
-    | "runs"
-    | "providerThreads"
-    | "providerSessions"
-    | "providerTurns"
-    | "runtimeRequests"
-    | "turnItems"
-  >,
-  now: DateTime.Utc,
-): OrchestrationV2Run | undefined {
-  const run = projection.runs.reduce<OrchestrationV2Run | undefined>(
-    (latest, candidate) =>
-      candidate.status !== "queued" &&
-      !neverStarted(candidate) &&
-      (!latest || runRanAfter(candidate, latest))
-        ? candidate
-        : latest,
-    undefined,
-  );
-  if (!run) return;
+function canContinue(projection: RestartState, run: OrchestrationV2Run, now: DateTime.Utc) {
   const preparedContinuation =
     run.status === "starting" && run.restartContinuationOfRunId !== undefined;
   const settled = run.status === "completed" || run.status === "waiting";
-  if (run.status !== "running" && !preparedContinuation && !settled) return;
-  if (restartContinuationBlocked(projection, run, now, settled)) return;
+  if (run.status !== "running" && !preparedContinuation && !settled) return false;
+  if (restartContinuationBlocked(projection, run, now, settled)) return false;
   const liveTurnRequired = !preparedContinuation && !settled;
-  if (projection.thread.providerInstanceId !== run.providerInstanceId) return;
   const providerThread = projection.providerThreads.find(
     (thread) => thread.id === run.providerThreadId,
   );
@@ -173,7 +233,7 @@ export function restartContinuationRun(
     providerThread.status === "closed" ||
     providerThread.status === "archived"
   )
-    return;
+    return false;
   const session = projection.providerSessions.find(
     (candidate) => candidate.id === providerThread.providerSessionId,
   );
@@ -184,19 +244,17 @@ export function restartContinuationRun(
     session.driver !== providerThread.driver ||
     (!preparedContinuation && (session.status === "stopped" || session.status === "error"))
   )
-    return;
-  if (settled) return hasOpenAwaitedWork(projection, providerThread) ? run : undefined;
-  if (
-    liveTurnRequired &&
-    !projection.providerTurns.some(
+    return false;
+  if (settled) return hasOpenAwaitedWork(projection, providerThread);
+  return (
+    !liveTurnRequired ||
+    projection.providerTurns.some(
       (turn) =>
         turn.providerThreadId === providerThread.id &&
         turn.runAttemptId === run.activeAttemptId &&
         turn.status === "running",
     )
-  )
-    return;
-  return run;
+  );
 }
 
 export const continueRestartedRun = Effect.fn("RestartContinuation.continueRestartedRun")(
@@ -250,16 +308,7 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
       ranOutOfMemory || isRestartNoteSource(source, projection.providerTurns),
     );
     if (reason) return yield* skip(reason);
-    // Only a thread with several sessions needs their first prompts to tell a job's from its own.
-    const { turnItems: prompts } =
-      projection.providerThreads.length < 2
-        ? { turnItems: [] }
-        : yield* threads.getThreadRecords(input.threadId, ["turnItems"], {
-            turnItemTypes: ["user_message"],
-            turnItemRunIds: projection.runs
-              .filter((run) => run.ordinal === 1 || run.freshContext === true)
-              .map((run) => run.id),
-          });
+    const prompts = yield* readSessionPrompts(threads.getThreadRecords, input.threadId, projection);
     const ranOn = ranOnSince({ ...projection, turnItems: prompts }, source);
     if (ranOn !== undefined) return yield* skip(ranOn);
     // A turn that keeps crashing the server would otherwise restart it forever.
