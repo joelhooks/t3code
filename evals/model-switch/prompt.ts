@@ -45,7 +45,7 @@ export function storedThread(entry: Pick<Case, "turns">) {
     userMessageId: MessageId.make(`message:user:${index + 1}`),
     rootNodeId: null,
     activeAttemptId: null,
-    status: turn.status ?? "completed",
+    status: turn.status === "waiting" ? "running" : (turn.status ?? "completed"),
     requestedAt: at(index),
     startedAt: at(index),
     completedAt: at(index),
@@ -120,7 +120,12 @@ export const switchPrompt = Effect.fn("evaluateModelSwitch.prompt")(function* (
 ) {
   const { runs, items: stored } = storedThread(entry);
   const missed = runs.filter((run) => !entry.own?.includes(run.ordinal));
-  const items = stored.filter((item) => missed.some((run) => run.id === item.runId));
+  // T3 leaves a message that still waits out of the handoff and sends it after the turn.
+  const waits = runs.filter((_run, index) => entry.turns[index]?.status === "waiting");
+  const items = stored.filter(
+    (item) =>
+      missed.some((run) => run.id === item.runId) && !waits.some((run) => run.id === item.runId),
+  );
   const messages = yield* handoffMessages({
     items,
     runs,

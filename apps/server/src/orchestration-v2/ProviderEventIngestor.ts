@@ -882,6 +882,7 @@ export const layer: Layer.Layer<
               if (
                 (item?.type !== "user_message" && item?.type !== "notification") ||
                 item.runId !== input.event.runId ||
+                item.leftOutOfHandoff === true ||
                 item.status === input.event.status ||
                 (item.status !== "pending" && item.status !== "completed") ||
                 // A launch notice the provider dropped unread stays pending so it is requeued.

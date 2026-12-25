@@ -2245,6 +2245,12 @@ export const OrchestrationV2ModelSwitch = Schema.Struct({
 });
 export type OrchestrationV2ModelSwitch = typeof OrchestrationV2ModelSwitch.Type;
 
+/**
+ * The provider that took this message's turn over was not told of it, because the one before had
+ * not confirmed it. It is sent after the turn, whatever that provider still confirms.
+ */
+const LeftOutOfHandoff = Schema.optional(Schema.Literal(true));
+
 const AssistantMessagePhase = Schema.Literals(["commentary", "partial_answer", "final_answer"]);
 
 const OrchestrationV2TurnItemBaseFields = {
@@ -2425,6 +2431,7 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       type: Schema.Literal("notification"),
       ...OrchestrationV2Notification.fields,
       detailTruncated: Schema.optional(Schema.Boolean),
+      leftOutOfHandoff: LeftOutOfHandoff,
     }),
     Schema.Struct({
       ...base,
@@ -2445,6 +2452,7 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       context: Schema.optional(OrchestrationMessageContext),
       attachments: Schema.Array(ChatAttachment),
       modelSwitch: Schema.optional(OrchestrationV2ModelSwitch),
+      leftOutOfHandoff: LeftOutOfHandoff,
     }),
     Schema.Struct({
       ...base,

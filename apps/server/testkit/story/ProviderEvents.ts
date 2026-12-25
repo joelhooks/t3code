@@ -1138,6 +1138,8 @@ export const ProviderEvents = {
     input: {
       readonly status: "pending" | "completed" | "cancelled";
       readonly atPromptStart?: true;
+      /** Which message, by its text. Default: the newest steer. */
+      readonly text?: string;
     },
   ) =>
     builder(
@@ -1149,6 +1151,7 @@ export const ProviderEvents = {
         const steer = turnItems.findLast(
           (item) =>
             (item.type === "user_message" &&
+              (input.text === undefined || item.text === input.text) &&
               (item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer")) ||
             (item.type === "notification" &&
               item.runId === turn.runId &&

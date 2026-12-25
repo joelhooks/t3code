@@ -24,6 +24,8 @@ A promise an agent made only in its prose is not recognized as open work. If one
 
 Background commands it started keep running, but it no longer works on the thread by itself. Claude also loses its tools until you switch back, and subagents it still had running are stopped. The thread says what was stopped and what Claude left running. The new model is told what still runs, so it does not start a second copy of your dev server.
 
+If you move a running turn to another model while a message of yours is still waiting to be read, the message keeps waiting. T3 Code sends it to the new model once the turn is over. **Stop** holds it back like any other queued message.
+
 ## Context limits and configuration
 
 If the target session doesn't have enough context room, T3 Code automatically starts a fresh provider session with a bounded history selection and sends your request—no manual `/compact` needed. If your request and attachments alone exceed the model's window, shorten the message or choose a larger-context model.

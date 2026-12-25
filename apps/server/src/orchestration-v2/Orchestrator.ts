@@ -4746,7 +4746,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         messageId: message.id,
         steerFollowUpOfRunId: run.id,
         steerFollowUpAfterRunOrdinal: afterRunOrdinal,
-        ...(message.followsThreadSelection === true || isLaunchCompletion(message)
+        // One that a handoff left out goes to whoever has the thread, not back to the old provider.
+        ...(message.followsThreadSelection === true ||
+        isLaunchCompletion(message) ||
+        (item.type === "user_message" && item.leftOutOfHandoff === true)
           ? {}
           : { modelSelection: steer?.modelSelection ?? run.modelSelection }),
         text: message.text,
@@ -10767,6 +10770,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         payload: message,
       });
       if (existingItem?.type === "user_message") {
+        const { leftOutOfHandoff: _sentNow, ...queuedItem } = existingItem;
         yield* emitEvent({
           type: "turn-item.updated",
           threadId: command.threadId,
@@ -10775,7 +10779,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           providerInstanceId: modelSelection.instanceId,
           occurredAt: now,
           payload: {
-            ...existingItem,
+            ...queuedItem,
             runId,
             nodeId: rootNodeId,
             providerThreadId: queuedProviderThread.id,

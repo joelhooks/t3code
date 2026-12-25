@@ -115,6 +115,10 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
     readonly budget: number | Effect.Effect<number, BudgetError>;
     readonly deferInline?: boolean;
     readonly alreadyDeliveredItemIds: ReadonlySet<string>;
+    /** Messages of this run that wait to be sent on their own; see `leftOutOfHandoff`. */
+    readonly waitingItemIds?: ReadonlySet<string>;
+    /** This turn's own message. One that waited when the handoff was made is not told twice. */
+    readonly promptItemId?: string;
     readonly inject?: (
       history: ProviderAdapter.ProviderAdapterHistoricalContext,
     ) => Effect.Effect<boolean, InjectError>;
@@ -145,7 +149,15 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
       const strategies = Array.from(new Set(sources.map((handoff) => handoff.strategy)));
       coverage = `Context handoff (${strategies.join(", ")}). ${sources.length} handoff records; detailed coverage references omitted. Read what is missing with t3_thread_read({threadId:"${input.providerThread.appThreadId ?? pending[0]!.threadId}",view:"activity"}) and beforePosition=earlierPosition. Follow fork/handoff source references in activity.`;
     }
-    const seen = new Set(input.alreadyDeliveredItemIds);
+    const waiting = new Set([
+      ...(input.waitingItemIds ?? []),
+      ...sources.flatMap((handoff) =>
+        (handoff.history?.messages ?? []).flatMap(({ itemId, status }) =>
+          itemId === input.promptItemId && status === "pending" ? [itemId] : [],
+        ),
+      ),
+    ]);
+    const seen = new Set([...input.alreadyDeliveredItemIds, ...waiting]);
     const messages = sources
       .flatMap((handoff) => handoff.history?.messages ?? [])
       .filter((message) => {
@@ -157,6 +169,13 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
       // have lost its attachments, so it keeps its place as an instruction.
       .map((message) => ({
         ...message,
+        // Confirmed since the handoff was made, or it would be waiting.
+        ...(input.waitingItemIds !== undefined &&
+        message.runId === input.runId &&
+        message.kind === "user_message" &&
+        message.status === "pending"
+          ? { status: "completed" }
+          : {}),
         ...(isCompactionCommandMessage(message)
           ? { compactionCommand: message.compactionCommand === true }
           : {}),
@@ -196,7 +215,8 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
     ]);
     const droppedFrom = ({ history }: OrchestrationV2ContextHandoff) =>
       (history?.messages ?? [])
-        .filter((message) => !deliveredItemIds.has(message.itemId))
+        // What waits is neither delivered nor left out for good: this provider still gets it.
+        .filter(({ itemId }) => !deliveredItemIds.has(itemId) && !waiting.has(itemId))
         .map((message) => message.itemId);
     const persist = (status: "pending" | "injected" | "inline") =>
       Effect.forEach(
@@ -209,7 +229,15 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
               ? {}
               : {
                   carried: carriedAfterDelivery(
-                    { ...handoff, history: handoff.history },
+                    {
+                      ...handoff,
+                      history: {
+                        ...handoff.history,
+                        messages: handoff.history.messages.filter(
+                          (message) => !waiting.has(message.itemId),
+                        ),
+                      },
+                    },
                     new Set(droppedFrom(handoff)),
                   ),
                 }),

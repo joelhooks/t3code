@@ -74,7 +74,11 @@ import {
 import type * as TaskFolders from "../workspace/TaskFolders.ts";
 import * as DelegateLaunches from "./DelegateLaunches.ts";
 import * as EventSink from "./EventSink.ts";
-import { pendingMessageContext, withMessageReferences } from "./NotificationMailbox.ts";
+import {
+  isUnreadSteer,
+  pendingMessageContext,
+  withMessageReferences,
+} from "./NotificationMailbox.ts";
 import {
   backgroundCompactionApplyReason,
   backgroundCompactionMatches,
@@ -3713,14 +3717,68 @@ export const layer: Layer.Layer<
         deliveredItemIds,
         retryHandoff,
       };
+      /**
+       * Decides which messages of this run the new provider hears of later, as messages of their own.
+       * Marking one fails if its old provider confirmed it meanwhile; then the handoff brings it.
+       */
+      const leaveOutWaiting = Effect.fn("ProviderTurnStartService.leaveOutWaiting")(function* () {
+        const { turnItems } = yield* projectionStore.getThreadRecords(threadId, ["turnItems"], {
+          turnItemTypes: ["user_message", "notification"],
+          turnItemStatuses: ["pending"],
+          turnItemRunIds: [run.id],
+        });
+        const inPrompt = new Set(
+          [providerMessage.id, ...carriedSteerMessageIds].map((messageId) =>
+            idAllocator.derive.userTurnItem({ messageId }),
+          ),
+        );
+        const waiting = new Set<string>();
+        for (const item of turnItems) {
+          if (
+            (item.type !== "user_message" && item.type !== "notification") ||
+            !isUnreadSteer(item) ||
+            inPrompt.has(item.id)
+          )
+            continue;
+          if (item.leftOutOfHandoff !== true) {
+            const occurredAt = yield* DateTime.now;
+            const { committed } = yield* eventSink.writeIfTurnItemUnchanged({
+              expected: item,
+              events: [
+                {
+                  id: yield* idAllocator.allocate.event({ threadId }),
+                  type: "turn-item.updated",
+                  threadId,
+                  runId: run.id,
+                  ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
+                  providerInstanceId: run.providerInstanceId,
+                  occurredAt,
+                  payload: { ...item, leftOutOfHandoff: true, updatedAt: occurredAt },
+                },
+              ],
+            });
+            if (!committed) continue;
+          }
+          waiting.add(item.id);
+        }
+        return waiting;
+      });
       const startWithHandoffs = Effect.fn("ProviderTurnStartService.startWithHandoffs")(
         function* (turnInput: Parameters<typeof session.startTurn>[0], compact = false) {
           const { providerThread: targetThread, retryHandoff } = deliveryTarget;
           const retryHandoffIds = new Set(retryHandoff.handoffs.map((handoff) => handoff.id));
           // Delivery is what first stores a retry handoff; every other one is already stored.
           const unstoredHandoffIds = new Set(retryHandoffIds);
+          const bringsHandoff = effectiveHandoffs.length + retryHandoff.handoffs.length > 0;
           const delivery = yield* deliverContextHandoffs({
             handoffs: [...effectiveHandoffs, ...retryHandoff.handoffs],
+            // Also for a command, whose handoff waits for the next turn: the message has a new provider.
+            ...(bringsHandoff
+              ? {
+                  waitingItemIds: yield* leaveOutWaiting(),
+                  promptItemId: idAllocator.derive.userTurnItem({ messageId: providerMessage.id }),
+                }
+              : {}),
             deferInline: compact || slashCommand,
             providerThread: targetThread,
             runId: run.id,

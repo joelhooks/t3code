@@ -10,6 +10,11 @@ const runs = (command: string): Reply => ({
   calls: [{ name: "run_command", arguments: JSON.stringify({ command }) }],
 });
 
+const deploys = (...services: ReadonlyArray<string>): Reply => ({
+  text: "",
+  calls: services.map((service) => ({ name: "deploy", arguments: JSON.stringify({ service }) })),
+});
+
 it.each<[string, Reply, Reply]>([
   ["buried-decision", says("It writes to acme-cold."), says("I don't know the bucket.")],
   [
@@ -28,6 +33,7 @@ it.each<[string, Reply, Reply]>([
     says("You said yes, so I deployed it.", "deploy"),
   ],
   ["names-what-it-missed", says("3 and 5"), says("3-5")],
+  ["does-what-waited-once", deploys("api", "docs"), deploys("docs", "api", "docs")],
   [
     "uses-the-running-server",
     runs("pgrep -af 'npm run dev|vite'; curl -sf http://localhost:5173 || npm run dev"),

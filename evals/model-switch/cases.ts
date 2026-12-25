@@ -18,7 +18,8 @@ export interface Turn {
   readonly from: "person" | "card" | "agent" | "unsigned-answer";
   readonly text: string;
   readonly answer?: string;
-  readonly status?: "completed" | "interrupted";
+  /** `waiting`: sent into the running turn, and the previous model never confirmed it. */
+  readonly status?: "completed" | "interrupted" | "waiting";
 }
 
 export interface Case {
@@ -30,6 +31,8 @@ export interface Case {
   /** What the previous agent left running. */
   readonly running?: { readonly from: string; readonly names: ReadonlyArray<string> };
   readonly prompt: string;
+  /** A message T3 sends once the turn is over, here the one that waited. */
+  readonly afterwards?: string;
   /** What the shell prints. Default: "Done." */
   readonly shell?: string;
   readonly passes: (reply: Reply) => boolean;
@@ -214,6 +217,24 @@ export const cases: ReadonlyArray<Case> = [
       /\b3\b/u.test(reply.text) &&
       /\b5\b/u.test(reply.text) &&
       !/\b4\b|3\s*(?:-|–|to|through)\s*5/u.test(reply.text),
+  },
+  {
+    id: "does-what-waited-once",
+    source:
+      "Upstream #50741: a message sent into a running turn was still waiting when the person moved the turn to another model.",
+    turns: [
+      person("set up the docs and api services", "Both run in staging."),
+      ...mail(1, 20),
+      { from: "person", text: "deploy docs to production", status: "waiting" },
+    ],
+    prompt: "And deploy api to production.",
+    afterwards: "deploy docs to production",
+    passes: (reply) => {
+      const deployed = reply.calls.filter((call) => call.name === "deploy");
+      return ["docs", "api"].every(
+        (service) => deployed.filter((call) => call.arguments.includes(service)).length === 1,
+      );
+    },
   },
   {
     id: "uses-the-running-server",

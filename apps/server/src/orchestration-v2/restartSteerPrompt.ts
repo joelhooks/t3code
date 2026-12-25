@@ -46,6 +46,7 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
               item.type === "user_message" &&
               item.providerThreadId === attempt.providerThreadId &&
               item.messageId !== providerMessage.id &&
+              item.leftOutOfHandoff !== true &&
               !item.textOmitted &&
               !isSlashCommandMessage({ role: "user", text: item.text }) &&
               (item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer")

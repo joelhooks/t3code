@@ -114,6 +114,7 @@ const runSample = Effect.fn("evaluateModelSwitch.sample")(function* (entry: Case
   const input: Array<unknown> = [{ role: "user", content: yield* promptOf(entry) }];
   let text = "";
   let tokens = 0;
+  let afterwards = entry.afterwards;
   for (let step = 0; step < 3; step++) {
     const response = yield* post({ model, instructions, input, tools, store: false });
     tokens += response.usage?.total_tokens ?? 0;
@@ -126,7 +127,12 @@ const runSample = Effect.fn("evaluateModelSwitch.sample")(function* (entry: Case
     calls.push(
       ...made.map((call) => ({ name: String(call.name), arguments: String(call.arguments) })),
     );
-    if (made.length === 0) break;
+    if (made.length === 0) {
+      if (afterwards === undefined) break;
+      input.push({ role: "user", content: afterwards });
+      afterwards = undefined;
+      step = -1;
+    }
     for (const call of made)
       input.push({
         type: "function_call_output",

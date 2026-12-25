@@ -1,9 +1,11 @@
 import { assert, describe, it } from "@effect/vitest";
-import { TurnItemId } from "@t3tools/contracts/baseSchemas";
+import { type ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import { ChatAttachmentId, ChatImageAttachment } from "@t3tools/contracts/chatAttachment";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { ProviderAdapterProtocolError } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Effect from "effect/Effect";
-import { Provider, Story, Thread } from "../testkit/story/Story.ts";
+import { Provider, type Steps, Story, Thread } from "../testkit/story/Story.ts";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 
 describe("Spec: Selection Restart & Account Switches", () => {
@@ -423,4 +425,249 @@ describe("Regressions: Selection Restart & Workspace Handoff", () => {
       );
     },
   );
+});
+
+describe("[#50741] A Message Still Waiting When Its Turn Moves To Another Provider", () => {
+  const on = (instanceId: "codex" | "claude" | "pi") => ({
+    modelSelection: { instanceId: ProviderInstanceId.make(instanceId), model: "any" },
+  });
+  const image = ChatImageAttachment.make({
+    type: "image",
+    id: ChatAttachmentId.make("held-image-12345678-1234-1234-1234-123456789abc"),
+    name: "held.png",
+    mimeType: "image/png",
+    sizeBytes: 4,
+  });
+
+  /** Codex runs "first" and has not confirmed "HELD" when the person moves the turn to Claude. */
+  const chat = (
+    name: string,
+    waits: Parameters<typeof Thread.steer>[2] = {},
+    beforeTheMove: ReadonlyArray<Steps> = [],
+    /** Reported by Codex after the move, before its turn is over. */
+    lastFromCodex: ReadonlyArray<Steps> = [],
+    movedWith = "second",
+  ) => {
+    const capabilities = { sessions: { supportsMultipleProviderThreadsPerSession: false } };
+    const story = Story.make({
+      name,
+      defaultModel: on("codex").modelSelection,
+      providers: {
+        codex: { driver: "codex", capabilities },
+        claude: { driver: "claudeAgent", capabilities },
+        pi: { driver: "pi", capabilities },
+      },
+    });
+    const { codex, claude, pi } = story.providers;
+    const t = Thread.ref(name);
+    return {
+      t,
+      codex,
+      claude,
+      pi,
+      story: (...after: ReadonlyArray<Steps>) =>
+        story(
+          Story.when(Thread.create(t)),
+          Story.when(Thread.send(t, "first")),
+          Story.turnStarts(t, "first", { provider: codex }),
+          Story.when(Thread.steer(t, "HELD", waits)),
+          Story.call(codex.steerTurn, { threadId: t, text: /HELD/ }),
+          Story.succeed(codex.steerTurn),
+          Story.emit(Provider.steerUpdated(t, { status: "pending", text: "HELD" })),
+          ...beforeTheMove,
+          Story.when(Thread.restart(t, movedWith, on("claude"))),
+          Story.call(codex.interruptTurn, { threadId: t }),
+          ...lastFromCodex,
+          Story.succeed(codex.interruptTurn),
+          Story.emit(Provider.turnInterrupted(t)),
+          ...after,
+        ),
+    };
+  };
+  const shown = (p: OrchestrationV2ThreadProjection) =>
+    p.turnItems.flatMap((item) =>
+      item.type === "user_message" && item.text === "HELD" ? [item] : [],
+    );
+  const withoutIt = /^(?![^]*HELD)[^]*first[^]*second$/;
+  const waiting = (t: ThreadId) =>
+    Story.projection(t, (p) =>
+      assert.deepEqual(
+        shown(p).map(({ status }) => status),
+        ["pending"],
+      ),
+    );
+  /** It ran once, on `instanceId`, and the chat shows it once. */
+  const sentOnce = (t: ThreadId, instanceId: string) =>
+    Story.projection(t, (p) => {
+      assert.lengthOf(shown(p), 1);
+      assert.isUndefined(shown(p)[0]?.leftOutOfHandoff);
+      const [message, ...more] = p.messages.filter(({ text }) => text === "HELD");
+      assert.isEmpty(more);
+      assert.deepEqual(
+        p.runs.flatMap((run) =>
+          run.userMessageId === message?.id ? [[run.providerInstanceId, run.status]] : [],
+        ),
+        [[instanceId, "completed"]],
+      );
+    });
+
+  it.effect("is sent once, whole, to the new provider, before what came after it", () => {
+    const { story, t, claude } = chat("waits-once", { attachments: [image] }, [
+      Story.when(Thread.queue(Thread.ref("waits-once"), "behind it", on("claude"))),
+    ]);
+    return story(
+      Story.turnStarts(t, withoutIt, { provider: claude }),
+      waiting(t),
+      Story.when(Thread.queue(t, "later", on("claude"))),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.call(claude.startTurn, { threadId: t, text: "HELD", attachments: ["held.png"] }),
+      Story.succeed(claude.startTurn),
+      Story.emit(Provider.turnRunning(t)),
+      Story.emit(Provider.turnCompleted(t)),
+      sentOnce(t, "claude"),
+      Story.turnStarts(t, "behind it", { provider: claude }),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.turnStarts(t, "later", { provider: claude }),
+      Story.emit(Provider.turnCompleted(t)),
+    );
+  });
+
+  it.effect("keeps its sender", () => {
+    const { story, t, claude } = chat("waits-sender", {
+      createdBy: "agent",
+      creationSource: "mcp",
+    });
+    return story(
+      Story.turnStarts(t, withoutIt, { provider: claude }),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.turnStarts(t, /HELD/, { provider: claude }),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.projection(t, (p) => {
+        assert.deepInclude(shown(p)[0], { createdBy: "agent", creationSource: "mcp" });
+      }),
+    );
+  });
+
+  it.effect("goes along as read, and is not sent, when it was confirmed before the prompt", () => {
+    const ref = Thread.ref("waits-confirmed");
+    const { story, t, claude } = chat(
+      "waits-confirmed",
+      {},
+      [],
+      [Story.emit(Provider.steerUpdated(ref, { status: "completed", text: "HELD" }))],
+    );
+    return story(
+      Story.turnStarts(t, /^(?![^]*not read yet)[^]*HELD[^]*second$/, { provider: claude }),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.runs(t, ["completed"]),
+    );
+  });
+
+  it.effect("is still sent once when the old provider confirms it after the new prompt", () => {
+    const { story, t, claude } = chat("waits-late");
+    return story(
+      Story.turnStarts(t, withoutIt, { provider: claude }),
+      Story.emit(Provider.noWait(Provider.steerUpdated(t, { status: "completed", text: "HELD" }))),
+      waiting(t),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.turnStarts(t, "HELD", { provider: claude }),
+      Story.emit(Provider.turnCompleted(t)),
+      sentOnce(t, "claude"),
+    );
+  });
+
+  it.effect("goes to the provider that has the chat at the end when the turn moves twice", () => {
+    const { story, t, claude, pi } = chat("waits-twice");
+    return story(
+      Story.turnStarts(t, withoutIt, { provider: claude }),
+      Story.when(Thread.restart(t, "third", on("pi"))),
+      Story.turnInterrupts(t, { provider: claude }),
+      Story.turnStarts(t, /^(?![^]*HELD)[^]*second[^]*third$/, { provider: pi }),
+      waiting(t),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.turnStarts(t, "HELD", { provider: pi }),
+      Story.emit(Provider.turnCompleted(t)),
+      sentOnce(t, "pi"),
+    );
+  });
+
+  it.effect("goes back to the first provider when the turn does", () => {
+    const { story, t, codex, claude } = chat("waits-back");
+    return story(
+      Story.turnStarts(t, withoutIt, { provider: claude }),
+      Story.when(Thread.restart(t, "third", on("codex"))),
+      Story.turnInterrupts(t, { provider: claude }),
+      Story.turnStarts(t, /^(?![^]*HELD)[^]*second[^]*third$/, { provider: codex }),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.turnStarts(t, "HELD", { provider: codex }),
+      Story.emit(Provider.turnCompleted(t)),
+      sentOnce(t, "codex"),
+    );
+  });
+
+  it.effect("follows the turn also when a command moved it, whose turn carries no history", () => {
+    const { story, t, claude } = chat("waits-command", {}, [], [], "/context");
+    return story(
+      Story.turnStarts(t, "/context", { provider: claude }),
+      waiting(t),
+      Story.emit(Provider.turnCompleted(t)),
+      // The history comes now, and does not repeat the message itself.
+      Story.turnStarts(t, /^(?![^]*HELD[^]*HELD)[^]*first[^]*HELD$/, { provider: claude }),
+      Story.emit(Provider.turnCompleted(t)),
+      sentOnce(t, "claude"),
+    );
+  });
+
+  it.effect("Stop holds it back, and the person can send it", () => {
+    const { story, t, claude } = chat("waits-stop");
+    return story(
+      Story.turnStarts(t, withoutIt, { provider: claude }),
+      Story.when(Thread.interrupt(t)),
+      Story.turnInterrupts(t, { provider: claude }),
+      Story.runs(t, ["interrupted", "queued:held"]),
+      Story.when(Thread.resumeQueue(t)),
+      Story.turnStarts(t, "HELD", { provider: claude }),
+      Story.emit(Provider.turnCompleted(t)),
+      sentOnce(t, "claude"),
+    );
+  });
+
+  it.effect.each(["startup", "restart"] as const)(
+    "waits for the person, and is not lost, when the server goes down in the new turn (%s)",
+    (trigger) => {
+      const { story, t, claude } = chat(`waits-${trigger}`);
+      return story(
+        Story.turnStarts(t, withoutIt, { provider: claude }),
+        Story.reconcile(trigger),
+        // Nobody knows whether Codex read it, as with every message a restart leaves unconfirmed.
+        Story.runs(t, ["cancelled", "queued:held", "running"]),
+        waiting(t),
+        Story.turnStarts(t, /^(?![^]*HELD)[^]*Continue where you left off/, { provider: claude }),
+        Story.emit(Provider.turnCompleted(t)),
+        Story.when(Thread.resumeQueue(t)),
+        Story.turnStarts(t, "HELD", { provider: claude }),
+        Story.emit(Provider.turnCompleted(t)),
+        sentOnce(t, "claude"),
+      );
+    },
+  );
+
+  it.effect("stays in the chat with the error when the new provider cannot start on it", () => {
+    const { story, t, claude } = chat("waits-no-start");
+    return story(
+      Story.turnStarts(t, withoutIt, { provider: claude }),
+      Story.when(Thread.queue(t, "later", on("claude"))),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.call(claude.startTurn, { threadId: t, text: "HELD" }),
+      Story.fail(claude.startTurn, Provider.startError("Claude is not signed in")),
+      Story.runs(t, ["completed", "queued:held", "failed"]),
+      Story.projection(t, (p) => assert.lengthOf(shown(p), 1)),
+      // It never reached Claude, so the next message brings it.
+      Story.when(Thread.send(t, "try again", on("claude"))),
+      Story.turnStarts(t, /HELD[^]*try again$/, { provider: claude }),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.turnStarts(t, "later", { provider: claude }),
+      Story.emit(Provider.turnCompleted(t)),
+    );
+  });
 });
