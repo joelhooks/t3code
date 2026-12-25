@@ -193,6 +193,7 @@ import {
 import { routineSpan } from "@t3tools/shared/observability";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
+import { itemsReadWhole, type StoredThreadRead } from "./threadReads.ts";
 
 export class ProjectionStoreApplyEventError extends Schema.TaggedError<ProjectionStoreApplyEventError>()(
   "ProjectionStoreApplyEventError",
@@ -985,6 +986,17 @@ export interface ProjectionStoreV2Shape {
     fields: ReadonlyArray<K>,
     filter?: ProjectionRecordFilter,
   ) => Effect.Effect<ProjectionRecords<K>, ProjectionStoreV2Error>;
+
+  /**
+   * Which of another thread's items a thread's own finished `t3_thread_read` calls showed it to
+   * their end. A read inside a `tool_execute` program leaves no such record.
+   */
+  readonly getItemIdsShownByReads: (input: {
+    readonly readerThreadId: ThreadId;
+    readonly threadId: ThreadId;
+    readonly itemIds: ReadonlyArray<TurnItemId>;
+    readonly since: DateTime.Utc;
+  }) => Effect.Effect<ReadonlySet<TurnItemId>, ProjectionStoreV2Error>;
 
   readonly getForkSourceRunIds: (
     threadId: ThreadId,
@@ -10668,6 +10680,32 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       return rows.length > 0;
     });
 
+    const getItemIdsShownByReads = Effect.fn("ProjectionStore.getItemIdsShownByReads")(
+      function* (input: Parameters<ProjectionStoreV2Shape["getItemIdsShownByReads"]>[0]) {
+        if (input.itemIds.length === 0) return new Set<TurnItemId>();
+        // A long thread has thousands of tool calls, so only the few that name an item are parsed.
+        const reads = yield* sql<StoredThreadRead>`
+          SELECT
+            json_extract(payload_json, '$.input.textOffset') AS "textOffset",
+            json_extract(payload_json, '$.output') AS "output"
+          FROM orchestration_v2_projection_turn_items
+          WHERE thread_id = ${input.readerThreadId}
+            AND type = 'dynamic_tool'
+            AND status = 'completed'
+            AND updated_at >= ${DateTime.formatIso(input.since)}
+            AND instr(payload_json, ${input.threadId}) > 0
+            AND json_extract(payload_json, '$.toolName') LIKE '%t3_thread_read'
+            AND EXISTS (
+              SELECT 1 FROM json_each(${encodeIdList(input.itemIds)}) AS wanted
+              WHERE instr(payload_json, wanted.value) > 0
+            )
+        `;
+        return itemsReadWhole(reads, input.itemIds);
+      },
+      (effect, { readerThreadId }) =>
+        effect.pipe(Effect.mapError(controlReadError(readerThreadId))),
+    );
+
     const getMessagesById = Effect.fn("ProjectionStore.getMessagesById")(
       function* (threadId: ThreadId, messageIds: ReadonlyArray<MessageId>) {
         if (messageIds.length === 0)
@@ -15266,6 +15304,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getTurnItem: readOnReader(getTurnItem),
       hasMessage: readOnReader(hasMessage),
       getMessagesById: readOnReader(getMessagesById),
+      getItemIdsShownByReads: readOnReader(getItemIdsShownByReads),
       getForkSourceRunIds: readOnReader(getForkSourceRunIds),
       getThreadRecords: (threadId, fields, filter) =>
         getThreadRecords(threadId, fields, filter).pipe(NodeSqliteClient.readOnly),

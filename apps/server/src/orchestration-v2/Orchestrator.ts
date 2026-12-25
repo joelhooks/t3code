@@ -292,7 +292,8 @@ import {
   delegatedTaskProgress,
   delegatedTaskHeldRuns,
   delegatedTaskReportRuns,
-  heldAnswersOfRuns,
+  heldAnswerItemIds,
+  heldAnswers,
   withHeldAnswers,
   monitorUpdateRunIds,
   subagentThreadTitle,
@@ -654,6 +655,9 @@ export interface OrchestratorV2Shape {
     ReadonlyMap<MessageId, OrchestrationV2ConversationMessage>,
     OrchestratorV2Error
   >;
+  readonly getItemIdsShownByReads: (
+    input: Parameters<ProjectionStoreV2["Service"]["getItemIdsShownByReads"]>[0],
+  ) => Effect.Effect<ReadonlySet<TurnItemId>, OrchestratorV2Error>;
   readonly getTranscriptByteFloor: (
     threadId: ThreadId,
     limit: number,
@@ -19055,10 +19059,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         transfers: childTransfers.contextTransfers,
       });
       const heldRunIds = heldRuns.map((run) => run.id);
-      const held =
+      const heldItemIds =
         heldRuns.length === 0
-          ? undefined
-          : heldAnswersOfRuns(
+          ? []
+          : heldAnswerItemIds(
               yield* projectionStore.getThreadRecords(childThreadId, ["messages", "turnItems"], {
                 messageRoles: ["assistant"],
                 messageRunIds: heldRunIds,
@@ -19068,6 +19072,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               heldRuns,
               result.turnItemId,
             );
+      const readItemIds = yield* projectionStore.getItemIdsShownByReads({
+        readerThreadId: parentThreadId,
+        threadId: childThreadId,
+        itemIds: heldItemIds,
+        since: heldRuns.at(-1)?.requestedAt ?? now,
+      });
+      const held = heldAnswers(
+        childThreadId,
+        heldItemIds.filter((itemId) => !readItemIds.has(itemId)),
+      );
       const resultText = withHeldAnswers(result.text, held);
       const { parentRun, ...parentProjection } = yield* readDelegatedCompletionPlanRecords(
         parentThreadId,
@@ -22246,6 +22260,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return projectionStore
         .getMessagesById(threadId, messageIds)
         .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
+    }),
+    getItemIdsShownByReads: Effect.fn("OrchestratorV2.getItemIdsShownByReads")(function (input) {
+      return projectionStore
+        .getItemIdsShownByReads(input)
+        .pipe(
+          Effect.mapError(
+            (cause) => new OrchestratorProjectionError({ threadId: input.readerThreadId, cause }),
+          ),
+        );
     }),
     getTranscriptByteFloor: Effect.fn("OrchestratorV2.getTranscriptByteFloor")(
       function (threadId, limit) {

@@ -470,16 +470,15 @@ export function heldAnswers(
 }
 
 /** The answers `runs` gave, but for the one the result already shows. `runs` come latest first. */
-export function heldAnswersOfRuns(
+export function heldAnswerItemIds(
   projection: Pick<OrchestrationV2ThreadProjection, "messages" | "turnItems">,
   runs: ReadonlyArray<OrchestrationV2Run>,
   shownItemId?: TurnItemId | null,
-): HeldAnswers | undefined {
-  const itemIds = runs.flatMap((run) => {
+): ReadonlyArray<TurnItemId> {
+  return runs.flatMap((run) => {
     const { turnItemId } = resultOfRun({ ...projection, providerTurns: [] }, run);
     return turnItemId === null || turnItemId === shownItemId ? [] : [turnItemId];
   });
-  return runs[0] === undefined ? undefined : heldAnswers(runs[0].threadId, itemIds);
 }
 
 /** The result, followed by one line on the answers the task gave before it that were never sent. */

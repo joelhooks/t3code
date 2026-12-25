@@ -4,6 +4,7 @@ import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchest
 import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Effect from "effect/Effect";
 import * as ProjectionStore from "../src/orchestration-v2/ProjectionStore.ts";
+import type { ProviderEventBuilder } from "../testkit/story/ProviderEvents.ts";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 
 const remoteChild = {
@@ -545,6 +546,103 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
     child.turnItems.flatMap((item) =>
       item.type === "assistant_message" && result?.includes(`"${item.id}"`) ? [item.text] : [],
     );
+
+  it.effect("a task stops naming an answer once its parent has read it to the end", () => {
+    const parent = Thread.ref("held-read-parent");
+    const child = Thread.ref("held-read-child");
+    let now: OrchestrationV2ThreadProjection | undefined;
+    let calls = 0;
+    const answers = () => now!.turnItems.filter((item) => item.type === "assistant_message");
+    /** One of the parent's own calls. Its output is built when it runs, from what the child said by then. */
+    const parentCalls = (
+      toolName: string,
+      build: () => { readonly input?: object; readonly output: unknown },
+    ) => {
+      const id = `call-${++calls}`;
+      const item = ({ input = {}, output }: ReturnType<typeof build>) =>
+        Provider.turnItem(parent, {
+          id,
+          type: "dynamic_tool",
+          status: "completed",
+          toolName,
+          input: { threadId: now?.thread.id, ...input },
+          output,
+        });
+      return Story.emit({
+        ...item({ output: null }),
+        build: (...args: Parameters<ProviderEventBuilder["build"]>) => item(build()).build(...args),
+      });
+    };
+    const shown = (text: string, from: number, to: number) => ({
+      itemId: answers().find((item) => item.text === text)!.id,
+      type: "assistant_message",
+      status: "completed",
+      text: text.slice(from, to),
+      textTruncated: to < text.length,
+      ...(to < text.length ? { nextTextOffset: to } : {}),
+    });
+    const says = (text: string) => [
+      Story.when(Thread.send(child, `ask for ${text}`)),
+      Story.turnStarts(child, `ask for ${text}`),
+      Story.emit(Provider.assistantMessage(child, text)),
+      Story.emit(Provider.turnCompleted(child)),
+      Story.projection(child, (p) => {
+        now = p;
+      }),
+    ];
+    const read = "mcp__t3-code__t3_thread_read";
+    return autoContinueStory(
+      Story.runningTurn(parent, "delegate the build"),
+      Story.when(Thread.delegate(parent, "build it", { as: child, completionWake: "always" })),
+      Story.turnStarts(child, /build it/),
+      Story.emit(Provider.backgroundTasks(child, awaitedBuild)),
+      Story.emit(Provider.turnCompleted(child)),
+      ...says("READ WHOLE"),
+      parentCalls(read, () => ({ output: { items: [shown("READ WHOLE", 0, 10)] } })),
+      ...says("READ IN PARTS"),
+      parentCalls(read, () => ({
+        output: { structuredContent: { items: [shown("READ IN PARTS", 0, 4)] } },
+      })),
+      parentCalls(read, () => ({
+        input: { textOffset: 4 },
+        output: JSON.stringify({ items: [shown("READ IN PARTS", 4, 13)] }),
+      })),
+      ...says("ONLY ITS START"),
+      parentCalls(read, () => ({ output: { items: [shown("ONLY ITS START", 0, 4)] } })),
+      ...says("ONLY ITS END"),
+      parentCalls(read, () => ({
+        input: { textOffset: 5 },
+        output: { items: [shown("ONLY ITS END", 5, 12)] },
+      })),
+      ...says("ONLY NAMED"),
+      // Another tool shows it whole, and a read quotes the line that says how to read it.
+      parentCalls("mcp__t3-code__task_status", () => ({
+        output: { items: [shown("ONLY NAMED", 0, 10)] },
+      })),
+      parentCalls(read, () => {
+        const named = shown("ONLY NAMED", 0, 10);
+        const line = `Read before you rely on it: t3_thread_read ${JSON.stringify(named)}`;
+        return {
+          input: { itemId: named.itemId },
+          output: { items: [{ ...shown("READ WHOLE", 0, 10), text: line }] },
+        };
+      }),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.when(Thread.send(child, "finish")),
+      Story.turnStarts(child, "finish"),
+      Story.emit(Provider.backgroundTasks(child, [])),
+      Story.emit(Provider.assistantMessage(child, "THE BUILD PASSED")),
+      Story.emit(Provider.turnCompleted(child)),
+      Story.turnStarts(parent, /THE BUILD PASSED[\s\S]*3 earlier answers /),
+      Story.projection(parent, (p) =>
+        assert.deepEqual(namedAnswers(p.subagents[0]?.result, now!), [
+          "ONLY ITS START",
+          "ONLY ITS END",
+          "ONLY NAMED",
+        ]),
+      ),
+    );
+  });
 
   it.effect.each(["completed", "failed"] as const)(
     "a task whose last turn %s names the answers it gave while its command still ran",

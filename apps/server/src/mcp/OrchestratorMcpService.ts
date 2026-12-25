@@ -136,7 +136,8 @@ import {
   delegatedTaskProgress,
   delegatedTaskHeldRuns,
   delegatedTaskReportRuns,
-  heldAnswersOfRuns,
+  heldAnswerItemIds,
+  heldAnswers,
   type HeldAnswers,
   withHeldAnswers,
   monitorUpdateRunIds,
@@ -2522,7 +2523,23 @@ const make = Effect.gen(function* () {
       );
     const resultText = (run: OrchestrationV2Run) => resultOf(run).text;
     const derived = summaryRun === undefined ? undefined : resultOf(summaryRun);
-    const held = heldAnswersOfRuns(resultRecords, heldRuns, derived?.turnItemId);
+    const heldItemIds = heldAnswerItemIds(resultRecords, heldRuns, derived?.turnItemId);
+    const oldestHeld = heldRuns.at(-1);
+    const readItemIds =
+      oldestHeld === undefined || heldItemIds.length === 0
+        ? new Set()
+        : yield* threadManagement
+            .getItemIdsShownByReads({
+              readerThreadId: scope.thread.threadId,
+              threadId: task.childThreadId,
+              itemIds: heldItemIds,
+              since: oldestHeld.requestedAt,
+            })
+            .pipe(Effect.mapError(threadManagementFailure));
+    const held = heldAnswers(
+      task.childThreadId,
+      heldItemIds.filter((itemId) => !readItemIds.has(itemId)),
+    );
     const derivedResult = derived === undefined ? task.result : withHeldAnswers(derived.text, held);
     const latestTerminalSummary =
       latestSummaryRun === undefined ? null : resultText(latestSummaryRun);
