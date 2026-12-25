@@ -117,9 +117,7 @@ export function HtmlRenderFrame(props: {
     }
     autoOpenedKeyRef.current = autoOpenRequestKey;
     onAutoOpenConsumed?.();
-    const fullscreenUrl = new URL(src, window.location.href);
-    fullscreenUrl.searchParams.set(HTML_RENDER_FULLSCREEN_PARAM, "");
-    setExpandedSrc(fullscreenUrl.href);
+    setExpandedSrc(previewSrc(src, true));
   }, [autoOpenRequestKey, onAutoOpenConsumed, src]);
 
   return (

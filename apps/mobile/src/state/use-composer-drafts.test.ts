@@ -1,3 +1,5 @@
+import { htmlRenderCitation } from "@t3tools/client-runtime/html-render-citation";
+import { readHtmlRenderSelection } from "@t3tools/shared/htmlRender";
 import { PrimaryConnectionTarget } from "@t3tools/client-runtime/connection";
 import { createEnvironmentThreadShellAtoms } from "@t3tools/client-runtime/state/threads";
 import {
@@ -2151,21 +2153,21 @@ describe("whether a person typed a draft", () => {
       },
     ],
     [
-      "a quote from an HTML page",
+      "a quote from an HTML page, which can make up what is selected",
       { htmlCard: true },
       (key) => {
-        const citation = {
-          version: 1,
+        const made = readHtmlRenderSelection({
+          jsonrpc: "2.0",
+          method: "t3/notifications/selection",
+          params: { text: WORDS, left: 0, top: 0, bottom: 0 },
+        });
+        const thread = {
           environmentId: EnvironmentId.make("env"),
           threadId: ThreadId.make("thread"),
-          messageId: MessageId.make("item"),
-          text: WORDS,
-          start: 0,
-          end: WORDS.length,
-          prefix: "",
-          suffix: "",
-        } as const;
-        insertComposerCitation(key, citation, { htmlCard: true });
+        };
+        insertComposerCitation(key, htmlRenderCitation(thread, "item", made!.text), {
+          htmlCard: true,
+        });
       },
     ],
     [

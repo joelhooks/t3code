@@ -1,9 +1,9 @@
 import {
   HTML_RENDER_CITE_HEIGHT,
-  htmlRenderCitation,
   htmlRenderCiteTop,
 } from "@t3tools/client-runtime/html-render-citation";
-import { insertComposerCitation, useComposerQuoteLocked } from "./Composer.tsx";
+import { citeFromPage } from "./citeFromPage.ts";
+import { useComposerQuoteLocked } from "./Composer.tsx";
 import { ASSISTANT_CITATION_MAX_TEXT_LENGTH } from "@t3tools/contracts/assistantCitations";
 import type { AssetResource } from "@t3tools/contracts/assets";
 import type { EnvironmentId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
@@ -318,13 +318,6 @@ function HtmlRenderFrame(props: {
       )}
     </View>
   );
-}
-
-/** The page itself reports what is selected, so a quote from it counts as text a card wrote. */
-function citeFromPage(thread: ScopedThreadRef, itemId: string, text: string): boolean {
-  const inserted = insertComposerCitation(thread, htmlRenderCitation(thread, itemId, text));
-  if (inserted) markComposerDraftHtmlCardTainted(`${thread.environmentId}:${thread.threadId}`);
-  return inserted;
 }
 
 /** A page's URL while it can be shown. A failed load is tried once more by itself. */

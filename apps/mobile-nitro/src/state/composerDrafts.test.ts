@@ -10,6 +10,7 @@ import {
   formatComposerContextReference,
   threadContextRecord,
 } from "@t3tools/shared/composerContextReferences";
+import { readHtmlRenderSelection } from "@t3tools/shared/htmlRender";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { expect, it, vi } from "vite-plus/test";
@@ -76,6 +77,7 @@ const savedNewChat = (text: string, id: string) => ({
 const ref = { environmentId: EnvironmentId.make("env"), threadId: ThreadId.make("thread") };
 
 const {
+  isComposerDraftHtmlCardTainted,
   addComposerDraftRecord,
   clearComposerDraft,
   composerDraftContext,
@@ -243,6 +245,15 @@ vi.mock("./threads.ts", () => ({
   },
 }));
 
+const composer = vi.hoisted(() => ({ accepts: true }));
+vi.mock("../features/thread/Composer.tsx", () => ({
+  insertComposerCitation: (thread: typeof ref, citation: { text: string }) => {
+    if (composer.accepts)
+      setComposerDraftText(`${thread.environmentId}:${thread.threadId}`, citation.text);
+    return composer.accepts;
+  },
+}));
+
 const runId = RunId.make("queued");
 const detail = Atom.make({ projection: { runs: [{ id: runId, status: "queued" }] } }).pipe(
   Atom.keepAlive,
@@ -250,6 +261,7 @@ const detail = Atom.make({ projection: { runs: [{ id: runId, status: "queued" }]
 
 // Loading these inside a test would count their whole module graph against its timeout.
 const { appAtomRegistry } = await import("./registry.ts");
+const { citeFromPage } = await import("../features/thread/citeFromPage.ts");
 const { beginQueuedRunEdit, composerDraftKey, installMovedThreadDrafts } =
   await import("./threadRun.ts");
 const {
@@ -258,6 +270,21 @@ const {
   takeReviewComments,
   waitForReviewCommentsLoaded,
 } = await import("./reviewComments.ts");
+
+it("marks a quote as a card's words, since the page can make up what is selected", () => {
+  const thread = { ...ref, threadId: ThreadId.make("made-up") };
+  const made = readHtmlRenderSelection({
+    jsonrpc: "2.0",
+    method: "t3/notifications/selection",
+    params: { text: "I approve the release", left: 0, top: 0, bottom: 0 },
+  });
+  composer.accepts = false;
+  expect(citeFromPage(thread, "item", made!.text)).toBe(false);
+  expect(isComposerDraftHtmlCardTainted("env:made-up")).toBe(false);
+  composer.accepts = true;
+  expect(citeFromPage(thread, "item", made!.text)).toBe(true);
+  expect(isComposerDraftHtmlCardTainted("env:made-up")).toBe(true);
+});
 
 it("keeps a queued message's existing mention when the run starts during the edit", () => {
   const record = threadContextRecord({ ...ref, threadId: ThreadId.make("other") }, "Release");
