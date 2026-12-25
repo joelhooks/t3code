@@ -114,6 +114,12 @@ type ProviderTerminalEvent = Extract<
   { readonly type: "turn.terminal" }
 >;
 
+/** Writes streamed text that is still held back: when it is due, on a view, or before the stop. */
+interface IdleFlush {
+  readonly type: "idle_flush";
+  readonly at: number | "view" | "stop";
+}
+
 /** What the chat says about a completed turn beside its answer. */
 const completionNotices = (terminal: ProviderTerminalEvent) => {
   if (terminal.status !== "completed") return [];
@@ -2298,10 +2304,7 @@ export const layer: Layer.Layer<
         // The timer only wakes ingestion. The flush runs as an ingestion step outside any provider
         // batch, so it stays ordered with routing and snapshots, and a write has committed when
         // it returns.
-        const idleFlushTicks = yield* Queue.sliding<{
-          readonly type: "idle_flush";
-          readonly at: number | "view";
-        }>(1);
+        const idleFlushTicks = yield* Queue.sliding<IdleFlush>(1);
         let idleFlushWake:
           | {
               readonly at: number;
@@ -2348,24 +2351,26 @@ export const layer: Layer.Layer<
           return wake === undefined ? Effect.void : Fiber.interrupt(wake.fiber);
         });
         // Per-tick ingestion avoids adding a span for every idle wake.
-        const flushIdleSnapshots = Effect.fnUntraced(function* (wokeAt: number | "view") {
+        const flushIdleSnapshots = Effect.fnUntraced(function* (wokeAt: IdleFlush["at"]) {
           // A tick means its timer slept until `wokeAt`, but the wall clock can still read up
           // to a millisecond earlier; trusting it would keep the finished wake and never re-arm.
           const now = Math.max(
             DateTime.toEpochMillis(yield* DateTime.now),
-            wokeAt === "view" ? 0 : wokeAt,
+            typeof wokeAt === "number" ? wokeAt : 0,
           );
           // Another event may have replaced this timer while the wake was queued.
           if (idleFlushWake) yield* Fiber.interrupt(idleFlushWake.fiber);
           idleFlushWake = undefined;
           if (idleFlushClosed) return;
           const pending =
-            wokeAt === "view" || viewers.isViewed(input.run.threadId)
+            typeof wokeAt !== "number" || viewers.isViewed(input.run.threadId)
               ? usage.finish()
               : usage.takeDue(now);
           if (pending) yield* flushUsage(pending);
           const rootSettled = yield* Ref.get(rootRunFinalized);
-          for (const event of assistantStreaming.takeIdleFlushes(now)) {
+          for (const event of assistantStreaming.takeIdleFlushes(
+            wokeAt === "stop" ? Infinity : now,
+          )) {
             // Settling the root run closed its messages; only children may still stream.
             if (rootSettled && streamedThreadId(event) === input.run.threadId) continue;
             // The held text's child may have been handed to another run since it arrived.
@@ -2538,6 +2543,16 @@ export const layer: Layer.Layer<
             // Image reads happen here, before an event can join the shared provider commit.
             eventSubscription.events.pipe(
               Stream.mapEffect(withMessageMediaSizes),
+              // Only a server that stops interrupts the events. A paragraph still held back is all
+              // there is of it then.
+              Stream.catchCause((cause) =>
+                Cause.hasInterruptsOnly(cause)
+                  ? Stream.concat(
+                      Stream.succeed<IdleFlush>({ type: "idle_flush", at: "stop" }),
+                      Stream.failCause(cause),
+                    )
+                  : Stream.failCause(cause),
+              ),
               Stream.merge(Stream.fromQueue(idleFlushTicks), { haltStrategy: "left" }),
             ),
             (event) =>

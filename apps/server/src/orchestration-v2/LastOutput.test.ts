@@ -26,6 +26,7 @@ import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as McpToolAccessTestkit from "../mcp/McpToolAccess.testkit.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
+import * as EffectWorker from "./EffectWorker.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderRuntimeRecoveryService from "./ProviderRuntimeRecoveryService.ts";
@@ -37,7 +38,9 @@ const driver = ProviderDriverKind.make("codex");
 const instanceId = ProviderInstanceId.make("codex");
 
 /** The database file and the agents, which outlive a server. Each `server` call is one lifetime. */
-const makeWorld = Effect.gen(function* () {
+const makeWorldWith = Effect.fnUntraced(function* (
+  settings: { readonly responseStreamingMode?: "turn" | "paragraph" } = {},
+) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const home = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-last-output-" });
@@ -73,8 +76,15 @@ const makeWorld = Effect.gen(function* () {
         ),
     },
   ]);
+  /** The effect worker of the running server, which the server itself halts before it stops. */
+  const worker: { current: Fiber.Fiber<void> | undefined } = { current: undefined };
   const server = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-    effect.pipe(
+    Effect.gen(function* () {
+      const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+      yield* recovery.recover;
+      worker.current = yield* Effect.forkChild(EffectWorker.runDaemon, { startImmediately: true });
+      return yield* effect;
+    }).pipe(
       Effect.provide(
         McpToolkitSupport.makeMcpTestBaseLayer({
           stateDir: path.join(home, "userdata"),
@@ -82,13 +92,22 @@ const makeWorld = Effect.gen(function* () {
           databaseLayer: SqlitePersistence.layerFromPath(databasePath).pipe(
             Layer.provide(NodeServices.layer),
           ),
-          recoverOnStartup: true,
-          settings: { continueThreadsAfterServerUpdate: true },
+          settings: { continueThreadsAfterServerUpdate: true, ...settings },
         }).pipe(Layer.fresh),
       ),
     );
-  return { home, prompts, delivered, server };
+  /** As the server's own finalizer does it. */
+  const stop = Effect.gen(function* () {
+    const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+    const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+    if (worker.current !== undefined) yield* Fiber.interrupt(worker.current);
+    yield* sessions.writeLastOutput;
+    yield* recovery.prepareForShutdown.pipe(Effect.ensuring(sessions.shutdown));
+    yield* recovery.reconcile("shutdown");
+  });
+  return { home, prompts, delivered, server, stop };
 });
+const makeWorld = makeWorldWith();
 
 /** Follows whatever a test sends, and tells that it has arrived. */
 const LAST = 999;
@@ -195,36 +214,57 @@ const startTurn = Effect.fnUntraced(function* (world: Effect.Success<typeof make
     );
   });
   const begun = (
-    event: ProviderAdapter.ProviderAdapterEvent,
-  ): ProviderAdapter.ProviderAdapterEvent => {
-    if (event.type === "message.updated") {
-      return { ...event, message: { ...event.message, text: "P", streaming: true } };
-    }
-    if (event.type !== "turn_item.updated" || event.turnItem.type !== "assistant_message") {
-      return event;
-    }
-    const { turnItem } = event;
-    return {
-      ...event,
-      turnItem: { ...turnItem, text: "P", streaming: true, status: "running", completedAt: null },
-    };
-  };
+    text: string,
+    events: ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>,
+  ): ReadonlyArray<ProviderAdapter.ProviderAdapterEvent> =>
+    events.map((event) => {
+      if (event.type === "message.updated") {
+        return { ...event, message: { ...event.message, text, streaming: true } };
+      }
+      if (event.type !== "turn_item.updated" || event.turnItem.type !== "assistant_message") {
+        return event;
+      }
+      const { turnItem } = event;
+      return {
+        ...event,
+        turnItem: { ...turnItem, text, streaming: true, status: "running", completedAt: null },
+      };
+    });
+  const command = (status: "running" | "interrupted"): ProviderAdapter.ProviderAdapterEvent => ({
+    type: "turn_item.updated",
+    driver,
+    turnItem: {
+      threadId,
+      runId: turn.runId,
+      nodeId: turn.rootNodeId,
+      id: TurnItemId.make("item:command"),
+      providerThreadId: turn.providerThread.id,
+      providerTurnId,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: turn.runOrdinal * 100,
+      type: "command_execution",
+      status,
+      title: null,
+      input: "make release",
+      startedAt: now,
+      completedAt: status === "running" ? null : now,
+      updatedAt: now,
+    },
+  });
   return {
     send,
     begun,
+    command,
+    idle: {
+      type: "provider_thread.updated",
+      driver,
+      providerThread: { ...turn.providerThread, status: "idle", updatedAt: now },
+    },
     answers: (count: number) => Array.from({ length: count }, (_, index) => answer(index)).flat(),
     completed: { ...ending, status: "completed", failure: null },
     interrupted: { ...ending, status: "interrupted", failure: null },
   } as const;
-});
-
-/** As the server's own finalizer does it. */
-const stop = Effect.gen(function* () {
-  const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
-  const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
-  yield* sessions.writeLastOutput;
-  yield* recovery.prepareForShutdown.pipe(Effect.ensuring(sessions.shutdown));
-  yield* recovery.reconcile("shutdown");
 });
 
 const chat = Effect.gen(function* () {
@@ -234,13 +274,17 @@ const chat = Effect.gen(function* () {
     "turnItems",
     "providerTurns",
   ]);
+  const texts = turnItems.flatMap((item) =>
+    item.type === "assistant_message" && item.id !== `item:answer:${LAST}`
+      ? [{ text: item.text, streaming: item.streaming }]
+      : [],
+  );
   return {
     runs: runs.map(({ status }) => status),
     providerTurns: providerTurns.map(({ status }) => status),
-    answers: turnItems.filter(({ type }) => type === "assistant_message").length,
-    texts: turnItems.flatMap((item) =>
-      item.type === "assistant_message" ? [{ text: item.text, streaming: item.streaming }] : [],
-    ),
+    answers: texts.length,
+    texts,
+    commands: turnItems.flatMap((item) => (item.type === "command_execution" ? [item.status] : [])),
     notices: turnItems.flatMap((item) => (item.type === "system_notice" ? [item.title] : [])),
   };
 });
@@ -270,7 +314,7 @@ describe("the last output before the server stops", () => {
           const stopping = yield* whileDiskHangs(
             Effect.gen(function* () {
               yield* agent.send(...agent.answers(30), agent.completed);
-              return yield* Effect.forkDetach(stop, { startImmediately: true });
+              return yield* Effect.forkDetach(world.stop, { startImmediately: true });
             }),
           );
           yield* Fiber.join(stopping);
@@ -285,21 +329,72 @@ describe("the last output before the server stops", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
-  it.effect("leaves a turn that was cut to the restart, though its agent reports the end", () =>
+  it.effect.each(["turn", "paragraph"] as const)(
+    "keeps the text of a turn that was cut, a half paragraph too, and goes on with it (%s)",
+    (responseStreamingMode) =>
+      Effect.gen(function* () {
+        const world = yield* makeWorldWith({ responseStreamingMode });
+        yield* world.server(
+          Effect.gen(function* () {
+            const agent = yield* startTurn(world);
+            const stopping = yield* whileDiskHangs(
+              Effect.gen(function* () {
+                const answers = agent.answers(31);
+                yield* agent.send(
+                  ...answers.slice(0, -2),
+                  ...agent.begun("Half a", answers.slice(-2)),
+                );
+                return yield* Effect.forkDetach(world.stop, { startImmediately: true });
+              }),
+            );
+            yield* Fiber.join(stopping);
+          }),
+        );
+        yield* world.server(
+          Effect.gen(function* () {
+            const { turn } = yield* Queue.take(world.prompts);
+            expect(turn.message.text).toContain("Continue where you left off.");
+            const { runs, answers, texts } = yield* chat;
+            expect(runs).toEqual(["cancelled", "running"]);
+            expect(answers).toBe(31);
+            expect(texts).toContainEqual({ text: "Half a", streaming: false });
+            expect(texts.filter(({ streaming }) => streaming)).toEqual([]);
+          }),
+        );
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("goes on with a turn whose agent reports that the stop ended it", () =>
     Effect.gen(function* () {
       const world = yield* makeWorld;
       yield* world.server(
         Effect.gen(function* () {
           const agent = yield* startTurn(world);
-          const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
-          const writing = yield* whileDiskHangs(
+          yield* agent.send(agent.command("running"));
+          const stopping = yield* whileDiskHangs(
             Effect.gen(function* () {
-              yield* agent.send(...agent.answers(100), agent.interrupted);
-              return yield* Effect.forkDetach(sessions.writeLastOutput, { startImmediately: true });
+              yield* agent.send(
+                ...agent.answers(100),
+                agent.command("interrupted"),
+                agent.idle,
+                agent.interrupted,
+              );
+              return yield* Effect.forkDetach(world.stop, { startImmediately: true });
             }),
           );
-          yield* Fiber.join(writing);
-          expect(yield* chat).toMatchObject({ runs: ["running"], providerTurns: ["running"] });
+          yield* Fiber.join(stopping);
+        }),
+      );
+      yield* world.server(
+        Effect.gen(function* () {
+          const { turn } = yield* Queue.take(world.prompts);
+          expect(turn.message.text).toContain("Continue where you left off.");
+          expect(yield* chat).toMatchObject({
+            runs: ["cancelled", "running"],
+            answers: 100,
+            // The restart found it running, and closed it.
+            commands: ["cancelled"],
+          });
         }),
       );
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
@@ -314,10 +409,9 @@ describe("the last output before the server stops", () => {
           const stopping = yield* whileDiskHangs(
             Effect.gen(function* () {
               const answers = agent.answers(400);
-              const [message, item] = answers.slice(-2);
-              yield* agent.send(agent.begun(message!), agent.begun(item!));
+              yield* agent.send(...agent.begun("P", answers.slice(-2)));
               yield* agent.send(...answers, agent.completed);
-              const stopping = yield* Effect.forkDetach(stop, { startImmediately: true });
+              const stopping = yield* Effect.forkDetach(world.stop, { startImmediately: true });
               yield* TestClock.adjust("700 millis");
               return stopping;
             }),

@@ -522,6 +522,25 @@ const endsBadly = (event: ProviderAdapter.ProviderAdapterEvent) => {
   }
 };
 
+/**
+ * Of what comes before such an end: the text, and work that is done or goes on. A tool or a session
+ * that ended with the agent stays open, so that the restart finds it and tells the agent.
+ */
+const isBeforeEnding = (event: ProviderAdapter.ProviderAdapterEvent) => {
+  if (textOf(event) !== undefined) return true;
+  const status =
+    event.type === "turn_item.updated"
+      ? event.turnItem.status
+      : event.type === "node.updated"
+        ? event.node.status
+        : event.type === "subagent.updated"
+          ? event.subagent.status
+          : undefined;
+  return status === undefined
+    ? event.type === "plan.updated"
+    : status !== "interrupted" && status !== "cancelled" && status !== "failed";
+};
+
 export interface ProviderSessionManagerV2LayerOptions {
   readonly idleTimeoutMs?: number;
   readonly maxIdlePinMs?: number;
@@ -1321,9 +1340,8 @@ export const layerWithOptions = (
         const endSubscribersAfterLast = Effect.gen(function* () {
           for (const { eventSubscribers, attachedThreadIds } of live) {
             for (const subscriber of (yield* Ref.getAndSet(eventSubscribers, new Map())).values()) {
-              // Of an agent that reports a bad end, only a turn that completed before it.
               if (subscriber.badEndAt > subscriber.read) {
-                subscriber.writeUntil = subscriber.completedAt;
+                subscriber.writeUntil = subscriber.badEndAt - 1;
               }
               waiting.push({
                 threads: [...attachedThreadIds].join(","),
@@ -1362,6 +1380,13 @@ export const layerWithOptions = (
           undistributed += (yield* Queue.clear(arrived).pipe(
             Effect.orElseSucceed(() => []),
           )).filter(({ type }) => type !== "last_output").length;
+        }
+        // What is written after the restart was prepared would open work that it has closed.
+        for (const { subscriber } of waiting) {
+          subscriber.writeUntil = Math.min(
+            subscriber.writeUntil,
+            Math.max(subscriber.completedAt, subscriber.read),
+          );
         }
         const late = waiting.flatMap(({ threads, subscriber, completes }) => {
           const { given, read, skippedText = 0 } = subscriber;
@@ -3295,6 +3320,13 @@ export const layerWithOptions = (
               if (subscriber.read > subscriber.writeUntil) return Effect.interrupt;
               if (signal.type === "failure") return Effect.failCause(signal.cause);
               const { event } = signal;
+              if (
+                subscriber.read > subscriber.completedAt &&
+                subscriber.writeUntil !== Infinity &&
+                !isBeforeEnding(event)
+              ) {
+                return Effect.undefined;
+              }
               const text = textOf(event);
               if (text?.streaming) subscriber.openTexts.add(text.id);
               const wasOpen = text !== undefined && subscriber.openTexts.has(text.id);

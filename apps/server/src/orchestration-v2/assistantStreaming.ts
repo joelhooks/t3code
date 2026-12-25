@@ -269,7 +269,20 @@ export function makeAssistantStreamingFilter(
     const key = `${event.type}:${message.id}`;
     if (isBrowserComplete(message)) return { delivered: null, key, track: null };
     if (!message.streaming) return { delivered: event, key, track: null };
-    if (mode === "turn") return { delivered: null };
+    if (mode === "turn") {
+      return {
+        delivered: null,
+        key,
+        // Never due: only a server that stops takes it, or the restart would lose the whole reply.
+        track: {
+          text: "",
+          at: Number.NEGATIVE_INFINITY,
+          held: event,
+          dueAt: Infinity,
+          scan: EMPTY_SCAN,
+        },
+      };
+    }
     const previous = tracks.get(key);
     const delivered = previous?.text ?? "";
     const hold = (scan = previous?.scan ?? EMPTY_SCAN) => ({
@@ -324,8 +337,8 @@ export function makeAssistantStreamingFilter(
     /** Whether `filter` would deliver nothing for `event` at `now`. Records nothing. */
     holds: (event: ProviderAdapter.ProviderAdapterEvent, now: number): boolean =>
       plan(event, now).delivered === null,
-    nextIdleFlushAt: (): number | null => nextDueAt,
-    /** Returns the held snapshots due by `now` and counts them as delivered. */
+    nextIdleFlushAt: (): number | null => (nextDueAt === Infinity ? null : nextDueAt),
+    /** Returns the held snapshots due by `now`, all at Infinity, and counts them as delivered. */
     takeIdleFlushes(now: number): ReadonlyArray<ProviderAdapter.ProviderAdapterEvent> {
       const due: Array<ProviderAdapter.ProviderAdapterEvent> = [];
       nextDueAt = null;
