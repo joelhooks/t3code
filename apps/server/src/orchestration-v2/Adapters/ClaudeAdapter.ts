@@ -18483,6 +18483,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 yield* write(file);
               }),
             );
+            // No test fails without this check. It keeps T3 from rewriting a session someone uses.
             if (!isUnusedClaudeCompaction(reader.end().entries)) return false;
             if (changed) yield* fileSystem.rename(nextPath, copyPath);
             return true;
