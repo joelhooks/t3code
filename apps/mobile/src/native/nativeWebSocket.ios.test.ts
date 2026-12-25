@@ -5,6 +5,8 @@ import { vi } from "vite-plus/test";
 
 vi.mock("expo", () => ({ requireOptionalNativeModule: () => null }));
 
+import { countReceived, takeReceived } from "@t3tools/client-runtime/state/received-counts";
+
 import * as NativeWebSocket from "./nativeWebSocket.ios";
 import { powerCounts } from "../lib/powerCounts";
 
@@ -57,6 +59,31 @@ describe("NativeWebSocket", () => {
     expect(native.sendText).toHaveBeenCalledWith(id, "out");
     expect(native.sendBinary).toHaveBeenCalledWith(id, bytes);
     expect(powerCounts).toMatchObject({ socketsOpened: 1, charsIn: 7, charsOut: 6 });
+  });
+
+  it("counts the same characters as the counts by kind", () => {
+    const { emit, socket, id } = setup();
+    const byKind = countReceived("env", () => 0);
+    socket.addEventListener("message", (event) =>
+      byKind.message((event as { readonly data?: unknown }).data),
+    );
+    takeReceived(String);
+    const before = powerCounts.charsIn;
+    byKind.request("1", "orchestration.subscribeShell", {});
+    emit("message", { id, text: "before it is open" });
+    emit("open", { id });
+    emit("message", {
+      id,
+      text: '\u001e{"_tag":"Chunk","requestId":1,"values":[{"kind":"snapshot","title":"🚀',
+    });
+    emit("message", { id, text: '🚀"}]}' });
+    emit("message", { id, data: new Uint8Array(5) });
+    emit("message", { id, text: '{"_tag":"Pong"}' });
+    emit("close", { id, code: 1006, reason: "", wasClean: false });
+    emit("message", { id, text: "after it closed" });
+    const { kinds, servers } = takeReceived(String, powerCounts.charsIn - before);
+    expect(Object.keys(kinds).sort()).toEqual(["heartbeat", "list", "other"]);
+    expect(servers.env?.chars).toBe(powerCounts.charsIn - before);
   });
 
   it("reports the server's close frame once and ignores later events", () => {

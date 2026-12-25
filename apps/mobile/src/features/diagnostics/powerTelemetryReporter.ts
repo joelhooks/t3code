@@ -3,6 +3,7 @@ import {
   phoneReport,
   type TelemetryUploads,
 } from "@t3tools/client-runtime/cartridges";
+import { takeReceived } from "@t3tools/client-runtime/state/received-counts";
 import { requestCounts } from "@t3tools/client-runtime/state/request-counts";
 import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
 import { dictationTrace } from "@t3tools/client-runtime/voice-input";
@@ -35,6 +36,18 @@ let session: ReturnType<typeof createPowerSession> | undefined;
 /** How long the app ran on after it was left, and what for. */
 export function recordBackgroundTime(seconds: number, work: ReadonlyArray<string>): void {
   session?.backgroundTime(seconds, work);
+}
+
+/** "1", "2" and so on, the same from start to start until a server is added or removed. */
+function serverNumber(): (environmentId: string) => string {
+  const ids = appAtomRegistry
+    .get(workspaceConnections.environmentsAtom)
+    .map(({ environmentId }) => String(environmentId))
+    .sort();
+  return (environmentId) => {
+    const position = ids.indexOf(environmentId);
+    return position < 0 ? "other" : String(position + 1);
+  };
 }
 
 /** Follows each environment's connection for as long as the app runs. Ids stay on the phone. */
@@ -106,7 +119,9 @@ function start(input: {
   session = current;
   let counted = { ...powerCounts };
   let requested: ReadonlyMap<string, number> = new Map(requestCounts);
+  takeReceived(serverNumber());
   const addCounts = () => {
+    current.received(takeReceived(serverNumber(), powerCounts.charsIn - counted.charsIn));
     for (const counter of ["socketsOpened", "charsIn", "charsOut", "webViews"] as const) {
       current.count(counter, powerCounts[counter] - counted[counter]);
     }
