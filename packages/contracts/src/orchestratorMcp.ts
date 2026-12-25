@@ -35,6 +35,7 @@ import {
   ThreadPullRequestKey,
   ThreadPullRequestLinkSource,
 } from "./threadPullRequest.ts";
+import { RootCommand } from "./rootRequest.ts";
 import { secretRequestPageUrl } from "./secretRequest.ts";
 import { hasOnlyPairedSurrogates } from "./threadMetadataMcp.ts";
 import { LastThreadTitleRegeneration, ThreadTitleRegeneration } from "./threadTitle.ts";
@@ -1376,6 +1377,39 @@ export const OrchestratorMcpRequestSecretResult = Schema.Union([
   }),
 ]);
 export type OrchestratorMcpRequestSecretResult = typeof OrchestratorMcpRequestSecretResult.Type;
+
+export const OrchestratorMcpRequestRootCommandInput = Schema.Struct({
+  program: RootCommand.fields.program.annotate({
+    description: "Full path from `command -v`, e.g. /usr/bin/systemctl.",
+  }),
+  args: RootCommand.fields.args.annotate({
+    description: "One entry per argument, unquoted. Paths are absolute.",
+  }),
+  reason: RootCommand.fields.reason,
+});
+export type OrchestratorMcpRequestRootCommandInput =
+  typeof OrchestratorMcpRequestRootCommandInput.Type;
+
+export const OrchestratorMcpRequestRootCommandResult = Schema.Union([
+  Schema.Struct({
+    status: Schema.Literal("done").annotate({
+      description: "It ran. `exitCode` says whether it worked.",
+    }),
+    exitCode: Schema.NullOr(Schema.Int),
+    signal: Schema.optional(Schema.Int),
+    output: Schema.String,
+    note: Schema.optional(Schema.String),
+  }),
+  Schema.Struct({
+    status: Schema.Literals(["waiting", "declined", "refused", "closed", "unknown"]).annotate({
+      description:
+        "waiting: no answer yet; the result comes to this thread as a message. unknown: approved, result lost; it may have run. The others: nothing ran.",
+    }),
+    note: Schema.String,
+  }),
+]);
+export type OrchestratorMcpRequestRootCommandResult =
+  typeof OrchestratorMcpRequestRootCommandResult.Type;
 
 export const OrchestratorMcpEnvironmentLinkInput = Schema.Struct({
   environmentId: Schema.optional(EnvironmentId).annotate({

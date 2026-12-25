@@ -514,6 +514,13 @@ import {
 } from "./secretRequest.ts";
 import { AgentFeedbackAnswerInput, AgentFeedbackRequestError } from "./agentFeedback.ts";
 import {
+  RootCheckerSavePhoneKeyInput,
+  RootCheckerSavePhoneKeyResult,
+  RootCheckerSetupResult,
+  RootRequestAnswerInput,
+  RootRequestError,
+} from "./rootRequest.ts";
+import {
   ProjectCloneActionInput,
   ProjectCloneActionResult,
   ProjectCloneListEvent,
@@ -734,6 +741,9 @@ export const WS_METHODS = {
   secretsAnswerRequest: "secrets.answerRequest",
   secretsStorePasted: "secrets.storePasted",
   agentFeedbackAnswerRequest: "agentFeedback.answerRequest",
+  rootRequestsAnswer: "rootRequests.answer",
+  rootRequestsSetup: "rootRequests.setup",
+  rootRequestsSavePhoneKey: "rootRequests.savePhoneKey",
   guestShareCreate: "guestShare.create",
   scheduledTasksListWebhookDeliveries: "scheduledTasks.listWebhookDeliveries",
   scheduledTasksGetWebhookDelivery: "scheduledTasks.getWebhookDelivery",
@@ -2768,6 +2778,23 @@ const WsSecretsStorePastedRpc = Rpc.make(WS_METHODS.secretsStorePasted, {
   error: Schema.Union([SecretRequestError, EnvironmentAuthorizationError]),
 });
 
+const WsRootRequestsAnswerRpc = Rpc.make(WS_METHODS.rootRequestsAnswer, {
+  payload: RootRequestAnswerInput,
+  error: Schema.Union([RootRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsRootRequestsSetupRpc = Rpc.make(WS_METHODS.rootRequestsSetup, {
+  payload: Schema.Struct({}),
+  success: RootCheckerSetupResult,
+  error: Schema.Union([RootRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsRootRequestsSavePhoneKeyRpc = Rpc.make(WS_METHODS.rootRequestsSavePhoneKey, {
+  payload: RootCheckerSavePhoneKeyInput,
+  success: RootCheckerSavePhoneKeyResult,
+  error: Schema.Union([RootRequestError, EnvironmentAuthorizationError]),
+});
+
 const WsAgentFeedbackAnswerRequestRpc = Rpc.make(WS_METHODS.agentFeedbackAnswerRequest, {
   payload: AgentFeedbackAnswerInput,
   error: Schema.Union([AgentFeedbackRequestError, EnvironmentAuthorizationError]),
@@ -2925,6 +2952,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsSecretsAnswerRequestRpc,
   WsSecretsStorePastedRpc,
   WsAgentFeedbackAnswerRequestRpc,
+  WsRootRequestsAnswerRpc,
+  WsRootRequestsSetupRpc,
+  WsRootRequestsSavePhoneKeyRpc,
   WsScheduledTasksListWebhookDeliveriesRpc,
   WsScheduledTasksGetWebhookDeliveryRpc,
   WsServerReportClientActivityRpc,

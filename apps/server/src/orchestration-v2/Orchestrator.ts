@@ -80,6 +80,7 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import { orchestratorMcpQuestionBlocksSend } from "@t3tools/contracts/orchestratorMcp";
 import { ProviderInstanceId, type ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import type { RootRequestStatus } from "@t3tools/contracts/rootRequest";
 import {
   ProviderInteractionMode,
   isRuntimeModeAbove,
@@ -961,6 +962,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.created.record":
       return command.parentThreadId;
     case "secret_request.record":
+    case "root_request.record":
     case "link_request.record":
     case "feedback_request.record":
     case "handoff_request.record":
@@ -1063,6 +1065,29 @@ function cancelledAppOwnedTask(
     completionDelivery: { state: "disposed", observedByRunId: null },
   };
 }
+
+const ROOT_REQUEST_ITEM_STATUS = {
+  pending: "waiting",
+  approved: "running",
+  done: "completed",
+  declined: "cancelled",
+  refused: "failed",
+  closed: "cancelled",
+  unknown: "failed",
+} as const satisfies Record<RootRequestStatus, OrchestrationV2TurnItem["status"]>;
+
+/** A card that still asks the user something, as it is once nobody can answer it any more. */
+const closedCard = (item: OrchestrationV2TurnItem) => {
+  if (item.type === "secret_request" && item.secretStatus === "pending")
+    return { ...item, secretStatus: "cancelled" as const };
+  if (item.type === "link_request" && item.linkStatus === "pending")
+    return { ...item, linkStatus: "cancelled" as const };
+  if (item.type === "root_request" && item.rootStatus === "pending") {
+    const { request: _, ...card } = item;
+    return { ...card, rootStatus: "closed" as const };
+  }
+  return undefined;
+};
 
 function askedForLinkedMachine(
   card: Extract<OrchestrationV2TurnItem, { readonly type: "link_request" }>,
@@ -8093,14 +8118,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }) {
       const pending = yield* projectionStore
         .getThreadRecords(input.command.threadId, ["turnItems"], {
-          turnItemTypes: ["secret_request"],
+          turnItemTypes: ["secret_request", "root_request"],
           turnItemRunId: input.run.id,
           turnItemStatuses: ["waiting"],
         })
         .pipe(mapDispatchError(input.command));
       const emitEvent = emit(input.events, input.command);
       for (const item of pending.turnItems) {
-        if (item.type !== "secret_request" || item.secretStatus !== "pending") continue;
+        const closed = closedCard(item);
+        if (closed === undefined) continue;
         yield* emitEvent({
           type: "turn-item.updated",
           threadId: input.command.threadId,
@@ -8109,9 +8135,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           providerInstanceId: input.run.providerInstanceId,
           occurredAt: input.now,
           payload: {
-            ...item,
+            ...closed,
             status: "cancelled",
-            secretStatus: "cancelled",
             completedAt: input.now,
             updatedAt: input.now,
           },
@@ -14043,6 +14068,84 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     },
   );
 
+  const dispatchRootRequestRecord = Effect.fn("orchestrationV2.dispatch.rootRequestRecord")(
+    function* (
+      command: Extract<OrchestrationV2InternalCommand, { readonly type: "root_request.record" }>,
+      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    ) {
+      const projection = yield* projectionStore
+        .getRunCardRecords(command.threadId, command.runId, command.nodeId, "root_request")
+        .pipe(
+          Effect.mapError(
+            (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
+          ),
+        );
+      const existing = projection.turnItems.find((item) => item.id === command.turnItemId);
+      const run = projection.runs.find((candidate) => candidate.id === command.runId);
+      // A steer restarts the run under a new root, and the card asked before it must still close.
+      if (run === undefined || (existing === undefined && run.rootNodeId !== command.nodeId)) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `Node ${command.nodeId} is not the root of run ${command.runId}.`,
+        });
+      }
+      const { card } = command;
+      const waits = (status: RootRequestStatus) => status === "pending" || status === "approved";
+      if (existing !== undefined && existing.type !== "root_request") {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `Turn item ${command.turnItemId} is not a root request.`,
+        });
+      }
+      // A card moves from pending to approved to its end, and never back.
+      const unchanged =
+        existing !== undefined &&
+        (!waits(existing.rootStatus) ||
+          (existing.rootStatus === "approved" && card.rootStatus === "pending"));
+      const now = yield* DateTime.now;
+      const nodeId = existing?.nodeId ?? command.nodeId;
+      yield* emit(
+        events,
+        command,
+      )({
+        type: "turn-item.updated",
+        threadId: command.threadId,
+        runId: command.runId,
+        nodeId,
+        providerInstanceId: run.providerInstanceId,
+        occurredAt: now,
+        payload: unchanged
+          ? existing
+          : {
+              id: command.turnItemId,
+              threadId: command.threadId,
+              runId: command.runId,
+              nodeId,
+              providerThreadId:
+                existing === undefined ? run.providerThreadId : existing.providerThreadId,
+              providerTurnId:
+                existing === undefined
+                  ? (providerTurnForRun(projection, run)?.id ?? null)
+                  : existing.providerTurnId,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: existing?.ordinal ?? (yield* nextTurnItemOrdinal(projection)),
+              status: ROOT_REQUEST_ITEM_STATUS[card.rootStatus],
+              // Titles can reach a lock screen, so this never names the command.
+              title: "Approve a command",
+              startedAt: existing?.startedAt ?? now,
+              completedAt: waits(card.rootStatus) ? null : now,
+              updatedAt: now,
+              type: "root_request",
+              ...card,
+              ...(command.followUp === undefined ? {} : { followUp: command.followUp }),
+            },
+      });
+    },
+  );
+
   /** Records or updates the card for a feedback report the user asked the agent to send. */
   const dispatchFeedbackRequestRecord = Effect.fn("orchestrationV2.dispatch.feedbackRequestRecord")(
     function* (
@@ -14429,9 +14532,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   );
 
   /**
-   * Closes the link cards still waiting for the user. Their agent stopped
-   * waiting long ago, so nobody is woken: stopping, settling or archiving the
-   * thread means the user is done with it.
+   * Closes the link and root cards still waiting for the user. Nobody is
+   * woken: stopping, settling or archiving the thread means the user is done
+   * with it.
    */
   const closePendingLinkRequests = Effect.fn("orchestrationV2.closePendingLinkRequests")(
     function* (input: {
@@ -14442,13 +14545,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }) {
       const { turnItems } = yield* projectionStore
         .getThreadRecords(input.threadId, ["turnItems"], {
-          turnItemTypes: ["link_request"],
+          turnItemTypes: ["link_request", "root_request"],
           turnItemStatuses: ["waiting"],
           messageRoles: [],
         })
         .pipe(mapDispatchError(input.command));
       for (const item of turnItems) {
-        if (item.type !== "link_request" || item.linkStatus !== "pending") continue;
+        const closed = closedCard(item);
+        if (closed === undefined) continue;
         yield* emit(
           input.events,
           input.command,
@@ -14459,9 +14563,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
           occurredAt: input.now,
           payload: {
-            ...item,
+            ...closed,
             status: "cancelled",
-            linkStatus: "cancelled",
             completedAt: input.now,
             updatedAt: input.now,
           },
@@ -20628,6 +20731,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         break;
       case "secret_request.record":
         yield* dispatchSecretRequestRecord(command, events);
+        break;
+      case "root_request.record":
+        yield* dispatchRootRequestRecord(command, events);
         break;
       case "feedback_request.record":
         yield* dispatchFeedbackRequestRecord(command, events);
