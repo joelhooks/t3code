@@ -4,6 +4,7 @@ import {
   createEnvironmentThreadDetailAtoms,
   createEnvironmentThreadShellAtoms,
   createEnvironmentThreadStateAtoms,
+  PHONE_PAGE_SAVES,
   startIdleThreadPageSaver,
   createOlderSettledThreadAtoms,
   createThreadEnvironmentAtoms,
@@ -159,11 +160,12 @@ export function startOpeningEnvironmentThread(environmentId: EnvironmentId, thre
   setTimeout(release, OPENING_THREAD_HOLD_MS);
 }
 
-/** Saves each listed thread's latest page as it stops working, whatever screen shows. */
+/** Saves the latest page of some listed threads that stopped working, whatever screen shows. */
 export const installIdleThreadPages = () =>
   startIdleThreadPageSaver({
     registry: appAtomRegistry,
     threadsAtom: environmentThreadShells.liveNavigationThreadShellsAtom,
+    saves: PHONE_PAGE_SAVES,
     save: ({ environmentId, threadId }) =>
       void runAtomCommand(
         appAtomRegistry,
