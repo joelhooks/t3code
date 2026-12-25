@@ -1985,6 +1985,39 @@ describe("Spec: A Schedule's Private Session Is Not Part Of A Switch", () => {
     );
   });
 
+  it.effect(
+    "a secret in a name goes to neither the chat nor the next provider, not even in part",
+    () => {
+      // The names are cut after 80 characters, in the middle of these keys.
+      const key = `ghp_${"a1B2".repeat(9)}`;
+      const named = (what: string) => `${what.padEnd(70, ".")} ${key}`;
+      const { story, t, turn, created } = chat("secret-names", {
+        leaves: [named("Run the importer")],
+        scheduledTasks: { "task:claude": named("Daily report") },
+      });
+      const { claude, codex } = story.providers;
+      return story(
+        created,
+        ...turn("codex", "hello"),
+        Story.when(Thread.send(t, "daily job", job("claude"))),
+        Story.turnStarts(t, /daily job$/, { provider: claude }),
+        Story.when(Thread.steer(t, "look at this too")),
+        Story.call(claude.steerTurn, { threadId: t }),
+        Story.succeed(claude.steerTurn),
+        Story.emit(Provider.turnCompleted(t)),
+        Story.when(Thread.send(t, "carry on", model("codex"))),
+        Story.turnStarts(t, /^(?![^]*ghp_)[^]*Run the importer[^]*carry on$/, { provider: codex }),
+        Story.projection(t, (p) => {
+          assert.lengthOf(notices(p), 2);
+          const shown = p.turnItems.filter((item) => item.type === "system_notice");
+          assert.notInclude(JSON.stringify(shown), "ghp_");
+          assert.match(notices(p).join(), /Daily report[^]*Run the importer/);
+        }),
+        Story.emit(Provider.turnCompleted(t)),
+      );
+    },
+  );
+
   it.effect("a job that is cut off is named also when only its command goes on", () => {
     const { story, t, turn, created } = chat("job-leaves-running", {
       leaves: ["npm run build"],

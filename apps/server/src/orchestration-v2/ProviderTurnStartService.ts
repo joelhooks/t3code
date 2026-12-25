@@ -116,6 +116,7 @@ import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { restartSteerPrompt } from "./restartSteerPrompt.ts";
 import * as ProjectStore from "./ProjectStore.ts";
+import { removeSecrets } from "./handoffSecrets.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2ManualContinuation";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
@@ -1691,8 +1692,11 @@ export const layer: Layer.Layer<
           });
           return;
         }
+        // Secrets go before anything is cut off, or a part of one is left that no longer looks like it.
         const short = (names: ReadonlyArray<string> = []) =>
-          names.map((name) => name.trim().split("\n", 1)[0]!.slice(0, 80)).filter(Boolean);
+          names
+            .map((name) => removeSecrets(name).trim().split("\n", 1)[0]!.slice(0, 80))
+            .filter(Boolean);
         const names = short(handOff.success?.stopped);
         // Every later turn hands over again, but only a move says what runs: this turn brings the
         // history, or the last one ran there. A job's session leaves no history behind.
@@ -1719,7 +1723,7 @@ export const layer: Layer.Layer<
             : yield* sql<{ readonly title: string }>`
                 SELECT title FROM scheduled_tasks WHERE task_id = ${jobId}
               `.pipe(Effect.orElseSucceed(() => []));
-        names.unshift(...jobs.map(({ title }) => title.slice(0, 80)));
+        names.unshift(...short(jobs.map(({ title }) => title)));
         const instances = yield* serverSettings.getSettings.pipe(
           Effect.map((settings) => settings.providerInstances),
           Effect.orElseSucceed(() => undefined),
