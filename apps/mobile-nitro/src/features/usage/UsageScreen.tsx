@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { toggleUsageProvider } from "@t3tools/client-runtime/state/usage";
 import { usageProgress } from "@t3tools/client-runtime/state/usage-progress";
 import type { UsageAccessPrompt } from "@t3tools/client-runtime/state/usage-access";
+import { usageReadFailures } from "@t3tools/client-runtime/state/usage-selection";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { UsageProviderKind } from "@t3tools/contracts/usage";
 import {
@@ -147,6 +148,7 @@ export function UsageScreen() {
         selectedEnvironments.flatMap((environment) => environment.summary?.sources ?? []),
         m,
       );
+  const { answered, failures } = usageReadFailures(selectedEnvironments);
   const canReadDiagnostics = selectedEnvironments.some(
     (environment) => environment.canReadDiagnostics,
   );
@@ -337,9 +339,9 @@ export function UsageScreen() {
           ? m(msg("Connect an environment to see usage."))
           : m(msg("Select an environment to see usage.")),
       );
-    } else if (!canReadDiagnostics) {
+    } else if (!answered) {
       add(
-        "denied",
+        "unanswered",
         <View layout={{ gap: 8, paddingTop: 64, paddingBottom: 64 }}>
           {selectedEnvironments.map((environment) => (
             <Text
@@ -362,6 +364,14 @@ export function UsageScreen() {
     ) {
       muted("empty", m(msg("No activity matches these filters.")));
     } else {
+      for (const environment of failures) {
+        add(
+          `failed:${environment.environmentId}`,
+          <Text fontSize={14} color={theme.secondary} numberOfLines={0}>
+            {`${selectedEnvironments.length > 1 ? `${environment.label}: ` : ""}${environment.error ?? ""}`}
+          </Text>,
+        );
+      }
       for (const message of sourceMessages) {
         add(
           `source:${message}`,

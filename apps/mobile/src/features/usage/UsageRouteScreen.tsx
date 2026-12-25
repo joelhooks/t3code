@@ -65,6 +65,7 @@ import { PortfolioUsageSection } from "../portfolio/PortfolioUsageSection";
 import { SettingsSection } from "../settings/components/SettingsSection";
 import { usageAxisDayLabel, usageAxisHourLabel } from "./usageAxisLabels";
 import type { UsageAccessPrompt } from "@t3tools/client-runtime/state/usage-access";
+import { usageReadFailures } from "@t3tools/client-runtime/state/usage-selection";
 import { UsageAccessCard } from "./UsageAccessCard";
 import { UsageDailyChart } from "./UsageDailyChart";
 import { toggleUsageEnvironment } from "./usageEnvironmentSelection";
@@ -190,6 +191,7 @@ function UsageScreen(props: {
     selectedEnvironments.flatMap((environment) => environment.summary?.sources ?? []),
     m,
   );
+  const { answered, failures } = usageReadFailures(selectedEnvironments);
   const canReadDiagnostics = selectedEnvironments.some(
     (environment) => environment.canReadDiagnostics,
   );
@@ -419,7 +421,7 @@ function UsageScreen(props: {
                         ? gt`Connect an environment to see usage.`
                         : gt`Select an environment to see usage.`}
                     </Text>
-                  ) : !canReadDiagnostics ? (
+                  ) : !answered ? (
                     <View className="gap-2 py-16">
                       {selectedEnvironments.map((environment) => (
                         <Text
@@ -440,6 +442,15 @@ function UsageScreen(props: {
                     </Text>
                   ) : (
                     <>
+                      {failures.map((environment) => (
+                        <Text
+                          key={environment.environmentId}
+                          className="text-sm text-foreground-muted"
+                        >
+                          {selectedEnvironments.length > 1 ? `${environment.label}: ` : null}
+                          {environment.error}
+                        </Text>
+                      ))}
                       {sourceMessages.map((message) => (
                         <Text key={message} className="text-sm text-foreground-muted">
                           {message}

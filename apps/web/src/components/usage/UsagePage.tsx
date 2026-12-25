@@ -10,7 +10,13 @@ import {
   type UsageProviderKind,
   type UsageSummaryInput,
 } from "@t3tools/contracts/usage";
-import { CircleAlertIcon, ChevronDownIcon, InfoIcon, SlidersHorizontalIcon } from "lucide-react";
+import {
+  ChevronDownIcon,
+  CircleAlertIcon,
+  InfoIcon,
+  SlidersHorizontalIcon,
+  TriangleAlertIcon,
+} from "lucide-react";
 import { T, useGT, useLocale, useMessages, Var, plural, part } from "gt-react";
 import { Fragment, useEffect, useEffectEvent, useRef, useState } from "react";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
@@ -46,7 +52,10 @@ import { primaryServerKeybindingsAtom, serverEnvironment } from "../../state/ser
 import { isCommandPaletteOpen } from "../../commandPaletteBus";
 import { isModelPickerOpen } from "../../modelPickerVisibility";
 import { shortcutLabelForCommand } from "../../keybindings";
-import type { EnvironmentUsageStatus } from "@t3tools/client-runtime/state/usage-selection";
+import {
+  usageReadFailures,
+  type EnvironmentUsageStatus,
+} from "@t3tools/client-runtime/state/usage-selection";
 import { useUsage } from "../../state/usage";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
@@ -65,6 +74,7 @@ import {
   formatCacheSavings,
   usageSourceMessages,
 } from "@t3tools/shared/usageFormatCopy";
+import { Alert, AlertAction, AlertDescription } from "../ui/alert";
 import { Button, InlineButton } from "../ui/button";
 import { ProjectPinButton } from "../ProjectPinButton";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
@@ -233,6 +243,7 @@ export function UsagePage() {
     isPartial,
     refresh,
   } = useUsage(window, selectedEnvironmentIds, hiddenProviders);
+  const { answered, failures } = usageReadFailures(selectedEnvironments);
   const merged = shown?.merged ?? answeredUsage;
   const shownWindow = shown?.window ?? window;
   const shownHourly = shownWindow.resolution === "hour";
@@ -587,20 +598,48 @@ export function UsagePage() {
                 ))}
               </div>
             ) : (
-              <UsageOverview
-                merged={merged}
-                shownWindow={shownWindow}
-                hour12={hour12}
-                days={days}
-                hours={hours}
-                showingKept={showingKept}
-                metric={metric === "tokens" ? "tokens" : "cost"}
-                selectedEnvironments={selectedEnvironments}
-                hiddenProviders={hiddenProviders}
-                refreshingUsage={refreshingUsage}
-                showChatGptSharing={showChatGptSharing}
-                onSelectModel={selectUsageModel}
-              />
+              <>
+                {failures.length > 0 ? (
+                  <Alert variant="warning">
+                    <TriangleAlertIcon />
+                    <AlertDescription>
+                      {failures.map((environment) => (
+                        <p key={environment.environmentId}>
+                          {selectedEnvironments.length > 1
+                            ? gt`${{ environment: environment.label }}: ${{ error: environment.error }}`
+                            : environment.error}
+                        </p>
+                      ))}
+                    </AlertDescription>
+                    <AlertAction>
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        disabled={isRefreshing}
+                        onClick={refreshWindow}
+                      >
+                        <T>Refresh</T>
+                      </Button>
+                    </AlertAction>
+                  </Alert>
+                ) : null}
+                {answered ? (
+                  <UsageOverview
+                    merged={merged}
+                    shownWindow={shownWindow}
+                    hour12={hour12}
+                    days={days}
+                    hours={hours}
+                    showingKept={showingKept}
+                    metric={metric === "tokens" ? "tokens" : "cost"}
+                    selectedEnvironments={selectedEnvironments}
+                    hiddenProviders={hiddenProviders}
+                    refreshingUsage={refreshingUsage}
+                    showChatGptSharing={showChatGptSharing}
+                    onSelectModel={selectUsageModel}
+                  />
+                ) : null}
+              </>
             )}
           </WorkspacePageContainer>
         </ScrollArea>

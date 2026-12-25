@@ -23,6 +23,26 @@ export interface EnvironmentUsageStatus {
   readonly summary: UsageSummary | null;
 }
 
+/**
+ * The failed reads a usage page explains, and whether it has any totals to show. Beside totals it
+ * names only environments that a refresh can fix; without any, zeros would pass for real usage.
+ */
+export function usageReadFailures<
+  E extends Pick<
+    EnvironmentUsageStatus,
+    "canReadDiagnostics" | "error" | "isConnected" | "summary"
+  >,
+>(environments: readonly E[]) {
+  const answered = environments.some(({ summary }) => summary !== null);
+  return {
+    answered,
+    failures: environments.filter(
+      ({ canReadDiagnostics, error, isConnected }) =>
+        error !== null && (!answered || (isConnected && canReadDiagnostics)),
+    ),
+  };
+}
+
 /** Adds up the environments that answered; `keepBucket` narrows each answer first. */
 export function mergeAnsweredUsage(
   environments: readonly EnvironmentUsageStatus[],
