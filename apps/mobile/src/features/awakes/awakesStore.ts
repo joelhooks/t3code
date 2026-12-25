@@ -2,8 +2,10 @@ import {
   createAwakesEnvironmentCommands,
   filterActiveAwakes,
   hasWaitingWake,
+  threadAwakesMaxAgeMs,
 } from "@t3tools/client-runtime/cartridges";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
+import { threadRuntimeIsActive } from "@t3tools/client-runtime/state/models";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { AwakesListResponse, AwakesWatchRecord } from "@t3tools/contracts/awakes";
@@ -14,6 +16,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { connectionAtomRuntime } from "../../connection/runtime";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { createPolledResource, type PolledState } from "../../state/polled-resource";
+import { environmentThreadShells } from "../../state/threads";
 
 const NO_WATCHES: ReadonlyArray<AwakesWatchRecord> = [];
 const NO_AWAKES = Atom.make<PolledState<AwakesListResponse>>({ value: null, error: null });
@@ -24,6 +27,7 @@ export const awakesCommands = createAwakesEnvironmentCommands(connectionAtomRunt
 const environmentAwakes = createPolledResource({
   label: "mobile:environment-awakes",
   intervalMs: 30_000,
+  freshMs: 30_000,
   environmentId: EnvironmentId.make,
   read: (key) =>
     runAtomCommand(
@@ -34,9 +38,20 @@ const environmentAwakes = createPolledResource({
     ),
 });
 
+/** Whether the thread's agent may be running a tool. It turning true or false reads the watches. */
+const threadBusyAtom = Atom.family((key: string) =>
+  Atom.make((get) => {
+    const shell = get(environmentThreadShells.quietThreadShellAtom(parseThreadKey(key)));
+    return threadRuntimeIsActive(shell?.runtime) || (shell?.pendingBackgroundTasks.length ?? 0) > 0;
+  }).pipe(Atom.withLabel(`mobile:thread-awakes-busy:${key}`)),
+);
+
 const threadAwakes = createPolledResource({
   label: "mobile:thread-awakes",
   intervalMs: 15_000,
+  rereadOn: threadBusyAtom,
+  maxAgeMs: (key, response: AwakesListResponse | null) =>
+    threadAwakesMaxAgeMs({ response, threadBusy: appAtomRegistry.get(threadBusyAtom(key)) }),
   environmentId: (key) => parseThreadKey(key).environmentId,
   read: (key) => {
     const { environmentId, threadId } = parseThreadKey(key);

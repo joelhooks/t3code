@@ -3,9 +3,11 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Atom from "effect/reactivity/Atom";
 import { useAtomValue } from "@effect/atom-react";
 import { useIsFocused } from "@react-navigation/native";
+import { use } from "react";
 import { View } from "react-native";
 
 import { usePaneRole } from "../../components/ui/Pane";
+import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
 import { useAccentPalette } from "../settings/appearance/useAccentPalette";
 import { threadAwakesMarkAtom } from "./awakesStore";
 
@@ -20,8 +22,11 @@ export function ThreadAwakesDot(props: {
 }) {
   const palette = useAccentPalette();
   const focused = useIsFocused();
+  // Every workspace tab keeps its list, and all of them share the Home route's focus.
+  const tabActive = use(NativeWorkspaceTabActivityContext)?.active ?? true;
   // The sidebar's route stays unfocused under the page beside it.
-  const visible = usePaneRole() === "sidebar" || focused;
+  const inSidebar = usePaneRole() === "sidebar";
+  const visible = tabActive && (inSidebar || focused);
   const mark = useAtomValue(visible ? threadAwakesMarkAtom(threadKey(props)) : NO_AWAKES);
   if (mark === null) return null;
   return (

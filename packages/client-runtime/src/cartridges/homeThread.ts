@@ -265,6 +265,29 @@ export function homeParentAtom(
   });
 }
 
+export type HomeThreadIdentity = Pick<EnvironmentThreadShell, "environmentId" | "id" | "title">;
+
+/** For chrome that only opens or names Home: holds through runs, requests and read marks. */
+export function homeIdentityAtom(
+  id: string | null,
+  shells: Atom.Atom<readonly EnvironmentThreadShell[]>,
+) {
+  const parentAtom = homeParentAtom(id, shells);
+  return Atom.make((get): HomeThreadIdentity | null => {
+    const parent = get(parentAtom);
+    if (parent === null) return null;
+    return { environmentId: parent.environmentId, id: parent.id, title: parent.title };
+  }).pipe(Atom.withEquality(sameHomeIdentity));
+}
+
+function sameHomeIdentity(left: HomeThreadIdentity | null, right: HomeThreadIdentity | null) {
+  return (
+    left?.environmentId === right?.environmentId &&
+    left?.id === right?.id &&
+    left?.title === right?.title
+  );
+}
+
 export interface HomeThreadRow {
   readonly anchored?: boolean | undefined;
   readonly homeChild?: boolean | undefined;

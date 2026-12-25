@@ -5,6 +5,7 @@ import {
   findDecisionQueueItemById,
 } from "@t3tools/client-runtime/cartridges";
 import { useIsFocused } from "@react-navigation/native";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { useGT } from "gt-react-native";
 import { use, useEffect, useState } from "react";
 import { Platform, View, useWindowDimensions } from "react-native";
@@ -19,6 +20,7 @@ import {
   useNativeLayoutMetrics,
 } from "../../native/native-layout-metrics";
 import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
+import { useQuietThreadShell } from "../../state/entities";
 import { useWorkspaceSettledContentWidth } from "../layout/workspace-content-width";
 import { useOverflowNavigationMenu } from "../layout/workspace/useOverflowNavigationMenu";
 import { useWorkspaceTabControls } from "../layout/workspace/WorkspaceTabsContext";
@@ -45,7 +47,9 @@ export function DecisionInboxScreen() {
   const tabActive = tabActivity?.active ?? true;
   const visible = isFocused && tabActive && !headerOnly;
 
-  const { environmentId, homeParent, homeLabel, connected } = useDecisionInboxTarget();
+  const { environmentId, home, homeLabel, connected } = useDecisionInboxTarget();
+  // A side chat forks Home as it is now, so this screen follows more of it than its identity.
+  const homeParent = useQuietThreadShell(home && scopeThreadRef(home.environmentId, home.id));
   const pendingDeepLink = useAtomValue(pendingDecisionInboxDeepLinkAtom);
   const inbox = useDecisionInbox(environmentId, visible);
   const sideChat = useDecisionSideChat({ environmentId, homeParent });

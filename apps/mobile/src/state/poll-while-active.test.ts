@@ -80,3 +80,37 @@ it("keeps a read younger than a minute when the list or the app comes back", () 
   app.setActive(true);
   expect(app.taken(), "a failed read is retried on return").toBe(1);
 });
+
+it("reads an idle chat's watches every two minutes, and every 15 seconds once one can change", () => {
+  vi.setSystemTime(0);
+  let maxAgeMs = 2 * MINUTE;
+  let lastReadAt: number | null = null;
+  let reads = 0;
+  const show = () =>
+    pollWhileActive({
+      intervalMs: 15_000,
+      freshMs: 0,
+      maxAgeMs: () => maxAgeMs,
+      lastReadAt: () => lastReadAt,
+      read: (nowMs) => {
+        reads += 1;
+        lastReadAt = nowMs;
+      },
+      isActive: () => true,
+      subscribeActive: () => () => {},
+    });
+  const leave = show();
+  vi.advanceTimersByTime(10 * MINUTE);
+  expect(reads, "one on opening, then five in ten minutes").toBe(6);
+
+  // Applies within the 15 seconds a chat with a watch waits, not after the two minutes.
+  maxAgeMs = 15_000;
+  vi.advanceTimersByTime(15_000);
+  expect(reads).toBe(7);
+  vi.advanceTimersByTime(MINUTE);
+  expect(reads).toBe(11);
+
+  leave();
+  show();
+  expect(reads, "opening a chat always reads").toBe(12);
+});

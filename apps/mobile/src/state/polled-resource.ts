@@ -36,14 +36,19 @@ function samePolledValue(left: unknown, right: unknown): boolean {
 
 /**
  * An endpoint without a push channel, polled once per key however many components show it. It
- * reads on mount, on reconnect, when the app returns to the foreground, and on the interval.
+ * reads on mount, on reconnect, when the app returns to the foreground, and on the interval, only
+ * while the app is active.
  */
 export function createPolledResource<A, E>(options: {
   readonly label: string;
   /** Longer than a read can take: a newer read discards the one before it. */
   readonly intervalMs: number;
-  /** Showing it again within the interval keeps the last read instead of reading again. */
-  readonly reuseFresh?: boolean;
+  /** Showing it again within this time keeps the last read. Unset, it reads each time it shows. */
+  readonly freshMs?: number;
+  /** Checked every interval: how old the last read may be before another. The interval if unset. */
+  readonly maxAgeMs?: (key: string, value: A | null) => number;
+  /** Reads at once when this changes, for an event that says the value may have. */
+  readonly rereadOn?: (key: string) => Atom.Atom<unknown>;
   readonly environmentId: (key: string) => EnvironmentId;
   readonly read: (key: string) => Promise<AtomCommandResult<A, E>>;
   readonly onValue?: (key: string, value: A) => void;
@@ -98,24 +103,21 @@ export function createPolledResource<A, E>(options: {
         "connected"
       )
         return;
-      if (options.reuseFresh) {
-        get.addFinalizer(
-          pollWhileActive({
-            intervalMs: options.intervalMs,
-            lastReadAt: () => lastReadAt.get(key) ?? null,
-            read: () => void refresh(key),
-            isActive: isAppActive,
-            subscribeActive: subscribeAppActive,
+      if (options.rereadOn) get(options.rereadOn(key));
+      const { maxAgeMs } = options;
+      get.addFinalizer(
+        pollWhileActive({
+          intervalMs: options.intervalMs,
+          freshMs: options.freshMs ?? 0,
+          ...(maxAgeMs && {
+            maxAgeMs: () => maxAgeMs(key, appAtomRegistry.get(stateAtom(key)).value),
           }),
-        );
-        return;
-      }
-      void refresh(key);
-      const timer = setInterval(() => {
-        if (isAppActive()) void refresh(key);
-      }, options.intervalMs);
-      get.addFinalizer(() => clearInterval(timer));
-      get.addFinalizer(subscribeAppActive(() => void refresh(key)));
+          lastReadAt: () => lastReadAt.get(key) ?? null,
+          read: () => void refresh(key),
+          isActive: isAppActive,
+          subscribeActive: subscribeAppActive,
+        }),
+      );
     }).pipe(Atom.withLabel(`${options.label}:poll:${key}`)),
   );
   return {
