@@ -421,11 +421,16 @@ export const make = Effect.gen(function* () {
             });
           }
         }
+        // In a span, because a service keeps no log line written outside one.
         yield* Effect.logInfo("background compaction dropped", {
           threadId: appThreadId,
           providerThreadId,
+          state: entry.state,
           reason,
-        });
+          ...(event?.type === "run.created" || event?.type === "thread.model-selection-updated"
+            ? { model: event.payload.modelSelection.model }
+            : {}),
+        }).pipe(Effect.withSpan("BackgroundCompactionService.dropped", { root: true }));
       }
     });
     const onEvent = Effect.fnUntraced(function* (event: OrchestrationV2DomainEvent) {

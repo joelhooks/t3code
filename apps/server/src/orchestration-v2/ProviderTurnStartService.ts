@@ -1005,9 +1005,23 @@ export const layer: Layer.Layer<
         (taken) =>
           !taken || committed
             ? Effect.void
-            : backgroundCompactions
-                .release(compaction)
-                .pipe(Effect.andThen(input.discard?.(compaction.prepared) ?? Effect.void)),
+            : backgroundCompactions.release(compaction).pipe(
+                Effect.tap((released) =>
+                  // Otherwise the watcher dropped it meanwhile, and said why.
+                  released
+                    ? Effect.logInfo("background compaction dropped", {
+                        ...logContext,
+                        state: "applying",
+                        reason: !matches
+                          ? "the session or its model changed"
+                          : reason === "does_not_fit"
+                            ? "it no longer fits"
+                            : "the session could not switch now",
+                      })
+                    : Effect.void,
+                ),
+                Effect.andThen(input.discard?.(compaction.prepared) ?? Effect.void),
+              ),
       );
     });
 
