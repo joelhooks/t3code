@@ -83,9 +83,10 @@ const makeWorldWith = Effect.fnUntraced(function* (
     Effect.gen(function* () {
       const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
       yield* recovery.recover;
-      worker.current = yield* Effect.forkChild(EffectWorker.runDaemon, { startImmediately: true });
+      worker.current = yield* Effect.forkScoped(EffectWorker.runDaemon, { startImmediately: true });
       return yield* effect;
     }).pipe(
+      Effect.scoped,
       Effect.provide(
         McpToolkitSupport.makeMcpTestBaseLayer({
           stateDir: path.join(home, "userdata"),
