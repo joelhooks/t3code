@@ -1379,6 +1379,7 @@ const threadBroadcastCommand = Command.make("broadcast", {
                 `${entry.threadId}  ${entry.ok ? entry.result.delivery : entry.error.message}`,
               );
             }
+            if (sent.note !== undefined) yield* Console.log(sent.note);
           }
           if (sent.results.every((entry) => !entry.ok)) {
             return yield* new ThreadToolFailedError({
@@ -1488,7 +1489,7 @@ const threadSendCommand = Command.make("send", {
             }
           }
           if (sent.delivery === "stored")
-            return yield* flags.json ? printJson(sent) : Console.log("Stored.");
+            return yield* flags.json ? printJson(sent) : Console.log(sent.note ?? "Stored.");
           if (flags.wait) {
             return yield* finishRun(tools, {
               threadId,

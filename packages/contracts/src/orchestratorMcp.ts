@@ -807,6 +807,10 @@ export const normalizeThreadSendExecution = Effect.fn("normalizeThreadSendExecut
   return { wake } as const;
 });
 
+/** The answer to `wake: "never"`. "Stored" alone reads as if the agent will get the message. */
+export const ORCHESTRATOR_MCP_HISTORY_ONLY_NOTE =
+  "Saved to history only. The agent won't be shown this; it sees it only if it reads the thread. If it should know this, send it again with wake:'next'.";
+
 const storedMessage = Schema.Struct({
   threadId: ThreadId,
   link: Schema.optional(Schema.String),
@@ -831,6 +835,7 @@ const ccResults = Schema.optional(
 
 export const OrchestratorMcpQuietThreadSendResult = Schema.Struct({
   ...storedMessage.fields,
+  note: Schema.optional(Schema.String),
   ccResults,
 });
 export type OrchestratorMcpQuietThreadSendResult = typeof OrchestratorMcpQuietThreadSendResult.Type;
@@ -875,6 +880,7 @@ export const OrchestratorMcpThreadBroadcastResult = Schema.Struct({
       targetFailure,
     ]),
   ),
+  note: Schema.optional(Schema.String),
 });
 export type OrchestratorMcpThreadBroadcastResult = typeof OrchestratorMcpThreadBroadcastResult.Type;
 

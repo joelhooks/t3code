@@ -25,6 +25,7 @@ import {
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import {
+  ORCHESTRATOR_MCP_HISTORY_ONLY_NOTE,
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
   OrchestratorMcpFailure,
   orchestratorMcpThreadMovedTo,
@@ -4675,7 +4676,7 @@ const make = Effect.gen(function* () {
         if (input.cc !== undefined)
           yield* validateThreadRecipients(input.cc, scope.environmentId, input.threadId);
         const key = yield* requestKey(input.clientRequestId);
-        const sent = yield* deliverMessage(
+        const delivered = yield* deliverMessage(
           scope,
           write,
           input,
@@ -4683,6 +4684,10 @@ const make = Effect.gen(function* () {
           "thread-send",
           input.cc === undefined ? undefined : { recipients: [{ threadId: input.threadId }] },
         );
+        const sent =
+          input.wake === "never"
+            ? { ...delivered, note: ORCHESTRATOR_MCP_HISTORY_ONLY_NOTE }
+            : delivered;
         if (input.cc === undefined) return sent;
         // Only the sender can see the address list. Each copy identifies itself.
         const ccResults = yield* Effect.forEach(
@@ -4744,7 +4749,9 @@ const make = Effect.gen(function* () {
           },
           { concurrency: 4 },
         );
-        return { results };
+        return input.wake === "never" && results.some(({ ok }) => ok)
+          ? { results, note: ORCHESTRATOR_MCP_HISTORY_ONLY_NOTE }
+          : { results };
       },
     ),
     waitForThread: Effect.fn("OrchestratorMcpService.waitForThread")(function* (scope, input) {

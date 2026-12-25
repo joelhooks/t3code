@@ -13,6 +13,7 @@ import {
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { isProviderNativeSubagentThread } from "@t3tools/contracts/orchestrationV2";
 import {
+  ORCHESTRATOR_MCP_HISTORY_ONLY_NOTE,
   OrchestratorMcpDelegateTaskResult,
   OrchestratorMcpThreadInterruptResult,
   OrchestratorMcpThreadReadResult,
@@ -277,6 +278,17 @@ describe("orchestrator MCP toolkit", () => {
       }
       expect(yield* messages(native)).toEqual([]);
       expect(yield* messages(restricted)).toEqual([]);
+      expect([sent, result].map((answer) => JSON.stringify(answer))).not.toContainEqual(
+        expect.stringContaining('"note"'),
+      );
+      const filed = { ...batch, wake: "never", clientRequestId: "filed" };
+      expect((yield* invoke("t3_thread_broadcast", filed)).structuredContent).toMatchObject({
+        note: ORCHESTRATOR_MCP_HISTORY_ONLY_NOTE,
+      });
+      const refused = { ...filed, recipients: [denied], clientRequestId: "refused" };
+      expect((yield* invoke("t3_thread_broadcast", refused)).structuredContent).not.toHaveProperty(
+        "note",
+      );
       const immediate = invoke("t3_thread_broadcast", {
         ...batch,
         wake: "now",
@@ -549,7 +561,10 @@ describe("orchestrator MCP toolkit", () => {
         const stored = yield* decodeStoredMessage(
           (yield* invoke("t3_thread_send", note)).structuredContent,
         );
-        expect(stored.delivery).toBe("stored");
+        expect(stored).toMatchObject({
+          delivery: "stored",
+          note: ORCHESTRATOR_MCP_HISTORY_ONLY_NOTE,
+        });
         expect((yield* invoke("t3_thread_send", note)).structuredContent).toEqual(stored);
         const afterNote = yield* orchestrator.getThreadProjection(note.threadId);
         expect(afterNote.runs).toEqual(delegatedChild.runs);

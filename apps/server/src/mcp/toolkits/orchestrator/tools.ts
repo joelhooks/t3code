@@ -298,7 +298,7 @@ const ThreadUpdateTool = Tool.make("t3_thread_update", {
 
 const ThreadSendTool = Tool.make("t3_thread_send", {
   description:
-    "Message a thread within your modes. For readOnly, message its parent. wake:'now' (default) uses mode:'auto' to start, steer or queue. Other modes are queue (new turn), steer (between tool calls) and restart (interrupt first). A new turn on a finished child returns taskId. wake:'next' (or quiet:true) saves context for the next turn. wake:'never' saves history only. Both leave questions open and take no mode, freshContext or outputSchema. Optional sender:{label}, replyToMessageId and cc:[{threadId}] (history-only copies after success). Use the returned link verbatim.",
+    "Message a thread within your modes. For readOnly, message its parent. wake:'now' (default) uses mode:'auto' to start, steer or queue. Others: queue (new turn), steer (between tool calls) and restart (interrupt first). A new turn on a finished child returns taskId. wake:'next' (or quiet:true) saves context for the next turn. wake:'never' saves history the agent isn't shown. Both leave questions open and take no mode, freshContext or outputSchema. Optional sender:{label}, replyToMessageId and cc:[{threadId}] (history-only copies after success). Use the returned link verbatim.",
   parameters: OrchestratorMcpThreadSendInput,
   success: OrchestratorMcpThreadSendResult,
   failure: OrchestratorMcpFailure,
@@ -311,7 +311,7 @@ const ThreadSendTool = Tool.make("t3_thread_send", {
 
 const ThreadBroadcastTool = Tool.make("t3_thread_broadcast", {
   description:
-    "Send one message to 1–32 distinct recipients [{threadId}] in one environment. Default wake:'next' saves context without waking anyone. Use wake:'now' to start or steer work immediately, or 'never' for history only. Optional sender:{label}. Check each result in recipient order. Use successful links verbatim.",
+    "Send one message to 1–32 distinct recipients [{threadId}] in one environment. Default wake:'next' saves context, waking no one. wake:'now' starts or steers work, 'never' saves history agents aren't shown. Optional sender:{label}. Check each result in recipient order. Use successful links verbatim.",
   parameters: OrchestratorMcpThreadBroadcastInput,
   success: OrchestratorMcpThreadBroadcastResult,
   failure: OrchestratorMcpFailure,

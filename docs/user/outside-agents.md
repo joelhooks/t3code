@@ -74,7 +74,7 @@ t3 thread send "$id" "Check the fix" --cc "$reviewer" --reply-to "$message"
 t3 thread broadcast --to "$id" --to "$reviewer" "The staging database is ready"
 ```
 
-`--quiet` means `--wake next`. The agent gets the note as context on its next turn. Use `--wake never` to keep it in history only. Both leave pending questions untouched, even if the message matches an answer. Neither accepts `--wait`, `--fresh`, or `--output-schema`.
+`--quiet` means `--wake next`. The agent gets the note as context on its next turn. Use `--wake never` to keep it in history only: the agent isn't shown it, not even on a later turn. Both leave pending questions untouched, even if the message matches an answer. Neither accepts `--wait`, `--fresh`, or `--output-schema`.
 
 Repeat `--cc` for history-only copies. T3 sends them only after the primary message succeeds. A broadcast takes 1–32 distinct threads in one environment and defaults to `--wake next`. Add `--wake now` to start or steer work immediately, or `--environment <id>` to reach a linked environment. Check each result with `--json`. A failed recipient leaves other deliveries intact.
 

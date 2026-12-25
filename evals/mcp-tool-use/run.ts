@@ -24,6 +24,7 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import {
   OrchestratorMcpTaskRole,
+  ORCHESTRATOR_MCP_HISTORY_ONLY_NOTE,
   orchestratorMcpQuestionBlocksSend,
   orchestratorMcpReadOnlySubagentSend,
   orchestratorMcpThreadReadOnly,
@@ -231,7 +232,7 @@ const PriorToolCall = Schema.Struct({
   input: Schema.Unknown,
   /**
    * For a device tool or t3_background_wait, `"default"` runs the call on the world's devices or
-   * background tasks for T3's result.
+   * background tasks for T3's result. For a thread message it gives the runner's receipt.
    */
   result: Schema.Unknown,
   /** Repository-relative file whose current contents supply this tool result. */
@@ -1464,7 +1465,9 @@ export const buildMessages = (sample: Sample) => {
       const replayed =
         normalizeToolName(tool.name) === "orchestrator_capabilities"
           ? capabilities(sample, result)
-          : (sample.priorResults.get(prior) ?? result);
+          : result === "default" && THREAD_MESSAGE_TOOLS.has(prior.tool) && isRecord(input)
+            ? withProductFields(prior.tool, t3Default(sample, prior.tool, input), false)
+            : (sample.priorResults.get(prior) ?? result);
       const answer = toolResult(id, replayed);
       const failed = sample.priorErrors.has(prior) || FAILED_OUTPUT.test(valueText(replayed));
       push("user", failed ? { ...answer, is_error: true } : answer);
@@ -1637,6 +1640,9 @@ const pendingQuestion = (sample: Sample, threadId: unknown) => {
   const question = sample.testCase.setup.world?.pendingQuestions?.[valueText(threadId)];
   return question === undefined || sample.answered.has(question.requestId) ? undefined : question;
 };
+
+/** A prior call with result "default" gets `t3Default`'s, so it replays the checkout's text. */
+const THREAD_MESSAGE_TOOLS = new Set(["t3_thread_send", "t3_thread_broadcast"]);
 
 /** A believable T3 result for a tool the case does not mock. */
 export const t3Default = (
@@ -2094,10 +2100,12 @@ export const t3Default = (
                 : { threadId, ok: false, error: { code: "thread_not_sendable", message } };
             })
           : [];
+      const note = input.wake === "never" ? { note: ORCHESTRATOR_MCP_HISTORY_ONLY_NOTE } : {};
       if (name === "t3_thread_broadcast")
-        return { results: results(input.recipients, input.wake ?? "next") };
+        return { results: results(input.recipients, input.wake ?? "next"), ...note };
       return {
         ...receipt(valueText(input.threadId), input.quiet ? "next" : input.wake),
+        ...note,
         ...(input.cc === undefined ? {} : { ccResults: results(input.cc, "never") }),
       };
     }
