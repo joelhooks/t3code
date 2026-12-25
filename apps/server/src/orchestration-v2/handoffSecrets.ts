@@ -4,7 +4,7 @@ import { SECRET_SHAPES } from "@t3tools/shared/telemetryScrub";
 
 import { publicPushRules, SPELLED_OUT } from "../sourceControl/publicPushRules.ts";
 
-export const SECRET_REMOVED = "[secret removed; ask for it again if you need it]";
+const SECRET_REMOVED = "[secret removed; ask for it again if you need it]";
 
 const everywhere = (pattern: RegExp) =>
   new RegExp(pattern.source, Array.from(new Set(`${pattern.flags}gm`)).join(""));
