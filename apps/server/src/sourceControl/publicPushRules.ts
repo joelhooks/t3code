@@ -245,7 +245,7 @@ const excerpt = (rule: PublicPushRule, text: string): string => {
 };
 
 /** A newline spelled out in a string, a character spelled out in a link, a terminal's colour code. */
-const SPELLED_OUT = /\\[nrt]|%[0-9A-Fa-f]{2}|\[[0-9;]{0,12}m/g;
+export const SPELLED_OUT = /\\[nrt]|%[0-9A-Fa-f]{2}|\[[0-9;]{0,12}m/g;
 
 const found = (
   rules: ReadonlyArray<PublicPushRule>,

@@ -22,6 +22,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
 import * as ServerConfig from "../config.ts";
+import keySamples from "../sourceControl/keySamples.json" with { type: "json" };
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import {
   makeThread,
@@ -753,6 +754,72 @@ it.layer(layerTest)("ContextHandoffService long gaps", (it) => {
         );
         assert.equal(carried?.fromAgent === true, director && !person);
       }),
+  );
+
+  it.effect("takes known kinds of secrets out and leaves the rest of the message", () =>
+    Effect.gen(function* () {
+      const service = yield* ContextHandoffService.ContextHandoffServiceV2;
+      const value = ["a1B2c3D4", "e5F6g7H8"].join("");
+      const keys = [
+        ...keySamples.finds.map((sample) => sample.parts.join("")),
+        `Bearer ${value}`,
+        `https://sam:${value}@example.com/feed`,
+        `password: ${value}`,
+        `token = ${value}`,
+        `{"api_key": "${value}"}`,
+        `-----BEGIN PRIVATE KEY-----\n${value}\n-----END PRIVATE KEY-----`,
+      ];
+      const plain = "The password page needs a token field, says the secret santa team.";
+      // Long enough that history is cut, with a key across the middle of one message.
+      const long = `${"x ".repeat(1_990)}password: ${value}${value} ${"y ".repeat(40_000)}`;
+      const input = switchedThread({
+        threadId: "thread:typed-secrets",
+        turns: [
+          ...keys.map((key) => ({
+            prompt: `before ${key} after`,
+            from: typed,
+            answer: `It is ${key}`,
+          })),
+          { prompt: plain, from: typed },
+          { prompt: long, from: typed },
+        ],
+      });
+      const {
+        messageId: _messageId,
+        text: _text,
+        ...base
+      } = importedItem({
+        role: "assistant",
+        id: "cut",
+        text: "",
+        ordinal: 900,
+      }) as Extract<OrchestrationV2TurnItem, { type: "assistant_message" }>;
+      const { summaryText, history } = yield* service.prepareProviderHandoff({
+        ...input,
+        items: [
+          ...input.items,
+          {
+            ...base,
+            type: "command_execution",
+            input: "cat notes",
+            output: `password: ${value} ${"z".repeat(1_980)} done`,
+            exitCode: 0,
+          },
+        ],
+      });
+      for (const key of keys) assert.notInclude(summaryText, key);
+      assert.notInclude(summaryText, value.slice(0, 8));
+      assert.notInclude(summaryText, value.slice(-8));
+      assert.notInclude(summaryText, "sk-");
+      assert.include(summaryText, plain);
+      const [first] = history?.messages ?? [];
+      assert.match(
+        first!.text,
+        /^before \[secret removed; ask for it again if you need it\] after$/u,
+      );
+      // The chat itself is not touched.
+      assert.include(JSON.stringify(input.items), value);
+    }),
   );
 
   it.effect("never hands over secret cards or what was read from their files", () =>

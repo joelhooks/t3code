@@ -38,6 +38,7 @@ import {
   renderHandoff,
   selectHandoffHistory,
 } from "./handoffHistory.ts";
+import { removeSecrets } from "./handoffSecrets.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import type {
   HandoffHistoryItem,
@@ -123,7 +124,8 @@ export class ContextHandoffServiceV2 extends Context.Service<
 >()("t3/orchestration-v2/ContextHandoffService/ContextHandoffServiceV2") {}
 
 function compactText(text: string, maxLength = 240): string {
-  const compacted = text.replace(/\s+/g, " ").trim();
+  // Before the cut, which could leave half a key.
+  const compacted = removeSecrets(text).replace(/\s+/g, " ").trim();
   if (compacted.length <= maxLength) {
     return compacted;
   }
@@ -401,9 +403,9 @@ function makeLegacyImportSummary(items: ReadonlyArray<OrchestrationV2TurnItem>):
     if (isQuietMessage(item)) return [];
     switch (item.type) {
       case "user_message":
-        return [{ label: "User", body: item.text }];
+        return [{ label: "User", body: removeSecrets(item.text) }];
       case "assistant_message":
-        return [{ label: "Assistant", body: item.text }];
+        return [{ label: "Assistant", body: removeSecrets(item.text) }];
       default:
         return [];
     }

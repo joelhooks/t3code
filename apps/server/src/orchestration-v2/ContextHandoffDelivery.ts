@@ -21,6 +21,7 @@ import {
   renderHandoff,
   selectHandoffHistory,
 } from "./handoffHistory.ts";
+import { removeSecrets } from "./handoffSecrets.ts";
 
 // A first word with a second slash is a path, not a command.
 const SLASH_COMMAND = /^\s*\/[^\s/]+(?:\s|$)/u;
@@ -136,13 +137,16 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
         ...(isCompactionCommandMessage(message)
           ? { compactionCommand: message.compactionCommand === true }
           : {}),
-        text: quoteSlashCommands(message.text),
+        // Handoffs stored by an earlier version still hold what was typed.
+        text: quoteSlashCommands(removeSecrets(message.text)),
       }));
     const oldContext = quoteSlashCommands(
-      pending
-        .filter((handoff) => handoff.history === undefined)
-        .map((handoff) => handoff.summaryText)
-        .join("\n\n"),
+      removeSecrets(
+        pending
+          .filter((handoff) => handoff.history === undefined)
+          .map((handoff) => handoff.summaryText)
+          .join("\n\n"),
+      ),
     );
     const fullCoverage =
       oldContext && costOf(`${coverage}\n${oldContext}`) + 2_048 <= budget

@@ -12,6 +12,7 @@ import {
 import { historicalMessage } from "@t3tools/provider-core/server/handoffBudget";
 import * as DateTime from "effect/DateTime";
 
+import { removeCommandSecrets, removeSecrets } from "./handoffSecrets.ts";
 import { cancelledBeforeStart } from "./RestartBackgroundNote.ts";
 
 /** The agent whose messages give a thread its work, by its stored sender. */
@@ -92,7 +93,10 @@ function answerText(
   return lines.length === 0 ? null : lines.join("\n");
 }
 
-/** Turns stored items into handoff messages. Secret cards have no text here and must never get one. */
+/**
+ * Turns stored items into handoff messages. Secret cards have no text here and must never get one,
+ * and other text loses the secrets it is known to hold.
+ */
 export function handoffMessages(input: {
   readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
   readonly runs?: ReadonlyArray<OrchestrationV2Run> | undefined;
@@ -108,14 +112,17 @@ export function handoffMessages(input: {
   );
   const lastList = input.items.findLast((item) => item.type === "todo_list");
   const lastPlan = input.items.findLast((item) => item.type === "proposed_plan");
-  return input.items.flatMap((item): ReadonlyArray<OrchestrationV2HistoricalMessage> => {
+  const read = (
+    stored: OrchestrationV2TurnItem,
+  ): ReadonlyArray<OrchestrationV2HistoricalMessage> => {
     if (
-      item.type === "command_execution" &&
-      (item.input.includes(input.secretFilesDir) ||
-        item.output?.includes(input.secretFilesDir) === true)
+      stored.type === "command_execution" &&
+      (stored.input.includes(input.secretFilesDir) ||
+        stored.output?.includes(input.secretFilesDir) === true)
     )
       return [];
-    if (item.type === "todo_list" && item !== lastList) return [];
+    if (stored.type === "todo_list" && stored !== lastList) return [];
+    const item = stored.type === "command_execution" ? removeCommandSecrets(stored) : stored;
     const run = item.runId === null ? undefined : runs.get(item.runId);
     // The person withdrew it before any provider saw it.
     if (run !== undefined && cancelledBeforeStart(run)) return [];
@@ -160,7 +167,10 @@ export function handoffMessages(input: {
           : {}),
       },
     ];
-  });
+  };
+  return input.items
+    .flatMap(read)
+    .map((message) => ({ ...message, text: removeSecrets(message.text) }));
 }
 
 const minute = (iso: string) => `${iso.slice(0, 16).replace("T", " ")}Z`;
