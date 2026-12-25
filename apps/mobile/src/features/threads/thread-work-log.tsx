@@ -96,6 +96,7 @@ import {
   type ThreadFeedStreamingTextSource,
   type WorkRowCopyRequest,
   workEntryRowLabel,
+  workEntrySpokenLabel,
 } from "@t3tools/client-runtime/work-log/thread-feed";
 import {
   isJsonToolText,
@@ -1458,19 +1459,18 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
     );
   const toolPresentation = resolveWorkEntryToolPresentation(workEntry, undefined, messages);
   const answer = workEntry.questionAnswer;
-  const previewText =
-    readTitle ?? row.groupStandIn?.label ?? workEntryRowLabel(workEntry, false, messages);
   const history = answer
     ? getQuestionAnswerHistory(answer, userInputRequestQuestions(row.projectedItem.item), messages)
     : null;
   const answerPreview = history?.preview;
   const displayText =
     readTitle ?? row.groupStandIn?.label ?? workEntryRowLabel(workEntry, expanded, messages);
-  const expandedRetry = expanded && notice.type === "error" && notice.retry !== undefined;
-  const expandedNotice = expanded && noticeSaysItInItsLabel(notice);
-  const accessiblePreview = [previewText, expandedRetry ? displayText : answerPreview]
-    .filter(Boolean)
-    .join(": ");
+  const labelWraps =
+    expanded &&
+    ((notice.type === "error" && notice.retry !== undefined) || noticeSaysItInItsLabel(notice));
+  const spokenLabel =
+    readTitle ?? row.groupStandIn?.label ?? workEntrySpokenLabel(workEntry, expanded, messages);
+  const accessiblePreview = [spokenLabel, answerPreview].filter(Boolean).join(": ");
   const commandNotice =
     notice.type === "notification" && notice.summary === displayText
       ? commandNotificationLabel(notice)
@@ -1590,7 +1590,7 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
           />
         ) : (
           <>
-            <WorkLogIconSlot>
+            <WorkLogIconSlot firstLine={labelWraps}>
               {toolIcon ? (
                 <ToolActivityIconView
                   environmentId={props.environmentId}
@@ -1642,7 +1642,7 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
             ) : (
               <WorkLogLabel
                 tone={isUsageLimit ? "warning" : iconIsDestructive ? "danger" : "default"}
-                wrap={expandedRetry || expandedNotice}
+                wrap={labelWraps}
               >
                 {displayText}
               </WorkLogLabel>
@@ -1650,7 +1650,9 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
           </>
         )}
 
-        <View className="shrink-0 flex-row items-center gap-px">
+        <View
+          className={cn("shrink-0 flex-row items-center gap-px", labelWraps && "mt-2 self-start")}
+        >
           {props.copied ? (
             <Text className="pr-1 font-t3-medium text-3xs text-adaptive-emerald-600-400">
               <T>Copied</T>

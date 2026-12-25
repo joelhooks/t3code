@@ -449,6 +449,20 @@ export function workEntryRowLabel(
   return preview ? compactWorkEntryText(preview) || entry.label : entry.label;
 }
 
+/** What a screen reader says for a row: the text it shows, with a retry's outcome before its message. */
+export function workEntrySpokenLabel(
+  entry: WorkLogPresentationEntry,
+  expanded: boolean,
+  resolve: M = mSource,
+): string {
+  const shown = workEntryRowLabel(entry, expanded, resolve);
+  return expanded &&
+    entry.structuredPayload?.type === "error" &&
+    entry.structuredPayload.retry !== undefined
+    ? `${workEntryRowLabel(entry, false, resolve)}: ${shown}`
+    : shown;
+}
+
 type ThreadFeedActivityGroup = Extract<ThreadFeedEntry, { readonly type: "activity-group" }>;
 
 // Immutable source rows let retained history keep its identities while the active item streams.

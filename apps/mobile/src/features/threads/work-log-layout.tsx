@@ -34,8 +34,24 @@ export function WorkLogRows({
   );
 }
 
-export function WorkLogIconSlot({ children }: { children: ReactNode }) {
-  return <View className="relative h-6 w-6 shrink-0 items-center justify-center">{children}</View>;
+/** `firstLine` keeps the sign where reading starts when the label beside it wraps. */
+export function WorkLogIconSlot({
+  children,
+  firstLine = false,
+}: {
+  children: ReactNode;
+  firstLine?: boolean;
+}) {
+  return (
+    <View
+      className={cn(
+        "relative h-6 w-6 shrink-0 items-center justify-center",
+        firstLine && "mt-1 self-start",
+      )}
+    >
+      {children}
+    </View>
+  );
 }
 
 export function WorkLogPressable({
@@ -84,6 +100,7 @@ export function WorkLogLabel({
       ellipsizeMode="tail"
       className={cn(
         "min-w-0 flex-1 text-sm text-foreground-muted",
+        wrap && "py-1.5",
         tone === "danger" && "font-t3-medium text-adaptive-rose-600-400",
         tone === "warning" && "font-t3-medium text-warning-foreground",
       )}

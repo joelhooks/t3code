@@ -34,6 +34,7 @@ import {
   formatItemCopyText,
   resolveWorkRowCopyText,
   workEntryRowLabel,
+  workEntrySpokenLabel,
   threadFeedCompactionLabels,
   createThreadFeedCache,
   feedReplyIsInProgress,
@@ -1318,6 +1319,9 @@ describe("buildThreadFeed", () => {
     const running = activityFor("running");
     expect(workEntryRowLabel(running.workEntry)).toBe("Retrying provider (2)");
     expect(workEntryRowLabel(running.workEntry, true)).toBe(`${message} Retrying in 3600s.`);
+    expect(workEntrySpokenLabel(running.workEntry, true)).toBe(
+      `Retrying provider (2): ${message} Retrying in 3600s.`,
+    );
     const recovered = activityFor("completed");
     expect(workEntryRowLabel(recovered.workEntry)).toBe("Provider recovered (2 retries)");
   });

@@ -1,4 +1,8 @@
-import { buildThreadFeed, workEntryRowLabel } from "@t3tools/client-runtime/work-log/thread-feed";
+import {
+  buildThreadFeed,
+  workEntryRowLabel,
+  workEntrySpokenLabel,
+} from "@t3tools/client-runtime/work-log/thread-feed";
 import { ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import * as DateTime from "effect/DateTime";
 import { msg, part, plural, select } from "gt-i18n";
@@ -45,7 +49,7 @@ describe("mobile-nitro i18n (GT v12)", () => {
   });
 
   it.each(SUPPORTED_LOCALES)(
-    "shows and copies the whole notice of a provider switch once its row is open, in %s",
+    "shows, speaks and copies the whole notice of a provider switch once its row is open, in %s",
     async (locale) => {
       await applyLanguage(locale, []);
       const threadId = ThreadId.make("thread");
@@ -84,6 +88,7 @@ describe("mobile-nitro i18n (GT v12)", () => {
         msg`Stopped: ${{ names: names.join(", ") }}. This thread moved from ${{ from: "Codex" }} to ${{ to: "Claude" }}.`,
       );
       expect(open).toBe(text);
+      expect(workEntrySpokenLabel(activity!.workEntry, true, m)).toBe(text);
       expect(open.length).toBeGreaterThan(210);
       expect(activity!.getCopyText()).toBe(text);
       expect(workEntryRowLabel(activity!.workEntry, false, m).length).toBeLessThanOrEqual(203);
