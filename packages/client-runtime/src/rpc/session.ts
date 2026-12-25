@@ -338,11 +338,15 @@ export const ServerConfigSubscription = Context.Reference<ServerConfigSubscripti
   { defaultValue: () => ({}) },
 );
 
+/** The newest config any session of one environment reached. The saved copy can be seconds behind. */
+export type HeldServerConfig = Ref.Ref<Option.Option<ServerConfig>>;
+
 export class RpcSessionFactory extends Context.Service<
   RpcSessionFactory,
   {
     readonly connect: (
       connection: PreparedConnection,
+      heldServerConfig?: HeldServerConfig,
     ) => Effect.Effect<RpcSession, ConnectionAttemptError, Scope.Scope>;
   }
 >()("@t3tools/client-runtime/rpc/session/RpcSessionFactory") {}
@@ -515,21 +519,25 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
     return rest;
   };
 
-  const connect = Effect.fnUntraced(function* (connection: PreparedConnection) {
+  const connect = Effect.fnUntraced(function* (
+    connection: PreparedConnection,
+    heldServerConfig?: HeldServerConfig,
+  ) {
     const serverConfigInput = serverConfigInputFor(connection.target);
     const sessionWireSubscriptionInput = normalizedSubscriptionInput(serverConfigInput);
-    const cachedConfigFiber = Option.isSome(cacheStore)
-      ? yield* cacheStore.value.loadServerConfig(connection.environmentId).pipe(
-          Effect.map((loaded) =>
-            Option.filter(
-              loaded,
-              (config) => config.environment.environmentId === connection.environmentId,
-            ),
-          ),
-          Effect.catch(() => Effect.succeedNone),
-          Effect.forkScoped({ startImmediately: true }),
-        )
-      : undefined;
+    const isOwn = (config: ServerConfig) =>
+      config.environment.environmentId === connection.environmentId;
+    const heldConfig = heldServerConfig
+      ? Option.filter(yield* Ref.get(heldServerConfig), isOwn)
+      : Option.none<ServerConfig>();
+    const cachedConfigFiber =
+      Option.isNone(heldConfig) && Option.isSome(cacheStore)
+        ? yield* cacheStore.value.loadServerConfig(connection.environmentId).pipe(
+            Effect.map((loaded) => Option.filter(loaded, isOwn)),
+            Effect.catch(() => Effect.succeedNone),
+            Effect.forkScoped({ startImmediately: true }),
+          )
+        : undefined;
     const via = connection.target._tag === "RelayConnectionTarget" ? "relay" : "direct";
     yield* Effect.annotateCurrentSpan({
       "connection.environment.id": connection.environmentId,
@@ -873,9 +881,7 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
     const serverConfigSource = Stream.unwrap(
       Effect.gen(function* () {
         const cachedConfig =
-          cachedConfigFiber === undefined
-            ? Option.none<ServerConfig>()
-            : yield* Fiber.join(cachedConfigFiber);
+          cachedConfigFiber === undefined ? heldConfig : yield* Fiber.join(cachedConfigFiber);
         const baselineConfig = Option.getOrUndefined(cachedConfig);
         configRequestedAtMs = yield* Clock.currentTimeMillis;
         const initialInput: ServerConfigSubscriptionInput =
@@ -934,6 +940,9 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
               Option.some(next),
             ] as const;
           });
+          if (heldServerConfig && Option.isSome(buffered)) {
+            yield* Ref.set(heldServerConfig, Option.some(buffered.value.replay.projection.config));
+          }
           // Config subscribers wait for readiness and replay the first snapshot from the ref.
           if (!isInitialConfig && Option.isSome(buffered)) {
             yield* PubSub.publish(serverConfigUpdates, buffered.value);

@@ -2,6 +2,7 @@ import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
+import { projectRepositoriesDigest } from "@t3tools/contracts/orchestrationProject";
 import {
   ORCHESTRATION_V2_WS_METHODS,
   type OrchestrationV2ShellSnapshot,
@@ -1238,6 +1239,7 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
                 ...(loaded?.kind === "snapshot" && loaded.projectIdentities !== undefined
                   ? { knownProjectIdentities: loaded.projectIdentities }
                   : {}),
+                heldProjectRepositories: projectRepositoriesDigest(current.snapshot.value.projects),
                 ...omission,
                 requestCompletionMarker: true as const,
               };
