@@ -410,7 +410,9 @@ describe("citation comment voice persistence across thread switches", () => {
       />,
     );
     expect(textarea()).toBeNull();
-    await vi.waitFor(() => expect(document.body.textContent).toContain("Thread A"));
+    await vi.waitFor(() =>
+      expect(document.querySelector('button[aria-label="Thread A"]')).not.toBeNull(),
+    );
 
     await finishTranscript("dictated comment");
     await vi.waitFor(() =>
