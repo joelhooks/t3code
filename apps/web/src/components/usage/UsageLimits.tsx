@@ -290,19 +290,19 @@ export function useResetCredit(environmentId: EnvironmentId) {
   } | null>(null);
   const canConfirm = useEnvironmentScope(target?.environmentId ?? null, AuthProvidersManageScope);
   const [confirming, setConfirming] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
 
   const redeem = async () => {
     setConfirming(false);
     if (!target || !readEnvironmentScope(target.environmentId, AuthProvidersManageScope)) return;
-    setBusy(true);
+    setBusyKey(target.choice.key);
     setStatus(null);
     const result = await consume({
       environmentId: target.environmentId,
       input: target.choice.input,
     });
-    setBusy(false);
+    setBusyKey(null);
     if (result._tag === "Success") {
       setStatus(result.value.warning ?? m(OUTCOME_TEXT[result.value.outcome]));
       return;
@@ -323,7 +323,7 @@ export function useResetCredit(environmentId: EnvironmentId) {
     confirming,
     setConfirming,
     confirm,
-    busy,
+    busyKey,
     status,
     redeem,
   };
@@ -394,7 +394,7 @@ export function ResetCredits({
     confirming,
     setConfirming,
     confirm,
-    busy,
+    busyKey,
     status,
     redeem,
   } = useResetCredit(environmentId);
@@ -410,10 +410,10 @@ export function ResetCredits({
             <Button
               size="xs"
               variant="outline"
-              disabled={busy || !canManageProviders}
+              disabled={busyKey !== null || !canManageProviders}
               onClick={() => confirm(choice)}
             >
-              {busy ? gt`Using…` : choice.actionLabel}
+              {busyKey === choice.key ? gt`Using…` : choice.actionLabel}
             </Button>
           ) : null}
         </div>

@@ -69,7 +69,7 @@ export class GitHubApiAuthenticationError extends Schema.TaggedError<GitHubApiAu
     if (this.credential === "agent") {
       return `GitHub refused T3 Code's GitHub app credential for ${this.host}. ${GitHubAgentCall.AGENT_REFUSAL_NEXT}`;
     }
-    return `GitHub refused the credential for ${this.host}. Run \`gh auth login --hostname ${this.host}\` and retry.`;
+    return `GitHub refused the credential for ${this.host}. Run \`gh auth login --hostname ${this.host}\`, or check the account in Settings → Source control & issues.`;
   }
 }
 
