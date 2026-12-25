@@ -1,4 +1,3 @@
-import * as NodeSqlite from "node:sqlite";
 import * as NodeURL from "node:url";
 
 import * as Effect from "effect/Effect";
@@ -7,6 +6,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import { protoFields } from "./AntigravityConfig.ts";
+import { readAntigravityDatabase } from "./AntigravityDatabase.ts";
 import { antigravityManagedPath, antigravityProfileRoot } from "./AntigravityProfilePaths.ts";
 
 const isNativeSessionId = Schema.is(Schema.String.check(Schema.isUUID(4)));
@@ -68,24 +68,15 @@ async function readDatabaseWorkspacePaths(
   )?.path;
   if (databasePath === undefined) return undefined;
 
-  let database: NodeSqlite.DatabaseSync | undefined;
   try {
-    database = new NodeSqlite.DatabaseSync(databasePath, { readOnly: true });
-    database.exec("PRAGMA busy_timeout = 100");
-    const rows = database
-      .prepare("SELECT data FROM trajectory_metadata_blob WHERE length(data) <= ? LIMIT 2")
-      .all(MAX_METADATA_BLOB_BYTES);
-    if (rows.length !== 1) return undefined;
-    const row = rows[0];
-    if (
-      row === null ||
-      typeof row !== "object" ||
-      !("data" in row) ||
-      !(row.data instanceof Uint8Array)
-    ) {
-      return undefined;
-    }
-    const metadata = decodeTrajectoryOwnership(row.data);
+    const rows = await readAntigravityDatabase(databasePath, (query) =>
+      query("SELECT data FROM trajectory_metadata_blob WHERE length(data) <= ? LIMIT 2", [
+        MAX_METADATA_BLOB_BYTES,
+      ]),
+    );
+    const data = rows[0]?.data;
+    if (rows.length !== 1 || !(data instanceof Uint8Array)) return undefined;
+    const metadata = decodeTrajectoryOwnership(data);
     if (
       metadata === undefined ||
       metadata.workspaceUris.length === 0 ||
@@ -96,8 +87,6 @@ async function readDatabaseWorkspacePaths(
     return metadata.workspaceUris.map((uri) => NodeURL.fileURLToPath(uri));
   } catch {
     return undefined;
-  } finally {
-    database?.close();
   }
 }
 

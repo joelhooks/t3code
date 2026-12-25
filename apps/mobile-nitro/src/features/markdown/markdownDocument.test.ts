@@ -397,6 +397,12 @@ describe("a streaming reply", () => {
       "Look at <a title=x",
       'href="https://example.com/a">this</a> and https://example.com/b.',
     ].join("\n\n"),
+    "headings with code, signs and repeats": [
+      "## `src/state/threads.ts` & `mint()`\nText with https://example.com/a.",
+      "Underlined `src/b.ts`\n---\nand `/Users/me/Mobile\nDocuments/spec.md`.",
+      "## Setup",
+      "## Setup\n\nEnds with `src/d.ts`.",
+    ].join("\n\n"),
     "an HTML image": 'See <img src="/tmp/shot.png"> and `src/c.ts`.\n\nDone https://example.com/b.',
   };
   const cases = Object.entries(replies).flatMap(([name, reply]) =>
@@ -425,14 +431,17 @@ describe("a streaming reply", () => {
     },
   );
 
-  it("keeps the URLs of its finished blocks until the open block adds one", () => {
-    const finished = "See `src/index.ts` and [the implementation](/tmp/app.ts:12).\n\n";
-    const urls = markdownLinkUrls(`${finished}Next`);
-    expect(markdownLinkUrls(`${finished}Next comes \`src/index.ts\``)).toBe(urls);
-    expect([...markdownLinkUrls(`${finished}Next comes \`src/other.ts\``)]).toEqual([
-      "/tmp/app.ts:12",
-      "src/index.ts",
-      "src/other.ts",
-    ]);
-  });
+  it.each(["", "## `src/index.ts`\n\n", "## Before & after\n\n", "## Setup\n\n## Setup\n\n"])(
+    "keeps the URLs of its finished blocks until the open block adds one: %j",
+    (headings) => {
+      const finished = `${headings}See \`src/index.ts\` and [the implementation](/tmp/app.ts:12).\n\n`;
+      const urls = markdownLinkUrls(`${finished}Next`);
+      expect(markdownLinkUrls(`${finished}Next comes \`src/index.ts\``)).toBe(urls);
+      expect([...markdownLinkUrls(`${finished}Next comes \`src/other.ts\``)]).toEqual([
+        "/tmp/app.ts:12",
+        "src/index.ts",
+        "src/other.ts",
+      ]);
+    },
+  );
 });

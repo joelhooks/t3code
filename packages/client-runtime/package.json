@@ -165,6 +165,7 @@
     "./state/direct-sends": "./src/state/directSends.ts",
     "./state/orchestration": "./src/state/orchestration.ts",
     "./state/polling": "./src/state/polling.ts",
+    "./state/received-counts": "./src/state/receivedCounts.ts",
     "./state/request-counts": "./src/state/requestCounts.ts",
     "./state/thread-stream": "./src/state/threadStream.ts",
     "./state/thread-history-merge": "./src/state/threadHistoryMerge.ts",

@@ -1,6 +1,7 @@
 import { ORCHESTRATION_PROTOCOL_VERSION } from "@t3tools/contracts/environment";
 import { describe, expect, it } from "@effect/vitest";
 
+import { takeReceived } from "../src/state/receivedCounts.ts";
 import * as Story from "../testkit/story/Story.ts";
 
 const { Auth, Connection } = Story;
@@ -994,6 +995,69 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
       );
     },
   );
+
+  it.effect("counts each new connection by what made it necessary", () => {
+    const box = Story.Host.define("env-causes", {
+      label: "Causes",
+      httpBaseUrl: "http://192.168.1.60:3773",
+    });
+    const expectMade = (made: Record<string, number>) =>
+      Story.Rpc.expectSession(box, `made ${JSON.stringify(made)}`, () => {
+        const { servers } = takeReceived((id) => (id === "env-causes" ? "1" : "other"));
+        expect(servers["1"]?.made ?? {}).toEqual(made);
+      });
+
+    return Story.make({ name: "connection-causes", hosts: [box] })(
+      Story.Client.registerBearer(box, { bearerToken: "tok" }),
+      Story.Client.awaitConnected(box, { minGeneration: 1 }),
+      expectMade({ start: 1 }),
+
+      // A return that the connection survives makes no new one, and does not explain a later close.
+      Story.Network.wakeup("application-active-probe"),
+      Story.advance("1 second"),
+      Story.Client.expectConnected(box, { generation: 1 }),
+      Story.Host.dropSockets(box, { code: 1012 }),
+      Story.advance("2 seconds"),
+      Story.Client.awaitConnected(box, { minGeneration: 2 }),
+      expectMade({ closed: 1 }),
+
+      // iOS can report the dead socket before the return.
+      Story.Host.dropSockets(box, { code: 1006 }),
+      Story.Network.wakeup("application-active-long"),
+      Story.advance("2 seconds"),
+      Story.Client.awaitConnected(box, { minGeneration: 3 }),
+      expectMade({ return: 1 }),
+
+      // A request without an answer, while the host still answers over HTTP.
+      Connection.setEndpoint(box, { suppressPong: true }),
+      Story.Host.setProbeBehavior(box, { mode: "silent" }),
+      Connection.sendPendingRpc(box),
+      Story.advance("4 seconds"),
+      Story.Client.awaitConnected(box, { minGeneration: 4 }),
+      expectMade({ silent: 1 }),
+
+      // Left while a request was unanswered.
+      Connection.setEndpoint(box, { httpSilent: true }),
+      Connection.sendPendingRpc(box),
+      Story.advance("3 seconds"),
+      Story.Network.wakeup("application-active-long"),
+      Connection.setEndpoint(box, { httpSilent: false }),
+      Story.advance("4 seconds"),
+      Story.Client.awaitConnected(box, { minGeneration: 5 }),
+      expectMade({ return: 1 }),
+
+      Story.Network.wakeup("network-changed"),
+      Story.advance("4 seconds"),
+      Story.Client.awaitConnected(box, { minGeneration: 6 }),
+      expectMade({ network: 1 }),
+
+      Story.Client.setEnabled(box, false),
+      Story.Client.awaitPhase(box, "available"),
+      Story.Client.setEnabled(box, true),
+      Story.Client.awaitConnected(box, { minGeneration: 7 }),
+      expectMade({ other: 1 }),
+    );
+  });
 
   it.effect(
     "reconnects relay on credentials-changed, upgrades to learned LAN, switches back on dead LAN, and manages learned routes from discovery",

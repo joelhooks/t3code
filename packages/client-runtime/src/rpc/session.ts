@@ -63,6 +63,7 @@ import {
   type ServerConfigProjection,
   withoutEnvironmentThemes,
 } from "../state/serverConfigProjection.ts";
+import { countReceived } from "../state/receivedCounts.ts";
 import { environmentMismatchError } from "../connection/errors.ts";
 import { recordServerClock } from "../clock.ts";
 import * as Persistence from "../platform/persistence.ts";
@@ -581,11 +582,14 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
     // The protocol never reopens its socket, so every frame counted here came
     // from this session's one socket.
     let inboundFrames = 0;
+    const clock = yield* Clock.Clock;
+    const received = countReceived(connection.environmentId, () => clock.currentTimeMillisUnsafe());
     const awaitingReply = yield* Latch.make();
     const countingWebSocketConstructor: typeof webSocketConstructor = (url, options) => {
       const socket = webSocketConstructor(url, options);
-      socket.addEventListener("message", () => {
+      socket.addEventListener("message", (event) => {
         inboundFrames += 1;
+        received.message((event as { readonly data?: unknown }).data);
         awaitingReply.closeUnsafe();
       });
       return socket;
@@ -655,6 +659,7 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
               if (request._tag === "Request") {
                 awaitingReply.openUnsafe();
                 const id = String(request.id);
+                received.request(id, request.tag, request.payload);
                 if (SOCKET_BYTE_WINDOWED_STREAMS.has(request.tag)) {
                   byteWindowedRequests.add(id);
                 }
