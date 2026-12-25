@@ -652,14 +652,17 @@ export const make = (
           GIT_INDEX_FILE: path.join(directory, `index.${meta.tree}`),
           GIT_OPTIONAL_LOCKS: "0",
         },
-        maxOutputBytes: LIST_MAX_OUTPUT_BYTES,
+        // Every file HEAD lacks takes a line of about 150 bytes, so 110,000 of them pass 16 MB.
+        maxOutputBytes: LISTING_MAX_BYTES,
         outputMode: "truncate",
       });
       if (status.stdoutTruncated) return false;
       let head: string | undefined;
       const added: string[] = [];
       const deleted: string[] = [];
+      let read = 0;
       for (const record of status.stdout.split("\0")) {
+        if (++read % 5_000 === 0) yield* Effect.yieldNow;
         if (record === "") continue;
         if (record.startsWith("# ")) {
           if (record.startsWith("# branch.oid ")) head = record.slice(13);
