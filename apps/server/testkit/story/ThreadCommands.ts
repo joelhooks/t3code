@@ -108,6 +108,7 @@ const delegatedTask = (
   );
 
 interface SendOptions {
+  readonly messageId?: MessageId;
   readonly attachments?: ReadonlyArray<ChatAttachment>;
   readonly modelSelection?: ModelSelection;
   readonly createdBy?: "user" | "agent";
@@ -135,7 +136,7 @@ const dispatchMessage = (
   type: "message.dispatch",
   commandId: ctx.nextCommandId(prefix),
   threadId,
-  messageId: ctx.nextMessageId(prefix),
+  messageId: options.messageId ?? ctx.nextMessageId(prefix),
   text,
   attachments: [...(options.attachments ?? [])],
   ...(options.modelSelection === undefined ? {} : { modelSelection: options.modelSelection }),

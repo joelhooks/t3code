@@ -39,6 +39,7 @@ import {
 } from "../threadNotifications";
 import { resolveBackgroundThreadRequest } from "./backgroundThreadAnnouncement";
 import {
+  resolveThreadListRowStatus,
   resolveThreadListStatus,
   type ThreadListStatus,
 } from "@t3tools/client-runtime/state/thread-status";
@@ -402,6 +403,12 @@ export function startThreadNotifications(
       const thread = presentThreadShell(environmentId, rawThread, subagentRequest);
       let status = resolveThreadListStatus(thread);
       if (status === "ready" && thread.latestRun?.status === "failed") status = "failed";
+      // Mail that went on by itself can replace the failed run before this list saw it.
+      const failedRunId =
+        status !== "failed" && resolveThreadListRowStatus(thread) === "failed"
+          ? thread.unattendedFailure?.runId
+          : thread.latestRun?.runId;
+      if (failedRunId !== thread.latestRun?.runId) status = "failed";
       // A side chat's requests notify through its parent.
       const needsAttention =
         status === "failed" ||
@@ -418,7 +425,7 @@ export function startThreadNotifications(
         ? null
         : requestId !== null
           ? `${status}:${requestId}`
-          : `${thread.latestRun?.runId ?? ""}:${status}`;
+          : `${failedRunId ?? ""}:${status}`;
       const completed = status === "ready" && thread.latestRun?.status === "completed";
       const settled = completed && !monitorHoldsWakeCompletion(rawThread);
       const parsedCompletedAt = Date.parse(thread.latestRun?.completedAt ?? "");

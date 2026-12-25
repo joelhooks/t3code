@@ -164,6 +164,8 @@ Queued messages appear at the end of the thread (web/desktop) or above the compo
 
 If you stop the agent or the server restarts, queued messages pause in order. So do messages the agent had not confirmed reading; a note marks those, so you can remove one it already acted on. Stopping a turn also stops the subagents that turn started; ones from earlier turns keep running, and you can stop each one from the thread's agents list. Click **Resume** in an empty composer (or send a new message) to continue. When the provider supports native continuation, **Resume** continues without sending a new prompt.
 
+When a turn fails, your queued messages wait for you. A message from another agent goes on by itself if nobody wrote in the failed turn and none of your messages is ahead of it. If the next turn fails too, the rest waits and a note says so. The thread stays marked as failed until you open it.
+
 ## Commands and skills
 
 Type `/` for commands or `$` for skills from the selected environment and provider.

@@ -56,6 +56,7 @@ import {
   isQuietMessageDelivery,
   OrchestrationV2MessageDelivery,
   OrchestrationV2QueueHoldReason,
+  OrchestrationV2UnattendedFailure,
   OrchestrationV2WakeStop,
   RelayMail,
 } from "./forkOrchestration.ts";
@@ -718,6 +719,7 @@ export const OrchestrationV2AppThread = Schema.Struct({
   limitRecovery: Schema.optional(Schema.NullOr(OrchestrationV2LimitRecovery)),
   guestShare: Schema.optional(Schema.NullOr(ThreadGuestShare)),
   wakeStop: Schema.optional(Schema.NullOr(OrchestrationV2WakeStop)),
+  unattendedFailure: Schema.optional(Schema.NullOr(OrchestrationV2UnattendedFailure)),
   pinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   pinOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
@@ -2923,6 +2925,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
    * the agent reports back; the thread then reads as working. Absent from older servers.
    */
   asleepUntil: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
+  unattendedFailure: OrchestrationV2AppThread.fields.unattendedFailure,
   /** Set only while some run blocks a user-started move, a queued one held after Stop included. */
   handoffBlocked: Schema.optional(Schema.Literal(true)),
   status: OrchestrationV2ShellThreadStatus,
@@ -3020,6 +3023,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   activityRunStatus: OrchestrationV2ThreadShell.fields.activityRunStatus,
   blockedOnThreadWait: OrchestrationV2ThreadShell.fields.blockedOnThreadWait,
   asleepUntil: OrchestrationV2ThreadShell.fields.asleepUntil,
+  unattendedFailure: OrchestrationV2ThreadShell.fields.unattendedFailure,
   handoffBlocked: OrchestrationV2ThreadShell.fields.handoffBlocked,
   status: Schema.optionalKey(OrchestrationV2ThreadShell.fields.status),
   lastError: OrchestrationV2ThreadShell.fields.lastError,

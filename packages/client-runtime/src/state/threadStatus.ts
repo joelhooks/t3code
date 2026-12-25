@@ -1,7 +1,7 @@
 import { msg } from "gt-i18n";
 
 import { resolveThreadConnectionStatus, type EnvironmentThreadShell } from "./models.ts";
-import { hasUnseenRunFailure } from "./threadSettled.ts";
+import { hasUnseenRunFailure, hasUnseenUnattendedFailure } from "./threadSettled.ts";
 
 /** Replaces "Working" and "Thinking" while the agent sleeps and until `time` has passed. */
 export const asleepUntilLabel = (time: string) => msg`Asleep until ${{ time }}`;
@@ -41,7 +41,9 @@ export type ThreadUnseenCompletionInput = Pick<EnvironmentThreadShell, "latestRu
   readonly source?: Pick<EnvironmentThreadShell["source"], "latestRunQuiet"> | undefined;
 };
 
-export type ThreadListRowStatusInput = ThreadListStatusInput & ThreadUnseenCompletionInput;
+export type ThreadListRowStatusInput = ThreadListStatusInput &
+  ThreadUnseenCompletionInput &
+  Pick<EnvironmentThreadShell, "unattendedFailure">;
 
 export function hasUnseenCompletion(thread: ThreadUnseenCompletionInput): boolean {
   const completedAt = thread.latestRun?.completedAt;
@@ -124,9 +126,19 @@ export function resolveThreadListStatus(thread: ThreadListStatusInput): ThreadLi
   return "ready";
 }
 
+/** What an unseen failure outranks: anything but a request, a limit or a lost connection. */
+const YIELDS_TO_FAILURE: ReadonlySet<ThreadListStatus> = new Set([
+  "preparing",
+  "working",
+  "waiting",
+  "ready",
+]);
+
 /** Row status: a failure the user has already opened settles to ready, like Done. */
 export function resolveThreadListRowStatus(thread: ThreadListRowStatusInput): ThreadListStatus {
   const status = resolveThreadListStatus(thread);
+  // Agents' mail that went on by itself must not hide the failure before it.
+  if (YIELDS_TO_FAILURE.has(status) && hasUnseenUnattendedFailure(thread)) return "failed";
   // A runtime failure without a failed run has nothing to date it, so it stays.
   if (status !== "failed" || thread.latestRun?.status !== "failed") return status;
   return hasUnseenRunFailure(thread) ? status : "ready";

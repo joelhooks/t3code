@@ -522,6 +522,17 @@ export function isThreadWokeUnseen(input: {
   return seenAt.every((ms) => ms < wokeAtMs);
 }
 
+/** Whether a turn failed unseen and a waiting message then went on by itself. */
+export function hasUnseenUnattendedFailure(
+  thread: Pick<EnvironmentThreadShell, "unattendedFailure"> & {
+    readonly lastVisitedAt?: string | null | undefined;
+  },
+): boolean {
+  if (thread.unattendedFailure == null) return false;
+  if (!thread.lastVisitedAt) return true;
+  return !(Date.parse(thread.unattendedFailure.failedAt) <= Date.parse(thread.lastVisitedAt));
+}
+
 /**
  * Whether the latest run failed after the user last saw the thread. Only the run dates the
  * failure, since the shell's updatedAt also moves on renames. A failed run without a

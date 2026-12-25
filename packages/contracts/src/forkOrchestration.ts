@@ -88,6 +88,13 @@ export const OrchestrationV2WakeStop = Schema.Struct({
 });
 export type OrchestrationV2WakeStop = typeof OrchestrationV2WakeStop.Type;
 
+/** A failed turn after which a waiting message went on by itself, so a later turn cannot hide it. */
+export const OrchestrationV2UnattendedFailure = Schema.Struct({
+  runId: RunId,
+  failedAt: IsoDateTime,
+});
+export type OrchestrationV2UnattendedFailure = typeof OrchestrationV2UnattendedFailure.Type;
+
 export const RelayMail = Schema.Struct({
   threadId: ThreadId,
   runId: Schema.optional(RunId),

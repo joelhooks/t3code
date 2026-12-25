@@ -324,6 +324,12 @@ import {
   questionReplySender,
   withPersonMark,
 } from "./messageSender.ts";
+import {
+  HELD_AFTER_TWO_TITLE,
+  heldAfterTwoMessage,
+  mailAfterFailure,
+  queuedBeforePerson,
+} from "./MailAfterFailure.ts";
 import { makeQuietMessageHandlers } from "./quietMessages.ts";
 import { makeWakeResumeHandlers } from "./wakeResume.ts";
 
@@ -3087,6 +3093,78 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   // notifications until the rewind waiter has reacquired the thread lock.
   const rewindStarts = new Map<ThreadId, { runId: RunId; selected: boolean }>();
 
+  /** The waiting message that goes on by itself after this failure; a second failure says why none does. */
+  const mailToSendAfter = Effect.fn("Orchestrator.mailToSendAfter")(function* (
+    projection: Pick<OrchestrationV2ThreadProjection, "thread" | "runs" | "messages" | "turnItems">,
+    failedRunId: RunId | undefined,
+  ) {
+    const run = latestExecutedRun(projection.runs);
+    if (run?.status !== "failed" || run.id !== failedRunId) return undefined;
+    const failure = latestRootProviderFailure(run, projection.turnItems);
+    // A turn that is about to be tried again goes first.
+    if (failure === null || (yield* awaitsRestartContinuation(run))) return undefined;
+    const threadId = projection.thread.id;
+    const mail = yield* mailAfterFailure({
+      projections: projectionStore,
+      threadId,
+      queue: projection,
+      failedRun: run,
+      failure,
+      isReady: (queued) => !pullRequestWatchWakeAwaitsRead(projection, queued),
+    });
+    if (mail === undefined) return undefined;
+    const now = yield* DateTime.now;
+    if (mail.type === "goesOn") {
+      yield* writeSystemEvents([
+        {
+          type: "thread.metadata-updated",
+          threadId,
+          occurredAt: now,
+          payload: {
+            ...projection.thread,
+            unattendedFailure: {
+              runId: run.id,
+              failedAt: DateTime.formatIso(run.completedAt ?? now),
+            },
+          },
+        },
+      ]);
+      return mail.run;
+    }
+    yield* writeSystemEvents([
+      {
+        type: "turn-item.updated",
+        threadId,
+        runId: run.id,
+        ...(run.rootNodeId === null ? {} : { nodeId: run.rootNodeId }),
+        providerInstanceId: run.providerInstanceId,
+        occurredAt: now,
+        payload: {
+          id: idAllocator.derive.runSignalTurnItem({ runId: run.id, signal: "queue-held" }),
+          threadId,
+          runId: run.id,
+          nodeId: run.rootNodeId,
+          providerThreadId: run.providerThreadId,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          // EventSink allocates the real position, after the run's existing items.
+          ordinal: 0,
+          type: "system_notice",
+          status: "completed",
+          title: HELD_AFTER_TWO_TITLE,
+          message: heldAfterTwoMessage(
+            projection.runs.filter((queued) => queued.status === "queued").length,
+          ),
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+        },
+      },
+    ]);
+    return undefined;
+  });
+
   const startNextQueuedRunOnce = Effect.fn("Orchestrator.startNextQueuedRun")(
     function* (
       threadId: ThreadId,
@@ -3099,7 +3177,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         readonly userStarted?: boolean;
       },
     ) {
-      if (!(yield* projectionStore.canStartQueuedRun(threadId))) return;
+      if (!(yield* projectionStore.canStartQueuedRun(threadId))) {
+        const failedRunId = options?.failedRunId;
+        // The failure before this one already held the queue, so only the thread can say why.
+        if (
+          failedRunId !== undefined &&
+          (yield* projectionStore.getHeldQueuedRuns(threadId)).length > 0
+        ) {
+          yield* mailToSendAfter(
+            yield* readCommandProjection(threadId, { keepRunIds: [failedRunId] }),
+            failedRunId,
+          );
+        }
+        return;
+      }
       const recentRuns: ProjectionRecordFilter["recentCommandRuns"] = {
         omitOlderCompletedRuns: true,
         keepRunIds: [options?.failedRunId, options?.endedRunId, options?.queuedRunId].flatMap(
@@ -3228,7 +3319,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           (failureClass === "provider_error" || failureClass === "transport_error")
             ? scheduledRunTaskId(failedRun, projection.turnItems)
             : undefined;
-        const unheld =
+        const unheld: Array<OrchestrationV2Run> =
           worktreeMissing || instanceDisabled
             ? []
             : queuedRunsInDeliveryOrder(projection).filter((run) => {
@@ -3244,6 +3335,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                       message.scheduledTaskId === failedTaskId))
                 );
               });
+        if (!worktreeMissing && !instanceDisabled && unheld.length === 0) {
+          const mail = yield* mailToSendAfter(projection, options?.failedRunId);
+          if (mail !== undefined) unheld.push(mail);
+        }
         const now = yield* DateTime.now;
         yield* writeSystemEvents(
           projection.runs
@@ -4245,15 +4340,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     )
       return;
     const { messages } = projection;
-    const unattended = new Set(
-      messages
-        .filter((message) => message.createdBy !== "user" || message.scheduledTaskId !== undefined)
-        .map((message) => message.id),
-    );
     const now = yield* DateTime.now;
-    const released = held.filter(
-      (run) => unattended.has(run.userMessageId) && holdMayEndItself(run),
-    );
+    const released = queuedBeforePerson({ runs: held, messages }).filter(holdMayEndItself);
     if (released.length === 0) return;
     yield* writeSystemEvents(
       released.map((run) => ({

@@ -1576,6 +1576,55 @@ it.effect("tells of a failed turn and of a waiting wake once each across restart
   }),
 );
 
+it.effect.each([true, false])(
+  "alerts a failure once when waiting mail goes on after it (seen first: %s)",
+  (seenFirst) =>
+    Effect.gen(function* () {
+      const { relay, currentShell, publications } = yield* makeTestRelay();
+      const settle = Effect.gen(function* () {
+        yield* relay.publishThread(THREAD_ID);
+        for (let step = 0; step < 3; step += 1) {
+          yield* TestClock.adjust("5 seconds");
+          yield* relay.drain;
+        }
+      });
+      yield* TestClock.adjust("1 second");
+      const failedAt = yield* DateTime.now;
+      const failedRunId = RunId.make("failed");
+      if (seenFirst) {
+        yield* Ref.set(
+          currentShell,
+          shell({
+            status: "failed",
+            latestRunId: failedRunId,
+            latestRunCompletedAt: failedAt,
+            updatedAt: failedAt,
+          }),
+        );
+        yield* settle;
+      }
+      const unattendedFailure = { runId: failedRunId, failedAt: DateTime.formatIso(failedAt) };
+      yield* Ref.set(currentShell, shell({ latestRunId: RunId.make("mail"), unattendedFailure }));
+      yield* settle;
+      const completedAt = yield* DateTime.now;
+      yield* Ref.set(
+        currentShell,
+        shell({
+          status: "completed",
+          latestRunId: RunId.make("mail"),
+          latestRunCompletedAt: completedAt,
+          updatedAt: completedAt,
+          unattendedFailure,
+        }),
+      );
+      yield* settle;
+      assert.deepEqual(
+        publications.map(({ state }) => state?.phase),
+        ["failed", "running", "completed"],
+      );
+    }),
+);
+
 it.effect("sends a failure after a restart when the server died before it saw the run end", () =>
   runTerminalRestartCase("failed", false),
 );
