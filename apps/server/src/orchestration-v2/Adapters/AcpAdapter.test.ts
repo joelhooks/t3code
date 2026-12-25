@@ -3587,6 +3587,26 @@ describe("AcpAdapter", () => {
       }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("counts the silence from the end of background work, however late it ends", () =>
+    Effect.gen(function* () {
+      let activity: AcpPromptBackgroundActivity | undefined;
+      const acp = yield* openInactivityHarness({
+        readPromptBackgroundActivity: () => Effect.sync(() => activity),
+      });
+      const turn = yield* acp.thread.startTurn("turn 1");
+      activity = { holdsDeadline: true, progressTokens: [] };
+      yield* TestClock.adjust("15 minutes");
+      assert.equal(yield* Queue.take(acp.inactivityChecks), "rearm");
+      yield* TestClock.adjust("890 seconds");
+      activity = undefined;
+      yield* TestClock.adjust("10 seconds");
+      assert.equal(yield* Queue.take(acp.inactivityChecks), "rearm");
+      yield* TestClock.adjust("15 minutes");
+      assert.equal(yield* Queue.take(acp.inactivityChecks), "retired");
+      assert.equal((yield* turn.awaitTerminal()).status, "failed");
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect.each([
     { label: "keeps a parked worker's running render alive", work: "render" },
     { label: "keeps a working worker with no open tool alive", work: "worker" },
@@ -3619,7 +3639,11 @@ describe("AcpAdapter", () => {
       assert.isTrue(yield* acp.nextTurnRejected());
       yield* TestClock.adjust("15 minutes");
       assert.equal(yield* Queue.take(acp.inactivityChecks), "rearm");
-      if (work === "render") activity = undefined;
+      if (work === "render") {
+        activity = undefined;
+        yield* TestClock.adjust("15 minutes");
+        assert.equal(yield* Queue.take(acp.inactivityChecks), "rearm");
+      }
       yield* TestClock.adjust("15 minutes");
       assert.equal(yield* Queue.take(acp.inactivityChecks), "retired");
       assert.equal((yield* t1.awaitTerminal()).status, work === "render" ? "completed" : "failed");
@@ -3831,6 +3855,29 @@ describe("AcpAdapter", () => {
         assert.isEmpty(acp.eventsOf("turn.terminal"));
         assert.equal(acp.spawnCount(), 1);
         yield* TestClock.adjust("2 minutes");
+        assert.equal((yield* turn.awaitTerminal()).status, "failed");
+      }).pipe(Effect.provide(layerTest)),
+    );
+
+    it.effect("gives the model its full time from the end of background work", () =>
+      Effect.gen(function* () {
+        let activity: AcpPromptBackgroundActivity | undefined;
+        const acp = yield* openStallHarness(new Set([0, 1]), {
+          readPromptBackgroundActivity: () => Effect.sync(() => activity),
+        });
+        const turn = yield* acp.thread.startTurn("hello");
+        activity = { holdsDeadline: true, progressTokens: [] };
+        yield* TestClock.adjust("1190 seconds");
+        activity = undefined;
+        yield* TestClock.adjust("80 seconds");
+        assert.equal(acp.spawnCount(), 1, "restarted right after the work ended");
+        assert.isEmpty(acp.eventsOf("turn.terminal"));
+        yield* TestClock.adjust("20 seconds");
+        assert.equal(acp.spawnCount(), 2);
+        // 20 minutes from the end of the work, and not from the restart.
+        yield* TestClock.adjust("1090 seconds");
+        assert.isEmpty(acp.eventsOf("turn.terminal"));
+        yield* TestClock.adjust("20 seconds");
         assert.equal((yield* turn.awaitTerminal()).status, "failed");
       }).pipe(Effect.provide(layerTest)),
     );

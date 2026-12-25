@@ -2081,6 +2081,31 @@ const unknownWhenSlow =
 /** Replacing the agent sends a new prompt, but the silence goes on. */
 const silentSince = (context: ActiveAcpTurn) => context.stalledSince ?? context.lastProgressAt;
 
+/** Neither the agent nor its background work gave a sign of life since. */
+const idleSince = (context: ActiveAcpTurn) =>
+  Math.max(silentSince(context), context.lastBackgroundWorkAt);
+
+/**
+ * Work that ended since the last look counts too: the agent answers only after it, and must not
+ * be stopped for the time the work took.
+ */
+const noteBackgroundActivity = (
+  context: ActiveAcpTurn,
+  activity: AcpPromptBackgroundActivity | undefined,
+  now: number,
+) => {
+  const previous = context.lastBackgroundProgressTokens;
+  context.lastBackgroundProgressTokens = activity?.progressTokens;
+  if (
+    activity === undefined
+      ? previous !== undefined
+      : activity.holdsDeadline ||
+        activity.progressTokens.some((token) => previous?.includes(token) !== true)
+  ) {
+    context.lastBackgroundWorkAt = now;
+  }
+};
+
 const endSilence = (context: ActiveAcpTurn, at: number) => {
   context.lastProgressAt = at;
   context.stalledSince = undefined;
@@ -2208,6 +2233,8 @@ interface ActiveAcpTurn {
   /** Clock millis of the prompt's last progress, for `promptInactivityTimeout`. */
   lastProgressAt: number;
   lastBackgroundProgressTokens: ReadonlyArray<string> | undefined;
+  /** Clock millis when background work was last seen to go on or to have ended. */
+  lastBackgroundWorkAt: number;
   inactivityWatchdog: Fiber.Fiber<void> | undefined;
   inactivityOutcomeCheck: AcpPromptOutcomeCheck | undefined;
   /** The outcome check of the turn's first prompt, which later prompt-steers build on. */
@@ -11309,7 +11336,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           context.unsettledReplyVerifyFiber = yield* Effect.gen(function* () {
             yield* Effect.sleep(Duration.millis(unsettledReplyVerifyGraceMillis));
             // Read before the permit so Stop and the next turn never wait on it. This check
-            // leaves `lastBackgroundProgressTokens` to the inactivity watchdog.
+            // leaves `lastBackgroundProgressTokens` to the checks for silence.
             const backgroundActivity = yield* readPromptBackgroundActivity(context.nativeThreadId);
             yield* runtimeTransitionPermit.withPermit(
               retireFinishedSilentPrompt(
@@ -11408,14 +11435,13 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         const hasUnreadSteers = (context: ActiveAcpTurn) =>
           context.pendingPromptSteers.length > 0 || context.steersNotShownRead.length > 0;
 
-        /** False also when a slow read cannot tell, unlike `readPromptBackgroundActivity`. */
-        const backgroundKnownIdle = Effect.fnUntraced(function* (sessionId: string) {
-          if (flavor.readPromptBackgroundActivity === undefined) return true;
-          const activity = yield* flavor
-            .readPromptBackgroundActivity(sessionId, runtimeStartedAt)
-            .pipe(unknownWhenSlow(PROMPT_BACKGROUND_ACTIVITY_READ_TIMEOUT));
-          return Option.isSome(activity) && activity.value === undefined;
-        });
+        /** None when a slow read cannot tell, unlike `readPromptBackgroundActivity`. */
+        const readKnownBackgroundActivity = (sessionId: string) =>
+          flavor.readPromptBackgroundActivity === undefined
+            ? Effect.succeedSome(undefined)
+            : flavor
+                .readPromptBackgroundActivity(sessionId, runtimeStartedAt)
+                .pipe(unknownWhenSlow(PROMPT_BACKGROUND_ACTIVITY_READ_TIMEOUT));
 
         /** Work that a replaced process would lose, or that explains the silence. */
         const stallRecoveryBlocked = Effect.fnUntraced(function* (context: ActiveAcpTurn) {
@@ -11452,16 +11478,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               if ((yield* Ref.get(activeTurn)) !== context) return "done" as const;
               if (yield* Deferred.isDone(context.promptWireSettled)) return "done" as const;
               const now = yield* Clock.currentTimeMillis;
-              if (silentSince(context) + timeoutMillis > now) return "rearm" as const;
-              const previousTokens = context.lastBackgroundProgressTokens;
-              context.lastBackgroundProgressTokens = activity?.progressTokens;
-              const backgroundAdvanced =
-                activity !== undefined &&
-                (activity.holdsDeadline ||
-                  activity.progressTokens.some(
-                    (token) => previousTokens?.includes(token) !== true,
-                  ));
-              if (backgroundAdvanced || (yield* promptInactivityPaused(context))) {
+              noteBackgroundActivity(context, activity, now);
+              if (idleSince(context) + timeoutMillis > now) return "rearm" as const;
+              if (yield* promptInactivityPaused(context)) {
                 endSilence(context, now);
                 return "rearm" as const;
               }
@@ -11562,7 +11581,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           }
           while (context.promptDispatched === dispatched) {
             const sliceStartedAt = yield* Clock.currentTimeMillis;
-            const remaining = silentSince(context) + timeoutMillis - sliceStartedAt;
+            const remaining = idleSince(context) + timeoutMillis - sliceStartedAt;
             if (remaining > 0) {
               const slice = Math.min(remaining, ACP_PROMPT_INACTIVITY_SLICE_MILLIS);
               yield* Effect.sleep(Duration.millis(slice));
@@ -12484,6 +12503,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               nativePromptId: undefined,
               lastProgressAt: 0,
               lastBackgroundProgressTokens: undefined,
+              lastBackgroundWorkAt: 0,
               inactivityWatchdog: undefined,
               inactivityOutcomeCheck: undefined,
               turnOutcomeCheck: undefined,
@@ -12778,7 +12798,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           stall: PromptStallTiming,
           dispatched: Deferred.Deferred<void, never>,
         ) {
-          const idle = yield* backgroundKnownIdle(context.nativeThreadId);
+          const background = yield* readKnownBackgroundActivity(context.nativeThreadId);
           const outcome = yield* runtimeTransitionPermit.withPermit(
             Effect.gen(function* () {
               const step = yield* runRuntimeCallbackAtGeneration(
@@ -12794,10 +12814,13 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     return "done" as const;
                   }
                   const now = yield* Clock.currentTimeMillis;
+                  if (Option.isSome(background)) {
+                    noteBackgroundActivity(context, background.value, now);
+                  }
                   if (
-                    now - silentSince(context) < stall.recoverAfter ||
+                    now - idleSince(context) < stall.recoverAfter ||
                     // Replacing the process would end this work; the inactivity timeout covers it.
-                    !idle ||
+                    !Option.contains(background, undefined) ||
                     (yield* stallRecoveryBlocked(context))
                   ) {
                     return "wait" as const;

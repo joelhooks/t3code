@@ -2303,8 +2303,11 @@ describe("AntigravityAdapter work after the prompt ends", () => {
             `[Message] timestamp=2026-12-06T06:00:00Z sender=${taskId} priority=MESSAGE_PRIORITY_HIGH content=Task id "${taskId}" finished with result:`,
           ),
         ]);
-        yield* TestClock.adjust("20 minutes");
-        assert.equal(yield* Queue.take(agy.inactivityChecks), "retired");
+        // The first check after the work ended only learns that it did.
+        for (const outcome of ["rearm", "retired"]) {
+          yield* TestClock.adjust("20 minutes");
+          assert.equal(yield* Queue.take(agy.inactivityChecks), outcome);
+        }
         const failed = yield* Fiber.join(terminalFiber);
         assert.equal(failed.status, "failed");
         assert.include(failed.failure?.message ?? "", "20 minutes");
