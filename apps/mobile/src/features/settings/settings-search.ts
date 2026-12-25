@@ -35,6 +35,11 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`revoke`,
     msg({ context: "settings search keyword" })`permissions`,
   ],
+  SettingsRootCommands: [
+    msg({ context: "settings search keyword" })`sudo`,
+    msg({ context: "settings search keyword" })`fingerprint`,
+    "Touch ID",
+  ],
   SettingsNotifications: [
     msg({ context: "settings search keyword" })`push`,
     msg({ context: "settings search keyword" })`alerts`,

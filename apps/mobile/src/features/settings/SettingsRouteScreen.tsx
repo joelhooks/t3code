@@ -35,6 +35,7 @@ import { usePaneRole } from "../../components/ui/Pane";
 import { msg, useGT, useMessages } from "gt-react-native";
 import { openAccount } from "../layout/account-presentation";
 import { MOBILE_RAIL_PRIMARY_CAPACITY } from "../layout/workspace/navigation-tab-order";
+import { touchSudo } from "../../native/touchSudo";
 import { useDecisionInboxUrgentCount } from "../decision-inbox/decisionInboxStore";
 
 export function SettingsRouteScreen() {
@@ -305,6 +306,16 @@ function useSettingsIndexSections(): SettingsListSection[] {
         serverPage("SettingsThreads", "text.bubble", gt`Threads`),
         page("SettingsScheduledTasks", "clock", gt`Scheduled tasks`),
         serverPage("SettingsTools", "wrench.and.screwdriver", gt`Tools`),
+        // Only an iPhone build with the native piece can hold the key.
+        ...(touchSudo === null
+          ? []
+          : [
+              serverPage(
+                "SettingsRootCommands",
+                { ios: "touchid", android: "lock" },
+                gt`Root commands`,
+              ),
+            ]),
       ],
     },
     {

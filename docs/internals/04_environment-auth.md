@@ -188,6 +188,20 @@ model.
   lists paths that are public on purpose, and optionally the path of a `privateNames` file. Without a
   usable one nothing is pushed there, since a check nobody configured would pass everything. A
   private repository needs none.
+- **T3 Code carries a root command's approval and never decides it.** A separate root-owned checker
+  on the machine writes the request, the iPhone's Secure Enclave signs those bytes, and the checker
+  verifies the signature and runs its own copy.
+  [`RootRequests`](../../apps/server/src/rootRequests/RootRequests.ts) must pass the bytes on as they
+  are, and may call a command run only when the checker said so. Once a signature may have reached
+  the checker, a lost answer means "it may have run", never "nothing ran", and nobody asks again
+  because of it. The phone trusts neither the server nor the app's JavaScript: the
+  [native module](../../apps/mobile/modules/t3-touch-sudo/ios) draws its sheet from the same bytes it
+  signs, takes no text to show, and answers with codes. Keep it that way, because an over-the-air
+  update can replace the JavaScript. That folder ships only as somebody other than its writer has
+  read it: `vp run touch-sudo:review` flags every change, and a build takes the last read version
+  with `--use-read-version`. It also names the setup page's files, which a build keeps: they show
+  the fingerprint a person compares, and build the line a person types a password into. A simulator signs with a throwaway software key;
+  `node scripts/touch-sudo/check-build.ts <app>` proves that a phone's build doesn't have it.
 - **Peer-link client pairing.** Only a full-access peer link may mint a one-time client pairing on
   the linked environment (since full-access agents can already run `t3 auth pairing create`). The
   linked side enforces this itself, and the operation stays a human-triggered RPC/HTTP route rather
