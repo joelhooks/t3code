@@ -8952,6 +8952,29 @@
   "203a9c38bae061ea": "Możesz to zmienić w Ustawienia → Dostawcy.",
   "c91ec63c9409a518": "Przenieś na górę",
   "9d72616168a15185": "Przenieś na dół",
+  "3a6545685a4591e3": [
+    "Przeniesiono najnowsze wiadomości i decyzje. Pominięto: ",
+    ["older", "plural", { "one": [["older"], " starsza"], "few": [["older"], " starsze"], "many": [["older"], " starszych"], "other": [["older"], " starszej"] }],
+    " oraz ",
+    ["count", "plural", { "one": [["count"], " odpowiedź lub polecenie"], "few": [["count"], " odpowiedzi i polecenia"], "many": [["count"], " odpowiedzi i poleceń"], "other": [["count"], " odpowiedzi i polecenia"] }],
+    "."
+  ],
+  "bb8fcb2e80352e63": ["Przeniesiono wszystko od ", ["since"], "."],
+  "94707d342823897c": [
+    "Przeniesiono najnowsze odpowiedzi od ",
+    ["since"],
+    ". Pominięto: ",
+    ["count", "plural", { "one": [["count"], " starsza odpowiedź lub polecenie"], "few": [["count"], " starsze odpowiedzi i polecenia"], "many": [["count"], " starszych odpowiedzi i poleceń"], "other": [["count"], " starszej odpowiedzi i polecenia"] }],
+    "."
+  ],
+  "a4c78145df54a661": ["Przeniesiono wszystkie instrukcje od ", ["since"], ". Pominięto: ", ["count", "plural", { "one": [["count"], " odpowiedź lub polecenie"], "few": [["count"], " odpowiedzi i polecenia"], "many": [["count"], " odpowiedzi i poleceń"], "other": [["count"], " odpowiedzi i polecenia"] }], "."],
+  "03e5d477745e61c6": [
+    "Przeniesiono wszystkie Twoje wiadomości i decyzje od ",
+    ["since"],
+    ". Pominięto: ",
+    ["count", "plural", { "one": [["count"], " odpowiedź lub polecenie"], "few": [["count"], " odpowiedzi i polecenia"], "many": [["count"], " odpowiedzi i poleceń"], "other": [["count"], " odpowiedzi i polecenia"] }],
+    "."
+  ],
   "d410bd202b803e05": "Ulubione",
   "3771eea5f0948aef": "Wszystkie",
   "e516960215bf709e": "Dodaj projekt przed importowaniem sesji.",

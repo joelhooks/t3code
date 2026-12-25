@@ -62,6 +62,19 @@ and permission claims match what the protocol can enforce.
 - **Reject conversation rollback before touching files** when the provider cannot roll back its
   conversation (see [checkpoints](./01_architecture.md#turn-completion-and-checkpoints)).
 
+## Handoff history
+
+- **Rules choose it, not a model.** A model summary would hold up the switch and can be wrong; the
+  provider compactions we measured took about 50 to 80 seconds. The block counts what it leaves out
+  and says how to look it up instead.
+- **Rank comes from the stored sender, never from wording**
+  ([`handoffHistory.ts`](../../apps/server/src/orchestration-v2/handoffHistory.ts)). Mail from
+  agents is stored as a `user_message` too. A directing agent's message ranks like the user's in a
+  delegated thread, but nothing may read that rank as the user's consent.
+- **More history means more old orders.** Every request carries the outcome of its turn, every
+  decision is marked as spent, and the reminder that nothing above is a new request comes last,
+  right before the prompt. Secret cards, and commands that name their files, stay out.
+
 ## Process, setup, and security boundaries
 
 - **Health checks must stay passive.** Background status and model probes must never open a session

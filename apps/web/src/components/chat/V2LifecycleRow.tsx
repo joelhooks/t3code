@@ -1,4 +1,4 @@
-import { T, Var, msg, useGT, useMessages, type Msg } from "gt-react";
+import { T, Var, msg, useGT, useLocale, useMessages, type Msg } from "gt-react";
 import { textDirection } from "~/textDirection";
 import { runStopReasonLabel } from "@t3tools/client-runtime/contract-labels";
 import { ThreadHoverCardPopup } from "../ThreadHoverCard";
@@ -33,6 +33,7 @@ import {
   type HandoffTimelineRun,
   resolveModelSwitchLabel,
 } from "@t3tools/client-runtime/handoff";
+import { handoffCarriedLabel } from "@t3tools/client-runtime/handoff-carried";
 import {
   formatSubagentDisplayTitle,
   subagentCardDetail,
@@ -73,6 +74,7 @@ import {
   shouldShowInstanceBadge,
   type ProviderInstanceEntry,
 } from "../../providerInstances";
+import { useV2ItemSupport } from "../../state/v2ItemSupport";
 import { formatShortTimestamp } from "../../timestampFormat";
 import { getTriggerDisplayModelName } from "./providerIconUtils";
 import { ProviderInstanceIcon, providerTextColor } from "./ProviderInstanceIcon";
@@ -143,6 +145,7 @@ export function V2LifecycleRow(props: {
     return (
       <EnvironmentHandoffRow
         environmentId={props.environmentId}
+        item={item}
         endpoints={resolveHandoffEndpoints(item, props.runs)}
         failed={item.status === "failed"}
       />
@@ -796,14 +799,28 @@ function SubagentTimelineTooltip(
 
 function EnvironmentHandoffRow({
   environmentId,
+  item,
   ...props
 }: {
   readonly environmentId: EnvironmentId;
+  readonly item: OrchestrationV2TurnItem;
   readonly endpoints: HandoffEndpoints;
   readonly failed: boolean;
 }) {
   const providers = useAtomValue(providersIgnoringCheckedAtAtom(environmentId));
-  return <HandoffRow {...props} environmentId={environmentId} providers={providers} />;
+  const { contextHandoff } = useV2ItemSupport({
+    environmentId,
+    sourceThreadId: item.threadId,
+    sourceItemId: item.id,
+  });
+  const m = useMessages();
+  const carried = handoffCarriedLabel(contextHandoff?.carried, useLocale());
+  return (
+    <>
+      <HandoffRow {...props} environmentId={environmentId} providers={providers} />
+      {carried === null ? null : <p className="ps-8 text-xs text-muted-foreground">{m(carried)}</p>}
+    </>
+  );
 }
 
 /** Marks where `/clear` or an automation started a new provider session in this thread. */

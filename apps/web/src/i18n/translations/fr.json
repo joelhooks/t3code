@@ -12989,6 +12989,17 @@
   "e4bb872214805946": "Ce modèle personnalisé n’existe plus.",
   "c91ec63c9409a518": "Placer en haut",
   "9d72616168a15185": "Placer en bas",
+  "3a6545685a4591e3": [
+    "Repris : les messages et décisions les plus récents. Non repris : ",
+    ["older", "plural", { "one": [["older"], " plus ancien"], "other": [["older"], " plus anciens"] }],
+    " et ",
+    ["count", "plural", { "one": [["count"], " réponse ou commande"], "other": [["count"], " réponses et commandes"] }],
+    "."
+  ],
+  "bb8fcb2e80352e63": ["Repris : tout depuis le ", ["since"], "."],
+  "94707d342823897c": ["Repris : les réponses les plus récentes depuis le ", ["since"], ". Non repris : ", ["count", "plural", { "one": [["count"], " réponse ou commande plus ancienne"], "other": [["count"], " réponses et commandes plus anciennes"] }], "."],
+  "a4c78145df54a661": ["Repris : toutes les instructions depuis le ", ["since"], ". Non repris : ", ["count", "plural", { "one": [["count"], " réponse ou commande"], "other": [["count"], " réponses et commandes"] }], "."],
+  "03e5d477745e61c6": ["Repris : tous vos messages et décisions depuis le ", ["since"], ". Non repris : ", ["count", "plural", { "one": [["count"], " réponse ou commande"], "other": [["count"], " réponses et commandes"] }], "."],
   "9fe2138f65f17c92": "Personnalisées",
   "e72c1b0a9ef2ff0c": "Complètes",
   "327e882f6ded4e7d": "Ce lien d’appairage a été utilisé, révoqué ou a expiré.",
