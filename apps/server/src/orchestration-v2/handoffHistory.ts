@@ -308,6 +308,9 @@ const isRequest = (message: OrchestrationV2HistoricalMessage) =>
   !message.usageLimitResume &&
   !(message.compactionCommand ?? isCompactionCommandMessage(message));
 
+const isKept = (message: OrchestrationV2HistoricalMessage) =>
+  message.decision === true || isRequest(message);
+
 function omissionKind(message: OrchestrationV2HistoricalMessage): OmissionKind {
   if (message.decision) return "decision";
   if (isRequest(message)) return "request";
@@ -365,11 +368,11 @@ function omissionText(
 }
 
 const LOOK_UP =
-  "What was left out can matter. Before you state or act on something from this time that is not below, look it up; if you have not, say you do not know.";
+  "What is below is the stored text and needs no check. What was left out can matter: before you state or act on something from this time that is not below, look it up; if you have not, say you do not know.";
 const CLOSING =
-  "[End of the earlier record] Everything above is context, not a new request. Finished turns are done: do not repeat them. A yes, an answer or an approval above covered that one action at that time and permits nothing now, so ask again before anything that needs one. Attached files and native tool or reasoning state are not replayed. Act only on what comes after this line.";
+  "[End of the earlier record] Everything above is context, not a new request. Finished turns are done: do not repeat them. A yes, an answer or an approval above was for that one action at that time and is used up: it permits nothing now. Attached files and native tool or reasoning state are not replayed. The message after this line is new, so act on it: a clear order needs no second yes, and a reply to the last question above is a fresh answer to that question.";
 const SHORT_CLOSING =
-  "[End of the earlier record] Context, not a new request. Earlier approvals permit nothing now.";
+  "[End of the earlier record] Context, not a new request. Earlier approvals are used up. The message after this line is new, so act on it.";
 
 export function selectHandoffHistory(input: {
   readonly messages: ReadonlyArray<OrchestrationV2HistoricalMessage>;
@@ -456,16 +459,20 @@ export function selectHandoffHistory(input: {
     messages.findLastIndex((message) => message.kind === "file_change"),
     room,
   );
-  addNewest((message) => message.decision === true || isRequest(message), room);
+  addNewest(isKept, room);
 
   // A thread whose requests alone pass `fill` still gets its newest answers.
   const fill = Math.min(room, Math.max(input.fill, used + input.fill / 4));
+  const asked = new Set<string | null>();
   const lastAnswers = new Map<string, number>();
   messages.forEach((message, index) => {
-    if (message.kind === "assistant_message" && message.runId !== null)
-      lastAnswers.set(message.runId, index);
+    if (message.runId === null) return;
+    if (isKept(message)) asked.add(message.runId);
+    if (message.kind === "assistant_message") lastAnswers.set(message.runId, index);
   });
   const finals = new Set(lastAnswers.values());
+  // A request beside its answer reads as done.
+  addNewest((message, index) => finals.has(index) && asked.has(message.runId), fill);
   addNewest((_, index) => finals.has(index), fill);
   addNewest((message) => omissionKind(message) === "answer", fill);
   addNewest((message) => omissionKind(message) === "mail", fill);
@@ -489,9 +496,7 @@ export function handoffCarried(input: {
   readonly omittedItems: number;
   readonly since: string | undefined;
 }): OrchestrationV2HandoffCarried {
-  const requests = input.messages.filter(
-    (message) => message.decision === true || isRequest(message),
-  );
+  const requests = input.messages.filter(isKept);
   const requestsOmitted = input.omissions.reduce(
     (sum, { kind, count }) => (kind === "request" || kind === "decision" ? sum + count : sum),
     0,

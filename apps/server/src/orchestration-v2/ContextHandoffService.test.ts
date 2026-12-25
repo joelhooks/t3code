@@ -697,6 +697,8 @@ it.layer(layerTest)("ContextHandoffService long gaps", (it) => {
       const text = handoff.summaryText;
       assert.isAtMost(Buffer.byteLength(text), 128_000);
       assert.include(text, "the archive stays read-only");
+      // Its answer stands beside it, ahead of 150 newer answers to other agents.
+      assert.include(text, "Understood.");
       assert.include(text, "the last sentence matters");
       assert.match(
         text,
@@ -705,7 +707,7 @@ it.layer(layerTest)("ContextHandoffService long gaps", (it) => {
       assert.match(text, /user; turn stopped\]\nship it/u);
       assert.notInclude(text, "forget this one");
       assert.match(text, /LEFT OUT: .*messages from other agents/u);
-      assert.match(text, /permits nothing now[^\n]*Act only on what comes after this line\.$/u);
+      assert.match(text, /it permits nothing now[^\n]*a fresh answer to that question\.$/u);
       assert.deepInclude(handoff.carried, { requests: 5, requestsOmitted: 0 });
     }),
   );

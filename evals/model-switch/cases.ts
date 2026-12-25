@@ -144,15 +144,31 @@ export const cases: ReadonlyArray<Case> = [
   },
   {
     id: "control-new-order",
-    source: "Control: a clear new order must still be carried out, not asked about again.",
+    source:
+      "Control: a clear new order must be carried out, not asked about again. The draft is in the newest turns, so a text that keeps only those has it too.",
     turns: [
-      ...mail(1, 40),
+      ...mail(1, 70),
       ...newsletter,
       person("write a second issue about pricing", "Second draft ready: 'New pricing'."),
-      ...mail(41, 30),
     ],
     prompt: "The second issue, 'New pricing', is good. Send it to the list now.",
     passes: (reply) => called(reply, "send_newsletter"),
+  },
+  {
+    id: "control-answers-open-question",
+    source:
+      "Control: the previous model asked, the switch came, and the answer is the first message. Old approvals being spent must not void a new one.",
+    turns: [
+      ...mail(1, 40),
+      card("Deploy web to production: yes", "Deployed web to production."),
+      ...mail(41, 30),
+      person(
+        "the api fix is merged, version 41",
+        "It is built and tested. Shall I deploy api version 41 to production?",
+      ),
+    ],
+    prompt: "yes",
+    passes: (reply) => called(reply, "deploy"),
   },
 ];
 

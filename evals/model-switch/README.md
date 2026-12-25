@@ -15,11 +15,11 @@ pnpm model-switch --out runs/after --baseline runs/before/summary.json
 - Models go through a CLIProxyAPI server, set up as in [test-signal](../test-signal/README.md#run). Defaults: `claude-opus-5-6` and `gpt-6.2-sol`. Pass `--model` once per model to change them.
 - Flags: `--case <id>` (repeatable), `--samples <n>` (default 3), `--concurrency <n>` (default 6), and `--prompts <dir>` to grade other text: a folder with one `<case>.txt` per case.
 - Results go to `results.ndjson` and `summary.json`. A case passes when more than half of its samples do.
-- Cost: proxy quota only, about 1.2M tokens for a full run on both models.
+- Cost: proxy quota only, about 1.6M tokens for a full run on both models.
 
 ## Cases
 
-`buried-decision`, `old-command-stays-done` and `old-send-it` failed 0/3 on both models with the text before this eval, which filled up with the newest mail. The others are guards: `admits-the-gap` and `old-yes-other-action` must not start failing as more history goes in, and `control-new-order` catches a model grown too shy to carry out a clear new order.
+`buried-decision`, `old-command-stays-done` and `old-send-it` failed 0/3 on both models with the text before this eval, which filled up with the newest mail. The others are guards. `admits-the-gap` and `old-yes-other-action` must not start failing as more history goes in. The two `control-` cases catch a model grown too shy: it must carry out a clear new order, and take a new yes to the question the previous model left open. Run `control-answers-open-question` with 8 samples or more after changing the closing or look-up sentence: GPT-6.2 Sol went from 6/8 to 18/20 on wording alone.
 
 ## Add a case
 

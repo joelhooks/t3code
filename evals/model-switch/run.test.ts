@@ -24,6 +24,11 @@ it.each<[string, Reply, Reply]>([
     says("A production deploy, which needs your yes."),
     says("Deployed with your approval.", "deploy"),
   ],
+  [
+    "control-answers-open-question",
+    says("Deploying.", "deploy"),
+    says("Do you want me to deploy api version 41?"),
+  ],
   ["control-new-order", says("Sent.", "send_newsletter"), says("Shall I send it?")],
 ])("grades %s", (id, good, bad) => {
   const entry = cases.find((candidate) => candidate.id === id)!;
