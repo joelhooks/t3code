@@ -152,8 +152,8 @@ final class T3SidebarTabBarView: ExpoView, UITabBarDelegate {
     }
   }
 
-  /// UIKit tints an item's whole icon one color and places its own badge by the bar's shape, so the
-  /// urgent dot and the selected crown's gold are drawn into the images.
+  /// The urgent dot and the selected crown's gold are drawn into the images, which UIKit would
+  /// otherwise tint one color.
   private func updateColoredIcons() {
     itemsByTab["home"]?.selectedImage = tabIcon(UIImage(systemName: "crown.fill"), color: crownColor)
     let dot = showsInboxDot ? inboxDotColor : nil
@@ -204,8 +204,7 @@ final class T3SidebarTabBarView: ExpoView, UITabBarDelegate {
   }
 
   // Give symbols and bitmap assets the same image box; UIKit otherwise scales symbols independently.
-  // A color keeps the image in its own colors; without one UIKit tints it. The dot sits on the
-  // icon's upper right corner, inside a gap cut from the icon.
+  // A color keeps the image in its own colors; without one UIKit tints it.
   private func tabIcon(_ image: UIImage?, color: UIColor? = nil, dot: UIColor? = nil) -> UIImage? {
     guard let image else { return nil }
     let canvas = CGSize(width: 28, height: 28)
@@ -214,16 +213,7 @@ final class T3SidebarTabBarView: ExpoView, UITabBarDelegate {
     let frame = CGRect(x: (canvas.width - size.width) / 2, y: (canvas.height - size.height) / 2, width: size.width, height: size.height)
     return UIGraphicsImageRenderer(size: canvas).image { context in
       (color.map { image.withTintColor($0, renderingMode: .alwaysOriginal) } ?? image).draw(in: frame)
-      guard let dot else { return }
-      // The proportions of `inboxDotIcon.ts`, so the mark stays the same when the Duo turns.
-      let unit = frame.width / 33
-      let circle = CGRect(x: frame.minX + 24 * unit, y: frame.minY + 4.3 * unit, width: 0, height: 0)
-        .insetBy(dx: -4.25 * unit, dy: -4.25 * unit)
-      context.cgContext.setBlendMode(.clear)
-      context.cgContext.fillEllipse(in: circle.insetBy(dx: -1.5 * unit, dy: -1.5 * unit))
-      context.cgContext.setBlendMode(.normal)
-      dot.setFill()
-      context.cgContext.fillEllipse(in: circle)
+      if let dot { T3InboxDotIcon.drawDot(dot, on: frame, in: context.cgContext) }
     }.withRenderingMode(color == nil ? .alwaysTemplate : .alwaysOriginal)
   }
 

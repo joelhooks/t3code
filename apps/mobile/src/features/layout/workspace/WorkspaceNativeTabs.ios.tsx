@@ -1,3 +1,4 @@
+import { requireNativeModule } from "expo";
 import { useGT, useMessages } from "gt-react-native";
 import {
   NAVIGATION_TAB_ICONS,
@@ -17,7 +18,7 @@ import {
   type ReactNode,
   type SetStateAction,
 } from "react";
-import { PixelRatio, View, type NativeSyntheticEvent } from "react-native";
+import { PixelRatio, View, type ImageURISource, type NativeSyntheticEvent } from "react-native";
 import { Tabs, type TabSelectedEvent, type TabSelectionRejectedEvent } from "react-native-screens";
 
 import { WorkspaceTabsContext, useWorkspaceTabs } from "./WorkspaceTabsContext";
@@ -42,8 +43,11 @@ import { useSelectWorkspaceTab } from "./useSelectWorkspaceTab";
 import { useDecisionInboxUrgentCount } from "../../decision-inbox/decisionInboxStore";
 import { useAppearancePreferences } from "../../settings/appearance/AppearancePreferencesProvider";
 import { useAccentPalette } from "../../settings/appearance/useAccentPalette";
-import { inboxDotIcon } from "./inboxDotIcon";
 import { TAB_COLORS } from "./tab-colors";
+
+const NativeControls = requireNativeModule<{
+  inboxDotIcon(filled: boolean, tint: string, dot: string, scale: number): ImageURISource | null;
+}>("T3NativeControls");
 
 const goldCrown = (gold: string) => {
   const item = { selected: { tabBarItemIconColor: gold } };
@@ -226,13 +230,13 @@ export function WorkspaceNativeTabs(props: {
   const showsInboxDot = urgentInboxCount > 0;
   const inboxDotIcons = useMemo(() => {
     if (!showsInboxDot) return null;
-    const shared = { dot: TAB_COLORS[themeAppearance].inboxDot, scale: PixelRatio.get() };
-    const image = (filled: boolean, tint: string) =>
-      ({
-        type: "imageSource",
-        imageSource: inboxDotIcon({ ...shared, filled, tint }),
-        renderingMode: "original",
-      }) as const;
+    const image = (filled: boolean, tint: string) => {
+      const dot = TAB_COLORS[themeAppearance].inboxDot;
+      const imageSource = NativeControls.inboxDotIcon(filled, tint, dot, PixelRatio.get());
+      return (
+        imageSource && ({ type: "imageSource", imageSource, renderingMode: "original" } as const)
+      );
+    };
     return {
       // UIKit's own unselected tab color, which an image in its own colors must carry.
       icon: image(false, themeAppearance === "dark" ? "#ffffff" : "#000000"),

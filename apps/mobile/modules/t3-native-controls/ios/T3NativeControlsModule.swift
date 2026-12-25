@@ -67,6 +67,10 @@ public final class T3NativeControlsModule: Module {
       Prop("appearance") { (view: T3SidebarTabBarView, value: String) in view.appearance = value }
     }
 
+    Function("inboxDotIcon") { (filled: Bool, tint: UIColor, dot: UIColor, scale: Double) -> [String: Any]? in
+      T3InboxDotIcon.imageSource(filled: filled, tint: tint, dot: dot, scale: scale)
+    }
+
     View(T3LayoutMetricsView.self) {
       ViewName("LayoutMetrics")
       Events("onMetricsChange")
