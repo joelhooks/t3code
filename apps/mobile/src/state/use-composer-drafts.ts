@@ -1743,13 +1743,23 @@ export function setComposerDraftText(
   scheduleUnusedComposerAttachmentCleanup(removed);
 }
 
-export function insertComposerCitation(draftKey: string, citation: AssistantCitation) {
+export interface CitationSource {
+  /** Quoted from an HTML page, which itself reports what is selected: text a card wrote. */
+  readonly htmlCard?: true;
+}
+
+export function insertComposerCitation(
+  draftKey: string,
+  citation: AssistantCitation,
+  source?: CitationSource,
+) {
   const target = captureComposerDraftInsertion(draftKey);
   const prefix = target.start > 0 && !/\s/.test(target.text[target.start - 1]!) ? " " : "";
   const value = `${prefix}${serializeAssistantCitation(citation)} `;
   const text = target.text.slice(0, target.start) + value + target.text.slice(target.end);
   if (!assistantCitationDraftWithinLimit(text)) return false;
   insertComposerDraftText(draftKey, value, target);
+  if (source?.htmlCard) markComposerDraftHtmlCardTainted(draftKey);
   return true;
 }
 

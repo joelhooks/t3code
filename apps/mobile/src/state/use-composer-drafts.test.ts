@@ -198,6 +198,7 @@ import {
   appendComposerDraftAttachments,
   captureComposerDraftInsertion,
   appendComposerDraftText,
+  insertComposerCitation,
   insertComposerDraftText,
   markComposerDraftHtmlCardTainted,
   mergeComposerDraftContent,
@@ -2123,6 +2124,24 @@ describe("whether a person typed a draft", () => {
       },
     ],
     [
+      "a quote from an HTML page",
+      { htmlCard: true },
+      (key) => {
+        const citation = {
+          version: 1,
+          environmentId: EnvironmentId.make("env"),
+          threadId: ThreadId.make("thread"),
+          messageId: MessageId.make("item"),
+          text: WORDS,
+          start: 0,
+          end: WORDS.length,
+          prefix: "",
+          suffix: "",
+        } as const;
+        insertComposerCitation(key, citation, { htmlCard: true });
+      },
+    ],
+    [
       "a suggestion, a prompt link, a pull request task, triage or any new filler",
       {},
       (key) => setComposerDraftText(key, WORDS),
@@ -2143,7 +2162,7 @@ describe("whether a person typed a draft", () => {
     await restart();
     type(", please");
     expect(verdict(key)).toEqual({
-      text: expect.stringMatching(/Ship it now, please$/),
+      text: expect.stringMatching(/ now, please$/),
       typedByPerson: undefined,
       htmlCard: undefined,
       ...own,

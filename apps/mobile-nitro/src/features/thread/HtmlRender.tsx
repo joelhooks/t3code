@@ -320,6 +320,13 @@ function HtmlRenderFrame(props: {
   );
 }
 
+/** The page itself reports what is selected, so a quote from it counts as text a card wrote. */
+function citeFromPage(thread: ScopedThreadRef, itemId: string, text: string): boolean {
+  const inserted = insertComposerCitation(thread, htmlRenderCitation(thread, itemId, text));
+  if (inserted) markComposerDraftHtmlCardTainted(`${thread.environmentId}:${thread.threadId}`);
+  return inserted;
+}
+
 /** A page's URL while it can be shown. A failed load is tried once more by itself. */
 function useHtmlRenderPage(environmentId: EnvironmentId, resource: AssetResource) {
   const asset = useAssetUrlState(environmentId, resource);
@@ -457,11 +464,7 @@ export function TimelineHtmlRender(props: {
             uri={page.uri}
             onCite={
               props.citeItemId && props.canQuote
-                ? (text) =>
-                    insertComposerCitation(
-                      props,
-                      htmlRenderCitation(props, props.citeItemId!, text),
-                    )
+                ? (text) => citeFromPage(props, props.citeItemId!, text)
                 : undefined
             }
             nested
@@ -507,10 +510,7 @@ export function HtmlRenderScreen() {
           onCite={
             params.citeItemId && !locked
               ? (text) => {
-                  const inserted = insertComposerCitation(
-                    params,
-                    htmlRenderCitation(params, params.citeItemId!, text),
-                  );
+                  const inserted = citeFromPage(params, params.citeItemId!, text);
                   if (inserted) navigation.goBack();
                   return inserted;
                 }

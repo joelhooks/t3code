@@ -475,7 +475,7 @@ import {
   subscribeThreadMessageJump,
   threadScrollToEndSeq,
 } from "@t3tools/client-runtime/thread-message-jump";
-import type { ComposerReplyTarget } from "../../state/use-composer-drafts";
+import type { CitationSource, ComposerReplyTarget } from "../../state/use-composer-drafts";
 import { useTimelineVisibleTurnItems } from "../../state/use-thread-detail";
 import { PlayableMediaVisibility, rowMayContainPlayableMedia } from "./PlayableMediaVisibility";
 import { assetImageCacheKey } from "@t3tools/client-runtime/state/asset-image-cache-key";
@@ -592,7 +592,7 @@ export interface ThreadFeedProps {
   readonly onUseArtifactTemplate?: (template: CodexArtifactTemplate) => void;
   readonly relayMail?: RelayMailView | undefined;
   readonly canCiteInThread?: boolean;
-  readonly onCiteAssistantText?: (citation: AssistantCitation) => boolean;
+  readonly onCiteAssistantText?: (citation: AssistantCitation, source?: CitationSource) => boolean;
   readonly onReplyToMessage?: (target: ComposerReplyTarget) => void;
   readonly onAttachPreviewFile?: AttachPreviewFile | undefined;
 }

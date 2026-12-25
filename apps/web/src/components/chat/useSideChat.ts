@@ -25,7 +25,7 @@ import { useRef } from "react";
 
 import { newMessageId, newThreadId, randomUUID } from "~/lib/utils";
 import { requestConfirmDialog } from "../../confirmDialog";
-import { useComposerDraftStore } from "../../composerDraftStore";
+import { markComposerDraftHtmlCardTainted, useComposerDraftStore } from "../../composerDraftStore";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { startPanelOpen, useRightPanelStore } from "../../rightPanelStore";
 import { readThreadShell, waitForThreadShell } from "../../state/entities";
@@ -44,7 +44,12 @@ export type SideChatMessage = Pick<
 };
 
 /** What a new side chat starts with: a message it sends, or a prompt left unsent in its composer. */
-type SideChatStart = { readonly message?: SideChatMessage; readonly draft?: string };
+type SideChatStart = {
+  readonly message?: SideChatMessage;
+  readonly draft?: string;
+  /** A card wrote text in `draft`. */
+  readonly htmlCard?: true;
+};
 
 /**
  * Starts side chats from `threadRef`, or offers none when it is null. `open` forks the thread,
@@ -213,6 +218,7 @@ export function useSideChat(input: {
       const drafts = useComposerDraftStore.getState();
       if (modelSelection !== undefined) drafts.setModelSelection(targetRef, modelSelection);
       if (draft !== undefined) drafts.setPrompt(targetRef, draft);
+      if (content.htmlCard) markComposerDraftHtmlCardTainted(targetRef);
     }
     openPanel(() => useRightPanelStore.getState().openThread(threadRef, targetThreadId));
     return true;
@@ -228,9 +234,9 @@ export function useSideChat(input: {
   return {
     available: input.threadRef !== null,
     open: useStableCallback((message?: SideChatMessage) => begin(message ? { message } : {})),
-    openDraft: useStableCallback((draft: string) => {
+    openDraft: useStableCallback((draft: string, source?: { readonly htmlCard: true }) => {
       if (!input.threadRef || pendingRef.current) return false;
-      void begin({ draft });
+      void begin({ draft, ...source });
       return true;
     }),
   };

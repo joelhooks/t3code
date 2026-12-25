@@ -61,7 +61,9 @@ export interface TimelineRowSharedState {
     | ((requestId: RuntimeRequestId, decision: ProviderApprovalDecision) => Promise<unknown>)
     | undefined;
   onCiteAssistantText: ((citation: AssistantCitation) => boolean) | undefined;
-  onAskAssistantTextInSideChat: ((citation: AssistantCitation) => boolean) | undefined;
+  onAskAssistantTextInSideChat:
+    | ((citation: AssistantCitation, source?: { readonly htmlCard: true }) => boolean)
+    | undefined;
   citationRequest: AssistantCitationTarget | null;
   autoOpenHtmlRender?: AutoOpenHtmlRenderRequest | null;
   onAutoOpenHtmlRenderConsumed?: (requestKey: string) => void;

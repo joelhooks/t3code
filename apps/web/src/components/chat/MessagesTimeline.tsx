@@ -291,7 +291,10 @@ interface MessagesTimelineProps {
     sourceAnchor?: AssistantCitationSourceAnchor,
   ) => boolean;
   getShortcutContext?: (target?: EventTarget | null) => ShortcutMatchContext;
-  onAskAssistantTextInSideChat?: (citation: AssistantCitation) => boolean;
+  onAskAssistantTextInSideChat?: (
+    citation: AssistantCitation,
+    source?: { readonly htmlCard: true },
+  ) => boolean;
   relayMail?: TimelineRowSharedState["relayMail"];
   onReplyToResponse?: TimelineRowSharedState["onReplyToResponse"];
   onReplyToMessage?: TimelineRowSharedState["onReplyToMessage"];

@@ -68,6 +68,7 @@ import { readEnvironmentScope } from "../../state/session";
 import { enqueueThreadOutboxMessage } from "../../state/thread-outbox";
 import {
   appendComposerDraftText,
+  type CitationSource,
   markComposerDraftHtmlCardTainted,
   requestComposerFocus,
   setComposerDraftText,
@@ -478,7 +479,9 @@ function NewSessionListener(props: {
 export const ThreadHtmlRender = memo(function ThreadHtmlRender(props: {
   readonly thread: ScopedThreadRef;
   /** Pass a stable callback, so the memo holds. */
-  readonly onCiteAssistantText?: ((citation: AssistantCitation) => boolean) | undefined;
+  readonly onCiteAssistantText?:
+    | ((citation: AssistantCitation, source?: CitationSource) => boolean)
+    | undefined;
   readonly citeItemId: string | undefined;
   readonly render: HtmlRenderReference;
   readonly frameWidth: number;
@@ -490,7 +493,10 @@ export const ThreadHtmlRender = memo(function ThreadHtmlRender(props: {
   const { citeItemId, onCiteAssistantText } = props;
   const onCite =
     citeItemId && onCiteAssistantText
-      ? (text: string) => onCiteAssistantText(htmlRenderCitation(props.thread, citeItemId, text))
+      ? (text: string) =>
+          onCiteAssistantText(htmlRenderCitation(props.thread, citeItemId, text), {
+            htmlCard: true,
+          })
       : undefined;
   const height = htmlRenderFrameHeight(props.render, props.frameWidth);
   const fileName = htmlRenderFileName(title);

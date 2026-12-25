@@ -167,6 +167,7 @@ import type { StatusTone } from "../../components/StatusPill";
 import {
   getComposerDraftSnapshot,
   setFreshSessionPending,
+  type CitationSource,
   insertComposerCitation,
   clearComposerFocusRequest,
   type ComposerReplyTarget,
@@ -1804,18 +1805,20 @@ function ThreadDetailBody(
     !props.draftMode?.interactionLocked;
   const canCiteAssistantText =
     canCiteInThread && !props.isSavingQueuedEdit && pendingSendOwnerKey !== props.composerDraftKey;
-  const handleCiteAssistantText = useStableCallback((citation: AssistantCitation) => {
-    if (!canCiteAssistantText || props.composerDraftKey === null) return false;
-    if (!insertComposerCitation(props.composerDraftKey, citation)) {
-      Dialog.alert(
-        gt`Could not add quote`,
-        gt`This quote would make the message too long to send. Shorten the draft or select less text.`,
-      );
-      return false;
-    }
-    composerEditorRef.current?.focus();
-    return true;
-  });
+  const handleCiteAssistantText = useStableCallback(
+    (citation: AssistantCitation, source?: CitationSource) => {
+      if (!canCiteAssistantText || props.composerDraftKey === null) return false;
+      if (!insertComposerCitation(props.composerDraftKey, citation, source)) {
+        Dialog.alert(
+          gt`Could not add quote`,
+          gt`This quote would make the message too long to send. Shorten the draft or select less text.`,
+        );
+        return false;
+      }
+      composerEditorRef.current?.focus();
+      return true;
+    },
+  );
 
   const handleReplyToMessage = useStableCallback((target: ComposerReplyTarget) => {
     if (!canCiteAssistantText || props.composerDraftKey === null) return;

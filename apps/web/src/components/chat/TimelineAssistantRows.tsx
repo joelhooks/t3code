@@ -1,3 +1,4 @@
+import { markComposerDraftHtmlCardTainted } from "../../composerDraftStore";
 import { htmlRenderCitation } from "@t3tools/client-runtime/html-render-citation";
 import { ReadAloudButton, toastReadAloudError } from "./ReadAloudButton";
 import {
@@ -460,9 +461,22 @@ export function HtmlRenderTimelineRow({
   const { onAppFullscreenChange } = ctx;
   const onFullscreenChange = (fullscreen: boolean) => onAppFullscreenChange(row.id, fullscreen);
   const { threadRef } = ctx;
-  const selectionAction = (action: typeof ctx.onCiteAssistantText) =>
-    threadRef && action
-      ? (text: string) => action(htmlRenderCitation(threadRef, row.id, text))
+  // The page itself reports what is selected, so a quote from it counts as text a card wrote.
+  const { onCiteAssistantText, onAskAssistantTextInSideChat } = ctx;
+  const onCite =
+    threadRef && onCiteAssistantText
+      ? (text: string) => {
+          const inserted = onCiteAssistantText(htmlRenderCitation(threadRef, row.id, text));
+          if (inserted) markComposerDraftHtmlCardTainted(threadRef);
+          return inserted;
+        }
+      : undefined;
+  const onAskInSideChat =
+    threadRef && onAskAssistantTextInSideChat
+      ? (text: string) =>
+          onAskAssistantTextInSideChat(htmlRenderCitation(threadRef, row.id, text), {
+            htmlCard: true,
+          })
       : undefined;
 
   if (ctx.renderHtmlRender) {
@@ -484,8 +498,8 @@ export function HtmlRenderTimelineRow({
         textInFrame
       >
         <HtmlRenderFrame
-          onCite={selectionAction(ctx.onCiteAssistantText)}
-          onAskInSideChat={selectionAction(ctx.onAskAssistantTextInSideChat)}
+          onCite={onCite}
+          onAskInSideChat={onAskInSideChat}
           key={row.htmlRender.attachmentId}
           environmentId={ctx.activeThreadEnvironmentId}
           htmlRender={row.htmlRender}
