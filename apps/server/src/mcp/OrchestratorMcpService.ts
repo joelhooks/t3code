@@ -134,7 +134,11 @@ import {
   subagentResultForRun,
   subagentStopNotice,
   delegatedTaskProgress,
+  delegatedTaskHeldRuns,
   delegatedTaskReportRuns,
+  heldAnswersOfRuns,
+  type HeldAnswers,
+  withHeldAnswers,
   monitorUpdateRunIds,
 } from "@t3tools/provider-core/server/subagentProjection";
 import {
@@ -772,6 +776,29 @@ function isTerminalTaskStatus(
     status === "cancelled" ||
     status === "interrupted"
   );
+}
+
+/** Why a task that answered is still open, for a parent that asks. Nothing wakes it for this. */
+function heldAnswersStatus(
+  held: HeldAnswers,
+  runs: ReadonlyArray<OrchestrationV2Run>,
+  workState: OrchestratorMcpDelegateTaskResult["workState"],
+  child: Pick<OrchestrationV2ThreadProjection, "providerThreads">,
+): string {
+  const command = child.providerThreads.some((thread) =>
+    (thread.pendingBackgroundTasks ?? []).some(
+      (work) => work.kind === "command" && backgroundWorkHoldsCompletion([work]),
+    ),
+  );
+  const why =
+    workState === "working"
+      ? "is working again"
+      : command
+        ? "still has a command running"
+        : "still waits for its own background work";
+  const answered = held.count === 1 ? "Answered" : `Answered ${held.count} times, most recently`;
+  const at = runs[0]?.completedAt;
+  return `${answered}${at == null ? "" : ` at ${DateTime.formatIso(at)}`}, but ${why}, so nothing was delivered yet. Read it now with ${held.read}`;
 }
 
 function endsTaskWait(result: OrchestratorMcpDelegateTaskResult): boolean {
@@ -2453,7 +2480,25 @@ const make = Effect.gen(function* () {
       runsNeedingText.some((run) => run.id === taskResultRun.id)
         ? delegatedTaskReportRuns(childControls, taskResultRun)
         : [];
-    const resultRunIds = [...new Set([...runsNeedingText, ...reportRuns].map((run) => run.id))];
+    const childTaskRuns =
+      followupRuns ?? childControls.runs.filter((run) => run.delegatedTaskId === undefined);
+    // Its stored result already names them.
+    const heldRuns =
+      task.result !== null || taskResultRun === undefined
+        ? []
+        : [
+            ...(isTerminalTaskStatus(status) || taskResultRun.status !== "completed"
+              ? []
+              : [taskResultRun]),
+            ...delegatedTaskHeldRuns({
+              taskRuns: childTaskRuns,
+              last: taskResultRun,
+              transfers: childControls.contextTransfers,
+            }),
+          ];
+    const resultRunIds = [
+      ...new Set([...runsNeedingText, ...reportRuns, ...heldRuns].map((run) => run.id)),
+    ];
     const resultRecords =
       resultRunIds.length === 0
         ? { messages: [], turnItems: [] }
@@ -2465,7 +2510,7 @@ const make = Effect.gen(function* () {
               turnItemTypes: SUBAGENT_RESULT_TURN_ITEM_TYPES,
             })
             .pipe(Effect.mapError(threadManagementFailure));
-    const resultText = (run: OrchestrationV2Run) =>
+    const resultOf = (run: OrchestrationV2Run) =>
       subagentResultForRun(
         {
           providerTurns: childControls.providerTurns,
@@ -2474,8 +2519,11 @@ const make = Effect.gen(function* () {
           runs: run.id === taskResultRun?.id ? reportRuns : [],
         },
         run,
-      ).text;
-    const derivedResult = summaryRun === undefined ? task.result : resultText(summaryRun);
+      );
+    const resultText = (run: OrchestrationV2Run) => resultOf(run).text;
+    const derived = summaryRun === undefined ? undefined : resultOf(summaryRun);
+    const held = heldAnswersOfRuns(resultRecords, heldRuns, derived?.turnItemId);
+    const derivedResult = derived === undefined ? task.result : withHeldAnswers(derived.text, held);
     const latestTerminalSummary =
       latestSummaryRun === undefined ? null : resultText(latestSummaryRun);
     const resultTransfers = childControls.contextTransfers.filter(
@@ -2523,6 +2571,9 @@ const make = Effect.gen(function* () {
       executedModel: runExecutedModel(childControls, executionRun),
       options: modelSelection.options ?? [],
       summary: derivedResult,
+      ...(held === undefined || isTerminalTaskStatus(status)
+        ? {}
+        : { heldAnswers: heldAnswersStatus(held, heldRuns, workState, childControls) }),
       resultContextTransferId,
       latestTerminalRunId: terminalRun?.id ?? null,
       latestTerminalStatus:

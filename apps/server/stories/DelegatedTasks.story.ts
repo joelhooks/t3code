@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import { EnvironmentId, RunId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Effect from "effect/Effect";
 import * as ProjectionStore from "../src/orchestration-v2/ProjectionStore.ts";
@@ -528,7 +529,81 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
         }),
         Story.emit(Provider.assistantMessage(child, "FINAL")),
         Story.emit(Provider.turnCompleted(child)),
-        Story.turnStarts(parent, /FINAL/),
+        Story.turnStarts(parent, /FINAL[\s\S]*1 earlier answer /),
+        Story.projection(parent, (p) => assert.equal(p.subagents[2]?.result, "NOTED")),
+        Story.emit(Provider.turnCompleted(parent)),
+      );
+    },
+  );
+
+  const awaitedBuild = [{ taskId: "build", kind: "command", awaited: true }] as const;
+  /** The item ids a result names, as the parent reads them. */
+  const namedAnswers = (
+    result: string | null | undefined,
+    child: OrchestrationV2ThreadProjection,
+  ) =>
+    child.turnItems.flatMap((item) =>
+      item.type === "assistant_message" && result?.includes(`"${item.id}"`) ? [item.text] : [],
+    );
+
+  it.effect.each(["completed", "failed"] as const)(
+    "a task whose last turn %s names the answers it gave while its command still ran",
+    (outcome) => {
+      const parent = Thread.ref(`held-${outcome}-parent`);
+      const child = Thread.ref(`held-${outcome}-child`);
+      let heldChild: OrchestrationV2ThreadProjection | undefined;
+      return autoContinueStory(
+        Story.runningTurn(parent, "delegate the build"),
+        Story.when(Thread.delegate(parent, "build it", { as: child, completionWake: "always" })),
+        Story.turnStarts(child, /build it/),
+        Story.emit(Provider.turnCompleted(parent)),
+        Story.emit(Provider.backgroundTasks(child, awaitedBuild)),
+        Story.emit(Provider.assistantMessage(child, "BOTH COMMITS ARE DONE")),
+        Story.emit(Provider.turnCompleted(child)),
+        // Asked again while it waits: still the same task, and still held.
+        Story.when(Thread.send(child, "how far are you?")),
+        Story.turnStarts(child, "how far are you?"),
+        Story.emit(Provider.assistantMessage(child, "HALF WAY")),
+        Story.emit(Provider.turnCompleted(child)),
+        Story.projection(parent, (p) => assert.isNull(p.subagents[0]?.result)),
+
+        Story.when(
+          Thread.queue(child, "The build ended", {
+            createdBy: "agent",
+            creationSource: "server",
+            notification: {
+              source: { kind: "background_task" },
+              outcome: "completed",
+              summary: "The build ended",
+            },
+          }),
+        ),
+        Story.turnStarts(child, /The build ended/),
+        Story.emit(Provider.backgroundTasks(child, [])),
+        Story.emit(Provider.assistantMessage(child, "THE BUILD PASSED")),
+        Story.emit(
+          outcome === "completed"
+            ? Provider.turnCompleted(child)
+            : Provider.turnFailed(child, { message: "The connection broke" }),
+        ),
+        Story.turnStarts(parent, /THE BUILD PASSED[\s\S]*2 earlier answers /),
+        Story.emit(Provider.turnCompleted(parent)),
+        Story.projection(child, (p) => {
+          heldChild = p;
+        }),
+        Story.projection(parent, (p) => {
+          const { result } = p.subagents[0]!;
+          assert.deepEqual(namedAnswers(result, heldChild!), ["BOTH COMMITS ARE DONE", "HALF WAY"]);
+          assert.notInclude(result, "BOTH COMMITS");
+        }),
+
+        // Counted from the last delivered answer, so a task that held nothing says nothing.
+        Story.when(Thread.send(child, "clean up")),
+        Story.turnStarts(child, "clean up"),
+        Story.emit(Provider.assistantMessage(child, "CLEANED UP")),
+        Story.emit(Provider.turnCompleted(child)),
+        Story.turnStarts(parent, /CLEANED UP/),
+        Story.projection(parent, (p) => assert.equal(p.subagents[1]?.result, "CLEANED UP")),
         Story.emit(Provider.turnCompleted(parent)),
       );
     },

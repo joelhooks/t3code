@@ -1,7 +1,7 @@
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
   type CommandId,
-  type MessageId,
+  MessageId,
   type ProjectId,
   type RunId,
   type ScheduledTaskId,
@@ -645,6 +645,32 @@ export const Thread = {
     };
   },
 
+  /** The wake DelegatedTaskQuestionReactor sends, which no story runs. */
+  delegatedTaskAsks: (parentThreadId: ThreadId, requestId: string): CommandBuilder =>
+    delegatedTaskCommand("question", parentThreadId, 0, (ctx, projection, taskId) =>
+      Effect.succeed(
+        dispatchMessage(
+          ctx,
+          projection.thread.id,
+          "task-question",
+          "The delegated task asked a question",
+          { type: "queue_after_active" },
+          {
+            messageId: MessageId.make(
+              `message:delegated-task-question:${projection.thread.id}:${requestId}`,
+            ),
+            createdBy: "agent",
+            creationSource: "server",
+            notification: {
+              source: { kind: "delegated_task", taskIds: [taskId] },
+              outcome: "updated",
+              summary: "Delegated task has a question",
+            },
+          },
+        ),
+      ),
+    ),
+
   completeRemoteDelegated: (
     parentThreadId: ThreadId,
     index: number,
@@ -958,7 +984,7 @@ export const Thread = {
 };
 
 function delegatedTaskCommand(
-  action: "acknowledge" | "dispose" | "completeRemote",
+  action: "acknowledge" | "dispose" | "completeRemote" | "question",
   parentThreadId: ThreadId,
   child: ThreadId | number,
   build: (

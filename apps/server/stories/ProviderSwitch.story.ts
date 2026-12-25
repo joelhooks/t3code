@@ -15,9 +15,9 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderAdapterProtocolError } from "@t3tools/provider-core/server/ProviderAdapter";
 
-const askToDelete = (t: ThreadId): ProviderEventBuilder => {
-  const request = Provider.userInputRequest(t, { id: "ask", responseMode: "message" });
-  const questions = [{ id: "q", header: "Clean up", question: "Delete these?", options: [] }];
+const askToDelete = (t: ThreadId, id = "ask", question = "Delete these?"): ProviderEventBuilder => {
+  const request = Provider.userInputRequest(t, { id, responseMode: "message" });
+  const questions = [{ id: "q", header: "Clean up", question, options: [] }];
   return {
     ...request,
     build: (turn, ctx) =>
@@ -116,6 +116,71 @@ describe("Spec: Provider Switch & Context Handoff", () => {
       );
     },
   );
+
+  it.effect("[#65699] Send now on an answer never puts it into a turn of another session", () => {
+    const t = Thread.ref("scheduled-ask-send-now");
+    return story(
+      ...scheduledRunAsks(t),
+      Story.when(Thread.send(t, "keep planning")),
+      Story.turnStarts(t, /keep planning$/),
+      Story.when(Thread.queue(t, "and the docs")),
+      Story.when(Thread.respond(t, "ask", { answers: { q: "Yes" } })),
+      Story.when(Thread.promoteQueued(t, 1)),
+      Story.when(Thread.promoteQueued(t, 0)),
+      Story.rejected("OrchestratorDispatchError", /answer/),
+      Story.runs(t, ["completed", "completed", "running", "queued", "queued"]),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.turnStarts(t, /Delete these\?\nYes$/),
+      Story.projection(t, ({ runs }) => {
+        assert.equal(runs[4]?.providerThreadId, runs[1]?.providerThreadId);
+      }),
+    );
+  });
+
+  it.effect("a sleeping conversation turn does not take the answer to a job's question", () => {
+    const t = Thread.ref("scheduled-ask-sleeper");
+    return story(
+      ...scheduledRunAsks(t),
+      Story.when(Thread.send(t, "keep planning")),
+      Story.turnStarts(t, /keep planning$/),
+      Story.emit(Provider.sleep(t, "running")),
+      Story.when(Thread.respond(t, "ask", { answers: { q: "Yes" } })),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.turnStarts(t, /Delete these\?\nYes$/),
+      Story.projection(t, ({ runs }) => {
+        assert.equal(runs[3]?.providerThreadId, runs[1]?.providerThreadId);
+      }),
+    );
+  });
+
+  it.effect("Send now joins an answer to the turn of the session that asked", () => {
+    const t = Thread.ref("scheduled-ask-send-now-own");
+    return story(
+      Story.runningTurn(t, "plan the release"),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.when(Thread.send(t, "check the branches", daily)),
+      Story.turnStarts(t, /check the branches/),
+      Story.emit(askToDelete(t)),
+      Story.emit(askToDelete(t, "ask-tags", "Delete the tags?")),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.when(Thread.send(t, "keep planning")),
+      Story.turnStarts(t, /keep planning$/),
+      Story.when(Thread.respond(t, "ask", { answers: { q: "Yes" } })),
+      Story.when(Thread.respond(t, "ask-tags", { answers: { q: "No" } })),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.turnStarts(t, /Delete these\?\nYes$/),
+      Story.when(Thread.promoteQueued(t, 0)),
+      Story.call(Provider.steerTurn, { threadId: t, text: /Delete the tags\?\nNo$/ }),
+      Story.succeed(Provider.steerTurn),
+      // Never read, it comes back as its own turn and still belongs to the session that asked.
+      Story.emit(Provider.steerUpdated(t, { status: "pending" })),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.turnStarts(t, /Delete the tags\?\nNo$/),
+      Story.projection(t, ({ runs }) => {
+        assert.equal(runs.at(-1)?.providerThreadId, runs[1]?.providerThreadId);
+      }),
+    );
+  });
 
   it.effect("[#63583] resuming a stopped answer turn stays on the session that asked", () => {
     const t = Thread.ref("scheduled-ask-resume");
@@ -1106,6 +1171,144 @@ describe("Spec: A Schedule's Private Session Is Not Part Of A Switch", () => {
       Story.turnStarts(t, /Yes$/, { provider: claude }),
       Story.emit(Provider.turnCompleted(t)),
       took(),
+    );
+  });
+
+  for (const busy of [false, true]) {
+    it.effect(`an answer reaches the job on its own provider, conversation busy: ${busy}`, () => {
+      const { story, t, turn, created } = chat(`job-answer-${busy}`);
+      const { claude, codex } = story.providers;
+      return story(
+        created,
+        ...turn("codex", "hello"),
+        Story.when(Thread.send(t, "daily job", job("claude"))),
+        Story.turnStarts(t, /daily job$/, { provider: claude }),
+        Story.emit(askToDelete(t)),
+        Story.emit(Provider.turnCompleted(t)),
+        Story.when(Thread.send(t, "carry on", model("codex"))),
+        Story.turnStarts(t, /carry on$/, { provider: codex }),
+        ...(busy ? [] : [Story.emit(Provider.turnCompleted(t))]),
+        Story.when(Thread.respond(t, "ask", { answers: { q: "Yes" } })),
+        ...(busy ? [Story.emit(Provider.turnCompleted(t))] : []),
+        Story.turnStarts(t, /Yes$/, { provider: claude }),
+        Story.projection(t, ({ runs }) => {
+          assert.equal(runs.at(-1)?.providerThreadId, runs[1]?.providerThreadId);
+        }),
+        Story.emit(Provider.turnCompleted(t)),
+        Story.when(Thread.send(t, "next step")),
+        Story.turnStarts(t, /next step$/, { provider: codex }),
+      );
+    });
+  }
+
+  it.effect("an answer whose session was cleared away stays with the conversation", () => {
+    const { story, t, turn, created } = chat("job-answer-cleared");
+    const { claude, codex } = story.providers;
+    return story(
+      created,
+      ...turn("codex", "hello"),
+      Story.when(Thread.send(t, "daily job", job("claude"))),
+      Story.turnStarts(t, /daily job$/, { provider: claude }),
+      Story.emit(askToDelete(t)),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.when(Thread.send(t, "carry on", model("codex"))),
+      Story.turnStarts(t, /carry on$/, { provider: codex }),
+      Story.when(Thread.queue(t, "start over", { freshContext: true })),
+      Story.when(Thread.respond(t, "ask", { answers: { q: "Yes" } })),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.turnStarts(t, /start over$/, { provider: codex }),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.turnStarts(t, /Yes$/, { provider: codex }),
+    );
+  });
+
+  const jobDelegates = (name: string, options: { readonly steered?: true } = {}) => {
+    const { story, t, turn, created } = chat(name);
+    const { claude } = story.providers;
+    const child = Thread.ref(`${name}-child`);
+    return {
+      ...story.providers,
+      story,
+      t,
+      turn,
+      child,
+      delegated: [
+        created,
+        ...turn("codex", "hello"),
+        Story.when(Thread.send(t, "daily job", job("claude"))),
+        Story.turnStarts(t, /daily job$/, { provider: claude }),
+        Story.when(Thread.delegate(t, "review diff", { as: child })),
+        Story.turnStarts(child, /review diff/),
+        ...(options.steered
+          ? [
+              Story.when(Thread.steer(t, "look at this too")),
+              Story.call(claude.steerTurn, { threadId: t }),
+              Story.succeed(claude.steerTurn),
+            ]
+          : []),
+        Story.emit(Provider.turnCompleted(t)),
+      ],
+      answers: [
+        Story.emit(Provider.assistantMessage(child, "FOUND_BUG_42")),
+        Story.emit(Provider.turnCompleted(child)),
+      ],
+      onTheJobsSession: Story.projection(t, ({ runs, thread }) => {
+        assert.equal(runs.at(-1)?.providerThreadId, runs[1]?.providerThreadId);
+        assert.equal(thread.modelSelection.instanceId, "codex");
+      }),
+    };
+  };
+
+  it.effect("a job's delegated task answers the job, not the conversation", () => {
+    const { story, t, turn, claude, delegated, answers, onTheJobsSession } =
+      jobDelegates("job-task");
+    return story(
+      ...delegated,
+      ...turn("codex", "carry on"),
+      ...answers,
+      Story.turnStarts(t, /Delegated task \[completed\]/, { provider: claude }),
+      onTheJobsSession,
+      Story.emit(Provider.turnCompleted(t)),
+      ...turn("codex", "next step"),
+    );
+  });
+
+  it.effect("a job's delegated task waits for the conversation's turn to end", () => {
+    const { story, t, claude, codex, delegated, answers, onTheJobsSession } =
+      jobDelegates("job-task-busy");
+    return story(
+      ...delegated,
+      Story.when(Thread.send(t, "carry on", model("codex"))),
+      Story.turnStarts(t, /carry on$/, { provider: codex }),
+      ...answers,
+      Story.emit(Provider.turnCompleted(t)),
+      Story.turnStarts(t, /Delegated task \[completed\]/, { provider: claude }),
+      onTheJobsSession,
+    );
+  });
+
+  it.effect("a question from a job's delegated task reaches the job", () => {
+    const { story, t, turn, child, claude, delegated, onTheJobsSession } =
+      jobDelegates("job-task-asks");
+    return story(
+      ...delegated,
+      ...turn("codex", "carry on"),
+      Story.emit(askToDelete(child)),
+      Story.when(Thread.delegatedTaskAsks(t, "ask")),
+      Story.turnStarts(t, /asked a question/, { provider: claude }),
+      onTheJobsSession,
+    );
+  });
+
+  it.effect("a delegated task of a job somebody wrote to answers the conversation", () => {
+    const { story, t, turn, codex, delegated, answers } = jobDelegates("job-task-adopted", {
+      steered: true,
+    });
+    return story(
+      ...delegated,
+      ...turn("codex", "carry on"),
+      ...answers,
+      Story.turnStarts(t, /Delegated task \[completed\]/, { provider: codex }),
     );
   });
 

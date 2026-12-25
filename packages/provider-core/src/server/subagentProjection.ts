@@ -414,6 +414,81 @@ function resultOfRun(
   };
 }
 
+/**
+ * A task's turns that ended before `last` and were never sent to the parent, latest first. A task
+ * sends one answer, its last, so an earlier one is otherwise lost without a word.
+ */
+export function delegatedTaskHeldRuns(input: {
+  readonly taskRuns: ReadonlyArray<OrchestrationV2Run>;
+  readonly last: OrchestrationV2Run;
+  readonly transfers: ReadonlyArray<
+    Pick<OrchestrationV2ThreadProjection["contextTransfers"][number], "type" | "sourcePoint">
+  >;
+}): ReadonlyArray<OrchestrationV2Run> {
+  const sent = new Set(
+    input.transfers.flatMap((transfer) =>
+      transfer.type === "subagent_result" ? [transfer.sourcePoint.runId] : [],
+    ),
+  );
+  return input.taskRuns
+    .filter(
+      (run) =>
+        run.id !== input.last.id &&
+        run.status === "completed" &&
+        !sent.has(run.id) &&
+        runRanAfter(input.last, run),
+    )
+    .toSorted((a, b) => (runRanAfter(a, b) ? -1 : 1));
+}
+
+const MAX_NAMED_ANSWERS = 3;
+
+export interface HeldAnswers {
+  readonly count: number;
+  /** The calls that read them. */
+  readonly read: string;
+}
+
+/** `itemIds` come latest first. */
+export function heldAnswers(
+  threadId: ThreadId,
+  itemIds: ReadonlyArray<TurnItemId>,
+): HeldAnswers | undefined {
+  if (itemIds.length === 0) return undefined;
+  const reads = itemIds
+    .slice(0, MAX_NAMED_ANSWERS)
+    .map((itemId) => JSON.stringify({ threadId, itemId, maxCharsPerItem: 20_000 }));
+  const older = itemIds.length - reads.length;
+  return {
+    count: itemIds.length,
+    read:
+      `t3_thread_read ${reads.join(" and ")}` +
+      (older > 0
+        ? `. For ${older} older: t3_thread_read ${JSON.stringify({ threadId, view: "messages" })}`
+        : ""),
+  };
+}
+
+/** The answers `runs` gave, but for the one the result already shows. `runs` come latest first. */
+export function heldAnswersOfRuns(
+  projection: Pick<OrchestrationV2ThreadProjection, "messages" | "turnItems">,
+  runs: ReadonlyArray<OrchestrationV2Run>,
+  shownItemId?: TurnItemId | null,
+): HeldAnswers | undefined {
+  const itemIds = runs.flatMap((run) => {
+    const { turnItemId } = resultOfRun({ ...projection, providerTurns: [] }, run);
+    return turnItemId === null || turnItemId === shownItemId ? [] : [turnItemId];
+  });
+  return runs[0] === undefined ? undefined : heldAnswers(runs[0].threadId, itemIds);
+}
+
+/** The result, followed by one line on the answers the task gave before it that were never sent. */
+export function withHeldAnswers(result: string, held: HeldAnswers | undefined): string {
+  if (held === undefined) return result;
+  const answers = held.count === 1 ? "1 earlier answer" : `${held.count} earlier answers`;
+  return `${result}\n\nNot delivered before: this task gave ${answers} while its own work was still running, and this result may not repeat what they say. Read before you rely on it: ${held.read}`;
+}
+
 export function subagentHoldsCompletion(
   task: Pick<OrchestrationV2ThreadProjection["subagents"][number], "status" | "completionDelivery">,
 ): boolean {
