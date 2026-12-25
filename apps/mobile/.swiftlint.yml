@@ -6,6 +6,7 @@ included:
   - modules/t3-review-diff/ios
   - modules/t3-tactile-ink/ios
   - modules/t3-voice-transcription/ios
+  - modules/t3-touch-sudo/ios
 
 excluded:
   - ios/Pods

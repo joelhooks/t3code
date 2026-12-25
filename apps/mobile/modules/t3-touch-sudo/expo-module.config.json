@@ -1,0 +1,4 @@
+{
+  "platforms": ["apple"],
+  "apple": { "modules": ["T3TouchSudoModule"], "podspecPath": "ios/T3TouchSudo.podspec" }
+}

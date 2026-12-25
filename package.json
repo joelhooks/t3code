@@ -39,6 +39,7 @@
     "knip:check": "node scripts/knip-check.ts",
     "knip:production": "knip --production --preprocessor ./scripts/knip-schemas.ts",
     "lint:mobile": "node scripts/mobile-native-static-check.ts",
+    "touch-sudo:review": "node scripts/touch-sudo/review.ts",
     "mobile:install": "node scripts/mobile-native-client.ts ensure",
     "mobile:audit": "node scripts/mobile-audit.ts",
     "mobile:behavior": "node scripts/mobile-behavior.ts",
