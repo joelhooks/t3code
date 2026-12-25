@@ -490,7 +490,7 @@ describe("Spec: Provider Switch & Context Handoff", () => {
       Story.succeed(codex.unloadThread),
       Story.call(claude.startTurn, {
         threadId: t1,
-        text: /item=done; status=completed[^]*send-invoice 1[^]*item=open; status=running[^]*send-invoice 2/,
+        text: /command_execution, completed\][^]*send-invoice 1[^]*without a recorded result: send-invoice 2[^]*Check before you repeat it/,
       }),
       Story.succeed(claude.startTurn),
       Story.emit(Provider.turnRunning(t1)),

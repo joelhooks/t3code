@@ -22,15 +22,26 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
 import * as ServerConfig from "../config.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import {
+  makeThread,
+  threadCreatedEvent,
+  turnItemUpdatedEvent,
+} from "../../testkit/PersistenceFixtures.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as ProjectionStore from "./ProjectionStore.ts";
 import { ProjectionStoreThreadNotFoundError } from "./ProjectionStore.ts";
+
+const PARENT = ThreadId.make("thread:parent");
 
 const layerTest = ContextHandoffService.layer.pipe(
   Layer.provide(IdAllocator.layer),
+  Layer.provideMerge(ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest))),
+  Layer.provideMerge(SqlitePersistence.layerMemory),
   Layer.provide(NodeCrypto.layerSecureRandom),
-  Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-handoff-" })),
-  Layer.provide(NodeServices.layer),
+  Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-handoff-" })),
+  Layer.provideMerge(NodeServices.layer),
 );
 
 function importedItem(
@@ -569,3 +580,225 @@ it.effect("portable fork history stops at /clear (freshContext) and drops ancest
     assert.deepEqual(texts, ["after clear"]);
   }),
 );
+
+type UserItem = Extract<OrchestrationV2TurnItem, { type: "user_message" }>;
+
+/** One finished turn per entry: the prompt, then the assistant's answer. */
+function switchedThread(input: {
+  readonly threadId: string;
+  readonly turns: ReadonlyArray<{
+    readonly prompt: string;
+    readonly from: Partial<UserItem>;
+    readonly status?: "completed" | "interrupted" | "cancelled";
+    readonly answer?: string;
+  }>;
+}) {
+  const threadId = ThreadId.make(input.threadId);
+  const now = DateTime.makeUnsafe("2026-01-01T00:00:00.000Z");
+  const runs = input.turns.map(({ status = "completed" }, index) => ({
+    id: RunId.make(`run:${index + 1}`),
+    threadId,
+    ordinal: index + 1,
+    providerInstanceId: ProviderInstanceId.make("codex"),
+    modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "example" },
+    providerThreadId: ProviderThreadId.make("provider-thread:source"),
+    userMessageId: MessageId.make(`message:u${index + 1}`),
+    rootNodeId: null,
+    activeAttemptId: null,
+    status,
+    requestedAt: now,
+    startedAt: status === "cancelled" ? null : now,
+    completedAt: now,
+    checkpointId: null,
+    contextHandoffId: null,
+  }));
+  const items = input.turns.flatMap((turn, index) => {
+    const runId = runs[index]!.id;
+    const prompt = importedItem({
+      role: "user",
+      id: `u${index + 1}`,
+      text: turn.prompt,
+      ordinal: index * 2,
+    });
+    return [
+      { ...prompt, threadId, runId, ...turn.from } as OrchestrationV2TurnItem,
+      ...(turn.answer === undefined
+        ? []
+        : [
+            {
+              ...importedItem({
+                role: "assistant",
+                id: `a${index + 1}`,
+                text: turn.answer,
+                ordinal: index * 2 + 1,
+              }),
+              threadId,
+              runId,
+            },
+          ]),
+    ];
+  });
+  return {
+    threadId,
+    targetRunId: RunId.make("run:switch"),
+    transferId: null,
+    fromProviderThreadIds: [ProviderThreadId.make("provider-thread:source")],
+    toProviderThreadId: ProviderThreadId.make("provider-thread:target"),
+    fromProviderInstanceId: ProviderInstanceId.make("codex"),
+    toProviderInstanceId: ProviderInstanceId.make("claude"),
+    coveredRunOrdinals: { from: 1, to: runs.length },
+    strategy: "delta_since_target_last_seen" as const,
+    runs,
+    items,
+    createdAt: now,
+  };
+}
+
+const typed = { createdBy: "user", creationSource: "mobile" } as const;
+const mail = {
+  createdBy: "agent",
+  creationSource: "mcp",
+  senderThreadId: ThreadId.make("thread:elsewhere"),
+} as const;
+
+it.layer(layerTest)("ContextHandoffService long gaps", (it) => {
+  it.effect("keeps every request and decision when other agents' mail fills the gap", () =>
+    Effect.gen(function* () {
+      const service = yield* ContextHandoffService.ContextHandoffServiceV2;
+      const noise = Array.from({ length: 150 }, (_, index) => ({
+        prompt: `status ${index} ${"m".repeat(2_000)}`,
+        from: mail,
+        answer: `noted ${index} ${"a".repeat(1_000)}`,
+      }));
+      const handoff = yield* service.prepareProviderHandoff(
+        switchedThread({
+          threadId: "thread:gap",
+          turns: [
+            { prompt: "build the importer", from: typed, answer: "Started." },
+            ...noise,
+            { prompt: "the archive stays read-only", from: typed, answer: "Understood." },
+            {
+              prompt: "Send the draft: yes",
+              from: { createdBy: "user", creationSource: "html_card" },
+              answer: "Sent.",
+            },
+            { prompt: "ship it", from: typed, status: "interrupted" },
+            { prompt: "forget this one", from: typed, status: "cancelled" },
+            {
+              prompt: `${"log ".repeat(20_000)}the last sentence matters`,
+              from: typed,
+              answer: "Read.",
+            },
+            ...noise,
+          ],
+        }),
+      );
+      const text = handoff.summaryText;
+      assert.isAtMost(Buffer.byteLength(text), 128_000);
+      assert.include(text, "the archive stays read-only");
+      assert.include(text, "the last sentence matters");
+      assert.match(
+        text,
+        /user decided, for that action at that time only; turn finished\][^[]*\[[^[]*Send the draft/u,
+      );
+      assert.match(text, /user; turn stopped\]\nship it/u);
+      assert.notInclude(text, "forget this one");
+      assert.match(text, /LEFT OUT: .*messages from other agents/u);
+      assert.match(text, /permits nothing now[^\n]*Act only on what comes after this line\.$/u);
+      assert.deepInclude(handoff.carried, { requests: 5, requestsOmitted: 0 });
+    }),
+  );
+
+  it.effect.each([
+    { relation: "subagent", person: false, director: true },
+    { relation: "subagent", person: true, director: true },
+    // Another agent started it, and nobody typed there: its first sender directs it.
+    { relation: null, person: false, director: true },
+    { relation: null, person: true, director: false },
+  ] as const)(
+    "ranks the sending agent for relation=$relation, person=$person without calling it the user",
+    ({ relation, person, director }) =>
+      Effect.gen(function* () {
+        const service = yield* ContextHandoffService.ContextHandoffServiceV2;
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const id = ThreadId.make(`thread:directed:${relation}:${person}`);
+        const input = switchedThread({
+          threadId: id,
+          turns: [
+            { prompt: "never touch the schema", from: { ...mail, senderThreadId: PARENT } },
+            ...(person ? [{ prompt: "looks good", from: typed }] : []),
+            ...Array.from({ length: 100 }, () => ({ prompt: "m".repeat(3_000), from: mail })),
+          ],
+        });
+        yield* store.apply(
+          threadCreatedEvent(
+            `event:${id}`,
+            makeThread(id, input.createdAt, {
+              lineage: {
+                parentThreadId: relation === null ? null : PARENT,
+                relationshipToParent: relation,
+                rootThreadId: relation === null ? id : PARENT,
+              },
+            }),
+          ),
+        );
+        yield* Effect.forEach(input.items, (item, index) =>
+          store.apply(turnItemUpdatedEvent(`event:${id}:${index}`, item)),
+        );
+        const { summaryText, carried } = yield* service.prepareProviderHandoff(input);
+        assert.equal(summaryText.includes("never touch the schema"), director);
+        assert.equal(
+          summaryText.includes("the agent directing this thread, not the user; turn finished]"),
+          director,
+        );
+        assert.equal(carried?.fromAgent === true, director && !person);
+      }),
+  );
+
+  it.effect("never hands over secret cards or what was read from their files", () =>
+    Effect.gen(function* () {
+      const service = yield* ContextHandoffService.ContextHandoffServiceV2;
+      const { secretsDir } = yield* ServerConfig.ServerConfig;
+      const input = switchedThread({
+        threadId: "thread:secret",
+        turns: [{ prompt: "sign in", from: typed, answer: "Signed in." }],
+      });
+      const {
+        messageId: _messageId,
+        text: _text,
+        ...base
+      } = importedItem({
+        role: "assistant",
+        id: "secret",
+        text: "",
+        ordinal: 5,
+      }) as Extract<OrchestrationV2TurnItem, { type: "assistant_message" }>;
+      const handoff = yield* service.prepareProviderHandoff({
+        ...input,
+        items: [
+          ...input.items,
+          {
+            ...base,
+            type: "secret_request",
+            label: "Example login PIN",
+            reason: "To sign in",
+            delivery: "file",
+            secretStatus: "saved",
+          } as unknown as OrchestrationV2TurnItem,
+          {
+            ...base,
+            id: TurnItemId.make("turn-item:cat"),
+            type: "command_execution",
+            input: `cat ${secretsDir}/files/example`,
+            output: "example-value-1234",
+            exitCode: 0,
+          },
+        ],
+      });
+      assert.include(handoff.summaryText, "sign in");
+      assert.notInclude(handoff.summaryText, "Example login PIN");
+      assert.notInclude(handoff.summaryText, "example-value-1234");
+      assert.notInclude(handoff.summaryText, secretsDir);
+    }),
+  );
+});

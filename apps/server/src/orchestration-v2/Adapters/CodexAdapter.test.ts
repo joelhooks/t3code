@@ -2,7 +2,7 @@ import * as Path from "effect/Path";
 import * as CodexSampleUsage from "../../usage/CodexSampleUsage.ts";
 import { ServerConfig } from "../../config.ts";
 import * as ServerSettings from "../../serverSettings.ts";
-import { historyResponseItems } from "@t3tools/provider-core/server/handoffBudget";
+import { handoffResponseItems } from "../handoffHistory.ts";
 import { recordCodexSteers } from "./CodexSteerReceipts.ts";
 import {
   makeProviderTextDeltaCoalescer,
@@ -1950,6 +1950,7 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
       Effect.gen(function* () {
         const history: ProviderAdapter.ProviderAdapterHistoricalContext = {
           context: "Historical conversation",
+          closing: "End of history",
           messages: (["user", "assistant"] as const).map((role) => ({
             role,
             text:
@@ -1964,7 +1965,7 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
             status: "interrupted",
           })),
         };
-        const expectedItems = historyResponseItems(history.messages, history.context);
+        const expectedItems = handoffResponseItems(history);
         const { harness, thread, controller } = yield* openCodexHarness({
           scenario: `inject-${response}`,
           client: {
