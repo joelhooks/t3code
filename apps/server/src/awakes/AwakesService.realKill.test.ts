@@ -48,7 +48,7 @@ const expectKilledAt = Effect.fnUntraced(function* (
   server: RealServer.Running,
   point: AwakesKillPoint,
 ) {
-  expect(yield* world.ended(server)).toEqual({ code: null, signal: "SIGKILL" });
+  yield* world.killed(server);
   const kills = yield* (yield* FileSystem.FileSystem).readFileString(world.killMarker);
   expect(kills.trim().split("\n").at(-1)).toBe(`${point} ${server.pid}`);
 });
@@ -142,6 +142,37 @@ it.layer(RealServer.layer.pipe(Layer.provideMerge(NodeServices.layer)), {
       expect(yield* world.wakeRuns).toHaveLength(1);
       expect(yield* world.wakesTaken).toHaveLength(0);
 
+      yield* expectOneWake(world, yield* world.start({ threadId: world.threadId }));
+      expect(yield* world.promptsAtAgent(INSTRUCTION)).toBe(1);
+    }),
+  );
+
+  it.effect("keeps a wake owed to a chat it cannot read, and sends it once when it can again", () =>
+    Effect.gen(function* () {
+      const world = yield* RealServer.RealServer;
+      yield* killArmed(world);
+      yield* createMarker(world);
+      const cut = yield* world.start({ threadId: world.threadId, killAt: ACCEPTED });
+      yield* expectKilledAt(world, cut, ACCEPTED);
+      const [run] = yield* world.wakeRuns;
+      const setRunStatus = (status: string) =>
+        world.rewrite(
+          "statev2.sqlite",
+          `UPDATE orchestration_v2_projection_runs
+           SET payload_json = json_set(payload_json, '$.status', '${status}')
+           WHERE payload_json ->> '$.userMessageId' LIKE 'message:awakes:%'`,
+        );
+      yield* setRunStatus("from-a-newer-build");
+
+      const server = yield* world.start({ threadId: world.threadId });
+      yield* world.ready(server);
+      // Another chat's whole turn: the server works, and has had the time to send the wake.
+      yield* world.startThread;
+      expect(yield* world.promptsAtAgent(INSTRUCTION)).toBe(0);
+      expect((yield* world.watch).facts).toMatchObject({ deliveries: 0, pending: [{}] });
+      yield* server.kill;
+
+      yield* setRunStatus(run?.status ?? "");
       yield* expectOneWake(world, yield* world.start({ threadId: world.threadId }));
       expect(yield* world.promptsAtAgent(INSTRUCTION)).toBe(1);
     }),
