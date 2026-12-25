@@ -22,6 +22,8 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { usePaneRole } from "../../components/ui/Pane";
 import { useNowMinuteMs } from "../../lib/clock";
 import { useDecisionInbox } from "../decision-inbox/decisionInboxStore";
+import { TAB_COLORS } from "../layout/workspace/tab-colors";
+import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { useAccentPalette } from "../settings/appearance/useAccentPalette";
 import { useHomeSummary } from "./useHomeSummary";
 
@@ -64,6 +66,7 @@ export function HomeThreadDock(props: {
   const gt = useGT();
   const m = useMessages();
   const { homeDock: palette } = useAccentPalette();
+  const { themeAppearance } = useAppearancePreferences();
   const foregroundColor = resolvedColor(useResolveClassNames("text-foreground"));
   const mutedForegroundColor = resolvedColor(useResolveClassNames("text-foreground-muted"));
   const [expanded, setExpanded] = useState(false);
@@ -122,7 +125,9 @@ export function HomeThreadDock(props: {
     : indicator === "unread"
       ? palette.unreadBadgeBorder
       : palette.badgeBorder;
-  const badgeIconColor = palette.badgeIcon ?? foregroundColor;
+  const badgeIconColor = isSelected
+    ? TAB_COLORS[themeAppearance].crown
+    : (palette.badgeIcon ?? foregroundColor);
   const isCompact = Boolean(props.compact) && !expanded;
 
   return (
