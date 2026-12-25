@@ -1724,7 +1724,7 @@ describe("Spec: A Schedule's Private Session Is Not Part Of A Switch", () => {
     );
   });
 
-  it.effect("a wake that lands in a job's session leaves the conversation its quiet notes", () => {
+  it.effect("a job's own watch leaves the conversation its quiet notes", () => {
     const { story, t, turn, created } = chat("job-notes");
     const { codex } = story.providers;
     return story(
@@ -1733,11 +1733,11 @@ describe("Spec: A Schedule's Private Session Is Not Part Of A Switch", () => {
       ...turn("codex", "daily job", job("codex")),
       Story.when(Thread.record(t, "WAITING_NOTE", "next")),
       Story.when(
-        Thread.wake(t, "launched thread ended", ProviderInstanceId.make("codex"), {
-          fromLaunch: true,
+        Thread.wake(t, "watch fired", ProviderInstanceId.make("codex"), {
+          fromWatch: true,
         }),
       ),
-      Story.turnStarts(t, /^(?![\s\S]*WAITING_NOTE)[\s\S]*launched thread ended$/, {
+      Story.turnStarts(t, /^(?![\s\S]*WAITING_NOTE)[\s\S]*watch fired$/, {
         provider: codex,
       }),
       Story.emit(Provider.turnCompleted(t)),
