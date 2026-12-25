@@ -1,5 +1,5 @@
 import { markComposerDraftHtmlCardTainted } from "../../composerDraftStore";
-import { htmlRenderCitation } from "@t3tools/client-runtime/html-render-citation";
+import { htmlRenderQuotes, htmlRenderCitation } from "@t3tools/client-runtime/html-render-citation";
 import { ReadAloudButton, toastReadAloudError } from "./ReadAloudButton";
 import {
   clearReadAloudHover,
@@ -464,7 +464,7 @@ export function HtmlRenderTimelineRow({
   // The page itself reports what is selected, so a quote from it counts as text a card wrote.
   const { onCiteAssistantText, onAskAssistantTextInSideChat } = ctx;
   const onCite =
-    threadRef && onCiteAssistantText
+    htmlRenderQuotes.offered && threadRef && onCiteAssistantText
       ? (text: string) => {
           const inserted = onCiteAssistantText(htmlRenderCitation(threadRef, row.id, text));
           if (inserted) markComposerDraftHtmlCardTainted(threadRef);
@@ -472,7 +472,7 @@ export function HtmlRenderTimelineRow({
         }
       : undefined;
   const onAskInSideChat =
-    threadRef && onAskAssistantTextInSideChat
+    htmlRenderQuotes.offered && threadRef && onAskAssistantTextInSideChat
       ? (text: string) =>
           onAskAssistantTextInSideChat(htmlRenderCitation(threadRef, row.id, text), {
             htmlCard: true,

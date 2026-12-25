@@ -1,5 +1,6 @@
 import {
   HTML_RENDER_CITE_HEIGHT,
+  htmlRenderQuotes,
   htmlRenderCiteTop,
 } from "@t3tools/client-runtime/html-render-citation";
 import { citeFromPage } from "./citeFromPage.ts";
@@ -456,7 +457,7 @@ export function TimelineHtmlRender(props: {
             title={title}
             uri={page.uri}
             onCite={
-              props.citeItemId && props.canQuote
+              htmlRenderQuotes.offered && props.citeItemId && props.canQuote
                 ? (text) => citeFromPage(props, props.citeItemId!, text)
                 : undefined
             }
@@ -501,7 +502,7 @@ export function HtmlRenderScreen() {
           title={params.title}
           uri={page.uri}
           onCite={
-            params.citeItemId && !locked
+            htmlRenderQuotes.offered && params.citeItemId && !locked
               ? (text) => {
                   const inserted = citeFromPage(params, params.citeItemId!, text);
                   if (inserted) navigation.goBack();

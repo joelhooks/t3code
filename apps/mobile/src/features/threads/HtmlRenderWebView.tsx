@@ -4,6 +4,7 @@ import {
 } from "@t3tools/contracts/assistantCitations";
 import {
   HTML_RENDER_CITE_HEIGHT,
+  htmlRenderQuotes,
   htmlRenderCitation,
   htmlRenderCiteTop,
 } from "@t3tools/client-runtime/html-render-citation";
@@ -492,7 +493,7 @@ export const ThreadHtmlRender = memo(function ThreadHtmlRender(props: {
   const { attachmentId, title } = props.render;
   const { citeItemId, onCiteAssistantText } = props;
   const onCite =
-    citeItemId && onCiteAssistantText
+    htmlRenderQuotes.offered && citeItemId && onCiteAssistantText
       ? (text: string) =>
           onCiteAssistantText(htmlRenderCitation(props.thread, citeItemId, text), {
             htmlCard: true,

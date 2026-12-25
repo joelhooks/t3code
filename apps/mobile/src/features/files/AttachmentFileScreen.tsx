@@ -1,4 +1,4 @@
-import { htmlRenderCitation } from "@t3tools/client-runtime/html-render-citation";
+import { htmlRenderQuotes, htmlRenderCitation } from "@t3tools/client-runtime/html-render-citation";
 import * as Dialog from "../../components/ui/Dialog";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -287,6 +287,7 @@ export function AttachmentFileScreen(props: AttachmentFileScreenProps) {
     />
   );
   const onCite =
+    htmlRenderQuotes.offered &&
     environmentId &&
     threadId &&
     params.citeItemId &&

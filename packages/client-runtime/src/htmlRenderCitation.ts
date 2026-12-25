@@ -2,6 +2,12 @@ import type { AssistantCitation } from "@t3tools/contracts/assistantCitations";
 import { MessageId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 
+/**
+ * Off in RATcode: the page itself reports what is selected, up to 8,000 characters, and the quote in
+ * the draft shows only the first 64. A person could send text from a card without having seen it.
+ */
+export const htmlRenderQuotes = { offered: false };
+
 export function htmlRenderCitation(
   thread: ScopedThreadRef,
   itemId: string,
