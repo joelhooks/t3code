@@ -2287,6 +2287,54 @@ describe("Spec: A Schedule's Private Session Is Not Part Of A Switch", () => {
       );
     });
 
+    it.effect("has T3's tools in every turn of its own, as the conversation has", () => {
+      const c = chat(`steered-job-tools-${on}`);
+      const { story, t, withoutTools } = c;
+      const { codex } = story.providers;
+      const provider = on === "codex" ? codex : story.providers.claude;
+      const inJob = (text: string, openedBy: number) => [
+        Story.when(Thread.wake(t, text, ProviderInstanceId.make(on), { openedBy })),
+        Story.turnStarts(t, new RegExp(`${text}$`), { provider }),
+      ];
+      return story(
+        ...steered(c),
+        ...inJob("news one", 2),
+        withoutTools(),
+        Story.emit(Provider.turnCompleted(t)),
+        Story.when(Thread.send(t, "carry on", model("codex"))),
+        Story.turnStarts(t, /RESULT[^]*carry on$/, { provider: codex }),
+        withoutTools(on),
+        Story.emit(Provider.turnCompleted(t)),
+        ...inJob("news two", 2),
+        withoutTools(),
+        Story.emit(Provider.turnCompleted(t)),
+        Story.when(Thread.send(t, "and more", model("codex"))),
+        Story.turnStarts(t, /and more$/, { provider: codex }),
+        withoutTools(on),
+        Story.emit(Provider.turnCompleted(t)),
+      );
+    });
+
+    it.effect("beside it, a job nobody wrote to costs nobody their tools", () => {
+      const c = chat(`lone-job-tools-${on}`);
+      const { story, t, turn, withoutTools } = c;
+      const provider = on === "codex" ? story.providers.codex : story.providers.claude;
+      return story(
+        c.created,
+        ...turn("codex", "hello"),
+        ...turn(on, "daily job", job(on)),
+        withoutTools(),
+        ...turn("codex", "carry on"),
+        withoutTools(),
+        Story.when(Thread.wake(t, "job news", ProviderInstanceId.make(on), { openedBy: 2 })),
+        Story.turnStarts(t, /job news$/, { provider }),
+        withoutTools(),
+        Story.emit(Provider.turnCompleted(t)),
+        ...turn("codex", "and more"),
+        withoutTools(),
+      );
+    });
+
     it.effect("leaves the conversation the model it had", () => {
       const c = chat(`steered-job-model-${on}`);
       const { story, t } = c;
