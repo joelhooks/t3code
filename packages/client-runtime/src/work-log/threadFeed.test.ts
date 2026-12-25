@@ -66,6 +66,23 @@ it.each(["info", "warning", "error", undefined] as const)(
   },
 );
 
+it("names what a provider switch stopped first, and opens no raw record", () => {
+  const item = {
+    ...base("stopped", "2026-08-29T00:00:00.000Z", 1),
+    type: "system_notice" as const,
+    message: "The server's English",
+    stoppedWork: { from: "Claude", to: "Codex", names: ["Daily report", "Read the logs"] },
+  };
+  const activity = buildThreadFeed([projected(item, 0)]).flatMap((entry) =>
+    entry.type === "activity-group" ? entry.activities : [],
+  )[0];
+  expect(activity?.summary).toBe(
+    "Stopped: Daily report, Read the logs. This thread moved from Claude to Codex.",
+  );
+  expect(activity?.canExpand).toBe(true);
+  expect(activity?.getFullDetail()).toBeNull();
+});
+
 it("shows a captured MCP app for a failed deferred write", () => {
   const mcpApp = {
     attachmentId: "deferred-app-html",

@@ -1204,6 +1204,8 @@ function toFeedActivity(
     if (readPaths) return readPaths.join("\n") || null;
     if (item.type === "notification") return item.detail?.trim() || null;
     if (item.type === "error" && item.retry !== undefined) return null;
+    // Its label says it all; opening the row shows the whole label.
+    if (item.type === "system_notice" && item.stoppedWork !== undefined) return null;
     return formatItemFullDetail(row, item, resolve);
   });
   const getCopyText = memoizeValue(() => {

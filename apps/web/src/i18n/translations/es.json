@@ -13251,5 +13251,5 @@
   "b0147a5f9ad9ba7e": ["En caché: ", ["tokens"]],
   "b2a0a04b4f8b6bcc": ["Se compacta a los ", ["tokens"]],
   "5f6b022c19233280": "No se pudo descargar el agente. Inténtalo de nuevo.",
-  "0b85369735a35ca0": ["Detenido cuando este hilo pasó de ", ["from"], " a ", ["to"], ": ", ["names"]]
+  "25a864460687e014": ["Detenido: ", ["names"], ". Este hilo pasó de ", ["from"], " a ", ["to"], "."]
 }

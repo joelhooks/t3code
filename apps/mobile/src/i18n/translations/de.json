@@ -8762,5 +8762,5 @@
   "7471dec1deaa688e": "Anbieter entfernen",
   "c2d0e4704ad13ae2": [["count", "plural", { "one": [["count"], " Modell ausblenden?"], "other": ["Alle ", ["count"], " Modelle ausblenden?"] }]],
   "e5bba258ea355254": "Um ein gespeichertes Geheimnis umzubenennen oder in Klartext umzuwandeln, gib seinen Wert erneut ein.",
-  "0b85369735a35ca0": ["Beim Wechsel dieses Threads von ", ["from"], " zu ", ["to"], " gestoppt: ", ["names"]]
+  "25a864460687e014": ["Gestoppt: ", ["names"], ". Dieser Thread ist von ", ["from"], " zu ", ["to"], " gewechselt."]
 }

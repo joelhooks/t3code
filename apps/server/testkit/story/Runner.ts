@@ -60,6 +60,8 @@ export interface StoryOptions extends Pick<
     /** Providers switched off for the story's project. */
     readonly projectDisables?: ReadonlyArray<string>;
   };
+  /** Titles of stored scheduled tasks, by id. */
+  readonly scheduledTasks?: Readonly<Record<string, string>>;
 }
 
 export interface StoryRunner<Key extends string> {
@@ -83,6 +85,7 @@ const run = Effect.fn("Story.run")(function* (
     defaultModel,
     providers,
     settings,
+    scheduledTasks,
     ...harnessOptions
   }: StoryOptions & {
     readonly providers: ReadonlyArray<readonly [string, StubAdapter.StoryProviderConfig]>;
@@ -151,6 +154,28 @@ const run = Effect.fn("Story.run")(function* (
     ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService,
   );
   const sql = Context.get(runtime, SqlClient.SqlClient);
+  for (const [id, title] of Object.entries(scheduledTasks ?? {})) {
+    yield* sql`
+      INSERT INTO scheduled_tasks ${sql.insert({
+        task_id: id,
+        title,
+        prompt: "any",
+        enabled: 1,
+        schedule_json: "{}",
+        project_id: `project:${storyName}`,
+        workspace_strategy_json: "{}",
+        model_selection_json: "{}",
+        runtime_mode: "full-access",
+        interaction_mode: "default",
+        created_by: "user",
+        creation_source: "web",
+        created_at: "1970-01-01T00:00:00.000Z",
+        updated_at: "1970-01-01T00:00:00.000Z",
+        last_run_status: "never",
+        run_count: 0,
+      })}
+    `.pipe(Effect.orDie);
+  }
   const previewActivity = Context.get(runtime, PreviewAgentActivity.PreviewAgentActivity);
 
   const recorded: Array<OrchestrationV2StoredEvent> = [];

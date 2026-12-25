@@ -12713,5 +12713,5 @@
   "b0147a5f9ad9ba7e": ["Cached: ", ["tokens"]],
   "b2a0a04b4f8b6bcc": ["Compacts at ", ["tokens"]],
   "5f6b022c19233280": "The agent could not be downloaded. Try again.",
-  "0b85369735a35ca0": ["Stopped when this thread moved from ", ["from"], " to ", ["to"], ": ", ["names"]]
+  "25a864460687e014": ["Stopped: ", ["names"], ". This thread moved from ", ["from"], " to ", ["to"], "."]
 }

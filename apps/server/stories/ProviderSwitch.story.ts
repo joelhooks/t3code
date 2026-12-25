@@ -980,7 +980,7 @@ describe("Spec: A Busy Provider Hands The Thread Over", () => {
         Story.projection(t1, (p) => {
           assert.equal(handOffs, 1);
           assert.deepEqual(items(p), [
-            "Stopped when this thread moved from Claude to Codex: Read the logs",
+            "Stopped: Read the logs. This thread moved from Claude to Codex.",
           ]);
         }),
         Story.emit(Provider.turnCompleted(t1)),
@@ -1033,6 +1033,7 @@ describe("Spec: A Schedule's Private Session Is Not Part Of A Switch", () => {
     options: {
       readonly idle?: true;
       readonly projectDisables?: ReadonlyArray<string>;
+      readonly scheduledTasks?: Readonly<Record<string, string>>;
       /** Only Claude hands a thread over, as in the real adapters. */
       readonly onlyClaudeHandsOver?: true;
       readonly reportsSteers?: true;
@@ -1055,6 +1056,7 @@ describe("Spec: A Schedule's Private Session Is Not Part Of A Switch", () => {
       name,
       defaultModel: model("codex").modelSelection,
       continueThreadsAfterServerUpdate: true,
+      ...(options.scheduledTasks === undefined ? {} : { scheduledTasks: options.scheduledTasks }),
       ...(options.projectDisables === undefined
         ? {}
         : { settings: { projectDisables: options.projectDisables } }),
@@ -1843,7 +1845,9 @@ describe("Spec: A Schedule's Private Session Is Not Part Of A Switch", () => {
   });
 
   it.effect("a job's session that somebody steers is the conversation's", () => {
-    const { story, t, turn, took, created } = chat("job-steered");
+    const { story, t, turn, took, created } = chat("job-steered", {
+      scheduledTasks: { "task:claude": "Daily report" },
+    });
     return story(
       created,
       ...turn("codex", "hello"),
@@ -1855,6 +1859,14 @@ describe("Spec: A Schedule's Private Session Is Not Part Of A Switch", () => {
       Story.emit(Provider.turnCompleted(t)),
       ...turn("codex", "carry on"),
       took(2),
+      Story.projection(t, (p) => {
+        assert.deepEqual(
+          p.turnItems.flatMap((item) =>
+            item.type === "system_notice" && item.stoppedWork ? [item.stoppedWork.names] : [],
+          ),
+          [["Daily report", "Read the logs"]],
+        );
+      }),
     );
   });
 

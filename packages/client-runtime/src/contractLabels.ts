@@ -281,7 +281,8 @@ export function systemNoticeLabel(
 ): string {
   if (notice.stoppedWork === undefined) return notice.message;
   const { from, to, names } = notice.stoppedWork;
+  // The names come first: a phone cuts the line.
   return resolve(
-    msg`Stopped when this thread moved from ${{ from }} to ${{ to }}: ${{ names: names.join(", ") }}`,
+    msg`Stopped: ${{ names: names.join(", ") }}. This thread moved from ${{ from }} to ${{ to }}.`,
   );
 }

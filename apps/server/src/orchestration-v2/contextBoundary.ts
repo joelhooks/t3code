@@ -106,6 +106,20 @@ export function isScheduledFreshSession(
   return roots.length > 0 && roots.every((root) => onlyScheduleWroteTo(projection, root));
 }
 
+/** The scheduled job that opened this session, also after somebody wrote to it. */
+export function scheduledTaskThatOpened(
+  projection: Pick<OrchestrationV2ThreadProjection, "providerThreads" | "runs" | "turnItems">,
+  providerSessionId: OrchestrationV2ProviderThread["providerSessionId"],
+): ScheduledTaskId | undefined {
+  const root = projection.providerThreads.find(
+    (candidate) =>
+      candidate.providerSessionId === providerSessionId &&
+      startedByScheduledFreshRun(projection, candidate),
+  );
+  const opened = projection.runs.find((run) => run.ordinal === root?.firstRunOrdinal);
+  return opened && scheduledRunTaskId(opened, projection.turnItems);
+}
+
 /** `turnItems` must hold every user message of the session's runs. */
 export function onlyScheduleWroteTo(
   projection: Pick<OrchestrationV2ThreadProjection, "runs" | "turnItems">,

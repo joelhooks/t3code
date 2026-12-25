@@ -13503,5 +13503,5 @@
   "b0147a5f9ad9ba7e": ["Im Cache: ", ["tokens"]],
   "b2a0a04b4f8b6bcc": ["Komprimierung bei ", ["tokens"]],
   "5f6b022c19233280": "Der Agent konnte nicht heruntergeladen werden. Versuche es erneut.",
-  "0b85369735a35ca0": ["Beim Wechsel dieses Threads von ", ["from"], " zu ", ["to"], " gestoppt: ", ["names"]]
+  "25a864460687e014": ["Gestoppt: ", ["names"], ". Dieser Thread ist von ", ["from"], " zu ", ["to"], " gewechselt."]
 }

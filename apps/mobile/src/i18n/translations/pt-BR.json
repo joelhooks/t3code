@@ -8579,5 +8579,5 @@
   "7471dec1deaa688e": "Remover provedor",
   "c2d0e4704ad13ae2": [["count", "plural", { "one": ["Ocultar ", ["count"], " modelo?"], "other": ["Ocultar todos os ", ["count"], " modelos?"] }]],
   "e5bba258ea355254": "Para renomear um segredo salvo ou torná-lo texto simples, informe o valor novamente.",
-  "0b85369735a35ca0": ["Interrompido quando esta thread passou de ", ["from"], " para ", ["to"], ": ", ["names"]]
+  "25a864460687e014": ["Interrompido: ", ["names"], ". Esta thread passou de ", ["from"], " para ", ["to"], "."]
 }

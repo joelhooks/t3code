@@ -8628,5 +8628,5 @@
   "7471dec1deaa688e": "Retirer le fournisseur",
   "c2d0e4704ad13ae2": [["count", "plural", { "one": ["Masquer ", ["count"], " modèle ?"], "other": ["Masquer les ", ["count"], " modèles ?"] }]],
   "e5bba258ea355254": "Pour renommer un secret enregistré ou le passer en texte brut, saisissez à nouveau sa valeur.",
-  "0b85369735a35ca0": ["Arrêté lorsque ce fil est passé de ", ["from"], " à ", ["to"], " : ", ["names"]]
+  "25a864460687e014": ["Arrêté : ", ["names"], ". Ce fil est passé de ", ["from"], " à ", ["to"], "."]
 }

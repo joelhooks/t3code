@@ -53,6 +53,7 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Struct from "effect/Struct";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as EffectAcpErrors from "effect-acp/errors";
 
 import * as ServerConfig from "../config.ts";
@@ -90,6 +91,7 @@ import {
   isScheduledFreshSession,
   onlyScheduleWroteTo,
   startedByScheduledFreshRun,
+  scheduledTaskThatOpened,
 } from "./contextBoundary.ts";
 import {
   DEFAULT_HANDOFF_TOKEN_CAP,
@@ -466,6 +468,7 @@ export const layer: Layer.Layer<
   | ProviderSessionManager.ProviderSessionManagerV2
   | RunExecutionService.RunExecutionServiceV2
   | RuntimePolicy.RuntimePolicyV2
+  | SqlClient.SqlClient
   | TurnItemPositionStore.TurnItemPositionStoreV2
   | TaskFolders.TaskFolders
   | ThreadWorktreeRestore
@@ -487,6 +490,7 @@ export const layer: Layer.Layer<
     const providerRegistry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
     const providerAuth = yield* ProviderAuthService.ProviderAuthService;
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
     const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
     const runExecution = yield* RunExecutionService.RunExecutionServiceV2;
     const runtimePolicy = yield* RuntimePolicy.RuntimePolicyV2;
@@ -1688,6 +1692,15 @@ export const layer: Layer.Layer<
           .map((name) => name.trim().split("\n", 1)[0]!.slice(0, 80))
           .filter(Boolean);
         if (names.length === 0) continue;
+        // Answering a job's question made its session the conversation's, so the job ends here too.
+        const jobId = scheduledTaskThatOpened(records, replaced.id);
+        const jobs =
+          jobId === undefined
+            ? []
+            : yield* sql<{ readonly title: string }>`
+                SELECT title FROM scheduled_tasks WHERE task_id = ${jobId}
+              `.pipe(Effect.orElseSucceed(() => []));
+        names.unshift(...jobs.map(({ title }) => title.slice(0, 80)));
         const instances = yield* serverSettings.getSettings.pipe(
           Effect.map((settings) => settings.providerInstances),
           Effect.orElseSucceed(() => undefined),
@@ -1711,7 +1724,7 @@ export const layer: Layer.Layer<
           item: {
             type: "system_notice",
             title: "Background work stopped",
-            message: `Stopped when this thread moved from ${stoppedWork.from} to ${stoppedWork.to}: ${names.join(", ")}`,
+            message: `Stopped: ${names.join(", ")}. This thread moved from ${stoppedWork.from} to ${stoppedWork.to}.`,
             stoppedWork,
           },
         });

@@ -94,7 +94,8 @@ export function inspectorRepeatsLabel(item: OrchestrationV2TurnItem, label: stri
   if (!text) return false;
   switch (item.type) {
     case "system_notice":
-      return item.message.trim() === text;
+      // The label is worded in the app's language, the message is the server's English.
+      return item.stoppedWork !== undefined || item.message.trim() === text;
     case "notification":
       return (
         item.detail?.trim() === text ||
