@@ -21288,7 +21288,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   // wait for its turn join it instead, in order, up to one that needs a turn of its own.
   const sleepers = new Map<
     ThreadId,
-    { readonly itemId: OrchestrationV2TurnItem["id"]; readonly offered: Set<MessageId> }
+    {
+      readonly itemId: OrchestrationV2TurnItem["id"];
+      readonly runId: RunId | null;
+      readonly offered: Set<MessageId>;
+    }
   >();
   const wakeSleeper = Effect.fn("Orchestrator.wakeSleeper")(
     function* (stored: OrchestrationV2StoredEvent) {
@@ -21301,6 +21305,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const target = runs.find((run) => run.status === "running");
       const queued = runs.filter((run) => run.status === "queued");
       if (target === undefined || queued.length === 0) return;
+      // A turn that failed can leave its sleep unfinished, and the turn after it is awake.
+      if (target.id !== sleeper.runId) {
+        if (sleepers.get(threadId) === sleeper) sleepers.delete(threadId);
+        return;
+      }
       const { messages } = yield* projectionStore.getThreadRecords(threadId, ["messages"], {
         messageIds: queued.map((run) => run.userMessageId),
       });
@@ -21341,13 +21350,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     .pipe(
       Stream.filter(({ event }) => {
         if (event.type !== "turn-item.updated" || !isCodexNativeSleep(event.payload)) return false;
-        const { id, status } = event.payload;
+        const { id, runId, status } = event.payload;
         if (sleepers.get(event.threadId)?.itemId === id) {
           if (status !== "running") sleepers.delete(event.threadId);
           return false;
         }
         if (status !== "running") return false;
-        sleepers.set(event.threadId, { itemId: id, offered: new Set() });
+        sleepers.set(event.threadId, { itemId: id, runId, offered: new Set() });
         return true;
       }),
       Stream.runForEach(wakeSleeper),

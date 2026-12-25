@@ -84,6 +84,26 @@ describe("Spec: Queue and Holds", () => {
       ),
     );
 
+    it.effect("forgets a sleep that its turn never ended", () =>
+      story(
+        Story.runningTurn(t1, "wait for the build"),
+        Story.emit(Provider.sleep(t1, "running")),
+        Story.emit(
+          Provider.turnFailed(t1, {
+            message: "Provider failed",
+            class: "provider_error",
+            code: "provider_failed",
+          }),
+        ),
+        Story.when(Thread.send(t1, "try again")),
+        Story.turnStarts(t1, /try again$/),
+        Story.when(Thread.queue(t1, "for later")),
+        Story.runs(t1, ["failed", "running", "queued"]),
+        Story.emit(Provider.sleep(t1, "running")),
+        ...steered("for later"),
+      ),
+    );
+
     it.effect("leaves held messages alone until the hold is released", () =>
       story(
         Story.runningTurn(t1, "first"),
