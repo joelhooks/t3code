@@ -1,3 +1,4 @@
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
   type CommandId,
   type MessageId,
@@ -209,6 +210,42 @@ export const Thread = {
         text,
         delivery: { wake, sender: { label: "Reviewer" } },
       }),
+  }),
+
+  /** Background work of the thread's latest session on `instanceId` reports, as its provider sends it. */
+  wake: (threadId: ThreadId, text: string, instanceId: ProviderInstanceId): CommandBuilder => ({
+    _tag: "CommandBuilder",
+    label: "wake " + quote(text),
+    threadId,
+    build: Effect.fn("Story.Thread.wake")(function* (ctx, tid) {
+      const { providerThreads } = yield* projectionOf(ctx.orchestrator, tid);
+      const reporting = yield* orFail(
+        providerThreads
+          .filter((candidate) => candidate.providerInstanceId === instanceId)
+          .toSorted((left, right) => (left.firstRunOrdinal ?? 0) - (right.firstRunOrdinal ?? 0))
+          .at(-1),
+        `wake: no session on ${instanceId}`,
+      );
+      return {
+        ...dispatchMessage(
+          ctx,
+          tid,
+          "wake",
+          text,
+          { type: "queue_after_active" },
+          {
+            createdBy: "agent",
+            creationSource: "provider",
+            notification: {
+              source: { kind: "background_task" },
+              outcome: "completed",
+              summary: "A command ended",
+            },
+          },
+        ),
+        askingProviderThreadId: reporting.id,
+      };
+    }),
   }),
 
   send: (threadId: ThreadId, text: string, options: SendOptions = {}): CommandBuilder => ({

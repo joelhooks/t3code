@@ -6,6 +6,7 @@ import {
   ThreadId,
   type CheckpointId,
   type MessageId,
+  type ProviderSessionId,
   type ProviderTurnId,
 } from "@t3tools/contracts/baseSchemas";
 import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts/chatAttachment";
@@ -83,7 +84,11 @@ import * as BackgroundCompactionService from "./BackgroundCompactionService.ts";
 import * as ProviderUsageAnalytics from "../telemetry/ProviderUsageAnalytics.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
 import { canForkBusySourceNatively, isActiveRun } from "./CommandPolicy.ts";
-import { contextBoundaryOrdinal, isScheduledFreshRun } from "./contextBoundary.ts";
+import {
+  contextBoundaryOrdinal,
+  isScheduledFreshRun,
+  isScheduledFreshSession,
+} from "./contextBoundary.ts";
 import {
   DEFAULT_HANDOFF_TOKEN_CAP,
   handoffTokenCapConfig,
@@ -1545,11 +1550,40 @@ export const layer: Layer.Layer<
       }
       const resolvedRuntimePolicy = resolvedPolicy.success;
       if (!(yield* isCurrentAttemptInStatus("starting"))) return;
+      // A schedule's private session works beside the conversation: neither takes the thread over
+      // from the other. Read from the database, so it also holds after a restart.
+      const isPrivateSession = yield* Effect.cached(
+        Effect.gen(function* () {
+          const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"]);
+          const freshThreadIds = new Set(
+            runs.flatMap((candidate) =>
+              candidate.freshContext === true ? [candidate.providerThreadId] : [],
+            ),
+          );
+          const { turnItems } = yield* projectionStore.getThreadRecords(threadId, ["turnItems"], {
+            turnItemTypes: ["user_message"],
+            // A thread's own conversation can have thousands of prompts; it never starts like these.
+            turnItemRunIds: runs
+              .filter(
+                (candidate) =>
+                  candidate.ordinal === 1 ||
+                  candidate.freshContext === true ||
+                  freshThreadIds.has(candidate.providerThreadId),
+              )
+              .map((candidate) => candidate.id),
+          });
+          return (providerSessionId: ProviderSessionId | null) =>
+            isScheduledFreshSession({ ...projection, runs, turnItems }, providerSessionId);
+        }),
+      );
+      const answersPrivateSession =
+        message?.askingProviderThreadId !== undefined &&
+        message.askingProviderThreadId === providerThread.id;
       // A handoff keeps a replaced session up while its background work runs.
       for (const replaced of projection.providerSessions) {
         if (
-          // A schedule's fresh session works beside the conversation and takes nothing over.
           isScheduledFreshRun(run, projection.turnItems) ||
+          answersPrivateSession ||
           replaced.providerInstanceId === run.providerInstanceId ||
           replaced.status === "stopped" ||
           replaced.status === "error"
@@ -1557,6 +1591,9 @@ export const layer: Layer.Layer<
           continue;
         const live = yield* providerSessions.get(replaced.id, { touchActivity: false });
         if (Option.isNone(live) || live.value.handOffThread === undefined) continue;
+        const isPrivate = yield* isPrivateSession;
+        if (isPrivate(providerThread.providerSessionId)) break;
+        if (isPrivate(replaced.id)) continue;
         const handOff = yield* Effect.result(live.value.handOffThread(threadId));
         if (Result.isFailure(handOff)) {
           yield* settleStartFailure({
