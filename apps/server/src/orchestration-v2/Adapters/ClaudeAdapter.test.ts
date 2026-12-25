@@ -11024,15 +11024,27 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
           taskType: "local_agent",
           description: "Read the logs",
         }),
+        F.taskStarted({
+          taskId: "dev",
+          toolUseId: "toolu_dev",
+          taskType: "local_bash",
+          description: "Start the dev server",
+        }),
         turnOneResult,
       ]);
       yield* h.awaitTerminal(1);
 
-      assert.deepEqual(yield* h.runtime.handOffThread!(h.threadId), ["Read the logs"]);
+      assert.deepEqual(yield* h.runtime.handOffThread!(h.threadId), {
+        stopped: ["Read the logs"],
+        running: ["Start the dev server"],
+      });
       yield* h.claude.emitAndWait(F.taskNotification({ taskId: "logs", status: "stopped" }));
       assert.deepEqual(h.claude.stoppedTaskIds(), ["logs"]);
       // Each of the new provider's turns hands over again.
-      assert.deepEqual(yield* h.runtime.handOffThread!(h.threadId), []);
+      assert.deepEqual(yield* h.runtime.handOffThread!(h.threadId), {
+        stopped: [],
+        running: ["Start the dev server"],
+      });
       assert.deepEqual(denied(), [["*"], ["*"]]);
       assert.equal(h.claude.closeCount(), 0);
 
@@ -11086,7 +11098,10 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
         turnOneResult,
       ]);
       yield* h.awaitTerminal(1);
-      assert.deepEqual(yield* h.runtime.handOffThread!(h.threadId), ["Build the app"]);
+      assert.deepEqual(yield* h.runtime.handOffThread!(h.threadId), {
+        stopped: ["Build the app"],
+        running: [],
+      });
 
       yield* h.startTurn("Build it again.", { providerTurnOrdinal: 2 });
       assert.equal(h.claude.processCount(), 2);

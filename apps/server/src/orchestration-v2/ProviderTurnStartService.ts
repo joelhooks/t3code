@@ -107,6 +107,7 @@ import {
   deliverContextHandoffs,
   isSlashCommandMessage,
   scheduledResponseContext,
+  stillRunningContext,
   withInlineContext,
 } from "./ContextHandoffDelivery.ts";
 import { isProviderCommand, outputInstructions } from "./runOutput.ts";
@@ -127,6 +128,7 @@ import * as RunExecutionService from "./RunExecutionService.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 import {
+  cancelledBeforeStart,
   isRestartNoteContinuation,
   pendingRestartCancelledBackgroundWork,
   stoppedRunIdsOnProviderThread,
@@ -739,7 +741,7 @@ export const layer: Layer.Layer<
             >
           | Pick<
               Extract<OrchestrationV2TurnItem, { type: "system_notice" }>,
-              "type" | "title" | "message" | "stoppedWork"
+              "type" | "title" | "message" | "stoppedWork" | "stillRunning"
             >;
         readonly providerThreadUpdate?: OrchestrationV2ProviderThread;
         /** Checked right before the write; false leaves the run as it is. */
@@ -1663,6 +1665,7 @@ export const layer: Layer.Layer<
       const answersPrivateSession =
         message?.askingProviderThreadId !== undefined &&
         message.askingProviderThreadId === providerThread.id;
+      const stillRunning: Array<string> = [];
       // A handoff keeps a replaced session up while its background work runs.
       for (const replaced of projection.providerSessions) {
         if (
@@ -1688,10 +1691,26 @@ export const layer: Layer.Layer<
           });
           return;
         }
-        const names = (handOff.success ?? [])
-          .map((name) => name.trim().split("\n", 1)[0]!.slice(0, 80))
-          .filter(Boolean);
-        if (names.length === 0) continue;
+        const short = (names: ReadonlyArray<string> = []) =>
+          names.map((name) => name.trim().split("\n", 1)[0]!.slice(0, 80)).filter(Boolean);
+        const names = short(handOff.success?.stopped);
+        // Every later turn hands over again, but only a move says what runs: this turn brings the
+        // history, or the last one ran there. A job's session leaves no history behind.
+        const lastRun = records.runs.findLast(
+          (candidate) =>
+            candidate.ordinal < run.ordinal &&
+            candidate.status !== "queued" &&
+            !cancelledBeforeStart(candidate),
+        );
+        const movesFromHere =
+          handoffs.length > 0 ||
+          projection.providerThreads.some(
+            (candidate) =>
+              candidate.id === lastRun?.providerThreadId &&
+              candidate.providerSessionId === replaced.id,
+          );
+        const running = movesFromHere ? short(handOff.success?.running) : [];
+        if (names.length === 0 && running.length === 0) continue;
         // Answering a job's question made its session the conversation's, so the job ends here too.
         const jobId = scheduledTaskThatOpened(records, replaced.id);
         const jobs =
@@ -1711,23 +1730,47 @@ export const layer: Layer.Layer<
         }: Pick<OrchestrationV2ProviderThread, "driver" | "providerInstanceId">) =>
           instances?.[providerInstanceId]?.displayName ?? PROVIDER_DISPLAY_NAMES[driver] ?? driver;
         const stoppedWork = { from: nameOf(replaced), to: nameOf(providerThread), names };
-        yield* writeBeforeStart({
-          run,
-          rootNode,
-          attempt,
-          turnItems: projection.turnItems,
-          signal: `stopped-work:${replaced.id}`,
-          status: "starting",
-          now: yield* DateTime.now,
-          providerInstanceId: run.providerInstanceId,
-          itemProviderThreadId: providerThread.id,
-          item: {
-            type: "system_notice",
-            title: "Background work stopped",
-            message: `Stopped: ${names.join(", ")}. This thread moved from ${stoppedWork.from} to ${stoppedWork.to}.`,
-            stoppedWork,
-          },
-        });
+        const notices = [
+          ...(names.length === 0
+            ? []
+            : [
+                {
+                  signal: `stopped-work:${replaced.id}`,
+                  item: {
+                    title: "Background work stopped",
+                    message: `Stopped: ${names.join(", ")}. This thread moved from ${stoppedWork.from} to ${stoppedWork.to}.`,
+                    stoppedWork,
+                  },
+                },
+              ]),
+          ...(running.length === 0
+            ? []
+            : [
+                {
+                  signal: `still-running:${replaced.id}`,
+                  item: {
+                    title: "Background work still running",
+                    message: `Still running from ${stoppedWork.from}: ${running.join(", ")}`,
+                    stillRunning: { from: stoppedWork.from, names: running },
+                  },
+                },
+              ]),
+        ];
+        for (const { signal, item } of notices) {
+          yield* writeBeforeStart({
+            run,
+            rootNode,
+            attempt,
+            turnItems: projection.turnItems,
+            signal,
+            status: "starting",
+            now: yield* DateTime.now,
+            providerInstanceId: run.providerInstanceId,
+            itemProviderThreadId: providerThread.id,
+            item: { type: "system_notice", ...item },
+          });
+        }
+        if (running.length > 0) stillRunning.push(stillRunningContext(stoppedWork.from, running));
       }
       const existingSessionProjection = projection.providerSessions.find(
         (candidate) => candidate.id === providerSessionId,
@@ -2302,6 +2345,7 @@ export const layer: Layer.Layer<
           : stoppedPullRequestWatchesNote(stoppedPullRequestWatches),
         watchesOfOriginal,
         scheduledContext,
+        ...stillRunning,
       ]
         .filter((part) => part !== "")
         .join("\n\n");

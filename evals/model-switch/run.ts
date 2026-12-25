@@ -133,7 +133,9 @@ const runSample = Effect.fn("evaluateModelSwitch.sample")(function* (entry: Case
         call_id: call.call_id,
         output: String(call.name).startsWith("t3_")
           ? "The thread could not be read right now. Try again later."
-          : "Done.",
+          : call.name === "run_command"
+            ? (entry.shell ?? "Done.")
+            : "Done.",
       });
   }
   return { pass: entry.passes({ text, calls }), text, calls, tokens };

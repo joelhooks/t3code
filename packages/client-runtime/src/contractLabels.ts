@@ -271,14 +271,23 @@ export function sourceControlInstallHintText(hint: string, resolve: M = mSource)
   return known === undefined ? hint : resolve(known);
 }
 
+/** Whether a notice's label is all it has to say, worded here and not by the server. */
+export const noticeSaysItInItsLabel = (item: OrchestrationV2TurnItem): boolean =>
+  item.type === "system_notice" &&
+  (item.stoppedWork !== undefined || item.stillRunning !== undefined);
+
 /** A notice's text: the server writes English, so what a client can word itself comes as data. */
 export function systemNoticeLabel(
   notice: Pick<
     Extract<OrchestrationV2TurnItem, { type: "system_notice" }>,
-    "message" | "stoppedWork"
+    "message" | "stoppedWork" | "stillRunning"
   >,
   resolve: M = mSource,
 ): string {
+  if (notice.stillRunning !== undefined) {
+    const { from, names } = notice.stillRunning;
+    return resolve(msg`Still running from ${{ from }}: ${{ names: names.join(", ") }}`);
+  }
   if (notice.stoppedWork === undefined) return notice.message;
   const { from, to, names } = notice.stoppedWork;
   // The names come first: a phone cuts the line.

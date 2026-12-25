@@ -22,7 +22,7 @@ A promise an agent made only in its prose is not recognized as open work. If one
 
 ## What happens to the previous agent
 
-Background commands it started keep running, but it no longer works on the thread by itself. Claude also loses its tools until you switch back, and subagents it still had running are stopped; the thread says which.
+Background commands it started keep running, but it no longer works on the thread by itself. Claude also loses its tools until you switch back, and subagents it still had running are stopped. The thread says what was stopped and what Claude left running. The new model is told what still runs, so it does not start a second copy of your dev server.
 
 ## Context limits and configuration
 

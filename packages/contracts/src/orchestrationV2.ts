@@ -2232,6 +2232,12 @@ const OrchestrationV2StoppedWork = Schema.Struct({
   names: Schema.Array(Schema.String),
 });
 
+/** What the provider a thread moved away from left running. */
+const OrchestrationV2StillRunning = Schema.Struct({
+  from: Schema.String,
+  names: Schema.Array(Schema.String),
+});
+
 /** A same-harness model or effort change that took effect with this message. */
 export const OrchestrationV2ModelSwitch = Schema.Struct({
   from: ModelSelection,
@@ -2572,6 +2578,7 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       level: Schema.optional(OrchestrationV2SystemNoticeLevel),
       mcpSignIn: Schema.optional(OrchestrationV2McpSignIn),
       stoppedWork: Schema.optional(OrchestrationV2StoppedWork),
+      stillRunning: Schema.optional(OrchestrationV2StillRunning),
     }),
     Schema.Struct({
       ...base,

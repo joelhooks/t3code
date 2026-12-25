@@ -2,6 +2,7 @@ import type {
   OrchestrationV2FileChangeDetail,
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
+import { noticeSaysItInItsLabel } from "@t3tools/client-runtime/contract-labels";
 import { turnItemHasDetail } from "@t3tools/client-runtime/work-log/item-detail";
 import { isHostPath, resolveWorkspaceFilePath } from "@t3tools/shared/path";
 import { collectToolFilePaths } from "@t3tools/shared/toolActivity";
@@ -95,7 +96,7 @@ export function inspectorRepeatsLabel(item: OrchestrationV2TurnItem, label: stri
   switch (item.type) {
     case "system_notice":
       // The label is worded in the app's language, the message is the server's English.
-      return item.stoppedWork !== undefined || item.message.trim() === text;
+      return noticeSaysItInItsLabel(item) || item.message.trim() === text;
     case "notification":
       return (
         item.detail?.trim() === text ||

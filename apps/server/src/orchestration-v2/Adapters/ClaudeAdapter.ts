@@ -4944,8 +4944,9 @@ const CLAUDE_SCHEDULED_WAKEUP_TASK: OrchestrationV2PendingBackgroundTask = {
 
 // A command, not a background_task: the job is listed and stoppable without holding the thread
 // Working between runs.
+const CLAUDE_SESSION_CRON_TASK_PREFIX = "claude-session-cron:";
 const claudeSessionCronTask = (cron: SessionCronSummary): OrchestrationV2PendingBackgroundTask => ({
-  taskId: `claude-session-cron:${cron.id}`,
+  taskId: `${CLAUDE_SESSION_CRON_TASK_PREFIX}${cron.id}`,
   kind: "command",
   description: `Scheduled job (${cron.schedule})`,
 });
@@ -19013,7 +19014,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             const live = yield* Ref.get(queryContext);
             if (live === null || hasClaudeQueryEnded(live)) {
               yield* awaitRefusalFailedExit;
-              return [];
+              return { stopped: [], running: [] };
             }
             const helpers = [...(yield* Ref.get(sessionSubagentsByTaskId))].filter(
               ([, subagent]) =>
@@ -19021,23 +19022,36 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 !live.subagentsFromEarlierProcesses.has(subagent),
             );
             const stopped = helpers.map(([, { task }]) => task.title ?? task.prompt);
+            const roster = rosterForNativeThread(
+              yield* Ref.get(pendingBackgroundTasksByNativeThread),
+              live.nativeThreadId,
+            );
+            const isHelper = (id: string | undefined) => helpers.some(([taskId]) => taskId === id);
+            const running: Array<string> = [];
             const refused = yield* Effect.result(setToolsRefused(live, true));
             if (Result.isFailure(refused)) {
               yield* Effect.logWarning("orchestration-v2.claude-tool-refusal-failed", {
                 providerSessionId: input.providerSessionId,
                 cause: refused.failure,
               });
-              const roster = rosterForNativeThread(
-                yield* Ref.get(pendingBackgroundTasksByNativeThread),
-                live.nativeThreadId,
-              );
               for (const [taskId, task] of roster) {
-                if (task.description !== undefined && !helpers.some(([id]) => id === taskId))
+                if (task.description !== undefined && !isHelper(taskId))
                   stopped.push(task.description);
               }
               refusalFailedExit = live.query.exited ?? Effect.void;
               yield* closeLiveQueryForNativeThread(live.nativeThreadId);
               yield* awaitRefusalFailedExit;
+            } else {
+              for (const task of roster.values()) {
+                if (
+                  task.description !== undefined &&
+                  (task.kind === "command" || task.kind === "monitor") &&
+                  // Its timers only wake Claude, which takes no turn now.
+                  !task.taskId.startsWith(CLAUDE_SESSION_CRON_TASK_PREFIX) &&
+                  !isHelper(task.parentTaskId)
+                )
+                  running.push(task.description);
+              }
             }
             // The new provider's turn does not wait for this session's messages.
             yield* Effect.forkIn(
@@ -19053,7 +19067,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               }),
               sessionScope,
             );
-            return stopped;
+            return { stopped, running };
           }),
           // Finished background work owes Claude a wake. From waking up to its first answer, only the
           // turn it asked for shows that Claude works.

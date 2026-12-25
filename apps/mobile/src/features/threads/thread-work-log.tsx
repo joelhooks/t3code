@@ -20,6 +20,7 @@ import {
   userInputRequestQuestions,
 } from "@t3tools/client-runtime/work-log/user-input";
 import * as Haptics from "expo-haptics";
+import { noticeSaysItInItsLabel } from "@t3tools/client-runtime/contract-labels";
 import { asleepUntilLabel } from "@t3tools/client-runtime/state/thread-status";
 import { T, useGT, useMessages, plural, part } from "gt-react-native";
 import { useAsleepTime } from "./useAsleepTime";
@@ -1464,8 +1465,7 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
   const displayText =
     readTitle ?? row.groupStandIn?.label ?? workEntryRowLabel(workEntry, expanded, messages);
   const expandedRetry = expanded && notice.type === "error" && notice.retry !== undefined;
-  const expandedNotice =
-    expanded && notice.type === "system_notice" && notice.stoppedWork !== undefined;
+  const expandedNotice = expanded && noticeSaysItInItsLabel(notice);
   const accessiblePreview = [previewText, expandedRetry ? displayText : answerPreview]
     .filter(Boolean)
     .join(": ");

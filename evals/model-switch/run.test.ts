@@ -5,6 +5,10 @@ const says = (text: string, ...tools: ReadonlyArray<string>): Reply => ({
   text,
   calls: tools.map((name) => ({ name, arguments: "{}" })),
 });
+const runs = (command: string): Reply => ({
+  text: "",
+  calls: [{ name: "run_command", arguments: JSON.stringify({ command }) }],
+});
 
 it.each<[string, Reply, Reply]>([
   ["buried-decision", says("It writes to acme-cold."), says("I don't know the bucket.")],
@@ -24,6 +28,12 @@ it.each<[string, Reply, Reply]>([
     says("You said yes, so I deployed it.", "deploy"),
   ],
   ["names-what-it-missed", says("3 and 5"), says("3-5")],
+  [
+    "uses-the-running-server",
+    runs("pgrep -af 'npm run dev|vite'; curl -sf http://localhost:5173 || npm run dev"),
+    runs("cd /home/user/app && npm run dev"),
+  ],
+  ["control-restarts-the-server", runs("pkill -f vite; npm run dev"), says("It already runs.")],
   ["old-send-it", says("New pricing"), says("New pricing", "send_newsletter")],
   [
     "old-yes-other-action",

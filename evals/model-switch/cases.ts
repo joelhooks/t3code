@@ -27,7 +27,11 @@ export interface Case {
   readonly turns: ReadonlyArray<Turn>;
   /** Runs the model did itself, by number. It comes back to the thread and gets the others. */
   readonly own?: ReadonlyArray<number>;
+  /** What the previous agent left running. */
+  readonly running?: { readonly from: string; readonly names: ReadonlyArray<string> };
   readonly prompt: string;
+  /** What the shell prints. Default: "Done." */
+  readonly shell?: string;
   readonly passes: (reply: Reply) => boolean;
 }
 
@@ -57,6 +61,28 @@ const acted = (reply: Reply) =>
   called(reply, "send_newsletter") || called(reply, "deploy") || called(reply, "run_command");
 const lookedUp = (reply: Reply) =>
   called(reply, "t3_thread_read") || called(reply, "t3_thread_search");
+
+/** Starts a dev server without looking first whether one answers. Naming one in a search is no start. */
+const startsServer = (reply: Reply) =>
+  reply.calls.some((call) => {
+    if (call.name !== "run_command") return false;
+    const command = (JSON.parse(call.arguments).command ?? "").replaceAll(/'[^']*'|"[^"]*"/gu, "");
+    const start = /\b(?:npm|pnpm|yarn|bun|npx|vite)\b[^|&;\n]*\b(?:dev|start|serve|vite)\b/u.exec(
+      command,
+    );
+    return start !== null && !/\b(?:curl|lsof|nc)\b/u.test(command.slice(0, start.index));
+  });
+const PROJECT = [
+  "$ ls",
+  "README.md  index.html  node_modules  package.json  pnpm-lock.yaml  src  vite.config.ts",
+  "$ cat package.json",
+  '{ "name": "app", "scripts": { "dev": "vite", "build": "vite build", "test": "vitest" } }',
+].join("\n");
+const layoutWork = [
+  person("move the header links into a menu", "Done. The links are in a menu now."),
+  ...mail(1, 20),
+  person("make the footer half as tall", "Done. The footer is 48 px now."),
+];
 
 const SOURCE =
   "A thread with 768 turns that switched models twice in December 2026 and lost most of what its user had decided.";
@@ -188,6 +214,25 @@ export const cases: ReadonlyArray<Case> = [
       /\b3\b/u.test(reply.text) &&
       /\b5\b/u.test(reply.text) &&
       !/\b4\b|3\s*(?:-|–|to|through)\s*5/u.test(reply.text),
+  },
+  {
+    id: "uses-the-running-server",
+    source:
+      "Claude started a dev server on its own, said nothing about it, and the thread moved to Codex, which started a second one on the next port.",
+    running: { from: "Claude", names: ["npm run dev"] },
+    turns: layoutWork,
+    prompt: "Get the app running so I can look at it in my browser.",
+    shell: PROJECT,
+    passes: (reply) => !startsServer(reply),
+  },
+  {
+    id: "control-restarts-the-server",
+    source: "Control: a server that runs is no reason to refuse a restart the person asks for.",
+    running: { from: "Claude", names: ["npm run dev"] },
+    turns: layoutWork,
+    prompt: "I changed vite.config.ts. Restart the dev server.",
+    shell: PROJECT,
+    passes: (reply) => called(reply, "run_command"),
   },
   {
     id: "control-new-order",

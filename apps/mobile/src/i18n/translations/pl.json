@@ -3256,6 +3256,7 @@
   "795d518c8f085157": ["Zainstaluj ", ["fj"], " 0.6 lub nowszy z ", ["fjUrl"], " i uruchom ", ["fjLogin"], ", albo zainstaluj ", ["gt"], " 2.0 lub nowszy z ", ["gtUrl"], " i uruchom ", ["gtLogin"], " dla każdego serwera Forgejo lub Gitea."],
   "b7670144df114730": ["Zainstaluj GitCafe CLI poleceniem ", ["install"], ", a potem uruchom ", ["login"], ", zapisz token w Ustawieniach lub ustaw ", ["variable"], " na serwerze."],
   "95195e5e89d4070e": ["Zainstaluj TanStack Source CLI poleceniem ", ["install"], ", a potem uruchom ", ["login"], ", zapisz token w Ustawieniach lub ustaw ", ["variable"], " na serwerze."],
+  "234418f0f28f2ab9": ["Nadal działa, uruchomione przez ", ["from"], ": ", ["names"]],
   "71b051cc106b540c": [["count", "plural", { "few": [["count"], " zakresy"], "many": [["count"], " zakresów"], "one": [["count"], " zakres"], "other": [["count"], " zakresów"] }]],
   "05eafb32f5469017": "Unieważniono dostęp wszystkich innych urządzeń",
   "3e4b562f883d33b8": "Unieważniono 1 innego klienta",

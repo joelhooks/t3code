@@ -76,6 +76,7 @@
   "795d518c8f085157": ["Zainstaluj ", ["fj"], " 0.6 lub nowszy z ", ["fjUrl"], " i uruchom ", ["fjLogin"], ", albo zainstaluj ", ["gt"], " 2.0 lub nowszy z ", ["gtUrl"], " i uruchom ", ["gtLogin"], " dla każdego serwera Forgejo lub Gitea."],
   "b7670144df114730": ["Zainstaluj CLI GitCafe poleceniem ", ["install"], ", a następnie wykonaj ", ["login"], ", zapisz token w Ustawieniach albo ustaw ", ["variable"], " na serwerze."],
   "95195e5e89d4070e": ["Zainstaluj CLI TanStack Source poleceniem ", ["install"], ", a następnie wykonaj ", ["login"], ", zapisz token w Ustawieniach albo ustaw ", ["variable"], " na serwerze."],
+  "234418f0f28f2ab9": ["Nadal działa, uruchomione przez ", ["from"], ": ", ["names"]],
   "a279312cbf1d834e": "Oczekiwanie w pierwotnym wątku",
   "ba8d5d38bac36bdf": "Wysłano",
   "d9fb5f81e4193e31": "Nie wysłano",

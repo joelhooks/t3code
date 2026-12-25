@@ -51,6 +51,12 @@ export const scheduledResponseContext = (response: string): string => {
   ].join("\n");
 };
 
+/** What the provider before this one left running, so that the new one does not start it again. */
+export const stillRunningContext = (from: string, names: ReadonlyArray<string>): string =>
+  `Still running in the background, started by ${from}, the agent before you: ${names
+    .map((name) => JSON.stringify(quoteSlashCommands(removeSecrets(name))))
+    .join(", ")}. Use what runs; do not start it a second time.`;
+
 const NOTHING_INLINE = {
   context: "",
   offered: Effect.void,

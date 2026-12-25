@@ -3237,6 +3237,7 @@
   "795d518c8f085157": ["Installez ", ["fj"], " 0.6 ou version ultérieure depuis ", ["fjUrl"], " et exécutez ", ["fjLogin"], ", ou installez ", ["gt"], " 2.0 ou version ultérieure depuis ", ["gtUrl"], " et exécutez ", ["gtLogin"], " pour chaque serveur Forgejo ou Gitea."],
   "b7670144df114730": ["Installez la CLI GitCafe avec ", ["install"], ", puis exécutez ", ["login"], ", enregistrez un jeton dans Paramètres ou définissez ", ["variable"], " sur le serveur."],
   "95195e5e89d4070e": ["Installez la CLI TanStack Source avec ", ["install"], ", puis exécutez ", ["login"], ", enregistrez un jeton dans Paramètres ou définissez ", ["variable"], " sur le serveur."],
+  "234418f0f28f2ab9": ["Toujours en cours, lancé par ", ["from"], " : ", ["names"]],
   "71b051cc106b540c": [["count", "plural", { "one": [["count"], " portée"], "other": [["count"], " portées"] }]],
   "05eafb32f5469017": "Accès révoqué pour tous les autres appareils",
   "3e4b562f883d33b8": "1 autre client révoqué",

@@ -109,7 +109,11 @@ import {
 } from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
 import { mSource, msg, plural, part, type M, type Msg } from "gt-i18n";
-import { runStopReasonLabel, systemNoticeLabel } from "../contractLabels.ts";
+import {
+  noticeSaysItInItsLabel,
+  runStopReasonLabel,
+  systemNoticeLabel,
+} from "../contractLabels.ts";
 import {
   IDLE_COMPACTION_TITLES,
   IDLE_COMPACTING_LABELS,
@@ -1205,7 +1209,7 @@ function toFeedActivity(
     if (item.type === "notification") return item.detail?.trim() || null;
     if (item.type === "error" && item.retry !== undefined) return null;
     // Its label says it all; opening the row shows the whole label.
-    if (item.type === "system_notice" && item.stoppedWork !== undefined) return null;
+    if (noticeSaysItInItsLabel(item)) return null;
     return formatItemFullDetail(row, item, resolve);
   });
   const getCopyText = memoizeValue(() => {

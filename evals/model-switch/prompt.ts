@@ -13,7 +13,10 @@ import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { handoffByteCap, handoffTotalByteCap } from "@t3tools/provider-core/server/handoffBudget";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import { withInlineContext } from "../../apps/server/src/orchestration-v2/ContextHandoffDelivery.ts";
+import {
+  stillRunningContext,
+  withInlineContext,
+} from "../../apps/server/src/orchestration-v2/ContextHandoffDelivery.ts";
 import {
   handoffCoverage,
   handoffMessages,
@@ -113,7 +116,7 @@ export function storedThread(entry: Pick<Case, "turns">) {
 
 /** The first prompt after the switch, built by the server's own code. */
 export const switchPrompt = Effect.fn("evaluateModelSwitch.prompt")(function* (
-  entry: Pick<Case, "turns" | "prompt" | "own">,
+  entry: Pick<Case, "turns" | "prompt" | "own" | "running">,
 ) {
   const { runs, items: stored } = storedThread(entry);
   const missed = runs.filter((run) => !entry.own?.includes(run.ordinal));
@@ -136,5 +139,12 @@ export const switchPrompt = Effect.fn("evaluateModelSwitch.prompt")(function* (
     budget: handoffTotalByteCap(TOKEN_CAP),
     fill: handoffByteCap(TOKEN_CAP),
   });
-  return withInlineContext(renderHandoff(selected), entry.prompt);
+  const history = renderHandoff(selected);
+  const { running } = entry;
+  return withInlineContext(
+    running === undefined
+      ? history
+      : `${history}\n\n${stillRunningContext(running.from, running.names)}`,
+    entry.prompt,
+  );
 });

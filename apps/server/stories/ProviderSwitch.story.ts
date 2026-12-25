@@ -10,7 +10,10 @@ import {
   PROMPT_STALLED_ERROR_CODE,
   type OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts/orchestrationV2";
-import { ProviderAdapterProtocolError } from "@t3tools/provider-core/server/ProviderAdapter";
+import {
+  type HandedOffWork,
+  ProviderAdapterProtocolError,
+} from "@t3tools/provider-core/server/ProviderAdapter";
 
 const askToDelete = (
   t: ThreadId,
@@ -946,7 +949,7 @@ describe("Spec: A Busy Provider Hands The Thread Over", () => {
   const codexModel = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
   /** Claude with background work, which keeps its session up. */
   const busyClaude = (
-    handOffThread: () => Effect.Effect<ReadonlyArray<string>, ProviderAdapterProtocolError>,
+    handOffThread: () => Effect.Effect<HandedOffWork, ProviderAdapterProtocolError>,
   ) =>
     Story.make({
       name: "busy-claude",
@@ -978,7 +981,10 @@ describe("Spec: A Busy Provider Hands The Thread Over", () => {
     (path) => {
       let handOffs = 0;
       const story = busyClaude(() =>
-        Effect.sync(() => (++handOffs === 1 ? ["Read the logs"] : [])),
+        Effect.sync(() => ({
+          stopped: ++handOffs === 1 ? ["Read the logs"] : [],
+          running: [],
+        })),
       );
       const { codex } = story.providers;
       const t1 = Thread.ref(`busy-claude-${path}`);
@@ -1027,7 +1033,7 @@ describe("Spec: A Busy Provider Hands The Thread Over", () => {
                 detail: "Claude is still running",
               }),
             )
-          : Effect.succeed([]),
+          : Effect.succeed({ stopped: [], running: [] }),
       ),
     );
     const t1 = Thread.ref("busy-claude-stays");
@@ -1062,6 +1068,8 @@ describe("Spec: A Schedule's Private Session Is Not Part Of A Switch", () => {
       readonly idle?: true;
       readonly projectDisables?: ReadonlyArray<string>;
       readonly scheduledTasks?: Readonly<Record<string, string>>;
+      /** What a handover leaves running; it then stops nothing. */
+      readonly leaves?: ReadonlyArray<string>;
       /** Only Claude hands a thread over, as in the real adapters. */
       readonly onlyClaudeHandsOver?: true;
       readonly reportsSteers?: true;
@@ -1075,7 +1083,9 @@ describe("Spec: A Schedule's Private Session Is Not Part Of A Switch", () => {
       handOffThread: (session: ProviderSessionId) =>
         Effect.sync(() => {
           taken.add(session);
-          return ["Read the logs"];
+          return options.leaves === undefined
+            ? { stopped: ["Read the logs"], running: [] }
+            : { stopped: [], running: options.leaves };
         }),
     } as const;
     const { handOffThread: _none, ...staying } = busy;
@@ -1933,6 +1943,72 @@ describe("Spec: A Schedule's Private Session Is Not Part Of A Switch", () => {
       );
     },
   );
+
+  const notices = (p: OrchestrationV2ThreadProjection) =>
+    p.turnItems.flatMap((item) => (item.type === "system_notice" ? [item.message] : []));
+
+  it.effect("what goes on running is named once, in the chat and to the new provider", () => {
+    const { story, t, turn, created } = chat("leaves-running", { leaves: ["npm run dev"] });
+    const named = Story.projection(t, (p) => {
+      assert.deepEqual(notices(p), ["Still running from Claude: npm run dev"]);
+    });
+    return story(
+      created,
+      ...turn("claude", "hello"),
+      Story.when(Thread.send(t, "carry on", model("codex"))),
+      Story.turnStarts(
+        t,
+        /hello[\s\S]*Still running in the background, started by Claude[^\n]*"npm run dev"[^\n]*\n\nUser message:\ncarry on$/,
+        { provider: story.providers.codex },
+      ),
+      named,
+      Story.emit(Provider.turnCompleted(t)),
+      Story.when(Thread.send(t, "and more", model("codex"))),
+      Story.turnStarts(t, /^and more$/, { provider: story.providers.codex }),
+      named,
+      Story.emit(Provider.turnCompleted(t)),
+    );
+  });
+
+  it.effect("the next provider still hears of it when the first start did not reach it", () => {
+    const { story, t, turn, created } = chat("leaves-running-retry", { leaves: ["npm run dev"] });
+    const { codex } = story.providers;
+    return story(
+      created,
+      ...turn("claude", "hello"),
+      Story.when(Thread.send(t, "carry on", model("codex"))),
+      Story.turnStarts(t, /"npm run dev"/, { provider: codex }),
+      Story.emit(Provider.turnInterrupted(t, { promptDropped: true })),
+      Story.when(Thread.send(t, "try again", model("codex"))),
+      Story.turnStarts(t, /"npm run dev"[\s\S]*try again$/, { provider: codex }),
+      Story.emit(Provider.turnCompleted(t)),
+    );
+  });
+
+  it.effect("a job that is cut off is named also when only its command goes on", () => {
+    const { story, t, turn, created } = chat("job-leaves-running", {
+      leaves: ["npm run build"],
+      scheduledTasks: { "task:claude": "Daily report" },
+    });
+    const { claude } = story.providers;
+    return story(
+      created,
+      ...turn("codex", "hello"),
+      Story.when(Thread.send(t, "daily job", job("claude"))),
+      Story.turnStarts(t, /daily job$/, { provider: claude }),
+      Story.when(Thread.steer(t, "look at this too")),
+      Story.call(claude.steerTurn, { threadId: t }),
+      Story.succeed(claude.steerTurn),
+      Story.emit(Provider.turnCompleted(t)),
+      ...turn("codex", "carry on"),
+      Story.projection(t, (p) => {
+        assert.deepEqual(notices(p), [
+          "Stopped: Daily report. This thread moved from Claude to Codex.",
+          "Still running from Claude: npm run build",
+        ]);
+      }),
+    );
+  });
 
   describe.each([
     ["a crash", "startup"],
