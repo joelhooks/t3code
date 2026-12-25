@@ -193,3 +193,35 @@ export const expectHeldForAPerson = Effect.fnUntraced(function* (
   // Not T3 Code's own records: a turn can be on record whose prompt never left.
   expect(yield* world.promptsAtAgent(EVERY_WAKE)).toBe(atAgent);
 });
+
+/** For a wake whose prompt may have been on its way when the server was killed. */
+export const LABEL = "marker file";
+export const INSTRUCTION = "Read the marker and carry on.";
+export const BEFORE_IT_IS_RECORDED: AwakesHoldPoint = "before_prompt_recorded";
+
+/** A stopped server with a watch that wakes its thread at once. */
+export const armMatched = Effect.fnUntraced(function* (world: World) {
+  yield* world.restore("thread");
+  yield* (yield* FileSystem.FileSystem).writeFileString(world.marker, "");
+  yield* world.saveArmed({
+    label: LABEL,
+    command: `test -f '${world.marker}'`,
+    instruction: INSTRUCTION,
+  });
+});
+
+/** Waits until the wake is delivered and nothing is owed, queued or running. */
+export const settled = (world: World, server: RealServer.Running) =>
+  world.eventually(
+    server,
+    "the wake settled",
+    Effect.gen(function* () {
+      const { facts } = yield* world.watch;
+      const isSettled =
+        facts.deliveries === 1 &&
+        facts.pending.length === 0 &&
+        facts.turn === null &&
+        (yield* world.openRuns) === 0;
+      return isSettled ? true : undefined;
+    }),
+  );
