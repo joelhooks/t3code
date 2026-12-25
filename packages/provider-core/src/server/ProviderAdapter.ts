@@ -946,9 +946,12 @@ export interface ProviderAdapterSessionRuntime {
   /**
    * Another provider took over the thread. Until its next `startTurn`, end every turn the agent
    * starts by itself and request no continuation for it. Set it when the agent can start one. The
-   * new provider's turn waits for this, so do the work in the background.
+   * new provider's turn waits for this, and a failure keeps it away. Returns the names of the work
+   * it stops, for the chat.
    */
-  readonly handOffThread?: (threadId: ThreadId) => Effect.Effect<void>;
+  readonly handOffThread?: (
+    threadId: ThreadId,
+  ) => Effect.Effect<ReadonlyArray<string> | void, ProviderAdapterError>;
   /**
    * Set only if all session background tasks and tool calls end with its process. Releasing the
    * session then clears its task roster and interrupts its open tool calls; otherwise threads

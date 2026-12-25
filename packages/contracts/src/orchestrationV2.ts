@@ -2159,6 +2159,13 @@ const OrchestrationV2McpSignIn = Schema.Struct({
   requested: Schema.optionalKey(Schema.Literal(true)),
 });
 
+/** What a switch to another provider stopped. Clients word it; `message` is for older ones. */
+const OrchestrationV2StoppedWork = Schema.Struct({
+  from: Schema.String,
+  to: Schema.String,
+  names: Schema.Array(Schema.String),
+});
+
 /** A same-harness model or effort change that took effect with this message. */
 export const OrchestrationV2ModelSwitch = Schema.Struct({
   from: ModelSelection,
@@ -2496,6 +2503,7 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       message: Schema.String,
       level: Schema.optional(OrchestrationV2SystemNoticeLevel),
       mcpSignIn: Schema.optional(OrchestrationV2McpSignIn),
+      stoppedWork: Schema.optional(OrchestrationV2StoppedWork),
     }),
     Schema.Struct({
       ...base,

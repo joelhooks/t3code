@@ -205,6 +205,7 @@ import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Scheduler from "effect/Scheduler";
 import * as Semaphore from "effect/Semaphore";
@@ -6382,6 +6383,8 @@ interface ClaudeLiveQueryContext {
   resumesAtThinking: boolean;
   permissionMode: PermissionMode;
   stopping: boolean;
+  // Another provider has the thread, so Claude Code refuses every tool call.
+  toolsRefused: boolean;
   // A turn that had not attached when the CLI exited fails its start with this cause.
   exitCause: Cause.Cause<ClaudeAgentSdkQueryRunnerError> | undefined;
   readonly subagentsFromEarlierProcesses: ReadonlySet<ActiveClaudeSubagent>;
@@ -12695,6 +12698,50 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           );
         });
 
+        // An interrupt loses to Claude's first tool call when this server is busy. Claude Code holds this
+        // rule itself, for its subagents too, so it also stands while the server is frozen or gone.
+        const setToolsRefused = Effect.fnUntraced(
+          function* (live: ClaudeLiveQueryContext, refused: boolean) {
+            const { settings } = live.options;
+            const own = typeof settings === "object" ? settings.permissions : undefined;
+            live.toolsRefused = refused;
+            yield* live.query.applyFlagSettings({
+              permissions: { ...own, deny: refused ? ["*"] : (own?.deny ?? []) },
+            });
+            if (!refused) return;
+            // An older Claude Code cannot answer; a company policy can leave the rule without effect.
+            const rules = yield* live.query.listPermissionRules;
+            if (
+              !rules.some(
+                (rule) =>
+                  rule.behavior === "deny" && rule.rule === "*" && rule.notInEffect !== true,
+              )
+            ) {
+              return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+                driver: CLAUDE_PROVIDER,
+                detail: "Claude Code did not apply the rule that refuses its tools.",
+              });
+            }
+          },
+          (effect) => Effect.timeout(effect, "5 seconds"),
+        );
+
+        // A process that did not take the rule is closed, which also ends what it left running. Until it
+        // is gone it can still use tools, so each later start asks again.
+        let refusalFailedExit: Effect.Effect<void> = Effect.void;
+        const awaitRefusalFailedExit = Effect.suspend(() => refusalFailedExit).pipe(
+          Effect.timeout("15 seconds"),
+          Effect.mapError(
+            (cause) =>
+              new ProviderAdapter.ProviderAdapterProtocolError({
+                driver: CLAUDE_PROVIDER,
+                detail:
+                  "Claude is still running for this thread and T3 Code could not stop it, so the new provider was not started. Try again in a moment, or restart T3 Code.",
+                cause,
+              }),
+          ),
+        );
+
         // Claude can have started a turn before the handoff reached it.
         const endOpenHandedOffWake = Effect.gen(function* () {
           const live = yield* Ref.get(queryContext);
@@ -16850,6 +16897,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             resumesAtThinking: false,
             permissionMode: queryOptions.permissionMode,
             stopping: false,
+            toolsRefused: false,
             exitCause: undefined,
             streamEnded: false,
             handedOffSubagents: new Set(),
@@ -17116,6 +17164,22 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               yield* Deferred.await(previousQuery.closed).pipe(Effect.timeoutOption("10 seconds"));
             }
             handedOff = false;
+            if (previousQuery?.toolsRefused === true && !hasClaudeQueryEnded(previousQuery)) {
+              yield* setToolsRefused(previousQuery, false).pipe(
+                Effect.catch((cause) =>
+                  closeLiveQueryForNativeThread(previousQuery.nativeThreadId).pipe(
+                    Effect.andThen(
+                      new ProviderAdapter.ProviderAdapterProtocolError({
+                        driver: CLAUDE_PROVIDER,
+                        detail:
+                          "Claude did not get its tools back after another provider worked on this thread, so T3 Code ended its process. Send the message again to start a new one.",
+                        cause,
+                      }),
+                    ),
+                  ),
+                ),
+              );
+            }
             yield* Ref.update(lastTurnRouteByNativeThread, (current) => {
               const updated = new Map(current);
               updated.set(nativeThreadId, {
@@ -18589,12 +18653,53 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           reportsPromptHandover: true,
           events: Stream.fromEffectRepeat(Queue.take(events)),
           backgroundTasksEndWithProcess: true,
-          handOffThread: () =>
-            Effect.suspend(() => {
-              handedOff = true;
-              // The new provider's turn does not wait for this session's messages.
-              return Effect.forkIn(endOpenHandedOffWake, sessionScope);
-            }).pipe(Effect.asVoid),
+          handOffThread: Effect.fn("ClaudeAdapter.handOffThread")(function* () {
+            handedOff = true;
+            const live = yield* Ref.get(queryContext);
+            if (live === null || hasClaudeQueryEnded(live)) {
+              yield* awaitRefusalFailedExit;
+              return [];
+            }
+            const helpers = [...(yield* Ref.get(sessionSubagentsByTaskId))].filter(
+              ([, subagent]) =>
+                subagent.task.status === "running" &&
+                !live.subagentsFromEarlierProcesses.has(subagent),
+            );
+            const stopped = helpers.map(([, { task }]) => task.title ?? task.prompt);
+            const refused = yield* Effect.result(setToolsRefused(live, true));
+            if (Result.isFailure(refused)) {
+              yield* Effect.logWarning("orchestration-v2.claude-tool-refusal-failed", {
+                providerSessionId: input.providerSessionId,
+                cause: refused.failure,
+              });
+              const roster = rosterForNativeThread(
+                yield* Ref.get(pendingBackgroundTasksByNativeThread),
+                live.nativeThreadId,
+              );
+              for (const [taskId, task] of roster) {
+                if (task.description !== undefined && !helpers.some(([id]) => id === taskId))
+                  stopped.push(task.description);
+              }
+              refusalFailedExit = live.query.exited ?? Effect.void;
+              yield* closeLiveQueryForNativeThread(live.nativeThreadId);
+              yield* awaitRefusalFailedExit;
+            }
+            // The new provider's turn does not wait for this session's messages.
+            yield* Effect.forkIn(
+              Effect.gen(function* () {
+                if (Result.isSuccess(refused)) {
+                  for (const [taskId] of helpers) {
+                    yield* live.query
+                      .stopTask(taskId)
+                      .pipe(Effect.timeout("15 seconds"), Effect.ignore);
+                  }
+                }
+                yield* endOpenHandedOffWake;
+              }),
+              sessionScope,
+            );
+            return stopped;
+          }),
           // Finished background work owes Claude a wake. From waking up to its first answer, only the
           // turn it asked for shows that Claude works.
           releaseOnNetworkChange: Effect.gen(function* () {

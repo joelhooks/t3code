@@ -10585,6 +10585,112 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  it.effect("[#65509] a handed-off Claude has no tools until T3 gives it a turn", () =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness();
+      const denied = () =>
+        h.claude
+          .flagSettingsWrites()
+          .flatMap(({ permissions }) => (permissions ? [permissions.deny] : []));
+      yield* h.startTurn("Look into the logs with a subagent.");
+      yield* h.claude.emitAll([
+        F.taskStarted({
+          taskId: "logs",
+          toolUseId: "toolu_logs",
+          taskType: "local_agent",
+          description: "Read the logs",
+        }),
+        turnOneResult,
+      ]);
+      yield* h.awaitTerminal(1);
+
+      assert.deepEqual(yield* h.runtime.handOffThread!(h.threadId), ["Read the logs"]);
+      yield* h.claude.emitAndWait(F.taskNotification({ taskId: "logs", status: "stopped" }));
+      assert.deepEqual(h.claude.stoppedTaskIds(), ["logs"]);
+      // Each of the new provider's turns hands over again.
+      assert.deepEqual(yield* h.runtime.handOffThread!(h.threadId), []);
+      assert.deepEqual(denied(), [["*"], ["*"]]);
+      assert.equal(h.claude.closeCount(), 0);
+
+      yield* h.startWakeTurn("The watch matched.", { providerTurnOrdinal: 2 });
+      assert.deepEqual(denied(), [["*"], ["*"], []]);
+      assert.equal(h.claude.processCount(), 1);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  const refusalFailures = {
+    "company policy": Effect.succeed([{ behavior: "deny" as const, rule: "*", notInEffect: true }]),
+    "old Claude Code": Effect.fail(claudeRunnerError("listPermissionRules", "unsupported")),
+    "hung process": Effect.never,
+  };
+  it.effect.each(["company policy", "old Claude Code", "hung process"] as const)(
+    "[#65509] ends a Claude that does not refuse its tools (%s) before the new provider starts",
+    (why) =>
+      Effect.gen(function* () {
+        const h = yield* makeClaudeHarness({
+          query: { closeEndsStream: false, mcp: { listPermissionRules: refusalFailures[why] } },
+        });
+        yield* h.startTurn("Run the build in the background.");
+        yield* h.claude.emitAll([wakeTaskStarted, turnOneResult]);
+        yield* h.awaitTerminal(1);
+
+        // It ignores the request to exit, so nothing may start beside it.
+        const handOff = Effect.suspend(() => h.runtime.handOffThread!(h.threadId));
+        const first = yield* Effect.forkChild(Effect.exit(handOff), { startImmediately: true });
+        yield* TestClock.adjust("40 seconds");
+        assert.match(String(yield* Fiber.join(first)), /still running/);
+        assert.equal(h.claude.closeCount(), 1);
+
+        yield* h.claude.endProcess(0);
+        assert.isTrue(Exit.isSuccess(yield* Effect.exit(handOff)));
+      }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("[#65509] names what ended with a Claude that does not refuse its tools", () =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness({
+        query: { mcp: { listPermissionRules: refusalFailures["company policy"] } },
+      });
+      yield* h.startTurn("Run the build in the background.");
+      yield* h.claude.emitAll([
+        F.taskStarted({
+          taskId: "build",
+          toolUseId: "toolu_build",
+          taskType: "local_bash",
+          description: "Build the app",
+        }),
+        turnOneResult,
+      ]);
+      yield* h.awaitTerminal(1);
+      assert.deepEqual(yield* h.runtime.handOffThread!(h.threadId), ["Build the app"]);
+
+      yield* h.startTurn("Build it again.", { providerTurnOrdinal: 2 });
+      assert.equal(h.claude.processCount(), 2);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("[#65509] says so when Claude does not get its tools back", () =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness({
+        query: {
+          onApplyFlagSettings: ({ permissions }) =>
+            permissions?.deny?.length === 0
+              ? Effect.fail(claudeRunnerError("applyFlagSettings", "refused"))
+              : Effect.void,
+        },
+      });
+      yield* h.startTurn("Run the build in the background.");
+      yield* h.claude.emitAll([wakeTaskStarted, turnOneResult]);
+      yield* h.awaitTerminal(1);
+      yield* h.runtime.handOffThread!(h.threadId);
+
+      const failed = yield* Effect.exit(h.startTurn("Carry on.", { providerTurnOrdinal: 2 }));
+      assert.match(String(failed), /did not get its tools back/);
+      yield* h.startTurn("Carry on.", { providerTurnOrdinal: 3 });
+      assert.equal(h.claude.processCount(), 2);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("settles a continuation whose wake turn a user turn absorbed", () =>
     Effect.gen(function* () {
       const h = yield* makeClaudeHarness();
