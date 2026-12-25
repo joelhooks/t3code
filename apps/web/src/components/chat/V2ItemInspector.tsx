@@ -18,8 +18,9 @@ import {
   turnItemOutputImages,
   turnItemOutputText,
 } from "@t3tools/client-runtime/work-log/item-detail";
+import { isProgramItem, programDetail } from "@t3tools/client-runtime/work-log/program-detail";
 import { useFormattingLocale } from "~/i18n/I18nProvider";
-import { ExternalLinkIcon } from "lucide-react";
+import { ChevronRightIcon, ExternalLinkIcon } from "lucide-react";
 import { memo, type ReactNode, Suspense, use } from "react";
 
 import { canOpenLinksInApp, resolveLinkTarget } from "../../browser/browserLinkTarget";
@@ -32,6 +33,7 @@ import { useDiffThemeName } from "../../lib/diffRendering";
 import { getSyntaxHighlighterPromise } from "../../lib/syntaxHighlighting";
 import { useTurnItemDetail } from "../../state/queries";
 import { Button } from "../ui/button";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import ChatMarkdown from "../ChatMarkdown";
 import { ChatMarkdownAssetImage } from "./ChatMarkdownMedia";
 import { RenderErrorBoundary } from "../RenderErrorBoundary";
@@ -367,6 +369,48 @@ function ToolCallBody(
   );
 }
 
+/** What the program did, then why it stopped. Its code and raw result, advice to the agent included, stay folded. */
+function ProgramBody(props: Parameters<typeof ToolCallBody>[0]) {
+  const detail = programDetail(props.tool, useMessages());
+  if (detail === null)
+    return props.pending ? <ToolOutput {...props} /> : <ToolCallBody {...props} />;
+  return (
+    <div className="space-y-1.5">
+      {detail.steps.length > 0 ? (
+        <ol className="space-y-1">
+          {/* oxlint-disable react/no-array-index-key -- A finished program's steps never move. */}
+          {detail.steps.map(({ text, failed }, index) => (
+            <li
+              key={index}
+              className={cn("wrap-anywhere", failed ? "text-destructive" : "text-foreground/85")}
+            >
+              {text}
+            </li>
+          ))}
+          {/* oxlint-enable react/no-array-index-key */}
+        </ol>
+      ) : null}
+      {detail.error === null ? null : (
+        <p className="wrap-anywhere text-destructive">{detail.error}</p>
+      )}
+      <Collapsible>
+        <CollapsibleTrigger className="group flex items-center gap-1 rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70">
+          <T>Code and raw result</T>
+          <ChevronRightIcon
+            aria-hidden
+            className="size-3 transition-transform group-data-panel-open:rotate-90"
+          />
+        </CollapsibleTrigger>
+        <CollapsiblePanel>
+          <div className="pt-1.5">
+            <ToolCallBody {...props} />
+          </div>
+        </CollapsiblePanel>
+      </Collapsible>
+    </div>
+  );
+}
+
 export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspectorProps) {
   const gt = useGT();
   const m = useMessages();
@@ -558,7 +602,11 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
       ) : null}
 
       {item.type === "dynamic_tool" ? (
-        <ToolCallBody tool={item} {...outputState} onImageExpand={props.onImageExpand} />
+        isProgramItem(item) ? (
+          <ProgramBody tool={item} {...outputState} onImageExpand={props.onImageExpand} />
+        ) : (
+          <ToolCallBody tool={item} {...outputState} onImageExpand={props.onImageExpand} />
+        )
       ) : null}
 
       {item.type === "approval_request" ? <StructuredValue value={item.prompt} /> : null}

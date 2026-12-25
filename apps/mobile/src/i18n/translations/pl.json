@@ -2293,6 +2293,36 @@
   "1fb72ef67210fc7b": "Wprowadź nazwę dla tego konta.",
   "d9fa5c9ce5143da4": ["T3 Code używa nazwy ", ["name"], " dla samego dostawcy. Wybierz inną dla tego konta."],
   "964bf1f1730cb384": [["provider"], " nie jest zainstalowany"],
+  "3ccafbc85a660445": [["count", "plural", { "few": ["przywrócono z archiwum ", ["count"], " wątki"], "many": ["przywrócono z archiwum ", ["count"], " wątków"], "one": ["przywrócono z archiwum ", ["count"], " wątek"], "other": ["przywrócono z archiwum ", ["count"], " wątku"] }]],
+  "6cf514a700790a31": [["count", "plural", { "few": ["cofnięto dokończenie ", ["count"], " wątków"], "many": ["cofnięto dokończenie ", ["count"], " wątków"], "one": ["cofnięto dokończenie ", ["count"], " wątku"], "other": ["cofnięto dokończenie ", ["count"], " wątku"] }]],
+  "684fe25afb6c13fc": [["count", "plural", { "few": ["zmieniono nazwę ", ["count"], " wątków"], "many": ["zmieniono nazwę ", ["count"], " wątków"], "one": ["zmieniono nazwę ", ["count"], " wątku"], "other": ["zmieniono nazwę ", ["count"], " wątku"] }]],
+  "5ac35c1266cf8922": [["count", "plural", { "few": ["zgrupowano ", ["count"], " wątki"], "many": ["zgrupowano ", ["count"], " wątków"], "one": ["zgrupowano ", ["count"], " wątek"], "other": ["zgrupowano ", ["count"], " wątku"] }]],
+  "0491da8b6e66f08a": [["count", "plural", { "few": ["usunięto z grupy ", ["count"], " wątki"], "many": ["usunięto z grupy ", ["count"], " wątków"], "one": ["usunięto z grupy ", ["count"], " wątek"], "other": ["usunięto z grupy ", ["count"], " wątku"] }]],
+  "0780a739ba67f4c9": [["count", "plural", { "few": ["powiązano ", ["count"], " zgłoszenia"], "many": ["powiązano ", ["count"], " zgłoszeń"], "one": ["powiązano ", ["count"], " zgłoszenie"], "other": ["powiązano ", ["count"], " zgłoszenia"] }]],
+  "8b5e0896d9097ca0": [["count", "plural", { "few": ["usunięto powiązanie z ", ["count"], " zgłoszeniami"], "many": ["usunięto powiązanie z ", ["count"], " zgłoszeniami"], "one": ["usunięto powiązanie z ", ["count"], " zgłoszeniem"], "other": ["usunięto powiązanie z ", ["count"], " zgłoszenia"] }]],
+  "be1e7ef4a8ed3773": [["count", "plural", { "few": ["powiązano ", ["count"], " pull requesty"], "many": ["powiązano ", ["count"], " pull requestów"], "one": ["powiązano ", ["count"], " pull request"], "other": ["powiązano ", ["count"], " pull requesta"] }]],
+  "ea625461d2779273": [["count", "plural", { "few": ["przypięto ", ["count"], " wątki"], "many": ["przypięto ", ["count"], " wątków"], "one": ["przypięto ", ["count"], " wątek"], "other": ["przypięto ", ["count"], " wątku"] }]],
+  "4b9afc2f3dad7ad2": [["count", "plural", { "few": ["odpięto ", ["count"], " wątki"], "many": ["odpięto ", ["count"], " wątków"], "one": ["odpięto ", ["count"], " wątek"], "other": ["odpięto ", ["count"], " wątku"] }]],
+  "23f08523dbbf1c77": [["count", "plural", { "few": ["uśpiono ", ["count"], " wątki"], "many": ["uśpiono ", ["count"], " wątków"], "one": ["uśpiono ", ["count"], " wątek"], "other": ["uśpiono ", ["count"], " wątku"] }]],
+  "894f29e443348f29": [["count", "plural", { "few": ["obudzono ", ["count"], " wątki"], "many": ["obudzono ", ["count"], " wątków"], "one": ["obudzono ", ["count"], " wątek"], "other": ["obudzono ", ["count"], " wątku"] }]],
+  "ee942cc7c95a7f97": [["count", "plural", { "few": ["oznaczono jako nieprzeczytane: ", ["count"], " wątki"], "many": ["oznaczono jako nieprzeczytane: ", ["count"], " wątków"], "one": ["oznaczono jako nieprzeczytane: ", ["count"], " wątek"], "other": ["oznaczono jako nieprzeczytane: ", ["count"], " wątku"] }]],
+  "baca638275c267bb": [["count", "plural", { "few": ["odczytano ", ["count"], " wątki"], "many": ["odczytano ", ["count"], " wątków"], "one": ["odczytano ", ["count"], " wątek"], "other": ["odczytano ", ["count"], " wątku"] }]],
+  "2e3e840802f928e7": [["count", "plural", { "few": [["named"], ", ", ["count"], " więcej"], "many": [["named"], ", ", ["count"], " więcej"], "one": [["named"], ", ", ["count"], " więcej"], "other": [["named"], ", ", ["count"], " więcej"] }]],
+  "94b91221bc8d296a": [["first"], ", ", ["second"]],
+  "04e111b8b074ac73": [["count", "plural", { "few": ["Błąd ", ["count"], " programów T3; ", ["deeds"]], "many": ["Błąd ", ["count"], " programów T3; ", ["deeds"]], "one": ["Błąd programu T3; ", ["deeds"]], "other": ["Błąd ", ["count"], " programu T3; ", ["deeds"]] }]],
+  "be488413ce9a9098": [["count", "plural", { "few": [["count"], " programy T3: ", ["deeds"]], "many": [["count"], " programów T3: ", ["deeds"]], "one": ["Program T3: ", ["deeds"]], "other": [["count"], " programu T3: ", ["deeds"]] }]],
+  "e689cd988eca5fa9": [
+    [
+      "count",
+      "plural",
+      {
+        "few": ["Uruchomiono ", ["count"], " programy T3, nieudane: ", ["failed"], ": ", ["deeds"]],
+        "many": ["Uruchomiono ", ["count"], " programów T3, nieudane: ", ["failed"], ": ", ["deeds"]],
+        "one": ["Uruchomiono ", ["count"], " program T3, nieudane: ", ["failed"], ": ", ["deeds"]],
+        "other": ["Uruchomiono ", ["count"], " programu T3, nieudane: ", ["failed"], ": ", ["deeds"]]
+      }
+    ]
+  ],
   "66d9d64f86af6d49": "Użyj w nazwie liter, cyfr i podkreśleń i nie zaczynaj jej od cyfry.",
   "39c008a0b477ef12": "Ten dostawca ma już zmienną o tej nazwie.",
   "9f9e7a9a88cb93e1": "Ta zmienna ma własne pole w sekcji Konfiguracja. Ustaw ją tam.",
@@ -2821,6 +2851,8 @@
   "98766e54ad2d4470": "Brak wyjścia.",
   "e49f3905197ce71b": "Couldn't load output.",
   "cebc83d08a9ca1ac": "Wyjście nie jest już dostępne.",
+  "b3b036764679b587": "Ukryj kod i surowy wynik",
+  "2d5ad2f55238610e": "Pokaż kod i surowy wynik",
   "2a114c4f5385d50d": "Ładowanie wyjścia…",
   "6c7a46304d5a10a9": ["Osiągnięto limit użycia. Ponów po ", ["resetTime"], "."],
   "1879b8ed43369156": "Osiągnięto limit użycia.",
@@ -4911,6 +4943,17 @@
   "db156f54150910d9": [["count", "plural", { "=1": ["Użyto integracji ", ["names"]], "other": ["Użyto integracji ", ["names"]] }]],
   "46b0d70b1b7b9425": ["Użyto ", ["names"]],
   "da4525efcb069c29": [["count", "plural", { "few": ["Wykonano ", ["count"], " inne akcje"], "many": ["Wykonano ", ["count"], " innych akcji"], "one": ["Wykonano ", ["count"], " inną akcję"], "other": ["Wykonano ", ["count"], " innych akcji"] }]],
+  "b05788806dde9026": [["status", "select", { "completed": "Zmieniono nazwę wątku", "failed": "Nie udało się zmienić nazwy wątku", "other": "Zatrzymano zmianę nazwy wątku" }]],
+  "05cc5384667b0cc6": [["status", "select", { "completed": "Zgrupowano wątek", "failed": "Nie udało się zgrupować wątku", "other": "Zatrzymano grupowanie wątku" }]],
+  "9a2ff8a25a2b98d0": [["status", "select", { "completed": "Usunięto wątek z grupy", "failed": "Nie udało się usunąć wątku z grupy", "other": "Zatrzymano usuwanie wątku z grupy" }]],
+  "a47482d195502c79": [["status", "select", { "completed": "Przypięto wątek", "failed": "Nie udało się przypiąć wątku", "other": "Zatrzymano przypinanie wątku" }]],
+  "b7e8122d9f6f7e56": [["status", "select", { "completed": "Odpięto wątek", "failed": "Nie udało się odpiąć wątku", "other": "Zatrzymano odpinanie wątku" }]],
+  "a4bff71603ada770": [["status", "select", { "completed": "Uśpiono wątek", "failed": "Nie udało się uśpić wątku", "other": "Zatrzymano usypianie wątku" }]],
+  "b32beb842f8d4ebd": [["status", "select", { "completed": "Obudzono wątek", "failed": "Nie udało się obudzić wątku", "other": "Zatrzymano budzenie wątku" }]],
+  "05f2504cfee1b98c": [["status", "select", { "completed": "Cofnięto dokończenie wątku", "failed": "Nie udało się cofnąć dokończenia wątku", "other": "Zatrzymano cofanie dokończenia wątku" }]],
+  "92ce31feeb910815": [["status", "select", { "completed": "Przywrócono wątek z archiwum", "failed": "Nie udało się przywrócić wątku z archiwum", "other": "Zatrzymano przywracanie wątku z archiwum" }]],
+  "d081dcdf556217b7": [["status", "select", { "completed": "Oznaczono wątek jako nieprzeczytany", "failed": "Nie udało się oznaczyć wątku jako nieprzeczytanego", "other": "Zatrzymano oznaczanie wątku jako nieprzeczytanego" }]],
+  "da4bcfad31e6cf53": [["count", "plural", { "few": ["Jeszcze ", ["count"], " wywołania"], "many": ["Jeszcze ", ["count"], " wywołań"], "one": ["Jeszcze ", ["count"], " wywołanie"], "other": ["Jeszcze ", ["count"], " wywołania"] }]],
   "e8f8c6d9d4065968": [
     ["status", "select", { "completed": "Podłączono pull requesta", "declined": "Odmówiono podłączenia pull requesta", "failed": "Nie udało się podłączyć pull requesta", "inProgress": "Podłączanie pull requesta", "other": "Podłączanie pull requesta", "stopped": "Zatrzymano podłączanie pull requesta" }]
   ],
@@ -7743,6 +7786,8 @@
   "6f4adb92c63e4dd7": [["count", "plural", { "few": ["Rozwiń dane użytkownika, ", ["count"], " pytania"], "many": ["Rozwiń dane użytkownika, ", ["count"], " pytań"], "one": ["Rozwiń dane użytkownika, ", ["count"], " pytanie"], "other": ["Rozwiń dane użytkownika, ", ["count"], " pytań"] }]],
   "14e81fc5c0d311d9": "Zwiń dane użytkownika",
   "d6b5637818cf8693": "Zaznacz wszystkie pasujące odpowiedzi",
+  "d2d524e66d5db939": "Ukryj kod i surowy wynik",
+  "d9b3e910620bbca0": "Pokaż kod i surowy wynik",
   "545e67cafc32dc6b": "To połączenie nie może przesłać odpowiedzi.",
   "c3393427d8699b2a": "Decision is no longer waiting",
   "d16f6eb2195a89a0": "Connect an environment to view waiting decisions.",
@@ -8733,6 +8778,18 @@
   "b7a6a8d6c37949f6": ["Przenieś ", ["name"], " na inną maszynę"],
   "d181b3bad4079daa": [["count", "plural", { "one": ["Napisano ", ["count"], " raport opinii T3"], "few": ["Napisano ", ["count"], " raporty opinii T3"], "many": ["Napisano ", ["count"], " raportów opinii T3"], "other": ["Napisano ", ["count"], " raportu opinii T3"] }]],
   "e7c9da1231bedb7a": [["count", "plural", { "one": ["Próbowano napisać ", ["count"], " raport opinii T3"], "few": ["Próbowano napisać ", ["count"], " raporty opinii T3"], "many": ["Próbowano napisać ", ["count"], " raportów opinii T3"], "other": ["Próbowano napisać ", ["count"], " raportu opinii T3"] }]],
+  "04c31d311fd18b3c": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Uruchomiono ", ["count"], " program T3, niepowodzenia: ", ["failed"]],
+        "few": ["Uruchomiono ", ["count"], " programy T3, niepowodzenia: ", ["failed"]],
+        "many": ["Uruchomiono ", ["count"], " programów T3, niepowodzenia: ", ["failed"]],
+        "other": ["Uruchomiono ", ["count"], " programu T3, niepowodzenia: ", ["failed"]]
+      }
+    ]
+  ],
   "97013349154856ee": [["count", "plural", { "one": ["Uruchomiono ", ["count"], " program T3"], "few": ["Uruchomiono ", ["count"], " programy T3"], "many": ["Uruchomiono ", ["count"], " programów T3"], "other": ["Uruchomiono ", ["count"], " programu T3"] }]],
   "de49829857f1be1d": [["count", "plural", { "one": ["Próbowano uruchomić ", ["count"], " program T3"], "few": ["Próbowano uruchomić ", ["count"], " programy T3"], "many": ["Próbowano uruchomić ", ["count"], " programów T3"], "other": ["Próbowano uruchomić ", ["count"], " programu T3"] }]],
   "99d5c1ebf7b55fa5": [["status", "select", { "completed": "Napisano opinię T3", "declined": "Odrzucono pisanie opinii T3", "failed": "Nie udało się napisać opinii T3", "inProgress": "Pisanie opinii T3", "other": "Pisanie opinii T3", "stopped": "Zatrzymano pisanie opinii T3" }]],

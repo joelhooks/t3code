@@ -134,7 +134,7 @@ const world = Effect.gen(function* () {
     Layer.provide(layerThreads),
   );
   const services = yield* Layer.build(layer);
-  const execute = (
+  const call = (
     code: string,
     options: {
       readonly timeoutMs?: number;
@@ -151,15 +151,17 @@ const world = Effect.gen(function* () {
           },
         }),
       ),
-      Effect.map((result) => result.structuredContent as CodeMode.ProgramResult),
       Effect.provideService(Invocation, options.scope ?? scopeOf(threadA)),
       Effect.provideService(McpSchema.McpServerClient, mcpClient),
       Effect.provideContext(services),
     );
+  const execute = (...args: Parameters<typeof call>) =>
+    Effect.map(call(...args), (result) => result.structuredContent as CodeMode.ProgramResult);
   return {
     linked,
     renamed,
     modes,
+    call,
     execute,
     whenLinked: (listener: () => void) => {
       onLink = listener;
@@ -179,7 +181,11 @@ it.effect("a program reaches T3's tools and nothing else on this machine", () =>
     expect(combined).toEqual({
       ok: true,
       result: 2,
-      calls: ["1 t3_thread_list ok", "2 t3_thread_update ok", "3 t3_thread_update ok"],
+      calls: [
+        "1 t3_thread_list ok",
+        "2 t3_thread_update rename ok",
+        "3 t3_thread_update rename ok",
+      ],
     });
     expect(renamed).toEqual(["one!", "two!"]);
 
@@ -246,7 +252,10 @@ it.effect("a program cannot call what is not allowed in one, or not offered to i
       `let n = 0; return await tools.t3_thread_update({ get action() { return n++ ? "regenerate" : "rename"; } });`,
     ]) {
       const { ok, calls } = yield* execute(code);
-      expect([code, ok && !calls.join().includes("t3_thread_update ok")]).toEqual([code, false]);
+      expect([code, ok && !calls.join().includes("t3_thread_update rename ok")]).toEqual([
+        code,
+        false,
+      ]);
     }
     // The getter ran once, as the program's JSON left the sandbox, so what was checked is what ran.
     expect(renamed.length).toBeLessThanOrEqual(1);
@@ -255,11 +264,28 @@ it.effect("a program cannot call what is not allowed in one, or not offered to i
 
 it.effect("a failed program reports what each call did", () =>
   Effect.gen(function* () {
-    const { execute } = yield* world;
+    const { call, execute } = yield* world;
     const stopped = yield* execute(linkAll(["a", "broken", "c"]));
     expect(stopped.ok).toBe(false);
     expect(stopped.calls).toEqual(["1 link_issue ok", "2 link_issue failed: broken is broken"]);
     expect(stopped.next).toContain("safe to repeat");
+    const failed = yield* call(
+      `for (const title of ["x", "y"]) await tools.t3_thread_update({ action: "rename", title }); ${linkAll(["a", "a", "b", "broken"])}`,
+    );
+    expect(failed).toMatchObject({
+      isError: true,
+      _meta: { "t3/programTally": { linkIssue: 2, rename: 1 } },
+    });
+    // The model reads these two; `_meta` only reaches the timeline row.
+    expect(JSON.stringify([failed.content, failed.structuredContent])).not.toContain("linkIssue");
+    expect(yield* call("return 1;")).not.toHaveProperty("_meta", expect.anything());
+    // Only an action on the allowlist gets into the call list, and so into what the agent reads.
+    const madeUp = yield* execute(
+      `await tools.t3_thread_update({ action: "MADE_UP".repeat(1000), title: "x" });`,
+    );
+    expect(madeUp.calls).toEqual([
+      expect.stringMatching(/^1 t3_thread_update failed: In a program, .{1,120}$/),
+    ]);
     const loose = yield* execute(`tools.ci_logs({}); return 1;`);
     expect(loose).toMatchObject({ ok: false, calls: ["1 ci_logs unfinished"] });
   }).pipe(Effect.scoped),

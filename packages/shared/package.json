@@ -64,6 +64,7 @@
     "./terminalOutput": "./src/terminalOutput.ts",
     "./notebookOutput": "./src/notebookOutput.ts",
     "./toolOutput": "./src/toolOutput.ts",
+    "./programTally": "./src/programTally.ts",
     "./appLinks": "./src/appLinks.ts",
     "./htmlRender": "./src/htmlRender.ts",
     "./favicon": "./src/favicon.ts",

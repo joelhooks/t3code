@@ -44,6 +44,47 @@ describe("summarizeT3ToolCalls", () => {
     });
   });
 
+  it("counts failed programs next to the ones that ran", () => {
+    const ran = completed({ code: "return 1;" }, { structuredContent: { ok: true, calls: [] } });
+    const failed = completed(
+      { code: "throw 1;" },
+      'Error: {"ok":false,"error":"script: 1","calls":[]}',
+    );
+    const calls: T3ToolSummaryCall[] = [
+      ran,
+      { ...failed, outcome: "failed" },
+      { input: {}, output: undefined, outcome: "unfinished" },
+    ];
+    expect(summarizeT3ToolCalls("tool-execute", calls)).toEqual({
+      label: "Ran 1 T3 program, 1 failed",
+      failedCount: 1,
+    });
+    expect(summarizeT3ToolCalls("tool-execute", [ran, ran]).label).toBe("Ran 2 T3 programs");
+    expect(summarizeT3ToolCalls("tool-execute", [calls[1]!]).label).toBe(
+      "Tried to run 1 T3 program",
+    );
+  });
+
+  it("names a program's most important change, and what a failed one had already done", () => {
+    const program = (tally: Record<string, number>, isError = false) =>
+      completed({ code: "" }, { _meta: { "t3/programTally": tally }, isError });
+    const label = (...calls: T3ToolSummaryCall[]) =>
+      summarizeT3ToolCalls("tool-execute", calls).label;
+    expect(label(program({ read: 5, rename: 1 }))).toBe(
+      "Ran a T3 program: renamed 1 thread, read 5 threads",
+    );
+    expect(label(program({ read: 5, pin: 2, linkIssue: 3, rename: 4 }))).toBe(
+      "Ran a T3 program: renamed 4 threads, 5 more",
+    );
+    expect(label(program({ read: 5, rename: 1 }, true))).toBe(
+      "T3 program failed, but renamed 1 thread",
+    );
+    expect(label(program({ read: 5 }, true))).toBe("Tried to run 1 T3 program");
+    expect(label(program({ rename: 1, read: 5 }), program({ rename: 2 }, true))).toBe(
+      "Ran 1 T3 program, 1 failed: renamed 3 threads",
+    );
+  });
+
   it("does not confuse a child's failure or wait timeout with failure of the orchestration call", () => {
     const failedChild = { taskId: "task-1", status: "failed", summary: "command not found" };
     expect(

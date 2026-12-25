@@ -15,6 +15,7 @@ import {
   readMcpAppReference,
   type McpAppReference,
 } from "./mcpApp.ts";
+import { readProgramTally, type ProgramTally } from "./programTally.ts";
 import { resolveT3McpToolId } from "./t3McpToolPresentation.ts";
 
 export const SEND_TO_USER_TOOL_NAME = "send_to_user";
@@ -68,6 +69,7 @@ interface CompactToolOutput {
   checks?: Array<{ rerun: boolean }>;
   sentMessage?: string;
   homeWidgetId?: string;
+  programTally?: ProgramTally;
 }
 
 function readResult(value: unknown, budget: ResultReadBudget, depth = 0): ResultEnvelope {
@@ -175,6 +177,10 @@ export function compactDynamicToolOutput(
   };
   const result = readResult(value, budget);
   const output: CompactToolOutput = result.failed ? { isError: true } : {};
+  if (resolveT3McpToolId(toolName) === "tool_execute") {
+    const tally = readProgramTally(value);
+    if (tally !== undefined) output.programTally = tally;
+  }
   const data = budget.exceeded ? undefined : result.data;
   if (data !== undefined) {
     for (const key of ["threadId", "messageId", "taskId", "scheduledTaskId"] as const) {

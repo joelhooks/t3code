@@ -114,7 +114,7 @@ function isSummarizedValue(value: unknown): boolean {
   return isRecord(value) && value.truncated === true && typeof value.summary === "string";
 }
 
-function textFromBlocks(
+export function textFromBlocks(
   value: unknown,
   depth: number,
   imageBlocks: ReadonlyArray<unknown>,

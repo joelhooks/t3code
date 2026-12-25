@@ -2,6 +2,7 @@ import * as NodeModule from "node:module";
 
 import type * as Codemode from "@earendil-works/pi-codemode";
 import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import type { ProgramChange, ProgramTally } from "@t3tools/shared/programTally";
 import * as Predicate from "effect/Predicate";
 
 let loaded: typeof Codemode | undefined;
@@ -184,14 +185,77 @@ export interface ProgramResult {
   readonly next?: string;
 }
 
+export interface ProgramRun {
+  readonly result: ProgramResult;
+  /** For the timeline row only. The model never reads it. */
+  readonly tally: ProgramTally;
+}
+
 const cut = (text: string, max: number) => (text.length <= max ? text : `${text.slice(0, max)}…`);
 
 /** `unfinished`: the program ended first, so the call may or may not have gone through. */
 interface CallRecord {
   readonly tool: string;
+  action?: string;
   status: "ok" | "failed" | "unfinished";
   error?: string;
 }
+
+const THREAD_CHANGES: Readonly<Record<string, ProgramChange>> = {
+  group: "group",
+  mark_unread: "markUnread",
+  pin: "pin",
+  rename: "rename",
+  snooze: "snooze",
+  unarchive: "unarchive",
+  ungroup: "ungroup",
+  unpin: "unpin",
+  unsettle: "unsettle",
+  unsnooze: "unsnooze",
+};
+
+/** The things one successful call changed or read, so a program that touches one twice counts it once. */
+const callTargets = (
+  tool: string,
+  args: Record<string, unknown>,
+  value: unknown,
+): readonly [ProgramChange | "read", ReadonlyArray<string>] | undefined => {
+  const result = Predicate.isObject(value) ? value : {};
+  const target = (...fields: ReadonlyArray<unknown>) => JSON.stringify(fields);
+  const thread = target(args.environmentId, args.threadId);
+  switch (tool) {
+    case "t3_thread_read":
+      return ["read", [thread]];
+    case "link_issue":
+      return ["linkIssue", result.alreadyLinked === true ? [] : [target(result.url ?? args)]];
+    case "unlink_issue":
+      return ["unlinkIssue", result.wasLinked === false ? [] : [target(result.url ?? args)]];
+    case "link_pull_request": {
+      const { host, repository, number } = result;
+      return [
+        "linkPullRequest",
+        result.alreadyLinked === true ? [] : [target(host, repository, number)],
+      ];
+    }
+    case "link_pull_requests":
+      return [
+        "linkPullRequest",
+        (Array.isArray(result.linked) ? result.linked : []).flatMap((entry) =>
+          Predicate.isObject(entry) && Array.isArray(entry.numbers)
+            ? entry.numbers.map((number) => target(entry.host, entry.repository, number))
+            : [],
+        ),
+      ];
+    case "t3_thread_group":
+    case "t3_thread_organize":
+    case "t3_thread_update": {
+      const change = typeof args.action === "string" ? THREAD_CHANGES[args.action] : undefined;
+      return change === undefined ? undefined : [change, [thread]];
+    }
+    default:
+      return undefined;
+  }
+};
 
 /**
  * Runs programs in a QuickJS VM on a worker thread. A program reaches nothing but the calls in
@@ -211,8 +275,13 @@ export const make = () => {
     };
   };
 
-  const run = async (input: ProgramInput): Promise<ProgramResult> => {
+  const run = async (input: ProgramInput): Promise<ProgramRun> => {
     const records: Array<CallRecord> = [];
+    const touched = new Map<ProgramChange | "read", Set<string>>();
+    const ended = (result: ProgramResult): ProgramRun => ({
+      result,
+      tally: Object.fromEntries([...touched].map(([kind, targets]) => [kind, targets.size])),
+    });
     const stop = new AbortController();
     const onAbort = () => stop.abort(input.signal.reason);
     if (input.signal.aborted) onAbort();
@@ -253,12 +322,19 @@ export const make = () => {
       }
       const refusal = callRefusal(tool, fields as Record<string, unknown>);
       if (refusal !== undefined) return fail(refusal);
+      if (typeof fields.action === "string" && PROGRAM_TOOLS[tool] !== true) {
+        record.action = fields.action;
+      }
       return withSlot(async () => {
         if (signal.aborted) throw new Error("The program ended.");
         const outcome = await input.call(tool, fields as Record<string, unknown>, signal);
         if (signal.aborted) throw new Error("The program ended.");
         if (!outcome.ok) return fail(outcome.message);
         record.status = "ok";
+        const [kind, targets] = callTargets(tool, fields, outcome.value) ?? [];
+        if (kind !== undefined && targets !== undefined && targets.length > 0) {
+          touched.set(kind, new Set([...(touched.get(kind) ?? []), ...targets]));
+        }
         return outcome.value;
       });
     };
@@ -276,12 +352,12 @@ export const make = () => {
       }).execute(input.code, { signal: stop.signal });
       const logs = outcome.output.flatMap((item) => (item.type === "text" ? [item.text] : []));
       const calls = records.map(
-        ({ tool, status, error }, index) =>
-          `${index + 1} ${tool} ${status}${error === undefined ? "" : `: ${error}`}`,
+        ({ tool, action, status, error }, index) =>
+          `${index + 1} ${tool} ${action === undefined ? "" : `${action} `}${status}${error === undefined ? "" : `: ${error}`}`,
       );
       const shared = { ...(logs.length === 0 ? {} : { logs }), calls };
       if (!outcome.ok) {
-        return {
+        return ended({
           ok: false,
           error: cut(`${outcome.error.kind}: ${outcome.error.message}`, MAX_ERROR_CHARS),
           ...shared,
@@ -290,10 +366,10 @@ export const make = () => {
                 next: "Calls marked ok stay done. Every call here is safe to repeat: fix the program and send it again.",
               }
             : {}),
-        };
+        });
       }
       const unfinished = records.some(({ status }) => status === "unfinished");
-      return {
+      return ended({
         ok: !unfinished,
         ...(outcome.value === undefined ? {} : { result: outcome.value }),
         ...(unfinished
@@ -303,13 +379,13 @@ export const make = () => {
             }
           : {}),
         ...shared,
-      };
+      });
     } catch (error) {
-      return {
+      return ended({
         ok: false,
         error: `Programs cannot run here. Call the tools directly. ${cut(String(error), MAX_ERROR_CHARS)}`,
         calls: [],
-      };
+      });
     } finally {
       input.signal.removeEventListener("abort", onAbort);
     }

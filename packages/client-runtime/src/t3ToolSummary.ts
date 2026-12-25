@@ -1,6 +1,7 @@
 import { mSource, msg, plural, part } from "gt-i18n";
 import type { M } from "gt-i18n";
 import type { T3McpToolSummaryAction } from "@t3tools/shared/t3McpToolPresentation";
+import { programSummary } from "./programSummary.ts";
 
 export interface T3ToolSummaryCall {
   readonly input: unknown;
@@ -77,6 +78,9 @@ export function t3ToolOutcomeLabel(
   resolve: M = mSource,
 ): string | undefined {
   if (action === "thread-broadcast") return summarizeT3ToolCalls(action, [call], resolve).label;
+  if (action === "tool-execute") {
+    return programSummary([{ output: call.output, failed: call.outcome === "failed" }], resolve);
+  }
   if (action === "thread-send") {
     const output = readResult(call.output).data;
     if (output?.wake === "next") return resolve(msg("Sent a quiet message"));
@@ -1191,6 +1195,29 @@ export function summarizeT3ToolCalls(
     }
     case "tool-execute": {
       const count = selected.length;
+      const summary = programSummary(
+        calls.flatMap(({ output }, index) => {
+          const { outcome } = results[index]!;
+          return outcome === "unfinished" ? [] : [{ output, failed: outcome === "failed" }];
+        }),
+        resolve,
+      );
+      if (summary !== undefined) {
+        label = summary;
+        break;
+      }
+      if (done && failedCount > 0) {
+        label = resolve(
+          msg`${plural(
+            { count },
+            {
+              one: part`Ran ${{ count }} T3 program, ${{ failed: failedCount }} failed`,
+              other: part`Ran ${{ count }} T3 programs, ${{ failed: failedCount }} failed`,
+            },
+          )}`,
+        );
+        break;
+      }
       label = done
         ? resolve(
             msg`${plural(
