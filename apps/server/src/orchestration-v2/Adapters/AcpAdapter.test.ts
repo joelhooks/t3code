@@ -3607,6 +3607,25 @@ describe("AcpAdapter", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("does not take a failed read for work that just ended", () =>
+    Effect.gen(function* () {
+      let breaks = false;
+      const acp = yield* openInactivityHarness({
+        readPromptBackgroundActivity: () =>
+          breaks
+            ? Effect.die("background probe crashed")
+            : Effect.succeed({ holdsDeadline: true, progressTokens: [] }),
+      });
+      const turn = yield* acp.thread.startTurn("turn 1");
+      yield* TestClock.adjust("15 minutes");
+      assert.equal(yield* Queue.take(acp.inactivityChecks), "rearm");
+      breaks = true;
+      yield* TestClock.adjust("15 minutes");
+      assert.equal(yield* Queue.take(acp.inactivityChecks), "retired");
+      assert.equal((yield* turn.awaitTerminal()).status, "failed");
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect.each([
     { label: "keeps a parked worker's running render alive", work: "render" },
     { label: "keeps a working worker with no open tool alive", work: "worker" },

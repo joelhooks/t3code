@@ -11462,7 +11462,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           generation: number,
           timeoutMillis: number,
           dispatched: Deferred.Deferred<void, never>,
-          activity: AcpPromptBackgroundActivity | undefined,
+          /** None when it could not be read: it then says neither that work goes on nor that it ended. */
+          background: Option.Option<AcpPromptBackgroundActivity | undefined>,
           /** Ends the turn for an unread message. A failed turn would hold the queue it joins. */
           forMessage = false,
         ) {
@@ -11478,7 +11479,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               if ((yield* Ref.get(activeTurn)) !== context) return "done" as const;
               if (yield* Deferred.isDone(context.promptWireSettled)) return "done" as const;
               const now = yield* Clock.currentTimeMillis;
-              noteBackgroundActivity(context, activity, now);
+              if (Option.isSome(background)) {
+                noteBackgroundActivity(context, background.value, now);
+              }
               if (idleSince(context) + timeoutMillis > now) return "rearm" as const;
               if (yield* promptInactivityPaused(context)) {
                 endSilence(context, now);
@@ -11598,9 +11601,12 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             }
             // Read before the permits so callbacks, Stop and the next turn never wait on it;
             // retirement then revalidates the prompt against anything that arrived meanwhile.
-            const activity = yield* readPromptBackgroundActivity(context.nativeThreadId);
+            const background = yield* readKnownBackgroundActivity(context.nativeThreadId);
+            if (Option.isNone(background)) {
+              yield* Effect.logWarning("failed to read ACP prompt background activity", { driver });
+            }
             const outcome = yield* runtimeTransitionPermit.withPermit(
-              retireInactivePrompt(context, generation, timeoutMillis, dispatched, activity),
+              retireInactivePrompt(context, generation, timeoutMillis, dispatched, background),
             );
             yield* options.testHooks?.onPromptInactivityCheck?.(outcome) ?? Effect.void;
             if (outcome !== "rearm") return;
@@ -12855,7 +12861,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   generation,
                   stall.recoverAfter,
                   dispatched,
-                  undefined,
+                  background,
                   hasUnreadSteers(context),
                 );
               }
