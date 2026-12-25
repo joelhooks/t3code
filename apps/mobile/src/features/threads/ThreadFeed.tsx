@@ -1909,6 +1909,7 @@ function AgentMessageFoldHeader(props: {
   const label =
     props.delivery?.senderLabel || senderShellTitle || props.senderTitle?.trim() || gt`Agent`;
   const badge = props.delivery?.badge ? m(deliveryBadgeLabels[props.delivery.badge]) : null;
+  const largeText = useWindowDimensions().fontScale >= 1.5;
   return (
     <Pressable
       accessibilityRole="button"
@@ -1918,7 +1919,7 @@ function AgentMessageFoldHeader(props: {
       }
       accessibilityState={{ expanded: props.expanded }}
       hitSlop={4}
-      className="min-h-10 flex-row items-center gap-1.5 px-3.5 py-2"
+      className={cn("min-h-10 flex-row items-center gap-1.5 px-3.5 py-2", largeText && "flex-wrap")}
       onPress={() => {
         void Haptics.selectionAsync();
         props.onToggle();
@@ -1933,7 +1934,10 @@ function AgentMessageFoldHeader(props: {
       />
       <Text
         numberOfLines={1}
-        className="max-w-[50%] shrink-0 font-t3-medium text-sm text-user-bubble-foreground-muted"
+        className={cn(
+          "shrink-0 font-t3-medium text-sm text-user-bubble-foreground-muted",
+          largeText ? "max-w-[80%]" : "max-w-[50%]",
+        )}
       >
         {label}
       </Text>
@@ -1942,23 +1946,30 @@ function AgentMessageFoldHeader(props: {
           {badge}
         </Text>
       ) : null}
-      <Text
-        numberOfLines={1}
+      <View
         className={cn(
-          "min-w-0 shrink text-sm",
-          props.delivery?.isQuiet
-            ? "text-user-bubble-foreground-muted"
-            : "text-user-bubble-foreground",
+          "flex-row items-center gap-1.5",
+          largeText ? "min-w-[60%] flex-1" : "min-w-0 shrink",
         )}
       >
-        {props.summary}
-      </Text>
-      <ThreadDisclosureChevron
-        expanded={props.expanded}
-        collapsedDirection="down"
-        size={11}
-        tintColor={props.iconSubtleColor}
-      />
+        <Text
+          numberOfLines={1}
+          className={cn(
+            "min-w-0 shrink text-sm",
+            props.delivery?.isQuiet
+              ? "text-user-bubble-foreground-muted"
+              : "text-user-bubble-foreground",
+          )}
+        >
+          {props.summary}
+        </Text>
+        <ThreadDisclosureChevron
+          expanded={props.expanded}
+          collapsedDirection="down"
+          size={11}
+          tintColor={props.iconSubtleColor}
+        />
+      </View>
     </Pressable>
   );
 }
@@ -3000,30 +3011,33 @@ function renderFeedEntry(
       }),
       props.m,
     );
-    const deliveryBadge = intentBadge ? (
-      <View
-        accessible
-        accessibilityLabel={intentBadge.accessibilityLabel}
-        className="flex-row items-center gap-1"
-      >
-        {intentBadge.label ? (
-          <SymbolView name="arrow.uturn.forward" size={12} tintColor={iconSubtleColor} />
-        ) : null}
-        <Text className="font-t3-medium text-xs text-foreground-secondary">
-          {intentBadge.label}
-          {intentBadge.problemLabel ? (
-            <>
-              {intentBadge.label ? " · " : null}
-              <Text className="font-t3-medium text-xs text-danger-foreground">
-                {intentBadge.problemLabel}
-              </Text>
-            </>
+    // In German it is wider than the screen at the normal text size already, so it wraps.
+    const deliveryBadge = (beforeTime: boolean) =>
+      intentBadge ? (
+        <View
+          accessible
+          accessibilityLabel={intentBadge.accessibilityLabel}
+          className="max-w-full shrink flex-row items-center gap-1"
+        >
+          {intentBadge.label ? (
+            <SymbolView name="arrow.uturn.forward" size={12} tintColor={iconSubtleColor} />
           ) : null}
-        </Text>
-      </View>
-    ) : null;
+          <Text className="shrink text-right font-t3-medium text-xs text-foreground-secondary">
+            {intentBadge.label}
+            {intentBadge.problemLabel ? (
+              <>
+                {intentBadge.label ? " · " : null}
+                <Text className="font-t3-medium text-xs text-danger-foreground">
+                  {intentBadge.problemLabel}
+                </Text>
+              </>
+            ) : null}
+            {beforeTime ? " ·" : null}
+          </Text>
+        </View>
+      ) : null;
     const collapsedProblem = intentBadge?.problemLabel ? (
-      <View className="mt-1 flex-row justify-end pr-0.5">{deliveryBadge}</View>
+      <View className="mt-1 flex-row justify-end self-stretch pr-0.5">{deliveryBadge(false)}</View>
     ) : null;
     if (isUser && presentation.attribution === "automation") {
       const rowId = `automation:${message.id}`;
@@ -3411,7 +3425,7 @@ function renderFeedEntry(
           {bubbleBodyVisible ? null : collapsedProblem}
           {modelSwitchNote}
           {bubbleBodyVisible ? (
-            <View className="mt-1 flex-row items-center justify-end gap-1 pr-0.5">
+            <View className="mt-1 flex-row flex-wrap items-center justify-end gap-1 self-stretch pr-0.5">
               {foldRowId !== null && senderRef ? (
                 <OpenSenderThreadButton
                   environmentId={senderRef.environmentId}
@@ -3419,17 +3433,7 @@ function renderFeedEntry(
                   linked={message.linkedSender !== undefined}
                 />
               ) : null}
-              {deliveryBadge}
-              {intentBadge ? (
-                <Text
-                  accessible={false}
-                  accessibilityElementsHidden
-                  importantForAccessibility="no"
-                  className="font-t3-medium text-xs text-foreground-secondary"
-                >
-                  ·
-                </Text>
-              ) : null}
+              {deliveryBadge(true)}
               <Text className="font-t3-medium text-xs tabular-nums text-foreground-secondary">
                 {entry.pendingMessage &&
                 !entry.acknowledged &&

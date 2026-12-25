@@ -360,14 +360,24 @@ const AUTOMATION_LINK_LAYOUT = {
 } as const;
 const USER_META_LAYOUT = {
   flexDirection: "row",
+  flexWrap: "wrap",
   alignItems: "center",
+  justifyContent: "flex-end",
   gap: 4,
   marginRight: 2,
 } as const;
-const DELIVERY_BADGE_LAYOUT = { flexDirection: "row", alignItems: "center", gap: 4 } as const;
+// In several languages it is wider than the screen at the normal text size already, so it wraps.
+const DELIVERY_BADGE_LAYOUT = {
+  flexDirection: "row",
+  flexWrap: "wrap",
+  alignItems: "center",
+  justifyContent: "flex-end",
+  gap: 4,
+  flexShrink: 1,
+  maxWidth: "100%",
+} as const;
 const DELIVERY_NOTE_LAYOUT = {
   ...DELIVERY_BADGE_LAYOUT,
-  justifyContent: "flex-end",
   marginTop: 4,
   marginRight: 2,
 } as const;
@@ -646,20 +656,22 @@ function DeliveryBadge(props: {
         <Icon name="arrow.uturn.forward" size={12} color={theme.iconSubtle} />
       ) : null}
       {badge.label !== null ? (
-        <Text fontSize={12} fontWeight="medium" color={theme.secondary}>
-          {badge.problemLabel === undefined ? badge.label : `${badge.label} ·`}
+        <Text
+          fontSize={12}
+          fontWeight="medium"
+          color={theme.secondary}
+          layout={FLEX_SHRINK_MIN_ZERO}
+        >
+          {badge.problemLabel === undefined && props.note === true
+            ? badge.label
+            : `${badge.label} ·`}
         </Text>
       ) : null}
       {badge.problemLabel !== undefined ? (
-        <Text fontSize={12} fontWeight="medium" color={theme.danger}>
-          {badge.problemLabel}
+        <Text fontSize={12} fontWeight="medium" color={theme.danger} layout={FLEX_SHRINK_MIN_ZERO}>
+          {props.note === true ? badge.problemLabel : `${badge.problemLabel} ·`}
         </Text>
       ) : null}
-      {props.note === true ? null : (
-        <Text fontSize={12} fontWeight="medium" color={theme.secondary}>
-          ·
-        </Text>
-      )}
     </View>
   );
 }
