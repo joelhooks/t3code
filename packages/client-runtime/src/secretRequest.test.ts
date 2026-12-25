@@ -14,6 +14,7 @@ import {
   secretRequestDisplay,
   secretRequestFailureMessage,
   secretRequestLink,
+  secretRequestPrivacyLabel,
   secretRequestPrivacyNote,
   secretRequestReasonParts,
   configuredSecretSources,
@@ -80,8 +81,22 @@ describe("secretRequestAnswerInput", () => {
 
 describe("secretRequestPrivacyNote", () => {
   it("does not promise to hide a value that the agent's commands can read", () => {
-    expect(secretRequestPrivacyNote({})).toBe("Stored securely, never shown to the agent");
-    expect(secretRequestPrivacyNote({ delivery: "file" })).not.toContain("never shown");
+    expect(secretRequestPrivacyNote({}, null)).toBe("Stored securely, never shown to the agent");
+    expect(secretRequestPrivacyNote({ delivery: "file" }, null)).not.toContain("never shown");
+  });
+
+  it("names the short life of a file only for a server that keeps it", () => {
+    const file = { delivery: "file" } as const;
+    const fields = { ...file, fields: [{ name: "email", label: "Email" }] };
+    for (const [server, life] of [
+      [{ shortLivedSecretFiles: true }, /15 min/],
+      [{}, /24 ?h/],
+      [null, /24 ?h/],
+    ] as const) {
+      expect(secretRequestPrivacyLabel(file, server)).toMatch(life);
+      expect(secretRequestPrivacyNote(file, server)).toMatch(life);
+      expect(secretRequestPrivacyNote(fields, server)).toMatch(life);
+    }
   });
 });
 

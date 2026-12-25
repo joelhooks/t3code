@@ -2,7 +2,7 @@ import { projectPanelPath } from "@t3tools/client-runtime/project-entry-path";
 import { useAtomValue } from "@effect/atom-react";
 import {
   linkPastedSecretReferences,
-  secretRequestPrivacyNote,
+  savedSecretNote,
 } from "@t3tools/client-runtime/secret-request";
 import * as Atom from "effect/reactivity/Atom";
 import { CollapsibleUserMessageBody } from "./CollapsibleUserMessageBody";
@@ -3643,8 +3643,7 @@ function UserMessageContent(props: UserMessageContentProps) {
     if (!reference) return props.linkHandlers.onLinkPress?.(href);
     if (reference.kind === "secret") {
       const secret = secrets[Number(reference.contextId)];
-      if (secret)
-        Dialog.alert(secret.name, secretRequestPrivacyNote({ delivery: "file" }, messages));
+      if (secret) Dialog.alert(secret.name, savedSecretNote(messages));
       return;
     }
     const record = props.context?.records.find(

@@ -56,6 +56,10 @@ export const SECRET_REQUEST_UNSAVED_NOTE = {
     "No answer in time. Don't ask in chat; ask again with a new clientRequestId only if it is still needed.",
 } as const;
 
+/** What the agent reads with a secret file, when it is about to use it. */
+export const SECRET_FILE_NOTE =
+  "Use it in this job only and don't copy it. It is gone after `expiresAt`, or soon after your turn ends unless a delegated child or background command still runs. If it is gone, if a child needs it later, or when the user asks for something new, ask again.";
+
 const SECRET_REQUEST_FAILURE_MESSAGES = {
   load_failed: "Could not load the secret request.",
   not_found: "This secret request no longer exists.",
@@ -70,6 +74,8 @@ const SECRET_REQUEST_FAILURE_MESSAGES = {
   ref_unavailable:
     "That secretRef was already used or does not exist. Ask the user again with request_secret.",
   ref_expired: "That secretRef expired. Ask the user again with request_secret.",
+  file_expired:
+    "That secret file is gone: it expired. Ask again with request_secret and a new clientRequestId.",
   consume_failed: "Could not use that secretRef. Try again.",
   not_a_file_request:
     'The user did not save this secret for shell use. Ask again with request_secret and delivery: "file".',

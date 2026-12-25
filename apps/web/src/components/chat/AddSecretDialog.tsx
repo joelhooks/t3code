@@ -2,7 +2,7 @@ import {
   configuredSecretSources,
   detectPastedSecret,
   pastedSecretNameProblem,
-  secretRequestPrivacyNote,
+  savedSecretNote,
   secretRequestReference,
   type PastedSecretSource,
   type SecretRequestSource,
@@ -103,9 +103,7 @@ export function AddSecretDialog(props: {
           <DialogTitle>
             <T>Add a secret</T>
           </DialogTitle>
-          <DialogDescription>
-            {secretRequestPrivacyNote({ delivery: "file" }, messages)}
-          </DialogDescription>
+          <DialogDescription>{savedSecretNote(messages)}</DialogDescription>
         </DialogHeader>
         <DialogPanel>
           <form

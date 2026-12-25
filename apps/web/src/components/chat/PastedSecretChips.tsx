@@ -1,7 +1,4 @@
-import {
-  pastedSecretNameProblem,
-  secretRequestPrivacyNote,
-} from "@t3tools/client-runtime/secret-request";
+import { pastedSecretNameProblem, savedSecretNote } from "@t3tools/client-runtime/secret-request";
 import type { SecretReference } from "@t3tools/contracts/secretReference";
 import { T, useGT, useMessages } from "gt-react";
 import {
@@ -173,9 +170,7 @@ function KeyDetails(props: PastedSecretChipsProps & { item: PastedKey; duplicate
           </Button>
         </div>
       ) : null}
-      <p className="text-muted-foreground">
-        {secretRequestPrivacyNote({ delivery: "file" }, messages)}
-      </p>
+      <p className="text-muted-foreground">{savedSecretNote(messages)}</p>
       <div className="flex flex-wrap justify-between gap-1">
         <Button
           type="button"

@@ -216,6 +216,7 @@ function PendingSecretRequest(props: {
   );
   // The server accepts a reference answer only with this scope; without it the card is typed.
   const canUseReferences = useEnvironmentScope(props.environmentId, AuthProvidersManageScope);
+  const server = useAtomValue(configAtom);
   // A reference answers one value, so a card with fields is always typed.
   const sources =
     multiple || !canUseReferences || !supportsReferences
@@ -228,8 +229,8 @@ function PendingSecretRequest(props: {
   const [error, setError] = useState<string | null>(null);
   // A tap can land while the alert or an answer is still open; this guard is synchronous.
   const inFlight = useRef(false);
-  const privacyLabel = secretRequestPrivacyLabel(item, m);
-  const privacyNote = secretRequestPrivacyNote(item, m);
+  const privacyLabel = secretRequestPrivacyLabel(item, server, m);
+  const privacyNote = secretRequestPrivacyNote(item, server, m);
   const link = secretRequestLink(item);
   const alertTitle = withTextDirectionMark(item.label);
 

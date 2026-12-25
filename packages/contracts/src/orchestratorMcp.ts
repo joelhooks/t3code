@@ -1354,15 +1354,18 @@ export const OrchestratorMcpRequestSecretResult = Schema.Union([
   Schema.Struct({
     status: Schema.Literal("saved").annotate({ description: "file holds the value." }),
     file: Schema.String.annotate({
-      description:
-        "Owner-only file with the value. Read it inside commands and never print it. Deleted after 24 hours.",
+      description: "Owner-only file with the value. Read it inside commands and never print it.",
     }),
+    expiresAt: Schema.String,
+    note: Schema.String,
   }),
   Schema.Struct({
     status: Schema.Literal("saved"),
     files: Schema.Record(Schema.String, Schema.String).annotate({
       description: "One file per field name, used like `file`.",
     }),
+    expiresAt: Schema.String,
+    note: Schema.String,
   }),
   Schema.Struct({
     status: Schema.Literals(["declined", "cancelled", "timed_out"]).annotate({

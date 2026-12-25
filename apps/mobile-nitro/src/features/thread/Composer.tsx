@@ -187,7 +187,7 @@ import { fillPendingSecretRequest } from "./AgentRequestCards.tsx";
 import {
   pastedSecretReferenceFiles,
   pastedSecretsInEdit,
-  secretRequestPrivacyNote,
+  savedSecretNote,
 } from "@t3tools/client-runtime/secret-request";
 import {
   assistantCitationDraftWithinLimit,
@@ -1734,7 +1734,7 @@ export const Composer = memo(function Composer(props: {
   const openChip = (source: string, start: number, end: number) => {
     const [secret] = pastedSecretReferenceFiles(source);
     if (secret !== undefined) {
-      void showAlert(secret.name, secretRequestPrivacyNote({ delivery: "file" }, m));
+      void showAlert(secret.name, savedSecretNote(m));
       return;
     }
     const cited = collectAssistantCitations(source)[0];

@@ -2185,6 +2185,9 @@ const unsavedSecretNote = (SecretRequest as Record<string, unknown>).SECRET_REQU
   | Readonly<Record<string, string>>
   | undefined;
 
+/** What T3 tells an agent with a secret file, on refs that say when it is gone. */
+const secretFileNote = (SecretRequest as Record<string, unknown>).SECRET_FILE_NOTE;
+
 const isCreationSource = Schema.is(OrchestrationV2CreationSource);
 const isRelationshipToParent = Schema.is(
   OrchestrationV2AppThreadLineage.fields.relationshipToParent,
@@ -2257,6 +2260,10 @@ const withProductFields = (name: string, value: unknown, child: boolean): unknow
       : value;
   switch (name) {
     case "request_secret": {
+      if (secretFileNote !== undefined && ("file" in value || "files" in value)) {
+        // A quarter of an hour on from noon on the day of the captured templates.
+        return { expiresAt: "2026-10-24T12:15:00.000Z", note: secretFileNote, ...value };
+      }
       const note = typeof value.status === "string" ? unsavedSecretNote?.[value.status] : undefined;
       return note === undefined || value.note !== undefined ? value : { ...value, note };
     }

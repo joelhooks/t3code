@@ -5,7 +5,7 @@ import {
   pastedSecretNameProblem,
   pastedSecretReference,
   secretRequestFailureMessage,
-  secretRequestPrivacyNote,
+  savedSecretNote,
   secretRequestReference,
   type SecretRequestSource,
 } from "@t3tools/client-runtime/secret-request";
@@ -194,7 +194,7 @@ function SheetContent(props: { readonly target: SheetTarget }) {
       background={theme.sheet}
     >
       <Text fontSize={14} lineHeight={20} color={theme.muted}>
-        {secretRequestPrivacyNote({ delivery: "file" }, m)}
+        {savedSecretNote(m)}
       </Text>
       <GroupedSection title={m(msg({ context: "noun, the secret's value" })`Value`)}>
         <View layout={{ paddingHorizontal: 12, gap: 12 }}>

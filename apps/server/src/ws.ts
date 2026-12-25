@@ -2526,6 +2526,7 @@ export const layerServerConfigWsRpc = (options: {
           secretReferences: true,
           secretRequestReferences: true,
           pastedSecretFiles: true,
+          shortLivedSecretFiles: true,
           pastedSecretReferences: true,
           featureFlags: {
             secretProviders: featureFlags.secretProviders,
@@ -4164,13 +4165,14 @@ const layerWsRpc = (
                 secretRequests.savePasted({
                   threadId: input.threadId,
                   requestNamespace: "composer",
+                  runId: null,
                   requestKey,
                   ...("reference" in input
                     ? { reference: input.reference }
                     : { value: input.value }),
                 }),
               ),
-              Effect.map((file) => ({ file })),
+              Effect.map(({ file }) => ({ file })),
             ),
           [WS_METHODS.agentFeedbackAnswerRequest]: (input) => feedbackStore.answer(input),
           [WS_METHODS.scheduledTasksListWebhookDeliveries]: (input) =>
