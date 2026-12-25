@@ -542,6 +542,7 @@ const openRunningCommand = Effect.fn("openRunningCommand")(function* (
     readonly skipInitialReply?: boolean;
     readonly skipInitialUsage?: boolean;
     readonly hasPendingReply?: () => Effect.Effect<boolean>;
+    readonly flavorOverrides?: Partial<AcpAdapterFlavor>;
     readonly onFollowUpPrompt?: (input: {
       readonly attempt: number;
       readonly prompt: ReadonlyArray<EffectAcpSchema.ContentBlock>;
@@ -569,7 +570,9 @@ const openRunningCommand = Effect.fn("openRunningCommand")(function* (
     ...(options.agentVersion ? { agentVersion: options.agentVersion } : {}),
     ...(options.hasPendingReply
       ? { flavorOverrides: { hasPendingReply: () => options.hasPendingReply!() } }
-      : {}),
+      : options.flavorOverrides
+        ? { flavorOverrides: options.flavorOverrides }
+        : {}),
     runtime: {
       onPrompt: Effect.fn("runningCmd.onPrompt")(function* (payload, promptOptions, ctrl) {
         const emitNorm = (update: EffectAcpSchema.SessionUpdate) =>
@@ -2230,6 +2233,15 @@ describe("AntigravityAdapter work after the prompt ends", () => {
             profileDirectory: profile.dir,
             agentVersion: "1.5.11",
             holdsFirstPrompt: true,
+            // Restarting a silent agent reads files first. The clock outruns that here, so a restart
+            // could land on the very check that ends the turn.
+            flavorOverrides: {
+              promptStallRecovery: {
+                noticeAfter: "1 day",
+                recoverAfter: "1 day",
+                continueWith: "Go on.",
+              },
+            },
             initialToolCalls: [
               u.tc("call_post_message", "Post to swarm board", "other", "completed", {
                 text: "@worker take the follow-up",
