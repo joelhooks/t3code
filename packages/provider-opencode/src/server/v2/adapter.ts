@@ -362,7 +362,12 @@ type AskedRequest =
 
 type TurnTerminal =
   | { readonly status: "completed" | "interrupted" }
-  | { readonly status: "failed"; readonly failure: ReturnType<typeof makeProviderFailure> };
+  | {
+      readonly status: "failed";
+      readonly failure: ReturnType<typeof makeProviderFailure>;
+      /** The turn ended before its prompt was sent. */
+      readonly promptDropped?: true;
+    };
 
 interface ExecutionMarker {
   readonly idleID: SessionMessage.ID;
@@ -2803,7 +2808,10 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         }
         window = windowOf(turn.input.runtimePolicy.cwd, turn.input.modelSelection.model);
       }
-      const promptDropped = terminal.status === "interrupted" && turn.unsent;
+      const promptDropped =
+        terminal.status === "failed"
+          ? terminal.promptDropped === true
+          : terminal.status === "interrupted" && turn.unsent;
       // Background subagents have their own sessions, so only losing OpenCode's session ends them.
       const endsBackground = terminal.status === "failed" && threadDisposition === "broken";
       state.active = undefined;
@@ -6297,6 +6305,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
                 yield* begin;
                 return yield* finishTurn(state, {
                   status: "failed",
+                  promptDropped: true,
                   failure: makeProviderFailure({
                     message: OPENCODE_2_STILL_STOPPING,
                     class: "provider_error",
@@ -6308,6 +6317,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
                 yield* begin;
                 return yield* finishTurn(state, {
                   status: "failed",
+                  promptDropped: true,
                   failure: makeProviderFailure({
                     message: malformedModel(turnInput.modelSelection.model),
                     class: "validation_error",

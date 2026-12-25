@@ -4753,13 +4753,15 @@ const make = Effect.gen(function* () {
           "thread-send",
           input.cc === undefined ? undefined : { recipients: [{ threadId: input.threadId }] },
         );
-        const sent =
-          input.wake === "never"
-            ? { ...delivered, note: ORCHESTRATOR_MCP_HISTORY_ONLY_NOTE }
-            : delivered.delivery === "stored" || input.cc !== undefined
-              ? { ...delivered, note: ORCHESTRATOR_MCP_QUIET_NOTE }
-              : delivered;
-        if (input.cc === undefined) return sent;
+        const withNote = (copied: boolean) => {
+          const quiet = copied || (delivered.delivery === "stored" && delivered.wake === "next");
+          const note = [
+            ...(input.wake === "never" ? [ORCHESTRATOR_MCP_HISTORY_ONLY_NOTE] : []),
+            ...(quiet ? [ORCHESTRATOR_MCP_QUIET_NOTE] : []),
+          ].join(" Copies: ");
+          return note === "" ? delivered : { ...delivered, note };
+        };
+        if (input.cc === undefined) return withNote(false);
         // Only the sender can see the address list. Each copy identifies itself.
         const ccResults = yield* Effect.forEach(
           input.cc,
@@ -4789,7 +4791,7 @@ const make = Effect.gen(function* () {
           },
           { concurrency: 4 },
         );
-        return { ...sent, ccResults };
+        return { ...withNote(ccResults.some(({ ok }) => ok)), ccResults };
       },
     ),
     broadcastToThreads: Effect.fn("OrchestratorMcpService.broadcastToThreads")(

@@ -33,6 +33,9 @@ function threadMessageReference(message: PromptMessage): string {
   return `Read the message with t3_thread_read ${JSON.stringify(read)}`;
 }
 
+/** The most waiting messages one turn carries. A read asks for one more, to know that more wait. */
+export const PENDING_CONTEXT_MESSAGES = 32;
+
 export function pendingMessageContext(
   items: ReadonlyArray<Extract<OrchestrationV2TurnItem, { type: "user_message" }>>,
   promptLength: number,
@@ -43,7 +46,7 @@ export function pendingMessageContext(
   const budget = Math.min(limit, PROVIDER_SEND_TURN_MAX_INPUT_CHARS - promptLength - 1_000);
   const messageIds: MessageId[] = [];
   let text = "";
-  for (const item of items) {
+  for (const item of items.slice(0, PENDING_CONTEXT_MESSAGES)) {
     const attribution = quoteSlashCommands(withMessageSenderNote(item, ""));
     const sender =
       attribution.length > limit / 2
@@ -58,8 +61,10 @@ export function pendingMessageContext(
     messageIds.push(item.messageId);
   }
   const waiting = items[messageIds.length];
-  if (text !== "" && waiting !== undefined) {
-    text += `\n\nNewer messages did not fit and come with your next turn. They may change what you were told above. ${threadMessageReference(waiting)} for the oldest of them, then read on with afterPosition.`;
+  if (waiting !== undefined) {
+    const notice = `More messages from other agents did not fit and come with your next turn. They may change what you were told here. ${threadMessageReference(waiting)} for the oldest of them, then read on with afterPosition.`;
+    const next = [text, notice].filter(Boolean).join("\n\n");
+    if (next.length + promptLength + 32 <= PROVIDER_SEND_TURN_MAX_INPUT_CHARS) text = next;
   }
   return { text, messageIds };
 }

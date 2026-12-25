@@ -313,6 +313,14 @@ describe("orchestrator MCP toolkit", () => {
         runId: expect.any(String),
         note: ORCHESTRATOR_MCP_QUIET_NOTE,
       });
+      const uncopied = { ...work, clientRequestId: "work-denied", cc: [denied] };
+      expect((yield* invoke("t3_thread_send", uncopied)).structuredContent).not.toHaveProperty(
+        "note",
+      );
+      const kept = { ...work, clientRequestId: "kept", wake: "never", cc: [to] };
+      expect((yield* invoke("t3_thread_send", kept)).structuredContent).toMatchObject({
+        note: `${ORCHESTRATOR_MCP_HISTORY_ONLY_NOTE} Copies: ${ORCHESTRATOR_MCP_QUIET_NOTE}`,
+      });
     }).pipe(
       Effect.provide(
         McpHttpServer.layerOrchestratorToolkit.pipe(

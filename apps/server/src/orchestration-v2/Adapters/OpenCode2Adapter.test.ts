@@ -1921,7 +1921,9 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         (yield* harness.awaitEventOf("turn.terminal", (e) => e.runOrdinal === 1)).status,
         "failed",
       );
-      assert.equal((yield* thread.turn("hi")).terminal.failure?.message, OPENCODE_2_STILL_STOPPING);
+      const { terminal } = yield* thread.turn("hi");
+      assert.equal(terminal.failure?.message, OPENCODE_2_STILL_STOPPING);
+      assert.isTrue(terminal.promptDropped);
     }),
   );
 

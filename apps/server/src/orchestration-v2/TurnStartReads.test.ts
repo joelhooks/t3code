@@ -304,6 +304,7 @@ it.effect.each(["sqlite"] as const)(
         threadId,
         "[]",
         threadId,
+        1,
       ]);
       const steps = plan.map((row) => row.detail).join("\n");
       assert.include(steps, "USING INDEX orchestration_v2_quiet_context_idx");

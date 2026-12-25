@@ -222,6 +222,7 @@ export const Thread = {
     instanceId: ProviderInstanceId,
     options: {
       readonly fromWatch?: true;
+      readonly fromLaunch?: true;
       /** The session the run with this ordinal opened. Default: the provider's newest. */
       readonly openedBy?: number;
       /** As a wake that names no session. */
@@ -253,15 +254,22 @@ export const Thread = {
           { type: "queue_after_active" },
           {
             createdBy: "agent",
-            creationSource: options.fromWatch ? "server" : "provider",
+            creationSource: options.fromWatch || options.fromLaunch ? "server" : "provider",
             notification: {
-              source: { kind: options.fromWatch ? "monitor" : "background_task" },
+              source: {
+                kind: options.fromLaunch
+                  ? "system"
+                  : options.fromWatch
+                    ? "monitor"
+                    : "background_task",
+              },
               outcome: "completed",
               summary: "A command ended",
             },
           },
         ),
-        ...(options.unnamed ? {} : { askingProviderThreadId: reporting.id }),
+        // A launch notice names no session, so it goes to whichever ran last.
+        ...(options.unnamed || options.fromLaunch ? {} : { askingProviderThreadId: reporting.id }),
       };
     }),
   }),

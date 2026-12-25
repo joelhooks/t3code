@@ -97,7 +97,7 @@ describe("Spec: Delegated Completion Delivery", () => {
       Story.emit(Provider.turnCompleted(parent)),
       Story.emit(Provider.assistantMessage(child, "DIFF_REVIEWED")),
       Story.emit(Provider.turnCompleted(child)),
-      Story.turnStarts(parent, /WAITING_NOTE[\s\S]*DIFF_REVIEWED/),
+      Story.turnStarts(parent, /WAITING_NOTE[\s\S]*T3 Code notice:\n[\s\S]*DIFF_REVIEWED/),
       Story.emit(Provider.turnCompleted(parent)),
       Story.when(Thread.send(parent, "follow-up")),
       Story.turnStarts(parent, "follow-up"),

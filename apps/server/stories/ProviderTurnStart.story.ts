@@ -170,6 +170,23 @@ describe("Spec: Provider turn startup", () => {
     );
   });
 
+  it.effect("says that more notes wait when none fits, or more than one turn takes", () => {
+    const t = Thread.ref("note-count");
+    const long = "p".repeat(119_000);
+    return story(
+      Story.when(Thread.create(t)),
+      ...Array.from({ length: 33 }, (_, n) => Story.when(Thread.record(t, `NOTE_${n}_`, "next"))),
+      Story.when(Thread.send(t, long)),
+      Story.turnStarts(t, /^(?![\s\S]*NOTE_)[\s\S]*did not fit[\s\S]*User message:\np+$/),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.when(Thread.send(t, "one")),
+      Story.turnStarts(t, /^(?![\s\S]*NOTE_32_)[\s\S]*NOTE_31_[\s\S]*did not fit[\s\S]*one$/),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.when(Thread.send(t, "two")),
+      Story.turnStarts(t, /^(?![\s\S]*did not fit)[\s\S]*NOTE_32_[\s\S]*two$/),
+    );
+  });
+
   it.effect("carries side-chat context past a rejected prompt and delivers it once", () => {
     const parent = Thread.ref("parent");
     const side = Thread.ref("side");

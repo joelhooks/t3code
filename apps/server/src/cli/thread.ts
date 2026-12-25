@@ -1489,6 +1489,8 @@ const threadSendCommand = Command.make("send", {
             for (const copy of sent.ccResults ?? []) {
               if (!copy.ok) yield* Console.error(`CC ${copy.threadId}  ${copy.error.message}`);
             }
+            if (sent.delivery !== "stored" && sent.note !== undefined)
+              yield* Console.error(sent.note);
           }
           if (sent.delivery === "stored")
             return yield* flags.json ? printJson(sent) : Console.log(sent.note ?? "Stored.");

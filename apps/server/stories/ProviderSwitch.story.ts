@@ -1723,6 +1723,49 @@ describe("Spec: A Schedule's Private Session Is Not Part Of A Switch", () => {
     );
   });
 
+  it.effect("a wake that lands in a job's session leaves the conversation its quiet notes", () => {
+    const { story, t, turn, created } = chat("job-notes");
+    const { codex } = story.providers;
+    return story(
+      created,
+      ...turn("codex", "hello"),
+      ...turn("codex", "daily job", job("codex")),
+      Story.when(Thread.record(t, "WAITING_NOTE", "next")),
+      Story.when(
+        Thread.wake(t, "launched thread ended", ProviderInstanceId.make("codex"), {
+          fromLaunch: true,
+        }),
+      ),
+      Story.turnStarts(t, /^(?![\s\S]*WAITING_NOTE)[\s\S]*launched thread ended$/, {
+        provider: codex,
+      }),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.projection(t, ({ runs }) => {
+        assert.equal(runs[2]?.providerThreadId, runs[1]?.providerThreadId);
+      }),
+      Story.when(Thread.send(t, "carry on", model("codex"))),
+      Story.turnStarts(t, /WAITING_NOTE[\s\S]*User message:\ncarry on$/, { provider: codex }),
+    );
+  });
+
+  it.effect("a job's watch that wakes the conversation instead brings its quiet notes", () => {
+    const { story, t, turn, created } = chat("job-watch-notes", { projectDisables: ["claude"] });
+    const { codex } = story.providers;
+    return story(
+      created,
+      ...turn("codex", "hello"),
+      ...turn("claude", "daily job", job("claude")),
+      Story.when(Thread.send(t, "carry on", model("codex"))),
+      Story.turnStarts(t, /carry on$/, { provider: codex }),
+      Story.when(Thread.record(t, "WAITING_NOTE", "next")),
+      Story.when(
+        Thread.wake(t, "watch fired", ProviderInstanceId.make("claude"), { fromWatch: true }),
+      ),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.turnStarts(t, /WAITING_NOTE[\s\S]*T3 Code notice:\nwatch fired$/, { provider: codex }),
+    );
+  });
+
   it.effect("a job's session that somebody writes to is the conversation's", () => {
     const { story, turn, took, created } = chat("job-adopted");
     return story(

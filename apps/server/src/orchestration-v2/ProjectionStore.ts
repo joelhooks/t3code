@@ -146,6 +146,7 @@ import {
 } from "./deferredCommandMessage.ts";
 import { cjkSearchPairs, readableSearchText } from "./messageSearchIndex.ts";
 import { decodeMessagePayload, encodeMessagePayload } from "./messageSender.ts";
+import { PENDING_CONTEXT_MESSAGES } from "./NotificationMailbox.ts";
 import { PULL_REQUEST_WATCH_CANDIDATE_CONDITION } from "./pullRequestWatch.ts";
 import {
   OPEN_REMOTE_DELEGATED_TASK,
@@ -8563,7 +8564,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   SELECT 1 FROM orchestration_v2_projection_runtime_requests
                   WHERE thread_id = ${threadId} AND status = 'pending'
                 )
-              ORDER BY ordinal, turn_item_id LIMIT 32
+              ORDER BY ordinal, turn_item_id LIMIT ${PENDING_CONTEXT_MESSAGES + 1}
             `.pipe(
               Effect.flatMap(decodeRows(decodeTurnItemPayload, threadId)),
               Effect.map((items) => items.filter((item) => item.type === "user_message")),

@@ -3837,8 +3837,12 @@ describe("PiAdapter", () => {
         if (!retried) {
           const failed = yield* second.awaitTerminal();
           assert.deepEqual(
-            { status: failed.status, message: failed.failure?.message },
-            { status: "failed", message: error },
+            {
+              status: failed.status,
+              message: failed.failure?.message,
+              promptDropped: failed.promptDropped,
+            },
+            { status: "failed", message: error, promptDropped: true },
           );
           return;
         }

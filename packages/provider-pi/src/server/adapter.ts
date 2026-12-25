@@ -356,6 +356,8 @@ interface ActivePiTurn {
   activeProviderRetry: PiProviderRetryState | null;
   failure: ReturnType<typeof makeProviderFailure> | null;
   rejectedPromptFailure: ReturnType<typeof makeProviderFailure> | null;
+  /** Pi refused the turn's prompt, so the agent never saw it. */
+  promptDropped?: true;
   /** Steers Pi queued in send order; it reads them at a step boundary, after running tools return. */
   readonly unreadSteers: Array<MessageId>;
   stopTreeRefs?: PiTurnTreeRefs | null;
@@ -2338,6 +2340,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
             ...(tokenUsage === undefined ? {} : { tokenUsage }),
             turnTokenUsage: turnTokenUsage(turn, status),
             ...(turn.reportedModel === undefined ? {} : { model: turn.reportedModel }),
+            ...(turn.promptDropped === undefined ? {} : { promptDropped: turn.promptDropped }),
           },
         });
         yield* updateProviderThread(
@@ -2389,6 +2392,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
             failureItemOrdinal: itemOrdinal(turn, failureItemId),
             status: "failed",
             failure,
+            ...(turn.promptDropped === undefined ? {} : { promptDropped: turn.promptDropped }),
             ...(!closed &&
             ([...piAsyncRuns.values()].some((run) => run.turn === turn) ||
               [...openTools.values()].some((toolTurn) => toolTurn === turn))
@@ -3072,6 +3076,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
                 yield* scheduleSettleProbe(failedTurn, true);
               } else {
                 failedTurn.failure = failure;
+                if (command === "prompt") failedTurn.promptDropped = true;
                 if (state !== null) yield* finalizeTurn(state);
               }
             }
