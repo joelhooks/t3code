@@ -37,6 +37,7 @@ import * as RpcSession from "../rpc/session.ts";
 import type { ConnectionPersistenceError } from "../platform/persistence.ts";
 import { safeErrorLogAttributes } from "../errors/safeLog.ts";
 import { NETWORK_BLOCKING_HINT } from "../errors/network.ts";
+import { makeConnectionCause } from "./connectionCause.ts";
 import * as ConnectionWakeups from "./wakeups.ts";
 import {
   connectionRouteId,
@@ -812,7 +813,12 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     return SubscriptionRef.update(state, (current) => ({ ...current, confirmedResumes }));
   });
 
-  const signal = (next: SupervisorSignal) => Queue.offer(signals, next).pipe(Effect.asVoid);
+  const connectionCause = makeConnectionCause(target.environmentId);
+  const signal = (next: SupervisorSignal) =>
+    Effect.suspend(() => {
+      connectionCause.noticed(next);
+      return Queue.offer(signals, next);
+    }).pipe(Effect.asVoid);
 
   const logManagedRelayAccountChange = Effect.logInfo(
     "Managed relay account changed; restarting the environment connection.",
@@ -1167,6 +1173,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     next: ConnectedLeaseSignal,
     lease: ConnectionDriver.EnvironmentConnectionLease,
   ) {
+    connectionCause.noticed(next);
     // A lease that ends on request drops its replacement, which would carry its credential.
     if (next._tag === "DisconnectRequested") {
       yield* dropReplacement;
@@ -1182,12 +1189,14 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         return undefined;
       }
       replacementReady = true;
+      connectionCause.because("network");
       return "reset" as const;
     }
     // Only a session over T3 Connect holds the old account's credential.
     if (next._tag === "Wakeup" && next.reason === "credentials-changed" && isRelayLease(lease)) {
       yield* logManagedRelayAccountChange;
       yield* dropReplacement;
+      connectionCause.because("other");
       return "end" as const;
     }
     return undefined;
@@ -1493,6 +1502,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         if (probeEvent._tag === "ProbeCompleted") {
           if (silentSocket) yield* Fiber.interrupt(silentSocket);
           if (Exit.isSuccess(probeEvent.exit)) {
+            connectionCause.answered();
             yield* Ref.set(probeUnanswered, false);
             yield* Ref.set(retryUnanswered, false);
             yield* cancelLosingReplacement;
@@ -1674,6 +1684,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     );
     const connectedAt = yield* Clock.currentTimeMillis;
     generation = nextGeneration;
+    connectionCause.connected();
     yield* Ref.set(activeLease, Option.some(connectedLease));
     yield* setLease(prepared, Option.some(connectedLease.prepared));
     yield* setLease(session, Option.some(connectedLease.session));

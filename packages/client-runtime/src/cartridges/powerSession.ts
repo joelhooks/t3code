@@ -1,3 +1,5 @@
+import type { Received } from "../state/receivedCounts.ts";
+
 const SEND_EVERY_MS = 60 * 60_000;
 /** A new connection this soon after a return is because of the time away. */
 const RETURN_MS = 30_000;
@@ -131,6 +133,8 @@ interface PowerSummary {
   readonly heatSeconds: Readonly<Partial<Record<Heat, number>>>;
   /** How many went out, by method or API group. */
   readonly requests: Readonly<Record<string, number>>;
+  /** What came in, by kind and by server. The kinds add up to `counts.charsIn`. */
+  readonly received: Received;
 }
 
 type Totals = Omit<PowerSummary, "event" | "device" | "until">;
@@ -155,6 +159,7 @@ const emptyTotals = (build: string, since: number): Totals => ({
   counts: {},
   heatSeconds: {},
   requests: {},
+  received: { kinds: {}, servers: {} },
 });
 
 function parseSaved(contents: string | null): Saved | null {
@@ -173,6 +178,19 @@ function mostFrequent(requests: Readonly<Record<string, number>>): Record<string
     ...Object.fromEntries(sorted.slice(0, MAX_REQUEST_NAMES)),
     ...(rest > 0 ? { other: rest } : {}),
   };
+}
+
+/** Adds the numbers of two objects, at every depth. */
+function addUp<T extends object>(before: T, more: T): T {
+  const sum = { ...before } as Record<string, unknown>;
+  for (const [key, value] of Object.entries(more)) {
+    const had = sum[key];
+    sum[key] =
+      typeof value === "number"
+        ? ((had as number | undefined) ?? 0) + value
+        : addUp((had as object | undefined) ?? {}, value as object);
+  }
+  return sum as T;
 }
 
 const plusOne = (counts: Readonly<Record<string, number>>, key: string) => ({
@@ -201,6 +219,7 @@ const summaryOf = (totals: Totals): Omit<PowerSummary, "device" | "until"> => ({
     Object.entries(totals.heatSeconds).map(([state, seconds]) => [state, Math.round(seconds)]),
   ),
   requests: mostFrequent(totals.requests),
+  received: totals.received,
 });
 
 /**
@@ -338,6 +357,10 @@ export function createPowerSession(options: {
         requests[name] = (requests[name] ?? 0) + times;
       }
       totals = { ...totals, requests };
+    },
+    /** Adds what came in since the last call. */
+    received(more: Received) {
+      totals = { ...totals, received: addUp(totals.received, more) };
     },
     returned() {
       if (onScreenSince !== null) return;

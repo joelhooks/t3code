@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
 
+import {
+  countAsOpenChat,
+  countConnection,
+  countReceived,
+  takeReceived,
+} from "../state/receivedCounts.ts";
 import { phoneReport } from "./phoneReport.ts";
 import { createPowerSession, type ObservedConnection, type PowerSnapshot } from "./powerSession.ts";
 
@@ -342,6 +348,136 @@ describe("a phone session's counters", () => {
     expect(requests.often).toBe(42);
     expect(Object.keys(requests)).toHaveLength(26);
     expect(requests.other).toBe(16);
+  });
+
+  it("adds up what came in by kind and by server, without a name of anything", () => {
+    const { session, sent, pass, disk } = setup();
+    let time = 0;
+    let charsIn = 0;
+    const socket = (environmentId: string) => {
+      const counting = countReceived(environmentId, () => time);
+      return {
+        request: counting.request,
+        receive: (...messages: ReadonlyArray<string | Uint8Array>) => {
+          for (const message of messages) {
+            charsIn += message.length;
+            counting.message(message);
+          }
+          return messages.reduce((sum, message) => sum + message.length, 0);
+        },
+      };
+    };
+    const chunk = (id: number, value: object) =>
+      JSON.stringify({ _tag: "Chunk", requestId: id, values: [value] });
+    const add = (allChars = charsIn) => {
+      session.received(takeReceived((id) => (id === "env-secret" ? "2" : "1"), allChars));
+      charsIn = 0;
+    };
+    takeReceived(String);
+    session.returned();
+
+    const near = socket("env-near");
+    near.request("1", "orchestration.subscribeThread", { threadId: "thread-secret" });
+    near.request("2", "orchestration.subscribeThread", { threadId: "thread-home" });
+    near.request("3", "subscribeServerConfig", {});
+    near.request("4", "secret.method", {});
+    near.request("5", "orchestration.getThreadFamily", {});
+    near.request("6", "orchestration.subscribeShell", {});
+    const load = near.receive(chunk(1, { kind: "snapshot", text: "secret text" }));
+    const config = chunk(3, { type: "snapshot", config: "x".repeat(200) });
+    // Sent in parts, with another connection's message in between.
+    const parts = near.receive(`\u001e${config.slice(0, 90)}`, `\u001e${config.slice(90, 150)}`);
+    const far = socket("env-secret");
+    const unknown = far.receive(chunk(1, { kind: "event" }), new Uint8Array(7), "not a message");
+    const lastPart = near.receive(config.slice(150));
+    time = 60_000;
+    const changes = near.receive(chunk(3, { type: "hostPressureUpdated" }));
+    const list = near.receive(chunk(6, { kind: "snapshot" }));
+    const row = near.receive(chunk(6, { kind: "thread.patched" }));
+    const closeChat = countAsOpenChat("thread-secret");
+    const text = near.receive(chunk(1, { kind: "text-delta", chunk: "secret" }));
+    const events = near.receive(chunk(1, { kind: "event" }), chunk(1, { kind: "event" }));
+    const home = near.receive(chunk(2, { kind: "event" }));
+    closeChat();
+    const behind = near.receive(chunk(1, { kind: "event" }));
+    const heartbeat = near.receive('{"_tag":"Pong"}');
+    const exit = JSON.stringify({ _tag: "Exit", requestId: "5", exit: {} });
+    const family = near.receive(exit);
+    // The request is over, so nothing is known about its id any more.
+    const late = near.receive(exit) + near.receive(chunk(4, { kind: "event" }));
+    countConnection("env-near", "return");
+    const total = charsIn;
+    add(charsIn + 11);
+    countConnection("env-near", "return");
+    countConnection("env-secret", "silent");
+    const more = near.receive('{"_tag":"Pong"}');
+    add();
+    session.count("charsIn", total + 11 + more);
+
+    const first = (chars: number, messages: number) => ({
+      firstChars: chars,
+      firstMessages: messages,
+      laterChars: 0,
+      laterMessages: 0,
+    });
+    const later = (chars: number, messages: number) => ({
+      firstChars: 0,
+      firstMessages: 0,
+      laterChars: chars,
+      laterMessages: messages,
+    });
+    const { received, counts } = session.read();
+    expect(received).toEqual({
+      kinds: {
+        other: { firstChars: unknown, firstMessages: 3, laterChars: late, laterMessages: 2 },
+        heartbeat: later(heartbeat + more, 2),
+        config: first(parts + lastPart, 1),
+        configChanges: later(changes, 1),
+        list: later(list, 1),
+        listChanges: later(row, 1),
+        openChatText: later(text, 1),
+        openChatEvents: later(events, 2),
+        otherChatLoad: first(load, 1),
+        otherChatEvents: later(home + behind, 2),
+        chatReads: later(family, 1),
+        unseen: later(11, 0),
+      },
+      servers: {
+        "1": { chars: total - unknown + more, made: { return: 2 } },
+        "2": { chars: unknown, made: { silent: 1 } },
+      },
+    });
+    const sum = Object.values(received.kinds).reduce(
+      (chars, kind) => chars + kind.firstChars + kind.laterChars,
+      0,
+    );
+    expect(sum).toBe(counts.charsIn);
+    expect(JSON.stringify(received)).not.toMatch(/secret|env-|thread-/);
+
+    // Kept over a restart, sent once, and then from zero.
+    const next = setup(disk());
+    session.left();
+    expect(setup(disk()).session.read().received).toEqual(received);
+    expect(next.session.read().received).toEqual({ kinds: {}, servers: {} });
+    session.returned();
+    pass(3_700);
+    session.left();
+    expect(sent[0]?.received).toEqual(received);
+    expect(session.read().received).toEqual({ kinds: {}, servers: {} });
+  });
+
+  it("goes on from counters that a version before it saved", () => {
+    const first = setup();
+    first.session.returned();
+    first.session.left();
+    const { received: _received, ...before } = JSON.parse(first.disk()!) as Record<string, unknown>;
+    const { session } = setup(JSON.stringify(before));
+    countConnection("env-near", "closed");
+    session.received(takeReceived(() => "1"));
+    expect(session.read()).toMatchObject({
+      leaves: 1,
+      received: { kinds: {}, servers: { "1": { chars: 0, made: { closed: 1 } } } },
+    });
   });
 
   it("tells a restart of JavaScript from a new start of the app", () => {

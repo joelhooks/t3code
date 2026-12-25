@@ -282,6 +282,7 @@ import { threadOpens } from "../../state/threadOpens";
 import { reviewPrompt } from "../app-store/reviewPrompt";
 import { McpServerIconsProvider } from "./McpServerIconsContext";
 import { recordThreadOpen } from "@t3tools/client-runtime/cartridges";
+import { countAsOpenChat } from "@t3tools/client-runtime/state/received-counts";
 import { AwakesPill } from "../awakes/AwakesPill";
 import { MOBILE_MOTION } from "../../lib/designTokens";
 import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
@@ -430,7 +431,9 @@ function ThreadViewEffects(props: { readonly threadRef: ScopedThreadRef | null }
   const threadId = props.threadRef?.threadId;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- report navigation when a retained screen gains focus
   useEffect(() => {
-    if (screenIsFocused && environmentId && threadId) recordThreadOpen({ environmentId, threadId });
+    if (!screenIsFocused || !environmentId || !threadId) return;
+    recordThreadOpen({ environmentId, threadId });
+    return countAsOpenChat(threadId);
   }, [screenIsFocused, environmentId, threadId]);
   const config = useEnvironmentServerConfig(threadRef?.environmentId ?? null);
   const theme = useHtmlRenderTheme();

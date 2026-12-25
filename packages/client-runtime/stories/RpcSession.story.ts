@@ -19,6 +19,7 @@ import {
 } from "@t3tools/shared/keybindings";
 import { describe, expect, it } from "@effect/vitest";
 
+import { takeReceived } from "../src/state/receivedCounts.ts";
 import * as Story from "../testkit/story/Story.ts";
 
 const { Rpc } = Story;
@@ -139,6 +140,56 @@ describe("Spec: RPC Session, Wire Protocol, and Server Config Stream", () => {
       );
     },
   );
+
+  it.effect("counts every character of a connection once, by what was asked for", () => {
+    const wireHost = Rpc.box("rpc-received-host", {
+      capabilities: { repositoryIdentity: true, wsAckWindow: 4 },
+    });
+    let delivered = 0;
+    const count = (event: { readonly data?: unknown }) => {
+      delivered += String(event.data).length;
+    };
+    const take = () => takeReceived((id) => (id === "rpc-received-host" ? "1" : "other"));
+    // The stories before this one counted too.
+    take();
+
+    return Story.make({ name: "rpc-received-by-kind", hosts: [wireHost] })(
+      Rpc.serveSplitConfig(wireHost, {
+        cwd: `/workspace/${"🚀".repeat(8_000)}`,
+        partBytes: 4_000,
+        interval: "1 second",
+      }),
+      Story.Client.registerBearer(wireHost, { bearerToken: "wire-token" }),
+      Rpc.advanceUntilConnected(wireHost, { maxSeconds: 20 }),
+      Rpc.expectSocket(
+        wireHost,
+        "the parts of the first configuration are one message",
+        (socket) => {
+          const { kinds, servers } = take();
+          const {
+            firstChars = 0,
+            firstMessages,
+            laterChars = 0,
+            laterMessages = 0,
+          } = kinds.config ?? {};
+          expect(firstChars + laterChars).toBeGreaterThan(16_000);
+          expect((firstMessages ?? 0) + laterMessages).toBe(1);
+          expect(servers["1"]?.made).toEqual({ start: 1 });
+          socket.addEventListener("message", count);
+        },
+      ),
+      Rpc.sendConfig(wireHost, { chunks: [KEYBINDINGS_EMPTY_EVENT] }),
+      Rpc.sendPong(wireHost),
+      Rpc.probe(wireHost),
+      Story.settle(2),
+      Rpc.expectSession(wireHost, "the kinds add up to what the socket delivered", () => {
+        const { kinds, servers } = take();
+        expect(Object.keys(kinds).sort()).toEqual(["configChanges", "heartbeat", "server"]);
+        expect(delivered).toBeGreaterThan(0);
+        expect(servers["1"]?.chars).toBe(delivered);
+      }),
+    );
+  });
 
   it.effect("tracks inbound frame telemetry and traced probe awaitingReply state", () => {
     const wireHost = Rpc.box("rpc-telemetry-host");
