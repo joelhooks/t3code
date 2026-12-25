@@ -1284,16 +1284,18 @@ export const ProviderEvents = {
       ),
     ),
 
-  /** Sends `event` for the previous turn through its own session, which another one replaced. */
-  fromReplacedSession: (event: ProviderEventBuilder): ProviderEventBuilder =>
-    builder(event.threadId, `${event.label} (replaced session)`, ({ previous, threadId }, ctx) =>
-      previous === undefined
-        ? Effect.fail(new StepFailed({ message: `${threadId} has no previous turn` }))
-        : Effect.map(event.build(previous, ctx), (built) => ({
+  /** Sends `event` for the turn `back` turns ago through its own session, which another replaced. */
+  fromReplacedSession: (event: ProviderEventBuilder, back = 1): ProviderEventBuilder =>
+    builder(event.threadId, `${event.label} (session of ${back} back)`, (turn, ctx) => {
+      let earlier: StubTurn | undefined = turn;
+      for (let step = 0; step < back; step += 1) earlier = earlier?.previous;
+      return earlier === undefined
+        ? Effect.fail(new StepFailed({ message: `${turn.threadId} has no turn ${back} back` }))
+        : Effect.map(event.build(earlier, ctx), (built) => ({
             ...built,
-            session: previous.session,
-          })),
-    ),
+            session: earlier.session,
+          }));
+    }),
 
   /** Sends `event` from the thread's previous turn, as a superseded attempt's late output. */
   fromPreviousTurn: (event: ProviderEventBuilder): ProviderEventBuilder =>

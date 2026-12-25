@@ -16,6 +16,7 @@ import {
   NodeId,
   ProjectId,
 } from "@t3tools/contracts/baseSchemas";
+import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { pendingGuestMessageCount } from "@t3tools/contracts/guestShare";
 import {
   isIntermediateCheckpointBaseline,
@@ -25,6 +26,7 @@ import {
   IDLE_COMPACTION_TEXT,
   idleCompactionOf,
   isProviderNativeSubagentThread,
+  activeProviderThreadAfter,
   isQueuedProviderThreadPlaceholder,
   OrchestrationV2AppThreadJson as OrchestrationV2AppThreadJsonSchema,
   OrchestrationV2DelegatedCompletionTaskDeliveryState as OrchestrationV2DelegatedCompletionTaskDeliveryStateSchema,
@@ -193,6 +195,7 @@ import {
 import { routineSpan } from "@t3tools/shared/observability";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
+import type { RunTrace } from "./contextBoundary.ts";
 import { itemsReadWhole, type StoredThreadRead } from "./threadReads.ts";
 
 export class ProjectionStoreApplyEventError extends Schema.TaggedError<ProjectionStoreApplyEventError>()(
@@ -986,6 +989,11 @@ export interface ProjectionStoreV2Shape {
     fields: ReadonlyArray<K>,
     filter?: ProjectionRecordFilter,
   ) => Effect.Effect<ProjectionRecords<K>, ProjectionStoreV2Error>;
+
+  /** Every started run in order, as `RunTrace`. A command's own projection leaves older runs out. */
+  readonly getRunTraces: (
+    threadId: ThreadId,
+  ) => Effect.Effect<ReadonlyArray<RunTrace>, ProjectionStoreV2Error>;
 
   /**
    * Which of another thread's items a thread's own finished `t3_thread_read` calls showed it to
@@ -1794,11 +1802,14 @@ export function applyToProjection(
       return {
         ...base,
         thread:
-          event.payload.appThreadId === base.thread.id &&
-          !isQueuedProviderThreadPlaceholder(event.payload)
+          event.payload.appThreadId === base.thread.id
             ? {
                 ...base.thread,
-                activeProviderThreadId: event.payload.id,
+                activeProviderThreadId: activeProviderThreadAfter(
+                  base.thread.activeProviderThreadId,
+                  base.providerThreads.find((row) => row.id === event.payload.id),
+                  event.payload,
+                ),
               }
             : base.thread,
         providerThreads: upsertById(
@@ -2019,6 +2030,7 @@ const shellIndexLineage = (row: {
   ...(row.workflow_step === null ? {} : { workflowStep: row.workflow_step === 1 }),
 });
 
+const decodeModelSelectionJson = Schema.decodeUnknownEffect(Schema.fromJsonString(ModelSelection));
 const encodeIdList = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
 const encodeRowIdList = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.Number)));
 // Bucket sizes must match the `>> 10` / `>> 26` trigger shifts in 161_TimelineHistoryReadIndexes.ts.
@@ -3489,7 +3501,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     >();
 
     // A read must see every preceding event, including any writes still queued for this worker.
-    const readProjectionRow = Effect.fnUntraced(function* <Row extends PayloadRow>(
+    const readProjectionRow = Effect.fnUntraced(function* <Row extends object>(
       writes: Array<Statement.Statement<unknown>>,
       query: Statement.Statement<Row>,
     ) {
@@ -3986,6 +3998,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               break;
             }
             case "provider-thread.updated": {
+              const [storedRow] = yield* readProjectionRow(
+                writes,
+                sql<{ readonly lastRunOrdinal: number | null }>`
+                  SELECT last_run_ordinal AS "lastRunOrdinal"
+                  FROM orchestration_v2_projection_provider_threads
+                  WHERE provider_thread_id = ${event.payload.id}
+                `,
+              );
               const existingRows = pendingBackgroundTasksNeedStamps(
                 event.payload.pendingBackgroundTasks ?? [],
               )
@@ -4069,16 +4089,21 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 const threadRow = threadRows[0];
                 if (threadRow !== undefined) {
                   const thread = yield* decodeThreadRow(threadRow);
+                  const activeProviderThreadId = activeProviderThreadAfter(
+                    thread.activeProviderThreadId,
+                    storedRow,
+                    event.payload,
+                  );
                   const updatedThread = {
                     ...thread,
-                    activeProviderThreadId: event.payload.id,
+                    activeProviderThreadId,
                     updatedAt: event.cleanup === true ? thread.updatedAt : event.payload.updatedAt,
                   };
                   const updatedThreadPayloadJson = yield* encodeThreadPayload(updatedThread);
                   writes.push(sql`
                   UPDATE orchestration_v2_projection_threads
                   SET
-                    active_provider_thread_id = ${event.payload.id},
+                    active_provider_thread_id = ${activeProviderThreadId},
                     updated_at = ${stringField(parseEncodedPayload(updatedThreadPayloadJson), "updatedAt")},
                     payload_json = ${updatedThreadPayloadJson}
                   WHERE thread_id = ${event.payload.appThreadId}
@@ -10680,6 +10705,52 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       return rows.length > 0;
     });
 
+    const getRunTraces = Effect.fn("ProjectionStore.getRunTraces")(
+      function* (threadId: ThreadId) {
+        const rows = yield* sql<
+          Omit<RunTrace, "modelSelection" | "reachedModel" | "broughtHandoff"> & {
+            readonly modelSelection: string;
+            readonly reachedModel: number;
+            readonly broughtHandoff: number;
+          }
+        >`
+          SELECT
+            run.run_id AS "id",
+            run.ordinal AS "ordinal",
+            run.status AS "status",
+            run.provider_thread_id AS "providerThreadId",
+            run.provider_instance_id AS "providerInstanceId",
+            json_extract(run.payload_json, '$.modelSelection') AS "modelSelection",
+            json_extract(run.payload_json, '$.contextHandoffId') IS NOT NULL AS "broughtHandoff",
+            run.status = 'completed' OR EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_provider_turns AS turn
+              WHERE turn.run_attempt_id = json_extract(run.payload_json, '$.activeAttemptId')
+                AND json_extract(turn.payload_json, '$.promptDropped') IS NOT 1
+            ) AS "reachedModel"
+          FROM orchestration_v2_projection_runs AS run
+          WHERE run.thread_id = ${threadId} AND run.status <> 'queued'
+          ORDER BY run.ordinal
+        `;
+        // A long thread has hundreds of runs on a handful of models.
+        const selections = new Map<string, ModelSelection>();
+        return yield* Effect.forEach(rows, (row) =>
+          Effect.gen(function* () {
+            const selection =
+              selections.get(row.modelSelection) ??
+              (yield* decodeModelSelectionJson(row.modelSelection));
+            selections.set(row.modelSelection, selection);
+            return {
+              ...row,
+              modelSelection: selection,
+              reachedModel: row.reachedModel === 1,
+              broughtHandoff: row.broughtHandoff === 1,
+            };
+          }),
+        );
+      },
+      (effect, threadId) => effect.pipe(Effect.mapError(controlReadError(threadId))),
+    );
+
     const getItemIdsShownByReads = Effect.fn("ProjectionStore.getItemIdsShownByReads")(
       function* (input: Parameters<ProjectionStoreV2Shape["getItemIdsShownByReads"]>[0]) {
         if (input.itemIds.length === 0) return new Set<TurnItemId>();
@@ -15304,6 +15375,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getTurnItem: readOnReader(getTurnItem),
       hasMessage: readOnReader(hasMessage),
       getMessagesById: readOnReader(getMessagesById),
+      getRunTraces: readOnReader(getRunTraces),
       getItemIdsShownByReads: readOnReader(getItemIdsShownByReads),
       getForkSourceRunIds: readOnReader(getForkSourceRunIds),
       getThreadRecords: (threadId, fields, filter) =>

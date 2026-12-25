@@ -125,6 +125,8 @@ import {
   isScheduledFreshSession,
   onlyScheduleWroteTo,
   ranOnSince,
+  runsMissedBy,
+  type RunTrace,
   threadModelLeftByJob,
   providerThreadsRetiredByCompaction,
   scheduledRunTaskId,
@@ -1374,14 +1376,10 @@ function forConversation(
 }
 
 function lastSelectionOn(
-  projection: Pick<OrchestrationV2ThreadProjection, "runs">,
-  session: OrchestrationV2ProviderThread | undefined,
+  runs: ReadonlyArray<RunTrace>,
+  session: OrchestrationV2ProviderThread,
 ): ModelSelection | undefined {
-  return session === undefined
-    ? undefined
-    : projection.runs.findLast(
-        (run) => run.providerThreadId === session.id && run.status !== "queued",
-      )?.modelSelection;
+  return runs.findLast((run) => run.providerThreadId === session.id)?.modelSelection;
 }
 
 // Delegated completions, monitor notifications and queued messages that name no model never choose a
@@ -2007,16 +2005,14 @@ function conversationWakeSelection(
     OrchestrationV2ThreadProjection,
     "thread" | "providerThreads" | "runs" | "turnItems"
   >,
+  runs: ReadonlyArray<RunTrace>,
   message: Parameters<typeof dispatchProviderThread>[1],
 ): ModelSelection | undefined {
-  if (message.notification === undefined && message.delegatedCompletion === undefined) {
-    return undefined;
-  }
-  if (!threadModelLeftByJob(projection)) return undefined;
+  if (!threadModelLeftByJob(projection, runs)) return undefined;
   const conversation = dispatchProviderThread(projection, message, false);
   return conversation === undefined || startedByScheduledFreshRun(projection, conversation)
     ? undefined
-    : lastSelectionOn(projection, conversation);
+    : lastSelectionOn(runs, conversation);
 }
 
 /** Threads with no started run (imported, or reserved by another queued run) never cross it. */
@@ -3333,6 +3329,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (storedQueuedRun === undefined) {
         return;
       }
+      const runTraces = yield* runTracesOnce(threadId);
       const storedMessage = projection.messages.find(
         (candidate) => candidate.id === storedQueuedRun.userMessageId,
       );
@@ -3347,9 +3344,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         askingSession === undefined;
       const queuedMessage = goesToConversation ? forConversation(storedMessage) : storedMessage;
       const conversationSelection =
-        queuedMessage === undefined || isForOneSession(queuedMessage)
+        queuedMessage === undefined ||
+        isForOneSession(queuedMessage) ||
+        (queuedMessage.notification === undefined &&
+          queuedMessage.delegatedCompletion === undefined) ||
+        !hasJobSession(projection)
           ? undefined
-          : conversationWakeSelection(yield* withAllRuns(projection), queuedMessage);
+          : conversationWakeSelection(projection, yield* runTraces, queuedMessage);
       const modelSelection =
         conversationSelection ??
         (goesToConversation
@@ -3626,8 +3627,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         rewindStarts.set(threadId, start);
         return;
       }
-      const privateSelection =
-        askingSession && lastSelectionOn(yield* withAllRuns(projection), askingSession);
+      const privateSelection = askingSession && lastSelectionOn(yield* runTraces, askingSession);
       const selectionChanged =
         (queuedMessage.notification === undefined || !isForOneSession(queuedMessage)) &&
         (privateSelection === undefined ||
@@ -3641,13 +3641,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const switchFromActiveProvider = followsCurrent && activeProviderDiffers;
       // Another provider is handed what ran since it last saw the thread, so a provider switch
       // reads the whole history before planning the handoff.
+      const missed = freshContext
+        ? []
+        : yield* missedRuns(projection, runTraces, queuedProviderThread, queuedMessage);
       if (
         activeProviderDiffers ||
+        missed.length > 0 ||
         (selectionChanged &&
           projection.thread.modelSelection.instanceId !== queuedRun.providerInstanceId)
       ) {
         projection = yield* readCommandProjection(threadId);
       }
+      const missedIds = new Set(missed.map((run) => run.id));
       const switchPlan =
         selectionChanged || switchFromActiveProvider
           ? yield* providerSwitchService
@@ -3756,20 +3761,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         projection,
         queuedProviderThread.id,
       );
+      const changesProvider =
+        activeProviderDiffers ||
+        latestHandoffRun?.providerInstanceId !== queuedRun.providerInstanceId;
       const coveredRuns =
         freshContext ||
         canResumeAcrossInstances ||
         latestHandoffRun === undefined ||
         // A schedule's private run can be the latest one here while the conversation is elsewhere.
-        (!activeProviderDiffers &&
-          latestHandoffRun.providerInstanceId === queuedRun.providerInstanceId)
+        (missed.length === 0 && !changesProvider)
           ? []
           : projection.runs.filter(
               (run) =>
-                isHandoffSourceRun(run) &&
-                run.ordinal >= contextBoundary &&
-                run.ordinal > (targetLastCompletedRun?.ordinal ?? 0) &&
-                run.ordinal <= latestHandoffRun.ordinal,
+                missedIds.has(run.id) ||
+                (changesProvider &&
+                  isHandoffSourceRun(run) &&
+                  run.ordinal >= contextBoundary &&
+                  run.ordinal > (targetLastCompletedRun?.ordinal ?? 0) &&
+                  run.ordinal <= latestHandoffRun.ordinal),
             );
       const needsFullContext = deliveryProviderThread.nativeThreadRef === null;
       const inheritedItems =
@@ -3783,9 +3792,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           : [];
       const hasHandoffHistory = coveredRuns.length > 0 || inheritedItems.length > 0;
       const fromProviderInstanceId =
-        coveredRuns.length > 0
-          ? latestHandoffRun?.providerInstanceId
-          : activeProviderThread?.providerInstanceId;
+        coveredRuns.at(-1)?.providerInstanceId ?? activeProviderThread?.providerInstanceId;
       const legacyImportItems =
         projection.thread.historyOrigin === "v1_import" && contextBoundary === 0
           ? yield* readHandoffItems(threadId, [null])
@@ -9030,22 +9037,46 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   });
 
   /**
-   * A command reads only some of a long thread's runs. Who ran last, and on which model, needs them
-   * all once a job's session is among the thread's.
+   * A command's projection leaves older runs out. Who ran last, on which model, and who saw what
+   * needs them all, so a command that asks reads them once, and only a few columns.
    */
-  const withAllRuns = Effect.fnUntraced(function* <
-    P extends Pick<
-      OrchestrationV2ThreadProjection,
-      "thread" | "providerThreads" | "runs" | "turnItems"
-    >,
-  >(projection: P) {
-    if (!projection.providerThreads.some((row) => startedByScheduledFreshRun(projection, row))) {
-      return projection;
-    }
-    const { runs } = yield* projectionStore.getThreadRecords(projection.thread.id, ["runs"]);
-    // What this command itself changed is not stored yet.
-    const changed = new Map(projection.runs.map((run) => [run.id, run]));
-    return { ...projection, runs: runs.map((run) => changed.get(run.id) ?? run) };
+  const runTracesOnce = (threadId: ThreadId) =>
+    Effect.cached(
+      projectionStore
+        .getRunTraces(threadId)
+        .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause }))),
+    );
+  const hasJobSession = (
+    projection: Pick<OrchestrationV2ThreadProjection, "providerThreads" | "runs" | "turnItems">,
+  ) => projection.providerThreads.some((row) => startedByScheduledFreshRun(projection, row));
+
+  /**
+   * The net under every choice of a session: what it never saw goes along as a handoff, however it
+   * was chosen. A wake the provider raised itself only empties the provider's own buffer, and a
+   * maintenance command must reach the provider as it is, so what was missed waits for the next turn.
+   */
+  const missedRuns = Effect.fnUntraced(function* <E>(
+    projection: OrchestrationV2ThreadProjection,
+    runTraces: Effect.Effect<ReadonlyArray<RunTrace>, E>,
+    session: OrchestrationV2ProviderThread | undefined,
+    message: Parameters<typeof isBufferedProviderNotification>[0] &
+      Parameters<typeof isNativeMaintenanceCommand>[0],
+  ) {
+    const alone =
+      session !== undefined &&
+      !projection.providerThreads.some(
+        (row) =>
+          row.id !== session.id &&
+          row.ownerNodeId === null &&
+          row.lastRunOrdinal !== null &&
+          !startedByScheduledFreshRun(projection, row),
+      );
+    return session === undefined ||
+      alone ||
+      isBufferedProviderNotification(message) ||
+      isNativeMaintenanceCommand(message)
+      ? []
+      : runsMissedBy(projection, yield* runTraces, session);
   });
 
   /**
@@ -9100,13 +9131,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       OrchestrationV2ThreadProjection,
       "thread" | "runs" | "providerThreads" | "turnItems"
     >,
+    runs: ReadonlyArray<RunTrace>,
     session: OrchestrationV2ProviderThread,
   ) =>
     !startedByScheduledFreshRun(projection, session) &&
     session.providerInstanceId === projection.thread.modelSelection.instanceId &&
-    !threadModelLeftByJob(projection)
+    !threadModelLeftByJob(projection, runs)
       ? projection.thread.modelSelection
-      : lastSelectionOn(projection, session);
+      : lastSelectionOn(runs, session);
 
   /**
    * The schedule's private session whose work this message reports on: a delegated task, or what a
@@ -9187,6 +9219,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           }
         : undefined,
     );
+    const runTraces = yield* runTracesOnce(command.threadId);
     // An answer declined as a steer comes back as a follow-up of its stored message.
     const askedOn =
       options?.askingProviderThreadId ??
@@ -9204,17 +9237,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.notification !== undefined ||
       command.modelSelection === undefined ||
       command.steerFollowUpOfRunId !== undefined
-        ? askingSession &&
-          selectionOn(yield* withAllRuns(projection).pipe(mapDispatchError(command)), askingSession)
+        ? askingSession && selectionOn(projection, yield* runTraces, askingSession)
         : undefined;
     const conversationSelection =
       askingSession === undefined &&
       command.modelSelection === undefined &&
-      (command.notification !== undefined || command.delegatedCompletion !== undefined)
-        ? conversationWakeSelection(
-            yield* withAllRuns(projection).pipe(mapDispatchError(command)),
-            unnamedCommand,
-          )
+      (command.notification !== undefined || command.delegatedCompletion !== undefined) &&
+      hasJobSession(projection)
+        ? conversationWakeSelection(projection, yield* runTraces, unnamedCommand)
         : undefined;
     const launchNotice = isLaunchCompletion(command);
     let stoppedFollowUp = false;
@@ -9289,7 +9319,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.delegatedCompletion === undefined &&
           projection.runs.some(
             (run) => isActiveRun(run) && !modelSelectionsEqual(run.modelSelection, destination),
-          )))
+          )) ||
+        (command.freshContext !== true &&
+          (yield* missedRuns(
+            projection,
+            runTraces,
+            askingSession ?? dispatchProviderThread(projection, unnamedCommand, false),
+            command,
+          )).length > 0))
     ) {
       projection = yield* getProjectionWithPendingEvents(command.threadId, events);
     }
@@ -9399,6 +9436,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           turnItemRunId: command.restartContinuationOfRunId,
         })
         .pipe(mapDispatchError(command));
+      const { runs: allRuns } = yield* projectionStore
+        .getThreadRecords(command.threadId, ["runs"])
+        .pipe(mapDispatchError(command));
       const ranOutOfMemory =
         source !== undefined &&
         isMemoryKillSource(source, { providerTurns: projection.providerTurns, turnItems });
@@ -9409,8 +9449,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           isRestartContinuationSource(source, projection.providerTurns) ||
           continuationFailedBeforePrompt(source, projection.providerTurns)
         ) ||
-        ranOnSince(yield* withAllRuns(projection).pipe(mapDispatchError(command)), source) !==
-          undefined ||
+        ranOnSince({ ...projection, runs: allRuns }, source) !== undefined ||
         restartContinuationBlockReason(
           { ...projection, turnItems },
           source,
@@ -10879,6 +10918,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const isProviderSwitch =
       activeProviderThread !== undefined &&
       activeProviderThread.providerInstanceId !== modelSelection.instanceId;
+    const missed =
+      isProviderSwitch || freshContext
+        ? []
+        : yield* missedRuns(projection, runTraces, activeProviderThread, command);
     // Account overlays share native history. Selection commands may already
     // have updated the app thread, so classify against the native thread's owner.
     const providerSwitchPlan = isProviderSwitch
@@ -10936,7 +10979,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (
       pendingForkTransfer === undefined &&
       pendingMergeBackTransfer === undefined &&
-      (!isProviderSwitch || freshContext)
+      ((!isProviderSwitch && missed.length === 0) || freshContext)
     ) {
       const reusableProviderThread = freshContext ? undefined : activeProviderThread;
       const adapter = yield* providerAdapters.get(modelSelection.instanceId).pipe(
@@ -11644,15 +11687,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       targetProviderThread === undefined
         ? undefined
         : lastDeliveredRunForProviderThread(projection, targetProviderThread.id);
+    const missedByTarget = new Set(
+      (targetProviderThread === undefined || !isProviderSwitch
+        ? missed
+        : runsMissedBy(projection, yield* runTraces, targetProviderThread)
+      ).map((run) => run.id),
+    );
     const providerSwitchCoveredRuns =
       !isProviderSwitch || canResumeAcrossInstances || latestHandoffRun === undefined
-        ? []
+        ? projection.runs.filter((run) => !canResumeAcrossInstances && missedByTarget.has(run.id))
         : projection.runs.filter(
             (run) =>
               isHandoffSourceRun(run) &&
               run.ordinal >= contextBoundary &&
-              run.ordinal >
-                (requiresFullProviderSwitchContext ? 0 : (targetLastCompletedRun?.ordinal ?? 0)) &&
+              (missedByTarget.has(run.id) ||
+                run.ordinal >
+                  (requiresFullProviderSwitchContext
+                    ? 0
+                    : (targetLastCompletedRun?.ordinal ?? 0))) &&
               run.ordinal <= latestHandoffRun.ordinal,
           );
     const providerSwitchNeedsFullContext =
@@ -11670,9 +11722,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const hasProviderSwitchHistory =
       providerSwitchCoveredRuns.length > 0 || providerSwitchInheritedItems.length > 0;
     const providerSwitchFromProviderInstanceId =
-      providerSwitchCoveredRuns.length > 0
-        ? latestHandoffRun?.providerInstanceId
-        : activeProviderThread?.providerInstanceId;
+      providerSwitchCoveredRuns.at(-1)?.providerInstanceId ??
+      activeProviderThread?.providerInstanceId;
     const providerSwitchItems = !hasProviderSwitchHistory
       ? []
       : [

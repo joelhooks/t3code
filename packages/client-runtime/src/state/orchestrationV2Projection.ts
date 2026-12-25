@@ -2,7 +2,7 @@ import { applyThreadPullRequestLinkUpdate } from "../threadPullRequests.ts";
 import type { MessageId, PlanId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import {
   applyOrchestrationV2ThreadVisit,
-  isQueuedProviderThreadPlaceholder,
+  activeProviderThreadAfter,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadProjection,
@@ -550,9 +550,15 @@ export function applyOrchestrationV2ProjectionEvent(
       return {
         ...base,
         thread:
-          event.payload.appThreadId === base.thread.id &&
-          !isQueuedProviderThreadPlaceholder(event.payload)
-            ? { ...base.thread, activeProviderThreadId: event.payload.id }
+          event.payload.appThreadId === base.thread.id
+            ? {
+                ...base.thread,
+                activeProviderThreadId: activeProviderThreadAfter(
+                  base.thread.activeProviderThreadId,
+                  base.providerThreads.find((row) => row.id === event.payload.id),
+                  event.payload,
+                ),
+              }
             : base.thread,
         providerThreads: upsertEntity(base.providerThreads, event.payload),
       };

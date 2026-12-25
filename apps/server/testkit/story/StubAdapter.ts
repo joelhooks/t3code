@@ -169,7 +169,7 @@ export const make = (input: {
           session: events,
           carriedSteerMessageIds:
             "message" in turn ? (turn.message.carriedSteerMessageIds ?? []) : [],
-          previous: replaced === undefined ? undefined : { ...replaced, previous: undefined },
+          previous: replaced,
         });
       };
 
