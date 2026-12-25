@@ -902,7 +902,7 @@ describe("Spec: RPC Session, Wire Protocol, and Server Config Stream", () => {
   );
 
   it.effect(
-    "reuses cached ServerConfig via knownConfigDigest on reconnect, keeps live settingsPatched working, and tolerates old servers",
+    "names the ServerConfig it holds on reconnect, keeps live settingsPatched working, tolerates old servers, and forgets a removed host",
     () => {
       const host = Rpc.box("rpc-known-digest-host");
       const initialSettings = { ...DEFAULT_SERVER_SETTINGS, defaultAutoPull: true };
@@ -1012,15 +1012,63 @@ describe("Spec: RPC Session, Wire Protocol, and Server Config Stream", () => {
           (c) => expect(c.settings.sidebarAutoSettleOnMerge).toBe(false),
         ),
 
+        // The change is not on disk yet, but the client holds it.
+        Story.Host.configure(host, "keep the patched settings", (h) => {
+          h.serverConfig = {
+            ...h.serverConfig,
+            settings: { ...initialSettings, sidebarAutoSettleOnMerge: false },
+          };
+        }),
+        Story.do("the patched settings are not on disk", (state) => {
+          const saved = state.storage.serverConfigCache.get(host.environmentId);
+          expect(saved?.settings.sidebarAutoSettleOnMerge).not.toBe(false);
+        }),
+        Story.Host.dropSockets(host, { code: 1006 }),
+        Story.Client.awaitPhase(host, "backoff"),
+        Story.Network.wakeup("application-active-long"),
+        Story.Client.awaitConnected(host, { minGeneration: 3 }),
+        Rpc.expectSession(host, "keeps a change it had not saved", ({ initialConfig }) => {
+          expect(answers.splice(0)).toEqual(["snapshot", "snapshotUnchanged", "snapshotUnchanged"]);
+          expect(initialConfig.settings.sidebarAutoSettleOnMerge).toBe(false);
+        }),
+
+        // A crash leaves only the older copy on disk, which must not pass for the current one.
+        Story.do("put an older copy on disk", (state) => {
+          const saved = state.storage.serverConfigCache.get(host.environmentId)!;
+          state.storage.serverConfigCache.set(host.environmentId, {
+            ...saved,
+            settings: initialSettings,
+          });
+        }),
+        Story.Client.restart(),
+        Story.Client.awaitConnected(host, { minGeneration: 1 }),
+        Rpc.expectSession(host, "reads the settings it lost", ({ initialConfig }) => {
+          expect(answers.splice(0)).toEqual(["snapshot"]);
+          expect(initialConfig.settings.sidebarAutoSettleOnMerge).toBe(false);
+        }),
+
+        Story.Client.remove(host),
+        Story.Client.registerBearer(host, { bearerToken: "digest-token" }),
+        Story.Client.awaitConnected(host, { minGeneration: 1 }),
+        Rpc.expectRequests(
+          host,
+          WS_METHODS.subscribeServerConfig,
+          "a host added again names no config",
+          (reqs) => {
+            expect(reqs[0]!.payload).not.toHaveProperty("knownConfigDigest");
+            expect(answers.splice(0)).toEqual(["snapshot"]);
+          },
+        ),
+
         Story.Host.configure(host, "emulate older server ignoring knownConfigDigest", () => {
           emulateOldServer = true;
         }),
         Story.Host.dropSockets(host, { code: 1006 }),
         Story.Client.awaitPhase(host, "backoff"),
         Story.advance("5 seconds"),
-        Story.Client.awaitConnected(host, { minGeneration: 3 }),
+        Story.Client.awaitConnected(host, { minGeneration: 2 }),
         Rpc.expectSession(host, "accepts full snapshot from older server", ({ initialConfig }) => {
-          expect(answers).toEqual(["snapshot", "snapshotUnchanged", "snapshot"]);
+          expect(answers).toEqual(["snapshot"]);
           expect(initialConfig.settings.defaultAutoPull).toBe(true);
         }),
       );

@@ -91,6 +91,7 @@ export interface ConnectionConnectOptions {
   readonly prioritizedRouteId?: string;
   /** Dials this route alone; the others stay in the entry for a credential it borrows. */
   readonly onlyRouteId?: string;
+  readonly heldServerConfig?: RpcSession.HeldServerConfig;
 }
 
 export class ConnectionDriver extends Context.Service<
@@ -472,7 +473,7 @@ export const make = Effect.gen(function* () {
             : undefined;
         const session = yield* Effect.gen(function* () {
           yield* reportProgress({ stage: "opening", prepared });
-          const opened = yield* sessions.connect(prepared);
+          const opened = yield* sessions.connect(prepared, options?.heldServerConfig);
           yield* reportProgress({ stage: "synchronizing", prepared, session: opened });
           yield* opened.ready;
           return opened;

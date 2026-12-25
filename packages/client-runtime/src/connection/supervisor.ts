@@ -1,4 +1,5 @@
 import { WS_METHODS } from "@t3tools/contracts/rpc";
+import type { ServerConfig } from "@t3tools/contracts/server";
 import { msg } from "gt-i18n";
 import { translatableDetail } from "../errors/translatable.ts";
 import { withRelayClientTracing } from "@t3tools/shared/relayTracing";
@@ -412,6 +413,8 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
   );
   const prepared = yield* SubscriptionRef.make<Option.Option<PreparedConnection>>(Option.none());
   const activeLease = yield* Ref.make<Option.Option<ConnectedLease>>(Option.none());
+  // Lives as long as the environment is registered, so removing it forgets the config too.
+  const heldServerConfig = yield* Ref.make(Option.none<ServerConfig>());
   const lastHttpOriginCheck = yield* Ref.make<
     { readonly session: RpcSession.RpcSession; readonly at: bigint } | undefined
   >(undefined);
@@ -878,7 +881,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
           ? Ref.update(synchronizedRoutes, (count) => count + 1)
           : Effect.void
         ).pipe(Effect.andThen(reportProgress(attempt, nextGeneration, lastFailure, progress))),
-      { ...plan.options, silentRouteOffset: Math.max(0, attempt - 1) },
+      { ...plan.options, silentRouteOffset: Math.max(0, attempt - 1), heldServerConfig },
     );
   });
 
@@ -1013,7 +1016,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
   ) {
     const scope = yield* Scope.make();
     return yield* traceEstablishment(
-      driver.connect(target, onProgress, connectOptions),
+      driver.connect(target, onProgress, { ...connectOptions, heldServerConfig }),
       1,
       lease.generation + 1,
       Option.none(),
