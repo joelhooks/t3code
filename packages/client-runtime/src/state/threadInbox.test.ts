@@ -251,6 +251,10 @@ describe("resolveThreadListStatus", () => {
     };
     const before = "2026-03-09T09:59:00.000Z";
     expect(resolveThreadListRowStatus({ ...row, lastVisitedAt: before })).toBe("failed");
+    // The folded Working shelf would hide the mark.
+    const placed = { ...thread("a", true), unattendedFailure: row.unattendedFailure };
+    expect(isThreadWorking({ ...placed, lastVisitedAt: before })).toBe(false);
+    expect(isThreadWorking({ ...placed, lastVisitedAt: "2026-03-09T10:01:00.000Z" })).toBe(true);
     expect(resolveThreadListRowStatus({ ...row, runtime: null, lastVisitedAt: before })).toBe(
       "failed",
     );

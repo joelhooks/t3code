@@ -3,6 +3,7 @@ import { MessageId, ScheduledTaskId, type ThreadId } from "@t3tools/contracts/ba
 import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 
+import * as DateTime from "effect/DateTime";
 import { wakeMessageId } from "../src/awakes/wakeMessage.ts";
 import { queuedRunsInDeliveryOrder } from "../src/orchestration-v2/QueuedRunOrder.ts";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
@@ -215,6 +216,14 @@ describe("Spec: Queue and Holds", () => {
         Story.emit(Provider.turnCompleted(t1)),
         Story.runs(t1, ["failed", "completed", "completed"]),
         Story.shell(t1, (shell) => assert.isDefined(shell.unattendedFailure?.runId)),
+        // Clients compare the two times to drop the mark.
+        Story.when(Thread.visit(t1)),
+        Story.shell(t1, (shell) =>
+          assert.isAtLeast(
+            DateTime.toEpochMillis(shell.lastVisitedAt!),
+            Date.parse(shell.unattendedFailure!.failedAt),
+          ),
+        ),
       );
     });
 
@@ -370,9 +379,7 @@ describe("Spec: Queue and Holds", () => {
         Story.projection(t1, (p) =>
           assert.deepEqual(
             p.turnItems.flatMap((item) => (item.type === "system_notice" ? [item.message] : [])),
-            [
-              "The provider failed twice in a row, so 2 waiting messages are held. Resume to send them.",
-            ],
+            ["Failed twice. Resume to send 2 held messages."],
           ),
         ),
         // A person resumes; a success then starts the count again.
@@ -425,7 +432,7 @@ describe("Spec: Queue and Holds", () => {
                     ),
                     1,
                   );
-                  assert.match(notice(p).join(), /2 waiting messages are held/);
+                  assert.match(notice(p).join(), /2 held messages/);
                 }),
                 Story.when(Thread.resumeQueue(t1)),
                 Story.turnStarts(t1, /one$/),
@@ -437,7 +444,7 @@ describe("Spec: Queue and Holds", () => {
                 Story.emit(failed(t1)),
                 Story.projection(t1, (p) => {
                   assert.deepEqual(waiting(p), ["two"]);
-                  assert.match(notice(p).join(), /1 waiting message is held/);
+                  assert.match(notice(p).join(), /1 held message\./);
                 }),
                 Story.when(Thread.resumeQueue(t1)),
               ]),

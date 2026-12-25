@@ -213,7 +213,8 @@ export const mailNotTaken = Effect.fn("MailAfterFailure.mailNotTaken")(function*
   );
 });
 
+/** Short enough for one line on a phone, which cuts a longer note off. */
 export const heldAfterTwoMessage = (waiting: number): string =>
   waiting === 1
-    ? "The provider failed twice in a row, so 1 waiting message is held. Resume to send it."
-    : `The provider failed twice in a row, so ${waiting} waiting messages are held. Resume to send them.`;
+    ? "Failed twice. Resume to send 1 held message."
+    : `Failed twice. Resume to send ${waiting} held messages.`;
