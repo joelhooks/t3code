@@ -53,12 +53,12 @@ const ARMS: ReadonlySet<unknown> = new Set(["start", "repeat", "machine"]);
 /** Claude Code names a call the same way to its hooks and, under this key, to the MCP server. */
 const CLAUDE_CALL_ID = "claudecode/toolUseId";
 const MAX_VOUCHED = 256;
-/** Arming calls that Claude's hook saw its main agent make, newest last. */
-const vouched = new Set<string>();
+/** Arming calls that Claude's hook saw its main agent make, newest last, with Claude's own session. */
+const vouched = new Map<string, string>();
 
-const vouchFor = (callId: string) => {
-  vouched.add(callId);
-  for (const oldest of vouched) {
+const vouchFor = (callId: string, sessionId: string) => {
+  vouched.set(callId, sessionId);
+  for (const oldest of vouched.keys()) {
     if (vouched.size <= MAX_VOUCHED) return;
     vouched.delete(oldest);
   }
@@ -80,6 +80,17 @@ export const subagentRefusal = (
 };
 
 /**
+ * Claude's own session that made an arming call. Two sessions of one thread share its credential, and
+ * Claude can go on by itself while another session's turn runs, so nothing else tells them apart.
+ */
+export const callingSession = (
+  metadata: Readonly<Record<string, unknown>> | undefined,
+): string | undefined => {
+  const callId = metadata?.[CLAUDE_CALL_ID];
+  return typeof callId === "string" ? vouched.get(callId) : undefined;
+};
+
+/**
  * Claude runs its own subagents inside the parent's session, where they share its credential, so
  * T3 Code's tools cannot tell them apart. Claude can: only a subagent's call names an agent.
  */
@@ -93,7 +104,7 @@ const checkCaller: HookCallback = (input) => {
     return Promise.resolve({});
   }
   if (input.agent_id === undefined) {
-    vouchFor(input.tool_use_id);
+    vouchFor(input.tool_use_id, input.session_id);
     return Promise.resolve({});
   }
   return Promise.resolve({

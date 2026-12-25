@@ -2,7 +2,13 @@ import type { PreToolUseHookInput } from "@anthropic-ai/claude-agent-sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "@effect/vitest";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 
-import { claudeWatchHooks, delegatedRefusal, mayArmWatches, subagentRefusal } from "./subagents.ts";
+import {
+  callingSession,
+  claudeWatchHooks,
+  delegatedRefusal,
+  mayArmWatches,
+  subagentRefusal,
+} from "./subagents.ts";
 
 const id = ThreadId.make("thread:own");
 const parent = ThreadId.make("thread:parent");
@@ -77,8 +83,10 @@ describe("whose call arms a watch", () => {
     subagentRefusal(id, { "claudecode/toolUseId": callId, progressToken: 2 });
 
   it("takes only a call that Claude's hook saw the main agent make", async () => {
-    await expect(ask("main")).resolves.toEqual({});
+    await expect(ask("main", { session_id: "job" })).resolves.toEqual({});
     expect(refusalOf("main")).toBeUndefined();
+    expect(callingSession({ "claudecode/toolUseId": "main" })).toBe("job");
+    expect(callingSession(undefined)).toBeUndefined();
 
     await expect(ask("helper", { agent_id: "agent-1" })).resolves.toMatchObject({
       hookSpecificOutput: { permissionDecision: "deny" },

@@ -986,7 +986,10 @@ describe("Spec: A Schedule's Private Session Is Not Part Of A Switch", () => {
   });
 
   /** Every session keeps background work, so none closes at a switch; `taken` are those that lost the thread. */
-  const chat = (name: string, options: { readonly idle?: true } = {}) => {
+  const chat = (
+    name: string,
+    options: { readonly idle?: true; readonly projectDisables?: ReadonlyArray<string> } = {},
+  ) => {
     const taken = new Set<ProviderSessionId>();
     const busy = {
       capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
@@ -1002,6 +1005,9 @@ describe("Spec: A Schedule's Private Session Is Not Part Of A Switch", () => {
       name,
       defaultModel: model("codex").modelSelection,
       continueThreadsAfterServerUpdate: true,
+      ...(options.projectDisables === undefined
+        ? {}
+        : { settings: { projectDisables: options.projectDisables } }),
       providers: {
         codex: { driver: "codex", ...busy },
         claude: { driver: "claudeAgent", ...busy },
@@ -1214,6 +1220,7 @@ describe("Spec: A Schedule's Private Session Is Not Part Of A Switch", () => {
       Story.when(Thread.send(t, "carry on", model("codex"))),
       Story.turnStarts(t, /carry on$/, { provider: codex }),
       Story.when(Thread.queue(t, "start over", { freshContext: true })),
+      Story.advance("1 second"),
       Story.when(Thread.respond(t, "ask", { answers: { q: "Yes" } })),
       Story.emit(Provider.turnCompleted(t)),
       Story.turnStarts(t, /start over$/, { provider: codex }),
@@ -1221,6 +1228,68 @@ describe("Spec: A Schedule's Private Session Is Not Part Of A Switch", () => {
       Story.turnStarts(t, /Yes$/, { provider: codex }),
     );
   });
+
+  it.effect("a job's watch wakes the conversation once the context was cleared away", () => {
+    const { story, t, turn, created } = chat("job-watch-cleared");
+    const { codex } = story.providers;
+    return story(
+      created,
+      ...turn("codex", "hello"),
+      ...turn("claude", "daily job", job("claude")),
+      Story.when(Thread.send(t, "carry on", model("codex"))),
+      Story.turnStarts(t, /carry on$/, { provider: codex }),
+      Story.when(Thread.queue(t, "start over", { freshContext: true })),
+      Story.advance("1 second"),
+      Story.when(
+        Thread.wake(t, "watch fired", ProviderInstanceId.make("claude"), { fromWatch: true }),
+      ),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.turnStarts(t, /start over$/, { provider: codex }),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.turnStarts(t, /watch fired$/, { provider: codex }),
+      Story.projection(t, ({ runs, thread }) => {
+        assert.equal(runs[4]?.providerThreadId, runs[3]?.providerThreadId);
+        assert.equal(thread.modelSelection.instanceId, "codex");
+      }),
+    );
+  });
+
+  for (const busy of [false, true]) {
+    it.effect(
+      `a watch wakes the conversation when the job's provider is off, conversation busy: ${busy}`,
+      () => {
+        const { story, t, turn, created } = chat(`job-watch-off-${busy}`, {
+          projectDisables: ["claude"],
+        });
+        const { claude, codex } = story.providers;
+        const wake = (text: string, fromWatch: { readonly fromWatch?: true }) =>
+          Story.when(Thread.wake(t, text, ProviderInstanceId.make("claude"), fromWatch));
+        return story(
+          created,
+          ...turn("codex", "hello"),
+          ...turn("claude", "daily job", job("claude")),
+          Story.when(Thread.send(t, "carry on", model("codex"))),
+          Story.turnStarts(t, /carry on$/, { provider: codex }),
+          ...(busy ? [] : [Story.emit(Provider.turnCompleted(t))]),
+          wake("watch fired", { fromWatch: true }),
+          ...(busy ? [Story.emit(Provider.turnCompleted(t))] : []),
+          Story.turnStarts(t, /watch fired$/, { provider: codex }),
+          Story.projection(t, ({ runs, thread }) => {
+            assert.equal(runs[3]?.providerThreadId, runs[2]?.providerThreadId);
+            assert.equal(thread.modelSelection.instanceId, "codex");
+          }),
+          Story.emit(Provider.turnCompleted(t)),
+          // What the job's own Claude reports only makes sense in its session.
+          ...(busy
+            ? []
+            : [
+                wake("own work ended", {}),
+                Story.turnStarts(t, /own work ended$/, { provider: claude }),
+              ]),
+        );
+      },
+    );
+  }
 
   const jobDelegates = (name: string, options: { readonly steered?: true } = {}) => {
     const { story, t, turn, created } = chat(name);

@@ -1358,6 +1358,13 @@ function isForPrivateSession(
   return message?.askingProviderThreadId !== undefined;
 }
 
+function forConversation(
+  message: OrchestrationV2ConversationMessage,
+): OrchestrationV2ConversationMessage {
+  const { askingProviderThreadId: _privateSession, ...rest } = message;
+  return rest;
+}
+
 function privateSessionSelection(
   projection: Pick<OrchestrationV2ThreadProjection, "runs">,
   session: OrchestrationV2ProviderThread | undefined,
@@ -1922,6 +1929,28 @@ function askingScheduledSession(
     !providerThreadPredatesBoundary(asking, contextBoundaryOrdinal(projection))
     ? asking
     : undefined;
+}
+
+/**
+ * The private session a message is for, if it can still take it: a cleared context took it away, or
+ * its provider is off. The conversation gets the message then. A wake the provider raised itself
+ * only makes sense in its own session, so it stays there.
+ */
+function takingPrivateSession(
+  projection: Pick<
+    OrchestrationV2ThreadProjection,
+    "thread" | "providerThreads" | "runs" | "turnItems"
+  >,
+  settings: Parameters<typeof instanceDisabledForProject>[0],
+  message: Parameters<typeof isBufferedProviderNotification>[0],
+  askingProviderThreadId: ProviderThreadId | undefined,
+): OrchestrationV2ProviderThread | undefined {
+  const session = askingScheduledSession(projection, askingProviderThreadId);
+  return session !== undefined &&
+    !isBufferedProviderNotification(message) &&
+    instanceDisabledForProject(settings, projection.thread.projectId, session.providerInstanceId)
+    ? undefined
+    : session;
 }
 
 /**
@@ -3281,20 +3310,28 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (storedQueuedRun === undefined) {
         return;
       }
-      const queuedMessage = projection.messages.find(
+      const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
+      const storedMessage = projection.messages.find(
         (candidate) => candidate.id === storedQueuedRun.userMessageId,
       );
-      const askingSession = askingScheduledSession(
-        projection,
-        queuedMessage?.askingProviderThreadId,
-      );
-      // A context cleared while an answer waited took the session that asked with it.
-      const modelSelection =
-        isForPrivateSession(queuedMessage) &&
-        queuedMessage?.notification === undefined &&
-        askingSession === undefined
-          ? projection.thread.modelSelection
-          : queuedRunModelSelection(projection, storedQueuedRun);
+      const askingSession =
+        storedMessage &&
+        takingPrivateSession(
+          projection,
+          settings,
+          storedMessage,
+          storedMessage.askingProviderThreadId,
+        );
+      // While it waited, the private session it is for may have gone.
+      const goesToConversation =
+        storedMessage !== undefined &&
+        isForPrivateSession(storedMessage) &&
+        !isBufferedProviderNotification(storedMessage) &&
+        askingSession === undefined;
+      const queuedMessage = goesToConversation ? forConversation(storedMessage) : storedMessage;
+      const modelSelection = goesToConversation
+        ? projection.thread.modelSelection
+        : queuedRunModelSelection(projection, storedQueuedRun);
       const queuedRun = {
         ...storedQueuedRun,
         modelSelection,
@@ -3333,7 +3370,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         failedRun.startedAt === null &&
         failedRun.workspacePreparation?.type === "worktree" &&
         projection.thread.worktreePath === null;
-      const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
       const instanceDisabled = instanceDisabledForProject(
         settings,
         projection.thread.projectId,
@@ -9035,17 +9071,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         : projection.messages.find((message) => message.id === command.messageId)
             ?.askingProviderThreadId) ??
       (yield* delegatingPrivateSession(command, projection));
-    const session = askingScheduledSession(projection, askedOn);
     const askingSession =
-      session !== undefined &&
-      command.notification === undefined &&
-      instanceDisabledForProject(
-        yield* serverSettings.getSettings.pipe(Effect.orDie),
-        projection.thread.projectId,
-        session.providerInstanceId,
-      )
+      askedOn === undefined
         ? undefined
-        : session;
+        : takingPrivateSession(
+            projection,
+            yield* serverSettings.getSettings.pipe(Effect.orDie),
+            command,
+            askedOn,
+          );
     const askingProviderThreadId = askingSession?.id;
     // A person who picks another provider with the answer takes the question there.
     const privateSelection =

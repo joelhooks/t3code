@@ -217,7 +217,10 @@ it.layer(RealServer.layerClaude.pipe(Layer.provideMerge(NodeServices.layer)), {
       );
       expect(yield* world.watches).toEqual([]);
       yield* world.callTool(threadId, arming);
-      expect((yield* world.watches).map(({ label }) => label)).toEqual(["build"]);
+      const armed = yield* world.watches;
+      expect(armed.map(({ label }) => label)).toEqual(["build"]);
+      // Its hook named the session that called, which is this thread's only one.
+      expect(armed[0]?.armedBy).toBeDefined();
     }),
   );
 });

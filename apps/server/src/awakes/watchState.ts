@@ -173,7 +173,7 @@ export const StoredWatch = Schema.Struct({
   createdAt: Schema.Number,
   updatedAt: Schema.Number,
   definition: WatchDefinition,
-  /** The provider session whose turn armed it. Absent when no turn ran, or from before this was saved. */
+  /** The provider session that armed it. Absent when T3 Code could not tell, or did not save it yet. */
   armedBy: Schema.optional(ProviderThreadId),
   facts: WatchFacts,
 });

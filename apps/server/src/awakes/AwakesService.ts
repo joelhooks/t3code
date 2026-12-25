@@ -177,6 +177,8 @@ export class AwakesService extends Context.Service<
     readonly arm: (
       threadId: ThreadId,
       input: AwakesArmInput,
+      /** The provider's own session that made the call, where its hook says so. */
+      caller?: { readonly nativeSessionId: string | undefined },
     ) => Effect.Effect<
       AwakesWatchRecord,
       AwakesArmRejectedError | AwakesThreadUnavailableError | AwakesStore.AwakesStoreError
@@ -1384,17 +1386,33 @@ const make = Effect.gen(function* () {
     }
   });
 
-  const sessionOfTurn = Effect.fnUntraced(function* (threadId: ThreadId) {
-    const { runs } = yield* threads
-      .getThreadRecords(threadId, ["runs"], {
-        runStatuses: ThreadManagementService.ACTIVE_RUN_STATUSES,
-      })
-      .pipe(Effect.mapError((cause) => new AwakesThreadUnavailableError({ threadId, cause })));
-    return ThreadManagementService.latestActiveRun({ runs })?.providerThreadId ?? null;
-  });
+  const sessionThatArms = Effect.fnUntraced(
+    function* (threadId: ThreadId, nativeSessionId: string | undefined) {
+      const { runs, providerThreads } = yield* threads.getThreadRecords(
+        threadId,
+        ["runs", "providerThreads"],
+        { runStatuses: ThreadManagementService.ACTIVE_RUN_STATUSES },
+      );
+      // Without the provider's word, the running turn is the best guess.
+      return nativeSessionId === undefined
+        ? ThreadManagementService.latestActiveRun({ runs })?.providerThreadId
+        : providerThreads.find(
+            (row) => row.ownerNodeId === null && row.nativeThreadRef?.nativeId === nativeSessionId,
+          )?.id;
+    },
+    // The watch still wakes the conversation, so not knowing refuses nobody.
+    (effect, threadId) =>
+      effect.pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Could not tell which session armed a watch", { threadId, cause }).pipe(
+            Effect.as(null),
+          ),
+        ),
+      ),
+  );
 
   const arm: AwakesService["Service"]["arm"] = Effect.fn("AwakesService.arm")(
-    function* (threadId, input) {
+    function* (threadId, input, caller) {
       const refusal = awakesRefusal(threadId, input.action) ?? secretRefusal(input);
       if (refusal !== undefined) {
         return yield* new AwakesArmRejectedError({ threadId, problem: refusal });
@@ -1412,7 +1430,7 @@ const make = Effect.gen(function* () {
       }
       const now = yield* Clock.currentTimeMillis;
       const definition = yield* define(thread, input, now);
-      const armedBy = yield* sessionOfTurn(threadId);
+      const armedBy = yield* sessionThatArms(threadId, caller?.nativeSessionId);
       const uuid = yield* random.uuidV4().pipe(Effect.orDie);
       const watch = createWatch(
         {
@@ -1421,7 +1439,7 @@ const make = Effect.gen(function* () {
           projectId: thread.projectId,
           label: input.label,
           definition,
-          ...(armedBy === null ? {} : { armedBy }),
+          ...(armedBy == null ? {} : { armedBy }),
         },
         now,
       );

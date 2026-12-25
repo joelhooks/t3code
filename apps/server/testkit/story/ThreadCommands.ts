@@ -216,7 +216,12 @@ export const Thread = {
   }),
 
   /** Background work of the thread's latest session on `instanceId` reports, as its provider sends it. */
-  wake: (threadId: ThreadId, text: string, instanceId: ProviderInstanceId): CommandBuilder => ({
+  wake: (
+    threadId: ThreadId,
+    text: string,
+    instanceId: ProviderInstanceId,
+    options: { readonly fromWatch?: true } = {},
+  ): CommandBuilder => ({
     _tag: "CommandBuilder",
     label: "wake " + quote(text),
     threadId,
@@ -238,9 +243,9 @@ export const Thread = {
           { type: "queue_after_active" },
           {
             createdBy: "agent",
-            creationSource: "provider",
+            creationSource: options.fromWatch ? "server" : "provider",
             notification: {
-              source: { kind: "background_task" },
+              source: { kind: options.fromWatch ? "monitor" : "background_task" },
               outcome: "completed",
               summary: "A command ended",
             },

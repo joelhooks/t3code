@@ -55,7 +55,11 @@ export interface StoryOptions extends Pick<
 > {
   readonly name?: string;
   readonly defaultModel?: ModelSelection;
-  readonly settings?: { readonly backgroundCompactionEnabled?: boolean };
+  readonly settings?: {
+    readonly backgroundCompactionEnabled?: boolean;
+    /** Providers switched off for the story's project. */
+    readonly projectDisables?: ReadonlyArray<string>;
+  };
 }
 
 export interface StoryRunner<Key extends string> {
@@ -117,7 +121,20 @@ const run = Effect.fn("Story.run")(function* (
           databaseLayer: layerDatabase,
           runEffectWorker: false,
           settings: {
-            ...settings,
+            ...(settings?.backgroundCompactionEnabled === undefined
+              ? {}
+              : { backgroundCompactionEnabled: settings.backgroundCompactionEnabled }),
+            ...(settings?.projectDisables === undefined
+              ? {}
+              : {
+                  projectSettingsOverrides: {
+                    [`project:${storyName}`]: {
+                      providerInstances: Object.fromEntries(
+                        settings.projectDisables.map((key) => [key, { enabled: false }]),
+                      ),
+                    },
+                  },
+                }),
             providerInstances: Object.fromEntries(
               adapters.map(({ instanceId, driver }) => [instanceId, { driver, enabled: true }]),
             ),

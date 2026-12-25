@@ -202,6 +202,7 @@ const makeWorld = Effect.gen(function* () {
       });
       return Queue.offer(prompts, { text: input.message.text, end, drop }).pipe(Effect.asVoid);
     });
+  let nativeSessions = 0;
   const recordingAdapter: ProviderAdapter.ProviderAdapter["Service"] = {
     ...adapter,
     openSession: (input) =>
@@ -211,6 +212,18 @@ const makeWorld = Effect.gen(function* () {
         ),
         Effect.map((session) => ({
           ...session,
+          // As a real provider does, so that two sessions of one thread are told apart.
+          ensureThread: (thread) =>
+            session.ensureThread(thread).pipe(
+              Effect.map((row) => ({
+                ...row,
+                nativeThreadRef: {
+                  driver: row.driver,
+                  nativeId: `native-session-${++nativeSessions}`,
+                  strength: "strong" as const,
+                },
+              })),
+            ),
           ...(provider.mode === "silent" || provider.mode === "unsent"
             ? { reportsPromptHandover: true as const }
             : {}),
@@ -568,8 +581,10 @@ const until = (label = "Build", command = "test -f ready") =>
     instruction: `Read the ${label} log.`,
   }) satisfies AwakesArmInput;
 
-const arm = (input: AwakesArmInput) =>
-  Effect.flatMap(AwakesService.AwakesService, (awakes) => awakes.arm(threadId, input));
+const arm = (input: AwakesArmInput, nativeSessionId?: string) =>
+  Effect.flatMap(AwakesService.AwakesService, (awakes) =>
+    awakes.arm(threadId, input, { nativeSessionId }),
+  );
 
 /** What the Codex adapter reports of an app-server that does not reply in time. */
 class Unanswered extends Schema.TaggedError<Unanswered>()("CodexAppServerUnresponsiveError", {}) {}
@@ -692,6 +707,56 @@ describe("AwakesService", () => {
           }),
         );
         if (restarts) yield* world.server(wakes);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect.each(["job", "conversation"] as const)(
+    "wakes the %s that armed it by itself while the other one's turn ran",
+    (caller) =>
+      Effect.gen(function* () {
+        const world = yield* makeWorld;
+        yield* world.server(
+          Effect.gen(function* () {
+            const threads = yield* ThreadManagementService.ThreadManagementService;
+            const daily = {
+              freshContext: true,
+              scheduledTaskId: ScheduledTaskId.make("task:daily"),
+            } as const;
+            const sessionOf = Effect.fnUntraced(function* (messageId: string) {
+              const { runs, providerThreads } = yield* threads.getThreadRecords(threadId, [
+                "runs",
+                "providerThreads",
+              ]);
+              const run = runs.find(({ userMessageId }) => userMessageId === messageId);
+              return providerThreads.find(({ id }) => id === run?.providerThreadId);
+            });
+            const armedDuring = Effect.fnUntraced(function* (text: string, by?: string) {
+              const prompt = yield* Queue.take(world.prompts);
+              expect(prompt.text).toContain(text);
+              if (by !== undefined) {
+                yield* arm(until(), (yield* sessionOf(by))?.nativeThreadRef?.nativeId ?? undefined);
+                yield* world.awaitSaved(({ facts }) => facts.checks === 1);
+              }
+              yield* prompt.end();
+              yield* awaitRunEnd(`say:${text}`);
+            });
+            yield* seed(world.folder);
+            yield* say("hello");
+            yield* armedDuring("hello");
+            yield* say("daily job", "agent", daily);
+            yield* armedDuring("daily job", caller === "conversation" ? "say:hello" : undefined);
+            yield* say("carry on");
+            yield* armedDuring("carry on", caller === "job" ? "say:daily job" : undefined);
+
+            world.passing.add("test -f ready");
+            yield* TestClock.adjust("2 minutes");
+            expect((yield* Queue.take(world.prompts)).text).toContain("Read the Build log.");
+            const [wake] = yield* wakeRuns;
+            const own = yield* sessionOf(caller === "job" ? "say:daily job" : "say:hello");
+            expect(own).toBeDefined();
+            expect(wake?.providerThreadId).toBe(own?.id);
+          }),
+        );
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 

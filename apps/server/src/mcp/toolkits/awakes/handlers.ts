@@ -8,7 +8,12 @@ import * as Option from "effect/Option";
 import * as AwakesService from "../../../awakes/AwakesService.ts";
 import { commandsBlockedBy } from "../../../awakes/pause.ts";
 import { awakesRefusal, commandsRefusal } from "../../../awakes/refusal.ts";
-import { delegatedRefusal, PROVIDER_REFUSAL, subagentRefusal } from "../../../awakes/subagents.ts";
+import {
+  callingSession,
+  delegatedRefusal,
+  PROVIDER_REFUSAL,
+  subagentRefusal,
+} from "../../../awakes/subagents.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { readCaller } from "../../threadAccess.ts";
@@ -45,8 +50,9 @@ const arm = Effect.fnUntraced(function* (input: AwakesArmInput) {
   const threadId = yield* requireAwakesAllowed(input.action);
   const context = yield* readCaller();
   const request = yield* Effect.serviceOption(McpSchema.McpRequestContext);
+  const metadata = Option.getOrUndefined(request)?.requestMetadata;
   const refusal = context.scope.capabilities.has("watches")
-    ? subagentRefusal(threadId, Option.getOrUndefined(request)?.requestMetadata)
+    ? subagentRefusal(threadId, metadata)
     : ((context.caller && delegatedRefusal(context.caller)) ?? PROVIDER_REFUSAL);
   if (refusal !== undefined) return yield* invalidRequest(refusal);
   if (runsCommands(input) && commandsBlockedBy(context.limits) !== undefined) {
@@ -56,7 +62,9 @@ const arm = Effect.fnUntraced(function* (input: AwakesArmInput) {
     });
   }
   const awakes = yield* AwakesService.AwakesService;
-  const watch = yield* awakes.arm(threadId, input).pipe(Effect.mapError(toFailure));
+  const watch = yield* awakes
+    .arm(threadId, input, { nativeSessionId: callingSession(metadata) })
+    .pipe(Effect.mapError(toFailure));
   return { times: armedTimes(input, watch), watch };
 });
 
