@@ -2271,9 +2271,17 @@ export const layer: Layer.Layer<
         return first !== undefined && isScheduledFreshRun(first, projection.turnItems);
       };
       let previousIsScheduled = false;
+      const before = previous;
+      // Somebody wrote to the job, so the history brings all of it.
+      const inHistory =
+        before !== undefined &&
+        handoffs.some(
+          (handoff) => handoff.history !== undefined && handoffCoversRun(handoff, before.ordinal),
+        );
       if (
         previous !== undefined &&
         previous.ordinal === firstSend.ordinal - 1 &&
+        !inHistory &&
         previous.status === "completed" &&
         previous.providerThreadId !== providerThread.id &&
         // An answer continuing the session that asked replies to its question, not to this report.

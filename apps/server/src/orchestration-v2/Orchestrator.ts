@@ -9070,11 +9070,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const alone =
       session !== undefined &&
       !projection.providerThreads.some(
-        (row) =>
-          row.id !== session.id &&
-          row.ownerNodeId === null &&
-          row.lastRunOrdinal !== null &&
-          !startedByScheduledFreshRun(projection, row),
+        (row) => row.id !== session.id && row.ownerNodeId === null && row.lastRunOrdinal !== null,
       );
     return session === undefined ||
       alone ||

@@ -2132,6 +2132,136 @@ describe("Spec: A Schedule's Private Session Is Not Part Of A Switch", () => {
     },
   );
 
+  describe.each(["codex", "claude"] as const)("a job on %s that a person steered", (on) => {
+    /** The daily job runs beside a conversation on Codex, and the person writes into it. */
+    const steered = (
+      c: ReturnType<typeof chat>,
+      ...after: Array<ReturnType<typeof Story.emit>>
+    ) => {
+      const provider = on === "codex" ? c.story.providers.codex : c.story.providers.claude;
+      return [
+        c.created,
+        ...c.turn("codex", "hello"),
+        Story.when(Thread.send(c.t, "daily job", job(on))),
+        Story.turnStarts(c.t, /daily job$/, { provider }),
+        Story.when(Thread.steer(c.t, "PERSON: skip the archive")),
+        Story.call(provider.steerTurn, { threadId: c.t }),
+        Story.succeed(provider.steerTurn),
+        Story.emit(Provider.assistantMessage(c.t, "RESULT: archive skipped")),
+        ...after,
+        Story.emit(Provider.turnCompleted(c.t)),
+      ];
+    };
+
+    it.effect("is known to the conversation, once, and changes nothing else about it", () => {
+      const c = chat(`steered-job-known-${on}`);
+      const { story, t, turn } = c;
+      const { codex } = story.providers;
+      return story(
+        ...steered(c),
+        Story.when(Thread.send(t, "carry on", model("codex"))),
+        Story.turnStarts(
+          t,
+          /^(?![^]*RESULT[^]*RESULT)[^]*; user; [^\n]*\nPERSON: skip the archive[^]*RESULT: archive skipped[^]*carry on$/,
+          { provider: codex },
+        ),
+        Story.emit(Provider.turnCompleted(t)),
+        // Told once.
+        Story.when(Thread.send(t, "and more", model("codex"))),
+        Story.turnStarts(t, /^and more$/, { provider: codex }),
+        Story.emit(Provider.turnCompleted(t)),
+        Story.projection(t, ({ runs }) => {
+          assert.lengthOf(runs, 4);
+          assert.equal(runs[2]?.providerThreadId, runs[0]?.providerThreadId);
+          assert.equal(runs[3]?.providerThreadId, runs[0]?.providerThreadId);
+        }),
+        // Another job nobody wrote to stays out.
+        ...turn(on, "next job", job(on)),
+        Story.when(Thread.send(t, "still there?", model("codex"))),
+        Story.turnStarts(t, /^(?!Context handoff)[^]*still there\?$/, { provider: codex }),
+        Story.emit(Provider.turnCompleted(t)),
+      );
+    });
+
+    it.effect("still gets its own command's end and its watch's news", () => {
+      const c = chat(`steered-job-wakes-${on}`);
+      const { story, t } = c;
+      const provider = on === "codex" ? story.providers.codex : story.providers.claude;
+      const wake = (text: string, options: Parameters<typeof Thread.wake>[3]) => [
+        Story.when(Thread.wake(t, text, ProviderInstanceId.make(on), options)),
+        Story.turnStarts(t, new RegExp(`${text}$`), { provider }),
+        Story.emit(Provider.turnCompleted(t)),
+      ];
+      return story(
+        ...steered(c),
+        // Hearing of the job must not make its session one that the chat has taken over.
+        Story.when(Thread.send(t, "carry on", model("codex"))),
+        Story.turnStarts(t, /RESULT[^]*carry on$/, { provider: story.providers.codex }),
+        Story.emit(Provider.turnCompleted(t)),
+        ...wake("the job's command ended", { openedBy: 2 }),
+        ...wake("the job's watch fired", { openedBy: 2, fromWatch: true }),
+        // The conversation's own wake still goes to the conversation, on its own model.
+        Story.when(
+          Thread.wake(t, "the chat's command ended", ProviderInstanceId.make("codex"), {
+            openedBy: 1,
+          }),
+        ),
+        Story.turnStarts(t, /the chat's command ended$/, { provider: story.providers.codex }),
+        Story.emit(Provider.turnCompleted(t)),
+        Story.projection(t, ({ runs }) => {
+          assert.deepEqual(
+            runs.slice(2).map((run) => run.providerThreadId),
+            [0, 1, 1, 0].map((index) => runs[index]?.providerThreadId),
+          );
+        }),
+      );
+    });
+
+    it.effect("leaves the conversation the model it had", () => {
+      const c = chat(`steered-job-model-${on}`);
+      const { story, t } = c;
+      return story(
+        ...steered(c),
+        Story.when(
+          Thread.wake(t, "news for the chat", ProviderInstanceId.make("codex"), {
+            openedBy: 1,
+            fromWatch: true,
+            unnamed: true,
+          }),
+        ),
+        Story.turnStarts(t, /news for the chat$/, {
+          provider: story.providers.codex,
+          model: "any",
+        }),
+        Story.emit(Provider.turnCompleted(t)),
+      );
+    });
+
+    it.effect("goes on after a restart in its own session, and so does the conversation", () => {
+      const c = chat(`steered-job-restart-${on}`);
+      const { story, t } = c;
+      const provider = on === "codex" ? story.providers.codex : story.providers.claude;
+      const awaits = (taskId: string) =>
+        Story.emit(Provider.backgroundTasks(t, [{ taskId, kind: "command", awaited: true }]));
+      return story(
+        ...steered(c, awaits("job build")),
+        Story.when(Thread.send(t, "carry on", model("codex"))),
+        Story.turnStarts(t, /carry on$/, { provider: story.providers.codex }),
+        awaits("chat build"),
+        Story.emit(Provider.turnCompleted(t)),
+        Story.reconcile("restart"),
+        Story.turnStarts(t, /chat build/, { provider: story.providers.codex }),
+        Story.emit(Provider.turnCompleted(t)),
+        Story.turnStarts(t, /job build/, { provider }),
+        Story.emit(Provider.turnCompleted(t)),
+        Story.projection(t, ({ runs }) => {
+          assert.equal(runs[3]?.providerThreadId, runs[0]?.providerThreadId);
+          assert.equal(runs[4]?.providerThreadId, runs[1]?.providerThreadId);
+        }),
+      );
+    });
+  });
+
   const notices = (p: OrchestrationV2ThreadProjection) =>
     p.turnItems.flatMap((item) => (item.type === "system_notice" ? [item.message] : []));
 

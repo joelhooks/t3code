@@ -96,6 +96,9 @@ export const make = (input: {
   const capabilities = capabilitiesOf(input.config);
   const providerThreadIdOf = (threadId: ThreadId) =>
     ProviderThreadId.make(`provider-thread:${instanceId}:${threadId}`);
+  let freshThreads = 0;
+  // A provider starts a conversation of its own in every session, so a scheduled job gets one.
+  const startedBy = new Map<ThreadId, ProviderSessionId>();
 
   return {
     instanceId,
@@ -126,7 +129,6 @@ export const make = (input: {
         threadId: providerThread.appThreadId ?? session.threadId,
         providerThreadId: providerThread.id,
       });
-      let freshThreads = 0;
       const newProviderThread = (
         threadId: ThreadId,
         at: DateTime.Utc,
@@ -214,7 +216,10 @@ export const make = (input: {
             yield* calls.suspend("ensureThread", { ...base, threadId });
           }
           const thread = newProviderThread(threadId, now, null);
-          return forceNewNativeThread === true && thread.nativeThreadRef !== null
+          const first = startedBy.get(threadId) ?? session.providerSessionId;
+          startedBy.set(threadId, first);
+          return (forceNewNativeThread === true || first !== session.providerSessionId) &&
+            thread.nativeThreadRef !== null
             ? {
                 ...thread,
                 nativeThreadRef: {

@@ -18,7 +18,25 @@ export interface RunTrace extends Pick<
   /** False for a run that ended before its prompt got to the provider. */
   readonly reachedModel: boolean;
   readonly broughtHandoff: boolean;
+  /** Whether it takes up a run that a restart or a usage limit cut off. */
+  readonly continuesRun: boolean;
+  /** In a session that a fresh run opened, unless all the run holds is the prompt that opened it. */
+  readonly prompts?: ReadonlyArray<PromptOrigin> | undefined;
 }
+
+export interface PromptOrigin {
+  readonly scheduled: boolean;
+  readonly byServer: boolean;
+}
+
+/**
+ * The one rule for whose a job's session is. Its schedule sends the first prompt, and T3 those that
+ * take up its work again. Any other prompt, also a steer, makes it part of the conversation.
+ */
+const sentForTheJob = (
+  prompt: PromptOrigin,
+  run: { readonly opensSession: boolean; readonly continuesRun: boolean },
+): boolean => (run.opensSession ? prompt.scheduled : run.continuesRun && prompt.byServer);
 
 type Prompt = Extract<OrchestrationV2TurnItem, { type: "user_message" }>;
 type PromptIndex = { byRun: Map<string, Prompt>; byMessage: Map<string, Prompt> };
@@ -133,11 +151,45 @@ export function onlyScheduleWroteTo(
   return turnItems.every((item) => {
     const run = item.runId === null ? undefined : runsHere.get(item.runId);
     if (item.type !== "user_message" || run === undefined) return true;
-    const continued = run.restartContinuationOfRunId ?? run.usageLimitContinuationOfRunId;
-    return run.ordinal === root.firstRunOrdinal
-      ? item.scheduledTaskId !== undefined
-      : continued !== undefined && item.creationSource === "server";
+    return sentForTheJob(promptOrigin(item), {
+      opensSession: run.ordinal === root.firstRunOrdinal,
+      continuesRun: continuesRun(run),
+    });
   });
+}
+
+const promptOrigin = (item: Prompt): PromptOrigin => ({
+  scheduled: item.scheduledTaskId !== undefined,
+  byServer: item.creationSource === "server",
+});
+
+const continuesRun = (
+  run: Pick<OrchestrationV2Run, "restartContinuationOfRunId" | "usageLimitContinuationOfRunId">,
+) => (run.restartContinuationOfRunId ?? run.usageLimitContinuationOfRunId) !== undefined;
+
+/** The runs of scheduled jobs that nobody wrote to, also those beside one that somebody did. */
+export function turnsOfJobsAlone(
+  runs: ReadonlyArray<OrchestrationV2Run>,
+  turnItems: OrchestrationV2ThreadProjection["turnItems"],
+): ReadonlySet<string> {
+  const opening = new Map(
+    runs.flatMap((run) =>
+      isScheduledFreshRun(run, turnItems) ? [[run.providerThreadId, run.id] as const] : [],
+    ),
+  );
+  if (opening.size === 0) return new Set();
+  const inJobs = new Map(
+    runs.flatMap((run) => (opening.has(run.providerThreadId) ? [[run.id, run] as const] : [])),
+  );
+  const written = new Set<string>();
+  for (const item of turnItems) {
+    const run = item.runId === null ? undefined : inJobs.get(item.runId);
+    if (item.type !== "user_message" || run === undefined) continue;
+    const opensSession = opening.get(run.providerThreadId) === run.id;
+    if (!sentForTheJob(promptOrigin(item), { opensSession, continuesRun: continuesRun(run) }))
+      written.add(run.id);
+  }
+  return new Set([...inJobs.keys()].filter((id) => !written.has(id)));
 }
 
 /** The thread's model is the one a job left it on; nobody picked it for the conversation. */
@@ -201,7 +253,8 @@ export function ranOnSince(
 /**
  * The conversation's runs that `session` never saw: they ran on another session, and no run of this
  * one has brought a handoff since. It does not matter why the conversation came to this session, nor
- * that later runs went on without what it missed. A job's private session is meant to see none.
+ * that later runs went on without what it missed. A job's private session is meant to see none, and
+ * its own runs count only once somebody wrote to it.
  */
 export function runsMissedBy(
   projection: Pick<OrchestrationV2ThreadProjection, "providerThreads" | "runs" | "turnItems">,
@@ -223,13 +276,25 @@ export function runsMissedBy(
       .map((row) => row.id),
   );
   const boundary = contextBoundaryOrdinal(projection);
+  const writtenTo = new Set(
+    runs.flatMap((run) => {
+      const job = run.prompts === undefined ? undefined : privateSessionOf(projection, run);
+      const { continuesRun } = run;
+      const opensSession = run.ordinal === job?.firstRunOrdinal;
+      return job !== undefined &&
+        run.prompts?.some((prompt) => !sentForTheJob(prompt, { opensSession, continuesRun }))
+        ? [job.id]
+        : [];
+    }),
+  );
   let missed: Array<RunTrace> = [];
   for (const run of runs) {
     if (run.ordinal < boundary || run.status === "rolled_back" || !run.reachedModel) continue;
     if (run.providerThreadId !== null && own.has(run.providerThreadId)) {
       if (run.broughtHandoff) missed = [];
-    } else if (privateSessionOf(projection, run) === undefined) {
-      missed.push(run);
+    } else {
+      const job = privateSessionOf(projection, run);
+      if (job === undefined || writtenTo.has(job.id)) missed.push(run);
     }
   }
   // One that still runs has not been answered, so it is not something to hand on.

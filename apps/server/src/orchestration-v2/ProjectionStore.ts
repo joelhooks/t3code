@@ -2040,6 +2040,13 @@ const shellIndexLineage = (row: {
 });
 
 const decodeModelSelectionJson = Schema.decodeUnknownEffect(Schema.fromJsonString(ModelSelection));
+const decodePromptOrigins = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(
+    Schema.Array(
+      Schema.Struct({ scheduled: Schema.Number, byServer: Schema.NullOr(Schema.Number) }),
+    ),
+  ),
+);
 const encodeIdList = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
 const encodeRowIdList = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.Number)));
 // Bucket sizes must match the `>> 10` / `>> 26` trigger shifts in 161_TimelineHistoryReadIndexes.ts.
@@ -10761,10 +10768,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     const getRunTraces = Effect.fn("ProjectionStore.getRunTraces")(
       function* (threadId: ThreadId) {
         const rows = yield* sql<
-          Omit<RunTrace, "modelSelection" | "reachedModel" | "broughtHandoff"> & {
+          Omit<
+            RunTrace,
+            "modelSelection" | "reachedModel" | "broughtHandoff" | "continuesRun" | "prompts"
+          > & {
             readonly modelSelection: string;
             readonly reachedModel: number;
             readonly broughtHandoff: number;
+            readonly continuesRun: number;
+            readonly prompts: string | null;
           }
         >`
           SELECT
@@ -10779,7 +10791,34 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               SELECT 1 FROM orchestration_v2_projection_provider_turns AS turn
               WHERE turn.run_attempt_id = json_extract(run.payload_json, '$.activeAttemptId')
                 AND json_extract(turn.payload_json, '$.promptDropped') IS NOT 1
-            ) AS "reachedModel"
+            ) AS "reachedModel",
+            COALESCE(
+              json_extract(run.payload_json, '$.restartContinuationOfRunId'),
+              json_extract(run.payload_json, '$.usageLimitContinuationOfRunId')
+            ) IS NOT NULL AS "continuesRun",
+            -- A daily job's thread has hundreds of sessions, nearly all with one prompt. Counting
+            -- stays in the index; reading those rows took seconds on a cold disk.
+            CASE WHEN run.provider_thread_id IN (
+              SELECT provider_thread_id FROM orchestration_v2_projection_runs
+              WHERE thread_id = ${threadId} AND json_extract(payload_json, '$.freshContext') = 1
+            ) AND (
+              json_extract(run.payload_json, '$.freshContext') IS NOT 1
+              OR (
+                SELECT COUNT(*) FROM orchestration_v2_projection_turn_items AS item
+                  INDEXED BY orchestration_v2_projection_turn_items_fold_run_idx
+                WHERE item.run_id = run.run_id AND item.type = 'user_message'
+                  AND item.inline_work_output >= 0
+              ) > 1
+            ) THEN (
+              SELECT json_group_array(json_object(
+                'scheduled', json_extract(item.payload_json, '$.scheduledTaskId') IS NOT NULL,
+                'byServer', json_extract(item.payload_json, '$.creationSource') = 'server'
+              ))
+              FROM orchestration_v2_projection_turn_items AS item
+                INDEXED BY orchestration_v2_projection_turn_items_fold_run_idx
+              WHERE item.run_id = run.run_id AND item.type = 'user_message'
+                AND item.inline_work_output >= 0
+            ) END AS "prompts"
           FROM orchestration_v2_projection_runs AS run
           WHERE run.thread_id = ${threadId} AND run.status <> 'queued'
           ORDER BY run.ordinal
@@ -10797,6 +10836,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               modelSelection: selection,
               reachedModel: row.reachedModel === 1,
               broughtHandoff: row.broughtHandoff === 1,
+              continuesRun: row.continuesRun === 1,
+              prompts:
+                row.prompts === null
+                  ? undefined
+                  : (yield* decodePromptOrigins(row.prompts)).map((prompt) => ({
+                      scheduled: prompt.scheduled === 1,
+                      byServer: prompt.byServer === 1,
+                    })),
             };
           }),
         );

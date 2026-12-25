@@ -209,6 +209,7 @@ describe("runsMissedBy", () => {
       providerThreadId: ProviderThreadId.make(step[0]!),
       reachedModel: !step.includes("!"),
       broughtHandoff: step.includes("+"),
+      continuesRun: false,
     }));
     return runsMissedBy(
       { providerThreads: rows, runs: [], turnItems: [] },

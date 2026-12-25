@@ -16,6 +16,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
 import { removeCommandSecrets, removeSecrets } from "./handoffSecrets.ts";
+import { turnsOfJobsAlone } from "./contextBoundary.ts";
 import { cancelledBeforeStart } from "./RestartBackgroundNote.ts";
 
 /** The agent whose messages give a thread its work, by its stored sender. */
@@ -153,6 +154,7 @@ export const handoffMessages = Effect.fn("orchestrationV2.handoffMessages")(func
       item.type === "user_input_request" ? [[`${ANSWER}${item.requestId}`, item] as const] : [],
     ),
   );
+  const aside = turnsOfJobsAlone(input.runs ?? [], input.items);
   const lastList = input.items.findLast((item) => item.type === "todo_list");
   const lastPlan = input.items.findLast((item) => item.type === "proposed_plan");
   const read = (
@@ -172,6 +174,7 @@ export const handoffMessages = Effect.fn("orchestrationV2.handoffMessages")(func
     const facts = {
       sentAt: DateTime.formatIso(item.startedAt ?? item.updatedAt),
       ...(run === undefined ? {} : { runStatus: run.status, runOrdinal: run.ordinal }),
+      ...(run !== undefined && aside.has(run.id) ? { aside: true as const } : {}),
     };
     const plain = (text: string): OrchestrationV2HistoricalMessage => ({
       role: "assistant",
@@ -496,26 +499,34 @@ export function selectHandoffHistory(input: {
   const addNewest = (
     wanted: (message: OrchestrationV2HistoricalMessage, index: number) => boolean,
     within: number,
+    aside = false,
   ) => {
     for (let index = messages.length - 1; index >= 0; index--)
-      if (wanted(messages[index]!, index) && !add(index, within)) return;
+      if (
+        (messages[index]!.aside === true) === aside &&
+        wanted(messages[index]!, index) &&
+        !add(index, within)
+      )
+        return;
   };
+  const findLast = (wanted: (message: OrchestrationV2HistoricalMessage) => boolean) =>
+    messages.findLastIndex((message) => message.aside !== true && wanted(message));
 
   add(messages.findLastIndex(isRequest), room);
   add(messages.findIndex(isRequest), room);
   addNewest((message) => message.openWork === true, room);
   add(
-    messages.findLastIndex((message) => message.kind === "assistant_message"),
+    findLast((message) => message.kind === "assistant_message"),
     room,
   );
   add(
-    messages.findLastIndex(
+    findLast(
       (message) => omissionKind(message) === "activity" && !REFERENCE_KINDS.has(message.kind),
     ),
     room,
   );
   add(
-    messages.findLastIndex((message) => message.kind === "file_change"),
+    findLast((message) => message.kind === "file_change"),
     room,
   );
   addNewest(isKept, room);
@@ -536,6 +547,7 @@ export function selectHandoffHistory(input: {
   addNewest((message) => omissionKind(message) === "answer", fill);
   addNewest((message) => omissionKind(message) === "mail", fill);
   addNewest(() => true, fill);
+  addNewest(() => true, fill, true);
 
   const left = messages.filter((_, index) => !selected.has(index));
   const omissions = mergeOmissions([...prior, ...left.map(omissionOf)]);

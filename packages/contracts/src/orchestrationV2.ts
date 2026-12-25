@@ -1595,6 +1595,8 @@ export const OrchestrationV2HistoricalMessage = Schema.Struct({
   decision: Schema.optional(Schema.Literal(true)),
   /** Work that was open when the thread changed hands. */
   openWork: Schema.optional(Schema.Literal(true)),
+  /** From a scheduled job's turn that nobody wrote to. It goes in last, where there is room. */
+  aside: Schema.optional(Schema.Literal(true)),
   sentAt: Schema.optional(Schema.String),
   runOrdinal: Schema.optional(PositiveInt),
 });

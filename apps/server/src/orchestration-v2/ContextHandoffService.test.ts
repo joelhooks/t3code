@@ -8,6 +8,7 @@ import {
   ProjectId,
   ProviderThreadId,
   RunId,
+  ScheduledTaskId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
@@ -592,17 +593,22 @@ function switchedThread(input: {
     readonly from: Partial<UserItem>;
     readonly status?: "completed" | "interrupted" | "cancelled";
     readonly answer?: string;
+    /** The scheduled job whose private session ran it. Its first turn opened that session. */
+    readonly job?: string;
   }>;
 }) {
   const threadId = ThreadId.make(input.threadId);
   const now = DateTime.makeUnsafe("2026-01-01T00:00:00.000Z");
-  const runs = input.turns.map(({ status = "completed" }, index) => ({
+  const runs = input.turns.map(({ status = "completed", job }, index) => ({
     id: RunId.make(`run:${index + 1}`),
     threadId,
     ordinal: index + 1,
     providerInstanceId: ProviderInstanceId.make("codex"),
     modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "example" },
-    providerThreadId: ProviderThreadId.make("provider-thread:source"),
+    providerThreadId: ProviderThreadId.make(`provider-thread:${job ?? "source"}`),
+    ...(job === undefined || input.turns.findIndex((turn) => turn.job === job) !== index
+      ? {}
+      : { freshContext: true }),
     userMessageId: MessageId.make(`message:u${index + 1}`),
     rootNodeId: null,
     activeAttemptId: null,
@@ -724,6 +730,41 @@ it.layer(layerTest)("ContextHandoffService long gaps", (it) => {
       assert.match(text, /it permits nothing now[^\n]*a fresh answer to that question\.$/u);
       // The five are the user's own; the line says "your messages", which the answer may not be.
       assert.deepInclude(handoff.carried, { requests: 5, requestsOmitted: 0 });
+    }),
+  );
+
+  it.effect("puts a job's turn that somebody wrote in with the requests, its others last", () =>
+    Effect.gen(function* () {
+      const service = yield* ContextHandoffService.ContextHandoffServiceV2;
+      const scheduled = {
+        createdBy: "user",
+        creationSource: "server",
+        scheduledTaskId: ScheduledTaskId.make("task:daily"),
+      } as const;
+      const { summaryText } = yield* service.prepareProviderHandoff(
+        switchedThread({
+          threadId: "thread:job",
+          turns: [
+            { prompt: "build the importer", from: typed, answer: "Started." },
+            { prompt: "the key expires soon", from: mail, answer: "Key noted." },
+            { prompt: "daily job", from: scheduled, answer: "Job report.", job: "job" },
+            { prompt: "skip the archive", from: typed, answer: "Archive skipped.", job: "job" },
+            ...Array.from({ length: 100 }, (_, index) => ({
+              prompt: "daily job",
+              from: scheduled,
+              answer: `report ${index} ${"a".repeat(3_000)}`,
+              job: `job-${index}`,
+            })),
+            { prompt: "thanks", from: typed, answer: "Any time." },
+          ],
+        }),
+      );
+      assert.match(summaryText, /; user; [^\n]*\]\nskip the archive/u);
+      assert.include(summaryText, "Archive skipped.");
+      // Older than every report of a job, and still ahead of them.
+      assert.include(summaryText, "Key noted.");
+      assert.include(summaryText, "report 99 ");
+      assert.notInclude(summaryText, "report 0 ");
     }),
   );
 
