@@ -4,6 +4,7 @@ import {
   type CodexSteerState,
   type CodexSteerUpdate,
 } from "./CodexSteerReceipts.ts";
+import { handoffResponseItems } from "../handoffHistory.ts";
 import * as DocumentText from "../../provider/DocumentText.ts";
 import { brokenRuntimeError } from "../../provider/providerCompatibility.ts";
 import {
@@ -11,7 +12,6 @@ import {
   revertCodexThreadAfterTurn,
   revertCodexThreadFromKnownTurns,
 } from "../../provider/CodexThreadRevert.ts";
-import { historyResponseItems } from "@t3tools/provider-core/server/handoffBudget";
 import { makeProviderTextDeltaCoalescer } from "./ProviderTextDeltaCoalescer.ts";
 import {
   canSuggestPrompt,
@@ -10500,7 +10500,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               return yield* client
                 .request("thread/inject_items", {
                   threadId,
-                  items: historyResponseItems(input.messages, input.context),
+                  items: handoffResponseItems(input),
                 })
                 .pipe(
                   Effect.as(true),

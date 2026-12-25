@@ -1585,8 +1585,41 @@ export const OrchestrationV2HistoricalMessage = Schema.Struct({
   providerThreadId: Schema.NullOr(ProviderThreadId),
   status: Schema.String,
   kind: Schema.String,
+  /**
+   * Whose message this is, from its stored sender. `director` is the agent that gives this thread
+   * its work: its messages are kept like the user's, but they are never the user's word.
+   */
+  sender: Schema.optional(Schema.Literals(["user", "director", "other"])),
+  /** The user's answer to a question or a confirmed card: consent for one past action only. */
+  decision: Schema.optional(Schema.Literal(true)),
+  /** Work that was open when the thread changed hands. */
+  openWork: Schema.optional(Schema.Literal(true)),
+  sentAt: Schema.optional(Schema.String),
+  runOrdinal: Schema.optional(PositiveInt),
 });
 export type OrchestrationV2HistoricalMessage = typeof OrchestrationV2HistoricalMessage.Type;
+
+/** History a handoff left out, by kind. `activity` is tool calls, commands and file changes. */
+export const OrchestrationV2HandoffOmission = Schema.Struct({
+  kind: Schema.Literals(["request", "decision", "answer", "mail", "activity"]),
+  count: PositiveInt,
+  fromRun: Schema.optional(PositiveInt),
+  toRun: Schema.optional(PositiveInt),
+});
+export type OrchestrationV2HandoffOmission = typeof OrchestrationV2HandoffOmission.Type;
+
+/** What the new model got, for the line people read at the switch. */
+export const OrchestrationV2HandoffCarried = Schema.Struct({
+  /** Messages and decisions of the person, or of the agent directing the thread. */
+  requests: NonNegativeInt,
+  requestsOmitted: NonNegativeInt,
+  /** Replies, other agents' messages, commands and tool calls left out. */
+  othersOmitted: NonNegativeInt,
+  /** The requests came from the agent directing this thread; no person wrote here. */
+  fromAgent: Schema.optional(Schema.Literal(true)),
+  since: Schema.optional(IsoDateTime),
+});
+export type OrchestrationV2HandoffCarried = typeof OrchestrationV2HandoffCarried.Type;
 
 export const OrchestrationV2ContextHandoff = Schema.Struct({
   id: ContextHandoffId,
@@ -1599,6 +1632,8 @@ export const OrchestrationV2ContextHandoff = Schema.Struct({
     from: PositiveInt,
     to: PositiveInt,
   }),
+  /** The runs it hands over, when the target ran some of the range itself. Read `handoffCoversRun`. */
+  coveredRuns: Schema.optional(Schema.Array(Schema.Struct({ from: PositiveInt, to: PositiveInt }))),
   strategy: Schema.Literals([
     "delta_since_target_last_seen",
     "fork_delta_summary",
@@ -1622,8 +1657,10 @@ export const OrchestrationV2ContextHandoff = Schema.Struct({
       omittedRuns: Schema.optional(
         Schema.Array(Schema.Struct({ runId: RunId, throughOrdinal: Schema.Number })),
       ),
+      omissions: Schema.optional(Schema.Array(OrchestrationV2HandoffOmission)),
     }),
   ),
+  carried: Schema.optional(OrchestrationV2HandoffCarried),
   delivery: Schema.optional(
     Schema.Struct({
       nativeThreadId: Schema.String,
@@ -1642,6 +1679,15 @@ export const OrchestrationV2ContextHandoff = Schema.Struct({
   updatedAt: Schema.DateTimeUtc,
 });
 export type OrchestrationV2ContextHandoff = typeof OrchestrationV2ContextHandoff.Type;
+
+/** Whether a handoff brings this run of its source, which `coveredRunOrdinals` alone cannot tell. */
+export const handoffCoversRun = (
+  handoff: Pick<OrchestrationV2ContextHandoff, "coveredRunOrdinals" | "coveredRuns">,
+  ordinal: number,
+): boolean =>
+  (handoff.coveredRuns ?? [handoff.coveredRunOrdinals]).some(
+    ({ from, to }) => ordinal >= from && ordinal <= to,
+  );
 
 export const OrchestrationV2ProviderTurn = Schema.Struct({
   id: ProviderTurnId,

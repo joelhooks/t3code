@@ -95,6 +95,17 @@ export function resolveHandoffEndpoints(
   return { from: fromEndpoints, to: { instanceId: item.toProviderInstanceId, model: toModel } };
 }
 
+/**
+ * Whether a model was handed what it had missed or lost itself: another of its sessions took turns
+ * meanwhile, or its session could not be resumed. An arrow from it to itself says nothing.
+ */
+export const isSameModelHandoff = ({ from, to }: HandoffEndpoints): boolean =>
+  from.length > 0 &&
+  from.every(
+    (endpoint) =>
+      endpoint.instanceId === to.instanceId && (endpoint.model ?? to.model) === to.model,
+  );
+
 function latestRunModelBefore(
   runs: ReadonlyArray<HandoffTimelineRun>,
   instanceId: ProviderInstanceId,

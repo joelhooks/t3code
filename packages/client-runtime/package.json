@@ -69,6 +69,7 @@
     "./image-attachment-size": "./src/imageAttachmentSize.ts",
     "./diff-file-order": "./src/diffFileOrder.ts",
     "./handoff": "./src/handoff.ts",
+    "./handoff-carried": "./src/handoffCarried.ts",
     "./device/stream": "./src/device/stream.ts",
     "./device/hub-access": "./src/device/hubAccess.ts",
     "./preview/epub-location": "./src/preview/epubLocation.ts",

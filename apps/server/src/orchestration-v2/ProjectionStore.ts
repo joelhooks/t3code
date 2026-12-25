@@ -95,6 +95,7 @@ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { HANDOFF_COMMAND_OUTPUT_CHARS } from "@t3tools/provider-core/server/handoffBudget";
 import { makeThreadFind } from "./ThreadFind.ts";
 import { isSlashCommandMessage } from "./ContextHandoffDelivery.ts";
+import type { ThreadDirector } from "./handoffHistory.ts";
 import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2ManualContinuation";
 import { truncatedCommandNotificationPrefix } from "@t3tools/shared/toolActivity";
 import {
@@ -468,6 +469,9 @@ const HANDOFF_HISTORY_ITEM_TYPES = [
   "run_interrupt_result",
   "file_change",
   "proposed_plan",
+  "todo_list",
+  "user_input_request",
+  "subagent",
 ] as const satisfies ReadonlyArray<OrchestrationV2TurnItem["type"]>;
 
 const HANDOFF_HISTORY_ITEM_TYPES_LIST = `(${HANDOFF_HISTORY_ITEM_TYPES.map((type) => `'${type}'`).join(",")})`;
@@ -1230,6 +1234,10 @@ export interface ProjectionStoreV2Shape {
     threadId: ThreadId,
     runIds?: ReadonlyArray<RunId | null>,
   ) => Effect.Effect<ReadonlyArray<ProviderSwitchHistoryItem>, ProjectionStoreV2Error>;
+  /** The agent that gives this thread its work, or null when only a person does. */
+  readonly getThreadDirector: (
+    threadId: ThreadId,
+  ) => Effect.Effect<ThreadDirector | null, ProjectionStoreV2Error>;
   /** One page of a thread's items in `runIds`, newest first; `null` selects imported rows. */
   readonly getTurnItemTail: (
     threadId: ThreadId,
@@ -8863,6 +8871,50 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       return items;
     });
 
+    const getThreadDirector: ProjectionStoreV2Shape["getThreadDirector"] = Effect.fn(
+      "ProjectionStore.getThreadDirector",
+    )(
+      function* (threadId) {
+        const { thread } = yield* getThreadRecords(threadId, []);
+        const parents = [
+          ...(thread.lineage.relationshipToParent === "subagent" &&
+          thread.lineage.parentThreadId !== null
+            ? [thread.lineage.parentThreadId]
+            : []),
+          ...(thread.delegatedFrom == null ? [] : [thread.delegatedFrom.threadId]),
+        ];
+        if (parents.length > 0) return { type: "thread" as const, threadIds: new Set(parents) };
+        // Where a person writes, no other agent directs. Without one, the first sender does.
+        const rows = yield* sql<PayloadRow>`
+          SELECT payload_json FROM orchestration_v2_projection_turn_items
+            INDEXED BY orchestration_v2_projection_turn_items_user_message_idx
+          WHERE thread_id = ${threadId} AND type = 'user_message' AND json_valid(payload_json)
+            AND (
+              (json_extract(payload_json, '$.createdBy') = 'agent'
+                AND json_extract(payload_json, '$.scheduledTaskId') IS NULL)
+              OR (json_extract(payload_json, '$.createdBy') = 'user'
+                AND json_extract(payload_json, '$.creationSource') IN ('web', 'mobile'))
+            )
+          ORDER BY json_extract(payload_json, '$.createdBy') = 'user' DESC, ordinal, turn_item_id
+          LIMIT 1
+        `;
+        const [first] = yield* decodeRows(decodeTurnItemPayload, threadId)(rows);
+        if (first?.type !== "user_message" || first.createdBy !== "agent") return null;
+        const sender = first.senderThreadId ?? first.linkedSender?.threadId;
+        return sender === undefined
+          ? { type: "client" as const }
+          : { type: "thread" as const, threadIds: new Set([sender]) };
+      },
+      (effect, threadId) =>
+        effect.pipe(
+          Effect.mapError((cause) =>
+            isProjectionStoreThreadNotFoundError(cause)
+              ? cause
+              : new ProjectionStoreReadError({ threadId, cause }),
+          ),
+        ),
+    );
+
     const getTurnItemTail: ProjectionStoreV2Shape["getTurnItemTail"] = Effect.fn(
       "ProjectionStore.getTurnItemTail",
     )(
@@ -15337,6 +15389,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getTurnStartHistory: readOnReader(getTurnStartHistory),
       getNodeErrorItems: readOnReader(getNodeErrorItems),
       getProviderSwitchHistory: readOnReader(getProviderSwitchHistory),
+      getThreadDirector: readOnReader(getThreadDirector),
       getTurnItemTail: readOnReader(getTurnItemTail),
       getInheritedBackgroundTurnItems: readOnReader(getInheritedBackgroundTurnItems),
       getRuntimeRecoveryProjection: readOnReader(getRuntimeRecoveryProjection),

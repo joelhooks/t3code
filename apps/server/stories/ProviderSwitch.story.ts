@@ -467,6 +467,47 @@ describe("Spec: Provider Switch & Context Handoff", () => {
     );
   });
 
+  // regression: pingdotgg/t3code#64194 the message sent after the restart ran without any history
+  it.effect(
+    "hands the history over once when a restart cuts off the prompt that carries it",
+    () => {
+      const t1 = Thread.ref("switch-cut-by-restart");
+      const restarting = Story.make({
+        name: "switch-cut-by-restart",
+        defaultModel: codexModel,
+        continueThreadsAfterServerUpdate: true,
+        providers: {
+          codex: { driver: "codex" },
+          claude: { driver: "claudeAgent", scriptOpenSession: true },
+        },
+      });
+      const { codex: from, claude: to } = restarting.providers;
+      const rule = "the archive stays read-only";
+      const once = (prompt: string) =>
+        new RegExp(`^(?:(?!${rule})[^])*${rule}(?:(?!${rule})[^])*${prompt}$`, "u");
+      return restarting(
+        Story.runningTurn(t1, rule),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.when(Thread.switchProvider(t1, claudeModel)),
+        Story.when(Thread.send(t1, "carry on")),
+        Story.call(from.unloadThread, { threadId: t1 }),
+        Story.succeed(from.unloadThread),
+        Story.call(to.openSession, { threadId: t1 }),
+        Story.advance("1 second"),
+        Story.reconcile("startup", { abortInFlightCalls: true }),
+
+        // The cut message waits in the queue, and a new one goes first.
+        Story.when(Thread.send(t1, "first this")),
+        Story.call(to.openSession, { threadId: t1 }),
+        Story.succeed(to.openSession),
+        Story.turnStarts(t1, once("first this"), { provider: to }),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.when(Thread.resumeQueue(t1)),
+        Story.turnStarts(t1, /^carry on$/u, { provider: to }),
+      );
+    },
+  );
+
   it.effect("tells the next provider which steps finished and which have no clear result", () => {
     const t1 = Thread.ref("stall-unfinished-step");
     return story(
@@ -491,7 +532,7 @@ describe("Spec: Provider Switch & Context Handoff", () => {
       Story.succeed(codex.unloadThread),
       Story.call(claude.startTurn, {
         threadId: t1,
-        text: /item=done; status=completed[^]*send-invoice 1[^]*item=open; status=running[^]*send-invoice 2/,
+        text: /command_execution, completed\][^]*send-invoice 1[^]*without a recorded result: send-invoice 2[^]*Check before you repeat it/,
       }),
       Story.succeed(claude.startTurn),
       Story.emit(Provider.turnRunning(t1)),
@@ -2039,6 +2080,85 @@ describe("Spec: Only A Turn Moves The Conversation", () => {
       );
     },
   );
+
+  it.effect("a restart before the prompt goes out does not count what was left out twice", () => {
+    const t = Thread.ref("net-cut-by-restart");
+    const restarting = Story.make({
+      name: "net-cut-by-restart",
+      defaultModel: model("codex").modelSelection,
+      continueThreadsAfterServerUpdate: true,
+      providers: {
+        codex: {
+          driver: "codex",
+          capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
+        },
+        pi: {
+          driver: "pi",
+          capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
+        },
+      },
+    });
+    const { codex, pi } = restarting.providers;
+    const replies = 40;
+    /** Every reply is either in the block or in its count, and none is in it twice. */
+    const complete = Object.assign(/first this$/u, {
+      test: (text: string) => {
+        const kept = Array.from(text.matchAll(/REPLY_(\d+)_/gu), ([, n]) => n);
+        const left = Number(/LEFT OUT: (\d+) assistant texts/u.exec(text)?.[1] ?? 0);
+        return (
+          text.endsWith("first this") &&
+          left > 0 &&
+          new Set(kept).size === kept.length &&
+          kept.length + left === replies
+        );
+      },
+    });
+    return restarting(
+      Story.when(Thread.create(t)),
+      Story.when(Thread.send(t, "one")),
+      Story.turnStarts(t, /one$/, { provider: codex }),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.when(Thread.send(t, "two", model("pi"))),
+      Story.turnStarts(t, /two$/, { provider: pi }),
+      ...Array.from({ length: replies }, (_, n) =>
+        Story.emit(Provider.assistantMessage(t, `REPLY_${n}_ ${"x".repeat(3_000)}`)),
+      ),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.when(Thread.send(t, "back", model("codex"))),
+      Story.call(codex.startTurn, { threadId: t, text: /back$/ }),
+      Story.advance("1 second"),
+      Story.reconcile("startup", { abortInFlightCalls: true }),
+      Story.when(Thread.send(t, "first this", model("codex"))),
+      Story.turnStarts(t, complete, { provider: codex }),
+    );
+  });
+
+  it.effect("a picture nobody answered goes along although the session answered since", () => {
+    const { story, t, turn, codex, pi, created } = chat("net-picture-gap");
+    const picture = ChatFileAttachment.make({
+      type: "file",
+      id: ChatAttachmentId.make("missed-picture"),
+      name: "picture.png",
+      mimeType: "image/png",
+      sizeBytes: 10,
+    });
+    return story(
+      created,
+      ...turn("codex", "one"),
+      Story.when(Thread.send(t, "look", { ...model("pi"), attachments: [picture] })),
+      Story.turnStarts(t, /look$/, { provider: pi }),
+      Story.emit(Provider.turnFailed(t, { message: "429", class: "usage_limit" })),
+      Story.when(Thread.wake(t, "it ended", ProviderInstanceId.make("codex"))),
+      Story.turnStarts(t, /it ended$/, { provider: codex }),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.when(Thread.send(t, "again", model("pi"))),
+      Story.turnStarts(t, /again$/, { provider: pi }),
+      Story.emit(Provider.turnFailed(t, { message: "429", class: "usage_limit" })),
+      Story.when(Thread.send(t, "back", model("codex"))),
+      Story.call(codex.startTurn, { threadId: t, text: /back$/, attachments: ["picture.png"] }),
+      Story.succeed(codex.startTurn),
+    );
+  });
 
   const none = /^(?![\s\S]*ANSWER_)[\s\S]*again$/;
   it.effect.each([

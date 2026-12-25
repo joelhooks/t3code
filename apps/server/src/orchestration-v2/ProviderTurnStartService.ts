@@ -11,6 +11,7 @@ import {
 import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts/chatAttachment";
 import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts/model";
 import {
+  handoffCoversRun,
   WORKSPACE_MISSING_ERROR_CODE,
   missingWorkspaceMessage,
   findProviderHandoffAtRewindBoundary,
@@ -1156,6 +1157,50 @@ export const layer: Layer.Layer<
         )
           ? firstHandoff
           : undefined;
+      // A server stopped before the prompt went out queues the run again, and the session it had
+      // opened resumes without the unsent history. A later rewind can discard turns that history
+      // quotes, but a range from another thread (a fork source, a merge-back) numbers other runs.
+      const isUnsent = (handoff: OrchestrationV2ContextHandoff) =>
+        handoff.delivery === undefined &&
+        !(
+          handoff.fromProviderThreadIds.some((id) =>
+            projection.providerThreads.some((candidate) => candidate.id === id),
+          ) &&
+          projection.runs.some(
+            (source) =>
+              source.status === "rolled_back" &&
+              source.completedAt !== null &&
+              DateTime.isGreaterThan(source.completedAt, handoff.createdAt) &&
+              handoffCoversRun(handoff, source.ordinal),
+          )
+        );
+      const isOwnSummary = (handoff: OrchestrationV2ContextHandoff) =>
+        handoff.strategy === "full_thread_summary" &&
+        handoff.toProviderThreadId === providerThread?.id &&
+        handoff.fromProviderThreadIds.length > 0 &&
+        handoff.fromProviderThreadIds.every((id) => id === providerThread?.id);
+      const nativeThreadId = providerThread?.nativeThreadRef?.nativeId;
+      // The session has the turns of an unsent summary when it ran them itself (the server stopped
+      // before saving the replacement) or took a later summary. Sending it would repeat them.
+      const isHeldByNativeSession = (handoff: OrchestrationV2ContextHandoff) =>
+        nativeThreadId != null &&
+        handoff.delivery === undefined &&
+        isOwnSummary(handoff) &&
+        (projection.attempts.some(
+          (source) =>
+            source.providerThreadId === providerThread?.id &&
+            source.nativeThreadId === nativeThreadId &&
+            source.startedAt !== null &&
+            DateTime.isLessThan(source.startedAt, handoff.createdAt) &&
+            deliveredAttemptIds.has(source.id),
+        ) ||
+          projection.contextHandoffs.some(
+            (later) =>
+              isOwnSummary(later) &&
+              later.delivery?.nativeThreadId === nativeThreadId &&
+              later.delivery.status !== "pending" &&
+              later.coveredRunOrdinals.to >= handoff.coveredRunOrdinals.to,
+          ));
       const isPendingForRun = (handoff: OrchestrationV2ContextHandoff, anyProviderThread = false) =>
         handoff.status === "ready" &&
         (handoff.targetRunId === run.id ||
@@ -1183,7 +1228,8 @@ export const layer: Layer.Layer<
                   (source.status === "completed" &&
                     handoff.delivery === undefined &&
                     // Slash command turns defer history to the next turn.
-                    slashCommandMessageIds.has(source.userMessageId))),
+                    slashCommandMessageIds.has(source.userMessageId)) ||
+                  (source.status === "queued" && isUnsent(handoff))),
             )));
       const isSideChatHandoff = (handoff: OrchestrationV2ContextHandoff) =>
         projection.thread.lineage.sideChat === true &&
@@ -1191,6 +1237,7 @@ export const layer: Layer.Layer<
       const handoffs = projection.contextHandoffs.filter(
         (handoff) =>
           !isSideChatHandoff(handoff) &&
+          !isHeldByNativeSession(handoff) &&
           (handoff.transferId == null || !subagentResultTransfers.has(handoff.transferId)) &&
           isPendingForRun(handoff),
       );
@@ -3236,8 +3283,7 @@ export const layer: Layer.Layer<
           // threads count. The destination's own answers still end what is owed.
           const covered = deliveryRuns.filter(
             (source) =>
-              source.ordinal >= handoff.coveredRunOrdinals.from &&
-              source.ordinal <= handoff.coveredRunOrdinals.to &&
+              handoffCoversRun(handoff, source.ordinal) &&
               source.ordinal < run.ordinal &&
               source.providerThreadId !== null &&
               (source.providerThreadId === providerThread.id ||

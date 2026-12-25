@@ -2737,6 +2737,7 @@
   "ff8499f923b0d7d6": "Wątek przeniesiony z",
   "f58539dda26ef3a3": "Wątek przeniesiony",
   "bec2ae5558e973aa": "z innego komputera",
+  "22e61f65737fdab8": "Uzupełniono wiedzę o tym czacie",
   "50f167ba2a9765f4": "Przekazanie kontekstu",
   "5ba1a795e4ccbb92": "Nie udało się przenieść wątku.",
   "f3ea92a83471df49": "Wątek przenosi się z rozmową i kodem, łącznie z niewypchniętymi commitami i niezatwierdzonymi zmianami. Ta kopia staje się tylko do odczytu.",
@@ -8952,6 +8953,22 @@
   "203a9c38bae061ea": "Możesz to zmienić w Ustawienia → Dostawcy.",
   "c91ec63c9409a518": "Przenieś na górę",
   "9d72616168a15185": "Przenieś na dół",
+  "bb8fcb2e80352e63": ["Przeniesiono wszystko od ", ["since"], "."],
+  "14658ce29aace670": ["Przeniesiono najnowsze wiadomości od ", ["since"], ". Do sprawdzenia w razie potrzeby: ", ["count", "plural", { "one": [["shown"], " starsza"], "few": [["shown"], " starsze"], "many": [["shown"], " starszych"], "other": [["shown"], " starszej"] }], "."],
+  "68eaaf691d7fb3eb": [
+    "Przeniesiono wszystkie instrukcje od ",
+    ["since"],
+    ". Do sprawdzenia w razie potrzeby: ",
+    ["count", "plural", { "one": [["shown"], " odpowiedź lub polecenie"], "few": [["shown"], " odpowiedzi i polecenia"], "many": [["shown"], " odpowiedzi i poleceń"], "other": [["shown"], " odpowiedzi i polecenia"] }],
+    "."
+  ],
+  "f4b66e866cd85b6c": [
+    "Przeniesiono wszystkie Twoje wiadomości i decyzje od ",
+    ["since"],
+    ". Do sprawdzenia w razie potrzeby: ",
+    ["count", "plural", { "one": [["shown"], " odpowiedź lub polecenie"], "few": [["shown"], " odpowiedzi i polecenia"], "many": [["shown"], " odpowiedzi i poleceń"], "other": [["shown"], " odpowiedzi i polecenia"] }],
+    "."
+  ],
   "d410bd202b803e05": "Ulubione",
   "3771eea5f0948aef": "Wszystkie",
   "e516960215bf709e": "Dodaj projekt przed importowaniem sesji.",

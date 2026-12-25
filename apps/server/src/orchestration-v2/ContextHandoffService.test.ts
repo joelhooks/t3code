@@ -22,15 +22,27 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
 import * as ServerConfig from "../config.ts";
+import keySamples from "../sourceControl/keySamples.json" with { type: "json" };
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import {
+  makeThread,
+  threadCreatedEvent,
+  turnItemUpdatedEvent,
+} from "../../testkit/PersistenceFixtures.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as ProjectionStore from "./ProjectionStore.ts";
 import { ProjectionStoreThreadNotFoundError } from "./ProjectionStore.ts";
+
+const PARENT = ThreadId.make("thread:parent");
 
 const layerTest = ContextHandoffService.layer.pipe(
   Layer.provide(IdAllocator.layer),
+  Layer.provideMerge(ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest))),
+  Layer.provideMerge(SqlitePersistence.layerMemory),
   Layer.provide(NodeCrypto.layerSecureRandom),
-  Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-handoff-" })),
-  Layer.provide(NodeServices.layer),
+  Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-handoff-" })),
+  Layer.provideMerge(NodeServices.layer),
 );
 
 function importedItem(
@@ -569,3 +581,328 @@ it.effect("portable fork history stops at /clear (freshContext) and drops ancest
     assert.deepEqual(texts, ["after clear"]);
   }),
 );
+
+type UserItem = Extract<OrchestrationV2TurnItem, { type: "user_message" }>;
+
+/** One finished turn per entry: the prompt, then the assistant's answer. */
+function switchedThread(input: {
+  readonly threadId: string;
+  readonly turns: ReadonlyArray<{
+    readonly prompt: string;
+    readonly from: Partial<UserItem>;
+    readonly status?: "completed" | "interrupted" | "cancelled";
+    readonly answer?: string;
+  }>;
+}) {
+  const threadId = ThreadId.make(input.threadId);
+  const now = DateTime.makeUnsafe("2026-01-01T00:00:00.000Z");
+  const runs = input.turns.map(({ status = "completed" }, index) => ({
+    id: RunId.make(`run:${index + 1}`),
+    threadId,
+    ordinal: index + 1,
+    providerInstanceId: ProviderInstanceId.make("codex"),
+    modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "example" },
+    providerThreadId: ProviderThreadId.make("provider-thread:source"),
+    userMessageId: MessageId.make(`message:u${index + 1}`),
+    rootNodeId: null,
+    activeAttemptId: null,
+    status,
+    requestedAt: now,
+    startedAt: status === "cancelled" ? null : now,
+    completedAt: now,
+    checkpointId: null,
+    contextHandoffId: null,
+  }));
+  const items = input.turns.flatMap((turn, index) => {
+    const runId = runs[index]!.id;
+    const prompt = importedItem({
+      role: "user",
+      id: `u${index + 1}`,
+      text: turn.prompt,
+      ordinal: index * 2,
+    });
+    return [
+      { ...prompt, threadId, runId, ...turn.from } as OrchestrationV2TurnItem,
+      ...(turn.answer === undefined
+        ? []
+        : [
+            {
+              ...importedItem({
+                role: "assistant",
+                id: `a${index + 1}`,
+                text: turn.answer,
+                ordinal: index * 2 + 1,
+              }),
+              threadId,
+              runId,
+            },
+          ]),
+    ];
+  });
+  return {
+    threadId,
+    targetRunId: RunId.make("run:switch"),
+    transferId: null,
+    fromProviderThreadIds: [ProviderThreadId.make("provider-thread:source")],
+    toProviderThreadId: ProviderThreadId.make("provider-thread:target"),
+    fromProviderInstanceId: ProviderInstanceId.make("codex"),
+    toProviderInstanceId: ProviderInstanceId.make("claude"),
+    coveredRunOrdinals: { from: 1, to: runs.length },
+    strategy: "delta_since_target_last_seen" as const,
+    runs,
+    items,
+    createdAt: now,
+  };
+}
+
+const typed = { createdBy: "user", creationSource: "mobile" } as const;
+const mail = {
+  createdBy: "agent",
+  creationSource: "mcp",
+  senderThreadId: ThreadId.make("thread:elsewhere"),
+} as const;
+
+it.layer(layerTest)("ContextHandoffService long gaps", (it) => {
+  it.effect("keeps every request and decision when other agents' mail fills the gap", () =>
+    Effect.gen(function* () {
+      const service = yield* ContextHandoffService.ContextHandoffServiceV2;
+      const noise = Array.from({ length: 150 }, (_, index) => ({
+        prompt: `status ${index} ${"m".repeat(2_000)}`,
+        from: mail,
+        answer: `noted ${index} ${"a".repeat(1_000)}`,
+      }));
+      const handoff = yield* service.prepareProviderHandoff(
+        switchedThread({
+          threadId: "thread:gap",
+          turns: [
+            { prompt: "build the importer", from: typed, answer: "Started." },
+            ...noise,
+            { prompt: "the archive stays read-only", from: typed, answer: "Understood." },
+            {
+              prompt: "Send the draft: yes",
+              from: { createdBy: "user", creationSource: "html_card" },
+              answer: "Sent.",
+            },
+            { prompt: "ship it", from: typed, status: "interrupted" },
+            { prompt: "forget this one", from: typed, status: "cancelled" },
+            {
+              prompt: `${"log ".repeat(20_000)}the last sentence matters`,
+              from: typed,
+              answer: "Read.",
+            },
+            ...noise,
+          ],
+        }),
+      );
+      const text = handoff.summaryText;
+      assert.isAtMost(Buffer.byteLength(text), 128_000);
+      assert.include(text, "the archive stays read-only");
+      // Its answer stands beside it, ahead of 150 newer answers to other agents.
+      assert.include(text, "Understood.");
+      assert.include(text, "the last sentence matters");
+      assert.match(
+        text,
+        /user decided, for that action at that time only; turn finished\][^[]*\[[^[]*Send the draft/u,
+      );
+      assert.match(text, /user; turn stopped\]\nship it/u);
+      assert.notInclude(text, "forget this one");
+      assert.match(text, /LEFT OUT: .*messages from other agents/u);
+      assert.match(text, /it permits nothing now[^\n]*a fresh answer to that question\.$/u);
+      assert.deepInclude(handoff.carried, { requests: 5, requestsOmitted: 0 });
+    }),
+  );
+
+  it.effect.each([
+    { relation: "subagent", person: false, director: true },
+    { relation: "subagent", person: true, director: true },
+    // Another agent started it, and nobody typed there: its first sender directs it.
+    { relation: null, person: false, director: true },
+    { relation: null, person: true, director: false },
+  ] as const)(
+    "ranks the sending agent for relation=$relation, person=$person without calling it the user",
+    ({ relation, person, director }) =>
+      Effect.gen(function* () {
+        const service = yield* ContextHandoffService.ContextHandoffServiceV2;
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const id = ThreadId.make(`thread:directed:${relation}:${person}`);
+        const input = switchedThread({
+          threadId: id,
+          turns: [
+            { prompt: "never touch the schema", from: { ...mail, senderThreadId: PARENT } },
+            ...(person ? [{ prompt: "looks good", from: typed }] : []),
+            ...Array.from({ length: 100 }, () => ({ prompt: "m".repeat(3_000), from: mail })),
+          ],
+        });
+        yield* store.apply(
+          threadCreatedEvent(
+            `event:${id}`,
+            makeThread(id, input.createdAt, {
+              lineage: {
+                parentThreadId: relation === null ? null : PARENT,
+                relationshipToParent: relation,
+                rootThreadId: relation === null ? id : PARENT,
+              },
+            }),
+          ),
+        );
+        yield* Effect.forEach(input.items, (item, index) =>
+          store.apply(turnItemUpdatedEvent(`event:${id}:${index}`, item)),
+        );
+        const { summaryText, carried } = yield* service.prepareProviderHandoff(input);
+        assert.equal(summaryText.includes("never touch the schema"), director);
+        assert.equal(
+          summaryText.includes("the agent directing this thread, not the user; turn finished]"),
+          director,
+        );
+        assert.equal(carried?.fromAgent === true, director && !person);
+      }),
+  );
+
+  it.effect("names the runs a session missed, and does not call a guest's words the user's", () =>
+    Effect.gen(function* () {
+      const service = yield* ContextHandoffService.ContextHandoffServiceV2;
+      const input = switchedThread({
+        threadId: "thread:missed",
+        turns: Array.from({ length: 9 }, (_, index) => ({
+          prompt: `request ${index + 1}`,
+          from: typed,
+          answer: `answer ${index + 1}`,
+        })),
+      });
+      const missed = new Set([input.runs[4]!.id, input.runs[7]!.id, input.runs[8]!.id]);
+      const guest = importedItem({ role: "user", id: "guest", text: "let me in", ordinal: 0 });
+      const { summaryText, history } = yield* service.prepareProviderHandoff({
+        ...input,
+        coveredRunOrdinals: { from: 5, to: 9 },
+        items: [
+          {
+            ...guest,
+            context: {
+              version: 1,
+              records: [],
+              guest: { guestMessageId: "g", name: "Sam", text: "let me in", shareId: "s" },
+            },
+          } as unknown as OrchestrationV2TurnItem,
+          ...input.items.filter((item) => item.runId !== null && missed.has(item.runId)),
+        ],
+      });
+      assert.match(summaryText, /runs 5, 8-9, [^\n]* went on without you/u);
+      assert.equal(history?.messages[0]?.sender, "other");
+    }),
+  );
+
+  it.effect("takes known kinds of secrets out and leaves the rest of the message", () =>
+    Effect.gen(function* () {
+      const service = yield* ContextHandoffService.ContextHandoffServiceV2;
+      const value = ["a1B2c3D4", "e5F6g7H8"].join("");
+      const keys = [
+        ...keySamples.finds.map((sample) => sample.parts.join("")),
+        `Bearer ${value}`,
+        `https://sam:${value}@example.com/feed`,
+        `password: ${value}`,
+        `token = ${value}`,
+        `{"api_key": "${value}"}`,
+        `-----BEGIN PRIVATE KEY-----\n${value}\n-----END PRIVATE KEY-----`,
+        // Its first line is lost.
+        `${value}+/=\n${value}\n-----END RSA PRIVATE KEY-----`,
+      ];
+      const plain = "The password page needs a token field, says the secret santa team.";
+      // Long enough that history is cut, with a key across the middle of one message.
+      const long = `${"x ".repeat(1_990)}password: ${value}${value} ${"y ".repeat(40_000)}`;
+      const input = switchedThread({
+        threadId: "thread:typed-secrets",
+        turns: [
+          ...keys.map((key) => ({
+            prompt: `before ${key} after`,
+            from: typed,
+            answer: `It is ${key}`,
+          })),
+          { prompt: plain, from: typed },
+          { prompt: long, from: typed },
+        ],
+      });
+      const {
+        messageId: _messageId,
+        text: _text,
+        ...base
+      } = importedItem({
+        role: "assistant",
+        id: "cut",
+        text: "",
+        ordinal: 900,
+      }) as Extract<OrchestrationV2TurnItem, { type: "assistant_message" }>;
+      const { summaryText, history } = yield* service.prepareProviderHandoff({
+        ...input,
+        items: [
+          ...input.items,
+          {
+            ...base,
+            type: "command_execution",
+            input: "cat notes",
+            output: `password: ${value} ${"z".repeat(1_980)} done`,
+            exitCode: 0,
+          },
+        ],
+      });
+      for (const key of keys) assert.notInclude(summaryText, key);
+      assert.notInclude(summaryText, value.slice(0, 8));
+      assert.notInclude(summaryText, value.slice(-8));
+      assert.notInclude(summaryText, "sk-");
+      assert.include(summaryText, plain);
+      const [first] = history?.messages ?? [];
+      assert.match(
+        first!.text,
+        /^before \[secret removed; ask for it again if you need it\] after$/u,
+      );
+      // The chat itself is not touched.
+      assert.include(JSON.stringify(input.items), value);
+    }),
+  );
+
+  it.effect("never hands over secret cards or what was read from their files", () =>
+    Effect.gen(function* () {
+      const service = yield* ContextHandoffService.ContextHandoffServiceV2;
+      const { secretsDir } = yield* ServerConfig.ServerConfig;
+      const input = switchedThread({
+        threadId: "thread:secret",
+        turns: [{ prompt: "sign in", from: typed, answer: "Signed in." }],
+      });
+      const {
+        messageId: _messageId,
+        text: _text,
+        ...base
+      } = importedItem({
+        role: "assistant",
+        id: "secret",
+        text: "",
+        ordinal: 5,
+      }) as Extract<OrchestrationV2TurnItem, { type: "assistant_message" }>;
+      const handoff = yield* service.prepareProviderHandoff({
+        ...input,
+        items: [
+          ...input.items,
+          {
+            ...base,
+            type: "secret_request",
+            label: "Example login PIN",
+            reason: "To sign in",
+            delivery: "file",
+            secretStatus: "saved",
+          } as unknown as OrchestrationV2TurnItem,
+          {
+            ...base,
+            id: TurnItemId.make("turn-item:cat"),
+            type: "command_execution",
+            input: `cat ${secretsDir}/files/example`,
+            output: "example-value-1234",
+            exitCode: 0,
+          },
+        ],
+      });
+      assert.include(handoff.summaryText, "sign in");
+      assert.notInclude(handoff.summaryText, "Example login PIN");
+      assert.notInclude(handoff.summaryText, "example-value-1234");
+      assert.notInclude(handoff.summaryText, secretsDir);
+    }),
+  );
+});

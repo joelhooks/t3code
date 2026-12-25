@@ -13,6 +13,7 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import { resolveAttachmentPath } from "../attachmentStore.ts";
@@ -23,16 +24,23 @@ import {
   DEFAULT_HANDOFF_TOKEN_CAP,
   handoffTokenCapConfig,
   handoffByteCap,
-  handoffCoverage,
-  historicalMessage,
+  handoffTotalByteCap,
   limitCommandOutput,
-  renderHistory,
-  selectHistory,
 } from "@t3tools/provider-core/server/handoffBudget";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { collectComposerContextReferences } from "@t3tools/shared/composerContextReferences";
 import { createOrchestrationV2TurnItemVisibility } from "@t3tools/shared/orchestrationV2Timeline";
 import { turnItemsSinceContextBoundary } from "./contextBoundary.ts";
+import {
+  handoffCarried,
+  handoffCoverage,
+  handoffMessages,
+  renderHandoff,
+  runRanges,
+  selectHandoffHistory,
+} from "./handoffHistory.ts";
+import { removeSecrets } from "./handoffSecrets.ts";
+import * as ProjectionStore from "./ProjectionStore.ts";
 import type {
   HandoffHistoryItem,
   ProjectionStoreV2Shape,
@@ -116,9 +124,17 @@ export class ContextHandoffServiceV2 extends Context.Service<
   ContextHandoffServiceV2Shape
 >()("t3/orchestration-v2/ContextHandoffService/ContextHandoffServiceV2") {}
 
+const DIGEST_SOURCE_CHARS = 4_000;
+
 function compactText(text: string, maxLength = 240): string {
-  const compacted = text.replace(/\s+/g, " ").trim();
-  if (compacted.length <= maxLength) {
+  // Cleaned before the cut, which could leave half a key. A line needs only the start of a long
+  // text, up to a word's end.
+  const start =
+    text.length <= DIGEST_SOURCE_CHARS
+      ? text
+      : text.slice(0, DIGEST_SOURCE_CHARS).replace(/(?<!\S)\S*$/u, "");
+  const compacted = removeSecrets(start).replace(/\s+/g, " ").trim();
+  if (compacted.length <= maxLength && start === text) {
     return compacted;
   }
   return `${graphemePrefix(compacted, maxLength - 3)}...`;
@@ -395,9 +411,9 @@ function makeLegacyImportSummary(items: ReadonlyArray<OrchestrationV2TurnItem>):
     if (isQuietMessage(item)) return [];
     switch (item.type) {
       case "user_message":
-        return [{ label: "User", body: item.text }];
+        return [{ label: "User", text: item.text }];
       case "assistant_message":
-        return [{ label: "Assistant", body: item.text }];
+        return [{ label: "Assistant", text: item.text }];
       default:
         return [];
     }
@@ -407,8 +423,9 @@ function makeLegacyImportSummary(items: ReadonlyArray<OrchestrationV2TurnItem>):
   const maxChars = 32_000;
   const selected: Array<string> = [];
   let remaining = maxChars - header.length - 2;
-  for (const section of sections.toReversed()) {
+  for (const { label, text } of sections.toReversed()) {
     if (remaining <= 0) break;
+    const section = { label, body: removeSecrets(text) };
     const fullSection = `${section.label}:\n${section.body}`;
     if (fullSection.length <= remaining) {
       selected.unshift(fullSection);
@@ -509,12 +526,103 @@ export function pastedTextSources(
 
 const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffService.layer")(
   function* () {
-    const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+    const { attachmentsDir, secretsDir } = yield* ServerConfig.ServerConfig;
+    const path = yield* Path.Path;
+    const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
     const observe = yield* HistoryReads.HistoryReads;
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
-    const historyBudget = handoffByteCap(
-      yield* handoffTokenCapConfig.pipe(Effect.orElseSucceed(() => DEFAULT_HANDOFF_TOKEN_CAP)),
+    const tokenCap = yield* handoffTokenCapConfig.pipe(
+      Effect.orElseSucceed(() => DEFAULT_HANDOFF_TOKEN_CAP),
     );
+
+    /** Picks and frames the history, and records what stayed behind. */
+    const selectForHandoff = Effect.fn("orchestrationV2.contextHandoff.select")(function* (input: {
+      readonly threadId: ThreadId;
+      readonly coveredRunOrdinals: OrchestrationV2ContextHandoff["coveredRunOrdinals"];
+      readonly items: ReadonlyArray<ProviderSwitchHistoryItem>;
+      readonly runs?: ReadonlyArray<OrchestrationV2Run> | undefined;
+      readonly returning: boolean;
+    }) {
+      // Losing the director only lowers the rank of its messages; the handoff still goes out.
+      const director = yield* projectionStore
+        .getThreadDirector(input.threadId)
+        .pipe(
+          Effect.catch((cause) =>
+            Effect.logWarning("orchestration-v2.handoff-director-unreadable", { cause }).pipe(
+              Effect.as(null),
+            ),
+          ),
+        );
+      const unread = input.items.filter((item) => "unread" in item);
+      const ordinals = new Map(input.runs?.map((run) => [run.id, run.ordinal]));
+      const unreadRuns = unread.flatMap((item) =>
+        item.runId === null ? [] : (ordinals.get(item.runId) ?? []),
+      );
+      const messages = yield* handoffMessages({
+        items: input.items.flatMap((item) =>
+          "skipped" in item || "unread" in item
+            ? []
+            : [limitCommandOutput(withContextSources(item, attachmentsDir))],
+        ),
+        runs: input.runs,
+        director,
+        secretFilesDir: path.join(secretsDir, "files"),
+      });
+      // The caller's range runs from the first missed run to the last; the target may have run
+      // some in between itself.
+      const coveredRuns = input.returning
+        ? runRanges(
+            input.items.flatMap((item) =>
+              "skipped" in item || item.runId === null ? [] : (ordinals.get(item.runId) ?? []),
+            ),
+          )
+        : [];
+      const coverage = handoffCoverage({ ...input, coveredRuns, messages });
+      const selected = selectHandoffHistory({
+        messages,
+        coverage,
+        omittedItems: unread.length,
+        omissions:
+          unread.length === 0
+            ? []
+            : [
+                {
+                  kind: "activity",
+                  count: unread.length,
+                  ...(unreadRuns.length === 0
+                    ? {}
+                    : { fromRun: Math.min(...unreadRuns), toRun: Math.max(...unreadRuns) }),
+                },
+              ],
+        budget: handoffTotalByteCap(tokenCap),
+        fill: handoffByteCap(tokenCap),
+      });
+      observe?.("handoff", input.items, selected.messages);
+      // Items come oldest first, so the last one of a run sets how far its unread rows reach.
+      const omittedRuns = new Map(
+        unread.flatMap((item) => (item.runId === null ? [] : [[item.runId, item.ordinal]])),
+      );
+      return {
+        text: renderHandoff(selected),
+        ...(coveredRuns.length > 1 ? { coveredRuns } : {}),
+        history: {
+          messages: selected.messages,
+          coverage,
+          omittedItems: selected.omittedItems,
+          omittedItemIds: selected.omittedItemIds,
+          omissions: selected.omissions,
+          ...(omittedRuns.size === 0
+            ? {}
+            : {
+                omittedRuns: Array.from(omittedRuns, ([runId, throughOrdinal]) => ({
+                  runId,
+                  throughOrdinal,
+                })),
+              }),
+        },
+        carried: handoffCarried({ ...selected, since: messages.at(0)?.sentAt }),
+      };
+    });
 
     const prepareLegacyImport = Effect.fn("orchestrationV2.contextHandoff.prepareLegacyImport")(
       function* (input: {
@@ -543,16 +651,12 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
                 }),
             ),
           );
-        const coverage = handoffCoverage({ ...input, coveredRunOrdinals: { from: 1, to: 1 } });
-        const selected = selectHistory({
-          messages: input.items.flatMap((item) => {
-            const message = historicalMessage(limitCommandOutput(item));
-            return message === null ? [] : [message];
-          }),
-          coverage,
-          budget: historyBudget,
+        const coveredRunOrdinals = { from: 1, to: 1 };
+        const selected = yield* selectForHandoff({
+          ...input,
+          coveredRunOrdinals,
+          returning: false,
         });
-        observe?.("handoff", input.items, selected.messages);
         return {
           id: handoffId,
           transferId: null,
@@ -560,17 +664,13 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
           targetRunId: input.targetRunId,
           fromProviderThreadIds: [],
           toProviderThreadId: input.toProviderThreadId,
-          coveredRunOrdinals: { from: 1, to: 1 },
+          coveredRunOrdinals,
           strategy: "manual_context",
           status: "ready",
           summaryMessageId: null,
           summaryText: makeLegacyImportSummary(input.items),
-          history: {
-            messages: selected.messages,
-            coverage,
-            omittedItems: selected.omittedItems,
-            omittedItemIds: selected.omittedItemIds,
-          },
+          history: selected.history,
+          carried: selected.carried,
           createdByProviderInstanceId: null,
           createdAt: input.createdAt,
           updatedAt: input.createdAt,
@@ -610,22 +710,12 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
                 }),
             ),
           );
-        const coverage = handoffCoverage({
+        const selected = yield* selectForHandoff({
           threadId: input.sourceThreadId,
           coveredRunOrdinals: input.coveredRunOrdinals,
           items: input.deltaItems,
+          returning: false,
         });
-        const selected = selectHistory({
-          messages: input.deltaItems.flatMap((item) => {
-            const message = historicalMessage(
-              limitCommandOutput(withContextSources(item, attachmentsDir)),
-            );
-            return message === null ? [] : [message];
-          }),
-          coverage,
-          budget: historyBudget,
-        });
-        observe?.("handoff", input.deltaItems, selected.messages);
         return {
           id: handoffId,
           transferId: input.transferId,
@@ -638,12 +728,8 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
           status: "ready",
           summaryMessageId: null,
           summaryText: makeForkDeltaSummary(input),
-          history: {
-            messages: selected.messages,
-            coverage,
-            omittedItems: selected.omittedItems,
-            omittedItemIds: selected.omittedItemIds,
-          },
+          history: selected.history,
+          carried: selected.carried,
           createdByProviderInstanceId: null,
           createdAt: input.createdAt,
           updatedAt: input.createdAt,
@@ -688,39 +774,10 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
               }),
           ),
         );
-      const runsById = new Map(input.runs?.map((run) => [run.id, run]));
-      const unread = input.items.filter((item) => "unread" in item);
-      // Items come oldest first, so the last one of a run sets how far its unread rows reach.
-      const omittedRuns = new Map(
-        unread.flatMap((item) => (item.runId === null ? [] : [[item.runId, item.ordinal]])),
-      );
-      const coverage = handoffCoverage(input);
-      const selected = selectHistory({
-        messages: input.items.flatMap((item) => {
-          if ("skipped" in item || "unread" in item) return [];
-          const message = historicalMessage(
-            limitCommandOutput(withContextSources(item, attachmentsDir)),
-          );
-          if (message === null) return [];
-          const run = item.runId === null ? undefined : runsById.get(item.runId);
-          if (!run) return [message];
-          const usageLimitResume =
-            run.usageLimitContinuationOfRunId !== undefined &&
-            item.type === "user_message" &&
-            item.messageId === run.userMessageId;
-          return [
-            {
-              ...message,
-              runStatus: run.status,
-              ...(usageLimitResume ? { usageLimitResume: true } : {}),
-            },
-          ];
-        }),
-        coverage,
-        omittedItems: unread.length,
-        budget: historyBudget,
+      const selected = yield* selectForHandoff({
+        ...input,
+        returning: input.strategy === "delta_since_target_last_seen",
       });
-      observe?.("handoff", input.items, selected.messages);
       return {
         id: handoffId,
         transferId: input.transferId,
@@ -729,24 +786,13 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
         fromProviderThreadIds: Array.from(input.fromProviderThreadIds),
         toProviderThreadId: input.toProviderThreadId,
         coveredRunOrdinals: input.coveredRunOrdinals,
+        ...(selected.coveredRuns === undefined ? {} : { coveredRuns: selected.coveredRuns }),
         strategy: input.strategy,
         status: "ready",
         summaryMessageId: null,
-        summaryText: renderHistory(selected.messages, selected.context),
-        history: {
-          messages: selected.messages,
-          coverage,
-          omittedItems: selected.omittedItems,
-          omittedItemIds: selected.omittedItemIds,
-          ...(omittedRuns.size === 0
-            ? {}
-            : {
-                omittedRuns: Array.from(omittedRuns, ([runId, throughOrdinal]) => ({
-                  runId,
-                  throughOrdinal,
-                })),
-              }),
-        },
+        summaryText: selected.text,
+        history: selected.history,
+        carried: selected.carried,
         createdByProviderInstanceId: null,
         createdAt: input.createdAt,
         updatedAt: input.createdAt,

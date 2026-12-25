@@ -2,10 +2,12 @@ import * as Dialog from "../../components/ui/Dialog";
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
+  isSameModelHandoff,
   resolveHandoffEndpoints,
   resolveModelSwitchLabel,
   type HandoffEndpoints,
 } from "@t3tools/client-runtime/handoff";
+import { handoffCarriedLabel } from "@t3tools/client-runtime/handoff-carried";
 import { resolveModelShortName } from "@t3tools/client-runtime/provider-clients";
 import {
   normalizeProviderAccentColor,
@@ -20,7 +22,7 @@ import type {
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { resolveEnvironmentMachineKind, type ServerProvider } from "@t3tools/contracts/server";
 import * as Atom from "effect/reactivity/Atom";
-import { useGT } from "gt-react-native";
+import { useGT, useLocale, useMessages } from "gt-react-native";
 import { useMemo } from "react";
 import { Pressable, View, type ColorValue } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -30,6 +32,7 @@ import { environmentThreadDetails } from "../../state/threads";
 import { EnvironmentMachineSymbol } from "../../components/EnvironmentMachineSymbol";
 import { useEnvironments } from "../../state/environments";
 import { serverEnvironment } from "../../state/server";
+import { useV2ItemSupport } from "../../state/v2-item-support";
 import { ThreadContextDivider } from "./thread-context-divider";
 
 type HandoffProvider = ServerProvider & {
@@ -125,7 +128,14 @@ export function ThreadHandoffRow(props: {
   surfaceColor: string;
 }) {
   const gt = useGT();
-  const { item } = props.projectedItem;
+  const m = useMessages();
+  const { item, sourceThreadId, sourceItemId } = props.projectedItem;
+  const { contextHandoff } = useV2ItemSupport({
+    environmentId: props.environmentId,
+    sourceThreadId,
+    sourceItemId,
+  });
+  const carried = handoffCarriedLabel(contextHandoff?.carried, useLocale());
   const endpointsAtom = useMemo(
     () => handoffEndpointsAtom(props.environmentId, props.projectedItem),
     [props.environmentId, props.projectedItem],
@@ -133,15 +143,23 @@ export function ThreadHandoffRow(props: {
   const endpoints = useAtomValue(endpointsAtom);
   if (item.type !== "handoff" || endpoints === null) return null;
   const color = item.status === "failed" ? "#e11d48" : props.iconColor;
+  const caughtUp = isSameModelHandoff(endpoints);
   return (
-    <ThreadHandoffDivider
-      environmentId={props.environmentId}
-      endpoints={endpoints}
-      iconColor={color}
-      surfaceColor={props.surfaceColor}
-      label={gt`Context handoff`}
-      failed={item.status === "failed"}
-    />
+    <View>
+      <ThreadHandoffDivider
+        environmentId={props.environmentId}
+        endpoints={caughtUp ? { ...endpoints, from: [] } : endpoints}
+        iconColor={color}
+        surfaceColor={props.surfaceColor}
+        label={caughtUp ? gt`Caught up on this chat` : gt`Context handoff`}
+        failed={item.status === "failed"}
+      />
+      {carried === null ? null : (
+        <Text className="-mt-1 mb-3 px-4 text-center text-xs text-foreground-muted">
+          {m(carried)}
+        </Text>
+      )}
+    </View>
   );
 }
 

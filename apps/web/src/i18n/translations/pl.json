@@ -5985,6 +5985,7 @@
   "1e18736c5a0b0c8f": ["na ", ["environment"]],
   "173bb3a942561a0e": "Nowa sesja",
   "e068ab7312d3a55a": "Przekazanie kontekstu oczekuje",
+  "22e61f65737fdab8": "Uzupełniono wiedzę o tym czacie",
   "50f167ba2a9765f4": "Przekazanie kontekstu",
   "37c5c772522019f5": ["Utworzono wątek · ", { "i": 1, "v": "v" }],
   "0832a03c4dc5eac4": "Utworzono wątek",
@@ -13742,6 +13743,22 @@
   "e4bb872214805946": "Ten model niestandardowy już nie istnieje.",
   "c91ec63c9409a518": "Przenieś na górę",
   "9d72616168a15185": "Przenieś na dół",
+  "bb8fcb2e80352e63": ["Przeniesiono wszystko od ", ["since"], "."],
+  "14658ce29aace670": ["Przeniesiono najnowsze wiadomości od ", ["since"], ". Do sprawdzenia w razie potrzeby: ", ["count", "plural", { "one": [["shown"], " starsza"], "few": [["shown"], " starsze"], "many": [["shown"], " starszych"], "other": [["shown"], " starszej"] }], "."],
+  "68eaaf691d7fb3eb": [
+    "Przeniesiono wszystkie instrukcje od ",
+    ["since"],
+    ". Do sprawdzenia w razie potrzeby: ",
+    ["count", "plural", { "one": [["shown"], " odpowiedź lub polecenie"], "few": [["shown"], " odpowiedzi i polecenia"], "many": [["shown"], " odpowiedzi i poleceń"], "other": [["shown"], " odpowiedzi i polecenia"] }],
+    "."
+  ],
+  "f4b66e866cd85b6c": [
+    "Przeniesiono wszystkie Twoje wiadomości i decyzje od ",
+    ["since"],
+    ". Do sprawdzenia w razie potrzeby: ",
+    ["count", "plural", { "one": [["shown"], " odpowiedź lub polecenie"], "few": [["shown"], " odpowiedzi i polecenia"], "many": [["shown"], " odpowiedzi i poleceń"], "other": [["shown"], " odpowiedzi i polecenia"] }],
+    "."
+  ],
   "9fe2138f65f17c92": "Niestandardowe",
   "e72c1b0a9ef2ff0c": "Pełne",
   "327e882f6ded4e7d": "Ten link parowania został użyty, unieważniony lub wygasł.",

@@ -2,10 +2,12 @@ import { MACHINE_SYMBOLS } from "@t3tools/client-runtime/machine-symbols";
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
+  isSameModelHandoff,
   resolveHandoffEndpoints,
   resolveModelSwitchLabel,
   type HandoffEndpoints,
 } from "@t3tools/client-runtime/handoff";
+import { handoffCarriedLabel } from "@t3tools/client-runtime/handoff-carried";
 import { resolveModelShortName } from "@t3tools/client-runtime/provider-clients";
 import {
   normalizeProviderAccentColor,
@@ -24,7 +26,7 @@ import { msg } from "gt-i18n";
 import { type ReactNode, useMemo } from "react";
 import { Text, View } from "nitro-ui-renderer";
 
-import { useMessages } from "../../i18n/messages.ts";
+import { useLocale, useMessages } from "../../i18n/messages.ts";
 import { environmentPresentations } from "../../state/environments.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import { environmentThreadDetails } from "../../state/threads.ts";
@@ -53,6 +55,20 @@ function handoffEndpointsAtom(
     if (JSON.stringify(next) !== JSON.stringify(previous)) previous = next;
     return previous;
   });
+}
+
+function handoffCarriedAtom(
+  environmentId: EnvironmentId,
+  { item, sourceThreadId }: OrchestrationV2ProjectedTurnItem,
+) {
+  const ref = scopeThreadRef(environmentId, sourceThreadId);
+  return Atom.make((get) =>
+    item.type === "handoff"
+      ? get(environmentThreadDetails.threadAtom(ref))?.projection.contextHandoffs.find(
+          (handoff) => handoff.id === item.contextHandoffId,
+        )?.carried
+      : undefined,
+  );
 }
 
 const DIVIDER_LABEL = { flexShrink: 1 } as const;
@@ -200,11 +216,14 @@ export function ThreadModelSwitchNote(props: {
 
 const MODEL_SWITCH_NOTE_LAYOUT = { marginRight: 2 } as const;
 
-/** A context handoff row in the feed, showing the models handed off between. */
+const CARRIED_LAYOUT = { paddingLeft: 16, paddingRight: 16, paddingBottom: 8 } as const;
+
+/** A context handoff row in the feed, showing the models handed off between and what came along. */
 export function ThreadHandoffRow(props: {
   readonly environmentId: EnvironmentId;
   readonly projectedItem: OrchestrationV2ProjectedTurnItem;
 }) {
+  const theme = useTheme();
   const m = useMessages();
   const { item } = props.projectedItem;
   const endpointsAtom = useMemo(
@@ -212,14 +231,29 @@ export function ThreadHandoffRow(props: {
     [props.environmentId, props.projectedItem],
   );
   const endpoints = useAtomValue(endpointsAtom);
+  const carriedAtom = useMemo(
+    () => handoffCarriedAtom(props.environmentId, props.projectedItem),
+    [props.environmentId, props.projectedItem],
+  );
+  const carried = handoffCarriedLabel(useAtomValue(carriedAtom), useLocale());
   if (item.type !== "handoff" || endpoints === null) return null;
+  const caughtUp = isSameModelHandoff(endpoints);
   return (
-    <ThreadHandoffDivider
-      environmentId={props.environmentId}
-      endpoints={endpoints}
-      label={m(msg("Context handoff"))}
-      failed={item.status === "failed"}
-    />
+    <View>
+      <ThreadHandoffDivider
+        environmentId={props.environmentId}
+        endpoints={caughtUp ? { ...endpoints, from: [] } : endpoints}
+        label={caughtUp ? m(msg("Caught up on this chat")) : m(msg("Context handoff"))}
+        failed={item.status === "failed"}
+      />
+      {carried === null ? null : (
+        <View layout={CARRIED_LAYOUT}>
+          <Text fontSize={12} color={theme.muted} textAlign="center">
+            {m(carried)}
+          </Text>
+        </View>
+      )}
+    </View>
   );
 }
 

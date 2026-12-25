@@ -843,7 +843,10 @@ export interface ProviderAdapterEventSubscription {
 
 export interface ProviderAdapterHistoricalContext {
   readonly messages: ReadonlyArray<OrchestrationV2HistoricalMessage>;
+  /** Comes before the messages. */
   readonly context: string;
+  /** Comes after them, right before the new request, and ends the record. */
+  readonly closing: string;
 }
 
 export interface ProviderAdapterMcpTool {
