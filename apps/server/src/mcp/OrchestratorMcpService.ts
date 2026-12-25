@@ -3101,14 +3101,22 @@ const make = Effect.gen(function* () {
             ({ event }) => event.type === "message.updated" && event.payload.id === messageId,
           )?.event;
           // A retry gets what its first send stored, even if it asks for another wake.
-          const storedWake =
-            stored?.type === "message.updated" ? stored.payload.delivery?.wake : undefined;
+          const wake =
+            stored?.type === "message.updated"
+              ? (stored.payload.delivery?.wake ?? "now")
+              : execution.wake;
+          if (wake === "now") {
+            return yield* failure(
+              "invalid_request",
+              `clientRequestId ${input.clientRequestId ?? key} was already used for this message with wake:'now', so the agent has it. Nothing was sent now.`,
+            );
+          }
           return {
             threadId: input.threadId,
             link: threadLinkFor(scope, input.threadId, target.title),
             messageId,
             delivery: "stored" as const,
-            wake: storedWake === "next" || storedWake === "never" ? storedWake : execution.wake,
+            wake,
           };
         }
         const result = yield* threadManagement
@@ -4824,8 +4832,12 @@ const make = Effect.gen(function* () {
           },
           { concurrency: 4 },
         );
-        const sent = results.find((entry) => entry.ok);
-        return { results, ...(sent?.ok ? sendNote(sent.result) : {}) };
+        // A retry can find some copies stored with another wake; then each result speaks for itself.
+        const notes = new Set(
+          results.flatMap((entry) => (entry.ok ? [sendNote(entry.result).note] : [])),
+        );
+        const [note] = notes;
+        return { results, ...(notes.size === 1 && note !== undefined ? { note } : {}) };
       },
     ),
     waitForThread: Effect.fn("OrchestratorMcpService.waitForThread")(function* (scope, input) {

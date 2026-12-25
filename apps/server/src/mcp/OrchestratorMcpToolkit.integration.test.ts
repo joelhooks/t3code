@@ -326,6 +326,8 @@ describe("orchestrator MCP toolkit", () => {
         wake: "never",
         note: ORCHESTRATOR_MCP_HISTORY_ONLY_NOTE,
       });
+      const hushed = yield* invoke("t3_thread_send", { ...work, wake: "never" });
+      expect(hushed.isError).toBe(true);
     }).pipe(
       Effect.provide(
         McpHttpServer.layerOrchestratorToolkit.pipe(

@@ -54,6 +54,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import { resolveAttachmentPath } from "../../attachmentStore.ts";
 import { openCode2ReplayAdapter } from "./OpenCode2Adapter.testkit.ts";
+import { refusedBeforePrompt } from "../RunExecutionService.ts";
 
 const SESSION = "ses_f148ca2deffeJcwCnRQtb0YFNX";
 const CHILD = "ses_f1485c529ffea4URrYruwEg0Ja";
@@ -1902,6 +1903,20 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       assert.isTrue(Exit.isFailure(yield* turn.interrupt().pipe(Effect.exit)));
       yield* turn.interrupt();
       assert.equal((yield* turn.awaitTerminal()).status, "interrupted");
+    }),
+  );
+
+  it.effect("a prompt the server rejects outright counts as never sent", () =>
+    Effect.gen(function* () {
+      const { harness, thread } = yield* openResumed([
+        ...req("session.prompt", "<any>", {
+          status: 400,
+          body: { _tag: "InvalidRequestError", message: "Invalid prompt" },
+        }),
+      ]);
+      const error = yield* thread.startTurn("hi").pipe(Effect.flip);
+      assert.isTrue(refusedBeforePrompt(error));
+      assert.isTrue((yield* harness.awaitEventOf("turn.terminal", () => true)).promptDropped);
     }),
   );
 

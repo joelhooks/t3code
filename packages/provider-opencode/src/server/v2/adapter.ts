@@ -6421,6 +6421,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
                     providerThreadId: turnInput.providerThread.id,
                     runId: turnInput.runId,
                     cause,
+                    ...(CLEAR_PROMPT_REJECTIONS.has(cause._tag)
+                      ? { refusedBeforePrompt: true }
+                      : {}),
                   }),
             ),
           ),
