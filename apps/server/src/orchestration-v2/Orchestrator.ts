@@ -1972,7 +1972,7 @@ function dispatchProviderThread(
       (candidate) => candidate.id === projection.thread.activeProviderThreadId,
     );
     if (freshContext || active === undefined) return active;
-    // Any late report of a session makes it active, also of a job's or of a replaced provider's.
+    // Chats stored by an older version can still name a job's or a replaced provider's session.
     const latest = latestConversationSession(projection);
     return startedByScheduledFreshRun(projection, active) ||
       (latest !== undefined && latest.providerInstanceId !== active.providerInstanceId)
