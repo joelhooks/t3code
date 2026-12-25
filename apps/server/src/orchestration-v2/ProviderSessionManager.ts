@@ -291,6 +291,11 @@ export const ProviderSessionManagerV2Error = Schema.Union([
 export type ProviderSessionManagerV2Error = typeof ProviderSessionManagerV2Error.Type;
 
 export interface ProviderSessionManagerV2Shape {
+  /**
+   * Comes before `shutdown`. Takes no more output from the agents and gives what has arrived
+   * `LAST_OUTPUT_LIMIT` to be written, so that a turn that ended just now counts as ended.
+   */
+  readonly writeLastOutput: Effect.Effect<void>;
   readonly shutdown: Effect.Effect<void>;
   readonly open: (input: {
     readonly threadId: ThreadId;
@@ -441,6 +446,19 @@ interface IdleThreadUnload {
 interface SessionSubscriber {
   readonly queue: Queue.Queue<ProviderSessionEventSignal, Cause.Done>;
   readonly accept: ((event: ProviderAdapter.ProviderAdapterEvent) => boolean) | undefined;
+  /** Signals it was given and has read, counted. The marks below are counts of `given`. */
+  given: number;
+  read: number;
+  completedAt: number;
+  badEndAt: number;
+  /** The last signal to write of an agent that stops. */
+  writeUntil: number;
+  /** Texts it has the beginning of. They need their end, or they would show as being written. */
+  readonly openTexts: Set<string>;
+  /** Counts the text left out once there is only time left to save the completion. */
+  skippedText: number | undefined;
+  /** The consumer wrote all it read, and ended. */
+  readonly settled: Deferred.Deferred<void>;
 }
 
 type ProviderSessionEventSignal =
@@ -449,6 +467,60 @@ type ProviderSessionEventSignal =
       readonly type: "failure";
       readonly cause: Cause.Cause<ProviderAdapter.ProviderAdapterError>;
     };
+
+/** The end of what an agent sent before the server was asked to stop. */
+interface LastOutput {
+  readonly type: "last_output";
+  readonly distributed: Deferred.Deferred<void>;
+}
+type Arrivals = Queue.Queue<
+  ProviderAdapter.ProviderAdapterEvent | LastOutput,
+  ProviderAdapter.ProviderAdapterError | Cause.Done
+>;
+
+/** For all agents together. Closing the sessions comes next, whatever the disk does. */
+const LAST_OUTPUT_LIMIT = "1 second";
+/**
+ * From here on a completed turn leaves out text that still waits. An agent told to go on with
+ * finished work is worse than a missing sentence.
+ */
+const LAST_TEXT_LIMIT = "700 millis";
+/** The assistant text that an event carries, if any. */
+const textOf = (event: ProviderAdapter.ProviderAdapterEvent) => {
+  if (event.type === "message.updated") return event.message;
+  if (
+    event.type === "turn_item.updated" &&
+    (event.turnItem.type === "assistant_message" || event.turnItem.type === "reasoning")
+  ) {
+    return event.turnItem;
+  }
+  return undefined;
+};
+const completesTurn = (event: ProviderAdapter.ProviderAdapterEvent) =>
+  event.type === "turn.terminal" && event.status === "completed";
+
+/**
+ * The stop signal reaches the agents too, and one that dies of it reports a turn that failed. That
+ * must not be written: the restart goes on with such a turn.
+ */
+const endsBadly = (event: ProviderAdapter.ProviderAdapterEvent) => {
+  switch (event.type) {
+    case "turn.terminal":
+      return event.status !== "completed";
+    case "provider_turn.updated":
+      return (
+        event.providerTurn.status === "interrupted" ||
+        event.providerTurn.status === "failed" ||
+        event.providerTurn.status === "cancelled"
+      );
+    case "provider_thread.updated":
+      return event.providerThread.status === "error" || event.providerThread.status === "closed";
+    case "turn_item.updated":
+      return event.turnItem.type === "error";
+    default:
+      return false;
+  }
+};
 
 export interface ProviderSessionManagerV2LayerOptions {
   readonly idleTimeoutMs?: number;
@@ -749,6 +821,35 @@ export const layerWithOptions = (
             process.off("SIGTERM", onShutdownSignal);
           }),
       );
+      const arrivals = new Set<Arrivals>();
+      /**
+       * An event pump can be held up by the disk. What reached the server before the stop signal
+       * waits here, so that it is told from what came after.
+       */
+      const receive = (events: ProviderAdapter.ProviderAdapterSessionRuntime["events"]) =>
+        Stream.unwrap(
+          Effect.gen(function* () {
+            const arrived: Arrivals = yield* Queue.unbounded<
+              ProviderAdapter.ProviderAdapterEvent | LastOutput,
+              ProviderAdapter.ProviderAdapterError | Cause.Done
+            >();
+            yield* Effect.acquireRelease(
+              Effect.sync(() => arrivals.add(arrived)),
+              () => Effect.sync(() => arrivals.delete(arrived)),
+            );
+            yield* events.pipe(
+              Stream.runForEachArray((batch) =>
+                shutdownSignal.received ? Effect.void : Queue.offerAll(arrived, batch),
+              ),
+              Effect.exit,
+              Effect.flatMap((exit) =>
+                Exit.isSuccess(exit) ? Queue.end(arrived) : Queue.failCause(arrived, exit.cause),
+              ),
+              Effect.forkScoped({ startImmediately: true }),
+            );
+            return Stream.fromQueue(arrived);
+          }),
+        );
       const sessions = yield* Ref.make(new Map<string, LiveSessionEntry>());
       // Retry per released entry; reusing ids must not lose cleanup for earlier threads.
       const releaseRecordRetries = yield* FiberSet.make();
@@ -1124,8 +1225,14 @@ export const layerWithOptions = (
         event: ProviderAdapter.ProviderAdapterEvent,
       ) {
         const signal = { type: "event", event } as const;
-        for (const { queue, accept } of (yield* Ref.get(subscribers)).values()) {
-          if (accept === undefined || accept(event)) yield* Queue.offer(queue, signal);
+        for (const subscriber of (yield* Ref.get(subscribers)).values()) {
+          if (subscriber.accept !== undefined && !subscriber.accept(event)) continue;
+          if (!(yield* Queue.offer(subscriber.queue, signal))) continue;
+          subscriber.given++;
+          // What follows a bad end nobody has read yet is not told apart from it.
+          if (subscriber.badEndAt > subscriber.read) continue;
+          if (completesTurn(event)) subscriber.completedAt = subscriber.given;
+          else if (endsBadly(event)) subscriber.badEndAt = subscriber.given;
         }
       });
 
@@ -1189,6 +1296,98 @@ export const layerWithOptions = (
           { discard: true },
         );
       });
+
+      const writeLastOutput = Effect.gen(function* () {
+        shutdownSignal.received = true;
+        const live = [...(yield* Ref.get(sessions)).values()];
+        const distributed = Effect.forEach(
+          arrivals,
+          Effect.fnUntraced(function* (arrived) {
+            const last = {
+              type: "last_output",
+              distributed: yield* Deferred.make<void>(),
+            } as const;
+            if (yield* Queue.offer(arrived, last)) yield* Deferred.await(last.distributed);
+          }),
+          { concurrency: "unbounded", discard: true },
+        );
+        const waiting: Array<{
+          readonly threads: string;
+          readonly subscriber: SessionSubscriber;
+          readonly unread: number;
+          readonly completes: boolean;
+        }> = [];
+        // The consumers still read what they were given, and then stop as they do for `shutdown`.
+        const endSubscribersAfterLast = Effect.gen(function* () {
+          for (const { eventSubscribers, attachedThreadIds } of live) {
+            for (const subscriber of (yield* Ref.getAndSet(eventSubscribers, new Map())).values()) {
+              // Of an agent that reports a bad end, only a turn that completed before it.
+              if (subscriber.badEndAt > subscriber.read) {
+                subscriber.writeUntil = subscriber.completedAt;
+              }
+              waiting.push({
+                threads: [...attachedThreadIds].join(","),
+                subscriber,
+                unread: subscriber.given - subscriber.read,
+                completes: subscriber.completedAt > subscriber.read,
+              });
+              yield* Queue.interrupt(subscriber.queue);
+            }
+          }
+        });
+        const saveCompletionsFirst = Effect.sync(() => {
+          for (const { subscriber } of waiting) subscriber.skippedText = 0;
+        });
+        const allSettled = Effect.suspend(() =>
+          Effect.forEach(waiting, ({ subscriber }) => Deferred.await(subscriber.settled), {
+            concurrency: "unbounded",
+            discard: true,
+          }),
+        );
+        yield* distributed.pipe(
+          Effect.andThen(endSubscribersAfterLast),
+          Effect.andThen(allSettled),
+          Effect.timeoutOrElse({
+            duration: LAST_TEXT_LIMIT,
+            orElse: () =>
+              endSubscribersAfterLast.pipe(
+                Effect.andThen(saveCompletionsFirst),
+                Effect.andThen(allSettled),
+              ),
+          }),
+          Effect.timeoutOption(LAST_OUTPUT_LIMIT),
+        );
+        let undistributed = 0;
+        for (const arrived of arrivals) {
+          undistributed += (yield* Queue.clear(arrived).pipe(
+            Effect.orElseSucceed(() => []),
+          )).filter(({ type }) => type !== "last_output").length;
+        }
+        const late = waiting.flatMap(({ threads, subscriber, completes }) => {
+          const { given, read, skippedText = 0 } = subscriber;
+          const isSettled = Deferred.isDoneUnsafe(subscriber.settled);
+          if (isSettled && skippedText === 0) return [];
+          return [
+            [
+              threads,
+              isSettled ? "saved" : completes ? "completion not saved" : "not saved",
+              `unread=${given - read}`,
+              `skipped_text=${skippedText}`,
+            ].join(" "),
+          ];
+        });
+        const counts = {
+          sessions: live.length,
+          turns: waiting.length,
+          events: waiting.reduce((total, { unread }) => total + unread, 0),
+          undistributed,
+          late,
+        };
+        yield* Effect.annotateCurrentSpan(counts);
+        if (late.length + undistributed > 0) {
+          yield* Effect.logWarning("The server stopped before all output was saved", counts);
+        }
+      }).pipe(Effect.withSpan("ProviderSessionManager.writeLastOutput"));
 
       const cancelIdleFiber = (fiber: LiveSessionEntry["idleFiber"]) =>
         fiber === null ? Effect.void : Fiber.interrupt(fiber).pipe(Effect.ignore);
@@ -3051,12 +3250,24 @@ export const layerWithOptions = (
         ): Effect.fn.Return<ProviderAdapter.ProviderAdapterEventSubscription> {
           const queue = yield* Queue.unbounded<ProviderSessionEventSignal, Cause.Done>();
           const subscriberId = yield* Ref.getAndUpdate(nextSubscriberId, (value) => value + 1);
+          const subscriber: SessionSubscriber = {
+            queue,
+            accept,
+            given: 0,
+            read: 0,
+            completedAt: 0,
+            badEndAt: 0,
+            writeUntil: Infinity,
+            openTexts: new Set(),
+            skippedText: undefined,
+            settled: yield* Deferred.make<void>(),
+          };
           yield* Ref.update(subscribers, (current) => {
             const updated = new Map(current);
-            updated.set(subscriberId, { queue, accept });
+            updated.set(subscriberId, subscriber);
             return updated;
           });
-          const close = Ref.modify(subscribers, (current) => {
+          const detach = Ref.modify(subscribers, (current) => {
             if (!current.has(subscriberId)) {
               return [false, current] as const;
             }
@@ -3079,14 +3290,35 @@ export const layerWithOptions = (
             ),
           );
           const events = Stream.fromQueue(queue).pipe(
-            Stream.mapEffect((signal) =>
-              signal.type === "event"
-                ? Effect.succeed(signal.event)
-                : Effect.failCause(signal.cause),
-            ),
-            Stream.ensuring(close),
+            Stream.mapEffect((signal) => {
+              subscriber.read++;
+              if (subscriber.read > subscriber.writeUntil) return Effect.interrupt;
+              if (signal.type === "failure") return Effect.failCause(signal.cause);
+              const { event } = signal;
+              const text = textOf(event);
+              if (text?.streaming) subscriber.openTexts.add(text.id);
+              const wasOpen = text !== undefined && subscriber.openTexts.has(text.id);
+              if (text?.streaming === false) subscriber.openTexts.delete(text.id);
+              if (subscriber.skippedText === undefined) return Effect.succeed(event);
+              if (text !== undefined && !wasOpen && subscriber.read < subscriber.completedAt) {
+                subscriber.skippedText++;
+                return Effect.undefined;
+              }
+              return Effect.succeed(
+                event.type === "turn.terminal" &&
+                  event.status === "completed" &&
+                  subscriber.skippedText > 0
+                  ? { ...event, textLost: true as const }
+                  : event,
+              );
+            }),
+            Stream.filter((event) => event !== undefined),
+            Stream.ensuring(detach),
           );
-          return { events, close } satisfies ProviderAdapter.ProviderAdapterEventSubscription;
+          return {
+            events,
+            close: Effect.andThen(detach, Deferred.done(subscriber.settled, Exit.void)),
+          } satisfies ProviderAdapter.ProviderAdapterEventSubscription;
         },
       );
 
@@ -3207,7 +3439,11 @@ export const layerWithOptions = (
           },
           subscribeEvents,
           events: Stream.unwrap(
-            subscribeEvents().pipe(Effect.map((subscription) => subscription.events)),
+            subscribeEvents().pipe(
+              Effect.map((subscription) =>
+                Stream.ensuring(subscription.events, subscription.close),
+              ),
+            ),
           ),
           ensureThread: (input) =>
             observeActivity(
@@ -3744,11 +3980,13 @@ export const layerWithOptions = (
         let lastSessionStatus = entry.runtime.providerSession.status;
         const retryStalls = makeRetryStallWatch(entry);
         const sessionUpdates = makeSessionUpdatePersister(entry, initialPersisted);
-        return entry.runtime.events.pipe(
+        return receive(entry.runtime.events).pipe(
           // Several adapters never end their event stream, and a parked pump retains the whole session.
           Stream.interruptWhen(Deferred.await(sessionClosed)),
           Stream.runForEach((nativeEvent) => {
-            if (shutdownSignal.received) return Effect.void;
+            if (nativeEvent.type === "last_output") {
+              return Deferred.done(nativeEvent.distributed, Exit.void);
+            }
             // Live output bypasses persistence and subscribers so floods cannot delay domain events.
             if (nativeEvent.type === "command_output.delta") {
               return refreshPinnedIdle(entry).pipe(
@@ -4036,6 +4274,7 @@ export const layerWithOptions = (
         );
 
       return ProviderSessionManagerV2.of({
+        writeLastOutput,
         shutdown,
         checkCompatible: Effect.fn("ProviderSessionManagerV2.checkCompatible")(function* (input) {
           const live = (yield* Ref.get(sessions)).get(sessionKey(input.providerSessionId));

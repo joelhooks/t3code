@@ -114,6 +114,33 @@ type ProviderTerminalEvent = Extract<
   { readonly type: "turn.terminal" }
 >;
 
+/** What the chat says about a completed turn beside its answer. */
+const completionNotices = (terminal: ProviderTerminalEvent) => {
+  if (terminal.status !== "completed") return [];
+  return [
+    // Codex reports a hook that stops the turn as completed; keep its reason visible.
+    ...(terminal.reason === undefined
+      ? []
+      : [
+          {
+            signal: PROVIDER_STOP_REASON_SIGNAL,
+            title: "Stopped by the provider",
+            message: terminal.reason,
+          },
+        ]),
+    ...(terminal.textLost === true
+      ? [
+          {
+            signal: "text-lost",
+            title: "Answer incomplete",
+            message:
+              "The server stopped before it could save the last part of this answer. The agent still has it, so you can ask for it again.",
+          },
+        ]
+      : []),
+  ];
+};
+
 function isTerminalProviderTurnStatus(status: OrchestrationV2ProviderTurn["status"]): boolean {
   return (
     status === "completed" ||
@@ -1233,42 +1260,41 @@ export const layer: Layer.Layer<
                   },
                 ]
               : []),
-            // Codex reports a hook that stops the turn as completed; keep its reason visible.
-            ...(input.terminal.status === "completed" && input.terminal.reason !== undefined
-              ? [
-                  {
-                    id: yield* allocateEventId(),
-                    type: "turn-item.updated" as const,
+            ...(yield* Effect.forEach(completionNotices(input.terminal), (notice) =>
+              Effect.gen(function* () {
+                return {
+                  id: yield* allocateEventId(),
+                  type: "turn-item.updated" as const,
+                  threadId: input.run.threadId,
+                  runId: input.run.id,
+                  nodeId: input.rootNode.id,
+                  providerInstanceId: input.run.providerInstanceId,
+                  occurredAt: completedAt,
+                  payload: {
+                    id: idAllocator.derive.runSignalTurnItem({
+                      runId: input.run.id,
+                      signal: notice.signal,
+                    }),
                     threadId: input.run.threadId,
                     runId: input.run.id,
                     nodeId: input.rootNode.id,
-                    providerInstanceId: input.run.providerInstanceId,
-                    occurredAt: completedAt,
-                    payload: {
-                      id: idAllocator.derive.runSignalTurnItem({
-                        runId: input.run.id,
-                        signal: PROVIDER_STOP_REASON_SIGNAL,
-                      }),
-                      threadId: input.run.threadId,
-                      runId: input.run.id,
-                      nodeId: input.rootNode.id,
-                      providerThreadId: input.providerThread.id,
-                      providerTurnId: input.rootNode.providerTurnId,
-                      nativeItemRef: null,
-                      parentItemId: null,
-                      ordinal: input.run.ordinal * 100 + 98,
-                      status: "completed" as const,
-                      title: "Stopped by the provider",
-                      startedAt: completedAt,
-                      completedAt,
-                      updatedAt: completedAt,
-                      type: "system_notice" as const,
-                      level: "warning" as const,
-                      message: input.terminal.reason,
-                    },
+                    providerThreadId: input.providerThread.id,
+                    providerTurnId: input.rootNode.providerTurnId,
+                    nativeItemRef: null,
+                    parentItemId: null,
+                    ordinal: input.run.ordinal * 100 + 98,
+                    status: "completed" as const,
+                    title: notice.title,
+                    startedAt: completedAt,
+                    completedAt,
+                    updatedAt: completedAt,
+                    type: "system_notice" as const,
+                    level: "warning" as const,
+                    message: notice.message,
                   },
-                ]
-              : []),
+                };
+              }),
+            )),
             ...(failureItem === undefined
               ? []
               : [

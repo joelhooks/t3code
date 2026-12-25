@@ -290,6 +290,8 @@ export const ProviderAdapterEvent = Schema.Union([
     status: Schema.Literals(["completed", "interrupted", "cancelled"]),
     failure: Schema.Null,
     reason: Schema.optional(Schema.String),
+    /** Set by the server when it stopped before it could write the last of the turn's text. */
+    textLost: Schema.optional(Schema.Literal(true)),
     /** An answer-only interrupt leaves background agents reporting to this run. */
     childTurnsContinue: Schema.optional(Schema.Literal(true)),
     threadDisposition: Schema.Literals(["reusable", "broken"]),
@@ -835,6 +837,7 @@ export interface ProviderAdapterPreparedCompaction {
 
 export interface ProviderAdapterEventSubscription {
   readonly events: Stream.Stream<ProviderAdapterEvent, ProviderAdapterError>;
+  /** Call it once everything read from `events` is written: a server that stops waits for it. */
   readonly close: Effect.Effect<void>;
 }
 
