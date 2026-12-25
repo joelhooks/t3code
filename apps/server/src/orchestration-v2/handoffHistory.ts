@@ -336,6 +336,12 @@ export const handoffCost = (block: HandoffBlock): number =>
 const MESSAGE_BYTES = 4_000;
 const OPEN_WORK_BYTES = 12_000;
 
+const cutNote = (itemId: string | null) => `[… middle cut; full text: item ${itemId} …]`;
+
+/** Whether nothing was cut out of the message, neither for the handoff nor for its delivery. */
+export const isWhole = (message: OrchestrationV2HistoricalMessage): boolean =>
+  !message.text.includes(cutNote(message.itemId));
+
 /** Keeps both ends: a correction often sits in the last sentence. */
 function cutMiddle(
   message: OrchestrationV2HistoricalMessage,
@@ -348,7 +354,7 @@ function cutMiddle(
   const end = message.text.slice(-keep).replace(/^[\uDC00-\uDFFF]/u, "");
   return {
     ...message,
-    text: `${start}\n[… middle cut; full text: item ${message.itemId} …]\n${end}`,
+    text: `${start}\n${cutNote(message.itemId)}\n${end}`,
   };
 }
 

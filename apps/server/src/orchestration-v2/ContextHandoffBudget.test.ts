@@ -904,6 +904,32 @@ describe("handoff delivery", () => {
     }),
   );
 
+  it.effect.each([true, false])("says what went along uncut (injected: %s)", (injected) =>
+    Effect.gen(function* () {
+      const long = message("item:long", "assistant", "z".repeat(5_000));
+      const latest = message("item:latest", "assistant", "Latest result");
+      const early = Array.from({ length: 12 }, (_, index) =>
+        message(`item:early-${index}`, "assistant", "x".repeat(1_900)),
+      );
+      const { wholeItemIds } = yield* deliverContextHandoffs({
+        handoffs: [
+          {
+            ...handoff,
+            history: { ...handoff.history!, messages: [messages[0]!, ...early, long, latest] },
+          },
+        ],
+        providerThread,
+        budget: 16_000,
+        alreadyDeliveredItemIds: new Set(),
+        inject: () => Effect.succeed(injected),
+        persist: () => Effect.void,
+      });
+      assert.isTrue(wholeItemIds.has(latest.itemId));
+      assert.isFalse(wholeItemIds.has(long.itemId), "cut in its middle");
+      assert.isFalse(wholeItemIds.has(early[0]!.itemId), "no room for it");
+    }),
+  );
+
   it.effect("budgets multiple handoffs together and skips previously delivered items", () =>
     Effect.gen(function* () {
       const extra = {

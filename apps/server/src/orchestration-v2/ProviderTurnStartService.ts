@@ -2260,6 +2260,7 @@ export const layer: Layer.Layer<
         !reply.context?.records.some((record) => record.kind === "response") &&
         !isSlashCommandMessage(reply);
       let scheduledContext = "";
+      let scheduledAnswerId: string | undefined;
       // An answered question continued a scheduled session, whose reply the conversation never saw.
       const continuedScheduledSession = (continued: typeof run) => {
         const session = projection.providerThreads.find(
@@ -2271,17 +2272,9 @@ export const layer: Layer.Layer<
         return first !== undefined && isScheduledFreshRun(first, projection.turnItems);
       };
       let previousIsScheduled = false;
-      const before = previous;
-      // Somebody wrote to the job, so the history brings all of it.
-      const inHistory =
-        before !== undefined &&
-        handoffs.some(
-          (handoff) => handoff.history !== undefined && handoffCoversRun(handoff, before.ordinal),
-        );
       if (
         previous !== undefined &&
         previous.ordinal === firstSend.ordinal - 1 &&
-        !inHistory &&
         previous.status === "completed" &&
         previous.providerThreadId !== providerThread.id &&
         // An answer continuing the session that asked replies to its question, not to this report.
@@ -2323,7 +2316,8 @@ export const layer: Layer.Layer<
             answer.phase !== "commentary" &&
             answer.phase !== "partial_answer"
           ) {
-            scheduledContext = scheduledResponseContext(answer.text);
+            scheduledContext = scheduledResponseContext(removeSecrets(answer.text));
+            scheduledAnswerId = answer.id;
           }
         }
       }
@@ -2409,7 +2403,6 @@ export const layer: Layer.Layer<
           ? ""
           : stoppedPullRequestWatchesNote(stoppedPullRequestWatches),
         watchesOfOriginal,
-        scheduledContext,
         ...stillRunning,
       ]
         .filter((part) => part !== "")
@@ -2447,9 +2440,10 @@ export const layer: Layer.Layer<
           ? undefined
           : pendingMessageContext(
               projection.pendingContextMessages,
-              userText.length + otherContext.length,
+              userText.length + scheduledContext.length + otherContext.length,
             );
-      const turnContext = [otherContext, pendingNotes?.text].filter(Boolean).join("\n\n");
+      const notes = [otherContext, pendingNotes?.text].filter(Boolean).join("\n\n");
+      const turnContext = [scheduledContext, notes].filter(Boolean).join("\n\n");
       const tokenCap = yield* handoffTokenCapConfig.pipe(
         Effect.orElseSucceed(() => DEFAULT_HANDOFF_TOKEN_CAP),
       );
@@ -3836,7 +3830,10 @@ export const layer: Layer.Layer<
             ),
             ...(pendingSideChatHandoff === undefined ? [] : [pendingSideChatHandoff]),
           ];
-          const context = [delivery.context, sideChatContext, turnContext]
+          // Only the delivery knows whether the history had room for the job's whole answer.
+          const told =
+            scheduledAnswerId !== undefined && delivery.wholeItemIds.has(scheduledAnswerId);
+          const context = [delivery.context, sideChatContext, told ? "" : scheduledContext, notes]
             .filter((part) => part !== "")
             .join("\n\n");
           const { restartContinuationOfRunId: _resumedRunId, ...promptedInput } = turnInput;

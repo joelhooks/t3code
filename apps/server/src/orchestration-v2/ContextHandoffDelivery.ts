@@ -17,6 +17,7 @@ import {
 import {
   carriedAfterDelivery,
   handoffCost,
+  isWhole,
   renderHandoff,
   selectHandoffHistory,
 } from "./handoffHistory.ts";
@@ -66,6 +67,7 @@ const NOTHING_INLINE = {
   delivered: Effect.void,
   unsent: Effect.void,
   inlineHandoffs: [],
+  wholeItemIds: new Set<string>(),
 };
 
 /**
@@ -213,6 +215,10 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
       ...input.alreadyDeliveredItemIds,
       ...selected.messages.map((message) => message.itemId),
     ]);
+    /** What this turn brings uncut, whether inline or injected. */
+    const wholeItemIds = new Set<string>(
+      selected.messages.filter(isWhole).map((message) => message.itemId),
+    );
     const droppedFrom = ({ history }: OrchestrationV2ContextHandoff) =>
       (history?.messages ?? [])
         // What waits is neither delivered nor left out for good: this provider still gets it.
@@ -281,7 +287,7 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
       });
       if (injected) {
         yield* persist("injected");
-        return NOTHING_INLINE;
+        return { ...NOTHING_INLINE, wholeItemIds };
       }
       // The mark this attempt wrote also covers the inline delivery.
       offered = Effect.void;
@@ -297,6 +303,7 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
       delivered: persist("inline"),
       unsent,
       inlineHandoffs: pending,
+      wholeItemIds,
     };
   },
 );

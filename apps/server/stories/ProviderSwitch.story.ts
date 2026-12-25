@@ -2262,6 +2262,66 @@ describe("Spec: A Schedule's Private Session Is Not Part Of A Switch", () => {
     });
   });
 
+  it.effect.each([
+    { gap: "short", key: false },
+    { gap: "full", key: true },
+  ] as const)(
+    "a new provider gets the report of a job nobody wrote to exactly once (history $gap)",
+    ({ gap, key }) => {
+      const { story, t, created } = chat(`job-report-${gap}`);
+      const { claude, codex } = story.providers;
+      const secret = `ghp_${"a1B2".repeat(9)}`;
+      // Larger than what stays free once the conversation has filled the history.
+      const report = `Drafts to clean up. ${"y".repeat(gap === "full" ? 3_000 : 10)}${key ? ` ${secret}` : ""} SECOND: the old exports.`;
+      return story(
+        created,
+        Story.when(Thread.send(t, "hello", model("codex"))),
+        Story.turnStarts(t, /hello$/, { provider: codex }),
+        ...Array.from({ length: gap === "full" ? 80 : 1 }, (_, index) =>
+          Story.emit(Provider.assistantMessage(t, `${index} ${"x".repeat(2_000)}`)),
+        ),
+        Story.emit(Provider.turnCompleted(t)),
+        Story.when(Thread.send(t, "daily job", job("codex"))),
+        Story.turnStarts(t, /daily job$/, { provider: codex }),
+        Story.emit(Provider.assistantMessage(t, report)),
+        Story.emit(Provider.turnCompleted(t)),
+        Story.when(Thread.send(t, "yes, do the second one", model("claude"))),
+        Story.turnStarts(
+          t,
+          /^(?![^]*SECOND[^]*SECOND)(?![^]*ghp_)[^]*SECOND: the old exports[^]*do the second one$/,
+          { provider: claude },
+        ),
+        Story.emit(Provider.turnCompleted(t)),
+      );
+    },
+  );
+
+  it.effect.each(["codex", "claude"] as const)(
+    "a job on %s woken by its command and its watch stays out of the conversation",
+    (on) => {
+      const { story, t, turn, created } = chat(`job-woken-${on}`);
+      const { codex } = story.providers;
+      const provider = on === "codex" ? codex : story.providers.claude;
+      const wake = (text: string, options: Parameters<typeof Thread.wake>[3]) => [
+        Story.when(Thread.wake(t, text, ProviderInstanceId.make(on), { openedBy: 2, ...options })),
+        Story.turnStarts(t, new RegExp(`${text}$`), { provider }),
+      ];
+      return story(
+        created,
+        ...turn("codex", "hello"),
+        ...turn(on, "daily job", job(on)),
+        ...wake("the job's command ended", {}),
+        Story.emit(Provider.assistantMessage(t, "JOB ONLY")),
+        Story.emit(Provider.turnCompleted(t)),
+        ...wake("the job's watch fired", { fromWatch: true }),
+        Story.emit(Provider.turnCompleted(t)),
+        Story.when(Thread.send(t, "carry on", model("codex"))),
+        Story.turnStarts(t, /^carry on$/, { provider: codex }),
+        Story.emit(Provider.turnCompleted(t)),
+      );
+    },
+  );
+
   const notices = (p: OrchestrationV2ThreadProjection) =>
     p.turnItems.flatMap((item) => (item.type === "system_notice" ? [item.message] : []));
 
