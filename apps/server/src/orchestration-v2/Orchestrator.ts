@@ -146,6 +146,7 @@ import {
 import { voiceMessageDuration } from "@t3tools/shared/speech";
 import {
   backgroundWorkHoldsCompletion,
+  isCodexNativeSleep,
   backgroundWorkNeedsUserAction,
   derivePendingBackgroundWork,
   hasPendingBackgroundSubagent,
@@ -21191,6 +21192,92 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       withoutParentSpan,
       Effect.forkScoped,
     );
+
+  // A sleeping agent reads nothing until it wakes, and a message wakes it. So the messages that
+  // wait for its turn join it instead, in order, up to one that needs a turn of its own.
+  const sleepers = new Map<
+    ThreadId,
+    { readonly itemId: OrchestrationV2TurnItem["id"]; readonly offered: Set<MessageId> }
+  >();
+  const wakeSleeper = Effect.fn("Orchestrator.wakeSleeper")(
+    function* (stored: OrchestrationV2StoredEvent) {
+      const { threadId } = stored.event;
+      const sleeper = sleepers.get(threadId);
+      if (sleeper === undefined) return;
+      const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"], {
+        runStatuses: ["queued", "running"],
+      });
+      const target = runs.find((run) => run.status === "running");
+      const queued = runs.filter((run) => run.status === "queued");
+      if (target === undefined || queued.length === 0) return;
+      const { messages } = yield* projectionStore.getThreadRecords(threadId, ["messages"], {
+        messageIds: queued.map((run) => run.userMessageId),
+      });
+      for (const run of queuedRunsInDeliveryOrder({ runs, messages })) {
+        if (isAutomaticCompletionRun({ runs, messages }, run)) continue;
+        // Its sender waits for the result of a turn, or the provider declined it in this sleep.
+        if (run.delegatedTaskId !== undefined || sleeper.offered.has(run.userMessageId)) return;
+        const joined = yield* dispatchWithReceiptEffect({
+          type: "queued-message.promote-to-steer",
+          commandId: CommandId.make(`command:wake-sleeper:${run.id}:${stored.sequence}`),
+          threadId,
+          queuedRunId: run.id,
+          targetRunId: target.id,
+          unattended: true,
+        }).pipe(
+          Effect.as(true),
+          Effect.catchTags({
+            OrchestratorDispatchError: (cause) =>
+              Effect.logDebug("A queued message stays queued while the turn sleeps", {
+                threadId,
+                runId: run.id,
+                cause,
+              }).pipe(Effect.as(false)),
+          }),
+        );
+        if (!joined) return;
+        sleeper.offered.add(run.userMessageId);
+      }
+    },
+    (effect, stored) => threadDispatch.withLock(stored.event.threadId, effect),
+    Effect.catchCause((cause) =>
+      Effect.logWarning("Failed to wake a sleeping turn for its queue", { cause }),
+    ),
+    (effect, stored) => threadReactions.run(stored.event.threadId, effect),
+  );
+  yield* eventSink
+    .stream({ afterSequence: terminalEventsAfterSequence, eventType: "turn-item.updated" })
+    .pipe(
+      Stream.filter(({ event }) => {
+        if (event.type !== "turn-item.updated" || !isCodexNativeSleep(event.payload)) return false;
+        const { id, status } = event.payload;
+        if (sleepers.get(event.threadId)?.itemId === id) {
+          if (status !== "running") sleepers.delete(event.threadId);
+          return false;
+        }
+        if (status !== "running") return false;
+        sleepers.set(event.threadId, { itemId: id, offered: new Set() });
+        return true;
+      }),
+      Stream.runForEach(wakeSleeper),
+      withoutParentSpan,
+      Effect.forkScoped,
+    );
+  yield* Stream.merge(
+    eventSink.stream({ afterSequence: terminalEventsAfterSequence, eventType: "run.created" }),
+    eventSink.stream({ afterSequence: terminalEventsAfterSequence, eventType: "run.updated" }),
+  ).pipe(
+    Stream.filter(
+      ({ event }) =>
+        (event.type === "run.created" || event.type === "run.updated") &&
+        event.payload.status === "queued" &&
+        event.payload.queueHeld !== true &&
+        sleepers.has(event.threadId),
+    ),
+    Stream.runForEach(wakeSleeper),
+    withoutParentSpan,
+    Effect.forkScoped,
+  );
 
   // A child whose run ends while its background tasks or its own subagents still run has no
   // result yet. When that work settles there is no run update to finalize it, so these events

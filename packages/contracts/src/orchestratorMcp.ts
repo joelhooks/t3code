@@ -513,6 +513,11 @@ export const OrchestratorMcpThreadListItem = Schema.Struct({
   group: Schema.optional(ThreadGroup),
   /** Absent from linked environments that predate it. */
   blockedOnThreadWait: Schema.optional(Schema.Boolean),
+  /**
+   * The running turn's agent sleeps until then, and a message sent now wakes it. In the past, it is
+   * about to wake. Absent while awake, and from linked environments that predate it.
+   */
+  asleepUntil: Schema.optional(IsoDateTime),
   /** Absent from linked environments that predate it. */
   pendingBackgroundTasks: Schema.optional(Schema.Array(OrchestratorMcpThreadBackgroundTask)),
   /** A question or approval waits on an answer. Absent from linked environments that predate it. */
@@ -626,6 +631,11 @@ export const OrchestratorMcpThreadDetail = Schema.Struct({
   group: Schema.optional(ThreadGroup),
   /** Absent from linked environments that predate it. */
   blockedOnThreadWait: Schema.optional(Schema.Boolean),
+  /**
+   * The running turn's agent sleeps until then, and a message sent now wakes it. In the past, it is
+   * about to wake. Absent while awake, and from linked environments that predate it.
+   */
+  asleepUntil: Schema.optional(IsoDateTime),
   /** Absent from linked environments that predate it. */
   pendingBackgroundTasks: Schema.optional(Schema.Array(OrchestratorMcpThreadBackgroundTask)),
   createdAt: IsoDateTime,

@@ -20,7 +20,9 @@ import {
   userInputRequestQuestions,
 } from "@t3tools/client-runtime/work-log/user-input";
 import * as Haptics from "expo-haptics";
+import { asleepUntilLabel } from "@t3tools/client-runtime/state/thread-status";
 import { T, useGT, useMessages, plural, part } from "gt-react-native";
+import { useAsleepTime } from "./useAsleepTime";
 import { Image } from "expo-image";
 import { type AppSymbolName, SymbolView } from "../../components/ui/AppSymbol";
 import { MaskedView } from "@expo/ui/community/masked-view";
@@ -1867,9 +1869,13 @@ export function ThreadThinkingRow(props: {
   readonly providerStartingLabel?: string | undefined;
   /** The starting provider, whose logo replaces the thinking icon. */
   readonly providerStartingDriver?: string | undefined;
+  /** Until this passes, the row says that the agent sleeps instead. */
+  readonly asleepUntil?: string | undefined;
   readonly streamingSource?: ThreadFeedStreamingTextSource | undefined;
 }) {
   const gt = useGT();
+  const m = useMessages();
+  const asleepTime = useAsleepTime(props.asleepUntil);
   const liveText = useAtomValue(
     props.detailRef != null && props.streamingSource !== undefined
       ? props.streamingSource.type === "reasoning"
@@ -1881,7 +1887,10 @@ export function ThreadThinkingRow(props: {
       : NO_STREAMING_TEXT,
   );
   const liveLabel = liveText !== null ? formatLiveThoughtPreview(liveText) || undefined : undefined;
-  const label = props.providerStartingLabel ?? liveLabel ?? props.label ?? gt`Thinking`;
+  const label =
+    asleepTime === null
+      ? (props.providerStartingLabel ?? liveLabel ?? props.label ?? gt`Thinking`)
+      : m(asleepUntilLabel(asleepTime));
   const driver = props.providerStartingDriver;
   return (
     <View
@@ -1890,19 +1899,29 @@ export function ThreadThinkingRow(props: {
       className="-mx-1 min-h-8 flex-row items-center px-1.5 py-0"
       style={{ minHeight: props.rowSizing.estimatedRowHeight }}
     >
-      <ShimmeringWorkContent
-        icon={props.waitingOnSubagents ? "robot" : "brain"}
-        iconNode={
-          driver === undefined ? undefined : (
-            <View style={{ opacity: 0.7 }}>
-              <ProviderIcon provider={driver} size={14} />
-            </View>
-          )
-        }
-        iconSubtleColor={props.iconSubtleColor}
-        label={label}
-        showIcon
-      />
+      {asleepTime !== null ? (
+        <ShimmerWorkContent
+          highlighted={false}
+          icon="moon"
+          iconSubtleColor={props.iconSubtleColor}
+          label={label}
+          showIcon
+        />
+      ) : (
+        <ShimmeringWorkContent
+          icon={props.waitingOnSubagents ? "robot" : "brain"}
+          iconNode={
+            driver === undefined ? undefined : (
+              <View style={{ opacity: 0.7 }}>
+                <ProviderIcon provider={driver} size={14} />
+              </View>
+            )
+          }
+          iconSubtleColor={props.iconSubtleColor}
+          label={label}
+          showIcon
+        />
+      )}
     </View>
   );
 }

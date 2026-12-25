@@ -476,6 +476,31 @@ describe("MessagesTimeline work rows", () => {
     },
   );
 
+  it("says until when the agent sleeps, and no longer once that has passed", async () => {
+    using _timers = fakeTimers({ now: Date.parse(CREATED_AT), shouldAdvanceTime: true });
+    const runId = RunId.make("asleep-run");
+    await using screen = await renderElement(
+      <MessagesTimeline
+        {...baseProps()}
+        isWorking
+        runningRunId={runId}
+        activeTurnStartedAt={CREATED_AT}
+        latestRun={{
+          runId,
+          status: "running",
+          startedAt: CREATED_AT,
+          completedAt: null,
+          asleepUntil: "2026-03-17T19:12:38.000Z",
+        }}
+        timelineEntries={[message("Wait for the build", { runId }, "prompt")]}
+      />,
+    );
+    expect(screen.text()).toMatch(/Asleep until \d/);
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(screen.text()).not.toContain("Asleep");
+    expect(screen.text()).toContain("Thinking");
+  });
+
   it("keeps following a streaming turn after a heading is expanded at the bottom", async () => {
     const props = { ...baseProps(), isWorking: true };
     const runId = RunId.make("live-run");
