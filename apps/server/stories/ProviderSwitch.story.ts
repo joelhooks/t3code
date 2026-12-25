@@ -1870,6 +1870,42 @@ describe("Spec: A Schedule's Private Session Is Not Part Of A Switch", () => {
     );
   });
 
+  it.effect.each(["an interrupted turn", "a failed turn", "a usage limit"] as const)(
+    "a model picked after %s is the one it resumes with, and stays",
+    (after) => {
+      const { story, t, created } = chat(`picked-after-${after.replaceAll(" ", "-")}`);
+      const { codex } = story.providers;
+      const picked = { instanceId: ProviderInstanceId.make("codex"), model: "picked" };
+      const picks = Story.projection(t, ({ thread }) =>
+        assert.deepEqual(thread.modelSelection, picked),
+      );
+      const limited = after === "a usage limit";
+      return story(
+        created,
+        Story.when(Thread.send(t, "hello", model("codex"))),
+        Story.turnStarts(t, /hello$/, { provider: codex, model: "any" }),
+        Story.emit(
+          after === "an interrupted turn"
+            ? Provider.turnInterrupted(t, { promptDropped: true })
+            : Provider.turnFailed(t, {
+                message: "No",
+                ...(limited
+                  ? { class: "usage_limit", resetInMs: 60_000 }
+                  : { code: PROMPT_STALLED_ERROR_CODE, promptDropped: true }),
+              }),
+        ),
+        limited ? Story.when(Thread.resumeAfterLimit(t)) : [],
+        Story.when(Thread.setModel(t, picked)),
+        picks,
+        limited ? Story.advance("2 minutes") : [],
+        Story.when(limited ? Thread.resumeAfterLimit(t) : Thread.continue(t)),
+        Story.turnStarts(t, undefined, { provider: codex, model: "picked" }),
+        picks,
+        Story.emit(Provider.turnCompleted(t)),
+      );
+    },
+  );
+
   describe.each([
     ["a crash", "startup"],
     ["a restart", "restart"],
@@ -1942,6 +1978,43 @@ describe("Spec: A Schedule's Private Session Is Not Part Of A Switch", () => {
         Story.emit(Provider.turnCompleted(t)),
         Story.turnStarts(t, /daily job build/, { provider: story.providers.claude }),
         wentOnIn(t, 0),
+        Story.emit(Provider.turnCompleted(t)),
+      );
+    });
+
+    it.effect("a model picked without a message waits for the next message", () => {
+      const c = chat(`${trigger}-picked-model`);
+      const { story, t, created } = c;
+      const { codex } = story.providers;
+      const picked = { instanceId: ProviderInstanceId.make("codex"), model: "picked" };
+      const picks = Story.projection(t, ({ thread }) =>
+        assert.deepEqual(thread.modelSelection, picked),
+      );
+      return story(
+        created,
+        ...waits(c, "codex", "hello", model("codex")),
+        Story.when(Thread.setModel(t, picked)),
+        picks,
+        Story.reconcile(trigger),
+        Story.turnStarts(t, /hello build/, { provider: codex, model: "any" }),
+        picks,
+        Story.emit(Provider.turnCompleted(t)),
+        Story.when(Thread.send(t, "next")),
+        Story.turnStarts(t, /next$/, { provider: codex, model: "picked" }),
+        Story.emit(Provider.turnCompleted(t)),
+      );
+    });
+
+    it.effect("another provider cannot be picked while there is work to go on with", () => {
+      const c = chat(`${trigger}-picked-provider`);
+      const { story, t, created } = c;
+      return story(
+        created,
+        ...waits(c, "codex", "hello", model("codex")),
+        Story.when(Thread.switchProvider(t, model("claude").modelSelection)),
+        Story.rejected("OrchestratorDispatchError", /still running background agents or commands/),
+        Story.reconcile(trigger),
+        Story.turnStarts(t, /hello build/, { provider: story.providers.codex }),
         Story.emit(Provider.turnCompleted(t)),
       );
     });

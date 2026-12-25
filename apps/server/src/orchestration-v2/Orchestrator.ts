@@ -3633,6 +3633,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         (privateSelection === undefined ||
           !modelSelectionsEqual(privateSelection, queuedRun.modelSelection)) &&
         conversationSelection === undefined &&
+        (queuedRun.restartContinuationOfRunId === undefined ||
+          threadModelLeftByJob(projection, yield* runTraces)) &&
         !modelSelectionsEqual(projection.thread.modelSelection, queuedRun.modelSelection);
       const activeProviderDiffers =
         activeProviderThread !== undefined &&
@@ -10869,6 +10871,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (
       privateSelection === undefined &&
       conversationSelection === undefined &&
+      // What a person picked meanwhile is for their next message, not for the work a restart cut.
+      (command.restartContinuationOfRunId === undefined ||
+        threadModelLeftByJob(projection, yield* runTraces)) &&
       (!modelSelectionsEqual(projection.thread.modelSelection, modelSelection) ||
         projection.thread.providerInstanceId !== modelSelection.instanceId)
     ) {

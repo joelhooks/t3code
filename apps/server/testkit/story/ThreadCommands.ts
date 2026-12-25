@@ -33,6 +33,7 @@ import * as Effect from "effect/Effect";
 import type * as Orchestrator from "../../src/orchestration-v2/Orchestrator.ts";
 import { clip } from "./Match.ts";
 import { StepFailed } from "./Report.ts";
+import { limitRecoveryCommand } from "../../src/orchestration-v2/usageLimitRecovery.ts";
 
 export interface CommandContext {
   readonly orchestrator: Orchestrator.OrchestratorV2["Service"];
@@ -298,6 +299,21 @@ export const Thread = {
         ...dispatchMessage(ctx, tid, "continue", "", { type: "start_immediately" }, options),
         manualContinuationOfRunId: source.id,
       };
+    }),
+  }),
+
+  /** What the usage-limit worker sends: first it notes the reset, and once that passed it resumes. */
+  resumeAfterLimit: (threadId: ThreadId): CommandBuilder => ({
+    _tag: "CommandBuilder",
+    label: "resume after the usage limit",
+    threadId,
+    build: Effect.fn("Story.Thread.resumeAfterLimit")(function* (ctx, tid) {
+      const shell = yield* ctx.orchestrator.getThreadShell(tid).pipe(Effect.orDie);
+      const now = DateTime.toEpochMillis(yield* DateTime.now);
+      return yield* orFail(
+        (shell && limitRecoveryCommand(shell, true, now)) ?? undefined,
+        `Thread.resumeAfterLimit: ${tid} has nothing to note or resume`,
+      );
     }),
   }),
 
