@@ -29,6 +29,7 @@ import type {
   ThreadPullRequestLink,
 } from "@t3tools/contracts/threadPullRequest";
 import { PullRequestProviderError } from "@t3tools/source-control-core/server/PullRequestProvider";
+import * as McpSchema from "effect/ai/McpSchema";
 import * as Cause from "effect/Cause";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -40,8 +41,10 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import type { PreparedAgentPush } from "../../../git/agentPush.ts";
+import { callingSession } from "../../../awakes/subagents.ts";
 import * as ServerConfig from "../../../config.ts";
 import * as GitManager from "../../../git/GitManager.ts";
+import { callingProviderThread } from "../../../orchestration-v2/callingSession.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as PullRequestSyncReactor from "../../../orchestration-v2/PullRequestSyncReactor.ts";
 import { PULL_REQUEST_ENDED_CLOSING } from "../../../orchestration-v2/pullRequestWatch.ts";
@@ -624,8 +627,18 @@ const make = Effect.gen(function* () {
         linked: scope.client?.linked,
       });
     }
+    const request = yield* Effect.serviceOption(McpSchema.McpRequestContext);
+    // Another thread that asks for this one names no session of it.
+    const startedBy =
+      watching && scope.thread?.threadId === threadId
+        ? yield* callingProviderThread(
+            engine,
+            threadId,
+            callingSession(Option.getOrUndefined(request)?.requestMetadata),
+          )
+        : undefined;
     return yield* watches
-      .setWatching({ threadId, target: input, watching, until: input.until })
+      .setWatching({ threadId, target: input, watching, until: input.until, startedBy })
       .pipe(
         Effect.map((result) =>
           result.state !== undefined

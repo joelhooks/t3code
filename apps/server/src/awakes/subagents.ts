@@ -116,10 +116,20 @@ const checkCaller: HookCallback = (input) => {
   });
 };
 
+/** A pull request watch is open to subagents too, and wakes the session they work in. */
+const noteCaller: HookCallback = (input) => {
+  if (input.hook_event_name === "PreToolUse") vouchFor(input.tool_use_id, input.session_id);
+  return Promise.resolve({});
+};
+
 /** For a Claude session that has T3 Code's tools under `serverName`. */
 export const claudeWatchHooks = (
   serverName: string,
-): { readonly PreToolUse?: Array<HookCallbackMatcher> } =>
-  isAwakesEnabled()
-    ? { PreToolUse: [{ matcher: `mcp__${serverName}__awakes_watch`, hooks: [checkCaller] }] }
-    : {};
+): { readonly PreToolUse?: Array<HookCallbackMatcher> } => ({
+  PreToolUse: [
+    ...(isAwakesEnabled()
+      ? [{ matcher: `mcp__${serverName}__awakes_watch`, hooks: [checkCaller] }]
+      : []),
+    { matcher: `mcp__${serverName}__watch_pull_request`, hooks: [noteCaller] },
+  ],
+});

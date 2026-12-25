@@ -5,6 +5,8 @@ import type {
   OrchestrationV2ThreadProjection,
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
+import { modelSelectionsEqual } from "@t3tools/shared/model";
+import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 
 import { cancelledBeforeStart } from "./RestartBackgroundNote.ts";
 
@@ -112,6 +114,63 @@ export function onlyScheduleWroteTo(
       ? item.scheduledTaskId !== undefined
       : continued !== undefined && item.creationSource === "server";
   });
+}
+
+/** The thread's model is the one a job left it on; nobody picked it for the conversation. */
+export function threadModelLeftByJob(
+  projection: Pick<
+    OrchestrationV2ThreadProjection,
+    "thread" | "providerThreads" | "runs" | "turnItems"
+  >,
+): boolean {
+  const ranLastOn = projection.runs.findLast(
+    (run) =>
+      run.status !== "queued" &&
+      modelSelectionsEqual(run.modelSelection, projection.thread.modelSelection),
+  );
+  return ranLastOn !== undefined && privateSessionOf(projection, ranLastOn) !== undefined;
+}
+
+/** The schedule's private session a run ran in. Undefined for a run of the conversation. */
+function privateSessionOf(
+  projection: Pick<OrchestrationV2ThreadProjection, "providerThreads" | "runs" | "turnItems">,
+  run: OrchestrationV2Run,
+): OrchestrationV2ProviderThread | undefined {
+  const session = projection.providerThreads.find((row) => row.id === run.providerThreadId);
+  return session !== undefined && startedByScheduledFreshRun(projection, session)
+    ? session
+    : undefined;
+}
+
+/**
+ * Why a run cut off by a restart is not continued: its session went on, or its conversation moved to
+ * another provider. What a job did meanwhile is no reason for the conversation, nor the reverse.
+ */
+export function ranOnSince(
+  projection: Pick<
+    OrchestrationV2ThreadProjection,
+    "thread" | "providerThreads" | "runs" | "turnItems"
+  >,
+  source: OrchestrationV2Run,
+): "newer-run" | "provider-changed" | undefined {
+  const session = privateSessionOf(projection, source);
+  if (
+    projection.runs.some(
+      (run) =>
+        run.id !== source.id &&
+        run.status !== "queued" &&
+        !cancelledBeforeStart(run) &&
+        runRanAfter(run, source) &&
+        privateSessionOf(projection, run)?.id === session?.id,
+    )
+  ) {
+    return "newer-run";
+  }
+  return session === undefined &&
+    projection.thread.providerInstanceId !== source.providerInstanceId &&
+    !threadModelLeftByJob(projection)
+    ? "provider-changed"
+    : undefined;
 }
 
 /** Ordinal of the latest started, not rolled back, fresh-context run. Runs before it never reach a provider again. */

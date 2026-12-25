@@ -44,6 +44,8 @@ export interface BuiltProviderEvents {
    * the server may store nothing, such as for an event it ignores; the step then only settles.
    */
   readonly ingested?: (event: OrchestrationV2DomainEvent) => boolean;
+  /** Whose event stream carries them. Default: the latest turn's session. */
+  readonly session?: StubTurn["session"];
   /** Ends the session's event stream after `events`: at EOF, or failed as a process exit does. */
   readonly end?: "eof" | ProviderAdapter.ProviderAdapterError;
 }
@@ -1280,6 +1282,17 @@ export const ProviderEvents = {
           ...(built.end === undefined ? {} : { end: built.end }),
         })),
       ),
+    ),
+
+  /** Sends `event` for the previous turn through its own session, which another one replaced. */
+  fromReplacedSession: (event: ProviderEventBuilder): ProviderEventBuilder =>
+    builder(event.threadId, `${event.label} (replaced session)`, ({ previous, threadId }, ctx) =>
+      previous === undefined
+        ? Effect.fail(new StepFailed({ message: `${threadId} has no previous turn` }))
+        : Effect.map(event.build(previous, ctx), (built) => ({
+            ...built,
+            session: previous.session,
+          })),
     ),
 
   /** Sends `event` from the thread's previous turn, as a superseded attempt's late output. */

@@ -97,6 +97,24 @@ describe("whose call arms a watch", () => {
     expect(refusalOf("listing")).toContain("a subagent of yours");
   });
 
+  it("knows who watches a pull request, also without awakes", async () => {
+    vi.stubEnv("T3CODE_AWAKES_ENABLED", undefined);
+    const { PreToolUse } = claudeWatchHooks("t3-code");
+    expect(PreToolUse?.map(({ matcher }) => matcher)).toEqual(["mcp__t3-code__watch_pull_request"]);
+    const input = {
+      hook_event_name: "PreToolUse",
+      session_id: "job",
+      transcript_path: "",
+      cwd: "/work",
+      tool_name: "mcp__t3-code__watch_pull_request",
+      tool_input: {},
+      tool_use_id: "watching",
+    } satisfies PreToolUseHookInput;
+    const { signal } = new AbortController();
+    await expect(PreToolUse?.[0]?.hooks[0]?.(input, "watching", { signal })).resolves.toEqual({});
+    expect(callingSession({ "claudecode/toolUseId": "watching" })).toBe("job");
+  });
+
   it("refuses when no hook ran, for a named thread too, and without any proof", () => {
     vi.stubEnv("T3CODE_AWAKES_ALLOWED_THREADS", id);
     expect(refusalOf("bare")).toContain("bare mode turns them off");

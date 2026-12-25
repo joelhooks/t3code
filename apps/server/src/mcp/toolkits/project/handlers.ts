@@ -28,6 +28,7 @@ import { outputRequestProblem } from "../../../orchestration-v2/runOutput.ts";
 import { runOutcome } from "../../../orchestration-v2/RestartBackgroundNote.ts";
 import * as ThreadImportService from "../../../orchestration-v2/ThreadImportService.ts";
 import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
+import { callingProviderThread } from "../../../orchestration-v2/callingSession.ts";
 import * as HandoffImport from "../../../peer/handoff/HandoffImport.ts";
 import { resolveTarget } from "../../../pullRequest/pullRequestTarget.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
@@ -274,6 +275,8 @@ const notifyWhenLaunchEnds = Effect.fn("mcp.notifyWhenLaunchEnds")(
     environmentId?: EnvironmentId,
   ) {
     const { scope, threads } = yield* loadCaller();
+    // A schedule's private session that launches a thread is the one to tell.
+    const launchedBy = yield* callingProviderThread(threads, launched.callerId, undefined);
     const forwarding = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
     const wait = { threadId: launched.threadId, runId: launched.runId };
     const status =
@@ -339,6 +342,7 @@ const notifyWhenLaunchEnds = Effect.fn("mcp.notifyWhenLaunchEnds")(
               : "unknown",
         summary: `Launched thread ${status}`,
       },
+      ...(launchedBy === undefined ? {} : { askingProviderThreadId: launchedBy }),
       attachments: [],
       dispatchMode: { type: "queue_after_active" },
       createdBy: "agent",
