@@ -4,6 +4,7 @@ import {
   OrchestrationV2ShellStreamItem,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
+import { projectRepositoriesDigest } from "@t3tools/contracts/orchestrationProject";
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import { describe, expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
@@ -46,6 +47,18 @@ const TEST_PR_LINK: ThreadPullRequestLink = {
   linkedAt: "2026-06-20T00:00:00.000Z",
   snapshot: null,
   stack: null,
+};
+
+const inRepository = {
+  ...v2Project,
+  repositoryIdentity: {
+    canonicalKey: "github.com/t3tools/t3code",
+    locator: {
+      source: "git-remote" as const,
+      remoteName: "origin",
+      remoteUrl: "https://github.com/t3tools/t3code",
+    },
+  },
 };
 
 const STALE_PR_LINK: ThreadPullRequestLink = {
@@ -278,11 +291,29 @@ describe("Spec: Environment Shell Synchronization", () => {
 
         // Normal reconnect resumes from seq 5 with zero extra HTTP loads.
         Shell.reconnect(box, { minGeneration: 2 }),
-        Shell.acceptSub(box, { match: { afterSequence: 5, ...FAMILY_FLAGS } }),
+        Shell.acceptSub(box, {
+          match: {
+            afterSequence: 5,
+            heldProjectRepositories: projectRepositoriesDigest([v2Project]),
+            ...FAMILY_FLAGS,
+          },
+        }),
         Shell.expectCounts(box, { http: 1 }),
 
+        // The next resume names the repository that arrived meanwhile.
+        Shell.push(box, Shell.synced(), {
+          kind: "snapshot",
+          snapshot: { ...v2ShellSnapshot, projects: [inRepository], threads: [] },
+          resolvedRepositoryIdentityRoots: [v2Project.workspaceRoot],
+        }),
+        Story.advance("500 millis"),
+        Shell.reconnect(box, { minGeneration: 3 }),
+        Shell.acceptSub(box, {
+          match: { heldProjectRepositories: projectRepositoriesDigest([inRepository]) },
+        }),
+
         // Bumping databaseMigration forces a full HTTP reload on reconnect.
-        Shell.reconnect(box, { minGeneration: 3, databaseMigration: 71 }),
+        Shell.reconnect(box, { minGeneration: 4, databaseMigration: 71 }),
         Shell.acceptSub(box),
         Shell.expectCounts(box, { http: 2 }),
       );
@@ -993,6 +1024,7 @@ describe("Spec: Environment Shell Synchronization", () => {
           exact: {
             afterSequence: HTTP_SEQUENCE,
             knownProjectIdentities: "identities-1",
+            heldProjectRepositories: projectRepositoriesDigest([v2Project]),
             ...SHELL_WIRE_FLAGS,
             requestCompletionMarker: true,
           },
@@ -1048,6 +1080,7 @@ describe("Spec: Environment Shell Synchronization", () => {
           exact: {
             afterSequence: 12_000,
             knownProjectIdentities: "identities-reload",
+            heldProjectRepositories: projectRepositoriesDigest([v2Project]),
             ...FAMILY_FLAGS,
             ...SHELL_WIRE_FLAGS,
             requestCompletionMarker: true,
@@ -1102,6 +1135,8 @@ describe("Spec: Environment Shell Synchronization", () => {
                 Effect.forkScoped,
               );
               const sub = yield* stream.take();
+              // It holds no rows yet, so it must not name any.
+              expect(sub.input).not.toHaveProperty("heldProjectRepositories");
               sub.send(
                 { kind: "snapshot", snapshot: { ...v2ShellSnapshot, snapshotSequence: 1 } },
                 { kind: "synchronized" },

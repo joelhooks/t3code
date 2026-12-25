@@ -760,11 +760,15 @@ const sameProjects = Schema.toEquivalence(Schema.Array(ProjectShellSchema));
 
 export function dedupeShellEnrichment<E, R>(
   stream: Stream.Stream<OrchestrationV2ShellStreamItem, E, R>,
+  /** Projects whose repositories the subscriber has without being sent them. */
+  held: ReadonlyArray<OrchestrationProjectShell> = [],
 ): Stream.Stream<OrchestrationV2ShellStreamItem, E, R> {
   return Stream.suspend(() => {
     // Refresh rounds split into frames by size and timing, so compare each root with what this
     // subscriber was last sent for it rather than with the previous frame.
-    const sent = new Map<string, ReadonlyArray<OrchestrationProjectShell>>();
+    const sent = new Map<string, ReadonlyArray<OrchestrationProjectShell>>(
+      Map.groupBy(held, (project) => project.workspaceRoot),
+    );
     return stream.pipe(
       Stream.filter((item) => {
         if (item.kind !== "snapshot") {

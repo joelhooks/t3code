@@ -1,5 +1,6 @@
 import * as Schema from "effect/Schema";
 
+import { canonicalJsonDigest } from "./canonicalDigest.ts";
 import { IsoDateTime, NonBlankString, ProjectId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { RepositoryIdentity, ThreadEnvMode } from "./environment.ts";
 import { ModelSelection } from "./modelSelection.ts";
@@ -29,3 +30,18 @@ export const OrchestrationProjectShell = Schema.Struct({
   updatedAt: IsoDateTime,
 });
 export type OrchestrationProjectShell = typeof OrchestrationProjectShell.Type;
+
+/** Names which repository each project belongs to. Both ends compute it from the rows they hold. */
+export const projectRepositoriesDigest = (
+  projects: ReadonlyArray<
+    Pick<OrchestrationProjectShell, "id" | "workspaceRoot" | "repositoryIdentity">
+  >,
+): string =>
+  canonicalJsonDigest(
+    Object.fromEntries(
+      projects.map(({ id, workspaceRoot, repositoryIdentity }) => [
+        id,
+        [workspaceRoot, repositoryIdentity ?? null],
+      ]),
+    ),
+  );

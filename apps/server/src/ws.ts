@@ -62,7 +62,10 @@ import {
 } from "@t3tools/contracts/git";
 import type { ResolvedKeybindingsConfig } from "@t3tools/contracts/keybindings";
 import { OrchestrationDispatchCommandError } from "@t3tools/contracts/orchestrationDispatch";
-import type { OrchestrationProjectShell } from "@t3tools/contracts/orchestrationProject";
+import {
+  type OrchestrationProjectShell,
+  projectRepositoriesDigest,
+} from "@t3tools/contracts/orchestrationProject";
 import {
   type OrchestrationV2Command,
   type OrchestrationV2SearchThreadInput,
@@ -1860,6 +1863,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
     readonly eventLogId?: string;
     readonly httpSnapshotFallback?: true;
     readonly knownProjectIdentities?: string;
+    readonly heldProjectRepositories?: string;
     readonly requestCompletionMarker?: boolean;
     readonly omitIdleSubagents?: boolean;
     readonly omitOlderSettled?: boolean;
@@ -1874,6 +1878,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
     const projectService = yield* ProjectService.ProjectService;
     const projectEnrichment = yield* ProjectEnrichmentService.ProjectEnrichmentService;
     let subagentThreadIds = new Set<string>();
+    let heldProjects: OrchestrationV2ShellSnapshot["projects"] | undefined;
     const filterSubagentTranscript = (stored: ApplicationStoredEvent) =>
       shouldPublishShellApplicationEvent(stored, subagentThreadIds);
 
@@ -2169,14 +2174,22 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
         }
       }
       const loaded = yield* Fiber.join(projectMetadata);
+      if (
+        input.heldProjectRepositories !== undefined &&
+        input.heldProjectRepositories === projectRepositoriesDigest(loaded.snapshot.projects)
+      ) {
+        heldProjects = loaded.snapshot.projects;
+      }
       return composeShellStreamWithEnrichment({
         initial: initialEnrichmentItems({
           snapshot: loaded.snapshot,
-          resolvedRepositoryIdentityRoots: resumeIdentityRoots({
-            projects: loaded.snapshot.projects,
-            resolvedRepositoryIdentityRoots: loaded.resolvedRepositoryIdentityRoots,
-            knownProjectIdentities: input.knownProjectIdentities,
-          }),
+          resolvedRepositoryIdentityRoots: heldProjects
+            ? []
+            : resumeIdentityRoots({
+                projects: loaded.snapshot.projects,
+                resolvedRepositoryIdentityRoots: loaded.resolvedRepositoryIdentityRoots,
+                knownProjectIdentities: input.knownProjectIdentities,
+              }),
         }),
         tail: completionThenLive(highWater, replayed),
         enrichment: enrichmentRefreshes,
@@ -2208,7 +2221,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
         : stream;
     const deduped = (
       input.acceptShellDeltas === true ? guarded : skipUnchangedThreadShells(guarded)
-    ).pipe(dedupeShellEnrichment);
+    ).pipe((items) => dedupeShellEnrichment(items, heldProjects));
     return applyShellStreamWireOptions(deduped, {
       compactShell: input.compactShell === true,
       compactIds: input.compactIds === true,

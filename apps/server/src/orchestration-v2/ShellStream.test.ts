@@ -750,6 +750,9 @@ describe("dedupeShellEnrichment", () => {
         const resumed = Stream.make(marked, repeated).pipe(dedupeShellEnrichment);
         expect(yield* Stream.runCollect(resumed)).toEqual([marked]);
         expect(yield* Stream.runCollect(resumed)).toEqual([marked]);
+        // Nothing was sent to a client that holds it all, yet a refresh that finds the same is a repeat.
+        const held = dedupeShellEnrichment(Stream.make(marked, repeated, changed), [project]);
+        expect(yield* Stream.runCollect(held)).toEqual([changed]);
       }),
   );
 
