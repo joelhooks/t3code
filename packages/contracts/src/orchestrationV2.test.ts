@@ -740,7 +740,12 @@ describe("thread message delivery", () => {
     const message = { createdBy: "agent", creationSource: "mcp", delivery } as const;
     expect(withMessageSenderNote(message, "Start")).toContain('Sender label: "Reviewer"\nCC: ');
     expect(withMessageSenderNote(message, "/compact")).toBe("/compact");
-    for (const label of ["Reviewer\n", "a\tb", "  ", "a".repeat(121)]) {
+    for (const label of ["Reviewer\n", "a\tb", "a\u2028b", "a\u2029b", ""]) {
+      expect(() => decodeSend({ ...input, sender: { label } })).toThrow(
+        "Expected one line of text, without control characters or line breaks",
+      );
+    }
+    for (const label of ["  ", "a".repeat(121)]) {
       expect(() => decodeSend({ ...input, sender: { label } })).toThrow();
     }
   });

@@ -13,7 +13,13 @@ import {
 export const OrchestrationV2MessageWake = Schema.Literals(["now", "next", "never"]);
 export type OrchestrationV2MessageWake = typeof OrchestrationV2MessageWake.Type;
 
-const messageLabel = Schema.String.check(Schema.isPattern(/^[^\p{Cc}\p{Zl}\p{Zp}]+$/u))
+const isOneLine = (value: string) => /^[^\p{Cc}\p{Zl}\p{Zp}]+$/u.test(value);
+// A filter, not `isPattern`: MCP tools would advertise the pattern, and OpenAI refuses `\p`.
+const messageLabel = Schema.String.check(
+  Schema.makeFilter(isOneLine, {
+    expected: "one line of text, without control characters or line breaks",
+  }),
+)
   .pipe(Schema.decodeTo(TrimmedNonEmptyString))
   .check(Schema.isMaxLength(120));
 export const OrchestrationV2MessageSender = Schema.Struct({ label: messageLabel });

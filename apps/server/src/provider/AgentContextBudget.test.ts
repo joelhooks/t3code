@@ -357,6 +357,23 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
       }),
   );
 
+  // Pi sends tools in OpenAI's `additional_tools`, where one refused pattern fails every request
+  // of the chat from then on. Use `Schema.makeFilter` for a check that needs this syntax.
+  it.effect("no tool advertises a pattern that OpenAI refuses", () =>
+    Effect.gen(function* () {
+      const mcp = yield* McpServer.McpServer;
+      const refused: Array<string> = [];
+      for (const { tool } of mcp.tools)
+        JSON.stringify(tool.inputSchema, (key, value: unknown) => {
+          // \p{…}, \u{…}, \cX and named groups. Lookarounds are fine.
+          if (key === "pattern" && typeof value === "string" && /\\[pu]\{|\\c|\(\?<\w/i.test(value))
+            refused.push(`${tool.name}: ${value}`);
+          return value;
+        });
+      expect(refused).toEqual([]);
+    }),
+  );
+
   // CI rejects a PR that raises any value above main's agentContextBudget.json, so growth
   // needs the agent-context-increase label. Lower the values when the text shrinks.
   it.effect("agent context matches the committed budget", () =>
