@@ -565,6 +565,42 @@ describe("ProviderContinuationService", () => {
     }),
   );
 
+  it.effect("releases the wake of a session whose continuation ran on another one", () =>
+    Effect.gen(function* () {
+      yield* createThread(threadId);
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+      const released = yield* Deferred.make<void>();
+      const started = yield* awaitEvent((event) => event.type === "run.created");
+      yield* requests.offer({
+        threadId,
+        providerThreadId,
+        driver,
+        detail: null,
+        onRunEndedWithoutStarting: () => Deferred.succeed(released, undefined).pipe(Effect.asVoid),
+      });
+      yield* Fiber.join(started);
+
+      const run = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+      assert.notEqual(run.providerThreadId, providerThreadId);
+      const now = yield* DateTime.now;
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make("evt:ran-elsewhere"),
+            type: "run.updated",
+            threadId,
+            runId: run.id,
+            occurredAt: now,
+            payload: { ...run, status: "completed", startedAt: now, completedAt: now },
+          },
+        ],
+      });
+      yield* Deferred.await(released);
+    }).pipe(Effect.provide(harnessLayer("continuation-ran-elsewhere")), Effect.scoped),
+  );
+
   it.effect(
     "holds a waking agent's tools until a run starts, also one queued before its wake",
     () =>

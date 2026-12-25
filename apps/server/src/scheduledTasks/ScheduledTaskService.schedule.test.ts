@@ -4,6 +4,7 @@ import {
   EventId,
   MessageId,
   ProjectId,
+  ProviderSessionId,
   ProviderThreadId,
   RunId,
   ScheduledTaskId,
@@ -35,6 +36,7 @@ import {
 } from "../../testkit/CapturingCodexAdapter.ts";
 import {
   makeMessage,
+  makeProviderSession,
   makeProviderThread,
   makeRun,
   makeThread,
@@ -510,9 +512,9 @@ it.effect("a fixed-time slot missed while the server was off shows on the task",
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
-it.effect(
-  "holds a fresh-session occurrence while the previous one awaits its background work",
-  () =>
+it.effect.each(["stopped", "error", "detached"] as const)(
+  "holds a fresh-session occurrence while the previous one awaits its background work, until its session is gone (%s)",
+  (ending) =>
     Effect.gen(function* () {
       const startIso = "2026-07-01T09:00:00.000Z";
       const startAt = DateTime.makeUnsafe(startIso);
@@ -524,6 +526,7 @@ it.effect(
       const previousRunId = RunId.make("run:previous");
       const previousMessageId = MessageId.make("message:previous");
       const providerThreadId = ProviderThreadId.make("provider-thread:previous");
+      const providerSessionId = ProviderSessionId.make("provider-session:previous");
 
       const sends = yield* Ref.make(0);
       const runDueWork = yield* Ref.make<Effect.Effect<void>>(Effect.void);
@@ -578,6 +581,7 @@ it.effect(
               payload: makeProviderThread(threadId, providerThreadId, startAt, {
                 driver: ProviderDriverKind.make("claudeAgent"),
                 providerInstanceId: claudeInstanceId,
+                providerSessionId,
                 status: "idle",
                 pendingBackgroundTasks: [
                   {
@@ -617,6 +621,38 @@ it.effect(
           ],
         });
 
+        const sessionBecomes = Effect.fnUntraced(function* (
+          status: "ready" | "stopped" | "error" | "detached",
+        ) {
+          const base = {
+            id: EventId.make(`seed:awaiting:session:${status}`),
+            threadId,
+            occurredAt: startAt,
+          };
+          const driver = ProviderDriverKind.make("claudeAgent");
+          yield* eventSink.write({
+            events: [
+              status === "detached"
+                ? {
+                    ...base,
+                    type: "provider-session.detached",
+                    payload: { providerSessionId, detachedAt: startAt, reason: "Replaced" },
+                  }
+                : {
+                    ...base,
+                    type:
+                      status === "ready" ? "provider-session.attached" : "provider-session.updated",
+                    payload: makeProviderSession(providerSessionId, startAt, {
+                      driver,
+                      providerInstanceId: claudeInstanceId,
+                      status,
+                    }),
+                  },
+            ],
+          });
+        });
+        yield* sessionBecomes("ready");
+
         yield* service.upsert(
           yield* decodeUpsertInput({
             id: taskId,
@@ -638,6 +674,13 @@ it.effect(
         yield* Effect.flatten(Ref.get(runDueWork));
 
         expect(yield* Ref.get(sends)).toBe(0);
+
+        // A provider whose work can outlive its process keeps the list when the session ends.
+        yield* sessionBecomes(ending);
+        yield* TestClock.adjust("61 seconds");
+        yield* Effect.flatten(Ref.get(runDueWork));
+
+        expect(yield* Ref.get(sends)).toBe(1);
       }).pipe(Effect.provide(serviceLayer));
     }),
 );
