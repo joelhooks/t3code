@@ -676,7 +676,7 @@ it.layer(RealServer.layer.pipe(Layer.provideMerge(NodeServices.layer)), {
       yield* queueWake(world, server, "build");
       // The server can be gone before it answers.
       yield* person.stop.pipe(Effect.ignore, Effect.raceFirst(server.died));
-      expect(yield* world.ended(server)).toEqual({ code: null, signal: "SIGKILL" });
+      yield* world.killed(server);
       expect((yield* world.queue).map(({ held }) => held)).toEqual(
         point === "after_held_wake_left_queue" ? [] : [true],
       );
@@ -716,7 +716,7 @@ it.layer(RealServer.layer.pipe(Layer.provideMerge(NodeServices.layer)), {
         yield* startLongTurn(world, server, person);
         yield* queueWake(world, server, "build");
         yield* person.stop.pipe(Effect.ignore, Effect.raceFirst(server.died));
-        yield* world.ended(server);
+        yield* world.killed(server);
         yield* endLongTurn(world);
         // That version noted the wait as a person's, and not who had stopped the thread.
         yield* world.rewrite(

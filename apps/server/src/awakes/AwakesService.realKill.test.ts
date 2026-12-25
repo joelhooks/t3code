@@ -48,7 +48,7 @@ const expectKilledAt = Effect.fnUntraced(function* (
   server: RealServer.Running,
   point: AwakesKillPoint,
 ) {
-  expect(yield* world.ended(server)).toEqual({ code: null, signal: "SIGKILL" });
+  yield* world.killed(server);
   const kills = yield* (yield* FileSystem.FileSystem).readFileString(world.killMarker);
   expect(kills.trim().split("\n").at(-1)).toBe(`${point} ${server.pid}`);
 });

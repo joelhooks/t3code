@@ -401,6 +401,14 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
     return agent;
   });
 
+  /** Fails with the end of the server's log, which is gone with the test's home. */
+  const failWithLog = Effect.fnUntraced(function* (why: string) {
+    const log = yield* readLog;
+    return yield* new RealServerError({
+      message: `${why}\nDatabases open before its start: ${heldBefore || "none"}. Open now: ${(yield* databasesHeld) || "none"}.\n${log.slice(-6_000)}`,
+    });
+  });
+
   /**
    * Reads another process's files until they show what the test waits for: that process has nothing
    * to signal this one with. Its death ends the wait at once.
@@ -418,10 +426,9 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
         wakeRuns: Effect.exit(wakeRuns),
         wakesTaken: Effect.exit(wakesTaken),
       });
-      const log = yield* readLog;
-      return yield* new RealServerError({
-        message: `${why} before ${what}. Now: ${yield* Effect.orDie(encodeJson(seen))}\nDatabases open before its start: ${heldBefore || "none"}. Open now: ${(yield* databasesHeld) || "none"}.\n${log.slice(-6_000)}`,
-      });
+      return yield* failWithLog(
+        `${why} before ${what}. Now: ${yield* Effect.orDie(encodeJson(seen))}`,
+      );
     });
     const found = look.pipe(
       // A file may not exist yet, or be half written.
@@ -562,6 +569,16 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
         duration: GIVE_UP_AFTER,
         orElse: () => new RealServerError({ message: "The server is still running." }),
       }),
+    );
+
+  /** Waits for a server to be killed, by itself or by the test. Any other end fails. */
+  const killed = (server: Running) =>
+    ended(server).pipe(
+      Effect.filterOrElse(
+        ({ signal }) => signal === "SIGKILL",
+        ({ code, signal }) =>
+          failWithLog(`The server ended (${signal ?? code}) instead of being killed.`),
+      ),
     );
 
   const ready = (server: Running) =>
@@ -870,6 +887,7 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
     fileAt: (name: string) => path.join(home, name),
     start,
     ended,
+    killed,
     ready,
     arm,
     saveArmed,
