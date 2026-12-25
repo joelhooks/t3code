@@ -503,17 +503,18 @@ describe("large text preview recovery", () => {
     const original = URL.createObjectURL(new Blob(["original\n".repeat(1000)]));
     const changed = URL.createObjectURL(new Blob(["changed\n".repeat(1000)]));
     const workers: Worker[] = [];
-    const indexed: Promise<void>[] = [];
+    const settled: Promise<void>[] = [];
     using _worker = stubGlobal(
       "Worker",
       class extends Worker {
         constructor(...args: ConstructorParameters<typeof Worker>) {
           super(...args);
           workers.push(this);
-          indexed.push(
+          settled.push(
             new Promise((resolve) =>
               this.addEventListener("message", (event: MessageEvent<TextPreviewResult>) => {
-                if (event.data.type === "meta" && event.data.complete) resolve();
+                const { data } = event;
+                if (data.type === "error" || (data.type === "meta" && data.complete)) resolve();
               }),
             ),
           );
@@ -556,7 +557,7 @@ describe("large text preview recovery", () => {
       await vi.waitFor(() => expect(workers).toHaveLength(1));
       await vi.waitFor(() => expect(screen.container.textContent).toContain("original"));
       // A cold worker can take longer than waitFor allows to load and index on CI.
-      await indexed[0];
+      await settled[0];
       await vi.waitFor(() => expect(screen.container.textContent).toContain("1,000 lines"));
       const viewport = screen.container.querySelector<HTMLElement>('[tabindex="0"]')!;
       await act(() =>
@@ -604,8 +605,12 @@ describe("large text preview recovery", () => {
 
       // A download that failed with the connection starts again once it is back.
       const alert = () => screen.container.querySelector('[role="alert"]');
+      await vi.waitFor(() => expect(workers).toHaveLength(5));
       state("blob:gone", "three");
       await screen.rerender(preview("cut", 1));
+      // The worker reports it, and is a cold one again.
+      await vi.waitFor(() => expect(workers).toHaveLength(6));
+      await settled[5];
       await vi.waitFor(() => expect(alert()).not.toBeNull());
       assetUrlState.mockReturnValue({ _tag: "Loading" });
       await screen.rerender(preview("cut", 1));
