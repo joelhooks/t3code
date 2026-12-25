@@ -339,7 +339,10 @@ const make = Effect.gen(function* () {
     if (owesThread(next)) yield* wakeLane(next.threadId);
   }, Effect.uninterruptible);
 
-  /** Changes a watch from its current state. Returning it unchanged saves nothing. */
+  /**
+   * Changes a watch from its current state. Returning it unchanged saves nothing. It may wait for
+   * another watch's save, and is made even if the caller stops meanwhile.
+   */
   const update = (
     watchId: string,
     change: (watch: StoredWatch) => StoredWatch,
@@ -349,7 +352,7 @@ const make = Effect.gen(function* () {
       const watch = watches.get(watchId);
       const next = watch === undefined ? undefined : change(watch);
       return next === undefined || next === watch ? Effect.void : commit(next, event);
-    }).pipe(writeLock.withPermits(1));
+    }).pipe(writeLock.withPermits(1), Effect.uninterruptible);
 
   /** A wake sent now would call the move off, or be refused, so watches wait for its outcome. */
   const noteMove = Effect.fnUntraced(function* (

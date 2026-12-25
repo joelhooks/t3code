@@ -80,6 +80,9 @@ const encodeAlert = Schema.encodeEffect(WakeAlertJson);
 const failedTo = (operation: AwakesStoreError["operation"]) =>
   Effect.mapError((cause: unknown) => new AwakesStoreError({ operation, cause }));
 
+/** A write may wait behind another one. Once begun it is saved, also if its turn ends or the server stops. */
+const finished = Effect.uninterruptible;
+
 const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
   const path = yield* Path.Path;
@@ -87,8 +90,12 @@ const make = Effect.gen(function* () {
 
   // A damaged file must cost only this feature, never the server's start. Opened on first use, as
   // most servers have no watches.
+  // Each save waits for the disk, on a thread of its own: a slow one must not stop the server.
   const database = yield* Layer.buildWithScope(
-    NodeSqliteClient.layer({ filename: path.join(config.stateDir, "awakes.sqlite") }),
+    NodeSqliteClient.layer({
+      filename: path.join(config.stateDir, "awakes.sqlite"),
+      writerWorker: true,
+    }),
     scope,
   ).pipe(
     Effect.map(Context.get(SqlClient.SqlClient)),
@@ -167,7 +174,7 @@ const make = Effect.gen(function* () {
       INSERT INTO awakes_watches (watch_id, watch_json) VALUES (${watch.id}, ${json})
       ON CONFLICT (watch_id) DO UPDATE SET watch_json = excluded.watch_json
     `.pipe(failedTo("save"));
-  });
+  }, finished);
 
   const remove = Effect.fn("AwakesStore.remove")(function* (ids: ReadonlyArray<string>) {
     if (ids.length === 0) return;
@@ -175,7 +182,7 @@ const make = Effect.gen(function* () {
     yield* sql`DELETE FROM awakes_watches WHERE watch_id IN ${sql.in(ids)}`.pipe(
       failedTo("remove"),
     );
-  });
+  }, finished);
 
   const loadPrompts = Effect.fn("AwakesStore.loadPrompts")(function* (
     messageIds: ReadonlyArray<string>,
@@ -194,7 +201,7 @@ const make = Effect.gen(function* () {
       VALUES (${prompt.messageId}, ${prompt.attemptId}, ${prompt.state}, ${prompt.at})
       ON CONFLICT (message_id, attempt_id) DO UPDATE SET state = excluded.state, at = excluded.at
     `.pipe(failedTo("save"));
-  });
+  }, finished);
 
   const removePrompt = Effect.fn("AwakesStore.removePrompt")(function* ({
     messageId,
@@ -204,7 +211,7 @@ const make = Effect.gen(function* () {
     yield* sql`
       DELETE FROM awakes_prompts WHERE message_id = ${messageId} AND attempt_id = ${attemptId}
     `.pipe(failedTo("remove"));
-  });
+  }, finished);
 
   const prunePrompts = Effect.fn("AwakesStore.prunePrompts")(function* (
     before: number,
@@ -216,7 +223,7 @@ const make = Effect.gen(function* () {
       WHERE at < ${before}
     `.pipe(Effect.flatMap(decodePrompts), failedTo("load"));
     for (const prompt of old) if (!owed.has(prompt.messageId)) yield* removePrompt(prompt);
-  });
+  }, finished);
 
   const loadAlerts = Effect.gen(function* () {
     const sql = yield* database;
@@ -233,12 +240,12 @@ const make = Effect.gen(function* () {
       INSERT INTO awakes_alerts (thread_id, alert_json) VALUES (${alert.threadId}, ${json})
       ON CONFLICT (thread_id) DO UPDATE SET alert_json = excluded.alert_json
     `.pipe(failedTo("save"));
-  });
+  }, finished);
 
   const removeAlert = Effect.fn("AwakesStore.removeAlert")(function* (threadId: ThreadId) {
     const sql = yield* database;
     yield* sql`DELETE FROM awakes_alerts WHERE thread_id = ${threadId}`.pipe(failedTo("remove"));
-  });
+  }, finished);
 
   return AwakesStore.of({
     loadAlerts,

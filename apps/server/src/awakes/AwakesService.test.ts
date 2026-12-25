@@ -2438,6 +2438,10 @@ describe("AwakesService", () => {
               expect(yield* awakes.get(late.id)).toMatchObject({ status: "active" });
 
               yield* moveThread("departing", "failed");
+              // The last of the watches to hear of it.
+              yield* world.awaitSaved(
+                ({ id, facts }) => id === late.id && facts.movingTo === undefined,
+              );
               yield* TestClock.adjust("2 minutes");
               yield* world.awaitSaved(({ id, status }) => id === late.id && status === "expired");
               expect(yield* awakes.get(waiting.id)).toMatchObject({
@@ -3431,12 +3435,10 @@ describe("AwakesService", () => {
               const awakes = yield* AwakesService.AwakesService;
               yield* seed(world.folder);
               const { id } = yield* arm(until("Build", "true"));
-              for (let attempt = 0; attempt < 8; attempt += 1) {
-                yield* Queue.take(world.ran);
-                yield* TestClock.adjust("5 minutes");
-              }
-              yield* world.awaitSaved(
-                ({ status, facts }) => status !== "active" || facts.checks > 0,
+              // The clock stops with the watch, or it would time out the turn the wake starts.
+              yield* Effect.raceFirst(
+                world.awaitSaved(({ status, facts }) => status !== "active" || facts.checks > 0),
+                Effect.forever(TestClock.adjust("10 seconds")),
               );
               expect(yield* awakes.get(id)).toMatchObject({ status: "failed", lastExitCode: null });
               const { text } = yield* Queue.take(world.prompts);
@@ -3663,7 +3665,9 @@ describe("AwakesService", () => {
           expect(yield* Effect.flip(arm({ ...release, definition: twoDays }))).toMatchObject({
             problem: expect.stringContaining("between 1 and 86400"),
           });
-          return yield* arm({ ...release, definition: machine(86_400) });
+          const armed = yield* arm({ ...release, definition: machine(86_400) });
+          yield* world.awaitSaved(({ facts }) => facts.checks === 1);
+          return armed;
         }),
       );
       yield* world.rewriteWatch(id, (watch) =>
@@ -3674,7 +3678,8 @@ describe("AwakesService", () => {
       world.passing.add("built");
       yield* world.server(
         Effect.gen(function* () {
-          yield* TestClock.adjust("2 days");
+          // Only up to the check: a clock that runs on times out the turn its wake starts.
+          yield* TestClock.adjust("1 day");
           expect((yield* Queue.take(world.prompts)).text).toContain("Ship it.");
         }),
       );
