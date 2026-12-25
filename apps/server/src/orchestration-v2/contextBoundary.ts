@@ -84,30 +84,34 @@ export function isScheduledFreshSession(
   >,
   providerSessionId: OrchestrationV2ProviderThread["providerSessionId"],
 ): boolean {
-  const { providerThreads, runs, thread, turnItems } = projection;
+  const { providerThreads, thread } = projection;
   const roots = providerThreads.filter(
     (candidate) =>
       candidate.providerSessionId === providerSessionId &&
       candidate.appThreadId === thread.id &&
       candidate.ownerNodeId === null,
   );
-  return (
-    roots.length > 0 &&
-    roots.every((root) => {
-      if (!startedByScheduledFreshRun(projection, root)) return false;
-      const runsHere = new Map(
-        runs.flatMap((run) => (run.providerThreadId === root.id ? [[run.id, run]] : [])),
-      );
-      return turnItems.every((item) => {
-        const run = item.runId === null ? undefined : runsHere.get(item.runId);
-        if (item.type !== "user_message" || run === undefined) return true;
-        const continued = run.restartContinuationOfRunId ?? run.usageLimitContinuationOfRunId;
-        return run.ordinal === root.firstRunOrdinal
-          ? item.scheduledTaskId !== undefined
-          : continued !== undefined && item.creationSource === "server";
-      });
-    })
+  return roots.length > 0 && roots.every((root) => onlyScheduleWroteTo(projection, root));
+}
+
+/** `turnItems` must hold every user message of the session's runs. */
+export function onlyScheduleWroteTo(
+  projection: Pick<OrchestrationV2ThreadProjection, "runs" | "turnItems">,
+  root: OrchestrationV2ProviderThread,
+): boolean {
+  const { runs, turnItems } = projection;
+  if (!startedByScheduledFreshRun(projection, root)) return false;
+  const runsHere = new Map(
+    runs.flatMap((run) => (run.providerThreadId === root.id ? [[run.id, run]] : [])),
   );
+  return turnItems.every((item) => {
+    const run = item.runId === null ? undefined : runsHere.get(item.runId);
+    if (item.type !== "user_message" || run === undefined) return true;
+    const continued = run.restartContinuationOfRunId ?? run.usageLimitContinuationOfRunId;
+    return run.ordinal === root.firstRunOrdinal
+      ? item.scheduledTaskId !== undefined
+      : continued !== undefined && item.creationSource === "server";
+  });
 }
 
 /** Ordinal of the latest started, not rolled back, fresh-context run. Runs before it never reach a provider again. */

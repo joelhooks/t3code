@@ -123,6 +123,7 @@ import { modelSwitchSince } from "./modelSwitch.ts";
 import {
   contextBoundaryOrdinal,
   isScheduledFreshSession,
+  onlyScheduleWroteTo,
   providerThreadsRetiredByCompaction,
   scheduledRunTaskId,
   startedByScheduledFreshRun,
@@ -8957,6 +8958,41 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     return runs.toSorted((a, b) => b.ordinal - a.ordinal)[0] ?? source;
   });
 
+  /**
+   * The schedule's private session whose delegated task this message reports on. Once somebody
+   * wrote to that session it is part of the conversation, which then gets the report.
+   */
+  const delegatingPrivateSession = Effect.fn("Orchestrator.delegatingPrivateSession")(function* (
+    command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
+    projection: OrchestrationV2ThreadProjection,
+  ) {
+    const source = command.notification?.source;
+    const taskId = source?.kind === "delegated_task" ? source.taskIds[0] : undefined;
+    if (command.delegatedCompletion === undefined && taskId === undefined) return undefined;
+    // Most threads have no such session, so they need no further read.
+    if (!projection.providerThreads.some((row) => startedByScheduledFreshRun(projection, row))) {
+      return undefined;
+    }
+    const { runs, subagents } = yield* projectionStore
+      .getThreadRecords(command.threadId, ["runs", "subagents"], {
+        subagentIds: taskId === undefined ? [] : [taskId],
+      })
+      .pipe(mapDispatchError(command));
+    const parentRunId = command.delegatedCompletion?.parentRunId ?? subagents[0]?.runId;
+    const sessionId = runs.find((run) => run.id === parentRunId)?.providerThreadId;
+    const session = projection.providerThreads.find((row) => row.id === sessionId);
+    if (session === undefined) return undefined;
+    const { turnItems } = yield* projectionStore
+      .getThreadRecords(command.threadId, ["turnItems"], {
+        turnItemTypes: ["user_message"],
+        turnItemRunIds: runs
+          .filter((run) => run.providerThreadId === session.id || run.freshContext === true)
+          .map((run) => run.id),
+      })
+      .pipe(mapDispatchError(command));
+    return onlyScheduleWroteTo({ runs, turnItems }, session) ? session.id : undefined;
+  });
+
   const dispatchMessage = Effect.fn("Orchestrator.dispatchMessage")(function* (
     command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
@@ -8997,7 +9033,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (command.steerFollowUpOfRunId === undefined
         ? undefined
         : projection.messages.find((message) => message.id === command.messageId)
-            ?.askingProviderThreadId);
+            ?.askingProviderThreadId) ??
+      (yield* delegatingPrivateSession(command, projection));
     const session = askingScheduledSession(projection, askedOn);
     const askingSession =
       session !== undefined &&
@@ -9837,6 +9874,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         active !== undefined &&
         activeTurn !== undefined &&
         providerThread?.providerSessionId != null &&
+        // A turn on another session cannot take what is for a schedule's private one.
+        (askingProviderThreadId === undefined || providerThread.id === askingProviderThreadId) &&
         (!goalNotice || providerThread.goal?.status === "active") &&
         (!launchNotice ||
           unattendedSteerAllowed(

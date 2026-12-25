@@ -1222,6 +1222,96 @@ describe("Spec: A Schedule's Private Session Is Not Part Of A Switch", () => {
     );
   });
 
+  const jobDelegates = (name: string, options: { readonly steered?: true } = {}) => {
+    const { story, t, turn, created } = chat(name);
+    const { claude } = story.providers;
+    const child = Thread.ref(`${name}-child`);
+    return {
+      ...story.providers,
+      story,
+      t,
+      turn,
+      child,
+      delegated: [
+        created,
+        ...turn("codex", "hello"),
+        Story.when(Thread.send(t, "daily job", job("claude"))),
+        Story.turnStarts(t, /daily job$/, { provider: claude }),
+        Story.when(Thread.delegate(t, "review diff", { as: child })),
+        Story.turnStarts(child, /review diff/),
+        ...(options.steered
+          ? [
+              Story.when(Thread.steer(t, "look at this too")),
+              Story.call(claude.steerTurn, { threadId: t }),
+              Story.succeed(claude.steerTurn),
+            ]
+          : []),
+        Story.emit(Provider.turnCompleted(t)),
+      ],
+      answers: [
+        Story.emit(Provider.assistantMessage(child, "FOUND_BUG_42")),
+        Story.emit(Provider.turnCompleted(child)),
+      ],
+      onTheJobsSession: Story.projection(t, ({ runs, thread }) => {
+        assert.equal(runs.at(-1)?.providerThreadId, runs[1]?.providerThreadId);
+        assert.equal(thread.modelSelection.instanceId, "codex");
+      }),
+    };
+  };
+
+  it.effect("a job's delegated task answers the job, not the conversation", () => {
+    const { story, t, turn, claude, delegated, answers, onTheJobsSession } =
+      jobDelegates("job-task");
+    return story(
+      ...delegated,
+      ...turn("codex", "carry on"),
+      ...answers,
+      Story.turnStarts(t, /Delegated task \[completed\]/, { provider: claude }),
+      onTheJobsSession,
+      Story.emit(Provider.turnCompleted(t)),
+      ...turn("codex", "next step"),
+    );
+  });
+
+  it.effect("a job's delegated task waits for the conversation's turn to end", () => {
+    const { story, t, claude, codex, delegated, answers, onTheJobsSession } =
+      jobDelegates("job-task-busy");
+    return story(
+      ...delegated,
+      Story.when(Thread.send(t, "carry on", model("codex"))),
+      Story.turnStarts(t, /carry on$/, { provider: codex }),
+      ...answers,
+      Story.emit(Provider.turnCompleted(t)),
+      Story.turnStarts(t, /Delegated task \[completed\]/, { provider: claude }),
+      onTheJobsSession,
+    );
+  });
+
+  it.effect("a question from a job's delegated task reaches the job", () => {
+    const { story, t, turn, child, claude, delegated, onTheJobsSession } =
+      jobDelegates("job-task-asks");
+    return story(
+      ...delegated,
+      ...turn("codex", "carry on"),
+      Story.emit(askToDelete(child)),
+      Story.when(Thread.delegatedTaskAsks(t, "ask")),
+      Story.turnStarts(t, /asked a question/, { provider: claude }),
+      onTheJobsSession,
+    );
+  });
+
+  it.effect("a delegated task of a job somebody wrote to answers the conversation", () => {
+    const { story, t, turn, codex, delegated, answers } = jobDelegates("job-task-adopted", {
+      steered: true,
+    });
+    return story(
+      ...delegated,
+      ...turn("codex", "carry on"),
+      ...answers,
+      Story.turnStarts(t, /Delegated task \[completed\]/, { provider: codex }),
+    );
+  });
+
   it.effect("a job's session that somebody writes to is the conversation's", () => {
     const { story, turn, took, created } = chat("job-adopted");
     return story(
