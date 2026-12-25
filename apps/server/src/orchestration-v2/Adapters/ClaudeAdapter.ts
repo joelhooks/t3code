@@ -18445,11 +18445,15 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           return { path: transcriptPath, ...reader.end() };
         });
 
-        // Rewrites the copy through a sibling file, so a failure leaves the copy as it was.
+        // Rewrites the copy through a sibling file, so a failure leaves the copy as it was. False
+        // when the copy is not an unused compaction, which the same single read shows.
         const detachCopyTasks = Effect.fn("ClaudeAdapter.detachCopyTasks")(function* (
-          copyPath: string,
+          copyNativeThreadId: string,
           sourceSessionId: string,
         ) {
+          const copyPath = yield* locateClaudeTranscript(copyNativeThreadId);
+          if (copyPath === undefined) return false;
+          const reader = claudeTranscriptReader();
           const nextPath = `${copyPath}.${yield* random.uuidV4()}.tmp`;
           let changed = false;
           let output: Array<Uint8Array> = [];
@@ -18468,12 +18472,13 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               return file.writeAll(bytes);
             });
           const { mode } = yield* fileSystem.stat(copyPath);
-          yield* Effect.gen(function* () {
+          return yield* Effect.gen(function* () {
             yield* Effect.scoped(
               Effect.gen(function* () {
                 const file = yield* fileSystem.open(nextPath, { flag: "wx", mode: mode & 0o777 });
                 yield* fileSystem.stream(copyPath).pipe(
                   Stream.runForEach((chunk) => {
+                    reader.push(chunk);
                     lines.push(chunk);
                     return write(file);
                   }),
@@ -18482,7 +18487,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 yield* write(file);
               }),
             );
+            if (!isUnusedClaudeCompaction(reader.end().entries)) return false;
             if (changed) yield* fileSystem.rename(nextPath, copyPath);
+            return true;
           }).pipe(
             Effect.ensuring(fileSystem.remove(nextPath, { force: true }).pipe(Effect.ignore)),
           );
@@ -18646,6 +18653,19 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           return { compacted, afterTokenCount, tokensAtCut, exited: query.exited };
         }, scopedInSession);
 
+        // Its own function, so a preparation that waits minutes for Claude does not keep the
+        // session's entries in memory.
+        const readCompactionCut = Effect.fnUntraced(function* (nativeThreadId: string) {
+          const source = yield* readTranscript(nativeThreadId, { live: true });
+          const steps = claudeCompactionCutPoint(source?.entries);
+          let step = steps.next();
+          while (!step.done) {
+            yield* Effect.yieldNow;
+            step = steps.next();
+          }
+          return { cutPoint: step.value, backgroundTasks: source?.backgroundTasks === true };
+        });
+
         const prepareCompaction = Effect.fn("ClaudeAdapter.prepareCompaction")(
           function* (prepareInput: {
             readonly providerThread: OrchestrationV2ProviderThread;
@@ -18706,9 +18726,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 "Claude runs this session with another model selection than the thread's",
               );
             }
-            const source = yield* readTranscript(sourceNativeThreadId, { live: true });
-            const cutPoint =
-              source === undefined ? undefined : claudeCompactionCutPoint(source.entries);
+            const { cutPoint, backgroundTasks } = yield* readCompactionCut(sourceNativeThreadId);
             if (cutPoint === undefined) return null;
             const prepared = yield* Effect.acquireRelease(
               queryRunner
@@ -18730,14 +18748,13 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 Exit.isFailure(exit) ? discardPreparedCompaction(copy) : Effect.void,
             );
             if (prepared.nativeThreadId === sourceNativeThreadId) return null;
-            if (source?.backgroundTasks) {
-              const copy = yield* readTranscript(prepared.nativeThreadId);
-              if (!copy || !isUnusedClaudeCompaction(copy.entries)) {
-                return yield* backgroundCompactionError(
-                  "Claude could not detach background tasks from the copy",
-                );
-              }
-              yield* detachCopyTasks(copy.path, sourceNativeThreadId);
+            if (
+              backgroundTasks &&
+              !(yield* detachCopyTasks(prepared.nativeThreadId, sourceNativeThreadId))
+            ) {
+              return yield* backgroundCompactionError(
+                "Claude could not detach background tasks from the copy",
+              );
             }
             const compaction = yield* compactCopy(live, threadId, prepared.nativeThreadId).pipe(
               Effect.timeout(CLAUDE_BACKGROUND_COMPACTION_TIMEOUT),

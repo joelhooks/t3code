@@ -129,6 +129,7 @@ import {
 } from "./ClaudeQueryFake.ts";
 import {
   claudeCompactionCutPoint,
+  inOneGo,
   claudePreparedCompactionTail,
   CLAUDE_COMPACTION_TITLE,
   isUnusedClaudeCompaction,
@@ -3502,7 +3503,7 @@ describe("ClaudeAdapter attachments, native fork & background compaction", () =>
       line("a2", "r2", "assistant", [{ type: "text", text: "Both ran" }], "end_turn"),
     ];
     const cutOf = (text: string) =>
-      claudeCompactionCutPoint(readClaudeTranscriptText(text, { live: true }).entries);
+      inOneGo(claudeCompactionCutPoint(readClaudeTranscriptText(text, { live: true }).entries));
     assert.equal(cutOf(parallel.join("\n")), "a0");
     assert.equal(cutOf(finished.join("\n")), "a2");
 

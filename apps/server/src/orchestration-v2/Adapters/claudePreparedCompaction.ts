@@ -303,13 +303,26 @@ export function detachClaudeCompactionTask(line: string, sourceSessionId: string
   return JSON.stringify(entry);
 }
 
+// A long session has tens of thousands of entries, too many for one turn of the event loop.
+// Generators here yield where a caller may let other work run.
+const PIECE = 1_000;
+
+export const inOneGo = <A>(steps: Generator<void, A>) => {
+  let step = steps.next();
+  while (!step.done) step = steps.next();
+  return step.value;
+};
+
 /** The active branch from its first entry to the newest one, following `parentUuid`. */
-function activeChain(entries: ReadonlyArray<Entry>): ReadonlyArray<Entry> | undefined {
+function* activeChain(
+  entries: ReadonlyArray<Entry>,
+): Generator<void, ReadonlyArray<Entry> | undefined> {
   // Other entries with an id, such as progress, can sit between two chain entries; the walk
   // passes through them without keeping them, as Claude's own fork does.
   const byUuid = new Map<string, Entry>();
   let head: Entry | undefined;
-  for (const entry of entries) {
+  for (const [index, entry] of entries.entries()) {
+    if (index % PIECE === 0) yield;
     const uuid = uuidOf(entry);
     if (uuid === undefined || field(entry, "isSidechain") === true) continue;
     byUuid.set(uuid, entry);
@@ -320,6 +333,7 @@ function activeChain(entries: ReadonlyArray<Entry>): ReadonlyArray<Entry> | unde
   for (let entry = head; entry !== undefined;) {
     if (isChainEntry(entry)) chain.push(entry);
     if (++steps > byUuid.size) return undefined;
+    if (steps % PIECE === 0) yield;
     const parent = field(entry, "parentUuid");
     if (parent === null) break;
     if (typeof parent !== "string") return undefined;
@@ -435,8 +449,8 @@ function tailWithParallelCalls(
 }
 
 /** The newest completed entry on the session's active branch, the point to copy it at. */
-export function claudeCompactionCutPoint(entries: Entries): string | undefined {
-  const chain = entries === undefined ? undefined : activeChain(entries);
+export function* claudeCompactionCutPoint(entries: Entries): Generator<void, string | undefined> {
+  const chain = entries === undefined ? undefined : yield* activeChain(entries);
   if (entries === undefined || chain === undefined) return undefined;
   // Every tool call up to the cut must have its result by then, or the tail would carry a result
   // whose call the summary replaced. A result on a sibling branch counts: the fork keeps it.
@@ -444,7 +458,8 @@ export function claudeCompactionCutPoint(entries: Entries): string | undefined {
   // A chain message's parallel calls sit on sibling entries; a rewound branch's calls do not count.
   const chainMessages = new Set(chain.flatMap((entry) => messageIdOf(entry) ?? []));
   const callsOf = new Map<string, Set<string>>();
-  for (const entry of entries) {
+  for (const [index, entry] of entries.entries()) {
+    if (index % PIECE === 0) yield;
     const id = messageIdOf(entry);
     if (id === undefined || field(entry, "isSidechain") === true) continue;
     callsOf.set(id, new Set([...(callsOf.get(id) ?? []), ...blockIds(entry, "tool_use")]));
@@ -456,7 +471,8 @@ export function claudeCompactionCutPoint(entries: Entries): string | undefined {
   const open = new Set<string>();
   let read = 0;
   let cut: Entry | undefined;
-  for (const entry of chain) {
+  for (const [index, entry] of chain.entries()) {
+    if (index % PIECE === 0) yield;
     for (const at = position.get(entry)!; read <= at; read++) {
       const seen = entries[read]!;
       if (field(seen, "isSidechain") === true) continue;
@@ -511,7 +527,7 @@ export function claudePreparedCompactionTail(input: {
 }) {
   const sourceEntries = input.source;
   const copyEntries = input.copy;
-  const sourceChain = sourceEntries === undefined ? undefined : activeChain(sourceEntries);
+  const sourceChain = sourceEntries === undefined ? undefined : inOneGo(activeChain(sourceEntries));
   if (sourceEntries === undefined || sourceChain === undefined) {
     return undefined;
   }
