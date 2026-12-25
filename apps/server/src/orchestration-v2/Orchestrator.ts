@@ -325,12 +325,7 @@ import {
   questionReplySender,
   withPersonMark,
 } from "./messageSender.ts";
-import {
-  HELD_AFTER_TWO_TITLE,
-  heldAfterTwoMessage,
-  mailAfterFailure,
-  queuedBeforePerson,
-} from "./MailAfterFailure.ts";
+import { HELD_AFTER_TWO_TITLE, heldAfterTwoMessage, mailAfterFailure } from "./MailAfterFailure.ts";
 import { makeQuietMessageHandlers } from "./quietMessages.ts";
 import { makeWakeResumeHandlers } from "./wakeResume.ts";
 
@@ -4343,8 +4338,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     )
       return;
     const { messages } = projection;
+    const unattended = new Set(
+      messages
+        .filter((message) => message.createdBy !== "user" || message.scheduledTaskId !== undefined)
+        .map((message) => message.id),
+    );
     const now = yield* DateTime.now;
-    const released = queuedBeforePerson({ runs: held, messages }).filter(holdMayEndItself);
+    const released = held.filter(
+      (run) => unattended.has(run.userMessageId) && holdMayEndItself(run),
+    );
     if (released.length === 0) return;
     yield* writeSystemEvents(
       released.map((run) => ({

@@ -50,30 +50,21 @@ const isPersonsMessage = (
 
 type Queue = Pick<OrchestrationV2ThreadProjection, "runs" | "messages">;
 
-/** The queued runs ahead of the first message from a person. */
-export const queuedBeforePerson = (queue: Queue): ReadonlyArray<OrchestrationV2Run> => {
-  const messages = new Map(queue.messages.map((message) => [message.id, message]));
-  const waiting = queuedRunsInDeliveryOrder(queue);
-  const end = waiting.findIndex((run) => {
-    const message = messages.get(run.userMessageId);
-    return message === undefined || isPersonsMessage(message);
-  });
-  return end === -1 ? waiting : waiting.slice(0, end);
-};
-
 /**
- * The next message, unless a person or a wake is ahead of it. A held wake's own watch sends it
- * again, and mail that went first and succeeded would release that wake before it is due.
+ * The next message, unless a person sent it or a wake waits anywhere in the queue. A held wake's
+ * own watch sends it again, and mail that succeeded would release that wake before it is due.
  */
 const nextMail = (
   queue: Queue,
   isReady: (run: OrchestrationV2Run) => boolean,
 ): OrchestrationV2Run | undefined => {
-  for (const run of queuedBeforePerson(queue)) {
-    if (run.queueHeld === true && !holdMayEndItself(run)) return undefined;
-    return isWakeMessageId(run.userMessageId) || !isReady(run) ? undefined : run;
-  }
-  return undefined;
+  const waiting = queuedRunsInDeliveryOrder(queue);
+  const [next] = waiting;
+  if (next === undefined || waiting.some((run) => isWakeMessageId(run.userMessageId)))
+    return undefined;
+  if (next.queueHeld === true && !holdMayEndItself(next)) return undefined;
+  const message = queue.messages.find(({ id }) => id === next.userMessageId);
+  return message === undefined || isPersonsMessage(message) || !isReady(next) ? undefined : next;
 };
 
 /** Whether a person wrote in this turn, or in one that it carries on. */

@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import { ScheduledTaskId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 
 import { wakeMessageId } from "../src/awakes/wakeMessage.ts";
@@ -237,21 +238,94 @@ describe("Spec: Queue and Holds", () => {
       },
     );
 
-    it.effect("stops at a person's message, with everything behind it", () => {
-      const t1 = Thread.ref("mail-person-between");
+    it.effect("does not hand a failed turn's sleep to the turn that goes on", () => {
+      const t1 = Thread.ref("mail-after-sleep");
+      const queued = { ...agent, explicitQueue: true } as const;
       return story(
         ...agentTurn(t1),
-        Story.when(
-          Thread.queue(t1, "one", agent),
-          Thread.queue(t1, "my question"),
-          Thread.queue(t1, "two", agent),
-        ),
+        Story.emit(Provider.sleep(t1, "running")),
+        Story.when(Thread.queue(t1, "one", { ...queued, freshContext: true })),
         Story.emit(failed(t1)),
         Story.turnStarts(t1, /one$/),
+        Story.when(Thread.queue(t1, "two", queued)),
+        Story.runs(t1, ["failed", "running", "queued"]),
         Story.emit(Provider.turnCompleted(t1)),
-        Story.runs(t1, ["failed", "completed", "queued:held", "queued:held"]),
+        Story.turnStarts(t1, /two$/),
       );
     });
+
+    it.effect.each(["resumes", "removes"] as const)(
+      "passes a person's message after a success, which waits until the person %s it",
+      (person) => {
+        const t1 = Thread.ref("mail-person-between");
+        return story(
+          ...agentTurn(t1),
+          Story.when(
+            Thread.queue(t1, "one", agent),
+            Thread.queue(t1, "my question"),
+            Thread.queue(t1, "two", agent),
+          ),
+          Story.emit(failed(t1)),
+          Story.turnStarts(t1, /one$/),
+          Story.runs(t1, ["failed", "running", "queued:held", "queued:held"]),
+          Story.emit(Provider.turnCompleted(t1)),
+          Story.turnStarts(t1, /two$/),
+          Story.emit(Provider.turnCompleted(t1)),
+          Story.runs(t1, ["failed", "completed", "queued:held", "completed"]),
+          Story.projection(t1, (p) => {
+            const waiting = p.runs.find((run) => run.status === "queued");
+            assert.isNumber(waiting?.queuePosition);
+            assert.equal(
+              p.messages.find((message) => message.id === waiting?.userMessageId)?.text,
+              "my question",
+            );
+          }),
+          ...(person === "resumes"
+            ? [Story.when(Thread.resumeQueue(t1)), Story.turnStarts(t1, "my question")]
+            : [
+                Story.when(Thread.cancelQueued(t1)),
+                Story.runs(t1, ["failed", "completed", "cancelled:held", "completed"]),
+              ]),
+        );
+      },
+    );
+
+    it.effect.each(["during the turn", "after it failed"] as const)(
+      "never passes a queue that a person stopped %s",
+      (stopped) => {
+        const t1 = Thread.ref("mail-behind-stop");
+        const during = stopped === "during the turn";
+        const isStopped = (p: OrchestrationV2ThreadProjection) =>
+          assert.deepEqual(
+            p.runs.flatMap((run) => (run.status === "queued" ? [run.queueHoldReason] : [])),
+            ["stop", "stop"],
+          );
+        return story(
+          ...agentTurn(t1),
+          Story.when(Thread.queue(t1, "my question"), Thread.queue(t1, "one", agent)),
+          ...(during
+            ? [
+                Story.when(Thread.stop(t1)),
+                Story.call(Provider.interruptTurn, { threadId: t1 }),
+                Story.succeed(Provider.interruptTurn),
+                Story.emit(Provider.turnInterrupted(t1)),
+              ]
+            : [Story.emit(failed(t1)), Story.when(Thread.stop(t1))]),
+          Story.projection(t1, isStopped),
+
+          Story.when(Thread.send(t1, "sent since", agent)),
+          Story.turnStarts(t1, /sent since$/),
+          Story.emit(Provider.turnCompleted(t1)),
+          Story.runs(t1, [
+            during ? "interrupted" : "failed",
+            "queued:held",
+            "queued:held",
+            "completed",
+          ]),
+          Story.projection(t1, isStopped),
+        );
+      },
+    );
 
     it.effect("holds the rest and says so when the next turn fails too", () => {
       const t1 = Thread.ref("mail-two-failures");
