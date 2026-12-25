@@ -26,6 +26,9 @@ const LIST_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 const LISTING_PART_BYTES = 4 * 1024 * 1024;
 // About 300,000 files. A longer listing rebuilds the index instead of filling the server's memory.
 const LISTING_MAX_BYTES = 64 * 1024 * 1024;
+// check-ignore scans the index once per path. With 300, 4,400 and 30,000 tracked files, asking
+// about 1,000 paths took 8, 48 and 344 ms, and one walk that lists the untracked files 6, 7 and 25 ms.
+const MIN_PATHS_FOR_UNTRACKED_LIST = 1_000;
 
 const operation = VcsProcess.CHECKPOINT_CAPTURE_OPERATION;
 
@@ -219,25 +222,65 @@ export const make = (
   };
 
   /**
+   * Files on disk that Git neither tracks nor ignores, from the working-tree root. Only a file it
+   * names is known: one it lacks may be ignored, staged, gone or spelled differently. Undefined
+   * when asking about `paths` one by one is faster.
+   */
+  const untrackedList = Effect.fn("GitVcsDriver.checkpoints.untrackedList")(function* (
+    input: { readonly topLevel: string; readonly prefix: string },
+    paths: ReadonlyArray<string>,
+  ) {
+    if (paths.length < MIN_PATHS_FOR_UNTRACKED_LIST) return undefined;
+    const listed = new Set<string>();
+    const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+    let pending = "";
+    let bytes = 0;
+    yield* execute({
+      operation,
+      cwd: path.join(input.topLevel, input.prefix),
+      args: ["ls-files", "-z", "--others", "--exclude-standard", "--full-name"],
+      // No GIT_INDEX_FILE: to the checkpoint's own index, the files of the last one are tracked.
+      env: { GIT_OPTIONAL_LOCKS: "0" },
+      maxOutputBytes: 4_096,
+      outputMode: "truncate",
+      onStdoutChunk: (chunk) => {
+        bytes += chunk.length;
+        if (bytes > LISTING_MAX_BYTES) return;
+        const names = (pending + decoder.decode(chunk, { stream: true })).split("\0");
+        pending = names.pop()!;
+        for (const entryPath of names) listed.add(entryPath);
+      },
+    }).pipe(Effect.ignore);
+    return listed;
+  });
+
+  /**
    * Of captured paths HEAD lacks, the ones a rebuilt index would leave out: unstaged paths that
    * are now ignored, and paths inside a directory that became a repository. Undefined when Git
-   * cannot say.
+   * cannot say. check-ignore also answers for staged and deleted files, which no listing names.
    */
   const noLongerStaged = Effect.fnUntraced(function* (
     topLevel: string,
     paths: ReadonlyArray<string>,
+    untracked: ReadonlySet<string> | undefined,
   ) {
     // ./ avoids leading : pathspec magic; check-ignore rejects --literal-pathspecs.
-    const stdin = paths.map((entryPath) => `./${entryPath}\0`).join("");
-    const ignored = yield* execute({
-      operation,
-      cwd: topLevel,
-      args: ["check-ignore", "-z", "--stdin"],
-      stdin,
-      allowNonZeroExit: true,
-      maxOutputBytes: Buffer.byteLength(stdin),
-      outputMode: "error",
-    });
+    const stdin = paths
+      .filter((entryPath) => !untracked?.has(entryPath))
+      .map((entryPath) => `./${entryPath}\0`)
+      .join("");
+    const ignored =
+      stdin === ""
+        ? yield* Effect.as(Effect.yieldNow, { exitCode: 1, stdout: "" })
+        : yield* execute({
+            operation,
+            cwd: topLevel,
+            args: ["check-ignore", "-z", "--stdin"],
+            stdin,
+            allowNonZeroExit: true,
+            maxOutputBytes: Buffer.byteLength(stdin),
+            outputMode: "error",
+          });
     if (ignored.exitCode > 1) return undefined;
     const ignoredPaths = new Set(
       ignored.stdout.split("\0").map((entryPath) => entryPath.replace(/^\.\//, "")),
@@ -436,7 +479,10 @@ export const make = (
       if (listingBytes > LISTING_MAX_BYTES) return undefined;
       const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
       let pending = "";
+      let untracked: ReadonlySet<string> | undefined;
       while (chunks.length > 0) {
+        // A part is thousands of paths. Between its steps the server answers its other clients.
+        yield* Effect.yieldNow;
         let part = pending;
         while (chunks.length > 0 && part.length < LISTING_PART_BYTES) {
           part += decoder.decode(chunks.shift(), { stream: true });
@@ -477,7 +523,9 @@ export const make = (
 
         if (candidates.length > 0) {
           const candidatePaths = candidates.map((entry) => entry.path);
-          const dropped = yield* noLongerStaged(input.topLevel, candidatePaths);
+          untracked ??= yield* untrackedList(input, candidatePaths);
+          yield* Effect.yieldNow;
+          const dropped = yield* noLongerStaged(input.topLevel, candidatePaths, untracked);
           if (dropped === undefined) return undefined;
           const renamed = yield* respelled(
             input.topLevel,
@@ -729,7 +777,8 @@ export const make = (
       if (added.length === 0) return true;
       if ((yield* respelled(input.topLevel, added, meta.fingerprint, input.head)).size > 0)
         return false;
-      return (yield* noLongerStaged(input.topLevel, added))?.size === 0;
+      const untracked = yield* untrackedList(input, added);
+      return (yield* noLongerStaged(input.topLevel, added, untracked))?.size === 0;
     },
     Effect.orElseSucceed(() => false),
   );

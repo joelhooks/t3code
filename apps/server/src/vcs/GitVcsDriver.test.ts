@@ -693,6 +693,22 @@ it.effect.each([
     change: ({ write }: CaptureIndexChange) => write(".gitignore", "nested/\n"),
   },
   {
+    name: "of many untracked files, one became ignored, one was staged and one was deleted",
+    reuses: true,
+    // One listing answers for the rest. It must not read the kept index, which tracks them all.
+    asks: 3,
+    setup: ({ write }: CaptureIndexChange) =>
+      Effect.forEach(Array.from({ length: 1_100 }), (_, index) =>
+        write(`nested/many-${index}.txt`, `${index}\n`),
+      ),
+    change: ({ fs, path, cwd, git, write }: CaptureIndexChange) =>
+      Effect.gen(function* () {
+        yield* write(".gitignore", "many-1.txt\nmany-2.txt\n");
+        yield* git(["add", "--force", "nested/many-2.txt"]);
+        yield* fs.remove(path.join(cwd, "nested/many-3.txt"));
+      }),
+  },
+  {
     name: "an ignored file stopped being ignored",
     reuses: true,
     setup: ({ write }: CaptureIndexChange) =>
@@ -946,6 +962,7 @@ it.effect.each([
     newScope = false,
     cutListing = false,
     reuses,
+    asks,
     setup,
     change,
     during,
@@ -955,6 +972,7 @@ it.effect.each([
       const path = yield* Path.Path;
       const liveProcess = yield* VcsProcess.VcsProcess;
       let rebuilt = 0;
+      let asked = 0;
       let afterPublish: Effect.Effect<void> = Effect.void;
       const driver = yield* GitVcsDriver.makeVcsDriverShape().pipe(
         Effect.provideService(VcsProcess.VcsProcess, {
@@ -964,6 +982,8 @@ it.effect.each([
               input.args.includes("read-tree")
             )
               rebuilt++;
+            if (input.args.includes("check-ignore"))
+              asked += (input.stdin ?? "").split("\0").length - 1;
             const onStdoutChunk = input.onStdoutChunk;
             if (cutListing && onStdoutChunk && input.args.includes("diff-tree")) {
               return liveProcess.run({
@@ -1007,6 +1027,7 @@ it.effect.each([
       yield* driver.checkpoints.captureCheckpoint({ cwd: captureCwd, checkpointRef });
       afterPublish = Effect.void;
       rebuilt = 0;
+      asked = 0;
 
       yield* change(context);
       const target = newScope ? CheckpointRef.make("refs/t3/other/0") : checkpointRef;
@@ -1023,6 +1044,7 @@ it.effect.each([
         (yield* git(["rev-parse", `${freshRef}^{tree}`])).stdout,
       );
       assert.strictEqual(rebuilt === 0, reuses);
+      if (asks !== undefined) assert.strictEqual(asked, asks);
       yield* git(["fsck", "--connectivity-only"]);
     }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
