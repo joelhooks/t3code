@@ -16,6 +16,7 @@ import {
   RunId,
   RuntimeRequestId,
   ThreadId,
+  TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
 import { GitCommandError } from "@t3tools/contracts/git";
@@ -66,6 +67,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
+import { makeProviderThread, makeTurnItem } from "../../testkit/PersistenceFixtures.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
@@ -997,6 +999,103 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
                   Effect.succeed(
                     threadId === parentThreadId ? parentProjection : childProjection(),
                   ),
+                delegatedTaskResultPending: () => Effect.succeed(false),
+                dispatch: () => Effect.succeed(emptyDispatchResult),
+              }),
+          }),
+        ),
+      );
+    }),
+  );
+
+  it.effect("shows a held answer while the task is open, and names it in the result", () =>
+    Effect.gen(function* () {
+      const parentThreadId = ThreadId.make("thread:mcp-held-parent");
+      const childThreadId = ThreadId.make("thread:mcp-held-child");
+      const taskId = NodeId.make("node:mcp-held-task");
+      const at = (minute: number) => DateTime.makeUnsafe(`2026-12-25T05:0${minute}:00Z`);
+      const parentProjection = makeThreadProjection(parentThreadId, {
+        subagents: [
+          makeSubagent({
+            id: taskId,
+            threadId: parentThreadId,
+            childThreadId,
+            model: "gpt-5.6-terra",
+            status: "running",
+          }),
+        ],
+      });
+      const runs = [1, 2].map((ordinal) =>
+        makeRun({
+          id: RunId.make(`run:mcp-held-${ordinal}`),
+          threadId: childThreadId,
+          ordinal,
+          status: "completed",
+          delegatedTaskId: taskId,
+          startedAt: at(ordinal),
+          completedAt: at(ordinal),
+        }),
+      );
+      const answers = ["BOTH COMMITS ARE DONE", "THE BUILD PASSED"].map((text, index) =>
+        makeTurnItem(childThreadId, TurnItemId.make(`item:held-${index + 1}`), at(index + 1), {
+          type: "assistant_message",
+          runId: runs[index]!.id,
+          messageId: MessageId.make(`message:held-${index + 1}`),
+          text,
+          streaming: false,
+        }),
+      );
+      const waiting = makeProviderThread(childThreadId, ProviderThreadId.make("mcp-held"), at(1), {
+        pendingBackgroundTasks: [
+          { taskId: "build", kind: "command", awaited: true, runId: runs[0]!.id },
+        ],
+      });
+      const waitsForBuild = makeThreadProjection(childThreadId, {
+        runs: runs.slice(0, 1),
+        turnItems: answers.slice(0, 1),
+        providerThreads: [waiting],
+      });
+      let childProjection = waitsForBuild;
+      const scope: McpInvocationScope = {
+        environmentId: EnvironmentId.make("environment:mcp-held"),
+        requestNamespace: "provider-session:mcp-held",
+        thread: {
+          threadId: parentThreadId,
+          providerSessionId: "provider-session:mcp-held",
+          providerInstanceId: ProviderInstanceId.make("codex"),
+        },
+        client: undefined,
+        capabilities: new Set(["orchestration"]),
+        issuedAt: 1,
+      };
+      const readFirst =
+        't3_thread_read {"threadId":"thread:mcp-held-child","itemId":"item:held-1","maxCharsPerItem":20000}';
+
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const open = yield* service.taskStatus(scope, taskId);
+        assert.equal(open.status, "running");
+        assert.isNull(open.summary);
+        assert.equal(
+          open.heldAnswers,
+          `Answered at 2026-12-25T05:01:00.000Z, but still has a command running, so nothing was delivered yet. Read it now with ${readFirst}`,
+        );
+
+        childProjection = makeThreadProjection(childThreadId, { runs, turnItems: answers });
+        const done = yield* service.taskStatus(scope, taskId);
+        assert.equal(done.status, "completed");
+        assert.isUndefined(done.heldAnswers);
+        assert.match(done.summary ?? "", /^THE BUILD PASSED\n\n.*1 earlier answer /);
+        assert.include(done.summary, readFirst);
+        assert.notInclude(done.summary, "BOTH COMMITS");
+      }).pipe(
+        Effect.provide(
+          layerOrchestratorMcp({
+            wrapThreads: (real) =>
+              ThreadManagementService.ThreadManagementService.of({
+                ...real,
+                getThreadRecords: (threadId) =>
+                  Effect.succeed(threadId === parentThreadId ? parentProjection : childProjection),
                 delegatedTaskResultPending: () => Effect.succeed(false),
                 dispatch: () => Effect.succeed(emptyDispatchResult),
               }),

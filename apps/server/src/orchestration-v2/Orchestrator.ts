@@ -288,7 +288,10 @@ import {
   SUBAGENT_RESULT_TURN_ITEM_TYPES,
   subagentResultForRun,
   delegatedTaskProgress,
+  delegatedTaskHeldRuns,
   delegatedTaskReportRuns,
+  heldAnswersOfRuns,
+  withHeldAnswers,
   monitorUpdateRunIds,
   subagentThreadTitle,
 } from "@t3tools/provider-core/server/subagentProjection";
@@ -1251,9 +1254,13 @@ function legacyPullRequestLink(
 const DELEGATED_RESULT_INLINE_BYTES = 16_000;
 const QUEUED_TURN_STEER_WINDOW_MS = 5 * 60_000;
 
-function delegatedCompletionWakeDetail(
+export function delegatedCompletionWakeDetail(
   taskIds: ReadonlyArray<string>,
-  tasks: ReadonlyArray<OrchestrationV2Subagent>,
+  tasks: ReadonlyArray<
+    Pick<OrchestrationV2Subagent, "status" | "title" | "childThreadId" | "result"> & {
+      readonly id: string;
+    }
+  >,
 ): string {
   let remainingBytes = DELEGATED_RESULT_INLINE_BYTES;
   return taskIds
@@ -18920,6 +18927,33 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
       const now = yield* DateTime.now;
       const result = subagentResultForRun(childProjection, { ...childRun, status: outcome });
+      const heldRuns = delegatedTaskHeldRuns({
+        // The window keeps a follow-up's own runs, but not all the untagged ones of the original.
+        taskRuns:
+          taskRuns.length > 0
+            ? taskRuns
+            : (childControls.runsFloor === undefined
+                ? childControls
+                : yield* readAllDelegatedChildControls(childThreadId)
+              ).runs.filter((run) => run.delegatedTaskId === undefined),
+        last: childRun,
+        transfers: childTransfers.contextTransfers,
+      });
+      const heldRunIds = heldRuns.map((run) => run.id);
+      const held =
+        heldRuns.length === 0
+          ? undefined
+          : heldAnswersOfRuns(
+              yield* projectionStore.getThreadRecords(childThreadId, ["messages", "turnItems"], {
+                messageRoles: ["assistant"],
+                messageRunIds: heldRunIds,
+                turnItemRunIds: heldRunIds,
+                turnItemTypes: ["assistant_message"],
+              }),
+              heldRuns,
+              result.turnItemId,
+            );
+      const resultText = withHeldAnswers(result.text, held);
       const { parentRun, ...parentProjection } = yield* readDelegatedCompletionPlanRecords(
         parentThreadId,
         task,
@@ -18932,7 +18966,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...task,
         providerThreadId: childRun.providerThreadId,
         status: terminalStatus,
-        result: result.text,
+        result: resultText,
         completedAt: now,
         updatedAt: now,
         // The cancelling parent gets no wake, and the task records the run it settled from.
@@ -19025,7 +19059,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 payload: {
                   ...parentTurnItem,
                   status: terminalStatus,
-                  result: result.text,
+                  result: resultText,
                   completedAt: now,
                   updatedAt: now,
                 },
