@@ -24,7 +24,6 @@ import {
   handoffBudget,
   handoffByteCap,
   handoffTotalByteCap,
-  handoffCoverage,
   historyCost,
   historyResponseItems,
   limitCommandOutput,
@@ -432,7 +431,7 @@ describe("handoff budget", () => {
         omitted,
         ...Array.from({ length: 3 }, (_, i) => message(`item:recent-${i}`, "assistant", "recent")),
       ],
-      coverage: handoffCoverage({ threadId, coveredRunOrdinals: { from: 1, to: 46 }, items: [] }),
+      coverage: "thread:handoff runs 1-46",
       budget: 3_000,
     });
     assert.deepEqual(selected.omittedItemIds, [omitted.itemId]);
