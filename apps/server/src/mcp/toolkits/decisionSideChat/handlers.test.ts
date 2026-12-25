@@ -179,9 +179,16 @@ async function startFakeSideChatStore(): Promise<SideChatStoreServer> {
       if (url.pathname === "/side-chat/AnnotateDecision") {
         const payload = body as {
           readonly target: string;
-          readonly input: { readonly body: string; readonly wake?: boolean };
+          readonly input: {
+            readonly decisionId: string;
+            readonly body: string;
+            readonly wake?: boolean;
+          };
         };
-        if (payload.target !== claims.decisionId) {
+        if (
+          payload.target !== claims.decisionId ||
+          payload.input.decisionId !== claims.decisionId
+        ) {
           res.writeHead(403, { "content-type": "application/json" });
           res.end(JSON.stringify({ _tag: "Unauthorized" }));
           return;
@@ -208,9 +215,12 @@ async function startFakeSideChatStore(): Promise<SideChatStoreServer> {
       if (url.pathname === "/side-chat/WakeDecision") {
         const payload = body as {
           readonly target: string;
-          readonly input?: { readonly summary?: string };
+          readonly input: { readonly decisionId: string; readonly summary?: string };
         };
-        if (payload.target !== claims.decisionId) {
+        if (
+          payload.target !== claims.decisionId ||
+          payload.input.decisionId !== claims.decisionId
+        ) {
           res.writeHead(403, { "content-type": "application/json" });
           res.end(JSON.stringify({ _tag: "Unauthorized" }));
           return;
@@ -220,7 +230,7 @@ async function startFakeSideChatStore(): Promise<SideChatStoreServer> {
           ...card,
           state: "open",
           snoozeReason: null,
-          notes: payload.input?.summary
+          notes: payload.input.summary
             ? [
                 ...(card.notes ?? []),
                 {
