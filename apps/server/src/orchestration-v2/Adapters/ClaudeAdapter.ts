@@ -1635,7 +1635,9 @@ function claudeTranscriptHasUnseenMessages(
     if (
       field(entry, "isSidechain") === true ||
       field(entry, "isMeta") === true ||
-      field(entry, "isCompactSummary") === true
+      field(entry, "isCompactSummary") === true ||
+      // Claude writes a background task's notice itself, and streams no message for it.
+      field(field(entry, "origin"), "kind") === "task-notification"
     ) {
       continue;
     }
@@ -5926,6 +5928,35 @@ function isClaudeConversationNotFoundResult(message: SDKMessage): boolean {
   );
 }
 
+/** What Claude is doing by its own frames, before T3 holds any back or replays them. */
+interface ClaudeReplyProgress {
+  inTurn: boolean;
+  /** A task's notice that no request has carried yet, or that the open turn started with. */
+  notice: "waiting" | "inTurn" | undefined;
+}
+
+function trackClaudeReplyProgress(progress: ClaudeReplyProgress, message: SDKMessage) {
+  if (isClaudeTurnStartMessage(message)) {
+    progress.inTurn = true;
+    if (progress.notice === "waiting") progress.notice = "inTurn";
+  } else if (message.type === "system" && message.subtype === "task_notification") {
+    if (Reflect.get(message, "owned_by_subagent") !== true) progress.notice = "waiting";
+  } else if (message.type === "result") {
+    progress.inTurn = false;
+    // Tasks that report together get an empty result first, then one wake for all of them.
+    if (progress.notice === "inTurn") {
+      progress.notice = isClaudeEmptyTaskNotificationSuccess(message) ? "waiting" : undefined;
+    }
+  } else if (
+    message.type === "user" &&
+    message.parent_tool_use_id == null &&
+    claudeToolResultBlocksFromUserMessage(message).length > 0
+  ) {
+    // The next request carries every notice so far.
+    progress.notice = undefined;
+  }
+}
+
 // A session-task lifecycle result: it can precede a wake's real turn and ends no turn.
 function isClaudeEmptyTaskNotificationSuccess(message: SDKMessage): boolean {
   return (
@@ -6501,6 +6532,7 @@ interface ClaudeLiveQueryContext {
   endedTurn: boolean;
   // Such an init, until a frame shows that Claude started a turn.
   unprovenInit: SDKMessage | undefined;
+  readonly replyProgress: ClaudeReplyProgress;
   readonly canRetryMcp: boolean;
   // Init listed a server still connecting or needing a sign-in; a result checks which it was.
   checkMcpStartup: boolean;
@@ -17124,6 +17156,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             receivedInit: false,
             endedTurn: false,
             unprovenInit: undefined,
+            replyProgress: { inTurn: false, notice: undefined },
             canRetryMcp,
             checkMcpStartup: false,
             capabilities: new Set(),
@@ -17308,6 +17341,13 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                     }
                   } else if (message.type === "system" && message.subtype === "task_notification") {
                     foregroundLaunchedSubagentTaskIds.delete(message.task_id);
+                  }
+                  if (
+                    message.type !== "system" ||
+                    message.subtype !== "task_notification" ||
+                    !(yield* isNestedSubagentTask(message.task_id))
+                  ) {
+                    trackClaudeReplyProgress(context.replyProgress, message);
                   }
                   yield* handleSdkMessage({ query: querySession, message });
                   if (message.type === "result" && !isClaudeEmptyTaskNotificationSuccess(message)) {
@@ -18689,8 +18729,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             const turn = live.lastTurn;
             if (
               turn === null ||
-              !(yield* Deferred.await(turn.canPrepareCompaction).pipe(
-                Effect.timeout(CLAUDE_BACKGROUND_COMPACTION_TIMEOUT),
+              // A closing session can drop its turn without ending it.
+              !(yield* Effect.raceFirst(
+                Deferred.await(turn.canPrepareCompaction),
+                Deferred.await(live.closed).pipe(Effect.as(false)),
               )) ||
               adoptedCompactions.has(sourceNativeThreadId) ||
               // The copy could not be applied while it runs, so do not pay for the summary.
@@ -18785,6 +18827,42 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             ),
         );
 
+        // Closing the source drops what its process still owes the agent, such as an idle
+        // task outcome waiting for its wake turn.
+        const sourceBusy = Effect.fnUntraced(function* (
+          source: string,
+          providerThread: OrchestrationV2ProviderThread,
+        ) {
+          const live = yield* Ref.get(queryContext);
+          return (
+            (yield* Ref.get(activeTurn)) !== null ||
+            (live?.nativeThreadId === source &&
+              (live.replyProgress.inTurn || live.replyProgress.notice !== undefined)) ||
+            scheduledWakeupsByNativeThread.has(source) ||
+            sessionCronsByNativeThread.has(source) ||
+            // An idle rate limit report starts no wake, so it would stay buffered and block for good.
+            ((yield* Ref.get(wakeBuffers)).get(source)?.messages ?? []).some(
+              (message) => message.type !== "rate_limit_event",
+            ) ||
+            (yield* owedWakeTasksForNativeThread(source)).length > 0 ||
+            (yield* hasPendingBackgroundWorkForThread(providerThread, { includeSubagents: true }))
+          );
+        });
+
+        const preparedCompactionBlocked = Effect.fnUntraced(function* (
+          providerThread: OrchestrationV2ProviderThread,
+        ) {
+          const source = providerThread.nativeThreadRef?.nativeId;
+          if (source == null) return false;
+          if (yield* sourceBusy(source, providerThread)) return true;
+          const live = yield* Ref.get(queryContext);
+          if (live?.nativeThreadId !== source) return false;
+          // Work can arrive while the ports are scanned.
+          return (
+            (yield* live.query.hasListeningServer) || (yield* sourceBusy(source, providerThread))
+          );
+        });
+
         const applyPreparedCompaction = Effect.fn("ClaudeAdapter.applyPreparedCompaction")(
           function* (applyInput: {
             readonly providerThread: OrchestrationV2ProviderThread;
@@ -18802,21 +18880,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             ) {
               return null;
             }
-            // Closing the source drops what its process still owes the agent, such as an idle
-            // task outcome waiting for its wake turn.
-            const sourceBusy = Effect.gen(function* () {
-              return (
-                (yield* Ref.get(activeTurn)) !== null ||
-                scheduledWakeupsByNativeThread.has(source) ||
-                sessionCronsByNativeThread.has(source) ||
-                ((yield* Ref.get(wakeBuffers)).get(source)?.messages.length ?? 0) > 0 ||
-                (yield* owedWakeTasksForNativeThread(source)).length > 0 ||
-                (yield* hasPendingBackgroundWorkForThread(providerThread, {
-                  includeSubagents: true,
-                }))
-              );
-            });
-            if (yield* sourceBusy) return null;
+            if (yield* sourceBusy(source, providerThread)) return null;
             const copyTranscript = yield* readTranscript(prepared.nativeThreadId, { digest: true });
             const copyEntries = copyTranscript?.entries;
             if (
@@ -18847,13 +18911,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             }
             // Claude can still be writing the turn's last entries; only an exited process is done.
             const sourceProcess = yield* Ref.get(queryContext);
-            if (
-              sourceProcess?.nativeThreadId === source &&
-              (yield* sourceProcess.query.hasListeningServer)
-            ) {
-              return null;
-            }
-            if (yield* sourceBusy) return null;
+            if (yield* preparedCompactionBlocked(providerThread)) return null;
             yield* closeLiveQueryForNativeThread(source);
             if (
               sourceProcess?.nativeThreadId === source &&
@@ -19158,6 +19216,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             }),
           compactionRequiresUnpinnedHead: true,
           prepareCompaction,
+          preparedCompactionBlocked,
           applyPreparedCompaction,
           discardPreparedCompaction,
           compactionThreshold: (nativeThreadId: string) =>
