@@ -9,11 +9,24 @@ const SECRET_REMOVED = "[secret removed; ask for it again if you need it]";
 const everywhere = (pattern: RegExp) =>
   new RegExp(pattern.source, Array.from(new Set(`${pattern.flags}gm`)).join(""));
 
-const KEY_END = "-----END ";
 // A block without its last line was cut, so what is left of it goes too.
 const PRIVATE_KEY =
   /-----BEGIN (?:[A-Z]+ )*PRIVATE KEY(?: BLOCK)?-----[^]*?(?:-----END (?:[A-Z]+ )*PRIVATE KEY(?: BLOCK)?-----|$)/gu;
-const PRIVATE_KEY_TAIL = /[A-Za-z0-9+/=\s]*-----END (?:[A-Z]+ )*PRIVATE KEY(?: BLOCK)?-----/gu;
+const PRIVATE_KEY_END = /-----END (?:[A-Z]+ )*PRIVATE KEY(?: BLOCK)?-----/gu;
+const KEY_TEXT = /[A-Za-z0-9+/=\s]/u;
+
+/** Takes out a key that lost its first line, reading back from its last one. */
+function removeKeyTails(text: string): string {
+  let clean = "";
+  let at = 0;
+  for (const end of text.matchAll(PRIVATE_KEY_END)) {
+    let start = end.index;
+    while (start > at && KEY_TEXT.test(text[start - 1]!)) start--;
+    clean += `${text.slice(at, start)}${SECRET_REMOVED}`;
+    at = end.index + end[0].length;
+  }
+  return clean + text.slice(at);
+}
 
 const SHAPES = [
   ...publicPushRules()
@@ -22,7 +35,8 @@ const SHAPES = [
   ...SECRET_SHAPES,
   // A digit tells a value from prose such as "a bearer token".
   /\b(?:Bearer|Authorization:\s*Basic)\s+(?=\S*\d)[^\s,;"'`]{8,}/giu,
-  /\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]*:[^\s/@]+@[^\s"'`<>)]+/giu,
+  // The scheme's length is bounded, or a long run of letters and dots would be read once per word.
+  /\b[a-z][a-z0-9+.-]{0,30}:\/\/[^\s:/@]*:[^\s/@]+@[^\s"'`<>)]+/giu,
 ];
 
 /** Cuts out every match of any shape, also of keys that start right behind an escape such as `\n`. */
@@ -56,10 +70,8 @@ const NOT_A_VALUE = /^["']?(?:string|number|boolean|unknown|any|null|undefined|t
  * them. It goes by shapes and names, so a bare password in a sentence passes.
  */
 export function removeSecrets(text: string): string {
-  let clean = text.replaceAll(PRIVATE_KEY, SECRET_REMOVED);
-  if (clean.includes(KEY_END)) clean = clean.replaceAll(PRIVATE_KEY_TAIL, SECRET_REMOVED);
   return (
-    removeShapes(clean)
+    removeShapes(removeKeyTails(text.replaceAll(PRIVATE_KEY, SECRET_REMOVED)))
       // What was already removed must not read as the value of a name before it.
       .split(SECRET_REMOVED)
       .map((part) =>
