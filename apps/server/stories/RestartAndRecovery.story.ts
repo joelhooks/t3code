@@ -4,6 +4,9 @@ import {
   CUT_BY_RESTART_ERROR_CODE,
   OUT_OF_MEMORY_ERROR_CODE,
 } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as Effect from "effect/Effect";
+import * as ProjectionStore from "../src/orchestration-v2/ProjectionStore.ts";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 
 describe("Spec: Server Restart Continuation & Recovery", () => {
@@ -93,6 +96,75 @@ describe("Spec: Server Restart Continuation & Recovery", () => {
       ),
     );
   });
+
+  it.effect.each(["fails", "declined"] as const)(
+    "ends a cut turn as one failure when its resume is lost: %s",
+    (outcome) => {
+      const t1 = Thread.ref("restart-resume-lost");
+      let isResuming = false;
+      const run = Story.make({
+        name: "restart-resume-lost",
+        continueThreadsAfterServerUpdate: true,
+        wrapProjectionStore: (store) => ({
+          ...store,
+          getThreadRecords: Effect.fn("test.getThreadRecords")(function* (id, fields, filter) {
+            const records = yield* store.getThreadRecords(id, fields, filter);
+            if (
+              !isResuming ||
+              !filter?.messageIds?.some((messageId) => messageId.includes("restart-continuation"))
+            )
+              return records;
+            if (outcome === "fails")
+              return yield* new ProjectionStore.ProjectionStoreReadError({ threadId: id });
+            // As when a person moved the thread to another provider in between.
+            return {
+              ...records,
+              thread: { ...records.thread, providerInstanceId: ProviderInstanceId.make("other") },
+            };
+          }),
+        }),
+      })(
+        Story.runningTurn(t1, "refactor parser"),
+        Story.when(Thread.queue(t1, "waiting")),
+        Story.projection(t1, () => {
+          isResuming = true;
+        }),
+        Story.reconcile("startup"),
+        ...Array.from({ length: 4 }, () => Story.advance("1 second")),
+        Story.runs(t1, ["failed", "queued:held"]),
+        Story.shell(t1, (shell) => assert.equal(shell.lastErrorCode, CUT_BY_RESTART_ERROR_CODE)),
+        Story.projection(t1, (p) =>
+          assert.deepEqual(
+            p.turnItems.flatMap((item) =>
+              item.type === "error" || item.type === "system_notice" ? [item.type] : [],
+            ),
+            ["error"],
+          ),
+        ),
+        Story.events(t1, (events) =>
+          assert.equal(
+            events.filter(
+              (event) => event.type === "run.updated" && event.payload.status === "failed",
+            ).length,
+            1,
+          ),
+        ),
+
+        Story.when(Thread.send(t1, "carry on")),
+        Story.turnStarts(t1, "carry on"),
+      );
+      if (outcome === "declined") return run;
+      // Every step passes, and the story then names the effect that gave up.
+      return Effect.flip(run).pipe(
+        Effect.map((failure) =>
+          assert.match(
+            failure.reason,
+            /^failed outbox effects: provider-runtime\.continue \[failed/,
+          ),
+        ),
+      );
+    },
+  );
 
   // A person's own message goes back to the queue instead, where they see it.
   it.effect.each([

@@ -221,6 +221,7 @@ import {
   restartContinuationBlockReason,
   runOutcome,
 } from "./RestartBackgroundNote.ts";
+import { unresumedRunEvents } from "./UnresumedRun.ts";
 import {
   isBufferedProviderNotification,
   isLaunchCompletion,
@@ -599,7 +600,9 @@ export interface OrchestratorV2Shape {
   ) => Effect.Effect<boolean, OrchestratorProjectionError>;
   /** Stop on a restart-cancelled run with a recovered question emits no run or request update. */
   readonly awaitRunInterrupt: (threadId: ThreadId, runId: RunId) => Effect.Effect<void>;
-  readonly restartContinuationPending: (run: OrchestrationV2Run) => Effect.Effect<boolean>;
+  readonly restartContinuationPending: (
+    run: Pick<OrchestrationV2Run, "id">,
+  ) => Effect.Effect<boolean>;
   /** Declined continuations emit no thread event; this still wakes waiters. */
   readonly awaitRestartContinuation: (run: OrchestrationV2Run) => Effect.Effect<void>;
   readonly dispatch: (
@@ -18196,13 +18199,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     },
   );
 
-  const getRestartContinuation = (run: OrchestrationV2Run) =>
+  const getRestartContinuation = (run: Pick<OrchestrationV2Run, "id">) =>
     effectOutbox.get(`effect:restart-continuation:${run.id}`);
 
   const isPendingRestartContinuation = (effect: EffectOutbox.OrchestrationEffectV2) =>
     effect.status === "pending" || effect.status === "running";
 
-  const awaitsRestartContinuation = (run: OrchestrationV2Run) =>
+  const awaitsRestartContinuation = (run: Pick<OrchestrationV2Run, "id">) =>
     getRestartContinuation(run).pipe(Effect.map(Option.exists(isPendingRestartContinuation)));
 
   const {
@@ -21612,6 +21615,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
         if (!runs.some((run) => run.restartContinuationOfRunId === sourceRunId)) {
           yield* endRestartLoad(threadId, sourceRunId);
+          yield* threadDispatch.withLock(
+            threadId,
+            unresumedRunEvents({
+              projections: projectionStore,
+              ids: idAllocator,
+              threadId,
+              runId: sourceRunId,
+            }).pipe(
+              Effect.flatMap((events) =>
+                events.length === 0 ? Effect.void : writeSystemEvents(events),
+              ),
+            ),
+          );
         }
       }
       const parentThreadId = yield* appOwnedSubagentParentThreadId(threadId);

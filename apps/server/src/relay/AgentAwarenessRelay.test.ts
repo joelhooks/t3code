@@ -172,6 +172,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
     readonly env?: Record<string, string>;
     readonly linked?: boolean;
     readonly readShell?: (threadId: ThreadId) => Effect.Effect<OrchestrationV2ThreadShell | null>;
+    readonly restartContinuationPending?: Effect.Effect<boolean>;
     readonly domainEvents?: Stream.Stream<OrchestrationV2DomainEvent>;
     readonly catchUpThreads?: ReadonlyArray<OrchestrationV2ThreadShell>;
     readonly sharedSecrets?: ServerSecretStore.ServerSecretStore["Service"];
@@ -231,6 +232,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
             Effect.map((thread) => ({ threads: thread === null ? [] : [thread] })),
           ),
     streamReactorEvents: () => options.domainEvents ?? Stream.empty,
+    restartContinuationPending: () => options.restartContinuationPending ?? Effect.succeed(false),
   };
   const publications: Array<{
     readonly url: string;
@@ -1623,6 +1625,47 @@ it.effect.each([true, false])(
         ["failed", "running", "completed"],
       );
     }),
+);
+
+it.effect("alerts a failed resume once, after its last retry", () =>
+  Effect.gen(function* () {
+    const pending = yield* Ref.make(true);
+    const { relay, currentShell, publications } = yield* makeTestRelay({
+      restartContinuationPending: Ref.get(pending),
+    });
+    const fail = Effect.fnUntraced(function* (id: string) {
+      const at = yield* DateTime.now;
+      yield* Ref.set(
+        currentShell,
+        shell({
+          status: "failed",
+          latestRunId: RunId.make(id),
+          latestRunCompletedAt: at,
+          updatedAt: at,
+        }),
+      );
+      yield* relay.publishThread(THREAD_ID);
+      for (let step = 0; step < 4; step += 1) {
+        yield* TestClock.adjust("5 seconds");
+        yield* relay.drain;
+      }
+    });
+    yield* relay.publishThread(THREAD_ID);
+    yield* fail("first");
+    yield* Ref.set(currentShell, shell({ latestRunId: RunId.make("second") }));
+    yield* relay.publishThread(THREAD_ID);
+    yield* fail("second");
+    // The retry is given up without a turn of its own, so no thread event follows.
+    yield* Ref.set(pending, false);
+    for (let step = 0; step < 4; step += 1) {
+      yield* TestClock.adjust("5 seconds");
+      yield* relay.drain;
+    }
+    assert.deepEqual(
+      publications.flatMap(({ state }) => (state?.phase === "failed" ? [state.phase] : [])),
+      ["failed"],
+    );
+  }),
 );
 
 it.effect("sends a failure after a restart when the server died before it saw the run end", () =>
