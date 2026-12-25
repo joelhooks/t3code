@@ -3766,6 +3766,104 @@ it.effect.each([
     }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer)),
 );
 
+// Sending less must never leave a client with an old list. The first case is the risky one: a rename
+// leaves every repository as it was, so the server sends none and only the event carries the change.
+it.live.each([
+  { while: "renamed", snapshots: 0 },
+  { while: "renamed, removed, added and moved", snapshots: 1 },
+] as const)(
+  "a shell resume that names its projects brings one $while meanwhile up to date",
+  ({ while: change, snapshots }) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const now = "2026-10-13T00:00:00.000Z";
+      const row = (name: string, folder = name) =>
+        makeTestProjectShell({
+          id: ProjectId.make(`project:${name}`),
+          title: name,
+          workspaceRoot: `/tmp/${folder}`,
+          repositoryIdentity: {
+            canonicalKey: `github.com/t3/${folder}`,
+            locator: { source: "git-remote", remoteName: "origin", remoteUrl: folder },
+          },
+        });
+      const renamed = { ...row("renamed"), title: "Its new name" };
+      const held = [row("quiet"), row("renamed"), row("removed"), row("moved")];
+      const current =
+        change === "renamed"
+          ? [row("quiet"), renamed, row("removed"), row("moved")]
+          : [row("quiet"), renamed, row("moved", "moved-there"), row("added")];
+      const record = (type: string, projectId: ProjectId, payload: object) => sql<{
+        sequence: number;
+      }>`
+        INSERT INTO orchestration_events (
+          event_id, aggregate_kind, stream_id, stream_version, event_type,
+          occurred_at, actor_kind, payload_json, metadata_json, application_event_version
+        ) VALUES (
+          ${`${type}:${projectId}`}, 'project', ${projectId}, 1, ${type},
+          ${now}, 'server', ${JSON.stringify({ projectId, ...payload })}, '{}', 2
+        ) RETURNING sequence
+      `;
+      const updatedAt = now;
+      const [before] = yield* record("project.meta-updated", row("quiet").id, { updatedAt });
+      yield* record("project.meta-updated", renamed.id, { title: renamed.title, updatedAt });
+      if (change !== "renamed") {
+        yield* record("project.deleted", row("removed").id, { deletedAt: now });
+        yield* record("project.meta-updated", row("moved").id, {
+          workspaceRoot: "/tmp/moved-there",
+          updatedAt,
+        });
+        const { id: _id, repositoryIdentity: _identity, ...added } = row("added");
+        yield* record("project.created", row("added").id, added);
+      }
+      const updates = yield* PubSub.unbounded<ProjectEnrichment.ProjectEnrichmentChange>();
+      const items = yield* subscribeOrchestrationV2Shell({
+        afterSequence: before!.sequence,
+        requestCompletionMarker: true,
+        heldProjectRepositories: projectRepositoriesDigest(held),
+      }).pipe(
+        Effect.flatMap((stream) =>
+          stream.pipe(
+            Stream.takeUntil((item) => item.kind === "synchronized"),
+            Stream.runCollect,
+          ),
+        ),
+        provideServiceOverride(ThreadManagement.ThreadManagementService, {
+          getShellSnapshot: () => Effect.die("shell resume must not load a full snapshot"),
+          listActiveSubagentThreadIds: () => Effect.succeed([]),
+          streamStoredEventsFrom: () => Stream.empty,
+        }),
+        provideServiceOverride(ProjectStore.ProjectStoreV2, {
+          listShells: () => Effect.succeed(current),
+        }),
+        provideServiceOverride(ProjectService.ProjectService, {
+          getShell: (id) =>
+            Effect.succeed(Option.fromUndefinedOr(current.find((project) => project.id === id))),
+        }),
+        provideServiceOverride(ProjectEnrichment.ProjectEnrichmentService, {
+          subscribeChanges: PubSub.subscribe(updates),
+          getAvailable: (workspaceRoot) =>
+            Effect.succeed({
+              repositoryIdentity:
+                current.find((project) => project.workspaceRoot === workspaceRoot)
+                  ?.repositoryIdentity ?? null,
+              faviconPath: null,
+              repositoryIdentityResolved: true,
+            }),
+        }),
+      );
+      const list = new Map(held.map((project) => [project.id, project]));
+      for (const item of items) {
+        if (item.kind === "project.updated") list.set(item.project.id, item.project);
+        if (item.kind === "project.removed") list.delete(item.projectId);
+      }
+      const byId = (projects: Iterable<OrchestrationProjectShell>) =>
+        [...projects].sort((left, right) => left.id.localeCompare(right.id));
+      assert.deepEqual(byId(list.values()), byId(current));
+      assert.equal(Array.from(items).filter((item) => item.kind === "snapshot").length, snapshots);
+    }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer)),
+);
+
 const decodeWireThreadFamily = Schema.decodeUnknownEffect(
   Schema.toCodecJson(OrchestrationV2ThreadFamily),
 );
