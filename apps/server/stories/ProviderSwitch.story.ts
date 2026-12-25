@@ -1924,6 +1924,85 @@ describe("Spec: Only A Turn Moves The Conversation", () => {
     },
   );
 
+  it.effect("a restart before the prompt goes out does not count what was left out twice", () => {
+    const t = Thread.ref("net-cut-by-restart");
+    const restarting = Story.make({
+      name: "net-cut-by-restart",
+      defaultModel: model("codex").modelSelection,
+      continueThreadsAfterServerUpdate: true,
+      providers: {
+        codex: {
+          driver: "codex",
+          capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
+        },
+        pi: {
+          driver: "pi",
+          capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
+        },
+      },
+    });
+    const { codex, pi } = restarting.providers;
+    const replies = 40;
+    /** Every reply is either in the block or in its count, and none is in it twice. */
+    const complete = Object.assign(/first this$/u, {
+      test: (text: string) => {
+        const kept = Array.from(text.matchAll(/REPLY_(\d+)_/gu), ([, n]) => n);
+        const left = Number(/LEFT OUT: (\d+) assistant texts/u.exec(text)?.[1] ?? 0);
+        return (
+          text.endsWith("first this") &&
+          left > 0 &&
+          new Set(kept).size === kept.length &&
+          kept.length + left === replies
+        );
+      },
+    });
+    return restarting(
+      Story.when(Thread.create(t)),
+      Story.when(Thread.send(t, "one")),
+      Story.turnStarts(t, /one$/, { provider: codex }),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.when(Thread.send(t, "two", model("pi"))),
+      Story.turnStarts(t, /two$/, { provider: pi }),
+      ...Array.from({ length: replies }, (_, n) =>
+        Story.emit(Provider.assistantMessage(t, `REPLY_${n}_ ${"x".repeat(3_000)}`)),
+      ),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.when(Thread.send(t, "back", model("codex"))),
+      Story.call(codex.startTurn, { threadId: t, text: /back$/ }),
+      Story.advance("1 second"),
+      Story.reconcile("startup", { abortInFlightCalls: true }),
+      Story.when(Thread.send(t, "first this", model("codex"))),
+      Story.turnStarts(t, complete, { provider: codex }),
+    );
+  });
+
+  it.effect("a picture nobody answered goes along although the session answered since", () => {
+    const { story, t, turn, codex, pi, created } = chat("net-picture-gap");
+    const picture = ChatFileAttachment.make({
+      type: "file",
+      id: ChatAttachmentId.make("missed-picture"),
+      name: "picture.png",
+      mimeType: "image/png",
+      sizeBytes: 10,
+    });
+    return story(
+      created,
+      ...turn("codex", "one"),
+      Story.when(Thread.send(t, "look", { ...model("pi"), attachments: [picture] })),
+      Story.turnStarts(t, /look$/, { provider: pi }),
+      Story.emit(Provider.turnFailed(t, { message: "429", class: "usage_limit" })),
+      Story.when(Thread.wake(t, "it ended", ProviderInstanceId.make("codex"))),
+      Story.turnStarts(t, /it ended$/, { provider: codex }),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.when(Thread.send(t, "again", model("pi"))),
+      Story.turnStarts(t, /again$/, { provider: pi }),
+      Story.emit(Provider.turnFailed(t, { message: "429", class: "usage_limit" })),
+      Story.when(Thread.send(t, "back", model("codex"))),
+      Story.call(codex.startTurn, { threadId: t, text: /back$/, attachments: ["picture.png"] }),
+      Story.succeed(codex.startTurn),
+    );
+  });
+
   const none = /^(?![\s\S]*ANSWER_)[\s\S]*again$/;
   it.effect.each([
     { after: "its turn was stopped", arrives: none },

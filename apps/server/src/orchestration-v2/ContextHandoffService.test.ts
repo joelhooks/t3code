@@ -758,6 +758,39 @@ it.layer(layerTest)("ContextHandoffService long gaps", (it) => {
       }),
   );
 
+  it.effect("names the runs a session missed, and does not call a guest's words the user's", () =>
+    Effect.gen(function* () {
+      const service = yield* ContextHandoffService.ContextHandoffServiceV2;
+      const input = switchedThread({
+        threadId: "thread:missed",
+        turns: Array.from({ length: 9 }, (_, index) => ({
+          prompt: `request ${index + 1}`,
+          from: typed,
+          answer: `answer ${index + 1}`,
+        })),
+      });
+      const missed = new Set([input.runs[4]!.id, input.runs[7]!.id, input.runs[8]!.id]);
+      const guest = importedItem({ role: "user", id: "guest", text: "let me in", ordinal: 0 });
+      const { summaryText, history } = yield* service.prepareProviderHandoff({
+        ...input,
+        coveredRunOrdinals: { from: 5, to: 9 },
+        items: [
+          {
+            ...guest,
+            context: {
+              version: 1,
+              records: [],
+              guest: { guestMessageId: "g", name: "Sam", text: "let me in", shareId: "s" },
+            },
+          } as unknown as OrchestrationV2TurnItem,
+          ...input.items.filter((item) => item.runId !== null && missed.has(item.runId)),
+        ],
+      });
+      assert.match(summaryText, /runs 5, 8-9, [^\n]* went on without you/u);
+      assert.equal(history?.messages[0]?.sender, "other");
+    }),
+  );
+
   it.effect("takes known kinds of secrets out and leaves the rest of the message", () =>
     Effect.gen(function* () {
       const service = yield* ContextHandoffService.ContextHandoffServiceV2;
@@ -770,6 +803,8 @@ it.layer(layerTest)("ContextHandoffService long gaps", (it) => {
         `token = ${value}`,
         `{"api_key": "${value}"}`,
         `-----BEGIN PRIVATE KEY-----\n${value}\n-----END PRIVATE KEY-----`,
+        // Its first line is lost.
+        `${value}+/=\n${value}\n-----END RSA PRIVATE KEY-----`,
       ];
       const plain = "The password page needs a token field, says the secret santa team.";
       // Long enough that history is cut, with a key across the middle of one message.

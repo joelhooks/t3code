@@ -666,6 +666,49 @@ describe("handoff delivery", () => {
       }),
   );
 
+  it.effect("reports the same share when a small session is replaced by another small one", () =>
+    Effect.gen(function* () {
+      const asked = Array.from({ length: 30 }, (_, i) => ({
+        ...message(`item:asked-${i}`, "user", `${i} ${"x".repeat(600)}`),
+        sender: "user" as const,
+      }));
+      let durable: OrchestrationV2ContextHandoff = {
+        ...handoff,
+        history: {
+          messages: asked,
+          coverage: "runs 1-30",
+          omittedItems: 4,
+          omissions: [{ kind: "activity", count: 4 }],
+        },
+        carried: { requests: 30, requestsOmitted: 0, othersOmitted: 4 },
+      };
+      const shares: Array<OrchestrationV2ContextHandoff["carried"]> = [];
+      for (const nativeId of ["native:first", "native:second", "native:third"]) {
+        const result = yield* deliverContextHandoffs({
+          handoffs: [durable],
+          providerThread: {
+            ...providerThread,
+            nativeThreadRef: { ...providerThread.nativeThreadRef!, nativeId },
+          },
+          budget: 6_000,
+          alreadyDeliveredItemIds: new Set(),
+          persist: (value) =>
+            Effect.sync(() => {
+              durable = value;
+            }),
+        });
+        yield* result.delivered;
+        shares.push(decodeHandoff(durable).carried);
+      }
+      const [first, second, third] = shares;
+      assert.equal(first!.requests + first!.requestsOmitted, 30);
+      assert.isAbove(first!.requestsOmitted, 0);
+      assert.equal(first!.othersOmitted, 4);
+      assert.deepEqual(second, first);
+      assert.deepEqual(third, first);
+    }),
+  );
+
   it.effect("stores each omitted item ID once per handoff record", () =>
     Effect.gen(function* () {
       const omitted = TurnItemId.make("item:omitted-during-preparation");

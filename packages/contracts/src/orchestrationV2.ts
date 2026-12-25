@@ -1632,6 +1632,8 @@ export const OrchestrationV2ContextHandoff = Schema.Struct({
     from: PositiveInt,
     to: PositiveInt,
   }),
+  /** The runs it hands over, when the target ran some of the range itself. Read `handoffCoversRun`. */
+  coveredRuns: Schema.optional(Schema.Array(Schema.Struct({ from: PositiveInt, to: PositiveInt }))),
   strategy: Schema.Literals([
     "delta_since_target_last_seen",
     "fork_delta_summary",
@@ -1677,6 +1679,15 @@ export const OrchestrationV2ContextHandoff = Schema.Struct({
   updatedAt: Schema.DateTimeUtc,
 });
 export type OrchestrationV2ContextHandoff = typeof OrchestrationV2ContextHandoff.Type;
+
+/** Whether a handoff brings this run of its source, which `coveredRunOrdinals` alone cannot tell. */
+export const handoffCoversRun = (
+  handoff: Pick<OrchestrationV2ContextHandoff, "coveredRunOrdinals" | "coveredRuns">,
+  ordinal: number,
+): boolean =>
+  (handoff.coveredRuns ?? [handoff.coveredRunOrdinals]).some(
+    ({ from, to }) => ordinal >= from && ordinal <= to,
+  );
 
 export const OrchestrationV2ProviderTurn = Schema.Struct({
   id: ProviderTurnId,

@@ -3,6 +3,7 @@ import {
   isCompactionCommandMessage,
   isEligibleHumanRulingMessage,
   isHtmlCardCreationSource,
+  type OrchestrationV2ContextHandoff,
   type OrchestrationV2HandoffCarried,
   type OrchestrationV2HandoffOmission,
   type OrchestrationV2HistoricalMessage,
@@ -11,6 +12,7 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import { historicalMessage } from "@t3tools/provider-core/server/handoffBudget";
 import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
 
 import { removeCommandSecrets, removeSecrets } from "./handoffSecrets.ts";
 import { cancelledBeforeStart } from "./RestartBackgroundNote.ts";
@@ -37,7 +39,10 @@ function senderOf(
     isAnswer(item) ||
     (item.createdBy === "user" && isHtmlCardCreationSource(item.creationSource)) ||
     // Imported conversations have no run; the server stores their prompts under its own name.
-    (item.createdBy === "user" && item.runId === null && item.scheduledTaskId === undefined)
+    (item.createdBy === "user" &&
+      item.runId === null &&
+      item.scheduledTaskId === undefined &&
+      item.context?.guest === undefined)
   )
     return "user";
   if (director === null || item.createdBy !== "agent" || item.scheduledTaskId !== undefined)
@@ -47,6 +52,8 @@ function senderOf(
     return from === undefined && item.creationSource === "mcp" ? "director" : "other";
   return from !== undefined && director.threadIds.has(from) ? "director" : "other";
 }
+
+const CLEAN_CHARS_AT_ONCE = 100_000;
 
 const RUNNING = new Set<string>(["pending", "running", "waiting"]);
 const STEP = { completed: "done", running: "in progress", pending: "open" } as const;
@@ -97,13 +104,13 @@ function answerText(
  * Turns stored items into handoff messages. Secret cards have no text here and must never get one,
  * and other text loses the secrets it is known to hold.
  */
-export function handoffMessages(input: {
+export const handoffMessages = Effect.fn("orchestrationV2.handoffMessages")(function* (input: {
   readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
   readonly runs?: ReadonlyArray<OrchestrationV2Run> | undefined;
   readonly director: ThreadDirector | null;
   /** Where secret cards write files. A command that names it can print a secret, so it stays out. */
   readonly secretFilesDir: string;
-}): ReadonlyArray<OrchestrationV2HistoricalMessage> {
+}) {
   const runs = new Map(input.runs?.map((run) => [run.id, run]));
   const answered = new Set<string>(
     input.items.flatMap((item) =>
@@ -168,10 +175,20 @@ export function handoffMessages(input: {
       },
     ];
   };
-  return input.items
-    .flatMap(read)
-    .map((message) => ({ ...message, text: removeSecrets(message.text) }));
-}
+  const messages: Array<OrchestrationV2HistoricalMessage> = [];
+  let unbroken = 0;
+  for (const item of input.items) {
+    for (const message of read(item)) {
+      messages.push({ ...message, text: removeSecrets(message.text) });
+      unbroken += message.text.length;
+    }
+    // A long thread holds megabytes, and nothing else on the server runs meanwhile.
+    if (unbroken < CLEAN_CHARS_AT_ONCE) continue;
+    unbroken = 0;
+    yield* Effect.yieldNow;
+  }
+  return messages;
+});
 
 const minute = (iso: string) => `${iso.slice(0, 16).replace("T", " ")}Z`;
 
@@ -512,21 +529,61 @@ export function handoffCarried(input: {
   };
 }
 
+/** The share as it stands after a delivery that had room for all but `dropped`. */
+export function carriedAfterDelivery(
+  handoff: OrchestrationV2ContextHandoff & {
+    readonly history: NonNullable<OrchestrationV2ContextHandoff["history"]>;
+  },
+  dropped: ReadonlySet<string>,
+): OrchestrationV2HandoffCarried {
+  const { messages, omissions = [], omittedItems } = handoff.history;
+  const lost = messages.filter((message) => dropped.has(message.itemId));
+  return handoffCarried({
+    messages: messages.filter((message) => !dropped.has(message.itemId)),
+    omissions: [...omissions, ...lost.map(omissionOf)],
+    omittedItems: omittedItems + lost.length,
+    since: handoff.carried?.since,
+  });
+}
+
+/** Sorted ordinals as ranges: 5, 8 and 9 become 5-5 and 8-9. */
+export function runRanges(
+  ordinals: ReadonlyArray<number>,
+): ReadonlyArray<{ readonly from: number; readonly to: number }> {
+  const ranges: Array<{ from: number; to: number }> = [];
+  for (const ordinal of new Set(ordinals.toSorted((a, b) => a - b))) {
+    const last = ranges.at(-1);
+    if (last?.to === ordinal - 1) last.to = ordinal;
+    else ranges.push({ from: ordinal, to: ordinal });
+  }
+  return ranges;
+}
+
+const MAX_NAMED_RANGES = 12;
+
 /** Says which time this record covers and where the rest of it can be read. */
 export function handoffCoverage(input: {
   readonly threadId: ThreadId;
   readonly coveredRunOrdinals: { readonly from: number; readonly to: number };
+  /** The exact runs of a returning session, which may have run some of the range itself. */
+  readonly coveredRuns?: ReadonlyArray<{ readonly from: number; readonly to: number }>;
   readonly messages: ReadonlyArray<OrchestrationV2HistoricalMessage>;
   /** The target session has worked on this thread before. */
   readonly returning: boolean;
 }): string {
   const from = input.messages.at(0)?.sentAt;
   const to = input.messages.at(-1)?.sentAt;
-  const { coveredRunOrdinals: runs } = input;
+  const { coveredRunOrdinals: runs, coveredRuns = [] } = input;
+  const missed =
+    coveredRuns.length < 2
+      ? `runs ${runs.from}-${runs.to}`
+      : coveredRuns.length > MAX_NAMED_RANGES
+        ? `${coveredRuns.reduce((sum, range) => sum + range.to - range.from + 1, 0)} of the runs ${runs.from}-${runs.to}`
+        : `runs ${coveredRuns.map(({ from, to }) => (from === to ? from : `${from}-${to}`)).join(", ")}`;
   const time = from === undefined || to === undefined ? "" : `, ${minute(from)} to ${minute(to)}`;
   return [
     input.returning
-      ? `Context handoff. You worked in this T3 thread before, but runs ${runs.from}-${runs.to}${time} went on without you.`
+      ? `Context handoff. You worked in this T3 thread before, but ${missed}${time}, went on without you.`
       : `Context handoff. This T3 thread has a history you have not seen: runs ${runs.from}-${runs.to}${time}.`,
     `Below is T3 Code's own record of it, oldest first. Read what is missing with t3_thread_read({threadId:"${input.threadId}"}): it pages back from the newest message with beforePosition=earlierPosition, view:"activity" adds commands and tool calls, and itemId reads one item in full. t3_thread_search finds messages by their words.`,
   ].join("\n");

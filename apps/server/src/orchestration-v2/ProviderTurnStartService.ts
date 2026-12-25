@@ -12,6 +12,7 @@ import {
 import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts/chatAttachment";
 import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts/model";
 import {
+  handoffCoversRun,
   WORKSPACE_MISSING_ERROR_CODE,
   missingWorkspaceMessage,
   findProviderHandoffAtRewindBoundary,
@@ -1169,8 +1170,7 @@ export const layer: Layer.Layer<
               source.status === "rolled_back" &&
               source.completedAt !== null &&
               DateTime.isGreaterThan(source.completedAt, handoff.createdAt) &&
-              source.ordinal >= handoff.coveredRunOrdinals.from &&
-              source.ordinal <= handoff.coveredRunOrdinals.to,
+              handoffCoversRun(handoff, source.ordinal),
           )
         );
       const isOwnSummary = (handoff: OrchestrationV2ContextHandoff) =>
@@ -3268,8 +3268,7 @@ export const layer: Layer.Layer<
           // threads count. The destination's own answers still end what is owed.
           const covered = deliveryRuns.filter(
             (source) =>
-              source.ordinal >= handoff.coveredRunOrdinals.from &&
-              source.ordinal <= handoff.coveredRunOrdinals.to &&
+              handoffCoversRun(handoff, source.ordinal) &&
               source.ordinal < run.ordinal &&
               source.providerThreadId !== null &&
               (source.providerThreadId === providerThread.id ||

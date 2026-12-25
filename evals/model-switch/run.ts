@@ -105,11 +105,13 @@ const post = Effect.fn("evaluateModelSwitch.post")(function* (body: unknown) {
 const promptOf = (entry: Case) =>
   values.prompts === undefined
     ? switchPrompt(entry)
-    : NodeFS.readFileSync(NodePath.join(values.prompts, `${entry.id}.txt`), "utf8");
+    : Effect.sync(() =>
+        NodeFS.readFileSync(NodePath.join(values.prompts!, `${entry.id}.txt`), "utf8"),
+      );
 
 const runSample = Effect.fn("evaluateModelSwitch.sample")(function* (entry: Case, model: string) {
   const calls: Array<Call> = [];
-  const input: Array<unknown> = [{ role: "user", content: promptOf(entry) }];
+  const input: Array<unknown> = [{ role: "user", content: yield* promptOf(entry) }];
   let text = "";
   let tokens = 0;
   for (let step = 0; step < 3; step++) {

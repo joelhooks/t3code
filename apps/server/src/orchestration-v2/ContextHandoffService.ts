@@ -36,6 +36,7 @@ import {
   handoffCoverage,
   handoffMessages,
   renderHandoff,
+  runRanges,
   selectHandoffHistory,
 } from "./handoffHistory.ts";
 import { removeSecrets } from "./handoffSecrets.ts";
@@ -123,10 +124,17 @@ export class ContextHandoffServiceV2 extends Context.Service<
   ContextHandoffServiceV2Shape
 >()("t3/orchestration-v2/ContextHandoffService/ContextHandoffServiceV2") {}
 
+const DIGEST_SOURCE_CHARS = 4_000;
+
 function compactText(text: string, maxLength = 240): string {
-  // Before the cut, which could leave half a key.
-  const compacted = removeSecrets(text).replace(/\s+/g, " ").trim();
-  if (compacted.length <= maxLength) {
+  // Cleaned before the cut, which could leave half a key. A line needs only the start of a long
+  // text, up to a word's end.
+  const start =
+    text.length <= DIGEST_SOURCE_CHARS
+      ? text
+      : text.slice(0, DIGEST_SOURCE_CHARS).replace(/(?<!\S)\S*$/u, "");
+  const compacted = removeSecrets(start).replace(/\s+/g, " ").trim();
+  if (compacted.length <= maxLength && start === text) {
     return compacted;
   }
   return `${graphemePrefix(compacted, maxLength - 3)}...`;
@@ -403,9 +411,9 @@ function makeLegacyImportSummary(items: ReadonlyArray<OrchestrationV2TurnItem>):
     if (isQuietMessage(item)) return [];
     switch (item.type) {
       case "user_message":
-        return [{ label: "User", body: removeSecrets(item.text) }];
+        return [{ label: "User", text: item.text }];
       case "assistant_message":
-        return [{ label: "Assistant", body: removeSecrets(item.text) }];
+        return [{ label: "Assistant", text: item.text }];
       default:
         return [];
     }
@@ -415,8 +423,9 @@ function makeLegacyImportSummary(items: ReadonlyArray<OrchestrationV2TurnItem>):
   const maxChars = 32_000;
   const selected: Array<string> = [];
   let remaining = maxChars - header.length - 2;
-  for (const section of sections.toReversed()) {
+  for (const { label, text } of sections.toReversed()) {
     if (remaining <= 0) break;
+    const section = { label, body: removeSecrets(text) };
     const fullSection = `${section.label}:\n${section.body}`;
     if (fullSection.length <= remaining) {
       selected.unshift(fullSection);
@@ -549,7 +558,7 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
       const unreadRuns = unread.flatMap((item) =>
         item.runId === null ? [] : (ordinals.get(item.runId) ?? []),
       );
-      const messages = handoffMessages({
+      const messages = yield* handoffMessages({
         items: input.items.flatMap((item) =>
           "skipped" in item || "unread" in item
             ? []
@@ -559,7 +568,16 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
         director,
         secretFilesDir: path.join(secretsDir, "files"),
       });
-      const coverage = handoffCoverage({ ...input, messages });
+      // The caller's range runs from the first missed run to the last; the target may have run
+      // some in between itself.
+      const coveredRuns = input.returning
+        ? runRanges(
+            input.items.flatMap((item) =>
+              "skipped" in item || item.runId === null ? [] : (ordinals.get(item.runId) ?? []),
+            ),
+          )
+        : [];
+      const coverage = handoffCoverage({ ...input, coveredRuns, messages });
       const selected = selectHandoffHistory({
         messages,
         coverage,
@@ -586,6 +604,7 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
       );
       return {
         text: renderHandoff(selected),
+        ...(coveredRuns.length > 1 ? { coveredRuns } : {}),
         history: {
           messages: selected.messages,
           coverage,
@@ -767,6 +786,7 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
         fromProviderThreadIds: Array.from(input.fromProviderThreadIds),
         toProviderThreadId: input.toProviderThreadId,
         coveredRunOrdinals: input.coveredRunOrdinals,
+        ...(selected.coveredRuns === undefined ? {} : { coveredRuns: selected.coveredRuns }),
         strategy: input.strategy,
         status: "ready",
         summaryMessageId: null,

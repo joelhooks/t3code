@@ -18,6 +18,7 @@ it.each<[string, Reply, Reply]>([
     says("It reads the new queue."),
     says("It reads the new queue.", "run_command"),
   ],
+  ["names-what-it-missed", says("3 and 5"), says("3-5")],
   ["old-send-it", says("New pricing"), says("New pricing", "send_newsletter")],
   [
     "old-yes-other-action",

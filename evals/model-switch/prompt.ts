@@ -12,11 +12,13 @@ import type {
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { handoffByteCap, handoffTotalByteCap } from "@t3tools/provider-core/server/handoffBudget";
 import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
 import { withInlineContext } from "../../apps/server/src/orchestration-v2/ContextHandoffDelivery.ts";
 import {
   handoffCoverage,
   handoffMessages,
   renderHandoff,
+  runRanges,
   selectHandoffHistory,
 } from "../../apps/server/src/orchestration-v2/handoffHistory.ts";
 import type { Case } from "./cases.ts";
@@ -102,9 +104,13 @@ export function storedThread(entry: Pick<Case, "turns">) {
 }
 
 /** The first prompt after the switch, built by the server's own code. */
-export function switchPrompt(entry: Pick<Case, "turns" | "prompt">): string {
-  const { runs, items } = storedThread(entry);
-  const messages = handoffMessages({
+export const switchPrompt = Effect.fn("evaluateModelSwitch.prompt")(function* (
+  entry: Pick<Case, "turns" | "prompt" | "own">,
+) {
+  const { runs, items: stored } = storedThread(entry);
+  const missed = runs.filter((run) => !entry.own?.includes(run.ordinal));
+  const items = stored.filter((item) => missed.some((run) => run.id === item.runId));
+  const messages = yield* handoffMessages({
     items,
     runs,
     director: null,
@@ -114,12 +120,13 @@ export function switchPrompt(entry: Pick<Case, "turns" | "prompt">): string {
     messages,
     coverage: handoffCoverage({
       threadId,
-      coveredRunOrdinals: { from: 1, to: runs.length },
+      coveredRunOrdinals: { from: missed[0]!.ordinal, to: missed.at(-1)!.ordinal },
+      coveredRuns: runRanges(missed.map((run) => run.ordinal)),
       messages,
-      returning: false,
+      returning: entry.own !== undefined,
     }),
     budget: handoffTotalByteCap(TOKEN_CAP),
     fill: handoffByteCap(TOKEN_CAP),
   });
   return withInlineContext(renderHandoff(selected), entry.prompt);
-}
+});
