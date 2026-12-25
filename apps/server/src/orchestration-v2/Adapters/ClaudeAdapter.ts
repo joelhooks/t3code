@@ -2016,6 +2016,23 @@ export const makeClaudeQueryRunner = (
       };
       let descendants: ReturnType<typeof trackDescendants> | undefined;
       const cliId = NodeCrypto.randomUUID();
+      const { registerGated } = providerProcesses;
+      // A CLI that could not be recorded is stopped before it runs, and only this says why. In a
+      // span, because a service keeps no log line written outside one.
+      const recordProcess =
+        registerGated &&
+        ((pid: number) =>
+          registerGated(pid).catch((cause: unknown) => {
+            runFork(
+              Effect.logWarning("orchestration-v2.claude-process-record-failed", {
+                threadId: input.threadId,
+                cause,
+              }).pipe(
+                Effect.withSpan("claude.processRecord.failed", { root: true, level: "Warn" }),
+              ),
+            );
+            throw cause;
+          }));
       const spawnProcess =
         options.spawnClaudeCodeProcess ??
         ((spawnOptions: ClaudeSpawnOptions) => {
@@ -2033,7 +2050,7 @@ export const makeClaudeQueryRunner = (
               stopScope,
               appendStderr,
               stderrDone,
-              providerProcesses.registerGated,
+              recordProcess,
               launchChild,
             );
             if (unit !== undefined) {
