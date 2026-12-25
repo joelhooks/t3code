@@ -483,11 +483,25 @@ export function heldAnswerItemIds(
   });
 }
 
-/** The result, followed by one line on the answers the task gave before it that were never sent. */
-export function withHeldAnswers(result: string, held: HeldAnswers | undefined): string {
-  if (held === undefined) return result;
+/**
+ * The result, followed by one line on the answers the task gave before it that were never sent.
+ * `unlistedIn` is the linked thread where some may not have been found.
+ */
+export function withHeldAnswers(
+  result: string,
+  held: HeldAnswers | undefined,
+  unlistedIn?: { readonly environmentId: EnvironmentId; readonly threadId: ThreadId },
+): string {
+  const lookThere =
+    unlistedIn &&
+    `t3_thread_read ${JSON.stringify({ environmentId: unlistedIn.environmentId, threadId: unlistedIn.threadId, view: "messages" })}`;
+  if (held === undefined) {
+    return lookThere === undefined
+      ? result
+      : `${result}\n\nT3 could not list the earlier answers this task gave, so some may not have been delivered. To look for them: ${lookThere}`;
+  }
   const answers = held.count === 1 ? "1 earlier answer" : `${held.count} earlier answers`;
-  return `${result}\n\nNot delivered before: this task gave ${answers} while its own work was still running, and this result may not repeat what they say. Read before you rely on it: ${held.read}`;
+  return `${result}\n\nNot delivered before: this task gave ${answers} while its own work was still running, and this result may not repeat what they say. Read before you rely on it: ${held.read}${lookThere === undefined ? "" : `. T3 did not look through all of them; for the rest: ${lookThere}`}`;
 }
 
 export function subagentHoldsCompletion(

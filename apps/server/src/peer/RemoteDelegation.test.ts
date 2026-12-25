@@ -551,9 +551,16 @@ const boxToolkitLayer = (thread: BoxThread, options?: BoxOptions) => {
           options.itemId === undefined
             ? replies.filter((entry) => options.view === "activity" || entry.type !== "error")
             : replies.filter((entry) => entry.id === options.itemId);
-        const matching = visible
-          .filter((entry) => entry.position > (options.afterPosition ?? -1))
-          .slice(0, yield* Ref.get(thread.pageSize));
+        const size = yield* Ref.get(thread.pageSize);
+        const before = visible.filter(
+          (entry) => entry.position < (options.beforePosition ?? Number.POSITIVE_INFINITY),
+        );
+        const backward = options.beforePosition !== undefined;
+        const matching = backward
+          ? before.slice(-size)
+          : visible
+              .filter((entry) => entry.position > (options.afterPosition ?? -1))
+              .slice(0, size);
         return {
           items: matching.map(({ id, runId: itemRunId, text, position, type }) => {
             const baseItem = {
@@ -615,7 +622,7 @@ const boxToolkitLayer = (thread: BoxThread, options?: BoxOptions) => {
             options.itemId === undefined &&
             matching.length > 0 &&
             visible.some((entry) => entry.position > matching.at(-1)!.position),
-          hasEarlier: false,
+          hasEarlier: backward && before.length > matching.length,
         };
       }),
     interruptThread: (input) =>
@@ -1743,6 +1750,56 @@ it.effect("a task that answered there several times names the answers it never s
       });
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect.each(["cannot be read", "is too long to look through"] as const)(
+  "a task's result arrives although its thread there %s for earlier answers",
+  (why) =>
+    Effect.gen(function* () {
+      const isLookup = (read: OrchestratorMcpThreadReadInput) => read.maxCharsPerItem === 200;
+      const { reads, fetch } = captureThreadReads(
+        yield* FetchHttpClient.Fetch,
+        (read) => why === "cannot be read" && isLookup(read),
+      );
+      return yield* Effect.scoped(
+        Effect.gen(function* () {
+          const { thread, a } = yield* setupDelegation();
+          const delegated = yield* delegateToBox(a);
+          const said = (id: string, run: RunId, text: string) => ({
+            id: TurnItemId.make(id),
+            runId: run,
+            text,
+            type: "assistant_message" as const,
+          });
+          yield* Ref.set(thread.timeline, [
+            said("item:own", boxRunId, "The first answer"),
+            ...Array.from({ length: 20 }, (_, n) =>
+              said(`item:wake-${n}`, RunId.make(`wake-${n}`), "Still on it"),
+            ),
+            said("item:result", boxLaterRunId, "The last answer"),
+          ]);
+          yield* Ref.set(thread.nested, true);
+          yield* Ref.set(thread.status, "completed");
+          yield* Deferred.succeed(thread.finished, undefined);
+          yield* Deferred.succeed(thread.nestedSettled, undefined);
+          const task = yield* taskResult(a, delegated.taskId);
+          const threadId = yield* Ref.get(thread.launched);
+          const lookThere = `t3_thread_read ${JSON.stringify({ environmentId: box.environmentId, threadId, view: "messages" })}`;
+          expect(task?.status).toBe("completed");
+          expect(task?.result).toMatch(/^The last answer\n\n/);
+          expect(task?.result).toContain(lookThere);
+          expect(task?.result).toMatch(
+            why === "cannot be read"
+              ? /T3 could not list the earlier answers this task gave/
+              : /this task gave 9 earlier answers.*T3 did not look through all of them/,
+          );
+          expect(reads.filter(isLookup)).toHaveLength(why === "cannot be read" ? 4 : 10);
+        }),
+      ).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
+    }).pipe(
+      Effect.provideService(RemoteDelegation.FollowRetrySchedule, Schedule.recurs(100)),
+      Effect.provide(NodeHttpServer.layerTest),
+    ),
 );
 
 it.effect("the same key from another provider session is another task", () =>

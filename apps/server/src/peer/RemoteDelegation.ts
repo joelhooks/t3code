@@ -80,6 +80,8 @@ const PENDING_WAIT_MS = 15 * 1_000;
 const FOLLOW_MAX_BACKOFF = Duration.minutes(5);
 /** A follower that hits this many defects in a row fails its task instead of retrying. */
 const FOLLOW_MAX_DEFECTS = 3;
+/** How far a result looks for earlier answers, 100 messages a page. */
+const MAX_EARLIER_ANSWER_PAGES = 10;
 /** How a follower retries; tests step it by hand. */
 export const FollowRetrySchedule = Context.Reference<Schedule.Schedule<unknown>>(
   "t3/peer/RemoteDelegation/FollowRetrySchedule",
@@ -821,13 +823,16 @@ const make = Effect.gen(function* () {
     remote: OrchestrationV2RemoteTaskChild,
     resultRunId: RunId,
   ) {
-    if (remote.runId === undefined || remote.runId === resultRunId) return [];
+    if (remote.runId === undefined || remote.runId === resultRunId)
+      return { itemIds: [], complete: true };
     const { runId: ownRunId } = remote;
     const runs = new Map<RunId, OrchestratorMcpThreadRun>();
-    const shown = new Map<RunId, { readonly foreign: boolean; answer: TurnItemId | undefined }>();
-    // Position 0 is the message that started the thread, as in `lastReply`.
-    let afterPosition: number | null = 0;
-    while (afterPosition !== null) {
+    let items: ReadonlyArray<OrchestratorMcpThreadTimelineItem> = [];
+    // From the newest page back to the task's own run. An older peer has no way back and serves
+    // the first page instead, so there it goes forward to the result.
+    let complete = false;
+    let cursor: { readonly beforePosition?: number; readonly afterPosition?: number } = {};
+    for (let page = 0; !complete && page < MAX_EARLIER_ANSWER_PAGES; page += 1) {
       const read: OrchestratorMcpThreadReadResult = yield* forwarding.readThread(
         scope,
         remote.environmentId,
@@ -837,29 +842,42 @@ const make = Effect.gen(function* () {
           limit: 100,
           runLimit: 50,
           maxCharsPerItem: 200,
-          afterPosition,
+          ...cursor,
         },
       );
       for (const run of read.recentRuns) runs.set(run.runId, run);
-      const end = read.items.findIndex((item) => item.runId === resultRunId);
-      for (const item of end === -1 ? read.items : read.items.slice(0, end)) {
-        if (item.runId === null) continue;
-        const run = shown.get(item.runId) ?? {
-          foreign:
-            item.type === "user_message" &&
-            (item.createdBy === "user" ||
-              item.senderThreadId !== undefined ||
-              item.linkedSender !== undefined),
-          answer: undefined,
-        };
-        if (item.type === "assistant_message" && item.text?.trim()) run.answer = item.itemId;
-        shown.set(item.runId, run);
-      }
-      afterPosition = end === -1 && read.hasMore ? read.nextPosition : null;
+      // Later pages on the way back also have more after them.
+      const forward: boolean =
+        cursor.afterPosition !== undefined ||
+        (page === 0 && read.earlierPosition === undefined && read.hasMore);
+      items = forward ? [...items, ...read.items] : [...read.items, ...items];
+      const next: number | null | undefined = forward
+        ? read.hasMore
+          ? read.nextPosition
+          : null
+        : read.earlierPosition;
+      const last = forward ? resultRunId : ownRunId;
+      if (next == null || read.items.some((item) => item.runId === last)) complete = true;
+      else cursor = forward ? { afterPosition: next } : { beforePosition: next };
+    }
+    const shown = new Map<RunId, { readonly foreign: boolean; answer: TurnItemId | undefined }>();
+    const end = items.findIndex((item) => item.runId === resultRunId);
+    for (const item of end === -1 ? items : items.slice(0, end)) {
+      if (item.runId === null) continue;
+      const run = shown.get(item.runId) ?? {
+        foreign:
+          item.type === "user_message" &&
+          (item.createdBy === "user" ||
+            item.senderThreadId !== undefined ||
+            item.linkedSender !== undefined),
+        answer: undefined,
+      };
+      if (item.type === "assistant_message" && item.text?.trim()) run.answer = item.itemId;
+      shown.set(item.runId, run);
     }
     const inOrder = [...shown.keys()];
     const ownOrdinal = runs.get(ownRunId)?.ordinal;
-    return [...shown]
+    const itemIds = [...shown]
       .filter(([runId, { foreign }], index) => {
         const run = runs.get(runId);
         const beforeTheTask =
@@ -874,6 +892,7 @@ const make = Effect.gen(function* () {
       })
       .flatMap(([, { answer }]) => (answer === undefined ? [] : [answer]))
       .toReversed();
+    return { itemIds, complete };
   });
 
   /**
@@ -1195,24 +1214,42 @@ const make = Effect.gen(function* () {
           owner?.result == null
             ? yield* lastReply(scope, remote, runId, status === "failed", status === "completed")
             : { text: owner.result, executedModel: owner.executedModel };
-        const held = owner?.result == null ? yield* earlierAnswers(scope, remote, runId) : [];
-        const readHere = yield* projections.getItemIdsShownByReads({
-          readerThreadId: parentThreadId,
-          threadId,
-          itemIds: held,
-          since: task.startedAt ?? DateTime.makeUnsafe(0),
-        });
+        const held =
+          owner?.result != null
+            ? { itemIds: [], complete: true }
+            : yield* earlierAnswers(scope, remote, runId).pipe(
+                Effect.bindTo("found"),
+                Effect.bind("read", ({ found }) =>
+                  projections.getItemIdsShownByReads({
+                    readerThreadId: parentThreadId,
+                    threadId,
+                    itemIds: found.itemIds,
+                    since: task.startedAt ?? DateTime.makeUnsafe(0),
+                  }),
+                ),
+                Effect.map(({ found, read }) => ({
+                  ...found,
+                  itemIds: found.itemIds.filter((itemId) => !read.has(itemId)),
+                })),
+                Effect.retry({ schedule: followRetry, times: 3 }),
+                // The result is here already, and must not wait for what is only said beside it.
+                Effect.catchCauseIf(
+                  (cause) => !Cause.hasInterruptsOnly(cause),
+                  (cause) =>
+                    Effect.logWarning("Could not list a linked task's earlier answers", {
+                      taskId,
+                      cause,
+                    }).pipe(Effect.as({ itemIds: [], complete: false })),
+                ),
+              );
         yield* complete(
           parentThreadId,
           taskId,
           terminalStatus(status),
           withHeldAnswers(
             reply.text ?? noReply,
-            heldAnswers(
-              threadId,
-              held.filter((itemId) => !readHere.has(itemId)),
-              environmentId,
-            ),
+            heldAnswers(threadId, held.itemIds, environmentId),
+            held.complete ? undefined : { environmentId, threadId },
           ),
           "ran-out",
           undefined,
