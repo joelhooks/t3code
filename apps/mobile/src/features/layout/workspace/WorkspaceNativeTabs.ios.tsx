@@ -43,13 +43,16 @@ import { useDecisionInboxUrgentCount } from "../../decision-inbox/decisionInboxS
 import { useAppearancePreferences } from "../../settings/appearance/AppearancePreferencesProvider";
 import { useAccentPalette } from "../../settings/appearance/useAccentPalette";
 import { inboxDotIcon } from "./inboxDotIcon";
+import { TAB_COLORS } from "./tab-colors";
 
-// A crown is gold in every theme, so Home's selected color doesn't follow the accent.
 const goldCrown = (gold: string) => {
   const item = { selected: { tabBarItemIconColor: gold } };
   return { stacked: item, inline: item, compactInline: item };
 };
-const GOLD_CROWN = { dark: goldCrown("#fbbf24"), light: goldCrown("#b27c00") };
+const GOLD_CROWN = {
+  dark: goldCrown(TAB_COLORS.dark.crown),
+  light: goldCrown(TAB_COLORS.light.crown),
+};
 
 const PULL_REQUEST_ICON = require("../../../../assets/icons/pull-request.png");
 const ISSUE_ICON = require("../../../../assets/icons/issue.png");
@@ -223,9 +226,7 @@ export function WorkspaceNativeTabs(props: {
   const showsInboxDot = urgentInboxCount > 0;
   const inboxDotIcons = useMemo(() => {
     if (!showsInboxDot) return null;
-    const dark = themeAppearance === "dark";
-    // UIKit's own badge red and unselected tab color, which an image in its own colors must carry.
-    const shared = { dot: dark ? "#ff4245" : "#ff383c", scale: PixelRatio.get() };
+    const shared = { dot: TAB_COLORS[themeAppearance].inboxDot, scale: PixelRatio.get() };
     const image = (filled: boolean, tint: string) =>
       ({
         type: "imageSource",
@@ -233,7 +234,8 @@ export function WorkspaceNativeTabs(props: {
         renderingMode: "original",
       }) as const;
     return {
-      icon: image(false, dark ? "#ffffff" : "#000000"),
+      // UIKit's own unselected tab color, which an image in its own colors must carry.
+      icon: image(false, themeAppearance === "dark" ? "#ffffff" : "#000000"),
       selectedIcon: image(true, activeTabTintColor),
     };
   }, [activeTabTintColor, showsInboxDot, themeAppearance]);

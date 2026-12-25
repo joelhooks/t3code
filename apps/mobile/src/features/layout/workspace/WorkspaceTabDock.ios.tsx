@@ -1,6 +1,7 @@
 import {
   MOBILE_RAIL_PRIMARY_CAPACITY,
   selectedNavigationTab,
+  tabBarNames,
   visibleNavigationTabs,
 } from "./navigation-tab-order";
 import { requireNativeView } from "expo";
@@ -12,6 +13,7 @@ import { useDeviceType } from "../../../native/native-layout-metrics";
 import { useDecisionInboxUrgentCount } from "../../decision-inbox/decisionInboxStore";
 import { useAccentPalette } from "../../settings/appearance/useAccentPalette";
 import { JsGlassTabDock, usesJsGlassTabDock } from "./JsGlassTabDock";
+import { TAB_COLORS } from "./tab-colors";
 import {
   resolveNavigationTabLabel,
   useHomeTabLabel,
@@ -30,7 +32,9 @@ const NativeSidebarTabBar = requireNativeView<
     tabs: readonly string[];
     selectedTab: string;
     tabLabels: Readonly<Record<string, string>>;
-    tabBadges?: Readonly<Record<string, string>>;
+    showsInboxDot: boolean;
+    inboxDotColor: string;
+    crownColor: string;
     selectedColor: string;
     appearance: string;
     showsCompose: boolean;
@@ -65,17 +69,21 @@ export function WorkspaceTabDock(props: {
   ];
   const selectTab = useSelectWorkspaceTab();
   const urgentInboxCount = useDecisionInboxUrgentCount();
-  const inboxBadge =
-    urgentInboxCount > 0 ? (urgentInboxCount > 99 ? "99+" : String(urgentInboxCount)) : undefined;
+  const showsInboxDot = urgentInboxCount > 0;
   const palette = useAccentPalette();
-  const tabLabels = Object.fromEntries(
+  const tabNames = Object.fromEntries(
     tabs.map((tab) => [
       tab,
       tab === "settings" ? gt`Settings` : resolveNavigationTabLabel(tab, homeLabel, m),
     ]),
   );
-  const tabBadges: Readonly<Record<string, string>> = inboxBadge ? { inbox: inboxBadge } : {};
+  const { labels: tabLabels, key: tabBarKey } = tabBarNames(
+    tabs,
+    tabNames,
+    showsInboxDot ? gt`${{ count: urgentInboxCount }} urgent` : null,
+  );
   const { colorScheme } = useControlTheme();
+  const tabColors = TAB_COLORS[colorScheme];
   const compose = useWorkspaceCompose();
   // Floating tabs carry compose beside them, and keep its room when it's gone so the tabs hold still.
   const compact = useFloatingWorkspaceTabs();
@@ -106,7 +114,7 @@ export function WorkspaceTabDock(props: {
         tabs={tabs}
         selected={selected}
         tabLabels={tabLabels}
-        inboxBadge={inboxBadge}
+        showsInboxDot={showsInboxDot}
         compact={compact}
         width={width}
         constrainMediumWidth={layout.variant === "medium" && !sidebarCompose}
@@ -118,8 +126,6 @@ export function WorkspaceTabDock(props: {
     );
   }
   if (props.hidden) return null;
-  // UIKit loses accessible names when updating nil-titled items in place.
-  const tabBarKey = tabs.map((tab) => `${tab}=${tabLabels[tab]}`).join(":");
   return (
     <View
       pointerEvents="box-none"
@@ -136,7 +142,9 @@ export function WorkspaceTabDock(props: {
         tabs={tabs}
         selectedTab={selected}
         tabLabels={tabLabels}
-        tabBadges={tabBadges}
+        showsInboxDot={showsInboxDot}
+        inboxDotColor={tabColors.inboxDot}
+        crownColor={tabColors.crown}
         selectedColor={palette.activeTab}
         appearance={colorScheme}
         showsCompose={onCompose !== undefined}

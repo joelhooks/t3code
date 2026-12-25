@@ -194,3 +194,22 @@ export function resolveSelectedNavigationTab(
   if (selected === "inbox" && enabled.includes("threads")) return "threads";
   return enabled[0];
 }
+
+/**
+ * What VoiceOver calls each tab, and the key a UIKit bar is built under. UIKit loses accessible
+ * names when nil-titled items change in place, so new names rebuild the bar. The urgent count stays
+ * out of the key: it changes often, and a rebuild would drop a touch on the bar.
+ */
+export function tabBarNames(
+  tabs: readonly (NavigationTab | "settings")[],
+  names: Readonly<Record<string, string>>,
+  inboxUrgent: string | null,
+) {
+  return {
+    labels:
+      inboxUrgent !== null && names.inbox !== undefined
+        ? { ...names, inbox: `${names.inbox}, ${inboxUrgent}` }
+        : names,
+    key: tabs.map((tab) => `${tab}=${names[tab]}`).join(":"),
+  };
+}

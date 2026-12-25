@@ -45,17 +45,19 @@ final class T3SidebarTabBarView: ExpoView, UITabBarDelegate {
   }
   var selectedTab = "threads" { didSet { updateSelection() } }
   var tabLabels: [String: String] = [:] {
-    didSet { itemsByTab.forEach { tab, item in item.accessibilityLabel = tabLabels[tab] } }
+    didSet { updateItemLabels() }
   }
-  var tabBadges: [String: String] = [:] {
+  var showsInboxDot = false {
+    didSet { if showsInboxDot != oldValue { updateColoredIcons() } }
+  }
+  var inboxDotColor: UIColor = .systemRed { didSet { updateColoredIcons() } }
+  var crownColor: UIColor = .systemYellow { didSet { updateColoredIcons() } }
+  var selectedColor: UIColor = .systemBlue {
     didSet {
-      itemsByTab.forEach { tab, item in
-        let badge = tabBadges[tab]
-        item.badgeValue = (badge?.isEmpty == false) ? badge : nil
-      }
+      tabBar.tintColor = selectedColor
+      updateColoredIcons()
     }
   }
-  var selectedColor: UIColor = .systemBlue { didSet { tabBar.tintColor = selectedColor } }
   var compact = false {
     didSet {
       tabBarTrailing.constant = showsCompose ? (compact ? -64 : -74) : 0
@@ -76,7 +78,10 @@ final class T3SidebarTabBarView: ExpoView, UITabBarDelegate {
     didSet { composeButton.accessibilityLabel = composeLabel }
   }
   var appearance = "light" {
-    didSet { overrideUserInterfaceStyle = appearance == "dark" ? .dark : .light }
+    didSet {
+      overrideUserInterfaceStyle = appearance == "dark" ? .dark : .light
+      updateColoredIcons()
+    }
   }
 
   required init(appContext: AppContext? = nil) {
@@ -147,6 +152,29 @@ final class T3SidebarTabBarView: ExpoView, UITabBarDelegate {
     }
   }
 
+  /// UIKit tints an item's whole icon one color and places its own badge by the bar's shape, so the
+  /// urgent dot and the selected crown's gold are drawn into the images.
+  private func updateColoredIcons() {
+    itemsByTab["home"]?.selectedImage = tabIcon(UIImage(systemName: "crown.fill"), color: crownColor)
+    let dot = showsInboxDot ? inboxDotColor : nil
+    itemsByTab["inbox"]?.image = tabIcon(
+      UIImage(systemName: "tray"), color: showsInboxDot ? unselectedColor : nil, dot: dot)
+    itemsByTab["inbox"]?.selectedImage = tabIcon(
+      UIImage(systemName: "tray.fill"), color: showsInboxDot ? selectedColor : nil, dot: dot)
+    updateItemLabels()
+  }
+
+  /// What UIKit gives the other unselected icons, which an image in its own colors must carry.
+  private var unselectedColor: UIColor {
+    let dark = appearance == "dark"
+    if #available(iOS 26.0, *) { return dark ? .white : .black }
+    return UIColor(white: dark ? 0.46 : 0.6, alpha: 1)
+  }
+
+  private func updateItemLabels() {
+    itemsByTab.forEach { tab, item in item.accessibilityLabel = tabLabels[tab] }
+  }
+
   private func updateItems() {
     tabBar.items = tabs.enumerated().compactMap { index, tab in
       guard let item = itemsByTab[tab] else { return nil }
@@ -176,14 +204,27 @@ final class T3SidebarTabBarView: ExpoView, UITabBarDelegate {
   }
 
   // Give symbols and bitmap assets the same image box; UIKit otherwise scales symbols independently.
-  private func tabIcon(_ image: UIImage?) -> UIImage? {
+  // A color keeps the image in its own colors; without one UIKit tints it. The dot sits on the
+  // icon's upper right corner, inside a gap cut from the icon.
+  private func tabIcon(_ image: UIImage?, color: UIColor? = nil, dot: UIColor? = nil) -> UIImage? {
     guard let image else { return nil }
     let canvas = CGSize(width: 28, height: 28)
     let scale = min(24 / image.size.width, 24 / image.size.height)
     let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
-    return UIGraphicsImageRenderer(size: canvas).image { _ in
-      image.draw(in: CGRect(x: (canvas.width - size.width) / 2, y: (canvas.height - size.height) / 2, width: size.width, height: size.height))
-    }.withRenderingMode(.alwaysTemplate)
+    let frame = CGRect(x: (canvas.width - size.width) / 2, y: (canvas.height - size.height) / 2, width: size.width, height: size.height)
+    return UIGraphicsImageRenderer(size: canvas).image { context in
+      (color.map { image.withTintColor($0, renderingMode: .alwaysOriginal) } ?? image).draw(in: frame)
+      guard let dot else { return }
+      // The proportions of `inboxDotIcon.ts`, so the mark stays the same when the Duo turns.
+      let unit = frame.width / 33
+      let circle = CGRect(x: frame.minX + 24 * unit, y: frame.minY + 4.3 * unit, width: 0, height: 0)
+        .insetBy(dx: -4.25 * unit, dy: -4.25 * unit)
+      context.cgContext.setBlendMode(.clear)
+      context.cgContext.fillEllipse(in: circle.insetBy(dx: -1.5 * unit, dy: -1.5 * unit))
+      context.cgContext.setBlendMode(.normal)
+      dot.setFill()
+      context.cgContext.fillEllipse(in: circle)
+    }.withRenderingMode(color == nil ? .alwaysTemplate : .alwaysOriginal)
   }
 
   private func updateSelection() {

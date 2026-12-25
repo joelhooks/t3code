@@ -11,13 +11,13 @@ import Animated, {
 } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { SymbolView, type AppSymbolName } from "../../../components/ui/AppSymbol";
-import { AppText as Text } from "../../../components/ui/AppText";
 import { GlassSurface } from "../../../components/ui/GlassSurface";
 import { useControlTheme } from "../../../components/ui/useControlTheme";
 import { MOBILE_MOTION } from "../../../lib/designTokens";
 import { themeColorWithAlpha } from "../../../lib/mobileTheme";
 import { useAccentPalette } from "../../settings/appearance/useAccentPalette";
 import type { NavigationTab } from "./navigation-tab-order";
+import { TAB_COLORS } from "./tab-colors";
 import { NAVIGATION_TAB_ICONS } from "./navigation-tabs";
 
 const nativeControlsModule = requireOptionalNativeModule<{
@@ -53,7 +53,7 @@ export function JsGlassTabDock(props: {
   readonly tabs: readonly (NavigationTab | "settings")[];
   readonly selected: NavigationTab | "settings";
   readonly tabLabels: Readonly<Record<string, string>>;
-  readonly inboxBadge: string | undefined;
+  readonly showsInboxDot: boolean;
   readonly compact: boolean;
   readonly width: number | undefined;
   readonly constrainMediumWidth: boolean;
@@ -171,7 +171,8 @@ export function JsGlassTabDock(props: {
             {props.tabs.map((tab) => {
               const isSelected = props.selected === tab;
               const label = props.tabLabels[tab] ?? tab;
-              const showBadge = tab === "inbox" && props.inboxBadge !== undefined;
+              const selectedColor =
+                tab === "home" ? TAB_COLORS[colorScheme].crown : palette.activeTab;
               return (
                 <Pressable
                   key={tab}
@@ -185,21 +186,13 @@ export function JsGlassTabDock(props: {
                     <SymbolView
                       name={dockTabIcon(tab, isSelected)}
                       size={21}
-                      tintColor={isSelected ? palette.activeTab : inactiveTabColor}
+                      tintColor={isSelected ? selectedColor : inactiveTabColor}
                     />
-                    {showBadge ? (
+                    {tab === "inbox" && props.showsInboxDot ? (
                       <View
-                        className="absolute -right-1.5 -top-0.5 min-w-[16px] items-center justify-center rounded-full px-1"
-                        style={{ backgroundColor: palette.urgent, height: 16 }}
-                      >
-                        <Text
-                          maxFontSizeMultiplier={1}
-                          className="text-[10px] font-t3-bold tabular-nums"
-                          style={{ color: palette.onHero }}
-                        >
-                          {props.inboxBadge}
-                        </Text>
-                      </View>
+                        className="absolute right-0 top-0 size-2 rounded-full"
+                        style={{ backgroundColor: TAB_COLORS[colorScheme].inboxDot }}
+                      />
                     ) : null}
                   </View>
                 </Pressable>

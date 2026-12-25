@@ -10,11 +10,23 @@ import {
   resolveNavigationTabOrder,
   resolveSelectedNavigationTab,
   selectedNavigationTab,
+  tabBarNames,
   toggleNavigationTabVisibility,
   visibleNavigationTabs,
 } from "./navigation-tab-order";
 
 describe("navigation tab order", () => {
+  it("speaks the urgent count without rebuilding the bar when it changes", () => {
+    const tabs = ["home", "inbox", "settings"] as const;
+    const names = { home: "Home", inbox: "Inbox", settings: "Settings" };
+    const three = tabBarNames(tabs, names, "3 urgent");
+    expect(three.labels).toEqual({ ...names, inbox: "Inbox, 3 urgent" });
+    expect(tabBarNames(tabs, names, null).labels).toEqual(names);
+    expect(tabBarNames(tabs, names, "4 urgent").key).toBe(three.key);
+    expect(tabBarNames(tabs, names, null).key).toBe(three.key);
+    expect(tabBarNames(tabs, { ...names, home: "Rat" }, "3 urgent").key).not.toBe(three.key);
+  });
+
   it("defaults to 3 primary slots + overflow with Home and Inbox configured", () => {
     const options = { homeConfigured: true, inboxAvailable: true };
     expect(resolveNavigationTabOrder(undefined, options)).toEqual([
