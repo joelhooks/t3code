@@ -39,7 +39,9 @@ export interface StoryProviderConfig {
   readonly prefersMessageReferences?: boolean;
   readonly backgroundTasksEndWithProcess?: true;
   readonly hasPendingBackgroundWork?: Effect.Effect<boolean>;
-  readonly handOffThread?: ProviderAdapter.ProviderAdapterSessionRuntime["handOffThread"];
+  readonly handOffThread?: (
+    providerSessionId: ProviderSessionId,
+  ) => ReturnType<NonNullable<ProviderAdapter.ProviderAdapterSessionRuntime["handOffThread"]>>;
   readonly hasRunningDetachedCommand?: Effect.Effect<boolean>;
   readonly idleTimeoutMs?: number;
   readonly continuationKey?: string;
@@ -193,7 +195,7 @@ export const make = (input: {
           : { hasPendingBackgroundWork: input.config.hasPendingBackgroundWork }),
         ...(input.config.handOffThread === undefined
           ? {}
-          : { handOffThread: input.config.handOffThread }),
+          : { handOffThread: () => input.config.handOffThread!(session.providerSessionId) }),
         ...(input.config.hasRunningDetachedCommand === undefined
           ? {}
           : { hasRunningDetachedCommand: input.config.hasRunningDetachedCommand }),

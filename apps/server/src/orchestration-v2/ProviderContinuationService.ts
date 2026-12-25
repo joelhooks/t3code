@@ -274,6 +274,7 @@ export const layer = Layer.effectDiscard(
               summary: "Background activity updated",
             },
             attachments: [],
+            askingProviderThreadId: request.providerThreadId,
             dispatchMode: { type: "queue_after_active" },
             createdBy: "agent",
             // Only buffered wakes use creationSource "provider"; Claude would drain an empty buffer instead of prompting message_text.
