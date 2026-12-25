@@ -419,12 +419,17 @@ export function resolveWorkEntryToolPresentation(
     entry.toolData,
     resolve,
   );
-  if (definition === null || presentation === null || failed || status !== "completed") {
-    return presentation;
-  }
+  if (definition === null || presentation === null) return presentation;
+  const programFailed =
+    definition.summaryAction === "tool-execute" && (failed || status === "failed");
+  if (!programFailed && (failed || status !== "completed")) return presentation;
   const outcomeLabel = t3ToolOutcomeLabel(
     definition.summaryAction,
-    { input: workEntryToolInput(entry), output, outcome: "completed" },
+    {
+      input: workEntryToolInput(entry),
+      output,
+      outcome: programFailed ? "failed" : "completed",
+    },
     resolve,
   );
   return outcomeLabel === undefined ? presentation : { ...presentation, displayName: outcomeLabel };
@@ -1123,7 +1128,7 @@ export function summarizeToolGroup(
   const lowercaseGermanLead =
     /^(?:An|Auf|Nach|Beobachtet|Eingereihte|Geplante|Offene|Verknüpft(?:e)?|Versucht|Set up)\b/u;
   const sentenceLabels = labels.map((label, index) =>
-    index === 0 || (isGerman && !lowercaseGermanLead.test(label))
+    index === 0 || label.startsWith("T3") || (isGerman && !lowercaseGermanLead.test(label))
       ? label
       : label.charAt(0).toLowerCase() + label.slice(1),
   );

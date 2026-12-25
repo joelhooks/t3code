@@ -71,6 +71,7 @@ import * as McpToolExposure from "./McpToolExposure.ts";
 import * as ToolFailures from "./ToolFailures.ts";
 import * as McpWebhookTransport from "./McpWebhookTransport.ts";
 import { HTML_RENDER_TOOL_NAME } from "@t3tools/shared/htmlRender";
+import { PROGRAM_TALLY_META_KEY } from "@t3tools/shared/programTally";
 import {
   compactT3McpToolOutput,
   MAX_TOOL_OUTPUT_IMAGE_BASE64_LENGTH,
@@ -2226,9 +2227,9 @@ const registerToolExecute = Effect.fn("McpHttpServer.registerToolExecute")(funct
       });
       const runPromise = Effect.runPromiseWith(context);
       const refused = yield* refusal;
-      const result: CodeMode.ProgramResult =
+      const { result, tally }: CodeMode.ProgramRun =
         refused !== undefined
-          ? { ok: false, error: refused, calls: [] }
+          ? { result: { ok: false, error: refused, calls: [] }, tally: {} }
           : yield* Effect.promise((signal) =>
               programs.run({
                 code: input.code,
@@ -2244,6 +2245,7 @@ const registerToolExecute = Effect.fn("McpHttpServer.registerToolExecute")(funct
         isError: !fitted.ok,
         structuredContent: fitted,
         content: [{ type: "text", text: encodeJsonText(fitted) }],
+        ...(Object.keys(tally).length === 0 ? {} : { _meta: { [PROGRAM_TALLY_META_KEY]: tally } }),
       });
     }),
   });

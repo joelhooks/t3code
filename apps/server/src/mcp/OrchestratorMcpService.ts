@@ -102,6 +102,7 @@ import {
 import { foldSearchText } from "@t3tools/shared/path";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
+import { withoutProgramTally } from "@t3tools/shared/programTally";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { resolveModelFavoriteSlug } from "@t3tools/shared/serverSettings";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
@@ -1517,7 +1518,7 @@ function turnItemText(item: OrchestrationV2TurnItem): string | null {
       return jsonText({
         toolName: item.toolName,
         input: withoutWebhookSigningSecret(item.input),
-        output: item.output,
+        output: withoutProgramTally(item.output),
         outputExpired: item.outputExpired,
       });
   }
