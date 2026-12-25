@@ -1,5 +1,6 @@
 // oxlint-disable effecttsgo/node-builtin-import -- a real database and a pipe that never answers.
 import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
 import * as NodeSqlite from "node:sqlite";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -664,8 +665,9 @@ describe("watchAntigravityPromptOutcome", () => {
         { concurrency: "unbounded" },
       );
       assert.deepEqual(errors, ["The operation was aborted due to timeout", "stopped"]);
-      // Lets the hanging thread go.
-      yield* fs.writeFileString(silent, "");
+      // Lets the hanging thread go. A write alone would wait for a reader, and one stopped before it
+      // opened the pipe never comes.
+      NodeFS.closeSync(NodeFS.openSync(silent, "r+"));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
