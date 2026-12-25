@@ -1,13 +1,17 @@
+// oxlint-disable effecttsgo/node-builtin-import -- a real database and a pipe that never answers.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeSqlite from "node:sqlite";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import type { OrchestrationV2ProviderFailure } from "@t3tools/contracts/orchestrationV2";
 
+import { readAntigravityDatabase } from "./AntigravityDatabase.ts";
 import { watchAntigravityPromptOutcome } from "./AntigravityTurnOutcome.ts";
 
 const USER_INPUT = 14;
@@ -609,6 +613,60 @@ describe("watchAntigravityPromptOutcome", () => {
         }),
       );
     }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.live("ends no turn over a session log that is locked, damaged or never answers", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const profileDirectory = yield* fs.makeTempDirectoryScoped();
+      const sessionId = "0d8d1f0e-6d0b-4a35-8f0e-3a1c7f1f5b11";
+      const conversations = path.join(profileDirectory, "antigravity-acp", "conversations");
+      yield* fs.makeDirectory(conversations, { recursive: true });
+      const file = path.join(conversations, `${sessionId}.db`);
+      const write = (sql: string) => {
+        const database = new NodeSqlite.DatabaseSync(file);
+        database.exec(sql);
+        return database;
+      };
+      write(
+        "CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, step_payload BLOB)",
+      ).close();
+      const watch = watchAntigravityPromptOutcome(profileDirectory, sessionId);
+      const done = { stopReason: "end_turn" } as const;
+
+      const locked = yield* watch;
+      const holder = write("BEGIN EXCLUSIVE");
+      assert.isUndefined(yield* locked(done));
+      // Locked before the prompt: what the agent itself says still fails the turn.
+      const blind = yield* watch;
+      assert.isUndefined(yield* blind(done));
+      assert.isDefined(yield* blind({ stopReason: "refusal" }));
+      holder.close();
+
+      const damaged = yield* watch;
+      yield* fs.writeFileString(file, "not a database, ".repeat(512));
+      assert.isUndefined(yield* damaged(done));
+
+      if (HostProcess.Platform.defaultValue() === "win32") return;
+      // Nobody writes to the pipe, so opening it hangs as a dead disk does.
+      const silent = path.join(profileDirectory, "silent.db");
+      NodeChildProcess.execFileSync("mkfifo", [silent]);
+      const read = (options: { readonly signal?: AbortSignal; readonly limitMs?: number }) =>
+        Effect.flip(
+          Effect.tryPromise({
+            try: () => readAntigravityDatabase(silent, (query) => query("SELECT 1"), options),
+            catch: (cause) => (cause instanceof Error ? cause.message : String(cause)),
+          }),
+        );
+      const errors = yield* Effect.all(
+        [read({ limitMs: 50 }), read({ signal: AbortSignal.abort(new Error("stopped")) })],
+        { concurrency: "unbounded" },
+      );
+      assert.deepEqual(errors, ["The operation was aborted due to timeout", "stopped"]);
+      // Lets the hanging thread go.
+      yield* fs.writeFileString(silent, "");
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.effect(
