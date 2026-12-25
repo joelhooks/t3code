@@ -120,6 +120,52 @@ interface IdleFlush {
   readonly at: number | "view" | "stop";
 }
 
+/** Text that a turn was writing when the server cut it, as the restart would close it. */
+const closeText = (
+  event: ProviderAdapter.ProviderAdapterEvent,
+  at: DateTime.Utc,
+): ProviderAdapter.ProviderAdapterEvent => {
+  if (event.type === "message.updated") {
+    return event.message.streaming
+      ? { ...event, message: { ...event.message, streaming: false, updatedAt: at } }
+      : event;
+  }
+  if (
+    event.type !== "turn_item.updated" ||
+    !("streaming" in event.turnItem) ||
+    !event.turnItem.streaming
+  ) {
+    return event;
+  }
+  return {
+    ...event,
+    turnItem: {
+      ...event.turnItem,
+      streaming: false,
+      status: "cancelled",
+      completedAt: at,
+      updatedAt: at,
+    },
+  };
+};
+
+/** Says that something ended, and not that it goes on. */
+const isSettledReport = (event: ProviderAdapter.ProviderAdapterEvent) => {
+  switch (event.type) {
+    case "message.updated":
+      return !event.message.streaming;
+    case "turn_item.updated":
+      return isSettledTurnItemStatus(event.turnItem.status);
+    case "node.updated":
+      return !isOpenExecutionNodeStatus(event.node.status);
+    case "subagent.updated":
+      return isSettledSubagentStatus(event.subagent.status);
+    default:
+      // Its write finds out by itself whether the turn is still there to end.
+      return event.type === "turn.terminal";
+  }
+};
+
 /** What the chat says about a completed turn beside its answer. */
 const completionNotices = (terminal: ProviderTerminalEvent) => {
   if (terminal.status !== "completed") return [];
@@ -2197,8 +2243,13 @@ export const layer: Layer.Layer<
         // Per-event ingestion avoids adding a span for every provider snapshot.
         const ingestDelivered = Effect.fnUntraced(function* (
           event: ProviderAdapter.ProviderAdapterEvent,
-          deliveredEvent: ProviderAdapter.ProviderAdapterEvent,
+          filteredEvent: ProviderAdapter.ProviderAdapterEvent,
         ) {
+          const isLate = eventSubscription.isLate?.() === true;
+          const deliveredEvent = isLate
+            ? closeText(filteredEvent, yield* DateTime.now)
+            : filteredEvent;
+          if (isLate && !isSettledReport(deliveredEvent)) return 0;
           const rootTerminalAlreadySeen = yield* Ref.get(rootTerminalSeen);
           const isRootProviderThreadUpdate =
             event.type === "provider_thread.updated" &&

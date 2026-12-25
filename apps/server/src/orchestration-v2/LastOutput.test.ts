@@ -8,6 +8,7 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as DateTime from "effect/DateTime";
@@ -149,6 +150,15 @@ const startTurn = Effect.fnUntraced(function* (world: Effect.Success<typeof make
     driver,
     providerThread: { ...turn.providerThread, status: "active", updatedAt: now },
   });
+  /** Waits until the turn has saved it, and with it all that the agent sent before. */
+  const saved = (matches: (event: OrchestrationV2DomainEvent) => boolean) =>
+    threads.streamStoredEventsFrom({ threadId, afterSequence: 0 }).pipe(
+      Stream.filter(({ event }) => matches(event)),
+      Stream.runHead,
+    );
+  yield* saved(
+    (event) => event.type === "provider-thread.updated" && event.payload.status === "active",
+  );
   const answer = (number: number): ReadonlyArray<ProviderAdapter.ProviderAdapterEvent> => {
     const messageId = MessageId.make(`answer:${number}`);
     const text = `Part ${number}.`;
@@ -230,14 +240,17 @@ const startTurn = Effect.fnUntraced(function* (world: Effect.Success<typeof make
         turnItem: { ...turnItem, text, streaming: true, status: "running", completedAt: null },
       };
     });
-  const command = (status: "running" | "interrupted"): ProviderAdapter.ProviderAdapterEvent => ({
+  const command = (
+    status: "running" | "interrupted" | "completed",
+    number = 0,
+  ): ProviderAdapter.ProviderAdapterEvent => ({
     type: "turn_item.updated",
     driver,
     turnItem: {
       threadId,
       runId: turn.runId,
       nodeId: turn.rootNodeId,
-      id: TurnItemId.make("item:command"),
+      id: TurnItemId.make(`item:command:${number}`),
       providerThreadId: turn.providerThread.id,
       providerTurnId,
       nativeItemRef: null,
@@ -254,6 +267,11 @@ const startTurn = Effect.fnUntraced(function* (world: Effect.Success<typeof make
   });
   return {
     send,
+    savedAnswer: (number: number) =>
+      saved(
+        (event) =>
+          event.type === "turn-item.updated" && event.payload.id === `item:answer:${number}`,
+      ),
     begun,
     command,
     idle: {
@@ -362,6 +380,49 @@ describe("the last output before the server stops", () => {
           }),
         );
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("leaves nothing open that is only saved once the time is over", () =>
+    Effect.gen(function* () {
+      const world = yield* makeWorld;
+      yield* world.server(
+        Effect.gen(function* () {
+          const agent = yield* startTurn(world);
+          const answers = agent.answers(32);
+          yield* agent.send(...agent.begun("Half a", answers.slice(60, 62)));
+          yield* agent.savedAnswer(LAST);
+          const stopping = yield* whileDiskHangs(
+            Effect.gen(function* () {
+              yield* agent.send(
+                ...answers.slice(0, 60),
+                // Each is a write of its own, so the last one comes after the stop is prepared.
+                ...Array.from({ length: 60 }, (_, number) => agent.command("completed", number)),
+                agent.command("running", 60),
+                ...agent.begun("A paragraph.\n\n", answers.slice(62)),
+              );
+              const stopping = yield* Effect.forkDetach(world.stop, { startImmediately: true });
+              yield* TestClock.adjust("1 second");
+              return stopping;
+            }),
+          );
+          yield* Fiber.join(stopping);
+          yield* agent.savedAnswer(31);
+          yield* agent.savedAnswer(30);
+        }),
+      );
+      yield* world.server(
+        Effect.gen(function* () {
+          const { turn } = yield* Queue.take(world.prompts);
+          expect(turn.message.text).toContain("Continue where you left off.");
+          const { runs, answers, texts, commands } = yield* chat;
+          expect(runs).toEqual(["cancelled", "running"]);
+          expect(answers).toBe(32);
+          expect(texts).toContainEqual({ text: "Half a", streaming: false });
+          expect(texts).toContainEqual({ text: "A paragraph.\n\n", streaming: false });
+          expect(commands).not.toContain("running");
+        }),
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.effect("goes on with a turn whose agent reports that the stop ended it", () =>

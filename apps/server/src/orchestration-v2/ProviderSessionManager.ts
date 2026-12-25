@@ -453,6 +453,8 @@ interface SessionSubscriber {
   badEndAt: number;
   /** The last signal to write of an agent that stops. */
   writeUntil: number;
+  /** The time for the last output is over, and the restart is being prepared. */
+  isLate: boolean;
   /** Texts it has the beginning of. They need their end, or they would show as being written. */
   readonly openTexts: Set<string>;
   /** Counts the text left out once there is only time left to save the completion. */
@@ -1381,13 +1383,7 @@ export const layerWithOptions = (
             Effect.orElseSucceed(() => []),
           )).filter(({ type }) => type !== "last_output").length;
         }
-        // What is written after the restart was prepared would open work that it has closed.
-        for (const { subscriber } of waiting) {
-          subscriber.writeUntil = Math.min(
-            subscriber.writeUntil,
-            Math.max(subscriber.completedAt, subscriber.read),
-          );
-        }
+        for (const { subscriber } of waiting) subscriber.isLate = true;
         const late = waiting.flatMap(({ threads, subscriber, completes }) => {
           const { given, read, skippedText = 0 } = subscriber;
           const isSettled = Deferred.isDoneUnsafe(subscriber.settled);
@@ -3283,6 +3279,7 @@ export const layerWithOptions = (
             completedAt: 0,
             badEndAt: 0,
             writeUntil: Infinity,
+            isLate: false,
             openTexts: new Set(),
             skippedText: undefined,
             settled: yield* Deferred.make<void>(),
@@ -3349,6 +3346,7 @@ export const layerWithOptions = (
           );
           return {
             events,
+            isLate: () => subscriber.isLate,
             close: Effect.andThen(detach, Deferred.done(subscriber.settled, Exit.void)),
           } satisfies ProviderAdapter.ProviderAdapterEventSubscription;
         },

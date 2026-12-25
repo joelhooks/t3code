@@ -837,6 +837,11 @@ export interface ProviderAdapterPreparedCompaction {
 
 export interface ProviderAdapterEventSubscription {
   readonly events: Stream.Stream<ProviderAdapterEvent, ProviderAdapterError>;
+  /**
+   * The server stops and has closed what was open. What says that something goes on must not be
+   * written any more: nothing would close it again.
+   */
+  readonly isLate?: () => boolean;
   /** Call it once everything read from `events` is written: a server that stops waits for it. */
   readonly close: Effect.Effect<void>;
 }
