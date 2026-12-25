@@ -5,6 +5,7 @@ import type {
   ThreadRuntimeSummary,
 } from "@t3tools/client-runtime/state/shell";
 import { mSource, msg, plural, part } from "gt-react";
+import { systemNoticeLabel } from "@t3tools/client-runtime/contract-labels";
 import { resolveThreadWorkingStartedAt } from "@t3tools/client-runtime/state/models";
 import type { AssetResource } from "@t3tools/contracts/assets";
 import type { RunId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
@@ -469,7 +470,7 @@ function projectedWorkEntry(
     case "system_notice":
       return {
         ...common,
-        label: item.message,
+        label: systemNoticeLabel(item, resolve),
         ...(item.level === "info" ? {} : { sourceActivityKind: "runtime.warning" }),
       };
     case "error": {

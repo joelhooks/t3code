@@ -8356,5 +8356,6 @@
   "940ae462e03dfa36": ["Den här leverantören använder ", ["driver"], ", som inte ingår i den här versionen av T3 Code. Dess inställningar behålls."],
   "7471dec1deaa688e": "Ta bort leverantör",
   "c2d0e4704ad13ae2": [["count", "plural", { "one": ["Dölj ", ["count"], " modell?"], "other": ["Dölj alla ", ["count"], " modeller?"] }]],
-  "e5bba258ea355254": "Ange värdet igen för att byta namn på en sparad hemlighet eller göra den till klartext."
+  "e5bba258ea355254": "Ange värdet igen för att byta namn på en sparad hemlighet eller göra den till klartext.",
+  "0b85369735a35ca0": ["Stoppades när den här tråden flyttades från ", ["from"], " till ", ["to"], ": ", ["names"]]
 }

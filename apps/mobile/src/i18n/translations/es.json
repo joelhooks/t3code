@@ -8598,5 +8598,6 @@
   "940ae462e03dfa36": ["Este proveedor usa ", ["driver"], ", que no está incluido en esta versión de T3 Code. Se conservan sus ajustes."],
   "7471dec1deaa688e": "Quitar proveedor",
   "c2d0e4704ad13ae2": [["count", "plural", { "one": ["¿Ocultar ", ["count"], " modelo?"], "other": ["¿Ocultar los ", ["count"], " modelos?"] }]],
-  "e5bba258ea355254": "Para renombrar un secreto guardado o convertirlo en texto sin formato, vuelve a introducir su valor."
+  "e5bba258ea355254": "Para renombrar un secreto guardado o convertirlo en texto sin formato, vuelve a introducir su valor.",
+  "0b85369735a35ca0": ["Detenido cuando este hilo pasó de ", ["from"], " a ", ["to"], ": ", ["names"]]
 }

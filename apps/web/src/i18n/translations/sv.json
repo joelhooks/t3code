@@ -12983,5 +12983,6 @@
   "1e850b13fa5eae43": "Sparat",
   "b0147a5f9ad9ba7e": ["Cachade: ", ["tokens"]],
   "b2a0a04b4f8b6bcc": ["Komprimeras vid ", ["tokens"]],
-  "5f6b022c19233280": "Agenten kunde inte laddas ned. Försök igen."
+  "5f6b022c19233280": "Agenten kunde inte laddas ned. Försök igen.",
+  "0b85369735a35ca0": ["Stoppades när den här tråden flyttades från ", ["from"], " till ", ["to"], ": ", ["names"]]
 }

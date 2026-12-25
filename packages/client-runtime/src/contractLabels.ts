@@ -11,6 +11,7 @@ import {
 import {
   RUN_STOPPED_BY_PROVIDER_REASON,
   RUN_STOPPED_BY_USER_REASON,
+  type OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import type { ProjectCloneSnapshot, ProjectCloneStage } from "@t3tools/contracts/projectClone";
 import { isRuntimeModeAbove, type RuntimeMode } from "@t3tools/contracts/providerPolicy";
@@ -268,4 +269,19 @@ const INSTALL_HINTS = [
 export function sourceControlInstallHintText(hint: string, resolve: M = mSource): string {
   const known = INSTALL_HINTS.find((entry) => mSource(entry) === hint);
   return known === undefined ? hint : resolve(known);
+}
+
+/** A notice's text: the server writes English, so what a client can word itself comes as data. */
+export function systemNoticeLabel(
+  notice: Pick<
+    Extract<OrchestrationV2TurnItem, { type: "system_notice" }>,
+    "message" | "stoppedWork"
+  >,
+  resolve: M = mSource,
+): string {
+  if (notice.stoppedWork === undefined) return notice.message;
+  const { from, to, names } = notice.stoppedWork;
+  return resolve(
+    msg`Stopped when this thread moved from ${{ from }} to ${{ to }}: ${{ names: names.join(", ") }}`,
+  );
 }

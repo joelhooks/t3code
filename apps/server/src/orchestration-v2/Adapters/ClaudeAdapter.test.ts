@@ -26,9 +26,11 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
   CheckpointId,
+  CommandId,
   EnvironmentId,
   MessageId,
   NodeId,
+  ProjectId,
   ProviderSessionId,
   ProviderTurnId,
   RunAttemptId,
@@ -48,7 +50,7 @@ import {
   type OrchestrationV2PendingBackgroundTask,
   OrchestrationV2ProviderThread,
 } from "@t3tools/contracts/orchestrationV2";
-import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { ClaudeSettings } from "@t3tools/contracts/settings";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
@@ -77,6 +79,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Redacted from "effect/Redacted";
 import * as Ref from "effect/Ref";
@@ -110,7 +113,10 @@ import {
 import { ClaudeSettingsLaunchArgError } from "../../provider/Drivers/ClaudeSkills.ts";
 import { resolveProviderCatalog } from "../../provider/ModelManifest.ts";
 import * as ProviderInstallationGate from "../../provider/ProviderInstallationGate.ts";
+import * as ProviderReplayHarness from "../../../testkit/ProviderReplayHarness.ts";
 import { withInlineContext } from "../ContextHandoffDelivery.ts";
+import * as Orchestrator from "../Orchestrator.ts";
+import * as ProviderAdapterRegistry from "../ProviderAdapterRegistry.ts";
 import { WorkflowAgentTranscriptReadObserver } from "../workflowAgentTranscript.ts";
 import { HELPER_WAIT_INSTRUCTIONS, WATCH_INSTRUCTIONS } from "../../awakes/subagents.ts";
 import * as ClaudeAdapter from "./ClaudeAdapter.ts";
@@ -10654,6 +10660,300 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
           [[userTurn.runId, "Open the release notes"]],
         );
       }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.live.each(["start_immediately", "queue_after_active"] as const)(
+    "[#65509] a handed-off Claude session takes no turn when its background command ends (%s)",
+    (dispatchMode) =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const random = yield* SecureRandom.SecureRandom;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const attachmentsDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-" });
+        const oldAgentEnded = yield* Deferred.make<void>();
+        const oldPrompted = yield* Deferred.make<void>();
+        const newPrompted = yield* Deferred.make<void>();
+        const endOldAgent = () => Deferred.succeed(oldAgentEnded, undefined).pipe(Effect.asVoid);
+        const oldClaude = yield* makeFakeClaudeQueryRunner({
+          sessionId: NATIVE_SESSION,
+          manual: true,
+          onOffer: () => Deferred.succeed(oldPrompted, undefined).pipe(Effect.asVoid),
+          onInterrupt: endOldAgent,
+          onClose: endOldAgent,
+        });
+        const newClaude = yield* makeFakeClaudeQueryRunner({
+          sessionId: "22222222-2222-4222-8222-222222222222",
+          manual: true,
+          onOffer: () => Deferred.succeed(newPrompted, undefined).pipe(Effect.asVoid),
+        });
+        const oldInstanceId = ClaudeAdapter.CLAUDE_DEFAULT_INSTANCE_ID;
+        const newInstanceId = ProviderInstanceId.make("claude_other_account");
+        const makeAdapter = (
+          instanceId: ProviderInstanceId,
+          queryRunner: typeof oldClaude.runner,
+        ) =>
+          ClaudeAdapter.makeClaudeAdapter({
+            instanceId,
+            settings: DEFAULT_CLAUDE_SETTINGS,
+            environment: {},
+            attachmentsDir,
+            fileSystem,
+            path,
+            random,
+            idAllocator,
+            queryRunner,
+            resolveSettings: NOOP_RESOLVE_SETTINGS,
+            continuationRequests: { offer: () => Effect.void },
+          });
+        const adapters = [
+          yield* makeAdapter(oldInstanceId, oldClaude.runner),
+          yield* makeAdapter(newInstanceId, newClaude.runner),
+        ];
+        const threadId = ThreadId.make(`thread-handoff-wake-${dispatchMode}`);
+        const model = CLAUDE_TEST_MODEL_SELECTION.model;
+
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const send = (
+            text: string,
+            instanceId: ProviderInstanceId,
+            type: "start_immediately" | "queue_after_active",
+          ) =>
+            orchestrator.dispatch({
+              type: "message.dispatch",
+              commandId: CommandId.make(`${threadId}:${text}`),
+              threadId,
+              messageId: MessageId.make(`${threadId}:${text}`),
+              text,
+              attachments: [],
+              modelSelection: { instanceId, model },
+              dispatchMode: { type },
+              createdBy: "user",
+              creationSource: "web",
+            });
+          const firstRunCompleted = yield* orchestrator.streamDomainEvents.pipe(
+            Stream.filter(
+              (event) =>
+                event.type === "run.updated" &&
+                event.payload.ordinal === 1 &&
+                event.payload.status === "completed",
+            ),
+            Stream.runHead,
+            Effect.forkScoped({ startImmediately: true }),
+          );
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make(`${threadId}:create`),
+            threadId,
+            projectId: ProjectId.make("project-handoff-wake"),
+            title: "Handoff wake",
+            modelSelection: { instanceId: oldInstanceId, model },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            createdBy: "user",
+            creationSource: "web",
+          });
+          yield* send("build in the background", oldInstanceId, "start_immediately");
+          yield* Deferred.await(oldPrompted);
+          yield* oldClaude.controller.emitAndWait(wakeTaskStarted);
+          if (dispatchMode === "queue_after_active") {
+            yield* send("take over", newInstanceId, dispatchMode);
+          }
+          yield* oldClaude.controller.emit(turnOneResult);
+          yield* Fiber.join(firstRunCompleted);
+          if (dispatchMode === "start_immediately") {
+            yield* send("take over", newInstanceId, dispatchMode);
+          }
+          yield* Deferred.await(newPrompted);
+
+          // Claude Code answers the notification with a turn of its own unless T3 ends it.
+          yield* oldClaude.controller.emitAll([wakeNotification, wakeTurnInit]);
+          yield* Effect.raceFirst(
+            Deferred.await(oldAgentEnded),
+            oldClaude.controller.emitAndWait(wakeAssistant),
+          );
+          assert.isTrue(
+            yield* Deferred.isDone(oldAgentEnded),
+            "the replaced Claude session took a turn while the new provider was working",
+          );
+        }).pipe(
+          Effect.provide(
+            ProviderReplayHarness.layerWithRegistry(
+              { name: threadId },
+              ProviderAdapterRegistry.layerFromAdapters(adapters, {
+                continuationKeys: { [oldInstanceId]: "claude:old", [newInstanceId]: "claude:new" },
+              }),
+              {
+                settings: {
+                  providerInstances: Object.fromEntries(
+                    adapters.map(({ instanceId, driver }) => [
+                      instanceId,
+                      { driver, enabled: true },
+                    ]),
+                  ),
+                },
+              },
+            ),
+          ),
+        );
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("[#65509] ends a wake that opened before the handoff, until the thread returns", () =>
+    Effect.gen(function* () {
+      const interrupted = yield* Deferred.make<void>();
+      const h = yield* makeClaudeHarness({
+        query: { onInterrupt: () => Deferred.succeed(interrupted, undefined).pipe(Effect.asVoid) },
+      });
+      yield* h.startTurn("Run the build in the background.");
+      yield* h.claude.emitAll([wakeTaskStarted, turnOneResult]);
+      yield* h.awaitTerminal(1);
+      yield* h.claude.emitAll([wakeNotification, wakeTurnInit]);
+      yield* h.claude.emitAndWait(wakeAssistant);
+      assert.equal(h.claude.interrupts(), 0);
+
+      const early = h.continuationRequests[0]!;
+      // This wake ended, and a second one is running behind it.
+      yield* h.claude.emitAndWait(wakeResult);
+      yield* h.claude.emitAll([F.init()]);
+      yield* h.claude.emitAndWait(wakeAssistant);
+      assert.equal(h.claude.interrupts(), 0);
+      yield* h.runtime.handOffThread!(h.threadId);
+      yield* Deferred.await(interrupted);
+      yield* h.claude.emitAndWait(wakeResult);
+      assert.isTrue(Option.isNone(yield* early.dispatchIfCurrent!(Effect.succeed("run"))));
+      for (const id of ["lint", "tests"]) {
+        const task = { taskId: `${id}-task`, toolUseId: `toolu_${id}` };
+        yield* h.claude.emitAll([
+          F.taskStarted({ ...task, taskType: "local_bash" }),
+          F.taskNotification(task),
+          F.init(),
+        ]);
+        yield* h.claude.emitAndWait(wakeResult);
+      }
+      assert.equal(h.claude.interrupts(), 3);
+      assert.lengthOf(h.continuationRequests, 1);
+      assert.equal(h.claude.closeCount(), 0);
+      assert.isFalse(yield* h.hasPendingBackgroundWork);
+
+      yield* h.startTurn("Build it again.", { providerTurnOrdinal: 2 });
+      const again = { taskId: "second-build", toolUseId: "toolu_second_build" };
+      yield* h.claude.emit(F.taskStarted({ ...again, taskType: "local_bash" }));
+      yield* h.finishTurn();
+      yield* h.claude.emitAll([F.taskNotification(again), F.init()]);
+      yield* h.claude.emitAndWait(F.assistantText("The second build passed."));
+      yield* h.awaitContinuation(2);
+      assert.equal(h.claude.interrupts(), 3);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("[#65509] a handed-off Claude has no tools until T3 gives it a turn", () =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness();
+      const denied = () =>
+        h.claude
+          .flagSettingsWrites()
+          .flatMap(({ permissions }) => (permissions ? [permissions.deny] : []));
+      yield* h.startTurn("Look into the logs with a subagent.");
+      yield* h.claude.emitAll([
+        F.taskStarted({
+          taskId: "logs",
+          toolUseId: "toolu_logs",
+          taskType: "local_agent",
+          description: "Read the logs",
+        }),
+        turnOneResult,
+      ]);
+      yield* h.awaitTerminal(1);
+
+      assert.deepEqual(yield* h.runtime.handOffThread!(h.threadId), ["Read the logs"]);
+      yield* h.claude.emitAndWait(F.taskNotification({ taskId: "logs", status: "stopped" }));
+      assert.deepEqual(h.claude.stoppedTaskIds(), ["logs"]);
+      // Each of the new provider's turns hands over again.
+      assert.deepEqual(yield* h.runtime.handOffThread!(h.threadId), []);
+      assert.deepEqual(denied(), [["*"], ["*"]]);
+      assert.equal(h.claude.closeCount(), 0);
+
+      yield* h.startWakeTurn("The watch matched.", { providerTurnOrdinal: 2 });
+      assert.deepEqual(denied(), [["*"], ["*"], []]);
+      assert.equal(h.claude.processCount(), 1);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  const refusalFailures = {
+    "company policy": Effect.succeed([{ behavior: "deny" as const, rule: "*", notInEffect: true }]),
+    "old Claude Code": Effect.fail(claudeRunnerError("listPermissionRules", "unsupported")),
+    "hung process": Effect.never,
+  };
+  it.effect.each(["company policy", "old Claude Code", "hung process"] as const)(
+    "[#65509] ends a Claude that does not refuse its tools (%s) before the new provider starts",
+    (why) =>
+      Effect.gen(function* () {
+        const h = yield* makeClaudeHarness({
+          query: { closeEndsStream: false, mcp: { listPermissionRules: refusalFailures[why] } },
+        });
+        yield* h.startTurn("Run the build in the background.");
+        yield* h.claude.emitAll([wakeTaskStarted, turnOneResult]);
+        yield* h.awaitTerminal(1);
+
+        // It ignores the request to exit, so nothing may start beside it.
+        const handOff = Effect.suspend(() => h.runtime.handOffThread!(h.threadId));
+        const first = yield* Effect.forkChild(Effect.exit(handOff), { startImmediately: true });
+        yield* TestClock.adjust("40 seconds");
+        assert.match(String(yield* Fiber.join(first)), /still running/);
+        assert.equal(h.claude.closeCount(), 1);
+
+        yield* h.claude.endProcess(0);
+        assert.isTrue(Exit.isSuccess(yield* Effect.exit(handOff)));
+      }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("[#65509] names what ended with a Claude that does not refuse its tools", () =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness({
+        query: { mcp: { listPermissionRules: refusalFailures["company policy"] } },
+      });
+      yield* h.startTurn("Run the build in the background.");
+      yield* h.claude.emitAll([
+        F.taskStarted({
+          taskId: "build",
+          toolUseId: "toolu_build",
+          taskType: "local_bash",
+          description: "Build the app",
+        }),
+        turnOneResult,
+      ]);
+      yield* h.awaitTerminal(1);
+      assert.deepEqual(yield* h.runtime.handOffThread!(h.threadId), ["Build the app"]);
+
+      yield* h.startTurn("Build it again.", { providerTurnOrdinal: 2 });
+      assert.equal(h.claude.processCount(), 2);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("[#65509] says so when Claude does not get its tools back", () =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness({
+        query: {
+          onApplyFlagSettings: ({ permissions }) =>
+            permissions?.deny?.length === 0
+              ? Effect.fail(claudeRunnerError("applyFlagSettings", "refused"))
+              : Effect.void,
+        },
+      });
+      yield* h.startTurn("Run the build in the background.");
+      yield* h.claude.emitAll([wakeTaskStarted, turnOneResult]);
+      yield* h.awaitTerminal(1);
+      yield* h.runtime.handOffThread!(h.threadId);
+
+      const failed = yield* Effect.exit(h.startTurn("Carry on.", { providerTurnOrdinal: 2 }));
+      assert.match(String(failed), /did not get its tools back/);
+      yield* h.startTurn("Carry on.", { providerTurnOrdinal: 3 });
+      assert.equal(h.claude.processCount(), 2);
+    }).pipe(Effect.provide(layerAdapterTest)),
   );
 
   it.effect("settles a continuation whose wake turn a user turn absorbed", () =>

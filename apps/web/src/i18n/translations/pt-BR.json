@@ -13216,5 +13216,6 @@
   "1e850b13fa5eae43": "Salvo",
   "b0147a5f9ad9ba7e": ["Em cache: ", ["tokens"]],
   "b2a0a04b4f8b6bcc": ["Compacta em ", ["tokens"]],
-  "5f6b022c19233280": "Não foi possível baixar o agente. Tente novamente."
+  "5f6b022c19233280": "Não foi possível baixar o agente. Tente novamente.",
+  "0b85369735a35ca0": ["Interrompido quando esta thread passou de ", ["from"], " para ", ["to"], ": ", ["names"]]
 }

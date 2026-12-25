@@ -13308,5 +13308,6 @@
   "1e850b13fa5eae43": "Enregistré",
   "b0147a5f9ad9ba7e": ["En cache : ", ["tokens"]],
   "b2a0a04b4f8b6bcc": ["Compactage à ", ["tokens"]],
-  "5f6b022c19233280": "Impossible de télécharger l’agent. Réessayez."
+  "5f6b022c19233280": "Impossible de télécharger l’agent. Réessayez.",
+  "0b85369735a35ca0": ["Arrêté lorsque ce fil est passé de ", ["from"], " à ", ["to"], " : ", ["names"]]
 }

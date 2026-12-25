@@ -11,6 +11,10 @@ When you switch providers mid-thread, continue after a portable restart, or fork
 - Reasoning traces, raw tool-call state, and attachments are not copied.
 - Omitted history is referenced so the agent can retrieve saved messages on demand using T3 Code's thread-reading tool. Still, repeat any critical constraint in your next message if you want to be sure.
 
+## What happens to the previous agent
+
+Background commands it started keep running, but it no longer works on the thread by itself. Claude also loses its tools until you switch back, and subagents it still had running are stopped; the thread says which.
+
 ## Context limits and configuration
 
 If the target session doesn't have enough context room, T3 Code automatically starts a fresh provider session with a bounded history selection and sends your request—no manual `/compact` needed. If your request and attachments alone exceed the model's window, shorten the message or choose a larger-context model.

@@ -8102,5 +8102,6 @@
   "940ae462e03dfa36": ["This provider uses ", ["driver"], ", which this version of T3 Code doesn't include. Its settings are kept."],
   "7471dec1deaa688e": "Remove provider",
   "c2d0e4704ad13ae2": [["count", "plural", { "one": ["Hide ", ["count"], " model?"], "other": ["Hide all ", ["count"], " models?"] }]],
-  "e5bba258ea355254": "To rename a saved secret or make it plain text, enter its value again."
+  "e5bba258ea355254": "To rename a saved secret or make it plain text, enter its value again.",
+  "0b85369735a35ca0": ["Stopped when this thread moved from ", ["from"], " to ", ["to"], ": ", ["names"]]
 }

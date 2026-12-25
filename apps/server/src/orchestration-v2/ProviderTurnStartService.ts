@@ -9,6 +9,7 @@ import {
   type ProviderTurnId,
 } from "@t3tools/contracts/baseSchemas";
 import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts/chatAttachment";
+import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts/model";
 import {
   WORKSPACE_MISSING_ERROR_CODE,
   missingWorkspaceMessage,
@@ -47,6 +48,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Predicate from "effect/Predicate";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Struct from "effect/Struct";
@@ -723,6 +725,10 @@ export const layer: Layer.Layer<
           | Pick<
               Extract<OrchestrationV2TurnItem, { type: "command_execution" }>,
               "type" | "title" | "input" | "output" | "exitCode"
+            >
+          | Pick<
+              Extract<OrchestrationV2TurnItem, { type: "system_notice" }>,
+              "type" | "title" | "message" | "stoppedWork"
             >;
         readonly providerThreadUpdate?: OrchestrationV2ProviderThread;
         /** Checked right before the write; false leaves the run as it is. */
@@ -1555,6 +1561,60 @@ export const layer: Layer.Layer<
       }
       const resolvedRuntimePolicy = resolvedPolicy.success;
       if (!(yield* isCurrentAttemptInStatus("starting"))) return;
+      // A handoff keeps a replaced session up while its background work runs.
+      for (const replaced of projection.providerSessions) {
+        if (
+          // A schedule's fresh session works beside the conversation and takes nothing over.
+          isScheduledFreshRun(run, projection.turnItems) ||
+          replaced.providerInstanceId === run.providerInstanceId ||
+          replaced.status === "stopped" ||
+          replaced.status === "error"
+        )
+          continue;
+        const live = yield* providerSessions.get(replaced.id, { touchActivity: false });
+        if (Option.isNone(live) || live.value.handOffThread === undefined) continue;
+        const handOff = yield* Effect.result(live.value.handOffThread(threadId));
+        if (Result.isFailure(handOff)) {
+          yield* settleStartFailure({
+            signal: "replaced-provider-running",
+            title: "The previous provider is still running",
+            error: handOff.failure,
+            message: handOff.failure.message,
+          });
+          return;
+        }
+        const names = (handOff.success ?? [])
+          .map((name) => name.trim().split("\n", 1)[0]!.slice(0, 80))
+          .filter(Boolean);
+        if (names.length === 0) continue;
+        const instances = yield* serverSettings.getSettings.pipe(
+          Effect.map((settings) => settings.providerInstances),
+          Effect.orElseSucceed(() => undefined),
+        );
+        const nameOf = ({
+          driver,
+          providerInstanceId,
+        }: Pick<OrchestrationV2ProviderThread, "driver" | "providerInstanceId">) =>
+          instances?.[providerInstanceId]?.displayName ?? PROVIDER_DISPLAY_NAMES[driver] ?? driver;
+        const stoppedWork = { from: nameOf(replaced), to: nameOf(providerThread), names };
+        yield* writeBeforeStart({
+          run,
+          rootNode,
+          attempt,
+          turnItems: projection.turnItems,
+          signal: `stopped-work:${replaced.id}`,
+          status: "starting",
+          now: yield* DateTime.now,
+          providerInstanceId: run.providerInstanceId,
+          itemProviderThreadId: providerThread.id,
+          item: {
+            type: "system_notice",
+            title: "Background work stopped",
+            message: `Stopped when this thread moved from ${stoppedWork.from} to ${stoppedWork.to}: ${names.join(", ")}`,
+            stoppedWork,
+          },
+        });
+      }
       const existingSessionProjection = projection.providerSessions.find(
         (candidate) => candidate.id === providerSessionId,
       );

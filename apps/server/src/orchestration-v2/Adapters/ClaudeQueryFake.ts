@@ -873,6 +873,7 @@ export const makeFakeClaudeQueryRunner = Effect.fn("ClaudeQueryFake.make")(funct
           ? options.closeEndsStream(processIndex)
           : (options.closeEndsStream ?? true);
 
+      let denied: ReadonlyArray<string> = [];
       const querySession: ClaudeAdapter.ClaudeAgentSdkQuerySession = {
         messages,
         offer: Effect.fn("ClaudeQueryFake.offer")(function* (message, onQueued) {
@@ -902,6 +903,7 @@ export const makeFakeClaudeQueryRunner = Effect.fn("ClaudeQueryFake.make")(funct
           Effect.sync(() => {
             flagSettingsWrites.push(settings);
             selectionWrites.push(settings);
+            if (settings.permissions) denied = settings.permissions.deny ?? [];
           }).pipe(
             Effect.andThen(
               options.onApplyFlagSettings?.(settings, controller, processIndex) ?? Effect.void,
@@ -941,7 +943,9 @@ export const makeFakeClaudeQueryRunner = Effect.fn("ClaudeQueryFake.make")(funct
         reconnectMcpServer: () => Effect.void,
         callMcpTool:
           options.mcp?.callMcpTool ?? (() => Effect.die("ClaudeQueryFake: unexpected callMcpTool")),
-        listPermissionRules: options.mcp?.listPermissionRules ?? Effect.succeed([]),
+        listPermissionRules:
+          options.mcp?.listPermissionRules ??
+          Effect.sync(() => denied.map((rule) => ({ behavior: "deny" as const, rule }))),
         ...(options.mcp?.unavailableMcpServers === undefined
           ? {}
           : { unavailableMcpServers: options.mcp.unavailableMcpServers }),

@@ -5,7 +5,11 @@ import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/provi
 import type { ProviderEventBuilder } from "../testkit/story/ProviderEvents.ts";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 import * as Effect from "effect/Effect";
-import { PROMPT_STALLED_ERROR_CODE } from "@t3tools/contracts/orchestrationV2";
+import {
+  PROMPT_STALLED_ERROR_CODE,
+  type OrchestrationV2ThreadProjection,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderAdapterProtocolError } from "@t3tools/provider-core/server/ProviderAdapter";
 
 describe("Spec: Provider Switch & Context Handoff", () => {
   const codexModel = {
@@ -797,6 +801,109 @@ describe("Spec: Provider Switch & Context Handoff", () => {
       );
     },
   );
+});
+
+describe("Spec: A Busy Provider Hands The Thread Over", () => {
+  const codexModel = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
+  /** Claude with background work, which keeps its session up. */
+  const busyClaude = (
+    handOffThread: () => Effect.Effect<ReadonlyArray<string>, ProviderAdapterProtocolError>,
+  ) =>
+    Story.make({
+      name: "busy-claude",
+      defaultModel: {
+        instanceId: ProviderInstanceId.make("claude"),
+        model: "claude-sonnet-4-6",
+      },
+      providers: {
+        claude: {
+          driver: "claudeAgent",
+          capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
+          hasPendingBackgroundWork: Effect.succeed(true),
+          handOffThread,
+        },
+        codex: { driver: "codex" },
+      },
+    });
+  const items = (p: OrchestrationV2ThreadProjection) =>
+    p.turnItems.flatMap((item) =>
+      item.type === "system_notice"
+        ? [item.message]
+        : item.type === "error"
+          ? [item.failure.message]
+          : [],
+    );
+
+  it.effect.each(["queued", "direct"] as const)(
+    "a %s switch says what it stopped; a scheduled fresh session leaves Claude alone",
+    (path) => {
+      let handOffs = 0;
+      const story = busyClaude(() =>
+        Effect.sync(() => (++handOffs === 1 ? ["Read the logs"] : [])),
+      );
+      const { codex } = story.providers;
+      const t1 = Thread.ref(`busy-claude-${path}`);
+      const daily = {
+        modelSelection: codexModel,
+        freshContext: true,
+        scheduledTaskId: ScheduledTaskId.make("task:daily"),
+      };
+      const next = { modelSelection: codexModel };
+      const send = (text: string, options: typeof next) =>
+        path === "queued"
+          ? [
+              Story.when(Thread.queue(t1, text, options)),
+              Story.emit(Provider.turnCompleted(t1)),
+              Story.turnStarts(t1, new RegExp(`${text}$`), { provider: codex }),
+            ]
+          : [
+              Story.emit(Provider.turnCompleted(t1)),
+              Story.when(Thread.send(t1, text, options)),
+              Story.turnStarts(t1, new RegExp(`${text}$`), { provider: codex }),
+            ];
+      return story(
+        Story.runningTurn(t1, "start a long command"),
+        ...send("daily job", daily),
+        Story.projection(t1, () => assert.equal(handOffs, 0)),
+        ...send("take over", next),
+        Story.projection(t1, (p) => {
+          assert.equal(handOffs, 1);
+          assert.deepEqual(items(p), [
+            "Stopped when this thread moved from Claude to Codex: Read the logs",
+          ]);
+        }),
+        Story.emit(Provider.turnCompleted(t1)),
+      );
+    },
+  );
+
+  it.effect("the new provider stays away from an old one that can still use tools", () => {
+    let attempts = 0;
+    const story = busyClaude(() =>
+      Effect.suspend(() =>
+        ++attempts === 1
+          ? Effect.fail(
+              new ProviderAdapterProtocolError({
+                driver: ProviderDriverKind.make("claudeAgent"),
+                detail: "Claude is still running",
+              }),
+            )
+          : Effect.succeed([]),
+      ),
+    );
+    const t1 = Thread.ref("busy-claude-stays");
+    const next = { modelSelection: codexModel };
+    return story(
+      Story.runningTurn(t1, "start a long command"),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.when(Thread.send(t1, "take over", next)),
+      Story.runs(t1, ["completed", "failed"]),
+      Story.projection(t1, (p) => assert.match(items(p).join(), /Claude is still running/)),
+      Story.when(Thread.send(t1, "try again", next)),
+      Story.turnStarts(t1, /try again$/, { provider: story.providers.codex }),
+      Story.emit(Provider.turnCompleted(t1)),
+    );
+  });
 });
 
 describe("Spec: Turn Lifecycle, Runtime Requests & Provider Switch", () => {

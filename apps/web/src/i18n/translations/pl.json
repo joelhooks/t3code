@@ -14061,5 +14061,6 @@
   "1e850b13fa5eae43": "Zapisano",
   "b0147a5f9ad9ba7e": ["Z pamięci podręcznej: ", ["tokens"]],
   "b2a0a04b4f8b6bcc": ["Kompaktowanie przy ", ["tokens"]],
-  "5f6b022c19233280": "Nie udało się pobrać agenta. Spróbuj ponownie."
+  "5f6b022c19233280": "Nie udało się pobrać agenta. Spróbuj ponownie.",
+  "0b85369735a35ca0": ["Zatrzymano przy przejściu tego wątku z ", ["from"], " do ", ["to"], ": ", ["names"]]
 }
