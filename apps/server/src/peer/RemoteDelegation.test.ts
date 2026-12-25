@@ -2132,7 +2132,7 @@ it.effect("stopping the parent stops follow-up work on a task there that has its
       });
       expect(quiet.structuredContent).toMatchObject({
         delivery: "stored",
-        ccResults: [{ ok: true, result: { wake: "never" } }],
+        ccResults: [{ ok: true, result: { wake: "next" } }],
       });
       const batch = { ...note, recipients: [child, { threadId: "thread:missing" }] };
       const passive = yield* a.call("t3_thread_broadcast", batch);

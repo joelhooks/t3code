@@ -2252,8 +2252,10 @@ export const layer: Layer.Layer<
         projection.thread.workflowRun !== undefined ||
         providerMessage.workflowScript ||
         providerMessage.idleCompaction !== undefined ||
-        providerMessage.notification !== undefined ||
-        providerMessage.delegatedCompletion !== undefined ||
+        // The agent raised this wake itself, so the turn sends no prompt to carry a note.
+        providerMessage.creationSource === "provider" ||
+        // A schedule's private session would take the conversation's notes away from it.
+        providerMessage.askingProviderThreadId !== undefined ||
         slashCommand ||
         goalCommand ||
         isProviderCommand(providerMessage) ||

@@ -14,6 +14,7 @@ import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { isProviderNativeSubagentThread } from "@t3tools/contracts/orchestrationV2";
 import {
   ORCHESTRATOR_MCP_HISTORY_ONLY_NOTE,
+  ORCHESTRATOR_MCP_QUIET_NOTE,
   OrchestratorMcpDelegateTaskResult,
   OrchestratorMcpThreadInterruptResult,
   OrchestratorMcpThreadReadResult,
@@ -236,7 +237,7 @@ describe("orchestrator MCP toolkit", () => {
         wake: "next",
         ccResults: [
           { threadId: restricted, ok: false, error: { code: "runtime_mode_escalation_denied" } },
-          { threadId: copy, ok: true, result: { delivery: "stored", wake: "never" } },
+          { threadId: copy, ok: true, result: { delivery: "stored", wake: "next" } },
           { threadId: native, ok: false, error: { code: "thread_not_sendable" } },
         ],
       });
@@ -246,7 +247,7 @@ describe("orchestrator MCP toolkit", () => {
       expect(yield* messages(primary)).toEqual([
         { wake: "next", sender: note.sender, recipients: [{ threadId: primary }] },
       ]);
-      expect(yield* messages(copy)).toEqual([{ wake: "never", sender: note.sender, cc: [to] }]);
+      expect(yield* messages(copy)).toEqual([{ wake: "next", sender: note.sender, cc: [to] }]);
       const batch = {
         message: "Build ready",
         recipients: [to, denied, readOnly, { threadId: primary, environmentId }],
@@ -270,7 +271,7 @@ describe("orchestrator MCP toolkit", () => {
       });
       expect((yield* broadcast).structuredContent).toEqual(result);
       expect(yield* messages(copy)).toEqual([
-        { wake: "never", sender: note.sender, cc: [to] },
+        { wake: "next", sender: note.sender, cc: [to] },
         { wake: "next", recipients: [to] },
       ]);
       for (const id of [primary, copy, restricted, native]) {
@@ -278,9 +279,8 @@ describe("orchestrator MCP toolkit", () => {
       }
       expect(yield* messages(native)).toEqual([]);
       expect(yield* messages(restricted)).toEqual([]);
-      expect([sent, result].map((answer) => JSON.stringify(answer))).not.toContainEqual(
-        expect.stringContaining('"note"'),
-      );
+      for (const answer of [sent, result])
+        expect(answer).toMatchObject({ note: ORCHESTRATOR_MCP_QUIET_NOTE });
       const filed = { ...batch, wake: "never", clientRequestId: "filed" };
       expect((yield* invoke("t3_thread_broadcast", filed)).structuredContent).toMatchObject({
         note: ORCHESTRATOR_MCP_HISTORY_ONLY_NOTE,
@@ -304,8 +304,15 @@ describe("orchestrator MCP toolkit", () => {
         ],
       });
       expect((yield* immediate).structuredContent).toEqual(now.structuredContent);
+      expect(now.structuredContent).not.toHaveProperty("note");
       for (const id of [primary, copy])
         expect((yield* threads.getThreadProjection(id)).runs).toHaveLength(1);
+      const work = { threadId: primary, message: "Run it", clientRequestId: "work-cc" };
+      const copied = yield* invoke("t3_thread_send", { ...work, cc: [to] });
+      expect(copied.structuredContent).toMatchObject({
+        runId: expect.any(String),
+        note: ORCHESTRATOR_MCP_QUIET_NOTE,
+      });
     }).pipe(
       Effect.provide(
         McpHttpServer.layerOrchestratorToolkit.pipe(

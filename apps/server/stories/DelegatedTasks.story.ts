@@ -86,6 +86,24 @@ describe("Spec: Delegated Completion Delivery", () => {
     },
   );
 
+  it.effect("a finished child's wake also carries the quiet notes waiting for its parent", () => {
+    const parent = Thread.ref("notes-parent");
+    const child = Thread.ref("notes-child");
+    return story(
+      Story.runningTurn(parent, "delegate a review"),
+      Story.when(Thread.delegate(parent, "review diff", { as: child, completionWake: "always" })),
+      Story.turnStarts(child, /review diff/),
+      Story.when(Thread.record(parent, "WAITING_NOTE", "next")),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.emit(Provider.assistantMessage(child, "DIFF_REVIEWED")),
+      Story.emit(Provider.turnCompleted(child)),
+      Story.turnStarts(parent, /WAITING_NOTE[\s\S]*DIFF_REVIEWED/),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.when(Thread.send(parent, "follow-up")),
+      Story.turnStarts(parent, "follow-up"),
+    );
+  });
+
   it.effect(
     "batches sibling completions into one queued wake, rewrites on partial ack, and cancels once all are acked",
     () => {

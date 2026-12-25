@@ -74,9 +74,9 @@ t3 thread send "$id" "Check the fix" --cc "$reviewer" --reply-to "$message"
 t3 thread broadcast --to "$id" --to "$reviewer" "The staging database is ready"
 ```
 
-`--quiet` means `--wake next`. The agent gets the note as context on its next turn. Use `--wake never` to keep it in history only: the agent isn't shown it, not even on a later turn. Both leave pending questions untouched, even if the message matches an answer. Neither accepts `--wait`, `--fresh`, or `--output-schema`.
+`--quiet` means `--wake next`. It wakes nobody: the agent gets the note as context when something else starts its next turn, which may be hours later. Leave it out when the message needs action. Use `--wake never` to keep it in history only: the agent isn't shown it, not even on a later turn. Both leave pending questions untouched, even if the message matches an answer. Neither accepts `--wait`, `--fresh`, or `--output-schema`.
 
-Repeat `--cc` for history-only copies. T3 sends them only after the primary message succeeds. A broadcast takes 1–32 distinct threads in one environment and defaults to `--wake next`. Add `--wake now` to start or steer work immediately, or `--environment <id>` to reach a linked environment. Check each result with `--json`. A failed recipient leaves other deliveries intact.
+Repeat `--cc` for copies. T3 sends them only after the primary message succeeds. Like `--quiet`, a copy wakes nobody: the agent sees it on its next turn. A broadcast takes 1–32 distinct threads in one environment and defaults to `--wake next`. Add `--wake now` to start or steer work immediately, or `--environment <id>` to reach a linked environment. Check each result with `--json`. A failed recipient leaves other deliveries intact.
 
 The MCP tools `t3_thread_send` and `t3_thread_broadcast` accept the same wake values and an optional `sender` with a `label`. Pass `cc` or `recipients` as a list of objects with a `threadId` each.
 

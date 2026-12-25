@@ -26,6 +26,7 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import {
   ORCHESTRATOR_MCP_HISTORY_ONLY_NOTE,
+  ORCHESTRATOR_MCP_QUIET_NOTE,
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
   OrchestratorMcpFailure,
   orchestratorMcpThreadMovedTo,
@@ -4755,7 +4756,9 @@ const make = Effect.gen(function* () {
         const sent =
           input.wake === "never"
             ? { ...delivered, note: ORCHESTRATOR_MCP_HISTORY_ONLY_NOTE }
-            : delivered;
+            : delivered.delivery === "stored" || input.cc !== undefined
+              ? { ...delivered, note: ORCHESTRATOR_MCP_QUIET_NOTE }
+              : delivered;
         if (input.cc === undefined) return sent;
         // Only the sender can see the address list. Each copy identifies itself.
         const ccResults = yield* Effect.forEach(
@@ -4771,7 +4774,7 @@ const make = Effect.gen(function* () {
                   threadId,
                   message: input.message,
                   sender: input.sender,
-                  wake: "never",
+                  wake: "next",
                 },
                 key,
                 `thread-cc:${scope.environmentId}:${threadId}`,
@@ -4817,9 +4820,14 @@ const make = Effect.gen(function* () {
           },
           { concurrency: 4 },
         );
-        return input.wake === "never" && results.some(({ ok }) => ok)
-          ? { results, note: ORCHESTRATOR_MCP_HISTORY_ONLY_NOTE }
-          : { results };
+        if (input.wake === "now" || !results.some(({ ok }) => ok)) return { results };
+        return {
+          results,
+          note:
+            input.wake === "never"
+              ? ORCHESTRATOR_MCP_HISTORY_ONLY_NOTE
+              : ORCHESTRATOR_MCP_QUIET_NOTE,
+        };
       },
     ),
     waitForThread: Effect.fn("OrchestratorMcpService.waitForThread")(function* (scope, input) {

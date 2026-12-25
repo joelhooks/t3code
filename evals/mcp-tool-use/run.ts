@@ -25,6 +25,7 @@ import {
 import {
   OrchestratorMcpTaskRole,
   ORCHESTRATOR_MCP_HISTORY_ONLY_NOTE,
+  ORCHESTRATOR_MCP_QUIET_NOTE,
   orchestratorMcpQuestionBlocksSend,
   orchestratorMcpReadOnlySubagentSend,
   orchestratorMcpThreadReadOnly,
@@ -2128,13 +2129,19 @@ export const t3Default = (
                 : { threadId, ok: false, error: { code: "thread_not_sendable", message } };
             })
           : [];
-      const note = input.wake === "never" ? { note: ORCHESTRATOR_MCP_HISTORY_ONLY_NOTE } : {};
-      if (name === "t3_thread_broadcast")
-        return { results: results(input.recipients, input.wake ?? "next"), ...note };
+      const broadcast = name === "t3_thread_broadcast";
+      const wake = input.wake ?? (broadcast || input.quiet ? "next" : "now");
+      const note =
+        wake === "never"
+          ? { note: ORCHESTRATOR_MCP_HISTORY_ONLY_NOTE }
+          : wake === "next" || input.cc !== undefined
+            ? { note: ORCHESTRATOR_MCP_QUIET_NOTE }
+            : {};
+      if (broadcast) return { results: results(input.recipients, wake), ...note };
       return {
         ...receipt(valueText(input.threadId), input.quiet ? "next" : input.wake),
         ...note,
-        ...(input.cc === undefined ? {} : { ccResults: results(input.cc, "never") }),
+        ...(input.cc === undefined ? {} : { ccResults: results(input.cc, "next") }),
       };
     }
     case "t3_pending_request": {

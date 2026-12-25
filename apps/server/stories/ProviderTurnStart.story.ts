@@ -153,12 +153,16 @@ describe("Spec: Provider turn startup", () => {
         Thread.record(t, "OVERSIZED" + "c".repeat(20_000), "next"),
       ),
       Story.when(Thread.send(t, "one")),
-      Story.turnStarts(t, /^(?![\s\S]*LATER)[\s\S]*EARLY[\s\S]*one$/),
+      // It hears that more waits, so it does not act on the oldest note alone.
+      Story.turnStarts(
+        t,
+        /^(?![\s\S]*LATER)[\s\S]*EARLY[\s\S]*did not fit[\s\S]*t3_thread_read .*"itemId":[\s\S]*one$/,
+      ),
       Story.emit(Provider.turnCompleted(t)),
       Story.when(Thread.send(t, "two")),
       Story.turnStarts(
         t,
-        /^(?![\s\S]*(?:EARLY|OVERSIZED))[\s\S]*LATER[\s\S]*t3_thread_read .*"itemId":[\s\S]*two$/,
+        /^(?![\s\S]*(?:EARLY|OVERSIZED|did not fit))[\s\S]*LATER[\s\S]*t3_thread_read .*"itemId":[\s\S]*two$/,
       ),
       Story.emit(Provider.turnCompleted(t)),
       Story.when(Thread.send(t, "three")),

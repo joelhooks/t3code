@@ -814,6 +814,10 @@ export const normalizeThreadSendExecution = Effect.fn("normalizeThreadSendExecut
 export const ORCHESTRATOR_MCP_HISTORY_ONLY_NOTE =
   "Saved to history only. The agent won't be shown this; it sees it only if it reads the thread. If it should know this, send it again with wake:'next'.";
 
+/** The answer to `wake: "next"`, copies included, so a sender does not wait on a sleeping agent. */
+export const ORCHESTRATOR_MCP_QUIET_NOTE =
+  "Stored messages wake nobody. The agent sees them when something else starts its next turn, maybe hours later. If one needs action, message that thread with wake:'now'.";
+
 const storedMessage = Schema.Struct({
   threadId: ThreadId,
   link: Schema.optional(Schema.String),
@@ -854,6 +858,7 @@ export const OrchestratorMcpRunThreadSendResult = Schema.Struct({
   delivery: Schema.Literals(["started", "queued", "steered", "restarted"]),
   /** With `steered`: whether the provider has read the message yet. */
   read: Schema.optional(Schema.Boolean),
+  note: Schema.optional(Schema.String),
 });
 export type OrchestratorMcpRunThreadSendResult = typeof OrchestratorMcpRunThreadSendResult.Type;
 export const OrchestratorMcpThreadSendResult = Schema.Union([

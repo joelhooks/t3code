@@ -1400,7 +1400,9 @@ const threadSendCommand = Command.make("send", {
     Flag.withDefault(false),
   ),
   cc: Flag.String("cc").pipe(
-    Flag.withDescription("Send a history-only copy to this thread. Repeat for more."),
+    Flag.withDescription(
+      "Send a copy that this thread's agent sees on its next turn. Repeat for more.",
+    ),
     Flag.atLeast(0),
   ),
   replyTo: Flag.String("reply-to").pipe(

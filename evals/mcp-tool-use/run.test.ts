@@ -582,7 +582,7 @@ it.effect(
         delivery: "stored",
         wake: "next",
         ccResults: [
-          { ok: true, result: { wake: "never", link: expect.any(String) } },
+          { ok: true, result: { wake: "next", link: expect.any(String) } },
           { ok: false, error: { code: "thread_not_sendable" } },
         ],
       });
