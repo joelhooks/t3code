@@ -1243,6 +1243,7 @@ describe("Spec: A Schedule's Private Session Is Not Part Of A Switch", () => {
     );
   });
 
+  // Only this catches a replaced session of the same provider keeping its tools.
   it.effect(
     "a session whose own provider took the thread over loses its tools, but no work",
     () => {
@@ -1268,6 +1269,7 @@ describe("Spec: A Schedule's Private Session Is Not Part Of A Switch", () => {
     },
   );
 
+  // Only this catches a start that gives tools back without asking whether it has the thread.
   it.effect(
     "a start stopped while it looks up what its session may do gives it nothing back",
     () => {
@@ -1301,6 +1303,7 @@ describe("Spec: A Schedule's Private Session Is Not Part Of A Switch", () => {
     },
   );
 
+  // Only this catches tools coming back after the session opened, or staying when opening was stopped.
   it.effect("a session has its tools while it reopens, and not once that failed", () => {
     let working = true;
     const { story, t, turn, withoutTools, created } = chat("tools-reopen", {

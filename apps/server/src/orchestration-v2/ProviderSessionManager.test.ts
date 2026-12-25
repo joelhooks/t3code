@@ -2880,6 +2880,7 @@ describe("one tool login per provider session and thread", () => {
     ),
   );
 
+  // Only this catches an older start undoing what a newer one set, or forgetting the first mark.
   it.effect("a stopped start leaves the tools to the start that followed it", () =>
     withLogins(
       Effect.gen(function* () {
@@ -2903,6 +2904,7 @@ describe("one tool login per provider session and thread", () => {
     ),
   );
 
+  // Only this catches a takeover that marks the old session without waiting for the lock.
   it.effect("a start that lost the thread gives no tools back, however late it notices", () =>
     withLogins(
       Effect.gen(function* () {
@@ -2977,6 +2979,7 @@ describe("one tool login per provider session and thread", () => {
     ),
   );
 
+  // Only this catches a renewed login that keeps the rights it had before.
   it.effect("access turned off meanwhile is gone when the first session returns", () =>
     withLogins(
       Effect.gen(function* () {

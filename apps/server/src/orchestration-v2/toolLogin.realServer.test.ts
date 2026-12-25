@@ -206,6 +206,7 @@ const setUp = Effect.gen(function* () {
 it.layer(RealServer.layerClaude.pipe(Layer.provideMerge(NodeServices.layer)), {
   excludeTestServices: true,
 })("T3's tools across provider switches, on a real server", (it) => {
+  // Only this catches a replaced session reaching T3's tools, or ending its MCP session, over HTTP.
   it.effect.each([
     // An idle session closes at the switch, and its login ends with it.
     { state: "idle", sent: "", refusal: "invalid_mcp_credential" },

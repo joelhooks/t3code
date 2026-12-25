@@ -192,6 +192,7 @@ it.effect("a backward wall clock step neither extends nor revives credentials", 
   }),
 );
 
+// Only this catches one session's work keeping the thread's other logins alive.
 it.effect("does not keep credentials of other threads or sessions alive", () =>
   Effect.gen(function* () {
     let timestamp = 1_000;

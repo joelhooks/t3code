@@ -501,6 +501,7 @@ it.layer(probeServer())("local tool access", (it) => {
     ["acts_as_caller", besideClaudeJob, {}, "parent_not_active"],
     ["acts_as_caller", codexJob, {}, "ran"],
     ["acts_as_caller", besideCodexJob, {}, "parent_not_active"],
+    // Only these two catch a run of unknown session counting as anybody's.
     ["acts_as_caller", besideUnboundRun, {}, "parent_not_active"],
     ["acts_as_caller", besideNobodysRun, {}, "parent_not_active"],
 
