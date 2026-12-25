@@ -4,6 +4,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import type * as NodeStream from "node:stream";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, expect, it } from "@effect/vitest";
@@ -57,6 +58,43 @@ const ownedProcess = Effect.gen(function* () {
     stop: Effect.sync(() => child.kill("SIGKILL")).pipe(Effect.andThen(Deferred.await(exited))),
   };
 });
+
+// A server of its own that starts a CLI as the Claude adapter does and says when it reaches the
+// point where the test kills it. Everything it starts holds fd 3, which closes with the last one.
+const SERVER_SCRIPT = `
+const [baseDir, cli, point] = process.argv.slice(1);
+const NodeChildProcess = await import("node:child_process");
+const Effect = await import("effect/Effect");
+const Layer = await import("effect/Layer");
+const NodeServices = await import("@effect/platform-node/NodeServices");
+const ServerConfig = await import("./src/config.ts");
+const ProviderProcesses = await import("./src/process/providerProcesses.ts");
+const { spawnClaudeProcessGroup } = await import("./src/orchestration-v2/Adapters/ClaudeAdapter.ts");
+const say = () => console.log("reached");
+const never = new Promise(() => {});
+await Effect.runPromise(Effect.gen(function* () {
+  const { registerGated } = yield* ProviderProcesses.ProviderProcesses;
+  const child = spawnClaudeProcessGroup(
+    { command: cli, args: [], env: process.env, signal: new AbortController().signal },
+    () => point === "the record cannot be written" && say(),
+    undefined,
+    undefined,
+    async (pid) => {
+      if (point === "the record cannot be written") throw new Error("disk full");
+      if (point === "before the record is written") return say(), never;
+      const forget = await registerGated(pid);
+      return point === "between the record and the start" ? (say(), never) : forget;
+    },
+    (command, args, options) =>
+      NodeChildProcess.spawn(command, args, { ...options, stdio: [...options.stdio, 3] }),
+  );
+  child.stdout.once("data", say);
+  yield* Effect.never;
+}).pipe(Effect.scoped, Effect.provide(ProviderProcesses.layer.pipe(
+  Layer.provideMerge(ServerConfig.layerTest(process.cwd(), baseDir)),
+  Layer.provideMerge(NodeServices.layer),
+))));
+`;
 
 describe.runIf(HostProcess.Platform.defaultValue() === "linux")("ProviderProcesses", () => {
   it.live("reaps only recorded CLIs of dead servers before startup completes", () =>
@@ -150,6 +188,69 @@ describe.runIf(HostProcess.Platform.defaultValue() === "linux")("ProviderProcess
     ),
   );
 
+  it.live.each([
+    { point: "before the record is written", starts: false },
+    { point: "between the record and the start", starts: false },
+    { point: "right after the start", starts: true },
+    { point: "the record cannot be written", starts: false },
+  ])("leaves no CLI behind when the server dies: $point", ({ point, starts }) =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const cli = NodePath.join(config.baseDir, "cli");
+      const started = NodePath.join(config.baseDir, "started");
+      // Ignores TERM, so only its record can stop it before the watcher's KILL after 5 s.
+      NodeFS.writeFileSync(
+        cli,
+        `#!/bin/sh\ntrap '' TERM\necho $$ > '${started}'\necho up\nexec sleep 600\n`,
+        { mode: 0o755 },
+      );
+      const server = NodeChildProcess.spawn(
+        process.execPath,
+        ["--input-type=module", "-e", SERVER_SCRIPT, config.baseDir, cli, point],
+        {
+          cwd: NodePath.join(import.meta.dirname, "../.."),
+          stdio: ["ignore", "pipe", "inherit", "pipe"],
+        },
+      );
+      const died = new Promise<void>((resolve) => server.once("exit", () => resolve()));
+      const allGone = new Promise<void>((resolve) =>
+        server.stdio[3]!.once("close", () => resolve()),
+      );
+      (server.stdio[3] as NodeStream.Readable).resume();
+      yield* Effect.addFinalizer(() => Effect.sync(() => server.kill("SIGKILL")));
+      yield* Effect.promise(
+        () =>
+          new Promise<void>((resolve, reject) => {
+            server.stdout!.once("data", () => resolve());
+            server.once("exit", () => reject(new Error("The server ended early")));
+          }),
+      );
+      server.kill("SIGKILL");
+      yield* Effect.promise(() => died);
+      if (!starts) yield* Effect.promise(() => allGone);
+
+      yield* Layer.build(ProviderProcesses.layer);
+      expect(NodeFS.existsSync(started)).toBe(starts);
+      if (starts) {
+        const pid = Number(NodeFS.readFileSync(started, "utf8"));
+        const left = PosixProcessTree.makePosixProcessTreeController("linux").identity(pid);
+        expect(left === undefined || PosixProcessTree.posixProcessIsZombie(left)).toBe(true);
+      }
+      // Only this server's own record is left.
+      const directory = NodePath.join(config.stateDir, "provider-processes");
+      expect(NodeFS.readdirSync(directory).filter((file) => file.endsWith(".json"))).toHaveLength(
+        1,
+      );
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        ServerConfig.layerTest(process.cwd(), { prefix: "t3-crash-ownership-" }).pipe(
+          Layer.provideMerge(NodeServices.layer),
+        ),
+      ),
+    ),
+  );
+
   it.live("registers providers spawned through the server's ProcessLauncher", () =>
     Effect.gen(function* () {
       const config = yield* ServerConfig.ServerConfig;
@@ -169,8 +270,8 @@ describe.runIf(HostProcess.Platform.defaultValue() === "linux")("ProviderProcess
           .map((entry) => entry.pid);
 
       const context = yield* Layer.build(ProviderProcesses.layer);
-      const register = Context.get(context, ProviderProcesses.ProviderProcesses).register;
-      assert(register !== undefined);
+      const { register, registerGated } = Context.get(context, ProviderProcesses.ProviderProcesses);
+      assert(register !== undefined && registerGated !== undefined);
 
       const hosted = yield* spawner.spawn(
         ChildProcess.make(process.execPath, ["-e", "process.stdin.resume()"], {
@@ -187,6 +288,11 @@ describe.runIf(HostProcess.Platform.defaultValue() === "linux")("ProviderProcess
       forget();
       expect(recordedPids()).not.toContain(hosted.pid);
       expect(() => register(process.pid)).toThrow("Cannot identify spawned provider");
+      yield* Effect.promise(() => registerGated(hosted.pid));
+      expect(recordedPids()).toContain(hosted.pid);
+      yield* Effect.promise(() =>
+        expect(registerGated(process.pid)).rejects.toThrow("Cannot identify spawned provider"),
+      );
     }).pipe(
       Effect.scoped,
       Effect.provideService(HostProcess.Platform, "linux"),

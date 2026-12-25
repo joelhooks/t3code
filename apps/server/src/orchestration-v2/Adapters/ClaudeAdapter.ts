@@ -553,7 +553,7 @@ export function spawnClaudeProcessGroup(
   onExit?: (sigkill: boolean) => void,
   onStderr: (text: string) => void = () => {},
   onStderrClose: () => void = () => {},
-  register?: (pid: number) => () => void,
+  register?: (pid: number) => Promise<() => void>,
   spawn: LaunchedChild.Spawn = LaunchedChild.spawnNative,
 ): ClaudeSpawnedProcess & Pick<NodeChildProcess.ChildProcess, "pid" | "once"> {
   // Relative to the server's cwd, as a native cwd is; the `./` keeps CDPATH out of it.
@@ -575,40 +575,36 @@ export function spawnClaudeProcessGroup(
       detached: true,
     },
   );
+  let exited = false;
   let forget: (() => void) | undefined;
   // Always drained, so a chatty CLI never blocks on a full stderr pipe.
   child.stderr?.setEncoding("utf8").on("data", onStderr).once("close", onStderrClose);
   child.once("exit", (_code, signal) => {
+    exited = true;
     try {
       signalProcessGroup(child.pid ?? 0, "SIGKILL");
     } catch {}
-    try {
-      forget?.();
-    } catch {}
+    forget?.();
     onExit?.(signal === "SIGKILL");
   });
   const gate = child.stdio[4];
-  const release = (pid: number) => {
+  const release = async (pid: number) => {
     if (gate === null || gate === undefined || !("end" in gate)) return;
+    gate.on("error", () => child.kill("SIGKILL"));
     try {
-      forget = register?.(pid);
-      gate.on("error", () => child.kill("SIGKILL"));
+      const forgetRecord = await register?.(pid);
+      // Stopped while its record was written: nothing is left to run, or to remember.
+      if (exited) return forgetRecord?.();
+      forget = forgetRecord;
       gate.end("ready\n");
-    } catch (cause) {
+    } catch {
       child.kill("SIGKILL");
       gate.destroy();
-      throw cause;
     }
   };
-  if (child.pid !== undefined) release(child.pid);
-  else {
-    // A launched child has its pid once it has started; until then the gate holds it.
-    child.once("spawn", () => {
-      try {
-        release(child.pid ?? 0);
-      } catch {}
-    });
-  }
+  if (child.pid !== undefined) void release(child.pid);
+  // A launched child has its pid once it has started; until then the gate holds it.
+  else child.once("spawn", () => void release(child.pid ?? 0));
   // Node's typings make stdin and stdout nullable once stdio has a fourth entry; both are pipes.
   return child as ClaudeSpawnedProcess & Pick<NodeChildProcess.ChildProcess, "pid" | "once">;
 }
@@ -2035,7 +2031,7 @@ export const makeClaudeQueryRunner = (
               stopScope,
               appendStderr,
               stderrDone,
-              providerProcesses.register,
+              providerProcesses.registerGated,
               launchChild,
             );
             if (unit !== undefined) {

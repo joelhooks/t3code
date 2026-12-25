@@ -1,6 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- the SDK's synchronous spawn callback must record ownership before releasing the child.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
@@ -44,6 +45,11 @@ const readRecord = (recordPath: string) => {
 
 export const ProviderProcesses = Context.Reference<{
   readonly register?: (pid: number) => () => void;
+  /**
+   * The same record without holding up the server while the disk is busy. Only for a child that
+   * cannot run until its caller lets it: let it once this resolves, stop it if this rejects.
+   */
+  readonly registerGated?: (pid: number) => Promise<() => void>;
   readonly hasOtherLiveOwner: boolean;
 }>("t3/process/ProviderProcesses", { defaultValue: () => ({ hasOtherLiveOwner: false }) });
 
@@ -73,13 +79,14 @@ const make = Effect.gen(function* () {
   if (owner === undefined) return yield* Effect.die(new Error("Cannot identify provider owner"));
   NodeFS.mkdirSync(directory, { recursive: true });
 
-  const writeRecord = (processes: (typeof OwnershipRecord.Type)["processes"]) => {
+  // A rename keeps startup from seeing a partial write.
+  const newRecord = (processes: (typeof OwnershipRecord.Type)["processes"]) => {
     const instanceId = NodeCrypto.randomUUID();
     const recordPath = NodePath.join(directory, `${instanceId}.json`);
-    const pendingPath = `${recordPath}.pending`;
-    NodeFS.writeFileSync(
-      pendingPath,
-      JSON.stringify({
+    return {
+      recordPath,
+      pendingPath: `${recordPath}.pending`,
+      contents: JSON.stringify({
         version: 1,
         instanceId,
         hostname,
@@ -87,7 +94,11 @@ const make = Effect.gen(function* () {
         owner: { pid: owner.pid, startTime: owner.startTime },
         processes,
       } satisfies typeof OwnershipRecord.Type),
-    );
+    };
+  };
+  const writeRecord = (processes: (typeof OwnershipRecord.Type)["processes"]) => {
+    const { recordPath, pendingPath, contents } = newRecord(processes);
+    NodeFS.writeFileSync(pendingPath, contents);
     NodeFS.renameSync(pendingPath, recordPath);
     return () => NodeFS.rmSync(recordPath, { force: true });
   };
@@ -135,16 +146,24 @@ const make = Effect.gen(function* () {
     ppid === process.pid ||
     (ppid === runSync(processLauncher.currentPid) && identity(ppid)?.ppid === process.pid);
 
+  const identifySpawned = (pid: number) => {
+    const provider = identity(pid);
+    if (provider === undefined || !isOwnedParent(provider.ppid)) {
+      throw new Error("Cannot identify spawned provider");
+    }
+    return { pid, startTime: provider.startTime, pgid: provider.pgid };
+  };
+
   return {
     hasOtherLiveOwner,
-    register: (pid: number) => {
-      const provider = identity(pid);
-      if (provider === undefined || !isOwnedParent(provider.ppid)) {
-        throw new Error("Cannot identify spawned provider");
-      }
-      // A rename keeps startup from seeing a partial write. The child is gated
-      // until this returns, so an abrupt death cannot leave an unrecorded CLI.
-      return writeRecord([{ pid, startTime: provider.startTime, pgid: provider.pgid }]);
+    register: (pid: number) => writeRecord([identifySpawned(pid)]),
+    registerGated: async (pid: number) => {
+      // Identified before the wait, while the caller still holds the child it just started.
+      const { recordPath, pendingPath, contents } = newRecord([identifySpawned(pid)]);
+      await NodeFSP.writeFile(pendingPath, contents);
+      await NodeFSP.rename(pendingPath, recordPath);
+      // A record that outlives its process is harmless: no later process has its start time.
+      return () => NodeFS.unlink(recordPath, () => {});
     },
   };
 });
