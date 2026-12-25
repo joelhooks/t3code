@@ -1,5 +1,5 @@
 import type { AuthMcpClientAccess } from "@t3tools/contracts/auth";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, ProviderSessionId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2LinkedSender,
   OrchestrationV2ThreadReference,
@@ -34,12 +34,21 @@ const ALL_MCP_CAPABILITIES = [
 ] as const;
 export type McpCapability = (typeof ALL_MCP_CAPABILITIES)[number];
 
+/** Tells a withheld caller's model what happened and what to do, wherever it is refused. */
+export const WITHHELD_MESSAGE =
+  "Another provider has taken over this thread, so this session can't use T3 Code's tools or MCP servers right now. Nothing was done, and trying again won't help. They work again when this session gets the thread's next turn.";
+
 export interface McpThreadCaller {
   readonly threadId: ThreadId;
+  /** Names the caller's credential. */
   readonly providerSessionId: string;
+  /** The T3 session that holds the credential. Absent when the server itself acts for the thread. */
+  readonly ownerSessionId?: ProviderSessionId;
   readonly providerInstanceId: ProviderInstanceId;
   /** A delegated child task; its parent owns the work it hands back. */
   readonly subagent?: boolean;
+  /** Another provider has the thread; the caller may do nothing until its session's next turn. */
+  readonly withheld?: boolean;
 }
 
 export interface McpClientCaller {

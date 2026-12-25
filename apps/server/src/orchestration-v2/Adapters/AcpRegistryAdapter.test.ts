@@ -974,6 +974,7 @@ describe("AcpRegistryAdapter", () => {
           environmentId: EnvironmentId.make("environment-acp-registry-mcp-transport"),
           threadId,
           providerSessionId: "mcp-session-acp-registry-mcp-transport",
+          ownerSessionId: ProviderSessionId.make("session-acp-registry-test"),
           providerInstanceId: instanceId,
           endpoint,
           browserToolsAvailable: false,

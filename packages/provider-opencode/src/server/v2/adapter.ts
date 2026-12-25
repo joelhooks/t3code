@@ -5082,7 +5082,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       const tools =
         appThreadId === null
           ? undefined
-          : (yield* mcpSessions.read(ThreadId.make(appThreadId)))?.tools;
+          : (yield* mcpSessions.read(ThreadId.make(appThreadId), input.providerSessionId))?.tools;
       const servers = tools?.servers ?? [];
       const prefix =
         appThreadId === null || servers.length === 0
@@ -5584,7 +5584,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       turnInput: ProviderAdapter.ProviderAdapterTurnInput,
       variant: string | undefined,
     ) {
-      const mcpSession = yield* mcpSessions.read(turnInput.threadId);
+      const mcpSession = yield* mcpSessions.read(turnInput.threadId, input.providerSessionId);
       // OpenCode offers a session only the MCP servers of the directory it is in.
       const directory = state.directory;
       const name = yield* mcpServerNameFor(turnInput.threadId);

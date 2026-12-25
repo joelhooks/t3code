@@ -10,7 +10,7 @@ import {
   type AuthEnvironmentScope,
   type AuthMcpClientAccess,
 } from "@t3tools/contracts/auth";
-import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderSessionId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { expect, it } from "@effect/vitest";
@@ -213,6 +213,7 @@ it.effect("only a full-access link's own session reaches the box's pairing route
       );
       const thread = yield* Context.get(registry, McpSessionRegistry.McpSessionRegistry).issue({
         threadId: ThreadId.make("thread:box-link-started"),
+        ownerSessionId: ProviderSessionId.make("session"),
         providerInstanceId: ProviderInstanceId.make("codex"),
       });
       expect(yield* askBox(b, thread.config.authorizationHeader.slice("Bearer ".length))).toBe(401);

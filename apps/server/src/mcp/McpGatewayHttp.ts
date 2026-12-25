@@ -20,6 +20,7 @@ import { requestUrl } from "../requestUrl.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as McpClientOAuth from "./McpClientOAuth.ts";
 import * as McpGateway from "./McpGateway.ts";
+import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
 import { gatewayStillAllows } from "./mcpGatewayPolicy.ts";
 import * as McpSignInNotices from "./McpSignInNotices.ts";
@@ -84,6 +85,12 @@ const isHandshake = (body: Uint8Array) => {
   return Option.isSome(message) && ["initialize", "server/discover"].includes(message.value.method);
 };
 
+/** The agent keeps the server: a 401 would ask for a sign-in, a 404 would end its MCP session. */
+const withheldResponse = HttpServerResponse.jsonUnsafe(
+  { error: "thread_taken_over", message: McpInvocationContext.WITHHELD_MESSAGE },
+  { status: 403, headers: { "cache-control": "no-store" } },
+);
+
 const makeHandler = Effect.gen(function* () {
   const settings = yield* ServerSettings.ServerSettingsService;
   const registry = yield* McpSessionRegistry.McpSessionRegistry;
@@ -142,6 +149,14 @@ const makeHandler = Effect.gen(function* () {
         },
       );
     }
+    if (scope.thread.withheld === true) {
+      yield* Effect.logWarning("mcp-gateway.refused", {
+        threadId: scope.thread.threadId,
+        server: name,
+        reason: "withheld",
+      });
+      return withheldResponse;
+    }
     const { threadId, providerSessionId } = scope.thread;
     const route = name.startsWith("~")
       ? (yield* gateway.stdio(threadId, providerSessionId))?.get(name)
@@ -180,6 +195,7 @@ const makeHandler = Effect.gen(function* () {
       const current = yield* registry.resolve(bearer);
       if (
         current?.thread.threadId !== threadId ||
+        current.thread.withheld === true ||
         current.thread.providerSessionId !== providerSessionId ||
         (yield* gateway.stdio(threadId, providerSessionId))?.get(name) !== route ||
         !(yield* stillAllowed(threadId, route))
@@ -231,6 +247,7 @@ const makeHandler = Effect.gen(function* () {
       return (
         current?.thread.providerSessionId === scope.thread.providerSessionId &&
         current.thread.threadId === scope.thread.threadId &&
+        current.thread.withheld !== true &&
         (yield* route.active) &&
         (yield* stillAllowed(scope.thread.threadId, upstream))
       );

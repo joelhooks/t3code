@@ -2,7 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Layer from "effect/Layer";
 import { expect, it } from "@effect/vitest";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ThreadId, ProviderSessionId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import * as HttpServer from "effect/http/HttpServer";
@@ -37,6 +37,9 @@ const makeRegistry = (now: (() => number) | undefined, httpServer = fakeHttpServ
       Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
     );
 
+const sessionA = ProviderSessionId.make("session-a");
+const sessionB = ProviderSessionId.make("session-b");
+
 it.effect("stores only a token hash, resolves the bearer token, and revokes by thread", () =>
   Effect.gen(function* () {
     let timestamp = 1_000;
@@ -44,6 +47,7 @@ it.effect("stores only a token hash, resolves the bearer token, and revokes by t
     const threadId = ThreadId.make("thread-1");
     const issued = yield* registry.issue({
       threadId,
+      ownerSessionId: sessionA,
       providerInstanceId: ProviderInstanceId.make("codex"),
       capabilities: new Set(["preview"]),
     });
@@ -69,16 +73,19 @@ it.effect("always grants pull-requests and gates browser and device access indep
     const registry = yield* makeRegistry(() => 1_000);
     const withPreview = yield* registry.issue({
       threadId: ThreadId.make("thread-preview"),
+      ownerSessionId: sessionA,
       providerInstanceId: ProviderInstanceId.make("codex"),
       capabilities: new Set(["preview"]),
     });
     const withoutPreview = yield* registry.issue({
       threadId: ThreadId.make("thread-no-preview"),
+      ownerSessionId: sessionA,
       providerInstanceId: ProviderInstanceId.make("codex"),
       capabilities: new Set(),
     });
     const withDevice = yield* registry.issue({
       threadId: ThreadId.make("thread-device"),
+      ownerSessionId: sessionA,
       providerInstanceId: ProviderInstanceId.make("codex"),
       capabilities: new Set(["device"]),
     });
@@ -125,6 +132,7 @@ it.effect("builds MCP endpoints from the bound server host", () =>
       const registry = yield* makeRegistry(() => 1_000, makeFakeHttpServer(hostname));
       const issued = yield* registry.issue({
         threadId: ThreadId.make(`thread-${hostname}`),
+        ownerSessionId: sessionA,
         providerInstanceId: ProviderInstanceId.make("codex"),
         capabilities: new Set(["preview"]),
       });
@@ -139,6 +147,7 @@ it.effect("expires credentials once their session stops showing signs of life", 
     const registry = yield* makeRegistry(() => timestamp);
     const issued = yield* registry.issue({
       threadId: ThreadId.make("thread-2"),
+      ownerSessionId: sessionB,
       providerInstanceId: ProviderInstanceId.make("claude"),
       capabilities: new Set(["preview"]),
     });
@@ -148,7 +157,7 @@ it.effect("expires credentials once their session stops showing signs of life", 
     // Once a request found it expired, clocks moving back don't bring it back; a provider turn does.
     timestamp = 1_000;
     expect(yield* registry.resolve(token)).toBeUndefined();
-    yield* registry.touch(ThreadId.make("thread-2"));
+    yield* registry.touch(ThreadId.make("thread-2"), sessionB);
     expect((yield* registry.resolve(token))?.thread.threadId).toBe("thread-2");
   }),
 );
@@ -160,6 +169,7 @@ it.effect("a backward wall clock step neither extends nor revives credentials", 
       registry
         .issue({
           threadId: ThreadId.make(threadId),
+          ownerSessionId: sessionA,
           providerInstanceId: ProviderInstanceId.make("codex"),
           capabilities: new Set(["preview"]),
         })
@@ -182,19 +192,21 @@ it.effect("a backward wall clock step neither extends nor revives credentials", 
   }),
 );
 
-it.effect("does not keep credentials of other threads alive", () =>
+it.effect("does not keep credentials of other threads or sessions alive", () =>
   Effect.gen(function* () {
     let timestamp = 1_000;
     const registry = yield* makeRegistry(() => timestamp);
     const issued = yield* registry.issue({
       threadId: ThreadId.make("thread-4"),
+      ownerSessionId: sessionA,
       providerInstanceId: ProviderInstanceId.make("codex"),
       capabilities: new Set(["preview"]),
     });
     const token = issued.config.authorizationHeader.replace(/^Bearer\s+/, "");
 
     timestamp += 99;
-    yield* registry.touch(ThreadId.make("thread-unrelated"));
+    yield* registry.touch(ThreadId.make("thread-unrelated"), sessionA);
+    yield* registry.touch(ThreadId.make("thread-4"), sessionB);
     timestamp += 2;
 
     expect(yield* registry.resolve(token)).toBeUndefined();
@@ -208,6 +220,7 @@ it.effect("only a trusted touch restores an expired token with its original scop
     const threadId = ThreadId.make("thread-idle");
     const issued = yield* registry.issue({
       threadId,
+      ownerSessionId: sessionB,
       providerInstanceId: ProviderInstanceId.make("claude"),
       capabilities: new Set(["preview"]),
     });
@@ -220,10 +233,11 @@ it.effect("only a trusted touch restores an expired token with its original scop
     const otherThreadId = ThreadId.make("thread-active");
     const other = yield* registry.issue({
       threadId: otherThreadId,
+      ownerSessionId: sessionA,
       providerInstanceId: ProviderInstanceId.make("codex"),
       capabilities: new Set(["device"]),
     });
-    yield* registry.touch(otherThreadId);
+    yield* registry.touch(otherThreadId, sessionA);
     expect(
       (yield* registry.resolve(other.config.authorizationHeader.replace(/^Bearer\s+/, "")))?.thread
         .threadId,
@@ -231,7 +245,7 @@ it.effect("only a trusted touch restores an expired token with its original scop
     expect(yield* registry.resolve("unknown-token")).toBeUndefined();
     expect(yield* registry.resolve(token)).toBeUndefined();
 
-    yield* registry.touch(threadId);
+    yield* registry.touch(threadId, sessionB);
     expect(yield* registry.resolve(token)).toEqual(scope);
     timestamp += 101;
     expect(yield* registry.resolve(token)).toBeUndefined();
@@ -247,6 +261,7 @@ it.effect.each(["provider-session", "thread", "all"] as const)(
       const threadId = ThreadId.make("thread-revoked");
       const issued = yield* registry.issue({
         threadId,
+        ownerSessionId: sessionA,
         providerInstanceId: ProviderInstanceId.make("codex"),
         capabilities: new Set(["preview"]),
       });
@@ -258,7 +273,7 @@ it.effect.each(["provider-session", "thread", "all"] as const)(
         thread: registry.revokeThread(threadId),
         all: registry.revokeAll,
       }[revocation];
-      yield* registry.touch(threadId);
+      yield* registry.touch(threadId, sessionA);
       expect(yield* registry.resolve(token)).toBeUndefined();
     }),
 );

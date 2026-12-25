@@ -11,6 +11,7 @@ import { CommandId, MessageId, ProjectId, ThreadId } from "@t3tools/contracts/ba
 import { EnvironmentHttpApi } from "@t3tools/contracts/environmentHttp";
 import { ORCHESTRATION_PROTOCOL_VERSION } from "@t3tools/contracts/environment";
 import type { OrchestrationV2Command } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { WsRpcGroup } from "@t3tools/contracts/rpc";
 import * as RpcClient from "effect/rpc/RpcClient";
@@ -79,6 +80,16 @@ const decodeEntry = json(
   Schema.Struct({
     pids: Schema.optional(Schema.Array(Schema.Number)),
     answer: Schema.optional(Schema.String),
+    connected: Schema.optional(Schema.Struct({ server: Schema.String, status: Schema.Number })),
+    servers: Schema.optional(
+      Schema.Record(
+        Schema.String,
+        Schema.Struct({
+          url: Schema.String,
+          headers: Schema.Record(Schema.String, Schema.String),
+        }),
+      ),
+    ),
     frame: Schema.optional(
       Schema.Struct({
         method: Schema.optional(Schema.String),
@@ -134,6 +145,14 @@ const LONG_GIVE_UP_AFTER = "90 seconds";
 
 /** Off, so that no run can reach a paid model. */
 const REAL_PROVIDERS = ["codex", "claudeAgent", "cursor", "muse", "pi", "opencode", "antigravity"];
+
+const PROVIDER_MODELS = {
+  claudeAgent: {
+    instanceId: ProviderInstanceId.make("claudeAgent"),
+    model: "claude-haiku-4-5",
+  },
+  devReplay: { instanceId: ProviderInstanceId.make("devReplay"), model: "multi-turn" },
+};
 
 const MAIN_DATABASE = ["statev2.sqlite", "statev2.sqlite-wal", "statev2.sqlite-shm"];
 
@@ -233,9 +252,7 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
       keepAwakeWhileAgentsWork: false,
       continueThreadsAfterServerUpdate,
       defaultModelSelection:
-        agentKind === "claude"
-          ? { instanceId: "claudeAgent", model: "claude-haiku-4-5" }
-          : { instanceId: "devReplay", model: "multi-turn" },
+        agentKind === "claude" ? PROVIDER_MODELS.claudeAgent : PROVIDER_MODELS.devReplay,
       providerInstances: {
         ...Object.fromEntries(
           REAL_PROVIDERS.map((driver) => [
@@ -400,6 +417,20 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
     }
     return agent;
   });
+
+  /** The MCP servers a stand-in Claude was last given, with the login for each, and its pid. */
+  const claudeServers = entries.pipe(
+    Effect.map((all) => all.findLast(({ servers }) => servers !== undefined)),
+    Effect.map((given) => ({ pid: given?.pids?.[0], servers: given?.servers ?? {} })),
+  );
+  /** What the person's own servers answered replay agents that connected to them, oldest first. */
+  const connections = entries.pipe(
+    Effect.map((all) => all.flatMap(({ connected }) => (connected ? [connected] : []))),
+  );
+  /** What T3 Code's tools told the agents, oldest first. */
+  const toolAnswers = entries.pipe(
+    Effect.map((all) => all.flatMap(({ answer }) => (answer === undefined ? [] : [answer]))),
+  );
 
   /** Fails with the end of the server's log, which is gone with the test's home. */
   const failWithLog = Effect.fnUntraced(function* (why: string) {
@@ -624,10 +655,9 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
       path.join(home, "call-tool.json"),
       yield* encodeJson({ tool, input, ...claude }),
     );
-    const answers = entries.pipe(Effect.map((all) => all.flatMap(({ answer }) => answer ?? [])));
-    const before = (yield* answers).length;
+    const before = (yield* toolAnswers).length;
     yield* mail(threadId, "Wait for the marker");
-    const answer = (yield* answers)[before];
+    const answer = (yield* toolAnswers)[before];
     if (answer === undefined) {
       return yield* new RealServerError({ message: "The agent did not call the tool." });
     }
@@ -722,7 +752,8 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
         ),
       );
     return {
-      say: (text: string) =>
+      /** With an instance, the message also moves the thread to that provider. */
+      say: (text: string, provider?: "claudeAgent" | "devReplay") =>
         dispatch((commandId) => ({
           type: "message.dispatch",
           commandId,
@@ -730,6 +761,7 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
           messageId: MessageId.make(`person:${text}`),
           text,
           attachments: [],
+          ...(provider && { modelSelection: PROVIDER_MODELS[provider] }),
           dispatchMode: { type: "queue_after_active" },
           createdBy: "user",
           creationSource: "web",
@@ -928,6 +960,9 @@ const make = Effect.fnUntraced(function* (agentKind: "replay" | "claude") {
     notices,
     promptsAtAgent,
     agentWith,
+    claudeServers,
+    connections,
+    toolAnswers,
   };
 });
 

@@ -225,6 +225,10 @@ export interface ProviderReplayLayerOptions {
    * orchestrator offers. It is a reference, so the layer's type cannot name it.
    */
   readonly continuationRequests?: Layer.Layer<never>;
+  /** Told which of a thread's providers may use T3's tools. */
+  readonly onToolsWithheld?: McpSessionRegistryTestkit.OnWithheld;
+  /** Runs whenever a login's rights are looked up again. With it, sessions keep their logins. */
+  readonly onToolsRenewed?: Effect.Effect<void>;
 }
 
 export function runOrchestratorV2ProviderReplayScenario<
@@ -346,7 +350,7 @@ export function layerWithRegistry<Error>(
     McpProviderSessions.McpProviderSessions,
     Effect.map(McpProviderSessions.McpProviderSessions, (sessions) => ({
       ...sessions,
-      set: () => Effect.void,
+      ...(options.onToolsRenewed === undefined ? { set: () => Effect.void } : {}),
     })),
   ).pipe(Layer.provide(McpProviderSessions.layer));
   const layerContinuationRequests =
@@ -450,7 +454,7 @@ export function layerWithRegistry<Error>(
               ),
             ).pipe(Layer.provide(ProviderInstanceRegistry.layerEmpty)),
         layerMcpProviderSessions,
-        McpSessionRegistryTestkit.layer,
+        McpSessionRegistryTestkit.layerWith(options.onToolsWithheld, options.onToolsRenewed),
         layerServerSettings,
         layerServerConfig,
       ),

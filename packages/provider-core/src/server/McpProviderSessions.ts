@@ -1,6 +1,6 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Pure synchronous hashing keeps page matching bounded without a runtime dependency.
 import * as NodeCrypto from "node:crypto";
-import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ProviderSessionId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ProviderApprovalPushHooks } from "@t3tools/contracts/providerPolicy";
 import type { McpStartupFailure } from "@t3tools/contracts/server";
@@ -105,9 +105,15 @@ export class McpProviderSessions extends Context.Service<
     readonly clearStartupFailures: (
       matches: (failure: StartupFailure) => boolean,
     ) => Effect.Effect<void>;
+    // A login belongs to one provider session in one thread, so a start in another leaves it alone.
+    // There is no read by thread alone: it could hand a session another one's login.
     readonly set: (config: McpProviderSessionConfig) => Effect.Effect<void>;
-    readonly read: (threadId: ThreadId) => Effect.Effect<McpProviderSessionConfig | undefined>;
-    readonly clear: (threadId: ThreadId) => Effect.Effect<void>;
+    readonly read: (
+      threadId: ThreadId,
+      ownerSessionId: ProviderSessionId,
+    ) => Effect.Effect<McpProviderSessionConfig | undefined>;
+    /** Clears one login, or without its id all of the thread's. */
+    readonly clear: (threadId: ThreadId, providerSessionId?: string) => Effect.Effect<void>;
     readonly recordHtmlRender: (
       threadId: ThreadId,
       input: {
@@ -290,8 +296,13 @@ const clearThreadToolResults = (state: ToolResultState, threadId: ThreadId): Too
   return { entries, epochs };
 };
 
+type ThreadSessions = ReadonlyMap<ProviderSessionId, McpProviderSessionConfig>;
+
+const sessionOn = (sessions: ThreadSessions | undefined, instanceId: ProviderInstanceId) =>
+  [...(sessions?.values() ?? [])].findLast((session) => session.providerInstanceId === instanceId);
+
 interface ThreadStoreState {
-  readonly sessions: ReadonlyMap<ThreadId, McpProviderSessionConfig>;
+  readonly sessions: ReadonlyMap<ThreadId, ThreadSessions>;
   readonly htmlRenders: ReadonlyMap<ThreadId, ReadonlyArray<KeptHtmlRender>>;
   readonly toolResultState: ToolResultState;
   readonly approvalRequests: ReadonlyMap<ThreadId, ReadonlyArray<KeptApprovalRequest>>;
@@ -316,7 +327,10 @@ const make = Effect.gen(function* () {
     // The row offers the latest sign-in, since a thread's plain failure can't use another's.
     let shown: StartupStatus | undefined;
     for (const [threadId, status] of waiting.threads) {
-      if (threadId !== reporter && sessions.get(threadId)?.providerInstanceId !== row.instanceId) {
+      if (
+        threadId !== reporter &&
+        sessionOn(sessions.get(threadId), row.instanceId) === undefined
+      ) {
         waiting.threads.delete(threadId);
       } else if (status.signIn !== undefined || shown?.signIn === undefined) {
         shown = status;
@@ -362,7 +376,7 @@ const make = Effect.gen(function* () {
       function* (threadId, instanceId, name, status) {
         if (status === null && (yield* SubscriptionRef.get(failures)).length === 0) return;
         const { sessions } = yield* Ref.get(store);
-        const session = sessions.get(threadId);
+        const session = sessionOn(sessions.get(threadId), instanceId);
         if (session?.subagent) return;
         const supplied = session?.tools?.servers.some((server) => server.name === name);
         const definedBy = !supplied
@@ -389,7 +403,7 @@ const make = Effect.gen(function* () {
           const shownStays =
             waiting.shownBy !== threadId &&
             waiting.shownBy !== undefined &&
-            sessions.get(waiting.shownBy)?.providerInstanceId === instanceId;
+            sessionOn(sessions.get(waiting.shownBy), instanceId) !== undefined;
           if (status === null) {
             waiting.threads.delete(threadId);
             if (shownStays) return Option.none();
@@ -437,9 +451,13 @@ const make = Effect.gen(function* () {
     ),
     set: Effect.fn("McpProviderSessions.set")(function (config) {
       return Ref.update(store, (current) => {
+        const ofThread = current.sessions.get(config.threadId);
         const replaced =
-          current.sessions.get(config.threadId)?.providerSessionId !== config.providerSessionId;
-        const sessions = new Map(current.sessions).set(config.threadId, config);
+          ofThread?.get(config.ownerSessionId)?.providerSessionId !== config.providerSessionId;
+        const sessions = new Map(current.sessions).set(
+          config.threadId,
+          new Map(ofThread).set(config.ownerSessionId, config),
+        );
         if (!replaced) {
           return { ...current, sessions };
         }
@@ -451,16 +469,30 @@ const make = Effect.gen(function* () {
         };
       });
     }),
-    read: Effect.fn("McpProviderSessions.read")(function (threadId) {
-      return Ref.get(store).pipe(Effect.map((current) => current.sessions.get(threadId)));
+    read: Effect.fn("McpProviderSessions.read")(function (threadId, ownerSessionId) {
+      return Ref.get(store).pipe(
+        Effect.map((current) => current.sessions.get(threadId)?.get(ownerSessionId)),
+      );
     }),
-    clear: Effect.fn("McpProviderSessions.clear")(function (threadId) {
-      return Ref.update(store, (current) => ({
-        sessions: withoutThread(current.sessions, threadId),
-        htmlRenders: withoutThread(current.htmlRenders, threadId),
-        toolResultState: clearThreadToolResults(current.toolResultState, threadId),
-        approvalRequests: withoutThread(current.approvalRequests, threadId),
-      }));
+    clear: Effect.fn("McpProviderSessions.clear")(function (threadId, providerSessionId) {
+      return Ref.update(store, (current) => {
+        const rest = new Map(
+          [...(current.sessions.get(threadId) ?? [])].filter(
+            ([, session]) =>
+              providerSessionId !== undefined && session.providerSessionId !== providerSessionId,
+          ),
+        );
+        // What was kept belongs to the thread: another session's turn may still take it.
+        if (rest.size > 0) {
+          return { ...current, sessions: new Map(current.sessions).set(threadId, rest) };
+        }
+        return {
+          sessions: withoutThread(current.sessions, threadId),
+          htmlRenders: withoutThread(current.htmlRenders, threadId),
+          toolResultState: clearThreadToolResults(current.toolResultState, threadId),
+          approvalRequests: withoutThread(current.approvalRequests, threadId),
+        };
+      });
     }),
     recordHtmlRender: Effect.fn("McpProviderSessions.recordHtmlRender")(
       function (threadId, input, reference) {
@@ -525,11 +557,13 @@ const make = Effect.gen(function* () {
         const expectedEpoch = options?.epoch;
         return Ref.update(store, (current) => {
           if (providerSessionId !== undefined) {
-            const activeSession = current.sessions.get(threadId);
+            const activeSessions = current.sessions.get(threadId);
             // A handler finishing after session replacement must not populate the new session.
             if (
-              activeSession !== undefined &&
-              activeSession.providerSessionId !== providerSessionId
+              activeSessions !== undefined &&
+              ![...activeSessions.values()].some(
+                (session) => session.providerSessionId === providerSessionId,
+              )
             ) {
               return current;
             }

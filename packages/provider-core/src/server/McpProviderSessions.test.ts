@@ -4,6 +4,7 @@ import {
   ProjectId,
   ProviderThreadId,
   ThreadId,
+  ProviderSessionId,
 } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
@@ -22,6 +23,7 @@ it.effect("a healthy server cannot clear a different project’s same-named MCP 
         environmentId: EnvironmentId.make("env"),
         threadId,
         providerSessionId: threadId,
+        ownerSessionId: ProviderSessionId.make(threadId),
         providerInstanceId: instance,
         endpoint: "http://127.0.0.1/mcp",
         authorizationHeader: "Bearer token",
@@ -60,6 +62,7 @@ it.effect("a thread's MCP sign-in stays until that thread recovers or is unloade
         environmentId: EnvironmentId.make("env"),
         threadId,
         providerSessionId: threadId,
+        ownerSessionId: ProviderSessionId.make(threadId),
         providerInstanceId: instance,
         endpoint: "http://127.0.0.1/mcp",
         authorizationHeader: "Bearer token",
@@ -245,6 +248,7 @@ describe("McpProviderSessions tool results", () => {
         environmentId: EnvironmentId.make("env-tool-results"),
         threadId,
         providerSessionId: "session-2",
+        ownerSessionId: ProviderSessionId.make("session-2"),
         providerInstanceId: ProviderInstanceId.make("codex"),
         endpoint: "http://127.0.0.1/mcp",
         authorizationHeader: "Bearer token",
@@ -301,6 +305,7 @@ describe("McpProviderSessions approval requests", () => {
     environmentId: EnvironmentId.make("env-approval-requests"),
     threadId,
     providerSessionId,
+    ownerSessionId: ProviderSessionId.make("session"),
     providerInstanceId: ProviderInstanceId.make("codex"),
     endpoint: "http://127.0.0.1/mcp",
     authorizationHeader: "Bearer token",

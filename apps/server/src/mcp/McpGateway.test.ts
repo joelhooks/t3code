@@ -14,6 +14,7 @@ import {
   ProviderThreadId,
   RunId,
   ThreadId,
+  ProviderSessionId,
 } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
@@ -216,11 +217,18 @@ const mockUpstream = Effect.acquireRelease(
 const threadA = ThreadId.make("thread-a");
 const threadB = ThreadId.make("thread-b");
 const claude = ProviderInstanceId.make("claudeAgent");
+const codex = ProviderInstanceId.make("codex");
+const sessionA = ProviderSessionId.make("session-a");
+const sessionACodex = ProviderSessionId.make("session-a-codex");
 
-const scopeOf = (threadId: ThreadId, providerSessionId: string): McpThreadInvocationScope => ({
+const scopeOf = (
+  threadId: ThreadId,
+  providerSessionId: string,
+  caller: Partial<McpThreadInvocationScope["thread"]> = {},
+): McpThreadInvocationScope => ({
   environmentId: EnvironmentId.make("environment:gateway-test"),
   requestNamespace: providerSessionId,
-  thread: { threadId, providerSessionId, providerInstanceId: claude },
+  thread: { threadId, providerSessionId, providerInstanceId: claude, ...caller },
   client: undefined,
   capabilities: new Set(),
   issuedAt: 0,
@@ -232,6 +240,9 @@ const sessions = new Map<string, McpThreadInvocationScope>([
   ["session-b", scopeOf(threadB, "credential-b")],
   // Still resolves, but thread A has since been given credential-a.
   ["session-a-old", scopeOf(threadA, "credential-a-old")],
+  // Thread A's other provider, and the first one while that other has the thread.
+  ["session-a-codex", scopeOf(threadA, "credential-a-codex", { providerInstanceId: codex })],
+  ["session-a-withheld", scopeOf(threadA, "credential-a", { withheld: true })],
 ]);
 
 const registry = Layer.succeed(
@@ -239,7 +250,10 @@ const registry = Layer.succeed(
   McpSessionRegistry.McpSessionRegistry.of({
     issue: () => Effect.die("unused"),
     resolve: (token) => Effect.succeed(sessions.get(token)),
+    renew: () => Effect.succeed(false),
     touch: () => Effect.void,
+    setWithheld: () => Effect.succeed(false),
+    isWithheld: () => Effect.succeed(false),
     revokeProviderSession: () => Effect.void,
     revokeThread: () => Effect.void,
     revokeAll: Effect.void,
@@ -410,7 +424,7 @@ const setup = Effect.gen(function* () {
   const route = (enabled = true) =>
     gateway.route({
       enabled,
-      providerInstanceId: claude,
+      ownerSessionId: sessionA,
       threadId: threadA,
       credentialId: "credential-a",
       endpoint: "http://127.0.0.1:3773/mcp",
@@ -491,7 +505,7 @@ it.live("points every agent at the gateway while it is on", () =>
     // A server T3 hasn't signed in to keeps its client, but never the secret from settings.
     const unrouted = yield* gateway.route({
       enabled: true,
-      providerInstanceId: claude,
+      ownerSessionId: sessionA,
       threadId: threadB,
       credentialId: "credential-b",
       endpoint: "http://127.0.0.1:3773/mcp",
@@ -515,7 +529,7 @@ it.live("points every agent at the gateway while it is on", () =>
     // Nor one T3 can't relay at all, such as plain HTTP off this machine.
     const unrelayable = yield* gateway.route({
       enabled: true,
-      providerInstanceId: claude,
+      ownerSessionId: sessionA,
       threadId: threadB,
       credentialId: "credential-b",
       endpoint: "http://127.0.0.1:3773/mcp",
@@ -696,6 +710,42 @@ it.live("ends open streams when the credential is revoked or settings change", (
   }).pipe(Effect.scoped),
 );
 
+it.live("a thread's sessions keep their own routes, and one without the thread uses none", () =>
+  Effect.gen(function* () {
+    const { route, services, gateway, upstream, servers } = yield* setup;
+    yield* route();
+    const { handler } = yield* handlerFor(services, { servers });
+    const status = (bearer: string) =>
+      call(handler, "/mcp/up/logs", { bearer }).pipe(Effect.map((response) => response.status));
+    assert.strictEqual(yield* status("session-a"), 200);
+    const open = yield* openHeldStream(handler);
+
+    yield* gateway.route({
+      enabled: true,
+      ownerSessionId: sessionACodex,
+      threadId: threadA,
+      credentialId: "credential-a-codex",
+      endpoint: "http://127.0.0.1:3773/mcp",
+      authorizationHeader: "Bearer session-a-codex",
+      tools: agentTools(servers, []),
+    });
+    assert.strictEqual(yield* status("session-a-codex"), 200);
+    assert.strictEqual(yield* status("session-a"), 200);
+
+    // Codex takes the thread over: what Claude had open ends, and it starts nothing new.
+    yield* gateway.rest("credential-a");
+    assert.isTrue((yield* Effect.promise(() => open.reader.read())).done);
+    const hits = upstream.hits.length;
+    assert.strictEqual(yield* status("session-a-withheld"), 403);
+    assert.strictEqual(upstream.hits.length, hits);
+
+    // Codex closes, and Claude goes on with the thread and the route it had.
+    yield* gateway.revokeCredential("credential-a-codex");
+    assert.strictEqual(yield* status("session-a-codex"), 404);
+    assert.strictEqual(yield* status("session-a"), 200);
+  }).pipe(Effect.scoped),
+);
+
 it.live("cancels the upstream call when the agent hangs up", () =>
   Effect.gen(function* () {
     const { route, services, upstream, servers } = yield* setup;
@@ -718,7 +768,7 @@ it.live("never follows an upstream redirect with the token", () =>
     yield* signIn(moved).pipe(Effect.provide(services));
     yield* gateway.route({
       enabled: true,
-      providerInstanceId: claude,
+      ownerSessionId: sessionA,
       threadId: threadA,
       credentialId: "credential-a",
       endpoint: "http://127.0.0.1:3773/mcp",
@@ -783,7 +833,7 @@ it.live("asks for a sign-in when a routed grant is lost, and recovers without a 
     const startup = yield* call(handler, "/mcp/up/logs", { bearer: "session-a" });
     assert.strictEqual(startup.status, 401);
     assert.deepStrictEqual(yield* notices, []);
-    assert.isTrue(yield* gateway.signInRequired(threadA, "logs"));
+    assert.isTrue(yield* gateway.signInRequired(threadA, sessionA, "logs"));
 
     // A call mid-turn has no adapter to report it, so the relay posts the card itself.
     const lost = yield* call(handler, "/mcp/up/logs", {
@@ -803,7 +853,7 @@ it.live("asks for a sign-in when a routed grant is lost, and recovers without a 
     yield* signIn(logs).pipe(Effect.provide(services));
     const recovered = yield* call(handler, "/mcp/up/logs", { bearer: "session-a" });
     assert.strictEqual(recovered.status, 200);
-    assert.isFalse(yield* gateway.signInRequired(threadA, "logs"));
+    assert.isFalse(yield* gateway.signInRequired(threadA, sessionA, "logs"));
   }).pipe(Effect.scoped),
 );
 

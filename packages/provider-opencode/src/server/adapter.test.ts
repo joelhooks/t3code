@@ -158,6 +158,7 @@ const setUserTools = Effect.fn("setUserTools")(function* (
     environmentId: EnvironmentId.make("environment-opencode-test"),
     threadId,
     providerSessionId: `mcp-${threadId}`,
+    ownerSessionId: ProviderSessionId.make(threadId.replace(/^thread-/, "session-")),
     providerInstanceId: ProviderInstanceId.make("opencode-test"),
     endpoint: "http://t3.invalid/mcp",
     authorizationHeader: "Bearer test",

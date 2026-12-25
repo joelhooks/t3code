@@ -132,6 +132,7 @@ import { mcpServerVariableRecord, type ResolvedMcpServer } from "@t3tools/contra
 import {
   TrimmedNonEmptyString,
   type MessageId,
+  type ProviderSessionId,
   type ProviderThreadId,
   type RunId,
   type ThreadId,
@@ -7096,9 +7097,13 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       encodeClaudeJson([program, options.cwd, name, options.mcpServers?.[name]]),
     );
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
-  const gatewaySignInRequired = (threadId: ThreadId, server: string) =>
+  const gatewaySignInRequired = (
+    providerSessionId: ProviderSessionId,
+    threadId: ThreadId,
+    server: string,
+  ) =>
     mcpSessions
-      .read(threadId)
+      .read(threadId, providerSessionId)
       .pipe(
         Effect.flatMap((session) =>
           session?.gatewaySignInRequired === undefined
@@ -11013,7 +11018,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               const threadId = context.input.threadId;
               const signIn =
                 status.status === "needs-auth" ||
-                (yield* gatewaySignInRequired(threadId, status.name));
+                (yield* gatewaySignInRequired(input.providerSessionId, threadId, status.name));
               yield* mcpSessions.reportStartup(threadId, adapterOptions.instanceId, status.name, {
                 canDisable: true,
                 ...(signIn
@@ -16688,7 +16693,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           nativeThreadId: string,
           queryPolicy: Effect.Success<ReturnType<typeof queryPolicyForTurn>>,
         ) {
-          let mcpSession = yield* mcpSessions.read(turnInput.threadId);
+          let mcpSession = yield* mcpSessions.read(turnInput.threadId, input.providerSessionId);
           if (mcpSession?.refreshGatewayTools && !isClaudeProviderContinuationTurn(turnInput)) {
             mcpSession = yield* mcpSession.refreshGatewayTools(turnInput.appThread);
           }
@@ -16707,7 +16712,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   }
                 }
                 if (goalsByNativeThread.get(activeNativeThreadId)?.status !== "active") return {};
-                const pendingWake = (yield* mcpSessions.read(turnInput.threadId))?.hasPendingWake;
+                const pendingWake = (yield* mcpSessions.read(
+                  turnInput.threadId,
+                  input.providerSessionId,
+                ))?.hasPendingWake;
                 return pendingWake !== undefined && (yield* pendingWake) ? { continue: false } : {};
               }),
             );

@@ -464,7 +464,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
         return yield* protocolError("Pi does not support dedicated Plan mode");
       const scope = yield* Effect.scope;
       const cwd = input.runtimePolicy.cwd ?? host.paths.cwd;
-      const mcpSession = yield* mcpSessions.read(input.threadId);
+      const mcpSession = yield* mcpSessions.read(input.threadId, input.providerSessionId);
       const backgroundCompactionEnabled = input.backgroundCompaction ?? Effect.succeed(false);
       const promptSuggestionsEnabled = input.promptSuggestions ?? Effect.succeed(false);
       const provideCacheFs = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem>) =>

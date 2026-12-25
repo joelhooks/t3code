@@ -484,6 +484,7 @@ const makeMcpSession = (
   environmentId: EnvironmentId.make(`environment-${threadId}`),
   threadId,
   providerSessionId: `mcp-session-${threadId}`,
+  ownerSessionId: ProviderSessionId.make("provider-session-claude-test"),
   providerInstanceId: ClaudeAdapter.CLAUDE_DEFAULT_INSTANCE_ID,
   endpoint: "http://127.0.0.1:43123/mcp",
   authorizationHeader: "Bearer secret-claude-token",

@@ -3204,7 +3204,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
               reportLaunch: true,
             });
             const mcpSession = yield* McpProviderSession.withCommandsOnFirstUse(
-              yield* mcpSessions.read(turnInput.threadId),
+              yield* mcpSessions.read(turnInput.threadId, input.providerSessionId),
               {
                 agent: "cursor",
                 cwd: turnInput.runtimePolicy.cwd ?? process.cwd(),

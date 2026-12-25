@@ -202,7 +202,7 @@ const make = Effect.gen(function* () {
     if (providerThread === undefined) return undefined;
     const routed = yield* gateway.value.signInTarget(
       input.threadId,
-      providerThread.providerInstanceId,
+      providerThread.providerSessionId,
       input.server,
     );
     if (Option.isNone(settings)) return undefined;
@@ -383,10 +383,18 @@ const make = Effect.gen(function* () {
       if (providerThread === undefined) return false;
       const routed = yield* gateway.value.signInTarget(
         input.threadId,
-        providerThread.providerInstanceId,
+        providerThread.providerSessionId,
         input.server,
       );
-      if (routed === undefined) return false;
+      if (
+        routed === undefined ||
+        !(yield* gateway.value.routes(
+          input.threadId,
+          providerThread.providerSessionId,
+          input.server,
+        ))
+      )
+        return false;
       const [current, thread] = yield* Effect.all([
         settings.value.getSettings,
         projections.getThreadShell(input.threadId),
@@ -399,11 +407,8 @@ const make = Effect.gen(function* () {
   const connectSignedIn = Effect.fn("McpSignIn.connectSignedIn")(function* (
     input: ProviderMcpSignInStartInput,
   ) {
-    const routed = Option.isSome(gateway)
-      ? yield* gateway.value.routes(input.threadId, input.server)
-      : false;
     // A route recorded for the server as it was configured then would reach the old address.
-    if (!routed || !(yield* routeCurrent(input))) return yield* reopenThroughGateway(input);
+    if (!(yield* routeCurrent(input))) return yield* reopenThroughGateway(input);
     const live = yield* resolve(input).pipe(Effect.option);
     if (Option.isNone(live)) return;
     const reconnect = live.value.mcpSignIn.reconnect;
@@ -661,7 +666,7 @@ const make = Effect.gen(function* () {
                     // server at another address or client is left alone.
                     const candidate = yield* gateway.value.signInTarget(
                       threadId,
-                      thread.providerInstanceId,
+                      thread.providerSessionId,
                       input.server,
                     );
                     if (candidate === undefined || !(yield* client.holdsToken(candidate))) return;

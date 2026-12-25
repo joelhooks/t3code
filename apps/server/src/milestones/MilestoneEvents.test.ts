@@ -182,12 +182,13 @@ const serve = Effect.gen(function* () {
         Layer.succeed(
           McpSessionRegistry.McpSessionRegistry,
           McpSessionRegistry.McpSessionRegistry.of({
-            issue: ({ threadId, providerInstanceId }) =>
+            issue: ({ threadId, ownerSessionId, providerInstanceId }) =>
               Effect.succeed({
                 config: {
                   environmentId,
                   threadId,
                   providerSessionId: "provider-session",
+                  ownerSessionId,
                   providerInstanceId,
                   endpoint: "http://127.0.0.1/mcp",
                   authorizationHeader: `Bearer ${threadToken}`,
@@ -196,7 +197,10 @@ const serve = Effect.gen(function* () {
               }),
             resolve: (presented) =>
               Effect.succeed(presented === threadToken ? threadScope : undefined),
+            renew: () => Effect.succeed(false),
             touch: () => Effect.void,
+            setWithheld: () => Effect.succeed(false),
+            isWithheld: () => Effect.succeed(false),
             revokeProviderSession: () => Effect.void,
             revokeThread: () => Effect.void,
             revokeAll: Effect.void,

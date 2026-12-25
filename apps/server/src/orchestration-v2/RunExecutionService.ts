@@ -2897,7 +2897,10 @@ export const layer: Layer.Layer<
         // A provider turn is a sign that the session is still alive. Keep
         // its already-issued MCP credential valid even when the agent goes
         // a long time between browser-tool calls.
-        const touchMcpCredential = McpSessionRegistry.touchActiveMcpThread(input.run.threadId).pipe(
+        const touchMcpCredential = McpSessionRegistry.touchActiveMcpThread(
+          input.run.threadId,
+          input.providerSessionId,
+        ).pipe(
           Effect.ignoreCause({
             log: true,
             message: "Failed to refresh MCP credential liveness.",

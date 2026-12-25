@@ -1,14 +1,14 @@
 import * as NetAddress from "effect/net/NetAddress";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, it } from "@effect/vitest";
+import { assert, describe, it } from "@effect/vitest";
 import type { ThreadToolOverrides, McpServerProjectOverrides } from "@t3tools/contracts/agentTools";
 import {
   EnvironmentId,
   EventId,
   ProjectId,
   ThreadId,
-  type ProviderSessionId,
+  ProviderSessionId,
 } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
@@ -446,6 +446,7 @@ function unimplemented(detail: string) {
 const makeProviderAdapter = Effect.fnUntraced(function* (
   state: Ref.Ref<TestProviderRuntimeState>,
   options: {
+    readonly instanceId?: ProviderInstanceId;
     readonly failEventStream?: boolean;
     readonly normalizeThreadLoadModelSelection?: (selection: ModelSelection) => ModelSelection;
     readonly capabilities?: OrchestrationV2ProviderCapabilities;
@@ -478,6 +479,7 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
     readonly runtime?: Partial<ProviderAdapter.ProviderAdapterSessionRuntime>;
   } = {},
 ) {
+  const instanceId = options.instanceId ?? modelSelection.instanceId;
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
   const countClose = Effect.addFinalizer(() =>
     Ref.update(state, (current) => ({
@@ -506,7 +508,7 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
     ),
   );
   return ProviderAdapter.ProviderAdapter.of({
-    instanceId: ProviderInstanceId.make("codex"),
+    instanceId,
     driver: CODEX_DRIVER,
     viewedIdlePolicy: codexViewedIdlePolicy,
     requiresInstallationWhileRunning: true,
@@ -519,14 +521,14 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
           if (options.hangSessionScopeClose === true) yield* hangClose;
         }
         if (options.mcpConfigs !== undefined && options.spawnBeforeOpen === true) {
-          const mcpConfig = yield* mcpSessions.read(input.threadId);
+          const mcpConfig = yield* mcpSessions.read(input.threadId, input.providerSessionId);
           yield* Ref.update(options.mcpConfigs, (configs) => [...configs, mcpConfig]);
         }
         if (options.beforeOpen !== undefined) {
           yield* options.beforeOpen(input);
         }
         if (options.mcpConfigs !== undefined && options.spawnBeforeOpen !== true) {
-          const mcpConfig = yield* mcpSessions.read(input.threadId);
+          const mcpConfig = yield* mcpSessions.read(input.threadId, input.providerSessionId);
           yield* Ref.update(options.mcpConfigs, (configs) => [...configs, mcpConfig]);
         }
         const now = yield* DateTime.now;
@@ -559,7 +561,7 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
 
         const archivedNativeThreadIds = new Set<string | null | undefined>();
         return {
-          instanceId: ProviderInstanceId.make("codex"),
+          instanceId,
           driver: CODEX_DRIVER,
           providerSessionId: input.providerSessionId,
           ...(options.normalizeThreadLoadModelSelection === undefined
@@ -694,6 +696,20 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
   });
 });
 
+type SaveLogin = (
+  save: Effect.Effect<void>,
+  config: McpProviderSession.McpProviderSessionConfig,
+) => Effect.Effect<void>;
+
+const layerObservedMcpSessions = (saveLogin: SaveLogin) =>
+  Layer.effect(
+    McpProviderSessions.McpProviderSessions,
+    Effect.map(McpProviderSessions.McpProviderSessions, (delegate) => ({
+      ...delegate,
+      set: (config) => saveLogin(delegate.set(config), config),
+    })),
+  ).pipe(Layer.provide(McpProviderSessions.layer));
+
 function layerTest(input: {
   readonly state: Ref.Ref<TestProviderRuntimeState>;
   readonly idleTimeoutMs?: number;
@@ -749,6 +765,10 @@ function layerTest(input: {
   readonly portDiscoveryLayer?: Layer.Layer<PortScanner.PortDiscovery>;
   readonly commandOutputLayer?: Layer.Layer<CommandOutputHub.CommandOutputHub>;
   readonly toolCallSweepGate?: ToolCallSweepGate;
+  /** Wraps the write of an issued login. */
+  readonly saveLogin?: SaveLogin;
+  /** A second provider with the same behavior and state. */
+  readonly otherInstanceId?: ProviderInstanceId;
 }) {
   const layerConfiguredEventSink =
     input.flakyReleaseWrites !== undefined
@@ -767,8 +787,9 @@ function layerTest(input: {
               : input.pauseReleaseStatusWrite !== undefined
                 ? layerPausingReleaseStatusEventSink(input.pauseReleaseStatusWrite)
                 : layerTestEventSink;
-  const layerRegistry = Layer.unwrap(
+  const makeAdapter = (instanceId: ProviderInstanceId) =>
     makeProviderAdapter(input.state, {
+      instanceId,
       failEventStream: input.failEventStream ?? false,
       ...(input.normalizeThreadLoadModelSelection === undefined
         ? {}
@@ -817,15 +838,22 @@ function layerTest(input: {
         : { eventStreamsEnded: input.eventStreamsEnded }),
       ...(input.runtime && { runtime: input.runtime }),
     }).pipe(
-      Effect.map((adapter) =>
-        ProviderAdapterRegistry.layerSingle({
-          ...adapter,
-          ...(input.retired && { retired: Deferred.await(input.retired) }),
-          ...(input.superseded && { superseded: Deferred.await(input.superseded) }),
-        }),
-      ),
-    ),
+      Effect.map((adapter) => ({
+        ...adapter,
+        ...(input.retired && { retired: Deferred.await(input.retired) }),
+        ...(input.superseded && { superseded: Deferred.await(input.superseded) }),
+      })),
+    );
+  const layerRegistry = Layer.unwrap(
+    Effect.forEach(
+      [modelSelection.instanceId, ...(input.otherInstanceId ? [input.otherInstanceId] : [])],
+      makeAdapter,
+    ).pipe(Effect.map(ProviderAdapterRegistry.layerFromAdapters)),
   );
+  const layerMcpSessions =
+    input.saveLogin === undefined
+      ? McpProviderSessions.layer
+      : layerObservedMcpSessions(input.saveLogin);
   const layerConfiguredMcpRegistry =
     input.pauseResolve === undefined
       ? layerTestMcpRegistry
@@ -865,7 +893,7 @@ function layerTest(input: {
     EffectOutbox.layer.pipe(Layer.provide(layerTestDatabase)),
     IdAllocator.layer,
     layerConfiguredMcpRegistry,
-    McpProviderSessions.layer,
+    layerMcpSessions,
     ThreadCommandExecutor.layer,
     AgentPullRequestEnds.layer,
     ProviderSessionManager.layerWithOptions({
@@ -875,7 +903,7 @@ function layerTest(input: {
       Layer.provide(
         Layer.mergeAll(
           AgentPullRequestEnds.layer,
-          layerRegistry.pipe(Layer.provideMerge(McpProviderSessions.layer)),
+          layerRegistry.pipe(Layer.provideMerge(layerMcpSessions)),
           layerCommandOutputHub,
           layerConfiguredEventSink,
           IdAllocator.layer,
@@ -1759,7 +1787,7 @@ it.effect("ProviderSessionManagerV2 cleans up an open interrupted mid-handshake"
 
       assert.equal((yield* Ref.get(state)).closeCount, 1);
       assert.isUndefined(yield* registry.resolve(token!));
-      assert.isUndefined(yield* mcpSessions.read(threadId));
+      assert.isUndefined(yield* mcpSessions.read(threadId, providerSessionId));
       assert.isTrue(Option.isNone(yield* manager.get(providerSessionId)));
 
       yield* Ref.set(holdHandshake, false);
@@ -2608,7 +2636,7 @@ it.effect(
         assert.isTrue(yield* captured!.hasPendingWake!);
 
         yield* manager.close(providerSessionId);
-        assert.isUndefined(yield* mcpSessions.read(threadId));
+        assert.isUndefined(yield* mcpSessions.read(threadId, providerSessionId));
         assert.isUndefined(yield* registry.resolve(token!));
       });
 
@@ -2727,12 +2755,333 @@ it.effect("ProviderSessionManagerV2 terminal detach revokes the thread's MCP cre
         revokeMcpCredential: true,
       });
       assert.isUndefined(yield* registry.resolve(token!));
-      assert.isUndefined(yield* mcpSessions.read(threadId));
+      assert.isUndefined(yield* mcpSessions.read(threadId, providerSessionId));
     });
 
     yield* effect.pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 1_000, mcpConfigs })));
   }),
 );
+
+describe("one tool login per provider session and thread", () => {
+  const otherSelection = {
+    ...modelSelection,
+    instanceId: ProviderInstanceId.make("codex-other"),
+  };
+  const tokenOf = (config: McpProviderSession.McpProviderSessionConfig | undefined) =>
+    config!.authorizationHeader.replace(/^Bearer\s+/, "");
+
+  /** Every session keeps background work, so none is released while another has the thread. */
+  const setup = Effect.fnUntraced(function* (name: string) {
+    const eventSink = yield* EventSink.EventSinkV2;
+    const idAllocator = yield* IdAllocator.IdAllocatorV2;
+    const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+    const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+    const registry = yield* McpSessionRegistry.McpSessionRegistry;
+    const threadId = ThreadId.make(`thread-login-${name}`);
+    const now = yield* DateTime.now;
+    yield* eventSink.write({
+      events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+    });
+    const id = (session: string) => ProviderSessionId.make(`provider-session:${name}:${session}`);
+    return {
+      id,
+      threadId,
+      manager,
+      mcpSessions,
+      registry,
+      open: (session: string, selection: ModelSelection = modelSelection) =>
+        manager
+          .open({
+            threadId,
+            providerSessionId: id(session),
+            modelSelection: selection,
+            runtimePolicy,
+          })
+          .pipe(Effect.andThen(mcpSessions.read(threadId, id(session)))),
+      close: (session: string) => manager.close(id(session)),
+      /** As the start of a turn that still has the thread. */
+      returnTools: (session: string) =>
+        manager
+          .returnTools(threadId, id(session), Effect.succeed(true))
+          .pipe(Effect.map((settle) => settle!)),
+      mayAct: (config: McpProviderSession.McpProviderSessionConfig | undefined) =>
+        registry
+          .resolve(tokenOf(config))
+          .pipe(Effect.map((scope) => scope !== undefined && scope.thread.withheld !== true)),
+    };
+  });
+  const withLogins = <A, E, R>(
+    body: Effect.Effect<A, E, R>,
+    options: Partial<Parameters<typeof layerTest>[0]> = {},
+  ) =>
+    Effect.gen(function* () {
+      const settings = ServerSettings.layerTest().pipe(Layer.orDie);
+      const layer = layerTest({
+        state: yield* Ref.make(emptyState),
+        hasPendingBackgroundWork: Effect.succeed(true),
+        maxIdlePinMs: 7 * 24 * 60 * 60 * 1_000,
+        otherInstanceId: otherSelection.instanceId,
+        serverSettingsLayer: settings,
+        ...options,
+      }).pipe(Layer.provideMerge(settings));
+      return yield* body.pipe(Effect.provide(layer));
+    });
+
+  it.effect("[#37000] a session still at work keeps its login while another has the thread", () =>
+    withLogins(
+      Effect.gen(function* () {
+        const { close, mcpSessions, open, registry, threadId } = yield* setup("switch-back");
+        const first = yield* open("a");
+        const other = yield* open("b", otherSelection);
+        assert.equal(
+          (yield* registry.resolve(tokenOf(first)))?.thread.providerInstanceId,
+          modelSelection.instanceId,
+        );
+        // Still attached, so nothing is issued: it gets its own login back, not the other's.
+        assert.equal(tokenOf(yield* open("a")), tokenOf(first));
+
+        const page = { html: "<p>kept</p>", title: "Kept", height: 100 };
+        const reference = { attachmentId: "attachment-kept", title: "Kept", height: 100 };
+        yield* mcpSessions.recordHtmlRender(threadId, page, reference);
+        yield* close("b");
+        assert.isUndefined(yield* registry.resolve(tokenOf(other)));
+        assert.isDefined(yield* registry.resolve(tokenOf(first)));
+        assert.deepEqual(yield* mcpSessions.takeHtmlRender(threadId, page), reference);
+        yield* close("a");
+        assert.isUndefined(yield* registry.resolve(tokenOf(first)));
+      }),
+    ),
+  );
+
+  it.effect("a session that lost the thread may do nothing until its next turn", () =>
+    withLogins(
+      Effect.gen(function* () {
+        const { id, manager, mayAct, open, registry, returnTools, threadId } =
+          yield* setup("withheld");
+        const first = yield* open("a");
+        // Another session of the same provider is somebody else, too.
+        const sibling = yield* open("job");
+        const other = yield* open("b", otherSelection);
+        const acting = Effect.forEach([first, sibling, other], mayAct);
+        assert.deepEqual(yield* acting, [true, true, true]);
+
+        yield* manager.withholdTools(threadId, [id("a")]);
+        assert.deepEqual(yield* acting, [false, true, true]);
+        // Neither its own calls nor a session opened without a turn gives them back.
+        assert.isFalse(yield* mayAct(yield* open("a")));
+        yield* registry.touch(threadId, id("a"));
+        assert.deepEqual(yield* acting, [false, true, true]);
+        yield* manager.withholdTools(threadId, [id("b")]);
+        const settle = yield* returnTools("a");
+        assert.deepEqual(yield* acting, [true, true, false]);
+        yield* settle(true);
+        assert.deepEqual(yield* acting, [true, true, false]);
+      }),
+    ),
+  );
+
+  it.effect("a stopped start leaves the tools to the start that followed it", () =>
+    withLogins(
+      Effect.gen(function* () {
+        const { id, manager, mayAct, open, returnTools, threadId } = yield* setup("stopped");
+        const login = yield* open("a");
+        yield* manager.withholdTools(threadId, [id("a")]);
+
+        const settleStopped = yield* returnTools("a");
+        const settleNext = yield* returnTools("a");
+        yield* settleStopped(false);
+        assert.isTrue(yield* mayAct(login));
+        // That one found them returned, and still knows that they were not.
+        yield* settleNext(false);
+        assert.isFalse(yield* mayAct(login));
+
+        yield* (yield* returnTools("a"))(true);
+        // A turn's failed start takes nothing from a session that had the thread already.
+        yield* (yield* returnTools("a"))(false);
+        assert.isTrue(yield* mayAct(login));
+      }),
+    ),
+  );
+
+  it.effect("a start that lost the thread gives no tools back, however late it notices", () =>
+    withLogins(
+      Effect.gen(function* () {
+        const { id, manager, mayAct, open, threadId } = yield* setup("overtaken");
+        const login = yield* open("a");
+        yield* manager.withholdTools(threadId, [id("a")]);
+        const overtaken = manager.returnTools(threadId, id("a"), Effect.succeed(false));
+        assert.isUndefined(yield* overtaken);
+        assert.isFalse(yield* mayAct(login));
+
+        // Another provider takes the thread just after this start saw that it still had it.
+        const looked = yield* Deferred.make<void>();
+        const answer = yield* Deferred.make<boolean>();
+        const looking = Deferred.succeed(looked, undefined).pipe(
+          Effect.andThen(Deferred.await(answer)),
+        );
+        const returning = yield* manager
+          .returnTools(threadId, id("a"), looking)
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(looked);
+        const taking = yield* manager
+          .withholdTools(threadId, [id("a")])
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        yield* Deferred.succeed(answer, true);
+        yield* Fiber.joinAll([returning, taking]);
+        assert.isFalse(yield* mayAct(login));
+      }),
+    ),
+  );
+
+  it.effect("a login idle for a day works again, with the same token, for its own session", () =>
+    withLogins(
+      Effect.gen(function* () {
+        const { id, manager, mayAct, open, registry, returnTools, threadId } = yield* setup("idle");
+        const first = yield* open("a");
+        yield* manager.withholdTools(threadId, [id("a")]);
+        yield* open("b", otherSelection);
+        yield* TestClock.adjust("23 hours");
+        // Neither the other session's work nor what this one still asks for keeps it alive.
+        yield* registry.touch(threadId, id("b"));
+        assert.isFalse(yield* mayAct(first));
+        yield* TestClock.adjust("2 hours");
+        assert.isTrue((yield* registry.resolve(tokenOf(first)))?.thread.withheld);
+
+        // Its process still holds this token, so the return must not replace it.
+        yield* returnTools("a");
+        assert.equal(tokenOf(yield* open("a")), tokenOf(first));
+        assert.isTrue(yield* mayAct(first));
+
+        yield* TestClock.adjust("25 hours");
+        assert.isUndefined(yield* registry.resolve(tokenOf(first)));
+        assert.equal(tokenOf(yield* open("a")), tokenOf(first));
+        assert.isTrue(yield* mayAct(first));
+      }),
+    ),
+  );
+
+  it.effect("a job on the conversation's own provider has a login of its own", () =>
+    withLogins(
+      Effect.gen(function* () {
+        const { close, mayAct, open } = yield* setup("same-provider");
+        const conversation = yield* open("conversation");
+        const job = yield* open("job");
+        assert.notEqual(tokenOf(job), tokenOf(conversation));
+        // The usual day: the next message finds the chat's session closed, and the job's at work.
+        yield* close("conversation");
+        const next = yield* open("next");
+        assert.deepEqual([yield* mayAct(job), yield* mayAct(next)], [true, true]);
+        yield* close("job");
+        assert.deepEqual([yield* mayAct(job), yield* mayAct(next)], [false, true]);
+      }),
+    ),
+  );
+
+  it.effect("access turned off meanwhile is gone when the first session returns", () =>
+    withLogins(
+      Effect.gen(function* () {
+        const { id, manager, mayAct, open, registry, returnTools, threadId } =
+          yield* setup("access-off");
+        const settings = yield* ServerSettings.ServerSettingsService;
+        const first = yield* open("a");
+        assert.isTrue(first?.capabilities?.has("preview"));
+        yield* manager.withholdTools(threadId, [id("a")]);
+        yield* open("b", otherSelection);
+        yield* settings.updateSettings({ enableAgentBrowserAccess: false });
+
+        yield* returnTools("a");
+        assert.equal(tokenOf(yield* open("a")), tokenOf(first));
+        const scope = yield* registry.resolve(tokenOf(first));
+        assert.isUndefined(scope?.thread.withheld);
+        assert.isFalse(scope?.capabilities.has("preview"));
+        assert.isTrue(scope?.capabilities.has("orchestration"));
+
+        // Between two turns of a running session it changes nothing: a new login would cut it off.
+        yield* settings.updateSettings({ enableAgentBrowserAccess: true });
+        assert.equal(tokenOf(yield* open("a")), tokenOf(first));
+        assert.isTrue(yield* mayAct(first));
+      }),
+    ),
+  );
+
+  it.effect.each(["before", "after"] as const)(
+    "a switch interrupted %s the new login is saved leaves no login behind",
+    (stage) =>
+      Effect.gen(function* () {
+        const armed = yield* Ref.make(false);
+        const reached = yield* Deferred.make<string>();
+        yield* withLogins(
+          Effect.gen(function* () {
+            const { id, mayAct, manager, mcpSessions, open, registry, threadId } = yield* setup(
+              `interrupted-${stage}`,
+            );
+            const first = yield* open("a");
+            yield* Ref.set(armed, true);
+            const opening = yield* open("b", otherSelection).pipe(Effect.forkScoped);
+            const token = yield* Deferred.await(reached);
+            yield* Fiber.interrupt(opening);
+            assert.isUndefined(yield* registry.resolve(token));
+            assert.isUndefined(yield* mcpSessions.read(threadId, id("b")));
+            assert.isTrue(Option.isNone(yield* manager.get(id("b"))));
+            assert.isTrue(yield* mayAct(first));
+          }),
+          {
+            saveLogin: (save, config) =>
+              Effect.gen(function* () {
+                if (!(yield* Ref.get(armed))) return yield* save;
+                if (stage === "after") yield* save;
+                yield* Deferred.succeed(reached, tokenOf(config));
+                return yield* Effect.never;
+              }),
+          },
+        );
+      }),
+  );
+
+  it.effect("a login ended on purpose stays ended", () =>
+    withLogins(
+      Effect.gen(function* () {
+        const { mayAct, open, registry, threadId } = yield* setup("ended");
+        const first = yield* open("a");
+        yield* registry.revokeThread(threadId);
+        const next = yield* open("a");
+        assert.notEqual(tokenOf(next), tokenOf(first));
+        assert.deepEqual([yield* mayAct(first), yield* mayAct(next)], [false, true]);
+      }),
+    ),
+  );
+
+  it.effect("no login outlives the server, and archiving a thread ends all of its logins", () =>
+    Effect.gen(function* () {
+      const before = yield* withLogins(
+        Effect.gen(function* () {
+          const { open } = yield* setup("restart");
+          return [yield* open("a"), yield* open("b", otherSelection)];
+        }),
+      );
+      yield* withLogins(
+        Effect.gen(function* () {
+          const { manager, open, registry, threadId } = yield* setup("restart");
+          for (const old of before) assert.isUndefined(yield* registry.resolve(tokenOf(old)));
+          const after = [yield* open("b", otherSelection), yield* open("a")];
+          for (const login of after) {
+            const scope = yield* registry.resolve(tokenOf(login));
+            assert.equal(scope?.thread.ownerSessionId, login?.ownerSessionId);
+          }
+          yield* manager.detach({
+            providerSessionId: ProviderSessionId.make("provider-session:restart:a"),
+            threadId,
+            detail: "Thread archived.",
+            revokeMcpCredential: true,
+          });
+          for (const login of after) {
+            assert.isUndefined(yield* registry.resolve(tokenOf(login)));
+          }
+        }),
+      );
+    }),
+  );
+});
 
 it.effect.each([
   { name: "default load key", normalizeThreadLoadModelSelection: undefined },

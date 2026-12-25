@@ -5,6 +5,7 @@ import { encodeSpeechWav } from "@t3tools/shared/speech";
 import { mcpServerVariableRecord, type ResolvedMcpServer } from "@t3tools/contracts/agentTools";
 import type {
   MessageId,
+  ProviderSessionId,
   ProviderThreadId,
   RuntimeRequestId,
   ThreadId,
@@ -2830,11 +2831,14 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         }),
     ).pipe(Effect.map((pairs) => new Map(pairs)));
   // Terminals only need the MCP env, so they skip the executable lookups readMcpContext does.
-  const readTerminalEnvironment = (threadId: ThreadId | null) =>
+  const readTerminalEnvironment = (
+    providerSessionId: ProviderSessionId,
+    threadId: ThreadId | null,
+  ) =>
     threadId === null || options.clientTerminals === undefined
       ? Effect.undefined
       : mcpSessions
-          .read(threadId)
+          .read(threadId, providerSessionId)
           .pipe(
             Effect.map((session) =>
               session === undefined
@@ -2843,6 +2847,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             ),
           );
   const readMcpContext = (
+    providerSessionId: ProviderSessionId,
     threadId: ThreadId | null,
     cwd: string,
     workspaceEnvironment: NodeJS.ProcessEnv,
@@ -2853,7 +2858,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         )
       : Effect.gen(function* () {
           const session = yield* McpProviderSession.withCommandsOnFirstUse(
-            yield* mcpSessions.read(threadId),
+            yield* mcpSessions.read(threadId, providerSessionId),
             {
               agent: "acp",
               cwd,
@@ -2905,8 +2910,13 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         const sessionCwd = input.runtimePolicy.cwd ?? process.cwd();
         const readSessionMcpContext = (threadId: ThreadId | null) =>
           Object.keys(workspaceEnvironment).length === 0
-            ? readMcpContext(threadId, sessionCwd, workspaceEnvironment)
-            : readMcpContext(threadId, sessionCwd, workspaceEnvironment).pipe(
+            ? readMcpContext(input.providerSessionId, threadId, sessionCwd, workspaceEnvironment)
+            : readMcpContext(
+                input.providerSessionId,
+                threadId,
+                sessionCwd,
+                workspaceEnvironment,
+              ).pipe(
                 Effect.map((context): AcpMcpContext => ({
                   ...context,
                   processEnvironment: { ...context.processEnvironment, ...workspaceEnvironment },
@@ -2914,8 +2924,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               );
         const readSessionTerminalEnvironment = (threadId: ThreadId | null) =>
           Object.keys(workspaceEnvironment).length === 0
-            ? readTerminalEnvironment(threadId)
-            : readTerminalEnvironment(threadId).pipe(
+            ? readTerminalEnvironment(input.providerSessionId, threadId)
+            : readTerminalEnvironment(input.providerSessionId, threadId).pipe(
                 Effect.map((environment) =>
                   environment === undefined
                     ? undefined
@@ -7200,7 +7210,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           ) {
             return;
           }
-          const session = yield* mcpSessions.read(context.input.threadId);
+          const session = yield* mcpSessions.read(context.input.threadId, input.providerSessionId);
           const names =
             session === undefined
               ? []
@@ -11726,7 +11736,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           turnInput: ProviderAdapter.ProviderAdapterTurnInput,
           sessionId: string,
         ) {
-          const mcpSession = yield* mcpSessions.read(turnInput.threadId);
+          const mcpSession = yield* mcpSessions.read(turnInput.threadId, input.providerSessionId);
           const toolExposure = mcpToolExposureMode(flavor.deferMcpTools);
           const instructionState = {
             interactionMode: turnInput.runtimePolicy.interactionMode,
@@ -14238,6 +14248,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     forkInput.sourceProviderThread,
                   );
                   const mcpContext = yield* readMcpContext(
+                    input.providerSessionId,
                     forkInput.targetThreadId,
                     sessionCwd,
                     workspaceEnvironment,

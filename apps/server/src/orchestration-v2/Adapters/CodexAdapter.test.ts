@@ -1165,7 +1165,8 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
         yield* sessions.set({
           environmentId: EnvironmentId.make("test"),
           threadId: ThreadId.make(`thread-${scenario}`),
-          providerSessionId: `provider-session-${scenario}`,
+          providerSessionId: `mcp-session-${scenario}`,
+          ownerSessionId: ProviderSessionId.make(`provider-session-${scenario}`),
           providerInstanceId: CODEX_DEFAULT_INSTANCE_ID,
           endpoint: "http://127.0.0.1:43123/mcp",
           authorizationHeader: "Bearer test",
@@ -2012,7 +2013,8 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
       yield* (yield* McpProviderSessions.McpProviderSessions).set({
         environmentId: EnvironmentId.make("environment-codex-mcp"),
         threadId: ThreadId.make(`thread-${scenario}`),
-        providerSessionId: `provider-session-${scenario}`,
+        providerSessionId: `mcp-session-${scenario}`,
+        ownerSessionId: ProviderSessionId.make(`provider-session-${scenario}`),
         providerInstanceId: ProviderInstanceId.make("codex"),
         endpoint: "http://127.0.0.1:43123/mcp",
         authorizationHeader: "Bearer secret-codex-token",
@@ -2784,7 +2786,7 @@ describe("CodexAdapter compaction, hooks, audio, effort & thread resume", () => 
           ...CODEX_TEST_MODEL_SELECTION,
           options: [{ id: "cyberAccessProgram", value: "standard" }],
         };
-        const { thread, controller } = yield* openCodexHarness({
+        const { harness, thread, controller } = yield* openCodexHarness({
           scenario: `context-compaction-${restores}`,
           models: Effect.succeed<ReadonlyArray<ServerProviderModel>>([
             {
@@ -2836,6 +2838,7 @@ describe("CodexAdapter compaction, hooks, audio, effort & thread resume", () => 
           environmentId: EnvironmentId.make("test"),
           threadId: thread.threadId,
           providerSessionId: "context-session",
+          ownerSessionId: harness.session.providerSessionId,
           providerInstanceId: ProviderInstanceId.make("codex"),
           endpoint: "http://127.0.0.1:43123/mcp",
           authorizationHeader: "Bearer test",
@@ -7816,6 +7819,7 @@ describe("CodexAdapter native goals", () => {
           environmentId: EnvironmentId.make("test"),
           threadId: thread.threadId,
           providerSessionId: "wake-session",
+          ownerSessionId: harness.session.providerSessionId,
           providerInstanceId: ProviderInstanceId.make("codex"),
           endpoint: "http://127.0.0.1:43123/mcp",
           authorizationHeader: "Bearer test",

@@ -125,6 +125,7 @@ describe("MuseAdapter", () => {
         environmentId: EnvironmentId.make("test-environment"),
         threadId: THREAD_ID,
         providerSessionId: "test-session",
+        ownerSessionId: ProviderSessionId.make(`session-${INSTANCE_ID}`),
         providerInstanceId: INSTANCE_ID,
         endpoint: "http://127.0.0.1:43210/mcp",
         authorizationHeader: "Bearer thread-scoped-test-token",

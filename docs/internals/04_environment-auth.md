@@ -83,6 +83,16 @@ model.
   picks its own modes, so only a caller at the broadest mode a thread may run in here (full access,
   or an administrator's ceiling below it) can start or change runs, change what workflows store, or
   read webhook paths. Narrower callers can still read runs.
+- **A tool login belongs to one provider session in one thread.** Several sessions can hold the same
+  thread: a replaced one with background work, a scheduled job's own, and the conversation's. A
+  login looked up by thread alone is sooner or later another session's, so every read names the
+  session. When another provider takes the thread, the replaced session keeps its login but is
+  refused everything on `/mcp` and the gateway until its own next turn. That turn's start gives them
+  back before the session opens, since some agents connect to their servers only then. The refusal
+  is not a 401, which makes its process ask the person to sign in, or a 404, which ends its MCP
+  session. A login that broke is repaired in place with the same token, because the running process
+  holds that token and replacing the process loses its background work. One that was ended is never
+  brought back.
 - **Local MCP commands belong to one provider session.** Only its current credential can use its
   gateway routes. Worktrees of the same project share discovery replies on disk. Keep credentials,
   command arguments and environment settings out of those files.

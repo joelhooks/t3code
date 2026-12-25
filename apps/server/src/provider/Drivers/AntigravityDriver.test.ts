@@ -669,6 +669,9 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
           environmentId: EnvironmentId.make("environment-antigravity-process-environment"),
           threadId,
           providerSessionId: "mcp-session-antigravity-process-environment",
+          ownerSessionId: ProviderSessionId.make(
+            "provider-session-antigravity-process-environment",
+          ),
           providerInstanceId: h.instance.instanceId,
           endpoint,
           authorizationHeader: "Bearer antigravity-thread-token",

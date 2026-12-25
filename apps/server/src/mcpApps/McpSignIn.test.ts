@@ -385,7 +385,7 @@ const withHarness = <A, E>(
     if (options.unrouted !== true) {
       yield* gateway.route({
         enabled: true,
-        providerInstanceId: claude,
+        ownerSessionId: providerSessionId,
         threadId,
         credentialId: "cred-a",
         endpoint: "http://127.0.0.1/mcp",
@@ -1056,6 +1056,7 @@ it.effect("signing into an environment server from Settings clears its startup f
         environmentId: EnvironmentId.make("env-test"),
         threadId,
         providerSessionId: "session-env",
+        ownerSessionId: providerSessionId,
         providerInstanceId: claude,
         endpoint: "http://127.0.0.1/mcp",
         authorizationHeader: "Bearer test",
@@ -1102,6 +1103,7 @@ it.effect(
             environmentId: EnvironmentId.make("env-test"),
             threadId,
             providerSessionId: "session-project",
+            ownerSessionId: providerSessionId,
             providerInstanceId: claude,
             endpoint: "http://127.0.0.1/mcp",
             authorizationHeader: "Bearer test",
@@ -1113,6 +1115,7 @@ it.effect(
             environmentId: EnvironmentId.make("env-test"),
             threadId: otherThreadId,
             providerSessionId: "session-env",
+            ownerSessionId: providerSessionId,
             providerInstanceId: claude,
             endpoint: "http://127.0.0.1/mcp",
             authorizationHeader: "Bearer test",

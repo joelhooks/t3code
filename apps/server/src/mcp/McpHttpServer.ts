@@ -306,6 +306,50 @@ const withProgramHints = (
   );
 };
 
+/** What keeps a client connected. None of them runs anything or shows the thread. */
+const isConnectionMethod = (method: unknown) =>
+  typeof method === "string" &&
+  (["initialize", "ping", "server/discover", "tools/list"].includes(method) ||
+    method.startsWith("notifications/"));
+
+/**
+ * Answers a session another provider took the thread over from. It is refused here, before any
+ * handler, so tools, resources and prompts are covered alike. It stays connected so that its next
+ * turn can go on: a 401 would make its process ask the person to sign in again.
+ */
+const refuseWithheld = Effect.fnUntraced(function* (request: HttpServerRequest.HttpServerRequest) {
+  // Ending an MCP session also ends its calls. Clients take a 405 as "not offered" and move on.
+  if (request.method === "DELETE")
+    return HttpServerResponse.text(McpInvocationContext.WITHHELD_MESSAGE, { status: 405 });
+  if (request.method !== "POST") return undefined;
+  const body = yield* Effect.orElseSucceed(request.json, () => undefined);
+  const messages: ReadonlyArray<unknown> = Array.isArray(body) ? body : [body];
+  const field = (message: unknown, name: string) =>
+    Predicate.hasProperty(message, name) ? message[name] : undefined;
+  if (messages.every((message) => isConnectionMethod(field(message, "method")))) return undefined;
+  const answers = messages.flatMap((message) => {
+    const id = field(message, "id");
+    if (id === undefined && Predicate.hasProperty(message, "method")) return [];
+    return [
+      {
+        jsonrpc: "2.0",
+        id: id ?? null,
+        ...(field(message, "method") === "tools/call"
+          ? {
+              result: {
+                resultType: "complete",
+                content: [{ type: "text", text: McpInvocationContext.WITHHELD_MESSAGE }],
+                isError: true,
+              },
+            }
+          : { error: { code: -32000, message: McpInvocationContext.WITHHELD_MESSAGE } }),
+      },
+    ];
+  });
+  if (answers.length === 0) return HttpServerResponse.empty({ status: 202 });
+  return HttpServerResponse.jsonUnsafe(Array.isArray(body) ? answers : answers[0]);
+});
+
 /** Read before the server answers, which consumes the request; the parsed body is kept. */
 const listsTools = (request: HttpServerRequest.HttpServerRequest) =>
   request.json.pipe(
@@ -579,6 +623,10 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     const admitted = yield* authenticateRequest(request);
     if (HttpServerResponse.isHttpServerResponse(admitted)) return admitted;
     if (yield* isUndefinedNotification(request)) return HttpServerResponse.empty({ status: 202 });
+    if (admitted.thread?.withheld === true) {
+      const refused = yield* refuseWithheld(request);
+      if (refused !== undefined) return refused;
+    }
     const linkExpiresAt = admitted.client?.linkExpiresAt;
     const hinted = codeMode && admitted.toolExposure === "code" && (yield* listsTools(request));
     return yield* httpEffect.pipe(

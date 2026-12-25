@@ -1,7 +1,7 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ThreadId, ProviderSessionId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import type { McpProviderSessionConfig } from "@t3tools/provider-core/server/mcpSession";
@@ -66,6 +66,7 @@ it.live("starts a server on each client's first call, once a thread has saved it
         environmentId: EnvironmentId.make("environment"),
         threadId: ThreadId.make(thread),
         providerSessionId: thread,
+        ownerSessionId: ProviderSessionId.make(thread),
         providerInstanceId: ProviderInstanceId.make("codex"),
         endpoint: "http://127.0.0.1:3773/mcp",
         authorizationHeader: `Bearer ${thread}`,

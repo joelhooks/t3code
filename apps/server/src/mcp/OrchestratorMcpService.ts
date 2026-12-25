@@ -190,6 +190,7 @@ import {
 } from "./delegatedTaskModes.ts";
 import {
   assertSendableThread,
+  CALLER_NOT_ACTIVE_MESSAGE,
   DEFAULT_WAIT_TIMEOUT_MS,
   MAX_WAIT_TIMEOUT_MS,
   assertTargetWithinLimits,
@@ -1943,10 +1944,7 @@ const make = Effect.gen(function* () {
     scope: McpInvocationScope,
     parent: Pick<OrchestrationV2ThreadProjection, "thread" | "runs">,
   ) => {
-    const notActive = failure(
-      "parent_not_active",
-      "The calling provider no longer owns an active thread run.",
-    );
+    const notActive = failure("parent_not_active", CALLER_NOT_ACTIVE_MESSAGE);
     const activeRun = ThreadManagementService.latestActiveRun(parent);
     if (parent.thread.archivedAt === null && activeRun === undefined) {
       // Decide from this one fresh snapshot: a run may have started since `parent` was read.

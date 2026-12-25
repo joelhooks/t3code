@@ -1,7 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- plain local servers stand in for LAN services.
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ThreadId, ProviderSessionId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -310,6 +310,7 @@ describe("HtmlRender", () => {
         environmentId: EnvironmentId.make("html-render-environment"),
         threadId,
         providerSessionId: "first-credential",
+        ownerSessionId: ProviderSessionId.make("session"),
         providerInstanceId: ProviderInstanceId.make("claude"),
         endpoint: "http://localhost:8311/mcp",
         authorizationHeader: "Bearer first-token",

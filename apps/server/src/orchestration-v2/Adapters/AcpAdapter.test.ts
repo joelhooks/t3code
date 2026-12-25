@@ -273,6 +273,8 @@ const emit = (
 const setMcpSession = Effect.fn("setMcpSession")(function* (opts: {
   readonly id: string;
   readonly threadId: ThreadId;
+  /** The thread its provider session was opened for, when that is another one. */
+  readonly openedFor?: ThreadId;
   readonly instanceId: ProviderInstanceId;
   readonly endpoint?: string;
   readonly token?: string;
@@ -286,6 +288,7 @@ const setMcpSession = Effect.fn("setMcpSession")(function* (opts: {
     environmentId: EnvironmentId.make(`env-${opts.id}`),
     threadId: opts.threadId,
     providerSessionId: `mcp-session-${opts.id}`,
+    ownerSessionId: ProviderSessionId.make(`provider-session-${opts.openedFor ?? opts.threadId}`),
     providerInstanceId: opts.instanceId,
     endpoint: opts.endpoint ?? "http://127.0.0.1:43123/mcp",
     authorizationHeader: opts.token ?? `Bearer ${opts.id}-token`,
@@ -4155,6 +4158,7 @@ describe("AcpAdapter", () => {
       yield* setMcpSession({
         id: "fork-target",
         threadId: targetThreadId,
+        openedFor: sourceThreadId,
         instanceId,
         token: "Bearer target-thread-token",
       });
@@ -4485,6 +4489,7 @@ describe("AcpAdapter", () => {
       yield* setMcpSession({
         id: "rollback-target",
         threadId: rollbackThreadId,
+        openedFor: ThreadId.make("thread-acp-test"),
         instanceId,
         endpoint: "http://127.0.0.1:43124/mcp",
         token: "Bearer rollback-target-token",
@@ -5651,6 +5656,7 @@ describe("AcpAdapter", () => {
         environmentId: EnvironmentId.make("env-acp-mcp-paths"),
         threadId,
         providerSessionId: "mcp-session-acp-mcp-paths",
+        ownerSessionId: ProviderSessionId.make(`provider-session-${threadId}`),
         providerInstanceId: instanceId,
         endpoint: "http://127.0.0.1:43123/mcp",
         authorizationHeader: "Bearer paths-token",

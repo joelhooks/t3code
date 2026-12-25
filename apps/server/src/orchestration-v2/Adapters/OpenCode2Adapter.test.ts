@@ -766,6 +766,7 @@ const setMcpSession = (
     environmentId: EnvironmentId.make("environment:opencode2-adapter"),
     threadId,
     providerSessionId: "mcp:opencode2-adapter",
+    ownerSessionId: providerSessionId,
     providerInstanceId: instanceId,
     endpoint: "http://127.0.0.1:3773/mcp",
     authorizationHeader: "Bearer thread-credential",

@@ -2,7 +2,13 @@ import { expect, it } from "@effect/vitest";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { EnvironmentId, EventId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  EnvironmentId,
+  EventId,
+  ProjectId,
+  ThreadId,
+  ProviderSessionId,
+} from "@t3tools/contracts/baseSchemas";
 import { DeviceId } from "@t3tools/contracts/device";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import { PreviewTabId } from "@t3tools/contracts/preview";
@@ -752,6 +758,7 @@ it.effect(
         const registry = Context.get(registryContext, McpSessionRegistry.McpSessionRegistry);
         const issued = yield* registry.issue({
           threadId: ThreadId.make("thread-provider"),
+          ownerSessionId: ProviderSessionId.make("session"),
           providerInstanceId: ProviderInstanceId.make("claudeAgent"),
           capabilities: new Set(["orchestration"]),
         });
@@ -868,6 +875,7 @@ it.effect("answers 2026-07-28 discovery and keeps 2025-06-18 as the initialize f
       const registry = Context.get(registryContext, McpSessionRegistry.McpSessionRegistry);
       const issued = yield* registry.issue({
         threadId: ThreadId.make("thread-provider"),
+        ownerSessionId: ProviderSessionId.make("session"),
         providerInstanceId: ProviderInstanceId.make("codex"),
         capabilities: new Set(["orchestration"]),
       });
@@ -1003,6 +1011,7 @@ it.effect("admits provider and OAuth client credentials and points only clients 
       const registry = Context.get(registryContext, McpSessionRegistry.McpSessionRegistry);
       const providerIssued = yield* registry.issue({
         threadId: ThreadId.make("thread-provider"),
+        ownerSessionId: ProviderSessionId.make("session"),
         providerInstanceId: ProviderInstanceId.make("codex"),
         capabilities: new Set(["orchestration"]),
       });
@@ -1183,6 +1192,7 @@ it.effect("accepts case-insensitive MCP bearer schemes and diagnoses rejected cr
       const registry = yield* McpSessionRegistry.McpSessionRegistry;
       const issued = yield* registry.issue({
         threadId,
+        ownerSessionId: ProviderSessionId.make("session"),
         providerInstanceId: ProviderInstanceId.make("codex"),
       });
       const providerToken = issued.config.authorizationHeader.slice("Bearer ".length);
@@ -1365,6 +1375,7 @@ it.effect("offers agent feedback tools only while the setting is on, to every cl
       const registry = Context.get(registryContext, McpSessionRegistry.McpSessionRegistry);
       const agentIssued = yield* registry.issue({
         threadId: ThreadId.make("thread-feedback"),
+        ownerSessionId: ProviderSessionId.make("session"),
         providerInstanceId: ProviderInstanceId.make("codex"),
         capabilities: new Set(["orchestration"]),
       });
@@ -1506,6 +1517,7 @@ it.effect(
             yield* seedThread(eventSink, tid, ProjectId.make(`project-${name}`));
             const issued = yield* registry.issue({
               threadId: tid,
+              ownerSessionId: ProviderSessionId.make("session"),
               providerInstanceId: ProviderInstanceId.make("codex"),
               capabilities: new Set(["pull-requests"]),
               subagent,
@@ -1614,6 +1626,7 @@ it.effect("waits on a thread's unanswered forge lookup once, not once per MCP re
       yield* seedThread(eventSink, hungThreadId, ProjectId.make("project-1"));
       const issued = yield* registry.issue({
         threadId: hungThreadId,
+        ownerSessionId: ProviderSessionId.make("session"),
         providerInstanceId: ProviderInstanceId.make("claudeAgent"),
         capabilities: new Set(["pull-requests"]),
         subagent: false,
@@ -1876,6 +1889,7 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
         registry
           .issue({
             threadId: ThreadId.make(`thread-${name}`),
+            ownerSessionId: ProviderSessionId.make("session"),
             providerInstanceId: ProviderInstanceId.make("copilot"),
             capabilities: new Set(["orchestration", "device"]),
           })
@@ -2204,6 +2218,7 @@ it.effect.each([{ codeMode: true }, { codeMode: false }])(
         const registry = Context.get(registryContext, McpSessionRegistry.McpSessionRegistry);
         const issued = yield* registry.issue({
           threadId: ThreadId.make("thread-code-mode"),
+          ownerSessionId: ProviderSessionId.make("session"),
           providerInstanceId: ProviderInstanceId.make("claude"),
           capabilities: new Set(["orchestration"]),
         });

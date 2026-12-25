@@ -1453,7 +1453,8 @@ describe("AntigravityAdapter html_render pages", () => {
       yield* mcpSessions.set({
         environmentId: EnvironmentId.make("env-antigravity-html-render"),
         threadId,
-        providerSessionId: ProviderSessionId.make("provider-session-antigravity-html-render"),
+        providerSessionId: "mcp-session-antigravity-html-render",
+        ownerSessionId: ProviderSessionId.make("provider-session-antigravity-test"),
         providerInstanceId: instanceId,
         endpoint: "http://127.0.0.1:3773/mcp",
         authorizationHeader: "Bearer antigravity-html-render-token",

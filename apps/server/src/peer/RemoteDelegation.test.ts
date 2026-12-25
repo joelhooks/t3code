@@ -60,6 +60,7 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { idleThreadProjection, liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
+import { CALLER_NOT_ACTIVE_MESSAGE } from "../mcp/threadAccess.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
@@ -1437,7 +1438,7 @@ it.effect("preserves remote observation guards with no active parent run", () =>
           text: JSON.stringify({
             _tag: "OrchestratorMcpFailure",
             code: "parent_not_active",
-            message: "The calling provider no longer owns an active thread run.",
+            message: CALLER_NOT_ACTIVE_MESSAGE,
           }),
         },
       ]);

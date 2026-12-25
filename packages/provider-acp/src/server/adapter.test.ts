@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import { McpServerName } from "@t3tools/contracts/agentTools";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ThreadId, ProviderSessionId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 
 import { acpMcpContext, acpUnnamedTextEndsInsideCode } from "./adapter.ts";
@@ -14,6 +14,7 @@ describe("acpMcpContext", () => {
         environmentId: EnvironmentId.make("environment"),
         threadId: ThreadId.make("thread"),
         providerSessionId: "session",
+        ownerSessionId: ProviderSessionId.make("session"),
         providerInstanceId: ProviderInstanceId.make("fx"),
         endpoint,
         authorizationHeader: "Bearer session",

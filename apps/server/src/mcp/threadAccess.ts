@@ -296,6 +296,9 @@ export const isLiveCallerShell = (
   (shell.activeRunId !== null ||
     hasPendingBackgroundSubagent(shell.pendingBackgroundTasks, providerInstanceId));
 
+export const CALLER_NOT_ACTIVE_MESSAGE =
+  "Nothing was done: this session has no turn running in this thread, so it can't act for it. The turn was stopped, the thread was archived, or another provider has the thread. It works again in this session's next turn there.";
+
 /** Thread callers need a live run or its background subagent in an unarchived thread. OAuth clients rely on their session and ceiling. */
 export function assertLiveCaller({ caller, scope }: Caller) {
   if (caller === undefined) return Effect.void;
@@ -304,7 +307,7 @@ export function assertLiveCaller({ caller, scope }: Caller) {
     : Effect.fail(
         new OrchestratorMcpFailure({
           code: "parent_not_active",
-          message: "The calling provider no longer owns an active thread run.",
+          message: CALLER_NOT_ACTIVE_MESSAGE,
         }),
       );
 }

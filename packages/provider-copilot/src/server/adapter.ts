@@ -618,7 +618,7 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
       const environment: NodeJS.ProcessEnv = {
         ...McpProviderSession.withAgentDeviceEnvironment(
           options.environment,
-          yield* mcpSessions.read(input.threadId),
+          yield* mcpSessions.read(input.threadId, input.providerSessionId),
         ),
         ...workspaceEnvironment(input.runtimePolicy, options.environment),
         // PortScanner.AGENT_THREAD_ENV, as a literal because this package cannot reach apps/server.
@@ -1643,7 +1643,7 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
         const threadId = state.appThreadId;
         const failed = status === "failed" || status === "needs-auth";
         const gateway = failed
-          ? (yield* mcpSessions.read(threadId))?.gatewaySignInRequired
+          ? (yield* mcpSessions.read(threadId, input.providerSessionId))?.gatewaySignInRequired
           : undefined;
         const signIn =
           status === "needs-auth" || (gateway !== undefined && (yield* gateway(server)));
@@ -2243,7 +2243,7 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
         state.policy = policy;
         const threadCwd = policy.cwd ?? cwd;
         const mcp = yield* McpProviderSession.withCommandsOnFirstUse(
-          yield* mcpSessions.read(state.appThreadId),
+          yield* mcpSessions.read(state.appThreadId, input.providerSessionId),
           { agent: "copilot", cwd: threadCwd, environment },
         );
         const agentFeedback = yield* host.settings.get.pipe(

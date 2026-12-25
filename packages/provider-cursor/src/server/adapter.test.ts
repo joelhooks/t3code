@@ -132,6 +132,7 @@ const seedMcpSession = Effect.fn("CursorTest.seedMcpSession")(function* (
     environmentId: EnvironmentId.make(`env-${threadId}`),
     threadId,
     providerSessionId: `session-${threadId}`,
+    ownerSessionId: ProviderSessionId.make(`session-${threadId}`),
     providerInstanceId: CURSOR_INSTANCE,
     endpoint: "http://127.0.0.1:43123/mcp",
     authorizationHeader: "Bearer synthetic-cursor-token",
@@ -1935,6 +1936,7 @@ describe("CursorAdapter", () => {
       environmentId: EnvironmentId.make("environment-cursor-mcp"),
       threadId,
       providerSessionId: "mcp-session-cursor",
+      ownerSessionId: ProviderSessionId.make("session-cursor"),
       providerInstanceId: CURSOR_INSTANCE,
       endpoint: "http://127.0.0.1:43123/mcp",
       authorizationHeader: "Bearer secret-cursor-mcp-token",
@@ -2076,7 +2078,9 @@ describe("CursorAdapter", () => {
 
         const threadId = ThreadId.make("cursor-mcp-thread");
         const mcpSessions = yield* seedMcpSession(threadId, { browserToolsAvailable: false });
-        const t3Servers = cursorMcpServers(yield* mcpSessions.read(threadId));
+        const t3Servers = cursorMcpServers(
+          yield* mcpSessions.read(threadId, ProviderSessionId.make(`session-${threadId}`)),
+        );
         let openedWith: CursorAgentSdk.CursorAgentSdkOpenInput["options"] | undefined;
         const sentWith: Array<Record<string, unknown> | undefined> = [];
         const withHomeEnv = <A, E, R>(effect: Effect.Effect<A, E, R>) =>

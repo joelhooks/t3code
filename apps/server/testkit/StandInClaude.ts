@@ -34,6 +34,7 @@ interface Input {
       string,
       { readonly url: string; readonly headers?: Record<string, string> }
     >;
+    readonly settings?: { readonly permissions?: { readonly deny?: ReadonlyArray<string> } };
   };
   readonly response?: { readonly request_id?: string; readonly response?: HookAnswer };
 }
@@ -76,6 +77,12 @@ const answers: Record<string, object> = {
   get_settings: { effective: {}, sources: [] },
   mcp_set_servers: { added: [], removed: [], errors: {} },
 };
+
+/** The rules T3 Code last set, which the program holds itself. */
+let denied: ReadonlyArray<string> = [];
+const permissionRules = () => ({
+  state: { rules: denied.map((rule) => ({ behavior: "deny", rule })), errors: [] },
+});
 
 /** One T3 Code tool call to make during the next turn, by the agent or by a subagent it runs. */
 const callPath = NodePath.join(folder, "call-tool.json");
@@ -163,6 +170,32 @@ const callTool = async () => {
   record({ answer: refusal ?? (await callMcp(tool, input, toolUseId)) });
 };
 
+/** A command that runs on after the turn, until the file `end-work` appears, which it takes away. */
+const startBackgroundWork = () => {
+  const task = { task_id: "stand-in-build", task_type: "local_bash", description: "Build" };
+  say({
+    type: "system",
+    subtype: "task_started",
+    ...task,
+    tool_use_id: "toolu_stand_in_build",
+    is_backgrounded: true,
+  });
+  say({ type: "system", subtype: "background_tasks_changed", tasks: [task] });
+  const watcher = NodeFS.watch(folder, () => {
+    const endPath = NodePath.join(folder, "end-work");
+    if (!NodeFS.existsSync(endPath)) return;
+    watcher.close();
+    say({
+      type: "system",
+      subtype: "task_updated",
+      task_id: task.task_id,
+      patch: { status: "completed" },
+    });
+    say({ type: "system", subtype: "background_tasks_changed", tasks: [] });
+    NodeFS.rmSync(endPath);
+  });
+};
+
 let opened = false;
 const answer = async (prompt: Input) => {
   record({ pids: [process.pid], frame: { method: "session/prompt", params: prompt.message } });
@@ -182,6 +215,7 @@ const answer = async (prompt: Input) => {
   }
   say({ type: "command_lifecycle", command_uuid: prompt.uuid, state: "started" });
   await callTool();
+  if (JSON.stringify(prompt.message).includes("in the background")) startBackgroundWork();
   // Keeps working until something kills it.
   if (NodeFS.existsSync(NodePath.join(folder, "hold-answers"))) return;
   say({
@@ -228,13 +262,21 @@ input.on("line", (line) => {
   }
   if (frame.type !== "control_request") return;
   hooks = frame.request?.hooks ?? hooks;
-  t3 = frame.request?.servers?.["t3-code"] ?? t3;
+  const servers = frame.request?.servers;
+  if (servers?.["t3-code"] !== undefined) {
+    t3 = servers["t3-code"];
+    record({ pids: [process.pid], servers });
+  }
+  denied = frame.request?.settings?.permissions?.deny ?? denied;
   send({
     type: "control_response",
     response: {
       subtype: "success",
       request_id: frame.request_id,
-      response: answers[frame.request?.subtype ?? ""] ?? {},
+      response:
+        frame.request?.subtype === "list_permission_rules"
+          ? permissionRules()
+          : (answers[frame.request?.subtype ?? ""] ?? {}),
     },
   });
 });

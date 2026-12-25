@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- A bare stdio relay the server launches as an agent.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers, effecttsgo/global-fetch -- A bare stdio relay the server launches as an agent.
 /** The dev replay agent behind a relay that a test reads and steers through files in one folder. */
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
@@ -52,7 +52,37 @@ const agent = NodeChildProcess.spawn(
 record({ pids: [process.pid, agent.pid] });
 agent.on("exit", (code) => process.exit(code ?? 1));
 
-let t3: NonNullable<NonNullable<Frame["params"]>["mcpServers"]>[number] | undefined;
+type Servers = NonNullable<NonNullable<Frame["params"]>["mcpServers"]>;
+let t3: Servers[number] | undefined;
+
+/**
+ * As real agents do, connects to its servers while its session opens, and never again. T3 Code gives
+ * it the servers it signed in to as commands that relay to this address with this login.
+ */
+const connect = async (servers: Servers) => {
+  for (const { env, name } of servers) {
+    const given = Object.fromEntries(env.map((variable) => [variable.name, variable.value]));
+    const url = given.T3_ACP_MCP_ENDPOINT;
+    if (url === undefined) continue;
+    const clientInfo = { name: "dev-replay", version: "1" };
+    const response = await fetch(url, {
+      method: "POST",
+      headers: {
+        authorization: given.T3_ACP_MCP_AUTHORIZATION ?? "",
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo },
+      }),
+    });
+    await response.text();
+    record({ connected: { server: name, status: response.status } });
+  }
+};
 
 const callTool = () => {
   if (t3 === undefined || !NodeFS.existsSync(callPath)) return;
@@ -100,7 +130,11 @@ const input = NodeReadline.createInterface({ input: process.stdin, crlfDelay: In
 input.on("line", (line) => {
   const frame = JSON.parse(line) as Frame;
   record({ frame });
-  t3 = frame.params?.mcpServers?.find(({ name }) => name === "t3-code") ?? t3;
+  const servers = frame.params?.mcpServers;
+  if (servers !== undefined) {
+    t3 = servers.find(({ name }) => name === "t3-code") ?? t3;
+    return void connect(servers).finally(() => agent.stdin.write(`${line}\n`));
+  }
   if (frame.method === "session/prompt") {
     callTool();
     if (NodeFS.existsSync(approvalPath)) {

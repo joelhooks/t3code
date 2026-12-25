@@ -5,6 +5,8 @@ import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/provi
 import type { ProviderEventBuilder } from "../testkit/story/ProviderEvents.ts";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
+import { Quiescence } from "@t3tools/shared/Quiescence";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import {
   PROMPT_STALLED_ERROR_CODE,
@@ -1073,9 +1075,18 @@ describe("Spec: A Schedule's Private Session Is Not Part Of A Switch", () => {
       /** Only Claude hands a thread over, as in the real adapters. */
       readonly onlyClaudeHandsOver?: true;
       readonly reportsSteers?: true;
+      /** Runs whenever a login's rights are looked up again. */
+      readonly onToolsRenewed?: Effect.Effect<void>;
+      readonly codex?: {
+        readonly scriptOpenSession: true;
+        readonly idleTimeoutMs: number;
+        readonly hasPendingBackgroundWork: Effect.Effect<boolean>;
+      };
     } = {},
   ) => {
     const taken = new Set<ProviderSessionId>();
+    const withheld = new Set<ProviderSessionId>();
+    const returned: Array<ProviderSessionId> = [];
     const busy = {
       capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
       backgroundTasksEndWithProcess: true,
@@ -1098,8 +1109,18 @@ describe("Spec: A Schedule's Private Session Is Not Part Of A Switch", () => {
       ...(options.projectDisables === undefined
         ? {}
         : { settings: { projectDisables: options.projectDisables } }),
+      onToolsWithheld: (_threadId, session, off) => {
+        if (off) withheld.add(session);
+        else if (withheld.delete(session)) returned.push(session);
+      },
+      ...(options.onToolsRenewed === undefined ? {} : { onToolsRenewed: options.onToolsRenewed }),
       providers: {
-        codex: { driver: "codex", ...(options.onlyClaudeHandsOver ? staying : busy), ...steers },
+        codex: {
+          driver: "codex",
+          ...(options.onlyClaudeHandsOver ? staying : busy),
+          ...steers,
+          ...options.codex,
+        },
         claude: { driver: "claudeAgent", ...busy, ...steers },
         pi: { driver: "pi", ...(options.onlyClaudeHandsOver ? staying : busy) },
       },
@@ -1120,12 +1141,32 @@ describe("Spec: A Schedule's Private Session Is Not Part Of A Switch", () => {
       Story.turnStarts(t, new RegExp(`${text}$`), { provider: providers[provider] }),
       Story.emit(Provider.turnCompleted(t)),
     ];
+    const providerOf = (p: OrchestrationV2ThreadProjection, session: ProviderSessionId) =>
+      p.providerThreads.find((thread) => thread.providerSessionId === session)?.providerInstanceId;
     return {
       story,
       t,
       turn,
       created: Story.when(Thread.create(t)),
-      /** Asserts which sessions lost the thread, by the run that opened each. */
+      /** Asserts whose sessions are refused T3's tools at this point. */
+      withoutTools: (...instances: ReadonlyArray<string>) =>
+        Story.projection(t, (p) =>
+          assert.deepEqual([...withheld].map((id) => String(providerOf(p, id))).toSorted(), [
+            ...instances,
+          ]),
+        ),
+      /** Asserts who got T3's tools back so far, each time it happened. */
+      gotToolsBack: (...instances: ReadonlyArray<string>) =>
+        Story.projection(t, (p) =>
+          assert.deepEqual(
+            returned.map((id) => String(providerOf(p, id))),
+            [...instances],
+          ),
+        ),
+      /**
+       * Asserts which sessions lost the thread, by the run that opened each. In these stories
+       * Codex has the thread at the end, so of these only the others go without T3's tools.
+       */
       took: (...openedBy: ReadonlyArray<number>) =>
         Story.projection(t, (p) => {
           const opened = [...taken].flatMap((session) =>
@@ -1134,11 +1175,158 @@ describe("Spec: A Schedule's Private Session Is Not Part Of A Switch", () => {
               .map((thread) => thread.firstRunOrdinal),
           );
           assert.deepEqual(opened.toSorted(), [...openedBy]);
+          assert.deepEqual(
+            [...withheld],
+            [...taken].filter((session) => providerOf(p, session) !== "codex"),
+          );
           const notices = p.turnItems.filter((item) => item.title === "Background work stopped");
           assert.equal(notices.length > 0, openedBy.length > 0);
         }),
     };
   };
+  it.effect(
+    "[#37000] T3's tools follow the thread back and forth, mid-turn and past a failed start",
+    () => {
+      const { story, t, turn, withoutTools, created } = chat("tools-follow");
+      const { codex, claude, pi } = story.providers;
+      return story(
+        created,
+        ...turn("codex", "hello"),
+        withoutTools(),
+        ...turn("claude", "work on this"),
+        withoutTools("codex"),
+        ...turn("codex", "take over"),
+        withoutTools("claude"),
+
+        Story.when(Thread.send(t, "long work", model("claude"))),
+        Story.turnStarts(t, /long work$/, { provider: claude }),
+        withoutTools("codex"),
+        Story.when(Thread.queue(t, "stop, do this", model("codex"))),
+        Story.when(Thread.promoteQueued(t)),
+        Story.turnInterrupts(t),
+        Story.turnStarts(t, /stop, do this$/, { provider: codex }),
+        // Claude's session closed with its interrupted turn, and its login with it.
+        Story.projection(t, (p) =>
+          assert.deepEqual(
+            p.providerSessions.map((session) => String(session.providerInstanceId)),
+            ["codex"],
+          ),
+        ),
+        withoutTools(),
+        Story.emit(Provider.turnCompleted(t)),
+
+        Story.when(Thread.send(t, "try Pi", model("pi"))),
+        Story.call(pi.startTurn, { threadId: t }),
+        Story.fail(pi.startTurn, Provider.startError("simulated start failure")),
+        withoutTools("codex"),
+        ...turn("codex", "carry on"),
+        withoutTools("pi"),
+      );
+    },
+  );
+
+  it.effect(
+    "a session whose own provider took the thread over loses its tools, but no work",
+    () => {
+      const { story, t, turn, withoutTools, created } = chat("tools-steered");
+      const { codex } = story.providers;
+      return story(
+        created,
+        ...turn("codex", "hello"),
+        Story.when(Thread.send(t, "daily job", job("codex"))),
+        Story.turnStarts(t, /daily job$/, { provider: codex }),
+        withoutTools(),
+        // Whoever steers a job goes on with it, in its session.
+        Story.when(Thread.steer(t, "look at this too")),
+        Story.call(codex.steerTurn, { threadId: t }),
+        Story.succeed(codex.steerTurn),
+        Story.emit(Provider.turnCompleted(t)),
+        ...turn("codex", "carry on"),
+        withoutTools("codex"),
+        Story.projection(t, (p) =>
+          assert.isFalse(p.turnItems.some((item) => item.title === "Background work stopped")),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "a start stopped while it looks up what its session may do gives it nothing back",
+    () => {
+      const lookedUp = Deferred.makeUnsafe<void>();
+      let slow = false;
+      const { story, t, turn, withoutTools, gotToolsBack, created } = chat("tools-overtaken", {
+        onToolsRenewed: Effect.gen(function* () {
+          if (slow) yield* (yield* Quiescence).waiting(Deferred.await(lookedUp));
+        }),
+      });
+      return story(
+        created,
+        ...turn("codex", "hello"),
+        ...turn("claude", "work on this"),
+        Story.projection(t, () => {
+          slow = true;
+        }),
+        Story.when(Thread.send(t, "take over", model("codex"))),
+        withoutTools("claude", "codex"),
+        Story.when(Thread.stop(t)),
+        Story.projection(t, () => {
+          Deferred.doneUnsafe(lookedUp, Effect.void);
+        }),
+        ...turn("pi", "try Pi"),
+        withoutTools("claude", "codex"),
+        gotToolsBack(),
+        ...turn("codex", "carry on"),
+        withoutTools("claude", "pi"),
+        gotToolsBack("codex"),
+      );
+    },
+  );
+
+  it.effect("a session has its tools while it reopens, and not once that failed", () => {
+    let working = true;
+    const { story, t, turn, withoutTools, created } = chat("tools-reopen", {
+      codex: {
+        scriptOpenSession: true,
+        idleTimeoutMs: 60_000,
+        hasPendingBackgroundWork: Effect.sync(() => working),
+      },
+    });
+    const { codex } = story.providers;
+    return story(
+      created,
+      Story.when(Thread.send(t, "hello", model("codex"))),
+      Story.call(codex.openSession, { threadId: t }),
+      Story.succeed(codex.openSession),
+      Story.turnStarts(t, /hello$/, { provider: codex }),
+      Story.emit(Provider.turnCompleted(t)),
+      ...turn("claude", "work on this"),
+      withoutTools("codex"),
+      Story.projection(t, () => {
+        working = false;
+      }),
+      Story.advance("1 hour"),
+
+      Story.when(Thread.send(t, "carry on", model("codex"))),
+      Story.call(codex.openSession, { threadId: t }),
+      // Codex connects to its servers in here, so it has its tools already.
+      withoutTools("claude"),
+      Story.fail(codex.openSession, Provider.openSessionError("simulated open failure")),
+      withoutTools("claude", "codex"),
+      Story.advance("10 seconds"),
+      Story.call(codex.openSession, { threadId: t }),
+      withoutTools("claude"),
+      Story.when(Thread.stop(t)),
+      withoutTools("claude", "codex"),
+
+      Story.when(Thread.send(t, "once more", model("codex"))),
+      Story.call(codex.openSession, { threadId: t }),
+      Story.succeed(codex.openSession),
+      Story.turnStarts(t, /once more$/, { provider: codex }),
+      withoutTools("claude"),
+    );
+  });
+
   it.effect("the next message to the conversation leaves a busy job alone", () => {
     const { story, turn, took, created } = chat("job-then-message");
     return story(

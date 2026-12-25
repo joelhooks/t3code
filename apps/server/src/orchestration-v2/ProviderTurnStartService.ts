@@ -1668,21 +1668,36 @@ export const layer: Layer.Layer<
         message.askingProviderThreadId === providerThread.id;
       const stillRunning: Array<string> = [];
       // A handoff keeps a replaced session up while its background work runs.
+      const replacedSessions: Array<{
+        readonly replaced: (typeof projection.providerSessions)[number];
+        readonly runtime: ProviderAdapter.ProviderAdapterSessionRuntime;
+      }> = [];
       for (const replaced of projection.providerSessions) {
         if (
           isScheduledFreshRun(run, projection.turnItems) ||
           answersPrivateSession ||
-          replaced.providerInstanceId === run.providerInstanceId ||
+          replaced.id === providerThread.providerSessionId ||
           replaced.status === "stopped" ||
           replaced.status === "error"
         )
           continue;
         const live = yield* providerSessions.get(replaced.id, { touchActivity: false });
-        if (Option.isNone(live) || live.value.handOffThread === undefined) continue;
+        if (Option.isNone(live)) continue;
         const records = yield* scheduleRecords;
         if (isScheduledFreshSession(records, providerThread.providerSessionId)) break;
         if (isScheduledFreshSession(records, replaced.id)) continue;
-        const handOff = yield* Effect.result(live.value.handOffThread(threadId));
+        replacedSessions.push({ replaced, runtime: live.value });
+      }
+      // Before the new provider has a prompt, and before asking the old one, which can fail.
+      yield* providerSessions.withholdTools(
+        threadId,
+        replacedSessions.map(({ replaced }) => replaced.id),
+      );
+      for (const { replaced, runtime } of replacedSessions) {
+        // One left behind for a job's session that somebody went on with only loses its tools.
+        if (replaced.providerInstanceId === run.providerInstanceId) continue;
+        if (runtime.handOffThread === undefined) continue;
+        const handOff = yield* Effect.result(runtime.handOffThread(threadId));
         if (Result.isFailure(handOff)) {
           yield* settleStartFailure({
             signal: "replaced-provider-running",
@@ -1700,7 +1715,7 @@ export const layer: Layer.Layer<
         const names = short(handOff.success?.stopped);
         // Every later turn hands over again, but only a move says what runs: this turn brings the
         // history, or the last one ran there. A job's session leaves no history behind.
-        const lastRun = records.runs.findLast(
+        const lastRun = (yield* scheduleRecords).runs.findLast(
           (candidate) =>
             candidate.ordinal < run.ordinal &&
             candidate.status !== "queued" &&
@@ -1716,7 +1731,7 @@ export const layer: Layer.Layer<
         const running = movesFromHere ? short(handOff.success?.running) : [];
         if (names.length === 0 && running.length === 0) continue;
         // Answering a job's question made its session the conversation's, so the job ends here too.
-        const jobId = scheduledTaskThatOpened(records, replaced.id);
+        const jobId = scheduledTaskThatOpened(yield* scheduleRecords, replaced.id);
         const jobs =
           jobId === undefined
             ? []
@@ -1901,33 +1916,51 @@ export const layer: Layer.Layer<
         brokenNativeThread &&
         providerThread.nativeThreadRef !== null &&
         !(yield* providerSessions.isLive(providerSessionId));
-      const sessionResult = yield* Effect.result(
-        providerSessions.open({
-          threadId: projection.thread.id,
-          initialTurnAllowsPromptSuggestions: canSuggestPrompt({
-            appThread: projection.thread,
-            message,
-            resume: manualResume,
-            restartContinuationOfRunId: run.restartContinuationOfRunId,
-          }),
-          providerSessionId,
-          modelSelection: run.modelSelection,
-          runtimePolicy: resolvedRuntimePolicy,
-          expectedDriver: providerThread.nativeThreadRef?.driver ?? providerThread.driver,
-          ...(existingSessionProjection === undefined
-            ? {}
-            : { resumeFromSession: existingSessionProjection }),
-          ...(initialNativeThreadId == null ? {} : { initialNativeThreadId }),
-          ...(requireExistingSession ? { requireExistingSession } : {}),
-          ...(providerThread.nativeMetadata?.itemIdentityVersion === undefined
-            ? {}
-            : {
-                initialProviderItemIdentityVersion:
-                  providerThread.nativeMetadata.itemIdentityVersion,
+      // Before it opens: some agents connect to their tools only then. Other sessions lost theirs above.
+      const opened = yield* Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          const settle = yield* providerSessions.returnTools(
+            threadId,
+            providerSessionId,
+            isCurrentAttemptInStatus("starting"),
+          );
+          if (settle === undefined) return undefined;
+          const result = yield* restore(
+            providerSessions.open({
+              threadId: projection.thread.id,
+              initialTurnAllowsPromptSuggestions: canSuggestPrompt({
+                appThread: projection.thread,
+                message,
+                resume: manualResume,
+                restartContinuationOfRunId: run.restartContinuationOfRunId,
               }),
+              providerSessionId,
+              modelSelection: run.modelSelection,
+              runtimePolicy: resolvedRuntimePolicy,
+              expectedDriver: providerThread.nativeThreadRef?.driver ?? providerThread.driver,
+              ...(existingSessionProjection === undefined
+                ? {}
+                : { resumeFromSession: existingSessionProjection }),
+              ...(initialNativeThreadId == null ? {} : { initialNativeThreadId }),
+              ...(requireExistingSession ? { requireExistingSession } : {}),
+              ...(providerThread.nativeMetadata?.itemIdentityVersion === undefined
+                ? {}
+                : {
+                    initialProviderItemIdentityVersion:
+                      providerThread.nativeMetadata.itemIdentityVersion,
+                  }),
+            }),
+          ).pipe(
+            Effect.result,
+            Effect.onInterrupt(() => settle(false)),
+          );
+          return { sessionResult: result, settleTools: settle };
         }),
       );
+      if (opened === undefined) return;
+      const { sessionResult, settleTools } = opened;
       if (sessionResult._tag === "Failure") {
+        yield* settleTools(false);
         const failure = sessionResult.failure;
         const requiresSignIn =
           "cause" in failure &&
@@ -1946,7 +1979,11 @@ export const layer: Layer.Layer<
         return;
       }
       const session = sessionResult.success;
-      if (!(yield* isCurrentAttemptInStatus("starting"))) return;
+      const stillCurrent = yield* isCurrentAttemptInStatus("starting").pipe(
+        Effect.onError(() => settleTools(false)),
+      );
+      yield* settleTools(stillCurrent);
+      if (!stillCurrent) return;
       // A compaction carries no inline history, so with a full summary still pending the native
       // session holds none of the conversation: compacting it would summarize nothing.
       if (
