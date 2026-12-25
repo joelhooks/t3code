@@ -2,8 +2,8 @@ import type { OrchestrationV2HandoffCarried } from "@t3tools/contracts/orchestra
 import { msg, part, plural, type Msg } from "gt-i18n";
 
 /**
- * What the new model got at a switch and what it did not, or null when the server did not say.
- * Counts only what was left out: how many messages came along means nothing to the reader.
+ * What the new model got at a switch and what it has to look up, or null when the server did not
+ * say. Counts only the rest: how many messages came along means nothing to the reader.
  */
 export function handoffCarriedLabel(
   carried: OrchestrationV2HandoffCarried | null | undefined,
@@ -13,37 +13,28 @@ export function handoffCarriedLabel(
   const since = new Intl.DateTimeFormat(locale, { month: "long", day: "numeric" }).format(
     Date.parse(carried.since),
   );
-  const { requests, requestsOmitted: older, othersOmitted: count, fromAgent } = carried;
-  if (older > 0)
-    return msg`Carried over: the newest messages and decisions. ${plural(
-      { older },
-      { one: part`${{ older }} older one`, other: part`${{ older }} older ones` },
-    )} and ${plural(
-      { count },
-      { one: part`${{ count }} reply or command`, other: part`${{ count }} replies and commands` },
-    )} left out.`;
+  const { requests, requestsOmitted, othersOmitted, fromAgent } = carried;
+  const count = requestsOmitted + othersOmitted;
   if (count === 0) return msg`Carried over: everything since ${{ since }}.`;
-  if (requests === 0)
-    return msg`Carried over: the newest replies since ${{ since }}. ${plural(
+  const shown = new Intl.NumberFormat(locale).format(count);
+  if (requests === 0 || requestsOmitted > 0)
+    return msg`Carried over: the newest messages since ${{ since }}. ${plural(
       { count },
-      {
-        one: part`${{ count }} older reply or command`,
-        other: part`${{ count }} older replies and commands`,
-      },
-    )} left out.`;
+      { one: part`${{ shown }} older one`, other: part`${{ shown }} older ones` },
+    )} can be looked up.`;
   return fromAgent
     ? msg`Carried over: all instructions since ${{ since }}. ${plural(
         { count },
         {
-          one: part`${{ count }} reply or command`,
-          other: part`${{ count }} replies and commands`,
+          one: part`${{ shown }} reply or command`,
+          other: part`${{ shown }} replies and commands`,
         },
-      )} left out.`
+      )} can be looked up.`
     : msg`Carried over: all your messages and decisions since ${{ since }}. ${plural(
         { count },
         {
-          one: part`${{ count }} reply or command`,
-          other: part`${{ count }} replies and commands`,
+          one: part`${{ shown }} reply or command`,
+          other: part`${{ shown }} replies and commands`,
         },
-      )} left out.`;
+      )} can be looked up.`;
 }
