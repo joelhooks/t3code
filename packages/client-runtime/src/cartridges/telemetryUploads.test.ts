@@ -157,6 +157,30 @@ describe("batched telemetry", () => {
     expect(uploads.flatMap((upload) => upload.events)).toHaveLength(30);
   });
 
+  it("says whether what was added is safely stored", async () => {
+    let full = false;
+    const stored: string[] = [];
+    const telemetry = createTelemetryUploads({
+      url: "https://example.invalid/telemetry",
+      store: {
+        load: async () => null,
+        save: async (contents) => {
+          if (full) throw new Error("disk full");
+          stored.push(contents);
+        },
+      },
+    });
+    telemetry.add("power", 1);
+    expect(await telemetry.saved()).toBe(true);
+    expect(JSON.parse(stored.at(-1)!)).toHaveLength(1);
+    full = true;
+    telemetry.add("power", 2);
+    expect(await telemetry.saved()).toBe(false);
+    full = false;
+    expect(await telemetry.saved()).toBe(true);
+    expect(JSON.parse(stored.at(-1)!)).toHaveLength(2);
+  });
+
   it("drops an event the receiver refuses for good, and sends the ones around it", async () => {
     const { uploads, start, setOnline, setAnswer } = setup();
     const telemetry = start();

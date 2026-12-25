@@ -1,8 +1,6 @@
 import { createBackgroundGrace } from "@t3tools/client-runtime/background-grace";
 import { directSends } from "@t3tools/client-runtime/state/direct-sends";
 import { setPollingPaused } from "@t3tools/client-runtime/state/polling";
-import * as Option from "effect/Option";
-import type * as Atom from "effect/reactivity/Atom";
 import { Platform } from "react-native";
 
 import { isAppForeground, subscribeAppState } from "../../lib/appState";
@@ -16,21 +14,13 @@ import {
 } from "../../state/use-thread-outbox";
 import { decisionSubmissionsAtom } from "../decision-inbox/decisionInboxStore";
 import { recordBackgroundTime } from "../diagnostics/powerTelemetryReporter";
-import { voiceInputAtom } from "../voice-input/VoiceInputProvider";
+import { heldVoiceSession } from "../voice-input/heldVoiceSession";
 import { backgroundWork, type BackgroundWork } from "./backgroundWork";
-
-// Looked up, not read: reading would create a recorder for someone who never dictated.
-const voiceSession = () => {
-  const held = appAtomRegistry.getNodes().get(voiceInputAtom)?.valueOption() as
-    | Option.Option<Atom.Type<typeof voiceInputAtom>>
-    | undefined;
-  return held && Option.isSome(held) ? held.value.session : null;
-};
 
 function currentWork() {
   const editing = appAtomRegistry.get(editingQueuedMessageIdsAtom);
   return backgroundWork({
-    dictationPhase: voiceSession()?.getSnapshot().state.phase ?? "idle",
+    dictationPhase: heldVoiceSession()?.getSnapshot().state.phase ?? "idle",
     isSendingMessage: Object.keys(appAtomRegistry.get(dispatchingQueuedMessageIdsAtom)).length > 0,
     waitingSince: Object.values(
       appAtomRegistry.get(threadOutboxManager.queuedMessagesByThreadKeyAtom),
@@ -94,7 +84,7 @@ export function installBackgroundGrace(): () => void {
     if (Platform.OS !== "ios" || watching.length > 0) return;
     visit = { since: Date.now(), work: new Set() };
     grace.entered();
-    const session = voiceSession();
+    const session = heldVoiceSession();
     watching = [
       appAtomRegistry.subscribe(dispatchingQueuedMessageIdsAtom, changed),
       appAtomRegistry.subscribe(threadOutboxManager.queuedMessagesByThreadKeyAtom, changed),
