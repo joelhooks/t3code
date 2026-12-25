@@ -944,6 +944,7 @@ export function createRemoteDecisionInboxClient(
       body: {
         target: record.id,
         input: {
+          decisionId: record.id,
           values: selectedChoice === undefined ? {} : { choice: selectedChoice },
           ...(rowsObj === undefined ? {} : { rows: rowsObj }),
           ...(note ? { note } : {}),
@@ -1037,7 +1038,7 @@ export function createRemoteDecisionInboxClient(
       operation: "undo",
       body: {
         target: request.itemId,
-        input: { submissionKey: request.submissionKey },
+        input: { decisionId: request.itemId, submissionKey: request.submissionKey },
       },
     });
     if (!response.ok) {
@@ -1095,7 +1096,7 @@ export function createRemoteDecisionInboxClient(
       operation: "defer",
       body: {
         target: request.itemId,
-        input: { snoozedUntil: snoozedUntilMs },
+        input: { decisionId: request.itemId, snoozedUntil: snoozedUntilMs },
       },
     });
     if (!response.ok) {
@@ -1145,6 +1146,7 @@ export function createRemoteDecisionInboxClient(
       body: {
         target: request.itemId,
         input: {
+          decisionId: request.itemId,
           sideChatRef: request.sideChatRef,
           ...(wakeByMs === undefined ? {} : { wakeBy: wakeByMs }),
         },
@@ -1321,6 +1323,7 @@ export function createRemoteDecisionInboxClient(
       buildBody: (id) => ({
         target: id,
         input: {
+          decisionId: id,
           body,
           ...(input.wake === undefined ? {} : { wake: input.wake }),
           ...(input.idempotencyKey === undefined ? {} : { idempotencyKey: input.idempotencyKey }),
@@ -1352,6 +1355,7 @@ export function createRemoteDecisionInboxClient(
       buildBody: (id) => ({
         target: id,
         input: {
+          decisionId: id,
           ...(summary ? { summary } : {}),
           ...(input.idempotencyKey === undefined ? {} : { idempotencyKey: input.idempotencyKey }),
         },

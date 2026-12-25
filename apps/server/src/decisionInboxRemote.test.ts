@@ -203,6 +203,15 @@ async function startFakeDecisionStore(
     return text.trim().length === 0 ? undefined : JSON.parse(text);
   };
 
+  // Older services read `target`, newer ones `input.decisionId`: a write names the card in both.
+  const writtenCard = (body: unknown) => {
+    const { target, input } = body as {
+      readonly target: string;
+      readonly input: { readonly decisionId?: string };
+    };
+    return input.decisionId === target ? records.get(target) : undefined;
+  };
+
   const server = NodeHttp.createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
     const auth = req.headers.authorization;
@@ -303,8 +312,7 @@ async function startFakeDecisionStore(
     }
 
     if (req.method === "POST" && url.pathname === "/person/SubmitDecision") {
-      const payload = body as { readonly target: string };
-      const card = records.get(payload.target);
+      const card = writtenCard(body);
       if (card === undefined) {
         res.writeHead(404, { "content-type": "application/json" });
         res.end(JSON.stringify({ _tag: "NotFound" }));
@@ -324,8 +332,7 @@ async function startFakeDecisionStore(
     }
 
     if (req.method === "POST" && url.pathname === "/person/UndoDecision") {
-      const payload = body as { readonly target: string };
-      const card = records.get(payload.target);
+      const card = writtenCard(body);
       if (card === undefined) {
         res.writeHead(404, { "content-type": "application/json" });
         res.end(JSON.stringify({ _tag: "NotFound" }));
@@ -339,11 +346,8 @@ async function startFakeDecisionStore(
     }
 
     if (req.method === "POST" && url.pathname === "/person/SnoozeDecision") {
-      const payload = body as {
-        readonly target: string;
-        readonly input: { readonly snoozedUntil: number };
-      };
-      const card = records.get(payload.target);
+      const payload = body as { readonly input: { readonly snoozedUntil: number } };
+      const card = writtenCard(body);
       if (card === undefined) {
         res.writeHead(404, { "content-type": "application/json" });
         res.end(JSON.stringify({ _tag: "NotFound" }));
@@ -364,13 +368,12 @@ async function startFakeDecisionStore(
 
     if (req.method === "POST" && url.pathname === "/person/SleepForInvestigation") {
       const payload = body as {
-        readonly target: string;
         readonly input: {
           readonly sideChatRef: { readonly environmentId: string; readonly threadId: string };
           readonly wakeBy?: number;
         };
       };
-      const card = records.get(payload.target);
+      const card = writtenCard(body);
       if (card === undefined) {
         res.writeHead(404, { "content-type": "application/json" });
         res.end(JSON.stringify({ _tag: "NotFound" }));

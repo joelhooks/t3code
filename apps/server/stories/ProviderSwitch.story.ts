@@ -1,5 +1,9 @@
 import { assert, describe, it } from "@effect/vitest";
-import { ScheduledTaskId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  ScheduledTaskId,
+  type ProviderSessionId,
+  type ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import { ChatAttachmentId, ChatFileAttachment } from "@t3tools/contracts/chatAttachment";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ProviderEventBuilder } from "../testkit/story/ProviderEvents.ts";
@@ -10,6 +14,23 @@ import {
   type OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderAdapterProtocolError } from "@t3tools/provider-core/server/ProviderAdapter";
+
+const askToDelete = (t: ThreadId): ProviderEventBuilder => {
+  const request = Provider.userInputRequest(t, { id: "ask", responseMode: "message" });
+  const questions = [{ id: "q", header: "Clean up", question: "Delete these?", options: [] }];
+  return {
+    ...request,
+    build: (turn, ctx) =>
+      Effect.map(request.build(turn, ctx), (built) => ({
+        ...built,
+        events: built.events.map((event) =>
+          event.type === "turn_item.updated" && event.turnItem.type === "user_input_request"
+            ? { ...event, turnItem: { ...event.turnItem, questions } }
+            : event,
+        ),
+      })),
+  };
+};
 
 describe("Spec: Provider Switch & Context Handoff", () => {
   const codexModel = {
@@ -32,23 +53,6 @@ describe("Spec: Provider Switch & Context Handoff", () => {
   const { codex, claude } = story.providers;
 
   const daily = { freshContext: true, scheduledTaskId: ScheduledTaskId.make("task:daily") };
-
-  const askToDelete = (t: ThreadId): ProviderEventBuilder => {
-    const request = Provider.userInputRequest(t, { id: "ask", responseMode: "message" });
-    const questions = [{ id: "q", header: "Clean up", question: "Delete these?", options: [] }];
-    return {
-      ...request,
-      build: (turn, ctx) =>
-        Effect.map(request.build(turn, ctx), (built) => ({
-          ...built,
-          events: built.events.map((event) =>
-            event.type === "turn_item.updated" && event.turnItem.type === "user_input_request"
-              ? { ...event, turnItem: { ...event.turnItem, questions } }
-              : event,
-          ),
-        })),
-    };
-  };
 
   const scheduledRunAsks = (t: ThreadId) =>
     [
@@ -902,6 +906,233 @@ describe("Spec: A Busy Provider Hands The Thread Over", () => {
       Story.when(Thread.send(t1, "try again", next)),
       Story.turnStarts(t1, /try again$/, { provider: story.providers.codex }),
       Story.emit(Provider.turnCompleted(t1)),
+    );
+  });
+});
+
+describe("Spec: A Schedule's Private Session Is Not Part Of A Switch", () => {
+  const model = (instanceId: string) => ({
+    modelSelection: { instanceId: ProviderInstanceId.make(instanceId), model: "any" },
+  });
+  const job = (instanceId: string) => ({
+    ...model(instanceId),
+    freshContext: true,
+    scheduledTaskId: ScheduledTaskId.make(`task:${instanceId}`),
+  });
+
+  /** Every session keeps background work, so none closes at a switch; `taken` are those that lost the thread. */
+  const chat = (name: string, options: { readonly idle?: true } = {}) => {
+    const taken = new Set<ProviderSessionId>();
+    const busy = {
+      capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
+      backgroundTasksEndWithProcess: true,
+      hasPendingBackgroundWork: Effect.succeed(options.idle !== true),
+      handOffThread: (session: ProviderSessionId) =>
+        Effect.sync(() => {
+          taken.add(session);
+          return ["Read the logs"];
+        }),
+    } as const;
+    const story = Story.make({
+      name,
+      defaultModel: model("codex").modelSelection,
+      continueThreadsAfterServerUpdate: true,
+      providers: {
+        codex: { driver: "codex", ...busy },
+        claude: { driver: "claudeAgent", ...busy },
+        pi: { driver: "pi", ...busy },
+      },
+    });
+    const { codex, claude, pi } = story.providers;
+    const providers = { codex, claude, pi };
+    const t = Thread.ref(name);
+    const turn = (
+      provider: keyof typeof providers,
+      text: string,
+      sent: Parameters<typeof Thread.send>[2] | "wake" = model(provider),
+    ) => [
+      Story.when(
+        sent === "wake"
+          ? Thread.wake(t, text, ProviderInstanceId.make(provider))
+          : Thread.send(t, text, sent),
+      ),
+      Story.turnStarts(t, new RegExp(`${text}$`), { provider: providers[provider] }),
+      Story.emit(Provider.turnCompleted(t)),
+    ];
+    return {
+      story,
+      t,
+      turn,
+      created: Story.when(Thread.create(t)),
+      /** Asserts which sessions lost the thread, by the run that opened each. */
+      took: (...openedBy: ReadonlyArray<number>) =>
+        Story.projection(t, (p) => {
+          const opened = [...taken].flatMap((session) =>
+            p.providerThreads
+              .filter((thread) => thread.providerSessionId === session)
+              .map((thread) => thread.firstRunOrdinal),
+          );
+          assert.deepEqual(opened.toSorted(), [...openedBy]);
+          const notices = p.turnItems.filter((item) => item.title === "Background work stopped");
+          assert.equal(notices.length > 0, openedBy.length > 0);
+        }),
+    };
+  };
+  it.effect("the next message to the conversation leaves a busy job alone", () => {
+    const { story, turn, took, created } = chat("job-then-message");
+    return story(
+      created,
+      ...turn("codex", "hello"),
+      ...turn("claude", "daily job", job("claude")),
+      ...turn("codex", "carry on"),
+      took(),
+    );
+  });
+
+  it.effect("a job's own wake leaves the busy conversation alone, and stays the job's", () => {
+    const { story, turn, took, created } = chat("job-wakes");
+    return story(
+      created,
+      ...turn("codex", "hello"),
+      ...turn("claude", "daily job", job("claude")),
+      ...turn("claude", "job wake", "wake"),
+      took(),
+      ...turn("codex", "carry on"),
+      took(),
+    );
+  });
+
+  it.effect("jobs on two providers leave each other alone", () => {
+    const { story, turn, took, created } = chat("two-jobs");
+    return story(
+      created,
+      ...turn("codex", "hello"),
+      ...turn("claude", "daily job", job("claude")),
+      ...turn("pi", "hourly job", job("pi")),
+      ...turn("pi", "job wake", "wake"),
+      ...turn("codex", "carry on"),
+      took(),
+    );
+  });
+
+  it.effect.each(["before", "after"] as const)(
+    "a replaced Claude loses the thread when a job ran on Claude %s it",
+    (order) => {
+      const { story, turn, took, created } = chat(`job-${order}`);
+      return story(
+        created,
+        ...turn("codex", "hello"),
+        ...(order === "before" ? turn("claude", "daily job", job("claude")) : []),
+        ...turn("claude", "work on this"),
+        // Codex gave the conversation to Claude, and gets it back.
+        ...(order === "after" ? turn("claude", "daily job", job("claude")) : []),
+        ...turn("codex", "take over"),
+        order === "before" ? took(1, 3) : took(1, 2),
+      );
+    },
+  );
+
+  it.effect.each(["job", "conversation"] as const)(
+    "after a server restart it is known that Claude ran the %s",
+    (kind) => {
+      const { story, t, turn, took, created } = chat(`restarted-${kind}`);
+      const { claude } = story.providers;
+      return story(
+        created,
+        ...turn("codex", "hello"),
+        Story.when(
+          Thread.send(t, "work on this", kind === "job" ? job("claude") : model("claude")),
+        ),
+        Story.turnStarts(t, /work on this$/, { provider: claude }),
+        Story.reconcile("startup"),
+        Story.turnStarts(t, /./, { provider: claude }),
+        Story.emit(Provider.turnCompleted(t)),
+        ...turn("codex", "carry on"),
+        kind === "job" ? took() : took(1, 2),
+      );
+    },
+  );
+
+  it.effect.each(["queued", "direct"] as const)(
+    "a job's %s wake runs in its own session, and the chat keeps its provider",
+    (path) => {
+      const { story, t, turn, created } = chat(`job-up-${path}`, { idle: true });
+      const { codex, claude } = story.providers;
+      return story(
+        created,
+        ...turn("codex", "hello"),
+        ...turn("claude", "daily job", job("claude")),
+        ...(path === "direct"
+          ? turn("codex", "carry on")
+          : [
+              Story.when(Thread.send(t, "carry on", model("codex"))),
+              Story.turnStarts(t, /carry on$/, { provider: codex }),
+            ]),
+        Story.when(Thread.wake(t, "job wake", ProviderInstanceId.make("claude"))),
+        ...(path === "direct" ? [] : [Story.emit(Provider.turnCompleted(t))]),
+        Story.turnStarts(t, /job wake$/, { provider: claude }),
+        // Queued behind it without a model: it follows the chat, not the job.
+        Story.when(Thread.queue(t, "and then")),
+        Story.emit(Provider.turnCompleted(t)),
+        Story.turnStarts(t, /and then$/, { provider: codex }),
+        Story.emit(Provider.turnCompleted(t)),
+        Story.projection(t, (p) => {
+          assert.equal(p.thread.modelSelection.instanceId, "codex");
+          const runs = p.runs.toSorted((a, b) => a.ordinal - b.ordinal);
+          assert.equal(runs[3]?.providerThreadId, runs[1]?.providerThreadId);
+          assert.equal(runs[4]?.providerThreadId, runs[0]?.providerThreadId);
+          assert.deepEqual(
+            p.providerSessions
+              .map((session) => `${session.providerInstanceId}:${session.status}`)
+              .toSorted(),
+            ["claude:ready", "codex:ready"],
+          );
+        }),
+      );
+    },
+  );
+
+  it.effect("answering a job's question leaves the busy conversation alone", () => {
+    const { story, t, turn, took, created } = chat("job-asks");
+    const { claude } = story.providers;
+    return story(
+      created,
+      ...turn("codex", "hello"),
+      Story.when(Thread.send(t, "daily job", job("claude"))),
+      Story.turnStarts(t, /daily job$/, { provider: claude }),
+      Story.emit(askToDelete(t)),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.when(Thread.respond(t, "ask", { answers: { q: "Yes" } })),
+      Story.turnStarts(t, /Yes$/, { provider: claude }),
+      Story.emit(Provider.turnCompleted(t)),
+      took(),
+    );
+  });
+
+  it.effect("a job's session that somebody writes to is the conversation's", () => {
+    const { story, turn, took, created } = chat("job-adopted");
+    return story(
+      created,
+      ...turn("claude", "daily job", job("claude")),
+      ...turn("claude", "explain that"),
+      ...turn("codex", "take over"),
+      took(1),
+    );
+  });
+
+  it.effect("a job's session that somebody steers is the conversation's", () => {
+    const { story, t, turn, took, created } = chat("job-steered");
+    return story(
+      created,
+      ...turn("codex", "hello"),
+      Story.when(Thread.send(t, "daily job", job("claude"))),
+      Story.turnStarts(t, /daily job$/, { provider: story.providers.claude }),
+      Story.when(Thread.steer(t, "look at this too")),
+      Story.call(story.providers.claude.steerTurn, { threadId: t }),
+      Story.succeed(story.providers.claude.steerTurn),
+      Story.emit(Provider.turnCompleted(t)),
+      ...turn("codex", "carry on"),
+      took(2),
     );
   });
 });
