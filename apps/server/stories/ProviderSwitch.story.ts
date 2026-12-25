@@ -1,9 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import {
-  ScheduledTaskId,
-  type ProviderSessionId,
-  type ThreadId,
-} from "@t3tools/contracts/baseSchemas";
+import { ScheduledTaskId, type ProviderSessionId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ChatAttachmentId, ChatFileAttachment } from "@t3tools/contracts/chatAttachment";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ProviderEventBuilder } from "../testkit/story/ProviderEvents.ts";
@@ -16,7 +12,13 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderAdapterProtocolError } from "@t3tools/provider-core/server/ProviderAdapter";
 
-const askToDelete = (t: ThreadId, id = "ask", question = "Delete these?"): ProviderEventBuilder => {
+const askToDelete = (
+  t: ThreadId,
+  id = "ask",
+  question = "Delete these?",
+  /** `live` waits inside the turn; `card` is the provider repeating the card it has. */
+  sent: "message" | "live" | "card" = "message",
+): ProviderEventBuilder => {
   const request = Provider.userInputRequest(t, { id, responseMode: "message" });
   const questions = [{ id: "q", header: "Clean up", question, options: [] }];
   return {
@@ -24,11 +26,37 @@ const askToDelete = (t: ThreadId, id = "ask", question = "Delete these?"): Provi
     build: (turn, ctx) =>
       Effect.map(request.build(turn, ctx), (built) => ({
         ...built,
-        events: built.events.map((event) =>
-          event.type === "turn_item.updated" && event.turnItem.type === "user_input_request"
-            ? { ...event, turnItem: { ...event.turnItem, questions } }
-            : event,
-        ),
+        events: built.events.flatMap((event): typeof built.events => {
+          if (event.type === "turn_item.updated" && event.turnItem.type === "user_input_request") {
+            const { responseMode, ...item } = event.turnItem;
+            return [
+              {
+                ...event,
+                turnItem: {
+                  ...item,
+                  ...(sent === "message" ? { responseMode } : {}),
+                  ...(sent === "card" ? { status: "completed" as const } : {}),
+                  questions,
+                },
+              },
+            ];
+          }
+          if (event.type !== "runtime_request.updated" || sent === "message") return [event];
+          return sent === "card"
+            ? []
+            : [
+                {
+                  ...event,
+                  runtimeRequest: {
+                    ...event.runtimeRequest,
+                    responseCapability: {
+                      type: "live" as const,
+                      providerSessionId: turn.providerSessionId,
+                    },
+                  },
+                },
+              ];
+        }),
       })),
   };
 };
@@ -2031,6 +2059,111 @@ describe("Spec: A Schedule's Private Session Is Not Part Of A Switch", () => {
         Story.runs(t, ["completed", "completed", "completed"]),
       );
     });
+  });
+});
+
+describe("Spec: Who Answered Is Handed Over As Recorded", () => {
+  const story = Story.make({
+    name: "answers-handed-over",
+    defaultModel: { instanceId: ProviderInstanceId.make("codex"), model: "any" },
+    providers: { codex: { driver: "codex" }, claude: { driver: "claudeAgent" } },
+  });
+  const { codex, claude } = story.providers;
+  const asker = ThreadId.make("thread:answering-agent");
+  const agent = { createdBy: "agent", creationSource: "mcp" } as const;
+  const byPerson = "user decided, for that action at that time only";
+  const byAgent = "another agent or T3 Code, not the user";
+  const unknown = "answer to a question; who gave it was not recorded";
+  const responders = [
+    { who: "web", by: { createdBy: "user", creationSource: "web" }, label: byPerson },
+    { who: "mobile", by: { createdBy: "user", creationSource: "mobile" }, label: byPerson },
+    { who: "an agent's thread", by: { ...agent, answeredBy: { threadId: asker } }, label: byAgent },
+    { who: "a client without a thread", by: agent, label: byAgent },
+    { who: "a row from before", by: {}, label: unknown },
+  ] as const;
+  it.effect.each(
+    responders.flatMap((responder) => [
+      { ...responder, sent: "as a message" as const },
+      { ...responder, sent: "into the turn" as const },
+    ]),
+  )("an answer from $who, sent $sent", ({ who, by, label, sent }) => {
+    const t = Thread.ref(`answer-${who.replaceAll(/\W+/gu, "-")}-${sent.replaceAll(" ", "-")}`);
+    const line = new RegExp(
+      `\\[Earlier: [^\\]]*; ${label}[^\\]]*\\]\\n(?:\\[T3 Code:[^\\]]*\\]\\n\\n)?(?:Question: )?Delete these\\?`,
+      "gu",
+    );
+    /** Once, under its label, and never as the user's decision when it is not one. */
+    const labelled = Object.assign(/go on$/u, {
+      test: (text: string) =>
+        (text.match(line)?.length ?? 0) === 1 &&
+        text.split("Delete these?").length === 2 &&
+        text.includes(byPerson) === (label === byPerson),
+    });
+    return story(
+      Story.when(Thread.create(t)),
+      Story.when(Thread.send(t, "clean up")),
+      Story.turnStarts(t, /clean up$/, { provider: codex }),
+      ...(sent === "as a message"
+        ? [
+            Story.emit(askToDelete(t)),
+            Story.emit(Provider.turnCompleted(t)),
+            Story.when(Thread.respond(t, "ask", { answers: { q: "Yes" }, ...by })),
+            Story.turnStarts(t, /Delete these\?\nYes$/, { provider: codex }),
+          ]
+        : [
+            Story.emit(askToDelete(t, "ask", "Delete these?", "live")),
+            Story.when(Thread.respond(t, "ask", { answers: { q: "Yes" }, ...by })),
+            Story.call(codex.respondToRuntimeRequest, { threadId: t }),
+            Story.succeed(codex.respondToRuntimeRequest),
+            // The provider reports the card again from its own copy, which names nobody.
+            Story.emit(askToDelete(t, "ask", "Delete these?", "card")),
+          ]),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.when(
+        Thread.send(t, "go on", {
+          modelSelection: { instanceId: ProviderInstanceId.make("claude"), model: "any" },
+        }),
+      ),
+      Story.call(codex.unloadThread, { threadId: t }),
+      Story.succeed(codex.unloadThread),
+      Story.turnStarts(t, labelled, { provider: claude }),
+    );
+  });
+
+  it.effect("a handoff that was never sent does not bring back a run rewound since", () => {
+    const t = Thread.ref("unsent-then-rewound");
+    const cut = Story.make({
+      name: "unsent-then-rewound",
+      defaultModel: { instanceId: ProviderInstanceId.make("codex"), model: "any" },
+      continueThreadsAfterServerUpdate: true,
+      providers: { codex: { driver: "codex" }, claude: { driver: "claudeAgent" } },
+    });
+    const { codex: own, claude: other } = cut.providers;
+    const on = (id: string) => ({
+      modelSelection: { instanceId: ProviderInstanceId.make(id), model: "any" },
+    });
+    return cut(
+      Story.when(Thread.create(t)),
+      Story.when(Thread.send(t, "KEPT_PLAN")),
+      Story.turnStarts(t, /KEPT_PLAN$/, { provider: own }),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.when(Thread.send(t, "REWOUND_PLAN", on("claude"))),
+      Story.call(own.unloadThread, { threadId: t }),
+      Story.succeed(own.unloadThread),
+      Story.turnStarts(t, /REWOUND_PLAN$/, { provider: other }),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.when(Thread.send(t, "back", on("codex"))),
+      Story.call(other.unloadThread, { threadId: t }),
+      Story.succeed(other.unloadThread),
+      Story.call(own.startTurn, { threadId: t, text: /REWOUND_PLAN[^]*back$/ }),
+      Story.advance("1 second"),
+      Story.reconcile("startup", { abortInFlightCalls: true }),
+      Story.when(Thread.rollback(t, 1, { restoreFiles: false })),
+      Story.call(own.rollbackThread, { threadId: t }),
+      Story.succeed(own.rollbackThread),
+      Story.when(Thread.send(t, "after the rewind", on("codex"))),
+      Story.turnStarts(t, /^(?![^]*REWOUND_PLAN)[^]*after the rewind$/u, { provider: own }),
+    );
   });
 });
 

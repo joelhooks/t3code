@@ -3,6 +3,7 @@ import {
   isCompactionCommandMessage,
   isEligibleHumanRulingMessage,
   isHtmlCardCreationSource,
+  isHumanComposerCreationSource,
   type OrchestrationV2ContextHandoff,
   type OrchestrationV2HandoffCarried,
   type OrchestrationV2HandoffOmission,
@@ -24,19 +25,48 @@ export type ThreadDirector =
   | { readonly type: "client" };
 
 type UserMessage = Extract<OrchestrationV2TurnItem, { type: "user_message" }>;
+type QuestionCard = Extract<OrchestrationV2TurnItem, { type: "user_input_request" }>;
+type Sender = NonNullable<OrchestrationV2HistoricalMessage["sender"]>;
 
-/** Replies to questions and approvals; the server mints both ids when a person answers. */
-const isAnswer = (item: UserMessage) =>
-  item.createdBy === "user" &&
-  (item.messageId.startsWith("async-answer:") || item.messageId.startsWith("approval-feedback:"));
+const ANSWER = "async-answer:";
+const isAnswer = (item: UserMessage) => item.messageId.startsWith(ANSWER);
+/** Only a person can write feedback on an approval; no tool sends any. */
+const isApprovalFeedback = (item: UserMessage) =>
+  item.createdBy === "user" && item.messageId.startsWith("approval-feedback:");
+
+const agentSender = (from: ThreadId | undefined, director: ThreadDirector | null): Sender =>
+  director !== null &&
+  (director.type === "client"
+    ? from === undefined
+    : from !== undefined && director.threadIds.has(from))
+    ? "director"
+    : "other";
+
+/** Who answered a question, by its card. Without a mark it was a person's or an agent's. */
+function cardSender(card: QuestionCard | undefined, director: ThreadDirector | null): Sender {
+  if (card?.answeredByPerson === true) return "user";
+  return card?.answeredByPerson === false || card?.answeredBy !== undefined
+    ? agentSender(card.answeredBy?.threadId, director)
+    : "unrecorded";
+}
 
 function senderOf(
   item: UserMessage,
   director: ThreadDirector | null,
-): NonNullable<OrchestrationV2HistoricalMessage["sender"]> {
+  cards: ReadonlyMap<string, QuestionCard>,
+): Sender {
+  // The server writes an agent's answer as the user's message, so only a client's name on it
+  // proves a person.
+  if (
+    isAnswer(item) &&
+    item.createdBy === "user" &&
+    !isHumanComposerCreationSource(item.creationSource) &&
+    !isHtmlCardCreationSource(item.creationSource)
+  )
+    return cardSender(cards.get(item.messageId), director);
   if (
     isEligibleHumanRulingMessage(item) ||
-    isAnswer(item) ||
+    isApprovalFeedback(item) ||
     (item.createdBy === "user" && isHtmlCardCreationSource(item.creationSource)) ||
     // Imported conversations have no run; the server stores their prompts under its own name.
     (item.createdBy === "user" &&
@@ -45,12 +75,11 @@ function senderOf(
       item.context?.guest === undefined)
   )
     return "user";
-  if (director === null || item.createdBy !== "agent" || item.scheduledTaskId !== undefined)
-    return "other";
+  if (item.createdBy !== "agent" || item.scheduledTaskId !== undefined) return "other";
   const from = item.senderThreadId ?? item.linkedSender?.threadId;
-  if (director.type === "client")
-    return from === undefined && item.creationSource === "mcp" ? "director" : "other";
-  return from !== undefined && director.threadIds.has(from) ? "director" : "other";
+  return from === undefined && item.creationSource !== "mcp"
+    ? "other"
+    : agentSender(from, director);
 }
 
 const CLEAN_CHARS_AT_ONCE = 100_000;
@@ -81,11 +110,13 @@ function openWorkText(item: OrchestrationV2TurnItem): string | null {
   }
 }
 
-function answerText(
-  item: Extract<OrchestrationV2TurnItem, { type: "user_input_request" }>,
-): string | null {
+/** An answer nobody signed keeps the rank of a decision, since the user may have given it. */
+const decisionOf = (sender: Sender) =>
+  sender === "user" || sender === "unrecorded" ? { decision: true as const } : {};
+
+function answerText(item: QuestionCard): string | null {
   const { questionAnswer } = item;
-  if (questionAnswer === undefined || item.answeredBy !== undefined) return null;
+  if (questionAnswer === undefined) return null;
   const lines = item.questions.flatMap((question) => {
     const answer = questionAnswer.answers[question.id];
     const entries = (Array.isArray(answer) ? answer : [answer]).filter(
@@ -115,6 +146,11 @@ export const handoffMessages = Effect.fn("orchestrationV2.handoffMessages")(func
   const answered = new Set<string>(
     input.items.flatMap((item) =>
       item.type === "user_message" && isAnswer(item) ? [item.messageId] : [],
+    ),
+  );
+  const cards = new Map(
+    input.items.flatMap((item) =>
+      item.type === "user_input_request" ? [[`${ANSWER}${item.requestId}`, item] as const] : [],
     ),
   );
   const lastList = input.items.findLast((item) => item.type === "todo_list");
@@ -151,10 +187,10 @@ export const handoffMessages = Effect.fn("orchestrationV2.handoffMessages")(func
     const work = openWorkText(item);
     if (work !== null) return [{ ...plain(work), openWork: true }];
     if (item.type === "user_input_request") {
-      const text = answered.has(`async-answer:${item.requestId}`) ? null : answerText(item);
-      return text === null
-        ? []
-        : [{ ...plain(text), role: "user", sender: "user", decision: true }];
+      const text = answered.has(`${ANSWER}${item.requestId}`) ? null : answerText(item);
+      if (text === null) return [];
+      const sender = cardSender(item, input.director);
+      return [{ ...plain(text), role: "user", sender, ...decisionOf(sender) }];
     }
     const message = historicalMessage(item);
     if (message === null) return [];
@@ -162,15 +198,17 @@ export const handoffMessages = Effect.fn("orchestrationV2.handoffMessages")(func
       return [{ ...message, ...facts, ...(item === lastPlan ? { openWork: true as const } : {}) }];
     const resumed =
       run?.usageLimitContinuationOfRunId !== undefined && item.messageId === run.userMessageId;
-    const sender = resumed ? "other" : senderOf(item, input.director);
+    const sender = resumed ? "other" : senderOf(item, input.director, cards);
     return [
       {
         ...message,
         ...facts,
         sender,
         ...(resumed ? { usageLimitResume: true } : {}),
-        ...(sender === "user" && (isAnswer(item) || isHtmlCardCreationSource(item.creationSource))
-          ? { decision: true as const }
+        ...(isAnswer(item) ||
+        isApprovalFeedback(item) ||
+        isHtmlCardCreationSource(item.creationSource)
+          ? decisionOf(sender)
           : {}),
       },
     ];
@@ -214,6 +252,7 @@ function outcome(message: OrchestrationV2HistoricalMessage): string | undefined 
 
 function author(message: OrchestrationV2HistoricalMessage): string {
   if (message.openWork) return "open work";
+  if (message.sender === "unrecorded") return "answer to a question; who gave it was not recorded";
   if (message.decision) return "user decided, for that action at that time only";
   if (message.role === "user") {
     switch (message.sender) {
@@ -221,8 +260,11 @@ function author(message: OrchestrationV2HistoricalMessage): string {
         return "the agent directing this thread, not the user";
       case "other":
         return "another agent or T3 Code, not the user";
-      default:
+      case "user":
         return "user";
+      default:
+        // A handoff stored before senders were.
+        return "sender not recorded";
     }
   }
   if (message.kind === "assistant_message")
@@ -331,7 +373,7 @@ const isKept = (message: OrchestrationV2HistoricalMessage) =>
 function omissionKind(message: OrchestrationV2HistoricalMessage): OmissionKind {
   if (message.decision) return "decision";
   if (isRequest(message)) return "request";
-  if (message.kind === "user_message") return "mail";
+  if (message.role === "user") return "mail";
   return ANSWER_KINDS.has(message.kind) ? "answer" : "activity";
 }
 
@@ -363,7 +405,7 @@ const omissionOf = (message: OrchestrationV2HistoricalMessage): OrchestrationV2H
 
 const OMISSION_NAMES: ReadonlyArray<readonly [OmissionKind, string]> = [
   ["request", "requests"],
-  ["decision", "decisions"],
+  ["decision", "decisions and answers"],
   ["answer", "assistant texts"],
   ["mail", "messages from other agents or T3 Code"],
   ["activity", "commands, tool calls and file changes"],
@@ -513,7 +555,10 @@ export function handoffCarried(input: {
   readonly omittedItems: number;
   readonly since: string | undefined;
 }): OrchestrationV2HandoffCarried {
-  const requests = input.messages.filter(isKept);
+  // The line speaks of the reader's own messages, and an unsigned answer may not be one.
+  const requests = input.messages.filter(
+    (message) => isKept(message) && message.sender !== "unrecorded",
+  );
   const requestsOmitted = input.omissions.reduce(
     (sum, { kind, count }) => (kind === "request" || kind === "decision" ? sum + count : sum),
     0,

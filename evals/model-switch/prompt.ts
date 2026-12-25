@@ -82,8 +82,16 @@ export function storedThread(entry: Pick<Case, "turns">) {
             }
           : {
               createdBy: "user",
-              creationSource: turn.from === "card" ? "html_card" : "web",
+              creationSource:
+                turn.from === "card"
+                  ? "html_card"
+                  : turn.from === "unsigned-answer"
+                    ? "server"
+                    : "web",
             }),
+        ...(turn.from === "unsigned-answer"
+          ? { messageId: MessageId.make(`async-answer:question-${index + 1}`) }
+          : {}),
       },
       ...(turn.answer === undefined
         ? []

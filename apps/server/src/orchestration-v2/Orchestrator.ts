@@ -14857,6 +14857,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                     ),
                   },
                   ...(command.answeredBy === undefined ? {} : { answeredBy: command.answeredBy }),
+                  ...(command.createdBy === undefined
+                    ? {}
+                    : { answeredByPerson: command.createdBy === "user" }),
                 }
               : {}),
             status: resolvedNodeStatus,

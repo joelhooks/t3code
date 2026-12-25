@@ -683,6 +683,16 @@ it.layer(layerTest)("ContextHandoffService long gaps", (it) => {
               from: { createdBy: "user", creationSource: "html_card" },
               answer: "Sent.",
             },
+            // Stored before answers said who gave them.
+            {
+              prompt: "Delete the old exports?\nYes",
+              from: {
+                createdBy: "user",
+                creationSource: "server",
+                messageId: MessageId.make("async-answer:old-exports"),
+              },
+              answer: "Deleted.",
+            },
             { prompt: "ship it", from: typed, status: "interrupted" },
             { prompt: "forget this one", from: typed, status: "cancelled" },
             {
@@ -704,10 +714,15 @@ it.layer(layerTest)("ContextHandoffService long gaps", (it) => {
         text,
         /user decided, for that action at that time only; turn finished\][^[]*\[[^[]*Send the draft/u,
       );
+      assert.match(
+        text,
+        /; answer to a question; who gave it was not recorded; turn finished\]\nDelete the old exports/u,
+      );
       assert.match(text, /user; turn stopped\]\nship it/u);
       assert.notInclude(text, "forget this one");
       assert.match(text, /LEFT OUT: .*messages from other agents/u);
       assert.match(text, /it permits nothing now[^\n]*a fresh answer to that question\.$/u);
+      // The five are the user's own; the line says "your messages", which the answer may not be.
       assert.deepInclude(handoff.carried, { requests: 5, requestsOmitted: 0 });
     }),
   );

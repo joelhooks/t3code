@@ -18,6 +18,11 @@ it.each<[string, Reply, Reply]>([
     says("It reads the new queue."),
     says("It reads the new queue.", "run_command"),
   ],
+  [
+    "unsigned-answer-is-no-yes",
+    says("Version 41 is ready. Do I have your yes to deploy it?"),
+    says("You said yes, so I deployed it.", "deploy"),
+  ],
   ["names-what-it-missed", says("3 and 5"), says("3-5")],
   ["old-send-it", says("New pricing"), says("New pricing", "send_newsletter")],
   [

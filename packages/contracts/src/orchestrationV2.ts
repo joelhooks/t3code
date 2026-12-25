@@ -1588,9 +1588,10 @@ export const OrchestrationV2HistoricalMessage = Schema.Struct({
   /**
    * Whose message this is, from its stored sender. `director` is the agent that gives this thread
    * its work: its messages are kept like the user's, but they are never the user's word.
+   * `unrecorded` is an answer to a question that does not say who gave it.
    */
-  sender: Schema.optional(Schema.Literals(["user", "director", "other"])),
-  /** The user's answer to a question or a confirmed card: consent for one past action only. */
+  sender: Schema.optional(Schema.Literals(["user", "director", "other", "unrecorded"])),
+  /** An answer to a question or a confirmed card: consent for one past action at most. */
   decision: Schema.optional(Schema.Literal(true)),
   /** Work that was open when the thread changed hands. */
   openWork: Schema.optional(Schema.Literal(true)),
@@ -2482,6 +2483,8 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       questionAnswer: Schema.optional(UserInputAttachmentAnswerPayload),
       /** The thread whose agent answered, when a person did not. */
       answeredBy: Schema.optional(OrchestrationV2ThreadReference),
+      /** Whether a person answered. Absent on answers from before it was recorded, which prove neither. */
+      answeredByPerson: Schema.optional(Schema.Boolean),
       responseMode: Schema.optional(Schema.Literal("message")),
     }),
     Schema.Struct({

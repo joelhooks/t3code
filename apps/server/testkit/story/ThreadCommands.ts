@@ -763,6 +763,8 @@ export const Thread = {
       readonly answers?: ProviderUserInputAnswers;
       readonly feedback?: string;
       readonly createdBy?: "user" | "agent";
+      readonly creationSource?: "web" | "mobile" | "mcp";
+      readonly answeredBy?: { readonly threadId: ThreadId };
     },
   ): CommandBuilder => ({
     _tag: "CommandBuilder",

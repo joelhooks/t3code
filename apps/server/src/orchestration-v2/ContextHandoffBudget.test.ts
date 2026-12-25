@@ -833,7 +833,8 @@ describe("handoff delivery", () => {
               durable = value;
             }),
         });
-        assert.include(result.context, messages[0]!.text);
+        // Records from before senders were stored do not say whose message it was.
+        assert.include(result.context, `sender not recorded]\n${messages[0]!.text}`);
         assert.include(result.context, messages[1]!.text);
         assert.equal(durable.delivery?.status, "pending");
         yield* result.delivered;
