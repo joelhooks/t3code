@@ -109,6 +109,7 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`home`,
     msg({ context: "settings search keyword" })`crown`,
     msg({ context: "settings search keyword" })`inbox`,
+    "inbox",
     msg({ context: "settings search keyword" })`usage`,
     msg({ context: "settings search keyword" })`pull requests`,
     msg({ context: "settings search keyword" })`customize`,
