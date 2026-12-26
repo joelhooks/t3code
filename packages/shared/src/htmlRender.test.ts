@@ -1,5 +1,5 @@
 import * as NodeVM from "node:vm";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   createHtmlRenderReplyHandler,
@@ -575,6 +575,7 @@ describe("HTML render replies", () => {
     clickControl(true, sendButton, card);
     expect(sendButton.getAttribute("data-t3-state")).toBe("pending");
     expect(sendButton.getAttribute("aria-busy")).toBe("true");
+    expect(sendButton.getAttribute("data-t3-mark")).toBe("pending");
     // Duplicate click while pending must be ignored.
     clickControl(true, sendButton, card);
     expect(requests).toHaveLength(1);
@@ -587,6 +588,7 @@ describe("HTML render replies", () => {
     respond(requests[0]!.id, { ok: false, error: "declined" });
     await flushMicrotasks();
     expect(sendButton.getAttribute("data-t3-state")).toBeNull();
+    expect(sendButton.getAttribute("data-t3-mark")).toBeNull();
     expect(sendButton.getAttribute("aria-busy")).toBeNull();
     expect(card.getAttribute("data-t3-card-state")).toBeNull();
     expect(sendButton.events.at(-1)?.type).toBe("t3:reply-result");
@@ -605,6 +607,7 @@ describe("HTML render replies", () => {
     respond(requests[1]!.id, { ok: true });
     await flushMicrotasks();
     expect(sendButton.getAttribute("data-t3-state")).toBe("sent");
+    expect(sendButton.getAttribute("data-t3-mark")).toBe("sent");
     expect(sendButton.getAttribute("aria-busy")).toBeNull();
     expect(card.getAttribute("data-t3-card-state")).toBe("responded");
     expect(sendButton.events.at(-1)?.detail).toEqual({
@@ -640,6 +643,26 @@ describe("HTML render replies", () => {
       actionId: "dictate",
       actionKind: "draft",
     });
+  });
+
+  it("keeps a tapped control busy until the host answers, however late", async () => {
+    vi.useFakeTimers();
+    try {
+      const { requests, clickControl, makeElement, respond } = loadPage(true, {
+        deferResponses: true,
+      });
+      const control = makeElement({ "data-t3-send": "Approve" });
+      clickControl(true, control);
+      await vi.advanceTimersByTimeAsync(3_600_000);
+      clickControl(true, control);
+      expect(control.getAttribute("data-t3-state")).toBe("pending");
+      expect(requests).toHaveLength(1);
+      respond(requests[0]!.id, { ok: true });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(control.getAttribute("data-t3-state")).toBe("sent");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each([false, true])(

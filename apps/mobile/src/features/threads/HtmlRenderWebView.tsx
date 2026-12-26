@@ -24,6 +24,7 @@ import {
   type HtmlRenderTheme,
   createHtmlRenderReplyHandler,
   readHtmlRenderReplyRequest,
+  htmlRenderReplyResult,
   htmlRenderSettledMessage,
 } from "@t3tools/shared/htmlRender";
 import { T, useGT, msg, useMessages } from "gt-react-native";
@@ -66,6 +67,7 @@ import { appAtomRegistry } from "../../state/atom-registry";
 import { readThreadShell } from "../../state/entities";
 import { environmentPresentations } from "../../state/presentation";
 import { readEnvironmentScope } from "../../state/session";
+import { waitForThreadOutboxDelivery } from "../../state/acknowledged-thread-messages";
 import { enqueueThreadOutboxMessage } from "../../state/thread-outbox";
 import {
   appendComposerDraftText,
@@ -310,7 +312,11 @@ export function HtmlRenderWebView(props: {
           const request = readHtmlRenderReplyRequest(message);
           if (request) {
             const view = webView.current;
-            if (masking || !view) return;
+            if (!view) return;
+            if (masking) {
+              postToPage(view, htmlRenderReplyResult(request.id, "unavailable"));
+              return;
+            }
             const thread = props.thread;
             const { action, text } = request;
             void handleReply(request, {
@@ -361,12 +367,13 @@ export function HtmlRenderWebView(props: {
               apply: async () => {
                 if (!thread) return false;
                 const { environmentId, threadId } = thread;
+                const messageId = MessageId.make(uuidv4());
                 if (action === "send") {
                   const sentAt = new Date().toISOString();
                   await enqueueThreadOutboxMessage({
                     environmentId,
                     threadId,
-                    messageId: MessageId.make(uuidv4()),
+                    messageId,
                     commandId: CommandId.make(uuidv4()),
                     text,
                     attachments: [],
@@ -403,10 +410,16 @@ export function HtmlRenderWebView(props: {
                   actionId: request.actionId,
                   actionKind: request.actionKind,
                 });
-                return true;
+                return action !== "send" || waitForThreadOutboxDelivery({ ...thread, messageId });
               },
             }).then((reply) => {
-              if (webView.current === view) postToPage(view, reply);
+              if (webView.current === view) {
+                postToPage(view, reply);
+                // Cards from older servers stop waiting for the reply after two minutes; this reaches them.
+                if (reply.result.ok && action === "send" && request.cardId !== undefined) {
+                  postToPage(view, htmlRenderSettledMessage(request));
+                }
+              }
               if (reply.result.ok && action !== "send" && !props.nested && navigation.canGoBack()) {
                 navigation.goBack();
               }

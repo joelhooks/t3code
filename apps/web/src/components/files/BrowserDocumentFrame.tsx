@@ -647,6 +647,10 @@ export function HtmlRenderDocument(props: {
         },
       }).then((result) => {
         reply(result);
+        // Cards from older servers stop waiting for the reply after two minutes; this reaches them.
+        if (result.result.ok && request.action === "send" && request.cardId !== undefined) {
+          reply(htmlRenderSettledMessage(request));
+        }
         if (result.result.ok && request.action !== "send") {
           props.onDraftApplied?.();
           thread.focusComposer?.();

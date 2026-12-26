@@ -193,6 +193,7 @@ import { environmentSession } from "./session";
 import { dispatchingQueuedMessageIdsAtom, editingQueuedMessageIdsAtom } from "./use-thread-outbox";
 
 const sendingMessageIds = () => Object.keys(appAtomRegistry.get(dispatchingQueuedMessageIdsAtom));
+import { waitForThreadOutboxDelivery } from "./acknowledged-thread-messages";
 import { createThreadOutboxDelivery } from "./threadOutboxDelivery";
 import { workspaceConnections } from "./workspace";
 
@@ -354,16 +355,17 @@ it("picks the turn a card's reply joins when it delivers, not at the tap", async
   });
   const deliver = async (atTap: object, atDelivery: object, messageId: string) => {
     appAtomRegistry.set(state.threadDetail, atTap);
-    await state.manager.enqueue(
-      message({
-        messageId: MessageId.make(messageId),
-        dispatchMode: "queue",
-        joinsRunningTurn: true,
-        creationSource: "html_card",
-      }),
-    );
+    const tap = message({
+      messageId: MessageId.make(messageId),
+      dispatchMode: "queue",
+      joinsRunningTurn: true,
+      creationSource: "html_card",
+    });
+    await state.manager.enqueue(tap);
+    const delivered = waitForThreadOutboxDelivery(tap);
     appAtomRegistry.set(state.threadDetail, atDelivery);
     await runDrain();
+    expect(await delivered).toBe(true);
     const [{ input }] = state.start.mock.calls.at(-1)!;
     state.start.mockClear();
     return [input.creationSource, input.dispatchMode, input.joinRunId];
@@ -378,6 +380,11 @@ it("picks the turn a card's reply joins when it delivers, not at the tap", async
   ]);
   const job = running("nightly", "job", { scheduledTaskId: "nightly" });
   expect(await deliver(asked, job, "tap-2")).toEqual(["html_card", "queue", null]);
+  const removed = message({ messageId: MessageId.make("tap-removed") });
+  await state.manager.enqueue(removed);
+  const outcome = waitForThreadOutboxDelivery(removed);
+  await state.manager.remove(removed);
+  expect(await outcome).toBe(false);
   expect(await deliver(asked, { data: Option.none() }, "tap-3")).toEqual([
     "html_card",
     "queue",

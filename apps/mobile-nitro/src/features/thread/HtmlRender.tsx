@@ -7,7 +7,13 @@ import { citeFromPage } from "./citeFromPage.ts";
 import { useComposerQuoteLocked } from "./Composer.tsx";
 import { ASSISTANT_CITATION_MAX_TEXT_LENGTH } from "@t3tools/contracts/assistantCitations";
 import type { AssetResource } from "@t3tools/contracts/assets";
-import type { EnvironmentId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import {
+  CommandId,
+  type EnvironmentId,
+  MessageId,
+  type ThreadId,
+  type TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
 import {
   HTML_RENDER_NATIVE_SELECTION_SCRIPT,
   readHtmlRenderSelection,
@@ -18,6 +24,7 @@ import {
   type HtmlRenderReference,
   type HtmlRenderTheme,
   createHtmlRenderReplyHandler,
+  htmlRenderSettledMessage,
   readHtmlRenderReplyRequest,
 } from "@t3tools/shared/htmlRender";
 import { themeColorWithAlpha } from "@t3tools/shared/mobileTheme";
@@ -39,6 +46,8 @@ import { type PostToPage, WebView } from "../../ui/WebView.tsx";
 import { useTimelineEmbedWidth } from "./embedWidth.ts";
 import { useHtmlRenderTheme } from "./htmlRenderTheme.ts";
 import { recordHtmlCardAction } from "@t3tools/client-runtime/cartridges";
+import { isAtomCommandOutcomeUnknown } from "@t3tools/client-runtime/state/runtime";
+import { randomUUID } from "../../platform/native.ts";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { isProviderNativeSubagentThread } from "@t3tools/contracts/orchestrationV2";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -122,6 +131,12 @@ function HtmlRenderFrame(props: {
   const theme = useHtmlRenderTheme();
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
   const [handleReply] = useState(createHtmlRenderReplyHandler);
+  // A send that got no answer may have arrived, so the next tap repeats it under its ids.
+  const unansweredTap = useRef<{
+    readonly key: string;
+    readonly commandId: CommandId;
+    readonly messageId: MessageId;
+  } | null>(null);
   const [initialTheme] = useState(theme);
   const [generation, setGeneration] = useState(0);
   const [loaded, setLoaded] = useState(false);
@@ -219,13 +234,25 @@ function HtmlRenderFrame(props: {
               },
               apply: async () => {
                 if (action === "send") {
+                  const key = JSON.stringify([request.cardId, request.actionId, text]);
+                  const tap =
+                    unansweredTap.current?.key === key
+                      ? unansweredTap.current
+                      : {
+                          key,
+                          commandId: CommandId.make(randomUUID()),
+                          messageId: MessageId.make(randomUUID()),
+                        };
                   const result = await sendMessage({
                     environmentId,
                     threadId,
                     text,
                     joinsRunningTurn: true,
+                    ids: tap,
                     creationSource: "html_card",
                   });
+                  unansweredTap.current =
+                    result !== null && isAtomCommandOutcomeUnknown(result) ? tap : null;
                   if (result?._tag !== "Success") return false;
                   recordHtmlCardAction({ environmentId, threadId }, action, {
                     cardId: request.cardId,
@@ -249,7 +276,13 @@ function HtmlRenderFrame(props: {
                 return true;
               },
             }).then((reply) => {
-              if (post.current === send) send(reply);
+              if (post.current === send) {
+                send(reply);
+                // Cards from older servers stop waiting for the reply after two minutes; this reaches them.
+                if (reply.result.ok && action === "send" && request.cardId !== undefined) {
+                  send(htmlRenderSettledMessage(request));
+                }
+              }
               if (reply.result.ok && action !== "send" && !props.nested && navigation.canGoBack()) {
                 navigation.goBack();
               }

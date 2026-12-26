@@ -115,7 +115,13 @@ import {
   AuthPreviewOperateScope,
   AuthTerminalOperateScope,
 } from "@t3tools/contracts/auth";
-import type { EnvironmentId, MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  CommandId,
+  type EnvironmentId,
+  type MessageId,
+  type RunId,
+  type ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import type { ChatFileAttachment } from "@t3tools/contracts/chatAttachment";
 import type {
   ResponseContextRecord,
@@ -230,6 +236,7 @@ import {
   isAtomCommandInterrupted,
   mapAtomCommandResult,
   runAtomCommand,
+  isAtomCommandOutcomeUnknown,
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
@@ -292,7 +299,7 @@ import { isEditableFocused } from "../lib/editableFocus";
 import { backgroundVoiceInput, hasPresentedActiveVoiceInput } from "../speech/voiceInputSession";
 import { DEFAULT_RESOLVED_KEYBINDINGS, isMacPlatform } from "@t3tools/shared/keybindings";
 import { effectiveShortcutsForCommand, shortcutLabelForCommand } from "../keybindings";
-import { cn, newMessageId } from "~/lib/utils";
+import { cn, newMessageId, randomUUID } from "~/lib/utils";
 import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS } from "~/workspaceTitlebar";
 import { toastManager } from "./ui/toast";
 import { projectScriptIdFromCommand } from "~/projectScripts";
@@ -580,6 +587,12 @@ type ChatViewProps =
     };
 
 const DismissedFallbackWindowSchema = Schema.NullOr(Schema.String);
+
+interface UnansweredCardTap {
+  readonly key: string;
+  readonly commandId: CommandId;
+  readonly messageId: MessageId;
+}
 
 const ignoreComposerFocus = () => {};
 
@@ -2440,11 +2453,14 @@ export default function ChatView(props: ChatViewProps) {
   const openDecisionInboxStable = useStableCallback(() => {
     if (activeThreadRef) openDecisionInboxPanel(activeThreadRef);
   });
+  // A card's send that got no answer may have arrived, so the next tap repeats it under its ids.
+  const unansweredCardTapRef = useRef<UnansweredCardTap | null>(null);
   const sendAppMessage = async (
     text: string,
     options?: {
       readonly creationSource?: OrchestrationV2CreationSource;
       readonly joinRunId?: RunId | null;
+      readonly tap?: UnansweredCardTap;
     },
   ) => {
     if (!isServerThread || activeThreadId === null) {
@@ -2457,13 +2473,22 @@ export default function ChatView(props: ChatViewProps) {
         ...(options?.creationSource === undefined
           ? {}
           : { creationSource: options.creationSource }),
-        message: { messageId: newMessageId(), role: "user", text, attachments: [] },
+        ...(options?.tap === undefined ? {} : { commandId: options.tap.commandId }),
+        message: {
+          messageId: options?.tap?.messageId ?? newMessageId(),
+          role: "user",
+          text,
+          attachments: [],
+        },
         runtimeMode,
         interactionMode: DEFAULT_INTERACTION_MODE,
         dispatchMode: "queue",
         ...(options?.joinRunId === undefined ? {} : { joinRunId: options.joinRunId }),
       },
     });
+    if (options?.tap !== undefined) {
+      unansweredCardTapRef.current = isAtomCommandOutcomeUnknown(result) ? options.tap : null;
+    }
     if (result._tag === "Failure") {
       const error = squashAtomCommandFailure(result);
       throw error instanceof Error ? error : new Error(gt`Could not send the app's message.`);
@@ -2486,8 +2511,14 @@ export default function ChatView(props: ChatViewProps) {
     async ({ action, text, cardId, actionId, actionKind }: HtmlRenderReplyRequest) => {
       if (action === "send") {
         const thread = appAtomRegistry.get(environmentThreadDetails.threadAtom(routeThreadRef));
+        const key = JSON.stringify([routeThreadKey, cardId, actionId, text]);
+        const unanswered = unansweredCardTapRef.current;
         await sendAppMessage(text, {
           creationSource: "html_card",
+          tap:
+            unanswered?.key === key
+              ? unanswered
+              : { key, commandId: CommandId.make(randomUUID()), messageId: newMessageId() },
           joinRunId: thread === null ? null : cardReplyRunId(thread.projection),
         });
       } else {

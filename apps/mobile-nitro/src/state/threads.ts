@@ -29,6 +29,7 @@ import {
   type EnvironmentId,
   type ProjectId,
   type ThreadId,
+  CommandId,
   MessageId,
 } from "@t3tools/contracts/baseSchemas";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
@@ -380,6 +381,8 @@ export function sendMessage(
     readonly canSteer?: boolean;
     /** An HTML card's reply: joins the running turn where it can, whatever the follow-up setting. */
     readonly joinsRunningTurn?: boolean;
+    /** Repeats an earlier send that got no answer; the server keeps the first that arrives. */
+    readonly ids?: { readonly commandId: CommandId; readonly messageId: MessageId };
     /** `/clear`: starts a new provider session without the thread's earlier context. */
     readonly freshContext?: boolean;
     /** apps/mobile's compact-before-send: `/compact` the idle thread's history, then send. */
@@ -438,8 +441,9 @@ export function sendMessage(
       input: {
         threadId: input.threadId,
         creationSource: input.creationSource ?? "mobile",
+        ...(input.ids === undefined ? {} : { commandId: input.ids.commandId }),
         message: {
-          messageId: MessageId.make(randomUUID()),
+          messageId: input.ids?.messageId ?? MessageId.make(randomUUID()),
           role: "user",
           text: restoreAttachmentOnlyBootstrapPrompt(
             input.text,
