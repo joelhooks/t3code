@@ -827,9 +827,7 @@ export function buildAntigravityAcpSpawnInput(input: {
 
 /** What to tell the user when `agy acp` quit over one of the options above; its help comes first. */
 export function antigravityRefusedOptionMessage(stderr: string | undefined): string | undefined {
-  const refused = /^Error: flags? provided but not defined: ((?:-[\w-]+ ?)+)\s*$/mu.exec(
-    stderr ?? "",
-  );
+  const refused = /^Error: flags? provided but not defined: (-[\w -]+)$/mu.exec(stderr ?? "");
   if (refused === null) return undefined;
   const options = refused[1]!.trim().replace(/(^| )-(?=\w)/gu, "$1--");
   return `This Antigravity version no longer accepts an option T3 Code starts it with (${options}). Update T3 Code or go back to the previous Antigravity version, then try again.`;

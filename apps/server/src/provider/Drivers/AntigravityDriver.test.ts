@@ -40,6 +40,7 @@ import * as ServerSettings from "../../serverSettings.ts";
 import * as AntigravityInstallation from "../AntigravityInstallation.ts";
 import {
   ANTIGRAVITY_AUTH_STDOUT_PREFIX,
+  antigravityRefusedOptionMessage,
   resolveAntigravityInstanceDirectories,
 } from "../antigravityAuthSupport.ts";
 import {
@@ -1256,6 +1257,10 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         h.controls.selected = h.first;
         yield* h.instance.snapshot.refresh;
         expect((yield* h.instance.snapshot.getSnapshot).status).not.toBe("error");
+
+        // A pattern with nested repeats takes twice as long per dash here and blocks the server.
+        const manyDashes = `Error: flags provided but not defined: ${"-a".repeat(32)}!`;
+        expect(antigravityRefusedOptionMessage(manyDashes)).toBeUndefined();
         yield* h.assertClosed;
       }),
   );
