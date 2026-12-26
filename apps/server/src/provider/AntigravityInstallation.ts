@@ -53,6 +53,7 @@ import {
 } from "./antigravityCliRelease.ts";
 import { antigravityServesT3Code } from "./acp/AntigravityConfig.ts";
 import {
+  antigravityRefusedOptionMessage,
   buildAntigravityAcpSpawnInput,
   prepareAntigravityProfile,
 } from "./antigravityAuthSupport.ts";
@@ -1218,7 +1219,8 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
           ? "Antigravity requires IPv6 socket support. Enable IPv6 in this environment. On WSL, remove ipv6.disable=1 from .wslconfig and run wsl --shutdown."
           : /page-size\.cc|Compile-time page size does not match/.test(stderr)
             ? LARGE_PAGE_KERNEL_MESSAGE
-            : "The downloaded Antigravity runtime could not start in this environment.";
+            : (antigravityRefusedOptionMessage(stderr) ??
+              "The downloaded Antigravity runtime could not start in this environment.");
         return installationError("verify", detail, cause);
       }),
     );

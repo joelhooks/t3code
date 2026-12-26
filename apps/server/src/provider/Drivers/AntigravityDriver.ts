@@ -1,4 +1,5 @@
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import { collectUint8StreamText } from "@t3tools/provider-core/server/collectStreamText";
 import { ANTIGRAVITY_DEFAULT_MODEL } from "@t3tools/contracts/model";
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import { RuntimeMode } from "@t3tools/contracts/providerPolicy";
@@ -70,6 +71,7 @@ import {
   antigravityAuthConfigIssue,
   antigravityAuthLabel,
   antigravityAuthUsesBrowser,
+  antigravityRefusedOptionMessage,
   buildAntigravityAcpSpawnInput,
   isAntigravitySignInRequiredError,
   prepareAntigravityProfile,
@@ -766,6 +768,15 @@ export const AntigravityDriver: ProviderDriver<
       | { readonly identity: ExternalExecutableIdentity; readonly version: string }
       | undefined;
 
+    /** The last start failed over an option agy no longer knows, so the health check tries one too. */
+    let refusedOption = false;
+    const noteRefusedOption = Effect.fnUntraced(function* (refused: boolean) {
+      if (refused === refusedOption) return;
+      refusedOption = refused;
+      // Updates the provider card without waiting for the next check.
+      yield* Effect.forkIn(provider.snapshot.refresh, driverScope);
+    });
+
     const makeRuntime = Effect.fn("AntigravityDriver.makeRuntime")(function* (
       input: AntigravityAdapterRuntimeInput,
     ): Effect.fn.Return<
@@ -791,6 +802,21 @@ export const AntigravityDriver: ProviderDriver<
         spawn,
         profileMcpNames,
       });
+      const initialize = () =>
+        runtime.initialize().pipe(
+          Effect.tap(() => noteRefusedOption(false)),
+          Effect.catchTags({
+            AcpProcessExitedError: Effect.fnUntraced(function* (cause) {
+              const detail = antigravityRefusedOptionMessage(cause.stderr);
+              if (detail === undefined) return yield* cause;
+              yield* noteRefusedOption(true);
+              return yield* new AcpErrors.AcpTransportError({
+                detail,
+                cause: new ProviderSetupError({ instanceId, operation: "runtime", detail, cause }),
+              });
+            }),
+          }),
+        );
       const startCompatible = Effect.fn("AntigravityDriver.startCompatible")(function* () {
         // A launcher can select a different runtime based on the thread's environment.
         const observeVersion = executable.version === null && threadEnvironment === undefined;
@@ -798,7 +824,7 @@ export const AntigravityDriver: ProviderDriver<
         const identity = observeVersion
           ? yield* externalExecutableIdentity(executable.executablePath)
           : undefined;
-        const version = (yield* runtime.initialize()).agentInfo?.version;
+        const version = (yield* initialize()).agentInfo?.version;
         const refused = yield* runtimeIncompatibility(executable, version);
         // An unversioned or late handshake cannot supersede a known version.
         if (version && identity && attempt > completedExternalAttempt) {
@@ -812,6 +838,7 @@ export const AntigravityDriver: ProviderDriver<
       });
       return {
         ...runtime,
+        initialize,
         setMode: (modeId: string) =>
           runtime.getModeState.pipe(
             Effect.flatMap((modeState) =>
@@ -931,7 +958,14 @@ export const AntigravityDriver: ProviderDriver<
         ),
         Effect.forkScoped,
       );
-      yield* Stream.runDrain(child.stderr).pipe(Effect.ignore, Effect.forkScoped);
+      const stderr = yield* collectUint8StreamText({
+        stream: child.stderr,
+        maxBytes: 16 * 1024,
+      }).pipe(
+        Effect.map((collected) => collected.text),
+        Effect.orElseSucceed(() => ""),
+        Effect.forkScoped,
+      );
       return {
         submit: (response: string) => Deferred.succeed(code, response).pipe(Effect.asVoid),
         completed: Effect.gen(function* () {
@@ -946,7 +980,8 @@ export const AntigravityDriver: ProviderDriver<
           );
           if (Number(exitCode) !== 0) {
             return yield* failed(
-              "Antigravity could not finish Google sign-in. Start sign-in again.",
+              antigravityRefusedOptionMessage(yield* Fiber.join(stderr)) ??
+                "Antigravity could not finish Google sign-in. Start sign-in again.",
             );
           }
         }),
@@ -1081,6 +1116,17 @@ export const AntigravityDriver: ProviderDriver<
           }
           return yield* new AntigravityProbeIncompatibility({ version, detail: refused.detail });
         }
+      }
+      if (refusedOption) {
+        yield* makeDisposableRuntime({}).pipe(
+          Effect.flatMap((runtime) => runtime.initialize()),
+          Effect.scoped,
+          Effect.catch((cause) =>
+            cause._tag === "AcpTransportError" && isProviderSetupError(cause.cause)
+              ? Effect.fail(cause.cause)
+              : Effect.void,
+          ),
+        );
       }
       activeObservation = {
         executable,

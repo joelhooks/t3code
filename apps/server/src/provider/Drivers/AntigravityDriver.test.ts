@@ -28,6 +28,7 @@ import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
+import * as Fiber from "effect/Fiber";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
@@ -178,6 +179,8 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
       readonly newSessionErrorData?: unknown;
       readonly initialMode?: string;
       readonly agentVersion?: string;
+      /** Quits like agy does over an option it does not know. */
+      readonly refusesOption?: string;
     } = {},
   ) {
     const directory = path.join(root, name);
@@ -192,6 +195,11 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
         usageStdout === undefined
           ? `if [ "$3" = "usage" ]; then echo 'Error: unexpected argument "usage".' >&2; exit 1; fi`
           : `if [ "$3" = "usage" ]; then printf '%s\\n' ${shellQuote(usageStdout)}; exit 0; fi`,
+        ...(options.refusesOption === undefined
+          ? []
+          : [
+              `case " $* " in *" -${options.refusesOption} "*) printf 'Usage: agy acp [flags]\\n\\nError: flags provided but not defined: ${options.refusesOption}\\n' >&2; exit 1;; esac`,
+            ]),
         ...(options.loginRequired
           ? [`printf '%s\\n' ${shellQuote(ANTIGRAVITY_AUTH_STDOUT_PREFIX + authorizationUrl)}`]
           : []),
@@ -1218,6 +1226,39 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         }),
     );
   }
+
+  it.effect.skipIf(windowsHost)(
+    "says so when agy no longer knows an option it is started with, until one starts again",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness();
+        h.controls.selected = yield* h.makeExecutable("option dropped", {
+          refusesOption: "-disable-telemetry",
+        });
+        const said = expect.stringContaining(
+          "no longer accepts an option T3 Code starts it with (--disable-telemetry). Update T3 Code",
+        );
+
+        const card = yield* h.instance.snapshot.streamChanges.pipe(
+          Stream.filter((snapshot) => snapshot.status === "error"),
+          Stream.take(1),
+          Stream.runCollect,
+          Effect.forkChild({ startImmediately: true }),
+        );
+        const failure = yield* Effect.flip(h.refresh());
+        expect(failure).toMatchObject({ detail: said });
+        expect(knownProviderFailureMessage(failure.cause)).toEqual(said);
+        // The refused start itself puts it on the provider card.
+        expect(yield* Fiber.join(card)).toMatchObject([{ installed: true, message: said }]);
+        const starts = h.launches.filter((launch) => launch.agent);
+        expect(starts.every((launch) => launch.args.includes("--disable-telemetry"))).toBe(true);
+
+        h.controls.selected = h.first;
+        yield* h.instance.snapshot.refresh;
+        expect((yield* h.instance.snapshot.getSnapshot).status).not.toBe("error");
+        yield* h.assertClosed;
+      }),
+  );
 
   it.effect.skipIf(windowsHost)("keeps the previous catalog when executable resolution fails", () =>
     Effect.gen(function* () {
