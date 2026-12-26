@@ -39,6 +39,7 @@ import { useCompactWorkspaceTabs, useSystemWorkspaceTabBar } from "./useSystemWo
 import { useDeviceType } from "../../../native/native-layout-metrics";
 import { WorkspaceTabDock } from "./WorkspaceTabDock";
 import { useAdaptiveWorkspaceLayout, useWorkspacePaneState } from "../AdaptiveWorkspaceLayout";
+import { useCrownIcons } from "./useCrownIcons";
 import { useSelectWorkspaceTab } from "./useSelectWorkspaceTab";
 import { useDecisionInboxUrgentCount } from "../../decision-inbox/decisionInboxStore";
 import { useAppearancePreferences } from "../../settings/appearance/AppearancePreferencesProvider";
@@ -217,6 +218,7 @@ export function WorkspaceNativeTabs(props: {
   const systemTabBar = useSystemWorkspaceTabBar();
   const deviceType = useDeviceType();
   const compactTabs = useCompactWorkspaceTabs();
+  const crownIcons = useCrownIcons();
   const { layout } = useAdaptiveWorkspaceLayout();
   const { panes } = useWorkspacePaneState();
   // The tabs belong to the sidebar; over a page with the sidebar hidden they'd cover the composer.
@@ -360,6 +362,7 @@ export function WorkspaceNativeTabs(props: {
                     : undefined,
                   standardAppearance:
                     !settings && tab === "home" ? GOLD_CROWN[themeAppearance] : undefined,
+                  ...(!settings && tab === "home" ? crownIcons : null),
                   overrideScrollViewContentInsetAdjustmentBehavior: false,
                 }}
               >
