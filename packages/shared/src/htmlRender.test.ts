@@ -49,6 +49,19 @@ describe("htmlRenderFrameHeight", () => {
     expect(htmlRenderFrameHeight(render, 488)).toBe(2000);
   });
 
+  it("shows a card whole on a phone when the agent's height misses its last lines", () => {
+    const card = {
+      ...reference,
+      height: 222,
+      heights: [
+        [320, 249],
+        [375, 249],
+        [728, 226],
+      ],
+    } as const;
+    expect(htmlRenderFrameHeight(card, 342)).toBe(249);
+  });
+
   it("uses the last measured height at and above the widest sampled width", () => {
     expect(
       [1143, 1144, 1145, 1300].map((width) => htmlRenderFrameHeight(responsive, width)),
