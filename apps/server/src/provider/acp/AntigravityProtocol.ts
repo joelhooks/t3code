@@ -954,11 +954,14 @@ export function makeAntigravityCompactionWatch() {
   let shown = false;
   let silent = false;
   let compactRequested = false;
+  let loaded = false;
+  let informed = false;
   return {
-    promptStarted: (isCompactCommand: boolean): void => {
+    promptStarted: (texts: ReadonlyArray<string>): void => {
       // A stopped reply leaves its text without a report.
       shown = false;
-      compactRequested = isCompactCommand;
+      compactRequested = texts.some((text) => /^\s*\/compact(?:\s|$)/.test(text));
+      informed ||= texts.some((text) => text.includes("<t3_code_instructions>"));
     },
     /** True when this report shows that agy compacted before the reply it closes. */
     compacted: ({ update }: EffectAcpSchema.SessionNotification): boolean => {
@@ -973,11 +976,19 @@ export function makeAntigravityCompactionWatch() {
           return false;
         case "usage_update": {
           const extension = update._meta?.antigravity;
-          // A report without `turnUsage` only repeats the level, as when a session is loaded.
+          // Without `turnUsage` it closes no reply: a loaded session repeats its last level.
           if (!Predicate.isObject(extension) || !Predicate.isObject(extension.turnUsage)) {
+            used = update.used;
+            loaded = true;
             return false;
           }
-          const compacted = silent && update.used < used;
+          // The process before may have ended right after a summary. Models count too much alike to
+          // halve the level, and T3's instructions in this prompt mean that it was known.
+          const compacted = loaded
+            ? !informed && update.used < used / 2
+            : silent && update.used < used;
+          loaded = false;
+          informed = false;
           used = update.used;
           // The ACP adapter reports a requested `/compact` itself.
           silent = !shown && !compactRequested;

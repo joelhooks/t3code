@@ -225,9 +225,7 @@ export function makeAntigravityAcpAdapterFlavor(
       const compactions = makeAntigravityCompactionWatch();
       const prompt: typeof runtime.prompt = (...args) => {
         compactions.promptStarted(
-          args[0].prompt.some(
-            (block) => block.type === "text" && /^\s*\/compact(?:\s|$)/.test(block.text),
-          ),
+          args[0].prompt.flatMap((block) => (block.type === "text" ? [block.text] : [])),
         );
         return runtime.prompt(...args).pipe(
           Effect.catchTags({

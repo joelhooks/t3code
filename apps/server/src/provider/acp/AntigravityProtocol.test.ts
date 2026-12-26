@@ -1260,12 +1260,13 @@ describe("makeAntigravityCompactionWatch", () => {
   });
   const PROMPT = "prompt";
   const COMPACT = "/compact";
-  type Step = EffectAcpSchema.SessionNotification | typeof PROMPT | typeof COMPACT;
+  const INFORMED = "<t3_code_instructions>";
+  type Step = EffectAcpSchema.SessionNotification | string;
   const found = (events: ReadonlyArray<Step>) => {
     const watch = makeAntigravityCompactionWatch();
     return events.flatMap((event, index) => {
       if (typeof event === "string") {
-        watch.promptStarted(event === COMPACT);
+        watch.promptStarted([event]);
         return [];
       }
       return watch.compacted(event) ? [index] : [];
@@ -1303,6 +1304,11 @@ describe("makeAntigravityCompactionWatch", () => {
       [report(26360), PROMPT, text, report(12508)],
       [3],
     ],
+    [
+      "that the process before this one started",
+      [level(41518), PROMPT, text, report(18597), PROMPT, text, report(18692)],
+      [3],
+    ],
   ])("finds a compaction %s", (_, events, at) => {
     expect(found(events)).toEqual(at);
   });
@@ -1321,7 +1327,11 @@ describe("makeAntigravityCompactionWatch", () => {
       "a requested /compact, which T3 Code reports itself",
       [COMPACT, report(47615), PROMPT, text, report(45281)],
     ],
-    ["the level of a loaded session", [level(40000), text, report(36000)]],
+    ["another model in a loaded session", [level(40000), PROMPT, text, report(36000)]],
+    [
+      "a /compact before the session was loaded, which this prompt already answers",
+      [level(47615), INFORMED, text, report(12000)],
+    ],
     ["reports of a version without per-reply usage", [level(65977), text, level(12811)]],
   ])("does not take %s for one", (_, events) => {
     expect(found(events)).toEqual([]);
