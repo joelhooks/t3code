@@ -4,8 +4,12 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Layer from "effect/Layer";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Schema from "effect/Schema";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as TestClock from "effect/testing/TestClock";
 import { assert, expect, it } from "@effect/vitest";
 
 import {
@@ -979,20 +983,95 @@ it("requires successful managed open and a capture attempt for each UI case", ()
   }
 });
 
+it.effect("asks for a Codex answer that broke off again, and records why it broke off", () =>
+  Effect.gen(function* () {
+    const stream = (event: unknown) =>
+      `data: {"type":"response.created"}\n\ndata: ${JSON.stringify(event)}\n\n`;
+    const error = (code: string) => ({ type: "server_error", code, message: "Try later." });
+    // The proxy passes OpenAI's error on in either of these two forms.
+    const nested = stream({ type: "error", error: error("server_is_overloaded") });
+    const failed = stream({ type: "response.failed", response: { error: error("slow_down") } });
+    const tooLong = stream({ type: "error", error: error("context_length_exceeded") });
+    const cut = 'data: {"type":"response.created"}\n\ndata: {"type":"resp';
+    const usage = {
+      input_tokens: 5,
+      output_tokens: 1,
+      input_tokens_details: { cached_tokens: 0 },
+    };
+    const message = { type: "message", content: [{ type: "output_text", text: "/home/user" }] };
+    const whole = stream({ type: "response.completed", response: { output: [message], usage } });
+
+    const base = buildBase(template, { model: "claude-sonnet-5-5", keepUserInstructions: false });
+    // `undefined` is an answer that never ends. After the last one, every answer is the last one.
+    const ask = Effect.fnUntraced(function* (answers: ReadonlyArray<string | undefined>) {
+      let asked = 0;
+      const client = HttpClient.make((request) =>
+        Effect.sync(() => {
+          const body = answers[Math.min(asked++, answers.length - 1)];
+          const text = body === undefined ? Effect.never : Effect.succeed(body);
+          const response = HttpClientResponse.fromWeb(request, new Response());
+          return Object.defineProperty(response, "text", { value: text });
+        }),
+      );
+      const sample = makeSample(deviceCases()[0]!, base);
+      sample.tools.push({ name: "Bash" });
+      const answer = yield* answerToolCall(
+        sample,
+        {
+          apiKey: "",
+          model: "claude-sonnet-5-5",
+          effort: "high",
+          maxSteps: 6,
+          shellModel: "gpt-6.1-terra",
+          proxy: { url: "http://proxy.test/v1", headers: {} },
+        },
+        { type: "tool_use", id: "a", name: "Bash", input: { command: "pwd" } },
+      ).pipe(
+        Effect.provideService(HttpClient.HttpClient, client),
+        Effect.map((result) => result.content),
+        Effect.catch((error) => Effect.succeed(String(error))),
+        Effect.forkChild,
+      );
+      return { answer, asked: () => asked, cutOffs: sample.shellUsage.cutOffs };
+    });
+
+    const busy = yield* ask([nested, failed, cut, undefined, whole]);
+    yield* TestClock.adjust("10 seconds");
+    assert.equal(busy.asked(), 1);
+    yield* TestClock.adjust("10 minutes");
+    assert.equal(yield* Fiber.join(busy.answer), "/home/user");
+    assert.deepEqual(busy.cutOffs, ["server_is_overloaded", "slow_down", "no_finish", "timeout"]);
+
+    const down = yield* ask([nested]);
+    yield* TestClock.adjust("10 minutes");
+    assert.include(yield* Fiber.join(down.answer), "server_is_overloaded (Try later.)");
+    assert.equal(down.asked(), 6);
+
+    // The same request would only get this error again.
+    const hopeless = yield* ask([tooLong]);
+    assert.include(yield* Fiber.join(hopeless.answer), "context_length_exceeded");
+    assert.equal(hopeless.asked(), 1);
+  }),
+);
+
 it("leaves errored samples out of pass rates and lists them in the summary", () => {
   const usage = { input: 10, output: 0, cacheWrite: 0, cacheRead: 0 };
-  const row = (id: string, pass: boolean, error?: string) => ({
+  const row = (id: string, pass: boolean, error?: string, cutOffs: Array<string> = []) => ({
     id,
     kind: "bad" as const,
     pattern: "device",
     role: "top",
     pass,
-    usage,
-    shellUsage: usage,
+    usage: { ...usage, cutOffs: [] },
+    shellUsage: { ...usage, cutOffs },
     ...(error === undefined ? {} : { error }),
   });
   const summary = summarize(
-    [row("A", true), row("A", false, "Model API 429"), row("B", false, "Model API 429")],
+    [
+      row("A", true),
+      row("A", false, "Model API 429"),
+      row("B", false, "Cut off", ["timeout", "timeout"]),
+    ],
     { header: "run", shellModel: "claude-haiku-5-5", model: "claude-sonnet-5-5" },
     new Map([["A", 0.5]]),
   );
@@ -1002,6 +1081,7 @@ it("leaves errored samples out of pass rates and lists them in the summary", () 
   assert.include(summary, "| B | - of 0, 1 errored | new | |");
   // Errored samples' tokens still count: 3 rows of 10 input tokens each.
   assert.include(summary, "input 30");
+  assert.include(summary, "- Answers that broke off: timeout ×2, in 1 of 3 samples.");
 });
 
 it.effect("fleet case worlds survive decoding and reach the product-backed runner", () =>

@@ -1928,8 +1928,21 @@ export const layer: Layer.Layer<
             return;
           }
         }
+        // The provider can report how a turn ended while it is asked to stop. That end stays, or a
+        // prompt it dropped would count as delivered.
+        const { providerTurns: storedTurns } = yield* projectionStore.getThreadRecords(
+          threadId,
+          ["providerTurns"],
+          { providerTurnIds: abandonedTurns.map(({ turn }) => turn.id) },
+        );
+        const endedTurns = new Map(
+          storedTurns.flatMap((turn) =>
+            turn.status === "running" ? [] : [[turn.id, turn] as const],
+          ),
+        );
+        const openTurns = abandonedTurns.filter(({ turn }) => !endedTurns.has(turn.id));
         const completedAt = yield* DateTime.now;
-        const repairEvents = yield* Effect.forEach(abandonedTurns, ({ turn, run: abandonedRun }) =>
+        const repairEvents = yield* Effect.forEach(openTurns, ({ turn, run: abandonedRun }) =>
           Effect.gen(function* () {
             return {
               id: yield* idAllocator.allocate.event({ threadId: projection.thread.id }),
@@ -1951,10 +1964,12 @@ export const layer: Layer.Layer<
           events: repairEvents,
         });
         if (!repaired.committed) return;
-        const repairedTurns = new Map(
-          repairEvents.map((event) => [event.payload.id, event.payload]),
-        );
-        providerTurns = providerTurns.map((turn) => repairedTurns.get(turn.id) ?? turn);
+        const settledTurns = new Map([
+          ...endedTurns,
+          ...repairEvents.map((event) => [event.payload.id, event.payload] as const),
+        ]);
+        providerTurns = providerTurns.map((turn) => settledTurns.get(turn.id) ?? turn);
+        projection = { ...projection, providerTurns };
       }
       if (admissionValid && !(yield* admissionValid)) return RETRY_ADMISSION;
       const sourceOrdinalWithinScope = yield* findBaselineSourceOrdinal(

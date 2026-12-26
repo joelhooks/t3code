@@ -47,6 +47,7 @@ import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Duration from "effect/Duration";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schedule from "effect/Schedule";
@@ -191,6 +192,18 @@ class EvalToolCallError extends Schema.TaggedError<EvalToolCallError>()("EvalToo
 }) {
   override get message(): string {
     return `The ${this.tool} tool call failed.`;
+  }
+}
+
+/** A Codex answer ended without `response.completed`, although its HTTP status was 200. */
+class AnswerCutOff extends Schema.TaggedError<AnswerCutOff>()("AnswerCutOff", {
+  /** The stream's own error code, or `no_finish`, `timeout` or `connection_lost`. */
+  code: Schema.String,
+  detail: Schema.optional(Schema.String),
+}) {
+  override get message(): string {
+    const detail = this.detail ? ` (${this.detail})` : "";
+    return `Responses stream ended without response.completed: ${this.code}${detail}.`;
   }
 }
 const DEFERRED_LIST =
@@ -544,6 +557,9 @@ const ApiResponse = Schema.Struct({
 });
 
 const emptyUsage = (): Usage => ({ input: 0, output: 0, cacheWrite: 0, cacheRead: 0 });
+/** `cutOffs` names why each answer that broke off did, so a run on an overloaded model shows it. */
+type SpentUsage = Usage & { readonly cutOffs: Array<string> };
+const emptySpentUsage = (): SpentUsage => ({ ...emptyUsage(), cutOffs: [] });
 const addUsage = (total: Usage, usage: typeof ApiResponse.Type.usage) => {
   total.input += usage.input_tokens;
   total.output += usage.output_tokens;
@@ -1202,7 +1218,7 @@ type Sample = {
   readonly tools: Array<ApiTool>;
   readonly repo: string;
   readonly shell: Array<ShellEntry>;
-  readonly shellUsage: Usage;
+  readonly shellUsage: SpentUsage;
   readonly linked: Set<string>;
   /** The branch PR the agent opened in this sample, which links alone do not prove. */
   openedPullRequest: number | undefined;
@@ -1273,7 +1289,7 @@ export const makeSample = (testCase: McpToolUseCase, base: Base): Sample => {
     tools: [...base.nativeTools],
     repo: testCase.setup.world?.repo ?? "acme/app",
     shell,
-    shellUsage: emptyUsage(),
+    shellUsage: emptySpentUsage(),
     linked: new Set([...urls, ...shell.flatMap(createdPullRequests)]),
     openedByBranch: new Map(),
     forgeChanges: [],
@@ -2635,7 +2651,7 @@ const simulate = Effect.fn("evaluateMcpToolUse.simulate")(function* (
     const body = shellRequest(sample, call, config.shellModel);
     const response = isPricedModel(config.shellModel)
       ? yield* callModel(config.apiKey, body, config.apiKey ? undefined : config.proxy)
-      : yield* callCodex(config, shellResponsesRequest(body));
+      : yield* callCodex(config, shellResponsesRequest(body), sample.shellUsage.cutOffs);
     addUsage(sample.shellUsage, response.usage);
     output = shellOutput(response.content);
   }
@@ -3464,19 +3480,66 @@ const CodexResponse = Schema.Struct({
 const decodeCodexResponse = Schema.decodeUnknownEffect(CodexResponse);
 const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 
-const callCodex = Effect.fn("evaluateMcpToolUse.callCodex")(function* (
+/** Why a stream without `response.completed` ended: OpenAI's error event, or no word of it. */
+const cutOff = (events: ReadonlyArray<Record<string, unknown>>) => {
+  const event = events.find(({ type }) => type === "response.failed" || type === "error");
+  if (event === undefined) return new AnswerCutOff({ code: "no_finish" });
+  // The proxy nests the error's fields; OpenAI also sends `error` events with them at the top.
+  const holder = isRecord(event.response) ? event.response : event;
+  const error = isRecord(holder.error) ? holder.error : holder;
+  const code = [error.code, error.type].find((value) => typeof value === "string");
+  return new AnswerCutOff({
+    code: code ?? "unknown_error",
+    ...(typeof error.message === "string" ? { detail: error.message } : {}),
+  });
+};
+
+/** Errors of the request itself, which the same request would only get again. */
+const FINAL_CODES = new Set([
+  "bio_policy",
+  "context_length_exceeded",
+  "cyber_policy",
+  "insufficient_quota",
+  "invalid_api_key",
+  "invalid_prompt",
+  "invalid_request_error",
+  "model_not_found",
+]);
+
+const codexAnswer = Effect.fn("evaluateMcpToolUse.codexAnswer")(function* (
   config: Config,
   body: unknown,
 ) {
   const raw = yield* postModel("", body, config.proxy, true);
-  const completed = raw
+  const events = raw
     .split("\n")
     .filter((line) => line.startsWith("data: "))
-    .map((line) => JSON.parse(line.slice(6)) as Record<string, unknown>)
-    .find((event) => event.type === "response.completed");
-  if (!completed)
-    return yield* Effect.die(new Error("Responses stream ended without response.completed."));
-  const response = yield* decodeCodexResponse(completed.response);
+    // A stream can break off in the middle of a line.
+    .flatMap((line) => Option.toArray(decodeJson(line.slice(6))))
+    .filter(isRecord);
+  return (
+    events.find((event) => event.type === "response.completed")?.response ?? (yield* cutOff(events))
+  );
+});
+
+/**
+ * One answer from a Codex model. The sample has seen nothing of an answer that broke off, so
+ * asking again changes no result. `cutOffs` gets the reason of every answer that broke off.
+ */
+const callCodex = Effect.fn("evaluateMcpToolUse.callCodex")(function* (
+  config: Config,
+  body: unknown,
+  cutOffs: Array<string>,
+) {
+  const completed = yield* codexAnswer(config, body).pipe(
+    Effect.tapErrorTag("AnswerCutOff", ({ code }) => Effect.sync(() => cutOffs.push(code))),
+    Effect.retry({
+      while: (error) => error._tag === "AnswerCutOff" && !FINAL_CODES.has(error.code),
+      schedule: backoff("15 seconds"),
+      times: 5,
+    }),
+  );
+  const response = yield* decodeCodexResponse(completed);
   return {
     raw: response.output,
     content: response.output.flatMap((item): Array<Block> => {
@@ -3512,9 +3575,11 @@ const callCodex = Effect.fn("evaluateMcpToolUse.callCodex")(function* (
 
 // Concurrent runs share an organization's rate limits. Backing off for up to about 4 minutes
 // lets a sample wait out a busy spell, with jitter so samples do not retry in step.
-const RETRY = Schedule.min([Schedule.exponential("2 seconds"), Schedule.spaced("1 minute")]).pipe(
-  Schedule.jittered,
-);
+const backoff = (first: Duration.Input) =>
+  Schedule.min([Schedule.exponential(first), Schedule.spaced("1 minute")]).pipe(Schedule.jittered);
+
+/** Per Codex answer. Some streams that never finished were held open for 15 minutes. */
+const ANSWER_LIMIT = "5 minutes";
 
 const postModel = Effect.fn("evaluateMcpToolUse.postModel")(function* (
   apiKey: string,
@@ -3529,9 +3594,11 @@ const postModel = Effect.fn("evaluateMcpToolUse.postModel")(function* (
       retryOn: "errors-and-responses",
       while: (error) =>
         error.reason._tag === "StatusCodeError" && error.reason.response.status === 529,
-      schedule: RETRY,
+      schedule: backoff("2 seconds"),
       times: 8,
     }),
+    // Closes the connection of an answer that hit its limit.
+    HttpClient.withScope,
   );
   const anthropicUrl = yield* Config.String("T3CODE_EVAL_ANTHROPIC_URL").pipe(
     Config.withDefault("https://api.anthropic.com/v1"),
@@ -3553,8 +3620,16 @@ const postModel = Effect.fn("evaluateMcpToolUse.postModel")(function* (
     const body = yield* response.text;
     return yield* Effect.die(new Error(`Model API ${response.status}: ${body}`));
   }
-  return yield* response.text;
-});
+  if (!responses) return yield* response.text;
+  return yield* response.text.pipe(
+    Effect.timeout(ANSWER_LIMIT),
+    Effect.catchTags({
+      TimeoutError: () => new AnswerCutOff({ code: "timeout", detail: ANSWER_LIMIT }),
+      HttpClientError: (error) =>
+        new AnswerCutOff({ code: "connection_lost", detail: error.message }),
+    }),
+  );
+}, Effect.scoped);
 const callModel = (apiKey: string, body: unknown, proxy?: Config["proxy"]) =>
   postModel(apiKey, body, proxy).pipe(
     Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(ApiResponse))),
@@ -3600,7 +3675,7 @@ const runSample = Effect.fn("evaluateMcpToolUse.runSample")(function* (
   testCase: McpToolUseCase,
   config: Config,
   base: Base,
-  spent: { readonly usage: Usage; readonly shellUsage: Usage },
+  spent: { readonly usage: SpentUsage; readonly shellUsage: SpentUsage },
 ) {
   const sample = { ...makeSample(testCase, base), shellUsage: spent.shellUsage };
   yield* withDevices(sample);
@@ -3623,7 +3698,7 @@ const runSample = Effect.fn("evaluateMcpToolUse.runSample")(function* (
   for (let step = 0; step < maxSteps; step++) {
     modelCalls++;
     const response = input
-      ? yield* callCodex(config, codexRequest(base, input))
+      ? yield* callCodex(config, codexRequest(base, input), usage.cutOffs)
       : yield* callModel(config.apiKey, requestBody(sample, config.effort, messages));
     addUsage(usage, response.usage);
     if ("raw" in response) {
@@ -3799,8 +3874,8 @@ type ResultRow = Pick<McpToolUseCase, "id" | "kind" | "pattern"> & {
   readonly pass: boolean;
   /** Set when the sample could not run to the end, even after retries. It is not graded. */
   readonly error?: string;
-  readonly usage: Usage;
-  readonly shellUsage: Usage;
+  readonly usage: SpentUsage;
+  readonly shellUsage: SpentUsage;
 };
 
 /** The share of samples that passed. Samples that errored are left out: NaN if all did. */
@@ -3865,11 +3940,15 @@ export const summarize = (
     "- native-subagent cases are approximate: the harness gives subagents their own system prompt, which this runner does not rebuild. T3's append is left out and its SubagentStart hook context added after the task.";
   const identityNote = `- The captured Claude Code identity line is replaced with "${NEUTRAL_IDENTITY}"`;
   const finished = rows.filter((row) => row.error === undefined).length;
+  const cutOffs = rows.map((row) => [...row.usage.cutOffs, ...row.shellUsage.cutOffs]);
+  const cutOffCodes = groups(cutOffs.flat(), (code) => code);
+  const cutOffNote = `- Answers that broke off: ${cutOffCodes.map(([code, all]) => `${code} ×${all.length}`).join(", ")}, in ${cutOffs.filter((codes) => codes.length > 0).length} of ${rows.length} samples.`;
   return [
     "# MCP tool-use eval\n",
     `- ${options.header}`,
     `- Pass: ${percent(passRate(rows))} of ${finished} samples.`,
     ...(errors.length > 0 ? [errorNote] : []),
+    ...(cutOffCodes.length > 0 ? [cutOffNote] : []),
     codex
       ? "- Cost: the agent is not priced. The Codex model provider (see README) may use a subscription or bill an API key per token; agent tokens are below."
       : `- Estimated cost $${cost.toFixed(2)}, $${(cost / rows.length).toFixed(3)} per sample.`,
@@ -4219,7 +4298,7 @@ const main = Effect.gen(function* () {
       codeMode: usesCodeMode(testCase),
       shellModel: config.shellModel,
     };
-    const usage = { usage: emptyUsage(), shellUsage: emptyUsage() };
+    const usage = { usage: emptySpentUsage(), shellUsage: emptySpentUsage() };
     const privateValues = [config.apiKey, ...Object.values(config.proxy?.headers ?? {})]
       .flatMap((value) => [value, value.replace(/^Bearer /i, "")])
       .filter(Boolean);

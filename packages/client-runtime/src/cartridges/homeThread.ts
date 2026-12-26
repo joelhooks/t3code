@@ -404,6 +404,17 @@ export interface FormatHomeDockSummaryInput {
   readonly children: readonly EnvironmentThreadShell[];
 }
 
+const urgentDecisions = (count: number) => msg`${{ count }} urgent`;
+const approvalsWaiting = (count: number) =>
+  msg`${plural(
+    { count },
+    {
+      one: part`${{ count }} approval waiting`,
+      other: part`${{ count }} approvals waiting`,
+    },
+  )}`;
+const inputsWaiting = (count: number) => msg`${{ count }} waiting for input`;
+
 export function formatHomeDockSummary(
   input: FormatHomeDockSummaryInput,
   resolve: M = mSource,
@@ -414,20 +425,8 @@ export function formatHomeDockSummary(
   const totalApprovals = (parentApproval ? 1 : 0) + status.pendingApprovalCount;
   const totalInputs = (parentOtherRequest ? 1 : 0) + status.pendingInputCount;
 
-  const approvalText =
-    totalApprovals > 0
-      ? resolve(
-          msg`${plural(
-            { count: totalApprovals },
-            {
-              one: part`${{ count: totalApprovals }} approval waiting`,
-              other: part`${{ count: totalApprovals }} approvals waiting`,
-            },
-          )}`,
-        )
-      : null;
-  const inputText =
-    totalInputs > 0 ? resolve(msg`${{ count: totalInputs }} waiting for input`) : null;
+  const approvalText = totalApprovals > 0 ? resolve(approvalsWaiting(totalApprovals)) : null;
+  const inputText = totalInputs > 0 ? resolve(inputsWaiting(totalInputs)) : null;
   const runningText =
     status.runningCount > 0 ? resolve(msg`${{ count: status.runningCount }} running`) : null;
 
@@ -436,7 +435,7 @@ export function formatHomeDockSummary(
     const queue = buildDecisionInboxQueue(inbox.items);
     const parts: string[] = [];
     if (queue.urgent.length > 0) {
-      parts.push(resolve(msg`${{ count: queue.urgent.length }} urgent`));
+      parts.push(resolve(urgentDecisions(queue.urgent.length)));
     }
     if (approvalText !== null) {
       parts.push(approvalText);
@@ -498,11 +497,21 @@ export interface HomeDockSummarySegments {
   readonly rest: string;
 }
 
-export function splitHomeDockSummaryAccent(summary: string): HomeDockSummarySegments {
+/** A server's own summary is English; the parts `formatHomeDockSummary` wrote are in the app's language. */
+export function splitHomeDockSummaryAccent(
+  summary: string,
+  resolve: M = mSource,
+): HomeDockSummarySegments {
   const trimmed = summary.trim();
   const separatorIndex = trimmed.indexOf(" · ");
   const head = separatorIndex === -1 ? trimmed : trimmed.slice(0, separatorIndex);
-  if (/^\d+\s+(?:urgent|approvals?(?:\s+waiting)?|waiting\s+for\s+input\b)/iu.test(head)) {
+  const count = Number(/\d+/u.exec(head)?.[0]);
+  if (
+    /^\d+\s+(?:urgent|approvals?(?:\s+waiting)?|waiting\s+for\s+input\b)/iu.test(head) ||
+    [urgentDecisions, approvalsWaiting, inputsWaiting].some(
+      (message) => resolve(message(count)) === head,
+    )
+  ) {
     return {
       accentPrefix: head,
       rest: separatorIndex === -1 ? "" : trimmed.slice(separatorIndex),

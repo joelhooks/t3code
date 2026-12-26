@@ -104,7 +104,7 @@ function HomeThreadDockEntry(props: {
     },
     m,
   );
-  const summarySegments = splitHomeDockSummaryAccent(summaryLine);
+  const summarySegments = splitHomeDockSummaryAccent(summaryLine, m);
   const compactSummary = formatHomeDockCompactSummary(summaryLine);
   const trayLabel = formatHomeTrayBadgeLabel(statusSummary, m);
   const displayLabel = resolveHomeDisplayLabel(props.parent, props.visualConfig);

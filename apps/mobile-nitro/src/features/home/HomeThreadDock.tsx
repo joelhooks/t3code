@@ -75,7 +75,7 @@ export function HomeThreadDock(props: {
     },
     m,
   );
-  const summarySegments = splitHomeDockSummaryAccent(summaryLine);
+  const summarySegments = splitHomeDockSummaryAccent(summaryLine, m);
   const compactSummary = formatHomeDockCompactSummary(summaryLine);
   const trayLabel = formatHomeTrayBadgeLabel(statusSummary, m);
   const displayLabel = resolveHomeDisplayLabel(parent, props.visualConfig);
