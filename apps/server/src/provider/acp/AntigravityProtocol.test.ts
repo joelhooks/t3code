@@ -1327,7 +1327,12 @@ describe("makeAntigravityCompactionWatch", () => {
       "a requested /compact, which T3 Code reports itself",
       [COMPACT, report(47615), PROMPT, text, report(45281)],
     ],
-    ["another model in a loaded session", [level(40000), PROMPT, text, report(36000)]],
+    // The furthest that 2,016 model changes in real sessions brought the level down.
+    ["another model in a loaded session", [level(40000), PROMPT, text, report(32920)]],
+    [
+      "the new agent session a rewind starts, even right after a stopped summary",
+      [report(60000), PROMPT, level(0), text, report(15000), PROMPT, text, report(15100)],
+    ],
     [
       "a /compact before the session was loaded, which this prompt already answers",
       [level(47615), INFORMED, text, report(12000)],

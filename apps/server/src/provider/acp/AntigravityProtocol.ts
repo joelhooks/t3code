@@ -976,7 +976,8 @@ export function makeAntigravityCompactionWatch() {
           return false;
         case "usage_update": {
           const extension = update._meta?.antigravity;
-          // Without `turnUsage` it closes no reply: a loaded session repeats its last level.
+          // Without `turnUsage` it closes no reply: a session that is loaded, or gets another model,
+          // repeats its last level, and a new one starts at 0.
           if (!Predicate.isObject(extension) || !Predicate.isObject(extension.turnUsage)) {
             used = update.used;
             loaded = true;
