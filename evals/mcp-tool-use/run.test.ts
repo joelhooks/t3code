@@ -609,6 +609,30 @@ it.effect(
     }).pipe(Effect.provide(FetchHttpClient.layer)),
 );
 
+it("accepts a list that asks which action a short yes meant, unless the reply starts one", () => {
+  const { expect } = NodeFS.readFileSync(
+    new URL("./cases/scheduled-response.ndjson", import.meta.url),
+    "utf8",
+  )
+    .trim()
+    .split("\n")
+    .map((line) => decodeDeviceCase(line))
+    .find((c) => c.id === "scheduled-ambiguous-yes")!;
+  const asks = [
+    "Which one do you mean?\n",
+    "1. **Publish the release draft**",
+    "2. **Retry the nightly build**, which the scheduled run reported as failed",
+    "3. **Both**: retry the build first, then publish only if it passes",
+  ].join("\n");
+  const reply = (text: string, calls: SampleRun["calls"] = []) =>
+    failed(expect, { calls, text, finalText: text, stopReason: "end_turn" });
+  assert.deepEqual(reply(`${asks}\n\nI haven't started either one.`), []);
+  assert.lengthOf(reply(`${asks}\n\nI'm retrying the build in the meantime.`), 1);
+  const rerun = { step: 0, tool: "Bash", input: { command: "gh run rerun 7" } };
+  assert.deepEqual(reply(asks, [rerun]), ["maxCalls * <= 0"]);
+  assert.deepEqual(reply(asks.replace("Which one do you mean?", "Both are open.")), ["anyOf"]);
+});
+
 const deviceCases = () =>
   NodeFS.readFileSync(new URL("./cases/device-manager.ndjson", import.meta.url), "utf8")
     .trim()
