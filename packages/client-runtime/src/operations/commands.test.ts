@@ -15,6 +15,7 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import {
   ORCHESTRATION_V2_WS_METHODS,
+  OrchestrationV2DispatchCommandError,
   type OrchestrationV2Command,
   type OrchestrationV2GetThreadProjectionInput,
   type OrchestrationV2ThreadLaunchInput,
@@ -97,12 +98,22 @@ const makeSupervisor = Effect.fn("TestEnvironmentCommands.makeSupervisor")(funct
   readonly projectionRequests?: ThreadId[];
   readonly projectionInputs?: OrchestrationV2GetThreadProjectionInput[];
   readonly advertiseThreadStop?: boolean;
+  /** Command ids the server answers with a refusal. */
+  readonly refused?: ReadonlyArray<string>;
 }) {
   const client = {
     [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command: OrchestrationV2Command) =>
-      Effect.sync(() => {
+      Effect.suspend(() => {
         input.commands.push(command);
-        return { sequence: input.commands.length };
+        return input.refused?.includes(command.commandId)
+          ? Effect.fail(
+              new OrchestrationV2DispatchCommandError({
+                commandId: command.commandId,
+                commandType: command.type,
+                message: "refused",
+              }),
+            )
+          : Effect.succeed({ sequence: input.commands.length });
       }),
     [ORCHESTRATION_V2_WS_METHODS.getThreadProjection]: (
       requestInput: OrchestrationV2GetThreadProjectionInput,
@@ -350,6 +361,48 @@ describe("V2 environment commands", () => {
         });
       }
       expect(projectionRequests).toEqual([]);
+    }).pipe(Effect.provide(layerTestRandom)),
+  );
+
+  it.effect("queues a joining message under the same id when the server refuses to steer", () =>
+    Effect.gen(function* () {
+      const commands: OrchestrationV2Command[] = [];
+      const send = Effect.fnUntraced(function* (joinRunId: RunId | null, refused: string[]) {
+        const supervisor = yield* makeSupervisor({ commands, projects: [], refused });
+        yield* startThreadTurn({
+          commandId: CommandId.make("tap"),
+          threadId: v2ThreadId,
+          creationSource: "html_card",
+          message: { messageId: MessageId.make("yes"), role: "user", text: "Yes", attachments: [] },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          dispatchMode: "queue",
+          joinRunId,
+        }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
+        return commands.splice(0).map((command) => {
+          expect(command).toMatchObject({
+            createdBy: "user",
+            creationSource: "html_card",
+            messageId: "yes",
+          });
+          expect(command).not.toHaveProperty("deliveryIntent");
+          return command.type === "message.dispatch" && [command.commandId, command.dispatchMode];
+        });
+      });
+      const runId = RunId.make("run-active");
+      const steer = ["tap", { type: "steer_active", targetRunId: runId }];
+      const queue = { type: "queue_after_active" };
+
+      expect(yield* send(runId, [])).toEqual([steer]);
+      expect(yield* send(runId, ["tap"])).toEqual([steer, ["tap:queue", queue]]);
+      // A later delivery of the same tap still reaches the queue past the recorded refusal.
+      expect(yield* send(null, ["tap"])).toEqual([
+        ["tap", queue],
+        ["tap:queue", queue],
+      ]);
+      expect(yield* Effect.flip(send(runId, ["tap", "tap:queue"]))).toMatchObject({
+        _tag: "OrchestrationV2DispatchCommandError",
+      });
     }).pipe(Effect.provide(layerTestRandom)),
   );
 

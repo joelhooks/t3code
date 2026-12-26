@@ -1,8 +1,11 @@
+import type { MessageId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as Option from "effect/Option";
 import * as Atom from "effect/reactivity/Atom";
 import { scopedThreadKey } from "../lib/scopedEntities";
 import { appAtomRegistry } from "./atom-registry";
 import { threadHasCaughtUpTo } from "@t3tools/client-runtime/state/threads";
+import { threadOutboxManager } from "./thread-outbox";
 import type { AcknowledgedThreadMessage, QueuedThreadMessage } from "./thread-outbox-model";
 import { environmentThreadDetails } from "./threads";
 
@@ -13,21 +16,46 @@ export const acknowledgedThreadMessagesAtom = Atom.make<ReadonlyArray<Acknowledg
 
 // Peeks at a thread only when something already has it in the registry: reading
 // it through the registry would open a snapshot load and a live stream of its own.
+export function peekMountedThread({ environmentId, threadId }: ScopedThreadRef) {
+  const stateAtom = environmentThreadDetails.stateAtom({ environmentId, threadId });
+  const loaded: Option.Option<Atom.Type<typeof stateAtom>> =
+    appAtomRegistry.getNodes().get(stateAtom)?.valueOption() ?? Option.none();
+  return loaded;
+}
+
 function isEchoedInMountedThread(message: AcknowledgedThreadMessage): boolean {
-  const stateAtom = environmentThreadDetails.stateAtom({
-    environmentId: message.environmentId,
-    threadId: message.threadId,
-  });
-  const node = appAtomRegistry.getNodes().get(stateAtom);
-  if (node === undefined) return false;
-  const loaded: Option.Option<Atom.Type<typeof stateAtom>> = node.valueOption();
-  return Option.match(loaded, {
+  return Option.match(peekMountedThread(message), {
     onNone: () => false,
     onSome: (thread) =>
       threadHasCaughtUpTo(message, {
         sequence: thread.sequence,
         messages: Option.getOrUndefined(thread.data)?.messages,
       }),
+  });
+}
+
+/**
+ * Resolves once the outbox lets go of a message: true when the server has it, false when it went back
+ * to the draft or was removed.
+ */
+export function waitForThreadOutboxDelivery(
+  message: ScopedThreadRef & { readonly messageId: MessageId },
+): Promise<boolean> {
+  const { queuedMessagesByThreadKeyAtom } = threadOutboxManager;
+  const has = (messages: ReadonlyArray<{ readonly id?: string; readonly messageId?: string }>) =>
+    messages.some((entry) => (entry.messageId ?? entry.id) === message.messageId);
+  return new Promise((resolve) => {
+    const settle = () => {
+      if (has(Object.values(appAtomRegistry.get(queuedMessagesByThreadKeyAtom)).flat())) return;
+      unsubscribe();
+      const thread = Option.flatMap(peekMountedThread(message), (loaded) => loaded.data);
+      resolve(
+        has(appAtomRegistry.get(acknowledgedThreadMessagesAtom)) ||
+          has(Option.getOrUndefined(thread)?.messages ?? []),
+      );
+    };
+    const unsubscribe = appAtomRegistry.subscribe(queuedMessagesByThreadKeyAtom, settle);
+    settle();
   });
 }
 
