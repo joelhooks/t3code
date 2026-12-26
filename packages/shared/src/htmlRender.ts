@@ -122,17 +122,22 @@ function measuredHeight(heights: NonNullable<HtmlRenderReference["heights"]>, wi
   return Math.max(heights[low]![1], heights[above]![1]);
 }
 
-/** Mobile frames scroll internally and retain the smaller height limit. */
+// About one phone screen. An agent that sizes a page this short too low did not mean it to scroll.
+const WHOLE_FRAME_HEIGHT = 600;
+
+/** Mobile frames scroll internally and retain the smaller height limit, except on short pages. */
 export function htmlRenderFrameHeight(reference: HtmlRenderReference, width: number) {
   const heights = reference.heights;
   if (heights === undefined || heights.length === 0) {
     return clampHtmlRenderHeight(reference.height);
   }
+  const whole = measuredHeight(heights, width);
+  if (whole <= WHOLE_FRAME_HEIGHT) return clampHtmlRenderHeight(whole);
   const cap =
     measuredHeight(heights, HTML_RENDER_COLUMN_WIDTH) > reference.height
       ? reference.height
       : HTML_RENDER_MAX_HEIGHT;
-  return clampHtmlRenderHeight(Math.min(cap, measuredHeight(heights, width)));
+  return clampHtmlRenderHeight(Math.min(cap, whole));
 }
 
 export const clampHtmlRenderFitHeight = (contentHeight: number) =>
