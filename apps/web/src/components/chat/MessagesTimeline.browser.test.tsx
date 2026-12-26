@@ -281,6 +281,13 @@ async function click(element: HTMLElement) {
   await act(async () => element.click());
 }
 
+/** The part of LegendList's internal state that says whether it is still opening. */
+interface OpeningListState {
+  readonly initialScrollSession?: { readonly kind: string; readonly bootstrap?: object };
+  readonly didFinishInitialScroll?: boolean;
+  readonly scrollingTo?: object;
+}
+
 function openThreadsAtLastUserMessage(): Disposable {
   __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, openThreadsAtLastUserMessage: true });
   return { [Symbol.dispose]: () => __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS) };
@@ -1203,6 +1210,58 @@ describe("MessagesTimeline messages", () => {
     });
 
     expect(shortfalls).toEqual(shortfalls.map(() => 0));
+  });
+
+  // Long questions fold once measured. A reply arriving in the same moment restarts the list's
+  // opening, which our LegendList patch keeps from waiting for a scroll that can no longer finish.
+  it("opens at its end when a reply arrives before the first scroll has finished", async () => {
+    setup();
+    const props = baseProps();
+    const paragraph = "A long question that folds once it has been measured. ".repeat(30);
+    const opening = [
+      ...Array.from({ length: 6 }, (_, index) =>
+        message(`Question ${index}: ${paragraph}`, {}, `question-${index}`),
+      ),
+      message(`${paragraph}\n\n${paragraph}`, { role: "assistant" }, "answer"),
+    ];
+    const reply = message(`Late reply. ${paragraph}`, { role: "assistant" }, "late-reply");
+    function OpeningChat() {
+      const [replied, setReplied] = useState(false);
+      return (
+        <div
+          className="flex h-[600px] w-[900px] flex-col"
+          ref={() => queueMicrotask(() => setReplied(true))}
+        >
+          <MessagesTimeline {...props} timelineEntries={replied ? [...opening, reply] : opening} />
+        </div>
+      );
+    }
+    // The list tells nobody when it has given up on opening, so this reads its own state.
+    let list: OpeningListState | undefined;
+    let openedWith: string | undefined;
+    using _hook = stubGlobal("__LEGEND_LIST_DEV_HOOK__", (ctx: { state: OpeningListState }) => {
+      list = ctx.state;
+      openedWith = list.initialScrollSession?.kind;
+    });
+    const container = document.createElement("div");
+    const positions: number[] = [];
+    // Scroll events do not bubble; capturing hears the list from its first scroll on.
+    container.addEventListener(
+      "scroll",
+      (event) => positions.push((event.target as HTMLElement).scrollTop),
+      true,
+    );
+    await using screen = await render(<OpeningChat />, { container });
+    expect(openedWith, "LegendList still names its opening session like this").toBe("bootstrap");
+    const viewport = props.listRef.current!.getScrollableNode()!;
+    await vi.waitFor(() => {
+      expect(screen.container.textContent).toContain("Late reply.");
+      expect(list?.didFinishInitialScroll).toBe(true);
+      expect(list?.initialScrollSession?.bootstrap).toBeUndefined();
+      expect(list?.scrollingTo).toBeUndefined();
+      expect(viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop).toBeLessThan(2);
+    });
+    expect(positions).not.toContain(0);
   });
 
   it("opens at the last user message and lets go of the end when the reply overflows", async () => {
