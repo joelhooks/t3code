@@ -15,6 +15,7 @@ import {
   createAntigravityPromptSteerBoundary,
   isAntigravityForwardedChildToolUpdate,
   isAntigravityUserInputRequest,
+  makeAntigravityCompactionWatch,
   makeAntigravityUpdateStepsPlans,
   makeAntigravityUserInputResponse,
   normalizeAntigravitySessionUpdate,
@@ -1227,5 +1228,102 @@ describe("Antigravity forwarded child tool updates", () => {
         hasAssistantReply: true,
       }),
     ).toBe("finalize_prior_reply");
+  });
+});
+
+describe("makeAntigravityCompactionWatch", () => {
+  const sessionId = "root";
+  const report = (used: number): EffectAcpSchema.SessionNotification => ({
+    sessionId,
+    update: {
+      sessionUpdate: "usage_update",
+      used,
+      size: 1048576,
+      _meta: { antigravity: { turnUsage: { totalTokens: used } } },
+    },
+  });
+  const level = (used: number): EffectAcpSchema.SessionNotification => ({
+    sessionId,
+    update: { sessionUpdate: "usage_update", used, size: 1048576 },
+  });
+  const text: EffectAcpSchema.SessionNotification = {
+    sessionId,
+    update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "noted" } },
+  };
+  const tool = (toolCallId: string): EffectAcpSchema.SessionNotification => ({
+    sessionId,
+    update: { sessionUpdate: "tool_call", toolCallId, title: "File a.txt", kind: "read" },
+  });
+  const toolDone = (toolCallId: string): EffectAcpSchema.SessionNotification => ({
+    sessionId,
+    update: { sessionUpdate: "tool_call_update", toolCallId, status: "completed" },
+  });
+  const PROMPT = "prompt";
+  const COMPACT = "/compact";
+  type Step = EffectAcpSchema.SessionNotification | typeof PROMPT | typeof COMPACT;
+  const found = (events: ReadonlyArray<Step>) => {
+    const watch = makeAntigravityCompactionWatch();
+    return events.flatMap((event, index) => {
+      if (typeof event === "string") {
+        watch.promptStarted(event === COMPACT);
+        return [];
+      }
+      return watch.compacted(event) ? [index] : [];
+    });
+  };
+
+  // Levels from recordings of `agy acp` 1.6.4 with AGY_CLI_AUTO_COMPACT_OVERRIDE set.
+  it.each<[string, ReadonlyArray<Step>, ReadonlyArray<number>]>([
+    [
+      "before an answer",
+      [level(0), text, report(33366), PROMPT, report(42616), text, report(18753)],
+      [6],
+    ],
+    [
+      "between tool calls, while an earlier tool still reports",
+      [report(57729), tool("a"), report(65977), toolDone("a"), text, report(12811), tool("b")],
+      [5],
+    ],
+    [
+      "twice in one turn",
+      [
+        report(18416),
+        tool("a"),
+        report(26360),
+        report(12508),
+        tool("b"),
+        report(27355),
+        text,
+        report(12453),
+      ],
+      [3, 7],
+    ],
+    [
+      "after the turn that started it was stopped",
+      [report(26360), PROMPT, text, report(12508)],
+      [3],
+    ],
+  ])("finds a compaction %s", (_, events, at) => {
+    expect(found(events)).toEqual(at);
+  });
+
+  it.each<[string, ReadonlyArray<Step>]>([
+    [
+      "a tool-only reply before a model that counts less",
+      [report(40000), tool("a"), text, report(36000)],
+    ],
+    [
+      "an answer before a model that counts less",
+      [text, report(40000), PROMPT, text, report(36000)],
+    ],
+    ["an empty reply in a growing chat", [report(40000), PROMPT, text, report(40100)]],
+    [
+      "a requested /compact, which T3 Code reports itself",
+      [COMPACT, report(47615), PROMPT, text, report(45281)],
+    ],
+    ["the level of a loaded session", [level(40000), text, report(36000)]],
+    ["reports of a version without per-reply usage", [level(65977), text, level(12811)]],
+  ])("does not take %s for one", (_, events) => {
+    expect(found(events)).toEqual([]);
   });
 });

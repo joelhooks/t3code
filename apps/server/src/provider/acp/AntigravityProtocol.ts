@@ -944,6 +944,53 @@ export function makeAntigravityUpdateStepsPlans() {
   };
 }
 
+/**
+ * agy compacts a full context without telling its client. Its summary is a model reply like any
+ * other, so its tokens are reported, but nothing of it is shown, and the next report is lower.
+ * Either sign alone is no proof: a cancelled reply can end empty, and another model counts less.
+ */
+export function makeAntigravityCompactionWatch() {
+  let used = 0;
+  let shown = false;
+  let silent = false;
+  let compactRequested = false;
+  return {
+    promptStarted: (isCompactCommand: boolean): void => {
+      // A stopped reply leaves its text without a report.
+      shown = false;
+      compactRequested = isCompactCommand;
+    },
+    /** True when this report shows that agy compacted before the reply it closes. */
+    compacted: ({ update }: EffectAcpSchema.SessionNotification): boolean => {
+      switch (update.sessionUpdate) {
+        case "agent_message_chunk":
+        case "agent_thought_chunk":
+          shown = true;
+          return false;
+        case "tool_call":
+          // A reply's tool calls follow its report.
+          if (!shown) silent = false;
+          return false;
+        case "usage_update": {
+          const extension = update._meta?.antigravity;
+          // A report without `turnUsage` only repeats the level, as when a session is loaded.
+          if (!Predicate.isObject(extension) || !Predicate.isObject(extension.turnUsage)) {
+            return false;
+          }
+          const compacted = silent && update.used < used;
+          used = update.used;
+          // The ACP adapter reports a requested `/compact` itself.
+          silent = !shown && !compactRequested;
+          shown = false;
+          return compacted;
+        }
+        default:
+          return false;
+      }
+    },
+  };
+}
+
 function localImagePath(imagePath: string | undefined): string | undefined {
   if (!imagePath || imagePath.length > TOOL_TEXT_LIMIT) {
     return undefined;

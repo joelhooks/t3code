@@ -60,6 +60,7 @@ import {
   extractAntigravityElicitationForm,
   extractAntigravityUserInputQuestion,
   isAntigravityForwardedChildToolUpdate,
+  makeAntigravityCompactionWatch,
   makeAntigravityReadRepair,
   makeAntigravityUpdateStepsPlans,
   makeAntigravityUserInputResponse,
@@ -221,8 +222,14 @@ export function makeAntigravityAcpAdapterFlavor(
           }),
         )
         .pipe(Effect.provideService(Scope.Scope, scope));
-      const prompt: typeof runtime.prompt = (...args) =>
-        runtime.prompt(...args).pipe(
+      const compactions = makeAntigravityCompactionWatch();
+      const prompt: typeof runtime.prompt = (...args) => {
+        compactions.promptStarted(
+          args[0].prompt.some(
+            (block) => block.type === "text" && /^\s*\/compact(?:\s|$)/.test(block.text),
+          ),
+        );
+        return runtime.prompt(...args).pipe(
           Effect.catchTags({
             AcpProcessExitedError: (error) =>
               diagnoseAntigravityExit(error, profileMcpLogFile).pipe(
@@ -230,6 +237,7 @@ export function makeAntigravityAcpAdapterFlavor(
               ),
           }),
         );
+      };
       const explainStuckSignIn = Effect.mapError((error: EffectAcpErrors.AcpError) =>
         isAntigravitySignInStuck(error)
           ? new EffectAcpErrors.AcpTransportError({
@@ -362,12 +370,23 @@ export function makeAntigravityAcpAdapterFlavor(
             // Read repair still tracks child file reads so their fs/read_text_file RPCs stay paired.
             const repaired = reads.repair(notification);
             if (isAntigravityForwardedChildToolUpdate(repaired)) return started;
+            const compacted = compactions.compacted(repaired);
             const update = plans(repaired);
-            return started.pipe(
-              Effect.andThen(
-                update === undefined ? Effect.void : updates.withPermit(handler(update)),
-              ),
-            );
+            if (update === undefined) return started;
+            const project = compacted
+              ? Effect.gen(function* () {
+                  yield* handler({
+                    sessionId: update.sessionId,
+                    update: {
+                      sessionUpdate: "compaction_update",
+                      compactionId: yield* options.random.uuidV4(),
+                      status: "completed",
+                    },
+                  });
+                  yield* handler(update);
+                })
+              : handler(update);
+            return started.pipe(Effect.andThen(updates.withPermit(project)));
           });
         },
         start: Effect.fn("AntigravityAdapter.start")(
