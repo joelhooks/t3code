@@ -556,6 +556,9 @@ export function LinkedThreadView(props: {
             }
             if (
               atEnd.current &&
+              // On iOS scrollToEnd stops at offset 0, but content under the header rests above it,
+              // so a thread shorter than the view would slide beneath the title.
+              contentHeight > scrollMetricsRef.current.viewportSize &&
               !historyErrorChanged &&
               (historyAutoLoadRef.current.phase === "idle" ||
                 historyAutoLoadRef.current.phase === "paused-error")
