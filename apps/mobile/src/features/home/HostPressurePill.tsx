@@ -333,9 +333,9 @@ function HostPressureAgentRow(props: {
     }
   };
   return (
-    // The name keeps half of the row; the buttons go below when they need more than the rest.
+    // The name keeps 40% of the row; the buttons go below when they need more than the rest.
     <View className="flex-row flex-wrap items-center justify-end gap-x-3">
-      <View className="min-w-[50%] flex-1 flex-row items-center gap-3">
+      <View className="min-w-[40%] flex-1 flex-row items-center gap-3">
         <Pressable
           accessibilityRole={threadId === null ? undefined : "link"}
           disabled={threadId === null}

@@ -427,10 +427,10 @@ function HostPressureAgentRow(props: {
   };
 
   return (
-    // The name keeps half of the row; the buttons go below when they need more than the rest.
+    // The name keeps 40% of the row; the buttons go below when they need more than the rest.
     <View layout={AGENT_ROW_LAYOUT}>
       <View
-        layout={{ flex: 1, minWidth: "50%", flexDirection: "row", alignItems: "center", gap: 10 }}
+        layout={{ flex: 1, minWidth: "40%", flexDirection: "row", alignItems: "center", gap: 10 }}
       >
         <Pressable
           onPress={() => {
