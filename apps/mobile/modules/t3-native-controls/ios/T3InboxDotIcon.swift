@@ -17,27 +17,9 @@ enum T3InboxDotIcon {
     context.fillEllipse(in: dot)
   }
 
-  /// An image source for the upright bar, which takes its icons from JavaScript, at the size UIKit
-  /// gives a tab's symbol.
   static func imageSource(filled: Bool, tint: UIColor, dot: UIColor, scale: Double) -> [String: Any]? {
-    let configuration = UIImage.SymbolConfiguration(pointSize: 18, weight: .medium, scale: .large)
-    guard let tray = UIImage(systemName: filled ? "tray.fill" : "tray", withConfiguration: configuration)?
-      .withTintColor(tint, renderingMode: .alwaysOriginal)
-    else { return nil }
-    let format = UIGraphicsImageRendererFormat()
-    format.scale = scale
-    format.preferredRange = .standard
-    let box = CGRect(origin: .zero, size: tray.size)
-    let png = UIGraphicsImageRenderer(size: tray.size, format: format).pngData { context in
-      // UIKit rests a symbol a third of a point higher in a tab than an image of the same size.
-      tray.draw(in: box.offsetBy(dx: 0, dy: -1.0 / 3))
-      drawDot(dot, on: box, in: context.cgContext)
+    T3TabIcon.imageSource(symbol: filled ? "tray.fill" : "tray", tint: tint, scale: scale) { box, context in
+      drawDot(dot, on: box, in: context)
     }
-    return [
-      "uri": "data:image/png;base64,\(png.base64EncodedString())",
-      "width": Double(tray.size.width),
-      "height": Double(tray.size.height),
-      "scale": scale,
-    ]
   }
 }
