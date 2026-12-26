@@ -670,4 +670,30 @@ describe("[#50741] A Message Still Waiting When Its Turn Moves To Another Provid
       Story.emit(Provider.turnCompleted(t)),
     );
   });
+
+  it.effect("[#66454] a dropped prompt stays dropped when the next message finds its turn", () => {
+    const thread = Thread.ref("stopped-restart");
+    const restart = Story.tag("restart", Provider.interruptTurn);
+    const dropped = Story.projection(thread, ({ providerTurns }) => {
+      assert.isTrue(providerTurns[0]?.promptDropped);
+    });
+    return Story.make({ name: "stopped-restart" })(
+      Story.runningTurn(thread, "first"),
+      Story.when(Thread.restart(thread, "second")),
+      Story.call(restart, { threadId: thread }),
+      Story.when(Thread.stop(thread)),
+      Story.call(Provider.interruptTurn, { threadId: thread, requestRuntimeRestart: true }),
+      Story.succeed(Provider.interruptTurn),
+      Story.advance("3 seconds"),
+      Story.runs(thread, ["interrupted"]),
+      Story.when(Thread.send(thread, "third")),
+      Story.call(Provider.interruptTurn, { threadId: thread, requestRuntimeRestart: true }),
+      Story.emit(Provider.turnInterrupted(thread, { promptDropped: true })),
+      dropped,
+      Story.succeed(Provider.interruptTurn),
+      dropped,
+      Story.turnStarts(thread, /third/),
+      Story.emit(Provider.turnCompleted(thread)),
+    );
+  });
 });
