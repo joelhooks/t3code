@@ -171,7 +171,11 @@ function HomeThreadDockEntry(props: {
           >
             <HomeThreadIcon
               config={props.visualConfig}
-              className={cn("shrink-0", isCompact ? "size-3.5" : "size-5")}
+              className={cn(
+                "shrink-0",
+                isCompact ? "size-3.5" : "size-5",
+                isActive && "text-crown",
+              )}
             />
           </span>
           <span

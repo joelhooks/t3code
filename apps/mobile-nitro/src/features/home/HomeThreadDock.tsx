@@ -11,6 +11,7 @@ import {
   type HomeThreadVisualConfig,
 } from "@t3tools/client-runtime/cartridges";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { HOME_CROWN_COLORS } from "@t3tools/shared/mobileTheme";
 import { useAtomValue } from "@effect/atom-react";
 import { useState } from "react";
 import { ScrollView, ScrollViewContent, Text, View } from "nitro-ui-renderer";
@@ -112,7 +113,13 @@ export function HomeThreadDock(props: {
           : UNREAD_CARD_BORDER
         : borderColor;
   const badgeBackground = isCatppuccin ? (isDark ? "#2d1f30" : "#f9e2f3") : theme.screen;
-  const badgeIconColor = isCatppuccin ? (isDark ? "#f5c2e7" : "#ea76cb") : titleColor;
+  const badgeIconColor = isSelected
+    ? HOME_CROWN_COLORS[theme.appearance]
+    : isCatppuccin
+      ? isDark
+        ? "#f5c2e7"
+        : "#ea76cb"
+      : titleColor;
   const badgeBorderColor = isSelected
     ? isCatppuccin
       ? isDark

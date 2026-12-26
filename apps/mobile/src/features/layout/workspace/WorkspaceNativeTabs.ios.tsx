@@ -1,4 +1,3 @@
-import { requireNativeModule } from "expo";
 import { useGT, useMessages } from "gt-react-native";
 import {
   NAVIGATION_TAB_ICONS,
@@ -18,7 +17,7 @@ import {
   type ReactNode,
   type SetStateAction,
 } from "react";
-import { PixelRatio, View, type ImageURISource, type NativeSyntheticEvent } from "react-native";
+import { View, type ImageURISource, type NativeSyntheticEvent } from "react-native";
 import { Tabs, type TabSelectedEvent, type TabSelectionRejectedEvent } from "react-native-screens";
 
 import { WorkspaceTabsContext, useWorkspaceTabs } from "./WorkspaceTabsContext";
@@ -44,10 +43,7 @@ import { useDecisionInboxUrgentCount } from "../../decision-inbox/decisionInboxS
 import { useAppearancePreferences } from "../../settings/appearance/AppearancePreferencesProvider";
 import { useAccentPalette } from "../../settings/appearance/useAccentPalette";
 import { TAB_COLORS } from "./tab-colors";
-
-const NativeControls = requireNativeModule<{
-  inboxDotIcon(filled: boolean, tint: string, dot: string, scale: number): ImageURISource | null;
-}>("T3NativeControls");
+import { useInboxDotIcons } from "./useInboxDotIcons";
 
 const goldCrown = (gold: string) => {
   const item = { selected: { tabBarItemIconColor: gold } };
@@ -57,6 +53,9 @@ const GOLD_CROWN = {
   dark: goldCrown(TAB_COLORS.dark.crown),
   light: goldCrown(TAB_COLORS.light.crown),
 };
+
+const originalImage = (imageSource: ImageURISource | null | undefined) =>
+  imageSource ? ({ type: "imageSource", imageSource, renderingMode: "original" } as const) : null;
 
 const PULL_REQUEST_ICON = require("../../../../assets/icons/pull-request.png");
 const ISSUE_ICON = require("../../../../assets/icons/issue.png");
@@ -227,22 +226,7 @@ export function WorkspaceNativeTabs(props: {
     !panes.primarySidebarVisible;
   const { activeTab: activeTabTintColor } = useAccentPalette();
   const { themeAppearance } = useAppearancePreferences();
-  const showsInboxDot = urgentInboxCount > 0;
-  const inboxDotIcons = useMemo(() => {
-    if (!showsInboxDot) return null;
-    const image = (filled: boolean, tint: string) => {
-      const dot = TAB_COLORS[themeAppearance].inboxDot;
-      const imageSource = NativeControls.inboxDotIcon(filled, tint, dot, PixelRatio.get());
-      return (
-        imageSource && ({ type: "imageSource", imageSource, renderingMode: "original" } as const)
-      );
-    };
-    return {
-      // UIKit's own unselected tab color, which an image in its own colors must carry.
-      icon: image(false, themeAppearance === "dark" ? "#ffffff" : "#000000"),
-      selectedIcon: image(true, activeTabTintColor),
-    };
-  }, [activeTabTintColor, showsInboxDot, themeAppearance]);
+  const inboxDotIcons = useInboxDotIcons(activeTabTintColor);
   const selectedTab = workspace.state.selectedTab;
   const selectedSlot = workspace.settingsOpen
     ? -1
@@ -348,14 +332,20 @@ export function WorkspaceNativeTabs(props: {
                             imageSource: ISSUE_ICON,
                             renderingMode: "template",
                           }
-                        : (dotIcons?.icon ?? { type: "sfSymbol", name: NAVIGATION_TAB_ICONS[tab] }),
+                        : (originalImage(dotIcons?.icon) ?? {
+                            type: "sfSymbol",
+                            name: NAVIGATION_TAB_ICONS[tab],
+                          }),
                   selectedIcon: !settings
                     ? tab === "home"
                       ? { type: "sfSymbol", name: "crown.fill" }
                       : tab === "threads"
                         ? { type: "sfSymbol", name: "text.bubble.fill" }
                         : tab === "inbox"
-                          ? (dotIcons?.selectedIcon ?? { type: "sfSymbol", name: "tray.fill" })
+                          ? (originalImage(dotIcons?.selectedIcon) ?? {
+                              type: "sfSymbol",
+                              name: "tray.fill",
+                            })
                           : undefined
                     : undefined,
                   standardAppearance:

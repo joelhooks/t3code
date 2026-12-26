@@ -8,6 +8,7 @@ import {
 import { Toolbar } from "../../../components/ui/Toolbar";
 import { createNativeHeaderMenu } from "../../../components/ui/nativeHeaderMenu.ios";
 import { useControlTheme } from "../../../components/ui/useControlTheme";
+import { useDecisionInboxUrgentCount } from "../../decision-inbox/decisionInboxStore";
 import {
   NAVIGATION_TAB_ICONS,
   resolveNavigationTabLabel,
@@ -16,6 +17,8 @@ import {
   useNavigationTabOrder,
   useHiddenNavigationTabs,
 } from "./navigation-tabs";
+import { TAB_COLORS } from "./tab-colors";
+import { useInboxDotIcons } from "./useInboxDotIcons";
 import { useOverflowNavigationMenu } from "./useOverflowNavigationMenu";
 import { useWorkspaceTabs } from "./WorkspaceTabsContext";
 import { useSelectWorkspaceTab } from "./useSelectWorkspaceTab";
@@ -42,14 +45,22 @@ export function WorkspaceTabToolbarButtons() {
     MOBILE_RAIL_PRIMARY_CAPACITY,
     tabOptions,
   );
-  const selectedTint = useControlTheme().colors["--color-primary"];
+  const { colorScheme, colors } = useControlTheme();
+  const selectedTint = colors["--color-primary"];
+  const urgentInboxCount = useDecisionInboxUrgentCount();
+  const inboxDotIcons = useInboxDotIcons(selectedTint);
+  const inboxDotIcon = selected === "inbox" ? inboxDotIcons?.selectedIcon : inboxDotIcons?.icon;
   return (
     <>
       {visibleNavigationTabs(order, hidden, MOBILE_RAIL_PRIMARY_CAPACITY, tabOptions).map((tab) => (
         <Toolbar.Button
           key={tab}
           identifier={`workspace-tab-${tab}`}
-          accessibilityLabel={resolveNavigationTabLabel(tab, homeLabel, m)}
+          accessibilityLabel={
+            tab === "inbox" && urgentInboxCount > 0
+              ? `${resolveNavigationTabLabel(tab, homeLabel, m)}, ${gt`${{ count: urgentInboxCount }} urgent`}`
+              : resolveNavigationTabLabel(tab, homeLabel, m)
+          }
           icon={
             tab === "pullRequests"
               ? { type: "image", source: PULL_REQUEST_ICON, tinted: true }
@@ -57,11 +68,19 @@ export function WorkspaceTabToolbarButtons() {
                 ? { type: "image", source: ISSUE_ICON, tinted: true }
                 : tab === "home" && selected === "home"
                   ? "crown.fill"
-                  : tab === "inbox" && selected === "inbox"
-                    ? "tray.fill"
-                    : NAVIGATION_TAB_ICONS[tab]
+                  : tab === "inbox" && inboxDotIcon
+                    ? { type: "image", source: inboxDotIcon, tinted: false }
+                    : tab === "inbox" && selected === "inbox"
+                      ? "tray.fill"
+                      : NAVIGATION_TAB_ICONS[tab]
           }
-          tintColor={selected === tab ? selectedTint : undefined}
+          tintColor={
+            selected !== tab
+              ? undefined
+              : tab === "home"
+                ? TAB_COLORS[colorScheme].crown
+                : selectedTint
+          }
           onPress={() => selectTab(tab, { repeated: selected === tab })}
         />
       ))}

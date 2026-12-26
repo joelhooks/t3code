@@ -37,6 +37,12 @@ export const PROJECT_ICON_COLORS: Record<ProjectIconColor, string> = {
   rose: "#f43f5e",
 };
 
+/**
+ * The gold of Home's crown while Home is open, in every theme. The light one holds 3:1 on a selected
+ * tab and on the Home card's badge. The web repeats both as `--crown`.
+ */
+export const HOME_CROWN_COLORS = { dark: "#fbbf24", light: "#a87500" } as const;
+
 export const DEFAULT_MOBILE_THEME_ID = MOBILE_DEFAULT_THEME_ID;
 export const MOBILE_THEME_IDS = [...SHARED_MOBILE_THEME_IDS, "material-you"] as const;
 export type MobileThemeId = SharedMobileThemeId | "material-you";
