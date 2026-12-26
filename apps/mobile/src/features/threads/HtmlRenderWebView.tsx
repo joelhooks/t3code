@@ -371,6 +371,7 @@ export function HtmlRenderWebView(props: {
                     text,
                     attachments: [],
                     dispatchMode: "queue",
+                    joinsRunningTurn: true,
                     creationSource: "html_card",
                     createdAt: sentAt,
                   });

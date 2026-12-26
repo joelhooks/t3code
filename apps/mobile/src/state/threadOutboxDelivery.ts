@@ -15,6 +15,7 @@ import {
   reportAtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
 import { threadFamilyRead, type ThreadFamilyRead } from "@t3tools/client-runtime/state/threads";
+import { cardReplyRunId } from "@t3tools/client-runtime/state/thread-workflows";
 import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
 import { withoutDecisionReferences } from "@t3tools/client-runtime/user-message";
 import { managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-labels";
@@ -31,6 +32,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Latch from "effect/Latch";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
@@ -49,6 +51,7 @@ import {
 import {
   retainAcknowledgedThreadMessage,
   forgetAcknowledgedThreadMessage,
+  peekMountedThread,
 } from "./acknowledged-thread-messages";
 import { appAtomRegistry } from "./atom-registry";
 import { DECISION_CONTEXT_KIND } from "@t3tools/client-runtime/cartridges";
@@ -1132,6 +1135,17 @@ export function createThreadOutboxDelivery(): {
         interactionMode: sendSettings.interactionMode,
         createdAt: queuedMessage.createdAt,
         dispatchMode: queuedMessage.dispatchMode ?? "start",
+        ...(queuedMessage.joinsRunningTurn
+          ? {
+              joinRunId: Option.match(
+                Option.flatMap(peekMountedThread(queuedMessage), (loaded) => loaded.data),
+                {
+                  onNone: () => null,
+                  onSome: (projection) => cardReplyRunId(projection, sendSettings.modelSelection),
+                },
+              ),
+            }
+          : {}),
         ...(queuedMessage.freshContext ? { freshContext: true } : {}),
         resendAfterSocketLoss: false,
       },

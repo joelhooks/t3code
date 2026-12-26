@@ -115,7 +115,7 @@ import {
   AuthPreviewOperateScope,
   AuthTerminalOperateScope,
 } from "@t3tools/contracts/auth";
-import type { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ChatFileAttachment } from "@t3tools/contracts/chatAttachment";
 import type {
   ResponseContextRecord,
@@ -185,6 +185,7 @@ import {
 import {
   getUserQueuedThreadRuns,
   hasPendingMergeBack,
+  cardReplyRunId,
   threadCanSteer,
   threadSupportsProviderHandoff,
 } from "@t3tools/client-runtime/state/thread-workflows";
@@ -2441,7 +2442,10 @@ export default function ChatView(props: ChatViewProps) {
   });
   const sendAppMessage = async (
     text: string,
-    options?: { readonly creationSource?: OrchestrationV2CreationSource },
+    options?: {
+      readonly creationSource?: OrchestrationV2CreationSource;
+      readonly joinRunId?: RunId | null;
+    },
   ) => {
     if (!isServerThread || activeThreadId === null) {
       throw new Error(gt`Messages from apps need a started thread.`);
@@ -2457,6 +2461,7 @@ export default function ChatView(props: ChatViewProps) {
         runtimeMode,
         interactionMode: DEFAULT_INTERACTION_MODE,
         dispatchMode: "queue",
+        ...(options?.joinRunId === undefined ? {} : { joinRunId: options.joinRunId }),
       },
     });
     if (result._tag === "Failure") {
@@ -2480,7 +2485,11 @@ export default function ChatView(props: ChatViewProps) {
   const applyHtmlReply = useStableCallback(
     async ({ action, text, cardId, actionId, actionKind }: HtmlRenderReplyRequest) => {
       if (action === "send") {
-        await sendAppMessage(text, { creationSource: "html_card" });
+        const thread = appAtomRegistry.get(environmentThreadDetails.threadAtom(routeThreadRef));
+        await sendAppMessage(text, {
+          creationSource: "html_card",
+          joinRunId: thread === null ? null : cardReplyRunId(thread.projection),
+        });
       } else {
         if (!composerRef.current?.setDraftText(text, action)) return false;
         if (text.trim() !== "") markComposerDraftHtmlCardTainted(routeThreadRef);

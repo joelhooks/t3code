@@ -223,7 +223,7 @@ function HtmlRenderFrame(props: {
                     environmentId,
                     threadId,
                     text,
-                    followUp: "queue",
+                    joinsRunningTurn: true,
                     creationSource: "html_card",
                   });
                   if (result?._tag !== "Success") return false;

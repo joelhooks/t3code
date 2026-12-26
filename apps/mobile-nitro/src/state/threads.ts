@@ -22,6 +22,7 @@ import {
   resolveListedAncestorThreadRef,
   unloadedOlderSettledCount,
 } from "@t3tools/client-runtime/state/threads";
+import { cardReplyRunId } from "@t3tools/client-runtime/state/thread-workflows";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
@@ -377,6 +378,8 @@ export function sendMessage(
     /** The send-mode menu's pick while a turn runs; else the follow-up setting. */
     readonly followUp?: ActiveTurnComposerAction;
     readonly canSteer?: boolean;
+    /** An HTML card's reply: joins the running turn where it can, whatever the follow-up setting. */
+    readonly joinsRunningTurn?: boolean;
     /** `/clear`: starts a new provider session without the thread's earlier context. */
     readonly freshContext?: boolean;
     /** apps/mobile's compact-before-send: `/compact` the idle thread's history, then send. */
@@ -396,16 +399,17 @@ export function sendMessage(
     pick && !modelSelectionsEqual(pick, thread.projection.thread.modelSelection) ? pick : undefined;
   const running = thread.projection.runs.some((run) => BUSY_THREAD_STATUSES.has(run.status));
   // Queued, since steering a running turn with a compaction is rejected.
-  const dispatchMode = input.compactFirst
-    ? ("queue" as const)
-    : running && input.followUp !== undefined
-      ? input.followUp
-      : resolveComposerDispatchMode({
-          running,
-          alternateModifier: false,
-          activeTurnDefault: readPreferences().followUpBehavior,
-          ...(input.canSteer === undefined ? {} : { canSteer: input.canSteer }),
-        });
+  const dispatchMode =
+    input.compactFirst || input.joinsRunningTurn
+      ? ("queue" as const)
+      : running && input.followUp !== undefined
+        ? input.followUp
+        : resolveComposerDispatchMode({
+            running,
+            alternateModifier: false,
+            activeTurnDefault: readPreferences().followUpBehavior,
+            ...(input.canSteer === undefined ? {} : { canSteer: input.canSteer }),
+          });
   const runtimeMode = settings.runtimeMode ?? thread.projection.thread.runtimeMode;
   const interactionMode = thread.projection.thread.interactionMode;
   const compaction = input.compactFirst
@@ -451,6 +455,9 @@ export function sendMessage(
         runtimeMode,
         interactionMode,
         dispatchMode,
+        ...(input.joinsRunningTurn
+          ? { joinRunId: cardReplyRunId(thread.projection, modelSelection) }
+          : {}),
         ...(input.freshContext ? { freshContext: true } : {}),
         ...(input.onSent ? { waitForSession: true, onSent: input.onSent } : {}),
       },

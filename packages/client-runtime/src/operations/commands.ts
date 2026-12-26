@@ -234,6 +234,11 @@ export interface StartThreadTurnInput extends ThreadCommandInput {
   readonly bootstrap?: StartThreadBootstrap;
   readonly sourceProposedPlan?: { readonly threadId: ThreadId; readonly planId: PlanId };
   readonly dispatchMode?: "auto" | "queue" | "steer" | "restart" | "start";
+  /**
+   * With `queue`: steers into this run instead and queues when the server refuses, as after a Stop.
+   * Pass null too when an earlier attempt with the same command id may have named a run.
+   */
+  readonly joinRunId?: RunId | null;
   /** Start a new provider session; needs the server's `freshContext` capability. */
   readonly freshContext?: boolean;
   /** Defaults to true. Callers with their own retry queue opt out so a dead socket fails fast. */
@@ -1022,39 +1027,49 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
     requestedMode === "queue"
       ? ({ type: "queue_after_active" } as const)
       : ({ type: "start_immediately" } as const);
+  const message = {
+    type: "message.dispatch" as const,
+    commandId,
+    createdBy: "user" as const,
+    creationSource: input.creationSource ?? "web",
+    threadId: input.threadId,
+    messageId: input.message.messageId,
+    text: input.message.text,
+    ...(input.message.typedByPerson ? { typedByPerson: true } : {}),
+    ...(context ? { context } : {}),
+    ...(input.message.idleCompaction === undefined
+      ? {}
+      : { idleCompaction: input.message.idleCompaction }),
+    ...(input.message.replyToMessageId === undefined
+      ? {}
+      : {
+          delivery: {
+            wake: "now" as const,
+            replyToMessageId: input.message.replyToMessageId,
+          },
+        }),
+    attachments,
+    ...(input.titleSeed === undefined ? {} : { titleSeed: input.titleSeed }),
+    ...(input.modelSelection === undefined ? {} : { modelSelection: input.modelSelection }),
+    ...(input.sourceProposedPlan === undefined ? {} : { sourcePlanRef: input.sourceProposedPlan }),
+    ...(input.freshContext ? { freshContext: true } : {}),
+    ...(requestedMode !== "queue" ? { deliveryIntent: requestedMode } : {}),
+    dispatchMode,
+  };
+  if (requestedMode !== "queue" || input.joinRunId === undefined) {
+    return yield* dispatchMessage(message, resend);
+  }
+  // The server stores a message id once, so the second send cannot repeat a message that arrived.
   return yield* dispatchMessage(
-    {
-      type: "message.dispatch",
-      commandId,
-      createdBy: "user",
-      creationSource: input.creationSource ?? "web",
-      threadId: input.threadId,
-      messageId: input.message.messageId,
-      text: input.message.text,
-      ...(input.message.typedByPerson ? { typedByPerson: true } : {}),
-      ...(context ? { context } : {}),
-      ...(input.message.idleCompaction === undefined
-        ? {}
-        : { idleCompaction: input.message.idleCompaction }),
-      ...(input.message.replyToMessageId === undefined
-        ? {}
-        : {
-            delivery: {
-              wake: "now" as const,
-              replyToMessageId: input.message.replyToMessageId,
-            },
-          }),
-      attachments,
-      ...(input.titleSeed === undefined ? {} : { titleSeed: input.titleSeed }),
-      ...(input.modelSelection === undefined ? {} : { modelSelection: input.modelSelection }),
-      ...(input.sourceProposedPlan === undefined
-        ? {}
-        : { sourcePlanRef: input.sourceProposedPlan }),
-      ...(input.freshContext ? { freshContext: true } : {}),
-      ...(requestedMode !== "queue" ? { deliveryIntent: requestedMode } : {}),
-      dispatchMode,
-    },
+    input.joinRunId === null
+      ? message
+      : { ...message, dispatchMode: { type: "steer_active", targetRunId: input.joinRunId } },
     resend,
+  ).pipe(
+    Effect.catchTags({
+      OrchestrationV2DispatchCommandError: () =>
+        dispatchMessage({ ...message, commandId: CommandId.make(`${commandId}:queue`) }, resend),
+    }),
   );
 });
 

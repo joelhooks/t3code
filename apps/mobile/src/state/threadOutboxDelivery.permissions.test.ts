@@ -9,6 +9,7 @@ import {
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import * as Cause from "effect/Cause";
+import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import type * as Atom from "effect/reactivity/Atom";
 import { createElement } from "react";
@@ -49,6 +50,7 @@ const state = vi.hoisted(() => ({
   modelUnavailable: vi.fn(() => false),
   familyMount: vi.fn(() => () => {}),
   threadShells: null as unknown as Atom.Writable<ReadonlyArray<unknown>>,
+  threadDetail: null as unknown as Atom.Writable<unknown>,
   manager: null as unknown as ReturnType<
     typeof import("./thread-outbox-manager").createThreadOutboxManager
   >,
@@ -104,8 +106,10 @@ vi.mock("./server", async () => {
 });
 vi.mock("./threads", async () => {
   const { Atom, AsyncResult } = await import("effect/reactivity");
+  const Option = await import("effect/Option");
   const Effect = await import("effect/Effect");
   state.threadShells = Atom.make<ReadonlyArray<unknown>>([state.thread]).pipe(Atom.keepAlive);
+  state.threadDetail = Atom.make<unknown>({ data: Option.none() }).pipe(Atom.keepAlive);
   return {
     threadEnvironment: {
       startTurn: state.command(Effect, state.start),
@@ -119,7 +123,7 @@ vi.mock("./threads", async () => {
       familyAtom: () => Atom.make(AsyncResult.success({})),
       refresh: vi.fn(),
     },
-    environmentThreadDetails: { stateAtom: () => Atom.make(null) },
+    environmentThreadDetails: { stateAtom: () => state.threadDetail },
   };
 });
 vi.mock("./git", async () => ({
@@ -328,6 +332,58 @@ it.each([true, undefined])(
     ]);
   },
 );
+
+it("picks the turn a card's reply joins when it delivers, not at the tap", async () => {
+  const running = (id: string, providerThreadId: string, message: object) => ({
+    data: Option.some({
+      thread: { ...state.thread, activeProviderThreadId: "conversation" },
+      runs: [
+        {
+          id,
+          status: "running",
+          providerThreadId,
+          userMessageId: id,
+          modelSelection: state.thread.modelSelection,
+        },
+      ],
+      providerThreads: [],
+      providerSessions: [],
+      messages: [{ id, ...message }],
+      turnItems: [],
+    }),
+  });
+  const deliver = async (atTap: object, atDelivery: object, messageId: string) => {
+    appAtomRegistry.set(state.threadDetail, atTap);
+    await state.manager.enqueue(
+      message({
+        messageId: MessageId.make(messageId),
+        dispatchMode: "queue",
+        joinsRunningTurn: true,
+        creationSource: "html_card",
+      }),
+    );
+    appAtomRegistry.set(state.threadDetail, atDelivery);
+    await runDrain();
+    const [{ input }] = state.start.mock.calls.at(-1)!;
+    state.start.mockClear();
+    return [input.creationSource, input.dispatchMode, input.joinRunId];
+  };
+  const asked = running("asked", "conversation", {});
+  setOperateGrant("secondary", true);
+
+  expect(await deliver(asked, running("later", "conversation", {}), "tap-1")).toEqual([
+    "html_card",
+    "queue",
+    "later",
+  ]);
+  const job = running("nightly", "job", { scheduledTaskId: "nightly" });
+  expect(await deliver(asked, job, "tap-2")).toEqual(["html_card", "queue", null]);
+  expect(await deliver(asked, { data: Option.none() }, "tap-3")).toEqual([
+    "html_card",
+    "queue",
+    null,
+  ]);
+});
 
 describe("queued PR checkout", () => {
   const queuedPullRequest = () =>

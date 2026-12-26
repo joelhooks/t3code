@@ -76,6 +76,7 @@ export const QueuedThreadMessageSchema = Schema.Struct({
   attachments: Schema.Array(DraftComposerAttachmentSchema),
   modelSelection: Schema.optional(ModelSelection),
   dispatchMode: Schema.optional(Schema.Literals(["auto", "queue", "steer", "restart"])),
+  joinsRunningTurn: Schema.optional(Schema.Literal(true)),
   creationSource: Schema.optional(OrchestrationV2CreationSource),
   compactBeforeSend: Schema.optional(Schema.Boolean),
   freshContext: Schema.optional(Schema.Boolean),
@@ -119,6 +120,8 @@ export interface QueuedThreadMessage {
   readonly interactionMode?: ProviderInteractionModeType;
   /** Captured at enqueue because draining may occur long after the tap. */
   readonly dispatchMode?: ComposerDispatchMode;
+  /** With `queue`, an HTML card's reply: delivery picks the turn, since another may run by then. */
+  readonly joinsRunningTurn?: true;
   readonly creationSource?: OrchestrationV2CreationSource;
   /** Sends "When you return"'s `/compact` ahead of the message, which queues behind it. */
   readonly compactBeforeSend?: boolean;

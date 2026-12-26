@@ -1,3 +1,4 @@
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as Option from "effect/Option";
 import * as Atom from "effect/reactivity/Atom";
 import { scopedThreadKey } from "../lib/scopedEntities";
@@ -13,15 +14,15 @@ export const acknowledgedThreadMessagesAtom = Atom.make<ReadonlyArray<Acknowledg
 
 // Peeks at a thread only when something already has it in the registry: reading
 // it through the registry would open a snapshot load and a live stream of its own.
+export function peekMountedThread({ environmentId, threadId }: ScopedThreadRef) {
+  const stateAtom = environmentThreadDetails.stateAtom({ environmentId, threadId });
+  const loaded: Option.Option<Atom.Type<typeof stateAtom>> =
+    appAtomRegistry.getNodes().get(stateAtom)?.valueOption() ?? Option.none();
+  return loaded;
+}
+
 function isEchoedInMountedThread(message: AcknowledgedThreadMessage): boolean {
-  const stateAtom = environmentThreadDetails.stateAtom({
-    environmentId: message.environmentId,
-    threadId: message.threadId,
-  });
-  const node = appAtomRegistry.getNodes().get(stateAtom);
-  if (node === undefined) return false;
-  const loaded: Option.Option<Atom.Type<typeof stateAtom>> = node.valueOption();
-  return Option.match(loaded, {
+  return Option.match(peekMountedThread(message), {
     onNone: () => false,
     onSome: (thread) =>
       threadHasCaughtUpTo(message, {
