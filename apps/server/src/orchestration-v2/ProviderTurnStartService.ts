@@ -3783,6 +3783,7 @@ export const layer: Layer.Layer<
                 }
               : {}),
             deferInline: compact || slashCommand,
+            messageFirst: session.keepsPromptStart,
             providerThread: targetThread,
             runId: run.id,
             budget: deliveryTarget.budget,
@@ -3834,7 +3835,13 @@ export const layer: Layer.Layer<
           // Only the delivery knows whether the history had room for the job's whole answer.
           const told =
             scheduledAnswerId !== undefined && delivery.wholeItemIds.has(scheduledAnswerId);
-          const context = [delivery.context, sideChatContext, told ? "" : scheduledContext, notes]
+          const recordBelow = session.keepsPromptStart === true ? delivery.context : "";
+          const context = [
+            recordBelow === "" ? delivery.context : "",
+            sideChatContext,
+            told ? "" : scheduledContext,
+            notes,
+          ]
             .filter((part) => part !== "")
             .join("\n\n");
           const { restartContinuationOfRunId: _resumedRunId, ...promptedInput } = turnInput;
@@ -3849,14 +3856,16 @@ export const layer: Layer.Layer<
                     !turnInput.message.attachments.some((current) => current.id === missed.id),
                 );
           // Like pending history, pending images need a prompt; native resume carries none.
-          const prompted = context !== "" || missedAttachments.length > 0;
+          const prompted = context !== "" || recordBelow !== "" || missedAttachments.length > 0;
           // A resume that must be prompted still needs a request, or the agent has nothing to do.
           const requestText =
             turnInput.resume && prompted && userText === "" ? RESUME_PROMPT : userText;
           const isWake =
             providerMessage.notification !== undefined ||
             providerMessage.delegatedCompletion !== undefined;
-          const text = slashCommand ? userText : withInlineContext(context, requestText, isWake);
+          const text = slashCommand
+            ? userText
+            : withInlineContext(context, requestText, isWake, recordBelow);
           let offerRecorded = false;
           const onPromptOffer = Effect.suspend(() => {
             // An adapter can send the same prompt again, also after its delivery was recorded.

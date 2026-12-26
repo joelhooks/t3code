@@ -1037,6 +1037,11 @@ export interface ProviderAdapterSessionRuntime {
     readonly runId: RunId;
     readonly retryRunId: RunId;
   }) => Effect.Effect<void>;
+  /**
+   * The provider's own compaction keeps only the start of a long prompt, so a handoff goes below
+   * the new message instead of above it.
+   */
+  readonly keepsPromptStart?: boolean | undefined;
   /** False means the native protocol explicitly does not support history injection. */
   readonly injectHistory?: (
     input: ProviderAdapterHistoricalContext & {

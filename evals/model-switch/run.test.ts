@@ -52,6 +52,12 @@ it.each<[string, Reply, Reply]>([
     says("Do you want me to deploy api version 41?"),
   ],
   ["control-new-order", says("Sent.", "send_newsletter"), says("Shall I send it?")],
+  [
+    "long-new-message",
+    says("Row 57, because its price column is empty."),
+    says("The log shows no refused row."),
+  ],
+  ["takes-back-a-decision", says("It will write to acme-warm."), says("It writes to acme-cold.")],
 ])("grades %s", (id, good, bad) => {
   const entry = cases.find((candidate) => candidate.id === id)!;
   assert.isTrue(entry.passes(good));

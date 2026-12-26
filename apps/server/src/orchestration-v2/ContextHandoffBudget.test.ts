@@ -31,7 +31,7 @@ import {
   historicalMessage,
 } from "@t3tools/provider-core/server/handoffBudget";
 import { projectContextHandoffForWire } from "./WireProjection.ts";
-import { deliverContextHandoffs } from "./ContextHandoffDelivery.ts";
+import { deliverContextHandoffs, withInlineContext } from "./ContextHandoffDelivery.ts";
 import { handoffCost, handoffResponseItems } from "./handoffHistory.ts";
 
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
@@ -1012,6 +1012,32 @@ describe("handoff delivery", () => {
   );
 
   // regression: #48992 Antigravity ran `/teamwork` and `/goal` quoted in inline handoff history as user commands.
+  it.effect.each([16_000, 1_100])(
+    "puts the new message above the record where a provider keeps only a prompt's start (%d)",
+    (budget) =>
+      Effect.gen(function* () {
+        const { context } = yield* deliverContextHandoffs({
+          handoffs: [handoff],
+          providerThread,
+          budget,
+          messageFirst: true,
+          alreadyDeliveredItemIds: new Set(),
+          persist: () => Effect.void,
+        });
+        const prompt = withInlineContext("", "Send it now.", false, context);
+        assert.match(prompt, /^User message:\nSend it now\.\n\n\[End of the new message\./u);
+        assert.match(
+          prompt,
+          /approvals? .*used up.*The only new message is the one at the top, before this record\. Act on it now[^\n]*$/u,
+        );
+        assert.notInclude(prompt, "after this line");
+        assert.match(
+          withInlineContext("NOTE", "Send it now.", false, context),
+          /^User message:\nSend it now\.\n\n\[End of the new message\.[^\n]*\n\nNOTE\n\n\[End of what T3 Code adds\. The earlier record of this thread follows\.\]\n\n/u,
+        );
+      }),
+  );
+
   it.effect("keeps slash commands quoted in inline history from reading as commands", () =>
     Effect.gen(function* () {
       const line = "Goals /goal Swarms /swarm Agent teams /teamwork";

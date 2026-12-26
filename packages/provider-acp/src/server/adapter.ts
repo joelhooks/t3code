@@ -718,6 +718,8 @@ export interface AcpAdapterFlavor {
   }>;
   /** Sends `/compact` as a prompt, only to sessions whose advertised commands include `compact`. */
   readonly compactViaAdvertisedCommand?: boolean;
+  /** See `keepsPromptStart` of the provider session. */
+  readonly keepsPromptStart?: boolean;
   /**
    * Native steering: `send` queues a message into the running turn and returns the
    * agent's id for it, which `injectedSteerId` reads from the update that delivers it.
@@ -13606,6 +13608,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 ),
               ),
           ),
+          keepsPromptStart: flavor.keepsPromptStart,
           startTurn,
           ...(compactsContext
             ? {

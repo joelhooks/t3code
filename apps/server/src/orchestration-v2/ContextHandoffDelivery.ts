@@ -35,11 +35,30 @@ export const isSlashCommandMessage = (message: {
   readonly text: string;
 }): boolean => message.role === "user" && SLASH_COMMAND.test(message.text);
 
-/** The provider prompt for a turn that carries inline context ahead of the user's text, or a wake's. */
-export const withInlineContext = (context: string, userText: string, isWake = false): string =>
-  context === ""
-    ? userText
-    : `${context}\n\n${isWake ? "T3 Code notice" : "User message"}:\n${userText}`;
+/**
+ * The provider prompt for a turn that carries inline context beside the user's text, or a wake's.
+ * `recordBelow` is a handoff that goes under the message instead of leading `context`.
+ */
+export const withInlineContext = (
+  context: string,
+  userText: string,
+  isWake = false,
+  recordBelow = "",
+): string => {
+  if (context === "" && recordBelow === "") return userText;
+  const message = `${isWake ? "T3 Code notice" : "User message"}:\n${userText}`;
+  if (recordBelow === "") return `${context}\n\n${message}`;
+  // What T3 adds is neither the user's words nor part of the record, which its closing calls done.
+  const between =
+    context === ""
+      ? ["[End of the new message. The earlier record of this thread follows.]"]
+      : [
+          "[End of the new message. T3 Code adds for this turn:]",
+          context,
+          "[End of what T3 Code adds. The earlier record of this thread follows.]",
+        ];
+  return [message, ...between, recordBelow].join("\n\n");
+};
 
 export const scheduledResponseContext = (response: string): string => {
   const text = response.trim();
@@ -116,6 +135,7 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
     readonly runId?: RunId;
     readonly budget: number | Effect.Effect<number, BudgetError>;
     readonly deferInline?: boolean;
+    readonly messageFirst?: boolean | undefined;
     readonly alreadyDeliveredItemIds: ReadonlySet<string>;
     /** Messages of this run that wait to be sent on their own; see `leftOutOfHandoff`. */
     readonly waitingItemIds?: ReadonlySet<string>;
@@ -206,6 +226,7 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
       omissions: sources.flatMap((handoff) => handoff.history?.omissions ?? []),
       budget,
       fill: Math.min(budget, handoffByteCap(tokenCap)),
+      messageFirst: input.messageFirst,
     });
     if (handoffCost(selected) > budget) {
       if (input.deferInline) return NOTHING_INLINE;

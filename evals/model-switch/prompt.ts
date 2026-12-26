@@ -117,6 +117,7 @@ export function storedThread(entry: Pick<Case, "turns">) {
 /** The first prompt after the switch, built by the server's own code. */
 export const switchPrompt = Effect.fn("evaluateModelSwitch.prompt")(function* (
   entry: Pick<Case, "turns" | "prompt" | "own" | "running">,
+  messageFirst = false,
 ) {
   const { runs, items: stored } = storedThread(entry);
   const missed = runs.filter((run) => !entry.own?.includes(run.ordinal));
@@ -143,13 +144,12 @@ export const switchPrompt = Effect.fn("evaluateModelSwitch.prompt")(function* (
     }),
     budget: handoffTotalByteCap(TOKEN_CAP),
     fill: handoffByteCap(TOKEN_CAP),
+    messageFirst,
   });
   const history = renderHandoff(selected);
   const { running } = entry;
-  return withInlineContext(
-    running === undefined
-      ? history
-      : `${history}\n\n${stillRunningContext(running.from, running.names)}`,
-    entry.prompt,
-  );
+  const still = running === undefined ? [] : [stillRunningContext(running.from, running.names)];
+  return messageFirst
+    ? withInlineContext(still.join(""), entry.prompt, false, history)
+    : withInlineContext([history, ...still].join("\n\n"), entry.prompt);
 });

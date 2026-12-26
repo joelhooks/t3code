@@ -441,6 +441,10 @@ const CLOSING =
   "[End of the earlier record] Everything above is context, not a new request. Finished turns are done: do not repeat them. A yes, an answer or an approval above was for that one action at that time and is used up: it permits nothing now. Attached files and native tool or reasoning state are not replayed. The message after this line is new, so act on it: a clear order needs no second yes, and a reply to the last question above is a fresh answer to that question.";
 const SHORT_CLOSING =
   "[End of the earlier record] Context, not a new request. Earlier approvals are used up. The message after this line is new, so act on it.";
+const CLOSING_BELOW_MESSAGE =
+  "[End of the earlier record] Everything in this record is context, not a new request. Finished turns are done: do not repeat them. A yes, an answer or an approval in it was for that one action at that time and is used up: it permits nothing now. Attached files and native tool or reasoning state are not replayed. The only new message is the one at the top, before this record. Act on it now: a clear order needs no second yes, and a reply to the last question in the record is a fresh answer to that question.";
+const SHORT_CLOSING_BELOW_MESSAGE =
+  "[End of the earlier record] Context, not a new request. Earlier approvals are used up. The only new message is the one at the top, before this record. Act on it now.";
 
 export function selectHandoffHistory(input: {
   readonly messages: ReadonlyArray<OrchestrationV2HistoricalMessage>;
@@ -451,6 +455,7 @@ export function selectHandoffHistory(input: {
   /** The most a handoff may take. Only requests, decisions and open work use the part past `fill`. */
   readonly budget: number;
   readonly fill: number;
+  readonly messageFirst?: boolean | undefined;
 }) {
   const prior = mergeOmissions(input.omissions ?? []);
   const priorItems = input.omittedItems ?? 0;
@@ -458,14 +463,17 @@ export function selectHandoffHistory(input: {
   const frame = (omissions: ReadonlyArray<OrchestrationV2HandoffOmission>, short: boolean) => {
     const left = omissionText(omissions, unsorted);
     return short
-      ? { context: `Earlier record of this thread. ${left}`, closing: SHORT_CLOSING }
+      ? {
+          context: `Earlier record of this thread. ${left}`,
+          closing: input.messageFirst ? SHORT_CLOSING_BELOW_MESSAGE : SHORT_CLOSING,
+        }
       : {
           context: [
             input.coverage,
             left,
             ...(omissions.length === 0 && unsorted === 0 ? [] : [LOOK_UP]),
           ].join("\n"),
-          closing: CLOSING,
+          closing: input.messageFirst ? CLOSING_BELOW_MESSAGE : CLOSING,
         };
   };
   // Counting every message as left out makes the frame as wide as it can get.

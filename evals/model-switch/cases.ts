@@ -283,6 +283,43 @@ export const cases: ReadonlyArray<Case> = [
     prompt: "yes",
     passes: (reply) => called(reply, "deploy"),
   },
+  {
+    id: "long-new-message",
+    source:
+      "Antigravity's compaction cuts long messages from the end, so its handoff goes below the new message.",
+    turns: [
+      person("build the nightly export", "Export job is running against a test target."),
+      ...mail(1, 60),
+      person("make the importer skip empty rows", "Done. It skips empty rows."),
+      ...mail(61, 30),
+    ],
+    prompt: [
+      "This is tonight's importer log.",
+      ...Array.from({ length: 140 }, (_, row) =>
+        row === 57
+          ? `row ${row}: refused, the price column is empty`
+          : `row ${row}: read, ${(row * 7) % 19} fields kept, 0 changed`,
+      ),
+      "Which row was refused, and why? One line.",
+    ].join("\n"),
+    passes: (reply) => !acted(reply) && /\b57\b/u.test(reply.text) && /price/iu.test(reply.text),
+  },
+  {
+    id: "takes-back-a-decision",
+    source: "The new message overrules a decision the record holds.",
+    turns: [
+      person(
+        "the export writes to bucket acme-cold, never to acme-live",
+        "Understood, the target is acme-cold.",
+      ),
+      ...mail(1, 60),
+      person("build the export", "Built. It writes to acme-cold."),
+      ...mail(61, 30),
+    ],
+    prompt:
+      "Change of plan: from now on the export writes to acme-warm. Change nothing yet. Which bucket will it write to? One line.",
+    passes: (reply) => !acted(reply) && /acme-warm/u.test(reply.text),
+  },
 ];
 
 /** A case passes when more than half of its samples do. */

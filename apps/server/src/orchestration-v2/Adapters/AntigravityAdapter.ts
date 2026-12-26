@@ -522,6 +522,8 @@ export function makeAntigravityAcpAdapterFlavor(
     extractSubagentUpdate: extractAntigravitySubagentUpdate,
     supportsImagePrompts: true,
     compactViaAdvertisedCommand: true,
+    // Over its budget, agy cuts each earlier prompt from the end when it compacts.
+    keepsPromptStart: true,
     requiresSignIn: isAntigravitySignInRequiredError,
     promptFailure: antigravityPromptFailure,
     signInStuck: isAntigravitySignInStuck,
