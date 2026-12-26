@@ -50,7 +50,7 @@ Enable automatic cleanup in **Settings → Worktrees → Cleanup** (off by defau
 
 ## Keep the default branch current
 
-Enable **Settings → Source control & issues → Automatically pull** to fast-forward clean default-branch checkouts from their configured upstream. Skips checkouts with local changes, untracked files, local commits, other branches, or no upstream.
+Enable **Settings → Source control & issues → Automatically pull** to fast-forward clean default-branch checkouts from their configured upstream. Skips checkouts with local changes, untracked files, local commits, other branches, or no upstream. Except for local commits, a skipped checkout is asked less and less often, up to every 15 minutes. Switching its branch or setting an upstream makes it due again within a minute; clearing local changes does not, so that pull can take up to 15 minutes.
 
 ## Scheduled tasks and webhooks
 

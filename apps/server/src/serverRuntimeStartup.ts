@@ -22,6 +22,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
@@ -236,10 +237,41 @@ interface AutoBootstrapWelcomeTargets {
 const AUTO_PULL_DURATION_PACING_FACTOR = 4;
 const AUTO_PULL_MAX_PACING_DELAY = Duration.minutes(15);
 
+// Asking again gives the same answer until someone changes the checkout, so these back off like a
+// failure, without being logged as one.
+const AUTO_PULL_LASTING_REASONS: ReadonlySet<string> = new Set([
+  "not-a-repository",
+  "not-on-default-branch",
+  "no-upstream",
+  "working-tree-changes",
+]);
+
 export interface AutoPullPacing {
   readonly interval: Duration.Duration;
-  readonly roots: Map<string, { readonly consecutiveFailures: number; readonly retryAtMs: number }>;
+  readonly roots: Map<
+    string,
+    {
+      readonly consecutiveFailures: number;
+      readonly retryAtMs: number;
+      /** Set after a lasting reason: the checkout is due again as soon as this changes. */
+      readonly checkout?: string | undefined;
+    }
+  >;
 }
+
+// Git replaces HEAD when the branch changes and config when an upstream is set, wherever that is
+// done, so two stats tell whether a checkout may be pullable now.
+const checkoutStamp = Effect.fnUntraced(function* (cwd: string) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const changed = yield* Effect.forEach(["HEAD", "config"], (file) =>
+    fileSystem.stat(path.join(cwd, ".git", file)).pipe(
+      Effect.map(({ mtime }) => Option.getOrUndefined(mtime)?.getTime()),
+      Effect.orElseSucceed(() => undefined),
+    ),
+  );
+  return changed.join();
+});
 
 export const autoPullProjects = Effect.fn("autoPullProjects")(function* (
   projects: ReadonlyArray<Pick<Project, "id" | "workspaceRoot" | "autoPull">>,
@@ -257,7 +289,17 @@ export const autoPullProjects = Effect.fn("autoPullProjects")(function* (
   ];
   const passStartedAtMs = yield* Clock.currentTimeMillis;
   const dueRoots = pacing
-    ? workspaceRoots.filter((cwd) => (pacing.roots.get(cwd)?.retryAtMs ?? 0) <= passStartedAtMs)
+    ? yield* Effect.filter(
+        workspaceRoots,
+        (cwd) => {
+          const paced = pacing.roots.get(cwd);
+          if (paced === undefined || paced.retryAtMs <= passStartedAtMs)
+            return Effect.succeed(true);
+          if (paced.checkout === undefined) return Effect.succeed(false);
+          return Effect.map(checkoutStamp(cwd), (checkout) => checkout !== paced.checkout);
+        },
+        { concurrency: 4 },
+      )
     : workspaceRoots;
 
   yield* Effect.forEach(
@@ -265,21 +307,21 @@ export const autoPullProjects = Effect.fn("autoPullProjects")(function* (
     (cwd) =>
       Effect.gen(function* () {
         const startedAtMs = yield* Clock.currentTimeMillis;
-        // The driver reports a missing or non-Git folder as a successful non-repository status,
-        // so it backs off like a failure without being logged as one.
-        let notARepository = false;
+        // Read first, so a change made while Git answers counts as one.
+        const checkout = pacing ? yield* checkoutStamp(cwd) : undefined;
+        let lasting = false;
         const failure = yield* Effect.gen(function* () {
           // Startup checks once, so it waits for the fetch rather than reading the old references.
           // The remote status is cheap; the working-tree scan runs only for a checkout that is behind.
           const remote = yield* git
             .statusDetailsRemote(cwd, { includeAheadOfDefault: false })
             .pipe(Effect.provideService(GitVcsDriver.AwaitStatusFetch, true));
-          const skip = (reason: string) =>
-            Effect.logDebug("Skipped automatic project pull", { cwd, reason });
-          if (!remote.isRepo) {
-            notARepository = true;
-            return yield* skip("not-a-repository");
-          }
+          const skip = (reason: string) => {
+            lasting = AUTO_PULL_LASTING_REASONS.has(reason);
+            return Effect.logDebug("Skipped automatic project pull", { cwd, reason });
+          };
+          // The driver reports a missing or non-Git folder as a successful status.
+          if (!remote.isRepo) return yield* skip("not-a-repository");
           if (!remote.isDefaultBranch || remote.branch === null)
             return yield* skip("not-on-default-branch");
           if (!remote.hasUpstream) return yield* skip("no-upstream");
@@ -303,9 +345,11 @@ export const autoPullProjects = Effect.fn("autoPullProjects")(function* (
           return;
         }
         const finishedAtMs = yield* Clock.currentTimeMillis;
-        const backOff = failure !== undefined || notARepository;
+        const backOff = failure !== undefined || lasting;
+        const previous = pacing.roots.get(cwd);
+        const changed = previous?.checkout !== undefined && previous.checkout !== checkout;
         const consecutiveFailures = backOff
-          ? (pacing.roots.get(cwd)?.consecutiveFailures ?? 0) + 1
+          ? (changed ? 0 : (previous?.consecutiveFailures ?? 0)) + 1
           : 0;
         const nextDelayMs = Math.max(
           Math.min(
@@ -316,7 +360,11 @@ export const autoPullProjects = Effect.fn("autoPullProjects")(function* (
             ? Duration.toMillis(remoteRefreshFailureDelay(consecutiveFailures, pacing.interval))
             : 0,
         );
-        pacing.roots.set(cwd, { consecutiveFailures, retryAtMs: finishedAtMs + nextDelayMs });
+        pacing.roots.set(cwd, {
+          consecutiveFailures,
+          retryAtMs: finishedAtMs + nextDelayMs,
+          checkout: lasting ? checkout : undefined,
+        });
         if (failure) {
           yield* Effect.logWarning("Automatic project pull failed", {
             cwd,

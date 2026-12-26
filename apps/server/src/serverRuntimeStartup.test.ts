@@ -639,6 +639,8 @@ it.effect("queues commands until startup signals readiness", () =>
   }),
 );
 
+const layerNoCheckoutFiles = FileSystem.layerNoop({});
+
 it.effect("automatic pull backs off failing checkouts and paces slow ones", () =>
   Effect.gen(function* () {
     const attempts: string[] = [];
@@ -649,15 +651,7 @@ it.effect("automatic pull backs off failing checkouts and paces slow ones", () =
         Effect.suspend(() => {
           attempts.push(cwd);
           if (cwd === "/big") {
-            return TestClock.adjust(bigScan).pipe(
-              Effect.as(
-                remoteStatusDetails({
-                  isDefaultBranch: false,
-                  branch: "feature",
-                  upstreamRef: "origin/feature",
-                }),
-              ),
-            );
+            return TestClock.adjust(bigScan).pipe(Effect.as(remoteStatusDetails()));
           }
           return cwd === "/slow" && slowFails
             ? Effect.fail(
@@ -690,7 +684,7 @@ it.effect("automatic pull backs off failing checkouts and paces slow ones", () =
       projects,
       { ...DEFAULT_SERVER_SETTINGS, defaultAutoPull: true },
       pacing,
-    ).pipe(Effect.provide([git, workflow]));
+    ).pipe(Effect.provide([git, workflow, layerNoCheckoutFiles, Path.layer]));
     const passAfter = (seconds: number) =>
       Effect.gen(function* () {
         attempts.length = 0;
@@ -716,7 +710,7 @@ it.effect("automatic pull backs off failing checkouts and paces slow ones", () =
       projectsBig,
       { ...DEFAULT_SERVER_SETTINGS, defaultAutoPull: true },
       pacing,
-    ).pipe(Effect.provide([git, workflow]));
+    ).pipe(Effect.provide([git, workflow, layerNoCheckoutFiles, Path.layer]));
     const bigPassAfter = (seconds: number) =>
       Effect.gen(function* () {
         attempts.length = 0;
@@ -734,50 +728,96 @@ it.effect("automatic pull backs off failing checkouts and paces slow ones", () =
   }),
 );
 
-it.effect("automatic pull backs off a project folder that is gone or not a repository", () =>
-  Effect.gen(function* () {
-    const attempts: string[] = [];
-    // What the Git driver returns when the project folder was deleted: a success, not a failure.
-    const git = layerGitVcsDriver({
-      statusDetailsRemote: (cwd: string) =>
-        Effect.sync(() => {
-          attempts.push(cwd);
-          return remoteStatusDetails({
-            isRepo: false,
-            hasPrimaryRemote: false,
-            defaultBranch: null,
-            isDefaultBranch: false,
-            branch: null,
-            upstreamRef: null,
-            hasUpstream: false,
-          });
-        }),
-    });
-    const workflow = GitWorkflowService.layerGitOnly.pipe(
-      Layer.provide([
-        git,
-        layerStubVcsDriverRegistry,
-        FileSystem.layerNoop({ realPath: Effect.succeed }),
-      ]),
-    );
-    const pacing: ServerRuntimeStartup.AutoPullPacing = {
-      interval: Duration.seconds(30),
-      roots: new Map(),
-    };
-    const pass = ServerRuntimeStartup.autoPullProjects(
-      [{ id: ProjectId.make("/gone"), workspaceRoot: "/gone" }],
-      { ...DEFAULT_SERVER_SETTINGS, defaultAutoPull: true },
-      pacing,
-    ).pipe(Effect.provide([git, workflow]));
+it.effect(
+  "automatic pull asks a checkout it cannot pull less often, until that checkout changes",
+  () =>
+    Effect.gen(function* () {
+      const attempts: string[] = [];
+      // What the Git driver returns when the project folder was deleted: a success, not a failure.
+      const gone = {
+        isRepo: false,
+        hasPrimaryRemote: false,
+        defaultBranch: null,
+        isDefaultBranch: false,
+        branch: null,
+        upstreamRef: null,
+        hasUpstream: false,
+      };
+      const answers: Record<string, Parameters<typeof remoteStatusDetails>[0]> = {
+        "/gone": gone,
+        "/no-upstream": { upstreamRef: null, hasUpstream: false },
+        "/other-branch": { isDefaultBranch: false, branch: "feature" },
+        "/edited": { behindCount: 1 },
+        "/healthy": {},
+      };
+      const roots = Object.keys(answers);
+      const changedAt = new Map(roots.map((root) => [`${root}/.git/HEAD`, 0]));
+      const git = layerGitVcsDriver({
+        statusDetailsRemote: (cwd: string) =>
+          Effect.sync(() => {
+            attempts.push(cwd);
+            return remoteStatusDetails(answers[cwd]);
+          }),
+        statusDetailsLocal: () =>
+          Effect.succeed(localStatusDetails({ behindCount: 1, hasWorkingTreeChanges: true })),
+      });
+      const files = FileSystem.layerNoop({
+        realPath: Effect.succeed,
+        stat: (file) =>
+          Effect.succeed({
+            mtime: Option.some(DateTime.toDateUtc(DateTime.makeUnsafe(changedAt.get(file) ?? 0))),
+          } as FileSystem.File.Info),
+      });
+      const workflow = GitWorkflowService.layerGitOnly.pipe(
+        Layer.provide([git, layerStubVcsDriverRegistry, files]),
+      );
+      const pass = ServerRuntimeStartup.autoPullProjects(
+        roots.map((root) => ({ id: ProjectId.make(root), workspaceRoot: root })),
+        { ...DEFAULT_SERVER_SETTINGS, defaultAutoPull: true },
+        { interval: Duration.seconds(30), roots: new Map() },
+      ).pipe(Effect.provide([git, workflow, files, Path.layer]));
+      const passes = (count: number) =>
+        Effect.gen(function* () {
+          attempts.length = 0;
+          for (let i = 0; i < count; i++) {
+            yield* TestClock.adjust(Duration.seconds(30));
+            yield* pass;
+          }
+          return Object.fromEntries(
+            roots.map((root) => [root, attempts.filter((cwd) => cwd === root).length]),
+          );
+        });
 
-    yield* pass;
-    for (let i = 0; i < 5; i++) {
-      yield* TestClock.adjust(Duration.seconds(30));
-      yield* pass;
-    }
-    // Six passes over three minutes: a missing folder must not spawn Git on every one of them.
-    assert.isBelow(attempts.length, 6);
-  }),
+      // The first hour: 30 s, 60 s, ... up to 15 minutes, while a healthy checkout keeps every pass.
+      const hour = yield* passes(120);
+      assert.deepStrictEqual(hour, {
+        "/gone": 8,
+        "/no-upstream": 8,
+        "/other-branch": 8,
+        "/edited": 8,
+        "/healthy": 120,
+      });
+
+      // A switch back to the default branch, made anywhere, is noticed on the next pass.
+      answers["/other-branch"] = {};
+      changedAt.set("/other-branch/.git/HEAD", 1);
+      assert.deepStrictEqual(yield* passes(1), {
+        "/gone": 0,
+        "/no-upstream": 0,
+        "/other-branch": 1,
+        "/edited": 0,
+        "/healthy": 1,
+      });
+      // A change that does not make it pullable starts the waits over, even on a pass it was due on.
+      changedAt.set("/no-upstream/.git/config", 1);
+      assert.deepStrictEqual(yield* passes(4), {
+        "/gone": 1,
+        "/no-upstream": 3,
+        "/other-branch": 4,
+        "/edited": 1,
+        "/healthy": 4,
+      });
+    }),
 );
 
 it.effect("automatic pull only updates enabled, behind, clean default-branch checkouts", () =>
@@ -857,7 +897,7 @@ it.effect("automatic pull only updates enabled, behind, clean default-branch che
         "/switched": true,
         "/disabled": false,
       }),
-    ).pipe(Effect.provide([git, workflow]));
+    ).pipe(Effect.provide([git, workflow, layerNoCheckoutFiles, Path.layer]));
 
     assert.deepStrictEqual(pulled, ["/clean"]);
     // Roots are checked concurrently, so the read order is not fixed.
@@ -867,7 +907,7 @@ it.effect("automatic pull only updates enabled, behind, clean default-branch che
     yield* ServerRuntimeStartup.autoPullProjects(
       [project("/inherited"), project("/opted-out"), project("/dirty")],
       { ...overrides({ "/opted-out": false }), defaultAutoPull: true },
-    ).pipe(Effect.provide([git, workflow]));
+    ).pipe(Effect.provide([git, workflow, layerNoCheckoutFiles, Path.layer]));
     assert.deepStrictEqual(pulled, ["/inherited"]);
   }),
 );
