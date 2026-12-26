@@ -37,6 +37,7 @@ export interface StoryProviderConfig {
   readonly supportsResumeTurn?: boolean;
   readonly reportsSteerAcceptance?: boolean;
   readonly prefersMessageReferences?: boolean;
+  readonly keepsPromptStart?: boolean;
   readonly backgroundTasksEndWithProcess?: true;
   readonly hasPendingBackgroundWork?: Effect.Effect<boolean>;
   readonly handOffThread?: (
@@ -187,6 +188,7 @@ export const make = (input: {
           capabilities,
         }),
         prefersMessageReferences: input.config.prefersMessageReferences === true,
+        keepsPromptStart: input.config.keepsPromptStart,
         supportsRestartSteerReceipts: () => driver === "codex",
         reportsSteerAcceptance: input.config.reportsSteerAcceptance === true,
         ...(input.config.backgroundTasksEndWithProcess === true
@@ -259,6 +261,7 @@ export const make = (input: {
             runId: turn.runId,
             messageId: turn.message.messageId,
             text: turn.message.text,
+            contextBefore: turn.message.text.slice(0, turn.inlineContextLength ?? 0),
             attachments: turn.message.attachments.map((attachment) => attachment.name),
             model: turn.modelSelection.model,
             cwd: turn.runtimePolicy.cwd,

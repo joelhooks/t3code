@@ -631,6 +631,52 @@ describe("Regressions: Provider turn startup", () => {
     );
   });
 
+  it.effect.each([false, true])(
+    "marks a switch's record as context only where it stands before the message (below: %s)",
+    (keepsPromptStart) => {
+      const t = Thread.ref("record-place");
+      const switched = Story.make({
+        name: "record-place",
+        providers: {
+          codex: { driver: "codex" },
+          claude: { driver: "claudeAgent", keepsPromptStart },
+        },
+      });
+      const { codex, claude } = switched.providers;
+      return switched(
+        Story.when(Thread.create(t)),
+        Story.when(Thread.send(t, "OLD_REQUEST")),
+        Story.turnStarts(t, "OLD_REQUEST", { provider: codex }),
+        Story.emit(Provider.turnCompleted(t)),
+        Story.when(Thread.record(t, "NOTE", "next")),
+        Story.when(
+          Thread.switchProvider(t, {
+            instanceId: ProviderInstanceId.make("claude"),
+            model: "claude-test",
+          }),
+        ),
+        Story.when(Thread.send(t, "NEW_REQUEST")),
+        Story.call(codex.unloadThread, { threadId: t }),
+        Story.succeed(codex.unloadThread),
+        Story.call(
+          claude.startTurn,
+          keepsPromptStart
+            ? {
+                threadId: t,
+                text: /^User message:\nNEW_REQUEST\n\n[^\n]*T3 Code adds[^\n]*\n[\s\S]*NOTE[\s\S]*record of this thread follows[\s\S]*OLD_REQUEST[\s\S]*at the top, before this record[^\n]*$/,
+                contextBefore: "",
+              }
+            : {
+                threadId: t,
+                text: /User message:\nNEW_REQUEST$/,
+                contextBefore: /OLD_REQUEST[\s\S]*NOTE[\s\S]*User message:\n$/,
+              },
+        ),
+        Story.succeed(claude.startTurn),
+      );
+    },
+  );
+
   it.effect("[#59206] Codex does not get another thread's full message as user input", () => {
     const thread = Thread.ref("inter-thread-receiver");
     const body = `MARKER_UPDATE_BODY ${"recognizable update text ".repeat(80)}`;

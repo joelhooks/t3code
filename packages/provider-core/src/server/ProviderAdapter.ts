@@ -690,7 +690,11 @@ export interface ProviderAdapterTurnInput {
   readonly rootNodeId: NodeId;
   readonly providerThread: OrchestrationV2ProviderThread;
   readonly message: ProviderAdapterTurnMessage;
-  /** Leading characters of `message.text` that are inline handoff context, not the user's words. */
+  /**
+   * Leading characters of `message.text` that are inline handoff context, not the user's words.
+   * Left out when a handoff stands below those words instead (`keepsPromptStart`), so without it the
+   * text can still hold more than they wrote.
+   */
   readonly inlineContextLength?: number;
   /**
    * Run right before the prompt can first reach the provider, after every wait that sends nothing.

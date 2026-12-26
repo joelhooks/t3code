@@ -43,6 +43,8 @@ export interface StartTurnCallView extends CallViewBase {
   readonly runId: RunId;
   readonly messageId: MessageId;
   readonly text: string;
+  /** The part of `text` that T3 marks as standing before the user's words. */
+  readonly contextBefore: string;
   readonly attachments: ReadonlyArray<string>;
   readonly model: string;
   readonly cwd: string | null;

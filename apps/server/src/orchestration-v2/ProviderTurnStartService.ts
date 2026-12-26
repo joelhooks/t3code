@@ -3910,7 +3910,7 @@ export const layer: Layer.Layer<
                       ? {}
                       : { attachments: [...missedAttachments, ...turnInput.message.attachments] }),
                   },
-                  ...(text === userText
+                  ...(text === userText || recordBelow !== ""
                     ? {}
                     : { inlineContextLength: text.length - userText.length }),
                   ...(delivery.inlineHandoffs.length === 0
