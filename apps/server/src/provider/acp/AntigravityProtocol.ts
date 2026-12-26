@@ -961,6 +961,7 @@ export function makeAntigravityCompactionWatch() {
       // A stopped reply leaves its text without a report.
       shown = false;
       compactRequested = texts.some((text) => /^\s*\/compact(?:\s|$)/.test(text));
+      // A message sent into this turn must not clear it; the next report does, a summary's included.
       informed ||= texts.some((text) => text.includes("<t3_code_instructions>"));
     },
     /** True when this report shows that agy compacted before the reply it closes. */

@@ -1309,6 +1309,11 @@ describe("makeAntigravityCompactionWatch", () => {
       [level(41518), PROMPT, text, report(18597), PROMPT, text, report(18692)],
       [3],
     ],
+    [
+      "after a loaded session's first turn, with T3's instructions, was stopped",
+      [level(40000), INFORMED, PROMPT, report(41000), text, report(12000)],
+      [5],
+    ],
   ])("finds a compaction %s", (_, events, at) => {
     expect(found(events)).toEqual(at);
   });
