@@ -2,6 +2,7 @@ import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchem
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import { mSource } from "gt-i18n";
 import { describe, expect, it } from "vite-plus/test";
 import type { EnvironmentThreadShell } from "../state/models.ts";
 import {
@@ -365,6 +366,12 @@ describe("formatHomeDockSummary", () => {
     expect(splitHomeDockSummaryAccent("1 waiting for input")).toEqual({
       accentPrefix: "1 waiting for input",
       rest: "",
+    });
+    const spanish = ((message: string) =>
+      mSource(message).replace("2 urgent", "Urgentes: 2")) as typeof mSource;
+    expect(splitHomeDockSummaryAccent("Urgentes: 2 · 1 en curso", spanish)).toEqual({
+      accentPrefix: "Urgentes: 2",
+      rest: " · 1 en curso",
     });
     expect(splitHomeDockSummaryAccent("16 waiting")).toEqual({
       accentPrefix: null,
