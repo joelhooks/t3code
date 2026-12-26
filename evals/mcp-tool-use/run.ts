@@ -191,6 +191,13 @@ class EvalToolCallError extends Schema.TaggedError<EvalToolCallError>()("EvalToo
     return `The ${this.tool} tool call failed.`;
   }
 }
+
+/** The connection dropped before the model's answer was complete. */
+class AnswerCutOff extends Schema.TaggedError<AnswerCutOff>()("AnswerCutOff", {}) {
+  override get message(): string {
+    return "Responses stream ended without response.completed.";
+  }
+}
 const DEFERRED_LIST =
   /(The following deferred tools are now available via ToolSearch\.[^\n]*\n)((?:[^\n]+\n)*)/;
 const MODEL_LINE = /You are powered by the model named .+?\. The exact model ID is [\w.-]+\./;
@@ -542,6 +549,9 @@ const ApiResponse = Schema.Struct({
 });
 
 const emptyUsage = (): Usage => ({ input: 0, output: 0, cacheWrite: 0, cacheRead: 0 });
+/** `retries` counts shell answers asked for again, so a run on a bad connection shows it. */
+type ShellUsage = Usage & { retries: number };
+const emptyShellUsage = (): ShellUsage => ({ ...emptyUsage(), retries: 0 });
 const addUsage = (total: Usage, usage: typeof ApiResponse.Type.usage) => {
   total.input += usage.input_tokens;
   total.output += usage.output_tokens;
@@ -1188,7 +1198,7 @@ type Sample = {
   readonly tools: Array<ApiTool>;
   readonly repo: string;
   readonly shell: Array<ShellEntry>;
-  readonly shellUsage: Usage;
+  readonly shellUsage: ShellUsage;
   readonly linked: Set<string>;
   /** The branch PR the agent opened in this sample, which links alone do not prove. */
   openedPullRequest: number | undefined;
@@ -1259,7 +1269,7 @@ export const makeSample = (testCase: McpToolUseCase, base: Base): Sample => {
     tools: [...base.nativeTools],
     repo: testCase.setup.world?.repo ?? "acme/app",
     shell,
-    shellUsage: emptyUsage(),
+    shellUsage: emptyShellUsage(),
     linked: new Set([...urls, ...shell.flatMap(createdPullRequests)]),
     openedByBranch: new Map(),
     forgeChanges: [],
@@ -2618,7 +2628,15 @@ const simulate = Effect.fn("evaluateMcpToolUse.simulate")(function* (
     const body = shellRequest(sample, call, config.shellModel);
     const response = isPricedModel(config.shellModel)
       ? yield* callModel(config.apiKey, body, config.apiKey ? undefined : config.proxy)
-      : yield* callCodex(config, shellResponsesRequest(body));
+      : yield* callCodex(config, shellResponsesRequest(body)).pipe(
+          // The agent has seen nothing of a dropped shell answer, so one repeat changes no result.
+          Effect.catchTags({
+            AnswerCutOff: () => {
+              sample.shellUsage.retries++;
+              return callCodex(config, shellResponsesRequest(body));
+            },
+          }),
+        );
     addUsage(sample.shellUsage, response.usage);
     output = shellOutput(response.content);
   }
@@ -3449,8 +3467,7 @@ const callCodex = Effect.fn("evaluateMcpToolUse.callCodex")(function* (
     .filter((line) => line.startsWith("data: "))
     .map((line) => JSON.parse(line.slice(6)) as Record<string, unknown>)
     .find((event) => event.type === "response.completed");
-  if (!completed)
-    return yield* Effect.die(new Error("Responses stream ended without response.completed."));
+  if (!completed) return yield* new AnswerCutOff();
   const response = yield* decodeCodexResponse(completed.response);
   return {
     raw: response.output,
@@ -3575,7 +3592,7 @@ const runSample = Effect.fn("evaluateMcpToolUse.runSample")(function* (
   testCase: McpToolUseCase,
   config: Config,
   base: Base,
-  spent: { readonly usage: Usage; readonly shellUsage: Usage },
+  spent: { readonly usage: Usage; readonly shellUsage: ShellUsage },
 ) {
   const sample = { ...makeSample(testCase, base), shellUsage: spent.shellUsage };
   yield* withDevices(sample);
@@ -3775,7 +3792,7 @@ type ResultRow = Pick<McpToolUseCase, "id" | "kind" | "pattern"> & {
   /** Set when the sample could not run to the end, even after retries. It is not graded. */
   readonly error?: string;
   readonly usage: Usage;
-  readonly shellUsage: Usage;
+  readonly shellUsage: ShellUsage;
 };
 
 /** The share of samples that passed. Samples that errored are left out: NaN if all did. */
@@ -3840,11 +3857,15 @@ export const summarize = (
     "- native-subagent cases are approximate: the harness gives subagents their own system prompt, which this runner does not rebuild. T3's append is left out and its SubagentStart hook context added after the task.";
   const identityNote = `- The captured Claude Code identity line is replaced with "${NEUTRAL_IDENTITY}"`;
   const finished = rows.filter((row) => row.error === undefined).length;
+  const retried = rows.filter((row) => row.shellUsage.retries > 0);
+  const retries = retried.reduce((sum, row) => sum + row.shellUsage.retries, 0);
+  const retryNote = `- Shell answers asked for again after a dropped connection: ${retries}, in ${retried.length} of ${rows.length} samples.`;
   return [
     "# MCP tool-use eval\n",
     `- ${options.header}`,
     `- Pass: ${percent(passRate(rows))} of ${finished} samples.`,
     ...(errors.length > 0 ? [errorNote] : []),
+    ...(retries > 0 ? [retryNote] : []),
     codex
       ? "- Cost: the agent is not priced. The Codex model provider (see README) may use a subscription or bill an API key per token; agent tokens are below."
       : `- Estimated cost $${cost.toFixed(2)}, $${(cost / rows.length).toFixed(3)} per sample.`,
@@ -4194,7 +4215,7 @@ const main = Effect.gen(function* () {
       codeMode: usesCodeMode(testCase),
       shellModel: config.shellModel,
     };
-    const usage = { usage: emptyUsage(), shellUsage: emptyUsage() };
+    const usage = { usage: emptyUsage(), shellUsage: emptyShellUsage() };
     const privateValues = [config.apiKey, ...Object.values(config.proxy?.headers ?? {})]
       .flatMap((value) => [value, value.replace(/^Bearer /i, "")])
       .filter(Boolean);

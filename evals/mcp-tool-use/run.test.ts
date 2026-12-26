@@ -6,6 +6,8 @@ import * as Layer from "effect/Layer";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import { assert, expect, it } from "@effect/vitest";
 
 import {
@@ -964,20 +966,63 @@ it("requires successful managed open and a capture attempt for each UI case", ()
   }
 });
 
+it.effect("asks for a dropped shell answer once more and counts it", () =>
+  Effect.gen(function* () {
+    const cut = 'data: {"type":"response.created"}\n\n';
+    const whole = `data: ${JSON.stringify({
+      type: "response.completed",
+      response: {
+        output: [{ type: "message", content: [{ type: "output_text", text: "/home/user" }] }],
+        usage: {
+          input_tokens: 5,
+          output_tokens: 1,
+          input_tokens_details: { cached_tokens: 0 },
+        },
+      },
+    })}\n\n`;
+    const answers = [cut, whole, cut, cut, whole];
+    const client = HttpClient.make((request) =>
+      Effect.sync(() => HttpClientResponse.fromWeb(request, new Response(answers.shift()))),
+    );
+    const base = buildBase(template, { model: "claude-sonnet-5-5", keepUserInstructions: false });
+    const sample = makeSample(deviceCases()[0]!, base);
+    sample.tools.push({ name: "Bash" });
+    const run = answerToolCall(
+      sample,
+      {
+        apiKey: "",
+        model: "claude-sonnet-5-5",
+        effort: "high",
+        maxSteps: 6,
+        shellModel: "gpt-6.1-terra",
+        proxy: { url: "http://proxy.test/v1", headers: {} },
+      },
+      { type: "tool_use", id: "a", name: "Bash", input: { command: "pwd" } },
+    ).pipe(Effect.provideService(HttpClient.HttpClient, client));
+
+    assert.equal((yield* run).content, "/home/user");
+    assert.equal(sample.shellUsage.retries, 1);
+    // A second drop in a row ends the sample, as before.
+    assert.equal((yield* Effect.exit(run))._tag, "Failure");
+    assert.equal(sample.shellUsage.retries, 2);
+    assert.deepEqual(answers, [whole]);
+  }),
+);
+
 it("leaves errored samples out of pass rates and lists them in the summary", () => {
   const usage = { input: 10, output: 0, cacheWrite: 0, cacheRead: 0 };
-  const row = (id: string, pass: boolean, error?: string) => ({
+  const row = (id: string, pass: boolean, error?: string, retries = 0) => ({
     id,
     kind: "bad" as const,
     pattern: "device",
     role: "top",
     pass,
     usage,
-    shellUsage: usage,
+    shellUsage: { ...usage, retries },
     ...(error === undefined ? {} : { error }),
   });
   const summary = summarize(
-    [row("A", true), row("A", false, "Model API 429"), row("B", false, "Model API 429")],
+    [row("A", true), row("A", false, "Model API 429"), row("B", false, "Model API 429", 2)],
     { header: "run", shellModel: "claude-haiku-5-5", model: "claude-sonnet-5-5" },
     new Map([["A", 0.5]]),
   );
@@ -987,6 +1032,7 @@ it("leaves errored samples out of pass rates and lists them in the summary", () 
   assert.include(summary, "| B | - of 0, 1 errored | new | |");
   // Errored samples' tokens still count: 3 rows of 10 input tokens each.
   assert.include(summary, "input 30");
+  assert.include(summary, "after a dropped connection: 2, in 1 of 3 samples.");
 });
 
 it.effect("fleet case worlds survive decoding and reach the product-backed runner", () =>
