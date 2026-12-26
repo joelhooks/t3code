@@ -42,7 +42,7 @@ export function ProviderSubagentBar(props: {
       <View
         accessible
         accessibilityLabel={gt`${{ modelDescription }} subagent, ${{ statusLabel }}. It runs on its own and cannot take messages.`}
-        className="min-w-0 flex-1 gap-0.5"
+        className="min-w-[50%] flex-1 gap-0.5"
       >
         <View className="min-w-0 flex-row items-center gap-1.5">
           {props.provider ? (
@@ -72,16 +72,18 @@ export function ProviderSubagentBar(props: {
           {visibleStatus}
         </Text>
       </View>
-      {props.inspect ? (
-        <Button
-          label={gt({ context: "noun, opens the subagent's work log" })`Work`}
-          tone="secondary"
-          onPress={() => setInspecting(true)}
-        />
-      ) : null}
-      {props.onOpenParent ? (
-        <Button label={gt`Open parent`} tone="secondary" onPress={props.onOpenParent} />
-      ) : null}
+      <View className="max-w-full shrink flex-row flex-wrap justify-end gap-2">
+        {props.inspect ? (
+          <Button
+            label={gt({ context: "noun, opens the subagent's work log" })`Work`}
+            tone="secondary"
+            onPress={() => setInspecting(true)}
+          />
+        ) : null}
+        {props.onOpenParent ? (
+          <Button label={gt`Open parent`} tone="secondary" onPress={props.onOpenParent} />
+        ) : null}
+      </View>
       {props.inspect && inspecting ? (
         <NativeChildWorkSheet {...props.inspect} onClose={() => setInspecting(false)} />
       ) : null}

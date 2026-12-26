@@ -2630,7 +2630,7 @@
   "31534e5a9b2104e4": "Aún no hay transcripción.",
   "80495e728ff94d05": [["statusLabel"], ". Funciona por su cuenta y no acepta mensajes."],
   "5de8bd442d1af980": "Trabajo",
-  "43d4ed1d0f0b2b36": "Abrir el principal",
+  "43d4ed1d0f0b2b36": "Abrir el hilo principal",
   "79439ef13d052933": "Cola en pausa",
   "9df6e76c54408bf3": "Reanudar la cola",
   "5ac735f4140f3a07": ["No se pudo enviar el mensaje en cola. ", ["reason"]],

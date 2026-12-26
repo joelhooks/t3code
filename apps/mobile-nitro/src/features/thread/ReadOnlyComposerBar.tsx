@@ -5,7 +5,8 @@ import { useTheme } from "../../ui/theme.ts";
 
 /**
  * apps/mobile's ReadOnlyComposerBar: stands where the composer would for a thread that takes no
- * messages. `children` say what the thread is and how it is doing, then any actions.
+ * messages. `children` say what the thread is and how it is doing, then any actions,
+ * which go below when `children` leave them no room.
  */
 export function ReadOnlyComposerBar(props: { readonly children: ReactNode }) {
   const theme = useTheme();
@@ -13,7 +14,9 @@ export function ReadOnlyComposerBar(props: { readonly children: ReactNode }) {
     <View
       layout={{
         flexDirection: "row",
+        flexWrap: "wrap",
         alignItems: "center",
+        justifyContent: "flex-end",
         gap: 12,
         paddingTop: 8,
         paddingBottom: 8,

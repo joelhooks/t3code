@@ -2630,7 +2630,7 @@
   "31534e5a9b2104e4": "Ingen transkription än.",
   "80495e728ff94d05": [["statusLabel"], ". Den körs på egen hand och kan inte ta emot meddelanden."],
   "5de8bd442d1af980": "Arbete",
-  "43d4ed1d0f0b2b36": "Öppna överordnad",
+  "43d4ed1d0f0b2b36": "Öppna överordnad tråd",
   "79439ef13d052933": "Kön är pausad",
   "9df6e76c54408bf3": "Återuppta kön",
   "5ac735f4140f3a07": ["Kunde inte skicka köat meddelande. ", ["reason"]],
