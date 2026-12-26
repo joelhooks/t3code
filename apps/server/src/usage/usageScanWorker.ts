@@ -29,6 +29,7 @@ export async function runUsageScanWorker([stateDir, baseDir]: readonly string[])
         readSummary: (input) =>
           Effect.flatMap(Deferred.await(service), (usage) => usage.readSummary(input)),
         refreshRates: () => Effect.flatMap(Deferred.await(service), (usage) => usage.refreshRates),
+        readRates: () => Effect.flatMap(Deferred.await(service), (usage) => usage.readRates),
         flush: () => Effect.flatMap(Deferred.await(service), (usage) => usage.awaitPersisted),
       },
       run: runFork,

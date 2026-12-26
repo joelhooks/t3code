@@ -203,6 +203,12 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
           : {}),
         // Handoffs stored by an earlier version still hold what was typed.
         text: quoteSlashCommands(removeSecrets(message.text)),
+        ...(message.attachedComments === undefined
+          ? {}
+          : { attachedComments: quoteSlashCommands(removeSecrets(message.attachedComments)) }),
+        ...(message.attachedExcerpts === undefined
+          ? {}
+          : { attachedExcerpts: quoteSlashCommands(removeSecrets(message.attachedExcerpts)) }),
       }));
     const oldContext = quoteSlashCommands(
       removeSecrets(

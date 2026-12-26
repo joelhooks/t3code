@@ -39,6 +39,7 @@ export interface StoryProviderConfig {
   readonly prefersMessageReferences?: boolean;
   readonly keepsPromptStart?: boolean;
   readonly backgroundTasksEndWithProcess?: true;
+  readonly rollbackKeepsBackgroundWork?: true;
   readonly hasPendingBackgroundWork?: Effect.Effect<boolean>;
   readonly handOffThread?: (
     providerSessionId: ProviderSessionId,
@@ -348,7 +349,12 @@ export const make = (input: {
               Effect.map(
                 (snapshot) =>
                   snapshot ?? {
-                    providerThread: rollback.providerThread,
+                    providerThread: {
+                      ...rollback.providerThread,
+                      ...(input.config.rollbackKeepsBackgroundWork === true
+                        ? { rollbackKeptBackgroundWork: true as const }
+                        : {}),
+                    },
                     messages: [],
                     runtimeRequests: [],
                   },

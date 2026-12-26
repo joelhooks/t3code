@@ -114,6 +114,7 @@ const ACTION_ICONS: Record<string, AppSymbolName> = {
   home: "crown",
   inbox: "tray",
   usage: "chart.bar.xaxis",
+  wrapped: "star",
   archive: "archivebox",
   files: "doc.text",
   agents: "person.2",
@@ -430,6 +431,13 @@ export function CommandPalette(props: {
             },
           ]
         : []),
+      {
+        key: "wrapped",
+        kind: "action",
+        title: gt`Open Wrapped 2026`,
+        searchTerms: ["wrapped", "year", "recap", "review", "stats", "share"],
+        run: () => navigation.navigate("Wrapped"),
+      },
       {
         key: "usage",
         kind: "action",

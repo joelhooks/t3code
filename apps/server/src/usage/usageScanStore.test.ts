@@ -42,7 +42,7 @@ const setup = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = `${yield* fileSystem.makeTempDirectoryScoped()}/cache.sqlite`;
   const server = makeScanStore(path, TEST_FORMAT_MAP);
-  const restart = server.pipe(Effect.flatMap((store) => store.load));
+  const restart = server.pipe(Effect.flatMap((store) => store.load(new Map())));
   const edit = (sql: string) => {
     const db = new NodeSqlite.DatabaseSync(path);
     db.exec(sql);
@@ -61,7 +61,7 @@ describe("usage scan store", () => {
         ["/a", file(2, 3)],
       ]);
       yield* first.save(mine, { coveredSince: { claude: 1 } });
-      yield* second.load;
+      yield* second.load(new Map());
       yield* second.save(new Map([["/other", file(9)]]), {});
       assert.deepStrictEqual([...(yield* restart)!.files.keys()], ["/other"]);
 

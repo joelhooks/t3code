@@ -443,7 +443,11 @@ export const Thread = {
   promoteQueued: (
     threadId: ThreadId,
     indexOrRunId: number | RunId = 0,
-    options: { readonly unattended?: boolean } = {},
+    options: {
+      readonly unattended?: boolean;
+      /** The run the client still shows as running, by position. */
+      readonly shownRun?: number;
+    } = {},
   ): CommandBuilder => ({
     _tag: "CommandBuilder",
     label: `queued-message.promote-to-steer (${String(indexOrRunId)})`,
@@ -451,7 +455,9 @@ export const Thread = {
     build: Effect.fn("Story.Thread.promoteQueued")(function* (ctx, tid) {
       const projection = yield* projectionOf(ctx.orchestrator, tid);
       const targetRunId = yield* orFail(
-        activeRunId(projection),
+        options.shownRun === undefined
+          ? activeRunId(projection)
+          : projection.runs[options.shownRun]?.id,
         `Thread.promoteQueued: ${tid} has no active run`,
       );
       const queued = yield* orFail(

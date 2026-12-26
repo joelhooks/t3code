@@ -54,6 +54,7 @@ const setup = Effect.gen(function* () {
     scan: () => Effect.succeed([]),
     resolveServiceTiers: () => Effect.succeed([]),
     accessRequests: () => Effect.succeed([]),
+    t3Sessions: () => Effect.succeed(new Set()),
     fetchRates: () =>
       Effect.succeed({ "claude-fable-5": { input_cost_per_token: 0, output_cost_per_token: 0.5 } }),
   });

@@ -24,6 +24,7 @@ import type {
 } from "@t3tools/provider-core/server/usage";
 import { piLaunchSessionDir } from "@t3tools/provider-pi/server/usage";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { readOnly } from "@t3tools/shared/nodeSqliteClient";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -33,6 +34,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerConfig from "../config.ts";
 import { BUILT_IN_USAGE_DRIVERS, type BuiltInUsageReadersEnv } from "../provider/builtInDrivers.ts";
@@ -96,6 +98,8 @@ export class UsageSources extends Context.Service<
     readonly accessRequests: (input: {
       readonly settingsId: string;
     }) => Effect.Effect<ReadonlyArray<UsageAccessRequest>, UsageReadError>;
+    /** Sessions T3 Code ran, by the provider's own id. */
+    readonly t3Sessions: () => Effect.Effect<ReadonlySet<string>, UsageReadError>;
     /** Null when the document could not be fetched. */
     readonly fetchRates: (input: {
       readonly url: string;
@@ -157,6 +161,7 @@ export const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
   const settingsService = yield* ServerSettings.ServerSettingsService;
   const httpClient = yield* HttpClient.HttpClient;
+  const sql = yield* SqlClient.SqlClient;
   const hostEnvironment = yield* HostProcess.Environment;
   const hostPlatform = yield* HostProcess.Platform;
   const readerContext = yield* Effect.context<BuiltInUsageReadersEnv>();
@@ -171,6 +176,37 @@ export const make = Effect.gen(function* () {
         }),
     ),
   );
+
+  // Without them usage still adds up, only not how much of it T3 Code ran. An imported session ran
+  // elsewhere until T3 Code resumes it, and then a run attempt names it.
+  const t3Sessions = Effect.fn("UsageSources.t3Sessions")(function* () {
+    return yield* sql<{ readonly sessionId: string }>`
+      SELECT json_extract(payload_json, '$.nativeThreadRef.nativeId') AS "sessionId"
+      FROM orchestration_v2_projection_provider_threads
+      WHERE json_extract(payload_json, '$.nativeThreadRef.nativeId') IS NOT NULL
+        AND COALESCE(thread_id, '') NOT LIKE 'import:%'
+        AND COALESCE(thread_id, '') NOT LIKE 'thread:import:%'
+      UNION
+      SELECT json_extract(payload_json, '$.nativeConversationHeadRef.nativeId')
+      FROM orchestration_v2_projection_provider_threads
+      WHERE json_extract(payload_json, '$.nativeConversationHeadRef.nativeId') IS NOT NULL
+        AND COALESCE(thread_id, '') NOT LIKE 'import:%'
+        AND COALESCE(thread_id, '') NOT LIKE 'thread:import:%'
+      UNION
+      -- A thread that moved on to a new session only names the last one. Its attempts keep the rest.
+      SELECT json_extract(payload_json, '$.nativeThreadId')
+      FROM orchestration_v2_projection_run_attempts
+      WHERE json_extract(payload_json, '$.nativeThreadId') IS NOT NULL
+    `.pipe(
+      readOnly,
+      Effect.map((rows): ReadonlySet<string> => new Set(rows.map(({ sessionId }) => sessionId))),
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Could not read which sessions T3 Code ran", cause).pipe(
+          Effect.as<ReadonlySet<string>>(new Set()),
+        ),
+      ),
+    );
+  });
 
   // Everything about the settings that can change a summary.
   const settingsKey = (settings: ServerSettingsValue) => ({
@@ -435,6 +471,7 @@ export const make = Effect.gen(function* () {
     scan,
     resolveServiceTiers,
     accessRequests,
+    t3Sessions,
     fetchRates,
   });
 });

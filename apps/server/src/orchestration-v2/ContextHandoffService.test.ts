@@ -315,6 +315,163 @@ it.layer(layerTest)("ContextHandoffService token cap", (it) => {
         assert.include(handoff.summaryText, expected[0]!);
       }),
   );
+
+  it.effect("carries comments and excerpts the user attached, apart from the message text", () =>
+    Effect.gen(function* () {
+      const service = yield* ContextHandoffService.ContextHandoffServiceV2;
+      const element = {
+        pageUrl: "http://localhost:5173/cart",
+        pageTitle: "Cart",
+        tagName: "button",
+        selector: "#checkout",
+        htmlPreview: "<button id='checkout'>Pay</button>",
+        componentName: "CheckoutButton",
+        source: null,
+        styles: "color: rgb(1, 2, 3);",
+      };
+      const records = [
+        {
+          version: 1,
+          kind: "review-comment",
+          contextId: ComposerContextId.make("comment"),
+          label: "cart.ts L4",
+          sectionId: "section",
+          sectionTitle: "Working tree",
+          filePath: "src/cart.ts",
+          startIndex: 4,
+          endIndex: 4,
+          rangeLabel: "L4",
+          text: "Please rename this to grandTotal73",
+          diff: `+const total = 1;\n${"+x\n".repeat(4_000)}`,
+        },
+        {
+          version: 1,
+          kind: "preview-annotation",
+          contextId: ComposerContextId.make("annotation"),
+          label: "Cart",
+          annotationId: "annotation",
+          pageUrl: element.pageUrl,
+          pageTitle: element.pageTitle,
+          comment: "Make this button wider",
+          targetSummary: "button#checkout",
+          styleChanges: ["width: 240px"],
+          elements: [element],
+        },
+        {
+          version: 1,
+          kind: "element",
+          contextId: ComposerContextId.make("picked"),
+          label: "button",
+          ...element,
+        },
+        {
+          version: 1,
+          kind: "terminal",
+          contextId: ComposerContextId.make("terminal"),
+          label: "zsh 1-2",
+          terminalId: "terminal",
+          terminalLabel: "zsh",
+          lineStart: 1,
+          lineEnd: 2,
+          text: "$ vp test\nFAIL cart.test.ts",
+        },
+        {
+          version: 1,
+          kind: "terminal",
+          contextId: ComposerContextId.make("removed"),
+          label: "zsh 9",
+          terminalId: "terminal",
+          terminalLabel: "zsh",
+          lineStart: 9,
+          lineEnd: 9,
+          text: "removed from the message",
+        },
+      ] as const;
+      const commented = importedItem({
+        role: "user",
+        id: "commented",
+        text: "Fix [cart.ts L4](t3-context://v1/review-comment/comment) [Cart](t3-context://v1/preview-annotation/annotation) [button](t3-context://v1/element/picked) [zsh 1-2](t3-context://v1/terminal/terminal)",
+        ordinal: 1,
+      });
+      if (commented.type !== "user_message") return assert.fail("Expected a user message");
+      const items = [{ ...commented, context: { version: 1, records } as const }];
+      const createdAt = DateTime.makeUnsafe("2026-01-02T00:00:00.000Z");
+      const route = {
+        targetRunId: RunId.make("run:handoff-comments"),
+        transferId: null,
+        fromProviderThreadIds: [ProviderThreadId.make("provider-thread:source")],
+        toProviderThreadId: ProviderThreadId.make("provider-thread:target"),
+        fromProviderInstanceId: ProviderInstanceId.make("claude"),
+        toProviderInstanceId: ProviderInstanceId.make("codex"),
+        coveredRunOrdinals: { from: 1, to: 1 },
+        createdAt,
+      };
+      const handoffs = [
+        yield* service.prepareProviderHandoff({
+          ...route,
+          threadId: commented.threadId,
+          strategy: "full_thread_summary",
+          items,
+        }),
+        yield* service.prepareForkDelta({
+          ...route,
+          sourceThreadId: commented.threadId,
+          targetThreadId: ThreadId.make("thread:parent"),
+          deltaItems: items,
+        }),
+        yield* service.prepareLegacyImport({ ...route, threadId: commented.threadId, items }),
+      ];
+      for (const handoff of handoffs) {
+        const message = handoff.history?.messages[0];
+        assert.equal(message?.text, commented.text);
+        assert.equal(
+          message?.attachedComments,
+          [
+            "[Review comment comment]",
+            "file: src/cart.ts",
+            "range: L4 (4-4)",
+            "section: Working tree",
+            "comment:",
+            "  Please rename this to grandTotal73",
+            "[Preview annotation annotation]",
+            "page: Cart",
+            "url: http://localhost:5173/cart",
+            "comment: Make this button wider",
+            "targets: button#checkout",
+            "requested visual changes:",
+            "- width: 240px",
+            "element 1:",
+            "  url: http://localhost:5173/cart",
+            "  tag: button",
+            "  title: Cart",
+            "  selector: #checkout",
+            "  component: CheckoutButton",
+            "[Element picked]",
+            "url: http://localhost:5173/cart",
+            "tag: button",
+            "title: Cart",
+            "selector: #checkout",
+            "component: CheckoutButton",
+          ].join("\n"),
+        );
+        const excerpts = message?.attachedExcerpts ?? "";
+        assert.include(excerpts, "[Review comment comment diff]\n+const total = 1;\n+x");
+        // The diff takes the whole allowance, so the later captures are left out, not the message.
+        assert.isTrue(excerpts.endsWith("\n[truncated]"));
+        assert.isBelow(excerpts.length, 8_100);
+        assert.notInclude(excerpts, "FAIL cart.test.ts");
+        assert.notInclude(`${message?.attachedComments}${excerpts}`, "removed from the message");
+      }
+      assert.include(handoffs[0]!.summaryText, "Please rename this to grandTotal73");
+      assert.deepEqual(
+        ContextHandoffService.attachedContext(
+          { ...commented, context: { version: 1, records: records.slice(3) } },
+          8_000,
+        ),
+        { attachedExcerpts: "[Terminal terminal zsh lines 1-2]\n$ vp test\nFAIL cart.test.ts" },
+      );
+    }),
+  );
 });
 
 it.effect("caps the side chat context block without summarizing discarded parent history", () =>
@@ -912,6 +1069,135 @@ it.layer(layerTest)("ContextHandoffService long gaps", (it) => {
       );
       // The chat itself is not touched.
       assert.include(JSON.stringify(input.items), value);
+    }),
+  );
+
+  it.effect("takes secrets out of what a person attached, also where an excerpt is cut", () =>
+    Effect.gen(function* () {
+      const service = yield* ContextHandoffService.ContextHandoffServiceV2;
+      const { secretsDir } = yield* ServerConfig.ServerConfig;
+      const value = ["a1B2c3D4", "e5F6g7H8"].join("");
+      const base = { version: 1, label: "attached" } as const;
+      const element = {
+        pageUrl: `https://sam:${value}@example.com/`,
+        pageTitle: null,
+        tagName: "input",
+        selector: null,
+        htmlPreview: `<form><input name="password" value="kept"><pre>password: ${value}</pre></form>`,
+        componentName: null,
+        source: null,
+        styles: `background: url(https://sam:${value}@example.com/a.png)`,
+      };
+      const terminal = (contextId: string, text: string) =>
+        ({
+          ...base,
+          kind: "terminal",
+          contextId: ComposerContextId.make(contextId),
+          terminalId: "terminal",
+          terminalLabel: "zsh",
+          lineStart: 1,
+          lineEnd: 2,
+          text,
+        }) as const;
+      const records = [
+        {
+          ...base,
+          kind: "review-comment",
+          contextId: ComposerContextId.make("comment"),
+          sectionId: "section",
+          sectionTitle: "Working tree",
+          filePath: "src/login.ts",
+          startIndex: 1,
+          endIndex: 1,
+          rangeLabel: "L1",
+          text: `Use this one: password: ${value}`,
+          diff: `+const token = "${value}";`,
+        },
+        { ...base, kind: "element", contextId: ComposerContextId.make("picked"), ...element },
+        terminal("printed", `$ printenv\nAPI_TOKEN=${value}`),
+        terminal("card", `$ cat ${secretsDir}/files/example\nexample-value-1234`),
+      ] as const;
+      const item = importedItem({
+        role: "user",
+        id: "attached-secrets",
+        text: records.map((r) => `[x](t3-context://v1/${r.kind}/${r.contextId})`).join(" "),
+        ordinal: 1,
+      });
+      if (item.type !== "user_message") return assert.fail("Expected a user message");
+      const attached = { ...item, context: { version: 1, records } as const };
+      const input = switchedThread({ threadId: "thread:attached-secrets", turns: [] });
+      const { history } = yield* service.prepareProviderHandoff({ ...input, items: [attached] });
+      const message = history?.messages[0];
+      const handed = JSON.stringify(message);
+      assert.notInclude(handed, value.slice(0, 8));
+      assert.notInclude(handed, value.slice(-8));
+      assert.notInclude(handed, "example-value-1234");
+      assert.include(message?.attachedComments, "Use this one: password: [secret removed");
+      assert.include(message?.attachedExcerpts, "$ printenv\n[secret removed");
+      assert.include(message?.attachedExcerpts, '<input name="password" value="kept">');
+
+      // Every place the cut can fall, from before the key to behind it.
+      const lead = "x".repeat(200);
+      const long = { ...attached, text: "[x](t3-context://v1/terminal/long)" };
+      for (let cut = lead.length - 2; cut < lead.length + value.length + 14; cut += 1) {
+        const context = {
+          version: 1,
+          records: [terminal("long", `${lead} password: ${value} ${"y".repeat(400)}`)],
+        } as const;
+        const { attachedExcerpts } = ContextHandoffService.attachedContext(
+          { ...long, context },
+          cut,
+        )!;
+        assert.include(attachedExcerpts, lead.slice(0, 100));
+        assert.notInclude(attachedExcerpts, value.slice(0, 3), `cut at ${cut}`);
+      }
+      // The chat itself is not touched.
+      assert.include(JSON.stringify(attached), value);
+    }),
+  );
+
+  it.effect("a long excerpt costs no message its place or its length", () =>
+    Effect.gen(function* () {
+      const service = yield* ContextHandoffService.ContextHandoffServiceV2;
+      const input = switchedThread({
+        threadId: "thread:long-excerpts",
+        turns: Array.from({ length: 30 }, (_, index) => ({
+          prompt: `[x](t3-context://v1/terminal/log) request ${index} ${"word ".repeat(300)}`,
+          from: typed,
+          answer: `answer ${index}`,
+        })),
+      });
+      const attached = input.items.map((item) =>
+        item.type === "user_message"
+          ? {
+              ...item,
+              context: {
+                version: 1,
+                records: [
+                  {
+                    version: 1,
+                    kind: "terminal",
+                    contextId: ComposerContextId.make("log"),
+                    label: "log",
+                    terminalId: "terminal",
+                    terminalLabel: "zsh",
+                    lineStart: 1,
+                    lineEnd: 900,
+                    text: "log line\n".repeat(900),
+                  },
+                ],
+              } as const,
+            }
+          : item,
+      );
+      const plain = yield* service.prepareProviderHandoff(input);
+      const heavy = yield* service.prepareProviderHandoff({ ...input, items: attached });
+      const requests = (handoff: typeof plain) =>
+        handoff.history?.messages.flatMap(({ role, text }) => (role === "user" ? [text] : []));
+      assert.lengthOf(requests(plain)!, 30);
+      assert.deepEqual(requests(heavy), requests(plain));
+      assert.isTrue(heavy.history?.messages.some((m) => m.attachedExcerpts !== undefined));
+      assert.isAtMost(heavy.summaryText.length, 128_000);
     }),
   );
 
