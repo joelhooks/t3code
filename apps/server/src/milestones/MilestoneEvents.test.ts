@@ -200,6 +200,7 @@ const serve = Effect.gen(function* () {
             renew: () => Effect.succeed(false),
             touch: () => Effect.void,
             setWithheld: () => Effect.succeed(false),
+            sessionsThatMayAct: () => Effect.succeed([]),
             isWithheld: () => Effect.succeed(false),
             revokeProviderSession: () => Effect.void,
             revokeThread: () => Effect.void,

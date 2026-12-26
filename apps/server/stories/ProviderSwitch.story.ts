@@ -1331,6 +1331,27 @@ describe("Spec: A Schedule's Private Session Is Not Part Of A Switch", () => {
     },
   );
 
+  // A switch can't refuse tools to a start that has no login yet, so no old one may still run then.
+  it.effect("a start stopped while its session opens is over when the next one begins", () => {
+    const { story, t, turn, withoutTools, created } = chat("tools-opening", {
+      codex: {
+        scriptOpenSession: true,
+        idleTimeoutMs: 60_000,
+        hasPendingBackgroundWork: Effect.succeed(true),
+      },
+    });
+    const { codex } = story.providers;
+    return story(
+      created,
+      Story.when(Thread.send(t, "hello", model("codex"))),
+      Story.call(codex.openSession, { threadId: t }),
+      Story.when(Thread.stop(t)),
+      ...turn("claude", "work on this"),
+      // Its login ended with it, or Claude's start would have found one to refuse.
+      withoutTools(),
+    );
+  });
+
   // Only this catches tools coming back after the session opened, or staying when opening was stopped.
   it.effect("a session has its tools while it reopens, and not once that failed", () => {
     let working = true;

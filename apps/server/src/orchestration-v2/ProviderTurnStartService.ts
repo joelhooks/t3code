@@ -1681,18 +1681,11 @@ export const layer: Layer.Layer<
       const answersPrivateSession =
         message?.askingProviderThreadId !== undefined &&
         message.askingProviderThreadId === providerThread.id;
-      const losesThread = Effect.fnUntraced(function* (sessionId: ProviderSessionId) {
-        if (
-          sessionId === providerThread.providerSessionId ||
-          isScheduledFreshRun(run, projection.turnItems) ||
-          answersPrivateSession
-        )
-          return false;
-        const records = yield* scheduleRecords;
-        return (
-          !isScheduledFreshSession(records, providerThread.providerSessionId) &&
-          !isScheduledFreshSession(records, sessionId)
-        );
+      const takesThread = !isScheduledFreshRun(run, projection.turnItems) && !answersPrivateSession;
+      const mayKeepTools = Effect.map(scheduleRecords, (records) => {
+        const isPrivate = isScheduledFreshSession(records, providerSessionId);
+        return (sessionId: ProviderSessionId) =>
+          isPrivate || isScheduledFreshSession(records, sessionId);
       });
       const stillRunning: Array<string> = [];
       // A handoff keeps a replaced session up while its background work runs.
@@ -1701,20 +1694,20 @@ export const layer: Layer.Layer<
         readonly runtime: ProviderAdapter.ProviderAdapterSessionRuntime;
       }> = [];
       for (const replaced of projection.providerSessions) {
-        if (replaced.status === "stopped" || replaced.status === "error") continue;
+        if (
+          !takesThread ||
+          replaced.id === providerSessionId ||
+          replaced.status === "stopped" ||
+          replaced.status === "error"
+        )
+          continue;
         const live = yield* providerSessions.get(replaced.id, { touchActivity: false });
-        if (Option.isNone(live) || !(yield* losesThread(replaced.id))) continue;
+        if (Option.isNone(live) || (yield* mayKeepTools)(replaced.id)) continue;
         replacedSessions.push({ replaced, runtime: live.value });
       }
-      // The switch detaches an idle session before this, and that one keeps its login.
-      const withTools = yield* Effect.filter(
-        yield* providerSessions.sessionsWithTools(threadId),
-        losesThread,
-      );
       // Before the new provider has a prompt, and before asking the old one, which can fail.
-      yield* providerSessions.withholdTools(threadId, [
-        ...new Set([...replacedSessions.map(({ replaced }) => replaced.id), ...withTools]),
-      ]);
+      if (takesThread)
+        yield* providerSessions.withholdTools(threadId, providerSessionId, mayKeepTools);
       for (const { replaced, runtime } of replacedSessions) {
         // One left behind for a job's session that somebody went on with only loses its tools.
         if (replaced.providerInstanceId === run.providerInstanceId) continue;

@@ -67,6 +67,15 @@ export interface McpSessionRegistryShape {
     ownerSessionId: ProviderSessionId,
     withheld: boolean,
   ) => Effect.Effect<boolean>;
+  /**
+   * The sessions whose login for the thread may act. Asks for the login alone, on purpose: one
+   * works before its session is listed, and after that one was detached, whatever its status.
+   * A start that has no login yet is missed. That is safe only while a thread runs one start at a
+   * time and Stop ends that one before the next begins.
+   */
+  readonly sessionsThatMayAct: (
+    threadId: ThreadId,
+  ) => Effect.Effect<ReadonlyArray<ProviderSessionId>>;
   readonly isWithheld: (
     threadId: ThreadId,
     ownerSessionId: ProviderSessionId,
@@ -318,6 +327,17 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
         });
       },
     ),
+    sessionsThatMayAct: Effect.fn("McpSessionRegistry.sessionsThatMayAct")(function* (threadId) {
+      const { records, withheld } = yield* SynchronizedRef.get(state);
+      const threads = [...records.values()].map((record) => record.scope.thread);
+      return threads.flatMap((thread) =>
+        thread.threadId === threadId &&
+        thread.ownerSessionId !== undefined &&
+        !withheld.has(holderKey(thread))
+          ? [thread.ownerSessionId]
+          : [],
+      );
+    }),
     isWithheld: Effect.fn("McpSessionRegistry.isWithheld")(function* (threadId, ownerSessionId) {
       const { withheld } = yield* SynchronizedRef.get(state);
       return withheld.has(holderKey({ threadId, ownerSessionId }));

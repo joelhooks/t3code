@@ -394,20 +394,15 @@ export interface ProviderSessionManagerV2Shape {
     readonly runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy;
   }) => Effect.Effect<void>;
   /**
-   * The live sessions whose login for the thread works. One that serves several threads keeps it
-   * after it was detached from this one, and the thread no longer lists it then.
+   * Refuses the thread's T3 and MCP tools to every session that has a login for it, except the one
+   * that takes the thread over and those that `mayKeep` them. They keep their logins, so
+   * `returnTools` can undo it without a new process.
    */
-  readonly sessionsWithTools: (
+  readonly withholdTools: <E, R>(
     threadId: ThreadId,
-  ) => Effect.Effect<ReadonlyArray<ProviderSessionId>>;
-  /**
-   * Refuses the thread's T3 and MCP tools to sessions another provider takes the thread over from.
-   * They keep their logins, so `returnTools` can undo it without a new process.
-   */
-  readonly withholdTools: (
-    threadId: ThreadId,
-    from: ReadonlyArray<ProviderSessionId>,
-  ) => Effect.Effect<void>;
+    takenOverBy: ProviderSessionId,
+    mayKeep: Effect.Effect<(sessionId: ProviderSessionId) => boolean, E, R>,
+  ) => Effect.Effect<void, E, R>;
   /**
    * Gives the session its tools back, with the rights of now. Only the start of its own next turn
    * may ask for this, and only while it has the thread: a start that lost it changes nothing and
@@ -1016,7 +1011,7 @@ export const layerWithOptions = (
       const mcpPrepareLock = yield* KeyedLock.make<ThreadId>();
       /** The latest start each session's tools were returned for, until that start is settled. */
       const toolReturns = new Map<string, { readonly wereWithheld: boolean | undefined }>();
-      const withholdTools = Effect.fn("ProviderSessionManagerV2.withholdTools")(function* (
+      const withholdFrom = Effect.fn("ProviderSessionManagerV2.withholdFrom")(function* (
         threadId: ThreadId,
         from: ReadonlyArray<ProviderSessionId>,
       ) {
@@ -5082,21 +5077,27 @@ export const layerWithOptions = (
               ),
             ),
         ),
-        sessionsWithTools: Effect.fn("ProviderSessionManagerV2.sessionsWithTools")(
-          function* (threadId) {
-            const holders = [...(yield* Ref.get(sessions)).values()].filter((entry) =>
-              entry.mcpCredentialIdByThread.has(threadId),
+        withholdTools: Effect.fn("ProviderSessionManagerV2.withholdTools")(
+          function* (threadId, takenOverBy, mayKeep) {
+            const others = Effect.map(mcpSessionRegistry.sessionsThatMayAct(threadId), (ids) =>
+              ids.filter((id) => id !== takenOverBy),
             );
-            return yield* Effect.filter(
-              holders.map((entry) => entry.runtime.providerSessionId),
-              (id) =>
-                Effect.map(mcpSessionRegistry.isWithheld(threadId, id), (withheld) => !withheld),
+            // Most turns replace nobody, and who may keep them takes a read of the database.
+            if ((yield* mcpPrepareLock.withLock(threadId, others)).length === 0) return;
+            const keeps = yield* mayKeep;
+            // Read again with the lock held: in turn with a login being prepared, which would be
+            // missed, and with a return still under way, which would undo this.
+            yield* mcpPrepareLock.withLock(
+              threadId,
+              Effect.flatMap(others, (ids) =>
+                withholdFrom(
+                  threadId,
+                  ids.filter((id) => !keeps(id)),
+                ),
+              ),
             );
           },
         ),
-        // In turn with a return still under way, so that one cannot undo this.
-        withholdTools: (threadId, from) =>
-          mcpPrepareLock.withLock(threadId, withholdTools(threadId, from)),
         returnTools: Effect.fn("ProviderSessionManagerV2.returnTools")(
           function* (threadId, providerSessionId, hasThread) {
             const login = yield* mcpSessions.read(threadId, providerSessionId);
@@ -5123,7 +5124,7 @@ export const layerWithOptions = (
                 toolReturns.delete(key);
                 return wentOn || !start.wereWithheld
                   ? Effect.void
-                  : withholdTools(threadId, [providerSessionId]);
+                  : withholdFrom(threadId, [providerSessionId]);
               }).pipe(Effect.uninterruptible, (settle) =>
                 mcpPrepareLock.withLock(threadId, settle),
               );

@@ -2799,6 +2799,13 @@ describe("one tool login per provider session and thread", () => {
           })
           .pipe(Effect.andThen(mcpSessions.read(threadId, id(session)))),
       close: (session: string) => manager.close(id(session)),
+      /** As a turn's start on this session: the others lose their tools, unless they may keep them. */
+      takeOver: (session: string, ...mayKeep: ReadonlyArray<string>) =>
+        manager.withholdTools(
+          threadId,
+          id(session),
+          Effect.succeed((other) => mayKeep.map(id).includes(other)),
+        ),
       /** As the start of a turn that still has the thread. */
       returnTools: (session: string) =>
         manager
@@ -2856,7 +2863,7 @@ describe("one tool login per provider session and thread", () => {
   it.effect("a session that lost the thread may do nothing until its next turn", () =>
     withLogins(
       Effect.gen(function* () {
-        const { id, manager, mayAct, open, registry, returnTools, threadId } =
+        const { id, mayAct, open, registry, returnTools, takeOver, threadId } =
           yield* setup("withheld");
         const first = yield* open("a");
         // Another session of the same provider is somebody else, too.
@@ -2865,13 +2872,13 @@ describe("one tool login per provider session and thread", () => {
         const acting = Effect.forEach([first, sibling, other], mayAct);
         assert.deepEqual(yield* acting, [true, true, true]);
 
-        yield* manager.withholdTools(threadId, [id("a")]);
+        yield* takeOver("b", "job");
         assert.deepEqual(yield* acting, [false, true, true]);
         // Neither its own calls nor a session opened without a turn gives them back.
         assert.isFalse(yield* mayAct(yield* open("a")));
         yield* registry.touch(threadId, id("a"));
         assert.deepEqual(yield* acting, [false, true, true]);
-        yield* manager.withholdTools(threadId, [id("b")]);
+        yield* takeOver("a", "job");
         const settle = yield* returnTools("a");
         assert.deepEqual(yield* acting, [true, true, false]);
         yield* settle(true);
@@ -2880,13 +2887,61 @@ describe("one tool login per provider session and thread", () => {
     ),
   );
 
+  // Only this catches a switch that asks which sessions are open: one has its login before that.
+  it.effect("a login that is still being prepared at the switch has no tools after it", () =>
+    Effect.gen(function* () {
+      const preparing = yield* Deferred.make<void>();
+      const prepare = yield* Deferred.make<void>();
+      const switched = yield* Deferred.make<void>();
+      yield* withLogins(
+        Effect.gen(function* () {
+          const { mayAct, open, takeOver } = yield* setup("preparing");
+          const opening = yield* open("a").pipe(Effect.forkChild);
+          yield* Deferred.await(preparing);
+          const taking = yield* takeOver("b").pipe(Effect.forkChild({ startImmediately: true }));
+          yield* Deferred.succeed(prepare, undefined);
+          yield* Fiber.join(taking);
+          yield* Deferred.succeed(switched, undefined);
+          assert.isFalse(yield* mayAct(yield* Fiber.join(opening)));
+        }),
+        {
+          beforeOpen: () => Deferred.await(switched),
+          // The first thing read for a login, before there is one.
+          serverSettingsLayer: Layer.effect(
+            ServerSettings.ServerSettingsService,
+            Effect.map(ServerSettings.ServerSettingsService, (settings) => ({
+              ...settings,
+              getSettings: Deferred.succeed(preparing, undefined).pipe(
+                Effect.andThen(Deferred.await(prepare)),
+                Effect.andThen(settings.getSettings),
+              ),
+            })),
+          ).pipe(Layer.provide(ServerSettings.layerTest()), Layer.orDie),
+        },
+      );
+    }),
+  );
+
+  // Only this catches a switch that refuses just the logins it saw before it asked who may keep them.
+  it.effect("a login made while the switch asks who may keep theirs has no tools after it", () =>
+    withLogins(
+      Effect.gen(function* () {
+        const { id, manager, mayAct, open, threadId } = yield* setup("made-meanwhile");
+        const first = yield* open("a");
+        const asking = open("job").pipe(Effect.as(() => false));
+        yield* manager.withholdTools(threadId, id("b"), asking);
+        assert.deepEqual([yield* mayAct(first), yield* mayAct(yield* open("job"))], [false, false]);
+      }),
+    ),
+  );
+
   // Only this catches an older start undoing what a newer one set, or forgetting the first mark.
   it.effect("a stopped start leaves the tools to the start that followed it", () =>
     withLogins(
       Effect.gen(function* () {
-        const { id, manager, mayAct, open, returnTools, threadId } = yield* setup("stopped");
+        const { mayAct, open, returnTools, takeOver } = yield* setup("stopped");
         const login = yield* open("a");
-        yield* manager.withholdTools(threadId, [id("a")]);
+        yield* takeOver("b");
 
         const settleStopped = yield* returnTools("a");
         const settleNext = yield* returnTools("a");
@@ -2908,9 +2963,9 @@ describe("one tool login per provider session and thread", () => {
   it.effect("a start that lost the thread gives no tools back, however late it notices", () =>
     withLogins(
       Effect.gen(function* () {
-        const { id, manager, mayAct, open, threadId } = yield* setup("overtaken");
+        const { id, manager, mayAct, open, takeOver, threadId } = yield* setup("overtaken");
         const login = yield* open("a");
-        yield* manager.withholdTools(threadId, [id("a")]);
+        yield* takeOver("b");
         const overtaken = manager.returnTools(threadId, id("a"), Effect.succeed(false));
         assert.isUndefined(yield* overtaken);
         assert.isFalse(yield* mayAct(login));
@@ -2925,9 +2980,7 @@ describe("one tool login per provider session and thread", () => {
           .returnTools(threadId, id("a"), looking)
           .pipe(Effect.forkChild);
         yield* Deferred.await(looked);
-        const taking = yield* manager
-          .withholdTools(threadId, [id("a")])
-          .pipe(Effect.forkChild({ startImmediately: true }));
+        const taking = yield* takeOver("b").pipe(Effect.forkChild({ startImmediately: true }));
         yield* Deferred.succeed(answer, true);
         yield* Fiber.joinAll([returning, taking]);
         assert.isFalse(yield* mayAct(login));
@@ -2938,9 +2991,10 @@ describe("one tool login per provider session and thread", () => {
   it.effect("a login idle for a day works again, with the same token, for its own session", () =>
     withLogins(
       Effect.gen(function* () {
-        const { id, manager, mayAct, open, registry, returnTools, threadId } = yield* setup("idle");
+        const { id, mayAct, open, registry, returnTools, takeOver, threadId } =
+          yield* setup("idle");
         const first = yield* open("a");
-        yield* manager.withholdTools(threadId, [id("a")]);
+        yield* takeOver("b");
         yield* open("b", otherSelection);
         yield* TestClock.adjust("23 hours");
         // Neither the other session's work nor what this one still asks for keeps it alive.
@@ -2983,12 +3037,11 @@ describe("one tool login per provider session and thread", () => {
   it.effect("access turned off meanwhile is gone when the first session returns", () =>
     withLogins(
       Effect.gen(function* () {
-        const { id, manager, mayAct, open, registry, returnTools, threadId } =
-          yield* setup("access-off");
+        const { mayAct, open, registry, returnTools, takeOver } = yield* setup("access-off");
         const settings = yield* ServerSettings.ServerSettingsService;
         const first = yield* open("a");
         assert.isTrue(first?.capabilities?.has("preview"));
-        yield* manager.withholdTools(threadId, [id("a")]);
+        yield* takeOver("b");
         yield* open("b", otherSelection);
         yield* settings.updateSettings({ enableAgentBrowserAccess: false });
 
@@ -3015,7 +3068,7 @@ describe("one tool login per provider session and thread", () => {
         const reached = yield* Deferred.make<string>();
         yield* withLogins(
           Effect.gen(function* () {
-            const { id, mayAct, manager, mcpSessions, open, registry, threadId } = yield* setup(
+            const { id, manager, mayAct, mcpSessions, open, registry, threadId } = yield* setup(
               `interrupted-${stage}`,
             );
             const first = yield* open("a");

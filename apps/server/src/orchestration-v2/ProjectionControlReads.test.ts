@@ -366,7 +366,6 @@ it.effect("controls and replies read only their exact durable targets", () =>
         detach: () => Effect.void,
         otherWorkingThreads: () => Effect.succeed([]),
         releaseUnlessBusy: () => Effect.succeed(true),
-        sessionsWithTools: () => Effect.succeed([]),
         withholdTools: () => Effect.void,
         returnTools: () => Effect.succeed(() => Effect.void),
         forgetLoadedProviderThread: () => Effect.void,
