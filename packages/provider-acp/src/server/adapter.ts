@@ -162,9 +162,8 @@ import {
 import * as AcpSessionRuntime from "./AcpSessionRuntime.ts";
 import {
   mayContainT3PromptInstructions,
-  startsWithT3PromptInstructions,
   stripT3PromptInstructions,
-  t3RuntimeSuffixStart,
+  t3UserTextRange,
   t3AcpInstructions,
   t3AcpPromptWithInstructions,
   type T3AcpInstructionState,
@@ -2735,18 +2734,17 @@ const shownOffset = (parts: UncutUserText["parts"], uncutOffset: number): number
   return shown;
 };
 
-/** Keep the display text's own unwrap when the cut left the envelope intact. */
 const unwrapLoadedUserText = (text: string, uncut: UncutUserText | undefined): string => {
   if (uncut === undefined) return stripT3PromptInstructions(text);
-  if (!startsWithT3PromptInstructions(uncut.text)) {
-    // The cut can clip a quoted block or split a real one: judge on the uncut text, cut only the block.
-    const end = t3RuntimeSuffixStart(uncut.text);
-    return end === -1 ? text : text.slice(0, shownOffset(uncut.parts, end));
-  }
-  const shown = stripT3PromptInstructions(text);
-  if (shown !== text) return shown;
-  const recovered = stripT3PromptInstructions(uncut.text);
-  return recovered === uncut.text ? shown : boundedContentText(recovered);
+  // The cut can clip a quoted block or split a real one, so only the uncut text can be judged.
+  const [start, end] = t3UserTextRange(uncut.text);
+  // No envelope: at most a runtime block follows the user's text.
+  if (start === 0) return text.slice(0, shownOffset(uncut.parts, end));
+  const recovered = boundedContentText(uncut.text.slice(start, end));
+  if (recovered.length === end - start) return recovered;
+  // Chunks are cut one by one, so together they can show more, unless a cut left a hole.
+  const shown = text.slice(shownOffset(uncut.parts, start), shownOffset(uncut.parts, end));
+  return shown.length > recovered.length && uncut.text.startsWith(shown, start) ? shown : recovered;
 };
 
 const emptySnapshotState = (): SnapshotMessageState => ({
