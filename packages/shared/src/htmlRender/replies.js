@@ -50,6 +50,16 @@ function disableControl(control) {
   }
 }
 
+/** The sign base.css draws is the control's `::after`, so one that has its own keeps it. */
+function markControl(control, mark) {
+  const marked = control.getAttribute?.("data-t3-mark");
+  const after = marked ? undefined : window.getComputedStyle?.(control, "::after").content;
+  const plain = marked
+    ? marked.endsWith("-plain")
+    : Boolean(after) && after !== "none" && after !== "normal";
+  control.setAttribute?.("data-t3-mark", plain ? `${mark}-plain` : mark);
+}
+
 function querySendControls(container) {
   if (!container) return [];
   const controls =
@@ -64,6 +74,7 @@ function querySendControls(container) {
 
 function settleCardForControl(container, control) {
   control.setAttribute?.("data-t3-state", "sent");
+  markControl(control, "sent");
   disableControl(control);
   if (!container) return;
   container.setAttribute?.("data-t3-card-state", "responded");
@@ -121,6 +132,7 @@ function applySettledHydration(settled) {
   for (const control of sendControls) {
     const isMatched = matchedControls.includes(control);
     control.setAttribute?.("data-t3-state", isMatched ? "sent" : "settled-other");
+    if (isMatched && matchedControls.length === 1) markControl(control, "sent");
     disableControl(control);
   }
 
@@ -211,7 +223,7 @@ export function installReplies() {
     else if (message.error) finish({ ok: false, error: "request-failed" });
   });
 
-  async function request(method, text, mode, options) {
+  async function request(method, text, mode, options, limitMs = 120000) {
     // Activation outlives dispatch. A timer or a nested synthetic click must not inherit it.
     if (
       !gesture?.eventPhase ||
@@ -244,7 +256,10 @@ export function installReplies() {
         pending.delete(id);
         resolve(result);
       };
-      const timeout = setTimeout(() => finish({ ok: false, error: "timeout" }), 120000);
+      const timeout =
+        limitMs === null
+          ? undefined
+          : setTimeout(() => finish({ ok: false, error: "timeout" }), limitMs);
       pending.set(id, finish);
       try {
         if (window.parent !== window) window.parent.postMessage(message, "*");
@@ -304,8 +319,16 @@ export function installReplies() {
       };
       control.setAttribute?.("data-t3-state", "pending");
       control.setAttribute?.("aria-busy", "true");
+      if (isSend) markControl(control, "pending");
+      // A tap that gave up waiting could send the same reply twice.
       const pendingReply = isSend
-        ? send(sendValue || control.textContent.trim(), options)
+        ? request(
+            SEND_MESSAGE_METHOD,
+            sendValue || control.textContent.trim(),
+            undefined,
+            options,
+            null,
+          )
         : draft(control.getAttribute("data-t3-draft"), options);
       void pendingReply.then((result) => {
         const ok = result?.ok === true;
@@ -321,6 +344,7 @@ export function installReplies() {
           }
         } else {
           control.removeAttribute?.("data-t3-state");
+          control.removeAttribute?.("data-t3-mark");
         }
         dispatchReplyResult(control, {
           ok,

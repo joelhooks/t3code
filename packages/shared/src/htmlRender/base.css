@@ -45,6 +45,47 @@ samp {
 }
 
 :where([data-t3-card-settled="true"] [data-t3-send]) {
-  opacity: 0.55;
+  opacity: 0.45;
   cursor: default;
+}
+
+/* The control a person used. The badge sits on its corner, so the page never moves. */
+:where([data-t3-mark]) {
+  position: relative;
+}
+
+:where([data-t3-mark^="pending"]) {
+  opacity: 0.7;
+  cursor: progress;
+}
+
+:where([data-t3-mark^="sent"]) {
+  opacity: 1;
+}
+
+:where([data-t3-mark="pending"], [data-t3-mark="sent"])::after {
+  position: absolute;
+  top: -8px;
+  right: -8px;
+  box-sizing: border-box;
+  width: 20px;
+  height: 20px;
+  border: 2px solid var(--background);
+  border-radius: 50%;
+  background: var(--foreground);
+  color: var(--background);
+  font:
+    700 11px/16px system-ui,
+    sans-serif;
+  text-align: center;
+}
+
+:where([data-t3-mark="pending"])::after {
+  content: "\22EF";
+  content: "\22EF" / "";
+}
+
+:where([data-t3-mark="sent"])::after {
+  content: "\2713";
+  content: "\2713" / "";
 }

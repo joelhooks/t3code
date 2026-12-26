@@ -1,11 +1,13 @@
-import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   isCompactionCommandMessage,
   type OrchestrationV2ProviderCapabilities,
 } from "@t3tools/contracts/orchestrationV2";
 import { copySorted } from "@t3tools/shared/Array";
 import { isSlashCommand } from "@t3tools/shared/composerTrigger";
+import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
@@ -204,6 +206,63 @@ export function threadCanSteer(
     run: projection?.runs.find((run) => run.id === input.activeRunId),
     messages: projection?.messages,
   });
+}
+
+/** Whether a person or an agent wrote what started the run, so the server ran it in the conversation. */
+function startedByMessage(projection: Projection, run: Run): boolean {
+  const message = projection.messages.find((candidate) => candidate.id === run.userMessageId);
+  return (
+    message !== undefined &&
+    message.scheduledTaskId === undefined &&
+    message.notification === undefined &&
+    message.delegatedCompletion === undefined &&
+    message.askingProviderThreadId === undefined &&
+    run.manualContinuationOfRunId === undefined &&
+    run.restartContinuationOfRunId === undefined &&
+    run.usageLimitContinuationOfRunId === undefined
+  );
+}
+
+/**
+ * The running turn that an HTML card's reply joins, or null when it waits for its own. A server also
+ * steers a scheduled job on a session that never saw the card, and a steer can restart the turn.
+ */
+export function cardReplyRunId(
+  projection: Projection,
+  modelSelection: ModelSelection = projection.thread.modelSelection,
+): RunId | null {
+  const run = resolveActiveThreadRun(projection);
+  if (run === null || run.status === "waiting") return null;
+  const holdsConversation =
+    startedByMessage(projection, run) ||
+    (run.providerThreadId !== null &&
+      projection.runs.some(
+        (other) =>
+          other.providerThreadId === run.providerThreadId &&
+          other.status !== "queued" &&
+          startedByMessage(projection, other),
+      ));
+  if (!holdsConversation || !modelSelectionsEqual(run.modelSelection, modelSelection)) return null;
+  const turns = resolveThreadProviderSession(projection, run)?.capabilities.turns;
+  if (turns !== undefined && !turns.supportsActiveSteering) return null;
+  // A person's steer closes an open password card.
+  if (
+    projection.turnItems.some(
+      (item) =>
+        item.runId === run.id && item.type === "secret_request" && item.secretStatus === "pending",
+    )
+  ) {
+    return null;
+  }
+  return threadCanSteer(projection, {
+    compactCommandIsActive: false,
+    compactionRunning: projection.turnItems.some(
+      (item) => item.runId === run.id && item.type === "compaction" && item.status === "running",
+    ),
+    activeRunId: run.id,
+  })
+    ? run.id
+    : null;
 }
 
 export function threadSupportsProviderHandoff(

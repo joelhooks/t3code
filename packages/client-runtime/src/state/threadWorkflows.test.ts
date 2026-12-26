@@ -4,6 +4,7 @@ import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchest
 
 import {
   canForkProjectedAssistantItem,
+  cardReplyRunId,
   deriveThreadQueueWorkflowState,
   resolveLatestMergeBackRun,
   queuedRunMoves,
@@ -67,6 +68,71 @@ describe("thread workflows", () => {
       ).toBe(expected);
     },
   );
+
+  it("lets a card's reply join only a turn of the thread's conversation", () => {
+    const model = { instanceId: "claude", model: "opus" };
+    const run = (id: string, providerThreadId: string | null, extra = {}) => ({
+      id,
+      status: "completed",
+      providerThreadId,
+      userMessageId: `message-${id}`,
+      modelSelection: model,
+      ...extra,
+    });
+    const typed = run("typed", "conversation");
+    const join = (
+      active: object,
+      input: {
+        readonly message?: object;
+        readonly turns?: Parameters<typeof capabilities>[0];
+        readonly turnItems?: ReadonlyArray<object>;
+        readonly selection?: object;
+      } = {},
+    ) =>
+      cardReplyRunId(
+        {
+          thread: { id: "thread", activeProviderThreadId: "conversation", modelSelection: model },
+          runs: [typed, active],
+          providerThreads: [
+            { id: "conversation", providerSessionId: "session" },
+            { id: "job", providerSessionId: "job-session" },
+          ],
+          providerSessions: ["session", "job-session"].map((id) => ({
+            id,
+            status: "running",
+            capabilities: capabilities(input.turns ?? { steer: true }),
+          })),
+          messages: [{ id: "message-typed" }, { id: "message-active", ...input.message }],
+          turnItems: input.turnItems ?? [],
+        } as unknown as OrchestrationV2ThreadProjection,
+        input.selection as never,
+      );
+    const running = { status: "running" };
+    const active = run("active", "conversation", running);
+    const scheduled = { message: { scheduledTaskId: "nightly" } };
+    const wake = { message: { notification: {} } };
+
+    expect(join(active)).toBe("active");
+    expect(join(run("active", null, { status: "starting" }))).toBe("active");
+    // A job or a wake in the conversation takes the reply; one on a session of its own does not.
+    expect(join(active, scheduled)).toBe("active");
+    expect(join(active, wake)).toBe("active");
+    expect(join(run("active", "job", running), scheduled)).toBeNull();
+    expect(join(run("active", "job", running), wake)).toBeNull();
+    expect(join(run("active", null, { status: "starting" }), scheduled)).toBeNull();
+
+    expect(join(run("active", "conversation", { status: "completed" }))).toBeNull();
+    expect(join(run("active", "conversation", { status: "waiting" }))).toBeNull();
+    expect(join(active, { turns: { interrupt: true, restartSteer: true } })).toBeNull();
+    expect(join(active, { selection: { instanceId: "claude", model: "haiku" } })).toBeNull();
+    for (const item of [
+      { type: "run_interrupt_request", status: "completed" },
+      { type: "compaction", status: "running" },
+      { type: "secret_request", secretStatus: "pending" },
+    ]) {
+      expect(join(active, { turnItems: [{ runId: "active", ...item }] })).toBeNull();
+    }
+  });
 
   it("allows a completed thread to switch providers after its session detaches", () => {
     const projection = {

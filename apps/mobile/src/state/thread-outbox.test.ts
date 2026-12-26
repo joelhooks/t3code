@@ -719,6 +719,7 @@ describe("thread outbox", () => {
         createdAt: "2026-06-08T10:00:05.000Z",
       }),
       creationSource: "html_card" as const,
+      joinsRunningTurn: true as const,
     };
     expect(decodeQueuedThreadMessage(encodeQueuedThreadMessage(htmlCard))).toEqual(htmlCard);
 
