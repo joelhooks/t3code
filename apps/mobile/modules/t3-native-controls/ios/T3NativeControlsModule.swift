@@ -71,6 +71,10 @@ public final class T3NativeControlsModule: Module {
       T3InboxDotIcon.imageSource(filled: filled, tint: tint, dot: dot, scale: scale)
     }
 
+    Function("tabIcon") { (symbol: String, tint: UIColor, scale: Double) -> [String: Any]? in
+      T3TabIcon.imageSource(symbol: symbol, tint: tint, scale: scale)
+    }
+
     View(T3LayoutMetricsView.self) {
       ViewName("LayoutMetrics")
       Events("onMetricsChange")
