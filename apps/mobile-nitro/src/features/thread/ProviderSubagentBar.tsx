@@ -86,33 +86,35 @@ export function ProviderSubagentBar(props: {
           </Text>
         </MaskedView>
       </View>
-      <View
-        layout={{
-          flexDirection: "row",
-          flexWrap: "wrap",
-          justifyContent: "flex-end",
-          gap: 8,
-          flexShrink: 1,
-          maxWidth: "100%",
-        }}
-      >
-        {props.inspect ? (
-          <Button
-            label={m(msg({ context: "noun, opens the subagent's work log" })`Work`)}
-            tone="secondary"
-            compact
-            onPress={() => navigation.push("NativeChildWork", props.inspect!)}
-          />
-        ) : null}
-        {props.onOpenParent ? (
-          <Button
-            label={m(msg("Open parent"))}
-            tone="secondary"
-            compact
-            onPress={props.onOpenParent}
-          />
-        ) : null}
-      </View>
+      {props.inspect || props.onOpenParent ? (
+        <View
+          layout={{
+            flexDirection: "row",
+            flexWrap: "wrap",
+            justifyContent: "flex-end",
+            gap: 8,
+            flexShrink: 1,
+            maxWidth: "100%",
+          }}
+        >
+          {props.inspect ? (
+            <Button
+              label={m(msg({ context: "noun, opens the subagent's work log" })`Work`)}
+              tone="secondary"
+              compact
+              onPress={() => navigation.push("NativeChildWork", props.inspect!)}
+            />
+          ) : null}
+          {props.onOpenParent ? (
+            <Button
+              label={m(msg("Open parent"))}
+              tone="secondary"
+              compact
+              onPress={props.onOpenParent}
+            />
+          ) : null}
+        </View>
+      ) : null}
     </ReadOnlyComposerBar>
   );
 }

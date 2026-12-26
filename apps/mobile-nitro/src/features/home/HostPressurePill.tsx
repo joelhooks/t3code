@@ -403,6 +403,7 @@ function HostPressureAgentRow(props: {
     props.canMove &&
     thread !== null &&
     threadCanMoveNow(thread);
+  const canStop = props.canForceStop && permitted;
   const name =
     thread?.title ??
     (threadId === null ? m(msg`${{ agent: props.agent.agent }} (shared)`) : props.agent.agent);
@@ -451,45 +452,52 @@ function HostPressureAgentRow(props: {
           {usage}
         </Text>
       </View>
-      <View layout={AGENT_ACTIONS_LAYOUT}>
-        {threadId !== null && canMove ? (
-          <Pressable
-            layout={{ minWidth: 48, minHeight: 48, alignItems: "center", justifyContent: "center" }}
-            onPress={() => {
-              collapseWarning();
-              navigation.push("ThreadHandoff", { environmentId: props.environmentId, threadId });
-            }}
-          >
-            <Text fontSize={13} fontWeight="medium" color={theme.foreground}>
-              {m(msg("Move"))}
-            </Text>
-          </Pressable>
-        ) : null}
-        {threadId !== null && props.canForceStop && permitted ? (
-          <Pressable
-            onPress={() => {
-              if (stopping) return;
-              const latestRun = thread?.latestRun ?? null;
-              const runId =
-                latestRun !== null && latestRun.status !== "queued" ? latestRun.runId : null;
-              void confirm({
-                title: m(msg("Force stop the agent?")),
-                message: m(msg`Force stop kills ${{ name }}'s processes and ends its turn.`),
-                confirmText: m(msg("Force stop")),
-                destructive: true,
-              }).then((confirmed) => {
-                if (confirmed) void forceStop(threadId, runId);
-              });
-            }}
-            layout={{ minHeight: 48, justifyContent: "center" }}
-            style={{ opacity: stopping ? 0.5 : 1 }}
-          >
-            <Text fontSize={13} fontWeight="medium" color={theme.danger}>
-              {stopping ? m(msg("Stopping...")) : m(msg("Force stop"))}
-            </Text>
-          </Pressable>
-        ) : null}
-      </View>
+      {threadId !== null && (canMove || canStop) ? (
+        <View layout={AGENT_ACTIONS_LAYOUT}>
+          {canMove ? (
+            <Pressable
+              layout={{
+                minWidth: 48,
+                minHeight: 48,
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+              onPress={() => {
+                collapseWarning();
+                navigation.push("ThreadHandoff", { environmentId: props.environmentId, threadId });
+              }}
+            >
+              <Text fontSize={13} fontWeight="medium" color={theme.foreground}>
+                {m(msg("Move"))}
+              </Text>
+            </Pressable>
+          ) : null}
+          {canStop ? (
+            <Pressable
+              onPress={() => {
+                if (stopping) return;
+                const latestRun = thread?.latestRun ?? null;
+                const runId =
+                  latestRun !== null && latestRun.status !== "queued" ? latestRun.runId : null;
+                void confirm({
+                  title: m(msg("Force stop the agent?")),
+                  message: m(msg`Force stop kills ${{ name }}'s processes and ends its turn.`),
+                  confirmText: m(msg("Force stop")),
+                  destructive: true,
+                }).then((confirmed) => {
+                  if (confirmed) void forceStop(threadId, runId);
+                });
+              }}
+              layout={{ minHeight: 48, justifyContent: "center" }}
+              style={{ opacity: stopping ? 0.5 : 1 }}
+            >
+              <Text fontSize={13} fontWeight="medium" color={theme.danger}>
+                {stopping ? m(msg("Stopping...")) : m(msg("Force stop"))}
+              </Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
     </View>
   );
 }

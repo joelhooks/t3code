@@ -316,6 +316,7 @@ function HostPressureAgentRow(props: {
     props.canMove &&
     thread !== null &&
     threadCanMoveNow(thread);
+  const canStop = props.canForceStop && permitted;
   const name =
     thread?.title ??
     (threadId === null ? gt`${{ agent: props.agent.agent }} (shared)` : props.agent.agent);
@@ -353,53 +354,55 @@ function HostPressureAgentRow(props: {
           {usage}
         </AppText>
       </View>
-      <View className="max-w-full shrink flex-row flex-wrap items-center justify-end gap-x-3">
-        {threadId !== null && canMove ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={gt`Move ${{ name }} to another machine`}
-            onPress={() => {
-              collapseWarning();
-              navigation.navigate("ThreadHandoff", {
-                environmentId: props.environmentId,
-                threadId,
-              });
-            }}
-            className="min-h-[44px] min-w-[44px] items-center justify-center active:opacity-70"
-          >
-            <AppText textRole="footnote" className="font-t3-medium text-foreground">
-              {gt`Move`}
-            </AppText>
-          </Pressable>
-        ) : null}
-        {threadId !== null && props.canForceStop && permitted ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={gt`Force stop ${{ name }}`}
-            disabled={stopping}
-            onPress={() => {
-              // The server targets the active run, else the latest that started, and refuses a
-              // stale id as superseded. Binding it means a run started while the dialog was open
-              // is never the one stopped; a thread that never ran is stopped by thread alone.
-              const latestRun = thread?.latestRun ?? null;
-              const runId =
-                latestRun !== null && latestRun.status !== "queued" ? latestRun.runId : null;
-              Dialog.confirm({
-                title: gt`Force stop the agent?`,
-                message: gt`Force stop kills ${{ name }}'s processes and ends its turn.`,
-                confirmText: gt`Force stop`,
-                destructive: true,
-                onConfirm: () => void forceStop(threadId, runId),
-              });
-            }}
-            className={`min-h-[44px] justify-center active:opacity-70 ${stopping ? "opacity-50" : ""}`}
-          >
-            <AppText textRole="footnote" className="font-t3-medium text-danger-foreground">
-              {stopping ? gt`Stopping...` : gt`Force stop`}
-            </AppText>
-          </Pressable>
-        ) : null}
-      </View>
+      {threadId !== null && (canMove || canStop) ? (
+        <View className="max-w-full shrink flex-row flex-wrap items-center justify-end gap-x-3">
+          {canMove ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={gt`Move ${{ name }} to another machine`}
+              onPress={() => {
+                collapseWarning();
+                navigation.navigate("ThreadHandoff", {
+                  environmentId: props.environmentId,
+                  threadId,
+                });
+              }}
+              className="min-h-[44px] min-w-[44px] items-center justify-center active:opacity-70"
+            >
+              <AppText textRole="footnote" className="font-t3-medium text-foreground">
+                {gt`Move`}
+              </AppText>
+            </Pressable>
+          ) : null}
+          {canStop ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={gt`Force stop ${{ name }}`}
+              disabled={stopping}
+              onPress={() => {
+                // The server targets the active run, else the latest that started, and refuses a
+                // stale id as superseded. Binding it means a run started while the dialog was open
+                // is never the one stopped; a thread that never ran is stopped by thread alone.
+                const latestRun = thread?.latestRun ?? null;
+                const runId =
+                  latestRun !== null && latestRun.status !== "queued" ? latestRun.runId : null;
+                Dialog.confirm({
+                  title: gt`Force stop the agent?`,
+                  message: gt`Force stop kills ${{ name }}'s processes and ends its turn.`,
+                  confirmText: gt`Force stop`,
+                  destructive: true,
+                  onConfirm: () => void forceStop(threadId, runId),
+                });
+              }}
+              className={`min-h-[44px] justify-center active:opacity-70 ${stopping ? "opacity-50" : ""}`}
+            >
+              <AppText textRole="footnote" className="font-t3-medium text-danger-foreground">
+                {stopping ? gt`Stopping...` : gt`Force stop`}
+              </AppText>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
     </View>
   );
 }

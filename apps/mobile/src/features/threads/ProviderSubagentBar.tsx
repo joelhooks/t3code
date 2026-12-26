@@ -72,18 +72,20 @@ export function ProviderSubagentBar(props: {
           {visibleStatus}
         </Text>
       </View>
-      <View className="max-w-full shrink flex-row flex-wrap justify-end gap-2">
-        {props.inspect ? (
-          <Button
-            label={gt({ context: "noun, opens the subagent's work log" })`Work`}
-            tone="secondary"
-            onPress={() => setInspecting(true)}
-          />
-        ) : null}
-        {props.onOpenParent ? (
-          <Button label={gt`Open parent`} tone="secondary" onPress={props.onOpenParent} />
-        ) : null}
-      </View>
+      {props.inspect || props.onOpenParent ? (
+        <View className="max-w-full shrink flex-row flex-wrap justify-end gap-2">
+          {props.inspect ? (
+            <Button
+              label={gt({ context: "noun, opens the subagent's work log" })`Work`}
+              tone="secondary"
+              onPress={() => setInspecting(true)}
+            />
+          ) : null}
+          {props.onOpenParent ? (
+            <Button label={gt`Open parent`} tone="secondary" onPress={props.onOpenParent} />
+          ) : null}
+        </View>
+      ) : null}
       {props.inspect && inspecting ? (
         <NativeChildWorkSheet {...props.inspect} onClose={() => setInspecting(false)} />
       ) : null}
