@@ -811,6 +811,8 @@ export function buildAntigravityAcpSpawnInput(input: {
       "--app-data-dir",
       // The CLI joins this beneath gemini-dir, including when the value is absolute.
       "antigravity-acp",
+      // Without it, `agy acp` uploads telemetry to Google throughout a chat.
+      "--disable-telemetry",
       ...(input.logFile === undefined ? [] : ["--log-file", input.logFile]),
     ],
     cwd: input.cwd,
