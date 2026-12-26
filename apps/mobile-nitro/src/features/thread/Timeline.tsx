@@ -342,6 +342,8 @@ const AUTOMATION_HEADER_LAYOUT = {
   paddingTop: 8,
   paddingBottom: 8,
 } as const;
+// At large text sizes "Automation" would leave its summary no room in several languages.
+const AUTOMATION_LABEL_LAYOUT = { flexShrink: 0, maxWidth: "55%" } as const;
 const AUTOMATION_BODY_LAYOUT = {
   gap: 8,
   paddingLeft: 14,
@@ -738,7 +740,7 @@ const AutomationMessage = memo(function AutomationMessage(props: {
               color={theme.userBubbleForegroundMuted}
               numberOfLines={1}
               iosRenderer="label"
-              layout={NO_SHRINK}
+              layout={summary.length > 0 ? AUTOMATION_LABEL_LAYOUT : NO_SHRINK}
             >
               {m(msg("Automation"))}
             </Text>

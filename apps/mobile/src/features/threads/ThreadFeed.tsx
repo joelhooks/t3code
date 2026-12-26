@@ -2087,6 +2087,7 @@ function ThreadAutomationMessageRow(props: {
   );
   const taskTitle = tasks.data?.tasks.find((task) => task.id === props.scheduledTaskId)?.title;
   const summary = taskTitle ?? props.text.trim().split(/\r?\n/, 1)[0] ?? "";
+  const largeText = useWindowDimensions().fontScale >= 1.5;
 
   return (
     <View className="mb-2 items-end">
@@ -2106,31 +2107,46 @@ function ThreadAutomationMessageRow(props: {
           }
           accessibilityState={{ expanded: props.expanded }}
           hitSlop={4}
-          className="min-h-10 flex-row items-center gap-1.5 px-3.5 py-2"
+          className={cn(
+            "min-h-10 flex-row items-center gap-1.5 px-3.5 py-2",
+            largeText && "flex-wrap",
+          )}
           onPress={() => {
             void Haptics.selectionAsync();
             props.onToggle();
           }}
         >
-          <SymbolView
-            name="calendar.badge.clock"
-            size={14}
-            weight="medium"
-            tintColorClassName="accent-user-bubble-foreground-muted"
-            type="monochrome"
-          />
-          <Text className="font-t3-medium text-sm text-user-bubble-foreground-muted">
-            <T>Automation</T>
-          </Text>
-          <Text numberOfLines={1} className="min-w-0 shrink text-sm text-user-bubble-foreground">
-            {summary}
-          </Text>
-          <ThreadDisclosureChevron
-            expanded={props.expanded}
-            collapsedDirection="down"
-            size={11}
-            tintColor={props.iconSubtleColor}
-          />
+          <View className="max-w-full shrink-0 flex-row items-center gap-1.5">
+            <SymbolView
+              name="calendar.badge.clock"
+              size={14}
+              weight="medium"
+              tintColorClassName="accent-user-bubble-foreground-muted"
+              type="monochrome"
+            />
+            <Text
+              numberOfLines={1}
+              className="shrink font-t3-medium text-sm text-user-bubble-foreground-muted"
+            >
+              <T>Automation</T>
+            </Text>
+          </View>
+          <View
+            className={cn(
+              "flex-row items-center gap-1.5",
+              largeText ? "min-w-[60%] shrink" : "min-w-0 shrink",
+            )}
+          >
+            <Text numberOfLines={1} className="min-w-0 shrink text-sm text-user-bubble-foreground">
+              {summary}
+            </Text>
+            <ThreadDisclosureChevron
+              expanded={props.expanded}
+              collapsedDirection="down"
+              size={11}
+              tintColor={props.iconSubtleColor}
+            />
+          </View>
         </Pressable>
         {props.expanded ? (
           <View className="px-3.5 pb-2.5">
