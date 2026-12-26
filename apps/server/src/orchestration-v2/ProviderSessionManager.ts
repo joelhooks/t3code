@@ -394,6 +394,13 @@ export interface ProviderSessionManagerV2Shape {
     readonly runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy;
   }) => Effect.Effect<void>;
   /**
+   * The live sessions whose login for the thread works. One that serves several threads keeps it
+   * after it was detached from this one, and the thread no longer lists it then.
+   */
+  readonly sessionsWithTools: (
+    threadId: ThreadId,
+  ) => Effect.Effect<ReadonlyArray<ProviderSessionId>>;
+  /**
    * Refuses the thread's T3 and MCP tools to sessions another provider takes the thread over from.
    * They keep their logins, so `returnTools` can undo it without a new process.
    */
@@ -5074,6 +5081,18 @@ export const layerWithOptions = (
                 ),
               ),
             ),
+        ),
+        sessionsWithTools: Effect.fn("ProviderSessionManagerV2.sessionsWithTools")(
+          function* (threadId) {
+            const holders = [...(yield* Ref.get(sessions)).values()].filter((entry) =>
+              entry.mcpCredentialIdByThread.has(threadId),
+            );
+            return yield* Effect.filter(
+              holders.map((entry) => entry.runtime.providerSessionId),
+              (id) =>
+                Effect.map(mcpSessionRegistry.isWithheld(threadId, id), (withheld) => !withheld),
+            );
+          },
         ),
         // In turn with a return still under way, so that one cannot undo this.
         withholdTools: (threadId, from) =>

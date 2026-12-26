@@ -1074,6 +1074,8 @@ describe("Spec: A Schedule's Private Session Is Not Part Of A Switch", () => {
       readonly leaves?: ReadonlyArray<string>;
       /** Only Claude hands a thread over, as in the real adapters. */
       readonly onlyClaudeHandsOver?: true;
+      /** One idle Codex session serves every thread, so it outlives its part in this one. */
+      readonly sharedCodex?: true;
       readonly reportsSteers?: true;
       /** Runs whenever a login's rights are looked up again. */
       readonly onToolsRenewed?: Effect.Effect<void>;
@@ -1119,6 +1121,10 @@ describe("Spec: A Schedule's Private Session Is Not Part Of A Switch", () => {
           driver: "codex",
           ...(options.onlyClaudeHandsOver ? staying : busy),
           ...steers,
+          ...(options.sharedCodex && {
+            capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: true } },
+            hasPendingBackgroundWork: Effect.succeed(false),
+          }),
           ...options.codex,
         },
         claude: { driver: "claudeAgent", ...busy, ...steers },
@@ -1240,6 +1246,28 @@ describe("Spec: A Schedule's Private Session Is Not Part Of A Switch", () => {
       ...turn("codex", "and again"),
       withoutTools("pi"),
       gotToolsBack("pi", "codex"),
+    );
+  });
+
+  // Only this catches a session that was detached before the switch keeping its tools.
+  it.effect("an idle session that serves other threads too loses its tools in this one", () => {
+    const { story, t, turn, withoutTools, gotToolsBack, created } = chat("tools-shared", {
+      sharedCodex: true,
+    });
+    const { codex } = story.providers;
+    const [sent, ...started] = turn("claude", "work on this");
+    return story(
+      created,
+      ...turn("codex", "hello"),
+      withoutTools(),
+      sent!,
+      Story.call(codex.unloadThread, { threadId: t }),
+      Story.succeed(codex.unloadThread),
+      ...started,
+      withoutTools("codex"),
+      ...turn("codex", "take over"),
+      withoutTools("claude"),
+      gotToolsBack("codex"),
     );
   });
 

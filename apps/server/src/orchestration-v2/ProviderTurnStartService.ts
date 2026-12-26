@@ -6,6 +6,7 @@ import {
   ThreadId,
   type CheckpointId,
   type MessageId,
+  type ProviderSessionId,
   type ProviderTurnId,
 } from "@t3tools/contracts/baseSchemas";
 import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts/chatAttachment";
@@ -1680,6 +1681,19 @@ export const layer: Layer.Layer<
       const answersPrivateSession =
         message?.askingProviderThreadId !== undefined &&
         message.askingProviderThreadId === providerThread.id;
+      const losesThread = Effect.fnUntraced(function* (sessionId: ProviderSessionId) {
+        if (
+          sessionId === providerThread.providerSessionId ||
+          isScheduledFreshRun(run, projection.turnItems) ||
+          answersPrivateSession
+        )
+          return false;
+        const records = yield* scheduleRecords;
+        return (
+          !isScheduledFreshSession(records, providerThread.providerSessionId) &&
+          !isScheduledFreshSession(records, sessionId)
+        );
+      });
       const stillRunning: Array<string> = [];
       // A handoff keeps a replaced session up while its background work runs.
       const replacedSessions: Array<{
@@ -1687,26 +1701,20 @@ export const layer: Layer.Layer<
         readonly runtime: ProviderAdapter.ProviderAdapterSessionRuntime;
       }> = [];
       for (const replaced of projection.providerSessions) {
-        if (
-          isScheduledFreshRun(run, projection.turnItems) ||
-          answersPrivateSession ||
-          replaced.id === providerThread.providerSessionId ||
-          replaced.status === "stopped" ||
-          replaced.status === "error"
-        )
-          continue;
+        if (replaced.status === "stopped" || replaced.status === "error") continue;
         const live = yield* providerSessions.get(replaced.id, { touchActivity: false });
-        if (Option.isNone(live)) continue;
-        const records = yield* scheduleRecords;
-        if (isScheduledFreshSession(records, providerThread.providerSessionId)) break;
-        if (isScheduledFreshSession(records, replaced.id)) continue;
+        if (Option.isNone(live) || !(yield* losesThread(replaced.id))) continue;
         replacedSessions.push({ replaced, runtime: live.value });
       }
-      // Before the new provider has a prompt, and before asking the old one, which can fail.
-      yield* providerSessions.withholdTools(
-        threadId,
-        replacedSessions.map(({ replaced }) => replaced.id),
+      // The switch detaches an idle session before this, and that one keeps its login.
+      const withTools = yield* Effect.filter(
+        yield* providerSessions.sessionsWithTools(threadId),
+        losesThread,
       );
+      // Before the new provider has a prompt, and before asking the old one, which can fail.
+      yield* providerSessions.withholdTools(threadId, [
+        ...new Set([...replacedSessions.map(({ replaced }) => replaced.id), ...withTools]),
+      ]);
       for (const { replaced, runtime } of replacedSessions) {
         // One left behind for a job's session that somebody went on with only loses its tools.
         if (replaced.providerInstanceId === run.providerInstanceId) continue;
