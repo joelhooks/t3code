@@ -2,7 +2,7 @@ import { projectPanelPath } from "@t3tools/client-runtime/project-entry-path";
 import { useAtomValue } from "@effect/atom-react";
 import {
   linkPastedSecretReferences,
-  secretRequestPrivacyNote,
+  savedSecretNote,
 } from "@t3tools/client-runtime/secret-request";
 import * as Atom from "effect/reactivity/Atom";
 import { CollapsibleUserMessageBody } from "./CollapsibleUserMessageBody";
@@ -85,6 +85,7 @@ import { ThreadGuestPendingMessage, useThreadGuestShare } from "./ThreadGuestSha
 import { LinkRequestCard } from "./LinkRequestCard";
 import { FeedbackRequestCard } from "./FeedbackRequestCard";
 import { HandoffRequestCard } from "./HandoffRequestCard";
+import { RootRequestCard } from "./RootRequestCard";
 import { SecretRequestCard } from "./SecretRequestCard";
 import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
@@ -319,6 +320,7 @@ import {
   isLinkRequestActivityGroup,
   isFeedbackRequestActivityGroup,
   isHandoffRequestActivityGroup,
+  isRootRequestActivityGroup,
   isSecretRequestActivityGroup,
   type ThreadFeedDisplay,
   type ThreadFeedEntry,
@@ -2883,6 +2885,16 @@ function renderFeedEntry(
     );
   }
 
+  if (entry.type === "activity-group" && isRootRequestActivityGroup(entry)) {
+    return (
+      <RootRequestCard
+        environmentId={props.environmentId}
+        projectedItem={entry.activities[0]!.projectedItem}
+        iconColor={iconSubtleColor}
+      />
+    );
+  }
+
   if (entry.type === "activity-group" && isFeedbackRequestActivityGroup(entry)) {
     return (
       <FeedbackRequestCard
@@ -3668,8 +3680,7 @@ function UserMessageContent(props: UserMessageContentProps) {
     if (!reference) return props.linkHandlers.onLinkPress?.(href);
     if (reference.kind === "secret") {
       const secret = secrets[Number(reference.contextId)];
-      if (secret)
-        Dialog.alert(secret.name, secretRequestPrivacyNote({ delivery: "file" }, messages));
+      if (secret) Dialog.alert(secret.name, savedSecretNote(messages));
       return;
     }
     const record = props.context?.records.find(

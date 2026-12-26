@@ -1292,7 +1292,7 @@ export interface ProjectionStoreV2Shape {
     threadId: ThreadId,
     runId: RunId,
     nodeId: NodeId,
-    cardType: "secret_request" | "link_request",
+    cardType: "secret_request" | "root_request" | "link_request",
   ) => Effect.Effect<
     ProjectionRecords<
       "runs" | "nodes" | "providerThreads" | "providerTurns" | "attempts" | "turnItems"
@@ -1961,6 +1961,7 @@ type ShellThreadRow = {
   readonly blocking_failure_payload_json: string | null;
   readonly pending_request_payload_json: string | null;
   readonly pending_secret_request_payload_json: string | null;
+  readonly pending_root_request_payload_json: string | null;
   readonly pending_link_request_payload_json: string | null;
   readonly latest_user_message_at: string | null;
   readonly latest_user_authored_message_at: string | null;
@@ -2580,7 +2581,12 @@ function pendingRuntimeRequestSummary(
 function secretRequestAsPendingInput(
   item: OrchestrationV2TurnItem | null,
 ): OrchestrationV2PendingRuntimeRequestSummary | null {
-  if ((item?.type !== "secret_request" && item?.type !== "link_request") || item.nodeId === null)
+  if (
+    (item?.type !== "secret_request" &&
+      item?.type !== "root_request" &&
+      item?.type !== "link_request") ||
+    item.nodeId === null
+  )
     return null;
   return {
     id: RuntimeRequestId.make(item.id),
@@ -2606,6 +2612,8 @@ const waitsOnUser = (
   (item.type === "link_request" &&
     linkCardStillAsks(item, latestUserAuthoredMessageAt) &&
     linkCardStillAsks(item, latestCompletedRunRequestedAt)) ||
+  // The server ends every root card itself, so one that waits is always open.
+  item.type === "root_request" ||
   (item.type === "secret_request" && item.runId !== null && liveRunIds.has(item.runId));
 
 const linkCardStillAsks = (item: OrchestrationV2TurnItem, movedOnAt: DateTime.Utc | null) =>
@@ -13695,6 +13703,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 ORDER BY link.updated_at DESC, link.turn_item_id DESC
                 LIMIT 1
               ) AS pending_link_request_payload_json,
+              (
+                SELECT root.payload_json
+                FROM orchestration_v2_projection_turn_items root
+                  INDEXED BY orchestration_v2_projection_turn_items_thread_type_idx
+                WHERE root.thread_id = t.thread_id
+                  AND root.type = 'root_request' AND root.status = 'waiting'
+                ORDER BY root.updated_at DESC, root.turn_item_id DESC
+                LIMIT 1
+              ) AS pending_root_request_payload_json,
               ${awarenessOnly ? sql`NULL` : latestUserMessageAt} AS latest_user_message_at,
               ${awarenessOnly ? linkReplyAt : latestUserAuthoredMessageAt} AS latest_user_authored_message_at,
               EXISTS (
@@ -14373,6 +14390,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           row.pending_link_request_payload_json === null
             ? null
             : yield* decodeTurnItemPayload(row.pending_link_request_payload_json),
+          row.pending_root_request_payload_json === null
+            ? null
+            : yield* decodeTurnItemPayload(row.pending_root_request_payload_json),
         ]
           .filter((item) => item !== null)
           .filter(
@@ -14749,6 +14769,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       OR t.thread_id IN (
         SELECT link_request.thread_id FROM orchestration_v2_projection_turn_items link_request
         WHERE link_request.type = 'link_request' AND link_request.status = 'waiting'
+      )
+      OR t.thread_id IN (
+        SELECT root_request.thread_id FROM orchestration_v2_projection_turn_items root_request
+          INDEXED BY orchestration_v2_projection_turn_items_active_run_idx
+        -- The status IN term must match active_run_idx exactly.
+        WHERE root_request.status IN ('pending', 'running', 'waiting')
+          AND root_request.type = 'root_request'
       )
       OR t.thread_id IN (${runlessWorkThreadIds})
       OR t.thread_id IN (

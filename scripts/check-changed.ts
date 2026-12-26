@@ -766,6 +766,12 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   if (ciOnly.length > 0) summary.push(`  CI also runs: ${ciOnly.join(", ")}`);
   if (!runPatchCheck) summary.push("  unused patch check skipped: no dependency files changed");
   if (!runKnip) summary.push("  knip skipped: no code or manifest changed");
+  // Only a flag: a build takes the last version somebody read, so nothing waits for this.
+  const touchSudoReview = "scripts/touch-sudo/review.ts";
+  if (yield* fs.exists(inRoot(touchSudoReview))) {
+    const review = yield* vp(["exec", "node", touchSudoReview]);
+    if (!review.ok) summary.push(`  ${review.output.trim()}`);
+  }
   yield* Console.log(`\n${summary.join("\n")}`);
 
   if (results.some((result) => result.outcome !== "pass")) return false;

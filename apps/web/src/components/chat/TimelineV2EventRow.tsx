@@ -6,6 +6,7 @@ import { V2LifecycleRow } from "./V2LifecycleRow";
 import { FeedbackRequestCard } from "./FeedbackRequestCard";
 import { HandoffRequestCard } from "./HandoffRequestCard";
 import { LinkRequestCard } from "./LinkRequestCard";
+import { RootRequestCard } from "./RootRequestCard";
 import { SecretRequestCard } from "./SecretRequestCard";
 import { TimelineRowCtx, type TimelineRow } from "./timelineRowContext";
 
@@ -53,6 +54,16 @@ export function V2EventTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
     return (
       <SecretRequestCard
         environmentId={ctx.activeThreadEnvironmentId}
+        item={item}
+        visibility={visibility}
+      />
+    );
+  }
+  if (item.type === "root_request") {
+    return (
+      <RootRequestCard
+        environmentId={ctx.activeThreadEnvironmentId}
+        timestampFormat={ctx.timestampFormat}
         item={item}
         visibility={visibility}
       />

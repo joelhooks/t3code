@@ -99,6 +99,7 @@ import {
   RuntimeMode,
 } from "./providerPolicy.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
+import { RootRequestCard } from "./rootRequest.ts";
 import { OrchestrationProjectShell } from "./orchestrationProject.ts";
 import { PROJECT_TRACKED_FOLDERS_MAX, ProjectIconOverride } from "./project.ts";
 import {
@@ -2337,6 +2338,17 @@ const OrchestrationV2SecretRequestFields = {
   secretStatus: OrchestrationV2SecretRequestStatus,
 } as const;
 
+/**
+ * An agent asked for one command as root. A person approves it with a touch on their phone, and
+ * the machine's own checker runs it. The agent's result is not on the card.
+ */
+const OrchestrationV2RootRequestFields = {
+  type: Schema.Literal("root_request"),
+  ...RootRequestCard.fields,
+  /** The agent's call ended first, so the result reaches it as a message. */
+  followUp: Schema.optional(Schema.Literal(true)),
+} as const;
+
 export const OrchestrationV2LinkRequestStatus = Schema.Literals([
   "pending",
   "linked",
@@ -2649,6 +2661,10 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
     Schema.Struct({
       ...base,
       ...OrchestrationV2SecretRequestFields,
+    }),
+    Schema.Struct({
+      ...base,
+      ...OrchestrationV2RootRequestFields,
     }),
     Schema.Struct({
       ...base,
@@ -4706,6 +4722,17 @@ const OrchestrationV2InternalCommand = Schema.Union([
     delivery: Schema.optional(OrchestrationV2SecretRequestDelivery),
     fields: Schema.optional(Schema.Array(OrchestrationV2SecretRequestField)),
     secretStatus: OrchestrationV2SecretRequestStatus,
+  }),
+  /** Internal so no client can mark a command approved without the checker's word. */
+  Schema.Struct({
+    type: Schema.Literal("root_request.record"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    runId: RunId,
+    nodeId: NodeId,
+    turnItemId: TurnItemId,
+    card: RootRequestCard,
+    followUp: Schema.optional(Schema.Literal(true)),
   }),
   /** Internal so no client can mark a report sent without it being stored and sent. */
   Schema.Struct({

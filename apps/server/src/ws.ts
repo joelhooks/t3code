@@ -205,6 +205,7 @@ import * as Workflows from "./workflows/Workflows.ts";
 import * as WorkflowRuntime from "./workflows/WorkflowRuntime.ts";
 import * as SecretRequests from "./secrets/SecretRequests.ts";
 import * as FeedbackStore from "./feedback/FeedbackStore.ts";
+import * as RootRequests from "./rootRequests/RootRequests.ts";
 import * as GuestShareService from "./guest/GuestShareService.ts";
 import {
   SHELL_EVENT_BATCH_SIZE,
@@ -2526,6 +2527,7 @@ export const layerServerConfigWsRpc = (options: {
           secretReferences: true,
           secretRequestReferences: true,
           pastedSecretFiles: true,
+          shortLivedSecretFiles: true,
           pastedSecretReferences: true,
           featureFlags: {
             secretProviders: featureFlags.secretProviders,
@@ -3534,6 +3536,7 @@ const layerWsRpc = (
           new WorkflowRequestError({ message: error.message });
         const secretRequests = yield* SecretRequests.SecretRequests;
         const feedbackStore = yield* FeedbackStore.FeedbackStore;
+        const rootRequests = yield* RootRequests.RootRequests;
         const guestShares = yield* GuestShareService.GuestShareService;
         const pullRequests = yield* PullRequestService.PullRequestService;
         const issues = yield* IssueService.IssueService;
@@ -4164,15 +4167,19 @@ const layerWsRpc = (
                 secretRequests.savePasted({
                   threadId: input.threadId,
                   requestNamespace: "composer",
+                  runId: null,
                   requestKey,
                   ...("reference" in input
                     ? { reference: input.reference }
                     : { value: input.value }),
                 }),
               ),
-              Effect.map((file) => ({ file })),
+              Effect.map(({ file }) => ({ file })),
             ),
           [WS_METHODS.agentFeedbackAnswerRequest]: (input) => feedbackStore.answer(input),
+          [WS_METHODS.rootRequestsAnswer]: (input) => rootRequests.answer(input),
+          [WS_METHODS.rootRequestsSetup]: () => rootRequests.setup,
+          [WS_METHODS.rootRequestsSavePhoneKey]: (input) => rootRequests.savePhoneKey(input),
           [WS_METHODS.scheduledTasksListWebhookDeliveries]: (input) =>
             Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
               Effect.andThen(scheduledTasks.listWebhookDeliveries(input)),

@@ -84,7 +84,7 @@ import {
   scheduledTaskEffectiveSendMode,
   scheduledTaskThreadMode,
 } from "@t3tools/contracts/scheduledTask";
-import { SECRET_REQUEST_UNSAVED_NOTE } from "@t3tools/contracts/secretRequest";
+import { SECRET_FILE_NOTE, SECRET_REQUEST_UNSAVED_NOTE } from "@t3tools/contracts/secretRequest";
 import {
   isProviderAvailable,
   type ServerProvider,
@@ -1531,6 +1531,8 @@ function turnItemText(item: OrchestrationV2TurnItem): string | null {
       return `Created thread ${item.targetThreadId} with ${item.targetProviderInstanceId} (${item.targetModel}).`;
     case "secret_request":
       return `Asked the user for ${item.label}: ${item.secretStatus}.`;
+    case "root_request":
+      return `Asked the user to approve ${[item.program, ...item.args].join(" ")} as root: ${item.rootStatus}.`;
     case "feedback_request":
       return `Asked the user to approve a ${item.preview.kind} report about ${item.preview.subject} for the T3 team: ${item.feedbackStatus}.`;
     case "handoff_request":
@@ -3394,9 +3396,10 @@ const make = Effect.gen(function* () {
             'A pasted `value` is saved as a file. Leave out `delivery: "secretRef"`.',
           );
         }
-        const file = yield* secretRequests
+        const saved = yield* secretRequests
           .savePasted({
             threadId,
+            runId: run.id,
             requestNamespace: scope.requestNamespace,
             requestKey: yield* requestKey(input.clientRequestId),
             value: input.value,
@@ -3404,7 +3407,7 @@ const make = Effect.gen(function* () {
           .pipe(Effect.mapError((error) => failure("orchestration_error", error.message)));
         yield* Effect.annotateCurrentSpan({ "secret_request.status": "saved_pasted" });
         yield* Metrics.increment(Metrics.secretRequestsTotal, { status: "saved_pasted" });
-        return { status: "saved" as const, file };
+        return { status: "saved" as const, ...saved, note: SECRET_FILE_NOTE };
       }
       const runId = run.id;
       const nodeId = run.rootNodeId;
@@ -3542,7 +3545,7 @@ const make = Effect.gen(function* () {
         const saved = yield* secretRequests
           .saveToFile({ threadId, turnItemId })
           .pipe(Effect.mapError((error) => failure("orchestration_error", error.message)));
-        return { status, ...saved };
+        return { status, ...saved, note: SECRET_FILE_NOTE };
       }
       const secretRef = yield* secretRequests.savedRef({ threadId: threadId, turnItemId });
       if (Option.isNone(secretRef)) {

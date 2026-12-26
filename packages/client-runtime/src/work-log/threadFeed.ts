@@ -1,3 +1,4 @@
+import { rootRequestCommand } from "../rootRequest.ts";
 import { runFoldsAfterLatestRunChange, type RunFolds } from "./runFolds.ts";
 import type { ThreadPendingApproval, ThreadPendingUserInput } from "../state/threadRequests.ts";
 import { getProjectionArrayReplacementIndex } from "../state/orchestrationV2Projection.ts";
@@ -562,6 +563,12 @@ export function isSecretRequestActivityGroup(entry: ThreadFeedActivityGroup): bo
   );
 }
 
+export function isRootRequestActivityGroup(entry: ThreadFeedActivityGroup): boolean {
+  return (
+    entry.activities.length === 1 && entry.activities[0]?.projectedItem.item.type === "root_request"
+  );
+}
+
 export function isFeedbackRequestActivityGroup(entry: ThreadFeedActivityGroup): boolean {
   return (
     entry.activities.length === 1 &&
@@ -624,6 +631,7 @@ function itemIsProminent(item: OrchestrationV2TurnItem): boolean {
     item.type === "system_notice" ||
     item.type === "proposed_plan" ||
     item.type === "secret_request" ||
+    item.type === "root_request" ||
     item.type === "feedback_request" ||
     item.type === "handoff_request" ||
     item.type === "link_request"
@@ -748,6 +756,7 @@ function itemIcon(item: OrchestrationV2TurnItem): ThreadFeedActivity["icon"] {
     case "thread_created":
       return "zap";
     case "secret_request":
+    case "root_request":
       return "lock";
     case "feedback_request":
       return "message";
@@ -831,6 +840,8 @@ function itemSummary(
       return resolve(msg("Thread created"));
     case "secret_request":
       return item.label;
+    case "root_request":
+      return rootRequestCommand(item);
     case "feedback_request":
       return resolve(msg("Feedback for the T3 team"));
     case "handoff_request":
@@ -910,6 +921,7 @@ function itemPreview(item: OrchestrationV2TurnItem, resolve: M, locale?: string)
     case "thread_created":
       return item.targetThreadId;
     case "secret_request":
+    case "root_request":
     case "link_request":
       return item.reason || null;
     case "feedback_request":
@@ -2862,8 +2874,8 @@ export function deriveThreadFeedPresentation(
           : undefined;
       if (
         card?.visibility === "local" &&
-        card.item.type === "secret_request" &&
-        card.item.secretStatus === "pending"
+        ((card.item.type === "secret_request" && card.item.secretStatus === "pending") ||
+          (card.item.type === "root_request" && card.item.rootStatus === "pending"))
       ) {
         pendingSecrets.push(visibleEntry);
         continue;

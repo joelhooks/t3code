@@ -598,6 +598,23 @@ const T3_TOOL_SENTENCES: ReadonlyMap<string, T3ToolSentence> = new Map<string, T
     },
   ],
   [
+    "Ask for\nAsking for\nAsked for\na root command",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Asking for a root command",
+            completed: "Asked for a root command",
+            failed: "Failed to ask for a root command",
+            declined: "Declined to ask for a root command",
+            stopped: "Stopped asking for a root command",
+            other: "Asking for a root command",
+          },
+        )}`,
+    },
+  ],
+  [
     "Create\nCreating\nCreated\nT3 threads",
     {
       detail: ({ status }: { status: string }) =>

@@ -5,7 +5,7 @@ import {
   pastedSecretNameProblem,
   pastedSecretReference,
   secretRequestFailureMessage,
-  secretRequestPrivacyNote,
+  savedSecretNote,
   secretRequestReference,
   type SecretRequestSource,
 } from "@t3tools/client-runtime/secret-request";
@@ -130,7 +130,7 @@ export function ComposerAddSecretSheet(props: {
         contentContainerClassName="gap-4 px-5 pt-2 pb-8"
       >
         <Text className="font-sans text-sm leading-5 text-foreground-muted">
-          {secretRequestPrivacyNote({ delivery: "file" }, m)}
+          {savedSecretNote(m)}
         </Text>
         <View className="gap-1.5">
           <Text className="font-t3-medium text-sm text-foreground-muted">

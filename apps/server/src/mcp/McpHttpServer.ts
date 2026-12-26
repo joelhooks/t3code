@@ -92,6 +92,9 @@ import * as PreviewControlsHandlers from "./toolkits/previewControls/handlers.ts
 import * as FeedbackHandlers from "./toolkits/feedback/handlers.ts";
 import { FeedbackToolkit } from "./toolkits/feedback/tools.ts";
 import * as Feedback from "../feedback/FeedbackService.ts";
+import * as RootChecker from "../rootRequests/RootChecker.ts";
+import * as RootHandlers from "./toolkits/root/handlers.ts";
+import { RootToolkit } from "./toolkits/root/tools.ts";
 import * as AgentGitHub from "../sourceControl/AgentGitHub.ts";
 import { EnvironmentToolkit } from "./toolkits/environment/tools.ts";
 import * as EnvironmentHandlers from "./toolkits/environment/handlers.ts";
@@ -473,6 +476,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   const pullRequests = yield* Effect.serviceOption(PullRequestService.PullRequestService);
   const projections = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
   const sessions = yield* Effect.serviceOption(SessionStore.SessionStore);
+  const rootChecker = yield* Effect.serviceOption(RootChecker.RootChecker);
   // Auth runs once per request, so a response that streams on ends when the outside client's
   // session is revoked or expires. `events/stream` ends itself first with
   // `notifications/events/terminated`, which cutting the body here would lose.
@@ -610,6 +614,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       agentFeedback,
       workflows,
       threadGroups,
+      rootChecker: Option.isSome(rootChecker) && (yield* rootChecker.value.isInstalled),
       origin,
       ...(forge === undefined ? {} : { forge }),
       ...(toolExposure === undefined ? {} : { toolExposure }),
@@ -1869,6 +1874,8 @@ const layerFeedbackToolkit = servedToolkitRegistration(
   ),
 );
 
+const layerRootToolkit = servedToolkitRegistration(RootToolkit, RootHandlers.layer);
+
 export const layerAttachmentToolkit = servedToolkitRegistration(
   AttachmentToolkit,
   AttachmentHandlers.layer,
@@ -1936,6 +1943,7 @@ export const layerTools = Layer.mergeAll(
   layerAttachmentToolkit,
   layerProjectRegistration,
   layerFeedbackToolkit,
+  layerRootToolkit,
   layerEnvironmentToolkit,
   layerThemeToolkit,
   layerUiPreferencesToolkit,

@@ -118,6 +118,9 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.threadHandoffAdopt]: AuthOrchestrationOperateScope,
   // Send stores and sends a report from a thread's turn: the bar of running that thread.
   [WS_METHODS.agentFeedbackAnswerRequest]: AuthOrchestrationOperateScope,
+  // The machine's checker decides on the phone's signature; this only carries it.
+  [WS_METHODS.rootRequestsAnswer]: AuthOrchestrationOperateScope,
+  [WS_METHODS.rootRequestsSavePhoneKey]: AuthOrchestrationOperateScope,
 } as const;
 export type ClientGuardedRpcTag = keyof typeof CLIENT_GUARDED_RPC_SCOPES;
 

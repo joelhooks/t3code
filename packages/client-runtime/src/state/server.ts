@@ -2240,6 +2240,25 @@ export function createServerEnvironmentAtoms<R, E>(
         },
       }),
     ),
+    answerRootRequest: asDirectSend(
+      createEnvironmentRpcCommand(runtime, {
+        label: "environment-data:server:root-requests:answer",
+        tag: WS_METHODS.rootRequestsAnswer,
+        concurrency: {
+          mode: "singleFlight",
+          key: ({ environmentId, input }) =>
+            JSON.stringify([environmentId, input.threadId, input.turnItemId]),
+        },
+      }),
+    ),
+    rootCheckerSetup: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:root-requests:setup",
+      tag: WS_METHODS.rootRequestsSetup,
+    }),
+    saveRootPhoneKey: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:root-requests:save-phone-key",
+      tag: WS_METHODS.rootRequestsSavePhoneKey,
+    }),
     /**
      * Runs one manual Refresh of a Usage query. Its reads wait until `run` calls `ready`, then
      * skip provisional and reused scans when `ready(true)` until `run` ends. A Refresh of a held

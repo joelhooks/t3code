@@ -10,6 +10,19 @@ import {
   feedbackTraceSummary,
 } from "@t3tools/client-runtime/feedback-request";
 import {
+  ROOT_REQUEST_DECLINE_NOTE,
+  ROOT_REQUEST_ELSEWHERE,
+  ROOT_REQUEST_TITLE,
+  rootRequestAnswerInput,
+  rootRequestAsked,
+  rootRequestCommand,
+  rootRequestDisplay,
+  rootRequestFailureMessage,
+  rootRequestSavedCopyNote,
+  rootRequestText,
+  type RootRequestItem,
+} from "@t3tools/client-runtime/root-request";
+import {
   secretRequestAnswerInput,
   secretRequestDisplay,
   secretRequestFailureMessage,
@@ -33,6 +46,7 @@ import {
   isFeedbackRequestActivityGroup,
   isHandoffRequestActivityGroup,
   isLinkRequestActivityGroup,
+  isRootRequestActivityGroup,
   isSecretRequestActivityGroup,
   type ThreadFeedEntry,
 } from "@t3tools/client-runtime/work-log/thread-feed";
@@ -42,6 +56,7 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts/orchestrationV2";
 import type { SecretProviderId } from "@t3tools/contracts/secretReference";
 import type { ServerSettings } from "@t3tools/contracts/settings";
+import { formatMessageTimestamp } from "@t3tools/shared/messageTimestamp";
 import {
   POP_DIRECTIONAL_ISOLATE,
   textDirectionIsolate,
@@ -51,8 +66,11 @@ import { msg } from "gt-i18n";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Text, View } from "nitro-ui-renderer";
 
+import monoFont from "../../assets/fonts/MesloLGS-NF-Regular.ttf";
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
 import { openUrl } from "../../platform/native.ts";
+import { environmentPresentations } from "../../state/environments.ts";
+import { rootRequestAtoms } from "../../state/rootRequests.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment, useEnvironmentScope } from "../../state/server.ts";
 import { Button } from "../../ui/Button.tsx";
@@ -78,11 +96,12 @@ type ActivityGroup = Extract<ThreadFeedEntry, { type: "activity-group" }>;
 /** The feed entries apps/mobile draws as an agent's request card instead of work rows. */
 export const isAgentRequestActivityGroup = (entry: ActivityGroup) =>
   isSecretRequestActivityGroup(entry) ||
+  isRootRequestActivityGroup(entry) ||
   isFeedbackRequestActivityGroup(entry) ||
   isHandoffRequestActivityGroup(entry) ||
   isLinkRequestActivityGroup(entry);
 
-/** apps/mobile's SecretRequestCard, FeedbackRequestCard, HandoffRequestCard and LinkRequestCard. */
+/** apps/mobile's SecretRequestCard, RootRequestCard, FeedbackRequestCard, HandoffRequestCard and LinkRequestCard. */
 export function AgentRequestCard(props: {
   readonly environmentId: EnvironmentId;
   readonly projectedItem: OrchestrationV2ProjectedTurnItem;
@@ -91,6 +110,8 @@ export function AgentRequestCard(props: {
   const content =
     projectedItem.item.type === "secret_request" ? (
       <SecretRequestCard environmentId={props.environmentId} projectedItem={projectedItem} />
+    ) : projectedItem.item.type === "root_request" ? (
+      <RootRequestCard environmentId={props.environmentId} projectedItem={projectedItem} />
     ) : projectedItem.item.type === "feedback_request" ? (
       <FeedbackRequestCard environmentId={props.environmentId} projectedItem={projectedItem} />
     ) : projectedItem.item.type === "handoff_request" ? (
@@ -106,6 +127,117 @@ export function AgentRequestCard(props: {
     >
       {content}
     </View>
+  );
+}
+
+/** A root command. This app has no key to sign with, so it can only say no. */
+function RootRequestCard(props: {
+  readonly environmentId: EnvironmentId;
+  readonly projectedItem: OrchestrationV2ProjectedTurnItem;
+}) {
+  const m = useMessages();
+  const { item, visibility } = props.projectedItem;
+  const copy = useAtomValue(
+    rootRequestAtoms.savedCopyAtom(
+      { environmentId: props.environmentId, threadId: item.threadId },
+      visibility,
+    ),
+  );
+  if (item.type !== "root_request") return null;
+  const display = rootRequestDisplay(item, visibility, m);
+  const asked = rootRequestAsked(item, formatMessageTimestamp, m);
+  const copyNote = rootRequestSavedCopyNote(copy, item, formatMessageTimestamp, m);
+  if (display.kind === "pending") {
+    return (
+      <PendingRootRequest
+        environmentId={props.environmentId}
+        item={item}
+        notes={[asked, copyNote]}
+      />
+    );
+  }
+  const icon =
+    display.kind === "pending-elsewhere"
+      ? "lock"
+      : display.outcome === "ran" || display.outcome === "running"
+        ? "checkmark"
+        : display.outcome === "failed"
+          ? "exclamationmark.circle"
+          : display.outcome === "unknown"
+            ? "questionmark.circle"
+            : "minus";
+  const when = asked === null ? "" : `${asked} · `;
+  const why = display.kind === "ended" && display.why !== undefined ? ` · ${display.why}` : "";
+  return (
+    <View layout={{ gap: 2 }}>
+      <RequestOutcome icon={icon} label={rootRequestCommand(item)} />
+      <RequestNote>{`${when}${display.label}${why}`}</RequestNote>
+      {copyNote === null ? null : <RequestNote>{copyNote}</RequestNote>}
+    </View>
+  );
+}
+
+function PendingRootRequest(props: {
+  readonly environmentId: EnvironmentId;
+  readonly item: RootRequestItem;
+  readonly notes: ReadonlyArray<string | null>;
+}) {
+  const theme = useTheme();
+  const m = useMessages();
+  const canAnswer = useAtomValue(
+    serverEnvironment.answerRootRequest.permissionAtom(props.environmentId),
+  );
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // Two taps can land before a re-render; this guard is synchronous.
+  const inFlight = useRef(false);
+
+  const decline = async () => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setSubmitting(true);
+    setError(null);
+    const result = await runAtomCommand(
+      appAtomRegistry,
+      serverEnvironment.answerRootRequest,
+      {
+        environmentId: props.environmentId,
+        input: rootRequestAnswerInput(props.item, { type: "decline" }),
+      },
+      { reportFailure: false },
+    ).finally(() => {
+      inFlight.current = false;
+      setSubmitting(false);
+    });
+    if (result._tag === "Success" || isAtomCommandInterrupted(result)) return;
+    setError(
+      rootRequestFailureMessage(
+        squashAtomCommandFailure(result),
+        appAtomRegistry.get(environmentPresentations.connectionPhaseAtom(props.environmentId)),
+        mNow,
+      ),
+    );
+  };
+
+  return (
+    <Card>
+      <RequestTitle title={m(ROOT_REQUEST_TITLE)} detail={rootRequestText(props.item.reason)} />
+      <Text fontSize={14} lineHeight={20} font={monoFont} color={theme.foreground}>
+        {rootRequestCommand(props.item)}
+      </Text>
+      {props.notes.map((note) =>
+        note === null ? null : <RequestNote key={note}>{note}</RequestNote>,
+      )}
+      <RequestNote>{`${m(ROOT_REQUEST_ELSEWHERE)} ${m(ROOT_REQUEST_DECLINE_NOTE)}`}</RequestNote>
+      <RequestError message={error} />
+      <Button
+        label={m(msg({ context: "verb, refuses the root command" })`Decline`)}
+        tone="text"
+        fullWidth
+        disabled={submitting || !canAnswer}
+        onPress={() => void decline()}
+      />
+    </Card>
   );
 }
 
@@ -216,6 +348,7 @@ function PendingSecretRequest(props: {
   );
   // The server accepts a reference answer only with this scope; without it the card is typed.
   const canUseReferences = useEnvironmentScope(props.environmentId, AuthProvidersManageScope);
+  const server = useAtomValue(configAtom);
   // A reference answers one value, so a card with fields is always typed.
   const sources =
     multiple || !canUseReferences || !supportsReferences
@@ -228,8 +361,8 @@ function PendingSecretRequest(props: {
   const [error, setError] = useState<string | null>(null);
   // A tap can land while the alert or an answer is still open; this guard is synchronous.
   const inFlight = useRef(false);
-  const privacyLabel = secretRequestPrivacyLabel(item, m);
-  const privacyNote = secretRequestPrivacyNote(item, m);
+  const privacyLabel = secretRequestPrivacyLabel(item, server, m);
+  const privacyNote = secretRequestPrivacyNote(item, server, m);
   const link = secretRequestLink(item);
   const alertTitle = withTextDirectionMark(item.label);
 

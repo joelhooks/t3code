@@ -161,6 +161,7 @@ function PendingSecretRequestForm(props: {
   const multiple = item.fields !== undefined;
   // A reference answers one value, so a card with fields is always typed.
   const configuredSources = useSecretRequestSources(props.environmentId);
+  const server = useAtomValue(serverEnvironment.configValueAtom(props.environmentId));
   const sources = multiple ? NO_SOURCES : configuredSources;
   const [sourceId, setSourceId] = useState<SecretProviderId | null>(null);
   const source = sources.find((candidate) => candidate.id === sourceId) ?? null;
@@ -246,7 +247,7 @@ function PendingSecretRequestForm(props: {
 
   const reason = secretRequestReasonParts(item);
   const labelDirection = textDirection(item.label);
-  const privacyNote = secretRequestPrivacyNote(item, messages);
+  const privacyNote = secretRequestPrivacyNote(item, server, messages);
   const prefix = !multiple && VARIABLE_NAME.test(item.label) ? item.label : null;
   const field = (input: SecretRequestInput, index: number) => (
     <SecretRequestField
@@ -311,7 +312,7 @@ function PendingSecretRequestForm(props: {
           >
             <span className="flex min-h-6 cursor-pointer items-center gap-1.5 px-1 text-xs text-muted-foreground hover:text-foreground">
               <ShieldCheckIcon className="size-3.5 shrink-0" aria-hidden />
-              <span className="truncate">{secretRequestPrivacyLabel(item, messages)}</span>
+              <span className="truncate">{secretRequestPrivacyLabel(item, server, messages)}</span>
             </span>
           </PopoverTrigger>
           <PopoverPopup

@@ -37,7 +37,11 @@ import {
   OrchestrationV2CreationSource,
   withMessageSenderNote,
 } from "./orchestrationV2.ts";
-import { normalizeThreadSendExecution, OrchestratorMcpThreadSendInput } from "./orchestratorMcp.ts";
+import {
+  normalizeThreadSendExecution,
+  OrchestratorMcpRequestRootCommandInput,
+  OrchestratorMcpThreadSendInput,
+} from "./orchestratorMcp.ts";
 
 const now = DateTime.makeUnsafe("2026-04-20T00:00:00.000Z");
 
@@ -749,6 +753,17 @@ describe("thread message delivery", () => {
       expect(() => decodeSend({ ...input, sender: { label } })).toThrow();
     }
   });
+});
+
+it("takes a root command's reason only as one short line, since a person approves by it", () => {
+  const decode = Schema.decodeUnknownSync(OrchestratorMcpRequestRootCommandInput);
+  const ask = (reason: string) => () => decode({ program: "/usr/bin/true", args: [], reason });
+  expect(ask("é".repeat(100))).not.toThrow();
+  expect(ask("é".repeat(101))).toThrow("at most 200 bytes of UTF-8");
+  for (const reason of ["Restarts it\nand more", "Restarts\u001b[2K it", "Restarts\u0085 it"])
+    expect(ask(reason)).toThrow(
+      "Expected one line of text, without control characters or line breaks",
+    );
 });
 
 describe("withMessageSenderNote", () => {

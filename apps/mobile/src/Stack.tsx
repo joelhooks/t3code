@@ -173,6 +173,7 @@ import { WorkflowRunRouteScreen } from "./features/workflows/WorkflowRunRouteScr
 import { WorkflowStepSheet } from "./features/workflows/WorkflowStepSheet";
 import { SettingsAboutRouteScreen } from "./features/settings/SettingsAboutRouteScreen";
 import { SettingsNotificationsRouteScreen } from "./features/settings/SettingsNotificationsRouteScreen";
+import { SettingsRootCommandsRouteScreen } from "./features/settings/SettingsRootCommandsRouteScreen";
 import { SettingsRouteScreen } from "./features/settings/SettingsRouteScreen";
 import { SettingsLabsRouteScreen } from "./features/settings/ThreadSettingsSections";
 import { SettingsEnvironmentFilterProvider } from "./features/settings/settings-environment-filter";
@@ -233,6 +234,7 @@ const ROUTE_TITLES: Readonly<Record<string, string | Msg>> = {
   SettingsLanguage: msg("Language"),
   SettingsProjectOverview: msg("Projects"),
   SettingsKeyboard: msg("Keyboard"),
+  SettingsRootCommands: msg("Root commands"),
   SettingsVoice: msg("Voice"),
   SettingsMarkup: msg({ context: "drawing annotations, settings page title" })`Markup`,
   SettingsVoiceAdvanced: msg("Advanced"),
@@ -444,6 +446,11 @@ const SETTINGS_SCREENS = {
   SettingsProjectOverview: createNativeStackScreen({
     screen: SettingsProjectOverviewRouteScreen,
     linking: "settings/project",
+    options: settingsPage(),
+  }),
+  SettingsRootCommands: createNativeStackScreen({
+    screen: SettingsRootCommandsRouteScreen,
+    linking: "settings/root-commands",
     options: settingsPage(),
   }),
   SettingsKeyboard: createNativeStackScreen({

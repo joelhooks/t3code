@@ -28,28 +28,54 @@ export type SecretRequestItem = Extract<
   { readonly type: "secret_request" }
 >;
 
+type SecretFileServer = Pick<ServerConfig, "shortLivedSecretFiles"> | null | undefined;
+
 export const secretRequestPrivacyLabel = (
   item: Pick<SecretRequestItem, "delivery">,
+  server: SecretFileServer,
   resolve: M = mSource,
-) =>
-  item.delivery === "file"
-    ? resolve(msg("Agent access for 24h"))
-    : resolve(msg("Hidden from agent"));
+) => {
+  if (item.delivery !== "file") return resolve(msg("Hidden from agent"));
+  return server?.shortLivedSecretFiles === true
+    ? resolve(msg("Agent access for 15 min"))
+    : resolve(msg("Agent access for 24h"));
+};
 
 /** A `file` request lets the agent's commands read the value, so its card must not promise more. */
 export const secretRequestPrivacyNote = (
   item: Pick<SecretRequestItem, "delivery" | "fields">,
+  server: SecretFileServer,
   resolve: M = mSource,
-) =>
-  item.delivery !== "file"
-    ? resolve(msg("Stored securely, never shown to the agent"))
-    : item.fields === undefined
+) => {
+  if (item.delivery !== "file") return resolve(msg("Stored securely, never shown to the agent"));
+  const single = item.fields === undefined;
+  if (server?.shortLivedSecretFiles === true) {
+    return single
       ? resolve(
-          msg("Kept out of chat, in a private file this agent's commands can read for 24 hours"),
+          msg(
+            "Kept out of chat, in a private file this agent's commands can read for 15 minutes at most",
+          ),
         )
       : resolve(
-          msg("Kept out of chat, in private files this agent's commands can read for 24 hours"),
+          msg(
+            "Kept out of chat, in private files this agent's commands can read for 15 minutes at most",
+          ),
         );
+  }
+  return single
+    ? resolve(
+        msg("Kept out of chat, in a private file this agent's commands can read for 24 hours"),
+      )
+    : resolve(
+        msg("Kept out of chat, in private files this agent's commands can read for 24 hours"),
+      );
+};
+
+/** For a key in the composer or a sent message, whose time only begins once a turn has it. */
+export const savedSecretNote = (resolve: M = mSource) =>
+  resolve(
+    msg("Kept out of chat, in a private file the agent's commands can read for a limited time"),
+  );
 const SECRET_REQUEST_DEFAULT_PLACEHOLDER = msg("Paste the secret");
 
 export interface SecretRequestInput {
@@ -203,7 +229,7 @@ const PENDING_DISPLAY: SecretRequestDisplay = { kind: "pending" };
  * thread (a fork) can only be answered where it was asked.
  */
 export function secretRequestDisplay(
-  item: Pick<SecretRequestItem, "secretStatus">,
+  item: Pick<SecretRequestItem, "secretStatus" | "delivery">,
   visibility: "local" | "inherited" | "synthetic",
   resolve: M = mSource,
 ): SecretRequestDisplay {
@@ -219,7 +245,11 @@ export function secretRequestDisplay(
       return {
         kind: "answered",
         outcome: "saved",
-        label: resolve(msg("Saved securely and kept private")),
+        // A file is gone soon after the job, so its row must not say that it is kept.
+        label:
+          item.delivery === "file"
+            ? resolve(msg("Saved securely for this job"))
+            : resolve(msg("Saved securely and kept private")),
       };
     case "declined":
       return { kind: "answered", outcome: "declined", label: resolve(msg("Declined")) };

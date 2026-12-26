@@ -1,12 +1,13 @@
 // Answers stay in the secret store behind one-use refs; orchestration records only request status.
 // Consuming tools keep values out of transcripts, projections, clients and model context.
-// A `file` request instead moves its value to an owner-only file for the agent's own shell.
-// A secret the user pasted in chat goes straight to such a file, with no card.
+// A `file` request, or a secret pasted in chat, goes to an owner-only file for the agent's shell.
+// Every agent runs as that owner and could read it, so the file lives for one job.
 import {
   CommandId,
+  RunId,
   SecretRef,
+  ThreadId,
   type ProjectId,
-  type ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
 import type { SecretReference } from "@t3tools/contracts/secretReference";
@@ -18,6 +19,7 @@ import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretReso
 
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Mac from "effect/crypto/Mac";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
@@ -25,26 +27,51 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
-import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as Metrics from "../observability/Metrics.ts";
+import { latestRestartContinuation } from "../orchestration-v2/RestartBackgroundNote.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 
 const SECRET_REF_PREFIX = "secret-ref:";
 const storeName = (ref: SecretRef) => `secret-request-${ref.slice(SECRET_REF_PREFIX.length)}`;
 const REF_PATTERN = /^secret-ref:[0-9a-f]{32}$/;
-const SECRET_REF_TTL_MS = 24 * 60 * 60 * 1000;
+const SECRET_TTL_MS = 15 * 60 * 1000;
+/** For a composer secret whose message still waits in a draft or the queue. */
+const UNSENT_FILE_TTL_MS = 24 * 60 * 60 * 1000;
+const SWEEP_INTERVAL = "1 minute";
+/** How far back a sent composer secret is looked for. */
+const RECENT_MESSAGES = 50;
 const STORE_NAME_PATTERN = /^(secret-request-[0-9a-f]{32})\.bin$/;
-const FILE_NAME_PATTERN = /^[0-9a-f]{32}(\.partial)?$/;
+const FILE_NAME_PATTERN = /^([0-9a-f]{32})(\.partial|\.owner)?$/;
+const WORKING_SUBAGENT_STATUSES: ReadonlySet<string> = new Set(["pending", "running", "waiting"]);
 
 const StoredSecret = Schema.fromJsonString(
   Schema.Struct({ projectId: Schema.String, value: Schema.String, savedAt: Schema.Number }),
 );
 const encodeStored = Schema.encodeEffect(StoredSecret);
 const decodeStored = Schema.decodeUnknownOption(StoredSecret);
+
+/** Kept beside a secret file, so that its life goes on across a restart. */
+const FileOwner = Schema.fromJsonString(
+  Schema.Struct({
+    threadId: ThreadId,
+    /** Null until the message that carries a composer secret starts or joins a run. */
+    runId: Schema.NullOr(RunId),
+    expiresAt: Schema.Number,
+  }),
+);
+type FileOwner = typeof FileOwner.Type;
+const encodeOwner = Schema.encodeEffect(FileOwner);
+const decodeOwner = Schema.decodeUnknownOption(FileOwner);
+
+export interface SecretFile {
+  readonly file: string;
+  /** ISO time after which the file is gone. The end of its run can come first. */
+  readonly expiresAt: string;
+}
 
 type SecretRequestItem = Extract<OrchestrationV2TurnItem, { readonly type: "secret_request" }>;
 /** `undefined` names the value of a request without fields. */
@@ -90,18 +117,24 @@ export class SecretRequests extends Context.Service<
       readonly threadId: ThreadId;
       readonly turnItemId: string;
     }) => Effect.Effect<
-      { readonly file: string } | { readonly files: { readonly [name: string]: string } },
+      | SecretFile
+      | {
+          readonly files: { readonly [name: string]: string };
+          readonly expiresAt: string;
+        },
       SecretRequestError
     >;
-    /** Writes a secret the user pasted in chat, or one read through `reference`, to an owner-only file and returns its path. */
+    /** Writes a secret the user pasted in chat, or one read through `reference`, to an owner-only file. */
     readonly savePasted: (
       input: {
         readonly threadId: ThreadId;
         /** The provider session's namespace, so two sessions' keys never share a file. */
         readonly requestNamespace: string;
         readonly requestKey: string;
+        /** The run the secret serves, or null for one whose message is not sent yet. */
+        readonly runId: RunId | null;
       } & ({ readonly value: string } | { readonly reference: SecretReference }),
-    ) => Effect.Effect<string, SecretRequestError>;
+    ) => Effect.Effect<SecretFile, SecretRequestError>;
   }
 >()("t3/secrets/SecretRequests") {}
 
@@ -313,7 +346,7 @@ const make = Effect.gen(function* () {
     if (Option.isNone(decoded) || decoded.value.projectId !== input.projectId) {
       return yield* new SecretRequestError({ reason: "ref_unavailable" });
     }
-    if ((yield* Clock.currentTimeMillis) - decoded.value.savedAt > SECRET_REF_TTL_MS) {
+    if ((yield* Clock.currentTimeMillis) - decoded.value.savedAt >= SECRET_TTL_MS) {
       yield* removeLogged(storeName(input.ref));
       return yield* new SecretRequestError({ reason: "ref_expired" });
     }
@@ -333,10 +366,41 @@ const make = Effect.gen(function* () {
     return value;
   });
 
-  const writeSecretFile = (dir: string, file: string, value: string) => {
+  const ownerPath = (file: string) => `${file}.owner`;
+  const writeOwner = (file: string, owner: FileOwner) =>
+    encodeOwner(owner).pipe(
+      Effect.flatMap((text) => fileSystem.writeFileString(ownerPath(file), text, { mode: 0o600 })),
+    );
+  const readOwner = (file: string) =>
+    fileSystem
+      .readFileString(ownerPath(file))
+      .pipe(Effect.map(decodeOwner), Effect.orElseSucceed(Option.none));
+  const savedFile = (file: string, { expiresAt }: FileOwner): SecretFile => ({
+    file,
+    expiresAt: DateTime.formatIso(DateTime.makeUnsafe(expiresAt)),
+  });
+  /** A file that an earlier try of the same request wrote, while it is still good. */
+  const liveFile = Effect.fnUntraced(function* (file: string) {
+    if (!(yield* fileSystem.exists(file).pipe(Effect.orElseSucceed(() => false)))) return undefined;
+    const owner = Option.getOrUndefined(yield* readOwner(file));
+    if (owner === undefined || owner.expiresAt <= (yield* Clock.currentTimeMillis))
+      return undefined;
+    return savedFile(file, owner);
+  });
+
+  const writeSecretFile = Effect.fnUntraced(function* (
+    dir: string,
+    file: string,
+    value: string,
+    asked: Pick<FileOwner, "threadId" | "runId">,
+  ) {
     const partial = `${file}.partial`;
-    return fileSystem.makeDirectory(dir, { recursive: true, mode: 0o700 }).pipe(
+    const life = asked.runId === null ? UNSENT_FILE_TTL_MS : SECRET_TTL_MS;
+    const owner = { ...asked, expiresAt: (yield* Clock.currentTimeMillis) + life };
+    yield* fileSystem.makeDirectory(dir, { recursive: true, mode: 0o700 }).pipe(
       Effect.andThen(fileSystem.chmod(dir, 0o700)),
+      // First, so that no file is ever without its end.
+      Effect.andThen(writeOwner(file, owner)),
       Effect.andThen(fileSystem.remove(partial, { force: true })),
       // `wx` never follows or replaces an existing path.
       Effect.andThen(
@@ -348,7 +412,8 @@ const make = Effect.gen(function* () {
       Effect.andThen(fileSystem.rename(partial, file)),
       Effect.mapError((cause) => new SecretRequestError({ reason: "store_failed", cause })),
     );
-  };
+    return savedFile(file, owner);
+  });
 
   const saveToFile: SecretRequests["Service"]["saveToFile"] = Effect.fn(
     "SecretRequests.saveToFile",
@@ -370,6 +435,7 @@ const make = Effect.gen(function* () {
     }
     if (filesDir === undefined) return yield* new SecretRequestError({ reason: "store_failed" });
     const projectId = records.thread.projectId;
+    const { runId } = item;
     const deliver = Effect.fn("SecretRequests.deliverFile")(function* (field: FieldName) {
       const ref = yield* refFor(input.threadId, item.id, field);
       const file = path.join(filesDir, ref.slice(SECRET_REF_PREFIX.length));
@@ -377,33 +443,50 @@ const make = Effect.gen(function* () {
       // same clientRequestId gets the file the first call wrote and finishes that removal.
       const removeStored = removeLogged(storeName(ref)).pipe(
         Effect.flatMap((removed) =>
-          removed ? Effect.succeed(file) : new SecretRequestError({ reason: "consume_failed" }),
+          removed ? Effect.void : new SecretRequestError({ reason: "consume_failed" }),
         ),
       );
-      if (yield* fileSystem.exists(file).pipe(Effect.orElseSucceed(() => false))) {
-        return yield* removeStored;
+      const earlier = yield* liveFile(file);
+      if (earlier !== undefined) {
+        yield* removeStored;
+        return earlier;
       }
       // The stored value goes only after the file is complete, so a failed write can retry.
       const value = yield* readRef({ ref, projectId });
-      yield* writeSecretFile(filesDir, file, value);
-      return yield* removeStored;
+      const saved = yield* writeSecretFile(filesDir, file, value, {
+        threadId: input.threadId,
+        runId,
+      });
+      yield* removeStored;
+      return saved;
     });
+    const expired = new SecretRequestError({ reason: "file_expired" });
     const { fields } = item;
     return yield* Effect.gen(function* () {
-      if (fields === undefined) return { file: yield* deliver(undefined) };
+      if (fields === undefined) return yield* deliver(undefined);
       const files: Record<string, string> = {};
+      let expiresAt: string | undefined;
       for (const field of fields) {
-        const file = yield* deliver(field.name).pipe(
+        const saved = yield* deliver(field.name).pipe(
           // An optional field the user left empty was never stored.
           Effect.catchIf(
             (error) => field.optional === true && error.reason === "ref_unavailable",
             () => Effect.undefined,
           ),
         );
-        if (file !== undefined) files[field.name] = file;
+        if (saved === undefined) continue;
+        files[field.name] = saved.file;
+        expiresAt ??= saved.expiresAt;
       }
-      return { files };
-    }).pipe(consumeLock.withPermits(1));
+      return expiresAt === undefined ? yield* expired : { files, expiresAt };
+    }).pipe(
+      // The card was answered, so a value that is neither stored nor in a file had its time.
+      Effect.catchIf(
+        ({ reason }) => reason === "ref_unavailable" || reason === "ref_expired",
+        () => expired,
+      ),
+      consumeLock.withPermits(1),
+    );
   });
 
   const savePasted: SecretRequests["Service"]["savePasted"] = Effect.fn(
@@ -420,9 +503,11 @@ const make = Effect.gen(function* () {
     // A retry with the same clientRequestId gets the file the first call wrote, unchanged, so a
     // command already holding that path never reads another value.
     return yield* Effect.gen(function* () {
-      if (yield* fileSystem.exists(file).pipe(Effect.orElseSucceed(() => false))) return file;
-      yield* writeSecretFile(filesDir, file, value);
-      return file;
+      const { threadId, runId } = input;
+      return (
+        (yield* liveFile(file)) ??
+        (yield* writeSecretFile(filesDir, file, value, { threadId, runId }))
+      );
     }).pipe(consumeLock.withPermits(1));
   });
 
@@ -439,7 +524,7 @@ const make = Effect.gen(function* () {
       const decoded = Option.flatMap(stored, (bytes) =>
         decodeStored(new TextDecoder().decode(bytes)),
       );
-      if (Option.isSome(decoded) && now - decoded.value.savedAt <= SECRET_REF_TTL_MS) continue;
+      if (Option.isSome(decoded) && now - decoded.value.savedAt < SECRET_TTL_MS) continue;
       if (yield* removeLogged(name)) removed += 1;
     }
     yield* Effect.annotateCurrentSpan({ "secret_request.expired_removed": removed });
@@ -447,28 +532,100 @@ const make = Effect.gen(function* () {
     Effect.catchCause((cause) => Effect.logWarning("Could not sweep expired secret refs", cause)),
     Effect.withSpan("SecretRequests.sweepExpired"),
   );
-  const sweepExpiredFiles = Effect.gen(function* () {
+  /** The started run whose message names a composer secret, or undefined while none has. */
+  const runWithSecret = Effect.fnUntraced(function* (threadId: ThreadId, id: string) {
+    const { messages } = yield* threadManagement.getThreadRecords(threadId, ["messages"], {
+      messageRoles: ["user"],
+      recentMessageLimit: RECENT_MESSAGES,
+    });
+    const runIds = messages.flatMap(({ text, runId }) =>
+      runId !== null && text.includes(id) ? [runId] : [],
+    );
+    if (runIds.length === 0) return undefined;
+    const { runs } = yield* threadManagement.getThreadRecords(threadId, ["runs"], { runIds });
+    return runs.find(({ startedAt }) => startedAt !== null);
+  });
+
+  /** Whether the run is over, with nothing it left running that may still read its files. */
+  const isWorkOver = Effect.fnUntraced(function* (threadId: ThreadId, runId: RunId) {
+    const { runs, subagents, providerThreads } = yield* threadManagement.getThreadRecords(
+      threadId,
+      ["runs", "subagents", "providerThreads"],
+      {
+        runIds: [runId],
+        includeRestartContinuations: true,
+        providerThreadsWithPendingBackgroundTasksOnly: true,
+      },
+    );
+    const asked = runs.find(({ id }) => id === runId);
+    if (asked === undefined) return false;
+    const run = latestRestartContinuation(runs, asked);
+    return (
+      ThreadManagementService.isTerminalRunStatus(run.status) &&
+      !subagents.some(({ status }) => WORKING_SUBAGENT_STATUSES.has(status)) &&
+      !providerThreads.some(({ pendingBackgroundTasks }) => pendingBackgroundTasks?.length) &&
+      !(yield* threadManagement.restartContinuationPending(run))
+    );
+  });
+
+  const isFileOver = Effect.fnUntraced(function* (file: string, now: number) {
+    let owner = Option.getOrUndefined(yield* readOwner(file));
+    if (owner === undefined) {
+      // From a version that kept no owner.
+      const { mtime } = yield* fileSystem.stat(file);
+      return !Option.exists(mtime, (time) => now - time.getTime() < SECRET_TTL_MS);
+    }
+    const { threadId } = owner;
+    if (owner.expiresAt > now && owner.runId === null) {
+      const run = yield* runWithSecret(threadId, path.basename(file));
+      if (run === undefined) return false;
+      // Not from the run's start: the message can join a run that began hours ago.
+      owner = { threadId, runId: run.id, expiresAt: now + SECRET_TTL_MS };
+      yield* writeOwner(file, owner);
+    }
+    if (owner.expiresAt <= now) return true;
+    return owner.runId !== null && (yield* isWorkOver(threadId, owner.runId));
+  });
+
+  /** False for one that can't be deleted. It waits for the next round and keeps no other. */
+  const removeFile = (file: string) =>
+    Effect.forEach([file, `${file}.partial`, ownerPath(file)], (left) =>
+      fileSystem.remove(left, { force: true }),
+    ).pipe(
+      Effect.as(true),
+      Effect.catch((error) =>
+        // Without the path: whoever knows a file's name can read it.
+        Effect.logWarning("Could not delete a secret file", { reason: error.reason._tag }).pipe(
+          Effect.as(false),
+        ),
+      ),
+    );
+
+  const sweepFiles = Effect.gen(function* () {
     if (filesDir === undefined || !(yield* fileSystem.exists(filesDir))) return;
     const now = yield* Clock.currentTimeMillis;
+    const names = yield* fileSystem.readDirectory(filesDir);
     let removed = 0;
-    for (const name of yield* fileSystem.readDirectory(filesDir)) {
-      if (!FILE_NAME_PATTERN.test(name)) continue;
-      const file = path.join(filesDir, name);
-      const { mtime } = yield* fileSystem.stat(file);
-      if (Option.exists(mtime, (time) => now - time.getTime() <= SECRET_REF_TTL_MS)) continue;
-      yield* fileSystem.remove(file);
-      removed += 1;
+    for (const id of new Set(names.flatMap((name) => FILE_NAME_PATTERN.exec(name)?.[1] ?? []))) {
+      const file = path.join(filesDir, id);
+      // What it cannot read about the thread leaves the file to its own end.
+      const over =
+        !names.includes(id) ||
+        (yield* isFileOver(file, now).pipe(Effect.orElseSucceed(() => false)));
+      if (over && (yield* removeFile(file))) removed += 1;
     }
-    yield* Effect.annotateCurrentSpan({ "secret_request.expired_files_removed": removed });
+    yield* Effect.annotateCurrentSpan({ "secret_request.files_removed": removed });
   }).pipe(
-    Effect.catchCause((cause) => Effect.logWarning("Could not sweep expired secret files", cause)),
-    Effect.withSpan("SecretRequests.sweepExpiredFiles"),
+    // No file is swept while it is being written.
+    consumeLock.withPermits(1),
+    Effect.catchCause((cause) => Effect.logWarning("Could not sweep secret files", cause)),
+    Effect.withSpan("SecretRequests.sweepFiles"),
   );
-  const sweep = Effect.andThen(sweepExpired, sweepExpiredFiles);
+  const sweep = Effect.andThen(sweepExpired, sweepFiles);
   yield* sweep;
-  yield* sweep.pipe(
-    Effect.delay("1 hour"),
-    Effect.repeat(Schedule.spaced("1 hour")),
+  yield* Effect.sleep(SWEEP_INTERVAL).pipe(
+    Effect.andThen(sweep),
+    Effect.forever,
     Effect.forkScoped,
   );
 

@@ -92,7 +92,7 @@ const personTookPart = Effect.fn("MailAfterFailure.personTookPart")(function* (
       messageRunIds: [...runIds],
       messageRoles: ["user"],
       turnItemRunIds: [...runIds],
-      turnItemTypes: ["secret_request"],
+      turnItemTypes: ["secret_request", "root_request"],
       runtimeRequestStatuses: ["resolved"],
     },
   );
@@ -100,8 +100,10 @@ const personTookPart = Effect.fn("MailAfterFailure.personTookPart")(function* (
     messages.some(isPersonsMessage) ||
     turnItems.some(
       (item) =>
-        item.type === "secret_request" &&
-        (item.secretStatus === "saved" || item.secretStatus === "declined"),
+        (item.type === "secret_request" &&
+          (item.secretStatus === "saved" || item.secretStatus === "declined")) ||
+        (item.type === "root_request" &&
+          (item.rootStatus === "done" || item.rootStatus === "declined")),
     )
   )
     return true;

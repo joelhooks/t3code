@@ -2812,7 +2812,9 @@ export function deriveMessagesTimelineRows(
       }
       const { item, visibility } = timelineEntry.projectedItem;
       const rows =
-        visibility === "local" && item.type === "secret_request" && item.secretStatus === "pending"
+        visibility === "local" &&
+        ((item.type === "secret_request" && item.secretStatus === "pending") ||
+          (item.type === "root_request" && item.rootStatus === "pending"))
           ? pendingSecrets
           : nextRows;
       rows.push({

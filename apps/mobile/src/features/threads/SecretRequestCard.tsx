@@ -126,6 +126,7 @@ function PendingSecretRequestForm(props: {
   );
   // The server accepts a reference answer only with this scope; without it the card is typed.
   const canUseReferences = useEnvironmentScope(props.environmentId, AuthProvidersManageScope);
+  const server = useAtomValue(configAtom);
   // A reference answers one value, so a card with fields is always typed.
   const sources =
     multiple || !canUseReferences || !supportsReferences
@@ -343,7 +344,10 @@ function PendingSecretRequestForm(props: {
           accessibilityRole="button"
           className="min-h-11 flex-1 flex-row items-center gap-1.5"
           onPress={() =>
-            Dialog.alert(withTextDirectionMark(item.label), secretRequestPrivacyNote(item, m))
+            Dialog.alert(
+              withTextDirectionMark(item.label),
+              secretRequestPrivacyNote(item, server, m),
+            )
           }
         >
           <SymbolView
@@ -353,7 +357,7 @@ function PendingSecretRequestForm(props: {
             type="monochrome"
           />
           <Text className="flex-1 font-sans text-xs text-foreground-muted" numberOfLines={1}>
-            {secretRequestPrivacyLabel(item, m)}
+            {secretRequestPrivacyLabel(item, server, m)}
           </Text>
         </Pressable>
         <Button

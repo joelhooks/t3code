@@ -134,8 +134,8 @@ export function useSecurePastedKeys(input: {
     void Dialog.confirm({
       title: single ? gt`Save this key privately?` : gt`Save these keys privately?`,
       message: single
-        ? gt`${{ names }} looks like an API key. Save it to a private file and the chat shows only its name. The agent's commands can read it for 24 hours.`
-        : gt`${{ names }} look like API keys. Save them to private files and the chat shows only their names. The agent's commands can read them for 24 hours.`,
+        ? gt`${{ names }} looks like an API key. Save it to a private file and the chat shows only its name. The agent's commands can read it for a limited time.`
+        : gt`${{ names }} look like API keys. Save them to private files and the chat shows only their names. The agent's commands can read them for a limited time.`,
       cancelText: gt`Paste as text`,
       confirmText: gt`Save privately`,
       onCancel: done,

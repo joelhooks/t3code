@@ -2122,6 +2122,34 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
     }),
   );
 
+  it.effect("hands a pasted secret over with its end and what to do after it", () =>
+    Effect.gen(function* () {
+      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+      const saved = yield* service.requestSecret(scope, {
+        label: "Token",
+        reason: "Deploy.",
+        value: "made-up",
+      });
+      const file = "file" in saved ? saved.file : assert.fail("expected a file");
+      assert.match(file, /[\\/]secrets[\\/]files[\\/][0-9a-f]{32}$/);
+      const { expiresAt, note } = saved as { readonly expiresAt: string; readonly note: string };
+      const now = yield* DateTime.now;
+      assert.equal(expiresAt, DateTime.formatIso(DateTime.add(now, { minutes: 15 })));
+      assert.include(note, "this job only");
+      assert.include(note, "ask again");
+    }).pipe(
+      Effect.provide(
+        layerOrchestratorMcp({
+          wrapThreads: (real) =>
+            ThreadManagementService.ThreadManagementService.of({
+              ...real,
+              getThreadRecords: () => Effect.succeed(parentProjection([])),
+            }),
+        }),
+      ),
+    ),
+  );
+
   // Command receipts dedupe by commandId, so a later run reusing the identity gets no card.
   it.effect("opens a new secret card when a later run reuses a clientRequestId", () =>
     Effect.gen(function* () {

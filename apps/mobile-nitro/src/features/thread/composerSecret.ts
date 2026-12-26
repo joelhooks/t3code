@@ -23,10 +23,10 @@ export async function confirmSecurePaste(paste: Paste): Promise<boolean> {
     single ? mNow(msg("Save this key privately?")) : mNow(msg("Save these keys privately?")),
     single
       ? mNow(
-          msg`${{ names }} looks like an API key. Save it to a private file and the chat shows only its name. The agent's commands can read it for 24 hours.`,
+          msg`${{ names }} looks like an API key. Save it to a private file and the chat shows only its name. The agent's commands can read it for a limited time.`,
         )
       : mNow(
-          msg`${{ names }} look like API keys. Save them to private files and the chat shows only their names. The agent's commands can read them for 24 hours.`,
+          msg`${{ names }} look like API keys. Save them to private files and the chat shows only their names. The agent's commands can read them for a limited time.`,
         ),
     [
       { title: mNow(msg("Paste as text")), style: "cancel" },

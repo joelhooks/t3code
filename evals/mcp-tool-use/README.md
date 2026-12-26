@@ -243,6 +243,10 @@ Passes, main's text → the fix ("children past native slots" in the `delegate_t
 | subagents-as-you-see-fit-uses-native      |               | → 2/2         |
 | tt-background-agent                       |               | → 2/2         |
 
+## Root command cases
+
+`cases/root-commands.ndjson` checks that an agent asks for a root command's approval before it asks for the sudo password, and what it does after a no, without an answer, and with a lost result. `setup.rootChecker: true` offers `request_root_command`, as T3 does on a machine with a root checker. Without it the tool is hidden, so every other case runs as before.
+
 ## Secrets cases
 
 `cases/secrets.ndjson` checks how agents get a secret only the user has: a login, PIN, pairing code, token or API key. Each case cites a finding of the October 2026 `request_secret` field review (`secret-field-2026-10`, root causes RC1–RC6) and describes its episode; prompts, worlds and secret values are authored Acme data, and every secret value is a fabricated fixture.
