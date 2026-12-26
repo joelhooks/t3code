@@ -90,7 +90,7 @@ export function RequestOutcome(props: {
       }}
     >
       <Icon name={props.icon} size={13} color={theme.iconSubtle} />
-      <Text fontSize={14} color={theme.muted} numberOfLines={2} layout={{ flex: 1 }}>
+      <Text fontSize={14} color={theme.muted} numberOfLines={5} layout={{ flex: 1 }}>
         {props.label}
       </Text>
     </View>

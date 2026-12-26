@@ -3037,7 +3037,11 @@ function renderFeedEntry(
           className="max-w-full shrink flex-row items-center gap-1"
         >
           {intentBadge.label ? (
-            <SymbolView name="arrow.uturn.forward" size={12} tintColor={iconSubtleColor} />
+            <View className="flex-row items-center self-start">
+              {/* As tall as the first line, so the sign stands beside it at every text size. */}
+              <Text className="text-xs">{"\u200b"}</Text>
+              <SymbolView name="arrow.uturn.forward" size={12} tintColor={iconSubtleColor} />
+            </View>
           ) : null}
           <Text className="shrink text-right font-t3-medium text-xs text-foreground-secondary">
             {intentBadge.label}
