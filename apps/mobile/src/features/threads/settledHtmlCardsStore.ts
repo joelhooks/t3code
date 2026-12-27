@@ -208,3 +208,9 @@ export function useSettledHtmlCard(
     attachmentId,
   });
 }
+
+const NO_CARDS: SettledHtmlCardsMap = {};
+
+export function useSettledHtmlCards(enabled: boolean) {
+  return useAtomValue(settledHtmlCardsAtom, (entries) => (enabled ? entries : NO_CARDS));
+}

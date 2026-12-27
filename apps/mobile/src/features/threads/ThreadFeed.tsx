@@ -380,7 +380,15 @@ import {
 import type { QueuedThreadMessage } from "../../state/thread-outbox-model";
 import { resolveThreadFeedFixedItemSize } from "./thread-feed-item-size";
 import { InlineDecisionCard } from "../decision-inbox/DecisionCard";
-import { htmlRenderFrameHeight } from "@t3tools/shared/htmlRender";
+import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
+import { findSettledHtmlCard } from "@t3tools/client-runtime/cartridges";
+import { useSettledHtmlCards } from "./settledHtmlCardsStore";
+import {
+  createHtmlCardMeasurement,
+  htmlCardFrameHeight,
+  type HtmlCardHeights,
+  type HtmlCardSize,
+} from "./settledHtmlCardHeight";
 import { htmlRenderRowHeight, ThreadHtmlRender } from "./HtmlRenderWebView";
 import { ThreadMcpApp } from "./McpAppWebView";
 import { assetEnvironment, useAssetUrl, useRefreshAssetUrl } from "../../state/assets";
@@ -2636,6 +2644,11 @@ function renderFeedEntry(
     readonly userBubbleMaxWidth: number;
     readonly markdownContentWidth: number;
     readonly contentWidth: number;
+    readonly htmlFrameHeight: (render: HtmlRenderReference) => number;
+    readonly onHtmlCardSize: (
+      entry: Extract<ThreadFeedEntry, { type: "html-render" }>,
+      size: HtmlCardSize,
+    ) => void;
     readonly threadRef: ScopedThreadRef;
     readonly threadTitle: string;
     readonly workflowOpening: WorkflowOpening | null;
@@ -2777,8 +2790,9 @@ function renderFeedEntry(
         thread={props.threadRef}
         citeItemId={props.canCiteInThread ? entry.itemId : undefined}
         onCiteAssistantText={props.onCiteAssistantText}
-        render={entry.render}
-        frameWidth={props.contentWidth}
+        entry={entry}
+        frameHeight={props.htmlFrameHeight(entry.render)}
+        onSettledSize={props.onHtmlCardSize}
         iconColor={iconSubtleColor}
       />
     );
@@ -4028,6 +4042,20 @@ function feedContentEnd(state: ReturnType<LegendListRef["getState"]>): number | 
   if (last < 0) return undefined;
   const position = state.positionAtIndex(last);
   return position === undefined ? undefined : position + state.sizeAtIndex(last);
+}
+
+function feedReadingAnchor(
+  list: LegendListRef,
+  rows: ReadonlyArray<GroupedThreadFeedRow>,
+  topInset: number,
+) {
+  const state = list.getState();
+  if (state.isFollowingEnd || state.isAtEnd || state.isAtStart) return;
+  const first = list.anchorVisibleContent({ hold: false });
+  const top = first && state.positionByKey(first.key);
+  if (!first || top === undefined) return;
+  const readingLine = topInset + (state.scrollLength - topInset) / 2;
+  return resolveThreadFeedReflowAnchor(rows, state, top + first.offset + readingLine);
 }
 
 const SYNC_DIMMED_STYLE = { opacity: 0.76 } as const;
@@ -5310,7 +5338,42 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   );
   const gapRowsKey = gapSeamsByRow.size === 0 ? "" : JSON.stringify([...gapSeamsByRow]);
   const historyLoading = props.historyControls?.loading ?? false;
+  const hasHtmlRenders = presentedFeed.some((entry) => entry.type === "html-render");
+  const settledCards = useSettledHtmlCards(hasHtmlRenders);
+  const [measureCard] = useState(createHtmlCardMeasurement);
+  const [cardHeights, setCardHeights] = useState<HtmlCardHeights>(() => new Map());
+  const cardAnswer = (render: HtmlRenderReference) =>
+    findSettledHtmlCard(settledCards, { ...threadRef, attachmentId: render.attachmentId });
+  const htmlFrameHeight = (render: HtmlRenderReference) =>
+    htmlCardFrameHeight(render, contentWidth, cardAnswer(render), cardHeights);
+  const onHtmlCardSize = useStableCallback(
+    (entry: Extract<ThreadFeedEntry, { type: "html-render" }>, size: HtmlCardSize) => {
+      const next = measureCard(
+        entry.render,
+        contentWidth,
+        cardAnswer(entry.render),
+        size,
+        performance.now(),
+      );
+      if (!next) return;
+      const list = listRef.current;
+      if (list) {
+        // MVCP handles offscreen changes. A visible card can itself be the default
+        // anchor, so hold the text below it when that's at the reading line.
+        const state = list.getState();
+        const index = state.indexByKey(entry.id);
+        if (index !== undefined && index >= state.start && index <= state.end) {
+          const reading = feedReadingAnchor(list, groupedFeed, anchorTopInset);
+          if (reading && (state.indexByKey(reading.key) ?? -1) > index) {
+            list.anchorVisibleContent({ key: reading.key });
+          }
+        }
+      }
+      setCardHeights(next);
+    },
+  );
   const listExtraData = {
+    htmlFrameHeight,
     appearance: listAppearanceData,
     pendingFoldMessageId,
     setupAnchorId: presentedFeed[setupAnchorIndex]?.id,
@@ -5986,7 +6049,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
         : resolveThreadFeedFixedItemSize("run-fold");
     }
     if (entry.type === "html-render") {
-      return htmlRenderRowHeight(htmlRenderFrameHeight(entry.render, contentWidth));
+      return htmlRenderRowHeight(htmlFrameHeight(entry.render));
     }
     if (workRowSizing.fixedRowHeight === undefined) {
       return undefined;
@@ -6033,7 +6096,6 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   // after the commit that hands it rows at the new geometry; clearing earlier
   // re-caches old sizes.
   const { textSizeKey } = workRowSizing;
-  const hasHtmlRenders = presentedFeed.some((entry) => entry.type === "html-render");
   const previousRowGeometry = useRef({ textSizeKey, contentWidth, gapRowsKey });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears LegendList size caches after the commit that brings new row geometry
   useLayoutEffect(() => {
@@ -6050,23 +6112,10 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     // the reading line move the passage being read. Take the row under the line while the list
     // still has the old sizes, and put the same part of it back on the line once it re-measures.
     reflowAnchorRef.current = null;
-    let reflowAnchor: ThreadFeedReflowAnchor | undefined;
-    if (list && (previous.textSizeKey !== textSizeKey || previous.contentWidth !== contentWidth)) {
-      const state = list.getState();
-      const first =
-        state.isFollowingEnd || state.isAtEnd || state.isAtStart
-          ? undefined
-          : list.anchorVisibleContent({ hold: false });
-      const firstPosition = first && state.positionByKey(first.key);
-      if (first && firstPosition !== undefined) {
-        const readingLine = anchorTopInset + (state.scrollLength - anchorTopInset) / 2;
-        reflowAnchor = resolveThreadFeedReflowAnchor(
-          groupedFeed,
-          state,
-          firstPosition + first.offset + readingLine,
-        );
-      }
-    }
+    const reflowAnchor =
+      list && (previous.textSizeKey !== textSizeKey || previous.contentWidth !== contentWidth)
+        ? feedReadingAnchor(list, groupedFeed, anchorTopInset)
+        : undefined;
     if (
       previous.textSizeKey !== textSizeKey ||
       previous.gapRowsKey !== gapRowsKey ||
@@ -6198,6 +6247,8 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             userBubbleMaxWidth,
             markdownContentWidth,
             contentWidth,
+            htmlFrameHeight,
+            onHtmlCardSize,
             threadRef,
             threadTitle: props.threadTitle,
             skills: props.skills,

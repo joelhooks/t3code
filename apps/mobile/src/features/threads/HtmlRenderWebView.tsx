@@ -16,11 +16,10 @@ import {
   HTML_RENDER_NATIVE_SELECTION_SCRIPT,
   readHtmlRenderSelection,
   htmlRenderFileName,
-  htmlRenderFrameHeight,
+  readHtmlRenderContentSize,
   htmlRenderThemeFragment,
   htmlRenderThemeMessage,
   readHtmlRenderImageRequest,
-  type HtmlRenderReference,
   type HtmlRenderTheme,
   createHtmlRenderReplyHandler,
   readHtmlRenderReplyRequest,
@@ -80,6 +79,8 @@ import { ScrawlMaskContext } from "../files/scrawl/ScrawlPrivacy";
 import { tryOpenInAppLink } from "../../lib/openExternalUrl";
 import type { ScrawlCanvasProps } from "../files/scrawl/ScrawlCanvas";
 import { ScrawlWebView } from "../files/scrawl/ScrawlWebView";
+import type { ThreadFeedEntry } from "@t3tools/client-runtime/work-log/thread-feed";
+import type { HtmlCardSize } from "./settledHtmlCardHeight";
 import { getAnsweredHtmlCard, useSettledHtmlCard } from "./settledHtmlCardsStore";
 
 const ROW_BOTTOM_MARGIN = 8;
@@ -105,6 +106,44 @@ export function useHtmlRenderTheme() {
 function postToPage(view: WebView<object> | null, message: unknown) {
   view?.injectJavaScript(`window.postMessage(${JSON.stringify(message)}, "*"); true;`);
 }
+
+// A recycled page first lays out its unanswered controls. Start after the host's reply or
+// hydration so that layout cannot replace a cached settled height.
+const SIZE_CHANGED_METHOD = "ui/notifications/size-changed";
+const SETTLED_SIZE_SCRIPT = `(() => {
+  function start() {
+    window.removeEventListener("message", onMessage);
+    const root = document.documentElement;
+    let lastWidth, lastHeight;
+    function measure() {
+      const width = window.innerWidth;
+      const boxHeight = root.getBoundingClientRect().height;
+      const height = Math.ceil(
+        root.scrollHeight > root.clientHeight ? Math.max(root.scrollHeight, boxHeight) : boxHeight
+      );
+      if (width === lastWidth && height === lastHeight) return;
+      lastWidth = width;
+      lastHeight = height;
+      window.ReactNativeWebView.postMessage(JSON.stringify({
+        jsonrpc: "2.0", method: ${JSON.stringify(SIZE_CHANGED_METHOD)}, params: { height, width }
+      }));
+    }
+    const observer = window.ResizeObserver && new ResizeObserver(measure);
+    observer?.observe(root);
+    function observeBody() {
+      if (document.body) observer?.observe(document.body);
+      measure();
+    }
+    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", observeBody);
+    else requestAnimationFrame(observeBody);
+    window.addEventListener("load", measure);
+    window.addEventListener("resize", measure);
+  }
+  function onMessage({ data }) {
+    if (data?.method === ${JSON.stringify(htmlRenderSettledMessage({}).method)} || data?.result?.ok) start();
+  }
+  window.addEventListener("message", onMessage);
+})();true;`;
 
 const OVERFLOW_MESSAGE_TYPE = "t3-html-render-overflow";
 
@@ -156,6 +195,7 @@ export function HtmlRenderWebView(props: {
   readonly title: string;
   readonly onCite?: ((text: string) => boolean) | undefined;
   readonly nested: boolean;
+  readonly onSettledSize?: (size: HtmlCardSize) => void;
   readonly onLoad?: () => void;
   readonly onLoadError?: () => void;
   readonly scrawl?: ScrawlCanvasProps;
@@ -308,12 +348,18 @@ export function HtmlRenderWebView(props: {
         onContentProcessDidTerminate={restart}
         onRenderProcessGone={restart}
         injectedJavaScript={
+          (props.onSettledSize ? SETTLED_SIZE_SCRIPT : "") +
           (detectNestedOverflow ? OVERFLOW_SCRIPT : "") +
           HTML_RENDER_NATIVE_OPEN_IMAGE_SCRIPT +
           HTML_RENDER_NATIVE_SELECTION_SCRIPT
         }
         onMessage={(event: WebViewMessageEvent) => {
           const message = parseMessage(event.nativeEvent.data);
+          const size = readHtmlRenderContentSize(message);
+          if (size) {
+            if (settled) props.onSettledSize?.(size);
+            return;
+          }
           const request = readHtmlRenderReplyRequest(message);
           if (request) {
             const view = webView.current;
@@ -510,6 +556,8 @@ function NewSessionListener(props: {
   return null;
 }
 
+type HtmlRenderEntry = Extract<ThreadFeedEntry, { type: "html-render" }>;
+
 export const ThreadHtmlRender = memo(function ThreadHtmlRender(props: {
   readonly thread: ScopedThreadRef;
   /** Pass a stable callback, so the memo holds. */
@@ -517,13 +565,14 @@ export const ThreadHtmlRender = memo(function ThreadHtmlRender(props: {
     | ((citation: AssistantCitation, source?: CitationSource) => boolean)
     | undefined;
   readonly citeItemId: string | undefined;
-  readonly render: HtmlRenderReference;
-  readonly frameWidth: number;
+  readonly entry: HtmlRenderEntry;
+  readonly frameHeight: number;
+  readonly onSettledSize: (entry: HtmlRenderEntry, size: HtmlCardSize) => void;
   readonly iconColor: ColorValue;
 }) {
   const gt = useGT();
   const navigation = useNavigation();
-  const { attachmentId, title } = props.render;
+  const { attachmentId, title } = props.entry.render;
   const { citeItemId, onCiteAssistantText } = props;
   const onCite =
     htmlRenderQuotes.offered && citeItemId && onCiteAssistantText
@@ -532,7 +581,6 @@ export const ThreadHtmlRender = memo(function ThreadHtmlRender(props: {
             htmlCard: true,
           })
       : undefined;
-  const height = htmlRenderFrameHeight(props.render, props.frameWidth);
   const fileName = htmlRenderFileName(title);
   const resource = {
     _tag: "attachment" as const,
@@ -601,7 +649,7 @@ export const ThreadHtmlRender = memo(function ThreadHtmlRender(props: {
           </Pressable>
         ) : null}
       </View>
-      <View style={{ height }}>
+      <View style={{ height: props.frameHeight }}>
         {uri !== null && !failed ? (
           <HtmlRenderWebView
             thread={props.thread}
@@ -611,6 +659,7 @@ export const ThreadHtmlRender = memo(function ThreadHtmlRender(props: {
             title={title}
             onCite={onCite}
             nested
+            onSettledSize={(size) => props.onSettledSize(props.entry, size)}
             onLoadError={handleLoadError}
           />
         ) : failed || asset._tag === "Failure" ? (
