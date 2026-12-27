@@ -1,4 +1,4 @@
-import { createContext } from "react";
+import { createContext, type Dispatch, type SetStateAction } from "react";
 import type { TextInputInstance } from "react-native";
 
 /** A vertical span in window coordinates. */
@@ -20,3 +20,16 @@ export function feedInputRevealDelta(input: VerticalSpan, visible: VerticalSpan)
 
 /** Scrolls the thread feed so a text field in one of its rows clears the header, composer and keyboard. */
 export const RevealFeedInputContext = createContext<(input: TextInputInstance) => void>(() => {});
+
+export const SetFocusedInlineNoteContext = createContext<Dispatch<SetStateAction<string | null>>>(
+  () => {},
+);
+
+export function shouldShowScrollToEnd(input: {
+  readonly feedReady: boolean;
+  readonly isAtEnd: boolean;
+  readonly inlineNoteFocused: boolean;
+  readonly keyboardVisible: boolean;
+}) {
+  return input.feedReady && !input.isAtEnd && !(input.inlineNoteFocused && input.keyboardVisible);
+}

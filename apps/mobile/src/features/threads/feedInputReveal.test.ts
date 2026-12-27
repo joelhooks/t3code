@@ -1,6 +1,19 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { feedInputRevealDelta } from "./feedInputReveal";
+import { feedInputRevealDelta, shouldShowScrollToEnd } from "./feedInputReveal";
+
+it("hides the jump button only while an inline note has the keyboard", () => {
+  const editing = {
+    feedReady: true,
+    isAtEnd: false,
+    inlineNoteFocused: true,
+    keyboardVisible: true,
+  };
+  expect(shouldShowScrollToEnd(editing)).toBe(false);
+  expect(shouldShowScrollToEnd({ ...editing, inlineNoteFocused: false })).toBe(true);
+  expect(shouldShowScrollToEnd({ ...editing, keyboardVisible: false })).toBe(true);
+  expect(shouldShowScrollToEnd({ ...editing, keyboardVisible: false, isAtEnd: true })).toBe(false);
+});
 
 describe("feedInputRevealDelta", () => {
   const visible = { top: 74, bottom: 270 };

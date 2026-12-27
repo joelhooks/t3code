@@ -1,6 +1,6 @@
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { useGT, useMessages } from "gt-react-native";
-import { use, useEffect, useEffectEvent, useRef, useState } from "react";
+import { use, useCallback, useEffect, useEffectEvent, useId, useRef, useState } from "react";
 import {
   Platform,
   Pressable,
@@ -26,7 +26,7 @@ import { cn } from "../../lib/cn";
 import { MOBILE_MOTION } from "../../lib/designTokens";
 import { dismissKeyboard } from "../../lib/dismissKeyboard";
 import { useAccentPalette } from "../settings/appearance/useAccentPalette";
-import { RevealFeedInputContext } from "../threads/feedInputReveal";
+import { RevealFeedInputContext, SetFocusedInlineNoteContext } from "../threads/feedInputReveal";
 import {
   ComposerDictationButton,
   ComposerDictationError,
@@ -44,6 +44,11 @@ export function InlineDecisionNote(props: {
   const gt = useGT();
   const inputRef = useRef<TextInputInstance>(null);
   const revealFeedInput = use(RevealFeedInputContext);
+  const noteId = useId();
+  const setFocusedNote = use(SetFocusedInlineNoteContext);
+  const clearFocus = useCallback(() => {
+    setFocusedNote((current) => (current === noteId ? null : current));
+  }, [noteId, setFocusedNote]);
   const revealWhileFocused = () => {
     if (inputRef.current?.isFocused()) revealFeedInput(inputRef.current);
   };
@@ -51,8 +56,11 @@ export function InlineDecisionNote(props: {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the keyboard finishes opening after the focus event
   useEffect(() => {
     const subscription = KeyboardEvents.addListener("keyboardDidShow", () => onKeyboardShown());
-    return () => subscription.remove();
-  }, []);
+    return () => {
+      subscription.remove();
+      clearFocus();
+    };
+  }, [clearFocus]);
 
   return (
     <TextInput
@@ -64,7 +72,11 @@ export function InlineDecisionNote(props: {
       className="min-h-[44px] rounded-2xl bg-card px-4 py-3 text-foreground"
       value={props.value}
       onChangeText={props.onChangeText}
-      onFocus={revealWhileFocused}
+      onFocus={() => {
+        setFocusedNote(noteId);
+        revealWhileFocused();
+      }}
+      onBlur={clearFocus}
       onLayout={revealWhileFocused}
     />
   );
