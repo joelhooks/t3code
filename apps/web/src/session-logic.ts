@@ -135,6 +135,7 @@ export type TimelineEntry = (
       readonly kind: "decision";
       readonly createdAt: string;
       readonly runId: RunId | null;
+      readonly visibility: OrchestrationV2ProjectedTurnItem["visibility"];
       readonly decision: NonNullable<ReturnType<typeof decisionFromToolItem>>;
     }
   | {
@@ -735,6 +736,7 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
         createdAt,
         historyOrdinal: item.ordinal,
         runId: item.runId,
+        visibility: row.visibility,
         decision,
         ...attemptMetadata,
       });

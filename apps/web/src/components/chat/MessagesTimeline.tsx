@@ -2286,7 +2286,12 @@ function DecisionTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "decis
   const { threadRef, turnItemSource, canOperateThread } = use(TimelineRowCtx);
   if (!threadRef || turnItemSource) return null;
   return (
-    <InlineDecisionCard thread={threadRef} decision={row.decision} canOperate={canOperateThread} />
+    <InlineDecisionCard
+      thread={threadRef}
+      decision={row.decision}
+      visibility={row.visibility}
+      canOperate={canOperateThread}
+    />
   );
 }
 

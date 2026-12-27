@@ -1202,7 +1202,10 @@ describe("HTML renders in the timeline", () => {
     type: "command_execution",
     input: "vp test run",
   });
-  const turn = (render: OrchestrationV2TurnItem) => {
+  const turn = (
+    render: OrchestrationV2TurnItem,
+    visibility: OrchestrationV2ProjectedTurnItem["visibility"] = "local",
+  ) => {
     const items: OrchestrationV2TurnItem[] = [
       {
         ...base("prompt", 0),
@@ -1226,7 +1229,9 @@ describe("HTML renders in the timeline", () => {
       },
     ];
     return deriveTimelineEntriesFromVisibleTurnItems({
-      visibleTurnItems: items.map(visible),
+      visibleTurnItems: items.map((item) =>
+        item === render ? { ...visible(item), visibility } : visible(item),
+      ),
       optimisticMessages: [],
     });
   };
@@ -1268,21 +1273,32 @@ describe("HTML renders in the timeline", () => {
 
   it("lifts only completed successful decisions through the turn fold", () => {
     const decision = { project: "app", itemId: "release" };
-    const show = (status: OrchestrationV2TurnItem["status"], isError = false) =>
-      turn({
-        ...base("render", 2),
-        status,
-        type: "dynamic_tool",
-        toolName: "mcp__t3-code__decision_show",
-        input: { id: "release" },
-        output: { structuredContent: decision, isError },
-      });
+    const show = (
+      status: OrchestrationV2TurnItem["status"],
+      isError = false,
+      visibility: OrchestrationV2ProjectedTurnItem["visibility"] = "local",
+    ) =>
+      turn(
+        {
+          ...base("render", 2),
+          status,
+          type: "dynamic_tool",
+          toolName: "mcp__t3-code__decision_show",
+          input: { id: "release" },
+          output: { structuredContent: decision, isError },
+        },
+        visibility,
+      );
     const entries = show("completed");
     expect(entries.find((entry) => entry.kind === "decision")).toMatchObject({
       id: "render",
       runId,
       decision,
+      visibility: "local",
     });
+    expect(
+      show("completed", false, "inherited").find((entry) => entry.kind === "decision"),
+    ).toMatchObject({ decision, visibility: "inherited" });
     expect(rowsFor(entries, false)).toEqual(["message", "turn-fold", "decision", "message"]);
     for (const failed of [show("running"), show("failed"), show("completed", true)]) {
       expect(failed.some((entry) => entry.kind === "decision")).toBe(false);

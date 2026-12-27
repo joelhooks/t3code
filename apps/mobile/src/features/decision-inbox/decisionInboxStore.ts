@@ -11,6 +11,7 @@ import {
   mergeDecisionInboxState,
   parseCachedDecisionInbox,
   prepareDecisionAnswerRequest,
+  resolveDecisionAction,
   resolveDecisionAnswerDraft,
   resolveDecisionInboxLiveState,
   serializeCachedDecisionInbox,
@@ -682,8 +683,9 @@ export async function submitDecisionAction(input: {
   readonly resolve: MessageResolver;
 }): Promise<void> {
   const { environmentId, selection, action, resolve, threadId } = input;
-  if (threadId !== undefined && (selection.item.guard != null || action !== "answer")) return;
   const { item } = selection;
+  const submission = resolveDecisionAction(item, action, threadId);
+  if (!submission) return;
   const itemKey = decisionItemKey(item);
   const draftStoreKey = decisionDraftStoreKey(environmentId, item);
   const draftTerms = decisionDraftKey(item);
@@ -696,7 +698,7 @@ export async function submitDecisionAction(input: {
   dismissKeyboard();
   Atom.batch(() => {
     setDecisionSubmission(draftStoreKey, { tag: "submitting", action });
-    if (threadId === undefined) prepareDecisionTransition("advance");
+    if (submission.advance) prepareDecisionTransition("advance");
   });
 
   const draft = resolveDecisionAnswerDraft(
@@ -704,11 +706,11 @@ export async function submitDecisionAction(input: {
     appAtomRegistry.get(decisionDraftsAtom)[draftStoreKey],
   );
 
-  if (action === "defer") {
+  if (submission.action === "defer") {
     const result = await runAtomCommand(
       appAtomRegistry,
       decisionInboxCommands.defer,
-      { environmentId, input: { itemId: item.itemId, project: item.project } },
+      { environmentId, input: submission.input },
       QUIET,
     );
     if (result._tag === "Failure") {
@@ -723,7 +725,7 @@ export async function submitDecisionAction(input: {
           withDecisionStatus(response, item, "answered"),
         );
         showDecisionInboxToast(resolve(msg("Answered elsewhere first")), "warning");
-        if (threadId === undefined) advanceIfStillOpen(itemKey, nextItemKey);
+        if (submission.advance) advanceIfStillOpen(itemKey, nextItemKey);
         void decisionInbox.refresh(environmentId);
         return;
       }
@@ -746,7 +748,7 @@ export async function submitDecisionAction(input: {
         syncDecisionSideChatItems(environmentId, next.items);
         return next;
       });
-      if (threadId === undefined) advanceIfStillOpen(itemKey, nextItemKey);
+      if (submission.advance) advanceIfStillOpen(itemKey, nextItemKey);
     });
     showDecisionInboxToast(resolve(msg("Moved to Waiting")), "default");
     if (!isLiveInboxStreamActive(environmentId)) void decisionInbox.refresh(environmentId);
@@ -787,7 +789,7 @@ export async function submitDecisionAction(input: {
         withDecisionStatus(response, item, "answered"),
       );
       showDecisionInboxToast(resolve(msg("Answered elsewhere first")), "warning");
-      if (threadId === undefined) advanceIfStillOpen(itemKey, nextItemKey);
+      if (submission.advance) advanceIfStillOpen(itemKey, nextItemKey);
       void decisionInbox.refresh(environmentId);
       return;
     }
@@ -816,7 +818,7 @@ export async function submitDecisionAction(input: {
       settlement,
       label: summary ?? "",
     });
-    if (threadId === undefined) pinAcceptedDecisionSelection(environmentId, selection);
+    if (submission.advance) pinAcceptedDecisionSelection(environmentId, selection);
   });
 
   const toastMessage =
@@ -868,7 +870,7 @@ export async function submitDecisionAction(input: {
       withDecisionStatus(response, item, "answered"),
     );
     clearDecisionSubmission(draftStoreKey);
-    if (threadId === undefined) advanceIfStillOpen(itemKey, nextItemKey);
+    if (submission.advance) advanceIfStillOpen(itemKey, nextItemKey);
   });
   cleanupDecisionSideChatAfterAnswer(environmentId, item);
   if (!isLiveInboxStreamActive(environmentId)) void decisionInbox.refresh(environmentId);

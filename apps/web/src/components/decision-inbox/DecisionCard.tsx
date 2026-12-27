@@ -1,4 +1,5 @@
 import {
+  buildDecisionInboxQueue,
   canConfirmDecision,
   classifyDecisionInboxFailure,
   decisionAfterInSection,
@@ -11,7 +12,9 @@ import {
   decisionAnswerSummaryLabel,
   decisionItemKey,
   prepareDecisionAnswerRequest,
+  resolveDecisionAction,
   resolveDecisionAnswerDraft,
+  resolveDecisionQueueSelection,
   DECISION_PREVIEW_LINES,
   decisionContextKind,
   decisionDisplayText,
@@ -34,6 +37,7 @@ import type {
 } from "@t3tools/contracts/decisionInbox";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { useNavigate } from "@tanstack/react-router";
+import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts/orchestrationV2";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { formatDayShort } from "@t3tools/shared/usageFormat";
@@ -111,15 +115,21 @@ function useDueLabel(dueBy: string | undefined): string | null {
 export function InlineDecisionCard({
   thread,
   decision,
+  visibility,
   canOperate,
 }: {
   readonly thread: ScopedThreadRef;
   readonly decision: DecisionItemRef;
+  readonly visibility: OrchestrationV2ProjectedTurnItem["visibility"];
   readonly canOperate: boolean;
 }) {
   const live = useLiveDecisionInboxSync(thread.environmentId);
   const connected = useEnvironmentConnected(thread.environmentId);
-  const state = resolveInlineDecision(connected ? live : { status: "pending" }, decision);
+  const state = resolveInlineDecision(
+    connected ? live : { status: "pending" },
+    decision,
+    visibility,
+  );
   const storeKey = decisionDraftStoreKey(thread.environmentId, decision);
   const undo = useAtomValue(decisionUndoAtom(storeKey));
   const navigate = useNavigate();
@@ -139,21 +149,23 @@ export function InlineDecisionCard({
               toastManager.add({ type: "warning", title: decisionFailureText(notice.failure, m) });
           }}
         />
-      ) : state.kind === "guarded" ? (
+      ) : state.kind === "guarded" || state.kind === "inherited" ? (
         <article className="flex flex-col items-start gap-3 p-4">
           <div className="flex flex-wrap items-center gap-2">
-            <Badge variant="error">{m(state.badge)}</Badge>
+            {state.kind === "guarded" ? <Badge variant="error">{m(state.badge)}</Badge> : null}
             <span className="text-xs text-muted-foreground">
-              {state.status === "deferred" ? gt`Deferred` : gt`Waiting`}
+              {m(inlineDecisionStatus(state.status))}
             </span>
           </div>
           <h3 className="text-base font-semibold wrap-anywhere">{state.title}</h3>
-          <pre
-            aria-label={gt`Exact terms`}
-            className="w-full rounded-lg bg-code p-3 text-sm whitespace-pre-wrap wrap-anywhere"
-          >
-            {state.specifics}
-          </pre>
+          {state.kind === "guarded" ? (
+            <pre
+              aria-label={gt`Exact terms`}
+              className="w-full rounded-lg bg-code p-3 text-sm whitespace-pre-wrap wrap-anywhere"
+            >
+              {state.specifics}
+            </pre>
+          ) : null}
           <Button
             size="sm"
             onClick={() =>
@@ -336,17 +348,33 @@ export function DecisionCard(props: {
   };
 
   const putOff = async () => {
-    if (locked) return;
+    const inbox = useDecisionInboxStore.getState();
+    const action = resolveDecisionAction(item, "defer", threadId);
+    if (locked || action?.action !== "defer" || inbox.submissions[draftKey]?.tag === "submitting")
+      return;
+    const target = inbox.selectedByEnvironment[environmentId];
+    const keepSelected =
+      !action.advance &&
+      selection.section === "urgent" &&
+      resolveDecisionQueueSelection(
+        buildDecisionInboxQueue(inbox.byEnvironment[environmentId]?.response?.items ?? []),
+        target ?? null,
+        { fallbackToFirstUrgent: true },
+      )?.key === selection.key;
     setDecisionSubmission(draftKey, { tag: "submitting", action: "defer" });
     onNotice(null);
-    const result = await defer({
-      environmentId,
-      input: { itemId: item.itemId, project: item.project },
-    });
+    const result = await defer({ environmentId, input: action.input });
     if (result._tag === "Success") {
       setDecisionSubmission(draftKey, null);
       onNotice({ kind: "deferred" });
       markDecisionSettled(environmentId, item, "deferred");
+      // The same decision moved sections. Keep it open unless the user picked another while we waited.
+      if (
+        keepSelected &&
+        useDecisionInboxStore.getState().selectedByEnvironment[environmentId] === target
+      ) {
+        selectDecisionItem(environmentId, { ...item, status: "deferred" });
+      }
     } else {
       fail(
         isAtomCommandInterrupted(result)
@@ -485,6 +513,9 @@ export function DecisionCard(props: {
               <span data-decision-origin>{originLabel}</span>
               <span aria-hidden>·</span>
               <RelativeTime timestamp={item.createdAt} />
+              {threadId !== undefined && item.status === "deferred" ? (
+                <Badge>{gt`Deferred`}</Badge>
+              ) : null}
               {item.snoozeReason === "investigating" ? (
                 <>
                   <span aria-hidden>·</span>
@@ -725,40 +756,38 @@ export function DecisionCard(props: {
 
       <footer className="flex shrink-0 flex-col gap-2 border-t border-border px-4 py-3">
         <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={locked || item.status === "deferred"}
+            onClick={() => void putOff()}
+          >
+            <T context="button, puts a decision off">Later</T>
+          </Button>
           {onAskHome ? (
-            <>
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={locked || item.status === "deferred"}
-                onClick={() => void putOff()}
-              >
-                <T context="button, puts a decision off">Later</T>
-              </Button>
-              <Button variant="outline" size="sm" disabled={startingSideChat} onClick={onAskHome}>
-                {startingSideChat || sideChatActivity === "working" ? (
-                  <Spinner size="xs" />
-                ) : hasActiveSideChat ? (
-                  <span
-                    aria-hidden
-                    className={cn(
-                      "size-1.5 rounded-full",
-                      sideChatActivity === "replied" ? "bg-warning" : "bg-primary",
-                    )}
-                  />
-                ) : (
-                  <MessageSquareIcon />
-                )}
-                {hasActiveSideChat
-                  ? sideChatActivity === "replied"
-                    ? gt`New reply`
-                    : sideChatActivity === "working"
-                      ? gt`Working…`
-                      : gt`Open chat`
-                  : gt`Ask ${{ name: homeLabel }}`}
-                {hasActiveSideChat ? <ChevronRightIcon /> : null}
-              </Button>
-            </>
+            <Button variant="outline" size="sm" disabled={startingSideChat} onClick={onAskHome}>
+              {startingSideChat || sideChatActivity === "working" ? (
+                <Spinner size="xs" />
+              ) : hasActiveSideChat ? (
+                <span
+                  aria-hidden
+                  className={cn(
+                    "size-1.5 rounded-full",
+                    sideChatActivity === "replied" ? "bg-warning" : "bg-primary",
+                  )}
+                />
+              ) : (
+                <MessageSquareIcon />
+              )}
+              {hasActiveSideChat
+                ? sideChatActivity === "replied"
+                  ? gt`New reply`
+                  : sideChatActivity === "working"
+                    ? gt`Working…`
+                    : gt`Open chat`
+                : gt`Ask ${{ name: homeLabel }}`}
+              {hasActiveSideChat ? <ChevronRightIcon /> : null}
+            </Button>
           ) : null}
           <div className="ms-auto">
             <Button

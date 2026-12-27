@@ -1,15 +1,19 @@
 import {
   buildDecisionInboxQueue,
+  canConfirmDecision,
+  inlineDecisionStatus,
+  withDecisionStatus,
   decisionContextKind,
   decisionItemKey,
   decisionDraftStoreKey,
   findDecisionQueueItemById,
   resolveInlineDecision,
   initialDecisionAnswerDraft,
+  resolveDecisionAction,
   resolveDecisionAnswerDraft,
   resolveDecisionQueueSelection,
 } from "@t3tools/client-runtime/cartridges";
-import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { DecisionInboxItem } from "@t3tools/contracts/decisionInbox";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -44,6 +48,60 @@ function makeItem(itemId: string, overrides: Partial<DecisionInboxItem> = {}): D
 }
 
 describe("decisionInboxTransitions", () => {
+  it("keeps Later in chat on the same Inbox item and accepts a pick after deferral", () => {
+    const threadId = ThreadId.make("chat");
+    const item = makeItem("release", {
+      choices: [
+        {
+          key: "ship",
+          label: "Release?",
+          suggest: "",
+          options: [{ id: "go", label: "Ship now", outcome: "" }],
+        },
+      ],
+    });
+    const other = makeItem("next");
+    const openItemKey = decisionItemKey(item);
+    const defer = resolveDecisionAction(item, "defer", threadId);
+    expect(defer).toEqual({
+      action: "defer",
+      advance: false,
+      input: { project: item.project, itemId: item.itemId },
+    });
+    expect(resolveDecisionAction(item, "defer")?.advance).toBe(true);
+    const response = withDecisionStatus(
+      {
+        items: [item, other],
+        source: "file",
+        observedAt: null,
+        counts: { now: 2, today: 0, later: 0, total: 2 },
+      },
+      item,
+      "deferred",
+    );
+    const selected = resolveActiveDecisionSelection({
+      environmentId,
+      openItemKey,
+      queue: buildDecisionInboxQueue(response.items),
+      split: true,
+      submissions: {},
+      pinnedSelection: null,
+    });
+    expect(selected?.key).toBe(openItemKey);
+    const inline = resolveInlineDecision({ status: "live", response }, item, "local");
+    if (inline.kind !== "ordinary") throw new Error("expected an answerable decision");
+    const deferred = inline.selection.item;
+    expect(inlineDecisionStatus(deferred.status)).toBe("Deferred");
+    expect(resolveDecisionAction(deferred, "defer", threadId)).toBeNull();
+    const draft = initialDecisionAnswerDraft(deferred);
+    expect(canConfirmDecision(deferred, draft)).toBe(false);
+    expect(canConfirmDecision(deferred, { ...draft, values: { ship: "go" } })).toBe(true);
+    expect(resolveDecisionAction(deferred, "answer", threadId)).toEqual({
+      action: "answer",
+      advance: false,
+    });
+  });
+
   it("shows revised guarded terms and requires a fresh pick in the open phone card", () => {
     const original = makeItem("item-1", {
       kind: "approval",
@@ -81,10 +139,12 @@ describe("decisionInboxTransitions", () => {
         },
       },
       original,
+      "local",
     );
     expect(inline).toMatchObject({ kind: "guarded", specifics: "Hi Chris" });
     if (inline.kind !== "guarded") throw new Error("expected Inbox jump");
     expect(inline).not.toHaveProperty("selection");
+    expect(resolveDecisionAction(updated, "defer", ThreadId.make("chat"))).toBeNull();
     const target = findDecisionQueueItemById(buildDecisionInboxQueue(items), inline.key);
     expect(target?.item).toBe(updated);
     const selection = resolveActiveDecisionSelection({

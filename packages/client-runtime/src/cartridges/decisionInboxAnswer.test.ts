@@ -26,6 +26,7 @@ import {
   decisionUndoAtom,
   offerDecisionUndo,
   resolveInlineDecision,
+  inlineDecisionStatus,
   decisionItemKey,
   findDecisionQueueItemById,
   formatDecisionDueDate,
@@ -105,12 +106,15 @@ describe("decision answers", () => {
   it("requires a live exact match, distinguishes closure from removal and reopens on Undo", () => {
     const other = { ...guarded, project: "other" };
     const show = (response: DecisionInboxListResponse) =>
-      resolveInlineDecision({ status: "live", response }, guarded);
+      resolveInlineDecision({ status: "live", response }, guarded, "local");
     const open = inbox([other, guarded]);
-    expect(resolveInlineDecision({ status: "pending" }, guarded).kind).toBe("pending");
+    expect(resolveInlineDecision({ status: "pending" }, guarded, "local").kind).toBe("pending");
     expect(
-      resolveInlineDecision({ status: "error", error: "offline", previousResponse: open }, guarded)
-        .kind,
+      resolveInlineDecision(
+        { status: "error", error: "offline", previousResponse: open },
+        guarded,
+        "local",
+      ).kind,
     ).toBe("unavailable");
     expect(show(inbox([other])).kind).toBe("removed");
     const closed = withDecisionStatus(open, guarded, "answered");
@@ -127,6 +131,40 @@ describe("decision answers", () => {
     expect(findDecisionQueueItemById(buildDecisionInboxQueue(open.items), restored.key)?.item).toBe(
       guarded,
     );
+  });
+
+  it("exposes only an Inbox jump and live status outside the originating thread", () => {
+    const { guard: _guard, ...item } = guarded;
+    const inherited = (response: DecisionInboxListResponse) =>
+      resolveInlineDecision({ status: "live", response }, item, "inherited");
+    for (const [status, label] of [
+      ["open", "Waiting"],
+      ["deferred", "Deferred"],
+      ["answered", "Answered"],
+      ["resolved", "Answered"],
+    ] as const) {
+      const card = inherited(inbox([{ ...item, status }]));
+      expect(card).toEqual({
+        kind: "inherited",
+        title: item.title,
+        key: decisionItemKey(item),
+        status,
+      });
+      expect(inlineDecisionStatus(status)).toBe(label);
+    }
+    expect(inherited(inbox([{ ...item, project: "other" }]))).toMatchObject({
+      status: "removed",
+      key: decisionItemKey(item),
+      title: item.itemId,
+    });
+    expect(
+      resolveInlineDecision({ status: "live", response: inbox([guarded]) }, item, "synthetic"),
+    ).toEqual({
+      kind: "inherited",
+      title: item.title,
+      key: decisionItemKey(item),
+      status: "open",
+    });
   });
 
   it("binds an ordinary inline answer to its thread and displayed terms, keeping Inbox requests unscoped", async () => {
@@ -583,6 +621,7 @@ describe("decision inbox state", () => {
     const resolved = resolveInlineDecision(
       { status: "live", response: inbox([reversibleGuarded]) },
       reversibleGuarded,
+      "local",
     );
     expect(resolved).toMatchObject({ kind: "guarded", badge: "Money guard" });
   });

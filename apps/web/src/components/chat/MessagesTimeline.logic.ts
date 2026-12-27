@@ -757,6 +757,7 @@ type MessagesTimelineRowContent =
       kind: "decision";
       id: string;
       createdAt: string;
+      visibility: OrchestrationV2ProjectedTurnItem["visibility"];
       decision: DecisionItemRef;
     }
   | {
@@ -2761,6 +2762,7 @@ export function deriveMessagesTimelineRows(
         id: timelineEntry.id,
         historyEndOrdinal: timelineEntry.historyOrdinal,
         createdAt: timelineEntry.createdAt,
+        visibility: timelineEntry.visibility,
         decision: timelineEntry.decision,
       });
       continue;
@@ -3474,6 +3476,7 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
       const other = b as typeof a;
       return (
         a.createdAt === other.createdAt &&
+        a.visibility === other.visibility &&
         a.decision.itemId === other.decision.itemId &&
         a.decision.project === other.decision.project
       );

@@ -205,7 +205,11 @@ it("keeps the server title in a plain work row when a phone predates the decisio
 
 it("keeps a successful decision outside the mobile run fold without lifting pending or failed calls", () => {
   const decision = { project: "app", itemId: "release" };
-  const show = (status: OrchestrationV2TurnItem["status"], isError = false) =>
+  const show = (
+    status: OrchestrationV2TurnItem["status"],
+    isError = false,
+    visibility: OrchestrationV2ProjectedTurnItem["visibility"] = "local",
+  ) =>
     deriveThreadFeedPresentation(
       buildThreadFeed([
         projected(userMessage(), 0),
@@ -220,6 +224,7 @@ it("keeps a successful decision outside the mobile run fold without lifting pend
             output: { structuredContent: decision, isError },
           },
           2,
+          visibility,
         ),
         projected(assistantMessage(), 3),
       ]),
@@ -229,9 +234,12 @@ it("keeps a successful decision outside the mobile run fold without lifting pend
   expect(show("completed")).toMatchObject([
     { type: "message" },
     { type: "run-fold" },
-    { type: "decision", decision },
+    { type: "decision", decision, visibility: "local" },
     { type: "message" },
   ]);
+  expect(
+    show("completed", false, "inherited").find((entry) => entry.type === "decision"),
+  ).toMatchObject({ decision, visibility: "inherited" });
   for (const failed of [show("running"), show("failed"), show("completed", true)]) {
     expect(failed.some((entry) => entry.type === "decision")).toBe(false);
   }

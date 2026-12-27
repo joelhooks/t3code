@@ -78,6 +78,18 @@ it("shares picks, inline submission and Undo with the Inbox across live updates"
     ],
   });
   using _registry = { [Symbol.dispose]: () => registry.dispose() };
+  using defer = vi.spyOn(decisionInboxCommands.defer, "run").mockImplementation(() => {
+    registry.set(
+      live,
+      AsyncResult.success(withDecisionStatus(registry.get(live).value, item, "deferred")),
+    );
+    return Effect.succeed({
+      ok: true,
+      itemId: item.itemId,
+      status: "deferred",
+      recordedAt: item.createdAt,
+    });
+  });
   using answer = vi.spyOn(decisionInboxCommands.answer, "run").mockImplementation(() => {
     registry.set(live, AsyncResult.success(closed));
     return Effect.succeed({
@@ -99,23 +111,50 @@ it("shares picks, inline submission and Undo with the Inbox across live updates"
   });
   using _list = vi
     .spyOn(decisionInboxCommands.list, "run")
-    .mockImplementation(() => Effect.succeed(undo.mock.calls.length ? open : closed));
+    .mockImplementation(() => Effect.succeed(registry.get(live).value));
   await using screen = await render(
     <RegistryContext.Provider value={registry}>
       <section aria-label="Chat">
-        <InlineDecisionCard thread={thread} decision={decision} canOperate />
+        <InlineDecisionCard thread={thread} decision={decision} visibility="local" canOperate />
+      </section>
+      <section aria-label="Fork">
+        <InlineDecisionCard
+          thread={{ ...thread, threadId: ThreadId.make("fork") }}
+          decision={decision}
+          visibility="inherited"
+          canOperate
+        />
       </section>
       <DecisionInboxPanel environmentId={environmentId} onPullIntoChat={() => {}} />
     </RegistryContext.Provider>,
   );
   const chat = screen.getByRole("region", { name: "Chat" });
   const panel = screen.getByRole("region", { name: "Decision inbox" });
+  const fork = screen.getByRole("region", { name: "Fork" });
+  const jump = fork.getByRole("button", { name: "Open in Inbox" });
+  await expect.element(jump).toBeVisible();
+  await expect.element(fork.getByText("Waiting")).toBeVisible();
+  await expect.element(fork.getByRole("heading", { name: item.title })).toBeVisible();
+  expect(fork.element().querySelectorAll("button")).toHaveLength(1);
+  expect(fork.element().querySelector('[role="radio"]')).toBeNull();
   const confirm = chat.getByRole("button", { name: "Confirm" });
   await expect.element(confirm).toBeDisabled();
   await panel.getByText("Ship now").click();
   await expect.element(confirm).toBeEnabled();
+  const later = chat.getByRole("button", { name: "Later" });
+  await later.click();
+  await expect.element(chat.getByText("Deferred")).toBeVisible();
+  await expect.element(later).toBeDisabled();
+  expect(defer.mock.calls[0]?.[1]).toEqual({ environmentId, input: decision });
+  await expect.element(fork.getByText("Deferred")).toBeVisible();
+  await expect.element(panel.getByRole("heading", { name: item.title })).toBeVisible();
+  await expect.element(confirm).toBeEnabled();
+  await chat.getByText("Ship now").click();
   await confirm.click();
   await expect.element(chat.getByRole("button", { name: "Undo" })).toBeVisible();
+  await expect.element(fork.getByText("Answered")).toBeVisible();
+  await expect.element(jump).toBeVisible();
+  expect(fork.element().querySelectorAll("button")).toHaveLength(1);
   expect(answer.mock.calls[0]?.[1]).toMatchObject({
     environmentId,
     input: {
@@ -136,12 +175,28 @@ it("shares picks, inline submission and Undo with the Inbox across live updates"
   await expect.element(panel.getByRole("button", { name: "Confirm" })).toBeDisabled();
   await act(() => registry.set(live, AsyncResult.success({ ...closed, items: [] })));
   await expect.element(chat.getByText("No longer waiting")).toBeVisible();
+  await expect.element(fork.getByText("No longer waiting")).toBeVisible();
+  await expect.element(jump).toBeVisible();
   await expect.element(panel.getByText("No decisions waiting")).toBeVisible();
   await act(() => registry.set(live, AsyncResult.success(closed)));
   await expect.element(chat.getByText("Answered")).toBeVisible();
   await expect.element(chat.getByText(item.title)).toBeVisible();
-  await act(() => registry.set(live, AsyncResult.success(open)));
+  const other = { ...item, itemId: "other", title: "Another decision" };
+  await act(() =>
+    registry.set(
+      live,
+      AsyncResult.success({
+        ...open,
+        items: [item, other],
+        counts: { now: 2, today: 0, later: 0, total: 2 },
+      }),
+    ),
+  );
   await expect.element(confirm).toBeDisabled();
+  await panel.getByText(other.title).click();
+  await later.click();
+  await expect.element(chat.getByText("Deferred")).toBeVisible();
+  await expect.element(panel.getByRole("heading", { name: other.title })).toBeVisible();
 });
 
 it("offers only the exact Inbox jump for a live guarded chat card", async () => {
@@ -185,7 +240,7 @@ it("offers only the exact Inbox jump for a live guarded chat card", async () => 
   using _registry = { [Symbol.dispose]: () => registry.dispose() };
   await using screen = await render(
     <RegistryContext.Provider value={registry}>
-      <InlineDecisionCard thread={thread} decision={decision} canOperate />
+      <InlineDecisionCard thread={thread} decision={decision} visibility="local" canOperate />
     </RegistryContext.Provider>,
   );
   await expect.element(screen.getByRole("heading", { name: "Sign?" })).toBeVisible();

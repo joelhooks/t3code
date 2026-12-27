@@ -2755,7 +2755,13 @@ function renderFeedEntry(
   }
 
   if (entry.type === "decision") {
-    return <InlineDecisionCard thread={props.threadRef} decision={entry.decision} />;
+    return (
+      <InlineDecisionCard
+        thread={props.threadRef}
+        decision={entry.decision}
+        visibility={entry.visibility}
+      />
+    );
   }
 
   if (entry.type === "html-render") {

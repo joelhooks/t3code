@@ -229,6 +229,7 @@ type RawThreadFeedEntry = (
       readonly id: string;
       readonly createdAt: string;
       readonly runId: RunId | null;
+      readonly visibility: OrchestrationV2ProjectedTurnItem["visibility"];
       readonly decision: NonNullable<ReturnType<typeof decisionFromToolItem>>;
     }
   | {
@@ -3723,6 +3724,7 @@ export function buildThreadFeed(
         historyEndOrdinal: item.ordinal,
         createdAt,
         runId: item.runId,
+        visibility: row.visibility,
         decision,
       };
       projectedEntriesCache.set(row, { attemptId, locale, entries: [entry] });

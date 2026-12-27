@@ -1797,6 +1797,7 @@ describe("v2 run and attempt history", () => {
       {
         id: "decision-entry",
         kind: "decision" as const,
+        visibility: "inherited" as const,
         createdAt: "2026-01-01T00:00:04Z",
         runId,
         attempt: supersededAttempt,
@@ -1868,6 +1869,9 @@ describe("v2 run and attempt history", () => {
       "steer-user-entry",
       "active-assistant-entry",
     ]);
+    expect(collapsedRows.find((row) => row.kind === "decision")).toMatchObject({
+      visibility: "inherited",
+    });
     expect(collapsedRows.find((row) => row.kind === "attempt-fold")).toMatchObject({
       attemptId: supersededAttemptId,
       runId,

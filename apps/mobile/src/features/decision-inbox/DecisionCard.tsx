@@ -21,6 +21,7 @@ import {
 import type { DecisionInboxItem } from "@t3tools/contracts/decisionInbox";
 import { useAtomValue } from "@effect/atom-react";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts/orchestrationV2";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { T, useGT, useMessages, Var } from "gt-react-native";
@@ -99,16 +100,22 @@ const FOOTER_EXIT_TIMING = {
 export function InlineDecisionCard({
   thread,
   decision,
+  visibility,
 }: {
   readonly thread: ScopedThreadRef;
   readonly decision: DecisionItemRef;
+  readonly visibility: OrchestrationV2ProjectedTurnItem["visibility"];
 }) {
   const { environmentId, threadId } = thread;
   const storeKey = decisionDraftStoreKey(environmentId, decision);
   const live = useLiveDecisionInbox(environmentId);
   const connected =
     useAtomValue(environmentPresentations.connectionPhaseAtom(environmentId)) === "connected";
-  const state = resolveInlineDecision(connected ? live : { status: "pending" }, decision);
+  const state = resolveInlineDecision(
+    connected ? live : { status: "pending" },
+    decision,
+    visibility,
+  );
   const selectTab = useSelectWorkspaceTab();
   const m = useMessages();
   const gt = useGT();
@@ -118,26 +125,30 @@ export function InlineDecisionCard({
   const savedDraft = useAtomValue(decisionDraftsAtom, (drafts) => drafts[storeKey]);
   const submission = useAtomValue(decisionSubmissionsAtom, (submissions) => submissions[storeKey]);
 
-  if (state.kind === "guarded") {
+  if (state.kind === "guarded" || state.kind === "inherited") {
     return (
       <View className="gap-3 rounded-2xl border border-border p-4">
         <View className="flex-row flex-wrap items-center gap-2">
-          <Text
-            textRole="caption"
-            className="rounded-full bg-danger px-2.5 py-1 font-t3-semibold text-danger-foreground"
-          >
-            {m(state.badge)}
-          </Text>
+          {state.kind === "guarded" ? (
+            <Text
+              textRole="caption"
+              className="rounded-full bg-danger px-2.5 py-1 font-t3-semibold text-danger-foreground"
+            >
+              {m(state.badge)}
+            </Text>
+          ) : null}
           <Text textRole="caption" className="text-foreground-muted">
-            {state.status === "deferred" ? gt`Deferred` : gt`Waiting`}
+            {m(inlineDecisionStatus(state.status))}
           </Text>
         </View>
         <Text accessibilityRole="header" textRole="title" className="font-t3-bold text-foreground">
           {state.title}
         </Text>
-        <Text selectable textRole="body" className="font-mono text-foreground">
-          {state.specifics}
-        </Text>
+        {state.kind === "guarded" ? (
+          <Text selectable textRole="body" className="font-mono text-foreground">
+            {state.specifics}
+          </Text>
+        ) : null}
         <Pressable
           accessibilityRole="button"
           className="min-h-[44px] items-center justify-center rounded-full bg-subtle-strong px-4 active:opacity-75"
@@ -187,6 +198,8 @@ export function InlineDecisionCard({
   }
   const { selection } = state;
   const { item } = selection;
+  const submit = (action: "answer" | "defer") =>
+    void submitDecisionAction({ environmentId, threadId, selection, action, resolve: m });
   return (
     <View className="rounded-2xl border border-border pt-2">
       <DecisionCard
@@ -209,15 +222,8 @@ export function InlineDecisionCard({
         submission={submission}
         bottomInset={0}
         sideInsets={{ left: 0, right: 0 }}
-        onConfirm={() =>
-          void submitDecisionAction({
-            environmentId,
-            threadId,
-            selection,
-            action: "answer",
-            resolve: m,
-          })
-        }
+        onDefer={() => submit("defer")}
+        onConfirm={() => submit("answer")}
         onRecheckUnknown={() =>
           void recheckUnknownDecisionSubmission({
             environmentId,
@@ -328,6 +334,7 @@ export function DecisionCard({
   const isUnknownFailure = isFailed && submission.effect === "unknown";
   const locked = !props.canAnswer || isSubmitting || isAccepted;
 
+  const deferDisabled = locked || item.status === "deferred";
   const desk = decisionOriginLabel(item);
   const age = formatDecisionAge(item.createdAt, props.nowMs, m);
   const due = item.dueBy ? formatDecisionDueDate(item.dueBy, props.nowMs, locale) : null;
@@ -401,6 +408,11 @@ export function DecisionCard({
                 </Text>
               ) : null}
             </Text>
+            {props.inline && item.status === "deferred" ? (
+              <Text textRole="caption" className="shrink-0 font-t3-semibold text-foreground">
+                {gt`Deferred`}
+              </Text>
+            ) : null}
             {props.showAskHomeInline ? (
               <Pressable
                 accessibilityRole="button"
@@ -893,13 +905,13 @@ export function DecisionCard({
           {props.onDefer ? (
             <ActionPill
               accessibilityLabel={gt({ context: "verb, defers the item" })`Later`}
-              disabled={locked}
+              disabled={deferDisabled}
               busy={isSubmitting && submission.action === "defer"}
               reduceMotion={reduceMotion}
               containerClassName="shrink-0"
               pressableClassName={cn(
                 "min-h-[48px] min-w-[96px] flex-row items-center justify-center gap-1.5 rounded-full bg-subtle-strong px-5 active:opacity-80",
-                locked && "opacity-50",
+                deferDisabled && "opacity-50",
               )}
               onPress={() => {
                 dismissKeyboard();

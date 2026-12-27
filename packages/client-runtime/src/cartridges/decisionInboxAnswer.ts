@@ -1,3 +1,4 @@
+import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts/orchestrationV2";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   DecisionInboxAnswerRequest,
@@ -76,13 +77,28 @@ export function offerDecisionUndo(
 }
 
 /** A tool result only identifies the decision. Never reuse cached terms or fall back to a bare id. */
-export function resolveInlineDecision(live: DecisionInboxLiveState, ref: DecisionItemRef) {
-  if (live.status === "pending") return { kind: "pending" } as const;
-  if (live.status !== "live") return { kind: "unavailable" } as const;
-  const item = live.response.items.find(
-    (candidate) => candidate.project === ref.project && candidate.itemId === ref.itemId,
-  );
-  if (!item) return { kind: "removed" } as const;
+export function resolveInlineDecision(
+  live: DecisionInboxLiveState,
+  ref: DecisionItemRef,
+  visibility: OrchestrationV2ProjectedTurnItem["visibility"],
+) {
+  const item =
+    live.status === "live"
+      ? live.response.items.find(
+          (candidate) => candidate.project === ref.project && candidate.itemId === ref.itemId,
+        )
+      : undefined;
+  const missing =
+    live.status === "live" ? "removed" : live.status === "pending" ? "pending" : "unavailable";
+  if (visibility !== "local") {
+    return {
+      kind: "inherited",
+      key: decisionItemKey(ref),
+      title: item ? decisionDisplayText(item.title) : ref.itemId,
+      status: item?.status ?? missing,
+    } as const;
+  }
+  if (!item) return { kind: missing } as const;
   if (item.status === "answered" || item.status === "resolved")
     return { kind: "answered", title: decisionDisplayText(item.title) } as const;
   const key = decisionItemKey(item);
@@ -106,7 +122,21 @@ export function resolveInlineDecision(live: DecisionInboxLiveState, ref: Decisio
   return { kind: "ordinary", selection } as const;
 }
 
-export function inlineDecisionStatus(kind: "pending" | "unavailable" | "removed" | "answered") {
+export function resolveDecisionAction(
+  item: DecisionInboxItem,
+  action: "defer" | "answer",
+  threadId?: ThreadId,
+) {
+  const advance = threadId === undefined;
+  if (!advance && item.guard) return null;
+  if (action === "answer") return { action, advance } as const;
+  if (item.status === "deferred") return null;
+  return { action, advance, input: { project: item.project, itemId: item.itemId } } as const;
+}
+
+export function inlineDecisionStatus(
+  kind: "pending" | "unavailable" | "removed" | DecisionInboxStatus,
+) {
   switch (kind) {
     case "pending":
       return msg("Loading inbox");
@@ -114,6 +144,11 @@ export function inlineDecisionStatus(kind: "pending" | "unavailable" | "removed"
       return msg("Can't load the inbox");
     case "removed":
       return msg("No longer waiting");
+    case "open":
+      return msg("Waiting");
+    case "deferred":
+      return msg("Deferred");
+    case "resolved":
     case "answered":
       return msg("Answered");
   }
