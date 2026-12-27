@@ -181,7 +181,11 @@ const loadStoredDpopProofKeyPair = Effect.fn("dpop.loadStoredDpopProofKeyPair")(
     }
     // Expo updates kSecAttrAccessible in place. Keep the validated key if the update fails.
     if (usesKeychain) {
-      yield* Effect.ignore(storeDpopProofKey(stored));
+      yield* storeDpopProofKey(stored).pipe(
+        Effect.catch(() =>
+          Effect.logWarning("Could not update DPoP proof key keychain accessibility."),
+        ),
+      );
     }
     return { privateJwk: storedPrivateJwk, publicJwk };
   },

@@ -7,6 +7,7 @@ import { describe, expect, it } from "@effect/vitest";
 import { DpopProof } from "@t3tools/client-runtime/relay";
 import { verifyDpopProof } from "@t3tools/shared/dpop";
 import * as Effect from "effect/Effect";
+import * as Logger from "effect/Logger";
 import * as SecureStore from "expo-secure-store";
 
 import { loadOrCreateDpopProofKeyPair, loadOrCreateProofKey } from "./dpop";
@@ -81,21 +82,35 @@ describe("mobile DPoP", () => {
     }).pipe(Effect.provide(Dpop.layer)),
   );
 
-  it.effect("keeps the validated proof key when the accessibility update fails", () =>
+  it.effect("keeps the validated proof key and warns without secrets when the update fails", () =>
     Effect.gen(function* () {
       const original = yield* Dpop.generateDpopProofKeyPair();
       const stored = JSON.stringify(original.privateJwk);
+      const expectedThumbprint = yield* DpopProof.thumbprint(original.publicJwk);
       secureStore.set(storageKey, stored);
       vi.mocked(SecureStore.setItemAsync).mockRejectedValueOnce(new Error("keychain locked"));
-      const loaded = yield* loadOrCreateDpopProofKeyPair();
+      const warnings: string[] = [];
+      const loaded = yield* loadOrCreateDpopProofKeyPair().pipe(
+        Effect.provide(
+          Logger.layer(
+            [
+              Logger.make(({ logLevel, message }) => {
+                if (logLevel === "Warn") warnings.push(String(message));
+              }),
+            ],
+            { mergeWithExisting: false },
+          ),
+        ),
+      );
       expect(SecureStore.setItemAsync).toHaveBeenLastCalledWith(storageKey, stored, {
         keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
       });
       expect(secureStore.get(storageKey)).toBe(stored);
       expect(loaded.privateJwk).toEqual(original.privateJwk);
-      expect(yield* DpopProof.thumbprint(loaded.publicJwk)).toBe(
-        yield* DpopProof.thumbprint(original.publicJwk),
-      );
+      expect(yield* DpopProof.thumbprint(loaded.publicJwk)).toBe(expectedThumbprint);
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).not.toContain(original.privateJwk.d);
+      expect(warnings[0]).not.toContain(expectedThumbprint);
     }).pipe(Effect.provide(Dpop.layer)),
   );
 
