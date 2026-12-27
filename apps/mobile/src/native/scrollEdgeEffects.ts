@@ -12,8 +12,13 @@ export function nativeHeaderScrollEdgeEffects(
   os: string,
   version: number | string,
 ): NativeHeaderScrollEdgeEffects {
+  const [majorPart, minorPart = "0"] = String(version).split(".");
+  const major = Number.parseInt(majorPart ?? "", 10);
+  const minor = Number.parseInt(minorPart, 10);
+  // Avoid forcing soft edges on iOS 27.3+ as a precaution for pingdotgg/t3code#57217.
+  const useSoftEdge = os === "ios" && (major === 26 || (major === 27 && minor < 3));
   return {
-    top: os === "ios" && Number.parseInt(String(version), 10) >= 26 ? "soft" : "automatic",
+    top: useSoftEdge ? "soft" : "automatic",
     bottom: "hidden",
     left: "hidden",
     right: "hidden",
