@@ -2457,6 +2457,12 @@ const WsRelayMailViewRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.relayMailView, {
   error: EnvironmentAuthorizationError,
 });
 
+const WsOrchestrationV2GetOutboxStatusRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.getOutboxStatus, {
+  payload: OrchestrationV2RpcSchemas.getOutboxStatus.input,
+  success: OrchestrationV2RpcSchemas.getOutboxStatus.output,
+  error: Schema.Union([OrchestrationV2GetShellSnapshotError, EnvironmentAuthorizationError]),
+});
+
 const WsOrchestrationV2GetThreadLinkMetadataRpc = Rpc.make(
   ORCHESTRATION_V2_WS_METHODS.getThreadLinkMetadata,
   {
@@ -3117,6 +3123,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2GetThreadFamilyRpc,
   WsOrchestrationV2GetThreadTitlesRpc,
   WsRelayMailViewRpc,
+  WsOrchestrationV2GetOutboxStatusRpc,
   WsOrchestrationV2GetThreadLinkMetadataRpc,
   WsOrchestrationV2GetWorktreeThreadIdsRpc,
   WsOrchestrationV2GetOlderSettledThreadsRpc,

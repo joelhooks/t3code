@@ -47,6 +47,8 @@ import {
   OrchestrationV2TurnItemJson as OrchestrationV2TurnItemJsonSchema,
   ORCHESTRATION_V2_HANDOFF_BLOCKING_RUN_STATUSES,
   orchestrationV2RunWorkStartedAt,
+  type OrchestrationV2OutboxQuery,
+  type OrchestrationV2OutboxStatus,
   type OrchestrationV2ThreadLinkMetadata,
   type OrchestrationV2SearchThreadInput,
   type OrchestrationV2SearchThreadResult,
@@ -148,7 +150,12 @@ import {
   JAVASCRIPT_TRIM_WHITESPACE,
 } from "./deferredCommandMessage.ts";
 import { cjkSearchPairs, readableSearchText } from "./messageSearchIndex.ts";
-import { decodeMessagePayload, encodeMessagePayload } from "./messageSender.ts";
+import {
+  decodeMessagePayload,
+  encodeMessagePayload,
+  isPersonSession,
+  senderOf,
+} from "./messageSender.ts";
 import { PENDING_CONTEXT_MESSAGES } from "./NotificationMailbox.ts";
 import { PULL_REQUEST_WATCH_CANDIDATE_CONDITION } from "./pullRequestWatch.ts";
 import {
@@ -1139,6 +1146,9 @@ export interface ProjectionStoreV2Shape {
     threadId?: ThreadId,
     options?: { readonly includeArchived?: boolean },
   ) => Effect.Effect<ReadonlyArray<ProjectionThreadPullRequests>, ProjectionStoreV2Error>;
+  readonly getOutboxStatus: (
+    input: OrchestrationV2OutboxQuery,
+  ) => Effect.Effect<OrchestrationV2OutboxStatus, ProjectionStoreV2Error>;
   /** Titles of the given threads that exist, archived ones included. */
   readonly getThreadLinkMetadata: (
     threadIds: ReadonlyArray<ThreadId>,
@@ -15257,6 +15267,45 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       }));
     }, Effect.mapError(shellSnapshotReadError));
 
+    const getOutboxStatus = Effect.fn("ProjectionStore.getOutboxStatus")(function* ({
+      threadId,
+      messageId,
+      since,
+    }: OrchestrationV2OutboxQuery) {
+      const accepted = yield* sql`
+        SELECT 1 FROM orchestration_v2_projection_messages
+        WHERE thread_id = ${threadId} AND message_id = ${messageId} AND role = 'user'
+      `;
+      if (accepted.length || since === undefined) {
+        return { accepted: accepted.length > 0, personMessageIds: [] };
+      }
+      const rows = yield* sql<PayloadRow>`
+        SELECT payload_json FROM orchestration_v2_projection_messages
+        WHERE thread_id = ${threadId} AND role = 'user' AND created_at > ${since}
+      `;
+      const messages = yield* decodeRows(decodeMessagePayload, threadId)(rows);
+      const personMessageIds = messages
+        .filter((message) => {
+          const sender = senderOf(message);
+          return (
+            message.createdBy === "user" &&
+            (message.creationSource === "web" ||
+              message.creationSource === "mobile" ||
+              message.creationSource === "html_card") &&
+            !message.notification &&
+            !message.scheduledTaskId &&
+            !message.senderThreadId &&
+            !message.linkedSender &&
+            !message.delegatedCompletion &&
+            !message.idleCompaction &&
+            (!sender?.sentBy || isPersonSession(sender.sentBy)) &&
+            (!sender?.receivedAt || sender.receivedAt > since)
+          );
+        })
+        .map((message) => message.id);
+      return { accepted: false, personMessageIds };
+    }, Effect.mapError(shellSnapshotReadError));
+
     const getThreadLinkMetadata = Effect.fn("ProjectionStore.getThreadLinkMetadata")(function* (
       threadIds: ReadonlyArray<ThreadId>,
     ) {
@@ -15461,6 +15510,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getSettlementCandidates: readOnReader(getSettlementCandidates),
       getThreadsWithPullRequests: readOnReader(getThreadsWithPullRequests),
       getThreadTitles: readOnReader(getThreadTitles),
+      getOutboxStatus: readOnReader(getOutboxStatus),
       getThreadLinkMetadata: readOnReader(getThreadLinkMetadata),
       getThreadWorktreePaths: readOnReader(getThreadWorktreePaths),
       getOpenRemoteDelegatedTasks: getOpenRemoteDelegatedTasks.pipe(NodeSqliteClient.readOnly),

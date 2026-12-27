@@ -4,9 +4,11 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationGetTurnDiffResult } from "@t3tools/contracts/checkpointDiff";
 import {
   ORCHESTRATION_V2_WS_METHODS,
+  type OrchestrationV2OutboxQuery,
   type OrchestrationV2ThreadLinkMetadata,
   type OrchestrationV2GetTurnItemInput,
 } from "@t3tools/contracts/orchestrationV2";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
@@ -184,6 +186,36 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
           lookUpThreads(input),
           Record.map(({ title }) => title),
         ),
+    }),
+    outboxStatus: createEnvironmentCommand(runtime, {
+      label: "environment-data:orchestration:outbox-status",
+      execute: Effect.fn("orchestration.outboxStatus")(function* (
+        input: OrchestrationV2OutboxQuery,
+      ) {
+        const session = yield* currentSession();
+        if ((yield* session.initialConfig).outboxStatus !== true) return null;
+        const result = yield* requestInSession(
+          session,
+          ORCHESTRATION_V2_WS_METHODS.getOutboxStatus,
+          input,
+        ).pipe(
+          Effect.catchCause((cause) => {
+            const error = Cause.squash(cause);
+            const message = error instanceof Error ? error.message : error;
+            return typeof message === "string" && message.startsWith("Unknown request tag")
+              ? Effect.succeed(null)
+              : Effect.failCause(cause);
+          }),
+        );
+        if (session !== (yield* currentSession())) {
+          const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+          return yield* new EnvironmentRpcUnavailableError({
+            environmentId: supervisor.target.environmentId,
+            message: "Connection changed during outbox check",
+          });
+        }
+        return result;
+      }),
     }),
     threadLinkMetadata: createEnvironmentQueryAtomFamily(runtime, {
       label: "environment-data:orchestration:thread-link-metadata",

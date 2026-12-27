@@ -21,6 +21,7 @@ import {
   RuntimeRequestId,
   RunAttemptId,
   RunId,
+  ScheduledTaskId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
@@ -8250,6 +8251,46 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           /^SEARCH .*\((?:thread_id=\? AND )?run_id=\?(?: AND thread_id=\?)?\)$/,
         );
       }
+    }),
+  );
+
+  it.effect("outbox checks distinguish acceptance and later people from automatic turns", () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const threadId = ThreadId.make("thread:outbox");
+      const now = yield* DateTime.now;
+      yield* store.apply(threadCreatedEvent("event:outbox", makeThread(threadId, now)));
+      const later = DateTime.add(now, { minutes: 1 });
+      const write = (id: string, fields: Parameters<typeof makeMessage>[3], at = later) =>
+        store.apply(
+          messageUpdatedEvent(
+            `event:${id}`,
+            makeMessage(threadId, MessageId.make(id), at, { role: "user", ...fields }),
+            at,
+          ),
+        );
+      yield* write("before", {}, now);
+      yield* write("web", {});
+      yield* write("phone", { creationSource: "mobile" });
+      yield* write("card", { creationSource: "html_card" });
+      yield* write("agent", { createdBy: "agent" });
+      yield* write("provider", { role: "assistant" });
+      yield* write("job", { scheduledTaskId: ScheduledTaskId.make("schedule") });
+      yield* write("compact", { idleCompaction: "onReturn" });
+      yield* write("wake", { senderThreadId: ThreadId.make("other") });
+      const query = {
+        threadId,
+        since: DateTime.formatIso(now),
+        messageId: MessageId.make("pending"),
+      };
+      const status = yield* store.getOutboxStatus(query);
+      assert.isFalse(status.accepted);
+      assert.sameMembers([...status.personMessageIds], ["web", "phone", "card"]);
+      const sent = { threadId, messageId: MessageId.make("before") };
+      assert.isTrue((yield* store.getOutboxStatus(sent)).accepted);
+      assert.isFalse(
+        (yield* store.getOutboxStatus({ ...sent, threadId: ThreadId.make("other") })).accepted,
+      );
     }),
   );
 

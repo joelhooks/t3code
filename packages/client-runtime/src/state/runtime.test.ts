@@ -1,6 +1,8 @@
 import { describe, expect, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
-import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { createOrchestrationEnvironmentAtoms } from "./orchestration.ts";
+import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
+import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { PreviewEvent } from "@t3tools/contracts/preview";
 import type { ReviewDiffPreviewInput, ReviewDiffPreviewResult } from "@t3tools/contracts/review";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
@@ -17,6 +19,7 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Fiber from "effect/Fiber";
 import * as Latch from "effect/Latch";
 import * as Layer from "effect/Layer";
@@ -176,6 +179,7 @@ const makeEnvironmentQueryHarness = Effect.fn("TestEnvironmentQuery.makeHarness"
 
   return {
     runtime,
+    environmentRegistry,
     family,
     atom: family({ environmentId: QUERY_ENVIRONMENT.environmentId, input: undefined }),
     supervisorSession,
@@ -183,6 +187,46 @@ const makeEnvironmentQueryHarness = Effect.fn("TestEnvironmentQuery.makeHarness"
     streamGeneration,
   };
 });
+
+it.effect("outbox reads fall back only for a missing capability or an unknown method", () =>
+  Effect.gen(function* () {
+    const method = ORCHESTRATION_V2_WS_METHODS.getOutboxStatus;
+    const read = vi.fn(() => Effect.die(new Error(`Unknown request tag: ${method}`)));
+    const { environmentRegistry, supervisorSession } = yield* makeEnvironmentQueryHarness(
+      Effect.void,
+      {
+        rpcSession: { client: { [method]: read } } as unknown as RpcSession.RpcSession,
+      },
+    );
+    const registry = AtomRegistry.make();
+    yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
+    const { outboxStatus } = createOrchestrationEnvironmentAtoms(
+      Atom.runtime(
+        Layer.merge(
+          Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, environmentRegistry),
+          FetchHttpClient.layer,
+        ),
+      ),
+    );
+    const query = outboxStatus.run(registry, {
+      environmentId: QUERY_ENVIRONMENT.environmentId,
+      input: { threadId: ThreadId.make("thread"), messageId: MessageId.make("message") },
+    });
+    expect(yield* query).toBeNull();
+    expect(read).not.toHaveBeenCalled();
+    yield* SubscriptionRef.update(
+      supervisorSession,
+      Option.map((session) => ({
+        ...session,
+        initialConfig: Effect.succeed({ ...CONFIG_WITHOUT_CAPABILITIES, outboxStatus: true }),
+      })),
+    );
+    expect(yield* query).toBeNull();
+    expect(read).toHaveBeenCalledOnce();
+    read.mockImplementationOnce(() => Effect.die(new Error("unavailable")));
+    expect(Exit.isFailure(yield* Effect.exit(query))).toBe(true);
+  }),
+);
 
 /**
  * `getResult` resumes from inside the query's listener, so it only unsubscribes

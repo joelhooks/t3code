@@ -110,7 +110,7 @@ export type ClientSender = Pick<
 export const isPersonSession = ({
   deviceType,
   method,
-}: Pick<ClientSender, "deviceType" | "method">): boolean =>
+}: Pick<SenderSession, "deviceType" | "method">): boolean =>
   deviceType !== "bot" || method === "browser-session-cookie";
 
 const BY_PERSON = Symbol("t3/orchestration-v2/sentByPerson");

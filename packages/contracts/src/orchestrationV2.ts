@@ -4814,6 +4814,7 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   getThreadFamily: "orchestration.getThreadFamily",
   getThreadTitles: "orchestration.getThreadTitles",
   relayMailView: "orchestration.relayMailView",
+  getOutboxStatus: "orchestration.getOutboxStatus",
   getThreadLinkMetadata: "orchestration.getThreadLinkMetadata",
   getWorktreeThreadIds: "orchestration.getWorktreeThreadIds",
   getOlderSettledThreads: "orchestration.getOlderSettledThreads",
@@ -5650,6 +5651,19 @@ export class OrchestrationV2SearchThreadError extends Schema.TaggedError<Orchest
   }
 }
 
+export const OrchestrationV2OutboxQuery = Schema.Struct({
+  threadId: ThreadId,
+  messageId: MessageId,
+  /** Omitted when only reconciling an attempted send whose reply was lost. */
+  since: Schema.optionalKey(IsoDateTime),
+});
+export type OrchestrationV2OutboxQuery = typeof OrchestrationV2OutboxQuery.Type;
+export const OrchestrationV2OutboxStatus = Schema.Struct({
+  accepted: Schema.Boolean,
+  personMessageIds: Schema.Array(MessageId),
+});
+export type OrchestrationV2OutboxStatus = typeof OrchestrationV2OutboxStatus.Type;
+
 export const OrchestrationV2RpcSchemas = {
   searchThread: {
     input: OrchestrationV2SearchThreadInput,
@@ -5682,6 +5696,10 @@ export const OrchestrationV2RpcSchemas = {
   relayMailView: {
     input: Schema.Struct({ threadId: ThreadId }),
     output: Schema.Array(RelayMail),
+  },
+  getOutboxStatus: {
+    input: OrchestrationV2OutboxQuery,
+    output: OrchestrationV2OutboxStatus,
   },
   getThreadLinkMetadata: {
     input: OrchestrationV2GetThreadTitlesInput,

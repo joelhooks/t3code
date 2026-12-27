@@ -2517,6 +2517,7 @@ export const layerServerConfigWsRpc = (options: {
           shellThreadFamilies: true,
           relayMailView: RelayMailView.configuredCommand(hostEnvironment) !== undefined,
           threadLinkMetadata: true,
+          outboxStatus: true,
           shellOlderSettled: true,
           threadResumeCompletionMarker: true,
           threadSnapshotPagination: true,
@@ -3858,6 +3859,16 @@ const layerWsRpc = (
           [ORCHESTRATION_V2_WS_METHODS.getArchivedShellSnapshot]: (input) =>
             getOrchestrationV2ArchivedShellSnapshot(input),
           [ORCHESTRATION_V2_WS_METHODS.relayMailView]: ({ threadId }) => mail.read(threadId),
+          [ORCHESTRATION_V2_WS_METHODS.getOutboxStatus]: (input) =>
+            threadManagement.getOutboxStatus(input).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new OrchestrationV2GetShellSnapshotError({
+                    message: "Failed to load outbox status",
+                    cause,
+                  }),
+              ),
+            ),
           [ORCHESTRATION_V2_WS_METHODS.getThreadLinkMetadata]: (input) =>
             threadManagement.getThreadLinkMetadata(input.threadIds).pipe(
               Effect.mapError(
