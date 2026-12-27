@@ -1,9 +1,13 @@
 import {
   canConfirmDecision,
-  decisionDraftKey,
   decisionItemKey,
   formatDecisionDueDate,
-  shouldAutoExpandDecisionContext,
+  DECISION_PREVIEW_LINES,
+  decisionContextKind,
+  decisionDisplayText,
+  decisionOriginLabel,
+  decisionPreviewLabel,
+  decisionRiskBadge,
   toggleDecisionRow,
   unansweredDecisionChoiceCount,
   type DecisionAnswerDraft,
@@ -52,12 +56,7 @@ import {
   PILL_PRESS_OUT_TIMING,
 } from "./decisionInboxAnimations";
 import { DecisionNoteBar, DecisionNoteRow } from "./DecisionNoteField";
-import {
-  decisionDeskLabel,
-  decisionRiskBadge,
-  FAILURE_NOTICES,
-  formatDecisionAge,
-} from "./decisionLabels";
+import { FAILURE_NOTICES, formatDecisionAge } from "./decisionLabels";
 import { clearDecisionSubmission, type DecisionSubmission } from "./decisionInboxStore";
 import { useActiveDecisionSideChatStatusForItem } from "./decisionSideChatStore";
 
@@ -111,20 +110,9 @@ export function DecisionCard({
   const startingSideChat = props.startingSideChat === true;
   const sendingNote = props.sendingNote === true;
   const itemKey = decisionItemKey(item);
-  const draftKey = decisionDraftKey(item);
-  const autoExpandContext = shouldAutoExpandDecisionContext(item);
-
-  const [contextState, setContextState] = useState<{
-    readonly key: string;
-    readonly expanded: boolean;
-  }>(() => ({ key: draftKey, expanded: autoExpandContext }));
-  const contextExpanded = contextState.key === draftKey ? contextState.expanded : autoExpandContext;
-  const toggleContext = () => setContextState({ key: draftKey, expanded: !contextExpanded });
-
-  const [leadState, setLeadState] = useState<{ readonly key: string; readonly expanded: boolean }>(
-    () => ({ key: draftKey, expanded: autoExpandContext }),
-  );
-  const leadExpanded = leadState.key === draftKey ? leadState.expanded : autoExpandContext;
+  const context = decisionContextKind(item);
+  const [expandedKey, setExpandedKey] = useState<string | null>(null);
+  const contextExpanded = expandedKey === draft.terms;
 
   const [noteState, setNoteState] = useState<{ readonly key: string; readonly open: boolean }>(
     () => ({ key: itemKey, open: false }),
@@ -178,7 +166,7 @@ export function DecisionCard({
   const isUnknownFailure = isFailed && submission.effect === "unknown";
   const locked = !props.canAnswer || isSubmitting || isAccepted;
 
-  const desk = decisionDeskLabel(item);
+  const desk = decisionOriginLabel(item);
   const age = formatDecisionAge(item.createdAt, props.nowMs, m);
   const due = item.dueBy ? formatDecisionDueDate(item.dueBy, props.nowMs, locale) : null;
   const risk = decisionRiskBadge(item);
@@ -187,19 +175,6 @@ export function DecisionCard({
     .find((option) => option.id === item.defaultOption);
   const remainingChoices = unansweredDecisionChoiceCount(item, draft);
   const confirmReady = canConfirmDecision(item, draft);
-
-  const summaryLead = item.statusSummary?.trim() || item.why.trim();
-  const leadLine = summaryLead ? `${desk} · ${summaryLead}` : desk;
-  const showReadAllLead =
-    !leadExpanded && !item.statusSummary?.trim() && item.why.trim().length > 220;
-
-  const hasExtraContext =
-    Boolean(item.body.trim()) ||
-    Boolean(item.statusSummary?.trim() && item.why.trim()) ||
-    Boolean(item.assumes?.length) ||
-    item.refs.length > 0 ||
-    Boolean(item.source?.trim()) ||
-    Boolean(item.reversible?.why);
 
   const radioRingColor = colorScheme === "dark" ? "#7f849c" : colors["--color-border"];
 
@@ -243,32 +218,32 @@ export function DecisionCard({
         ) : null}
 
         <View className={cn("gap-4", isSubmitting && "opacity-60")}>
-          {props.showAskHomeInline ? (
-            <View className="flex-row items-center justify-between gap-3">
-              <Text
-                textRole="caption"
-                maxFontSizeMultiplier={1.15}
-                numberOfLines={1}
-                className="min-w-0 flex-1 text-foreground-muted"
-              >
-                {[
-                  desk,
-                  age,
-                  item.snoozeReason === "investigating" ? gt`Investigating` : null,
-                  item.signed ? gt({ context: "the request carries a signature" })`Signed` : null,
-                ]
-                  .filter(Boolean)
-                  .join(" · ")}
-                {due ? (
-                  <Text
-                    textRole="caption"
-                    maxFontSizeMultiplier={1.15}
-                    style={{ color: palette.danger }}
-                  >
-                    {` · ${gt`due ${{ date: due }}`}`}
-                  </Text>
-                ) : null}
-              </Text>
+          <View className="flex-row items-center justify-between gap-3">
+            <Text
+              textRole="caption"
+              maxFontSizeMultiplier={1.15}
+              numberOfLines={1}
+              className="min-w-0 flex-1 text-foreground-muted"
+            >
+              {[
+                desk,
+                age,
+                item.snoozeReason === "investigating" ? gt`Investigating` : null,
+                item.signed ? gt({ context: "the request carries a signature" })`Signed` : null,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+              {due ? (
+                <Text
+                  textRole="caption"
+                  maxFontSizeMultiplier={1.15}
+                  style={{ color: palette.danger }}
+                >
+                  {` · ${gt`due ${{ date: due }}`}`}
+                </Text>
+              ) : null}
+            </Text>
+            {props.showAskHomeInline ? (
               <Pressable
                 accessibilityRole="button"
                 accessibilityHint={
@@ -324,8 +299,8 @@ export function DecisionCard({
                   />
                 ) : null}
               </Pressable>
-            </View>
-          ) : null}
+            ) : null}
+          </View>
 
           <View className="gap-2">
             <Text
@@ -334,144 +309,42 @@ export function DecisionCard({
               maxFontSizeMultiplier={1.15}
               className="font-t3-bold text-foreground"
             >
-              {item.title}
+              {decisionDisplayText(item.title)}
             </Text>
-            <Text
-              textRole="footnote"
-              numberOfLines={showReadAllLead ? 4 : undefined}
-              className="text-foreground"
-            >
-              {leadLine}
-              {!props.showAskHomeInline && item.snoozeReason === "investigating" ? (
-                <Text textRole="footnote" className="text-foreground-muted">
-                  {` · ${gt`Investigating`}`}
-                </Text>
-              ) : null}
-              {!props.showAskHomeInline && due ? (
-                <Text textRole="footnote" style={{ color: palette.danger }}>
-                  {` · ${gt`due ${{ date: due }}`}`}
-                </Text>
-              ) : null}
-            </Text>
-            {showReadAllLead ? (
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => setLeadState({ key: draftKey, expanded: true })}
-                hitSlop={6}
-                className="min-h-[44px] self-start justify-center active:opacity-70"
-              >
-                <Text
-                  textRole="footnote"
-                  className="font-t3-medium"
-                  style={{ color: palette.hero }}
-                >
-                  {gt`Read all of it`}
-                </Text>
-              </Pressable>
+            {item.why ? (
+              <DecisionPreview key={item.why} field="why" text={decisionDisplayText(item.why)} />
             ) : null}
           </View>
-
-          {item.facts && item.facts.length > 0 ? (
-            <View className="overflow-hidden rounded-[20px] bg-card">
-              {item.facts.map((fact, index) => (
-                <View key={`${fact.k}:${fact.v}`}>
-                  {index > 0 ? (
-                    <View
-                      className="ml-4 bg-border-subtle"
-                      style={{ height: StyleSheet.hairlineWidth }}
-                    />
-                  ) : null}
-                  <View className="min-h-[44px] flex-row items-center justify-between gap-3 px-4 py-3">
-                    <Text textRole="footnote" className="shrink-0 text-foreground-muted">
-                      {fact.k}
-                    </Text>
-                    <Text
-                      textRole="footnote"
-                      className="min-w-0 flex-1 text-right font-t3-medium text-foreground"
-                    >
-                      {fact.v}
-                    </Text>
-                  </View>
-                </View>
-              ))}
+          {risk ? (
+            <View className="self-start rounded-full bg-danger px-2.5 py-1">
+              <Text
+                textRole="caption"
+                maxFontSizeMultiplier={1.15}
+                className="font-t3-medium text-danger-foreground"
+              >
+                {m(risk)}
+              </Text>
             </View>
           ) : null}
-
-          {item.notes && item.notes.length > 0 ? (
+          {item.guard ? (
             <View className="gap-2">
               <Text
-                accessibilityRole="header"
                 textRole="caption"
                 maxFontSizeMultiplier={1.15}
                 className="px-1 font-t3-medium uppercase tracking-wide text-foreground-muted"
               >
-                {gt`Notes`}
+                {gt`Specifics`}
               </Text>
-              <View className="overflow-hidden rounded-[20px] bg-card">
-                {item.notes.map((note, index) => {
-                  const authorLabel = note.author === "side_chat" ? gt`Side chat` : gt`Update`;
-                  const noteAge = formatDecisionAge(note.at, props.nowMs, m);
-                  return (
-                    <View key={`${note.at}:${note.author}:${note.threadId ?? ""}:${note.body}`}>
-                      {index > 0 ? (
-                        <View
-                          className="ml-4 bg-border-subtle"
-                          style={{ height: StyleSheet.hairlineWidth }}
-                        />
-                      ) : null}
-                      <View className="gap-1 px-4 py-3">
-                        <View className="flex-row items-center justify-between gap-2">
-                          <Text
-                            textRole="caption"
-                            maxFontSizeMultiplier={1.15}
-                            className="font-t3-semibold text-foreground-muted"
-                          >
-                            {authorLabel}
-                          </Text>
-                          {noteAge ? (
-                            <Text
-                              textRole="caption"
-                              maxFontSizeMultiplier={1.15}
-                              className="shrink-0 text-foreground-muted"
-                            >
-                              {noteAge}
-                            </Text>
-                          ) : null}
-                        </View>
-                        <Text selectable textRole="footnote" className="text-foreground">
-                          {note.body}
-                        </Text>
-                      </View>
-                    </View>
-                  );
-                })}
+              <View
+                className="rounded-[20px] border border-border px-4 py-3"
+                style={{ backgroundColor: palette.inset }}
+              >
+                <DecisionPreview
+                  key={item.guard.specifics}
+                  field="specifics"
+                  text={item.guard.specifics}
+                />
               </View>
-            </View>
-          ) : null}
-
-          {item.stakes || risk ? (
-            <View className="flex-row flex-wrap items-center gap-2 rounded-[20px] bg-card px-4 py-3">
-              {item.stakes ? (
-                <Text textRole="footnote" className="min-w-40 flex-1 text-foreground">
-                  <T>
-                    <Text textRole="footnote" className="font-t3-bold">
-                      Stakes:
-                    </Text>{" "}
-                    <Var>{item.stakes}</Var>
-                  </T>
-                </Text>
-              ) : null}
-              {risk ? (
-                <View className="rounded-full bg-danger px-2.5 py-1">
-                  <Text
-                    textRole="caption"
-                    maxFontSizeMultiplier={1.15}
-                    className="font-t3-medium text-danger-foreground"
-                  >
-                    {m(risk)}
-                  </Text>
-                </View>
-              ) : null}
             </View>
           ) : null}
 
@@ -640,39 +513,26 @@ export function DecisionCard({
             </Text>
           ) : null}
 
-          {item.guard ? (
-            <View className="gap-2">
-              <Text
-                textRole="caption"
-                maxFontSizeMultiplier={1.15}
-                className="px-1 font-t3-medium uppercase tracking-wide text-foreground-muted"
-              >
-                {gt`Specifics`}
-              </Text>
-              <View
-                className="rounded-[20px] border border-border px-4 py-3"
-                style={{ backgroundColor: palette.inset }}
-              >
-                <Text selectable className="font-mono text-sm text-foreground">
-                  {item.guard.specifics}
-                </Text>
-              </View>
-            </View>
-          ) : null}
-
-          {hasExtraContext ? (
+          <DecisionNoteRow
+            value={draft.note}
+            disabled={locked}
+            sendingNote={sendingNote}
+            onPress={openNote}
+            onSendNote={handleSendNote}
+          />
+          {context ? (
             <View className="overflow-hidden rounded-[20px] bg-card">
               <Pressable
                 accessibilityRole="button"
                 accessibilityState={{ expanded: contextExpanded }}
                 onPress={() => {
                   dismissKeyboard();
-                  toggleContext();
+                  setExpandedKey(contextExpanded ? null : draft.terms);
                 }}
                 className="min-h-[44px] flex-row items-center justify-between gap-2 px-4 py-3 active:opacity-75"
               >
                 <Text textRole="footnote" className="font-t3-medium text-foreground-secondary">
-                  {gt`Full context`}
+                  {context === "exact-text" ? gt`Read the exact text` : gt`Full context`}
                 </Text>
                 <AnimatedDisclosureChevron
                   expanded={contextExpanded}
@@ -689,25 +549,111 @@ export function DecisionCard({
                     borderTopColor: colors["--color-border-subtle"],
                   }}
                 >
-                  {item.statusSummary?.trim() && item.why.trim() ? (
+                  {item.statusSummary?.trim() ? (
                     <Text textRole="footnote" className="text-foreground">
-                      {item.why.trim()}
+                      {decisionDisplayText(item.statusSummary)}
                     </Text>
                   ) : null}
-                  {item.body.trim() ? <DecisionBody markdown={item.body} /> : null}
+                  {item.facts && item.facts.length > 0 ? (
+                    <View className="overflow-hidden rounded-[20px] bg-card">
+                      {item.facts.map((fact, index) => (
+                        <View key={`${fact.k}:${fact.v}`}>
+                          {index > 0 ? (
+                            <View
+                              className="ml-4 bg-border-subtle"
+                              style={{ height: StyleSheet.hairlineWidth }}
+                            />
+                          ) : null}
+                          <View className="min-h-[44px] flex-row items-center justify-between gap-3 px-4 py-3">
+                            <Text textRole="footnote" className="shrink-0 text-foreground-muted">
+                              {decisionDisplayText(fact.k)}
+                            </Text>
+                            <Text
+                              textRole="footnote"
+                              className="min-w-0 flex-1 text-right font-t3-medium text-foreground"
+                            >
+                              {decisionDisplayText(fact.v)}
+                            </Text>
+                          </View>
+                        </View>
+                      ))}
+                    </View>
+                  ) : null}
+
+                  {item.notes && item.notes.length > 0 ? (
+                    <View className="gap-2">
+                      <Text
+                        accessibilityRole="header"
+                        textRole="caption"
+                        maxFontSizeMultiplier={1.15}
+                        className="px-1 font-t3-medium uppercase tracking-wide text-foreground-muted"
+                      >
+                        {gt`Notes`}
+                      </Text>
+                      <View className="overflow-hidden rounded-[20px] bg-card">
+                        {item.notes.map((note, index) => {
+                          const authorLabel =
+                            note.author === "side_chat" ? gt`Side chat` : gt`Update`;
+                          const noteAge = formatDecisionAge(note.at, props.nowMs, m);
+                          return (
+                            <View
+                              key={`${note.at}:${note.author}:${note.threadId ?? ""}:${note.body}`}
+                            >
+                              {index > 0 ? (
+                                <View
+                                  className="ml-4 bg-border-subtle"
+                                  style={{ height: StyleSheet.hairlineWidth }}
+                                />
+                              ) : null}
+                              <View className="gap-1 px-4 py-3">
+                                <View className="flex-row items-center justify-between gap-2">
+                                  <Text
+                                    textRole="caption"
+                                    maxFontSizeMultiplier={1.15}
+                                    className="font-t3-semibold text-foreground-muted"
+                                  >
+                                    {authorLabel}
+                                  </Text>
+                                  {noteAge ? (
+                                    <Text
+                                      textRole="caption"
+                                      maxFontSizeMultiplier={1.15}
+                                      className="shrink-0 text-foreground-muted"
+                                    >
+                                      {noteAge}
+                                    </Text>
+                                  ) : null}
+                                </View>
+                                <Text selectable textRole="footnote" className="text-foreground">
+                                  {note.body}
+                                </Text>
+                              </View>
+                            </View>
+                          );
+                        })}
+                      </View>
+                    </View>
+                  ) : null}
+
+                  {item.stakes ? (
+                    <Text textRole="footnote" className="text-foreground">
+                      <T>
+                        <Text textRole="footnote" className="font-t3-bold">
+                          Stakes:
+                        </Text>{" "}
+                        <Var>{item.stakes}</Var>
+                      </T>
+                    </Text>
+                  ) : null}
                   {item.reversible?.why ? (
                     <Text textRole="label" className="text-foreground-muted">
                       {item.reversible.why}
                     </Text>
                   ) : null}
+                  {item.body.trim() ? <DecisionBody markdown={item.body} /> : null}
                   {item.assumes?.length ? (
                     <Text textRole="label" className="text-foreground-muted">
                       {gt`Assumes: ${{ list: item.assumes.join("; ") }}`}
-                    </Text>
-                  ) : null}
-                  {item.refs.length > 0 ? (
-                    <Text selectable className="font-mono text-xs text-foreground-muted">
-                      {item.refs.join("\n")}
                     </Text>
                   ) : null}
                   {item.source?.trim() ? (
@@ -719,18 +665,15 @@ export function DecisionCard({
                       {item.source.trim()}
                     </Text>
                   ) : null}
+                  {item.refs.length > 0 ? (
+                    <Text selectable className="font-mono text-xs text-foreground-muted">
+                      {item.refs.join("\n")}
+                    </Text>
+                  ) : null}
                 </View>
               </AnimatedDisclosure>
             </View>
           ) : null}
-
-          <DecisionNoteRow
-            value={draft.note}
-            disabled={locked}
-            sendingNote={sendingNote}
-            onPress={openNote}
-            onSendNote={handleSendNote}
-          />
         </View>
       </ScrollView>
 
@@ -849,7 +792,7 @@ export function DecisionCard({
         open={noteOpen}
         environmentId={props.environmentId}
         ownerKey={`decision-note:${props.environmentId}:${itemKey}`}
-        label={item.title}
+        label={decisionDisplayText(item.title)}
         value={draft.note}
         readValue={props.readNote}
         disabled={locked}
@@ -865,6 +808,55 @@ export function DecisionCard({
         onDictationBusyChange={setDictationBusy}
         onHeightChange={setNoteBarHeight}
       />
+    </View>
+  );
+}
+
+function DecisionPreview({
+  field,
+  text,
+}: {
+  readonly field: keyof typeof DECISION_PREVIEW_LINES;
+  readonly text: string;
+}) {
+  const m = useMessages();
+  const palette = useAccentPalette();
+  const [expanded, setExpanded] = useState(false);
+  const [lines, setLines] = useState(0);
+  const limit = DECISION_PREVIEW_LINES[field];
+  const typography =
+    field === "specifics" ? { className: "font-mono text-sm" } : { textRole: "footnote" as const };
+  return (
+    <View>
+      {/* A clamped native Text can report only its visible lines. Measure at the same width without the clamp. */}
+      <Text
+        {...typography}
+        aria-hidden
+        pointerEvents="none"
+        style={{ position: "absolute", left: 0, right: 0, opacity: 0 }}
+        onTextLayout={(event) => setLines(event.nativeEvent.lines.length)}
+      >
+        {text}
+      </Text>
+      <Text
+        {...typography}
+        selectable={field === "specifics"}
+        numberOfLines={expanded ? undefined : limit}
+      >
+        {text}
+      </Text>
+      {lines > limit ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ expanded }}
+          onPress={() => setExpanded(!expanded)}
+          className="min-h-[44px] self-start justify-center active:opacity-70"
+        >
+          <Text textRole="footnote" className="font-t3-medium" style={{ color: palette.hero }}>
+            {m(decisionPreviewLabel(field, expanded, lines))}
+          </Text>
+        </Pressable>
+      ) : null}
     </View>
   );
 }

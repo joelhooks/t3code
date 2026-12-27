@@ -1,5 +1,7 @@
 import {
   buildDecisionInboxQueue,
+  decisionDisplayText,
+  decisionOriginLabel,
   decisionItemKey,
   resolveDecisionQueueSelection,
   type DecisionInboxSection,
@@ -329,7 +331,7 @@ export function DecisionInboxPanel(props: {
                 >
                   <CollapsibleTrigger
                     data-decision-waiting-toggle
-                    className="flex w-full items-center justify-between gap-2 px-4 py-2.5 text-left transition-colors hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                    className="flex w-full items-center justify-between gap-2 px-4 py-2 text-left @[680px]/decision-inbox:py-2.5 transition-colors hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
                   >
                     <span className="flex min-w-0 flex-col">
                       <span className="text-xs font-semibold text-foreground">
@@ -430,14 +432,14 @@ function DecisionRow(props: {
   const gt = useGT();
   const { link: activeSideChat, activity: sideChatActivity } =
     useActiveDecisionSideChatStatusForItem(environmentId, item);
-  const originLabel = item.desk ?? item.project;
+  const originLabel = decisionOriginLabel(item);
   return (
     <button
       type="button"
       aria-current={selected ? "true" : undefined}
       onClick={onSelect}
       className={cn(
-        "flex w-full min-w-0 cursor-pointer items-start gap-2 rounded-md px-2.5 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+        "flex w-full min-w-0 cursor-pointer items-start gap-2 rounded-md px-2.5 py-1.5 text-left @[680px]/decision-inbox:py-2 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
         selected ? "bg-accent" : "hover:bg-accent/50",
       )}
     >
@@ -446,7 +448,7 @@ function DecisionRow(props: {
       ) : null}
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="line-clamp-2 text-sm leading-snug font-medium wrap-anywhere text-foreground">
-          {item.title}
+          {decisionDisplayText(item.title)}
         </span>
         <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
           <span className="min-w-0 truncate">

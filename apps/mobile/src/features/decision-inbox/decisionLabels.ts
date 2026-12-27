@@ -2,31 +2,12 @@ import {
   decisionAgeWholeDays,
   type DecisionInboxFailure,
 } from "@t3tools/client-runtime/cartridges";
-import type { DecisionInboxGuardClass, DecisionInboxItem } from "@t3tools/contracts/decisionInbox";
+import type { DecisionInboxItem } from "@t3tools/contracts/decisionInbox";
 import { msg, type Msg } from "gt-react-native";
 
 import type { MessageResolver } from "../../i18n/messages";
 
 type Label = string | Msg;
-
-const GUARD_BADGES: Record<DecisionInboxGuardClass, Label> = {
-  money: msg("Money guard"),
-  signature: msg("Signature guard"),
-  outward: msg("Outward guard"),
-};
-
-const IRREVERSIBLE_BADGES: Record<DecisionInboxGuardClass, Label> = {
-  money: msg("Irreversible · Money guard"),
-  signature: msg("Irreversible · Signature guard"),
-  outward: msg("Irreversible · Outward guard"),
-};
-
-export function decisionRiskBadge(item: DecisionInboxItem): Label | null {
-  // A guarded item counts as irreversible unless the asker says otherwise.
-  if (item.guard)
-    return (item.reversible?.value === true ? GUARD_BADGES : IRREVERSIBLE_BADGES)[item.guard.class];
-  return item.reversible?.value === false ? msg("Irreversible") : null;
-}
 
 export function decisionDeskLabel(item: Pick<DecisionInboxItem, "desk" | "project">): string {
   const desk = item.desk?.trim();

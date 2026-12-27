@@ -1,6 +1,5 @@
 import type { DecisionInboxFailure } from "@t3tools/client-runtime/cartridges";
 import type {
-  DecisionInboxItem,
   DecisionInboxListResponse,
   DecisionInboxSettlement,
 } from "@t3tools/contracts/decisionInbox";
@@ -28,18 +27,6 @@ export function decisionInboxAvailability(
 /** What the tab counts: urgent decisions only, without lower-priority waiting items. */
 export const dueDecisionCount = (response: DecisionInboxListResponse | null | undefined): number =>
   response == null ? 0 : response.counts.now;
-
-const LONG_LEAD_CHARS = 260;
-
-export function hasDecisionContextPanel(item: DecisionInboxItem): boolean {
-  return (
-    item.body.trim().length > 0 ||
-    Boolean(item.source) ||
-    item.refs.length > 0 ||
-    Boolean(item.assumes?.length) ||
-    item.why.trim().length > LONG_LEAD_CHARS
-  );
-}
 
 export function decisionSettledLabel(
   settlement: DecisionInboxSettlement | undefined,

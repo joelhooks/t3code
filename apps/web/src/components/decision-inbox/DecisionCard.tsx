@@ -6,7 +6,12 @@ import {
   decisionItemKey,
   prepareDecisionAnswerRequest,
   resolveDecisionAnswerDraft,
-  shouldAutoExpandDecisionContext,
+  DECISION_PREVIEW_LINES,
+  decisionContextKind,
+  decisionDisplayText,
+  decisionOriginLabel,
+  decisionPreviewLabel,
+  decisionRiskBadge,
   type DecisionAnswerDraft,
   type DecisionInboxFailure,
   type DecisionQueueSelection,
@@ -18,13 +23,12 @@ import {
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type {
   DecisionInboxChoice,
-  DecisionInboxGuardClass,
   DecisionInboxRowGroup,
   DecisionInboxSettlement,
 } from "@t3tools/contracts/decisionInbox";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { formatDayShort } from "@t3tools/shared/usageFormat";
-import { msg, T, useGT, useLocale, useMessages } from "gt-react";
+import { T, useGT, useLocale, useMessages } from "gt-react";
 import {
   ArrowLeftIcon,
   ArrowRightIcon,
@@ -46,11 +50,12 @@ import { Spinner } from "~/components/ui/spinner";
 import { Textarea } from "~/components/ui/textarea";
 import { toastManager } from "~/components/ui/toast";
 import { usePrimarySettings } from "~/hooks/useSettings";
+import { observeResize } from "~/lib/observeResize";
 import { cn } from "~/lib/utils";
 import { useEnvironmentScope } from "~/state/session";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { formatUpcomingTimestamp } from "~/timestampFormat";
-import { decisionSettledLabel, hasDecisionContextPanel } from "./decisionInbox.logic";
+import { decisionSettledLabel } from "./decisionInbox.logic";
 import {
   clearDecisionDraftNote,
   decisionDraftStoreKey,
@@ -67,12 +72,6 @@ import {
 } from "./decisionInboxStore";
 import { decisionInboxCommands, useRefreshDecisionInbox } from "./useDecisionInbox";
 import type { DecisionSideChatNoteResult } from "./useDecisionSideChat";
-
-const DECISION_GUARD_LABELS: Record<DecisionInboxGuardClass, string> = {
-  money: msg("Money guard"),
-  signature: msg("Signature guard"),
-  outward: msg("Outward guard"),
-};
 
 export type DecisionNotice =
   | { readonly kind: "answered"; readonly settlement: DecisionInboxSettlement }
@@ -140,9 +139,8 @@ export function DecisionCard(props: {
   const savedDraft = useDecisionInboxStore((state) => state.drafts[draftKey]);
   const submission = useDecisionInboxStore((state) => state.submissions[draftKey]);
   const draft = resolveDecisionAnswerDraft(item, savedDraft);
-  const [contextExpanded, setContextExpanded] = useState(() =>
-    shouldAutoExpandDecisionContext(item),
-  );
+  const [expandedKey, setExpandedKey] = useState<string | null>(null);
+  const contextExpanded = expandedKey === draft.terms;
 
   const updateDraft = (patch: Partial<DecisionAnswerDraft>) =>
     saveDecisionDraft(draftKey, { ...draft, ...patch });
@@ -150,8 +148,8 @@ export function DecisionCard(props: {
   const submitting = submission?.tag === "submitting";
   const pendingAction = submission?.tag === "submitting" ? submission.action : null;
   const locked = submitting || !canOperate;
-  const showContextPanel = hasDecisionContextPanel(item);
-  const originLabel = item.desk ?? item.project;
+  const context = decisionContextKind(item);
+  const originLabel = decisionOriginLabel(item);
 
   const fail = (failure: DecisionInboxFailure) => {
     // Confirming again needs a fresh choice against the terms that are on screen then.
@@ -375,10 +373,7 @@ export function DecisionCard(props: {
     await refresh(environmentId);
   };
 
-  const guardBadge = [
-    ...(item.reversible?.value === false ? [gt`Irreversible`] : []),
-    ...(item.guard ? [messages(DECISION_GUARD_LABELS[item.guard.class])] : []),
-  ].join(" · ");
+  const risk = decisionRiskBadge(item);
 
   const confirmLabel =
     pendingAction === "answer"
@@ -390,7 +385,7 @@ export function DecisionCard(props: {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className={cn("min-h-0 flex-1 overflow-y-auto", submitting && "opacity-60")}>
-        <article className="flex flex-col gap-4 px-4 py-4">
+        <article className="flex flex-col gap-3 px-4 py-3">
           <header className="flex flex-col gap-1.5">
             <p className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground">
               <span data-decision-origin>{originLabel}</span>
@@ -420,172 +415,26 @@ export function DecisionCard(props: {
               ) : null}
             </p>
             <h3 className="text-base leading-snug font-semibold wrap-anywhere text-foreground">
-              {item.title}
+              {decisionDisplayText(item.title)}
             </h3>
-            {item.statusSummary ? (
-              <p
-                data-decision-status-summary
-                className="rounded-md bg-muted/60 px-2.5 py-1.5 text-xs leading-relaxed wrap-anywhere text-muted-foreground"
-              >
-                {item.statusSummary}
-              </p>
-            ) : null}
             {item.why ? (
-              <p
-                data-decision-lead
-                className={cn(
-                  "text-sm leading-relaxed wrap-anywhere text-foreground",
-                  !contextExpanded && showContextPanel && "line-clamp-4",
-                )}
-              >
-                {item.why}
-              </p>
+              <DecisionPreview key={item.why} field="why" text={decisionDisplayText(item.why)} />
             ) : null}
           </header>
 
-          {item.facts && item.facts.length > 0 ? (
-            <div
-              data-decision-facts
-              className="overflow-hidden rounded-lg border border-border bg-card/50"
-            >
-              <table className="w-full border-collapse text-xs">
-                <tbody className="divide-y divide-border">
-                  {item.facts.map((fact) => (
-                    <tr key={`${fact.k}:${fact.v}`}>
-                      <th
-                        scope="row"
-                        className="w-1/3 px-3 py-2 text-left align-top font-medium wrap-anywhere text-muted-foreground"
-                      >
-                        {fact.k}
-                      </th>
-                      <td className="px-3 py-2 align-top wrap-anywhere text-foreground">
-                        {fact.v}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ) : null}
-
-          {item.notes && item.notes.length > 0 ? (
-            <section data-decision-notes className="flex flex-col gap-2" aria-label={gt`Notes`}>
-              <h4 className="text-xs font-medium text-muted-foreground">
-                <T>Notes</T>
-              </h4>
-              <div className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card/50">
-                {item.notes.map((note) => (
-                  <div
-                    key={`${note.at}:${note.author}:${note.threadId ?? ""}:${note.body}`}
-                    className="flex flex-col gap-1 px-3 py-2.5"
-                  >
-                    <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-                      <span className="font-medium">
-                        {note.author === "side_chat" ? gt`Side chat` : gt`Update`}
-                      </span>
-                      <RelativeTime timestamp={note.at} />
-                    </div>
-                    <p className="text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere text-foreground">
-                      {note.body}
-                    </p>
-                  </div>
-                ))}
-              </div>
-            </section>
-          ) : null}
-
-          {showContextPanel ? (
-            <Collapsible open={contextExpanded} onOpenChange={setContextExpanded}>
-              <div className="rounded-lg border border-border bg-card/40">
-                <CollapsibleTrigger
-                  data-decision-context-toggle
-                  className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-                >
-                  <span>
-                    <T>Full context</T>
-                  </span>
-                  <ChevronDownIcon
-                    aria-hidden
-                    className={cn(
-                      "size-3.5 shrink-0 transition-transform",
-                      !contextExpanded && "-rotate-90",
-                    )}
+          {risk ? (
+            <div className="flex flex-col items-start gap-2">
+              <Badge variant="error">{messages(risk)}</Badge>
+              {item.guard ? (
+                <div className="w-full rounded-lg border border-border bg-code px-3 py-1.5">
+                  <DecisionPreview
+                    key={item.guard.specifics}
+                    field="specifics"
+                    text={item.guard.specifics}
                   />
-                </CollapsibleTrigger>
-                <CollapsiblePanel>
-                  <div
-                    data-decision-context-panel
-                    className="flex flex-col gap-3 border-t border-border px-3 py-3 text-sm"
-                  >
-                    {item.body.trim() ? (
-                      <ChatMarkdown text={item.body} cwd={undefined} className="text-sm" />
-                    ) : null}
-                    {item.assumes && item.assumes.length > 0 ? (
-                      <div className="flex flex-col gap-1 text-xs">
-                        <p className="font-medium text-muted-foreground">
-                          <T>Assumptions</T>
-                        </p>
-                        <ul className="list-disc space-y-0.5 ps-4 text-muted-foreground">
-                          {item.assumes.map((assumption) => (
-                            <li key={assumption} className="wrap-anywhere">
-                              {assumption}
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    ) : null}
-                    {item.source ? (
-                      <p
-                        data-decision-source
-                        className="text-xs wrap-anywhere text-muted-foreground"
-                      >
-                        <span className="font-medium text-foreground">
-                          <T>Source:</T>
-                        </span>{" "}
-                        {item.source}
-                      </p>
-                    ) : null}
-                    {item.refs.length > 0 ? (
-                      <p data-decision-refs className="text-xs wrap-anywhere text-muted-foreground">
-                        <span className="font-medium text-foreground">
-                          <T>Refs:</T>
-                        </span>{" "}
-                        {item.refs.join(", ")}
-                      </p>
-                    ) : null}
-                  </div>
-                </CollapsiblePanel>
-              </div>
-            </Collapsible>
-          ) : null}
-
-          {item.stakes || guardBadge ? (
-            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-3 py-2.5 text-sm">
-              {item.stakes ? (
-                <p className="min-w-0 flex-1 basis-48 wrap-anywhere">
-                  <span className="font-medium text-foreground">
-                    <T>Stakes:</T>
-                  </span>{" "}
-                  <span className="text-muted-foreground">{item.stakes}</span>
-                </p>
-              ) : null}
-              {guardBadge ? <Badge variant="error">{guardBadge}</Badge> : null}
-              {item.reversible?.value === false && item.reversible.why ? (
-                <p className="w-full text-xs wrap-anywhere text-muted-foreground">
-                  {item.reversible.why}
-                </p>
+                </div>
               ) : null}
             </div>
-          ) : null}
-
-          {item.guard ? (
-            <pre
-              data-decision-specifics
-              aria-label={gt`Exact terms`}
-              className="rounded-lg border border-border bg-code px-3 py-2.5 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere text-foreground"
-            >
-              {item.guard.specifics}
-            </pre>
           ) : null}
 
           {item.choices.map((choice) => (
@@ -634,6 +483,149 @@ export function DecisionCard(props: {
               </div>
             ) : null}
           </div>
+          {context ? (
+            <Collapsible
+              open={contextExpanded}
+              onOpenChange={(open) => setExpandedKey(open ? draft.terms : null)}
+            >
+              <div className="rounded-lg border border-border bg-card/40">
+                <CollapsibleTrigger
+                  data-decision-context-toggle
+                  className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                >
+                  <span>
+                    {context === "exact-text" ? gt`Read the exact text` : gt`Full context`}
+                  </span>
+                  <ChevronDownIcon
+                    aria-hidden
+                    className={cn(
+                      "size-3.5 shrink-0 transition-transform",
+                      !contextExpanded && "-rotate-90",
+                    )}
+                  />
+                </CollapsibleTrigger>
+                <CollapsiblePanel>
+                  <div
+                    data-decision-context-panel
+                    className="flex flex-col gap-3 border-t border-border px-3 py-3 text-sm"
+                  >
+                    {item.statusSummary ? (
+                      <p
+                        data-decision-status-summary
+                        className="rounded-md bg-muted/60 px-2.5 py-1.5 text-xs leading-relaxed wrap-anywhere text-muted-foreground"
+                      >
+                        {decisionDisplayText(item.statusSummary)}
+                      </p>
+                    ) : null}
+                    {item.facts && item.facts.length > 0 ? (
+                      <div
+                        data-decision-facts
+                        className="overflow-hidden rounded-lg border border-border bg-card/50"
+                      >
+                        <table className="w-full border-collapse text-xs">
+                          <tbody className="divide-y divide-border">
+                            {item.facts.map((fact) => (
+                              <tr key={`${fact.k}:${fact.v}`}>
+                                <th
+                                  scope="row"
+                                  className="w-1/3 px-3 py-2 text-left align-top font-medium wrap-anywhere text-muted-foreground"
+                                >
+                                  {decisionDisplayText(fact.k)}
+                                </th>
+                                <td className="px-3 py-2 align-top wrap-anywhere text-foreground">
+                                  {decisionDisplayText(fact.v)}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : null}
+
+                    {item.notes && item.notes.length > 0 ? (
+                      <section
+                        data-decision-notes
+                        className="flex flex-col gap-2"
+                        aria-label={gt`Notes`}
+                      >
+                        <h4 className="text-xs font-medium text-muted-foreground">
+                          <T>Notes</T>
+                        </h4>
+                        <div className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card/50">
+                          {item.notes.map((note) => (
+                            <div
+                              key={`${note.at}:${note.author}:${note.threadId ?? ""}:${note.body}`}
+                              className="flex flex-col gap-1 px-3 py-2.5"
+                            >
+                              <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                                <span className="font-medium">
+                                  {note.author === "side_chat" ? gt`Side chat` : gt`Update`}
+                                </span>
+                                <RelativeTime timestamp={note.at} />
+                              </div>
+                              <p className="text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere text-foreground">
+                                {note.body}
+                              </p>
+                            </div>
+                          ))}
+                        </div>
+                      </section>
+                    ) : null}
+
+                    {item.stakes ? (
+                      <p className="wrap-anywhere">
+                        <span className="font-medium text-foreground">
+                          <T>Stakes:</T>
+                        </span>{" "}
+                        <span className="text-muted-foreground">{item.stakes}</span>
+                      </p>
+                    ) : null}
+                    {item.reversible?.why ? (
+                      <p className="w-full text-xs wrap-anywhere text-muted-foreground">
+                        {item.reversible.why}
+                      </p>
+                    ) : null}
+                    {item.body.trim() ? (
+                      <ChatMarkdown text={item.body} cwd={undefined} className="text-sm" />
+                    ) : null}
+                    {item.assumes && item.assumes.length > 0 ? (
+                      <div className="flex flex-col gap-1 text-xs">
+                        <p className="font-medium text-muted-foreground">
+                          <T>Assumptions</T>
+                        </p>
+                        <ul className="list-disc space-y-0.5 ps-4 text-muted-foreground">
+                          {item.assumes.map((assumption) => (
+                            <li key={assumption} className="wrap-anywhere">
+                              {assumption}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    ) : null}
+                    {item.source ? (
+                      <p
+                        data-decision-source
+                        className="text-xs wrap-anywhere text-muted-foreground"
+                      >
+                        <span className="font-medium text-foreground">
+                          <T>Source:</T>
+                        </span>{" "}
+                        {item.source}
+                      </p>
+                    ) : null}
+                    {item.refs.length > 0 ? (
+                      <p data-decision-refs className="text-xs wrap-anywhere text-muted-foreground">
+                        <span className="font-medium text-foreground">
+                          <T>Refs:</T>
+                        </span>{" "}
+                        {item.refs.join(", ")}
+                      </p>
+                    ) : null}
+                  </div>
+                </CollapsiblePanel>
+              </div>
+            </Collapsible>
+          ) : null}
         </article>
       </div>
 
@@ -713,6 +705,66 @@ export function DecisionCard(props: {
   );
 }
 
+function DecisionPreview({
+  field,
+  text,
+}: {
+  readonly field: keyof typeof DECISION_PREVIEW_LINES;
+  readonly text: string;
+}) {
+  const gt = useGT();
+  const messages = useMessages();
+  const [expanded, setExpanded] = useState(false);
+  const [lines, setLines] = useState(0);
+  const watch = (box: HTMLElement | null) => {
+    if (!box) return;
+    const measure = () => {
+      const lineHeight = Number.parseFloat(getComputedStyle(box).lineHeight);
+      setLines(Math.round(box.scrollHeight / lineHeight));
+    };
+    measure();
+    return observeResize(box, measure);
+  };
+  return (
+    <div>
+      {field === "specifics" ? (
+        <pre
+          ref={watch}
+          data-decision-specifics
+          aria-label={gt`Exact terms`}
+          className={cn(
+            "font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere text-foreground",
+            !expanded && "line-clamp-4",
+          )}
+        >
+          {text}
+        </pre>
+      ) : (
+        <p
+          ref={watch}
+          data-decision-lead
+          className={cn(
+            "text-sm leading-5 wrap-anywhere text-foreground",
+            !expanded && "line-clamp-3",
+          )}
+        >
+          {text}
+        </p>
+      )}
+      {lines > DECISION_PREVIEW_LINES[field] ? (
+        <Button
+          size="xs"
+          variant="link"
+          aria-expanded={expanded}
+          onClick={() => setExpanded(!expanded)}
+        >
+          {messages(decisionPreviewLabel(field, expanded, lines))}
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
 function DecisionChoice(props: {
   readonly choice: DecisionInboxChoice;
   readonly showLabel: boolean;
@@ -740,13 +792,13 @@ function DecisionChoice(props: {
           if (typeof next === "string") onChange(next);
         }}
       >
-        <div className="flex flex-col gap-2">
+        <div className="flex flex-col gap-1.5">
           {choice.options.map((option) => (
             <label
               key={option.id}
               data-decision-option={option.id}
               className={cn(
-                "flex cursor-pointer items-start gap-3 rounded-lg border px-3 py-2.5 transition-colors has-data-disabled:cursor-default",
+                "flex min-h-10 cursor-pointer items-center gap-3 rounded-lg border px-3 py-1.5 transition-colors has-data-disabled:cursor-default",
                 option.id === value
                   ? "border-ring bg-card ring-1 ring-ring"
                   : "border-border hover:bg-accent/40",
@@ -756,19 +808,20 @@ function DecisionChoice(props: {
                 <Radio value={option.id} />
               </span>
               <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                {option.id === choice.suggest ? (
-                  <span
-                    data-decision-recommended
-                    className="text-2xs leading-4 font-medium text-primary"
-                  >
-                    <T>Recommended</T>
+                <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                  <span className="text-sm leading-5 font-medium wrap-anywhere text-foreground">
+                    {option.label}
                   </span>
-                ) : null}
-                <span className="text-sm leading-5 font-medium wrap-anywhere text-foreground">
-                  {option.label}
+                  {option.id === choice.suggest ? (
+                    <span data-decision-recommended>
+                      <Badge size="sm" variant="info">
+                        <T>Recommended</T>
+                      </Badge>
+                    </span>
+                  ) : null}
                 </span>
                 {option.outcome ? (
-                  <span className="text-xs leading-relaxed wrap-anywhere text-muted-foreground">
+                  <span className="text-xs wrap-anywhere text-muted-foreground">
                     {option.outcome}
                   </span>
                 ) : null}
