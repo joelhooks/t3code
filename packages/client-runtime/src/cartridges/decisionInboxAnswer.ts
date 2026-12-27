@@ -84,7 +84,7 @@ export function resolveInlineDecision(live: DecisionInboxLiveState, ref: Decisio
   );
   if (!item) return { kind: "removed" } as const;
   if (item.status === "answered" || item.status === "resolved")
-    return { kind: "answered" } as const;
+    return { kind: "answered", title: decisionDisplayText(item.title) } as const;
   const key = decisionItemKey(item);
   if (item.guard) {
     return {
@@ -115,7 +115,7 @@ export function inlineDecisionStatus(kind: "pending" | "unavailable" | "removed"
     case "removed":
       return msg("No longer waiting");
     case "answered":
-      return msg("Answered elsewhere");
+      return msg("Answered");
   }
 }
 

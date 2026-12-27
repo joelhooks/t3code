@@ -156,10 +156,21 @@ export function InlineDecisionCard({
   }
   if (state.kind !== "ordinary") {
     return (
-      <View className="flex-row items-center justify-between rounded-2xl border border-border px-4 py-2">
-        <Text textRole="footnote" className="text-foreground-muted">
-          {undo ? gt`Answered` : m(inlineDecisionStatus(state.kind))}
-        </Text>
+      <View className="flex-row items-center justify-between gap-3 rounded-2xl border border-border px-4 py-2">
+        <View className="min-w-0 flex-1 flex-row items-center gap-2">
+          {state.kind === "answered" ? (
+            <Text
+              textRole="footnote"
+              numberOfLines={1}
+              className="min-w-0 shrink font-t3-medium text-foreground"
+            >
+              {state.title}
+            </Text>
+          ) : null}
+          <Text textRole="footnote" className="shrink-0 text-foreground-muted">
+            {undo ? gt`Answered` : m(inlineDecisionStatus(state.kind))}
+          </Text>
+        </View>
         {undo ? (
           <Pressable
             accessibilityRole="button"

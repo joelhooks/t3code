@@ -305,6 +305,7 @@ vi.mock("../components/ui/FilePreviewModal", () => ({
       : null,
 }));
 vi.mock("../components/ui/Toast", () => ({ Toast: () => null }));
+vi.mock("../features/decision-inbox/DecisionCard", () => ({ InlineDecisionCard: () => null }));
 vi.mock("../components/ui/VideoPreviewModal", () => ({ VideoPreviewModal: () => null }));
 vi.mock("../components/ComposerContextSheet", () => ({}));
 vi.mock("../native/useOpenPullRequest", () => ({ useOpenPullRequest: () => vi.fn() }));

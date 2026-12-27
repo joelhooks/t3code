@@ -167,9 +167,16 @@ export function InlineDecisionCard({
       ) : (
         <div
           role="status"
-          className="flex items-center justify-between px-4 py-3 text-sm text-muted-foreground"
+          className="flex items-center justify-between gap-3 px-4 py-3 text-sm text-muted-foreground"
         >
-          {undo ? gt`Answered` : m(inlineDecisionStatus(state.kind))}
+          <span className="flex min-w-0 items-center gap-2">
+            {state.kind === "answered" ? (
+              <span className="truncate font-medium text-foreground">{state.title}</span>
+            ) : null}
+            <span className="shrink-0">
+              {undo ? gt`Answered` : m(inlineDecisionStatus(state.kind))}
+            </span>
+          </span>
           {undo ? <Button size="sm" variant="outline" onClick={undo.run}>{gt`Undo`}</Button> : null}
         </div>
       )}

@@ -138,7 +138,8 @@ it("shares picks, inline submission and Undo with the Inbox across live updates"
   await expect.element(chat.getByText("No longer waiting")).toBeVisible();
   await expect.element(panel.getByText("No decisions waiting")).toBeVisible();
   await act(() => registry.set(live, AsyncResult.success(closed)));
-  await expect.element(chat.getByText("Answered elsewhere")).toBeVisible();
+  await expect.element(chat.getByText("Answered")).toBeVisible();
+  await expect.element(chat.getByText(item.title)).toBeVisible();
   await act(() => registry.set(live, AsyncResult.success(open)));
   await expect.element(confirm).toBeDisabled();
 });
