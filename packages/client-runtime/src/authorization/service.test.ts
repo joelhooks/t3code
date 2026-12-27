@@ -78,7 +78,24 @@ describe("cached Connect authorization", () => {
     ),
   );
 
-  it.effect("never uses a host-refused login again, even for host renewal", () =>
+  it.effect("keeps an expired login for renewal only while an older host waits for the relay", () =>
+    connected("connect-expired-old-host")(
+      ...login,
+      outage,
+      Auth.setHostFault(host, {
+        wsTicket: { status: 401, credentialFailureReason: "session_expired", once: true },
+      }),
+      unavailable,
+      Auth.expectDpopCache(host, { relaySameAs: "original" }),
+      Story.Client.restart(),
+      unavailable,
+      Auth.expectCounts(host, { wsTicketFetchesDelta: 1, tokenExchangesDelta: 0 }),
+      Auth.setRelay(host, { connectFault: null }),
+      Auth.authorize(host, { mode: "dpop-http", expectDifferentTokenFrom: "original" }),
+    ),
+  );
+
+  it.effect("never uses a revoked login again, even for host renewal", () =>
     connected("connect-revoked-ticket")(
       ...login,
       Story.Host.configure(host, "support Connect renewal", (server) => {

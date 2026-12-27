@@ -3,6 +3,7 @@ import { translatableDetail } from "../errors/translatable.ts";
 import { AuthAccessTokenType, connectDeviceVerificationCode } from "@t3tools/contracts/auth";
 import { type ClientConnectionMethod, EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
+import type { EnvironmentAuthCredentialFailureReason } from "@t3tools/contracts/environmentHttp";
 import { RelayEnvironmentConnectScope } from "@t3tools/contracts/relay";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { withRelayClientTracing } from "@t3tools/shared/relayTracing";
@@ -114,6 +115,11 @@ export class RemoteEnvironmentAuthorization extends Context.Service<
       readonly rejectedAccessToken?: string;
       readonly directHttpBaseUrl?: string;
     }) => Effect.Effect<AuthorizedRemoteHttpEnvironment, ConnectionAttemptError>;
+    readonly rejectDpopToken: (
+      environmentId: EnvironmentId,
+      accessToken: string,
+      reason?: EnvironmentAuthCredentialFailureReason,
+    ) => Effect.Effect<void, ConnectionAttemptError>;
     /**
      * Lets the next direct authorization of this address skip its own descriptor
      * read. Kept only where the address reaches the same machine on every network.
@@ -227,6 +233,7 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
   const directTokenLocks = yield* KeyedLock.make<string>();
   let tokenCacheVersion = 0;
   const tokenCacheVersions = new Map<EnvironmentId, number>();
+  const rejectedTokens = new Map<EnvironmentId, string>();
   const tokenOwners = new Map<
     EnvironmentId,
     { readonly accessToken: string; readonly identity: ClientCapabilities.CloudSessionIdentity }
@@ -404,9 +411,38 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
     if (Option.isSome(cached) && cached.value.accessToken === accessToken) {
       yield* tokenStore.remove(environmentId);
       tokenOwners.delete(environmentId);
+      rejectedTokens.delete(environmentId);
       tokenCacheVersions.set(environmentId, ++tokenCacheVersion);
     }
   });
+
+  // A refused token may still prove approval for host renewal. A duplicate refusal must
+  // not advance the version past the renewal another caller already started.
+  const rejectToken = Effect.fnUntraced(function* (
+    environmentId: EnvironmentId,
+    accessToken: string,
+  ) {
+    if (rejectedTokens.get(environmentId) === accessToken) return;
+    const cached = yield* tokenStore.get(environmentId);
+    if (Option.isNone(cached) || cached.value.accessToken !== accessToken) return;
+    rejectedTokens.set(environmentId, accessToken);
+    tokenCacheVersions.set(environmentId, ++tokenCacheVersion);
+    // Keep the login renewal-only across restarts even when this device's clock is behind.
+    yield* tokenStore.put(
+      new TokenStore.RemoteDpopAccessToken({ ...cached.value, expiresAtEpochMs: 0 }),
+    );
+  });
+
+  const rejectDpopToken: RemoteEnvironmentAuthorization["Service"]["rejectDpopToken"] = (
+    environmentId,
+    accessToken,
+    reason,
+  ) =>
+    tokenLock.withPermits(1)(
+      reason === "session_revoked"
+        ? forgetToken(environmentId, accessToken)
+        : rejectToken(environmentId, accessToken),
+    );
 
   /**
    * What to redeem at the environment for an access token: a credential the relay mints, or, while
@@ -597,7 +633,7 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
       ),
       Effect.withSpan("environment.authorization.dpopKey.resolve"),
     );
-    // An expired token can prove a previous approval for renewal, never authorize a request.
+    // An expired or refused token can prove a previous approval for renewal.
     const readSavedToken = Effect.gen(function* () {
       const cached = yield* tokenStore
         .get(input.expectedEnvironmentId)
@@ -618,7 +654,8 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
         yield* readSavedToken,
         (token) =>
           token.expiresAtEpochMs > now + DPOP_ACCESS_TOKEN_REFRESH_SKEW_MS &&
-          token.accessToken !== skipAccessToken,
+          token.accessToken !== skipAccessToken &&
+          token.accessToken !== rejectedTokens.get(input.expectedEnvironmentId),
       );
     });
     const selected = yield* tokenLock.withPermits(1)(
@@ -636,7 +673,7 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
           };
         }
         if (input.rejectedAccessToken !== undefined) {
-          yield* forgetToken(input.expectedEnvironmentId, input.rejectedAccessToken);
+          yield* rejectToken(input.expectedEnvironmentId, input.rejectedAccessToken);
         }
         const key = pendingTokenKey(input.expectedEnvironmentId, input.directHttpBaseUrl);
         const pending = pendingTokens.get(key);
@@ -720,6 +757,7 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
                   return yield* sessionChanged();
                 }
                 tokenCacheVersions.set(token.environmentId, ++tokenCacheVersion);
+                rejectedTokens.delete(token.environmentId);
                 tokenOwners.set(input.expectedEnvironmentId, {
                   accessToken: token.accessToken,
                   identity,
@@ -976,7 +1014,11 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
       // A stale tunnel merits a fresh route, but only a host refusal invalidates the login.
       const accessToken = selected.token.accessToken;
       if (cachedSocket.failure._tag === "EnvironmentAuthInvalidError") {
-        yield* tokenLock.withPermits(1)(forgetToken(input.expectedEnvironmentId, accessToken));
+        yield* rejectDpopToken(
+          input.expectedEnvironmentId,
+          accessToken,
+          cachedSocket.failure.credentialFailureReason,
+        );
         if (cachedSocket.failure.credentialFailureReason === "session_revoked") {
           return yield* mapDpopSocketError(cachedSocket.failure, connectionMethod);
         }
@@ -986,8 +1028,10 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
     const socket = yield* openSocket(selected);
     if (Result.isFailure(socket)) {
       if (socket.failure._tag === "EnvironmentAuthInvalidError") {
-        yield* tokenLock.withPermits(1)(
-          forgetToken(input.expectedEnvironmentId, selected.token.accessToken),
+        yield* rejectDpopToken(
+          input.expectedEnvironmentId,
+          selected.token.accessToken,
+          socket.failure.credentialFailureReason,
         );
       }
       return yield* mapDpopSocketError(socket.failure, connectionMethod);
@@ -998,6 +1042,7 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
 
   return RemoteEnvironmentAuthorization.of({
     authorizeBearer,
+    rejectDpopToken,
     // Untraced: it runs on every route and host check.
     rememberCheckedDescriptor: Effect.fnUntraced(function* (httpBaseUrl, descriptor, keepsItsHost) {
       if (Option.isNone(descriptor) || !keepsItsHost) {

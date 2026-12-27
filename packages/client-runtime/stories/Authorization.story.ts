@@ -537,6 +537,55 @@ describe("Spec: Authorization, DPoP Renewal, and Relay Auth", () => {
   };
   const lanTokenUrl = `${lanEndpoint.httpBaseUrl}/oauth/token`;
 
+  it.effect.each([
+    { answer: "answers 504", connectFault: { kind: "unavailable", status: 504 } },
+    { answer: "times out", connectFault: { kind: "silent" } },
+  ] as const)(
+    "renews when the host sees expiry before the phone and the relay $answer",
+    ({ connectFault }) => {
+      const renewal = expectHostRenewals("clock skew", [lanTokenUrl]);
+      return learnedLan(`host-expiry-${connectFault.kind}`)(
+        ...connectRelay(),
+        Auth.setRelay(lanBox, { connectFault }),
+        Auth.setHostFault(lanBox, {
+          wsTicket: { status: 401, credentialFailureReason: "session_expired", once: true },
+        }),
+        Auth.rememberCounts(lanBox),
+        renewal.mark,
+        Auth.startAttempt(lanBox, { as: "skew", kind: "dpop", directEndpoint: lanEndpoint }),
+        Story.settle(),
+        ...(connectFault.kind === "silent" ? [Story.advance("10 seconds")] : []),
+        Auth.expectAttempt("skew", { sharedToken: { count: 1, saveAs: "renewed" } }),
+        renewal.verify,
+        Auth.expectDpopCache(lanBox, { relaySameAs: "renewed" }),
+        Auth.expectCounts(lanBox, { relayConnectsDelta: 1, wsTicketFetchesDelta: 2 }),
+      );
+    },
+  );
+
+  it.effect("renews an HTTP login the host reports expired during an outage", () => {
+    const renewal = expectHostRenewals("HTTP expiry", [lanTokenUrl]);
+    return learnedLan("host-http-expiry")(
+      ...connectLan(),
+      Auth.setRelay(lanBox, { connectFault: { kind: "unavailable", status: 504 } }),
+      Story.HttpAuth.respond(lanBox, "shell", {
+        kind: "reject-once-then-ok",
+        rejection: {
+          _tag: "EnvironmentAuthInvalidError",
+          code: "auth_invalid",
+          reason: "invalid_credential",
+          credentialFailureReason: "session_expired",
+          traceId: "trace-expired",
+        },
+      }),
+      renewal.mark,
+      Story.HttpAuth.fetch(lanBox, "shell", { auth: "current-prepared" }),
+      Story.HttpAuth.expectSuccess(Story.HttpAuth.SHELL),
+      Story.HttpAuth.expectLastCall({ requestCount: 2, freshDpopTokenOnRetry: true }),
+      renewal.verify,
+    );
+  });
+
   it.effect("shares a host renewal across LAN and tunnel attempts during an outage", () =>
     learnedLan("one-host-renewal")(
       ...connectRelay(),

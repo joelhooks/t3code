@@ -2,6 +2,7 @@ import { msg } from "gt-i18n";
 import { translatableMessage } from "../errors/translatable.ts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import type { EnvironmentAuthCredentialFailureReason } from "@t3tools/contracts/environmentHttp";
 import {
   ORCHESTRATION_PROTOCOL_HEADER,
   ORCHESTRATION_PROTOCOL_VERSION_TEXT,
@@ -237,12 +238,27 @@ const executeEnvironmentRequest = Effect.fnUntraced(function* <
   let requestInFlight = false;
   const requestUrlFor = (baseUrl: string) =>
     input.url(makeEnvironmentHttpApiUrlBuilder(baseUrl)[input.group]);
+  const remote = input.remoteAuthorization;
+  const authFetchError = (cause: unknown) =>
+    new RemoteEnvironmentAuthFetchError({
+      ...translatableMessage(msg("Could not authorize the environment request.")),
+      cause,
+    });
+  // A retry reports the refused login through authorizeDpopHttp. A terminal refusal has no retry.
+  const recordFinalRefusal = (
+    authorization: Extract<PreparedHttpAuthorization, { readonly _tag: "Dpop" }>,
+    reason?: EnvironmentAuthCredentialFailureReason,
+  ) =>
+    authorization.directConnection === undefined && remote !== undefined && Option.isSome(remote)
+      ? remote.value
+          .rejectDpopToken(input.prepared.environmentId, authorization.accessToken, reason)
+          .pipe(Effect.mapError(authFetchError))
+      : Effect.void;
   return yield* Effect.gen(function* () {
     let rejectedAccessToken: string | undefined;
     for (;;) {
       let authorization = input.prepared.httpAuthorization;
       if (authorization?._tag === "Dpop") {
-        const remote = input.remoteAuthorization;
         if (remote === undefined || Option.isNone(remote)) {
           return yield* new RemoteEnvironmentAuthFetchError({
             ...translatableMessage(
@@ -251,11 +267,6 @@ const executeEnvironmentRequest = Effect.fnUntraced(function* <
             cause: input.prepared.target._tag,
           });
         }
-        const authFetchError = (cause: unknown) =>
-          new RemoteEnvironmentAuthFetchError({
-            ...translatableMessage(msg("Could not authorize the environment request.")),
-            cause,
-          });
         const direct = authorization.directConnection;
         if (direct !== undefined) {
           authorization = yield* remote.value
@@ -302,15 +313,19 @@ const executeEnvironmentRequest = Effect.fnUntraced(function* <
       if (Result.isFailure(result)) {
         if (
           authorization?._tag === "Dpop" &&
-          rejectedAccessToken === undefined &&
           result.failure._tag === "EnvironmentAuthInvalidError" &&
-          result.failure.reason === "invalid_credential" &&
-          (authorization.directConnection === undefined ||
-            (result.failure.credentialFailureReason !== "session_revoked" &&
-              result.failure.dpopFailureReason === undefined))
+          result.failure.reason === "invalid_credential"
         ) {
-          rejectedAccessToken = authorization.accessToken;
-          continue;
+          const { credentialFailureReason, dpopFailureReason } = result.failure;
+          if (
+            rejectedAccessToken === undefined &&
+            credentialFailureReason !== "session_revoked" &&
+            (authorization.directConnection === undefined || dpopFailureReason === undefined)
+          ) {
+            rejectedAccessToken = authorization.accessToken;
+            continue;
+          }
+          yield* recordFinalRefusal(authorization, credentialFailureReason);
         }
         if (isHttpOriginTransportFailure(result.failure)) {
           yield* reportHttpOriginTransportFailure(httpBaseUrl);
@@ -326,6 +341,7 @@ const executeEnvironmentRequest = Effect.fnUntraced(function* <
           rejectedAccessToken = authorization.accessToken;
           continue;
         }
+        yield* recordFinalRefusal(authorization);
         return yield* new RemoteEnvironmentAuthFetchError({
           ...translatableMessage(
             msg("The environment rejected the renewed session authorization."),

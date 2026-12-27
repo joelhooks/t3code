@@ -138,6 +138,12 @@ describe("Spec: Authenticated Environment HTTP Requests", () => {
         }),
         HttpAuth.expectLastCall({ requestCount: 2, relayConnects: 1 }),
 
+        // The replacement was refused too, so the next request needs a fresh login.
+        HttpAuth.respond(relayHost, "pr-diff", { kind: "ok" }),
+        HttpAuth.fetch(relayHost, "pr-diff"),
+        HttpAuth.expectSuccess(DIFF_RESULT),
+        HttpAuth.expectLastCall({ requestCount: 1, relayConnects: 1 }),
+
         HttpAuth.respond(relayHost, "pr-diff", {
           kind: "scope-required",
           requiredScope: "orchestration:read",
@@ -174,8 +180,8 @@ describe("Spec: Authenticated Environment HTTP Requests", () => {
       { direct: true, failure: { dpopFailureReason: "key_mismatch" }, retry: false },
       { direct: true, failure: { reason: "missing_credential" }, retry: false },
       { direct: true, failure: { credentialFailureReason: "session_expired" }, retry: true },
-      { direct: false, failure: { credentialFailureReason: "session_revoked" }, retry: true },
       { direct: false, failure: { dpopFailureReason: "key_mismatch" }, retry: true },
+      { direct: false, failure: { credentialFailureReason: "session_revoked" }, retry: false },
     ] as const;
 
     return Story.make({
@@ -213,12 +219,13 @@ describe("Spec: Authenticated Environment HTTP Requests", () => {
           retry ? HttpAuth.expectSuccess(SHELL) : HttpAuth.expectFailure(rejection),
           HttpAuth.expectLastCall({
             requestCount: retry ? 2 : 1,
-            relayConnects: direct ? 0 : 1,
-            tokenExchanges: direct ? (retry ? 1 : 0) : 1,
+            relayConnects: !direct && retry ? 1 : 0,
+            tokenExchanges: retry ? 1 : 0,
             freshDpopTokenOnRetry: retry,
           }),
         ];
       }),
+      Story.Auth.expectDpopCache(relayHost, { relayAbsent: true }),
     );
   });
 
