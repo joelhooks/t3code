@@ -376,6 +376,13 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
       ),
     });
 
+  // Another route can invalidate a renewal without changing the signed-in account.
+  const authorizationSuperseded = () =>
+    new ConnectionTransientError({
+      reason: "session-pending",
+      ...translatableDetail(msg("The environment could not authorize the connection.")),
+    });
+
   // A missing identity before the attempt captures one means the cloud session
   // has not loaded, not a sign-out, so both errors stay transient and retry.
   // Only a captured identity that goes away or changes is evidence of one.
@@ -689,10 +696,10 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
           .withPermits(1)(
             Effect.gen(function* () {
               const current = pendingTokens.get(key);
-              if (current?.id !== id) return yield* sessionChanged();
+              if (current?.id !== id) return yield* authorizationSuperseded();
               if ((tokenCacheVersions.get(input.expectedEnvironmentId) ?? 0) !== startVersion) {
                 const usable = yield* readUsableToken;
-                if (Option.isNone(usable)) return yield* sessionChanged();
+                if (Option.isNone(usable)) return yield* authorizationSuperseded();
                 return Effect.succeed(usable.value);
               }
               for (const flight of pendingTokens.values()) {
@@ -739,7 +746,7 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
                 // A refusal while the host was renewing must also stop the waiting caller.
                 const changed = (tokenCacheVersions.get(token.environmentId) ?? 0) !== startVersion;
                 if (changed && Option.isNone(yield* readSavedToken)) {
-                  return yield* sessionChanged();
+                  return yield* authorizationSuperseded();
                 }
                 // Only a relay mint verifies the tunnel. A LAN mint must not undo a rotation.
                 if (
@@ -996,36 +1003,38 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
       ...(endpoint === undefined ? {} : { directHttpBaseUrl: endpoint.httpBaseUrl }),
     };
     let selected = yield* getDpopToken(request);
-    if (selected.fromCache) {
-      const cachedSocket = yield* openSocket(selected, CACHED_ENDPOINT_SOCKET_TIMEOUT_MS);
-      if (Result.isSuccess(cachedSocket)) {
-        yield* assertSession(selected.identity);
-        return cachedSocket.success;
-      }
-      if (cachedSocket.failure._tag === "ConnectionBlockedError" && !staleRelayDescriptor) {
-        return yield* mapDpopSocketError(cachedSocket.failure, connectionMethod);
+    let socket = yield* openSocket(
+      selected,
+      selected.fromCache ? CACHED_ENDPOINT_SOCKET_TIMEOUT_MS : undefined,
+    );
+    if (
+      Result.isFailure(socket) &&
+      (selected.fromCache ||
+        (socket.failure._tag === "EnvironmentAuthInvalidError" &&
+          socket.failure.credentialFailureReason === "session_revoked"))
+    ) {
+      if (socket.failure._tag === "ConnectionBlockedError" && !staleRelayDescriptor) {
+        return yield* mapDpopSocketError(socket.failure, connectionMethod);
       }
       // An unreachable direct address says nothing about the token, so keep
       // it for the T3 Connect route rather than forcing a relay round trip.
-      if (endpoint !== undefined && cachedSocket.failure._tag !== "EnvironmentAuthInvalidError") {
-        return yield* mapDpopSocketError(cachedSocket.failure, connectionMethod);
+      if (endpoint !== undefined && socket.failure._tag !== "EnvironmentAuthInvalidError") {
+        return yield* mapDpopSocketError(socket.failure, connectionMethod);
       }
       yield* assertSession(selected.identity);
       // A stale tunnel merits a fresh route, but only a host refusal invalidates the login.
       const accessToken = selected.token.accessToken;
-      if (cachedSocket.failure._tag === "EnvironmentAuthInvalidError") {
+      if (socket.failure._tag === "EnvironmentAuthInvalidError") {
         yield* rejectDpopToken(
           input.expectedEnvironmentId,
           accessToken,
-          cachedSocket.failure.credentialFailureReason,
+          socket.failure.credentialFailureReason,
         );
-        if (cachedSocket.failure.credentialFailureReason === "session_revoked") {
-          return yield* mapDpopSocketError(cachedSocket.failure, connectionMethod);
-        }
       }
+      // Relinking revokes every previous session. Only the relay can approve a new one.
       selected = yield* getDpopToken(request, accessToken);
+      socket = yield* openSocket(selected);
     }
-    const socket = yield* openSocket(selected);
     if (Result.isFailure(socket)) {
       if (socket.failure._tag === "EnvironmentAuthInvalidError") {
         yield* rejectDpopToken(
@@ -1033,6 +1042,17 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
           selected.token.accessToken,
           socket.failure.credentialFailureReason,
         );
+        if (socket.failure.credentialFailureReason === "session_revoked") {
+          // Limit this attempt to one replacement. Let the supervisor back off before the next.
+          return yield* new ConnectionTransientError({
+            reason: "session-pending",
+            ...translatableDetail(msg("The environment session was revoked.")),
+            failureCause: "session_revoked",
+            traceId: socket.failure.traceId,
+            hop: "server",
+            via: connectionMethod,
+          });
+        }
       }
       return yield* mapDpopSocketError(socket.failure, connectionMethod);
     }

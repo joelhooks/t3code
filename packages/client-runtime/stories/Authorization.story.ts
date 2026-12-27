@@ -734,7 +734,7 @@ describe("Spec: Authorization, DPoP Renewal, and Relay Auth", () => {
       Story.HttpAuth.awaitRequest(lanBox, "token"),
       ...refuse,
       Story.HttpAuth.setTokenExchange(lanBox, null),
-      Auth.expectAttempt("asked", { failed: { tag: "ConnectionBlockedError" } }),
+      Auth.expectAttempt("asked", { failed: { tag: "ConnectionTransientError" } }),
       Auth.expectCounts(lanBox, { wsTicketFetchesDelta: 0 }),
       Auth.expectDpopCache(lanBox, { relayAbsent: true }),
 

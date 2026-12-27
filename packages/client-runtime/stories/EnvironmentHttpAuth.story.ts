@@ -181,7 +181,7 @@ describe("Spec: Authenticated Environment HTTP Requests", () => {
       { direct: true, failure: { reason: "missing_credential" }, retry: false },
       { direct: true, failure: { credentialFailureReason: "session_expired" }, retry: true },
       { direct: false, failure: { dpopFailureReason: "key_mismatch" }, retry: true },
-      { direct: false, failure: { credentialFailureReason: "session_revoked" }, retry: false },
+      { direct: false, failure: { credentialFailureReason: "session_revoked" }, retry: true },
     ] as const;
 
     return Story.make({
@@ -225,7 +225,6 @@ describe("Spec: Authenticated Environment HTTP Requests", () => {
           }),
         ];
       }),
-      Story.Auth.expectDpopCache(relayHost, { relayAbsent: true }),
     );
   });
 

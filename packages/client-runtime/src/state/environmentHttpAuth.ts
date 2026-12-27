@@ -244,8 +244,7 @@ const executeEnvironmentRequest = Effect.fnUntraced(function* <
       ...translatableMessage(msg("Could not authorize the environment request.")),
       cause,
     });
-  // A retry reports the refused login through authorizeDpopHttp. A terminal refusal has no retry.
-  const recordFinalRefusal = (
+  const recordRefusal = (
     authorization: Extract<PreparedHttpAuthorization, { readonly _tag: "Dpop" }>,
     reason?: EnvironmentAuthCredentialFailureReason,
   ) =>
@@ -317,15 +316,18 @@ const executeEnvironmentRequest = Effect.fnUntraced(function* <
           result.failure.reason === "invalid_credential"
         ) {
           const { credentialFailureReason, dpopFailureReason } = result.failure;
+          // Delete a revoked Connect login before retrying so an outage cannot renew it at the host.
+          if (credentialFailureReason === "session_revoked" || rejectedAccessToken !== undefined) {
+            yield* recordRefusal(authorization, credentialFailureReason);
+          }
           if (
             rejectedAccessToken === undefined &&
-            credentialFailureReason !== "session_revoked" &&
-            (authorization.directConnection === undefined || dpopFailureReason === undefined)
+            (authorization.directConnection === undefined ||
+              (credentialFailureReason !== "session_revoked" && dpopFailureReason === undefined))
           ) {
             rejectedAccessToken = authorization.accessToken;
             continue;
           }
-          yield* recordFinalRefusal(authorization, credentialFailureReason);
         }
         if (isHttpOriginTransportFailure(result.failure)) {
           yield* reportHttpOriginTransportFailure(httpBaseUrl);
@@ -341,7 +343,7 @@ const executeEnvironmentRequest = Effect.fnUntraced(function* <
           rejectedAccessToken = authorization.accessToken;
           continue;
         }
-        yield* recordFinalRefusal(authorization);
+        yield* recordRefusal(authorization);
         return yield* new RemoteEnvironmentAuthFetchError({
           ...translatableMessage(
             msg("The environment rejected the renewed session authorization."),

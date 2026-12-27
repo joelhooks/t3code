@@ -95,27 +95,135 @@ describe("cached Connect authorization", () => {
     ),
   );
 
-  it.effect("never uses a revoked login again, even for host renewal", () =>
-    connected("connect-revoked-ticket")(
+  const revokedTicket = Auth.setHostFault(host, {
+    wsTicket: { status: 401, credentialFailureReason: "session_revoked", once: true },
+  });
+  const supportsRenewal = Story.Host.configure(host, "support Connect renewal", (server) => {
+    server.descriptor = {
+      ...server.descriptor,
+      capabilities: { ...server.descriptor.capabilities, connectSessionRenewal: true },
+    };
+  });
+
+  it.effect(
+    "reconnects an open app after relinking with a fresh relay login in the same attempt",
+    () =>
+      connected("connect-relinked")(
+        ...login,
+        Story.do("unlink the machine", (state) => state.relay.unlinkHost(host.environmentId)),
+        Story.Relay.linkHost(host),
+        revokedTicket,
+        Story.Host.dropSockets(host),
+        Story.Client.awaitPhase(host, "backoff"),
+        Story.advance("2 seconds"),
+        Story.Client.awaitConnected(host, { minGeneration: 2 }),
+        Auth.authorize(host, { mode: "dpop-http", expectDifferentTokenFrom: "original" }),
+        Auth.expectCounts(host, {
+          wsTicketFetchesDelta: 2,
+          relayConnectsDelta: 1,
+          tokenExchangesDelta: 1,
+        }),
+      ),
+  );
+
+  it.effect(
+    "waits for the relay after revocation and reconnects without renewing the revoked login",
+    () =>
+      connected("connect-revoked-ticket")(
+        ...login,
+        supportsRenewal,
+        revokedTicket,
+        outage,
+        Story.Host.dropSockets(host),
+        Story.Client.awaitPhase(host, "backoff"),
+        Story.advance("2 seconds"),
+        Story.Client.awaitPhase(
+          host,
+          "backoff",
+          (state) => state.lastFailure?._tag === "ConnectionTransientError",
+        ),
+        Auth.expectDpopCache(host, { relayAbsent: true }),
+        Auth.expectCounts(host, {
+          wsTicketFetchesDelta: 1,
+          tokenExchangesDelta: 0,
+          relayConnectsDelta: 1,
+        }),
+        Auth.setRelay(host, { connectFault: null }),
+        Story.advance("4 seconds"),
+        Story.Client.awaitConnected(host, { minGeneration: 2 }),
+        Auth.authorize(host, { mode: "dpop-http", expectDifferentTokenFrom: "original" }),
+        Auth.expectCounts(host, {
+          wsTicketFetchesDelta: 2,
+          tokenExchangesDelta: 1,
+          relayConnectsDelta: 2,
+        }),
+      ),
+  );
+
+  it.effect(
+    "requires host approval when the relay replaces a revoked login on an untrusted device",
+    () =>
+      connected("connect-revoked-approval")(
+        ...login,
+        revokedTicket,
+        Story.Connection.setOAuthTokenBehavior(host, {
+          kind: "approval-pending",
+          traceId: "trace-approval",
+        }),
+        Auth.authorize(host, {
+          mode: "dpop",
+          expectFailure: { tag: "ConnectionTransientError", reason: "approval-pending" },
+        }),
+        Auth.expectDpopCache(host, { relayAbsent: true }),
+        Auth.expectCounts(host, {
+          wsTicketFetchesDelta: 1,
+          relayConnectsDelta: 1,
+          tokenExchangesDelta: 1,
+        }),
+      ),
+  );
+
+  it.effect("bounds the relay retry when the host revokes the replacement too", () =>
+    connected("connect-repeated-revocation")(
       ...login,
-      Story.Host.configure(host, "support Connect renewal", (server) => {
-        server.descriptor = {
-          ...server.descriptor,
-          capabilities: { ...server.descriptor.capabilities, connectSessionRenewal: true },
-        };
-      }),
       Auth.setHostFault(host, {
-        wsTicket: { status: 401, credentialFailureReason: "session_revoked", once: true },
+        wsTicket: { status: 401, credentialFailureReason: "session_revoked" },
       }),
       Auth.authorize(host, {
         mode: "dpop",
-        expectFailure: { tag: "ConnectionBlockedError", failureCause: "session_revoked" },
+        expectFailure: { tag: "ConnectionTransientError", failureCause: "session_revoked" },
       }),
-      Auth.expectCounts(host, { relayConnectsDelta: 0 }),
       Auth.expectDpopCache(host, { relayAbsent: true }),
+      Auth.expectCounts(host, {
+        wsTicketFetchesDelta: 2,
+        relayConnectsDelta: 1,
+        tokenExchangesDelta: 1,
+      }),
+    ),
+  );
+
+  it.effect("never uses a revoked HTTP login for host renewal when the relay is down", () =>
+    connected("connect-revoked-http")(
+      ...login,
+      supportsRenewal,
       outage,
-      unavailable,
-      Auth.expectCounts(host, { wsTicketFetchesDelta: 1, tokenExchangesDelta: 0 }),
+      Story.HttpAuth.respond(host, "shell", {
+        kind: "reject-once-then-ok",
+        rejection: {
+          _tag: "EnvironmentAuthInvalidError",
+          code: "auth_invalid",
+          reason: "invalid_credential",
+          credentialFailureReason: "session_revoked",
+          traceId: "trace-revoked",
+        },
+      }),
+      Story.HttpAuth.fetch(host, "shell", { auth: "current-prepared" }),
+      Story.HttpAuth.expectFailure({
+        _tag: "RemoteEnvironmentAuthFetchError",
+        cause: { _tag: "ConnectionTransientError" },
+      }),
+      Story.HttpAuth.expectLastCall({ requestCount: 1, relayConnects: 1, tokenExchanges: 0 }),
+      Auth.expectDpopCache(host, { relayAbsent: true }),
     ),
   );
 

@@ -51,6 +51,7 @@ vi.mock("../../connection/runtime", async () => {
           createProof: () => Effect.succeed("proof"),
         }),
         Layer.mock(RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization, {
+          rejectDpopToken: () => Effect.void,
           authorizeDpopHttp: ({ expectedEnvironmentId }) =>
             Effect.succeed({
               environmentId: expectedEnvironmentId,
