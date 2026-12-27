@@ -1,7 +1,4 @@
-import type {
-  DecisionInboxItem,
-  DecisionInboxListResponse,
-} from "@t3tools/contracts/decisionInbox";
+import type { DecisionInboxListResponse } from "@t3tools/contracts/decisionInbox";
 import { mSource } from "gt-react";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -10,27 +7,7 @@ import {
   decisionInboxAvailability,
   decisionSettledLabel,
   dueDecisionCount,
-  hasDecisionContextPanel,
 } from "./decisionInbox.logic";
-
-const ITEM: DecisionInboxItem = {
-  itemId: "cap",
-  project: "acme",
-  kind: "decision",
-  title: "Approve the cap",
-  why: "",
-  body: "",
-  choices: [],
-  refs: [],
-  createdAt: "2026-01-01T00:00:00.000Z",
-  urgency: "now",
-  status: "open",
-};
-
-const makeItem = (overrides: Partial<DecisionInboxItem>): DecisionInboxItem => ({
-  ...ITEM,
-  ...overrides,
-});
 
 describe("dueDecisionCount", () => {
   it("counts urgent (now) items only and excludes today and later", () => {
@@ -47,14 +24,7 @@ describe("dueDecisionCount", () => {
   });
 });
 
-describe("context panel and labels", () => {
-  it("shows context panel whenever body, source, refs, assumes, or a long lead exist", () => {
-    expect(hasDecisionContextPanel(makeItem({ why: "Short", body: "", refs: [] }))).toBe(false);
-    expect(hasDecisionContextPanel(makeItem({ body: "More detail" }))).toBe(true);
-    expect(hasDecisionContextPanel(makeItem({ source: "Email thread" }))).toBe(true);
-    expect(hasDecisionContextPanel(makeItem({ refs: ["ref-1"] }))).toBe(true);
-  });
-
+describe("decision labels", () => {
   it("distinguishes Sent and Recorded by settlement", () => {
     expect(decisionSettledLabel("recorded", mSource)).toBe("Recorded");
     expect(decisionSettledLabel("admitted", mSource)).toBe("Sent");

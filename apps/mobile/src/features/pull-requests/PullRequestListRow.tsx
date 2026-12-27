@@ -24,6 +24,7 @@ import {
   pullRequestListDiffStatsLabel,
   pullRequestListReviewStatus,
   pullRequestListRowsAreEqual,
+  scopedPullRequestListKey,
   type EnvironmentPullRequestListEntry,
 } from "./pullRequestList";
 import {
@@ -107,6 +108,7 @@ export const PullRequestListRow = memo(
           title={`#${item.number} · ${item.repository}`}
           actions={props.getActions(item)}
           onPressAction={({ nativeEvent }) => props.onAction(item, nativeEvent.event)}
+          resetKey={scopedPullRequestListKey(item)}
         >
           <Pressable
             accessibilityRole="button"

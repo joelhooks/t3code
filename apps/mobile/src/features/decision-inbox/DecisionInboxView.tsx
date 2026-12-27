@@ -1,5 +1,7 @@
 import {
   buildDecisionInboxQueue,
+  decisionDisplayText,
+  decisionOriginLabel,
   decisionItemKey,
   resolveDecisionAnswerDraft,
   type DecisionInboxQueue,
@@ -74,7 +76,7 @@ import {
   buildCardRestoreExit,
   buildCardSelectExit,
 } from "./decisionInboxAnimations";
-import { decisionDeskLabel, formatDecisionAge } from "./decisionLabels";
+import { formatDecisionAge } from "./decisionLabels";
 import {
   completeDecisionNoteSend,
   decisionDraftsAtom,
@@ -1062,9 +1064,9 @@ function QueueRow(props: {
   const { item } = props;
   const { link: activeSideChat, activity: sideChatActivity } =
     useActiveDecisionSideChatStatusForItem(props.environmentId, item);
-  const desk = decisionDeskLabel(item);
+  const desk = decisionOriginLabel(item);
   const age = formatDecisionAge(item.createdAt, props.nowMs, m);
-  const meta = [desk, item.asker?.name, age].filter(Boolean).join(" · ");
+  const meta = [desk, age].filter(Boolean).join(" · ");
   const summary = props.showSummary ? item.statusSummary?.trim() : undefined;
   return (
     <Pressable
@@ -1139,11 +1141,11 @@ function QueueRow(props: {
           numberOfLines={props.titleLines}
           className="font-t3-semibold text-foreground"
         >
-          {item.title}
+          {decisionDisplayText(item.title)}
         </Text>
         {summary ? (
           <Text textRole="label" numberOfLines={2} className="text-foreground-muted">
-            {summary}
+            {decisionDisplayText(summary)}
           </Text>
         ) : null}
       </View>

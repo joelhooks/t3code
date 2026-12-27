@@ -57,6 +57,7 @@ import { appAtomRegistry } from "./atom-registry";
 import { DECISION_CONTEXT_KIND } from "@t3tools/client-runtime/cartridges";
 import { queuedMessageOrigin } from "./thread-outbox-model";
 import { markDecisionSideChatContextInjected } from "../features/decision-inbox/decisionSideChatState";
+import { recordDeliveredHtmlCard } from "../features/threads/settledHtmlCardsStore";
 import { restoredNewTaskDraftKey } from "./new-task-draft-key";
 import {
   clearPendingThreadCreationOutcome,
@@ -333,11 +334,18 @@ const forgetCloudQueuedMessage = (queuedMessage: QueuedThreadMessage) =>
     ),
   );
 
+/** Marks the answered card now; the effect waits for the save, but no slow disk holds up the queue. */
+const settleDeliveredHtmlCard = (queuedMessage: QueuedThreadMessage) => {
+  const saved = recordDeliveredHtmlCard(queuedMessage);
+  return Effect.promise(() => saved).pipe(Effect.timeoutOption("2 seconds"), Effect.asVoid);
+};
+
 export const completeQueuedMessageDelivery = Effect.fn("ThreadOutbox.completeDelivery")(function* (
   queuedMessage: QueuedThreadMessage,
   deliveryRevision: number,
   sequence?: number,
 ) {
+  const cardSettled = settleDeliveredHtmlCard(queuedMessage);
   clearThreadComposerError(
     scopedThreadKey(queuedMessage.environmentId, queuedMessage.threadId),
     queuedMessage.messageId,
@@ -348,6 +356,7 @@ export const completeQueuedMessageDelivery = Effect.fn("ThreadOutbox.completeDel
   retainAcknowledgedThreadMessage(
     sequence === undefined ? queuedMessage : { ...queuedMessage, sequence },
   );
+  yield* cardSettled;
   const removed = yield* storage("remove-delivered", queuedMessage.messageId, () =>
     removeThreadOutboxMessage(
       queuedMessage,
@@ -393,6 +402,7 @@ export const queuedMessageThreadExists = Effect.fn("ThreadOutbox.threadExists")(
 export const removeAcknowledgedExistingThreadMessage = Effect.fn(
   "ThreadOutbox.removeAcknowledgedMessage",
 )(function* (queuedMessage: QueuedThreadMessage, acknowledgedMessageIds: Set<MessageId>) {
+  yield* settleDeliveredHtmlCard(queuedMessage);
   yield* forgetCloudQueuedMessage(queuedMessage);
   const removed = yield* storage("remove-acknowledged", queuedMessage.messageId, () =>
     removeThreadOutboxMessage(queuedMessage),

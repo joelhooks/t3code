@@ -8446,7 +8446,6 @@
   "086182036edbcf60": "Investigating",
   "bbc376f14711c6fb": "Signed",
   "2f4ef70d15027bb0": "Notes",
-  "2bce1d136330529c": "Full context",
   "e38d50e7f83b3f05": "Assumptions",
   "e83255bf046900b8": "Source:",
   "5a33890a035040d5": "Refs:",
@@ -14124,5 +14123,11 @@
   "42d0ecc533f59fdd": "Przechowywane poza czatem, w prywatnych plikach, które polecenia tego agenta mogą odczytać przez najwyżej 15 minut",
   "201ec7039816e316": "Dostęp agenta 15 min",
   "2d4b38f1de765720": "Przechowywane poza czatem, w prywatnym pliku, który polecenia tego agenta mogą odczytać przez ograniczony czas",
-  "2c6a2b31dea420de": "Bezpiecznie zapisano na potrzeby tego zadania"
+  "2c6a2b31dea420de": "Bezpiecznie zapisano na potrzeby tego zadania",
+  "b80a69d1a77548f5": ["Pokaż wszystko (liczba wierszy: ", ["count"], ")"],
+  "6a78f6babbca1b1d": "Nieodwracalne · Ochrona: pieniądze",
+  "06575a536a0b6470": "Nieodwracalne · Ochrona: podpis",
+  "6a2c84ef9ccded28": "Nieodwracalne · Ochrona: wysyłka na zewnątrz",
+  "3b731ffa656d1e2d": "Przeczytaj dokładną treść",
+  "79aecad92baa40f7": "Pełny kontekst"
 }

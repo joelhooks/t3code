@@ -5398,14 +5398,13 @@
   "56b6dd6ff3969500": "New reply",
   "ffcfc3d5389fdadb": "Open chat",
   "0659fea3c0f8ba89": ["询问 ", ["name"]],
-  "7dd71e9fd4b7bf90": "Read all of it",
   "5d70d8f4b4a9f151": "Notes",
   "7c16da895b8f6c2a": "更新",
   "03358b63edd814f9": ["假设：", ["list"]],
   "741e0a675655f17a": [["option"], "，推荐"],
   "d1948d7a8b7eb5e7": ["若未答复：", ["option"]],
   "f96f0a1a7a8cdd2d": "Specifics",
-  "79aecad92baa40f7": "Full context",
+  "79aecad92baa40f7": "完整背景",
   "8a0570998eaf19da": "稍后",
   "bbfee7d6375fc94b": [["position"], " / ", ["count"]],
   "8615135427b20c95": ["Urgent · ", ["count"]],
@@ -7737,5 +7736,8 @@
   "42d0ecc533f59fdd": "不会出现在聊天中，而是存放在私密文件里，此智能体的命令可在最多 15 分钟内读取",
   "201ec7039816e316": "智能体可访问 15 分钟",
   "2d4b38f1de765720": "不会出现在聊天中，而是存放在一个私密文件里，此智能体的命令可在有限时间内读取",
-  "2c6a2b31dea420de": "已为此任务安全保存"
+  "2c6a2b31dea420de": "已为此任务安全保存",
+  "3b731ffa656d1e2d": "阅读原文",
+  "b80a69d1a77548f5": ["显示全部（共 ", ["count"], " 行）"],
+  "cbc8c349c33c0b8b": "更多"
 }

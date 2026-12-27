@@ -1,6 +1,9 @@
 import {
   buildDecisionInboxQueue,
+  decisionContextKind,
   decisionItemKey,
+  initialDecisionAnswerDraft,
+  resolveDecisionAnswerDraft,
   resolveDecisionQueueSelection,
 } from "@t3tools/client-runtime/cartridges";
 import type { DecisionInboxItem } from "@t3tools/contracts/decisionInbox";
@@ -35,6 +38,43 @@ function makeItem(itemId: string, overrides: Partial<DecisionInboxItem> = {}): D
 }
 
 describe("decisionInboxTransitions", () => {
+  it("shows revised guarded terms and requires a fresh pick in the open phone card", () => {
+    const original = makeItem("item-1", {
+      kind: "approval",
+      body: "Exact text",
+      guard: { class: "outward", specifics: "Hi {{Chris}}" },
+      choices: [
+        {
+          key: "action",
+          label: "Send?",
+          suggest: "send",
+          options: [{ id: "send", label: "Send", outcome: "" }],
+        },
+      ],
+    });
+    const pinned = pinAcceptedTransition(
+      resolveDecisionQueueSelection(
+        buildDecisionInboxQueue([original]),
+        decisionItemKey(original),
+      )!,
+    );
+    const updated = makeItem(original.itemId, {
+      ...original,
+      guard: { class: "outward", specifics: "Hi Chris" },
+    });
+    const selection = resolveActiveDecisionSelection({
+      queue: buildDecisionInboxQueue([updated]),
+      openItemKey: decisionItemKey(original),
+      split: false,
+      submissions: {},
+      pinnedSelection: pinned.pinnedSelection,
+    })!;
+    expect(selection.item.guard?.specifics).toBe("Hi Chris");
+    expect(decisionContextKind(selection.item)).toBe("context");
+    const draft = { ...initialDecisionAnswerDraft(original), values: { action: "send" } };
+    expect(resolveDecisionAnswerDraft(selection.item, draft).values).toEqual({});
+  });
+
   it("pins the accepted selection across live WebSocket removal in folded mode so detail never bounces", () => {
     const first = makeItem("item-1");
     const second = makeItem("item-2");

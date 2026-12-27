@@ -66,6 +66,9 @@ const harness = vi.hoisted(() => ({
 }));
 
 vi.mock("react-native", () => ({ Alert: { alert: vi.fn() } }));
+vi.mock("../features/threads/settledHtmlCardsStore", () => ({
+  recordDeliveredHtmlCard: vi.fn(async () => {}),
+}));
 
 vi.mock("expo-file-system", () => ({
   Directory: harness.draftFile.Directory,

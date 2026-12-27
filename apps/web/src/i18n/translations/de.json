@@ -8062,7 +8062,6 @@
   "086182036edbcf60": "Investigating",
   "bbc376f14711c6fb": "Signed",
   "2f4ef70d15027bb0": "Notes",
-  "2bce1d136330529c": "Full context",
   "e38d50e7f83b3f05": "Assumptions",
   "e83255bf046900b8": "Source:",
   "5a33890a035040d5": "Refs:",
@@ -13550,5 +13549,11 @@
   "42d0ecc533f59fdd": "Nicht im Chat, sondern in privaten Dateien, die die Befehle dieses Agenten höchstens 15 Minuten lang lesen können",
   "201ec7039816e316": "15 Min. Agentenzugriff",
   "2d4b38f1de765720": "Nicht im Chat, sondern in einer privaten Datei, die die Befehle dieses Agenten nur begrenzte Zeit lesen können",
-  "2c6a2b31dea420de": "Sicher für diese Aufgabe gespeichert"
+  "2c6a2b31dea420de": "Sicher für diese Aufgabe gespeichert",
+  "b80a69d1a77548f5": ["Alle anzeigen (", ["count"], " Zeilen)"],
+  "6a78f6babbca1b1d": "Unumkehrbar · Schutz: Geld",
+  "06575a536a0b6470": "Unumkehrbar · Schutz: Unterschrift",
+  "6a2c84ef9ccded28": "Unumkehrbar · Schutz: Außenversand",
+  "3b731ffa656d1e2d": "Genauen Wortlaut lesen",
+  "79aecad92baa40f7": "Vollständiger Kontext"
 }

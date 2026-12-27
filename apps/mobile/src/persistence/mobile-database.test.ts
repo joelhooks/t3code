@@ -1,12 +1,17 @@
 import { describe, expect, it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { vi } from "vite-plus/test";
 
 const openDatabaseAsync = vi.hoisted(() => vi.fn());
 
 vi.mock("expo-sqlite", () => ({ openDatabaseAsync }));
 
+import { appAtomRegistry } from "../state/atom-registry";
+import { createCacheSave } from "./cache-save";
 import * as MobileDatabase from "./mobile-database";
 
 describe("offline pull request cache", () => {
@@ -57,6 +62,54 @@ describe("offline pull request cache", () => {
         "Some",
       );
     }),
+  );
+
+  it.effect(
+    "finishes a save nobody waits for, for every environment and the newest state last",
+    () =>
+      Effect.gen(function* () {
+        const sqlite = yield* Effect.promise(sqliteDatabase);
+        const runtime = Atom.runtime(MobileDatabase.layer);
+        yield* AtomRegistry.mount(appAtomRegistry, runtime);
+        const slowDisk = yield* Deferred.make<void>();
+        const started: Array<string> = [];
+        const save = createCacheSave(runtime, {
+          label: "test:save",
+          save: (
+            database,
+            input: { readonly environmentId: typeof environmentId; readonly payload: string },
+          ) => {
+            started.push(input.payload);
+            return Effect.andThen(
+              input.payload === "one" ? Deferred.await(slowDisk) : Effect.void,
+              database.saveCache(input.environmentId, "decision-inbox", "latest", 1, input.payload),
+            );
+          },
+        });
+        // Ends after what the registry has queued, such as dropping atoms nobody mounts.
+        const registrySettled = Effect.callback<void>((resume) => {
+          appAtomRegistry.schedulerAsync
+            .makeDispatcher()
+            .scheduleTask(() => resume(Effect.void), 0);
+        });
+
+        save({ environmentId, payload: "one" });
+        yield* registrySettled;
+        save({ environmentId, payload: "two" });
+        save({ environmentId, payload: "three" });
+        save({ environmentId: otherEnvironment, payload: "other" });
+        yield* registrySettled;
+        yield* Deferred.succeed(slowDisk, undefined);
+        yield* registrySettled;
+
+        const rows = sqlite.prepare("SELECT environment_id AS id, payload FROM client_cache").all();
+        expect(rows.map(({ id, payload }) => `${id}: ${payload}`)).toEqual([
+          `${environmentId}: three`,
+          `${otherEnvironment}: other`,
+        ]);
+        // "two" was out of date before its turn came.
+        expect(started).toEqual(["one", "other", "three"]);
+      }),
   );
 
   it.effect(

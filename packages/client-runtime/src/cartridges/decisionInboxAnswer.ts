@@ -1,5 +1,6 @@
 import type {
   DecisionInboxAnswerRequest,
+  DecisionInboxGuardClass,
   DecisionInboxItem,
   DecisionInboxListResponse,
   DecisionInboxStatus,
@@ -7,6 +8,7 @@ import type {
 
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
+import { msg } from "gt-i18n";
 
 import {
   computeDecisionChoicesHash,
@@ -37,6 +39,7 @@ export function decisionDraftKey(item: DecisionInboxItem): string {
     item.itemId,
     item.title,
     item.stakes ?? null,
+    decisionHasExactTextInBody(item) ? item.body : null,
     item.guard ? [item.guard.class, item.guard.specifics] : null,
     item.choices.map((choice) => [
       choice.key,
@@ -105,16 +108,75 @@ export function canConfirmDecision(item: DecisionInboxItem, draft: DecisionAnswe
   return draft.note.trim().length > 0;
 }
 
+export function decisionOriginLabel(
+  item: Pick<DecisionInboxItem, "desk" | "asker" | "project">,
+): string {
+  const desk = item.desk?.trim() || item.project;
+  const asker = item.asker?.name.trim();
+  return asker && asker !== desk ? `${desk} · ${asker}` : desk;
+}
+
+/** Display copy only. Keep the original item for draft identity, hashing and submission. */
+export function decisionDisplayText(text: string): string {
+  return text.replace(/\{\{(\p{L}[\p{L}\p{M} '’.-]*)\}\}/gu, "$1");
+}
+
 const EXACT_TEXT_PATTERN = /\bexact text\b/iu;
 
-export function shouldAutoExpandDecisionContext(
-  item: Pick<DecisionInboxItem, "kind" | "why" | "body">,
-): boolean {
+function decisionHasExactTextInBody(item: DecisionInboxItem): boolean {
   return (
-    item.kind === "approval" ||
-    EXACT_TEXT_PATTERN.test(item.why) ||
-    EXACT_TEXT_PATTERN.test(item.body)
+    !item.guard &&
+    Boolean(item.body.trim()) &&
+    (item.kind === "approval" ||
+      EXACT_TEXT_PATTERN.test(item.title) ||
+      EXACT_TEXT_PATTERN.test(item.why) ||
+      EXACT_TEXT_PATTERN.test(item.body))
   );
+}
+
+export function decisionContextKind(item: DecisionInboxItem): "exact-text" | "context" | null {
+  if (decisionHasExactTextInBody(item)) return "exact-text";
+  return item.statusSummary?.trim() ||
+    item.facts?.length ||
+    item.notes?.length ||
+    item.stakes?.trim() ||
+    item.reversible?.why.trim() ||
+    item.body.trim() ||
+    item.assumes?.length ||
+    item.source?.trim() ||
+    item.refs.length
+    ? "context"
+    : null;
+}
+
+export const DECISION_PREVIEW_LINES = { why: 3, specifics: 4 } as const;
+
+export function decisionPreviewLabel(
+  field: keyof typeof DECISION_PREVIEW_LINES,
+  expanded: boolean,
+  count: number,
+) {
+  if (expanded) return msg("Show less");
+  return field === "specifics" ? msg`Show all (${{ count }} lines)` : msg("More");
+}
+
+const GUARD_BADGES: Record<DecisionInboxGuardClass, string> = {
+  money: msg("Money guard"),
+  signature: msg("Signature guard"),
+  outward: msg("Outward guard"),
+};
+
+const IRREVERSIBLE_BADGES: Record<DecisionInboxGuardClass, string> = {
+  money: msg("Irreversible · Money guard"),
+  signature: msg("Irreversible · Signature guard"),
+  outward: msg("Irreversible · Outward guard"),
+};
+
+export function decisionRiskBadge(item: DecisionInboxItem): string | null {
+  // A guarded item counts as irreversible unless the asker says otherwise.
+  if (item.guard)
+    return (item.reversible?.value === true ? GUARD_BADGES : IRREVERSIBLE_BADGES)[item.guard.class];
+  return item.reversible?.value === false ? msg("Irreversible") : null;
 }
 
 export function decisionAnswerSummaryLabel(

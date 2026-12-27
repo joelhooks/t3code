@@ -34,9 +34,11 @@ function isEchoedInMountedThread(message: AcknowledgedThreadMessage): boolean {
   });
 }
 
+const deliveryWaiters = new Map<MessageId, () => void>();
+
 /**
- * Resolves once the outbox lets go of a message: true when the server has it, false when it went back
- * to the draft or was removed.
+ * Resolves true when the server has a message, and false when it left the outbox without that: it
+ * went back to the draft or was removed.
  */
 export function waitForThreadOutboxDelivery(
   message: ScopedThreadRef & { readonly messageId: MessageId },
@@ -45,16 +47,21 @@ export function waitForThreadOutboxDelivery(
   const has = (messages: ReadonlyArray<{ readonly id?: string; readonly messageId?: string }>) =>
     messages.some((entry) => (entry.messageId ?? entry.id) === message.messageId);
   return new Promise((resolve) => {
+    const finish = (delivered: boolean) => {
+      unsubscribe();
+      deliveryWaiters.delete(message.messageId);
+      resolve(delivered);
+    };
     const settle = () => {
       if (has(Object.values(appAtomRegistry.get(queuedMessagesByThreadKeyAtom)).flat())) return;
-      unsubscribe();
       const thread = Option.flatMap(peekMountedThread(message), (loaded) => loaded.data);
-      resolve(
+      finish(
         has(appAtomRegistry.get(acknowledgedThreadMessagesAtom)) ||
           has(Option.getOrUndefined(thread)?.messages ?? []),
       );
     };
     const unsubscribe = appAtomRegistry.subscribe(queuedMessagesByThreadKeyAtom, settle);
+    deliveryWaiters.set(message.messageId, () => finish(true));
     settle();
   });
 }
@@ -73,6 +80,7 @@ function writeAcknowledgedThreadMessages(
 }
 
 export function retainAcknowledgedThreadMessage(message: AcknowledgedThreadMessage) {
+  deliveryWaiters.get(message.messageId)?.();
   writeAcknowledgedThreadMessages((current) =>
     current.some((entry) => entry.messageId === message.messageId)
       ? current

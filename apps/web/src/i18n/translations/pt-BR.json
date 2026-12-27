@@ -7800,7 +7800,6 @@
   "086182036edbcf60": "Investigating",
   "bbc376f14711c6fb": "Signed",
   "2f4ef70d15027bb0": "Notes",
-  "2bce1d136330529c": "Full context",
   "e38d50e7f83b3f05": "Assumptions",
   "e83255bf046900b8": "Source:",
   "5a33890a035040d5": "Refs:",
@@ -13265,5 +13264,11 @@
   "42d0ecc533f59fdd": "Fora do chat, em arquivos privados que os comandos deste agente podem ler por no máximo 15 minutos",
   "201ec7039816e316": "Acesso do agente 15 min",
   "2d4b38f1de765720": "Fora do chat, em um arquivo privado que os comandos deste agente podem ler por tempo limitado",
-  "2c6a2b31dea420de": "Salvo com segurança para esta tarefa"
+  "2c6a2b31dea420de": "Salvo com segurança para esta tarefa",
+  "b80a69d1a77548f5": ["Mostrar tudo (", ["count"], " linhas)"],
+  "6a78f6babbca1b1d": "Irreversível · Proteção: dinheiro",
+  "06575a536a0b6470": "Irreversível · Proteção: assinatura",
+  "6a2c84ef9ccded28": "Irreversível · Proteção: envio externo",
+  "3b731ffa656d1e2d": "Ler o texto exato",
+  "79aecad92baa40f7": "Contexto completo"
 }

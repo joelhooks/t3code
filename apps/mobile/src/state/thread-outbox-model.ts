@@ -78,6 +78,14 @@ export const QueuedThreadMessageSchema = Schema.Struct({
   dispatchMode: Schema.optional(Schema.Literals(["auto", "queue", "steer", "restart"])),
   joinsRunningTurn: Schema.optional(Schema.Literal(true)),
   creationSource: Schema.optional(OrchestrationV2CreationSource),
+  htmlCard: Schema.optional(
+    Schema.Struct({
+      attachmentId: Schema.String,
+      cardId: Schema.optional(Schema.String),
+      actionId: Schema.optional(Schema.String),
+      actionKind: Schema.optional(Schema.String),
+    }),
+  ),
   compactBeforeSend: Schema.optional(Schema.Boolean),
   freshContext: Schema.optional(Schema.Boolean),
   runtimeMode: Schema.optional(RuntimeMode),
@@ -123,6 +131,13 @@ export interface QueuedThreadMessage {
   /** With `queue`, an HTML card's reply: delivery picks the turn, since another may run by then. */
   readonly joinsRunningTurn?: true;
   readonly creationSource?: OrchestrationV2CreationSource;
+  /** The card and button it answers. The card counts as answered while this waits. */
+  readonly htmlCard?: {
+    readonly attachmentId: string;
+    readonly cardId?: string | undefined;
+    readonly actionId?: string | undefined;
+    readonly actionKind?: string | undefined;
+  };
   /** Sends "When you return"'s `/compact` ahead of the message, which queues behind it. */
   readonly compactBeforeSend?: boolean;
   /** Starts a new provider session (`/clear`). */

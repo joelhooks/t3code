@@ -17,6 +17,8 @@ import {
   decisionAfterInSection,
   decisionAgeWholeDays,
   decisionAnswerSummaryLabel,
+  decisionContextKind,
+  decisionDisplayText,
   decisionDraftKey,
   decisionItemKey,
   findDecisionQueueItemById,
@@ -26,7 +28,6 @@ import {
   prepareDecisionAnswerRequest,
   resolveDecisionAnswerDraft,
   resolveDecisionQueueSelection,
-  shouldAutoExpandDecisionContext,
   toggleDecisionRow,
   unansweredDecisionChoiceCount,
   withDecisionStatus,
@@ -69,6 +70,82 @@ const inbox = (items: ReadonlyArray<DecisionInboxItem>): DecisionInboxListRespon
 });
 
 describe("decision answers", () => {
+  it("unwraps names only for display and submits the original values and hashes", async () => {
+    const item = {
+      ...guarded,
+      title: "Ask {{Chris}}",
+      why: "{{Emil}} asked {{Chris}}",
+      statusSummary: "Waiting on {{Chris}}",
+      facts: [{ k: "{{Emil}}", v: "{{Chris}}" }],
+      guard: { class: "outward", specifics: "  Hi {{Chris}},\n" },
+      choices: [
+        {
+          key: "recipient",
+          label: "Send to",
+          suggest: "{{Chris}}",
+          options: [{ id: "{{Chris}}", label: "Send to {{Chris}}", outcome: "" }],
+        },
+      ],
+    } as const;
+    const draft = {
+      ...initialDecisionAnswerDraft(item),
+      values: { recipient: "{{Chris}}" },
+      note: "For {{Emil}}",
+    };
+    const original = structuredClone(item);
+    const before = await prepareDecisionAnswerRequest(item, draft);
+    expect(
+      [item.title, item.why, item.statusSummary, item.facts[0].k, item.facts[0].v].map(
+        decisionDisplayText,
+      ),
+    ).toEqual(["Ask Chris", "Emil asked Chris", "Waiting on Chris", "Emil", "Chris"]);
+    expect(item).toEqual(original);
+    const after = await prepareDecisionAnswerRequest(item, draft);
+    expect(after).toEqual(before);
+    expect(after).toMatchObject({
+      ok: true,
+      request: {
+        values: { recipient: "{{Chris}}" },
+        note: "For {{Emil}}",
+        specificsHash: hashDecisionSpecifics("  Hi {{Chris}},\n"),
+        choicesHash: hashDecisionChoices(original.choices),
+        contentDigest: hashDecisionContent(original),
+      },
+    });
+  });
+
+  it("calls out body-only terms and drops the pick when those terms change", () => {
+    const { guard: _guard, stakes: _stakes, ...plain } = guarded;
+    const approval = { ...plain, kind: "approval", body: "Send the invoice" } as const;
+    expect(decisionContextKind(approval)).toBe("exact-text");
+    expect(decisionContextKind({ ...approval, body: "  " })).toBeNull();
+    expect(decisionContextKind({ ...guarded, kind: "approval", body: "Exact text" })).toBe(
+      "context",
+    );
+    for (const field of ["title", "why", "body"]) {
+      expect(decisionContextKind({ ...plain, body: "Draft", [field]: "Review Exact Text" })).toBe(
+        "exact-text",
+      );
+    }
+    expect(decisionContextKind({ ...plain, why: "Long lead ".repeat(100) })).toBeNull();
+    for (const context of [
+      { body: "Details" },
+      { source: "Email" },
+      { refs: ["ref"] },
+      { assumes: ["Available"] },
+      { statusSummary: "Pending" },
+      { facts: [{ k: "Amount", v: "5" }] },
+      { notes: [{ at: guarded.createdAt, author: "coordinator", body: "Update" }] },
+      { stakes: "Payment" },
+    ] as const) {
+      expect(decisionContextKind({ ...plain, ...context })).toBe("context");
+    }
+    const picked = { ...initialDecisionAnswerDraft(approval), values: { direction: "pay" } };
+    expect(
+      resolveDecisionAnswerDraft({ ...approval, body: "Send a revised invoice" }, picked).values,
+    ).toEqual({});
+  });
+
   it("never treats a suggestion as the user's pick", () => {
     const draft = initialDecisionAnswerDraft(guarded);
     expect(draft.values).toEqual({});
@@ -347,7 +424,7 @@ describe("decision inbox state", () => {
     });
   });
 
-  it("counts unanswered choices, auto-expands approvals and exact-text items, and computes whole-day age", () => {
+  it("counts unanswered choices and computes whole-day age", () => {
     const multi: DecisionInboxItem = {
       ...guarded,
       choices: [
@@ -379,15 +456,6 @@ describe("decision inbox state", () => {
       true,
     );
     expect(decisionAnswerSummaryLabel(multi, { ...draft, values: { choice: "pay" } })).toBe("Pay");
-
-    expect(shouldAutoExpandDecisionContext(guarded)).toBe(false);
-    expect(shouldAutoExpandDecisionContext({ ...guarded, kind: "approval" })).toBe(true);
-    expect(
-      shouldAutoExpandDecisionContext({ ...guarded, why: "Confirm the Exact Text before send." }),
-    ).toBe(true);
-    expect(shouldAutoExpandDecisionContext({ ...guarded, body: "Review exact text below." })).toBe(
-      true,
-    );
 
     expect(decisionAgeWholeDays("2026-06-01T10:00:00.000Z", NOW_MS)).toBe(0);
     expect(decisionAgeWholeDays("2026-05-30T10:00:00.000Z", NOW_MS)).toBe(2);

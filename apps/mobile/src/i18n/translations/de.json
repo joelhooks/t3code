@@ -6471,14 +6471,13 @@
   "56b6dd6ff3969500": "New reply",
   "ffcfc3d5389fdadb": "Open chat",
   "0659fea3c0f8ba89": [["name"], " fragen"],
-  "7dd71e9fd4b7bf90": "Read all of it",
   "5d70d8f4b4a9f151": "Notes",
   "7c16da895b8f6c2a": "Aktualisieren",
   "03358b63edd814f9": ["Annahmen: ", ["list"]],
   "741e0a675655f17a": [["option"], ", empfohlen"],
   "d1948d7a8b7eb5e7": ["Ohne Antwort gilt: ", ["option"]],
   "f96f0a1a7a8cdd2d": "Specifics",
-  "79aecad92baa40f7": "Full context",
+  "79aecad92baa40f7": "Vollständiger Kontext",
   "8a0570998eaf19da": "Später",
   "bbfee7d6375fc94b": [["position"], " von ", ["count"]],
   "8615135427b20c95": ["Urgent · ", ["count"]],
@@ -8846,5 +8845,8 @@
   "42d0ecc533f59fdd": "Nicht im Chat, sondern in privaten Dateien, die die Befehle dieses Agenten höchstens 15 Minuten lang lesen können",
   "201ec7039816e316": "15 Min. Agentenzugriff",
   "2d4b38f1de765720": "Nicht im Chat, sondern in einer privaten Datei, die die Befehle dieses Agenten nur begrenzte Zeit lesen können",
-  "2c6a2b31dea420de": "Sicher für diese Aufgabe gespeichert"
+  "2c6a2b31dea420de": "Sicher für diese Aufgabe gespeichert",
+  "3b731ffa656d1e2d": "Genauen Wortlaut lesen",
+  "b80a69d1a77548f5": ["Alle anzeigen (", ["count"], " Zeilen)"],
+  "cbc8c349c33c0b8b": "Mehr"
 }
