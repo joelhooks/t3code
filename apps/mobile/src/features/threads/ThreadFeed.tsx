@@ -377,6 +377,7 @@ import {
 } from "./pending-thread-feed";
 import type { QueuedThreadMessage } from "../../state/thread-outbox-model";
 import { resolveThreadFeedFixedItemSize } from "./thread-feed-item-size";
+import { InlineDecisionCard } from "../decision-inbox/DecisionCard";
 import { htmlRenderFrameHeight } from "@t3tools/shared/htmlRender";
 import { htmlRenderRowHeight, ThreadHtmlRender } from "./HtmlRenderWebView";
 import { ThreadMcpApp } from "./McpAppWebView";
@@ -2751,6 +2752,10 @@ function renderFeedEntry(
         streamingSource={entry.streamingSource}
       />
     );
+  }
+
+  if (entry.type === "decision") {
+    return <InlineDecisionCard thread={props.threadRef} decision={entry.decision} />;
   }
 
   if (entry.type === "html-render") {

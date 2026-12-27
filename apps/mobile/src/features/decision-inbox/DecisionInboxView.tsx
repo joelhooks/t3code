@@ -3,6 +3,7 @@ import {
   decisionDisplayText,
   decisionOriginLabel,
   decisionItemKey,
+  decisionDraftStoreKey,
   resolveDecisionAnswerDraft,
   type DecisionInboxQueue,
   type DecisionQueueSelection,
@@ -80,7 +81,6 @@ import { formatDecisionAge } from "./decisionLabels";
 import {
   completeDecisionNoteSend,
   decisionDraftsAtom,
-  decisionDraftStoreKey,
   decisionInbox,
   decisionInboxScrollToTopRequestAtom,
   decisionInboxToastAtom,
@@ -176,7 +176,9 @@ export function DecisionInboxView(props: {
     openItemKey,
     split,
     submissions,
-    pinnedSelection: transition.pinnedSelection,
+    environmentId,
+    pinnedSelection:
+      transition.pinnedEnvironmentId === environmentId ? transition.pinnedSelection : null,
   });
   const totalOpen = queue.urgent.length + queue.waiting.length;
   const showEmptyScreen = totalOpen === 0 && selection === null;
@@ -433,7 +435,7 @@ export function DecisionInboxView(props: {
           readNote={() => readDraft().note}
           onChangeDraft={(change) => setDecisionDraft(draftStoreKey, change(readDraft()))}
           canAnswer={canAnswer}
-          submission={submissions[itemKey]}
+          submission={submissions[draftStoreKey]}
           startingSideChat={props.startingSideChatItemKey === itemKey}
           sendingNote={props.sendingNoteItemKey === itemKey}
           scrollRef={detailScrollRef}
@@ -546,7 +548,8 @@ export function DecisionInboxView(props: {
       className="absolute inset-x-0 z-30 items-center px-4"
       style={{ top: insets.top + 8 }}
     >
-      {toast !== null ? (
+      {toast !== null &&
+      (toast.environmentId === undefined || toast.environmentId === environmentId) ? (
         <Toast
           message={toast.message}
           tone={toast.tone}

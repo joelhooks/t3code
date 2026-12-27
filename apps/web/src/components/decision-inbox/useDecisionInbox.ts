@@ -11,7 +11,7 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useEffect } from "react";
 
 import { connectionAtomRuntime } from "~/connection/runtime";
-import { useRightPanelStore } from "~/rightPanelStore";
+import { selectThreadRightPanelState, useRightPanelStore } from "~/rightPanelStore";
 import { useEnvironmentConnected } from "~/state/environments";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { decisionInboxAvailability, dueDecisionCount } from "./decisionInbox.logic";
@@ -60,7 +60,16 @@ export function useHomeDecisionInbox(
   threadRef: ScopedThreadRef | null,
   isHome: boolean,
 ): { readonly available: boolean; readonly dueCount: number } {
-  const environmentId = isHome && threadRef !== null ? threadRef.environmentId : null;
+  // A direct link can open the panel in an environment with no configured Home.
+  const explicitlyOpened = useRightPanelStore((state) => {
+    const panel = selectThreadRightPanelState(state.byThreadKey, threadRef);
+    return (
+      !panel.decisionInboxOffered &&
+      panel.surfaces.some((surface) => surface.kind === "decision-inbox")
+    );
+  });
+  const environmentId =
+    (isHome || explicitlyOpened) && threadRef !== null ? threadRef.environmentId : null;
   const isConnected = useEnvironmentConnected(environmentId);
   const liveState = useLiveDecisionInboxSync(environmentId);
   const refresh = useRefreshDecisionInbox();
@@ -90,11 +99,16 @@ export function useHomeDecisionInbox(
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors server inbox availability into the persisted right panel store, as its other reconcilers do
   useEffect(() => {
-    if (threadRef === null || availability === "unknown") return;
+    if (
+      threadRef === null ||
+      availability === "unknown" ||
+      (explicitlyOpened && !isHome && availability === "available")
+    )
+      return;
     useRightPanelStore
       .getState()
       .reconcileDecisionInboxSurface(threadRef, availability === "available");
-  }, [availability, threadRef]);
+  }, [availability, explicitlyOpened, isHome, threadRef]);
 
   return { available: availability === "available", dueCount };
 }

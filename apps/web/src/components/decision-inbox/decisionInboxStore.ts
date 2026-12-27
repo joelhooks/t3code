@@ -125,9 +125,6 @@ export const useDecisionInboxStore = create<DecisionInboxStoreState>()(() => ({
   sideChatsByKey: hydratePersistedDecisionSideChatsInMap({}, readPersistedDecisionSideChats()),
 }));
 
-export const decisionDraftStoreKey = (environmentId: EnvironmentId, item: DecisionInboxItem) =>
-  `${environmentId}:${decisionItemKey(item)}`;
-
 export function getOrCreateDecisionSubmissionKey(key: string): string {
   const existing = useDecisionInboxStore.getState().submissionKeys[key];
   if (existing !== undefined) return existing;
@@ -620,6 +617,11 @@ export function useLiveDecisionInboxSync(
     if (environmentId === null) return;
     const state = resolveDecisionInboxLiveState(liveResult);
     if (state.status === "live") {
+      // Every visible card and Home can observe the same emission.
+      if (
+        useDecisionInboxStore.getState().byEnvironment[environmentId]?.response === state.response
+      )
+        return;
       applyDecisionInboxResponse(environmentId, state.response);
     } else if (state.status === "error") {
       applyDecisionInboxFailure(environmentId, classifyDecisionInboxFailure(state.error));
