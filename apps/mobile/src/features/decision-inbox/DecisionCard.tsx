@@ -28,7 +28,6 @@ import { T, useGT, useMessages, Var } from "gt-react-native";
 import { useEffect, useLayoutEffect, useState, type ReactNode, type RefObject } from "react";
 import {
   Pressable,
-  TextInput,
   ScrollView,
   StyleSheet,
   View,
@@ -66,7 +65,7 @@ import {
   PILL_PRESS_IN_TIMING,
   PILL_PRESS_OUT_TIMING,
 } from "./decisionInboxAnimations";
-import { DecisionNoteBar, DecisionNoteRow } from "./DecisionNoteField";
+import { DecisionNoteBar, DecisionNoteRow, InlineDecisionNote } from "./DecisionNoteField";
 import { FAILURE_NOTICES, formatDecisionAge } from "./decisionLabels";
 import { useNowMinuteMs } from "../../lib/clock";
 import { appAtomRegistry } from "../../state/atom-registry";
@@ -684,12 +683,8 @@ export function DecisionCard({
           ) : null}
 
           {props.inline ? (
-            <TextInput
-              multiline
+            <InlineDecisionNote
               editable={!locked}
-              accessibilityLabel={gt`Note`}
-              placeholder={gt`Add note...`}
-              className="min-h-[44px] rounded-2xl bg-card px-4 py-3 text-foreground"
               value={draft.note}
               onChangeText={(note) => props.onChangeDraft((current) => ({ ...current, note }))}
             />

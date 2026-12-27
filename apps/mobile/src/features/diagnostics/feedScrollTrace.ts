@@ -27,6 +27,7 @@ export type FeedScrollAction =
   | "open-anchor"
   | "jump"
   | "read-aloud"
+  | "reveal-input"
   | "send-to-end"
   | "tap-to-end";
 
