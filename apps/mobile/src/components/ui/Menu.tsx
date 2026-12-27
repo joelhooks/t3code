@@ -61,6 +61,12 @@ export function Menu(props: MenuProps) {
   }, [resetKey]);
 
   const { className: _className, resetKey: _resetKey, ...menuProps } = props;
+  // UIKit takes about 0.4 s to open a menu, and the row can change item in that time.
+  const closeIfRowChanged = () => {
+    if (openedFor.current === resetKey) return;
+    menuPress.current.isOpen = false;
+    setGeneration((current) => current + 1);
+  };
   let children = menuProps.children;
   if (props.shouldOpenOnLongPress && isValidElement(children)) {
     const child = children as ReactElement<Pick<PressableProps, "onTouchStart" | "onPress">>;
@@ -91,15 +97,16 @@ export function Menu(props: MenuProps) {
     /* oxlint-enable react/refs */
     menuProps.onMenuInteractionStart = () => {
       menuPress.current.isPreparing = true;
+      openedFor.current = resetKey;
       props.onMenuInteractionStart?.();
     };
     menuProps.onOpenMenu = () => {
       menuPress.current.isPreparing = false;
       menuPress.current.isOpen = true;
-      openedFor.current = resetKey;
       menuPress.current.suppressPress = true;
       pendingPress.current = null;
       props.onOpenMenu?.();
+      closeIfRowChanged();
     };
     menuProps.onCloseMenu = () => {
       menuPress.current.isPreparing = false;
@@ -113,10 +120,14 @@ export function Menu(props: MenuProps) {
       }
     };
   } else if (resetKey !== undefined) {
+    menuProps.onMenuInteractionStart = () => {
+      openedFor.current = resetKey;
+      props.onMenuInteractionStart?.();
+    };
     menuProps.onOpenMenu = () => {
       menuPress.current.isOpen = true;
-      openedFor.current = resetKey;
       props.onOpenMenu?.();
+      closeIfRowChanged();
     };
     menuProps.onCloseMenu = () => {
       menuPress.current.isOpen = false;
