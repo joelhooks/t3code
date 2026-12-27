@@ -1014,7 +1014,7 @@ export function createRemoteDecisionInboxClient(
       toIsoTime(updatedRecord?.answeredAt) ??
       toIsoTime(updatedRecord?.updatedAt) ??
       observedAt;
-    const undoForMs = updatedRecord?.undoForMs ?? record.undoForMs;
+    const undoForMs = updatedRecord?.undoForMs ?? record.undoForMs ?? 10_000;
     const undoUntil =
       explicitUndoUntil ??
       (typeof undoForMs === "number" && Number.isFinite(undoForMs) && undoForMs > 0

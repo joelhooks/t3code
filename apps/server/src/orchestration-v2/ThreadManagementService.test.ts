@@ -37,6 +37,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Tracer from "effect/Tracer";
 import * as TestClock from "effect/testing/TestClock";
@@ -54,6 +55,8 @@ import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EventSink from "./EventSink.ts";
+import * as EffectWorker from "./EffectWorker.ts";
+import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
@@ -507,6 +510,89 @@ it.effect("sendToThread reports a queued message that already joined the turn as
     expect(retried.run.id).toBe(run.id);
   }).pipe(Effect.provide(makeLayer()));
 });
+
+it.effect.each([true, false])(
+  "card echo joins the conversation only with native steering (%s)",
+  (steer) => {
+    const projectId = ProjectId.make("project:card");
+    const threadId = ThreadId.make("thread:card");
+    const adapter = McpToolkitSupport.makeScriptedProviderAdapter({
+      instanceId: codexInstanceId,
+      driver,
+      model: modelSelection.model,
+      cwd: process.cwd(),
+      turns: [],
+      capabilities: {
+        ...CodexProviderCapabilities,
+        turns: {
+          ...CodexProviderCapabilities.turns,
+          supportsActiveSteering: steer,
+          supportsSteeringByInterruptRestart: true,
+          supportsInterrupt: true,
+        },
+      },
+    });
+    return Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const running = yield* orchestrator.streamDomainEvents.pipe(
+        Stream.filter(
+          (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+        ),
+        Stream.take(1),
+        Stream.runDrain,
+        Effect.forkScoped,
+      );
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create:card"),
+        threadId,
+        projectId,
+        title: "Decision",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const first = yield* threads.sendToThread({
+        projectId,
+        threadId,
+        commandId: CommandId.make("first"),
+        messageId: MessageId.make("first"),
+        text: "Show me the decision",
+        attachments: [],
+        mode: "auto",
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* worker.drain();
+      yield* Fiber.join(running);
+      const echo = threads.sendToThread({
+        projectId,
+        threadId,
+        commandId: CommandId.make("echo"),
+        messageId: MessageId.make("echo"),
+        text: "Answer: Ship",
+        attachments: [],
+        mode: "card",
+        createdBy: "system",
+        creationSource: "server",
+      });
+      const result = yield* echo;
+      expect(result.delivery).toBe(steer ? "steered" : "queued");
+      expect(result.run.id === first.run.id).toBe(steer);
+      expect(result.message).toMatchObject({ createdBy: "system", creationSource: "server" });
+      expect((yield* echo).dispatch.replayed).toBe(true);
+      const projection = yield* threads.getThreadProjection(threadId);
+      expect(projection.messages).toHaveLength(2);
+      expect(projection.runs.find((run) => run.id === first.run.id)?.status).toBe("running");
+    }).pipe(Effect.provide(makeLayer({ adapters: [adapter] })));
+  },
+);
 
 it.effect("sendToThread steer starts one turn when no turn is running", () => {
   const projectId = ProjectId.make("project:steer-idle");

@@ -472,6 +472,9 @@ function normalizeItem(raw: unknown, defaults: ItemDefaults): DecisionInboxItem 
     ...(facts.length === 0 ? {} : { facts }),
     ...(typeof raw.signed === "boolean" ? { signed: raw.signed } : {}),
     ...(badgeLabel === undefined ? {} : { badgeLabel }),
+    ...(typeof raw.cardRevision === "number" && Number.isFinite(raw.cardRevision)
+      ? { cardRevision: raw.cardRevision }
+      : {}),
     contentDigest: hashDecisionContent({
       title,
       choices,
@@ -607,16 +610,25 @@ export function findAnsweredDecisionEntry(
   return answered;
 }
 
-/** An answer closes its item for good; otherwise the latest deferral decides. */
+/** An answer closes its revision; otherwise the latest deferral decides. */
 export function applyDecisionInboxLog(
   items: ReadonlyArray<DecisionInboxItem>,
   entries: ReadonlyArray<DecisionInboxLogEntry>,
   nowMs: number,
 ): ReadonlyArray<DecisionInboxItem> {
+  const revisions = new Map(items.map((item) => [decisionItemKey(item), item.cardRevision]));
   const latest = new Map<string, DecisionInboxAnswerLogEntry | DecisionInboxDeferLogEntry>();
   for (const entry of entries) {
     if (entry.action !== "answer" && entry.action !== "defer") continue;
     const key = decisionItemKey(entry.payload);
+    const revision = revisions.get(key);
+    if (
+      entry.action === "answer" &&
+      revision !== undefined &&
+      entry.payload.cardRevision !== undefined &&
+      entry.payload.cardRevision !== revision
+    )
+      continue;
     if (latest.get(key)?.action !== "answer") latest.set(key, entry);
   }
   return items.map((item) => {

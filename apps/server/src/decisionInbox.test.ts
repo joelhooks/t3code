@@ -11,6 +11,7 @@ import {
   EnvironmentAuthenticatedAuth,
   EnvironmentAuthenticatedPrincipal,
   EnvironmentHttpApi,
+  type EnvironmentSessionPrincipalShape,
 } from "@t3tools/contracts/environmentHttp";
 import {
   hashDecisionChoices,
@@ -20,6 +21,7 @@ import {
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
@@ -84,11 +86,13 @@ class DecisionInboxTestApi extends HttpApi.make("environment").add(
 const acquireRoutes = (
   service: DecisionInbox.DecisionInbox["Service"],
   scopes: ReadonlyArray<AuthEnvironmentScope>,
+  identity?: Pick<EnvironmentSessionPrincipalShape, "method" | "deviceType" | "proofKeyThumbprint">,
 ) => {
   const principal = {
     sessionId: AuthSessionId.make("session"),
     subject: "test",
     method: "bearer-access-token" as const,
+    ...identity,
     scopes: new Set(scopes),
   };
   const routes = HttpApiBuilder.layer(DecisionInboxTestApi).pipe(
@@ -544,6 +548,112 @@ describe("DecisionInbox", () => {
     }).pipe(Effect.provide(TestLayer)),
   );
 
+  it.effect("blocks program sessions on both answer paths and Undo even with operate scope", () =>
+    Effect.gen(function* () {
+      const { service, answersFile } = yield* setupFile([openItem]);
+      const bot = yield* acquireRoutes(service, [AuthOrchestrationOperateScope], {
+        method: "bearer-access-token",
+        deviceType: "bot",
+      });
+      const answer = { project: "demo", itemId: "a", values: { plan: "ship" } };
+      for (const request of [
+        postAnswer(answer),
+        postAnswer({ ...answer, threadId: "chat" }),
+        new Request("http://127.0.0.1/api/decision-inbox/undo", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: encodeJson({ project: "demo", itemId: "a", submissionKey: "attempt" }),
+        }),
+      ]) {
+        const response = yield* Effect.promise(() => bot.handler(request));
+        expect(response.status).toBe(403);
+        expect(yield* Effect.promise(() => response.json())).toMatchObject({
+          message: expect.stringContaining("person session"),
+        });
+      }
+      expect(yield* (yield* FileSystem.FileSystem).exists(answersFile)).toBe(false);
+    }).pipe(Effect.provide(TestLayer)),
+  );
+
+  it.effect.each([
+    { method: "dpop-access-token", deviceType: "mobile" },
+    { method: "dpop-access-token", deviceType: "desktop" },
+    { method: "browser-session-cookie", deviceType: "bot" },
+  ] as const)("allows legacy Inbox answers from $method on $deviceType", (identity) =>
+    Effect.gen(function* () {
+      const { service } = yield* setupFile([openItem]);
+      const client = yield* acquireRoutes(service, [AuthOrchestrationOperateScope], identity);
+      const response = yield* Effect.promise(() =>
+        client.handler(
+          postAnswer({
+            project: "demo",
+            itemId: "a",
+            values: { plan: "ship" },
+          }),
+        ),
+      );
+      expect(response.status).toBe(200);
+    }).pipe(Effect.provide(TestLayer)),
+  );
+
+  it.effect("audits accepted terms once without logging the session, card or answer text", () =>
+    Effect.gen(function* () {
+      const { service } = yield* setupFile([{ ...guardedItem, cardRevision: 5 }]);
+      const logs: unknown[] = [];
+      const principal = {
+        sessionId: AuthSessionId.make("session"),
+        subject: "test",
+        method: "dpop-access-token",
+        deviceType: "mobile",
+        proofKeyThumbprint: "thumbprint",
+        scopes: new Set([AuthOrchestrationOperateScope]),
+      } as const;
+      const specificsHash = hashDecisionSpecifics(guardedItem.guard.specifics)!;
+      const submit = service.answer(
+        {
+          project: "demo",
+          itemId: "g",
+          values: { plan: "ship" },
+          note: "private note",
+          text: "private answer",
+          submissionKey: "attempt",
+          specificsHash,
+        },
+        principal,
+      );
+      yield* Effect.all([submit, submit]).pipe(
+        Effect.provide(
+          Logger.layer([Logger.make(({ message }) => logs.push(message))], {
+            mergeWithExisting: false,
+          }),
+        ),
+      );
+      expect(logs).toEqual([
+        [
+          "decision inbox answer accepted",
+          {
+            subject: "test",
+            method: "dpop-access-token",
+            deviceType: "mobile",
+            proofKeyThumbprint: "thumbprint",
+            sessionIdHash: "3f3af1ecebbd1410ab417ec0d27bbfcb5d340e177ae159b59fc8626c2dfd9175",
+            path: "inbox",
+            project: "demo",
+            itemId: "g",
+            cardRevision: 5,
+            choicesHash: hashDecisionChoices(guardedItem.choices),
+            contentDigest: hashDecisionContent({
+              ...guardedItem,
+              guard: { ...guardedItem.guard, class: "money" },
+            }),
+            specificsHash,
+            stepUp: false,
+          },
+        ],
+      ]);
+    }).pipe(Effect.provide(TestLayer)),
+  );
+
   it.effect("lets read-only clients list but not answer, and names a guard refusal", () =>
     Effect.gen(function* () {
       const { service, answersFile } = yield* setupFile({ items: [guardedItem] });
@@ -563,6 +673,13 @@ describe("DecisionInbox", () => {
 
       const forbidden = yield* Effect.promise(() => reader.handler(postAnswer(signed)));
       expect(forbidden.status).toBe(403);
+      const inline = yield* Effect.promise(() =>
+        operator.handler(postAnswer({ ...signed, threadId: "chat" })),
+      );
+      expect(inline.status).toBe(403);
+      expect(yield* Effect.promise(() => inline.json())).toMatchObject({
+        message: "Guarded decisions must be answered in the Inbox.",
+      });
       const unsigned = yield* Effect.promise(() => operator.handler(postAnswer(answer)));
       expect(unsigned.status).toBe(400);
       expect(yield* Effect.promise(() => unsigned.json())).toMatchObject({

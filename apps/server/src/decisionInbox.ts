@@ -20,7 +20,13 @@ import {
   type DecisionInboxUndoRequest,
   type DecisionInboxUndoResponse,
 } from "@t3tools/contracts/decisionInbox";
-import { EnvironmentHttpApi } from "@t3tools/contracts/environmentHttp";
+import { EnvironmentHttpForbiddenError } from "@t3tools/contracts/environmentConnectHttp";
+import {
+  EnvironmentHttpApi,
+  type EnvironmentSessionPrincipalShape,
+} from "@t3tools/contracts/environmentHttp";
+import { isProviderNativeSubagentThread } from "@t3tools/contracts/orchestrationV2";
+import { decisionFromToolItem } from "@t3tools/shared/toolOutput";
 import {
   decisionInboxBucket,
   formatDecisionAnswerText,
@@ -28,12 +34,14 @@ import {
   hashDecisionContent,
   hashDecisionSpecifics,
 } from "@t3tools/shared/decisionInbox";
+import * as Cache from "effect/Cache";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FiberMap from "effect/FiberMap";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -44,6 +52,7 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
+import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
@@ -85,6 +94,7 @@ import {
   type RemoteDecisionSideChatMutationResult,
 } from "./decisionInboxRemote.ts";
 import * as ThreadManagementService from "./orchestration-v2/ThreadManagementService.ts";
+import { isPersonSession } from "./orchestration-v2/messageSender.ts";
 import * as ProcessRunner from "./processRunner.ts";
 
 export {
@@ -157,6 +167,17 @@ class DecisionLookupError extends Schema.TaggedError<DecisionLookupError>()("Dec
   }
 }
 
+class DecisionChatError extends Schema.TaggedError<DecisionChatError>()("DecisionChatError", {
+  reason: Schema.Literals(["guarded", "thread"]),
+  cause: Schema.optionalKey(Schema.Defect()),
+}) {
+  override get message(): string {
+    return this.reason === "guarded"
+      ? "Guarded decisions must be answered in the Inbox."
+      : "Answer from a writable chat that shows this decision.";
+  }
+}
+
 export class DecisionInbox extends Context.Service<
   DecisionInbox,
   {
@@ -174,10 +195,12 @@ export class DecisionInbox extends Context.Service<
     >;
     readonly answer: (
       request: DecisionInboxAnswerRequest,
+      principal?: EnvironmentSessionPrincipalShape,
     ) => Effect.Effect<
       DecisionInboxAnswerResponse,
       | DecisionInboxMutationError
       | DecisionInboxAnswerInvalidError
+      | DecisionChatError
       | DecisionInboxGuardError
       | DecisionInboxStaleError
     >;
@@ -327,6 +350,10 @@ function canonicalAnswerSignature(payload: DecisionInboxAnswerRequest): string {
     rows,
     note: payload.note?.trim() ?? "",
     specificsHash: payload.specificsHash ?? null,
+    threadId: payload.threadId,
+    choicesHash: payload.choicesHash,
+    contentDigest: payload.contentDigest,
+    cardRevision: payload.cardRevision,
   });
 }
 
@@ -385,9 +412,9 @@ function formatGuardedReceiptText(input: {
   ].join("\n");
 }
 
-type GuardedReceiptRecorder = Pick<
+type InboxThreads = Pick<
   ThreadManagementService.ThreadManagementService["Service"],
-  "getThreadShell" | "recordThreadMessage"
+  "getThreadShell" | "recordThreadMessage" | "getThreadRecords" | "sendToThread"
 >;
 
 function snapshotChangeDigest(response: DecisionInboxListResponse): string {
@@ -406,7 +433,7 @@ interface PublishedDecisionInboxSnapshot {
 
 export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
   readonly readEnv?: (name: string) => string | undefined;
-  readonly threadManagement?: GuardedReceiptRecorder;
+  readonly threadManagement?: InboxThreads;
   readonly watchDebounceMs?: number;
   readonly remote?: RemoteDecisionInboxOptions;
 }) {
@@ -414,6 +441,9 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
   const path = yield* Path.Path;
   const processRunner = yield* ProcessRunner.ProcessRunner;
   const random = yield* SecureRandom.SecureRandom;
+  const digest = yield* Digest.Digest;
+  const sha256 = (value: string) =>
+    digest.digestHex(Digest.sha256, new TextEncoder().encode(value));
   const serviceThreadManagement = yield* Effect.serviceOption(
     ThreadManagementService.ThreadManagementService,
   );
@@ -753,7 +783,7 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
         recordedAt,
         receiptId,
         ...(mutation.seed === undefined ? {} : { seed: mutation.seed }),
-        ...(homeThreadId ? { homeThreadId } : {}),
+        ...(homeThreadId && homeThreadId !== mutation.payload.threadId ? { homeThreadId } : {}),
         ...(mutation.payload.choicesHash === undefined
           ? {}
           : { choicesHash: mutation.payload.choicesHash }),
@@ -1093,7 +1123,76 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
       );
   });
 
-  const answer = Effect.fn("DecisionInbox.answer")(function* (request: DecisionInboxAnswerRequest) {
+  const validateTerms = Effect.fn("DecisionInbox.validateTerms")(function* (
+    item: DecisionInboxItem,
+    request: DecisionInboxAnswerRequest,
+    remoteDigest?: string,
+  ) {
+    const { threadId, itemId } = request;
+    const choicesHash = hashDecisionChoices(item.choices);
+    const contentDigest = hashDecisionContent(item);
+    if (threadId === undefined) {
+      if (
+        (request.choicesHash !== undefined && request.choicesHash !== choicesHash) ||
+        (request.contentDigest !== undefined &&
+          request.contentDigest !== contentDigest &&
+          request.contentDigest !== remoteDigest) ||
+        (request.cardRevision !== undefined &&
+          item.cardRevision !== undefined &&
+          request.cardRevision !== item.cardRevision)
+      )
+        return yield* new DecisionInboxStaleError({ itemId });
+      return { choicesHash, contentDigest, chat: undefined };
+    }
+    if (item.guard) return yield* new DecisionChatError({ reason: "guarded" });
+    if (
+      request.contentDigest !== contentDigest ||
+      request.choicesHash !== choicesHash ||
+      request.cardRevision !== item.cardRevision ||
+      request.specificsHash !== undefined
+    )
+      return yield* new DecisionInboxStaleError({ itemId });
+    if (!threadManagement) return yield* new DecisionChatError({ reason: "thread" });
+    const { thread, turnItems } = yield* threadManagement
+      .getThreadRecords(threadId, ["turnItems"], {
+        inlineWorkOutputOnly: true,
+        turnItemTypes: ["dynamic_tool"],
+        turnItemStatuses: ["completed"],
+      })
+      .pipe(Effect.mapError((cause) => new DecisionChatError({ reason: "thread", cause })));
+    if (
+      thread.id !== threadId ||
+      thread.deletedAt !== null ||
+      thread.archivedAt !== null ||
+      isProviderNativeSubagentThread(thread) ||
+      thread.handoff?.state === "departing" ||
+      thread.handoff?.state === "departed" ||
+      !turnItems.some((tool) => {
+        if (
+          tool.type !== "dynamic_tool" ||
+          tool.status !== "completed" ||
+          tool.threadId !== threadId
+        )
+          return false;
+        const shown = decisionFromToolItem(tool);
+        return shown?.project === item.project && shown.itemId === item.itemId;
+      })
+    )
+      return yield* new DecisionChatError({ reason: "thread" });
+    return {
+      choicesHash,
+      contentDigest,
+      chat: { threadId, projectId: thread.projectId, threads: threadManagement },
+    };
+  });
+
+  // A restart during Undo can lose this in-memory chat echo. The decision service still delivers to the desk.
+  const echoes = yield* FiberMap.make<string, void, never>();
+  const submissionId = (key: string, submissionKey: string) => sha256(`${key}:${submissionKey}`);
+
+  const loadAnswer = Effect.fn("DecisionInbox.loadAnswer")(function* (
+    request: DecisionInboxAnswerRequest,
+  ) {
     const remote = resolveRemoteClient();
     if (remote._tag === "invalid") {
       return yield* new DecisionInboxUnavailableError({
@@ -1101,202 +1200,211 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
         reason: "command_refused",
       });
     }
+    const { project, itemId } = request;
     if (remote._tag === "configured") {
-      const { record, item } = yield* remote.client.getDecision(
-        "answer",
-        request.itemId,
-        request.project,
-      );
-      if (
-        (item.status === "answered" || item.status === "resolved") &&
-        request.submissionKey === undefined
-      ) {
-        return yield* new DecisionInboxItemClosedError({
-          itemId: item.itemId,
-          status: item.status,
-        });
+      const { record, item } = yield* remote.client.getDecision("answer", itemId, project);
+      if (item.project !== project || item.itemId !== itemId) {
+        return yield* new DecisionInboxItemNotFoundError({ project, itemId });
       }
-      const { itemId } = item;
-      if (
-        request.choicesHash !== undefined &&
-        request.choicesHash !== hashDecisionChoices(item.choices)
-      ) {
-        return yield* new DecisionInboxStaleError({ itemId });
-      }
-      if (
-        request.contentDigest !== undefined &&
-        request.contentDigest !== hashDecisionContent(item) &&
-        (record.contentDigest === undefined || request.contentDigest !== record.contentDigest)
-      ) {
-        return yield* new DecisionInboxStaleError({ itemId });
-      }
-      if (
-        request.cardRevision !== undefined &&
-        record.cardRevision !== undefined &&
-        request.cardRevision !== record.cardRevision
-      ) {
-        return yield* new DecisionInboxStaleError({ itemId });
-      }
-      const problem = answerProblem(item, request);
-      if (problem !== null) {
-        return yield* new DecisionInboxAnswerInvalidError({ itemId, problem });
-      }
-      let specificsHash: string | undefined;
-      if (item.guard !== undefined) {
-        const expected = hashDecisionSpecifics(item.guard.specifics);
-        if (expected === null) {
-          return yield* new DecisionInboxGuardError({ itemId, problem: "unhashable" });
-        }
-        if (!request.specificsHash) {
-          return yield* new DecisionInboxGuardError({ itemId, problem: "missing" });
-        }
-        if (request.specificsHash !== expected) {
-          return yield* new DecisionInboxGuardError({ itemId, problem: "mismatch" });
-        }
-        specificsHash = expected;
-      }
-      const canonicalAnswerText = formatDecisionAnswerText(item, request);
-      const text = request.text?.trim() ? request.text : canonicalAnswerText;
-      const receiptId = yield* generateReceiptId("answer");
-      const submissionKey = request.submissionKey ?? receiptId;
-      const t3MessageId =
-        item.guard !== undefined && specificsHash !== undefined
-          ? yield* recordGuardedReceipt({
-              item,
-              guardClass: item.guard.class,
-              answerText: canonicalAnswerText,
-              specificsHash,
-              receiptId,
-            })
-          : undefined;
-      const guardSeen =
-        item.guard !== undefined ? (record.specificsHash ?? specificsHash) : undefined;
-      const receipt = yield* remote.client.submitDecision({
-        record,
-        request: { ...request, text },
-        receiptId,
-        submissionKey,
-        ...(t3MessageId === undefined ? {} : { t3MessageId }),
-        ...(guardSeen === undefined ? {} : { guardSeen }),
-      });
-      yield* refreshAndPublish().pipe(Effect.ignore);
-      return {
-        ok: true,
-        itemId,
-        ...receipt,
-        ...(specificsHash === undefined ? {} : { specificsHash }),
-      };
+      return { kind: "remote" as const, item, record, client: remote.client };
     }
-
     const backend = configuredBackend();
     if (backend === null) return yield* new DecisionInboxNotConfiguredError();
     const snapshot = yield* backend.load("answer");
     const key = decisionItemKey(request);
     const item = snapshot.items.find((candidate) => decisionItemKey(candidate) === key);
-    const idempotentAnswer =
-      request.submissionKey !== undefined && snapshot.entries !== undefined
-        ? (() => {
-            const answered = findAnsweredDecisionEntry(snapshot.entries, key);
-            if (answered === undefined) return undefined;
-            const recordedKey = answered.submissionKey ?? answered.payload.submissionKey;
-            return recordedKey === request.submissionKey ? answered : undefined;
-          })()
-        : undefined;
-    if (item === undefined) {
-      if (idempotentAnswer !== undefined) {
-        return {
-          ok: true,
-          itemId: request.itemId,
-          recordedAt: idempotentAnswer.recordedAt,
-          receiptId: idempotentAnswer.receiptId,
-          settlement: idempotentAnswer.settlement ?? "recorded",
-          ...(idempotentAnswer.payload.specificsHash === undefined
-            ? {}
-            : { specificsHash: idempotentAnswer.payload.specificsHash }),
-        };
+    if (
+      ((item === undefined && request.threadId === undefined) || item?.status === "answered") &&
+      request.submissionKey !== undefined &&
+      snapshot.entries
+    ) {
+      const entry = findAnsweredDecisionEntry(snapshot.entries, key);
+      if (
+        entry &&
+        (entry.submissionKey ?? entry.payload.submissionKey) === request.submissionKey &&
+        canonicalAnswerSignature(entry.payload) === canonicalAnswerSignature(request)
+      ) {
+        if (item && request.threadId !== undefined) {
+          yield* validateTerms(item, request);
+        }
+        return { kind: "replay" as const, entry };
       }
-      const { project, itemId } = request;
-      return yield* new DecisionInboxItemNotFoundError({ project, itemId });
     }
-    if (item.status === "answered" || item.status === "resolved") {
-      if (item.status === "answered" && idempotentAnswer !== undefined) {
-        return {
-          ok: true,
-          itemId: item.itemId,
-          recordedAt: idempotentAnswer.recordedAt,
-          receiptId: idempotentAnswer.receiptId,
-          settlement: idempotentAnswer.settlement ?? "recorded",
-          ...(idempotentAnswer.payload.specificsHash === undefined
-            ? {}
-            : { specificsHash: idempotentAnswer.payload.specificsHash }),
-        };
+    if (!item) return yield* new DecisionInboxItemNotFoundError({ project, itemId });
+    return { kind: "local" as const, item, backend, seed: snapshot.seed };
+  });
+
+  // Bridge a command or remote backend's read-after-write lag without retaining answer text.
+  const accepted = yield* Cache.make<
+    string,
+    | {
+        version: string;
+        signature: string;
+        submissionKey: string;
+        response: DecisionInboxAnswerResponse;
       }
-      return yield* new DecisionInboxItemClosedError({ itemId: item.itemId, status: item.status });
+    | undefined
+  >({ capacity: 1024, lookup: () => Effect.undefined });
+
+  const answer = Effect.fn("DecisionInbox.answer")(function* (
+    request: DecisionInboxAnswerRequest,
+    principal?: EnvironmentSessionPrincipalShape,
+  ) {
+    const source = yield* loadAnswer(request);
+    const { itemId, threadId } = request;
+    if (source.kind === "replay") {
+      const { entry } = source;
+      return {
+        ok: true,
+        itemId,
+        recordedAt: entry.recordedAt,
+        receiptId: entry.receiptId,
+        settlement: entry.settlement ?? "recorded",
+        ...(entry.payload.specificsHash === undefined
+          ? {}
+          : { specificsHash: entry.payload.specificsHash }),
+      };
     }
-    const { itemId } = item;
-    if (
-      request.choicesHash !== undefined &&
-      request.choicesHash !== hashDecisionChoices(item.choices)
-    ) {
-      return yield* new DecisionInboxStaleError({ itemId });
+    const { item } = source;
+    const { chat, choicesHash, contentDigest } = yield* validateTerms(
+      item,
+      request,
+      source.kind === "remote" ? source.record.contentDigest : undefined,
+    );
+
+    const key = decisionItemKey(item);
+    const version = item.cardRevision === undefined ? contentDigest : String(item.cardRevision);
+    const signature = yield* sha256(canonicalAnswerSignature(request));
+    const previous = Option.getOrUndefined(yield* Cache.getSuccess(accepted, key));
+    if (previous && previous.submissionKey === request.submissionKey) {
+      if (previous.version !== version || previous.signature !== signature) {
+        return yield* new DecisionInboxStaleError({ itemId });
+      }
+      return previous.response;
     }
-    if (
-      request.contentDigest !== undefined &&
-      request.contentDigest !== hashDecisionContent(item)
-    ) {
-      return yield* new DecisionInboxStaleError({ itemId });
-    }
-    if (
-      request.cardRevision !== undefined &&
-      item.cardRevision !== undefined &&
-      request.cardRevision !== item.cardRevision
-    ) {
-      return yield* new DecisionInboxStaleError({ itemId });
+    if (previous?.version === version || item.status === "answered" || item.status === "resolved") {
+      return yield* new DecisionInboxItemClosedError({
+        itemId,
+        status: item.status === "resolved" ? "resolved" : "answered",
+      });
     }
     const problem = answerProblem(item, request);
-    if (problem !== null) {
-      return yield* new DecisionInboxAnswerInvalidError({ itemId, problem });
-    }
-    let specificsHash: string | undefined;
-    if (item.guard !== undefined) {
-      const expected = hashDecisionSpecifics(item.guard.specifics);
-      if (expected === null) {
-        return yield* new DecisionInboxGuardError({ itemId, problem: "unhashable" });
-      }
-      if (!request.specificsHash) {
-        return yield* new DecisionInboxGuardError({ itemId, problem: "missing" });
-      }
-      if (request.specificsHash !== expected) {
-        return yield* new DecisionInboxGuardError({ itemId, problem: "mismatch" });
-      }
-      specificsHash = expected;
+    if (problem !== null) return yield* new DecisionInboxAnswerInvalidError({ itemId, problem });
+    const guard = item.guard;
+    const specificsHash = guard && hashDecisionSpecifics(guard.specifics);
+    if (specificsHash === null)
+      return yield* new DecisionInboxGuardError({ itemId, problem: "unhashable" });
+    if (guard && request.specificsHash !== specificsHash) {
+      return yield* new DecisionInboxGuardError({
+        itemId,
+        problem: request.specificsHash ? "mismatch" : "missing",
+      });
     }
     const canonicalAnswerText = formatDecisionAnswerText(item, request);
-    const text = request.text?.trim() ? request.text : canonicalAnswerText;
-    const guard = item.guard;
-    const confirmedSpecificsHash = specificsHash;
-    const receipt = yield* backend.recordAnswer({
-      item,
-      ...(snapshot.seed === undefined ? {} : { seed: snapshot.seed }),
-      prepareGuardedReceipt: (receiptId) =>
-        guard !== undefined && confirmedSpecificsHash !== undefined
-          ? recordGuardedReceipt({
-              item,
-              guardClass: guard.class,
-              answerText: canonicalAnswerText,
-              specificsHash: confirmedSpecificsHash,
-              receiptId,
-            })
-          : Effect.undefined,
-      payload: { ...request, text },
-    });
-    yield* refreshAndPublish().pipe(Effect.ignore);
-    return {
+    const payload = { ...request, text: request.text?.trim() ? request.text : canonicalAnswerText };
+    const prepareGuardedReceipt = (receiptId: string) =>
+      guard && specificsHash !== undefined
+        ? recordGuardedReceipt({
+            item,
+            guardClass: guard.class,
+            answerText: canonicalAnswerText,
+            specificsHash,
+            receiptId,
+          })
+        : Effect.undefined;
+    let receipt: Receipt & { submissionKey?: string; undoUntil?: string };
+    if (source.kind === "remote") {
+      const receiptId = yield* generateReceiptId("answer");
+      const t3MessageId = yield* prepareGuardedReceipt(receiptId);
+      receipt = yield* source.client.submitDecision({
+        record: source.record,
+        request: payload,
+        receiptId,
+        submissionKey: request.submissionKey ?? receiptId,
+        ...(t3MessageId === undefined ? {} : { t3MessageId }),
+        ...(specificsHash === undefined
+          ? {}
+          : { guardSeen: source.record.specificsHash ?? specificsHash }),
+      });
+    } else {
+      receipt = yield* source.backend.recordAnswer({
+        item,
+        ...(source.seed === undefined ? {} : { seed: source.seed }),
+        prepareGuardedReceipt,
+        payload,
+      });
+    }
+
+    const response = {
       ok: true,
       itemId,
       ...receipt,
       ...(specificsHash === undefined ? {} : { specificsHash }),
     };
+    const submissionKey =
+      request.submissionKey ?? receipt.submissionKey ?? receipt.receiptId ?? signature;
+    yield* Cache.set(accepted, key, { version, signature, submissionKey, response });
+    // A local shell can mint a pairing code and pose as a device. Device type and proof key make that auditable.
+    if (principal) {
+      yield* Effect.logInfo("decision inbox answer accepted", {
+        subject: principal.subject,
+        method: principal.method,
+        deviceType: principal.deviceType ?? "unknown",
+        ...(principal.proofKeyThumbprint === undefined
+          ? {}
+          : { proofKeyThumbprint: principal.proofKeyThumbprint }),
+        sessionIdHash: yield* sha256(principal.sessionId),
+        path: chat ? "chat" : "inbox",
+        ...(chat ? { threadId: chat.threadId } : {}),
+        project: item.project,
+        itemId,
+        ...(item.cardRevision === undefined ? {} : { cardRevision: item.cardRevision }),
+        choicesHash,
+        contentDigest,
+        specificsHash: specificsHash ?? null,
+        stepUp: false,
+      });
+    }
+    yield* refreshAndPublish().pipe(Effect.ignore);
+    if (chat) {
+      const id = yield* submissionId(key, submissionKey);
+      const until = receipt.undoUntil === undefined ? 0 : Date.parse(receipt.undoUntil);
+      const delay = Math.max(0, until - (yield* Clock.currentTimeMillis));
+      const send = chat.threads
+        .sendToThread({
+          projectId: chat.projectId,
+          threadId: chat.threadId,
+          commandId: CommandId.make(`decision-inbox-echo:${id}`),
+          messageId: MessageId.make(`decision-inbox-answer:${id}`),
+          text: canonicalAnswerText,
+          attachments: [],
+          mode: "card",
+          createdBy: "system",
+          creationSource: "server",
+        })
+        .pipe(
+          Effect.retry({
+            times: 1,
+            while: (error) =>
+              error._tag === "ThreadManagementProjectionLoadError" ||
+              error._tag === "ThreadManagementDurableRunProjectionError",
+          }),
+          Effect.asVoid,
+          Effect.catch(() => Effect.logWarning("decision inbox echo failed", { threadId, itemId })),
+        );
+      yield* FiberMap.run(
+        echoes,
+        id,
+        delay > 0
+          ? Effect.sleep(delay).pipe(
+              Effect.andThen(mutationLock.withPermits(1)(Effect.void)),
+              Effect.andThen(send),
+            )
+          : send,
+        { onlyIfMissing: true },
+      );
+    }
+    return response;
   }, mutationLock.withPermits(1));
 
   const validateFutureTime = Effect.fnUntraced(function* (itemId: string, rawTime: string) {
@@ -1357,6 +1465,9 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
     }
     if (remote._tag === "configured") {
       const { recordedAt } = yield* remote.client.undoDecision(request);
+      const key = decisionItemKey(request);
+      yield* FiberMap.remove(echoes, yield* submissionId(key, request.submissionKey));
+      yield* Cache.invalidate(accepted, key);
       yield* refreshAndPublish().pipe(Effect.ignore);
       return { ok: true, itemId: request.itemId, status: "open" as const, recordedAt };
     }
@@ -1488,6 +1599,16 @@ const GUARD_REASONS = {
   unhashable: "decision_specifics_unhashable",
 } as const;
 
+const requirePerson = Effect.fn("DecisionInbox.requirePerson")(function* () {
+  const principal = yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
+  if (!isPersonSession(principal)) {
+    return yield* new EnvironmentHttpForbiddenError({
+      message: "Decision answers and Undo require a person session.",
+    });
+  }
+  return principal;
+});
+
 export const layerHttp = HttpApiBuilder.group(
   EnvironmentHttpApi,
   "decisionInbox",
@@ -1508,12 +1629,14 @@ export const layerHttp = HttpApiBuilder.group(
         "answer",
         Effect.fn("environment.decisionInbox.answer")(function* (args) {
           yield* annotateEnvironmentRequest(args.endpoint.identifier);
-          yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
-          return yield* decisionInbox.answer(args.payload).pipe(
+          const principal = yield* requirePerson();
+          return yield* decisionInbox.answer(args.payload, principal).pipe(
             Effect.catchTags({
               ...mutationErrorCases,
               DecisionInboxAnswerInvalidError: () =>
                 failEnvironmentInvalidRequest("decision_answer_invalid"),
+              DecisionChatError: (error) =>
+                Effect.fail(new EnvironmentHttpForbiddenError({ message: error.message })),
               DecisionInboxGuardError: (error) =>
                 failEnvironmentInvalidRequest(GUARD_REASONS[error.problem]),
               DecisionInboxStaleError: () =>
@@ -1540,7 +1663,7 @@ export const layerHttp = HttpApiBuilder.group(
         "undo",
         Effect.fn("environment.decisionInbox.undo")(function* (args) {
           yield* annotateEnvironmentRequest(args.endpoint.identifier);
-          yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
+          yield* requirePerson();
           return yield* decisionInbox.undo(args.payload).pipe(
             Effect.catchTags({
               ...mutationErrorCases,

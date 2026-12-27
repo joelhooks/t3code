@@ -1,4 +1,5 @@
 import * as Schema from "effect/Schema";
+import { ThreadId } from "./baseSchemas.ts";
 
 export const DecisionInboxItemKind = Schema.Literals([
   "decision",
@@ -180,6 +181,7 @@ export const DecisionInboxAnswerRequest = Schema.Struct({
   cardRevision: Schema.optionalKey(Schema.Number),
   /** Stable client-generated idempotency key for retries of the same answer attempt. */
   submissionKey: Schema.optionalKey(Schema.String),
+  threadId: Schema.optional(ThreadId),
   /** The answer as agent-readable text. The server writes it when omitted. */
   text: Schema.optionalKey(Schema.String),
 });

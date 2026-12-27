@@ -7,7 +7,8 @@ import * as NodeCryptoPlatform from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
 import { AuthOrchestrationOperateScope, type AuthEnvironmentScope } from "@t3tools/contracts/auth";
-import { AuthSessionId } from "@t3tools/contracts/baseSchemas";
+import { AuthSessionId, RunId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import { isEligibleHumanRulingMessage } from "@t3tools/contracts/orchestrationV2";
 import {
   EnvironmentAuthenticatedAuth,
   EnvironmentAuthenticatedPrincipal,
@@ -25,8 +26,11 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import * as TestClock from "effect/testing/TestClock";
 import * as Etag from "effect/http/Etag";
 import * as HttpPlatform from "effect/http/HttpPlatform";
 import * as HttpRouter from "effect/http/HttpRouter";
@@ -37,6 +41,17 @@ import { describe, expect } from "vite-plus/test";
 import * as DecisionInbox from "./decisionInbox.ts";
 import { mapRemoteCardRecord, type RemoteCardRecord } from "./decisionInboxRemote.ts";
 import * as ProcessRunner from "./processRunner.ts";
+import { emptyProjection } from "./orchestration-v2/ProjectionStore.ts";
+import {
+  ThreadManagementDurableRunProjectionError,
+  type ThreadManagementSendInput,
+} from "./orchestration-v2/ThreadManagementService.ts";
+import {
+  makeDynamicToolItem,
+  makeMessage,
+  makeRun,
+  makeThread,
+} from "../testkit/PersistenceFixtures.ts";
 
 const TestLayer = ProcessRunner.layer.pipe(
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCryptoPlatform.layer)),
@@ -586,6 +601,260 @@ describe("DecisionInbox remote adapter", () => {
     });
     expect(mapped!.choices.map((c) => c.key)).toEqual(["choice", "row:choice", "region"]);
   });
+
+  const chatSetup = Effect.fn("test.chatSetup")(function* (env: Record<string, string>) {
+    const now = yield* DateTime.now;
+    const sent: ThreadManagementSendInput[] = [];
+    const attempts: ThreadManagementSendInput[] = [];
+    const receipts: ThreadId[] = [];
+    const service = yield* DecisionInbox.make({
+      readEnv: (name) => env[name],
+      threadManagement: {
+        getThreadShell: (threadId) =>
+          Effect.sync(() => {
+            receipts.push(threadId);
+            return null;
+          }),
+        recordThreadMessage: () => Effect.die("unexpected receipt"),
+        getThreadRecords: (threadId) =>
+          Effect.sync(() => ({
+            ...emptyProjection({
+              payload: makeThread(threadId, now, {
+                archivedAt: threadId === "archived" ? now : null,
+              }),
+              occurredAt: now,
+            }),
+            turnItems:
+              threadId === "missing"
+                ? []
+                : [
+                    makeDynamicToolItem(threadId, TurnItemId.make("show"), now, {
+                      toolName:
+                        threadId === "other-tool"
+                          ? "mcp__other__decision_show"
+                          : "mcp__t3-code__decision_show",
+                      status: threadId === "pending" ? "running" : "completed",
+                      output: {
+                        project: threadId === "wrong" ? "another" : "operations",
+                        itemId: "card-1",
+                      },
+                    }),
+                  ],
+          })),
+        sendToThread: (input) =>
+          Effect.gen(function* () {
+            attempts.push(input);
+            if (input.threadId === "sibling" && attempts.length === 1) {
+              return yield* new ThreadManagementDurableRunProjectionError({
+                threadId: input.threadId,
+                messageId: input.messageId,
+              });
+            }
+            sent.push(input);
+            return {
+              dispatch: { sequence: 1, storedEvents: [] },
+              delivery: "started" as const,
+              run: makeRun(input.threadId, RunId.make("run"), now),
+              message: makeMessage(input.threadId, input.messageId, now),
+              turnItem: null,
+            };
+          }),
+      },
+    });
+    const [item] = (yield* service.list()).items;
+    if (!item) return yield* Effect.die("missing item");
+    const request = {
+      itemId: item.itemId,
+      project: item.project,
+      values: { choice: "ship" },
+      submissionKey: "one",
+      threadId: ThreadId.make("home"),
+      choicesHash: hashDecisionChoices(item.choices),
+      contentDigest: hashDecisionContent(item),
+      cardRevision: 4,
+    };
+    return { service, sent, receipts, request, attempts };
+  });
+
+  it.effect(
+    "checks the completed call and fresh local terms, echoes once in Home, and admits the next revision",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const file = path.join(yield* fs.makeTempDirectoryScoped(), "cards.json");
+        const item = mapRemoteCardRecord(makeCard(), "2026-06-01T12:00:00.000Z");
+        const write = (cardRevision: number) =>
+          fs.writeFileString(file, JSON.stringify([{ ...item, cardRevision }]));
+        yield* write(4);
+        const hooks: unknown[] = [];
+        const runner = ProcessRunner.ProcessRunner.of({
+          run: (input) =>
+            Effect.sync(() => {
+              hooks.push(JSON.parse(input.stdin ?? ""));
+              return {
+                stdout: '{"ok":true}',
+                stderr: "",
+                code: ChildProcessSpawner.ExitCode(0),
+                timedOut: false,
+                stdoutTruncated: false,
+                stderrTruncated: false,
+                stdoutInvalidUtf8: false,
+                stderrInvalidUtf8: false,
+              };
+            }),
+        });
+        const { service, sent, request, receipts } = yield* chatSetup({
+          T3CODE_DECISION_INBOX_FILE: file,
+          T3CODE_DECISION_INBOX_ANSWER_COMMAND: "answer-hook",
+          T3CODE_HOME_THREAD_ID: "home",
+        }).pipe(Effect.provideService(ProcessRunner.ProcessRunner, runner));
+        const client = yield* acquireRoutes(service, [AuthOrchestrationOperateScope]);
+        const submit = (payload: unknown) =>
+          Effect.promise(() =>
+            client.handler(
+              new Request("http://127.0.0.1/api/decision-inbox/answer", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify(payload),
+              }),
+            ),
+          );
+        for (const threadId of ["missing", "archived", "wrong", "pending", "other-tool"]) {
+          expect((yield* submit({ ...request, threadId })).status).toBe(403);
+        }
+        for (const change of [
+          { choicesHash: undefined },
+          { contentDigest: undefined },
+          { contentDigest: "stale" },
+          { choicesHash: "stale" },
+          { cardRevision: 3 },
+          { specificsHash: "extra" },
+        ]) {
+          expect((yield* submit({ ...request, ...change })).status).toBe(400);
+        }
+        expect(sent).toEqual([]);
+        expect((yield* submit(request)).status).toBe(200);
+        expect((yield* submit(request)).status).toBe(200);
+        expect(
+          (yield* submit({ ...request, threadId: "sibling", submissionKey: "two" })).status,
+        ).toBe(400);
+        expect(sent).toHaveLength(1);
+        expect(hooks).toHaveLength(1);
+        expect(hooks[0]).not.toHaveProperty("homeThreadId");
+        expect(sent[0]).toMatchObject({
+          threadId: "home",
+          createdBy: "system",
+          creationSource: "server",
+          text: expect.stringContaining("Ship now"),
+        });
+        expect(isEligibleHumanRulingMessage(sent[0]!)).toBe(false);
+        expect(receipts).toEqual([]);
+        yield* write(5);
+        expect((yield* submit(request)).status).toBe(400);
+        expect(
+          (yield* submit({
+            ...request,
+            cardRevision: 5,
+            threadId: "sibling",
+            submissionKey: "two",
+          })).status,
+        ).toBe(200);
+        expect(sent.map((message) => message.threadId)).toEqual(["home", "sibling"]);
+        expect(hooks[1]).toMatchObject({ homeThreadId: "home" });
+        expect(sent[1]?.messageId).not.toBe(sent[0]?.messageId);
+        expect(sent[1]?.commandId).not.toBe(sent[0]?.commandId);
+      }).pipe(Effect.provide(TestLayer)),
+  );
+
+  it.effect(
+    "publishes before the remote Undo deadline, cancels on Undo, and echoes only the tapped chat once",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(FIXED_NOW_MS);
+        const { undoForMs: _undo, ...card } = makeCard();
+        const store = yield* Effect.acquireRelease(
+          Effect.promise(() => startFakeDecisionStore([card])),
+          (handle) => Effect.promise(() => handle.close()),
+        );
+        const { service, sent, request, receipts, attempts } = yield* chatSetup({
+          T3CODE_DECISION_INBOX_URL: store.baseUrl,
+          T3CODE_DECISION_INBOX_TOKEN: BEARER_TOKEN,
+          T3CODE_HOME_THREAD_ID: "home",
+        });
+        for (const change of [
+          { choicesHash: "changed" },
+          { contentDigest: "stale" },
+          { cardRevision: 3 },
+        ]) {
+          expect(yield* Effect.flip(service.answer({ ...request, ...change }))).toMatchObject({
+            _tag: "DecisionInboxStaleError",
+          });
+        }
+        expect(yield* Effect.flip(service.answer({ ...request, project: "other" }))).toMatchObject({
+          _tag: "DecisionInboxItemNotFoundError",
+        });
+        store.records.set(card.id, { ...card, guard: { class: "money", specifics: "private" } });
+        expect(yield* Effect.flip(service.answer(request))).toMatchObject({ reason: "guarded" });
+        expect(store.calls.filter((call) => call.path === "/person/SubmitDecision")).toHaveLength(
+          0,
+        );
+        store.records.set(card.id, card);
+        const first = yield* service.answer(request);
+        expect((yield* service.list()).counts.total).toBe(0);
+        expect(Date.parse(first.undoUntil!) - Date.parse(first.recordedAt)).toBe(10_000);
+        yield* service.undo(request);
+        yield* TestClock.setTime(Date.parse(first.undoUntil!));
+        expect(sent).toHaveLength(0);
+        const second = { ...request, threadId: ThreadId.make("sibling"), submissionKey: "two" };
+        const logs: unknown[] = [];
+        const answer = service
+          .answer(second, {
+            method: "browser-session-cookie",
+            subject: "test",
+            deviceType: "bot",
+            sessionId: AuthSessionId.make("session"),
+            scopes: new Set([AuthOrchestrationOperateScope]),
+          })
+          .pipe(
+            Effect.provide(
+              Logger.layer([Logger.make(({ message }) => logs.push(message))], {
+                mergeWithExisting: false,
+              }),
+            ),
+          );
+        const result = yield* answer;
+        expect(yield* answer).toEqual(result);
+        expect(logs).toEqual([
+          [
+            "decision inbox answer accepted",
+            expect.objectContaining({
+              path: "chat",
+              threadId: "sibling",
+              project: "operations",
+              itemId: card.id,
+              cardRevision: 4,
+              specificsHash: null,
+              stepUp: false,
+            }),
+          ],
+        ]);
+        expect(yield* Effect.flip(service.answer(request))).toMatchObject({
+          _tag: "DecisionInboxItemClosedError",
+        });
+        yield* TestClock.setTime(Date.parse(result.undoUntil!) - 1);
+        expect(sent).toHaveLength(0);
+        yield* TestClock.adjust(1);
+        expect(sent.map((message) => message.threadId)).toEqual(["sibling"]);
+        expect(attempts).toEqual([sent[0], sent[0]]);
+        expect(receipts).toEqual([]);
+        expect(store.calls.filter((call) => call.path === "/person/SubmitDecision")).toHaveLength(
+          2,
+        );
+        expect(yield* answer).toEqual(result);
+        expect(sent).toHaveLength(1);
+      }).pipe(Effect.provide(TestLayer)),
+  );
 
   it.live("fails closed when T3CODE_DECISION_INBOX_URL is invalid or missing token", () =>
     Effect.gen(function* () {
