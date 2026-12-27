@@ -147,6 +147,7 @@ import {
   stoppedDelegatedTasksNote,
   stoppedPullRequestWatchesNote,
 } from "./RestartBackgroundNote.ts";
+import { backgroundWorkRefusals } from "./BackgroundWorkRefusal.ts";
 
 export class ProviderTurnStartError extends Schema.TaggedError<ProviderTurnStartError>()(
   "ProviderTurnStartError",
@@ -2610,7 +2611,6 @@ export const layer: Layer.Layer<
               (source.status === "cancelled" && droppedAttemptIds.has(source.activeAttemptId))) &&
             !deliveredAttemptIds.has(source.activeAttemptId),
         );
-        const missedRunIds = new Set(missedRuns.map((source) => source.id));
         return {
           sameNativeThread,
           handoffUsage,
@@ -2618,7 +2618,6 @@ export const layer: Layer.Layer<
           isCovered,
           acceptedAttempts,
           missedRuns,
-          missedRunIds,
           budget: Effect.gen(function* () {
             return handoffBudget({
               tokenCap,
@@ -2636,7 +2635,15 @@ export const layer: Layer.Layer<
       };
       const prepareRetryHandoff = Effect.fn("ProviderTurnStartService.prepareRetryHandoff")(
         function* (context: ReturnType<typeof handoffContextForThread>) {
-          const { missedRunIds, isCovered, missedRuns, acceptedAttempts } = context;
+          const { isCovered, acceptedAttempts } = context;
+          // A background-work refusal left the prompt with its sender. A handoff would replay it.
+          const refused = yield* backgroundWorkRefusals(
+            projectionStore.getThreadRecords,
+            threadId,
+            context.missedRuns,
+          );
+          const missedRuns = context.missedRuns.filter((source) => !refused.has(source.id));
+          const missedRunIds = new Set(missedRuns.map((source) => source.id));
           const missedHistory =
             missedRunIds.size === 0
               ? []
@@ -2706,6 +2713,11 @@ export const layer: Layer.Layer<
       const prepareRecoveryHandoff = Effect.fn("ProviderTurnStartService.prepareRecoveryHandoff")(
         function* () {
           const runs = yield* handoffRuns;
+          const refused = yield* backgroundWorkRefusals(
+            projectionStore.getThreadRecords,
+            threadId,
+            runs,
+          );
           const { turnItems: prompts } = yield* projectionStore.getThreadRecords(
             input.threadId,
             ["turnItems"],
@@ -2717,6 +2729,7 @@ export const layer: Layer.Layer<
           // coverage cannot claim a run the filter excludes. Seeding at `from` preserves
           // `to >= from` when no kept run exists.
           const isIncludedRun = (source: OrchestrationV2Run) =>
+            !refused.has(source.id) &&
             source.ordinal >= boundary &&
             source.ordinal < run.ordinal &&
             source.status !== "rolled_back";

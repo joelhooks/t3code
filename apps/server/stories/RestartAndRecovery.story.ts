@@ -5,6 +5,7 @@ import {
   OUT_OF_MEMORY_ERROR_CODE,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ContextHandoffBackgroundWorkError } from "@t3tools/provider-core/server/failure";
 import * as Effect from "effect/Effect";
 import * as ProjectionStore from "../src/orchestration-v2/ProjectionStore.ts";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
@@ -33,6 +34,53 @@ describe("Spec: Server Restart Continuation & Recovery", () => {
         Story.emit(Provider.turnCompleted(t1)),
 
         Story.runs(t1, ["cancelled", "completed"]),
+      );
+    },
+  );
+
+  it.effect.each(["startup", "restart"] as const)(
+    "continues the awaited shell once past refused starts on %s",
+    (trigger) => {
+      const t = Thread.ref("restart-refused");
+      const refuse = (dropped: boolean) => [
+        Story.when(Thread.send(t, "never replay this")),
+        Story.call(Provider.startTurn, { threadId: t }),
+        ...(dropped ? [Story.emit(Provider.turnRunning(t))] : []),
+        Story.fail(
+          Provider.startTurn,
+          Provider.startError(new ContextHandoffBackgroundWorkError(), {
+            refusedBeforePrompt: true,
+          }),
+        ),
+      ];
+      return autoContinueStory(
+        Story.runningTurn(t, "watch the build"),
+        Story.emit(
+          Provider.backgroundTasks(t, [{ taskId: "build", kind: "command", awaited: true }]),
+        ),
+        ...(trigger === "restart"
+          ? [Story.emit(Provider.commandItem(t, { id: "watch", command: "watch build" }))]
+          : []),
+        Story.emit(Provider.turnCompleted(t)),
+        ...refuse(true),
+        ...refuse(false),
+        Story.runs(t, ["completed", "failed", "failed"]),
+        Story.reconcile(trigger),
+        Story.turnStarts(t, /^(?![\s\S]*never replay this)[\s\S]*build/),
+        Story.emit(Provider.turnCompleted(t)),
+        Story.reconcile("startup"),
+        Story.runs(t, ["completed", "failed", "failed", "completed"]),
+        Story.projection(t, ({ runs }) => {
+          assert.equal(runs[3]?.restartContinuationOfRunId, runs[0]?.id);
+          assert.isTrue(
+            runs[0]?.restartCancelledBackgroundWork?.some((work) => work.id === "build"),
+          );
+          for (const failed of runs.slice(1, 3)) {
+            assert.isNotNull(failed.startedAt);
+            assert.isNotNull(failed.completedAt);
+            assert.isUndefined(failed.restartCancelledBackgroundWork);
+          }
+        }),
       );
     },
   );

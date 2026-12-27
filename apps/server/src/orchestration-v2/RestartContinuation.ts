@@ -16,6 +16,7 @@ import type {
 
 import * as ServerSettings from "../serverSettings.ts";
 import { isNativeMaintenanceCommand } from "./CommandPolicy.ts";
+import { backgroundWorkRefusals, type GetThreadRecords } from "./BackgroundWorkRefusal.ts";
 import { ranOnSince } from "./contextBoundary.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import {
@@ -138,12 +139,6 @@ type RestartState = Pick<
   | "turnItems"
 >;
 
-type GetThreadRecords<E> = <K extends ProjectionRecordField>(
-  threadId: ThreadId,
-  fields: ReadonlyArray<K>,
-  filter?: ProjectionRecordFilter,
-) => Effect.Effect<ProjectionRecords<K>, E>;
-
 /** The prompts that tell a job's session from the conversation's. */
 const readSessionPrompts = Effect.fnUntraced(function* <E>(
   getThreadRecords: GetThreadRecords<E>,
@@ -197,7 +192,8 @@ export const restartContinuationRuns = Effect.fn("RestartContinuation.restartCon
         runs: stored.runs.map((run) => read.get(run.id) ?? run).filter((run) => !neverStarted(run)),
         turnItems: yield* readSessionPrompts(getThreadRecords, threadId, stored),
       };
-      return continued.filter((run) => ranOnSince(history, run) === undefined);
+      const refused = yield* backgroundWorkRefusals(getThreadRecords, threadId, history.runs);
+      return continued.filter((run) => ranOnSince(history, run, refused) === undefined);
     }).pipe(
       // An old row that cannot be read must not stop the server from starting.
       Effect.catch((cause) =>
@@ -309,7 +305,12 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
     );
     if (reason) return yield* skip(reason);
     const prompts = yield* readSessionPrompts(threads.getThreadRecords, input.threadId, projection);
-    const ranOn = ranOnSince({ ...projection, turnItems: prompts }, source);
+    const refused = yield* backgroundWorkRefusals(
+      threads.getThreadRecords,
+      input.threadId,
+      projection.runs,
+    );
+    const ranOn = ranOnSince({ ...projection, turnItems: prompts }, source, refused);
     if (ranOn !== undefined) return yield* skip(ranOn);
     // A turn that keeps crashing the server would otherwise restart it forever.
     let chainLength = 0;

@@ -1,4 +1,4 @@
-import type { ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
+import type { RunId, ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2ProviderThread,
   OrchestrationV2Run,
@@ -229,12 +229,14 @@ export function ranOnSince(
     "thread" | "providerThreads" | "runs" | "turnItems"
   >,
   source: OrchestrationV2Run,
+  refused: ReadonlySet<RunId>,
 ): "newer-run" | "provider-changed" | undefined {
   const session = privateSessionOf(projection, source);
   if (
     projection.runs.some(
       (run) =>
         run.id !== source.id &&
+        !refused.has(run.id) &&
         run.status !== "queued" &&
         !cancelledBeforeStart(run) &&
         runRanAfter(run, source) &&
@@ -245,7 +247,10 @@ export function ranOnSince(
   }
   return session === undefined &&
     projection.thread.providerInstanceId !== source.providerInstanceId &&
-    !threadModelLeftByJob(projection, projection.runs)
+    !threadModelLeftByJob(
+      projection,
+      projection.runs.filter((run) => !refused.has(run.id)),
+    )
     ? "provider-changed"
     : undefined;
 }

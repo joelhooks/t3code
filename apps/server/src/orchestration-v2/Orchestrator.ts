@@ -229,6 +229,7 @@ import {
   restartContinuationBlockReason,
   runOutcome,
 } from "./RestartBackgroundNote.ts";
+import { backgroundWorkRefusals } from "./BackgroundWorkRefusal.ts";
 import { unresumedRunEvents } from "./UnresumedRun.ts";
 import {
   isBufferedProviderNotification,
@@ -9500,7 +9501,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           isRestartContinuationSource(source, projection.providerTurns) ||
           continuationFailedBeforePrompt(source, projection.providerTurns)
         ) ||
-        ranOnSince({ ...projection, runs: allRuns }, source) !== undefined ||
+        ranOnSince(
+          { ...projection, runs: allRuns },
+          source,
+          yield* backgroundWorkRefusals(
+            projectionStore.getThreadRecords,
+            command.threadId,
+            allRuns,
+          ).pipe(mapDispatchError(command)),
+        ) !== undefined ||
         restartContinuationBlockReason(
           { ...projection, turnItems },
           source,

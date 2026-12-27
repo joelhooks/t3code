@@ -51,6 +51,7 @@ import {
   cancelledTurnItemWork,
   mergeRestartCancelledBackgroundWork,
   latestStartedRun,
+  restartOwnerRuns,
   neverStarted,
 } from "./RestartBackgroundNote.ts";
 import type { OrchestrationV2QueueHoldReason } from "@t3tools/contracts/forkOrchestration";
@@ -234,7 +235,19 @@ export const make = Effect.gen(function* () {
   const rewindUnacceptedRuns = Effect.fn("ProviderRuntimeRecoveryService.rewindUnacceptedRuns")(
     function* (stored: ProjectionStore.ProjectionRuntimeRecoveryState) {
       const cutWakes = yield* WakePrompts.cutWakes(wakePrompts, stored);
-      const projection = { ...cutWakes.projection, cutWakes };
+      const ownerRuns = yield* restartOwnerRuns(
+        projections.getThreadRecords,
+        stored.thread.id,
+        cutWakes.projection.runs,
+      ).pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("Could not verify refused starts", {
+            threadId: stored.thread.id,
+            cause,
+          }).pipe(Effect.as(cutWakes.projection.runs)),
+        ),
+      );
+      const projection = { ...cutWakes.projection, runs: ownerRuns, cutWakes };
       const runIdByAttempt = new Map(
         projection.runs.flatMap((run) =>
           (run.status === "running" || (run.status === "starting" && run.startedAt !== null)) &&

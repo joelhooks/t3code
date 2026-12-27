@@ -10,6 +10,7 @@ import {
   ProviderThreadId,
   ProviderTurnId,
   RunId,
+  RunAttemptId,
   RuntimeRequestId,
   ThreadId,
   TurnItemId,
@@ -1135,8 +1136,14 @@ it.effect("bounds runtime provider-thread reads by ownership and preserves recov
 );
 
 it.effect.each([
-  ["a wake cut before it started", { status: "starting", startedAt: null }],
-] as const)("wakes the run whose subagent lost its shell, past %s", ([, later]) =>
+  ["a wake cut before it started", true],
+  ["a refusal", true],
+  ["a delivered earlier attempt", false],
+  ["an incomplete attempt history", false],
+  ["a Stop", false],
+  ["an unrelated failure", false],
+  ["an unawaited shell", false],
+] as const)("selects the original shell owner only when safe after %s", ([scenario, wakes]) =>
   Effect.gen(function* () {
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
@@ -1166,12 +1173,116 @@ it.effect.each([
       },
     });
     const settledRun = yield* createRun(threadId, "completed", { providerThreadId });
-    yield* createRun(threadId, later.status, {
-      ordinal: 2,
-      providerThreadId,
-      completedAt: null,
-      ...later,
-    });
+    if (scenario === "a wake cut before it started") {
+      yield* createRun(threadId, "starting", { ordinal: 2, providerThreadId, startedAt: null });
+    } else {
+      const rootNodeId = NodeId.make("root:refused");
+      const activeAttemptId = RunAttemptId.make("attempt:refused");
+      const runId = yield* createRun(threadId, "failed", {
+        ordinal: 2,
+        providerThreadId,
+        activeAttemptId,
+        rootNodeId,
+        completedAt: now,
+      });
+      const earlier = scenario === "a delivered earlier attempt";
+      for (const attemptOrdinal of earlier ? [1, 2] : [1]) {
+        const delivered = earlier && attemptOrdinal === 1;
+        const id = delivered ? RunAttemptId.make("attempt:delivered") : activeAttemptId;
+        const providerTurnId = delivered ? ProviderTurnId.make("turn:delivered") : null;
+        yield* projections.apply({
+          id: EventId.make(`event:${id}`),
+          type: "run-attempt.created",
+          threadId,
+          runId,
+          occurredAt: now,
+          payload: {
+            id,
+            runId,
+            rootNodeId,
+            providerInstanceId,
+            providerThreadId,
+            providerTurnId,
+            attemptOrdinal: scenario === "an incomplete attempt history" ? 2 : attemptOrdinal,
+            reason: attemptOrdinal === 1 ? "initial" : "steering_restart",
+            status: delivered ? "superseded" : "failed",
+            startedAt: now,
+            completedAt: now,
+          },
+        });
+        if (providerTurnId !== null) {
+          yield* projections.apply({
+            id: EventId.make("event:delivered"),
+            type: "provider-turn.updated",
+            threadId,
+            runId,
+            driver,
+            occurredAt: now,
+            payload: {
+              id: providerTurnId,
+              providerThreadId,
+              nodeId: rootNodeId,
+              runAttemptId: id,
+              nativeTurnRef: null,
+              ordinal: 1,
+              status: "interrupted",
+              startedAt: now,
+              completedAt: now,
+            },
+          });
+        }
+      }
+      const item = {
+        threadId,
+        runId,
+        nodeId: rootNodeId,
+        providerThreadId,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        title: null,
+        startedAt: now,
+        completedAt: now,
+        updatedAt: now,
+      };
+      yield* projections.apply({
+        id: EventId.make("event:refusal"),
+        type: "turn-item.updated",
+        threadId,
+        runId,
+        occurredAt: now,
+        payload: {
+          ...item,
+          id: TurnItemId.make("item:refusal"),
+          ordinal: 1,
+          type: "error",
+          status: "failed",
+          failure: {
+            class: "provider_error",
+            message: "Busy",
+            code: scenario === "an unrelated failure" ? null : "background_work_running",
+            retryable: null,
+          },
+        },
+      });
+      if (scenario === "a Stop") {
+        yield* projections.apply({
+          id: EventId.make("event:stop"),
+          type: "turn-item.updated",
+          threadId,
+          runId,
+          occurredAt: now,
+          payload: {
+            ...item,
+            id: TurnItemId.make("item:stop"),
+            ordinal: 2,
+            type: "run_interrupt_request",
+            status: "completed",
+            message: "Stop",
+          },
+        });
+      }
+    }
     yield* projections.apply({
       id: EventId.make(`event:${threadId}:roster`),
       type: "provider-thread.updated",
@@ -1196,7 +1307,12 @@ it.effect.each([
         createdAt: now,
         updatedAt: now,
         pendingBackgroundTasks: [
-          { taskId: "shell", description: "sleep 150", kind: "command", parentTaskId: "agent" },
+          {
+            taskId: "shell",
+            description: "sleep 150",
+            kind: "command",
+            ...(scenario === "an unawaited shell" ? {} : { parentTaskId: "agent" }),
+          },
         ],
       },
     });
@@ -1206,6 +1322,7 @@ it.effect.each([
     const effects = yield* sql<{ readonly effect_id: string }>`
       SELECT effect_id FROM orchestration_v2_effect_outbox WHERE thread_id = ${threadId}
     `;
+    if (!wakes) return assert.deepEqual(effects, []);
     assert.deepEqual(effects, [{ effect_id: `effect:restart-continuation:${settledRun}` }]);
     const projection = yield* projections.getThreadProjection(threadId);
     assert.deepEqual(projection.runs[0]?.restartCancelledBackgroundWork, [

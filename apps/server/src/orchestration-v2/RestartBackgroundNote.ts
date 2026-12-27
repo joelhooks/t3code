@@ -1,5 +1,5 @@
 import { graphemePrefix } from "@t3tools/shared/graphemes";
-import type { MessageId, NodeId, RunId } from "@t3tools/contracts/baseSchemas";
+import type { MessageId, NodeId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   isDeliveredProviderTurn,
   latestProviderTurnForAttempt,
@@ -20,6 +20,8 @@ import {
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import { subagentHoldsCompletion } from "@t3tools/provider-core/server/subagentProjection";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import { backgroundWorkRefusals, type GetThreadRecords } from "./BackgroundWorkRefusal.ts";
+import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
 import { latestRootProviderFailure, runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 
@@ -424,6 +426,32 @@ export function runOutcome(
     ? "interrupted"
     : run.status;
 }
+
+/** Recovery may have only the last ended run for a roster. Look past consecutive refusals
+ * without putting unrelated history or rewound starts back into the recovery projection. */
+export const restartOwnerRuns = Effect.fn("RestartBackgroundNote.restartOwnerRuns")(function* <E>(
+  read: GetThreadRecords<E>,
+  threadId: ThreadId,
+  runs: ReadonlyArray<OrchestrationV2Run>,
+) {
+  const refused = yield* backgroundWorkRefusals(read, threadId, runs);
+  if (refused.size === 0) return runs;
+  const affected = new Set(
+    runs.filter((run) => refused.has(run.id)).map((run) => run.providerThreadId),
+  );
+  const known = new Set(runs.map((run) => run.id));
+  const earlier = (yield* read(threadId, ["runs"])).runs.filter(
+    (run) => affected.has(run.providerThreadId) && !known.has(run.id),
+  );
+  const skipped = yield* backgroundWorkRefusals(read, threadId, earlier);
+  const eligible = earlier.filter((run) => !skipped.has(run.id));
+  const owners = runs.filter((run) => !refused.has(run.id));
+  for (const id of affected) {
+    const previous = latestStartedRun(eligible, id);
+    if (previous) owners.push(previous);
+  }
+  return owners;
+});
 
 /** The run whose continuation carries a provider thread's lost background work. */
 export function latestStartedRun(
