@@ -22,6 +22,7 @@ import { MCP_APP_OUTPUT_KEY, readMcpAppReference } from "@t3tools/shared/mcpApp"
 import {
   commandIndicatesFailure,
   compactDynamicToolOutput,
+  DECISION_SHOW_TITLE,
   omitToolOutputImageData,
   toolOutputImages,
 } from "@t3tools/shared/toolOutput";
@@ -508,9 +509,11 @@ function projectTurnItemForWireBase(item: OrchestrationV2TurnItem): Orchestratio
       };
     case "dynamic_tool": {
       const { output: rawOutput, ...projected } = item;
-      const output = compactDynamicToolOutput(rawOutput, item.toolName);
+      const compact = compactDynamicToolOutput(rawOutput, item.toolName);
+      const output = compact?.itemId && item.status !== "completed" ? undefined : compact;
       return {
         ...projected,
+        ...(output?.itemId ? { title: DECISION_SHOW_TITLE } : {}),
         input: summarizeDynamicValue(item.input),
         ...(output === undefined ? {} : { output }),
         ...(hasDynamicValue(rawOutput) || item.outputExpired ? { outputOmitted: true } : {}),

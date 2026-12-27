@@ -83,6 +83,7 @@ import {
   withInlineContext,
 } from "../../apps/server/src/orchestration-v2/ContextHandoffDelivery.ts";
 import { AttachmentToolkit } from "../../apps/server/src/mcp/toolkits/attachment/tools.ts";
+import { DecisionShowToolkit } from "../../apps/server/src/mcp/toolkits/decisionShow/tools.ts";
 import { DeviceToolkit } from "../../apps/server/src/mcp/toolkits/device/tools.ts";
 import { FeedbackToolkit } from "../../apps/server/src/mcp/toolkits/feedback/tools.ts";
 import { RootToolkit } from "../../apps/server/src/mcp/toolkits/root/tools.ts";
@@ -612,6 +613,7 @@ const t3Toolkits = [
   PreviewToolkit,
   IssuesToolkit,
   DeviceToolkit,
+  DecisionShowToolkit,
   HtmlToolkit,
   MessageToolkit,
 ];

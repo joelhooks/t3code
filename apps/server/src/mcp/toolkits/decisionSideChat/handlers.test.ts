@@ -9,11 +9,13 @@ import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as McpSchema from "effect/ai/McpSchema";
 import * as McpServer from "effect/ai/McpServer";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import { describe } from "vite-plus/test";
 
 import * as McpToolkitSupport from "../../../../testkit/McpToolkitSupport.ts";
 import * as DecisionInbox from "../../../decisionInbox.ts";
+import { decisionItemKey } from "../../../decisionInboxSource.ts";
 import type { RemoteCardRecord } from "../../../decisionInboxRemote.ts";
 import { verifyDecisionSideChatToken } from "../../../decisionSideChatToken.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
@@ -281,6 +283,110 @@ const makeThreadsLayer = () =>
     ),
   );
 
+const decisionServer = (env: Record<string, string>) => {
+  const inbox = Layer.effect(
+    DecisionInbox.DecisionInbox,
+    DecisionInbox.make({ readEnv: (name) => env[name] }),
+  ).pipe(
+    Layer.provide(ProcessRunner.layer),
+    Layer.provide(NodeServices.layer),
+    Layer.provide(NodeCrypto.layer),
+  );
+  return Layer.merge(
+    McpHttpServer.layerDecisionShowToolkit,
+    McpHttpServer.layerDecisionSideChatToolkit,
+  ).pipe(
+    Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+    Layer.provide(inbox),
+    Layer.provide(makeThreadsLayer()),
+    Layer.provide(McpToolkitSupport.makeMcpTestBaseLayer({ name: "decision-inbox" })),
+  );
+};
+
+it.live(
+  "offers decision_show only for configured sources, independently of side-chat credentials",
+  () =>
+    Effect.gen(function* () {
+      const tools = Effect.map(McpServer.McpServer, (server) =>
+        server.tools.map(({ tool }) => tool.name),
+      );
+      expect(yield* tools.pipe(Effect.provide(decisionServer({})))).toEqual([]);
+      for (const env of [
+        { T3CODE_DECISION_INBOX_COMMAND: "list-inbox" },
+        {
+          T3CODE_DECISION_INBOX_URL: "https://inbox.example",
+          T3CODE_DECISION_INBOX_TOKEN: PERSON_TOKEN,
+        },
+      ]) {
+        expect(yield* tools.pipe(Effect.provide(decisionServer(env)))).toEqual(["decision_show"]);
+      }
+    }),
+);
+
+it.live(
+  "shows only a waiting decision reference and rejects stale, ambiguous or authored cards",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const file = yield* fs.makeTempFileScoped({ suffix: ".json" });
+      const env: Record<string, string> = { T3CODE_DECISION_INBOX_FILE: file };
+      const open = { project: "web", itemId: "deploy" };
+      const later = { project: "app", itemId: "release" };
+      yield* fs.writeFileString(
+        file,
+        JSON.stringify(
+          [
+            open,
+            { ...later, status: "deferred" },
+            { ...later, project: "web" },
+            { project: "app", itemId: "done", status: "answered" },
+            { project: "app", itemId: "closed", status: "resolved" },
+          ].map((item) => ({ ...item, title: "Release?", body: "Private terms" })),
+        ),
+      );
+      const scope = threadScope(UNBOUND_THREAD_ID);
+      const show = (id: string) => callTool("decision_show", { id }, scope);
+      yield* Effect.gen(function* () {
+        for (const [id, ref] of [
+          [open.itemId, open],
+          [decisionItemKey(later), later],
+        ] as const) {
+          const result = yield* show(id);
+          expect(result.isError).toBe(false);
+          expect(result.structuredContent).toEqual(ref);
+          expect(result.content).toEqual([{ type: "text", text: "Open the Inbox to answer" }]);
+        }
+        for (const key of ["title", "body", "guard", "choices", "environmentId"]) {
+          const invalid = yield* Effect.flip(
+            callTool("decision_show", { id: open.itemId, [key]: "extra" }, scope),
+          );
+          expect(invalid).toMatchObject({ _tag: "InvalidParams" });
+        }
+        expect(
+          yield* Effect.flip(callTool("decision_show", { id: open.itemId }, outsideClientScope)),
+        ).toMatchObject({ _tag: "InvalidParams" });
+        for (const [id, reason] of [
+          ["release", "ambiguous"],
+          ["missing", "found"],
+          ["done", "no longer"],
+          ["closed", "no longer"],
+        ] as const) {
+          const result = yield* show(id);
+          expect(result.isError).toBe(true);
+          expect(result.structuredContent).toBeUndefined();
+          expect(result.content).toMatchObject([
+            { type: "text", text: expect.stringContaining(reason) },
+          ]);
+        }
+        delete env.T3CODE_DECISION_INBOX_FILE;
+        const stale = yield* show(open.itemId);
+        expect(stale.isError).toBe(true);
+        expect(stale.structuredContent).toBeUndefined();
+        expect(stale.content[0]).toMatchObject({ text: expect.stringContaining("configured") });
+      }).pipe(Effect.provide(decisionServer(env)));
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
 describe("decisionSideChat MCP toolkit", () => {
   it("never exposes any ruling, submit, answer, or undo tool", () => {
     const names = Object.keys(DecisionSideChatToolkit.tools).sort();
@@ -293,30 +399,6 @@ describe("decisionSideChat MCP toolkit", () => {
       expect(name.toLowerCase()).not.toMatch(/submit|answer|rule|ruling|undo/u);
     }
   });
-
-  it.live("does not register tools when remote side-chat secret is missing", () =>
-    Effect.gen(function* () {
-      const inboxLayer = Layer.effect(
-        DecisionInbox.DecisionInbox,
-        DecisionInbox.make({ readEnv: () => undefined }),
-      ).pipe(
-        Layer.provide(ProcessRunner.layer),
-        Layer.provide(NodeServices.layer),
-        Layer.provide(NodeCrypto.layer),
-      );
-      const serverLayer = McpHttpServer.layerDecisionSideChatToolkit.pipe(
-        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
-        Layer.provide(inboxLayer),
-        Layer.provide(makeThreadsLayer()),
-        Layer.provide(McpToolkitSupport.makeMcpTestBaseLayer({ name: "decision-side-chat-off" })),
-      );
-
-      const tools = yield* Effect.map(McpServer.McpServer, (server) =>
-        server.tools.map(({ tool }) => tool.name),
-      ).pipe(Effect.provide(serverLayer));
-      expect(tools).toEqual([]);
-    }),
-  );
 
   it.live(
     "serves get, annotate, and wake with card-scoped HS256 JWTs and refuses unbound or mismatched calls",
@@ -331,20 +413,7 @@ describe("decisionSideChat MCP toolkit", () => {
           T3CODE_DECISION_INBOX_TOKEN: PERSON_TOKEN,
           T3CODE_DECISION_INBOX_SIDE_CHAT_SECRET: SIDE_CHAT_SECRET,
         };
-        const inboxLayer = Layer.effect(
-          DecisionInbox.DecisionInbox,
-          DecisionInbox.make({ readEnv: (name) => env[name] }),
-        ).pipe(
-          Layer.provide(ProcessRunner.layer),
-          Layer.provide(NodeServices.layer),
-          Layer.provide(NodeCrypto.layer),
-        );
-        const serverLayer = McpHttpServer.layerDecisionSideChatToolkit.pipe(
-          Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
-          Layer.provide(inboxLayer),
-          Layer.provide(makeThreadsLayer()),
-          Layer.provide(McpToolkitSupport.makeMcpTestBaseLayer({ name: "decision-side-chat-on" })),
-        );
+        const serverLayer = decisionServer(env);
 
         yield* Effect.gen(function* () {
           const mcp = yield* McpServer.McpServer;
@@ -352,7 +421,14 @@ describe("decisionSideChat MCP toolkit", () => {
             "decision_AnnotateDecision_send",
             "decision_GetDecision_ask",
             "decision_WakeDecision_send",
+            "decision_show",
           ]);
+          const shown = yield* callTool(
+            "decision_show",
+            { id: "dec-bound-1" },
+            threadScope(UNBOUND_THREAD_ID),
+          );
+          expect(shown.structuredContent).toEqual({ project: "billing", itemId: "dec-bound-1" });
 
           // Read bound decision card.
           const readResult = yield* callTool(

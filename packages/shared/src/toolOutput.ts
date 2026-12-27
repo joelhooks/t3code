@@ -18,6 +18,7 @@ import {
 import { readProgramTally, type ProgramTally } from "./programTally.ts";
 import { resolveT3McpToolId } from "./t3McpToolPresentation.ts";
 
+export const DECISION_SHOW_TITLE = "Open the Inbox to answer";
 export const SEND_TO_USER_TOOL_NAME = "send_to_user";
 const HOME_WIDGET_SET_TOOL_NAME = "t3_widget_set";
 // 4,000 UTF-16 units stay inside MAX_PARSED_BYTES even as 3-byte characters.
@@ -57,6 +58,8 @@ interface CompactToolOutput {
   taskId?: string;
   scheduledTaskId?: string;
   status?: "rolled_back";
+  project?: string;
+  itemId?: string;
   htmlRender?: HtmlRenderReference;
   [MCP_APP_OUTPUT_KEY]?: McpAppReference;
   thread?: { threadId: string; title?: string; link?: string };
@@ -168,7 +171,8 @@ export function compactDynamicToolOutput(
   value: unknown,
   toolName?: string | null,
 ): CompactToolOutput | undefined {
-  const readsThread = resolveT3McpToolId(toolName) === "t3_thread_read";
+  const tool = resolveT3McpToolId(toolName);
+  const readsThread = tool === "t3_thread_read";
   const budget: ResultReadBudget = {
     // Thread-read pages can exceed the generic envelope budget before JSON escaping.
     remainingBytes: readsThread ? 128 * 1024 : MAX_PARSED_BYTES,
@@ -177,18 +181,24 @@ export function compactDynamicToolOutput(
   };
   const result = readResult(value, budget);
   const output: CompactToolOutput = result.failed ? { isError: true } : {};
-  if (resolveT3McpToolId(toolName) === "tool_execute") {
+  if (tool === "tool_execute") {
     const tally = readProgramTally(value);
     if (tally !== undefined) output.programTally = tally;
   }
   const data = budget.exceeded ? undefined : result.data;
+  if (tool === "decision_show") {
+    if (result.failed) return output;
+    const project = boundedId(data?.project);
+    const itemId = boundedId(data?.itemId);
+    return project && itemId ? { project, itemId } : undefined;
+  }
   if (data !== undefined) {
     for (const key of ["threadId", "messageId", "taskId", "scheduledTaskId"] as const) {
       const id = boundedId(data[key]);
       if (id !== undefined) output[key] = id;
     }
     if (
-      THREAD_ACTION_TOOLS.has(resolveT3McpToolId(toolName) ?? "") &&
+      THREAD_ACTION_TOOLS.has(tool ?? "") &&
       typeof data.link === "string" &&
       data.link.length <= 2048
     ) {
@@ -296,6 +306,17 @@ export function compactDynamicToolOutput(
 
 // OpenCode 2 Code Mode reports a script's nested T3 tool calls as one item with the script's result.
 const OPENCODE_CODE_MODE_TOOL_NAME = "execute";
+
+export function decisionFromToolItem(item: {
+  readonly toolName: string | null | undefined;
+  readonly output?: unknown;
+}) {
+  if (resolveT3McpToolId(item.toolName) !== "decision_show") return undefined;
+  const output = compactDynamicToolOutput(item.output, item.toolName);
+  return output?.project && output.itemId
+    ? { project: output.project, itemId: output.itemId }
+    : undefined;
+}
 
 export function htmlRenderFromToolItem(item: {
   readonly toolName: string | null | undefined;

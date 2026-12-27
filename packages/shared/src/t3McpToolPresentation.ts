@@ -462,6 +462,7 @@ const T3_MCP_TOOL_DEFINITIONS = {
     "environment-update",
   ),
   awakes_watch: tool(["Use", "Using", "Used", "thread watches"], "schedule-update"),
+  decision_show: tool(["Show", "Showing", "Showed", "an Inbox decision"], "question-read"),
   decision_GetDecision_ask: tool(["Read", "Reading", "Read", "a decision card"], "question-read"),
   decision_AnnotateDecision_send: tool(
     ["Annotate", "Annotating", "Annotated", "a decision card"],

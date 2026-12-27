@@ -140,9 +140,33 @@ type DecisionInboxMutationError =
   | DecisionInboxItemNotFoundError
   | DecisionInboxItemClosedError;
 
+class DecisionLookupError extends Schema.TaggedError<DecisionLookupError>()("DecisionLookupError", {
+  reason: Schema.Literals(["unconfigured", "unknown", "ambiguous", "closed"]),
+}) {
+  override get message(): string {
+    switch (this.reason) {
+      case "unconfigured":
+        return "No Decision Inbox is configured in this environment.";
+      case "unknown":
+        return "No decision with that ID was found in the Inbox.";
+      case "ambiguous":
+        return 'That decision ID is ambiguous, so use the exact ["project","itemId"] key.';
+      case "closed":
+        return "That decision is no longer waiting for an answer.";
+    }
+  }
+}
+
 export class DecisionInbox extends Context.Service<
   DecisionInbox,
   {
+    readonly isConfigured: () => boolean;
+    readonly resolveWaiting: (
+      id: string,
+    ) => Effect.Effect<
+      Pick<DecisionInboxItem, "project" | "itemId">,
+      DecisionLookupError | DecisionInboxUnavailableError
+    >;
     readonly list: () => Effect.Effect<DecisionInboxListResponse, DecisionInboxUnavailableError>;
     readonly subscribe: () => Stream.Stream<
       DecisionInboxListResponse,
@@ -858,6 +882,26 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
     return toListResponse(snapshot, backend.name);
   });
 
+  const isConfigured = () => {
+    const remote = resolveRemoteDecisionInboxConfig(readEnv);
+    return (
+      remote._tag === "configured" ||
+      (remote._tag === "unconfigured" && configuredBackend() !== null)
+    );
+  };
+
+  const resolveWaiting = Effect.fn("DecisionInbox.resolveWaiting")(function* (id: string) {
+    const { source, items } = yield* list();
+    if (source === null) return yield* new DecisionLookupError({ reason: "unconfigured" });
+    const matches = items.filter((item) => item.itemId === id || decisionItemKey(item) === id);
+    const [item] = matches;
+    if (!item) return yield* new DecisionLookupError({ reason: "unknown" });
+    if (matches.length > 1) return yield* new DecisionLookupError({ reason: "ambiguous" });
+    if (decisionInboxBucket(item) === null)
+      return yield* new DecisionLookupError({ reason: "closed" });
+    return { project: item.project, itemId: item.itemId };
+  });
+
   const publishResponse = Effect.fn("DecisionInbox.publishResponse")(function* (
     response: DecisionInboxListResponse,
   ) {
@@ -1410,6 +1454,8 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
   });
 
   return DecisionInbox.of({
+    isConfigured,
+    resolveWaiting,
     list,
     subscribe,
     answer,
