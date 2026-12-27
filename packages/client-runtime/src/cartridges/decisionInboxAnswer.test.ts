@@ -573,4 +573,17 @@ describe("decision inbox state", () => {
     expect(findDecisionQueueItemById(queue, "dec-waiting")?.section).toBe("waiting");
     expect(findDecisionQueueItemById(queue, "missing")).toBeNull();
   });
+
+  it("classifies 403 EnvironmentHttpForbiddenError as denied and keeps reversible guarded badges accurate", () => {
+    expect(classifyDecisionInboxFailure({ _tag: "EnvironmentHttpForbiddenError" })).toBe("denied");
+    const reversibleGuarded: DecisionInboxItem = {
+      ...guarded,
+      reversible: { value: true, why: "Can be refunded." },
+    };
+    const resolved = resolveInlineDecision(
+      { status: "live", response: inbox([reversibleGuarded]) },
+      reversibleGuarded,
+    );
+    expect(resolved).toMatchObject({ kind: "guarded", badge: "Money guard" });
+  });
 });

@@ -91,7 +91,7 @@ export function resolveInlineDecision(live: DecisionInboxLiveState, ref: Decisio
       kind: "guarded",
       key,
       title: decisionDisplayText(item.title),
-      badge: IRREVERSIBLE_BADGES[item.guard.class],
+      badge: decisionRiskBadge(item) ?? IRREVERSIBLE_BADGES[item.guard.class],
       specifics: item.guard.specifics,
       status: item.status,
     } as const;
@@ -371,7 +371,11 @@ export function classifyDecisionInboxFailure(error: unknown): DecisionInboxFailu
   // Servers without this endpoint answer 404, or 200 with the web app's HTML, which fails to decode.
   if (tag === "RemoteEnvironmentAuthInvalidJsonError") return "unsupported";
   if (tag === "RemoteEnvironmentAuthUndeclaredStatusError" && status === 404) return "unsupported";
-  if (tag === "EnvironmentScopeRequiredError" || tag === "EnvironmentAuthorizationError") {
+  if (
+    tag === "EnvironmentScopeRequiredError" ||
+    tag === "EnvironmentAuthorizationError" ||
+    tag === "EnvironmentHttpForbiddenError"
+  ) {
     return "denied";
   }
   if (tag === "DecisionInboxUnavailableError") return "unavailable";
