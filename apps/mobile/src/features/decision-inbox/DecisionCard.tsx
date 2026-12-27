@@ -124,7 +124,7 @@ export function InlineDecisionCard({
         <View className="flex-row flex-wrap items-center gap-2">
           <Text
             textRole="caption"
-            className="rounded-full bg-danger px-2.5 py-1 font-t3-semibold text-white"
+            className="rounded-full bg-danger px-2.5 py-1 font-t3-semibold text-danger-foreground"
           >
             {m(state.badge)}
           </Text>
