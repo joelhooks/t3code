@@ -1,5 +1,7 @@
 import {
   CommandId,
+  EventId,
+  TurnItemId,
   MessageId,
   ScheduledTaskId,
   ThreadId,
@@ -12,6 +14,7 @@ import {
   managedRuntimeModeDenial,
 } from "@t3tools/contracts/managedPolicy";
 import {
+  ORCHESTRATION_V2_BACKGROUND_WORK_RUNNING_CODE,
   type OrchestrationV2Run,
   OrchestrationV2ThreadReference,
 } from "@t3tools/contracts/orchestrationV2";
@@ -64,6 +67,9 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { backgroundWorkRefusals } from "../orchestration-v2/BackgroundWorkRefusal.ts";
+import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
+import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as Metrics from "../observability/Metrics.ts";
@@ -292,6 +298,7 @@ interface ScheduledTaskRow {
   readonly last_run_status: string;
   readonly last_run_error: string | null;
   readonly last_run_queued: number;
+  readonly pending_outcome_thread_id: ThreadId | null;
   readonly pending_outcome_message_id: MessageId | null;
   readonly run_count: number;
   readonly gate_script: string | null;
@@ -382,6 +389,8 @@ function iso(value: DateTime.DateTime): string {
 }
 
 const RUN_OUTCOME_WAIT_MS = 24 * 60 * 60 * 1_000;
+const WAITING_FOR_BACKGROUND = "Scheduled run waiting for background work to finish.";
+const WAIT_WARNING_MS = 5 * 60_000;
 const HELD_OCCURRENCE_ERROR =
   "A previous occurrence is held in the thread queue. Resume or remove it to run this task again.";
 const UNSUCCESSFUL_RUN_ERRORS = {
@@ -584,6 +593,8 @@ export const layer = Layer.effect(
     const mac = yield* Mac.Mac;
     const threadLaunch = yield* ThreadLaunchService.ThreadLaunchService;
     const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
     const serviceScope = yield* Effect.scope;
     // Every outcome write names its own run, so a newer run's watch replaces the task's last one.
     // A steering task would otherwise leave one watch per occurrence on a turn that never ends.
@@ -673,6 +684,7 @@ export const layer = Layer.effect(
         last_run_status,
         last_run_error,
         last_run_queued,
+        pending_outcome_thread_id,
         pending_outcome_message_id,
         run_count,
         gate_script,
@@ -720,6 +732,7 @@ export const layer = Layer.effect(
         last_run_status,
         last_run_error,
         last_run_queued,
+        pending_outcome_thread_id,
         pending_outcome_message_id,
         run_count,
         gate_script,
@@ -744,6 +757,7 @@ export const layer = Layer.effect(
         task: withPolicy(
           yield* decodeRow(row, origin === undefined ? yield* readWebhookOrigin : origin),
         ),
+        pendingThreadId: row.pending_outcome_thread_id,
         pendingMessageId: row.pending_outcome_message_id,
       };
     });
@@ -931,6 +945,14 @@ export const layer = Layer.effect(
             taskError("Could not delete schedule task.", { taskId: id, cause }),
           ),
         );
+
+    const cancelWaiting = (id: ScheduledTaskId) =>
+      sql`
+        UPDATE scheduled_tasks SET last_run_status = 'failed', last_run_queued = 0,
+          last_run_error = 'Scheduled run cancelled.',
+          pending_outcome_message_id = NULL, pending_outcome_thread_id = NULL
+        WHERE task_id = ${id} AND last_run_error = ${WAITING_FOR_BACKGROUND}
+      `;
 
     const markRunning = (id: ScheduledTaskId, startedAtIso: string, webhookDeliveryId?: string) =>
       sql<{ task_id: string }>`
@@ -1221,6 +1243,222 @@ export const layer = Layer.effect(
           active = next;
         }
       };
+      const waitItemId = TurnItemId.make(`scheduled-wait:${messageId}`);
+      // One timeline row follows this occurrence across retries. It never enters the prompt.
+      const showWait = Effect.fn("ScheduledTaskService.showWait")(function* (
+        title: string,
+        run?: OrchestrationV2Run,
+      ) {
+        const { turnItems } = yield* threadManagement.getThreadRecords(threadId, ["turnItems"], {
+          turnItemId: waitItemId,
+        });
+        const previous = turnItems.find((item) => item.id === waitItemId);
+        if (previous?.title === title || (!previous && !run)) return;
+        const now = yield* DateTime.now;
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make(yield* random.uuidV4().pipe(Effect.orDie)),
+              type: "turn-item.updated",
+              threadId,
+              occurredAt: now,
+              payload: {
+                id: waitItemId,
+                threadId,
+                runId: previous?.runId ?? run?.id ?? null,
+                nodeId: previous?.nodeId ?? run?.rootNodeId ?? null,
+                providerThreadId: previous?.providerThreadId ?? run?.providerThreadId ?? null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: previous?.ordinal ?? 0,
+                status: "completed",
+                type: "system_notice",
+                title,
+                message: title,
+                startedAt: previous?.startedAt ?? now,
+                updatedAt: now,
+                completedAt: now,
+              },
+            },
+          ],
+        });
+      });
+      const warn = Effect.fn("ScheduledTaskService.warn")(function* (text: string) {
+        const commandId = CommandId.make(`scheduled-task-warning:${messageId}`);
+        if (yield* threadManagement.hasAcceptedReceipt(commandId)) return;
+        yield* threadManagement
+          .dispatch({
+            type: "message.record",
+            commandId,
+            threadId,
+            messageId: MessageId.make(`scheduled-task-warning:${messageId}`),
+            text,
+            delivery: { wake: "never", sender: { label: "Schedule" } },
+          })
+          .pipe(
+            Effect.catch((cause) =>
+              Effect.logWarning("Could not show scheduled run warning", { taskId, cause }),
+            ),
+          );
+      });
+      const endWait = Effect.fn("ScheduledTaskService.endWait")(function* (reason: string | null) {
+        const changed = yield* sql`
+          UPDATE scheduled_tasks SET last_run_error = ${reason}, last_run_queued = 0,
+            last_run_status = ${reason === null ? "succeeded" : "failed"}
+            ${reason === null ? sql`` : sql`, pending_outcome_message_id = NULL, pending_outcome_thread_id = NULL`}
+          WHERE task_id = ${taskId} AND pending_outcome_message_id = ${messageId}
+            ${reason === null ? sql`AND last_run_error = ${WAITING_FOR_BACKGROUND}` : sql``}
+          RETURNING task_id
+        `;
+        yield* showWait(reason ?? "Scheduled run released.");
+        if (changed.length > 0) yield* notifyChanged;
+      });
+
+      const retryRefused = Effect.fn("ScheduledTaskService.retryRefused")(function* (
+        run: OrchestrationV2Run,
+      ) {
+        const subscription = yield* PubSub.subscribe(changesPubSub);
+        const commandId = CommandId.make(`scheduled-task-retry:${run.id}`);
+        const stop = (reason: string) => endWait(reason).pipe(Effect.as("end" as const));
+        let sawOwner = false;
+        let delay = 2_000;
+        while (true) {
+          const afterSequence = yield* threadManagement.getThreadEventSequence(threadId);
+          const records = yield* threadManagement.getThreadRecords(
+            threadId,
+            ["messages", "providerThreads", "providerSessions"],
+            {
+              messageIds: [messageId],
+              providerThreadsWithPendingBackgroundTasksOnly: true,
+            },
+          );
+          const message = records.messages.find((m) => m.id === messageId);
+          if (message?.runId !== run.id) return "follow" as const;
+          if (message.role !== "user" || message.scheduledTaskId !== taskId)
+            return "failed" as const;
+          const { thread: current } = records;
+          if (current.archivedAt !== null || current.deletedAt !== null)
+            return yield* stop("Scheduled run cancelled because the thread closed.");
+          if (
+            current.wakeStop != null &&
+            Date.parse(current.wakeStop.stoppedAt) >= Date.parse(startedAtIso)
+          )
+            return yield* stop("Scheduled run stopped.");
+          const latest = yield* readRunsFrom(run.id);
+          const failed = latest.find((candidate) => candidate.id === run.id);
+          if (
+            !failed ||
+            failed.userMessageId !== messageId ||
+            followContinuation(failed, latest).id !== run.id
+          )
+            return "follow" as const;
+          const found = yield* findTaskWithOutcome(taskId, null);
+          if (
+            !found ||
+            found.pendingMessageId !== messageId ||
+            found.task.lastRunAt !== startedAtIso ||
+            !found.task.enabled ||
+            found.task.schedule.type === "webhook" ||
+            found.task.projectId !== current.projectId ||
+            (found.task.threadId !== threadId &&
+              scheduledTaskThreadMode(found.task) !== "new_thread")
+          )
+            return yield* stop("Scheduled run cancelled.");
+          const markedWaiting = found.task.lastRunError === WAITING_FOR_BACKGROUND;
+          const blocked =
+            records.providerThreads.some(
+              (provider) =>
+                (provider.pendingBackgroundTasks?.length ?? 0) > 0 &&
+                !records.providerSessions.some(
+                  (session) =>
+                    session.id === provider.providerSessionId &&
+                    (session.status === "stopped" || session.status === "error"),
+                ),
+            ) || (yield* outbox.hasPendingRestartContinuation(threadId));
+          if (
+            (!markedWaiting || !blocked) &&
+            !(yield* backgroundWorkRefusals(threadManagement.getThreadRecords, threadId, [
+              failed,
+            ])).has(run.id)
+          )
+            return "failed" as const;
+          if (!markedWaiting) {
+            yield* showWait(WAITING_FOR_BACKGROUND, run);
+            const marked = yield* sql`
+              UPDATE scheduled_tasks SET last_run_status = 'succeeded', last_run_queued = 1, last_run_error = ${WAITING_FOR_BACKGROUND}
+              WHERE task_id = ${taskId} AND enabled = 1 AND pending_outcome_message_id = ${messageId}
+              RETURNING task_id
+            `;
+            if (marked.length > 0) yield* notifyChanged;
+            continue;
+          }
+          const now = yield* Clock.currentTimeMillis;
+          const refusals = latest.filter((candidate) => candidate.userMessageId === messageId);
+          const waited = now - DateTime.toEpochMillis(refusals[0]?.completedAt ?? run.requestedAt);
+          const backoff = Math.min(60_000, 2_000 * 2 ** (refusals.length - 1));
+          const remaining =
+            DateTime.toEpochMillis(run.completedAt ?? run.requestedAt) + backoff - now;
+          if (blocked || (!sawOwner && remaining > 0)) {
+            sawOwner ||= blocked;
+            if (waited >= WAIT_WARNING_MS)
+              yield* warn(
+                "This scheduled run is still waiting for background work to finish. It will retry automatically.",
+              );
+            const changed = threadManagement
+              .streamStoredEventsFrom({ threadId, afterSequence })
+              .pipe(
+                Stream.filter(
+                  ({ event }) =>
+                    event.type === "provider-thread.updated" ||
+                    event.type === "provider-session.updated" ||
+                    event.type === "thread.metadata-updated" ||
+                    event.type === "thread.deleted" ||
+                    event.type === "run.created" ||
+                    event.type === "run.updated" ||
+                    (event.type === "turn-item.updated" &&
+                      event.payload.type === "run_interrupt_request"),
+                ),
+                Stream.runHead,
+              );
+            yield* Effect.raceFirst(changed, PubSub.take(subscription)).pipe(
+              Effect.timeoutOption(blocked ? delay : remaining),
+            );
+            delay = Math.min(60_000, delay * 2);
+            continue;
+          }
+          // A Stop, replacement or new delivery evidence during the reads invalidates the decision.
+          const fresh = yield* findTaskWithOutcome(taskId, null);
+          if (
+            fresh?.pendingMessageId !== messageId ||
+            !fresh.task.enabled ||
+            fresh.task.updatedAt !== found.task.updatedAt ||
+            (yield* threadManagement.getThreadEventSequence(threadId)) !== afterSequence
+          )
+            continue;
+          const sent = yield* threadManagement
+            .sendToThread({
+              threadId,
+              projectId: current.projectId,
+              commandId,
+              messageId,
+              scheduledTaskId: taskId,
+              text: message.text,
+              attachments: message.attachments,
+              mode: "queue",
+              ...(run.freshContext === true ? { freshContext: true } : {}),
+              createdBy: message.createdBy,
+              creationSource: message.creationSource,
+            })
+            .pipe(Effect.result);
+          if (Result.isSuccess(sent) || (yield* threadManagement.hasAcceptedReceipt(commandId)))
+            return "follow" as const;
+          const reason = "The scheduled run could not retry after background work blocked it.";
+          yield* warn(reason);
+          return yield* stop(reason);
+        }
+      }, Effect.scoped);
+
       // The task reads as queued while its message waits in a queued run, whichever run that is.
       const markQueued = (queued: boolean) =>
         sql`
@@ -1233,24 +1471,30 @@ export const layer = Layer.effect(
       // Each wait is bounded, so a message can wait in the queue or a turn for any length of
       // time. A newer run of the task replaces this watch, and a deleted task ends it.
       while (true) {
-        const [stillThisRun] = yield* sql`
-          SELECT 1 AS present FROM scheduled_tasks
+        const [stillThisRun] = yield* sql<{ last_run_error: string | null }>`
+          SELECT last_run_error FROM scheduled_tasks
           WHERE task_id = ${taskId} AND last_run_at = ${startedAtIso}
             AND pending_outcome_message_id = ${messageId}
         `;
         if (stillThisRun === undefined) return;
+        const waiting = stillThisRun.last_run_error === WAITING_FOR_BACKGROUND;
         const afterSequence = yield* threadManagement.getThreadEventSequence(threadId);
         const messageRunId = yield* readMessageRunId;
         if (messageRunId == null) {
+          if (waiting) yield* endWait("Scheduled run cancelled.");
           if (yield* markQueued(false)) yield* notifyChanged;
           return yield* finished;
         }
         const runs = yield* readRunsFrom(messageRunId);
         const baseRun = runs.find((candidate) => candidate.id === messageRunId);
-        if (baseRun === undefined) return yield* finished;
+        if (baseRun === undefined) {
+          if (waiting) yield* endWait("Scheduled run cancelled.");
+          return yield* finished;
+        }
         const current = followContinuation(baseRun, runs);
         const runId = current.id;
         const isContinuation = runId !== messageRunId;
+        if (waiting && (isContinuation || current.status !== "failed")) yield* endWait(null);
         // A declined steer, or one the turn ended without reading, requeues the message as its
         // own run; Send now moves it into the running turn.
         const movedToNewRun = Stream.merge(
@@ -1370,6 +1614,22 @@ export const layer = Layer.effect(
           { turnItemRunId: run.id, turnItemTypes: ["error"], turnItemStatuses: ["failed"] },
         );
         const failure = latestRootProviderFailure(run, turnItems);
+        if (
+          failure?.code === ORCHESTRATION_V2_BACKGROUND_WORK_RUNNING_CODE &&
+          run.id === messageRunId &&
+          run.userMessageId === messageId &&
+          !isContinuation &&
+          ["manual", "scheduled"].some(
+            (trigger) =>
+              messageId ===
+              `scheduled-task-message:${directRunFireKey(taskId, DateTime.makeUnsafe(startedAtIso), trigger)}`,
+          )
+        ) {
+          const result = yield* retryRefused(run);
+          if (result === "follow") continue;
+          if (result === "end") return;
+        }
+        if (waiting && !isContinuation) yield* endWait(null);
         const error =
           failure?.message ??
           (run.status === "completed"
@@ -1567,6 +1827,18 @@ export const layer = Layer.effect(
         ) {
           return { task: active, threadId: null, dispatchFailed: false };
         }
+        if (
+          trigger === "scheduled" &&
+          pendingMessageId !== null &&
+          active.lastRunError === WAITING_FOR_BACKGROUND
+        ) {
+          yield* rescheduleMissedRun(
+            active,
+            startedAt,
+            "previous occurrence waiting for background work",
+          );
+          return { task: active, threadId: null, dispatchFailed: false };
+        }
         // A thread that stays busy would otherwise collect one copy of the
         // prompt per interval. A failed read falls through to the normal send.
         const checksQueuedRun =
@@ -1674,7 +1946,58 @@ export const layer = Layer.effect(
           if (reason !== null) return yield* new WebhookDeliverySkipped({ reason });
         }
 
-        if (webhook === undefined) yield* markRunning(active.id, startedAtIso);
+        if (
+          trigger === "scheduled" &&
+          pendingMessageId !== null &&
+          found.pendingThreadId !== null
+        ) {
+          // The run can fail before its outcome watch publishes the wait, including on startup.
+          // Keep the check and the replacement of that pending outcome in one transaction.
+          const pendingThreadId = found.pendingThreadId;
+          const skipped = yield* sql
+            .withTransaction(
+              Effect.gen(function* () {
+                const latest = yield* findTaskWithOutcome(active.id, null);
+                if (!latest || !latest.task.enabled || latest.task.updatedAt !== active.updatedAt)
+                  return true;
+                if (latest.pendingMessageId === pendingMessageId) {
+                  const { runs } = yield* threadManagement.getThreadRecords(
+                    pendingThreadId,
+                    ["runs"],
+                    {
+                      runForMessageId: pendingMessageId,
+                    },
+                  );
+                  if (
+                    latest.task.lastRunError === WAITING_FOR_BACKGROUND ||
+                    (yield* backgroundWorkRefusals(
+                      threadManagement.getThreadRecords,
+                      pendingThreadId,
+                      runs.filter((run) => run.userMessageId === pendingMessageId),
+                    )).size > 0
+                  ) {
+                    yield* rescheduleMissedRun(
+                      active,
+                      startedAt,
+                      "previous occurrence waiting for background work",
+                    );
+                    return true;
+                  }
+                }
+                yield* markRunning(active.id, startedAtIso);
+                return false;
+              }),
+            )
+            .pipe(
+              Effect.mapError((cause) =>
+                taskError("Could not check the previous scheduled run.", {
+                  taskId: active.id,
+                  cause,
+                }),
+              ),
+            );
+          if (skipped) return { task: active, threadId: null, dispatchFailed: false };
+        } else if (webhook === undefined) yield* markRunning(active.id, startedAtIso);
         else
           yield* sql
             .withTransaction(
@@ -2513,6 +2836,16 @@ export const layer = Layer.effect(
         threadId === null && input.unbindThread === true ? (existingTask?.threadId ?? null) : null,
         webhook,
       );
+      if (
+        existingTask?.lastRunError === WAITING_FOR_BACKGROUND &&
+        (!enabled ||
+          existingTask.threadId !== threadId ||
+          existingTask.projectId !== task.projectId ||
+          scheduledTaskThreadMode(existingTask) !== threadMode ||
+          schedule.type === "webhook")
+      ) {
+        yield* cancelWaiting(id);
+      }
       return (yield* findTask(id, origin)) ?? task;
     });
 
@@ -2562,6 +2895,10 @@ export const layer = Layer.effect(
       );
       if (updated.length === 0) {
         return yield* taskError("Schedule task not found.", { taskId: input.id });
+      }
+      if (!input.enabled && existing.lastRunError === WAITING_FOR_BACKGROUND) {
+        yield* cancelWaiting(input.id);
+        return { task: (yield* findTask(input.id, origin))!, changed: true };
       }
       return {
         task: { ...existing, enabled: input.enabled, nextRunAt: next, updatedAt: iso(now) },

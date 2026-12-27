@@ -6,6 +6,7 @@ import {
   EventId,
   MessageId,
   ProjectId,
+  ProviderTurnId,
   RunId,
   ScheduledTaskId,
   SecretRef,
@@ -17,6 +18,9 @@ import {
   ScheduledTaskError,
   type ScheduledTaskUpsertInput,
 } from "@t3tools/contracts/scheduledTask";
+import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { ContextHandoffBackgroundWorkError } from "@t3tools/provider-core/server/failure";
+import * as ProviderRuntimeRecovery from "../orchestration-v2/ProviderRuntimeRecoveryService.ts";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -1043,6 +1047,364 @@ it.effect.each([
       assert.equal(finalTask?.lastRunError, outcome.error);
       assert.equal(finalTask?.runCount, 1);
     }).pipe(Effect.provide(layer));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect.each([
+  "release",
+  "restart",
+  "lost reply",
+  "pause",
+  "delete",
+  "Stop",
+  "rebind",
+  "retry",
+  "no roster",
+  "delivered turn",
+  "failed retry",
+  "pause and resume",
+] as const)("a refused scheduled run waits for its owner and respects %s", (action) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const projectId = ProjectId.make("project:test");
+    const threadId = ThreadId.make("thread:refused");
+    const id = ScheduledTaskId.make("task:refused");
+    const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
+    const captured = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+    const adapter = makeCapturingCodexAdapter(captured, { response: "ok", modelSelection });
+    const refused = yield* Ref.make(false);
+    const accepted = yield* Deferred.make<void>();
+    const layer = makeScheduledTaskServiceLayer({
+      sql,
+      adapters: [
+        {
+          ...adapter,
+          openSession: (input) =>
+            adapter.openSession(input).pipe(
+              Effect.map((session) => ({
+                ...session,
+                idleTimeoutMs: 15 * 60_000,
+                startTurn: (turn) =>
+                  Effect.gen(function* () {
+                    if (
+                      turn.message.scheduledTaskId === id &&
+                      !(yield* Ref.getAndSet(refused, true))
+                    ) {
+                      return yield* new ProviderAdapter.ProviderAdapterTurnStartError({
+                        driver: session.driver,
+                        threadId,
+                        providerThreadId: turn.providerThread.id,
+                        runId: turn.runId,
+                        refusedBeforePrompt: true,
+                        cause: new ContextHandoffBackgroundWorkError(),
+                      });
+                    }
+                    yield* session.startTurn(turn);
+                  }),
+              })),
+            ),
+        },
+      ],
+      decorateThreadManagement: (real) => ({
+        ...real,
+        sendToThread: (input) =>
+          action === "failed retry" && input.commandId.startsWith("scheduled-task-retry:")
+            ? Effect.fail(
+                new ThreadManagementService.ThreadManagementThreadArchivedError({ threadId }),
+              )
+            : real
+                .sendToThread(input)
+                .pipe(
+                  Effect.tap(() =>
+                    input.commandId.startsWith("scheduled-task-retry:")
+                      ? Deferred.succeed(accepted, undefined).pipe(
+                          Effect.andThen(action === "lost reply" ? Effect.never : Effect.void),
+                        )
+                      : Effect.void,
+                  ),
+                ),
+      }),
+    });
+    yield* TestClock.setTime(Date.parse("2026-11-01T07:00:00.000Z"));
+    const once = action !== "release" && action !== "pause and resume";
+    const task = {
+      id,
+      title: "Release notes",
+      prompt: "Draft the release notes",
+      enabled: true,
+      projectId,
+      threadId,
+      schedule: once
+        ? { type: "once", runAt: "2026-11-01T07:01:00.000Z" }
+        : { type: "interval", everyMs: 60_000 },
+      workspaceStrategy: { type: "root" },
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+    } as const satisfies ScheduledTaskUpsertInput;
+    const roster = (busy: boolean) =>
+      Effect.gen(function* () {
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        const sink = yield* EventSink.EventSinkV2;
+        const { providerThreads, runs } = yield* threads.getThreadRecords(threadId, [
+          "providerThreads",
+          "runs",
+        ]);
+        const provider = providerThreads[0]!;
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make(`roster:${String(busy)}`),
+              type: "provider-thread.updated",
+              threadId,
+              occurredAt: yield* DateTime.now,
+              driver: provider.driver,
+              providerInstanceId: modelSelection.instanceId,
+              payload: {
+                ...provider,
+                pendingBackgroundTasks: busy
+                  ? [{ taskId: "watch-build", kind: "command", awaited: true, runId: runs[0]!.id }]
+                  : [],
+              },
+            },
+          ],
+        });
+      });
+    const start = Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      yield* seedThread(threadId, projectId);
+      yield* threads.sendToThread({
+        commandId: CommandId.make("watch"),
+        projectId,
+        threadId,
+        messageId: MessageId.make("watch"),
+        text: "Watch the build",
+        attachments: [],
+        modelSelection,
+        createdBy: "user",
+        creationSource: "web",
+        mode: "queue",
+      });
+      yield* worker.drain();
+      yield* threads
+        .streamStoredEventsFrom({ threadId, afterSequence: 0, eventType: "run.updated" })
+        .pipe(
+          Stream.filter(
+            ({ event }) => event.type === "run.updated" && event.payload.status === "completed",
+          ),
+          Stream.runHead,
+        );
+      yield* worker.drain();
+      if (action !== "no roster") yield* roster(true);
+      yield* service.upsert(task);
+      yield* TestClock.adjust("61 seconds");
+      yield* service.subscribeList().pipe(
+        Stream.filter(({ tasks }) => tasks[0]?.runCount === 1),
+        Stream.runHead,
+      );
+      yield* worker.drain();
+      const waiting = yield* service.subscribeList().pipe(
+        Stream.map(({ tasks }) => tasks[0]),
+        Stream.filter((current) => current?.lastRunError != null),
+        Stream.runHead,
+        Effect.map(Option.getOrThrow),
+      );
+      assert.isTrue(waiting?.lastRunQueued);
+      assert.match(waiting!.lastRunError!, /waiting for background work/);
+      const { messages, runs, turnItems } = yield* threads.getThreadRecords(threadId, [
+        "messages",
+        "runs",
+        "turnItems",
+      ]);
+      assert.deepEqual(
+        runs.map((run) => run.status),
+        ["completed", "failed"],
+      );
+      assert.isTrue(
+        turnItems.some(
+          (item) => item.type === "system_notice" && item.title === waiting?.lastRunError,
+        ),
+      );
+      assert.isFalse(messages.some((message) => message.delivery?.wake === "never"));
+      return { slot: waiting!.lastRunAt, messageId: runs[1]!.userMessageId };
+    });
+    const finish = (slot: string | null, messageId: MessageId) =>
+      Effect.gen(function* () {
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        yield* worker.drain();
+        yield* service.subscribeList().pipe(
+          Stream.filter(({ tasks }) => tasks[0]?.lastRunInProgress !== true),
+          Stream.runHead,
+        );
+        const current = yield* service.find(id);
+        if (once) assert.isNull(current);
+        else {
+          assert.equal(current?.runCount, 1);
+          assert.equal(current?.lastRunAt, slot);
+          assert.equal(current?.nextRunAt, "2026-11-01T07:09:00.000Z");
+          assert.isNull(current?.lastRunError);
+        }
+        const { runs, messages } = yield* threads.getThreadRecords(threadId, ["runs", "messages"]);
+        assert.equal(runs.at(-1)?.userMessageId, messageId);
+        assert.lengthOf(
+          messages.filter((m) => m.scheduledTaskId === id),
+          1,
+        );
+        const texts = (yield* Ref.get(captured)).map(({ text }) => text);
+        assert.lengthOf(texts.join("\n").split(task.prompt), 2);
+        assert.isTrue(texts.at(-1)?.endsWith(task.prompt));
+        if (action === "restart") {
+          assert.equal(runs[2]?.restartContinuationOfRunId, runs[0]?.id);
+          assert.match(texts[1]!, /watch-build/);
+        }
+      });
+    if (action === "restart") {
+      const { slot, messageId } = yield* start.pipe(
+        Effect.tap(() =>
+          ProviderRuntimeRecovery.ProviderRuntimeRecoveryService.use(
+            (service) => service.prepareForShutdown,
+          ),
+        ),
+        Effect.provide(layer),
+      );
+      yield* Effect.gen(function* () {
+        const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
+        yield* recovery.reconcile("startup");
+        yield* (yield* EffectWorker.OrchestrationEffectWorkerV2).drain();
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        yield* threads
+          .streamStoredEventsFrom({ threadId, afterSequence: 0, eventType: "run.updated" })
+          .pipe(
+            Stream.filter(
+              ({ event }) =>
+                event.type === "run.updated" &&
+                event.payload.restartContinuationOfRunId !== undefined &&
+                event.payload.status === "completed",
+            ),
+            Stream.runHead,
+          );
+        yield* TestClock.adjust("10 seconds");
+        yield* Deferred.await(accepted);
+        yield* (yield* EffectWorker.OrchestrationEffectWorkerV2).drain();
+        yield* (yield* Orchestrator.OrchestratorV2).resumeQueuedRuns;
+        yield* finish(slot, messageId);
+      }).pipe(Effect.provide(layer));
+      return;
+    }
+    const occurrence = yield* Effect.gen(function* () {
+      const occurrence = yield* start;
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      if (action === "release") {
+        yield* TestClock.adjust("7 minutes");
+        yield* threads
+          .streamStoredEventsFrom({ threadId, afterSequence: 0, eventType: "message.updated" })
+          .pipe(
+            Stream.filter(
+              ({ event }) =>
+                event.type === "message.updated" && event.payload.delivery?.wake === "never",
+            ),
+            Stream.runHead,
+          );
+        const { messages } = yield* threads.getThreadRecords(threadId, ["messages"]);
+        assert.lengthOf(
+          messages.filter((m) => m.delivery?.wake === "never"),
+          1,
+        );
+        assert.equal((yield* service.find(id))?.runCount, 1);
+      }
+      if (action === "pause" || action === "pause and resume") {
+        const paused = yield* service.setEnabled({ id, enabled: false });
+        assert.isNotTrue(paused.task.lastRunInProgress);
+        if (action === "pause and resume") yield* service.setEnabled({ id, enabled: true });
+      }
+      if (action === "delivered turn") {
+        const { runs, providerThreads } = yield* threads.getThreadRecords(threadId, [
+          "runs",
+          "providerThreads",
+        ]);
+        const run = runs[1]!;
+        const now = yield* DateTime.now;
+        yield* (yield* EventSink.EventSinkV2).write({
+          events: [
+            {
+              id: EventId.make("turn:delivered"),
+              type: "provider-turn.updated",
+              threadId,
+              runId: run.id,
+              driver: providerThreads[0]!.driver,
+              occurredAt: now,
+              payload: {
+                id: ProviderTurnId.make("turn:delivered"),
+                providerThreadId: run.providerThreadId!,
+                nodeId: run.rootNodeId!,
+                runAttemptId: run.activeAttemptId!,
+                nativeTurnRef: null,
+                ordinal: 2,
+                status: "failed",
+                startedAt: now,
+                completedAt: now,
+              },
+            },
+          ],
+        });
+      }
+      if (action === "delete") yield* service.delete({ id });
+      if (action === "Stop") {
+        yield* threads.dispatch({
+          type: "thread.stop",
+          threadId,
+          commandId: CommandId.make("stop"),
+        });
+        yield* service.subscribeList().pipe(
+          Stream.filter(({ tasks }) => tasks[0]?.lastRunError === "Scheduled run stopped."),
+          Stream.runHead,
+        );
+      }
+      if (action === "rebind") {
+        const other = ThreadId.make("other");
+        yield* seedThread(other, projectId);
+        yield* service.upsert({ ...task, threadId: other });
+      }
+      if (action === "retry")
+        yield* threads.sendToThread({
+          threadId,
+          projectId,
+          commandId: CommandId.make("user-retry"),
+          messageId: occurrence.messageId,
+          text: task.prompt,
+          scheduledTaskId: id,
+          attachments: [],
+          mode: "queue",
+          createdBy: "user",
+          creationSource: "web",
+        });
+      if (action !== "no roster") yield* roster(false);
+      if (action === "release" || action === "lost reply" || action === "no roster") {
+        yield* TestClock.adjust("4 seconds");
+        yield* Deferred.await(accepted);
+        if (action !== "lost reply") yield* finish(occurrence.slot, occurrence.messageId);
+      } else {
+        yield* TestClock.adjust("10 seconds");
+        assert.isFalse(yield* Deferred.isDone(accepted));
+        if (action !== "retry") assert.isNotTrue((yield* service.find(id))?.lastRunInProgress);
+        if (action === "failed retry" || action === "delivered turn") {
+          assert.equal((yield* service.find(id))?.lastRunStatus, "failed");
+          const { messages } = yield* threads.getThreadRecords(threadId, ["messages"]);
+          assert.lengthOf(
+            messages.filter((m) => m.delivery?.wake === "never"),
+            action === "failed retry" ? 1 : 0,
+          );
+        }
+      }
+      return occurrence;
+    }).pipe(Effect.provide(layer));
+    if (action === "lost reply")
+      yield* finish(occurrence.slot, occurrence.messageId).pipe(Effect.provide(layer));
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
