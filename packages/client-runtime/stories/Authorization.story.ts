@@ -499,6 +499,26 @@ describe("Spec: Authorization, DPoP Renewal, and Relay Auth", () => {
   };
   const lanTokenUrl = `${lanEndpoint.httpBaseUrl}/oauth/token`;
 
+  it.effect("shares a host renewal across LAN and tunnel attempts during an outage", () =>
+    learnedLan("one-host-renewal")(
+      ...connectRelay(),
+      Auth.setRelayDpop(lanBox, { expiresInMs: -1 }),
+      Auth.setRelay(lanBox, { connectFault: { kind: "unavailable", status: 504 } }),
+      Auth.rememberCounts(lanBox),
+      Story.HttpAuth.setTokenExchange(lanBox, { stall: true }),
+      Auth.startAttempt(lanBox, { as: "lan", kind: "dpop", directEndpoint: lanEndpoint }),
+      Story.HttpAuth.awaitRequest(lanBox, "token"),
+      Auth.startAttempt(lanBox, { as: "tunnel", kind: "dpop" }),
+      Story.settle(),
+      Story.HttpAuth.setTokenExchange(lanBox, null),
+      Auth.expectAttempt("lan", { sharedToken: { count: 1, saveAs: "lan" } }),
+      Auth.expectAttempt("tunnel", { sharedToken: { count: 1, saveAs: "tunnel" } }),
+      Auth.expectCounts(lanBox, { tokenExchangesDelta: 1, wsTicketFetchesDelta: 2 }),
+      Auth.expectDpopCache(lanBox, { relaySameAs: "lan" }),
+      Auth.expectDpopCache(lanBox, { relaySameAs: "tunnel" }),
+    ),
+  );
+
   it.effect.each([
     { outage: "does not answer", connectFault: { kind: "silent" } },
     { outage: "is unreachable", connectFault: { kind: "network_error" } },
@@ -627,7 +647,8 @@ describe("Spec: Authorization, DPoP Renewal, and Relay Auth", () => {
       Story.HttpAuth.awaitRequest(lanBox, "token"),
       ...refuse,
       Story.HttpAuth.setTokenExchange(lanBox, null),
-      Auth.expectAttempt("asked", { sharedToken: { count: 1 } }),
+      Auth.expectAttempt("asked", { failed: { tag: "ConnectionBlockedError" } }),
+      Auth.expectCounts(lanBox, { wsTicketFetchesDelta: 0 }),
       Auth.expectDpopCache(lanBox, { relayAbsent: true }),
 
       // The tunnel route is still waiting for the relay when the refusal arrives.
@@ -652,6 +673,12 @@ describe("Spec: Authorization, DPoP Renewal, and Relay Auth", () => {
         directEndpoint: lanEndpoint,
         expectFailure: { tag: "ConnectionTransientError" },
       }),
+      Auth.expectDpopCache(lanBox, { relayAbsent: true }),
+      Auth.setHostFault(lanBox, { tokenExchange: null }),
+      Auth.setRelay(lanBox, { connectFault: null }),
+      Auth.authorize(lanBox, { mode: "dpop" }),
+      Auth.setRelayDpop(lanBox, { expiresInMs: -1_000 }),
+      Auth.setRelay(lanBox, { connectFault: { kind: "unavailable", status: 503 } }),
       Story.Host.configure(lanBox, "lose the renewal capability", (host) => {
         const { connectSessionRenewal: _, ...capabilities } = host.descriptor.capabilities;
         host.descriptor = { ...host.descriptor, capabilities };
@@ -663,7 +690,6 @@ describe("Spec: Authorization, DPoP Renewal, and Relay Auth", () => {
         expectFailure: { tag: "ConnectionTransientError" },
       }),
       Auth.expectCounts(lanBox, { tokenExchangesDelta: 0 }),
-      Auth.setHostFault(lanBox, { tokenExchange: null }),
       Auth.setRelay(lanBox, { connectFault: null }),
       Auth.authorize(lanBox, { mode: "dpop", directEndpoint: lanEndpoint }),
     ),

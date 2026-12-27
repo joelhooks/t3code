@@ -449,9 +449,20 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
         yield* secrets.remove(CLOUD_LINK_REVOKED);
         expect((yield* renew(again.access_token)).expires_in).toBe(60 * 60);
 
-        // Revoking the device reaches a session that expired but could still renew.
+        // Older phones exchange another relay bootstrap without asking the host to renew.
         yield* TestClock.adjust("2 hours");
+        const fresh = yield* approve;
+        expect(fresh.expires_in).toBe(60 * 60);
+        const active = yield* sessions.verify(fresh.access_token);
+        const disconnected = yield* sessions
+          .awaitInvalidation(active.sessionId, key.thumbprint)
+          .pipe(Effect.forkScoped({ startImmediately: true }));
+        // Revocation reaches both the live socket and the expired but renewable session.
         expect(yield* serverAuth.revokeConnectDevice(key.thumbprint)).toBe(true);
+        yield* Fiber.join(disconnected);
+        expect(yield* refused(fresh.access_token)).toMatchObject({
+          credentialFailureReason: "session_revoked",
+        });
         expect(yield* refused(again.access_token)).toMatchObject({
           credentialFailureReason: "session_revoked",
         });

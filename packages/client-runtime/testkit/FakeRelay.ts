@@ -85,6 +85,7 @@ export interface LinkedRelayEnvironment {
   /** Optional fault returned on `/connect`. */
   connectFault?:
     | null
+    | { readonly kind: "unauthorized" }
     | { readonly kind: "tunnel_not_enabled"; readonly traceId?: string }
     | { readonly kind: "unavailable"; readonly status?: number }
     | { readonly kind: "network_error" }
@@ -300,6 +301,16 @@ export const makeFakeRelay = Effect.fn("ClientTestkit.makeFakeRelay")(function* 
             yield* Effect.sleep(fault.delay);
           } else if (fault.kind === "gate") {
             yield* Deferred.await(fault.gate);
+          } else if (fault.kind === "unauthorized") {
+            return Response.json(
+              {
+                _tag: "RelayAuthInvalidError",
+                code: "auth_invalid",
+                reason: "not_authorized",
+                traceId: "trace-relay-unauthorized",
+              },
+              { status: 401 },
+            );
           } else if (fault.kind === "tunnel_not_enabled") {
             return Response.json(
               {
