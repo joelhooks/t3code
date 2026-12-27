@@ -6,6 +6,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { decisionFromToolItem } from "@t3tools/shared/toolOutput";
 import * as McpSchema from "effect/ai/McpSchema";
 import * as McpServer from "effect/ai/McpServer";
 import * as Effect from "effect/Effect";
@@ -353,8 +354,16 @@ it.live(
         ] as const) {
           const result = yield* show(id);
           expect(result.isError).toBe(false);
-          expect(result.structuredContent).toEqual(ref);
-          expect(result.content).toEqual([{ type: "text", text: "Open the Inbox to answer" }]);
+          expect(
+            decisionFromToolItem({
+              toolName: "mcp__t3-code__decision_show",
+              output: result.content,
+            }),
+          ).toEqual(ref);
+          expect(result.structuredContent).toEqual({ ...ref, message: "Open the Inbox to answer" });
+          expect(result.content).toEqual([
+            { type: "text", text: JSON.stringify(result.structuredContent) },
+          ]);
         }
         for (const key of ["title", "body", "guard", "choices", "environmentId"]) {
           const invalid = yield* Effect.flip(
@@ -428,7 +437,11 @@ describe("decisionSideChat MCP toolkit", () => {
             { id: "dec-bound-1" },
             threadScope(UNBOUND_THREAD_ID),
           );
-          expect(shown.structuredContent).toEqual({ project: "billing", itemId: "dec-bound-1" });
+          expect(shown.structuredContent).toEqual({
+            project: "billing",
+            itemId: "dec-bound-1",
+            message: "Open the Inbox to answer",
+          });
 
           // Read bound decision card.
           const readResult = yield* callTool(
