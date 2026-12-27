@@ -11,6 +11,7 @@ import { use, useEffect, useState } from "react";
 import { Platform, View, useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { inboxVisible, tap } from "../diagnostics/uiTapCounts";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { dismissKeyboard } from "../../lib/dismissKeyboard";
 import { deriveBottomControlInsets, deriveContentSideInsets } from "../../lib/reserved-regions";
@@ -68,7 +69,10 @@ export function DecisionInboxScreen() {
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- closes the native composer keyboard whenever Inbox becomes the visible workspace tab
   useEffect(() => {
-    if (visible) dismissKeyboard();
+    if (visible) {
+      inboxVisible();
+      dismissKeyboard();
+    }
   }, [visible]);
 
   const columnWidth =
@@ -200,7 +204,10 @@ export function DecisionInboxScreen() {
           moreMenu={moreMenu}
           startingSideChatItemKey={sideChat.startingItemKey}
           sendingNoteItemKey={sideChat.sendingNoteItemKey}
-          onAskHome={(item) => void sideChat.openOrAsk(item)}
+          onAskHome={(item) => {
+            tap("card.ask");
+            void sideChat.openOrAsk(item);
+          }}
           onSendNote={(item, note) => sideChat.sendNote(item, note)}
         />
       )}

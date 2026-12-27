@@ -10,6 +10,7 @@ import {
   type UsageScrollOffsetBucket,
 } from "@t3tools/client-runtime/cartridges";
 
+import { checkInboxChat, tap } from "./uiTapCounts";
 import { isWorkspaceOverlayRoute } from "../layout/workspace-overlay-routes";
 
 // Short window so a specific interaction (scroll, composer_focus, tab_switch, back) can claim
@@ -96,6 +97,7 @@ export function recordNavigationTransition(state: NavigationState | undefined): 
   const topRoute = activeRoutes[activeRoutes.length - 1];
   if (!topRoute) return;
 
+  checkInboxChat(topRoute);
   navigationStateSeq += 1;
   if (pendingBackTap) resolvePendingBackTap("navigated");
 
@@ -194,6 +196,7 @@ export function trackBackButtonTap(
   source: UsageBackButtonSource,
   invoke: () => void,
 ): void {
+  if (source === "header") tap("top.back");
   notePostTransitionInteraction("back");
   if (!isUsageTelemetryActive()) {
     invoke();

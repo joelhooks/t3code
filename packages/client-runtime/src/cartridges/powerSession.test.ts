@@ -55,6 +55,114 @@ function setup(saved: string | null = null, build = "1", process?: number) {
   };
 }
 
+describe("UI counts in the power summary", () => {
+  it("keeps fractional foreground time and taps by shape through a restart and seals the build", () => {
+    const first = setup();
+    first.session.returned();
+    first.pass(0.3);
+    first.session.screen("duo-folded");
+    first.session.tap("tabs.home");
+    first.pass(0.1);
+    first.session.screen("duo-unfolded");
+    first.session.tap("tabs.inbox");
+    first.session.tap("tabs.inbox");
+    first.pass(5.2);
+    expect(first.session.read().ui?.screens["duo-unfolded"]?.seconds).toBe(5);
+    first.session.left();
+    first.pass(600);
+    first.session.screen("duo-folded");
+    first.session.returned();
+    first.pass(0.4);
+    first.session.left();
+
+    const next = setup(first.disk());
+    next.session.screen("duo-folded");
+    next.session.returned();
+    next.session.tap("top.search");
+    next.pass(0.8);
+    next.session.left();
+    const screens = {
+      "duo-folded": { seconds: 2, taps: { "tabs.home": 1, "top.search": 1 } },
+      "duo-unfolded": { seconds: 5, taps: { "tabs.inbox": 2 } },
+    };
+    expect(next.session.read().ui).toEqual({ screens });
+    const updated = setup(next.disk(), "2");
+    expect(updated.sent).toMatchObject([{ build: "1", ui: { screens } }]);
+    expect(updated.session.read()).not.toHaveProperty("ui");
+    updated.session.screen("phone");
+    updated.session.returned();
+    updated.pass(3600);
+    updated.session.left();
+    expect(updated.sent[1]?.ui).toEqual({ screens: { phone: { seconds: 3600, taps: {} } } });
+    expect(updated.session.read()).not.toHaveProperty("ui");
+  });
+
+  it("drops unknown and prototype keys on input and when sealing saved counters", () => {
+    const { session, disk } = setup();
+    session.screen("pad");
+    session.returned();
+    for (const id of ["secret", "constructor", "__proto__", "toString"]) session.tap(id);
+    expect(session.read()).not.toHaveProperty("ui");
+    session.tap("sidebar.thread-row");
+    session.left();
+    const saved = JSON.parse(disk()!);
+    saved.ui.screens.pad.taps = {
+      ...saved.ui.screens.pad.taps,
+      secret: 1,
+      constructor: 2,
+      ["__proto__"]: 3,
+      "card.ask": "private",
+      "card.why": 0,
+    };
+    saved.ui.screens.secret = { seconds: 10, taps: {} };
+    saved.ui.inbox = { answered: 1, bounced: 2, note: "private" };
+    const restarted = setup(JSON.stringify(saved));
+    expect(restarted.disk()).not.toMatch(/secret|private|constructor|__proto__/);
+    const updated = setup(JSON.stringify(saved), "2");
+    expect(updated.sent[0]?.ui).toEqual({
+      screens: { pad: { seconds: 0, taps: { "sidebar.thread-row": 1 } } },
+    });
+  });
+
+  it("counts only completed trips for the accepted item and never saves the visits", () => {
+    const { session, disk, sent, pass } = setup();
+    session.returned();
+    session.inboxVisible();
+    session.inboxChat("private item");
+    session.inboxVisible();
+    session.inboxAnswered("private item");
+    expect(session.read().ui?.inbox).toEqual({ answered: 1, bounced: 1 });
+    session.inboxAnswered("private item");
+    session.inboxChat("private other");
+    session.inboxVisible();
+    session.inboxAnswered("private direct");
+    session.inboxChat("private unfinished");
+    session.inboxAnswered("private unfinished");
+    session.left();
+    expect(disk()).not.toContain("private");
+    const next = setup(disk());
+    next.session.inboxAnswered("private other");
+    expect(next.session.read().ui?.inbox).toEqual({ answered: 5, bounced: 1 });
+    session.returned();
+    pass(3600);
+    session.left();
+    expect(sent[0]?.ui).toEqual({ screens: {}, inbox: { answered: 4, bounced: 1 } });
+    expect(JSON.stringify(sent)).not.toContain("private");
+    expect(session.read()).not.toHaveProperty("ui");
+  });
+
+  it("bounds outstanding visits and reports a direct answer without a bounce", () => {
+    const { session } = setup();
+    session.inboxAnswered("direct");
+    expect(session.read().ui?.inbox).toEqual({ answered: 1, bounced: 0 });
+    for (let n = 0; n <= 128; n++) session.inboxChat(String(n));
+    session.inboxVisible();
+    session.inboxAnswered("0");
+    session.inboxAnswered("128");
+    expect(session.read().ui?.inbox).toEqual({ answered: 3, bounced: 1 });
+  });
+});
+
 describe("a phone session's counters", () => {
   it("sends one summary on leaving, at most once an hour, and loses nothing in between", () => {
     const { session, sent, pass } = setup();

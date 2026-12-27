@@ -1,4 +1,46 @@
 import type { Received } from "../state/receivedCounts.ts";
+import controls from "./uiControls.json" with { type: "json" };
+
+const SCREENS = ["duo-folded", "duo-unfolded", "phone", "pad"] as const;
+type Screen = (typeof SCREENS)[number];
+export type UiControlId = keyof typeof controls;
+
+interface UiCounts {
+  screens: Partial<Record<Screen, { seconds: number; taps: Partial<Record<UiControlId, number>> }>>;
+  inbox?: { answered: number; bounced: number };
+}
+
+function isControl(id: string): id is UiControlId {
+  return typeof id === "string" && Object.hasOwn(controls, id);
+}
+
+// Rebuild from fixed keys on restore, including when sealing an older build.
+function restoreUi(saved: UiCounts | undefined): UiCounts | undefined {
+  if (!saved) return;
+  const screens: UiCounts["screens"] = {};
+  for (const screen of SCREENS) {
+    const entry = saved.screens?.[screen];
+    if (!entry || !Number.isFinite(entry.seconds) || entry.seconds < 0) continue;
+    const taps = Object.fromEntries(
+      Object.entries(entry.taps ?? {}).filter(
+        ([id, count]) => isControl(id) && Number.isSafeInteger(count) && count > 0,
+      ),
+    );
+    screens[screen] = { seconds: entry.seconds, taps };
+  }
+  const inbox = saved.inbox;
+  if (
+    inbox &&
+    Number.isSafeInteger(inbox.answered) &&
+    inbox.answered > 0 &&
+    Number.isSafeInteger(inbox.bounced) &&
+    inbox.bounced >= 0 &&
+    inbox.bounced <= inbox.answered
+  ) {
+    return { screens, inbox: { answered: inbox.answered, bounced: inbox.bounced } };
+  }
+  return Object.keys(screens).length ? { screens } : undefined;
+}
 
 const SEND_EVERY_MS = 60 * 60_000;
 /** A new connection this soon after a return is because of the time away. */
@@ -135,6 +177,7 @@ interface PowerSummary {
   readonly requests: Readonly<Record<string, number>>;
   /** What came in, by kind and by server. The kinds add up to `counts.charsIn`. */
   readonly received: Received;
+  readonly ui?: UiCounts;
 }
 
 type Totals = Omit<PowerSummary, "event" | "device" | "until">;
@@ -165,7 +208,10 @@ const emptyTotals = (build: string, since: number): Totals => ({
 function parseSaved(contents: string | null): Saved | null {
   try {
     const saved = JSON.parse(contents ?? "null") as Saved | null;
-    return typeof saved?.at === "number" && Array.isArray(saved.returns) ? saved : null;
+    if (typeof saved?.at !== "number" || !Array.isArray(saved.returns)) return null;
+    const { ui, ...rest } = saved;
+    const restored = restoreUi(ui);
+    return restored ? { ...rest, ui: restored } : rest;
   } catch {
     return null;
   }
@@ -220,6 +266,19 @@ const summaryOf = (totals: Totals): Omit<PowerSummary, "device" | "until"> => ({
   ),
   requests: mostFrequent(totals.requests),
   received: totals.received,
+  ...(totals.ui
+    ? {
+        ui: {
+          ...totals.ui,
+          screens: Object.fromEntries(
+            Object.entries(totals.ui.screens).map(([key, screen]) => [
+              key,
+              { seconds: Math.round(screen.seconds), taps: { ...screen.taps } },
+            ]),
+          ),
+        },
+      }
+    : {}),
 });
 
 /**
@@ -260,6 +319,21 @@ export function createPowerSession(options: {
     ].slice(-MAX_STARTS),
   };
   let onScreenSince: number | null = null;
+  let screen: Screen | undefined;
+  let screenSince = 0;
+  const screenCounts = (key: Screen) => {
+    const ui: UiCounts = totals.ui ?? { screens: {} };
+    if (!totals.ui) totals = { ...totals, ui };
+    return (ui.screens[key] ??= { seconds: 0, taps: {} });
+  };
+  const accrueScreen = (at: number) => {
+    if (screen && onScreenSince !== null && at > screenSince) {
+      screenCounts(screen).seconds += (at - screenSince) / 1000;
+    }
+    screenSince = at;
+  };
+  // Item keys never enter totals, even temporarily. A trip can span hourly summaries.
+  const visits = new Map<string, "chat" | "returned">();
   let leftAt: number | null = null;
   let returnedAt = 0;
   let cameBackAt: number | null = null;
@@ -279,7 +353,9 @@ export function createPowerSession(options: {
 
   const save = (phase: Saved["phase"]) => {
     const { process } = options;
-    const saved: Saved = { ...totals, build, phase, at: now(), process, heatReports };
+    const at = now();
+    accrueScreen(at);
+    const saved: Saved = { ...totals, build, phase, at, process, heatReports };
     options.save(JSON.stringify(saved));
   };
   const addHeatTime = (next: PowerSnapshot) => {
@@ -290,11 +366,11 @@ export function createPowerSession(options: {
     }
     totals = { ...totals, heatSeconds };
   };
-  const read = (): PowerSummary => ({
-    ...summaryOf(totals),
-    device: options.device,
-    until: now(),
-  });
+  const read = (): PowerSummary => {
+    const until = now();
+    accrueScreen(until);
+    return { ...summaryOf(totals), device: options.device, until };
+  };
   const addUse = (use: BatteryUse | undefined, percent: number, seconds: number): BatteryUse => ({
     percent: Math.round(((use?.percent ?? 0) + percent) * 10) / 10,
     seconds: Math.round((use?.seconds ?? 0) + seconds),
@@ -348,6 +424,34 @@ export function createPowerSession(options: {
   save("foreground");
   return {
     read,
+    screen(next: Screen) {
+      if (screen === next || !SCREENS.includes(next)) return;
+      if (screen) accrueScreen(now());
+      else if (onScreenSince !== null) screenSince = onScreenSince;
+      screen = next;
+    },
+    tap(id: string) {
+      if (!screen || !isControl(id)) return;
+      const { taps } = screenCounts(screen);
+      taps[id] = (taps[id] ?? 0) + 1;
+    },
+    inboxChat(key: string) {
+      visits.delete(key);
+      visits.set(key, "chat");
+      if (visits.size > 128) visits.delete(visits.keys().next().value!);
+    },
+    inboxVisible() {
+      for (const key of visits.keys()) visits.set(key, "returned");
+    },
+    inboxAnswered(key: string) {
+      const previous = totals.ui?.inbox;
+      const inbox = {
+        answered: (previous?.answered ?? 0) + 1,
+        bounced: (previous?.bounced ?? 0) + Number(visits.get(key) === "returned"),
+      };
+      visits.delete(key);
+      totals = { ...totals, ui: { screens: totals.ui?.screens ?? {}, inbox } };
+    },
     /** Call as iOS reports a change. What it returns belongs in the queue. */
     heat: (next: number) => setHeat(next, false),
     /** Adds requests made since the last call, by name. */
@@ -366,6 +470,7 @@ export function createPowerSession(options: {
       if (onScreenSince !== null) return;
       turn += 1;
       onScreenSince = now();
+      screenSince = onScreenSince;
       returnedAt = onScreenSince;
       if (leftAt !== null) {
         cameBackAt = onScreenSince;
@@ -386,6 +491,7 @@ export function createPowerSession(options: {
       if (onScreenSince === null) return;
       turn += 1;
       const time = now();
+      accrueScreen(time);
       const onScreen = (time - onScreenSince) / 1000;
       totals = {
         ...totals,

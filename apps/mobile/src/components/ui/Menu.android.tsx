@@ -18,6 +18,7 @@ export function Menu(props: MenuProps) {
         className={props.className}
         title={props.title}
         style={props.style}
+        onOpenMenu={props.onOpenMenu}
         onPressAction={props.onPressAction}
       >
         {(open) => {
@@ -47,6 +48,7 @@ export function Menu(props: MenuProps) {
       className={props.className}
       title={props.title}
       style={props.style}
+      onOpenMenu={props.onOpenMenu}
       onPressAction={props.onPressAction}
     >
       {props.children}

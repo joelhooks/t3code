@@ -1,5 +1,6 @@
 import {
   buildDecisionSideChatNotePayload,
+  decisionDraftStoreKey,
   decisionItemKey,
   formatAskHomeDecisionPrompt,
   formatDecisionSideChatTitle,
@@ -23,6 +24,7 @@ import { orchestrationV2WorktreePending } from "@t3tools/shared/orchestrationV2T
 import * as SecureStore from "expo-secure-store";
 import { useRef, useState } from "react";
 
+import { openingInboxChat } from "../diagnostics/uiTapCounts";
 import { dismissKeyboard } from "../../lib/dismissKeyboard";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { uuidv4 } from "../../lib/uuid";
@@ -214,19 +216,25 @@ export function useDecisionSideChat(input: {
     };
   };
 
+  const openItemChat = (
+    item: DecisionInboxItem,
+    params: ReactNavigation.RootParamList["Thread"],
+  ) => {
+    if (environmentId !== null)
+      openingInboxChat(decisionDraftStoreKey(environmentId, item), params);
+    selectDetail({ name: "Thread", params });
+  };
+
   const openFallbackDraft = (item: DecisionInboxItem) => {
     const prompt = formatAskHomeDecisionPrompt(item);
     if (environmentId !== null) {
-      selectDetail({
-        name: "Thread",
-        params: {
-          draft: {
-            requestId: uuidv4(),
-            environmentId: String(environmentId),
-            ...(homeParent !== null ? { projectId: String(homeParent.projectId) } : {}),
-          },
-          prompt,
+      openItemChat(item, {
+        draft: {
+          requestId: uuidv4(),
+          environmentId: String(environmentId),
+          ...(homeParent !== null ? { projectId: String(homeParent.projectId) } : {}),
         },
+        prompt,
       });
       return;
     }
@@ -235,12 +243,9 @@ export function useDecisionSideChat(input: {
       const current = getComposerDraftSnapshot(draftKey).text;
       const nextDraft = current.trim() ? `${current.trimEnd()}\n\n${prompt}` : prompt;
       setComposerDraftText(draftKey, nextDraft);
-      selectDetail({
-        name: "Thread",
-        params: {
-          environmentId: String(homeParent.environmentId),
-          threadId: String(homeParent.id),
-        },
+      openItemChat(item, {
+        environmentId: String(homeParent.environmentId),
+        threadId: String(homeParent.id),
       });
       return;
     }
@@ -267,12 +272,9 @@ export function useDecisionSideChat(input: {
         if (isDecisionSideChatShellLive(existingShell)) {
           // Keep the stored card snapshot fresh when reopening an existing side chat; never resend.
           setDecisionSideChatLink({ ...existing, item, lastNoteSentAt: null });
-          selectDetail({
-            name: "Thread",
-            params: {
-              environmentId: String(existing.environmentId),
-              threadId: String(existing.threadId),
-            },
+          openItemChat(item, {
+            environmentId: String(existing.environmentId),
+            threadId: String(existing.threadId),
           });
           return;
         }
@@ -282,12 +284,9 @@ export function useDecisionSideChat(input: {
       const serverSideChat = resolveServerSideChatLink(environmentId, item);
       if (serverSideChat !== null) {
         setDecisionSideChatLink(serverSideChat.link);
-        selectDetail({
-          name: "Thread",
-          params: {
-            environmentId: String(serverSideChat.link.environmentId),
-            threadId: String(serverSideChat.link.threadId),
-          },
+        openItemChat(item, {
+          environmentId: String(serverSideChat.link.environmentId),
+          threadId: String(serverSideChat.link.threadId),
         });
         return;
       }
@@ -318,12 +317,9 @@ export function useDecisionSideChat(input: {
       });
       forked.clearUnconfirmedFork();
 
-      selectDetail({
-        name: "Thread",
-        params: {
-          environmentId: String(forked.environmentId),
-          threadId: String(forked.threadId),
-        },
+      openItemChat(item, {
+        environmentId: String(forked.environmentId),
+        threadId: String(forked.threadId),
       });
     };
     await run().finally(() => {

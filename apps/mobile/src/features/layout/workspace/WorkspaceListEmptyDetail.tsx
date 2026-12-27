@@ -1,6 +1,7 @@
 import { useGT } from "gt-react-native";
 import { Platform } from "react-native";
 
+import { tap } from "../../diagnostics/uiTapCounts";
 import { AppBar } from "../../../components/ui/AppBar";
 import { Toolbar } from "../../../components/ui/Toolbar";
 import { NativeStackScreenOptions } from "../../../native/StackHeader";
@@ -34,7 +35,10 @@ export function WorkspaceListEmptyDetail(props: {
         <Toolbar.Button
           accessibilityLabel={gt`New task`}
           icon="square.and.pencil"
-          onPress={props.onStartNewTask}
+          onPress={() => {
+            tap("top.compose");
+            props.onStartNewTask();
+          }}
         />
       </Toolbar>
       <AppBar embedded title={gt({ context: "screen title, list of chat threads" })`Threads`} />

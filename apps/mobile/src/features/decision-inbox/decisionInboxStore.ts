@@ -44,6 +44,7 @@ import * as Haptics from "expo-haptics";
 import { msg } from "gt-react-native";
 import { AppState } from "react-native";
 
+import { inboxAnswered, tap } from "../diagnostics/uiTapCounts";
 import { connectionAtomRuntime } from "../../connection/runtime";
 import type { MessageResolver } from "../../i18n/messages";
 import { dismissKeyboard } from "../../lib/dismissKeyboard";
@@ -810,6 +811,7 @@ export async function submitDecisionAction(input: {
     return;
   }
 
+  if (threadId === undefined) inboxAnswered(draftStoreKey);
   const settlement = result.value.settlement ?? "admitted";
   const summary = decisionAnswerSummaryLabel(item, draft);
   void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -840,6 +842,7 @@ export async function submitDecisionAction(input: {
   if (canUndo) {
     const durationMs = undoUntilMs - nowMs;
     const onPress = offerDecisionUndo(appAtomRegistry, draftStoreKey, durationMs, () => {
+      if (threadId === undefined) tap("card.undo");
       undone = true;
       if (appAtomRegistry.get(decisionInboxToastAtom)?.action?.onPress === onPress)
         dismissDecisionInboxToast();

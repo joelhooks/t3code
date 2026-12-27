@@ -1,4 +1,5 @@
 import { Pressable } from "react-native";
+import { tap } from "../../diagnostics/uiTapCounts";
 import type { AppSymbolName } from "../../../components/ui/AppSymbol";
 import { Chip } from "../../../components/ui/Chip";
 import { Menu } from "../../../components/ui/Menu";
@@ -19,6 +20,7 @@ export function ListFilterMenu(props: {
     <Menu
       title={props.accessibilityLabel}
       actions={props.actions}
+      onOpenMenu={() => tap("top.filter")}
       onPressAction={({ nativeEvent }) => props.onSelect(nativeEvent.event)}
     >
       <Pressable

@@ -1,5 +1,6 @@
 import { useGT } from "gt-react-native";
 
+import { tap } from "../diagnostics/uiTapCounts";
 import { usePaneRole } from "../../components/ui/Pane";
 import { useAdaptiveWorkspaceLayout, useWorkspacePaneState } from "./adaptive-workspace-context";
 
@@ -19,6 +20,9 @@ export function useSidebarToggle() {
         : gt`Hide sidebar`
       : gt`Show sidebar`,
     icon: maximizes ? "arrow.up.left.and.arrow.down.right" : "sidebar.left",
-    onPress: togglePrimarySidebar,
+    onPress: () => {
+      tap("top.sidebar");
+      togglePrimarySidebar();
+    },
   } as const;
 }

@@ -6,6 +6,7 @@ import {
   type NativeSyntheticEvent,
 } from "react-native";
 import { SafeAreaInsetsContext, useSafeAreaInsets } from "react-native-safe-area-context";
+import { tap } from "../diagnostics/uiTapCounts";
 import { ScrollComposeButton } from "../../components/ScrollComposeButton.android";
 import {
   androidHomeFabPosition,
@@ -119,7 +120,10 @@ export function AndroidHomeFabLayout(props: ComponentProps<typeof SharedAndroidH
           key={`${appearance.baseFontSize}:${fontScale}:${floatingWidth}`}
           size={size}
           expanded={floatingTabsEnabled ? false : expanded}
-          onPress={props.onStartNewTask}
+          onPress={() => {
+            tap("top.compose");
+            props.onStartNewTask();
+          }}
           className="absolute"
           style={
             floatingTabsEnabled

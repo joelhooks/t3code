@@ -1,4 +1,5 @@
 import { msg, useGT, useMessages } from "gt-react-native";
+import { tap } from "../../diagnostics/uiTapCounts";
 import { useActiveNewTask } from "../../../state/active-new-task";
 import { Toolbar } from "../../../components/ui/Toolbar";
 import { useFocusEffect, useIsFocused, useNavigationState } from "@react-navigation/native";
@@ -105,6 +106,10 @@ export function WorkspaceToolbar(props: {
     searchRef.current?.focus();
     return true;
   };
+  const tapSearch = () => {
+    tap("top.search");
+    focusSearch();
+  };
   const cancelSearch = () => {
     if (selectedTab === "threads") rememberSearch(tab.query);
     lastNativeQueryRef.current = "";
@@ -184,7 +189,7 @@ export function WorkspaceToolbar(props: {
       identifier="workspace-search"
       accessibilityLabel={searchVisible ? gt`Close search` : searchLabel}
       icon={searchVisible ? "xmark" : "magnifyingglass"}
-      onPress={searchVisible ? () => searchRef.current?.cancelSearch() : focusSearch}
+      onPress={searchVisible ? () => searchRef.current?.cancelSearch() : tapSearch}
       separateBackground
     />
   ) : null;
@@ -262,7 +267,7 @@ export function WorkspaceToolbar(props: {
             <Toolbar.Button
               accessibilityLabel={searchLabel}
               icon="magnifyingglass"
-              onPress={focusSearch}
+              onPress={tapSearch}
             />
           )}
         </Toolbar>

@@ -44,6 +44,7 @@ import Animated, {
   withTiming,
 } from "react-native-reanimated";
 
+import { tap } from "../diagnostics/uiTapCounts";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -481,7 +482,12 @@ export function DecisionCard({
               {decisionDisplayText(item.title)}
             </Text>
             {item.why ? (
-              <DecisionPreview key={item.why} field="why" text={decisionDisplayText(item.why)} />
+              <DecisionPreview
+                key={item.why}
+                field="why"
+                inline={props.inline === true}
+                text={decisionDisplayText(item.why)}
+              />
             ) : null}
           </View>
           {risk ? (
@@ -549,6 +555,7 @@ export function DecisionCard({
                         accessibilityState={{ checked: selected, disabled: locked }}
                         disabled={locked}
                         onPress={() => {
+                          if (!props.inline) tap("card.choice");
                           dismissKeyboard();
                           closeNoteIfIdle();
                           props.onChangeDraft((current) => ({
@@ -634,6 +641,7 @@ export function DecisionCard({
                         accessibilityState={{ checked, disabled: locked }}
                         disabled={locked}
                         onPress={() => {
+                          if (!props.inline) tap("card.choice");
                           dismissKeyboard();
                           closeNoteIfIdle();
                           props.onChangeDraft((current) => toggleDecisionRow(current, row.v));
@@ -704,6 +712,7 @@ export function DecisionCard({
                 accessibilityState={{ expanded: contextExpanded }}
                 onPress={() => {
                   dismissKeyboard();
+                  if (!props.inline) tap("card.context");
                   setExpandedKey(contextExpanded ? null : draft.terms);
                 }}
                 className="min-h-[44px] flex-row items-center justify-between gap-2 px-4 py-3 active:opacity-75"
@@ -910,6 +919,7 @@ export function DecisionCard({
               )}
               onPress={() => {
                 dismissKeyboard();
+                if (!props.inline) tap("card.later");
                 props.onDefer?.();
               }}
             >
@@ -942,6 +952,7 @@ export function DecisionCard({
               if (isUnknownFailure) {
                 props.onRecheckUnknown();
               } else {
+                if (!props.inline) tap("card.confirm");
                 props.onConfirm();
               }
             }}
@@ -1023,9 +1034,11 @@ function DecisionCardContent({
 }
 
 function DecisionPreview({
+  inline,
   field,
   text,
 }: {
+  readonly inline?: boolean;
   readonly field: keyof typeof DECISION_PREVIEW_LINES;
   readonly text: string;
 }) {
@@ -1059,7 +1072,10 @@ function DecisionPreview({
         <Pressable
           accessibilityRole="button"
           accessibilityState={{ expanded }}
-          onPress={() => setExpanded(!expanded)}
+          onPress={() => {
+            if (!inline && field === "why") tap("card.why");
+            setExpanded(!expanded);
+          }}
           className="min-h-[44px] self-start justify-center active:opacity-70"
         >
           <Text textRole="footnote" className="font-t3-medium" style={{ color: palette.hero }}>

@@ -3,6 +3,7 @@ import {
   threadGroupPinnable,
 } from "@t3tools/client-runtime/state/thread-groups";
 import { useAtomValue } from "@effect/atom-react";
+import { tap } from "../diagnostics/uiTapCounts";
 import * as Dialog from "../../components/ui/Dialog";
 import type { ThreadRowProviderInstance } from "./thread-provider-instance";
 import {
@@ -676,7 +677,10 @@ const ThreadListProjectFolderHeader = memo(function ThreadListProjectFolderHeade
         accessibilityState={{ disabled: props.disabled, expanded: !props.collapsed }}
         className="min-h-10 flex-1 flex-row items-center gap-2 pr-2"
         disabled={props.disabled}
-        onPress={() => props.onToggle(scope.key)}
+        onPress={() => {
+          tap("sidebar.folder");
+          props.onToggle(scope.key);
+        }}
         style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
       >
         <ProjectFavicon
@@ -722,7 +726,10 @@ const ThreadListProjectFolderHeader = memo(function ThreadListProjectFolderHeade
         importantForAccessibility="no"
         className="h-10 w-7 items-center justify-center"
         disabled={props.disabled}
-        onPress={() => props.onToggle(scope.key)}
+        onPress={() => {
+          tap("sidebar.folder");
+          props.onToggle(scope.key);
+        }}
         style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
       >
         <SymbolView
@@ -996,7 +1003,10 @@ export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: 
           accessibilityRole="button"
           accessibilityState={{ expanded: !heading.collapsed }}
           className="min-h-[44px] flex-row items-center gap-2 pr-1 android:min-h-[48px]"
-          onPress={() => props.onToggle(heading)}
+          onPress={() => {
+            tap("sidebar.group");
+            props.onToggle(heading);
+          }}
           style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
         >
           {/* As wide as a row's project icon, so the name starts where row titles do. */}
@@ -2680,6 +2690,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
         Math.abs(event.nativeEvent.pageX - pressStartX.current) > 8
       )
         return;
+      tap("sidebar.thread-row");
       close();
       if (selectionMode) onToggleMultiSelect?.(thread);
       else onSelectThread(thread);

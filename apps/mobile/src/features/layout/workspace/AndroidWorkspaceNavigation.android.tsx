@@ -1,3 +1,4 @@
+import { tap, tapTab } from "../../diagnostics/uiTapCounts";
 import {
   MOBILE_RAIL_PRIMARY_CAPACITY,
   NAVIGATION_TAB_LABELS,
@@ -175,6 +176,7 @@ export function AndroidWorkspaceNavigation(props: {
         onTabSelected={(event) => {
           dismissKeyboard();
           const tab = event.nativeEvent.tab;
+          tapTab(tab);
           if (tab === "home") {
             if (homeParent !== null) {
               selectDetail({
@@ -219,6 +221,7 @@ export function AndroidWorkspaceNavigation(props: {
           props.onSelect?.();
         }}
         onNewThread={() => {
+          tap("top.compose");
           dismissKeyboard();
           props.onNewThread();
         }}

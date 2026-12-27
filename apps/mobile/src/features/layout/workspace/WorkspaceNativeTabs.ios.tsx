@@ -1,4 +1,5 @@
 import { useGT, useMessages } from "gt-react-native";
+import { tapTab } from "../../diagnostics/uiTapCounts";
 import {
   NAVIGATION_TAB_ICONS,
   resolveNavigationTabLabel,
@@ -295,7 +296,10 @@ export function WorkspaceNativeTabs(props: {
             setProvenance(nativeEvent.provenance);
             if (nativeEvent.actionOrigin === "programmaticJs") return;
             const tab = workspaceTabForNativeSlot(primaryTabs, nativeEvent.selectedScreenKey);
-            if (tab) selectTab(tab, { repeated: nativeEvent.isRepeated });
+            if (tab) {
+              tapTab(tab, nativeEvent.actionOrigin);
+              selectTab(tab, { repeated: nativeEvent.isRepeated });
+            }
           }}
         >
           {NATIVE_WORKSPACE_TAB_SLOTS.map((slot, index) => {

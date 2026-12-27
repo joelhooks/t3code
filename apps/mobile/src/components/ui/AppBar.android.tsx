@@ -2,6 +2,7 @@ import { NavigationRouteContext } from "@react-navigation/native";
 import { useGT } from "gt-react-native";
 import { type RefObject, use, useRef, useState } from "react";
 import { Keyboard, type TextInputInstance, View } from "react-native";
+import { tap } from "../../features/diagnostics/uiTapCounts";
 import { trackBackButtonTap } from "../../features/diagnostics/uxNavigationTelemetry";
 import { useHardwareBack } from "../../lib/backHandler";
 import { useToolbarLayout } from "./useToolbarLayout";
@@ -108,7 +109,10 @@ function AppBarView(props: AppBarProps & { readonly searchState?: SearchState })
         { ...props.refresh, icon: "arrow.clockwise" as const, overflowOnly: !inBottomSheet },
       ]
     : props.actions;
-  const openSearch = () => searchState?.open();
+  const openSearch = () => {
+    tap("top.search");
+    searchState?.open();
+  };
   const closeSearch = () => searchState?.close();
 
   const searchLabel = search?.accessibilityLabel ?? search?.placeholder ?? "";
@@ -198,6 +202,14 @@ function AppBarView(props: AppBarProps & { readonly searchState?: SearchState })
   const menuView = props.menus?.map((menu) => (
     <AndroidAnchoredMenu
       key={menu.title}
+      onOpenMenu={() => {
+        if (menu.icon === "ellipsis") tap("top.more");
+        if (
+          menu.icon === "line.3.horizontal.decrease.circle" ||
+          menu.icon === "line.3.horizontal.decrease.circle.fill"
+        )
+          tap("top.filter");
+      }}
       actions={menuActionsFromAppBarItems(menu.items)}
       title={menu.status ?? menu.title}
       onPressAction={({ nativeEvent }) => selectMenuItem(menu.items, nativeEvent.event)}

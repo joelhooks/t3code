@@ -41,6 +41,13 @@ interface Waiting {
   readonly event: unknown;
 }
 
+// The optional counters must never split a power batch or push it past the byte limit.
+function withoutUi({ kind, event }: Waiting) {
+  if (kind !== "power" || !event || typeof event !== "object" || !("ui" in event)) return event;
+  const { ui: _ui, ...base } = event;
+  return base;
+}
+
 function parseWaiting(contents: string | null): Waiting[] {
   try {
     const saved: unknown = JSON.parse(contents ?? "[]");
@@ -132,7 +139,7 @@ export function createTelemetryUploads(options: {
     const first = waiting[0]!;
     let bytes = byteLength(bodyOf(first, []));
     const end = waiting.findIndex((item, index) => {
-      bytes += byteLength(item.event) + 1;
+      bytes += byteLength(withoutUi(item)) + 1;
       return (
         index === MAX_UPLOAD ||
         (index > 0 && (bytes > maxBytes || patient.has(first) || patient.has(item))) ||
@@ -158,8 +165,17 @@ export function createTelemetryUploads(options: {
       },
       patient.has(batch[0]!) ? PATIENT_TIMEOUT_MS : UPLOAD_TIMEOUT_MS,
     );
-    const events = batch.map((item) => item.event);
     try {
+      const first = batch[0]!;
+      let body = JSON.stringify(
+        bodyOf(
+          first,
+          batch.map((item) => item.event),
+        ),
+      );
+      if (first.kind === "power" && encoder.encode(body).length > maxBytes) {
+        body = JSON.stringify(bodyOf(first, batch.map(withoutUi)));
+      }
       const response = await (options.fetch ?? globalThis.fetch)(url, {
         method: "POST",
         credentials: "omit",
@@ -169,7 +185,7 @@ export function createTelemetryUploads(options: {
           "content-type": "application/json",
           ...(token ? { authorization: `Bearer ${token}` } : {}),
         },
-        body: JSON.stringify(bodyOf(batch[0]!, events)),
+        body,
         signal: controller.signal,
       });
       if (response.ok) return "taken";
@@ -187,12 +203,7 @@ export function createTelemetryUploads(options: {
   function makeSmaller(batch: ReadonlyArray<Waiting>) {
     const [item, ...others] = batch;
     if (others.length > 0) {
-      const bytes = byteLength(
-        bodyOf(
-          item!,
-          batch.map(({ event }) => event),
-        ),
-      );
+      const bytes = byteLength(bodyOf(item!, batch.map(withoutUi)));
       maxBytes = Math.max(MIN_UPLOAD_BYTES, Math.floor(bytes / 2));
     } else if (!patient.has(item!)) {
       patient.add(item!);

@@ -226,6 +226,20 @@ describe("batched telemetry", () => {
     expect(uploads.map((upload) => upload.events)).toEqual([[1, 2, 3], [4]]);
   });
 
+  it("does not split a full power upload for optional UI counts", async () => {
+    const send = async (ui?: object) => {
+      const { start, fetch, sizes } = setup();
+      const telemetry = start();
+      telemetry.add("power", { event: "day", data: "x".repeat(65_400) });
+      telemetry.add("power", { event: "session", ui });
+      await telemetry.flush();
+      expect(sizes()[0]).toBeLessThanOrEqual(64 * 1024);
+      return fetch.mock.calls.length;
+    };
+    expect(await send()).toBe(1);
+    expect(await send({ screens: { phone: { seconds: 90, taps: { "tabs.home": 15 } } } })).toBe(1);
+  });
+
   it("keeps an upload under 64 KB, counted in bytes", async () => {
     const { uploads, fetch, start, setOnline } = setup();
     const telemetry = start();

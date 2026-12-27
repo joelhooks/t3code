@@ -1,3 +1,4 @@
+import { tapTab } from "../../diagnostics/uiTapCounts";
 import {
   MOBILE_RAIL_PRIMARY_CAPACITY,
   selectedNavigationTab,
@@ -106,6 +107,7 @@ export function WorkspaceTabDock(props: {
     tabOptions,
   );
   const handleSelectTab = (tab: (typeof tabs)[number]) => {
+    tapTab(tab);
     selectTab(tab, { repeated: tab === selected });
   };
   if (usesJsGlassTabDock(tabs)) {

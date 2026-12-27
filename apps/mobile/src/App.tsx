@@ -1,4 +1,5 @@
 import { recordSplashBackstop } from "@t3tools/client-runtime/cartridges";
+import { setUiScreen } from "./features/diagnostics/uiTapCounts";
 import { startPowerTelemetryReporter } from "./features/diagnostics/powerTelemetryReporter";
 import { startUsageTelemetryReporter } from "./features/diagnostics/usageTelemetryReporter";
 import {
@@ -147,7 +148,7 @@ import {
   settingsLinkPage,
 } from "./features/layout/workspace/workspace-selection-store";
 import { workspaceDetailLinkAction } from "./features/layout/workspace/workspace-detail-selection";
-import { NativeLayoutMetricsProvider } from "./native/native-layout-metrics";
+import { NativeLayoutMetricsProvider, useDeviceType } from "./native/native-layout-metrics";
 import {
   attachRootNavigation,
   flushRootNavigationQueue,
@@ -507,6 +508,13 @@ const handleRootTouchCancelCapture = () => {
   noteRootTouchCancel();
 };
 
+function PowerScreen() {
+  const device = useDeviceType();
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- split the power session at each committed change of screen shape
+  useLayoutEffect(() => setUiScreen(device), [device]);
+  return null;
+}
+
 function AppContent() {
   const { themeAppearance } = useAppearancePreferences();
   const navigationTheme = useMobileNavigationTheme();
@@ -537,6 +545,7 @@ function AppContent() {
             {/* native-stack needs the theme's dark flag to select dark native headers. */}
             <GlobalVoiceInputControl>
               <NativeLayoutMetricsProvider>
+                <PowerScreen />
                 <RenderErrorBoundary boundary="root_nav">
                   <Navigation
                     ref={attachRootNavigation}

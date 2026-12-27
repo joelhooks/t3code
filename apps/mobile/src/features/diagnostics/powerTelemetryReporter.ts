@@ -13,6 +13,7 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Device from "expo-device";
 import { AppState, Platform } from "react-native";
 
+import { setUiSession } from "./uiTapCounts";
 import { environmentCatalog } from "../../connection/catalog";
 import { isAppForeground, subscribeAppState } from "../../lib/appState";
 import { writeFileAtomically } from "../../lib/atomic-file";
@@ -117,6 +118,7 @@ function start(input: {
     send: (summary) => uploads.add("power", summary),
   });
   session = current;
+  setUiSession(current);
   let counted = { ...powerCounts };
   let requested: ReadonlyMap<string, number> = new Map(requestCounts);
   takeReceived(serverNumber());
@@ -189,6 +191,7 @@ function start(input: {
   ];
   return () => {
     session = undefined;
+    setUiSession(undefined);
     for (const stop of stops) stop();
   };
 }

@@ -1,4 +1,5 @@
 import { useGT, useMessages } from "gt-react-native";
+import { tapTab } from "../../diagnostics/uiTapCounts";
 import { useActiveNewTask } from "../../../state/active-new-task";
 import {
   MOBILE_RAIL_PRIMARY_CAPACITY,
@@ -81,7 +82,10 @@ export function WorkspaceTabToolbarButtons() {
                 ? TAB_COLORS[colorScheme].crown
                 : selectedTint
           }
-          onPress={() => selectTab(tab, { repeated: selected === tab })}
+          onPress={() => {
+            tapTab(tab);
+            selectTab(tab, { repeated: selected === tab });
+          }}
         />
       ))}
       <Toolbar.Button
@@ -89,7 +93,10 @@ export function WorkspaceTabToolbarButtons() {
         accessibilityLabel={gt`Settings`}
         icon="gearshape"
         tintColor={selected === "settings" ? selectedTint : undefined}
-        onPress={() => selectTab("settings")}
+        onPress={() => {
+          tapTab("settings");
+          selectTab("settings");
+        }}
       />
     </>
   );
