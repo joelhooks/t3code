@@ -31,6 +31,7 @@ import * as Option from "effect/Option";
 import { useEffect } from "react";
 
 import { connectionAtomRuntime } from "../../connection/runtime";
+import { createCacheSave } from "../../persistence/cache-save";
 import * as MobileDatabase from "../../persistence/mobile-database";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { environmentShell } from "../../state/shell";
@@ -58,33 +59,30 @@ const dirtyBeforeHydration = new Set<EnvironmentId>();
 const removedKeysBeforeHydration = new Map<EnvironmentId, Set<string>>();
 const hydrationWaiters = new Map<EnvironmentId, Array<() => void>>();
 
-const persistSideChatsAtom = connectionAtomRuntime
-  .fn(
-    (input: {
+const persistSideChats = createCacheSave(connectionAtomRuntime, {
+  label: "mobile:decision-inbox-side-chats:persist",
+  save: (
+    database,
+    input: {
       readonly environmentId: EnvironmentId;
       readonly entries: ReadonlyArray<PersistedDecisionSideChatEntry>;
-    }) =>
-      Effect.gen(function* () {
-        const database = yield* MobileDatabase.MobileDatabase;
-        if (input.entries.length === 0) {
-          yield* database.removeCache(input.environmentId, "decision-inbox", SIDE_CHAT_CACHE_KEY);
-          return;
-        }
-        yield* database.saveCache(
+    },
+  ) =>
+    input.entries.length === 0
+      ? database.removeCache(input.environmentId, "decision-inbox", SIDE_CHAT_CACHE_KEY)
+      : database.saveCache(
           input.environmentId,
           "decision-inbox",
           SIDE_CHAT_CACHE_KEY,
           SIDE_CHAT_CACHE_SCHEMA_VERSION,
           serializePersistedDecisionSideChats(input.entries),
-        );
-      }).pipe(Effect.ignore),
-  )
-  .pipe(Atom.withLabel("mobile:decision-inbox-side-chats:persist"));
+        ),
+});
 
 function persistEnvironmentSideChats(environmentId: EnvironmentId): void {
   const records = appAtomRegistry.get(decisionSideChatsAtom);
   const entries = Object.values(records).filter((record) => record.environmentId === environmentId);
-  appAtomRegistry.set(persistSideChatsAtom, { environmentId, entries });
+  persistSideChats({ environmentId, entries });
 }
 
 function hydrateEnvironmentEntries(

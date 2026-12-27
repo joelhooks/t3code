@@ -9,7 +9,7 @@ import { connectionAtomRuntime } from "../../connection/runtime";
 import { appAtomRegistry } from "../../state/atom-registry";
 import {
   cachedHomeSummaryValueAtom,
-  persistHomeSummaryCacheAtom,
+  persistHomeSummaryCache,
   readMemoryHomeSummary,
 } from "../../state/home-summary-cache";
 import { createPolledResource } from "../../state/polled-resource";
@@ -31,10 +31,7 @@ const homeSummary = createPolledResource({
       { reportFailure: false, reportDefect: false },
     ),
   onValue: (key, summary) =>
-    appAtomRegistry.set(persistHomeSummaryCacheAtom, {
-      environmentId: EnvironmentId.make(key),
-      summary,
-    }),
+    persistHomeSummaryCache({ environmentId: EnvironmentId.make(key), summary }),
 });
 
 /** Every workspace tab keeps a thread list mounted; they share one read, made only for the shown one. */
