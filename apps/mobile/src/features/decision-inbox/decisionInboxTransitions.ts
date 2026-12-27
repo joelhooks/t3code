@@ -1,8 +1,11 @@
 import {
+  decisionDraftStoreKey,
   resolveDecisionQueueSelection,
   type DecisionInboxQueue,
   type DecisionQueueSelection,
 } from "@t3tools/client-runtime/cartridges";
+
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 
 export type DecisionTransitionKind = "advance" | "restore" | "select";
 export type DecisionDismissStyle = "slide" | "complete";
@@ -16,6 +19,7 @@ export interface DecisionTransitionState {
    * live WebSocket updates remove it from the queue before advancing.
    */
   readonly pinnedSelection: DecisionQueueSelection | null;
+  readonly pinnedEnvironmentId?: EnvironmentId;
   /**
    * When an advance drains the active section, folded mode dismisses with an upward/fade
    * completion exit instead of a Back-button slide.
@@ -39,12 +43,16 @@ export function preparePendingTransition(
   return { ...current, kind };
 }
 
-export function pinAcceptedTransition(selection: DecisionQueueSelection): DecisionTransitionState {
+export function pinAcceptedTransition(
+  environmentId: EnvironmentId,
+  selection: DecisionQueueSelection,
+): DecisionTransitionState {
   return {
     kind: "advance",
     fromKey: selection.key,
     toKey: selection.key,
     pinnedSelection: selection,
+    pinnedEnvironmentId: environmentId,
     dismissStyle: "slide",
   };
 }
@@ -76,6 +84,7 @@ export function applyDecisionNavigationTransition(input: {
  * confirmation beat so live WebSocket removal never collapses the folded overlay mid-handoff.
  */
 export function resolveActiveDecisionSelection(input: {
+  readonly environmentId: EnvironmentId;
   readonly queue: Pick<DecisionInboxQueue, "urgent" | "waiting">;
   readonly openItemKey: string | null;
   readonly split: boolean;
@@ -85,7 +94,8 @@ export function resolveActiveDecisionSelection(input: {
   const { queue, openItemKey, split, submissions, pinnedSelection } = input;
   if (
     pinnedSelection !== null &&
-    submissions[pinnedSelection.key]?.tag === "accepted" &&
+    submissions[decisionDraftStoreKey(input.environmentId, pinnedSelection.item)]?.tag ===
+      "accepted" &&
     (openItemKey === pinnedSelection.key || (split && openItemKey === null))
   ) {
     return pinnedSelection;

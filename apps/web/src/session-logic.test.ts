@@ -1266,6 +1266,29 @@ describe("HTML renders in the timeline", () => {
     ]);
   });
 
+  it("lifts only completed successful decisions through the turn fold", () => {
+    const decision = { project: "app", itemId: "release" };
+    const show = (status: OrchestrationV2TurnItem["status"], isError = false) =>
+      turn({
+        ...base("render", 2),
+        status,
+        type: "dynamic_tool",
+        toolName: "mcp__t3-code__decision_show",
+        input: { id: "release" },
+        output: { structuredContent: decision, isError },
+      });
+    const entries = show("completed");
+    expect(entries.find((entry) => entry.kind === "decision")).toMatchObject({
+      id: "render",
+      runId,
+      decision,
+    });
+    expect(rowsFor(entries, false)).toEqual(["message", "turn-fold", "decision", "message"]);
+    for (const failed of [show("running"), show("failed"), show("completed", true)]) {
+      expect(failed.some((entry) => entry.kind === "decision")).toBe(false);
+    }
+  });
+
   it("shows a sent message in place through the turn fold, and only once sent", () => {
     const sentMessage = "Draft reply:\n\n> Thanks, Thursday works.";
     const send = (

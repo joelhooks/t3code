@@ -203,6 +203,40 @@ it("keeps the server title in a plain work row when a phone predates the decisio
   ]);
 });
 
+it("keeps a successful decision outside the mobile run fold without lifting pending or failed calls", () => {
+  const decision = { project: "app", itemId: "release" };
+  const show = (status: OrchestrationV2TurnItem["status"], isError = false) =>
+    deriveThreadFeedPresentation(
+      buildThreadFeed([
+        projected(userMessage(), 0),
+        projected(command(), 1),
+        projected(
+          {
+            ...base("decision", "2026-08-29T00:00:00.000Z", 2),
+            status,
+            type: "dynamic_tool",
+            toolName: "mcp__t3-code__decision_show",
+            input: { id: "release" },
+            output: { structuredContent: decision, isError },
+          },
+          2,
+        ),
+        projected(assistantMessage(), 3),
+      ]),
+      null,
+      new Set(),
+    );
+  expect(show("completed")).toMatchObject([
+    { type: "message" },
+    { type: "run-fold" },
+    { type: "decision", decision },
+    { type: "message" },
+  ]);
+  for (const failed of [show("running"), show("failed"), show("completed", true)]) {
+    expect(failed.some((entry) => entry.type === "decision")).toBe(false);
+  }
+});
+
 it("finds text an agent sent with send_to_user by its item id", () => {
   const item: OrchestrationV2TurnItem = {
     ...base("sent-draft", "2026-08-29T00:00:00.000Z", 1),

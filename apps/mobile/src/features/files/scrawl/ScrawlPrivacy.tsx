@@ -10,7 +10,7 @@ export const ScrawlBlockedContext = createContext(false);
 function privateFeedRow(row: ThreadFeedRow) {
   if (row.type === "guest-pending" || row.type === "pending-fold" || row.pendingMessage)
     return true;
-  if (row.type === "html-render" || row.type === "mcp-app") return true;
+  if (row.type === "decision" || row.type === "html-render" || row.type === "mcp-app") return true;
   return (
     row.type === "activity-group" &&
     row.activities.some(({ projectedItem: { item } }) => item.type.endsWith("_request"))

@@ -2,6 +2,12 @@ import {
   canConfirmDecision,
   classifyDecisionInboxFailure,
   decisionAfterInSection,
+  decisionDraftStoreKey,
+  decisionUndoAtom,
+  offerDecisionUndo,
+  inlineDecisionStatus,
+  resolveInlineDecision,
+  type DecisionItemRef,
   decisionAnswerSummaryLabel,
   decisionItemKey,
   prepareDecisionAnswerRequest,
@@ -26,7 +32,10 @@ import type {
   DecisionInboxRowGroup,
   DecisionInboxSettlement,
 } from "@t3tools/contracts/decisionInbox";
-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import { useNavigate } from "@tanstack/react-router";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { formatDayShort } from "@t3tools/shared/usageFormat";
 import { T, useGT, useLocale, useMessages } from "gt-react";
 import {
@@ -37,7 +46,7 @@ import {
   ChevronRightIcon,
   MessageSquareIcon,
 } from "lucide-react";
-import { useId, useState } from "react";
+import { use, useId, useState } from "react";
 
 import ChatMarkdown from "~/components/ChatMarkdown";
 import { RelativeTime } from "~/components/RelativeTime";
@@ -52,13 +61,14 @@ import { toastManager } from "~/components/ui/toast";
 import { usePrimarySettings } from "~/hooks/useSettings";
 import { observeResize } from "~/lib/observeResize";
 import { cn } from "~/lib/utils";
+import { useEnvironmentConnected } from "~/state/environments";
 import { useEnvironmentScope } from "~/state/session";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { formatUpcomingTimestamp } from "~/timestampFormat";
-import { decisionSettledLabel } from "./decisionInbox.logic";
+import { decisionFailureText, decisionSettledLabel } from "./decisionInbox.logic";
 import {
   clearDecisionDraftNote,
-  decisionDraftStoreKey,
+  useLiveDecisionInboxSync,
   getOrCreateDecisionSubmissionKey,
   markDecisionReopened,
   markDecisionSettled,
@@ -98,21 +108,93 @@ function useDueLabel(dueBy: string | undefined): string | null {
   return formatUpcomingTimestamp(dueBy, timestampFormat, undefined, undefined, messages) || dueBy;
 }
 
+export function InlineDecisionCard({
+  thread,
+  decision,
+  canOperate,
+}: {
+  readonly thread: ScopedThreadRef;
+  readonly decision: DecisionItemRef;
+  readonly canOperate: boolean;
+}) {
+  const live = useLiveDecisionInboxSync(thread.environmentId);
+  const connected = useEnvironmentConnected(thread.environmentId);
+  const state = resolveInlineDecision(connected ? live : { status: "pending" }, decision);
+  const storeKey = decisionDraftStoreKey(thread.environmentId, decision);
+  const undo = useAtomValue(decisionUndoAtom(storeKey));
+  const navigate = useNavigate();
+  const m = useMessages();
+  const gt = useGT();
+  return (
+    <div className="my-2 overflow-hidden rounded-xl border border-border bg-card">
+      {state.kind === "ordinary" ? (
+        <DecisionCard
+          key={storeKey}
+          environmentId={thread.environmentId}
+          threadId={thread.threadId}
+          canOperateThread={canOperate}
+          selection={state.selection}
+          onNotice={(notice) => {
+            if (notice?.kind === "failure")
+              toastManager.add({ type: "warning", title: decisionFailureText(notice.failure, m) });
+          }}
+        />
+      ) : state.kind === "guarded" ? (
+        <article className="flex flex-col items-start gap-3 p-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant="error">{m(state.badge)}</Badge>
+            <span className="text-xs text-muted-foreground">
+              {state.status === "deferred" ? gt`Deferred` : gt`Waiting`}
+            </span>
+          </div>
+          <h3 className="text-base font-semibold wrap-anywhere">{state.title}</h3>
+          <pre
+            aria-label={gt`Exact terms`}
+            className="w-full rounded-lg bg-code p-3 text-sm whitespace-pre-wrap wrap-anywhere"
+          >
+            {state.specifics}
+          </pre>
+          <Button
+            size="sm"
+            onClick={() =>
+              void navigate({
+                to: "/inbox/$environmentId/$itemId",
+                params: { environmentId: thread.environmentId, itemId: state.key },
+              })
+            }
+          >{gt`Open in Inbox`}</Button>
+        </article>
+      ) : (
+        <div
+          role="status"
+          className="flex items-center justify-between px-4 py-3 text-sm text-muted-foreground"
+        >
+          {undo ? gt`Answered` : m(inlineDecisionStatus(state.kind))}
+          {undo ? <Button size="sm" variant="outline" onClick={undo.run}>{gt`Undo`}</Button> : null}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function DecisionCard(props: {
   readonly environmentId: EnvironmentId;
   readonly selection: DecisionQueueSelection;
-  readonly homeLabel: string;
+  readonly threadId?: ThreadId;
+  readonly canOperateThread?: boolean;
+  readonly homeLabel?: string;
   readonly startingSideChat?: boolean;
   readonly sendingNote?: boolean;
-  readonly onStep: (direction: 1 | -1) => void;
+  readonly onStep?: (direction: 1 | -1) => void;
   readonly onNotice: (notice: DecisionNotice | null) => void;
-  readonly onAskHome: () => void;
-  readonly onSendNote: (note: string) => Promise<DecisionSideChatNoteResult>;
+  readonly onAskHome?: () => void;
+  readonly onSendNote?: (note: string) => Promise<DecisionSideChatNoteResult>;
 }) {
   const {
     environmentId,
     selection,
-    homeLabel,
+    homeLabel = "",
+    threadId,
     startingSideChat = false,
     sendingNote = false,
     onStep,
@@ -125,7 +207,10 @@ export function DecisionCard(props: {
   const gt = useGT();
   const messages = useMessages();
   const dueLabel = useDueLabel(item.dueBy);
-  const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const canOperate =
+    useEnvironmentScope(environmentId, AuthOrchestrationOperateScope) &&
+    props.canOperateThread !== false;
+  const registry = use(RegistryContext);
   const answer = useAtomCommand(decisionInboxCommands.answer, { reportFailure: false });
   const defer = useAtomCommand(decisionInboxCommands.defer, { reportFailure: false });
   const undo = useAtomCommand(decisionInboxCommands.undo, { reportFailure: false });
@@ -185,11 +270,15 @@ export function DecisionCard(props: {
   };
 
   const confirm = async () => {
-    if (locked) return;
+    if (locked || useDecisionInboxStore.getState().submissions[draftKey]?.tag === "submitting")
+      return;
     setDecisionSubmission(draftKey, { tag: "submitting", action: "answer" });
     onNotice(null);
     const submissionKey = getOrCreateDecisionSubmissionKey(draftKey);
-    const prepared = await prepareDecisionAnswerRequest(item, draft, { submissionKey });
+    const prepared = await prepareDecisionAnswerRequest(item, draft, {
+      submissionKey,
+      ...(threadId === undefined ? {} : { threadId }),
+    });
     if (!prepared.ok) {
       fail(prepared.reason === "specifics-unreadable" ? "specifics-unreadable" : "rejected");
       return;
@@ -214,20 +303,18 @@ export function DecisionCard(props: {
             : summary
               ? gt`Sent · ${{ option: summary }}`
               : gt`Sent`;
-        const timeout = Math.min(15_000, Math.max(4_000, remainingUndoMs));
-        let undoing = false;
+        const timeout = Math.min(15_000, remainingUndoMs);
+        const onClick = offerDecisionUndo(registry, draftKey, remainingUndoMs, () => {
+          toastManager.close(toastId);
+          void undoAnswer(resolvedSubmissionKey);
+        });
         const toastId = toastManager.add({
           type: "success",
           title,
           timeout,
           actionProps: {
             children: gt`Undo`,
-            onClick: () => {
-              if (undoing) return;
-              undoing = true;
-              toastManager.close(toastId);
-              void undoAnswer(resolvedSubmissionKey);
-            },
+            onClick,
           },
         });
       }
@@ -265,7 +352,7 @@ export function DecisionCard(props: {
 
   const sendQuickNote = async () => {
     const trimmed = draft.note.trim();
-    if (locked || sendingNote || trimmed.length === 0) return;
+    if (!onSendNote || locked || sendingNote || trimmed.length === 0) return;
     onNotice(null);
     const sent = await onSendNote(trimmed);
     if (!sent.ok) {
@@ -469,7 +556,7 @@ export function DecisionCard(props: {
               disabled={locked || sendingNote}
               onChange={(event) => updateDraft({ note: event.target.value })}
             />
-            {draft.note.trim().length > 0 ? (
+            {onSendNote && draft.note.trim().length > 0 ? (
               <div className="flex items-center justify-end">
                 <Button
                   size="xs"
@@ -631,37 +718,41 @@ export function DecisionCard(props: {
 
       <footer className="flex shrink-0 flex-col gap-2 border-t border-border px-4 py-3">
         <div className="flex flex-wrap items-center gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={locked || item.status === "deferred"}
-            onClick={() => void putOff()}
-          >
-            <T context="button, puts a decision off">Later</T>
-          </Button>
-          <Button variant="outline" size="sm" disabled={startingSideChat} onClick={onAskHome}>
-            {startingSideChat || sideChatActivity === "working" ? (
-              <Spinner size="xs" />
-            ) : hasActiveSideChat ? (
-              <span
-                aria-hidden
-                className={cn(
-                  "size-1.5 rounded-full",
-                  sideChatActivity === "replied" ? "bg-warning" : "bg-primary",
+          {onAskHome ? (
+            <>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={locked || item.status === "deferred"}
+                onClick={() => void putOff()}
+              >
+                <T context="button, puts a decision off">Later</T>
+              </Button>
+              <Button variant="outline" size="sm" disabled={startingSideChat} onClick={onAskHome}>
+                {startingSideChat || sideChatActivity === "working" ? (
+                  <Spinner size="xs" />
+                ) : hasActiveSideChat ? (
+                  <span
+                    aria-hidden
+                    className={cn(
+                      "size-1.5 rounded-full",
+                      sideChatActivity === "replied" ? "bg-warning" : "bg-primary",
+                    )}
+                  />
+                ) : (
+                  <MessageSquareIcon />
                 )}
-              />
-            ) : (
-              <MessageSquareIcon />
-            )}
-            {hasActiveSideChat
-              ? sideChatActivity === "replied"
-                ? gt`New reply`
-                : sideChatActivity === "working"
-                  ? gt`Working…`
-                  : gt`Open chat`
-              : gt`Ask ${{ name: homeLabel }}`}
-            {hasActiveSideChat ? <ChevronRightIcon /> : null}
-          </Button>
+                {hasActiveSideChat
+                  ? sideChatActivity === "replied"
+                    ? gt`New reply`
+                    : sideChatActivity === "working"
+                      ? gt`Working…`
+                      : gt`Open chat`
+                  : gt`Ask ${{ name: homeLabel }}`}
+                {hasActiveSideChat ? <ChevronRightIcon /> : null}
+              </Button>
+            </>
+          ) : null}
           <div className="ms-auto">
             <Button
               size="sm"
@@ -677,7 +768,7 @@ export function DecisionCard(props: {
             <T>This connection cannot answer decisions.</T>
           </p>
         ) : null}
-        {count > 1 ? (
+        {onStep && count > 1 ? (
           <div className="flex items-center justify-end gap-1 text-xs text-muted-foreground tabular-nums">
             <span>{gt`${{ position: index + 1 }} of ${{ count }}`}</span>
             <Button

@@ -1,18 +1,202 @@
-import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import type { DecisionInboxItem } from "@t3tools/contracts/decisionInbox";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  DecisionInboxItem,
+  DecisionInboxListResponse,
+} from "@t3tools/contracts/decisionInbox";
 import { RegistryContext } from "@effect/atom-react";
 import { AuthStandardClientScopes, type AuthSessionState } from "@t3tools/contracts/auth";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import { environmentPresentations } from "~/state/presentation";
+import { serverEnvironment } from "~/state/server";
+import { InlineDecisionCard } from "./DecisionCard";
 import { environmentSession } from "~/state/session";
-import { expect, it } from "vite-plus/test";
+import { decisionInboxCommands } from "./useDecisionInbox";
+import { hashDecisionChoices, hashDecisionContent } from "@t3tools/shared/decisionInbox";
+import { withDecisionStatus } from "@t3tools/client-runtime/cartridges";
+import * as Effect from "effect/Effect";
+import { expect, it, vi } from "vite-plus/test";
 import "~/index.css";
 import { act, render } from "../../../test/render";
 import { DecisionInboxPanel } from "./DecisionInboxPanel";
 import { applyDecisionInboxResponse } from "./decisionInboxStore";
 
 const environmentId = EnvironmentId.make("test-inbox");
+
+const session: AuthSessionState = {
+  authenticated: true,
+  scopes: AuthStandardClientScopes,
+  auth: {
+    policy: "loopback-browser",
+    bootstrapMethods: ["one-time-token"],
+    sessionMethods: ["browser-session-cookie"],
+    sessionCookieName: "t3_session",
+  },
+};
+
+it("shares picks, inline submission and Undo with the Inbox across live updates", async () => {
+  const environmentId = EnvironmentId.make("inline-answer");
+  const thread = { environmentId, threadId: ThreadId.make("chat") };
+  const decision = { project: "app", itemId: "release" };
+  const item: DecisionInboxItem = {
+    ...decision,
+    kind: "decision",
+    urgency: "now",
+    status: "open",
+    createdAt: "2026-01-01T00:00:00Z",
+    refs: [],
+    title: "Ship?",
+    why: "",
+    body: "",
+    choices: [
+      {
+        key: "ship",
+        label: "Ship?",
+        suggest: "",
+        options: [{ id: "go", label: "Ship now", outcome: "" }],
+      },
+    ],
+  };
+  const open: DecisionInboxListResponse = {
+    source: "file",
+    observedAt: null,
+    counts: { now: 1, today: 0, later: 0, total: 1 },
+    items: [item],
+  };
+  const closed = withDecisionStatus(open, item, "answered");
+  const live = Atom.make(AsyncResult.success(open));
+  using _clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse(item.createdAt));
+  using _live = vi.spyOn(serverEnvironment, "decisionInboxLive").mockReturnValue(live);
+  const registry = AtomRegistry.make({
+    initialValues: [
+      Atom.initialValue(environmentPresentations.connectionPhaseAtom(environmentId), "connected"),
+      Atom.initialValue(
+        environmentSession.sessionStateAtom(environmentId),
+        AsyncResult.success(session),
+      ),
+    ],
+  });
+  using _registry = { [Symbol.dispose]: () => registry.dispose() };
+  using answer = vi.spyOn(decisionInboxCommands.answer, "run").mockImplementation(() => {
+    registry.set(live, AsyncResult.success(closed));
+    return Effect.succeed({
+      ok: true,
+      itemId: item.itemId,
+      recordedAt: item.createdAt,
+      submissionKey: "accepted",
+      undoUntil: "2026-01-01T00:00:10Z",
+    });
+  });
+  using undo = vi.spyOn(decisionInboxCommands.undo, "run").mockImplementation(() => {
+    registry.set(live, AsyncResult.success(open));
+    return Effect.succeed({
+      ok: true,
+      itemId: item.itemId,
+      status: "open",
+      recordedAt: item.createdAt,
+    });
+  });
+  using _list = vi
+    .spyOn(decisionInboxCommands.list, "run")
+    .mockImplementation(() => Effect.succeed(undo.mock.calls.length ? open : closed));
+  await using screen = await render(
+    <RegistryContext.Provider value={registry}>
+      <section aria-label="Chat">
+        <InlineDecisionCard thread={thread} decision={decision} canOperate />
+      </section>
+      <DecisionInboxPanel environmentId={environmentId} onPullIntoChat={() => {}} />
+    </RegistryContext.Provider>,
+  );
+  const chat = screen.getByRole("region", { name: "Chat" });
+  const panel = screen.getByRole("region", { name: "Decision inbox" });
+  const confirm = chat.getByRole("button", { name: "Confirm" });
+  await expect.element(confirm).toBeDisabled();
+  await panel.getByText("Ship now").click();
+  await expect.element(confirm).toBeEnabled();
+  await confirm.click();
+  await expect.element(chat.getByRole("button", { name: "Undo" })).toBeVisible();
+  expect(answer.mock.calls[0]?.[1]).toMatchObject({
+    environmentId,
+    input: {
+      ...decision,
+      threadId: thread.threadId,
+      values: { ship: "go" },
+      choicesHash: hashDecisionChoices(item.choices),
+      contentDigest: hashDecisionContent(item),
+    },
+  });
+  await expect.element(panel.getByText("No decisions waiting")).toBeVisible();
+  await chat.getByRole("button", { name: "Undo" }).click();
+  await expect.element(confirm).toBeDisabled();
+  expect(undo.mock.calls[0]?.[1]).toEqual({
+    environmentId,
+    input: { ...decision, submissionKey: "accepted" },
+  });
+  await expect.element(panel.getByRole("button", { name: "Confirm" })).toBeDisabled();
+  await act(() => registry.set(live, AsyncResult.success({ ...closed, items: [] })));
+  await expect.element(chat.getByText("No longer waiting")).toBeVisible();
+  await expect.element(panel.getByText("No decisions waiting")).toBeVisible();
+  await act(() => registry.set(live, AsyncResult.success(closed)));
+  await expect.element(chat.getByText("Answered elsewhere")).toBeVisible();
+  await act(() => registry.set(live, AsyncResult.success(open)));
+  await expect.element(confirm).toBeDisabled();
+});
+
+it("offers only the exact Inbox jump for a live guarded chat card", async () => {
+  const thread = { environmentId, threadId: ThreadId.make("chat") };
+  const decision = { project: "billing", itemId: "same" };
+  const specifics = "  Sign {{exactly}}\n  as written.  ";
+  const item: DecisionInboxItem = {
+    ...decision,
+    kind: "approval",
+    urgency: "later",
+    status: "open",
+    createdAt: "2026-01-01T00:00:00Z",
+    refs: [],
+    title: "Sign?",
+    why: "",
+    body: "",
+    guard: { class: "signature", specifics },
+    choices: [
+      {
+        key: "signature",
+        label: "Action",
+        suggest: "",
+        options: [{ id: "sign", label: "Sign now", outcome: "" }],
+      },
+    ],
+  };
+  const registry = AtomRegistry.make({
+    initialValues: [
+      Atom.initialValue(environmentPresentations.connectionPhaseAtom(environmentId), "connected"),
+      Atom.initialValue(
+        serverEnvironment.decisionInboxLive({ environmentId, input: undefined }),
+        AsyncResult.success({
+          source: "file",
+          observedAt: null,
+          counts: { now: 0, today: 0, later: 2, total: 2 },
+          items: [{ ...item, project: "other", title: "Wrong" }, item],
+        }),
+      ),
+    ],
+  });
+  using _registry = { [Symbol.dispose]: () => registry.dispose() };
+  await using screen = await render(
+    <RegistryContext.Provider value={registry}>
+      <InlineDecisionCard thread={thread} decision={decision} canOperate />
+    </RegistryContext.Provider>,
+  );
+  await expect.element(screen.getByRole("heading", { name: "Sign?" })).toBeVisible();
+  expect(screen.getByLabelText("Exact terms").element().textContent).toBe(specifics);
+  expect(screen.container.querySelectorAll("button")).toHaveLength(1);
+  expect(screen.container.querySelector('[role="radio"]')).toBeNull();
+  expect(screen.container.textContent).not.toContain("Sign now");
+  await screen.getByRole("button", { name: "Open in Inbox" }).click();
+  expect(decodeURIComponent(screen.router!.state.location.pathname)).toBe(
+    '/inbox/test-inbox/["billing","same"]',
+  );
+});
 
 it("keeps guarded terms separate from display copy and invalidates a pick when they change", async () => {
   const specifics = ["Hello {{Chris}},", "One", "Two", "Three", "Four", "Five"].join("\n");
@@ -49,16 +233,6 @@ it("keeps guarded terms separate from display copy and invalidates a pick when t
       counts: { now: 1, today: 0, later: 0, total: 1 },
     });
   show({ ...approval, guard: { class: "outward", specifics } });
-  const session: AuthSessionState = {
-    authenticated: true,
-    scopes: AuthStandardClientScopes,
-    auth: {
-      policy: "loopback-browser",
-      bootstrapMethods: ["one-time-token"],
-      sessionMethods: ["browser-session-cookie"],
-      sessionCookieName: "t3_session",
-    },
-  };
   const registry = AtomRegistry.make({
     initialValues: [
       Atom.initialValue(

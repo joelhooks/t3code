@@ -173,6 +173,7 @@ import {
 } from "./timelineViewport";
 import { useThreadFindPositionReader } from "./useThreadFindPositionReader";
 import { ThreadActivityAnnouncer } from "./ThreadActivityAnnouncer";
+import { InlineDecisionCard } from "../decision-inbox/DecisionCard";
 import { useStableHandoffRuns, useIncrementalTimelineRows, useStableRows } from "./useTimelineRows";
 import { useClientSettings } from "../../hooks/useSettings";
 import { useAtomValue } from "@effect/atom-react";
@@ -2281,6 +2282,14 @@ function getItemType(item: MessagesTimelineRow) {
     : `message:${item.message.id}`;
 }
 
+function DecisionTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "decision" }> }) {
+  const { threadRef, turnItemSource, canOperateThread } = use(TimelineRowCtx);
+  if (!threadRef || turnItemSource) return null;
+  return (
+    <InlineDecisionCard thread={threadRef} decision={row.decision} canOperate={canOperateThread} />
+  );
+}
+
 const TimelineRowContent = memo(function TimelineRowContent({
   row,
   highlighted,
@@ -2318,6 +2327,7 @@ const TimelineRowContent = memo(function TimelineRowContent({
                   row.kind === "context-compaction" ||
                   row.kind === "event" ||
                   row.kind === "attempt-fold" ||
+                  row.kind === "decision" ||
                   row.kind === "html-render" ||
                   row.kind === "sent-message" ||
                   row.kind === "home-widget" ||
@@ -2371,6 +2381,7 @@ const TimelineRowContent = memo(function TimelineRowContent({
       ) : null}
       {row.kind === "assistant-meta" ? <AssistantMetaTimelineRow row={row} /> : null}
       {row.kind === "proposed-plan" ? <ProposedPlanTimelineRow row={row} /> : null}
+      {row.kind === "decision" ? <DecisionTimelineRow row={row} /> : null}
       {row.kind === "html-render" ? <HtmlRenderTimelineRow row={row} /> : null}
       {row.kind === "sent-message" ? <SentMessageTimelineRow row={row} /> : null}
       {row.kind === "home-widget" ? <HomeWidgetTimelineRow /> : null}

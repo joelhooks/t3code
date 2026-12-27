@@ -1,3 +1,4 @@
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   DecisionInboxAnswerRequest,
   DecisionInboxGuardClass,
@@ -6,6 +7,9 @@ import type {
   DecisionInboxStatus,
 } from "@t3tools/contracts/decisionInbox";
 
+import * as Atom from "effect/reactivity/Atom";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import { msg } from "gt-i18n";
@@ -15,6 +19,7 @@ import {
   computeDecisionContentDigest,
   computeDecisionSpecificsHash,
   groupDecisionInboxItems,
+  type DecisionInboxLiveState,
 } from "./decisionInbox.ts";
 
 export interface DecisionAnswerDraft {
@@ -26,10 +31,92 @@ export interface DecisionAnswerDraft {
   readonly note: string;
 }
 
-type DecisionItemRef = Pick<DecisionInboxItem, "project" | "itemId">;
+export type DecisionItemRef = Pick<DecisionInboxItem, "project" | "itemId">;
 
 export function decisionItemKey(item: DecisionItemRef): string {
   return JSON.stringify([item.project, item.itemId]);
+}
+
+export function decisionDraftStoreKey(environmentId: EnvironmentId, item: DecisionItemRef): string {
+  return JSON.stringify([environmentId, item.project, item.itemId]);
+}
+
+export const decisionUndoAtom = Atom.family((storeKey: string) =>
+  Atom.make<{ readonly run: () => void } | null>(null).pipe(
+    Atom.withLabel(`decision-undo:${storeKey}`),
+  ),
+);
+
+/** The toast and every copy of this card share one Undo, even after the submitting view unmounts. */
+export function offerDecisionUndo(
+  registry: AtomRegistry.AtomRegistry,
+  storeKey: string,
+  durationMs: number,
+  undo: () => void,
+) {
+  const atom = decisionUndoAtom(storeKey);
+  const release = registry.mount(atom);
+  let finished = false;
+  const finish = () => {
+    if (finished) return false;
+    finished = true;
+    const current = registry.get(atom) === action;
+    if (current) registry.set(atom, null);
+    release();
+    return current;
+  };
+  const action = {
+    run: () => {
+      if (finish()) undo();
+    },
+  };
+  registry.set(atom, action);
+  Effect.runFork(Effect.delay(Effect.sync(finish), durationMs));
+  return action.run;
+}
+
+/** A tool result only identifies the decision. Never reuse cached terms or fall back to a bare id. */
+export function resolveInlineDecision(live: DecisionInboxLiveState, ref: DecisionItemRef) {
+  if (live.status === "pending") return { kind: "pending" } as const;
+  if (live.status !== "live") return { kind: "unavailable" } as const;
+  const item = live.response.items.find(
+    (candidate) => candidate.project === ref.project && candidate.itemId === ref.itemId,
+  );
+  if (!item) return { kind: "removed" } as const;
+  if (item.status === "answered" || item.status === "resolved")
+    return { kind: "answered" } as const;
+  const key = decisionItemKey(item);
+  if (item.guard) {
+    return {
+      kind: "guarded",
+      key,
+      title: decisionDisplayText(item.title),
+      badge: IRREVERSIBLE_BADGES[item.guard.class],
+      specifics: item.guard.specifics,
+      status: item.status,
+    } as const;
+  }
+  const selection: DecisionQueueSelection = {
+    item,
+    key,
+    index: 0,
+    items: [item],
+    section: item.urgency === "now" && item.status !== "deferred" ? "urgent" : "waiting",
+  };
+  return { kind: "ordinary", selection } as const;
+}
+
+export function inlineDecisionStatus(kind: "pending" | "unavailable" | "removed" | "answered") {
+  switch (kind) {
+    case "pending":
+      return msg("Loading inbox");
+    case "unavailable":
+      return msg("Can't load the inbox");
+    case "removed":
+      return msg("No longer waiting");
+    case "answered":
+      return msg("Answered elsewhere");
+  }
 }
 
 /** Includes everything the user is confirming, so a pick never carries over to changed terms. */
@@ -204,6 +291,7 @@ export function buildDecisionAnswerRequest(
   choicesHash?: string | null,
   options?: {
     readonly contentDigest?: string | null;
+    readonly threadId?: ThreadId;
     readonly submissionKey?: string | null;
   },
 ): DecisionInboxAnswerRequest {
@@ -222,6 +310,7 @@ export function buildDecisionAnswerRequest(
     ...(contentDigest == null ? {} : { contentDigest }),
     ...(item.cardRevision === undefined ? {} : { cardRevision: item.cardRevision }),
     ...(submissionKey == null ? {} : { submissionKey }),
+    ...(options?.threadId === undefined ? {} : { threadId: options.threadId }),
   };
 }
 
@@ -233,9 +322,13 @@ export type PreparedDecisionAnswerRequest =
 export async function prepareDecisionAnswerRequest(
   item: DecisionInboxItem,
   draft: DecisionAnswerDraft,
-  options?: { readonly submissionKey?: string | null },
+  options?: { readonly submissionKey?: string | null; readonly threadId?: ThreadId },
 ): Promise<PreparedDecisionAnswerRequest> {
-  if (!canConfirmDecision(item, draft)) {
+  if (
+    (options?.threadId !== undefined &&
+      (item.guard != null || draft.terms !== decisionDraftKey(item))) ||
+    !canConfirmDecision(item, draft)
+  ) {
     return { ok: false, reason: "unanswered" };
   }
   const specificsHash = item.guard
@@ -251,8 +344,8 @@ export async function prepareDecisionAnswerRequest(
   return {
     ok: true,
     request: buildDecisionAnswerRequest(item, draft, specificsHash, choicesHash, {
+      ...options,
       contentDigest,
-      ...(options?.submissionKey == null ? {} : { submissionKey: options.submissionKey }),
     }),
   };
 }
@@ -491,6 +584,8 @@ export function findDecisionQueueItemById(
   const waitingKeyIndex = queue.waiting.findIndex((item) => decisionItemKey(item) === target);
   if (waitingKeyIndex >= 0) return selectionAt("waiting", queue.waiting, waitingKeyIndex);
 
+  // A project-qualified link must never fall through to a different item's bare id.
+  if (target.startsWith('["')) return null;
   const urgentIdIndex = queue.urgent.findIndex((item) => item.itemId === target);
   if (urgentIdIndex >= 0) return selectionAt("urgent", queue.urgent, urgentIdIndex);
   const waitingIdIndex = queue.waiting.findIndex((item) => item.itemId === target);

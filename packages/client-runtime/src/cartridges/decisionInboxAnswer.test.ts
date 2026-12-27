@@ -1,3 +1,4 @@
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   DecisionInboxItem,
   DecisionInboxListResponse,
@@ -7,7 +8,8 @@ import {
   hashDecisionContent,
   hashDecisionSpecifics,
 } from "@t3tools/shared/decisionInbox";
-import { describe, expect, it } from "vite-plus/test";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   buildDecisionAnswerRequest,
@@ -20,6 +22,10 @@ import {
   decisionContextKind,
   decisionDisplayText,
   decisionDraftKey,
+  decisionDraftStoreKey,
+  decisionUndoAtom,
+  offerDecisionUndo,
+  resolveInlineDecision,
   decisionItemKey,
   findDecisionQueueItemById,
   formatDecisionDueDate,
@@ -70,6 +76,93 @@ const inbox = (items: ReadonlyArray<DecisionInboxItem>): DecisionInboxListRespon
 });
 
 describe("decision answers", () => {
+  it("offers Undo once per environment and item, ignoring superseded and expired actions", () => {
+    vi.useFakeTimers();
+    const registry = AtomRegistry.make();
+    try {
+      const first = decisionDraftStoreKey(EnvironmentId.make("first"), guarded);
+      const second = decisionDraftStoreKey(EnvironmentId.make("second"), guarded);
+      const undo = vi.fn();
+      const stale = offerDecisionUndo(registry, first, 500, undo);
+      const latest = offerDecisionUndo(registry, first, 1000, undo);
+      const other = offerDecisionUndo(registry, second, 1500, undo);
+      stale();
+      vi.advanceTimersByTime(500);
+      expect(undo).not.toHaveBeenCalled();
+      registry.get(decisionUndoAtom(first))?.run();
+      latest();
+      expect(undo).toHaveBeenCalledTimes(1);
+      expect(registry.get(decisionUndoAtom(second))?.run).toBe(other);
+      vi.advanceTimersByTime(1000);
+      other();
+      expect(undo).toHaveBeenCalledTimes(1);
+    } finally {
+      registry.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("requires a live exact match, distinguishes closure from removal and reopens on Undo", () => {
+    const other = { ...guarded, project: "other" };
+    const show = (response: DecisionInboxListResponse) =>
+      resolveInlineDecision({ status: "live", response }, guarded);
+    const open = inbox([other, guarded]);
+    expect(resolveInlineDecision({ status: "pending" }, guarded).kind).toBe("pending");
+    expect(
+      resolveInlineDecision({ status: "error", error: "offline", previousResponse: open }, guarded)
+        .kind,
+    ).toBe("unavailable");
+    expect(show(inbox([other])).kind).toBe("removed");
+    const closed = withDecisionStatus(open, guarded, "answered");
+    expect(show(closed).kind).toBe("answered");
+    expect(show(withDecisionStatus(closed, guarded, "resolved")).kind).toBe("answered");
+    const restored = show(withDecisionStatus(closed, guarded, "open"));
+    expect(restored).toMatchObject({
+      kind: "guarded",
+      specifics: guarded.guard?.specifics,
+      badge: "Irreversible · Money guard",
+    });
+    if (restored.kind !== "guarded") throw new Error("expected guarded decision");
+    expect(restored).not.toHaveProperty("selection");
+    expect(findDecisionQueueItemById(buildDecisionInboxQueue(open.items), restored.key)?.item).toBe(
+      guarded,
+    );
+  });
+
+  it("binds an ordinary inline answer to its thread and displayed terms, keeping Inbox requests unscoped", async () => {
+    const { guard: _guard, ...item } = guarded;
+    const draft = { ...initialDecisionAnswerDraft(item), values: { direction: "hold" } };
+    const threadId = ThreadId.make("chat");
+    const options = { threadId, submissionKey: "tap" };
+    expect(await prepareDecisionAnswerRequest(item, draft, options)).toMatchObject({
+      ok: true,
+      request: {
+        ...options,
+        choicesHash: hashDecisionChoices(item.choices),
+        contentDigest: hashDecisionContent(item),
+      },
+    });
+    expect(await prepareDecisionAnswerRequest(item, draft)).not.toHaveProperty("request.threadId");
+    expect(
+      (await prepareDecisionAnswerRequest({ ...item, title: "Changed" }, draft, options)).ok,
+    ).toBe(false);
+    expect(
+      (
+        await prepareDecisionAnswerRequest(
+          guarded,
+          { ...draft, terms: decisionDraftKey(guarded) },
+          options,
+        )
+      ).ok,
+    ).toBe(false);
+    const first = decisionDraftStoreKey(EnvironmentId.make("a"), item);
+    const second = decisionDraftStoreKey(EnvironmentId.make("b"), item);
+    const drafts: Record<string, typeof draft> = { [first]: draft };
+    expect(resolveDecisionAnswerDraft(item, drafts[second]).values).toEqual({});
+    expect(first).not.toBe(
+      decisionDraftStoreKey(EnvironmentId.make("a"), { ...item, project: "other" }),
+    );
+  });
   it("unwraps names only for display and submits the original values and hashes", async () => {
     const item = {
       ...guarded,
