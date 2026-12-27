@@ -184,7 +184,11 @@ import {
   CHAT_CONTENT_MAX_WIDTH,
   type LayoutVariant,
 } from "../../lib/layout";
-import { editPendingThreadMessage } from "../../state/edit-pending-thread-message";
+import { sendHeldMessageNow } from "../../state/threadOutboxDelivery";
+import {
+  editPendingThreadMessage,
+  removeHeldThreadMessage,
+} from "../../state/edit-pending-thread-message";
 import { environmentCatalog } from "../../connection/catalog";
 import { useThreadDevicePreviewCount } from "../../state/device";
 import { ThreadBrowserFloat } from "../browser/ThreadBrowserFloat";
@@ -342,6 +346,7 @@ export interface ThreadDetailScreenProps {
         readonly preparingWorktree: boolean;
         readonly serverOwned: boolean;
       }
+    | { readonly kind: "held"; readonly onEditTask: () => void; readonly onRemoveTask: () => void }
     | { readonly kind: "failed"; readonly reason: string; readonly onEditTask: () => void }
     | null;
   readonly activePendingApproval: PendingApproval | null;
@@ -1111,7 +1116,7 @@ function ThreadDetailBody(
       if (props.worktreeSetup || props.creationState.preparingWorktree) return null;
       return { kind: "preparing", label: gt`Starting…` };
     }
-    if (props.creationState?.kind === "failed") {
+    if (props.creationState?.kind === "failed" || props.creationState?.kind === "held") {
       return null;
     }
     const childInput = childThreadInputs[0];
@@ -1778,6 +1783,35 @@ function ThreadDetailBody(
     return messageId;
   };
 
+  const handleReviewPendingMessage = (
+    message: QueuedThreadMessage,
+    action: "send" | "edit" | "remove",
+  ) => {
+    if (action === "send") {
+      if (!sendHeldMessageNow(message)) Dialog.alert(gt`Reconnect to send this message.`);
+      return;
+    }
+    if (action === "edit") {
+      void handleEditPendingMessage(message);
+      return;
+    }
+    const scope = threadScope.current.signal;
+    Dialog.confirm({
+      title: gt`Remove pending message?`,
+      message: message.text,
+      confirmText: gt`Remove`,
+      destructive: true,
+      onConfirm: () => {
+        void removeHeldThreadMessage(message)
+          .then((removed) => {
+            if (removed && !scope.aborted && props.creationState?.kind === "held")
+              props.creationState.onRemoveTask();
+          })
+          .catch(() => Dialog.alert(gt`Could not remove message`, gt`Please try again.`));
+      },
+    });
+  };
+
   const handleEditPendingMessage = async (message: QueuedThreadMessage) => {
     if (pendingMessageEditBlocked) return;
     const scope = threadScope.current.signal;
@@ -1795,7 +1829,9 @@ function ThreadDetailBody(
       !scope.aborted &&
       selectedThreadKey === scopedThreadKey(message.environmentId, message.threadId)
     ) {
-      composerEditorRef.current?.focus();
+      if (message.creation && props.creationState?.kind === "held")
+        props.creationState.onEditTask();
+      else composerEditorRef.current?.focus();
     }
   };
 
@@ -1971,6 +2007,7 @@ function ThreadDetailBody(
       !props.worktreeSetup,
     queuedMessages: props.queuedMessages,
     dispatchingMessageId: props.dispatchingMessageId,
+    onReviewPendingMessage: handleReviewPendingMessage,
     // A native subagent has no composer to edit a pending message in;
     // Cancel on the edit banner would discard it.
     onEditPendingMessage:
@@ -2572,12 +2609,14 @@ function ThreadDetailBody(
                         sendBlockedReason={
                           props.draftMode
                             ? props.draftMode.sendBlockedReason
-                            : props.missingWorkspace && props.queuedRunEdit === null
-                              ? gt`Workspace folder missing`
-                              : props.creationState?.kind === "preparing" &&
-                                  !props.creationState.serverOwned
-                                ? gt`Starting the task…`
-                                : null
+                            : props.creationState?.kind === "held"
+                              ? gt`Review the first message before sending more.`
+                              : props.missingWorkspace && props.queuedRunEdit === null
+                                ? gt`Workspace folder missing`
+                                : props.creationState?.kind === "preparing" &&
+                                    !props.creationState.serverOwned
+                                  ? gt`Starting the task…`
+                                  : null
                         }
                         interactionLocked={props.draftMode?.interactionLocked}
                         draftKey={props.composerDraftKey ?? undefined}

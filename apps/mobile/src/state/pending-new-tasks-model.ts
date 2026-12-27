@@ -100,6 +100,7 @@ export function isQueuedCreationSending(
 ): boolean {
   const environmentId = message.environmentId;
   return (
+    !message.holdReason &&
     isQueuedThreadCreationSendable(message) &&
     gate.retryingMessageIds[message.messageId] !== true &&
     gate.heldMessageIds[message.messageId] !== true &&

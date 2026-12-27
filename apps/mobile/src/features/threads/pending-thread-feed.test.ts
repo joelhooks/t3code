@@ -14,6 +14,7 @@ import {
   appendAcceptedThreadMessages,
   appendPendingThreadMessages,
   createThreadFeedGrouping,
+  createPendingTurnAppender,
   selectPendingAcknowledgedMessages,
 } from "./pending-thread-feed";
 
@@ -28,6 +29,15 @@ const pending = (id: string): QueuedThreadMessage => ({
 });
 
 describe("pending timeline messages", () => {
+  it("does not advertise sending for a held head or its followers", () => {
+    const queued = appendPendingThreadMessages(
+      [],
+      [],
+      [{ ...pending("first"), holdReason: "expired" }, pending("second")],
+    );
+    expect(createPendingTurnAppender()(queued, { zen: false })).toBe(queued);
+  });
+
   it("keeps unchanged row identities while text streams and updates adjacent grouping", () => {
     const group = createThreadFeedGrouping();
     const [first, second, third] = appendPendingThreadMessages(

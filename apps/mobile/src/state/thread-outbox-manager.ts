@@ -104,7 +104,18 @@ export function createThreadOutboxManager(options: ThreadOutboxManagerOptions) {
     return loadPromise;
   };
 
-  const enqueue = (message: QueuedThreadMessage): Promise<void> => {
+  const enqueue = (input: QueuedThreadMessage): Promise<void> => {
+    const earlierMessageIds =
+      input.earlierMessageIds ??
+      currentMessages()
+        .filter(
+          (candidate) =>
+            candidate.environmentId === input.environmentId &&
+            candidate.threadId === input.threadId &&
+            candidate.messageId !== input.messageId,
+        )
+        .map((candidate) => candidate.messageId);
+    const message = earlierMessageIds.length ? { ...input, earlierMessageIds } : input;
     bumpRevision(message.messageId);
     setMessages([
       ...currentMessages().filter((candidate) => candidate.messageId !== message.messageId),

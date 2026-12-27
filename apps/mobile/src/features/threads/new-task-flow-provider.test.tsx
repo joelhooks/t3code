@@ -408,12 +408,15 @@ it("keeps the first line's indentation in a multiline first message", async () =
   });
   await screen.render(true, undefined, draftId);
 
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-10-27T00:00:00Z") });
   const message = screen.current.buildPendingTaskMessage({
     commandId: "command-1",
     messageId: "message-1",
     threadId: "thread-1",
     createdAt: "2026-10-26T00:00:00Z",
   });
+  vi.useRealTimers();
+  expect(message).toMatchObject({ messageId: "message-1", createdAt: "2026-10-27T00:00:00.000Z" });
   expect(message?.text).toBe('    if ready:\n        print("go")');
 });
 

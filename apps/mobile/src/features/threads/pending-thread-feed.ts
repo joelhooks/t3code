@@ -245,6 +245,9 @@ export function createPendingTurnAppender() {
       isCompactionCommandMessage(last.message) ||
       feed.some(
         (entry) =>
+          (entry.type === "message" &&
+            !entry.acknowledged &&
+            entry.pendingMessage?.holdReason !== undefined) ||
           (entry.type === "run-fold" && entry.workingSince !== undefined) ||
           entry.type === "thinking",
       )

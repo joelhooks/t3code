@@ -91,6 +91,9 @@ export const QueuedThreadMessageSchema = Schema.Struct({
   runtimeMode: Schema.optional(RuntimeMode),
   interactionMode: Schema.optional(ProviderInteractionMode),
   creation: Schema.optional(QueuedThreadCreationSchema),
+  earlierMessageIds: Schema.optionalKey(Schema.Array(MessageId)),
+  holdReason: Schema.optionalKey(Schema.Literals(["expired", "conversation"])),
+  dispatchAttempted: Schema.optionalKey(Schema.Boolean),
   createdAt: IsoDateTime,
 });
 
@@ -143,7 +146,38 @@ export interface QueuedThreadMessage {
   /** Starts a new provider session (`/clear`). */
   readonly freshContext?: boolean;
   readonly creation?: QueuedThreadCreation;
+  readonly earlierMessageIds?: ReadonlyArray<MessageId>;
+  readonly holdReason?: "expired" | "conversation";
+  readonly dispatchAttempted?: boolean;
   readonly createdAt: string;
+}
+
+export const OUTBOX_CHECK_AFTER_MS = 5 * 60_000;
+export const OUTBOX_EXPIRY_MS = 6 * 60 * 60_000;
+
+export function outboxReview(message: QueuedThreadMessage, now: number) {
+  const age = now - Date.parse(message.createdAt);
+  if (age >= OUTBOX_EXPIRY_MS) return "expired";
+  return !message.creation && age > OUTBOX_CHECK_AFTER_MS ? "check" : "send";
+}
+
+export function queuedWorkspaceSettings(queuedMessage: QueuedThreadMessage) {
+  return queuedMessage.creation
+    ? {
+        workspaceSelection: {
+          mode: queuedMessage.creation.workspaceMode,
+          branch: queuedMessage.creation.branch,
+          worktreePath: queuedMessage.creation.worktreePath,
+          pullRequestReference: queuedMessage.creation.pullRequestReference,
+          ...(queuedMessage.creation.startFromOrigin !== undefined
+            ? { startFromOrigin: queuedMessage.creation.startFromOrigin }
+            : {}),
+          ...(queuedMessage.creation.repositories !== undefined
+            ? { repositories: queuedMessage.creation.repositories }
+            : {}),
+        },
+      }
+    : {};
 }
 
 /** Spread into the draft a queued message goes back to. */
@@ -232,7 +266,11 @@ export function groupQueuedThreadMessages(
     (grouped[threadKey] ??= []).push(message);
   }
   for (const queue of Object.values(grouped)) {
-    queue.sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+    queue.sort((left, right) => {
+      if (left.earlierMessageIds?.includes(right.messageId)) return 1;
+      if (right.earlierMessageIds?.includes(left.messageId)) return -1;
+      return left.createdAt.localeCompare(right.createdAt);
+    });
   }
   return grouped;
 }

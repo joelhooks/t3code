@@ -555,6 +555,10 @@ export interface ThreadFeedProps {
   readonly preparingWorktree?: boolean;
   readonly queuedMessages: ReadonlyArray<QueuedThreadMessage>;
   readonly dispatchingMessageId: MessageId | null;
+  readonly onReviewPendingMessage?: (
+    message: QueuedThreadMessage,
+    action: "send" | "edit" | "remove",
+  ) => void;
   readonly onEditPendingMessage: ((message: QueuedThreadMessage) => void) | null;
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
@@ -2585,6 +2589,7 @@ function renderFeedEntry(
     | "onReplyToMessage"
     | "skills"
     | "dispatchingMessageId"
+    | "onReviewPendingMessage"
     | "onEditPendingMessage"
     | "threadId"
     | "workspaceRoot"
@@ -3184,6 +3189,9 @@ function renderFeedEntry(
         (foldRowId !== null ||
           renderedText.trim().length > 0 ||
           visibleAttachments.length + pendingBubbleAttachments.length > 0);
+      const held =
+        !entry.acknowledged && entry.pendingMessage?.holdReason ? entry.pendingMessage : null;
+      const reviewing = held?.messageId === props.dispatchingMessageId;
       const canReplyUserMessage =
         props.onReplyToMessage !== undefined && foldRowId === null && !entry.pendingMessage;
       const triggerUserReply = () => {
@@ -3481,15 +3489,18 @@ function renderFeedEntry(
               ) : null}
               {deliveryBadge(true)}
               <Text className="font-t3-medium text-xs tabular-nums text-foreground-secondary">
-                {entry.pendingMessage &&
-                !entry.acknowledged &&
-                entry.id !== props.pendingFoldMessageId
-                  ? m(msg({ context: "message not yet sent" })`Pending`)
-                  : props.formatMessageTime(message.createdAt)}
+                {held
+                  ? m(msg("Unsent"))
+                  : entry.pendingMessage &&
+                      !entry.acknowledged &&
+                      entry.id !== props.pendingFoldMessageId
+                    ? m(msg({ context: "message not yet sent" })`Pending`)
+                    : props.formatMessageTime(message.createdAt)}
               </Text>
               {props.onEditPendingMessage !== null &&
               entry.pendingMessage &&
               !entry.acknowledged &&
+              !held &&
               !entry.pendingMessage.creation &&
               entry.pendingMessage.messageId !== props.dispatchingMessageId ? (
                 <Pressable
@@ -3538,6 +3549,38 @@ function renderFeedEntry(
                   tintColor={iconSubtleColor}
                 />
               ) : null}
+            </View>
+          ) : null}
+          {held && props.onReviewPendingMessage ? (
+            <View className="mt-2 items-end gap-2 self-stretch">
+              <Text className="text-right text-sm text-foreground-secondary">
+                {held.holdReason === "expired"
+                  ? m(msg("This message has waited six hours."))
+                  : m(msg("Someone posted after you tapped Send."))}{" "}
+                {props.formatMessageTime(held.createdAt)}
+              </Text>
+              <View className="flex-row flex-wrap justify-end gap-2">
+                <Button
+                  label={m(msg("Send now"))}
+                  size="compact"
+                  tone="primary"
+                  disabled={reviewing}
+                  onPress={() => props.onReviewPendingMessage?.(held, "send")}
+                />
+                <Button
+                  label={m(msg("Edit"))}
+                  size="compact"
+                  disabled={reviewing || !props.onEditPendingMessage}
+                  onPress={() => props.onReviewPendingMessage?.(held, "edit")}
+                />
+                <Button
+                  label={m(msg("Remove"))}
+                  size="compact"
+                  tone="text"
+                  disabled={reviewing}
+                  onPress={() => props.onReviewPendingMessage?.(held, "remove")}
+                />
+              </View>
             </View>
           ) : null}
         </Animated.View>
@@ -6104,6 +6147,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             worktreeSetup: props.worktreeSetup,
             setupDetailsOpen,
             onOpenSetupDetails: openSetupDetails,
+            onReviewPendingMessage: props.onReviewPendingMessage,
             onEditPendingMessage: props.onEditPendingMessage,
             onOpenAgents: props.onOpenAgents,
             relayMail: props.relayMail,

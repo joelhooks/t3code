@@ -8,7 +8,9 @@ import {
   threadOutboxRevision,
   type QueuedThreadMessage,
 } from "./thread-outbox";
-import { queuedMessageOrigin } from "./thread-outbox-model";
+import { recoverFailedThreadDraft } from "./recover-failed-thread-draft";
+import { restoredNewTaskDraftKey } from "./new-task-draft-key";
+import { queuedMessageOrigin, queuedWorkspaceSettings } from "./thread-outbox-model";
 import { removeThreadOutboxMessage } from "./thread-outbox-removal";
 import {
   flushComposerDrafts,
@@ -28,14 +30,16 @@ import {
 /** Take delivery ownership before any await; the durable draft then takes ownership of the files. */
 export async function editPendingThreadMessage(message: QueuedThreadMessage): Promise<boolean> {
   if (
-    message.creation ||
+    (message.creation && !message.holdReason) ||
     appAtomRegistry.get(dispatchingQueuedMessageIdsAtom)[message.messageId] ||
     appAtomRegistry.get(editingQueuedMessageIdsAtom)[message.messageId]
   ) {
     return false;
   }
   holdEditingQueuedMessage(message.messageId);
-  const draftKey = scopedThreadKey(message.environmentId, message.threadId);
+  const draftKey = message.creation
+    ? restoredNewTaskDraftKey(message.messageId)
+    : scopedThreadKey(message.environmentId, message.threadId);
   let rollback: {
     snapshot: ReturnType<typeof getComposerDraftSnapshot>;
     merged: ReturnType<typeof getComposerDraftSnapshot>;
@@ -60,6 +64,16 @@ export async function editPendingThreadMessage(message: QueuedThreadMessage): Pr
       rollback = { snapshot, merged: getComposerDraftSnapshot(draftKey) };
     }
     updateComposerDraftSettings(draftKey, {
+      ...queuedWorkspaceSettings(message),
+      ...(message.creation
+        ? {
+            project: {
+              environmentId: message.environmentId,
+              projectId: message.creation.projectId,
+              createdAt: message.createdAt,
+            },
+          }
+        : {}),
       ...(message.modelSelection ? { modelSelection: message.modelSelection } : {}),
       ...(message.runtimeMode ? { runtimeMode: message.runtimeMode } : {}),
       ...(message.interactionMode ? { interactionMode: message.interactionMode } : {}),
@@ -76,5 +90,42 @@ export async function editPendingThreadMessage(message: QueuedThreadMessage): Pr
     } finally {
       releaseEditingQueuedMessage(message.messageId);
     }
+  }
+}
+
+export async function removeHeldThreadMessage(message: QueuedThreadMessage): Promise<boolean> {
+  if (
+    !message.holdReason ||
+    appAtomRegistry.get(dispatchingQueuedMessageIdsAtom)[message.messageId] ||
+    appAtomRegistry.get(editingQueuedMessageIdsAtom)[message.messageId]
+  )
+    return false;
+  holdEditingQueuedMessage(message.messageId);
+  try {
+    if (!(await confirmThreadOutboxMessageQueued(message))) return false;
+    const revision = threadOutboxRevision(message.messageId);
+    if (message.creation) {
+      // A follow-up typed while the first message waited belongs to a draft of its own.
+      await waitForComposerDraftsLoaded();
+      const draftKey = restoredNewTaskDraftKey(message.messageId);
+      const followUp = getComposerDraftSnapshot(
+        scopedThreadKey(message.environmentId, message.threadId),
+      );
+      if (followUp.text || followUp.attachments.length) {
+        updateComposerDraftSettings(draftKey, {
+          ...queuedWorkspaceSettings(message),
+          project: {
+            environmentId: message.environmentId,
+            projectId: message.creation.projectId,
+            createdAt: message.createdAt,
+          },
+        });
+        await recoverFailedThreadDraft(message);
+        await flushComposerDrafts();
+      }
+    }
+    return await removeThreadOutboxMessage(message, revision);
+  } finally {
+    releaseEditingQueuedMessage(message.messageId);
   }
 }

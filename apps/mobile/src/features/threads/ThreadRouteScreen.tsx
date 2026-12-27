@@ -1427,6 +1427,7 @@ function ThreadRouteContent(
     onPull: gitActions.onPullSelectedThreadBranch,
     onRunAction: gitActions.onRunSelectedThreadGitAction,
   };
+  const closeHeldCreation = useWorkspaceBackNavigation();
   const handleEditFailedCreation = async () => {
     const creation = selectedThreadCreation?.message;
     if (!creation?.creation || routeThreadIdentity === null) {
@@ -1459,6 +1460,7 @@ function ThreadRouteContent(
       composer.selectedThreadActivityRun?.status === "preparing" ||
       selectedThread?.runtime?.status === "preparing" ||
       (selectedThreadCreation?.message.creation?.workspaceMode === "worktree" &&
+        !selectedThreadCreation.message.holdReason &&
         selectedThreadCreation.outcome == null),
     hasWorktree: selectedThread?.worktreePath != null,
     retryablePreparation,
@@ -1595,6 +1597,13 @@ function ThreadRouteContent(
         kind: "failed",
         reason: selectedThreadCreation.outcome.reason,
         onEditTask: handleEditFailedCreation,
+      };
+    }
+    if (selectedThreadCreation.message.holdReason && !selectedThreadCreation.outcome) {
+      return {
+        kind: "held",
+        onEditTask: handleEditFailedCreation,
+        onRemoveTask: closeHeldCreation,
       };
     }
     return {

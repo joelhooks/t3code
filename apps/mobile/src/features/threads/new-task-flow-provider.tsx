@@ -887,7 +887,7 @@ export function NewTaskFlowProvider(
           : {}),
         ...(mode === "worktree" ? worktreeCreation(workspaceSelection.repositories) : {}),
       },
-      createdAt: metadata.createdAt,
+      createdAt: new Date().toISOString(),
     };
   };
 

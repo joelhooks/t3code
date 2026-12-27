@@ -113,7 +113,10 @@ export const expoThreadOutboxStorage: ThreadOutboxStorage = {
       await trackInFlightWrite(
         (async () => {
           const file = await getMessageFile(message.messageId);
-          await writeFileAtomically(file, JSON.stringify(encodeQueuedThreadMessage(message)));
+          await writeFileAtomically(
+            file,
+            JSON.stringify(encodeQueuedThreadMessage({ dispatchAttempted: false, ...message })),
+          );
         })(),
       );
     } catch (cause) {

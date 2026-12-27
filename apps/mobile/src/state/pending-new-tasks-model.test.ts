@@ -99,6 +99,11 @@ describe("buildPendingNewTasks", () => {
     const tasks = buildPendingNewTasks({
       queuedMessages: [
         ...["sending", "syncing", "read-only", "retrying", "held", "offline"].map(queuedCreation),
+        {
+          ...queuedCreation("sending"),
+          messageId: MessageId.make("expired"),
+          holdReason: "expired",
+        },
         { ...modelless, messageId: MessageId.make("message-modelless") },
       ],
       drafts: {},
@@ -117,7 +122,7 @@ describe("buildPendingNewTasks", () => {
       },
     });
 
-    expect(tasks).toHaveLength(6);
+    expect(tasks).toHaveLength(7);
     expect(new Set(tasks.map((task) => task.environmentId))).toEqual(
       new Set(["syncing", "read-only", "retrying", "held", "offline", "sending"]),
     );

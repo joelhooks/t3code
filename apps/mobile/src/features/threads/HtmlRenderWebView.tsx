@@ -80,7 +80,7 @@ import { ScrawlMaskContext } from "../files/scrawl/ScrawlPrivacy";
 import { tryOpenInAppLink } from "../../lib/openExternalUrl";
 import type { ScrawlCanvasProps } from "../files/scrawl/ScrawlCanvas";
 import { ScrawlWebView } from "../files/scrawl/ScrawlWebView";
-import { getSettledHtmlCard, useSettledHtmlCard } from "./settledHtmlCardsStore";
+import { getAnsweredHtmlCard, useSettledHtmlCard } from "./settledHtmlCardsStore";
 
 const ROW_BOTTOM_MARGIN = 8;
 const ACTION_ROW_HEIGHT = 32;
@@ -339,14 +339,18 @@ export function HtmlRenderWebView(props: {
               },
               confirm: async () => {
                 if (action !== "send") await waitForComposerDraftsLoaded();
-                const alreadySettled =
-                  action === "send" &&
-                  thread !== undefined &&
-                  (settled !== null ||
-                    getSettledHtmlCard(thread, {
-                      attachmentId: props.attachmentId,
-                      cardId: request.cardId,
-                    }) !== null);
+                const answer =
+                  action === "send" && thread
+                    ? getAnsweredHtmlCard(thread, {
+                        attachmentId: props.attachmentId,
+                        cardId: request.cardId,
+                      })
+                    : null;
+                if (answer?.pending) {
+                  Dialog.alert(m(msg("This answer is waiting in the outbox.")));
+                  return false;
+                }
+                const alreadySettled = answer !== null || settled !== null;
                 const title =
                   action === "send"
                     ? alreadySettled

@@ -211,6 +211,37 @@ describe("thread outbox", () => {
     ).toEqual(fastOn);
   });
 
+  it("persists holds and the exact earlier messages through removal and an unordered reload", async () => {
+    onTestFinished(() => outboxFiles.clear());
+    const createdAt = "2026-06-08T10:00:01.000Z";
+    const registry = AtomRegistry.make();
+    const manager = createThreadOutboxManager({ registry, storage: expoThreadOutboxStorage });
+    const first = queuedMessage({ messageId: "first", createdAt });
+    await manager.enqueue(first);
+    await manager.enqueue(
+      queuedMessage({ messageId: "other", createdAt, environmentId: "elsewhere" }),
+    );
+    await manager.enqueue(
+      queuedMessage({ messageId: "different", createdAt, threadId: "other-thread" }),
+    );
+    await manager.enqueue(queuedMessage({ messageId: "second", createdAt }));
+    await manager.enqueue(queuedMessage({ messageId: "third", createdAt }));
+    await manager.remove(first);
+    await manager.modify(MessageId.make("second"), (message) => ({
+      ...message,
+      holdReason: "conversation",
+    }));
+    const restarted = createThreadOutboxManager({ registry, storage: expoThreadOutboxStorage });
+    expect(await restarted.load()).toBe(true);
+    const queue = Object.values(registry.get(restarted.queuedMessagesByThreadKeyAtom)).find(
+      (messages) => messages.length === 2,
+    );
+    expect(queue).toMatchObject([
+      { messageId: "second", holdReason: "conversation", earlierMessageIds: ["first"] },
+      { messageId: "third", earlierMessageIds: ["first", "second"] },
+    ]);
+  });
+
   it("keeps atom state aligned with durable writes and removals", async () => {
     const registry = AtomRegistry.make();
     const stored = new Map<MessageId, QueuedThreadMessage>();

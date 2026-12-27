@@ -24,12 +24,14 @@ const state = vi.hoisted(() => ({
     readonly drain: () => void;
     readonly dispose: () => void;
   } | null,
+  check: vi.fn(),
   start: vi.fn(),
   metadata: vi.fn(),
   runtime: vi.fn(),
   interaction: vi.fn(),
   prepare: vi.fn(),
   checkout: vi.fn(),
+  writeStoredMessage: vi.fn(async () => {}),
   removeStoredMessage: vi.fn(async () => {}),
   loadCards: vi.fn<() => Promise<string | null>>(async () => null),
   saveCards: vi.fn<(cards: string) => Promise<void>>(async () => {}),
@@ -148,7 +150,11 @@ vi.mock("./git", async () => ({
     preparePullRequestThread: state.command(await import("effect/Effect"), state.checkout),
   },
 }));
-vi.mock("./orchestration", () => ({ orchestrationEnvironment: {} }));
+vi.mock("./orchestration", async () => ({
+  orchestrationEnvironment: {
+    outboxStatus: state.command(await import("effect/Effect"), state.check),
+  },
+}));
 vi.mock("../lib/modelOptions", () => ({ isModelSelectionUnavailable: state.modelUnavailable }));
 vi.mock("../lib/uuid", () => ({ uuidv4: () => "uuid" }));
 vi.mock("../lib/attachmentUpload", () => ({ prepareTurnAttachments: state.prepare }));
@@ -160,7 +166,7 @@ vi.mock("./thread-outbox", async () => {
     registry: appAtomRegistry,
     storage: {
       load: async () => ({ messages: [], errors: [] }),
-      write: async () => {},
+      write: state.writeStoredMessage,
       remove: state.removeStoredMessage,
     },
   });
@@ -207,7 +213,7 @@ import {
   serializeSettledHtmlCards,
 } from "@t3tools/client-runtime/cartridges";
 import {
-  getSettledHtmlCard,
+  getAnsweredHtmlCard,
   recordDeliveredHtmlCard,
 } from "../features/threads/settledHtmlCardsStore";
 import { usePendingTaskListActions } from "../features/home/usePendingTaskListActions";
@@ -219,9 +225,12 @@ import { dispatchingQueuedMessageIdsAtom, editingQueuedMessageIdsAtom } from "./
 
 const sendingMessageIds = () => Object.keys(appAtomRegistry.get(dispatchingQueuedMessageIdsAtom));
 import { waitForThreadOutboxDelivery } from "./acknowledged-thread-messages";
-import { createThreadOutboxDelivery } from "./threadOutboxDelivery";
+import { editPendingThreadMessage, removeHeldThreadMessage } from "./edit-pending-thread-message";
+import { createThreadOutboxDelivery, sendHeldMessageNow } from "./threadOutboxDelivery";
 import { workspaceConnections } from "./workspace";
 
+const now = Date.parse("2026-09-05T00:00:00.000Z");
+const ago = (minutes: number) => new Date(now - minutes * 60_000).toISOString();
 const message = (overrides: Partial<QueuedThreadMessage> = {}): QueuedThreadMessage => ({
   environmentId: EnvironmentId.make("secondary"),
   threadId: ThreadId.make("thread"),
@@ -229,7 +238,7 @@ const message = (overrides: Partial<QueuedThreadMessage> = {}): QueuedThreadMess
   messageId: MessageId.make("message"),
   text: "Keep this queued",
   attachments: [],
-  createdAt: "2026-09-05T00:00:00.000Z",
+  createdAt: ago(0),
   ...overrides,
 });
 const remaining = () =>
@@ -297,6 +306,8 @@ function startDelivery(): void {
 }
 
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"], now });
+  state.cleanups.push(() => vi.useRealTimers());
   setOperateGrant("primary", true);
   setOperateGrant("secondary", false);
   state.draftText = "Keep this draft separate";
@@ -317,6 +328,9 @@ beforeEach(() => {
   ]) {
     command.mockReset().mockResolvedValue(AsyncResult.success(undefined));
   }
+  state.check
+    .mockReset()
+    .mockResolvedValue(AsyncResult.success({ accepted: false, personMessageIds: [] }));
   state.start.mockResolvedValue(AsyncResult.success({}));
   state.prepare.mockReset().mockImplementation(({ attachments }) =>
     Effect.succeed({
@@ -427,7 +441,8 @@ it("shows a card as answered while its reply waits, and opens it again unless th
     environmentId: EnvironmentId.make("secondary"),
     threadId: ThreadId.make("thread"),
   };
-  const answered = (attachmentId: string) => getSettledHtmlCard(thread, { attachmentId })?.actionId;
+  const answered = (attachmentId: string) =>
+    getAnsweredHtmlCard(thread, { attachmentId })?.actionId;
   const reply = (attachmentId: string) =>
     message({
       messageId: MessageId.make(`reply-${attachmentId}`),
@@ -495,7 +510,7 @@ it("keeps the cards already on disk when a reply is delivered before they are lo
   state.saveCards.mockReset().mockResolvedValue(undefined);
 
   const recorded = recordDeliveredHtmlCard(cold);
-  expect(getSettledHtmlCard(cold, { attachmentId: "recovered" })).not.toBeNull();
+  expect(getAnsweredHtmlCard(cold, { attachmentId: "recovered" })).not.toBeNull();
   await queuedTasks();
   expect(state.saveCards).not.toHaveBeenCalled();
   disk.resolve(serializeSettledHtmlCards([earlier]));
@@ -506,6 +521,155 @@ it("keeps the cards already on disk when a reply is delivered before they are lo
     "recovered",
     "earlier",
   ]);
+});
+
+describe("reviewing delayed sends", () => {
+  beforeEach(() => {
+    setOperateGrant("secondary", true);
+  });
+
+  it.each([5, 5.001, 120, 360])("checks a quiet chat after %s minutes", async (minutes) => {
+    const queued = message({ createdAt: ago(minutes) });
+    await state.manager.enqueue(queued);
+    await runDrain();
+    expect(state.check).toHaveBeenCalledTimes(minutes > 5 && minutes < 360 ? 1 : 0);
+    expect(state.start).toHaveBeenCalledTimes(minutes < 360 ? 1 : 0);
+    if (minutes === 360) expect(remaining()[0]?.holdReason).toBe("expired");
+    else expect(remaining()).toEqual([]);
+  });
+
+  it("checks again when preparing a quick send takes it past five minutes", async () => {
+    state.prepare.mockImplementationOnce(() => {
+      vi.setSystemTime(now + 60_000);
+      return Effect.succeed({
+        status: "ready",
+        attachments: [],
+        draftAttachments: [],
+        pendingAttachmentIds: [],
+      });
+    });
+    state.check.mockResolvedValueOnce(
+      AsyncResult.success({ accepted: false, personMessageIds: ["other"] }),
+    );
+    await state.manager.enqueue(message({ createdAt: ago(5) }));
+    const held = Promise.withResolvers<void>();
+    const release = appAtomRegistry.subscribe(state.manager.queuedMessagesByThreadKeyAtom, () => {
+      if (remaining()[0]?.holdReason) held.resolve();
+    });
+    startDelivery();
+    await held.promise.finally(release);
+    expect(state.start).not.toHaveBeenCalled();
+    expect(state.check).toHaveBeenCalledOnce();
+  });
+
+  it("parks the head for an intervening person, then checks its follower against the saved IDs", async () => {
+    const head = message({ createdAt: ago(80) });
+    const next = message({ messageId: MessageId.make("second"), createdAt: ago(60) });
+    await state.manager.enqueue(head);
+    await state.manager.enqueue(next);
+    state.check
+      .mockResolvedValueOnce(AsyncResult.success({ accepted: false, personMessageIds: ["other"] }))
+      .mockResolvedValueOnce(
+        AsyncResult.success({ accepted: false, personMessageIds: [head.messageId] }),
+      );
+    await runDrain();
+    expect(state.prepare).not.toHaveBeenCalled();
+    expect(remaining()[0]?.holdReason).toBe("conversation");
+    expect(remaining()[1]?.holdReason).toBeUndefined();
+    expect(state.check).toHaveBeenCalledOnce();
+    const finished = Promise.withResolvers<void>();
+    const release = appAtomRegistry.subscribe(state.manager.queuedMessagesByThreadKeyAtom, () => {
+      if (!remaining().length) finished.resolve();
+    });
+    expect(sendHeldMessageNow(remaining()[0]!)).toBe(true);
+    await finished.promise.finally(release);
+    expect(state.start.mock.calls.map(([call]) => call.input.message.messageId)).toEqual([
+      "message",
+      "second",
+    ]);
+    expect(state.check).toHaveBeenCalledTimes(2);
+  });
+
+  it("retries a failed hold write without losing the decision or blocking another chat", async () => {
+    const delayed = message({ createdAt: ago(90) });
+    await state.manager.enqueue(delayed);
+    state.check.mockResolvedValueOnce(
+      AsyncResult.success({ accepted: false, personMessageIds: ["other"] }),
+    );
+    state.writeStoredMessage.mockRejectedValueOnce(new Error("disk unavailable"));
+    await runDrain();
+    expect(remaining()).toEqual([delayed]);
+    vi.setSystemTime(now + threadOutboxRetryDelayMs(1));
+    await runDrain();
+    expect(remaining()[0]?.holdReason).toBe("conversation");
+    appAtomRegistry.set(state.threadShells, [state.thread, { ...state.thread, id: "elsewhere" }]);
+    await state.manager.enqueue(
+      message({ messageId: MessageId.make("other-message"), threadId: ThreadId.make("elsewhere") }),
+    );
+    await runDrain();
+    expect(state.start.mock.calls.map(([call]) => call.input.threadId)).toEqual(["elsewhere"]);
+    expect(state.check).toHaveBeenCalledOnce();
+    expect(remaining()[0]?.holdReason).toBe("conversation");
+  });
+
+  it("leaves a failed check waiting, then sends on retry against an older server", async () => {
+    const queued = message({ createdAt: ago(90) });
+    state.check
+      .mockResolvedValueOnce(AsyncResult.failure(Cause.fail(new Error("disconnected"))))
+      .mockResolvedValueOnce(AsyncResult.success(null));
+    await state.manager.enqueue(queued);
+    await runDrain();
+    expect(remaining()).toEqual([queued]);
+    expect(state.start).not.toHaveBeenCalled();
+    vi.setSystemTime(now + threadOutboxRetryDelayMs(1));
+    await runDrain();
+    expect(state.check).toHaveBeenCalledTimes(2);
+    expect(state.start).toHaveBeenCalledOnce();
+  });
+
+  it("reconciles a lost reply before holding a recovered card", async () => {
+    const queued = message({
+      createdAt: ago(400),
+      dispatchAttempted: true,
+      creationSource: "html_card",
+      htmlCard: { attachmentId: "lost-reply" },
+    });
+    state.check.mockResolvedValueOnce(
+      AsyncResult.success({ accepted: true, personMessageIds: [] }),
+    );
+    await state.manager.enqueue(queued);
+    const delivered = waitForThreadOutboxDelivery(queued);
+    await runDrain();
+    expect(await delivered).toBe(true);
+    expect(state.start).not.toHaveBeenCalled();
+    expect(remaining()).toEqual([]);
+    expect(getAnsweredHtmlCard(queued, { attachmentId: "lost-reply" })?.pending).toBe(false);
+  });
+
+  it.each(["edit", "remove"])(
+    "keeps held answers pending until %s reopens the card",
+    async (action) => {
+      const attachmentId = `held-${action}`;
+      const queued = message({
+        messageId: MessageId.make(attachmentId),
+        createdAt: ago(360),
+        creationSource: "html_card",
+        htmlCard: { attachmentId },
+      });
+      await state.manager.enqueue(queued);
+      const delivered = waitForThreadOutboxDelivery(queued);
+      await runDrain();
+      const held = remaining()[0]!;
+      expect(held.holdReason).toBe("expired");
+      expect(getAnsweredHtmlCard(held, { attachmentId })?.pending).toBe(true);
+      expect(state.start).not.toHaveBeenCalled();
+      expect(
+        await (action === "edit" ? editPendingThreadMessage(held) : removeHeldThreadMessage(held)),
+      ).toBe(true);
+      expect(await delivered).toBe(false);
+      expect(getAnsweredHtmlCard(held, { attachmentId })).toBeNull();
+    },
+  );
 });
 
 describe("queued PR checkout", () => {
@@ -527,6 +691,17 @@ describe("queued PR checkout", () => {
     worktreePath: "/repo/.t3/worktrees/pr-123",
     isOnPullRequestHead: true,
   };
+
+  it("holds a six-hour-old first message before preparing its workspace", async () => {
+    setOperateGrant("secondary", true);
+    await state.manager.enqueue({ ...queuedPullRequest(), createdAt: ago(360) });
+    await runDrain();
+    expect(state.check).not.toHaveBeenCalled();
+    expect(state.checkout).not.toHaveBeenCalled();
+    expect(remaining()[0]?.holdReason).toBe("expired");
+    expect(await editPendingThreadMessage(remaining()[0]!)).toBe(true);
+    expect(state.draftText).toContain(queuedPullRequest().text);
+  });
 
   it("waits for the provider's PR checkout and launches in that worktree", async () => {
     setOperateGrant("secondary", true);
@@ -718,7 +893,7 @@ describe("queued task launches", () => {
   /** The server creates the thread, but the launch reply is lost; the thread then shows up. */
   async function loseLaunchReply(queued: QueuedThreadMessage, edit?: string): Promise<void> {
     setOperateGrant("secondary", true);
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.useFakeTimers({ now, toFake: ["setTimeout", "clearTimeout", "Date"] });
     state.cleanups.push(() => vi.useRealTimers());
     await state.manager.enqueue(queued);
     state.start.mockImplementationOnce(async () => {
@@ -783,10 +958,11 @@ describe("compaction before a queued send", () => {
       .mockResolvedValueOnce(AsyncResult.success({}))
       .mockResolvedValueOnce(AsyncResult.failure(Cause.fail(new Error("Socket is not connected"))));
     await runDrain();
-    expect(remaining()).toEqual([queued]);
+    expect(remaining()).toEqual([{ ...queued, dispatchAttempted: true }]);
 
     // A restarted app delivers the persisted message again.
-    state.cleanups.splice(0).forEach((cleanup) => cleanup());
+    state.delivery?.dispose();
+    state.delivery = null;
     await runDrain();
     expect(state.start.mock.calls.map(([call]) => call.input)).toEqual([
       expect.objectContaining(compactTurn),
@@ -886,7 +1062,7 @@ describe("queued delivery timing", () => {
 
   it("sends at once when its environment reconnects instead of waiting out the backoff", async () => {
     setOperateGrant("secondary", true);
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.useFakeTimers({ now, toFake: ["setTimeout", "clearTimeout", "Date"] });
     state.cleanups.push(() => vi.useRealTimers());
     const connected = [{ environmentId: "secondary", connectionState: "connected" }];
     state.cleanups.push(() => appAtomRegistry.set(environments, connected));

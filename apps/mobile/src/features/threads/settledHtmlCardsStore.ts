@@ -169,20 +169,26 @@ export async function recordDeliveredHtmlCard(message: QueuedThreadMessage): Pro
   }
 }
 
-export function getSettledHtmlCard(
+export function getAnsweredHtmlCard(
   thread: ScopedThreadRef,
   lookup: {
     readonly attachmentId?: string | undefined;
     readonly cardId?: string | undefined;
   },
-): SettledHtmlCardEntry | null {
+): (SettledHtmlCardEntry & { readonly pending: boolean }) | null {
   ensureHydrationStarted(thread.environmentId);
-  return findSettledHtmlCard(appAtomRegistry.get(answeredHtmlCardsAtom), {
+  const answer = findSettledHtmlCard(appAtomRegistry.get(answeredHtmlCardsAtom), {
     environmentId: thread.environmentId,
     threadId: thread.threadId,
     attachmentId: lookup.attachmentId,
     cardId: lookup.cardId,
   });
+  if (!answer) return null;
+  const delivered = findSettledHtmlCard(appAtomRegistry.get(settledHtmlCardsAtom), {
+    ...thread,
+    ...lookup,
+  });
+  return { ...answer, pending: delivered !== answer };
 }
 
 export function useSettledHtmlCard(
@@ -194,7 +200,7 @@ export function useSettledHtmlCard(
       ? NO_PERSISTED_LOAD_ATOM
       : persistedSettledHtmlCardsLoadAtom(thread.environmentId),
   );
-  const entries = useAtomValue(answeredHtmlCardsAtom);
+  const entries = useAtomValue(settledHtmlCardsAtom);
   if (thread === undefined || !attachmentId) return null;
   return findSettledHtmlCard(entries, {
     environmentId: thread.environmentId,
