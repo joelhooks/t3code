@@ -1,6 +1,10 @@
 import { describe, expect, it } from "@effect/vitest";
 import { AuthAccessTokenType } from "@t3tools/contracts/auth";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
 import * as Base64Url from "effect/encoding/Base64Url";
+import * as Fiber from "effect/Fiber";
+import * as Queue from "effect/Queue";
 
 import type { StoryStep } from "../testkit/story/Runner.ts";
 import * as Story from "../testkit/story/Story.ts";
@@ -464,6 +468,40 @@ describe("Spec: Authorization, DPoP Renewal, and Relay Auth", () => {
         relayConnects: 1,
         freshDpopTokenOnRetry: true,
       }),
+    ),
+  );
+
+  it.effect("saves the LAN renewal when two callers report the same refused login", () =>
+    learnedLan("duplicate-login-refusal")(
+      ...connectRelay(),
+      Auth.rememberCounts(lanBox),
+      Story.do("report the second refusal while the first exchange is pending", (state) =>
+        Effect.gen(function* () {
+          const expectedEnvironmentId = lanBox.environmentId;
+          const rejectedAccessToken =
+            state.storage.dpopTokens.get(expectedEnvironmentId)!.accessToken;
+          const gate = yield* Deferred.make<void>();
+          const requests = yield* Queue.unbounded<number>();
+          state.host(lanBox).setTokenExchangeBehavior({ gate, requests });
+          const renew = state.auth().authorizeDpopHttp({
+            expectedEnvironmentId,
+            directHttpBaseUrl: lanEndpoint.httpBaseUrl,
+            rejectedAccessToken,
+          });
+          const first = yield* Effect.forkChild(renew);
+          yield* Queue.take(requests);
+          const second = yield* Effect.forkChild(renew, { startImmediately: true });
+          yield* Deferred.succeed(gate, undefined);
+          const replacement = (yield* Fiber.join(first)).httpAuthorization.accessToken;
+          expect(replacement).not.toBe(rejectedAccessToken);
+          expect((yield* Fiber.join(second)).httpAuthorization.accessToken).toBe(replacement);
+          expect(state.storage.dpopTokens.get(expectedEnvironmentId)?.accessToken).toBe(
+            replacement,
+          );
+        }),
+      ),
+      Auth.authorize(lanBox, { mode: "dpop" }),
+      Auth.expectCounts(lanBox, { relayConnectsDelta: 1, tokenExchangesDelta: 1 }),
     ),
   );
 
