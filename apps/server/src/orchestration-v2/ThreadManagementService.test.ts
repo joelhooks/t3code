@@ -511,9 +511,10 @@ it.effect("sendToThread reports a queued message that already joined the turn as
   }).pipe(Effect.provide(makeLayer()));
 });
 
-it.effect.each([true, false])(
-  "card echo joins the conversation only with native steering (%s)",
-  (steer) => {
+it.effect.each(["steer", "queue", "interrupted", "lost acknowledgement"])(
+  "card echo reaches the conversation once (%s)",
+  (scenario) => {
+    const steer = scenario !== "queue";
     const projectId = ProjectId.make("project:card");
     const threadId = ThreadId.make("thread:card");
     const adapter = McpToolkitSupport.makeScriptedProviderAdapter({
@@ -582,6 +583,65 @@ it.effect.each([true, false])(
         createdBy: "system",
         creationSource: "server",
       });
+      const dispatch = orchestrator.dispatch;
+      const attempts = vi.spyOn(orchestrator, "dispatch");
+      if (scenario === "interrupted") {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const now = yield* DateTime.now;
+        const runningRun = (yield* threads.getThreadProjection(threadId)).runs[0]!;
+        attempts.mockImplementationOnce((command) =>
+          eventSink
+            .write({
+              events: [
+                {
+                  id: EventId.make("interrupted"),
+                  type: "run.updated",
+                  threadId,
+                  runId: runningRun.id,
+                  occurredAt: now,
+                  payload: { ...runningRun, status: "interrupted", completedAt: now },
+                },
+              ],
+            })
+            .pipe(Effect.orDie, Effect.andThen(dispatch(command))),
+        );
+        const result = yield* echo;
+        expect(result.run.id).not.toBe(first.run.id);
+        expect(attempts.mock.calls.map(([command]) => command)).toMatchObject([
+          {
+            commandId: "echo",
+            messageId: "echo",
+            dispatchMode: { type: "steer_active", targetRunId: first.run.id },
+          },
+          {
+            commandId: "echo:queue",
+            messageId: "echo",
+            dispatchMode: { type: "queue_after_active" },
+            explicitQueue: true,
+          },
+        ]);
+        expect((yield* echo).dispatch.replayed).toBe(true);
+        const projection = yield* threads.getThreadProjection(threadId);
+        expect(projection.messages.map((message) => message.id)).toEqual(["first", "echo"]);
+        expect(projection.runs.filter((run) => run.userMessageId === "echo")).toHaveLength(1);
+        return;
+      }
+      if (scenario === "lost acknowledgement") {
+        attempts.mockImplementationOnce((command) =>
+          dispatch(command).pipe(
+            Effect.andThen(
+              Effect.fail(
+                new Orchestrator.OrchestratorDispatchError({
+                  commandId: command.commandId,
+                  commandType: command.type,
+                }),
+              ),
+            ),
+          ),
+        );
+        expect((yield* Effect.flip(echo))._tag).toBe("OrchestratorDispatchError");
+        expect(attempts).toHaveBeenCalledTimes(1);
+      }
       const result = yield* echo;
       expect(result.delivery).toBe(steer ? "steered" : "queued");
       expect(result.run.id === first.run.id).toBe(steer);

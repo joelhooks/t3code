@@ -88,6 +88,7 @@ import {
 } from "./decisionInboxSource.ts";
 import {
   createRemoteDecisionInboxClient,
+  recoverRemoteAnswer,
   resolveRemoteDecisionInboxConfig,
   type RemoteDecisionInboxClient,
   type RemoteDecisionInboxOptions,
@@ -1275,6 +1276,11 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
     const key = decisionItemKey(item);
     const version = item.cardRevision === undefined ? contentDigest : String(item.cardRevision);
     const signature = yield* sha256(canonicalAnswerSignature(request));
+    const recovered =
+      source.kind === "remote" ? recoverRemoteAnswer(source.record, request) : undefined;
+    if (recovered === "undone") {
+      return yield* new DecisionInboxItemClosedError({ itemId, status: "answered" });
+    }
     const previous = Option.getOrUndefined(yield* Cache.getSuccess(accepted, key));
     if (previous && previous.submissionKey === request.submissionKey) {
       if (previous.version !== version || previous.signature !== signature) {
@@ -1282,7 +1288,10 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
       }
       return previous.response;
     }
-    if (previous?.version === version || item.status === "answered" || item.status === "resolved") {
+    if (
+      previous?.version === version ||
+      (!recovered && (item.status === "answered" || item.status === "resolved"))
+    ) {
       return yield* new DecisionInboxItemClosedError({
         itemId,
         status: item.status === "resolved" ? "resolved" : "answered",
@@ -1313,7 +1322,9 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
           })
         : Effect.undefined;
     let receipt: Receipt & { submissionKey?: string; undoUntil?: string };
-    if (source.kind === "remote") {
+    if (recovered) {
+      receipt = recovered;
+    } else if (source.kind === "remote") {
       const receiptId = yield* generateReceiptId("answer");
       const t3MessageId = yield* prepareGuardedReceipt(receiptId);
       receipt = yield* source.client.submitDecision({

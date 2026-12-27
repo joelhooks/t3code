@@ -142,6 +142,13 @@ export interface RemoteCardNote {
   readonly body: string;
 }
 
+interface RemoteSubmissionReceipt {
+  readonly submissionKey: string;
+  readonly receiptId: string;
+  readonly undoneAt?: number | string | null;
+  readonly undone?: boolean;
+}
+
 export interface RemoteCardRecord {
   readonly id: string;
   readonly ownerDesk: string;
@@ -176,7 +183,13 @@ export interface RemoteCardRecord {
   readonly contentDigest?: string;
   readonly undoForMs?: number;
   readonly undoUntil?: number | string | null;
+  readonly receipts?: ReadonlyArray<RemoteSubmissionReceipt>;
   readonly answer?: {
+    readonly submissionKey?: string;
+    readonly provenance?: { readonly receiptId: string };
+    readonly values?: Readonly<Record<string, RemoteCardChoiceOption>>;
+    readonly rows?: Readonly<Record<string, RemoteCardChoiceOption>>;
+    readonly note?: string;
     readonly submittedAt?: number | string | null;
     readonly executableAt?: number | string | null;
   } | null;
@@ -259,6 +272,62 @@ function splitLeadParagraph(text: string): { readonly lead: string; readonly res
 
 function remoteRowChoiceKey(rowKey: string): string {
   return rowKey === "choice" ? "row:choice" : rowKey;
+}
+
+function remoteAnswerFields(record: RemoteCardRecord, request: DecisionInboxAnswerRequest) {
+  const choice = request.values.choice;
+  const cardRows: ReadonlyArray<RemoteCardRow> = Array.isArray(record.rows) ? record.rows : [];
+  const rows = Object.fromEntries(
+    cardRows.flatMap(({ key }) => {
+      const value = request.values[remoteRowChoiceKey(key)];
+      return value === undefined ? [] : [[key, value] as const];
+    }),
+  );
+  const note = request.note?.trim();
+  return {
+    values: choice === undefined ? {} : { choice },
+    ...(Object.keys(rows).length > 0 ? { rows } : {}),
+    ...(note ? { note } : {}),
+  };
+}
+
+function matchesRemoteChoices(rendered: unknown, codes: Readonly<Record<string, string>>): boolean {
+  if (!isRawRecord(rendered) || Object.keys(rendered).length !== Object.keys(codes).length)
+    return false;
+  return Object.entries(codes).every(([key, value]) => {
+    const option = rendered[key];
+    return isRawRecord(option) && option.value === value;
+  });
+}
+
+// The service compares provenance on resubmit. A fresh receipt id would conflict with the saved tap.
+export function recoverRemoteAnswer(
+  record: RemoteCardRecord,
+  request: DecisionInboxAnswerRequest,
+): RemoteDecisionAnswerResult | "undone" | undefined {
+  const { submissionKey } = request;
+  if (!submissionKey) return undefined;
+  if (record.receipts !== undefined && !Array.isArray(record.receipts)) return undefined;
+  const receipt = record.receipts?.find((entry) => entry?.submissionKey === submissionKey);
+  if (receipt?.undone === true || receipt?.undoneAt != null) return "undone";
+  const { answer } = record;
+  if (answer?.submissionKey !== submissionKey) return undefined;
+  const receiptId = readText(answer.provenance?.receiptId);
+  const recordedAt = toIsoTime(answer.submittedAt);
+  const undoUntil = toIsoTime(answer.executableAt);
+  const fields = remoteAnswerFields(record, request);
+  if (
+    !receiptId ||
+    (record.receipts !== undefined && receipt?.receiptId !== receiptId) ||
+    !recordedAt ||
+    !undoUntil ||
+    !matchesRemoteChoices(answer.values, fields.values) ||
+    !matchesRemoteChoices(answer.rows ?? {}, fields.rows ?? {}) ||
+    Object.keys(request.rows ?? {}).length > 0 ||
+    answer.note !== fields.note
+  )
+    return undefined;
+  return { recordedAt, receiptId, settlement: "recorded", submissionKey, undoUntil };
 }
 
 function mapRemoteOption(raw: unknown): DecisionInboxOption | null {
@@ -921,22 +990,6 @@ export function createRemoteDecisionInboxClient(
     "DecisionInboxRemote.submitDecision",
   )(function* (input) {
     const { record, request, receiptId, submissionKey, t3MessageId, guardSeen } = input;
-    const selectedChoice = request.values.choice;
-    let rowsObj: Record<string, string> | undefined;
-    if (Array.isArray(record.rows) && record.rows.length > 0) {
-      const mappedRows: Record<string, string> = {};
-      for (const row of record.rows) {
-        const exposedKey = remoteRowChoiceKey(row.key);
-        const value = request.values[exposedKey];
-        if (value !== undefined) {
-          mappedRows[row.key] = value;
-        }
-      }
-      if (Object.keys(mappedRows).length > 0) {
-        rowsObj = mappedRows;
-      }
-    }
-    const note = request.note?.trim();
     const response = yield* postJson({
       path: "/person/SubmitDecision",
       bearerToken: config.token,
@@ -945,9 +998,7 @@ export function createRemoteDecisionInboxClient(
         target: record.id,
         input: {
           decisionId: record.id,
-          values: selectedChoice === undefined ? {} : { choice: selectedChoice },
-          ...(rowsObj === undefined ? {} : { rows: rowsObj }),
-          ...(note ? { note } : {}),
+          ...remoteAnswerFields(record, request),
           ...(record.contentDigest === undefined ? {} : { contentDigest: record.contentDigest }),
           ...(record.cardRevision === undefined ? {} : { cardRevision: record.cardRevision }),
           ...(guardSeen === undefined ? {} : { guardSeen }),

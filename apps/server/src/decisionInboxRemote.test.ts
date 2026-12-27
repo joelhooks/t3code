@@ -181,6 +181,7 @@ function makeCard(overrides: Partial<RemoteCardRecord> = {}): RemoteCardRecord {
 
 async function startFakeDecisionStore(
   initialCards: ReadonlyArray<RemoteCardRecord>,
+  options?: { readonly loseSubmitReply: boolean },
 ): Promise<FakeDecisionStoreHandle> {
   const records = new Map<string, RemoteCardRecord>(initialCards.map((card) => [card.id, card]));
   const calls: FakeDecisionStoreHandle["calls"] = [];
@@ -340,6 +341,35 @@ async function startFakeDecisionStore(
         answeredAt: nowMs,
         updatedAt: nowMs,
       };
+      if (options?.loseSubmitReply) {
+        const { input } = body as {
+          input: {
+            values: Record<string, string>;
+            rows: Record<string, string>;
+            note: string;
+            submissionKey: string;
+            provenance: { receiptId: string };
+          };
+        };
+        const render = (codes: Record<string, string>) =>
+          Object.fromEntries(
+            Object.entries(codes).map(([key, value]) => [key, { value, label: value }]),
+          );
+        const executableAt = nowMs + 7_000;
+        records.set(card.id, {
+          ...updated,
+          answer: {
+            ...input,
+            values: render(input.values),
+            rows: render(input.rows),
+            submittedAt: nowMs,
+            executableAt,
+          },
+          receipts: [{ submissionKey: input.submissionKey, receiptId: input.provenance.receiptId }],
+        });
+        res.destroy();
+        return;
+      }
       records.set(card.id, updated);
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ reply: { record: updated } }));
@@ -765,6 +795,106 @@ describe("DecisionInbox remote adapter", () => {
         expect(sent[1]?.messageId).not.toBe(sent[0]?.messageId);
         expect(sent[1]?.commandId).not.toBe(sent[0]?.commandId);
       }).pipe(Effect.provide(TestLayer)),
+  );
+
+  it.effect("recovers a lost submit reply only for the current matching, unrevoked answer", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(FIXED_NOW_MS);
+      const card = makeCard({
+        rows: [
+          {
+            key: "choice",
+            label: "Region",
+            options: [
+              { value: "west", label: "West" },
+              { value: "east", label: "East" },
+            ],
+          },
+        ],
+      });
+      const store = yield* Effect.acquireRelease(
+        Effect.promise(() => startFakeDecisionStore([card], { loseSubmitReply: true })),
+        (handle) => Effect.promise(() => handle.close()),
+      );
+      const { service, sent, request } = yield* chatSetup({
+        T3CODE_DECISION_INBOX_URL: store.baseUrl,
+        T3CODE_DECISION_INBOX_TOKEN: BEARER_TOKEN,
+      });
+      const values = { choice: "ship", "row:choice": "west" };
+      const submission = { ...request, values, note: "  ready  " };
+      const logs: unknown[] = [];
+      const answer = service
+        .answer(submission, {
+          method: "browser-session-cookie",
+          subject: "test",
+          sessionId: AuthSessionId.make("session"),
+          scopes: new Set([AuthOrchestrationOperateScope]),
+        })
+        .pipe(
+          Effect.provide(
+            Logger.layer([Logger.make(({ message }) => logs.push(message))], {
+              mergeWithExisting: false,
+            }),
+          ),
+        );
+      expect(yield* Effect.flip(answer)).toMatchObject({
+        _tag: "DecisionInboxUnavailableError",
+        reason: "read_failed",
+      });
+      const recorded = store.records.get(card.id)!;
+      expect(recorded.state).toBe("answered");
+      const { submissionKey: _key, ...withoutKey } = submission;
+      expect(yield* Effect.flip(service.answer(withoutKey))).toMatchObject({
+        _tag: "DecisionInboxItemClosedError",
+      });
+      for (const change of [
+        { submissionKey: "other" },
+        { values: { ...values, choice: "hold" } },
+        { values: { ...values, "row:choice": "east" } },
+        { rows: { choice: ["east"] } },
+        { note: "later" },
+      ]) {
+        expect(yield* Effect.flip(service.answer({ ...submission, ...change }))).toMatchObject({
+          _tag: "DecisionInboxItemClosedError",
+        });
+      }
+      const receipt = recorded.receipts![0]!;
+      for (const state of [recorded, { ...recorded, state: "open", answer: null }]) {
+        store.records.set(card.id, {
+          ...state,
+          receipts: [{ ...receipt, undoneAt: FIXED_NOW_MS + 2_000 }],
+        });
+        expect(yield* Effect.flip(answer)).toMatchObject({ _tag: "DecisionInboxItemClosedError" });
+      }
+      expect(logs).toEqual([]);
+      store.records.set(card.id, recorded);
+      const result = yield* answer;
+      expect(result).toMatchObject({
+        ok: true,
+        submissionKey: submission.submissionKey,
+        receiptId: receipt.receiptId,
+        recordedAt: "2026-06-01T12:00:01.000Z",
+        undoUntil: "2026-06-01T12:00:08.000Z",
+        settlement: "recorded",
+      });
+      expect(yield* answer).toEqual(result);
+      expect(logs).toEqual([
+        [
+          "decision inbox answer accepted",
+          expect.objectContaining({
+            path: "chat",
+            threadId: "home",
+            itemId: card.id,
+            subject: "test",
+          }),
+        ],
+      ]);
+      yield* TestClock.setTime(Date.parse(result.undoUntil!) - 1);
+      expect(sent).toHaveLength(0);
+      yield* TestClock.adjust(1);
+      expect(sent.map((message) => message.threadId)).toEqual(["home"]);
+      expect(store.calls.filter((call) => call.path === "/person/SubmitDecision")).toHaveLength(1);
+    }).pipe(Effect.provide(TestLayer)),
   );
 
   it.effect(

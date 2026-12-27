@@ -1227,7 +1227,7 @@ const make = Effect.gen(function* () {
         );
     }
 
-    const dispatched = yield* dispatch({
+    const outcome = yield* dispatch({
       type: "message.dispatch",
       commandId: input.commandId,
       threadId: input.threadId,
@@ -1250,7 +1250,35 @@ const make = Effect.gen(function* () {
       ...(mode === "queue" ? { explicitQueue: true as const } : {}),
       createdBy: input.createdBy,
       creationSource: input.creationSource,
-    });
+    }).pipe(Effect.result);
+    if (Result.isFailure(outcome)) {
+      const error = outcome.failure;
+      if (
+        requested === "card" &&
+        ((mode === "card" && error._tag === "OrchestratorDispatchError") ||
+          error._tag === "OrchestratorCommandPreviouslyRejectedError")
+      ) {
+        // A steer can lose its target after canJoinCardTurn. Only a rejected receipt proves
+        // the message didn't commit, and it permanently reserves the first command id.
+        const receipt = yield* receipts.getByCommandId(input.commandId).pipe(
+          Effect.orElseSucceed(() => Option.none()),
+          Effect.map(Option.getOrUndefined),
+        );
+        if (
+          receipt?.status === "rejected" &&
+          receipt.threadId === input.threadId &&
+          receipt.commandType === "message.dispatch"
+        ) {
+          return yield* sendToThread({
+            ...input,
+            mode: "queue",
+            commandId: CommandId.make(`${input.commandId}:queue`),
+          });
+        }
+      }
+      return yield* error;
+    }
+    const dispatched = outcome.success;
     const projection = yield* getProjectThreadRecords(input, ["runs", "messages", "turnItems"], {
       messageIds: [input.messageId],
       runForMessageId: input.messageId,
