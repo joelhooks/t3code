@@ -3481,11 +3481,7 @@ function renderFeedEntry(
           ) : null}
           {bubbleBodyVisible ? null : collapsedProblem}
           {modelSwitchNote}
-          {waiting ? (
-            <Text className="mt-1 self-stretch text-right text-xs text-foreground-secondary">
-              {m(msg("Waits for the message above."))}
-            </Text>
-          ) : bubbleBodyVisible ? (
+          {bubbleBodyVisible ? (
             <View className="mt-1 flex-row flex-wrap items-center justify-end gap-1 self-stretch pr-0.5">
               {foldRowId !== null && senderRef ? (
                 <OpenSenderThreadButton
@@ -3557,6 +3553,11 @@ function renderFeedEntry(
                 />
               ) : null}
             </View>
+          ) : null}
+          {waiting ? (
+            <Text className="mt-1 self-stretch text-right text-xs text-foreground-secondary">
+              {m(msg("Waits for the message above."))}
+            </Text>
           ) : null}
           {held && props.onReviewPendingMessage ? (
             <View className="mt-2 items-end gap-2 self-stretch">

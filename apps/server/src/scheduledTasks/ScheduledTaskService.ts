@@ -391,6 +391,15 @@ function iso(value: DateTime.DateTime): string {
   return DateTime.formatIso(DateTime.toUtc(value));
 }
 
+function formatWaitDuration(ms: number): string {
+  const minutes = Math.max(1, Math.floor(ms / 60_000));
+  if (minutes < 60) return minutes === 1 ? "1 minute" : `${minutes} minutes`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return hours === 1 ? "1 hour" : `${hours} hours`;
+  const days = Math.floor(hours / 24);
+  return days === 1 ? "1 day" : `${days} days`;
+}
+
 const RUN_OUTCOME_WAIT_MS = 24 * 60 * 60 * 1_000;
 const WAITING_FOR_BACKGROUND = "Scheduled run waiting for background work to finish.";
 const WAIT_WARNING_MS = 5 * 60_000;
@@ -1434,7 +1443,7 @@ export const layer = Layer.effect(
             const window = Math.floor((now - firstWarningAt) / WAIT_REMINDER_MS);
             if (window >= 0)
               yield* warn(
-                `This scheduled run has been waiting for background work to finish since ${DateTime.formatIso(since)}. Later runs are being skipped. It will retry automatically.`,
+                `This scheduled run has been waiting for background work to finish for ${formatWaitDuration(now - DateTime.toEpochMillis(since))}. Later runs are being skipped. It will retry automatically.`,
                 window,
               );
             const changed = threadManagement

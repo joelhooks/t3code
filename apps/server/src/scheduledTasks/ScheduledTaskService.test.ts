@@ -1322,13 +1322,14 @@ it.effect.each([
         yield* TestClock.adjust("6 minutes");
         const first = yield* notices;
         assert.lengthOf(first, 1);
-        assert.include(first[0]!.text, "since 2026-11-01T07:01:01.000Z");
+        assert.include(first[0]!.text, "for 5 minutes");
         assert.include(first[0]!.text, "Later runs are being skipped");
         yield* TestClock.adjust("23 hours");
         assert.lengthOf(yield* notices, 1);
         yield* TestClock.adjust("2 hours");
         const both = yield* notices;
         assert.lengthOf(both, 2);
+        assert.include(both[1]!.text, "for 1 day");
         assert.isAtLeast(
           DateTime.toEpochMillis(both[1]!.createdAt) - DateTime.toEpochMillis(first[0]!.createdAt),
           24 * 60 * 60_000,
