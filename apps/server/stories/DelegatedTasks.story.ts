@@ -157,6 +157,70 @@ describe("Spec: Delegated Completion Delivery", () => {
     },
   );
 
+  it.effect.each([
+    { arrives: "before", resolution: "acknowledged" },
+    { arrives: "after", resolution: "acknowledged" },
+    { arrives: "before", resolution: "disposed" },
+    { arrives: "after", resolution: "disposed" },
+  ] as const)(
+    "wakes the parent for a result that arrives $arrives a failed steer's result is $resolution",
+    ({ arrives, resolution }) => {
+      const parent = Thread.ref("read-failed-steer-parent");
+      const first = Thread.ref("read-failed-steer-first");
+      const second = Thread.ref("read-failed-steer-second");
+      const secondFinishes = [
+        Story.emit(Provider.assistantMessage(second, "RESULT_TWO")),
+        Story.emit(Provider.turnCompleted(second)),
+      ];
+      const run = story(
+        Story.runningTurn(parent, "spawn two workers"),
+        Story.when(Thread.delegate(parent, "worker one", { as: first, completionWake: "always" })),
+        Story.turnStarts(first, /worker one/),
+        Story.when(Thread.delegate(parent, "worker two", { as: second, completionWake: "always" })),
+        Story.turnStarts(second, /worker two/),
+
+        // The provider refuses every attempt to steer the first result into the running turn.
+        Story.emit(Provider.assistantMessage(first, "RESULT_ONE")),
+        Story.emit(Provider.turnCompleted(first)),
+        ...Array.from({ length: 5 }, () => [
+          Story.call(Provider.steerTurn, { threadId: parent, delegatedCompletion: true }),
+          Story.fail(Provider.steerTurn, Provider.steerError("delivery failed")),
+          Story.advance("1 minute"),
+        ]).flat(),
+
+        ...(arrives === "before" ? secondFinishes : []),
+        Story.when(
+          resolution === "acknowledged"
+            ? Thread.acknowledgeDelegated(parent, first)
+            : Thread.disposeDelegated(parent, first),
+        ),
+        ...(arrives === "after" ? secondFinishes : []),
+
+        Story.call(Provider.steerTurn, { threadId: parent, text: /RESULT_TWO/ }),
+        Story.succeed(Provider.steerTurn),
+        Story.emit(Provider.turnCompleted(parent)),
+        Story.projection(parent, (p) => {
+          assert.deepEqual(
+            p.subagents.map((task) => task.completionDelivery?.state),
+            [resolution, "delivered"],
+          );
+          assert.isNull(p.runs[0]?.delegatedCompletion?.delivery ?? null);
+        }),
+      );
+      // The runner reports the exhausted steer after every step has passed.
+      return Effect.flip(run).pipe(
+        Effect.map((failure) => {
+          assert.match(
+            failure.reason,
+            /^failed outbox effects: provider-turn\.steer \[failed, attempts=5\] /,
+            failure.message,
+          );
+          assert.notMatch(failure.reason, /\), \S+ \[\w+, attempts=/);
+        }),
+      );
+    },
+  );
+
   it.effect(
     "treats repeated acknowledge and dispose with distinct command IDs as idempotent no-ops and never revives disposed",
     () => {
