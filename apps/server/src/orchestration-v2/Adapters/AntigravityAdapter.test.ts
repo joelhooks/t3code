@@ -361,6 +361,13 @@ const makeAgyProfile = Effect.fn("makeAgyProfile")(function* (prefix = "t3-agy-"
   };
 });
 
+const requestDetachedPermission = (controller: FakeAcpRuntimeController) =>
+  controller.requestPermission({
+    sessionId: SESSION_ID,
+    toolCall: { toolCallId: "call_next", kind: "execute", title: "ls", status: "pending" },
+    options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+  });
+
 interface OpenAgyOptions {
   readonly instanceId?: ProviderInstanceId;
   readonly threadId?: ThreadId;
@@ -376,6 +383,9 @@ interface OpenAgyOptions {
   readonly onSessionEvent?: AntigravityAdapterOptions["onSessionEvent"];
   readonly flavorOverrides?: Partial<AcpAdapterFlavor>;
   readonly enableContinuation?: boolean;
+  readonly onOffer?: (
+    request: ProviderContinuationRequests.ProviderContinuationRequest,
+  ) => Effect.Effect<void>;
   readonly ensureThread?: boolean;
   readonly runtime?:
     | FakeAcpRuntimeOptions
@@ -429,7 +439,7 @@ const openAgyHarness = Effect.fn("openAgyHarness")(function* (options: OpenAgyOp
             offer: (request) =>
               Effect.sync(() => void offers.push(request)).pipe(
                 Effect.andThen(Queue.offer(offered, undefined)),
-                Effect.asVoid,
+                Effect.andThen(() => options.onOffer?.(request) ?? Effect.void),
               ),
           },
         }),
@@ -1907,14 +1917,9 @@ describe("AntigravityAdapter work after the prompt ends", () => {
         const handOff = agy.harness.session.handOffThread!(agy.threadId);
         if (began === "after") yield* handOff;
         yield* agy.send(u.cmdDone(agy.command));
-        const permission = yield* agy
-          .controller()
-          .requestPermission({
-            sessionId: SESSION_ID,
-            toolCall: { toolCallId: "call_next", kind: "execute", title: "ls", status: "pending" },
-            options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
-          })
-          .pipe(Effect.forkScoped({ startImmediately: true }));
+        const permission = yield* requestDetachedPermission(agy.controller()).pipe(
+          Effect.forkScoped({ startImmediately: true }),
+        );
         if (began === "before") yield* handOff;
         assert.deepEqual(yield* Fiber.join(permission), { outcome: { outcome: "cancelled" } });
         yield* TestClock.adjust(0);
@@ -3821,8 +3826,12 @@ describe("AntigravityAdapter mid-turn restart recovery", () => {
         );
 
         // The queued continuation ends before starting, so no wake turn will clear the roster.
+        const permission = yield* requestDetachedPermission(agy.controller()).pipe(
+          Effect.forkScoped({ startImmediately: true }),
+        );
         const updatesBeforeAbandon = new Set(agy.harness.eventsOf("provider_thread.updated"));
         yield* agy.offers[0]!.onRunEndedWithoutStarting!();
+        assert.deepEqual(yield* Fiber.join(permission), { outcome: { outcome: "cancelled" } });
         const abandonedUpdate = yield* agy.harness.awaitEventOf(
           "provider_thread.updated",
           (e) => !updatesBeforeAbandon.has(e),
@@ -3830,6 +3839,46 @@ describe("AntigravityAdapter mid-turn restart recovery", () => {
         assert.equal(abandonedUpdate.providerThread.status, "idle");
         assert.deepEqual(abandonedUpdate.providerThread.pendingBackgroundTasks ?? [], []);
       }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("cancels a detached permission when dispatch fails before the offer returns", () =>
+    Effect.gen(function* () {
+      const agy = yield* openAgyHarness({
+        onOffer: (request) =>
+          request.dispatchIfCurrent!(Effect.fail("dispatch failed")).pipe(Effect.ignore),
+      });
+      yield* agy.thread.turn("chart");
+      assert.deepEqual(yield* requestDetachedPermission(agy.controller()), {
+        outcome: { outcome: "cancelled" },
+      });
+      assert.lengthOf(agy.offers, 1);
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("a late clear after attachment leaves the next wake's permission alone", () =>
+    Effect.gen(function* () {
+      const agy = yield* openRunningCommand({ IsDaemon: true, WaitMsBeforeAsync: 500 });
+      yield* agy.thread.turn("chart");
+      yield* agy.send(u.cmdDone(agy.command));
+      yield* Queue.take(agy.offered);
+      yield* agy.offers[0]!.dispatchIfCurrent!(Effect.void);
+      const first = yield* agy.thread.startTurn("wake", agy.continuation);
+      yield* agy.send(u.msg("Done."));
+      yield* agy.send(AGY_USAGE);
+      yield* TestClock.adjust("3 seconds");
+      assert.equal((yield* first.awaitTerminal()).status, "completed");
+
+      const permission = yield* requestDetachedPermission(agy.controller()).pipe(
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      yield* Queue.take(agy.offered);
+      yield* agy.offers[0]!.clearIfCurrent!();
+      assert.isTrue(Option.isSome(yield* agy.offers[1]!.dispatchIfCurrent!(Effect.void)));
+      yield* agy.thread.startTurn("next wake", agy.continuation);
+      assert.deepEqual(yield* Fiber.join(permission), {
+        outcome: { outcome: "selected", optionId: "allow" },
+      });
+    }).pipe(Effect.provide(layerSession)),
   );
 
   // regression: #56585 a detached command blocked on stdin must not hold a finished thread forever
