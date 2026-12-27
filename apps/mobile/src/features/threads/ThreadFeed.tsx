@@ -3189,8 +3189,11 @@ function renderFeedEntry(
         (foldRowId !== null ||
           renderedText.trim().length > 0 ||
           visibleAttachments.length + pendingBubbleAttachments.length > 0);
+      const waiting = !entry.acknowledged && entry.waitsForHeldMessage;
       const held =
-        !entry.acknowledged && entry.pendingMessage?.holdReason ? entry.pendingMessage : null;
+        !waiting && !entry.acknowledged && entry.pendingMessage?.holdReason
+          ? entry.pendingMessage
+          : null;
       const reviewing = held?.messageId === props.dispatchingMessageId;
       const canReplyUserMessage =
         props.onReplyToMessage !== undefined && foldRowId === null && !entry.pendingMessage;
@@ -3478,7 +3481,11 @@ function renderFeedEntry(
           ) : null}
           {bubbleBodyVisible ? null : collapsedProblem}
           {modelSwitchNote}
-          {bubbleBodyVisible ? (
+          {waiting ? (
+            <Text className="mt-1 self-stretch text-right text-xs text-foreground-secondary">
+              {m(msg("Waits for the message above."))}
+            </Text>
+          ) : bubbleBodyVisible ? (
             <View className="mt-1 flex-row flex-wrap items-center justify-end gap-1 self-stretch pr-0.5">
               {foldRowId !== null && senderRef ? (
                 <OpenSenderThreadButton

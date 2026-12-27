@@ -29,13 +29,28 @@ const pending = (id: string): QueuedThreadMessage => ({
 });
 
 describe("pending timeline messages", () => {
-  it("does not advertise sending for a held head or its followers", () => {
+  it("shows messages and card answers waiting only while the first message is held", () => {
+    const first = pending("first");
+    const followers = [
+      pending("second"),
+      { ...pending("answer"), creationSource: "html_card", htmlCard: { attachmentId: "card" } },
+    ] satisfies QueuedThreadMessage[];
     const queued = appendPendingThreadMessages(
       [],
       [],
-      [{ ...pending("first"), holdReason: "expired" }, pending("second")],
+      [{ ...first, holdReason: "expired" }, ...followers],
     );
+    expect(queued.filter((row) => row.waitsForHeldMessage).map((row) => row.id)).toEqual([
+      "second",
+      "answer",
+    ]);
     expect(createPendingTurnAppender()(queued, { zen: false })).toBe(queued);
+
+    const sent = appendAcceptedThreadMessages([], [first], null);
+    for (const feed of [sent, []]) {
+      const rows = appendPendingThreadMessages(feed, feed, followers);
+      expect(rows.some((row) => row.waitsForHeldMessage)).toBe(false);
+    }
   });
 
   it("keeps unchanged row identities while text streams and updates adjacent grouping", () => {

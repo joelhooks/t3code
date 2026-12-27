@@ -6537,6 +6537,7 @@
   "9a726dafca1759f6": "Reply",
   "a2195e7a986c1341": "Pending",
   "c2cd1abeed1da46d": "Context compaction",
+  "596c5b5b04c0a213": "Waits for the message above.",
   "406388171e0e3b89": "Unsent",
   "c37f986818531665": "Edit pending message",
   "6786424c94f572d2": "This message has waited six hours.",

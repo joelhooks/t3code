@@ -31,6 +31,7 @@ export interface GuestPendingFeedEntry {
 
 export type PendingThreadFeedEntry = ThreadFeedEntry & {
   readonly pendingMessage?: QueuedThreadMessage;
+  readonly waitsForHeldMessage?: boolean;
   readonly acknowledged?: boolean;
 };
 
@@ -160,7 +161,8 @@ export function appendPendingThreadMessages(
   feed: ReadonlyArray<ThreadFeedEntry>,
   queuedMessages: ReadonlyArray<QueuedThreadMessage>,
 ): ReadonlyArray<PendingThreadFeedEntry> {
-  if (queuedMessages.length === 0) return presentedFeed;
+  const first = queuedMessages[0];
+  if (!first) return presentedFeed;
   const deliveredIds = new Set(
     feed.flatMap((entry) => (entry.type === "message" ? [entry.message.id] : [])),
   );
@@ -178,6 +180,7 @@ export function appendPendingThreadMessages(
         id: pendingMessage.messageId,
         createdAt: pendingMessage.createdAt,
         pendingMessage,
+        waitsForHeldMessage: first.holdReason !== undefined && pendingMessage !== first,
         message: {
           id: pendingMessage.messageId,
           role: "user",
