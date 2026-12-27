@@ -55,7 +55,6 @@ import {
   recordHtmlCardAction,
   settledHtmlCardSyncKey,
   toHtmlRenderSettledState,
-  type SettledHtmlCardEntry,
 } from "@t3tools/client-runtime/cartridges";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { isProviderNativeSubagentThread } from "@t3tools/contracts/orchestrationV2";
@@ -81,11 +80,7 @@ import { ScrawlMaskContext } from "../files/scrawl/ScrawlPrivacy";
 import { tryOpenInAppLink } from "../../lib/openExternalUrl";
 import type { ScrawlCanvasProps } from "../files/scrawl/ScrawlCanvas";
 import { ScrawlWebView } from "../files/scrawl/ScrawlWebView";
-import {
-  getSettledHtmlCard,
-  recordSettledHtmlCard,
-  useSettledHtmlCard,
-} from "./settledHtmlCardsStore";
+import { getSettledHtmlCard, useSettledHtmlCard } from "./settledHtmlCardsStore";
 
 const ROW_BOTTOM_MARGIN = 8;
 const ACTION_ROW_HEIGHT = 32;
@@ -194,6 +189,7 @@ export function HtmlRenderWebView(props: {
   const crashes = useRef(0);
   const shownTheme = useRef<HtmlRenderTheme | null>(null);
   const hydratedSettledKey = useRef<string | null>(null);
+  const awaitingDelivery = useRef(false);
   const source = { uri: props.uri + htmlRenderThemeFragment(initialTheme) };
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- posts theme changes into the already loaded WebView
   useEffect(() => {
@@ -203,7 +199,16 @@ export function HtmlRenderWebView(props: {
   }, [theme]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- hydrates settled card state into the loaded WebView once persistence loads or another surface settles the card
   useEffect(() => {
-    if (!loaded || settled === null) return;
+    if (!loaded) return;
+    if (settled === null) {
+      // Its answer was taken back or refused. The page has no way back from answered, except for the
+      // tap it still waits on, which hears that itself.
+      if (hydratedSettledKey.current !== null && !awaitingDelivery.current) {
+        hydratedSettledKey.current = null;
+        webView.current?.reload();
+      }
+      return;
+    }
     const nextKey = settledHtmlCardSyncKey(settled);
     if (hydratedSettledKey.current === nextKey) return;
     hydratedSettledKey.current = nextKey;
@@ -369,7 +374,23 @@ export function HtmlRenderWebView(props: {
                 const { environmentId, threadId } = thread;
                 const messageId = MessageId.make(uuidv4());
                 if (action === "send") {
-                  const sentAt = new Date().toISOString();
+                  const createdAt = new Date().toISOString();
+                  const answer = {
+                    ...(request.cardId ? { cardId: request.cardId } : {}),
+                    ...(request.actionId ? { actionId: request.actionId } : {}),
+                    ...(request.actionKind ? { actionKind: request.actionKind } : {}),
+                  };
+                  if (props.attachmentId) {
+                    // The page shows this tap as busy until the server has it.
+                    awaitingDelivery.current = true;
+                    hydratedSettledKey.current = settledHtmlCardSyncKey({
+                      environmentId,
+                      threadId,
+                      attachmentId: props.attachmentId,
+                      ...answer,
+                      sentAt: createdAt,
+                    });
+                  }
                   await enqueueThreadOutboxMessage({
                     environmentId,
                     threadId,
@@ -380,21 +401,11 @@ export function HtmlRenderWebView(props: {
                     dispatchMode: "queue",
                     joinsRunningTurn: true,
                     creationSource: "html_card",
-                    createdAt: sentAt,
+                    ...(props.attachmentId
+                      ? { htmlCard: { attachmentId: props.attachmentId, ...answer } }
+                      : {}),
+                    createdAt,
                   });
-                  if (props.attachmentId) {
-                    const entry: SettledHtmlCardEntry = {
-                      environmentId,
-                      threadId,
-                      attachmentId: props.attachmentId,
-                      ...(request.cardId ? { cardId: request.cardId } : {}),
-                      ...(request.actionId ? { actionId: request.actionId } : {}),
-                      ...(request.actionKind ? { actionKind: request.actionKind } : {}),
-                      sentAt,
-                    };
-                    hydratedSettledKey.current = settledHtmlCardSyncKey(entry);
-                    recordSettledHtmlCard(entry);
-                  }
                 } else {
                   const key = scopedThreadKey(environmentId, threadId);
                   if (action === "append") {
@@ -413,6 +424,10 @@ export function HtmlRenderWebView(props: {
                 return action !== "send" || waitForThreadOutboxDelivery({ ...thread, messageId });
               },
             }).then((reply) => {
+              if (action === "send") {
+                awaitingDelivery.current = false;
+                if (!reply.result.ok) hydratedSettledKey.current = null;
+              }
               if (webView.current === view) {
                 postToPage(view, reply);
                 // Cards from older servers stop waiting for the reply after two minutes; this reaches them.

@@ -43,6 +43,7 @@ import { msg } from "gt-react-native";
 import { connectionAtomRuntime } from "../../connection/runtime";
 import type { MessageResolver } from "../../i18n/messages";
 import { dismissKeyboard } from "../../lib/dismissKeyboard";
+import { createCacheSave } from "../../persistence/cache-save";
 import * as MobileDatabase from "../../persistence/mobile-database";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { createPolledResource, type PolledState } from "../../state/polled-resource";
@@ -95,30 +96,28 @@ const cachedInboxAtom = Atom.family((environmentId: EnvironmentId) =>
 const NO_CACHED_INBOX = Atom.make(AsyncResult.success<DecisionInboxListResponse | null>(null));
 const NO_LIVE_INBOX = Atom.make(AsyncResult.initial<DecisionInboxListResponse, never>());
 
-const persistInboxAtom = connectionAtomRuntime
-  .fn(
-    (input: {
+const persistInbox = createCacheSave(connectionAtomRuntime, {
+  label: "mobile:decision-inbox-cache:persist",
+  save: (
+    database,
+    input: {
       readonly environmentId: EnvironmentId;
       readonly response: DecisionInboxListResponse;
-    }) =>
-      Effect.gen(function* () {
-        const database = yield* MobileDatabase.MobileDatabase;
-        const payload = serializeCachedDecisionInbox(
-          input.response,
-          yield* Clock.currentTimeMillis,
-        );
-        yield* payload === null
-          ? database.removeCache(input.environmentId, "decision-inbox", CACHE_KEY)
-          : database.saveCache(
-              input.environmentId,
-              "decision-inbox",
-              CACHE_KEY,
-              CACHE_SCHEMA_VERSION,
-              payload,
-            );
-      }).pipe(Effect.ignore),
-  )
-  .pipe(Atom.withLabel("mobile:decision-inbox-cache:persist"));
+    },
+  ) =>
+    Effect.flatMap(Clock.currentTimeMillis, (nowMs) => {
+      const payload = serializeCachedDecisionInbox(input.response, nowMs);
+      return payload === null
+        ? database.removeCache(input.environmentId, "decision-inbox", CACHE_KEY)
+        : database.saveCache(
+            input.environmentId,
+            "decision-inbox",
+            CACHE_KEY,
+            CACHE_SCHEMA_VERSION,
+            payload,
+          );
+    }),
+});
 
 const liveInboxAtom = Atom.family((environmentId: EnvironmentId) => {
   const liveAtom = serverEnvironment.decisionInboxLive({ environmentId, input: undefined });
@@ -140,7 +139,7 @@ const liveInboxAtom = Atom.family((environmentId: EnvironmentId) => {
       const response = result.value;
       lastPersisted = response;
       get.registry.schedulerAsync.makeDispatcher().scheduleTask(() => {
-        appAtomRegistry.set(persistInboxAtom, { environmentId, response });
+        persistInbox({ environmentId, response });
         syncDecisionSideChatItems(environmentId, response.items);
       }, 0);
     }
@@ -161,7 +160,7 @@ const polledDecisionInbox = createPolledResource({
     ),
   onValue: (key, response) => {
     const envId = EnvironmentId.make(key);
-    appAtomRegistry.set(persistInboxAtom, { environmentId: envId, response });
+    persistInbox({ environmentId: envId, response });
     syncDecisionSideChatItems(envId, response.items);
   },
 });

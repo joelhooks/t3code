@@ -11,6 +11,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
 import { connectionAtomRuntime } from "../connection/runtime";
+import { createCacheSave } from "../persistence/cache-save";
 import * as MobileDatabase from "../persistence/mobile-database";
 
 const HOME_SUMMARY_CACHE_KEY = "latest";
@@ -48,28 +49,28 @@ export const cachedHomeSummaryValueAtom = Atom.family((environmentId: Environmen
   ).pipe(Atom.withLabel(`mobile:home-summary-cache-value:${environmentId}`)),
 );
 
-export const persistHomeSummaryCacheAtom = connectionAtomRuntime
-  .fn((input: { readonly environmentId: EnvironmentId; readonly summary: HomeSummaryResponse }) =>
-    Effect.gen(function* () {
-      const nowMs = yield* Clock.currentTimeMillis;
-      const database = yield* MobileDatabase.MobileDatabase;
+export const persistHomeSummaryCache = createCacheSave(connectionAtomRuntime, {
+  label: "mobile:home-summary-cache:persist",
+  save: (
+    database,
+    input: { readonly environmentId: EnvironmentId; readonly summary: HomeSummaryResponse },
+  ) =>
+    Effect.flatMap(Clock.currentTimeMillis, (nowMs) => {
       const payload = serializeCachedHomeSummary(input.summary, nowMs);
       if (payload === null) {
         memoryHomeSummaryCache.delete(input.environmentId);
-        yield* database.removeCache(input.environmentId, "home-summary", HOME_SUMMARY_CACHE_KEY);
-        return;
+        return database.removeCache(input.environmentId, "home-summary", HOME_SUMMARY_CACHE_KEY);
       }
       memoryHomeSummaryCache.set(input.environmentId, input.summary);
-      yield* database.saveCache(
+      return database.saveCache(
         input.environmentId,
         "home-summary",
         HOME_SUMMARY_CACHE_KEY,
         HOME_SUMMARY_CACHE_SCHEMA_VERSION,
         payload,
       );
-    }).pipe(Effect.ignore),
-  )
-  .pipe(Atom.withLabel("mobile:home-summary-cache:persist"));
+    }),
+});
 
 export function readMemoryHomeSummary(environmentId: EnvironmentId): HomeSummaryResponse | null {
   return memoryHomeSummaryCache.get(environmentId) ?? null;

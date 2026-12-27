@@ -31,6 +31,8 @@ const state = vi.hoisted(() => ({
   prepare: vi.fn(),
   checkout: vi.fn(),
   removeStoredMessage: vi.fn(async () => {}),
+  loadCards: vi.fn<() => Promise<string | null>>(async () => null),
+  saveCards: vi.fn<(cards: string) => Promise<void>>(async () => {}),
   pendingTaskConfirm: vi.fn<(request: { onConfirm: () => void }) => void>(),
   // Delivery runs commands as Effects; tests steer them with the settled results the mocks return.
   command: (Effect: typeof import("effect/Effect"), settle: (input: unknown) => unknown) => ({
@@ -69,6 +71,20 @@ const state = vi.hoisted(() => ({
   },
 }));
 vi.mock("react-native", () => ({ Alert: { alert: vi.fn() } }));
+vi.mock("../connection/runtime", async () => {
+  const Layer = await import("effect/Layer");
+  const { Atom } = await import("effect/reactivity");
+  const { MobileDatabase } = await import("../persistence/mobile-database");
+  return {
+    connectionAtomRuntime: Atom.runtime(
+      Layer.mock(MobileDatabase)({
+        loadCache: () => Effect.promise(state.loadCards).pipe(Effect.map(Option.fromNullishOr)),
+        saveCache: (_environmentId, _kind, _key, _version, payload) =>
+          Effect.promise(() => state.saveCards(String(payload))),
+      }),
+    ),
+  };
+});
 vi.mock("../components/ui/Dialog", () => ({ alert: vi.fn(), confirm: state.pendingTaskConfirm }));
 vi.mock("./shell", () => ({ environmentShell: {} }));
 vi.mock("./session", async () => {
@@ -185,6 +201,14 @@ vi.mock("./use-composer-drafts", async () => {
   };
 });
 
+import {
+  parseSettledHtmlCards,
+  serializeSettledHtmlCards,
+} from "@t3tools/client-runtime/cartridges";
+import {
+  getSettledHtmlCard,
+  recordDeliveredHtmlCard,
+} from "../features/threads/settledHtmlCardsStore";
 import { usePendingTaskListActions } from "../features/home/usePendingTaskListActions";
 import { appAtomRegistry } from "./atom-registry";
 import { buildPendingNewTasks } from "./pending-new-tasks-model";
@@ -242,6 +266,11 @@ function setOperateGrant(environmentId: string, granted: boolean): void {
   const sessionAtom = environmentSession.sessionStateAtom(EnvironmentId.make(environmentId));
   appAtomRegistry.set(sessionAtom as unknown as Atom.Writable<boolean>, granted);
 }
+
+const queuedTasks = () =>
+  new Promise<void>((resolve) => {
+    appAtomRegistry.schedulerAsync.makeDispatcher().scheduleTask(resolve, 0);
+  });
 
 function runDrain() {
   const settled = Promise.withResolvers<void>();
@@ -389,6 +418,92 @@ it("picks the turn a card's reply joins when it delivers, not at the tap", async
     "html_card",
     "queue",
     null,
+  ]);
+});
+
+it("shows a card as answered while its reply waits, and opens it again unless the server took it", async () => {
+  const thread = {
+    environmentId: EnvironmentId.make("secondary"),
+    threadId: ThreadId.make("thread"),
+  };
+  const answered = (attachmentId: string) => getSettledHtmlCard(thread, { attachmentId })?.actionId;
+  const reply = (attachmentId: string) =>
+    message({
+      messageId: MessageId.make(`reply-${attachmentId}`),
+      dispatchMode: "queue",
+      joinsRunningTurn: true,
+      creationSource: "html_card",
+      htmlCard: { attachmentId, cardId: "ferry", actionId: "approve", actionKind: "approve" },
+    });
+  appAtomRegistry.set(state.threadDetail, { data: Option.none() });
+
+  setOperateGrant("secondary", false);
+  const takenBack = reply("taken-back");
+  await state.manager.enqueue(takenBack);
+  expect(answered("taken-back")).toBe("approve");
+  await state.manager.remove(takenBack);
+  expect(answered("taken-back")).toBeUndefined();
+
+  setOperateGrant("secondary", true);
+  state.start.mockResolvedValueOnce(AsyncResult.failure(Cause.fail(new Error("Refused"))));
+  await state.manager.enqueue({ ...reply("refused"), restoreToDraft: false });
+  await runDrain();
+  expect(remaining()).toEqual([]);
+  expect(answered("refused")).toBeUndefined();
+
+  const seen: Array<string | undefined> = [];
+  using _unsubscribe = {
+    [Symbol.dispose]: appAtomRegistry.subscribe(state.manager.queuedMessagesByThreadKeyAtom, () =>
+      seen.push(answered("delivered")),
+    ),
+  };
+  const saving = Promise.withResolvers<void>();
+  const saved = Promise.withResolvers<void>();
+  state.saveCards.mockImplementationOnce(() => (saving.resolve(), saved.promise));
+  await state.manager.enqueue(reply("delivered"));
+  const told = waitForThreadOutboxDelivery(reply("delivered"));
+  const drained = runDrain();
+  await Promise.race([saving.promise, drained]);
+  // A removal that did not wait would be through by the time queued tasks have run.
+  await queuedTasks();
+  // An app that closes here sends it again on the next start, which marks the card then.
+  expect(remaining()).toHaveLength(1);
+  // The tapped button does not wait for the disk.
+  expect(await Promise.race([told, queuedTasks()])).toBe(true);
+  saved.resolve();
+  await drained;
+  expect(remaining()).toEqual([]);
+  expect(new Set(seen)).toEqual(new Set(["approve"]));
+  expect(answered("delivered")).toBe("approve");
+});
+
+it("keeps the cards already on disk when a reply is delivered before they are loaded", async () => {
+  const cold = message({
+    environmentId: EnvironmentId.make("cold"),
+    creationSource: "html_card",
+    htmlCard: { attachmentId: "recovered", actionId: "approve" },
+  });
+  const earlier = {
+    environmentId: cold.environmentId,
+    threadId: cold.threadId,
+    attachmentId: "earlier",
+    sentAt: "2026-09-04T00:00:00.000Z",
+  };
+  const disk = Promise.withResolvers<string | null>();
+  state.loadCards.mockImplementationOnce(() => disk.promise);
+  state.saveCards.mockReset().mockResolvedValue(undefined);
+
+  const recorded = recordDeliveredHtmlCard(cold);
+  expect(getSettledHtmlCard(cold, { attachmentId: "recovered" })).not.toBeNull();
+  await queuedTasks();
+  expect(state.saveCards).not.toHaveBeenCalled();
+  disk.resolve(serializeSettledHtmlCards([earlier]));
+  await recorded;
+
+  const [[saved]] = state.saveCards.mock.calls as [[string]];
+  expect(parseSettledHtmlCards(saved).map((card) => card.attachmentId)).toEqual([
+    "recovered",
+    "earlier",
   ]);
 });
 
