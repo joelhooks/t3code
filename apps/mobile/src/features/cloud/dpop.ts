@@ -78,6 +78,16 @@ export interface DpopProofKeyPair {
 }
 
 const DPOP_PROOF_KEY_STORAGE_KEY = "t3code.cloud.dpop-proof-key";
+const usesKeychain = process.env.EXPO_OS !== "android";
+
+const storeDpopProofKey = (encoded: string) =>
+  Effect.tryPromise({
+    try: () =>
+      SecureStore.setItemAsync(DPOP_PROOF_KEY_STORAGE_KEY, encoded, {
+        keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
+      }),
+    catch: cloudDpopError(msg("Could not store the DPoP proof key.")),
+  });
 
 interface NativeDpopKeys {
   /** A 32-byte private scalar followed by its 65-byte uncompressed public point. */
@@ -169,6 +179,10 @@ const loadStoredDpopProofKeyPair = Effect.fn("dpop.loadStoredDpopProofKeyPair")(
         translatableMessage(msg("Stored DPoP proof key is invalid.")),
       );
     }
+    // Expo updates kSecAttrAccessible in place. Keep the validated key if the update fails.
+    if (usesKeychain) {
+      yield* Effect.ignore(storeDpopProofKey(stored));
+    }
     return { privateJwk: storedPrivateJwk, publicJwk };
   },
 );
@@ -177,7 +191,7 @@ const loadStoredDpopProofKeyPair = Effect.fn("dpop.loadStoredDpopProofKeyPair")(
 // checks, and the read and check then queue behind the launch render (~2 s on a mid-range phone).
 let prewarmedKeyPair: Promise<Exit.Exit<DpopProofKeyPair | null, CloudDpopError>> | null = null;
 
-/** Starts reading the stored key at launch. It only reads; a missing key is created on first use. */
+/** Loads and migrates an existing key at launch. A missing key is created on first use. */
 export function prewarmDpopProofKeyPair(): void {
   prewarmedKeyPair ??= Effect.runPromiseExit(loadStoredDpopProofKeyPair());
 }
@@ -198,10 +212,7 @@ export const loadOrCreateDpopProofKeyPair = Effect.fn("dpop.loadOrCreateDpopProo
     const encodedPrivateJwk = yield* encodeDpopPrivateJwkJson(generated.privateJwk).pipe(
       Effect.mapError(cloudDpopError(msg("Could not encode the DPoP proof key."))),
     );
-    yield* Effect.tryPromise({
-      try: () => SecureStore.setItemAsync(DPOP_PROOF_KEY_STORAGE_KEY, encodedPrivateJwk),
-      catch: cloudDpopError(msg("Could not store the DPoP proof key.")),
-    });
+    yield* storeDpopProofKey(encodedPrivateJwk);
     return generated;
   },
 );

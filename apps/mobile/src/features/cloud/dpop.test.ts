@@ -7,6 +7,7 @@ import { describe, expect, it } from "@effect/vitest";
 import { DpopProof } from "@t3tools/client-runtime/relay";
 import { verifyDpopProof } from "@t3tools/shared/dpop";
 import * as Effect from "effect/Effect";
+import * as SecureStore from "expo-secure-store";
 
 import { loadOrCreateDpopProofKeyPair, loadOrCreateProofKey } from "./dpop";
 import * as Dpop from "./dpop";
@@ -32,12 +33,14 @@ vi.mock("expo-crypto", () => ({
 }));
 
 const secureStore = new Map<string, string>();
+const storageKey = "t3code.cloud.dpop-proof-key";
 vi.mock("expo-secure-store", () => ({
-  getItemAsync: (key: string) => Promise.resolve(secureStore.get(key) ?? null),
-  setItemAsync: (key: string, value: string) => {
+  WHEN_UNLOCKED_THIS_DEVICE_ONLY: 6,
+  getItemAsync: vi.fn((key: string) => Promise.resolve(secureStore.get(key) ?? null)),
+  setItemAsync: vi.fn((key: string, value: string) => {
     secureStore.set(key, value);
     return Promise.resolve();
-  },
+  }),
 }));
 
 vi.mock("expo", async () => {
@@ -51,9 +54,48 @@ describe("mobile DPoP", () => {
     Effect.gen(function* () {
       secureStore.clear();
       const first = yield* loadOrCreateDpopProofKeyPair();
+      expect(SecureStore.setItemAsync).toHaveBeenLastCalledWith(storageKey, expect.any(String), {
+        keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
+      });
       const second = yield* loadOrCreateDpopProofKeyPair();
 
       expect(second.privateJwk).toEqual(first.privateJwk);
+    }).pipe(Effect.provide(Dpop.layer)),
+  );
+
+  it.effect("migrates the exact stored JWK at launch without changing its thumbprint", () =>
+    Effect.gen(function* () {
+      const original = yield* Dpop.generateDpopProofKeyPair();
+      const stored = JSON.stringify(original.privateJwk, null, 2);
+      secureStore.set(storageKey, stored);
+      Dpop.prewarmDpopProofKeyPair();
+      const loaded = yield* loadOrCreateDpopProofKeyPair();
+      expect(SecureStore.setItemAsync).toHaveBeenLastCalledWith(storageKey, stored, {
+        keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
+      });
+      expect(loaded.privateJwk).toEqual(original.privateJwk);
+      const reloaded = yield* loadOrCreateProofKey();
+      expect(yield* DpopProof.thumbprint(reloaded.publicJwk)).toBe(
+        yield* DpopProof.thumbprint(original.publicJwk),
+      );
+    }).pipe(Effect.provide(Dpop.layer)),
+  );
+
+  it.effect("keeps the validated proof key when the accessibility update fails", () =>
+    Effect.gen(function* () {
+      const original = yield* Dpop.generateDpopProofKeyPair();
+      const stored = JSON.stringify(original.privateJwk);
+      secureStore.set(storageKey, stored);
+      vi.mocked(SecureStore.setItemAsync).mockRejectedValueOnce(new Error("keychain locked"));
+      const loaded = yield* loadOrCreateDpopProofKeyPair();
+      expect(SecureStore.setItemAsync).toHaveBeenLastCalledWith(storageKey, stored, {
+        keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
+      });
+      expect(secureStore.get(storageKey)).toBe(stored);
+      expect(loaded.privateJwk).toEqual(original.privateJwk);
+      expect(yield* DpopProof.thumbprint(loaded.publicJwk)).toBe(
+        yield* DpopProof.thumbprint(original.publicJwk),
+      );
     }).pipe(Effect.provide(Dpop.layer)),
   );
 
@@ -62,13 +104,12 @@ describe("mobile DPoP", () => {
       secureStore.clear();
       Dpop.prewarmDpopProofKeyPair();
       const created = yield* loadOrCreateDpopProofKeyPair();
-      expect(secureStore.has("t3code.cloud.dpop-proof-key")).toBe(true);
+      expect(secureStore.has(storageKey)).toBe(true);
 
+      vi.mocked(SecureStore.getItemAsync).mockClear();
       Dpop.prewarmDpopProofKeyPair();
-      yield* Effect.promise(() => Promise.resolve());
-      // The launch read already holds the key, so the load does not read storage again.
-      secureStore.clear();
       const reused = yield* loadOrCreateDpopProofKeyPair();
+      expect(SecureStore.getItemAsync).toHaveBeenCalledTimes(1);
       expect(reused.privateJwk).toEqual(created.privateJwk);
     }).pipe(Effect.provide(Dpop.layer)),
   );
