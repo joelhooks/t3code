@@ -147,7 +147,7 @@ import {
   stoppedDelegatedTasksNote,
   stoppedPullRequestWatchesNote,
 } from "./RestartBackgroundNote.ts";
-import { backgroundWorkRefusals } from "./BackgroundWorkRefusal.ts";
+import { scheduledRetryRefusals } from "./BackgroundWorkRefusal.ts";
 
 export class ProviderTurnStartError extends Schema.TaggedError<ProviderTurnStartError>()(
   "ProviderTurnStartError",
@@ -2636,8 +2636,7 @@ export const layer: Layer.Layer<
       const prepareRetryHandoff = Effect.fn("ProviderTurnStartService.prepareRetryHandoff")(
         function* (context: ReturnType<typeof handoffContextForThread>) {
           const { isCovered, acceptedAttempts } = context;
-          // A background-work refusal left the prompt with its sender. A handoff would replay it.
-          const refused = yield* backgroundWorkRefusals(
+          const refused = yield* scheduledRetryRefusals(
             projectionStore.getThreadRecords,
             threadId,
             context.missedRuns,
@@ -2713,7 +2712,7 @@ export const layer: Layer.Layer<
       const prepareRecoveryHandoff = Effect.fn("ProviderTurnStartService.prepareRecoveryHandoff")(
         function* () {
           const runs = yield* handoffRuns;
-          const refused = yield* backgroundWorkRefusals(
+          const refused = yield* scheduledRetryRefusals(
             projectionStore.getThreadRecords,
             threadId,
             runs,

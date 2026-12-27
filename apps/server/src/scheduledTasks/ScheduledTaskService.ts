@@ -67,7 +67,10 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import { backgroundWorkRefusals } from "../orchestration-v2/BackgroundWorkRefusal.ts";
+import {
+  backgroundWorkRefusals,
+  directScheduledRunTime,
+} from "../orchestration-v2/BackgroundWorkRefusal.ts";
 import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
@@ -391,6 +394,8 @@ function iso(value: DateTime.DateTime): string {
 const RUN_OUTCOME_WAIT_MS = 24 * 60 * 60 * 1_000;
 const WAITING_FOR_BACKGROUND = "Scheduled run waiting for background work to finish.";
 const WAIT_WARNING_MS = 5 * 60_000;
+const WAIT_REMINDER_MS = 24 * 60 * 60_000;
+const MAX_RETRY_DELAY_MS = 30 * 60_000;
 const HELD_OCCURRENCE_ERROR =
   "A previous occurrence is held in the thread queue. Resume or remove it to run this task again.";
 const UNSUCCESSFUL_RUN_ERRORS = {
@@ -1284,15 +1289,32 @@ export const layer = Layer.effect(
           ],
         });
       });
-      const warn = Effect.fn("ScheduledTaskService.warn")(function* (text: string) {
-        const commandId = CommandId.make(`scheduled-task-warning:${messageId}`);
+      const warningId = (window: number) =>
+        MessageId.make(`scheduled-task-warning:${messageId}${window === 0 ? "" : `:${window}`}`);
+      const warn = Effect.fn("ScheduledTaskService.warn")(function* (text: string, window = 0) {
+        const id = warningId(window);
+        const commandId = CommandId.make(id);
         if (yield* threadManagement.hasAcceptedReceipt(commandId)) return;
+        // A late first warning (e.g. after downtime) must not be followed immediately by the next.
+        if (window > 0) {
+          const previousId = warningId(window - 1);
+          const { messages } = yield* threadManagement.getThreadRecords(threadId, ["messages"], {
+            messageIds: [previousId],
+          });
+          const previous = messages.find((m) => m.id === previousId);
+          if (
+            previous &&
+            (yield* Clock.currentTimeMillis) - DateTime.toEpochMillis(previous.createdAt) <
+              WAIT_REMINDER_MS
+          )
+            return;
+        }
         yield* threadManagement
           .dispatch({
             type: "message.record",
             commandId,
             threadId,
-            messageId: MessageId.make(`scheduled-task-warning:${messageId}`),
+            messageId: id,
             text,
             delivery: { wake: "never", sender: { label: "Schedule" } },
           })
@@ -1320,6 +1342,14 @@ export const layer = Layer.effect(
       ) {
         const subscription = yield* PubSub.subscribe(changesPubSub);
         const commandId = CommandId.make(`scheduled-task-retry:${run.id}`);
+        // The first refusal can age out of the recent-run window across retries or a restart.
+        const {
+          runs: [first],
+        } = yield* threadManagement.getThreadRecords(threadId, ["runs"], {
+          scheduledRunMessageId: messageId,
+        });
+        const since = first?.completedAt ?? run.completedAt ?? run.requestedAt;
+        const firstWarningAt = DateTime.toEpochMillis(since) + WAIT_WARNING_MS;
         const stop = (reason: string) => endWait(reason).pipe(Effect.as("end" as const));
         let sawOwner = false;
         let delay = 2_000;
@@ -1369,6 +1399,7 @@ export const layer = Layer.effect(
           const blocked =
             records.providerThreads.some(
               (provider) =>
+                provider.id === run.providerThreadId &&
                 (provider.pendingBackgroundTasks?.length ?? 0) > 0 &&
                 !records.providerSessions.some(
                   (session) =>
@@ -1395,15 +1426,16 @@ export const layer = Layer.effect(
           }
           const now = yield* Clock.currentTimeMillis;
           const refusals = latest.filter((candidate) => candidate.userMessageId === messageId);
-          const waited = now - DateTime.toEpochMillis(refusals[0]?.completedAt ?? run.requestedAt);
-          const backoff = Math.min(60_000, 2_000 * 2 ** (refusals.length - 1));
+          const backoff = Math.min(MAX_RETRY_DELAY_MS, 2_000 * 2 ** (refusals.length - 1));
           const remaining =
             DateTime.toEpochMillis(run.completedAt ?? run.requestedAt) + backoff - now;
           if (blocked || (!sawOwner && remaining > 0)) {
             sawOwner ||= blocked;
-            if (waited >= WAIT_WARNING_MS)
+            const window = Math.floor((now - firstWarningAt) / WAIT_REMINDER_MS);
+            if (window >= 0)
               yield* warn(
-                "This scheduled run is still waiting for background work to finish. It will retry automatically.",
+                `This scheduled run has been waiting for background work to finish since ${DateTime.formatIso(since)}. Later runs are being skipped. It will retry automatically.`,
+                window,
               );
             const changed = threadManagement
               .streamStoredEventsFrom({ threadId, afterSequence })
@@ -1421,10 +1453,11 @@ export const layer = Layer.effect(
                 ),
                 Stream.runHead,
               );
+            const nextWarningAt = firstWarningAt + (window + 1) * WAIT_REMINDER_MS;
             yield* Effect.raceFirst(changed, PubSub.take(subscription)).pipe(
-              Effect.timeoutOption(blocked ? delay : remaining),
+              Effect.timeoutOption(Math.min(blocked ? delay : remaining, nextWarningAt - now)),
             );
-            delay = Math.min(60_000, delay * 2);
+            delay = Math.min(MAX_RETRY_DELAY_MS, delay * 2);
             continue;
           }
           // A Stop, replacement or new delivery evidence during the reads invalidates the decision.
@@ -1619,11 +1652,7 @@ export const layer = Layer.effect(
           run.id === messageRunId &&
           run.userMessageId === messageId &&
           !isContinuation &&
-          ["manual", "scheduled"].some(
-            (trigger) =>
-              messageId ===
-              `scheduled-task-message:${directRunFireKey(taskId, DateTime.makeUnsafe(startedAtIso), trigger)}`,
-          )
+          directScheduledRunTime(taskId, messageId) === Date.parse(startedAtIso)
         ) {
           const result = yield* retryRefused(run);
           if (result === "follow") continue;

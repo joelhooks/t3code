@@ -6,6 +6,7 @@ import {
   EventId,
   MessageId,
   ProjectId,
+  ProviderThreadId,
   ProviderTurnId,
   RunId,
   ScheduledTaskId,
@@ -1060,6 +1061,9 @@ it.effect.each([
   "rebind",
   "retry",
   "no roster",
+  "unrelated roster",
+  "daily reminders",
+  "repeated refusals",
   "delivered turn",
   "failed retry",
   "pause and resume",
@@ -1072,10 +1076,12 @@ it.effect.each([
     const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
     const captured = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
     const adapter = makeCapturingCodexAdapter(captured, { response: "ok", modelSelection });
-    const refused = yield* Ref.make(false);
+    const refusals = yield* Ref.make(0);
+    const manual = action === "daily reminders" || action === "repeated refusals";
     const accepted = yield* Deferred.make<void>();
     const layer = makeScheduledTaskServiceLayer({
       sql,
+      ...(manual ? { scheduler: { register: () => Effect.void } } : {}),
       adapters: [
         {
           ...adapter,
@@ -1083,12 +1089,13 @@ it.effect.each([
             adapter.openSession(input).pipe(
               Effect.map((session) => ({
                 ...session,
-                idleTimeoutMs: 15 * 60_000,
+                idleTimeoutMs: manual ? 48 * 60 * 60_000 : 15 * 60_000,
                 startTurn: (turn) =>
                   Effect.gen(function* () {
                     if (
                       turn.message.scheduledTaskId === id &&
-                      !(yield* Ref.getAndSet(refused, true))
+                      (yield* Ref.getAndUpdate(refusals, (n) => n + 1)) <
+                        (action === "repeated refusals" ? 11 : 1)
                     ) {
                       return yield* new ProviderAdapter.ProviderAdapterTurnStartError({
                         driver: session.driver,
@@ -1162,6 +1169,13 @@ it.effect.each([
               providerInstanceId: modelSelection.instanceId,
               payload: {
                 ...provider,
+                ...(action === "unrelated roster"
+                  ? {
+                      id: ProviderThreadId.make("provider-thread:old"),
+                      providerSessionId: null,
+                      nativeThreadRef: null,
+                    }
+                  : {}),
                 pendingBackgroundTasks: busy
                   ? [{ taskId: "watch-build", kind: "command", awaited: true, runId: runs[0]!.id }]
                   : [],
@@ -1197,9 +1211,10 @@ it.effect.each([
           Stream.runHead,
         );
       yield* worker.drain();
-      if (action !== "no roster") yield* roster(true);
+      if (action !== "no roster" && action !== "repeated refusals") yield* roster(true);
       yield* service.upsert(task);
       yield* TestClock.adjust("61 seconds");
+      if (manual) yield* service.runNow({ id });
       yield* service.subscribeList().pipe(
         Stream.filter(({ tasks }) => tasks[0]?.runCount === 1),
         Stream.runHead,
@@ -1260,6 +1275,7 @@ it.effect.each([
         if (action === "restart") {
           assert.equal(runs[2]?.restartContinuationOfRunId, runs[0]?.id);
           assert.match(texts[1]!, /watch-build/);
+          assert.notInclude(texts[1]!, task.prompt);
         }
       });
     if (action === "restart") {
@@ -1299,6 +1315,42 @@ it.effect.each([
       const occurrence = yield* start;
       const service = yield* ScheduledTaskService.ScheduledTaskService;
       const threads = yield* ThreadManagementService.ThreadManagementService;
+      if (action === "daily reminders") {
+        const notices = threads
+          .getThreadRecords(threadId, ["messages"])
+          .pipe(Effect.map(({ messages }) => messages.filter((m) => m.delivery?.wake === "never")));
+        yield* TestClock.adjust("6 minutes");
+        const first = yield* notices;
+        assert.lengthOf(first, 1);
+        assert.include(first[0]!.text, "since 2026-11-01T07:01:01.000Z");
+        assert.include(first[0]!.text, "Later runs are being skipped");
+        yield* TestClock.adjust("23 hours");
+        assert.lengthOf(yield* notices, 1);
+        yield* TestClock.adjust("2 hours");
+        const both = yield* notices;
+        assert.lengthOf(both, 2);
+        assert.isAtLeast(
+          DateTime.toEpochMillis(both[1]!.createdAt) - DateTime.toEpochMillis(first[0]!.createdAt),
+          24 * 60 * 60_000,
+        );
+        assert.isFalse(yield* Deferred.isDone(accepted));
+        return occurrence;
+      }
+      if (action === "repeated refusals") {
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        for (let i = 0; i < 10; i++) {
+          yield* TestClock.adjust(2_000 * 2 ** i);
+          yield* worker.drain();
+          assert.equal(yield* Ref.get(refusals), i + 2);
+        }
+        yield* TestClock.adjust("1799 seconds");
+        yield* worker.drain();
+        assert.equal(yield* Ref.get(refusals), 11);
+        yield* TestClock.adjust("1 second");
+        yield* finish(occurrence.slot, occurrence.messageId);
+        assert.equal(yield* Ref.get(refusals), 12);
+        return occurrence;
+      }
       if (action === "release") {
         yield* TestClock.adjust("7 minutes");
         yield* threads
@@ -1383,8 +1435,13 @@ it.effect.each([
           createdBy: "user",
           creationSource: "web",
         });
-      if (action !== "no roster") yield* roster(false);
-      if (action === "release" || action === "lost reply" || action === "no roster") {
+      if (action !== "no roster" && action !== "unrelated roster") yield* roster(false);
+      if (
+        action === "release" ||
+        action === "lost reply" ||
+        action === "no roster" ||
+        action === "unrelated roster"
+      ) {
         yield* TestClock.adjust("4 seconds");
         yield* Deferred.await(accepted);
         if (action !== "lost reply") yield* finish(occurrence.slot, occurrence.messageId);

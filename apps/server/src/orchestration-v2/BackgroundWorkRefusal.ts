@@ -1,4 +1,4 @@
-import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { MessageId, RunId, ScheduledTaskId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   isDeliveredProviderTurn,
   ORCHESTRATION_V2_BACKGROUND_WORK_RUNNING_CODE,
@@ -18,6 +18,46 @@ export type GetThreadRecords<E> = <K extends ProjectionRecordField>(
   fields: ReadonlyArray<K>,
   filter?: ProjectionRecordFilter,
 ) => Effect.Effect<ProjectionRecords<K>, E>;
+
+/** Webhooks also carry a task id, but only direct occurrences have an outcome watch that retries. */
+export function directScheduledRunTime(taskId: ScheduledTaskId, messageId: MessageId) {
+  const prefix = `scheduled-task-message:${taskId}:`;
+  if (!messageId.startsWith(prefix)) return undefined;
+  const match = /^(\d+):(?:scheduled|manual)$/.exec(messageId.slice(prefix.length));
+  return match ? Number(match[1]) : undefined;
+}
+
+/** Other refused messages, including mail from agents, still need the handoff for delivery. */
+export const scheduledRetryRefusals = Effect.fn("BackgroundWorkRefusal.scheduledRetries")(
+  function* <E>(
+    read: GetThreadRecords<E>,
+    threadId: ThreadId,
+    runs: ReadonlyArray<OrchestrationV2Run>,
+  ) {
+    const candidates = runs.filter(
+      (run) => run.status === "failed" && run.userMessageId.startsWith("scheduled-task-message:"),
+    );
+    if (candidates.length === 0) return new Set<RunId>();
+    const { messages } = yield* read(threadId, ["messages"], {
+      messageIds: candidates.map((run) => run.userMessageId),
+    });
+    const direct = new Set(
+      messages
+        .filter(
+          (message) =>
+            message.role === "user" &&
+            message.scheduledTaskId !== undefined &&
+            directScheduledRunTime(message.scheduledTaskId, message.id) !== undefined,
+        )
+        .map((message) => message.id),
+    );
+    return yield* backgroundWorkRefusals(
+      read,
+      threadId,
+      candidates.filter((run) => direct.has(run.userMessageId)),
+    );
+  },
+);
 
 /** A failed start can have a startedAt. Only skip it with complete evidence across all attempts. */
 export const backgroundWorkRefusals = Effect.fn("BackgroundWorkRefusal.read")(function* <E>(

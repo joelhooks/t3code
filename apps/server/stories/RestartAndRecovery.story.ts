@@ -1,10 +1,11 @@
 import { assert, describe, it } from "@effect/vitest";
-import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderSessionId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   CUT_BY_RESTART_ERROR_CODE,
   OUT_OF_MEMORY_ERROR_CODE,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ProviderAdapterResumeThreadError } from "@t3tools/provider-core/server/ProviderAdapter";
 import { ContextHandoffBackgroundWorkError } from "@t3tools/provider-core/server/failure";
 import * as Effect from "effect/Effect";
 import * as ProjectionStore from "../src/orchestration-v2/ProjectionStore.ts";
@@ -38,12 +39,30 @@ describe("Spec: Server Restart Continuation & Recovery", () => {
     },
   );
 
-  it.effect.each(["startup", "restart"] as const)(
-    "continues the awaited shell once past refused starts on %s",
+  it.effect.each(["next turn", "full summary", "startup", "restart"] as const)(
+    "carries refused agent and user messages once in the handoff on %s",
     (trigger) => {
       const t = Thread.ref("restart-refused");
+      const restarting = trigger === "startup" || trigger === "restart";
+      const story =
+        trigger === "full summary"
+          ? Story.make({
+              name: "refused-resume",
+              providers: { codex: { scriptResumeThread: true } },
+            })
+          : autoContinueStory;
       const refuse = (dropped: boolean) => [
-        Story.when(Thread.send(t, "never replay this")),
+        Story.when(
+          dropped
+            ? Thread.send(t, "USER_NOTE")
+            : Thread.send(t, "AGENT_MAIL", { createdBy: "agent", creationSource: "mcp" }),
+        ),
+        ...(trigger === "full summary" && !dropped
+          ? [
+              Story.call(Provider.resumeThread, { threadId: t }),
+              Story.succeed(Provider.resumeThread),
+            ]
+          : []),
         Story.call(Provider.startTurn, { threadId: t }),
         ...(dropped ? [Story.emit(Provider.turnRunning(t))] : []),
         Story.fail(
@@ -53,7 +72,7 @@ describe("Spec: Server Restart Continuation & Recovery", () => {
           }),
         ),
       ];
-      return autoContinueStory(
+      return story(
         Story.runningTurn(t, "watch the build"),
         Story.emit(
           Provider.backgroundTasks(t, [{ taskId: "build", kind: "command", awaited: true }]),
@@ -65,12 +84,35 @@ describe("Spec: Server Restart Continuation & Recovery", () => {
         ...refuse(true),
         ...refuse(false),
         Story.runs(t, ["completed", "failed", "failed"]),
-        Story.reconcile(trigger),
-        Story.turnStarts(t, /^(?![\s\S]*never replay this)[\s\S]*build/),
+        restarting ? Story.reconcile(trigger) : Story.when(Thread.send(t, "check the build")),
+        ...(trigger === "full summary"
+          ? [
+              Story.call(Provider.resumeThread, { threadId: t }),
+              Story.fail(
+                Provider.resumeThread,
+                ({ driver, providerThreadId }) =>
+                  new ProviderAdapterResumeThreadError({
+                    driver,
+                    providerThreadId,
+                    providerSessionId: ProviderSessionId.make("missing"),
+                  }),
+              ),
+            ]
+          : []),
+        Story.turnStarts(
+          t,
+          /^(?![^]*AGENT_MAIL[^]*AGENT_MAIL)(?![^]*USER_NOTE[^]*USER_NOTE)(?=[^]*build)[^]*USER_NOTE[^]*AGENT_MAIL/,
+        ),
         Story.emit(Provider.turnCompleted(t)),
-        Story.reconcile("startup"),
+        ...(restarting ? [Story.reconcile("startup")] : []),
         Story.runs(t, ["completed", "failed", "failed", "completed"]),
-        Story.projection(t, ({ runs }) => {
+        Story.projection(t, ({ runs, contextHandoffs }) => {
+          if (trigger === "full summary")
+            assert.equal(contextHandoffs.at(-1)?.strategy, "full_thread_summary");
+          if (!restarting) {
+            assert.isUndefined(runs[3]?.restartContinuationOfRunId);
+            return;
+          }
           assert.equal(runs[3]?.restartContinuationOfRunId, runs[0]?.id);
           assert.isTrue(
             runs[0]?.restartCancelledBackgroundWork?.some((work) => work.id === "build"),
