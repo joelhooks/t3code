@@ -7,6 +7,18 @@ import { ORCHESTRATION_V2_WS_METHODS } from "./orchestrationV2.ts";
 import { WS_METHODS, WsRpcGroup } from "./rpc.ts";
 
 describe("WebSocket RPC contracts", () => {
+  it("keeps legacy inbox subscriptions void and preserves a negotiated digest on JSON transport", () => {
+    const rpc = WsRpcGroup.requests.get(WS_METHODS.decisionInboxSubscribe);
+    if (!rpc) throw new Error("decisionInbox.subscribe is not registered");
+    const codec = Schema.toCodecJson(rpc.payloadSchema);
+    const encode = Schema.encodeUnknownSync(codec);
+    const decode = Schema.decodeUnknownSync(codec);
+    expect(encode(undefined)).toBeNull();
+    expect(decode(null)).toBeUndefined();
+    const warm = { knownDigest: "0123456789abcdef" };
+    expect(decode(encode(warm))).toEqual(warm);
+  });
+
   it("only accepts asset and upload URLs on their own server routes", () => {
     const decodeAsset = Schema.decodeUnknownExit(AssetCreateUrlResult);
     const decodeUpload = Schema.decodeUnknownExit(AttachmentCreateUploadUrlResult);

@@ -17,6 +17,10 @@ import {
   clientRpcRequiredScopes,
   type ClientGuardedRpcTag,
 } from "@t3tools/contracts/clientRpcPermissions";
+import {
+  DecisionInboxUnavailableError,
+  type DecisionInboxListResponse,
+} from "@t3tools/contracts/decisionInbox";
 import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import * as Cause from "effect/Cause";
@@ -592,6 +596,81 @@ export function subscribe<TTag extends EnvironmentSubscriptionRpcTag>(
 > {
   return subscribeDynamic(tag, () => Effect.succeed(input), options);
 }
+
+type LiveDecisionInbox = DecisionInboxListResponse & { readonly unchanged?: true };
+
+export const subscribeDecisionInbox = () =>
+  Stream.suspend(() => {
+    let latest: DecisionInboxListResponse | undefined;
+    let attempt = 0;
+    const tag = WS_METHODS.decisionInboxSubscribe;
+    return subscribeDynamicMapped(
+      tag,
+      (session) => {
+        attempt++;
+        const digest = latest?.digest;
+        if (digest === undefined) return Effect.undefined;
+        return session.initialConfig.pipe(
+          Effect.map((config) =>
+            config.environment.capabilities.decisionInboxDigest === true
+              ? { knownDigest: digest }
+              : undefined,
+          ),
+          Effect.orElseSucceed(() => undefined),
+        );
+      },
+      (session, input, stream) => {
+        // Void requests have no object identity. Tag them too, before switchMap buffers values.
+        const id = attempt;
+        const base = latest;
+        let first = true;
+        return stream.pipe(
+          Stream.mapEffect((update) => {
+            const initial = first;
+            first = false;
+            if (!("type" in update)) return Effect.succeed<LiveDecisionInbox>(update);
+            if (
+              initial &&
+              base &&
+              input?.knownDigest === update.digest &&
+              base.digest === update.digest
+            ) {
+              return Effect.succeed<LiveDecisionInbox>({
+                ...base,
+                observedAt: update.observedAt,
+                unchanged: true,
+              });
+            }
+            return Effect.fail({ _tag: "MissingInboxBase" } as const);
+          }),
+          Stream.catchTags({
+            MissingInboxBase: () => {
+              latest = undefined;
+              return session.client[tag](undefined).pipe(
+                Stream.mapEffect((update) =>
+                  "type" in update
+                    ? Effect.fail(
+                        new DecisionInboxUnavailableError({
+                          operation: "list",
+                          reason: "invalid_output",
+                        }),
+                      )
+                    : Effect.succeed<LiveDecisionInbox>(update),
+                ),
+              );
+            },
+          }),
+          Stream.map((response) => ({ id, response })),
+        );
+      },
+    ).pipe(
+      Stream.filter(({ id }) => id === attempt),
+      Stream.map(({ response }) => {
+        latest = response;
+        return response;
+      }),
+    );
+  });
 
 export const subscribeVcsBranch = (
   input: EnvironmentRpcInput<typeof WS_METHODS.subscribeVcsBranch>,

@@ -14,7 +14,7 @@ import {
   resolveDecisionAction,
   resolveDecisionAnswerDraft,
   resolveDecisionInboxLiveState,
-  serializeCachedDecisionInbox,
+  withDecisionReopened,
   withDecisionStatus,
   type DecisionAnswerDraft,
   type DecisionInboxFailure,
@@ -42,14 +42,16 @@ import * as Option from "effect/Option";
 import * as Crypto from "expo-crypto";
 import * as Haptics from "expo-haptics";
 import { msg } from "gt-react-native";
+import { AppState } from "react-native";
 
 import { connectionAtomRuntime } from "../../connection/runtime";
 import type { MessageResolver } from "../../i18n/messages";
 import { dismissKeyboard } from "../../lib/dismissKeyboard";
-import { createCacheSave } from "../../persistence/cache-save";
+import { createCacheSave, saveDecisionInbox } from "../../persistence/cache-save";
 import * as MobileDatabase from "../../persistence/mobile-database";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { createPolledResource, type PolledState } from "../../state/polled-resource";
+import { environmentPresentations } from "../../state/presentation";
 import { serverEnvironment } from "../../state/server";
 import { environmentThreadShells, threadEnvironment } from "../../state/threads";
 import { useWorkspaceEnvironments } from "../../state/workspace";
@@ -70,7 +72,6 @@ import {
 } from "./decisionInboxTransitions";
 
 const CACHE_KEY = "latest";
-const CACHE_SCHEMA_VERSION = 1;
 const ACCEPTED_HOLD_MS = 220;
 const TOAST_DURATION_MS = 4_000;
 const QUIET = { reportFailure: false, reportDefect: false } as const;
@@ -101,32 +102,17 @@ const NO_LIVE_INBOX = Atom.make(AsyncResult.initial<DecisionInboxListResponse, n
 
 const persistInbox = createCacheSave(connectionAtomRuntime, {
   label: "mobile:decision-inbox-cache:persist",
-  save: (
-    database,
-    input: {
-      readonly environmentId: EnvironmentId;
-      readonly response: DecisionInboxListResponse;
-    },
-  ) =>
-    Effect.flatMap(Clock.currentTimeMillis, (nowMs) => {
-      const payload = serializeCachedDecisionInbox(input.response, nowMs);
-      return payload === null
-        ? database.removeCache(input.environmentId, "decision-inbox", CACHE_KEY)
-        : database.saveCache(
-            input.environmentId,
-            "decision-inbox",
-            CACHE_KEY,
-            CACHE_SCHEMA_VERSION,
-            payload,
-          );
-    }),
+  save: saveDecisionInbox,
 });
+
+const confirmedPollSessions = new WeakMap<DecisionInboxListResponse, number>();
 
 const liveInboxAtom = Atom.family((environmentId: EnvironmentId) => {
   const liveAtom = serverEnvironment.decisionInboxLive({ environmentId, input: undefined });
   const sessionGenAtom = environmentSessionGenerationAtom(connectionAtomRuntime, environmentId);
-  let lastPersisted: DecisionInboxListResponse | null = null;
+  let lastLiveResponse: DecisionInboxListResponse | null = null;
   let lastSessionGen: number | null = null;
+  let confirmedSession: number | null = null;
   return Atom.make((get) => {
     const sessionGen = get(sessionGenAtom);
     const result = get(liveAtom);
@@ -138,13 +124,32 @@ const liveInboxAtom = Atom.family((environmentId: EnvironmentId) => {
       return result;
     }
     lastSessionGen = sessionGen;
-    if (AsyncResult.isSuccess(result) && result.value !== lastPersisted) {
+    if (AsyncResult.isSuccess(result) && result.value !== lastLiveResponse) {
       const response = result.value;
-      lastPersisted = response;
+      lastLiveResponse = response;
+      confirmedSession = sessionGen;
       get.registry.schedulerAsync.makeDispatcher().scheduleTask(() => {
-        persistInbox({ environmentId, response });
+        persistInbox({ environmentId, response, refresh: response.unchanged === true });
         syncDecisionSideChatItems(environmentId, response.items);
       }, 0);
+    }
+    const live = resolveDecisionInboxLiveState(result);
+    if (live.status === "live" || live.status === "unsupported") {
+      const subscription = AppState.addEventListener("change", (state) => {
+        if (
+          state !== "background" ||
+          get.once(environmentPresentations.connectionPhaseAtom(environmentId)) !== "connected" ||
+          get.once(sessionGenAtom) !== sessionGen
+        )
+          return;
+
+        const response =
+          live.status === "live" ? live.response : confirmedPoll(environmentId, sessionGen);
+        if (response?.source == null || (live.status === "live" && confirmedSession !== sessionGen))
+          return;
+        persistInbox({ environmentId, response, refresh: true });
+      });
+      get.addFinalizer(() => subscription.remove());
     }
     return result;
   }).pipe(Atom.withLabel(`mobile:decision-inbox-live:${environmentId}`));
@@ -163,10 +168,19 @@ const polledDecisionInbox = createPolledResource({
     ),
   onValue: (key, response) => {
     const envId = EnvironmentId.make(key);
+    confirmedPollSessions.set(
+      response,
+      appAtomRegistry.get(environmentSessionGenerationAtom(connectionAtomRuntime, envId)),
+    );
     persistInbox({ environmentId: envId, response });
     syncDecisionSideChatItems(envId, response.items);
   },
 });
+
+function confirmedPoll(environmentId: EnvironmentId, sessionGen: number) {
+  const { value, error } = appAtomRegistry.get(polledDecisionInbox.stateAtom(environmentId));
+  return !error && value && confirmedPollSessions.get(value) === sessionGen ? value : null;
+}
 
 function retryLiveInboxIfFailed(environmentId: EnvironmentId): void {
   const liveAtom = serverEnvironment.decisionInboxLive({ environmentId, input: undefined });
@@ -581,18 +595,6 @@ function waitMs(durationMs: number): Promise<void> {
   });
 }
 
-function restoreDecisionItemOpen(
-  response: DecisionInboxListResponse,
-  item: DecisionInboxItem,
-): DecisionInboxListResponse {
-  const key = decisionItemKey(item);
-  const hasItem = response.items.some((candidate) => decisionItemKey(candidate) === key);
-  const base = hasItem
-    ? response
-    : { ...response, items: [...response.items, { ...item, status: "open" as const }] };
-  return withDecisionStatus(base, item, "open");
-}
-
 function withDecisionSleepingForInvestigation(
   response: DecisionInboxListResponse,
   item: DecisionInboxItem,
@@ -657,7 +659,7 @@ export async function undoDecisionAnswer(input: {
   Atom.batch(() => {
     clearDecisionSubmission(draftStoreKey);
     decisionInbox.update(environmentId, (response) => {
-      const restored = restoreDecisionItemOpen(response, item);
+      const restored = withDecisionReopened(response, item);
       syncDecisionSideChatItems(environmentId, restored.items);
       return restored;
     });

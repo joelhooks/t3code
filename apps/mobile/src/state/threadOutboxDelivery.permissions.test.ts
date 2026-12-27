@@ -78,6 +78,7 @@ vi.mock("../connection/runtime", async () => {
   return {
     connectionAtomRuntime: Atom.runtime(
       Layer.mock(MobileDatabase)({
+        savedInboxes: new Map(),
         loadCache: () => Effect.promise(state.loadCards).pipe(Effect.map(Option.fromNullishOr)),
         saveCache: (_environmentId, _kind, _key, _version, payload) =>
           Effect.promise(() => state.saveCards(String(payload))),

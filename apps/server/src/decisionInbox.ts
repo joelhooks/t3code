@@ -2,6 +2,7 @@
 import * as NodeFS from "node:fs";
 
 import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
 import { CommandId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   DecisionInboxSettlement,
@@ -14,6 +15,7 @@ import {
   type DecisionInboxGuardClass,
   type DecisionInboxItem,
   type DecisionInboxListResponse,
+  type DecisionInboxSubscriptionUpdate,
   type DecisionInboxSettlement as DecisionInboxSettlementValue,
   type DecisionInboxSleepRequest,
   type DecisionInboxSleepResponse,
@@ -121,12 +123,12 @@ const ITEMS_MAX_BYTES = 4 * 1024 * 1024;
 const ANSWERS_MAX_BYTES = 32 * 1024 * 1024;
 const WATCH_DEBOUNCE_MS = 150;
 
-const EMPTY_DECISION_INBOX: DecisionInboxListResponse = {
+const EMPTY_DECISION_INBOX = withSnapshotDigest({
   items: [],
   counts: { now: 0, today: 0, later: 0, total: 0 },
   observedAt: null,
   source: null,
-};
+});
 
 const decodeJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
@@ -190,10 +192,12 @@ export class DecisionInbox extends Context.Service<
       DecisionLookupError | DecisionInboxUnavailableError
     >;
     readonly list: () => Effect.Effect<DecisionInboxListResponse, DecisionInboxUnavailableError>;
-    readonly subscribe: () => Stream.Stream<
-      DecisionInboxListResponse,
-      DecisionInboxUnavailableError
-    >;
+    readonly subscribe: {
+      (): Stream.Stream<DecisionInboxListResponse, DecisionInboxUnavailableError>;
+      (
+        input: { readonly knownDigest: string } | void,
+      ): Stream.Stream<DecisionInboxSubscriptionUpdate, DecisionInboxUnavailableError>;
+    };
     readonly answer: (
       request: DecisionInboxAnswerRequest,
       principal?: EnvironmentSessionPrincipalShape,
@@ -418,19 +422,17 @@ type InboxThreads = Pick<
   "getThreadShell" | "recordThreadMessage" | "getThreadRecords" | "sendToThread"
 >;
 
-function snapshotChangeDigest(response: DecisionInboxListResponse): string {
-  return JSON.stringify({
+function withSnapshotDigest(response: DecisionInboxListResponse) {
+  const digest = canonicalJsonDigest({
     items: response.items,
     counts: response.counts,
     source: response.source,
     seed: response.seed ?? null,
   });
+  return { ...response, digest };
 }
 
-interface PublishedDecisionInboxSnapshot {
-  readonly response: DecisionInboxListResponse;
-  readonly digest: string;
-}
+type PublishedDecisionInboxSnapshot = ReturnType<typeof withSnapshotDigest>;
 
 export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
   readonly readEnv?: (name: string) => string | undefined;
@@ -454,7 +456,7 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
   const mutationLock = yield* Semaphore.make(1);
   const publishLock = yield* Semaphore.make(1);
   const updates = yield* PubSub.sliding<PublishedDecisionInboxSnapshot>(16);
-  const lastPublished = yield* Ref.make<PublishedDecisionInboxSnapshot | null>(null);
+  const lastPublished = yield* Ref.make<string | null>(null);
   let activeSubscribers = 0;
   const readEnv = options?.readEnv ?? ((name: string) => process.env[name]);
   const watchDebounceMs = options?.watchDebounceMs ?? WATCH_DEBOUNCE_MS;
@@ -463,23 +465,14 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
     null;
   let remoteStreamFiber: Fiber.Fiber<void, never> | null = null;
   const serviceScope = yield* Effect.scope;
-  const remoteSnapshotQueue = yield* Queue.sliding<DecisionInboxSnapshot>(16);
+  let streamingClient: RemoteDecisionInboxClient | undefined;
 
   const stopRemoteLiveStream = () => {
     const active = remoteStreamFiber;
     remoteStreamFiber = null;
+    streamingClient = undefined;
     return active === null ? Effect.void : Fiber.interrupt(active);
   };
-
-  const ensureRemoteLiveStreamStarted = Effect.fnUntraced(function* () {
-    const remote = resolveRemoteClient();
-    if (remote._tag !== "configured" || remoteStreamFiber !== null) return;
-    remoteStreamFiber = yield* remote.client
-      .runLiveStream((snapshot) => {
-        Queue.offerUnsafe(remoteSnapshotQueue, snapshot);
-      })
-      .pipe(Effect.forkIn(serviceScope));
-  });
 
   const resolveRemoteClient = ():
     | { readonly _tag: "unconfigured" }
@@ -503,16 +496,14 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
     return { _tag: "configured", client: cachedRemote.client };
   };
 
-  const toListResponse = (
-    snapshot: DecisionInboxSnapshot,
-    fallbackSource: string,
-  ): DecisionInboxListResponse => ({
-    items: snapshot.items,
-    counts: countItems(snapshot.items),
-    observedAt: snapshot.observedAt,
-    source: snapshot.source ?? fallbackSource,
-    ...(snapshot.seed === undefined ? {} : { seed: snapshot.seed }),
-  });
+  const toListResponse = (snapshot: DecisionInboxSnapshot, fallbackSource: string) =>
+    withSnapshotDigest({
+      items: snapshot.items,
+      counts: countItems(snapshot.items),
+      observedAt: snapshot.observedAt,
+      source: snapshot.source ?? fallbackSource,
+      ...(snapshot.seed === undefined ? {} : { seed: snapshot.seed }),
+    });
 
   const runCommand = Effect.fn("DecisionInbox.runCommand")(function* (
     command: string,
@@ -934,14 +925,11 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
   });
 
   const publishResponse = Effect.fn("DecisionInbox.publishResponse")(function* (
-    response: DecisionInboxListResponse,
+    response: PublishedDecisionInboxSnapshot,
   ) {
-    const digest = snapshotChangeDigest(response);
-    const previous = yield* Ref.get(lastPublished);
-    if (previous !== null && previous.digest === digest) return false;
-    const next: PublishedDecisionInboxSnapshot = { response, digest };
-    yield* Ref.set(lastPublished, next);
-    yield* PubSub.publish(updates, next);
+    if ((yield* Ref.get(lastPublished)) === response.digest) return false;
+    yield* Ref.set(lastPublished, response.digest);
+    yield* PubSub.publish(updates, response);
     return true;
   });
 
@@ -954,16 +942,49 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
     return yield* publishResponse(response);
   }, publishLock.withPermits(1));
 
-  yield* Effect.addFinalizer(() =>
-    stopRemoteLiveStream().pipe(Effect.andThen(Queue.shutdown(remoteSnapshotQueue))),
-  );
+  const publishCachedRemote = Effect.fn("DecisionInbox.publishCachedRemote")(function* (
+    client: RemoteDecisionInboxClient,
+  ) {
+    if (cachedRemote?.client !== client) return;
+    const snapshot = client.getCachedSnapshot();
+    if (snapshot !== null) yield* publishResponse(toListResponse(snapshot, "remote"));
+  });
 
-  yield* Stream.fromQueue(remoteSnapshotQueue).pipe(
-    Stream.runForEach((snapshot) =>
-      publishLock.withPermits(1)(publishResponse(toListResponse(snapshot, "remote"))),
-    ),
-    Effect.forkScoped,
-  );
+  const runRemoteStream = Effect.fn("DecisionInbox.runRemoteStream")(function* (
+    client: RemoteDecisionInboxClient,
+  ) {
+    const dirty = yield* Queue.sliding<void>(1);
+    yield* client
+      .runLiveStream(() => {
+        Queue.offerUnsafe(dirty, undefined);
+      })
+      .pipe(Effect.forkScoped);
+    // Fixed window: continuous arrivals cannot postpone a flush or hold up a local action.
+    return yield* Effect.forever(
+      Effect.gen(function* () {
+        yield* Queue.take(dirty);
+        yield* Effect.sleep("250 millis");
+        yield* publishLock.withPermits(1)(
+          Effect.gen(function* () {
+            yield* Queue.clear(dirty);
+            yield* publishCachedRemote(client);
+          }),
+        );
+      }),
+    );
+  }, Effect.scoped);
+
+  const ensureRemoteLiveStreamStarted = Effect.fnUntraced(function* () {
+    const remote = resolveRemoteClient();
+    const client = remote._tag === "configured" ? remote.client : undefined;
+    if (client === streamingClient) return;
+    yield* stopRemoteLiveStream();
+    if (client === undefined) return;
+    streamingClient = client;
+    remoteStreamFiber = yield* runRemoteStream(client).pipe(Effect.forkIn(serviceScope));
+  });
+
+  yield* Effect.addFinalizer(stopRemoteLiveStream);
 
   const watchTarget = configuredFilePaths();
   if (watchTarget !== null) {
@@ -1022,8 +1043,14 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
     }
   }
 
-  const subscribe = (): Stream.Stream<DecisionInboxListResponse, DecisionInboxUnavailableError> =>
-    Stream.unwrap(
+  function subscribe(): Stream.Stream<DecisionInboxListResponse, DecisionInboxUnavailableError>;
+  function subscribe(
+    input: { readonly knownDigest: string } | void,
+  ): Stream.Stream<DecisionInboxSubscriptionUpdate, DecisionInboxUnavailableError>;
+  function subscribe(
+    input?: { readonly knownDigest: string } | void,
+  ): Stream.Stream<DecisionInboxSubscriptionUpdate, DecisionInboxUnavailableError> {
+    return Stream.unwrap(
       Effect.gen(function* () {
         yield* Effect.acquireRelease(
           Effect.gen(function* () {
@@ -1041,24 +1068,26 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
         // Subscribe before reading so an update between the two cannot be missed.
         const subscription = yield* PubSub.subscribe(updates);
         const initial = yield* list();
-        const initialDigest = snapshotChangeDigest(initial);
+        // A joining reader can see B between a publish of A and a batched return to A.
         yield* publishLock.withPermits(1)(
-          Ref.update(lastPublished, (current) =>
-            current === null ? { response: initial, digest: initialDigest } : current,
-          ),
+          Ref.update(lastPublished, (current) => (current === initial.digest ? current : null)),
         );
-        let lastEmittedDigest = initialDigest;
+        let lastEmittedDigest = initial.digest;
         const live = Stream.fromSubscription(subscription).pipe(
           Stream.filter((entry) => {
             if (entry.digest === lastEmittedDigest) return false;
             lastEmittedDigest = entry.digest;
             return true;
           }),
-          Stream.map((entry) => entry.response),
         );
-        return Stream.concat(Stream.succeed(initial), live);
+        const first: DecisionInboxSubscriptionUpdate =
+          input?.knownDigest === initial.digest
+            ? { type: "unchanged", digest: initial.digest, observedAt: initial.observedAt }
+            : initial;
+        return Stream.concat(Stream.succeed(first), live);
       }),
     );
+  }
 
   const recordGuardedReceipt = Effect.fn("DecisionInbox.recordGuardedReceipt")(function* (input: {
     readonly item: DecisionInboxItem;
@@ -1552,12 +1581,7 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
   )(function* (input) {
     const client = yield* requireRemoteSideChat();
     const result = yield* client.sideChatAnnotateDecision(input);
-    const cached = client.getCachedSnapshot();
-    if (cached !== null) {
-      yield* publishLock
-        .withPermits(1)(publishResponse(toListResponse(cached, "remote")))
-        .pipe(Effect.ignore);
-    }
+    yield* publishLock.withPermits(1)(publishCachedRemote(client));
     return result;
   });
 
@@ -1566,12 +1590,7 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
   )(function* (input) {
     const client = yield* requireRemoteSideChat();
     const result = yield* client.sideChatWakeDecision(input);
-    const cached = client.getCachedSnapshot();
-    if (cached !== null) {
-      yield* publishLock
-        .withPermits(1)(publishResponse(toListResponse(cached, "remote")))
-        .pipe(Effect.ignore);
-    }
+    yield* publishLock.withPermits(1)(publishCachedRemote(client));
     return result;
   });
 

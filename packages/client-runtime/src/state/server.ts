@@ -84,6 +84,7 @@ import {
   runStream,
   runStreamInSession,
   subscribe,
+  subscribeDecisionInbox,
   subscribeDynamicWithSession,
   type EnvironmentRpcInput,
 } from "../rpc/client.ts";
@@ -1782,9 +1783,9 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:scheduled-tasks:live",
       tag: WS_METHODS.scheduledTasksSubscribe,
     }),
-    decisionInboxLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+    decisionInboxLive: createEnvironmentSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:decision-inbox:live",
-      tag: WS_METHODS.decisionInboxSubscribe,
+      subscribe: (_input: undefined) => subscribeDecisionInbox(),
     }),
     homeWidgetsLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:home-widgets:live",

@@ -437,10 +437,7 @@ function mapRemoteSnoozeReason(raw: unknown): DecisionInboxSnoozeReason | undefi
   return raw === "later" || raw === "investigating" ? raw : undefined;
 }
 
-export function mapRemoteCardRecord(
-  record: RemoteCardRecord,
-  fallbackObservedAt: string,
-): DecisionInboxItem | null {
+export function mapRemoteCardRecord(record: RemoteCardRecord): DecisionInboxItem | null {
   if (record.state === "proposed") return null;
   const itemId = readText(record.id);
   const ownerDesk = readText(record.ownerDesk);
@@ -495,7 +492,8 @@ export function mapRemoteCardRecord(
   const explicitBody = typeof record.body === "string" ? record.body.trim() : "";
   const body = [whyOverflow, explicitBody].filter((part) => part.length > 0).join("\n\n");
 
-  const createdAt = toIsoTime(record.openedAt) ?? toIsoTime(record.createdAt) ?? fallbackObservedAt;
+  const createdAt =
+    toIsoTime(record.openedAt) ?? toIsoTime(record.createdAt) ?? toIsoTime(record.updatedAt) ?? "";
   const dueBy = toIsoTime(record.dueBy);
   const snoozedUntil = toIsoTime(record.snoozedUntil);
   const snoozeReason = mapRemoteSnoozeReason(record.snoozeReason);
@@ -708,9 +706,7 @@ export interface RemoteDecisionInboxClient {
     readonly idempotencyKey?: string;
     readonly decisionId?: string;
   }) => Effect.Effect<RemoteDecisionSideChatMutationResult, DecisionInboxSideChatError>;
-  readonly runLiveStream: (
-    onSnapshot: (snapshot: DecisionInboxSnapshot) => void,
-  ) => Effect.Effect<void>;
+  readonly runLiveStream: (onChange: () => void) => Effect.Effect<void>;
   readonly getCachedSnapshot: () => DecisionInboxSnapshot | null;
 }
 
@@ -736,7 +732,7 @@ export function createRemoteDecisionInboxClient(
   let lastObservedAt: string | null = null;
   let hasSyncedSnapshot = false;
   let liveStreamSynced = false;
-  const liveListeners = new Set<(snapshot: DecisionInboxSnapshot) => void>();
+  const liveListeners = new Set<() => void>();
 
   const currentIsoNow = Effect.map(DateTime.now, DateTime.formatIso);
   const nowIsoUnsafe = () => DateTime.formatIso(DateTime.nowUnsafe());
@@ -753,7 +749,7 @@ export function createRemoteDecisionInboxClient(
     let rejectedCount = 0;
     for (const record of records.values()) {
       if (record.state === "proposed") continue;
-      const mapped = mapRemoteCardRecord(record, observedAt);
+      const mapped = mapRemoteCardRecord(record);
       if (mapped === null) {
         rejectedCount += 1;
         continue;
@@ -771,9 +767,8 @@ export function createRemoteDecisionInboxClient(
   const notifyLiveListeners = (observedAt: string) => {
     lastObservedAt = observedAt;
     hasSyncedSnapshot = true;
-    const snapshot = buildSnapshot(observedAt);
     for (const listener of liveListeners) {
-      listener(snapshot);
+      listener();
     }
   };
 
@@ -976,8 +971,7 @@ export function createRemoteDecisionInboxClient(
     if (record === null) {
       return yield* new DecisionInboxUnavailableError({ operation, reason: "invalid_output" });
     }
-    const observedAt = yield* currentIsoNow;
-    const mapped = mapRemoteCardRecord(record, observedAt);
+    const mapped = mapRemoteCardRecord(record);
     if (mapped === null) {
       return yield* new DecisionInboxItemNotFoundError({ project, itemId: decisionId });
     }
@@ -1350,8 +1344,7 @@ export function createRemoteDecisionInboxClient(
     });
     const rawRecord = isRawRecord(json) && isRawRecord(json.record) ? json.record : json;
     const record = parseRemoteCardRecord(rawRecord);
-    const observedAt = yield* currentIsoNow;
-    const mapped = record === null ? null : mapRemoteCardRecord(record, observedAt);
+    const mapped = record === null ? null : mapRemoteCardRecord(record);
     if (record === null || mapped === null) {
       return yield* new DecisionInboxSideChatError({ code: "unavailable", decisionId });
     }
@@ -1386,7 +1379,7 @@ export function createRemoteDecisionInboxClient(
     let decision: DecisionInboxItem | undefined;
     if (record !== null) {
       upsertRecord(record, observedAt);
-      decision = mapRemoteCardRecord(record, observedAt) ?? undefined;
+      decision = mapRemoteCardRecord(record) ?? undefined;
     }
     return {
       ok: true as const,
@@ -1417,7 +1410,7 @@ export function createRemoteDecisionInboxClient(
     let decision: DecisionInboxItem | undefined;
     if (record !== null) {
       upsertRecord(record, observedAt);
-      decision = mapRemoteCardRecord(record, observedAt) ?? undefined;
+      decision = mapRemoteCardRecord(record) ?? undefined;
     }
     return {
       ok: true as const,
@@ -1598,14 +1591,14 @@ export function createRemoteDecisionInboxClient(
 
   const runLiveStream: RemoteDecisionInboxClient["runLiveStream"] = Effect.fn(
     "DecisionInboxRemote.runLiveStream",
-  )(function* (onSnapshot) {
+  )(function* (onChange) {
     yield* Effect.acquireRelease(
       Effect.sync(() => {
-        liveListeners.add(onSnapshot);
+        liveListeners.add(onChange);
       }),
       () =>
         Effect.sync(() => {
-          liveListeners.delete(onSnapshot);
+          liveListeners.delete(onChange);
           if (liveListeners.size === 0) {
             liveStreamSynced = false;
           }

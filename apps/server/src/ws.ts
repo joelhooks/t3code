@@ -4130,7 +4130,7 @@ const layerWsRpc = (
             Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
               Effect.andThen(scheduledTasks.setEnabled(input)),
             ),
-          [WS_METHODS.decisionInboxSubscribe]: (_input) => decisionInbox.subscribe(),
+          [WS_METHODS.decisionInboxSubscribe]: (input) => decisionInbox.subscribe(input),
           [WS_METHODS.homeWidgetsSubscribe]: (_input) => homeWidgets.subscribeList(),
           [WS_METHODS.homeWidgetsApplyEdits]: (input) =>
             Effect.annotateCurrentSpan({ "home_widget.id": input.id }).pipe(

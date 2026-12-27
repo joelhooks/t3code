@@ -170,6 +170,7 @@ describe("DecisionInbox", () => {
     Effect.gen(function* () {
       const unset = yield* DecisionInbox.make({ readEnv: () => undefined });
       expect(yield* unset.list()).toEqual({
+        digest: expect.any(String),
         items: [],
         counts: { now: 0, today: 0, later: 0, total: 0 },
         observedAt: null,
@@ -224,6 +225,7 @@ describe("DecisionInbox", () => {
       });
       const inbox = yield* service.list();
       expect(inbox).toEqual({
+        digest: expect.any(String),
         observedAt: "2026-06-01T11:00:00.000Z",
         source: "file",
         counts: { now: 0, today: 1, later: 0, total: 1 },
@@ -1575,12 +1577,23 @@ describe("DecisionInbox", () => {
         expect(initial.counts).toEqual({ now: 1, today: 0, later: 0, total: 1 });
         expect(initial.items[0]?.status).toBe("open");
 
+        yield* TestClock.adjust(1);
+        const warm = yield* service
+          .subscribe({ knownDigest: initial.digest! })
+          .pipe(Stream.toQueue({ capacity: 16 }));
+        expect(yield* Queue.take(warm)).toEqual({
+          type: "unchanged",
+          digest: initial.digest,
+          observedAt: (yield* service.list()).observedAt,
+        });
+
         yield* service.defer({
           itemId: "a",
           project: "demo",
           until: "2026-06-01T13:00:00.000Z",
         });
         const afterDefer = yield* Queue.take(queue);
+        expect(yield* Queue.take(warm)).toEqual(afterDefer);
         expect(afterDefer.counts).toEqual({ now: 0, today: 0, later: 1, total: 1 });
         expect(afterDefer.items[0]?.status).toBe("deferred");
 
@@ -1651,6 +1664,7 @@ describe("DecisionInbox", () => {
         const snapshots = yield* unset.subscribe().pipe(Stream.take(1), Stream.runCollect);
         expect([...snapshots]).toEqual([
           {
+            digest: expect.any(String),
             items: [],
             counts: { now: 0, today: 0, later: 0, total: 0 },
             observedAt: null,

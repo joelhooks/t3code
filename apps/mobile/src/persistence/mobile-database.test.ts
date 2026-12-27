@@ -1,6 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as TestClock from "effect/testing/TestClock";
 import * as Option from "effect/Option";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
@@ -11,7 +12,7 @@ const openDatabaseAsync = vi.hoisted(() => vi.fn());
 vi.mock("expo-sqlite", () => ({ openDatabaseAsync }));
 
 import { appAtomRegistry } from "../state/atom-registry";
-import { createCacheSave } from "./cache-save";
+import { createCacheSave, saveDecisionInbox } from "./cache-save";
 import * as MobileDatabase from "./mobile-database";
 
 describe("offline pull request cache", () => {
@@ -44,6 +45,52 @@ describe("offline pull request cache", () => {
     openDatabaseAsync.mockResolvedValueOnce(database);
     return sqlite;
   }
+
+  it.effect("refreshes only confirmed old inboxes and never counts failed or evicted saves", () =>
+    Effect.gen(function* () {
+      const sqlite = yield* Effect.promise(sqliteDatabase);
+      const database = yield* MobileDatabase.make;
+      const response = {
+        source: "remote",
+        items: [],
+        counts: { now: 0, today: 0, later: 0, total: 0 },
+        observedAt: null,
+      };
+      const save = (digest: string, refresh = false) =>
+        saveDecisionInbox(database, { environmentId, response: { ...response, digest }, refresh });
+      const changes = () => sqlite.prepare("SELECT total_changes() AS n").get()?.n;
+      yield* save("A");
+      yield* TestClock.adjust(600_000);
+      yield* save("A", true);
+      yield* TestClock.adjust(1);
+      yield* save("A");
+      expect(changes()).toBe(1);
+      yield* save("A", true);
+      expect(changes()).toBe(2);
+      sqlite.exec(
+        "CREATE TRIGGER full_disk BEFORE INSERT ON client_cache BEGIN SELECT RAISE(ABORT, 'full'); END",
+      );
+      yield* Effect.flip(save("B"));
+      sqlite.exec("DROP TRIGGER full_disk");
+      yield* save("B");
+      expect(changes()).toBe(3);
+      yield* saveDecisionInbox(database, {
+        environmentId,
+        response: { ...response, source: null },
+      });
+      yield* save("B");
+      expect(changes()).toBe(5);
+      yield* database.clearEnvironmentCache(environmentId);
+      yield* save("B");
+      expect(changes()).toBe(7);
+      yield* saveDecisionInbox(database, { environmentId, response });
+      yield* saveDecisionInbox(database, {
+        environmentId,
+        response: { ...response, observedAt: "later" },
+      });
+      expect(changes()).toBe(8);
+    }),
+  );
 
   it.effect("restores saved records and clears them with the environment", () =>
     Effect.gen(function* () {

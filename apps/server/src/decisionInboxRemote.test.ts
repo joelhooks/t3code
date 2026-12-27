@@ -28,6 +28,8 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
+import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as TestClock from "effect/testing/TestClock";
@@ -57,6 +59,7 @@ const TestLayer = ProcessRunner.layer.pipe(
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCryptoPlatform.layer)),
 );
 
+const encodeFrame = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const BEARER_TOKEN = "person-secret-token";
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const FIXED_NOW_MS = Date.parse("2026-06-01T12:00:00.000Z");
@@ -564,9 +567,7 @@ const acquireRoutes = (
 
 describe("DecisionInbox remote adapter", () => {
   it("maps remote CardRecords cleanly, skips proposed, handles row:choice collision, and normalizes guards", () => {
-    expect(
-      mapRemoteCardRecord(makeCard({ state: "proposed" }), "2026-06-01T12:00:00.000Z"),
-    ).toBeNull();
+    expect(mapRemoteCardRecord(makeCard({ state: "proposed" }))).toBeNull();
 
     const mapped = mapRemoteCardRecord(
       makeCard({
@@ -596,7 +597,6 @@ describe("DecisionInbox remote adapter", () => {
           },
         ],
       }),
-      "2026-06-01T12:00:00.000Z",
     );
 
     expect(mapped).not.toBeNull();
@@ -713,7 +713,7 @@ describe("DecisionInbox remote adapter", () => {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         const file = path.join(yield* fs.makeTempDirectoryScoped(), "cards.json");
-        const item = mapRemoteCardRecord(makeCard(), "2026-06-01T12:00:00.000Z");
+        const item = mapRemoteCardRecord(makeCard());
         const write = (cardRevision: number) =>
           fs.writeFileString(file, JSON.stringify([{ ...item, cardRevision }]));
         yield* write(4);
@@ -1255,6 +1255,73 @@ describe("DecisionInbox remote adapter", () => {
             }),
           ),
         ).toMatchObject({ _tag: "DecisionInboxItemClosedError", itemId: "card-open-1" });
+      }).pipe(Effect.provide(TestLayer)),
+  );
+
+  it.effect(
+    "batches remote changes, preserves a joining reader's return to A and publishes Later immediately",
+    () =>
+      Effect.gen(function* () {
+        const ready = yield* Queue.make<(event: unknown) => void>();
+        const env: Record<string, string> = {
+          T3CODE_DECISION_INBOX_URL: "https://inbox.example.test",
+          T3CODE_DECISION_INBOX_TOKEN: BEARER_TOKEN,
+        };
+        const card = makeCard({ openedAt: null });
+        const service = yield* DecisionInbox.make({
+          readEnv: (name) => env[name],
+          remote: {
+            fetch: async (url) =>
+              Response.json(
+                String(url).endsWith("/ws-ticket")
+                  ? { ticket: "test" }
+                  : String(url).endsWith("/SnoozeDecision")
+                    ? { record: { ...card, state: "snoozed" } }
+                    : { entries: [card] },
+              ),
+            WebSocket: class {
+              readonly readyState = 1;
+              send() {}
+              close() {}
+              addEventListener(type: string, listener: (event: unknown) => void) {
+                if (type === "message") Queue.offerUnsafe(ready, listener);
+              }
+              removeEventListener() {}
+            },
+          },
+        });
+        const original = yield* service.subscribe().pipe(Stream.toQueue({ capacity: 16 }));
+        const initial = yield* Queue.take(original);
+        const receive = yield* Queue.take(ready);
+        const change = (body: string) =>
+          receive({
+            data: encodeFrame({ _tag: "InboxChanged", record: { ...card, body } }),
+          });
+        yield* TestClock.adjust(250);
+        change("intermediate");
+        const joining = yield* service
+          .subscribe({ knownDigest: initial.digest! })
+          .pipe(Stream.toQueue({ capacity: 16 }));
+        expect(yield* Queue.take(joining)).toMatchObject({
+          items: [{ body: expect.stringContaining("intermediate") }],
+        });
+        change(card.body!);
+        yield* TestClock.adjust(250);
+        expect((yield* Queue.take(joining)).digest).toBe(initial.digest);
+        expect(yield* Queue.clear(original)).toHaveLength(0);
+
+        for (let i = 0; i < 20; i++) {
+          change("revision " + i);
+          yield* TestClock.adjust(10);
+        }
+        expect(yield* Queue.clear(original)).toHaveLength(0);
+        yield* TestClock.adjust(50);
+        expect((yield* Queue.take(original)).items[0]?.body).toContain("revision 19");
+        change("pending");
+        yield* service.defer({ itemId: card.id, project: card.ownerDesk });
+        expect((yield* Queue.take(original)).items[0]?.status).toBe("deferred");
+        yield* TestClock.adjust(250);
+        expect(yield* Queue.clear(original)).toHaveLength(0);
       }).pipe(Effect.provide(TestLayer)),
   );
 

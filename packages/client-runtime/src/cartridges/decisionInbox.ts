@@ -152,17 +152,28 @@ const CachedDecisionInbox = Schema.fromJsonString(
 const decodeCachedDecisionInbox = Schema.decodeUnknownSync(CachedDecisionInbox);
 const encodeCachedDecisionInbox = Schema.encodeSync(CachedDecisionInbox);
 
-function stripGuardedDecisionItems(response: DecisionInboxListResponse): DecisionInboxListResponse {
-  const items = response.items.filter((item) => item.guard === undefined);
+export function withDecisionItems(
+  response: DecisionInboxListResponse,
+  items: ReadonlyArray<DecisionInboxItem>,
+): DecisionInboxListResponse {
   const groups = groupDecisionInboxItems(items);
   const now = groups.now.length;
   const today = groups.today.length;
   const later = groups.later.length;
   return {
-    ...response,
+    source: response.source,
+    observedAt: response.observedAt,
+    ...(response.seed === undefined ? {} : { seed: response.seed }),
     items,
     counts: { now, today, later, total: now + today + later },
   };
+}
+
+function stripGuardedDecisionItems(response: DecisionInboxListResponse): DecisionInboxListResponse {
+  return withDecisionItems(
+    response,
+    response.items.filter((item) => item.guard === undefined),
+  );
 }
 
 export function parseCachedDecisionInbox(
@@ -172,7 +183,9 @@ export function parseCachedDecisionInbox(
   if (!raw) return null;
   try {
     const { cachedAt, response } = decodeCachedDecisionInbox(raw);
-    return nowMs - cachedAt > CACHE_MAX_AGE_MS ? null : stripGuardedDecisionItems(response);
+    return cachedAt > nowMs || nowMs - cachedAt > CACHE_MAX_AGE_MS
+      ? null
+      : stripGuardedDecisionItems(response);
   } catch {
     return null;
   }

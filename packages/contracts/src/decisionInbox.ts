@@ -154,6 +154,8 @@ export const DecisionInboxCounts = Schema.Struct({
 export type DecisionInboxCounts = typeof DecisionInboxCounts.Type;
 
 export const DecisionInboxListResponse = Schema.Struct({
+  /** Opaque server token for this exact list, excluding observedAt. */
+  digest: Schema.optionalKey(Schema.String),
   items: Schema.Array(DecisionInboxItem),
   counts: DecisionInboxCounts,
   observedAt: Schema.NullOr(Schema.String),
@@ -162,6 +164,16 @@ export const DecisionInboxListResponse = Schema.Struct({
   seed: Schema.optionalKey(Schema.String),
 });
 export type DecisionInboxListResponse = typeof DecisionInboxListResponse.Type;
+
+export const DecisionInboxSubscriptionUpdate = Schema.Union([
+  DecisionInboxListResponse,
+  Schema.Struct({
+    type: Schema.Literal("unchanged"),
+    digest: Schema.String,
+    observedAt: Schema.NullOr(Schema.String),
+  }),
+]);
+export type DecisionInboxSubscriptionUpdate = typeof DecisionInboxSubscriptionUpdate.Type;
 
 export const DecisionInboxAnswerRequest = Schema.Struct({
   itemId: Schema.String,

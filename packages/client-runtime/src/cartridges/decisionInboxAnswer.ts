@@ -20,6 +20,7 @@ import {
   computeDecisionContentDigest,
   computeDecisionSpecificsHash,
   groupDecisionInboxItems,
+  withDecisionItems,
   type DecisionInboxLiveState,
 } from "./decisionInbox.ts";
 
@@ -437,6 +438,13 @@ export function classifyDecisionInboxFailure(error: unknown): DecisionInboxFailu
   }
 }
 
+export function withDecisionReopened(response: DecisionInboxListResponse, item: DecisionInboxItem) {
+  const key = decisionItemKey(item);
+  return response.items.some((candidate) => decisionItemKey(candidate) === key)
+    ? withDecisionStatus(response, item, "open")
+    : withDecisionItems(response, [...response.items, { ...item, status: "open" }]);
+}
+
 export function withDecisionStatus(
   response: DecisionInboxListResponse,
   item: DecisionItemRef,
@@ -446,15 +454,7 @@ export function withDecisionStatus(
   const items = response.items.map((candidate) =>
     decisionItemKey(candidate) === key ? { ...candidate, status } : candidate,
   );
-  const groups = groupDecisionInboxItems(items);
-  const now = groups.now.length;
-  const today = groups.today.length;
-  const later = groups.later.length;
-  return {
-    ...response,
-    items,
-    counts: { now, today, later, total: now + today + later },
-  };
+  return withDecisionItems(response, items);
 }
 
 /**

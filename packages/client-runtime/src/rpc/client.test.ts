@@ -26,7 +26,7 @@ import {
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as RpcSession from "../rpc/session.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
-import { runStream, subscribe, refreshVcsBranch } from "./client.ts";
+import { runStream, subscribe, refreshVcsBranch, subscribeDecisionInbox } from "./client.ts";
 
 const TARGET = new PrimaryConnectionTarget({
   environmentId: EnvironmentId.make("environment-1"),
@@ -111,6 +111,70 @@ describe("environment RPC", () => {
 
       expect(yield* Fiber.join(resultFiber)).toEqual([INSTALL_CHECKING, INSTALL_DOWNLOADING]);
     }),
+  );
+
+  it.effect(
+    "negotiates the latest authoritative inbox on each attempt and repairs an unusable confirmation once",
+    () =>
+      Effect.gen(function* () {
+        const { activeSession, supervisor } = yield* makeHarness();
+        const inputs: unknown[] = [];
+        const full = {
+          items: [],
+          counts: { now: 0, today: 0, later: 0, total: 0 },
+          source: "remote",
+          observedAt: null,
+          digest: "A",
+        };
+        const confirm = { type: "unchanged", digest: "A", observedAt: "later" };
+        const connect = (supported: boolean, reply: (input: unknown) => unknown) =>
+          SubscriptionRef.set(
+            activeSession,
+            Option.some({
+              ...session({
+                [WS_METHODS.decisionInboxSubscribe]: (input: unknown) => {
+                  inputs.push(input);
+                  const tail =
+                    inputs.length === 1
+                      ? Stream.fromEffect(decodeNumber("bad chunk").pipe(Effect.orDie)).pipe(
+                          Stream.drain,
+                        )
+                      : Stream.never;
+                  return Stream.concat(Stream.succeed(reply(input)), tail);
+                },
+              } as unknown as WsRpcProtocolClient),
+              initialConfig: Effect.succeed({
+                environment: { capabilities: supported ? { decisionInboxDigest: true } : {} },
+              } as ServerConfig),
+            }),
+          );
+        const queue = yield* subscribeDecisionInbox().pipe(
+          Stream.toQueue({ capacity: 8 }),
+          Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+        );
+        yield* connect(true, (input) => (input ? confirm : full));
+        expect(yield* Queue.take(queue)).toBe(full);
+        yield* TestClock.adjust("1 second");
+        const confirmed = yield* Queue.take(queue);
+        expect(confirmed).toEqual({ ...full, observedAt: "later", unchanged: true });
+        expect(confirmed.items).toBe(full.items);
+        yield* connect(true, (input) =>
+          input ? { ...confirm, digest: "invalid" } : { ...full, digest: "B" },
+        );
+        expect((yield* Queue.take(queue)).digest).toBe("B");
+        yield* connect(true, () => ({ ...confirm, digest: "B" }));
+        expect((yield* Queue.take(queue)).digest).toBe("B");
+        yield* connect(false, () => full);
+        expect(yield* Queue.take(queue)).toBe(full);
+        expect(inputs).toEqual([
+          undefined,
+          { knownDigest: "A" },
+          { knownDigest: "A" },
+          undefined,
+          { knownDigest: "B" },
+          undefined,
+        ]);
+      }),
   );
 
   it.effect("switches durable subscriptions when the supervisor replaces the session", () =>

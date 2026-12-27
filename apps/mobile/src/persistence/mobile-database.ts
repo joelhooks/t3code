@@ -79,9 +79,16 @@ function databaseError(operation: typeof MobileDatabaseOperation.Type) {
   return (cause: unknown) => new MobileDatabaseError({ operation, cause });
 }
 
+interface InboxSave {
+  readonly cachedAt: number;
+  readonly digest?: string;
+  readonly content?: string;
+}
+
 export class MobileDatabase extends Context.Service<
   MobileDatabase,
   {
+    readonly savedInboxes: Map<EnvironmentId, InboxSave>;
     readonly loadCache: (
       environmentId: EnvironmentId,
       kind: ClientCacheKind,
@@ -218,9 +225,11 @@ const makeLazy = Effect.gen(function* () {
       ),
     );
 
+  const savedInboxes = new Map<EnvironmentId, InboxSave>();
   return {
     readyPromise,
     service: MobileDatabase.of({
+      savedInboxes,
       loadCache: Effect.fn("MobileDatabase.loadCache")(function* (environmentId, kind, cacheKey) {
         const now = yield* Clock.currentTimeMillis;
         const payload = yield* withDatabase("load-cache", async (database) => {
@@ -304,7 +313,12 @@ const makeLazy = Effect.gen(function* () {
             kind,
             cacheKey,
           ),
-        ).pipe(Effect.asVoid),
+        ).pipe(
+          Effect.map(() => {
+            if (kind === "decision-inbox" && cacheKey === "latest")
+              savedInboxes.delete(environmentId);
+          }),
+        ),
       ),
       clearCacheKind: Effect.fn("MobileDatabase.clearCacheKind")((environmentId, kind) =>
         withDatabase("clear-cache-kind", (database) =>
@@ -313,16 +327,28 @@ const makeLazy = Effect.gen(function* () {
             environmentId,
             kind,
           ),
-        ).pipe(Effect.asVoid),
+        ).pipe(
+          Effect.map(() => {
+            if (kind === "decision-inbox") savedInboxes.delete(environmentId);
+          }),
+        ),
       ),
       clearEnvironmentCache: Effect.fn("MobileDatabase.clearEnvironmentCache")((environmentId) =>
         withDatabase("clear-environment-cache", (database) =>
           database.runAsync("DELETE FROM client_cache WHERE environment_id = ?", environmentId),
-        ).pipe(Effect.asVoid),
+        ).pipe(
+          Effect.map(() => {
+            savedInboxes.delete(environmentId);
+          }),
+        ),
       ),
       clearAllCaches: withDatabase("clear-all-caches", (database) =>
         database.runAsync("DELETE FROM client_cache"),
-      ).pipe(Effect.asVoid),
+      ).pipe(
+        Effect.map(() => {
+          savedInboxes.clear();
+        }),
+      ),
       inspectCaches: withDatabase("inspect-caches", (database) =>
         database.getAllAsync<unknown>(`
               SELECT

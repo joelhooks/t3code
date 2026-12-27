@@ -63,6 +63,7 @@ describe("mobile preferences state", () => {
         updatedAt: 1,
       };
       const database = MobileDatabase.of({
+        savedInboxes: new Map(),
         loadPreferencesJson: Effect.sync(() => Option.some(stored)),
         savePreferencesJson: (payload, updatedAt) =>
           Effect.sync(() => {

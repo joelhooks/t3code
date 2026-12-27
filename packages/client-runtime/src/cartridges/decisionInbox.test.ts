@@ -43,7 +43,7 @@ import {
   resolveDecisionInboxLiveState,
   serializeCachedDecisionInbox,
 } from "./decisionInbox.ts";
-import { classifyDecisionInboxFailure } from "./decisionInboxAnswer.ts";
+import { classifyDecisionInboxFailure, withDecisionStatus } from "./decisionInboxAnswer.ts";
 import { hashDecisionChoices, hashDecisionContent } from "@t3tools/shared/decisionInbox";
 
 const NOW_MS = Date.parse("2026-06-01T12:00:00.000Z");
@@ -257,7 +257,10 @@ describe("Decision inbox", () => {
       observedAt: "2026-06-01T12:00:00.000Z",
       source: "file",
     };
-    const serialized = serializeCachedDecisionInbox(mixed, NOW_MS);
+    const authoritative = { ...mixed, digest: "server-only" };
+    expect(withDecisionStatus(authoritative, unguarded, "answered").digest).toBeUndefined();
+    const serialized = serializeCachedDecisionInbox(authoritative, NOW_MS);
+    expect(serialized).not.toContain("server-only");
     expect(serialized).not.toBeNull();
     expect(serialized).not.toContain(secretSpecifics);
     expect(serialized).not.toContain("guarded-1");

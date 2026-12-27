@@ -17,6 +17,7 @@ import {
   serializePersistedDecisionSideChats,
   setDecisionSideChatLinkInMap,
   updateDecisionSideChatContextInjectedInMap,
+  withDecisionReopened,
   withDecisionStatus,
   type DecisionAnswerDraft,
   type DecisionInboxFailure,
@@ -566,12 +567,7 @@ export function markDecisionReopened(
 ): void {
   const response = useDecisionInboxStore.getState().byEnvironment[environmentId]?.response;
   if (response == null) return;
-  const key = decisionItemKey(reopened);
-  const hasItem = response.items.some((candidate) => decisionItemKey(candidate) === key);
-  const base = hasItem
-    ? response
-    : { ...response, items: [...response.items, { ...reopened, status: "open" as const }] };
-  applyDecisionInboxResponse(environmentId, withDecisionStatus(base, reopened, "open"));
+  applyDecisionInboxResponse(environmentId, withDecisionReopened(response, reopened));
 }
 
 const NO_LIVE_DECISION_INBOX = Atom.make(AsyncResult.initial<DecisionInboxListResponse, never>());

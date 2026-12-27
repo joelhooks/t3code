@@ -505,7 +505,7 @@ import {
   HomeWidgetListInput,
   HomeWidgetListResult,
 } from "./homeWidget.ts";
-import { DecisionInboxListResponse, DecisionInboxUnavailableError } from "./decisionInbox.ts";
+import { DecisionInboxSubscriptionUpdate, DecisionInboxUnavailableError } from "./decisionInbox.ts";
 import {
   SecretRequestAnswerInput,
   SecretRequestError,
@@ -2736,8 +2736,8 @@ const WsScheduledTasksRotateWebhookTokenRpc = Rpc.make(
 );
 
 const WsDecisionInboxSubscribeRpc = Rpc.make(WS_METHODS.decisionInboxSubscribe, {
-  payload: Schema.Void,
-  success: DecisionInboxListResponse,
+  payload: Schema.Union([Schema.Struct({ knownDigest: Schema.String }), Schema.Void]),
+  success: DecisionInboxSubscriptionUpdate,
   error: Schema.Union([DecisionInboxUnavailableError, EnvironmentAuthorizationError]),
   stream: true,
 });
