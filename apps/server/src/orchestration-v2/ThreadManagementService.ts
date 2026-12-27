@@ -57,6 +57,7 @@ import {
   delegatedTaskReportRuns,
 } from "@t3tools/provider-core/server/subagentProjection";
 import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { latestUnheldRun, runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { threadTranscriptHeader } from "@t3tools/shared/threadTranscript";
 import { AgentScope } from "@t3tools/shared/AgentScope";
@@ -78,7 +79,7 @@ import * as Stream from "effect/Stream";
 
 import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
-import { providerTurnCapabilities } from "./CommandPolicy.ts";
+import { isNativeMaintenanceCommand, providerTurnCapabilities } from "./CommandPolicy.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as HistoryReads from "../diagnostics/HistoryReads.ts";
@@ -129,7 +130,7 @@ function reportsBackgroundWork(
   );
 }
 
-export type ThreadManagementSendMode = "auto" | "queue" | "steer" | "restart";
+export type ThreadManagementSendMode = "auto" | "queue" | "steer" | "restart" | "card";
 
 export interface ThreadManagementProvenance {
   readonly createdBy: OrchestrationV2Actor;
@@ -1073,15 +1074,73 @@ const make = Effect.gen(function* () {
     return yield* dispatch({ type: "message.record", ...message });
   });
 
+  // Mirror cardReplyRunId. A job on a private session has never seen the conversation.
+  const canJoinCardTurn = Effect.fn("ThreadManagementService.canJoinCardTurn")(function* (
+    input: ThreadManagementSendInput,
+    run: OrchestrationV2Run,
+  ) {
+    const records = yield* getProjectThreadRecords(
+      input,
+      ["runs", "messages", "turnItems", "providerThreads", "providerSessions"],
+      {
+        messageRoles: ["user"],
+        turnItemRunId: run.id,
+        turnItemTypes: ["secret_request", "run_interrupt_request", "compaction"],
+      },
+    );
+    const turns = providerTurnCapabilities(records, run);
+    if (
+      latestActiveRun(records)?.id !== run.id ||
+      !turns?.supportsActiveSteering ||
+      !modelSelectionsEqual(
+        run.modelSelection,
+        input.modelSelection ?? records.thread.modelSelection,
+      ) ||
+      records.turnItems.some(
+        (item) =>
+          (item.type === "secret_request" && item.secretStatus === "pending") ||
+          (item.type === "run_interrupt_request" && item.status !== "cancelled") ||
+          (item.type === "compaction" &&
+            item.status === "running" &&
+            !turns.activeSteeringDuringCompaction),
+      )
+    )
+      return false;
+    const messages = new Map(records.messages.map((message) => [message.id, message]));
+    const prompt = messages.get(run.userMessageId);
+    if (prompt === undefined || isNativeMaintenanceCommand(prompt)) return false;
+    return records.runs.some((candidate) => {
+      if (
+        candidate.status === "queued" ||
+        (candidate.id !== run.id &&
+          (run.providerThreadId === null || candidate.providerThreadId !== run.providerThreadId))
+      )
+        return false;
+      const message = messages.get(candidate.userMessageId);
+      return (
+        message !== undefined &&
+        message.scheduledTaskId === undefined &&
+        message.notification === undefined &&
+        message.delegatedCompletion === undefined &&
+        message.askingProviderThreadId === undefined &&
+        candidate.manualContinuationOfRunId === undefined &&
+        candidate.restartContinuationOfRunId === undefined &&
+        candidate.usageLimitContinuationOfRunId === undefined
+      );
+    });
+  });
+
   const sendToThread: ThreadManagementServiceShape["sendToThread"] = Effect.fn(
     "ThreadManagementService.sendToThread",
   )(function* (input) {
     // A fresh send, or one that asks for a result, never joins a running turn.
     const startsNewTurn = input.freshContext === true || input.outputSchema !== undefined;
-    const mode =
-      startsNewTurn && (input.mode === "steer" || input.mode === "restart") ? "queue" : input.mode;
+    const requested =
+      startsNewTurn && (input.mode === "steer" || input.mode === "restart" || input.mode === "card")
+        ? "queue"
+        : input.mode;
     const target =
-      mode === "queue"
+      requested === "queue"
         ? { ...(yield* getProjectThreadRecords(input, [])), runs: [], providerTurns: [] }
         : yield* getProjectThreadRecords(input, ["runs", "providerTurns"], {
             runStatuses: ["running"],
@@ -1100,7 +1159,13 @@ const make = Effect.gen(function* () {
         problem: schemaProblem,
       });
     }
-    const steerableRun = mode === "queue" ? undefined : latestSteerableRun(target);
+    const steerableRun = requested === "queue" ? undefined : latestSteerableRun(target);
+    // Do not set a delivery intent for cards: it could retarget a different turn under the lock.
+    const mode =
+      requested === "card" &&
+      (steerableRun === undefined || !(yield* canJoinCardTurn(input, steerableRun)))
+        ? "queue"
+        : requested;
     const explicitSteer = mode === "steer" || mode === "restart";
     // A command receipt outlives its target turn. Dispatch validates and replays it.
     const replaysWithoutTarget =
@@ -1116,7 +1181,11 @@ const make = Effect.gen(function* () {
       OrchestrationV2Command,
       { readonly type: "message.dispatch" }
     >["dispatchMode"];
-    if (!startsNewTurn && (explicitSteer || mode === "auto") && steerableRun !== undefined) {
+    if (
+      !startsNewTurn &&
+      (explicitSteer || mode === "auto" || mode === "card") &&
+      steerableRun !== undefined
+    ) {
       dispatchMode = {
         type: mode === "restart" ? "restart_active" : "steer_active",
         targetRunId: steerableRun.id,
@@ -1158,7 +1227,7 @@ const make = Effect.gen(function* () {
         );
     }
 
-    const dispatched = yield* dispatch({
+    const outcome = yield* dispatch({
       type: "message.dispatch",
       commandId: input.commandId,
       threadId: input.threadId,
@@ -1169,7 +1238,11 @@ const make = Effect.gen(function* () {
       ...(input.delivery === undefined ? {} : { delivery: input.delivery }),
       text: input.text,
       attachments: input.attachments,
-      ...(input.modelSelection === undefined ? {} : { modelSelection: input.modelSelection }),
+      ...(mode === "card"
+        ? { modelSelection: steerableRun?.modelSelection }
+        : input.modelSelection === undefined
+          ? {}
+          : { modelSelection: input.modelSelection }),
       ...(input.freshContext ? { freshContext: true } : {}),
       ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
       dispatchMode,
@@ -1177,7 +1250,35 @@ const make = Effect.gen(function* () {
       ...(mode === "queue" ? { explicitQueue: true as const } : {}),
       createdBy: input.createdBy,
       creationSource: input.creationSource,
-    });
+    }).pipe(Effect.result);
+    if (Result.isFailure(outcome)) {
+      const error = outcome.failure;
+      if (
+        requested === "card" &&
+        ((mode === "card" && error._tag === "OrchestratorDispatchError") ||
+          error._tag === "OrchestratorCommandPreviouslyRejectedError")
+      ) {
+        // A steer can lose its target after canJoinCardTurn. Only a rejected receipt proves
+        // the message didn't commit, and it permanently reserves the first command id.
+        const receipt = yield* receipts.getByCommandId(input.commandId).pipe(
+          Effect.orElseSucceed(() => Option.none()),
+          Effect.map(Option.getOrUndefined),
+        );
+        if (
+          receipt?.status === "rejected" &&
+          receipt.threadId === input.threadId &&
+          receipt.commandType === "message.dispatch"
+        ) {
+          return yield* sendToThread({
+            ...input,
+            mode: "queue",
+            commandId: CommandId.make(`${input.commandId}:queue`),
+          });
+        }
+      }
+      return yield* error;
+    }
+    const dispatched = outcome.success;
     const projection = yield* getProjectThreadRecords(input, ["runs", "messages", "turnItems"], {
       messageIds: [input.messageId],
       runForMessageId: input.messageId,

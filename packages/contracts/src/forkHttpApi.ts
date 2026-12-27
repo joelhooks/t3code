@@ -26,7 +26,10 @@ import {
   DecisionInboxUndoRequest,
   DecisionInboxUndoResponse,
 } from "./decisionInbox.ts";
-import { EnvironmentScopeRequiredError } from "./environmentConnectHttp.ts";
+import {
+  EnvironmentHttpForbiddenError,
+  EnvironmentScopeRequiredError,
+} from "./environmentConnectHttp.ts";
 import type {
   EnvironmentAuthenticatedAuth,
   EnvironmentInternalError,
@@ -152,7 +155,7 @@ export function makeForkEnvironmentHttpApi(shared: {
         headers: OptionalBearerHeaders,
         payload: DecisionInboxAnswerRequest,
         success: DecisionInboxAnswerResponse,
-        error: decisionInboxMutationErrors,
+        error: [...decisionInboxMutationErrors, EnvironmentHttpForbiddenError],
       }).middleware(shared.auth),
     )
     .add(
@@ -168,7 +171,7 @@ export function makeForkEnvironmentHttpApi(shared: {
         headers: OptionalBearerHeaders,
         payload: DecisionInboxUndoRequest,
         success: DecisionInboxUndoResponse,
-        error: decisionInboxMutationErrors,
+        error: [...decisionInboxMutationErrors, EnvironmentHttpForbiddenError],
       }).middleware(shared.auth),
     )
     .add(

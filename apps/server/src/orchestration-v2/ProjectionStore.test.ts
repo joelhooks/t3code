@@ -55,6 +55,7 @@ import { MCP_APP_OUTPUT_KEY } from "@t3tools/shared/mcpApp";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { projectTurnItemForWire } from "./WireProjection.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
 import {
   buildBoundedThreadProjection,
@@ -277,6 +278,47 @@ const addSideChatCommands = Effect.fn("addSideChatCommands")(function* (
   }
   return source;
 });
+
+it.effect("retains only completed Inbox references inline and projects a plain tool title", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const threadId = ThreadId.make("thread:show-decision");
+    const now = yield* DateTime.now;
+    const ref = { project: "app", itemId: "release" };
+    const shown = makeDynamicToolItem(threadId, TurnItemId.make("item:decision"), now, {
+      toolName: "mcp__t3-code__decision_show",
+      title: "decision_show",
+      input: { id: ref.itemId },
+      output: { structuredContent: { ...ref, body: "Private terms", threadId: "unrelated" } },
+    });
+    const inline = sql<{ inline_work_output: number }>`
+      SELECT inline_work_output FROM orchestration_v2_projection_turn_items
+      WHERE turn_item_id = ${shown.id}`;
+    yield* store.apply(turnItemUpdatedEvent("event:shown", shown));
+    assert.equal((yield* inline)[0]?.inline_work_output, 1);
+    const wire = projectTurnItemForWire(shown);
+    assert.equal(wire.title, "Open the Inbox to answer");
+    assert.deepEqual(wire.type === "dynamic_tool" && wire.output, ref);
+    assert.deepEqual(projectTurnItemForWire(wire), wire);
+
+    const rejected = [
+      { status: "running" },
+      { status: "failed" },
+      { output: { isError: true, structuredContent: ref } },
+      { input: { id: "htmlRender" }, output: { isError: true } },
+      { toolName: "mcp__other__decision_show" },
+    ] as const;
+    for (const [index, fields] of rejected.entries()) {
+      const item = { ...shown, ...fields };
+      yield* store.apply(turnItemUpdatedEvent(`event:decision:${index}`, item));
+      assert.equal((yield* inline)[0]?.inline_work_output, 0);
+      const row = projectTurnItemForWire(item);
+      assert.notEqual(row.title, "Open the Inbox to answer");
+      assert.notProperty(row.type === "dynamic_tool" ? (row.output ?? {}) : {}, "itemId");
+    }
+  }).pipe(Effect.provide(layerTest)),
+);
 
 it.effect("reads the side chat digest without loading parent history past the cap", () =>
   Effect.gen(function* () {

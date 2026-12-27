@@ -1,11 +1,19 @@
 import {
   buildDecisionInboxQueue,
+  canConfirmDecision,
+  inlineDecisionStatus,
+  withDecisionStatus,
   decisionContextKind,
   decisionItemKey,
+  decisionDraftStoreKey,
+  findDecisionQueueItemById,
+  resolveInlineDecision,
   initialDecisionAnswerDraft,
+  resolveDecisionAction,
   resolveDecisionAnswerDraft,
   resolveDecisionQueueSelection,
 } from "@t3tools/client-runtime/cartridges";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { DecisionInboxItem } from "@t3tools/contracts/decisionInbox";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -19,6 +27,8 @@ import {
   resolveFoldedDetailDismissStyle,
   shouldAnimateDecisionCardEnter,
 } from "./decisionInboxTransitions";
+
+const environmentId = EnvironmentId.make("phone");
 
 function makeItem(itemId: string, overrides: Partial<DecisionInboxItem> = {}): DecisionInboxItem {
   return {
@@ -38,6 +48,60 @@ function makeItem(itemId: string, overrides: Partial<DecisionInboxItem> = {}): D
 }
 
 describe("decisionInboxTransitions", () => {
+  it("keeps Later in chat on the same Inbox item and accepts a pick after deferral", () => {
+    const threadId = ThreadId.make("chat");
+    const item = makeItem("release", {
+      choices: [
+        {
+          key: "ship",
+          label: "Release?",
+          suggest: "",
+          options: [{ id: "go", label: "Ship now", outcome: "" }],
+        },
+      ],
+    });
+    const other = makeItem("next");
+    const openItemKey = decisionItemKey(item);
+    const defer = resolveDecisionAction(item, "defer", threadId);
+    expect(defer).toEqual({
+      action: "defer",
+      advance: false,
+      input: { project: item.project, itemId: item.itemId },
+    });
+    expect(resolveDecisionAction(item, "defer")?.advance).toBe(true);
+    const response = withDecisionStatus(
+      {
+        items: [item, other],
+        source: "file",
+        observedAt: null,
+        counts: { now: 2, today: 0, later: 0, total: 2 },
+      },
+      item,
+      "deferred",
+    );
+    const selected = resolveActiveDecisionSelection({
+      environmentId,
+      openItemKey,
+      queue: buildDecisionInboxQueue(response.items),
+      split: true,
+      submissions: {},
+      pinnedSelection: null,
+    });
+    expect(selected?.key).toBe(openItemKey);
+    const inline = resolveInlineDecision({ status: "live", response }, item, "local");
+    if (inline.kind !== "ordinary") throw new Error("expected an answerable decision");
+    const deferred = inline.selection.item;
+    expect(inlineDecisionStatus(deferred.status)).toBe("Deferred");
+    expect(resolveDecisionAction(deferred, "defer", threadId)).toBeNull();
+    const draft = initialDecisionAnswerDraft(deferred);
+    expect(canConfirmDecision(deferred, draft)).toBe(false);
+    expect(canConfirmDecision(deferred, { ...draft, values: { ship: "go" } })).toBe(true);
+    expect(resolveDecisionAction(deferred, "answer", threadId)).toEqual({
+      action: "answer",
+      advance: false,
+    });
+  });
+
   it("shows revised guarded terms and requires a fresh pick in the open phone card", () => {
     const original = makeItem("item-1", {
       kind: "approval",
@@ -53,6 +117,7 @@ describe("decisionInboxTransitions", () => {
       ],
     });
     const pinned = pinAcceptedTransition(
+      environmentId,
       resolveDecisionQueueSelection(
         buildDecisionInboxQueue([original]),
         decisionItemKey(original),
@@ -62,9 +127,30 @@ describe("decisionInboxTransitions", () => {
       ...original,
       guard: { class: "outward", specifics: "Hi Chris" },
     });
+    const items = [makeItem(original.itemId, { project: "different" }), updated];
+    const inline = resolveInlineDecision(
+      {
+        status: "live",
+        response: {
+          items,
+          observedAt: null,
+          source: "file",
+          counts: { now: 2, today: 0, later: 0, total: 2 },
+        },
+      },
+      original,
+      "local",
+    );
+    expect(inline).toMatchObject({ kind: "guarded", specifics: "Hi Chris" });
+    if (inline.kind !== "guarded") throw new Error("expected Inbox jump");
+    expect(inline).not.toHaveProperty("selection");
+    expect(resolveDecisionAction(updated, "defer", ThreadId.make("chat"))).toBeNull();
+    const target = findDecisionQueueItemById(buildDecisionInboxQueue(items), inline.key);
+    expect(target?.item).toBe(updated);
     const selection = resolveActiveDecisionSelection({
-      queue: buildDecisionInboxQueue([updated]),
-      openItemKey: decisionItemKey(original),
+      environmentId,
+      queue: buildDecisionInboxQueue(items),
+      openItemKey: target?.key ?? null,
       split: false,
       submissions: {},
       pinnedSelection: pinned.pinnedSelection,
@@ -83,12 +169,13 @@ describe("decisionInboxTransitions", () => {
     const secondKey = decisionItemKey(second);
     const initialSelection = resolveDecisionQueueSelection(initialQueue, firstKey)!;
 
-    const pinned = pinAcceptedTransition(initialSelection);
-    const submissions = { [firstKey]: { tag: "accepted" } };
+    const pinned = pinAcceptedTransition(environmentId, initialSelection);
+    const submissions = { [decisionDraftStoreKey(environmentId, first)]: { tag: "accepted" } };
 
     // Live WS removes item-1 before the 220ms accepted hold finishes.
     const liveQueueAfterRemoval = buildDecisionInboxQueue([second]);
     const heldSelection = resolveActiveDecisionSelection({
+      environmentId,
       queue: liveQueueAfterRemoval,
       openItemKey: firstKey,
       split: false,
@@ -96,6 +183,16 @@ describe("decisionInboxTransitions", () => {
       pinnedSelection: pinned.pinnedSelection,
     });
     expect(heldSelection).toBe(initialSelection);
+    expect(
+      resolveActiveDecisionSelection({
+        environmentId: EnvironmentId.make("other"),
+        queue: liveQueueAfterRemoval,
+        openItemKey: firstKey,
+        split: false,
+        submissions,
+        pinnedSelection: pinned.pinnedSelection,
+      }),
+    ).toBeNull();
 
     // Once the hold ends, navigation clears the pin and lands directly on item-2.
     const advanced = applyDecisionNavigationTransition({
@@ -104,6 +201,7 @@ describe("decisionInboxTransitions", () => {
       toKey: secondKey,
     });
     const nextSelection = resolveActiveDecisionSelection({
+      environmentId,
       queue: liveQueueAfterRemoval,
       openItemKey: secondKey,
       split: false,
@@ -124,14 +222,15 @@ describe("decisionInboxTransitions", () => {
     })!;
     const firstKey = decisionItemKey(first);
 
-    const pinned = pinAcceptedTransition(firstSelection);
+    const pinned = pinAcceptedTransition(environmentId, firstSelection);
     const liveQueueAfterRemoval = buildDecisionInboxQueue([second]);
 
     const heldSelection = resolveActiveDecisionSelection({
+      environmentId,
       queue: liveQueueAfterRemoval,
       openItemKey: null,
       split: true,
-      submissions: { [firstKey]: { tag: "accepted" } },
+      submissions: { [decisionDraftStoreKey(environmentId, first)]: { tag: "accepted" } },
       pinnedSelection: pinned.pinnedSelection,
     });
     expect(heldSelection).toBe(firstSelection);
@@ -143,10 +242,11 @@ describe("decisionInboxTransitions", () => {
       toKey: decisionItemKey(second),
     });
     const picked = resolveActiveDecisionSelection({
+      environmentId,
       queue: liveQueueAfterRemoval,
       openItemKey: decisionItemKey(second),
       split: true,
-      submissions: { [firstKey]: { tag: "accepted" } },
+      submissions: { [decisionDraftStoreKey(environmentId, first)]: { tag: "accepted" } },
       pinnedSelection: manualSelect.pinnedSelection,
     });
     expect(picked?.key).toBe(decisionItemKey(second));
@@ -158,15 +258,16 @@ describe("decisionInboxTransitions", () => {
     const initialQueue = buildDecisionInboxQueue([only]);
     const initialSelection = resolveDecisionQueueSelection(initialQueue, onlyKey)!;
 
-    const pinned = pinAcceptedTransition(initialSelection);
+    const pinned = pinAcceptedTransition(environmentId, initialSelection);
     const emptyQueue = buildDecisionInboxQueue([]);
 
     expect(
       resolveActiveDecisionSelection({
+        environmentId,
         queue: emptyQueue,
         openItemKey: onlyKey,
         split: false,
-        submissions: { [onlyKey]: { tag: "accepted" } },
+        submissions: { [decisionDraftStoreKey(environmentId, only)]: { tag: "accepted" } },
         pinnedSelection: pinned.pinnedSelection,
       }),
     ).toBe(initialSelection);
@@ -286,7 +387,7 @@ describe("decisionInboxTransitions", () => {
     const first = makeItem("item-1");
     const firstKey = decisionItemKey(first);
     const selection = resolveDecisionQueueSelection(buildDecisionInboxQueue([first]), firstKey)!;
-    const pinned = pinAcceptedTransition(selection);
+    const pinned = pinAcceptedTransition(environmentId, selection);
 
     const prepared = preparePendingTransition(pinned, "restore");
     expect(prepared.kind).toBe("restore");

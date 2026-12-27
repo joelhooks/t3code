@@ -190,6 +190,7 @@ export function DecisionInboxScreen() {
         </View>
       ) : (
         <DecisionInboxView
+          key={environmentId}
           environmentId={environmentId}
           homeLabel={homeLabel ?? gt({ context: "fallback label for Home chat" })`Home`}
           inbox={inbox}

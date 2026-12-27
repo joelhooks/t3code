@@ -4,11 +4,14 @@ import {
   decisionAfterInSection,
   decisionAnswerSummaryLabel,
   decisionDraftKey,
+  decisionDraftStoreKey,
+  offerDecisionUndo,
   decisionItemKey,
   groupDecisionInboxItems,
   mergeDecisionInboxState,
   parseCachedDecisionInbox,
   prepareDecisionAnswerRequest,
+  resolveDecisionAction,
   resolveDecisionAnswerDraft,
   resolveDecisionInboxLiveState,
   serializeCachedDecisionInbox,
@@ -192,14 +195,17 @@ export interface MobileDecisionInboxState extends PolledState<DecisionInboxListR
   readonly liveLoaded: boolean;
 }
 
+export function useLiveDecisionInbox(environmentId: EnvironmentId | null) {
+  return resolveDecisionInboxLiveState(
+    useAtomValue(environmentId === null ? NO_LIVE_INBOX : liveInboxAtom(environmentId)),
+  );
+}
+
 export function useDecisionInbox(
   environmentId: EnvironmentId | null,
   visible: boolean,
 ): MobileDecisionInboxState {
-  const liveResult = useAtomValue(
-    environmentId === null ? NO_LIVE_INBOX : liveInboxAtom(environmentId),
-  );
-  const liveState = resolveDecisionInboxLiveState(liveResult);
+  const liveState = useLiveDecisionInbox(environmentId);
   const polled = decisionInbox.usePolled(
     environmentId,
     visible && liveState.status === "unsupported",
@@ -312,13 +318,6 @@ export function useDecisionInboxUrgentCount(): number {
   return groupDecisionInboxItems(inbox.value?.items ?? []).now.length;
 }
 
-export function decisionDraftStoreKey(
-  environmentId: EnvironmentId,
-  item: Pick<DecisionInboxItem, "project" | "itemId">,
-): string {
-  return `${environmentId}:${decisionItemKey(item)}`;
-}
-
 /** Unsent answers. Kept outside the view so asking Home or switching tabs preserves picks. */
 export const decisionDraftsAtom = Atom.make<Readonly<Record<string, DecisionAnswerDraft>>>({}).pipe(
   Atom.keepAlive,
@@ -384,22 +383,22 @@ export type DecisionSubmission =
       readonly effect: "not-applied" | "unknown";
     };
 
-/** In-flight and failed submissions keyed by item so tab switches never drop errors. */
+/** In-flight and failed submissions keyed by environment and item so tab switches never drop errors. */
 export const decisionSubmissionsAtom = Atom.make<Readonly<Record<string, DecisionSubmission>>>(
   {},
 ).pipe(Atom.keepAlive, Atom.withLabel("mobile:decision-inbox-submissions"));
 
-function setDecisionSubmission(itemKey: string, submission: DecisionSubmission): void {
+function setDecisionSubmission(storeKey: string, submission: DecisionSubmission): void {
   appAtomRegistry.set(decisionSubmissionsAtom, {
     ...appAtomRegistry.get(decisionSubmissionsAtom),
-    [itemKey]: submission,
+    [storeKey]: submission,
   });
 }
 
-export function clearDecisionSubmission(itemKey: string): void {
+export function clearDecisionSubmission(storeKey: string): void {
   const current = appAtomRegistry.get(decisionSubmissionsAtom);
-  if (!(itemKey in current)) return;
-  const { [itemKey]: _cleared, ...rest } = current;
+  if (!(storeKey in current)) return;
+  const { [storeKey]: _cleared, ...rest } = current;
   appAtomRegistry.set(decisionSubmissionsAtom, rest);
 }
 
@@ -442,8 +441,11 @@ export function prepareDecisionTransition(kind: DecisionTransitionKind): void {
   }
 }
 
-function pinAcceptedDecisionSelection(selection: DecisionQueueSelection): void {
-  appAtomRegistry.set(decisionTransitionAtom, pinAcceptedTransition(selection));
+function pinAcceptedDecisionSelection(
+  environmentId: EnvironmentId,
+  selection: DecisionQueueSelection,
+): void {
+  appAtomRegistry.set(decisionTransitionAtom, pinAcceptedTransition(environmentId, selection));
 }
 
 function clearDecisionTransitionPin(itemKey: string): void {
@@ -514,6 +516,7 @@ export interface DecisionInboxToast {
   readonly message: string;
   readonly tone: "default" | "success" | "warning" | "danger";
   readonly action?: DecisionInboxToastAction;
+  readonly environmentId?: EnvironmentId;
 }
 
 export const decisionInboxToastAtom = Atom.make<DecisionInboxToast | null>(null).pipe(
@@ -529,6 +532,7 @@ export function showDecisionInboxToast(
   tone: DecisionInboxToast["tone"] = "default",
   options?: {
     readonly action?: DecisionInboxToastAction;
+    readonly environmentId?: EnvironmentId;
     readonly durationMs?: number;
   },
 ): void {
@@ -544,6 +548,7 @@ export function showDecisionInboxToast(
     message,
     tone,
     ...(options?.action ? { action: options.action } : {}),
+    ...(options?.environmentId ? { environmentId: options.environmentId } : {}),
   });
   toastTimer = setTimeout(() => {
     toastTimer = null;
@@ -611,17 +616,20 @@ function withDecisionSleepingForInvestigation(
 }
 
 export async function undoDecisionAnswer(input: {
+  readonly inline: boolean;
   readonly environmentId: EnvironmentId;
   readonly item: DecisionInboxItem;
   readonly submissionKey: string;
   readonly resolve: MessageResolver;
 }): Promise<void> {
   const { environmentId, item, submissionKey, resolve } = input;
+  const draftStoreKey = decisionDraftStoreKey(environmentId, item);
   const itemKey = decisionItemKey(item);
-  Atom.batch(() => {
-    clearDecisionTransitionPin(itemKey);
-    prepareDecisionTransition("restore");
-  });
+  if (!input.inline)
+    Atom.batch(() => {
+      clearDecisionTransitionPin(itemKey);
+      prepareDecisionTransition("restore");
+    });
   const result = await runAtomCommand(
     appAtomRegistry,
     decisionInboxCommands.undo,
@@ -635,10 +643,10 @@ export async function undoDecisionAnswer(input: {
     if (isAtomCommandInterrupted(result)) return;
     const failure = classifyDecisionInboxFailure(squashAtomCommandFailure(result));
     if (failure === "closed") {
-      clearDecisionSubmission(itemKey);
-      showDecisionInboxToast(resolve(msg("Too late to undo")), "warning");
+      clearDecisionSubmission(draftStoreKey);
+      showDecisionInboxToast(resolve(msg("Too late to undo")), "warning", { environmentId });
     } else {
-      showDecisionInboxToast(resolve(msg("Couldn't undo answer")), "warning");
+      showDecisionInboxToast(resolve(msg("Couldn't undo answer")), "warning", { environmentId });
     }
     void decisionInbox.refresh(environmentId);
     return;
@@ -647,18 +655,19 @@ export async function undoDecisionAnswer(input: {
   void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
   const previousOpen = appAtomRegistry.get(decisionOpenItemKeyAtom);
   Atom.batch(() => {
-    clearDecisionSubmission(itemKey);
+    clearDecisionSubmission(draftStoreKey);
     decisionInbox.update(environmentId, (response) => {
       const restored = restoreDecisionItemOpen(response, item);
       syncDecisionSideChatItems(environmentId, restored.items);
       return restored;
     });
+    if (input.inline) return;
     if (item.urgency !== "now") {
       setDecisionWaitingExpanded(true);
     }
     setDecisionOpenItemKey(itemKey, { kind: "restore", fromKey: previousOpen });
   });
-  showDecisionInboxToast(resolve(msg("Answer undone")), "default");
+  showDecisionInboxToast(resolve(msg("Answer undone")), "default", { environmentId });
   if (!isLiveInboxStreamActive(environmentId)) void decisionInbox.refresh(environmentId);
 }
 
@@ -670,14 +679,17 @@ export async function submitDecisionAction(input: {
   readonly environmentId: EnvironmentId;
   readonly selection: DecisionQueueSelection;
   readonly action: "answer" | "defer";
+  readonly threadId?: ThreadId;
   readonly resolve: MessageResolver;
 }): Promise<void> {
-  const { environmentId, selection, action, resolve } = input;
+  const { environmentId, selection, action, resolve, threadId } = input;
   const { item } = selection;
+  const submission = resolveDecisionAction(item, action, threadId);
+  if (!submission) return;
   const itemKey = decisionItemKey(item);
   const draftStoreKey = decisionDraftStoreKey(environmentId, item);
   const draftTerms = decisionDraftKey(item);
-  const existing = appAtomRegistry.get(decisionSubmissionsAtom)[itemKey];
+  const existing = appAtomRegistry.get(decisionSubmissionsAtom)[draftStoreKey];
   if (existing?.tag === "submitting" || existing?.tag === "accepted") return;
 
   const next = decisionAfterInSection(selection);
@@ -685,8 +697,8 @@ export async function submitDecisionAction(input: {
 
   dismissKeyboard();
   Atom.batch(() => {
-    setDecisionSubmission(itemKey, { tag: "submitting", action });
-    prepareDecisionTransition("advance");
+    setDecisionSubmission(draftStoreKey, { tag: "submitting", action });
+    if (submission.advance) prepareDecisionTransition("advance");
   });
 
   const draft = resolveDecisionAnswerDraft(
@@ -694,30 +706,30 @@ export async function submitDecisionAction(input: {
     appAtomRegistry.get(decisionDraftsAtom)[draftStoreKey],
   );
 
-  if (action === "defer") {
+  if (submission.action === "defer") {
     const result = await runAtomCommand(
       appAtomRegistry,
       decisionInboxCommands.defer,
-      { environmentId, input: { itemId: item.itemId, project: item.project } },
+      { environmentId, input: submission.input },
       QUIET,
     );
     if (result._tag === "Failure") {
       if (isAtomCommandInterrupted(result)) {
-        clearDecisionSubmission(itemKey);
+        clearDecisionSubmission(draftStoreKey);
         return;
       }
       const failure = classifyDecisionInboxFailure(squashAtomCommandFailure(result));
       if (failure === "closed") {
-        clearDecisionSubmission(itemKey);
+        clearDecisionSubmission(draftStoreKey);
         decisionInbox.update(environmentId, (response) =>
           withDecisionStatus(response, item, "answered"),
         );
         showDecisionInboxToast(resolve(msg("Answered elsewhere first")), "warning");
-        advanceIfStillOpen(itemKey, nextItemKey);
+        if (submission.advance) advanceIfStillOpen(itemKey, nextItemKey);
         void decisionInbox.refresh(environmentId);
         return;
       }
-      setDecisionSubmission(itemKey, {
+      setDecisionSubmission(draftStoreKey, {
         tag: "failed",
         failure,
         effect:
@@ -730,13 +742,13 @@ export async function submitDecisionAction(input: {
     }
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     Atom.batch(() => {
-      clearDecisionSubmission(itemKey);
+      clearDecisionSubmission(draftStoreKey);
       decisionInbox.update(environmentId, (response) => {
         const next = withDecisionStatus(response, item, "deferred");
         syncDecisionSideChatItems(environmentId, next.items);
         return next;
       });
-      advanceIfStillOpen(itemKey, nextItemKey);
+      if (submission.advance) advanceIfStillOpen(itemKey, nextItemKey);
     });
     showDecisionInboxToast(resolve(msg("Moved to Waiting")), "default");
     if (!isLiveInboxStreamActive(environmentId)) void decisionInbox.refresh(environmentId);
@@ -744,9 +756,12 @@ export async function submitDecisionAction(input: {
   }
 
   const submissionKey = getOrCreateDecisionSubmissionKey(draftStoreKey, draftTerms);
-  const prepared = await prepareDecisionAnswerRequest(item, draft, { submissionKey });
+  const prepared = await prepareDecisionAnswerRequest(item, draft, {
+    submissionKey,
+    ...(threadId === undefined ? {} : { threadId }),
+  });
   if (!prepared.ok) {
-    setDecisionSubmission(itemKey, {
+    setDecisionSubmission(draftStoreKey, {
       tag: "failed",
       failure: prepared.reason === "specifics-unreadable" ? "specifics-unreadable" : "rejected",
       effect: "not-applied",
@@ -762,26 +777,26 @@ export async function submitDecisionAction(input: {
   );
   if (result._tag === "Failure") {
     if (isAtomCommandInterrupted(result)) {
-      clearDecisionSubmission(itemKey);
+      clearDecisionSubmission(draftStoreKey);
       return;
     }
     const failure = classifyDecisionInboxFailure(squashAtomCommandFailure(result));
     if (failure === "closed") {
-      clearDecisionSubmission(itemKey);
+      clearDecisionSubmission(draftStoreKey);
       clearDecisionDraft(draftStoreKey);
       cleanupDecisionSideChatAfterAnswer(environmentId, item);
       decisionInbox.update(environmentId, (response) =>
         withDecisionStatus(response, item, "answered"),
       );
       showDecisionInboxToast(resolve(msg("Answered elsewhere first")), "warning");
-      advanceIfStillOpen(itemKey, nextItemKey);
+      if (submission.advance) advanceIfStillOpen(itemKey, nextItemKey);
       void decisionInbox.refresh(environmentId);
       return;
     }
     if (failure === "specifics-changed" || failure === "rejected") {
       resetDecisionDraftSelections(draftStoreKey);
     }
-    setDecisionSubmission(itemKey, {
+    setDecisionSubmission(draftStoreKey, {
       tag: "failed",
       failure,
       effect:
@@ -798,12 +813,12 @@ export async function submitDecisionAction(input: {
   void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
   clearDecisionDraft(draftStoreKey);
   Atom.batch(() => {
-    setDecisionSubmission(itemKey, {
+    setDecisionSubmission(draftStoreKey, {
       tag: "accepted",
       settlement,
       label: summary ?? "",
     });
-    pinAcceptedDecisionSelection(selection);
+    if (submission.advance) pinAcceptedDecisionSelection(environmentId, selection);
   });
 
   const toastMessage =
@@ -820,39 +835,42 @@ export async function submitDecisionAction(input: {
   const canUndo =
     resolvedSubmissionKey.length > 0 && Number.isFinite(undoUntilMs) && undoUntilMs > nowMs + 500;
   let undone = false;
-  showDecisionInboxToast(
-    toastMessage,
-    "success",
-    canUndo
-      ? {
-          durationMs: Math.min(15_000, Math.max(TOAST_DURATION_MS, undoUntilMs - nowMs)),
-          action: {
-            label: resolve(msg("Undo")),
-            onPress: () => {
-              if (undone) return;
-              undone = true;
-              dismissDecisionInboxToast();
-              void undoDecisionAnswer({
-                environmentId,
-                item,
-                submissionKey: resolvedSubmissionKey,
-                resolve,
-              });
-            },
-          },
-        }
-      : undefined,
-  );
+  if (canUndo) {
+    const durationMs = undoUntilMs - nowMs;
+    const onPress = offerDecisionUndo(appAtomRegistry, draftStoreKey, durationMs, () => {
+      undone = true;
+      if (appAtomRegistry.get(decisionInboxToastAtom)?.action?.onPress === onPress)
+        dismissDecisionInboxToast();
+      void undoDecisionAnswer({
+        environmentId,
+        item,
+        submissionKey: resolvedSubmissionKey,
+        resolve,
+        inline: threadId !== undefined,
+      });
+    });
+    showDecisionInboxToast(toastMessage, "success", {
+      environmentId,
+      durationMs,
+      action: { label: resolve(msg("Undo")), onPress },
+    });
+  } else {
+    showDecisionInboxToast(toastMessage, "success", { environmentId });
+  }
 
   await waitMs(ACCEPTED_HOLD_MS);
-  if (undone) return;
+  if (undone) {
+    if (appAtomRegistry.get(decisionSubmissionsAtom)[draftStoreKey]?.tag === "accepted")
+      clearDecisionSubmission(draftStoreKey);
+    return;
+  }
 
   Atom.batch(() => {
     decisionInbox.update(environmentId, (response) =>
       withDecisionStatus(response, item, "answered"),
     );
-    clearDecisionSubmission(itemKey);
-    advanceIfStillOpen(itemKey, nextItemKey);
+    clearDecisionSubmission(draftStoreKey);
+    if (submission.advance) advanceIfStillOpen(itemKey, nextItemKey);
   });
   cleanupDecisionSideChatAfterAnswer(environmentId, item);
   if (!isLiveInboxStreamActive(environmentId)) void decisionInbox.refresh(environmentId);
@@ -977,6 +995,7 @@ export async function completeDecisionNoteSend(input: {
  * treats it as sent and advances within the same section.
  */
 export async function recheckUnknownDecisionSubmission(input: {
+  readonly inline?: boolean;
   readonly environmentId: EnvironmentId;
   readonly selection: DecisionQueueSelection;
   readonly resolve: MessageResolver;
@@ -990,8 +1009,8 @@ export async function recheckUnknownDecisionSubmission(input: {
   const nextItemKey = next ? decisionItemKey(next) : null;
 
   Atom.batch(() => {
-    setDecisionSubmission(itemKey, { tag: "submitting", action: "answer" });
-    prepareDecisionTransition("advance");
+    setDecisionSubmission(draftStoreKey, { tag: "submitting", action: "answer" });
+    if (!input.inline) prepareDecisionTransition("advance");
   });
   const result = await runAtomCommand(
     appAtomRegistry,
@@ -1000,7 +1019,7 @@ export async function recheckUnknownDecisionSubmission(input: {
     QUIET,
   );
   if (result._tag === "Failure") {
-    setDecisionSubmission(itemKey, {
+    setDecisionSubmission(draftStoreKey, {
       tag: "failed",
       failure: "unconfirmed",
       effect: "unknown",
@@ -1019,20 +1038,20 @@ export async function recheckUnknownDecisionSubmission(input: {
     clearDecisionDraft(draftStoreKey);
     cleanupDecisionSideChatAfterAnswer(environmentId, item);
     Atom.batch(() => {
-      clearDecisionSubmission(itemKey);
-      advanceIfStillOpen(itemKey, nextItemKey);
+      clearDecisionSubmission(draftStoreKey);
+      if (!input.inline) advanceIfStillOpen(itemKey, nextItemKey);
     });
     showDecisionInboxToast(resolve(msg("Sent")), "success");
   } else if (decisionDraftKey(refreshedItem) !== draftTerms) {
     resetDecisionDraftSelections(draftStoreKey);
-    setDecisionSubmission(itemKey, {
+    setDecisionSubmission(draftStoreKey, {
       tag: "failed",
       failure: "specifics-changed",
       effect: "not-applied",
     });
   } else {
     // Keep the warning visible and the submissionKey intact so tapping "Try again" retries idempotently.
-    setDecisionSubmission(itemKey, {
+    setDecisionSubmission(draftStoreKey, {
       tag: "failed",
       failure: "unconfirmed",
       effect: "not-applied",

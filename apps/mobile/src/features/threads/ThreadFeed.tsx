@@ -84,6 +84,7 @@ import { GuestBubbleTint, GuestMessageName } from "./guestMessageStyle";
 import { ThreadGuestPendingMessage, useThreadGuestShare } from "./ThreadGuestShareBar";
 import { LinkRequestCard } from "./LinkRequestCard";
 import { FeedbackRequestCard } from "./FeedbackRequestCard";
+import { feedInputRevealDelta, RevealFeedInputContext } from "./feedInputReveal";
 import { HandoffRequestCard } from "./HandoffRequestCard";
 import { RootRequestCard } from "./RootRequestCard";
 import { SecretRequestCard } from "./SecretRequestCard";
@@ -198,6 +199,7 @@ import {
   type ColorValue,
   useWindowDimensions,
   View,
+  type TextInputInstance,
   type ViewInstance,
 } from "react-native";
 import { Image as ExpoImage } from "expo-image";
@@ -377,6 +379,7 @@ import {
 } from "./pending-thread-feed";
 import type { QueuedThreadMessage } from "../../state/thread-outbox-model";
 import { resolveThreadFeedFixedItemSize } from "./thread-feed-item-size";
+import { InlineDecisionCard } from "../decision-inbox/DecisionCard";
 import { htmlRenderFrameHeight } from "@t3tools/shared/htmlRender";
 import { htmlRenderRowHeight, ThreadHtmlRender } from "./HtmlRenderWebView";
 import { ThreadMcpApp } from "./McpAppWebView";
@@ -2749,6 +2752,16 @@ function renderFeedEntry(
         providerStartingDriver={entry.providerStartingDriver}
         asleepUntil={entry.asleepUntil}
         streamingSource={entry.streamingSource}
+      />
+    );
+  }
+
+  if (entry.type === "decision") {
+    return (
+      <InlineDecisionCard
+        thread={props.threadRef}
+        decision={entry.decision}
+        visibility={entry.visibility}
       />
     );
   }
@@ -5353,6 +5366,32 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     [listRef],
   );
 
+  const { keyboardOffset, extraTopInset = 0 } = props;
+  const revealFeedInput = (input: TextInputInstance) => {
+    // The list first moves its rows for the keyboard and for the input's new height.
+    requestAnimationFrame(() => {
+      if (!input.isFocused()) return;
+      viewportRef.current?.measureInWindow((_x, viewportTop, _width, viewportHeight) =>
+        input.measureInWindow((_inputX, top, _inputWidth, height) => {
+          const list = listRef.current;
+          if (!list) return;
+          const keyboardHeight = Math.max(0, KeyboardController.state().height - keyboardOffset);
+          const delta = feedInputRevealDelta(
+            { top, bottom: top + height },
+            {
+              top: viewportTop + anchorTopInset + extraTopInset,
+              bottom:
+                viewportTop + viewportHeight - contentInsetEndAdjustment.get() - keyboardHeight,
+            },
+          );
+          if (delta === 0) return;
+          traceScroll("reveal-input");
+          void list.scrollToOffset({ offset: list.getState().scroll + delta, animated: true });
+        }),
+      );
+    });
+  };
+
   const handleViewportLayout = (event: LayoutChangeEvent) => {
     const nextWidth = Math.round(event.nativeEvent.layout.width);
     const nextHeight = Math.round(event.nativeEvent.layout.height);
@@ -6151,7 +6190,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     );
   }
 
-  return (
+  const content = (
     <PresentationSource identifier={fileShareSourceIdentifier} style={{ flex: 1 }}>
       <View ref={viewportRef} className="flex-1" onLayout={handleViewportLayout}>
         {/* In a split, rows only re-wrap in the render that hands the list its new width. A native
@@ -6413,6 +6452,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       </View>
     </PresentationSource>
   );
+  return <RevealFeedInputContext value={revealFeedInput}>{content}</RevealFeedInputContext>;
 });
 
 function ThreadFeedGapControl(props: { loading?: boolean; onLoad: () => Promise<unknown> }) {

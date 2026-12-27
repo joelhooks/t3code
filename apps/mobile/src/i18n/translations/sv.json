@@ -6115,7 +6115,7 @@
   "9bd9931c913fc285": ["Waiting · ", ["count"]],
   "f7538c7cbf21846f": [["count", "plural", { "one": [["count"], " lower-priority item"], "other": [["count"], " lower-priority items"] }]],
   "9e1510fcbfdbfdc9": "View all",
-  "5211a9f3936d938d": "Deferred",
+  "5211a9f3936d938d": "Uppskjutet",
   "8ea627c2e3ff8d27": ["Edit note: ", ["note"]],
   "057a5722887a021b": "Add note or rule (optional)",
   "d05cf4d1bc97239d": ["Note: ", ["note"]],
@@ -8442,5 +8442,10 @@
   "2c6a2b31dea420de": "Säkert sparat för den här uppgiften",
   "3b731ffa656d1e2d": "Läs den exakta texten",
   "b80a69d1a77548f5": ["Visa allt (", ["count"], " rader)"],
-  "cbc8c349c33c0b8b": "Mer"
+  "cbc8c349c33c0b8b": "Mer",
+  "e14650b8d6fc70f1": "Öppna i inkorgen",
+  "8aabec9d9a447e59": "Lägg till anteckning ...",
+  "dbc5269aaadd9eba": "Läser in inkorgen",
+  "236cbd7727225f7e": "Det gick inte att läsa in inkorgen",
+  "0806f9e7e3aff143": "Väntar inte längre"
 }

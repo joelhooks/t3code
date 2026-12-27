@@ -104,6 +104,7 @@ import type { McpAppReference } from "@t3tools/shared/mcpApp";
 import {
   compactDynamicToolOutput,
   homeWidgetIdFromToolItem,
+  decisionFromToolItem,
   htmlRenderFromToolItem,
   sentMessageFromToolItem,
   mcpAppFromToolItem,
@@ -223,6 +224,15 @@ type RawThreadFeedEntry = (
       readonly activity: ThreadFeedActivity;
     }
   | {
+      readonly type: "decision";
+      readonly itemId: TurnItemId;
+      readonly id: string;
+      readonly createdAt: string;
+      readonly runId: RunId | null;
+      readonly visibility: OrchestrationV2ProjectedTurnItem["visibility"];
+      readonly decision: NonNullable<ReturnType<typeof decisionFromToolItem>>;
+    }
+  | {
       readonly type: "html-render";
       readonly itemId: TurnItemId;
       readonly id: string;
@@ -280,7 +290,7 @@ export interface ThreadFeedStreamingTextSource {
 type ThreadFeedEntryContent =
   | Extract<
       RawThreadFeedEntry,
-      { type: "message" | "html-render" | "home-widget" | "sent-message" | "mcp-app" }
+      { type: "message" | "decision" | "html-render" | "home-widget" | "sent-message" | "mcp-app" }
     >
   | {
       readonly type: "activity-group";
@@ -1528,7 +1538,7 @@ export function threadFeedEntryMatchesSource(
   sourceId: string,
 ): boolean {
   if (entry.type === "message") return entry.id === sourceId;
-  if (entry.type === "sent-message") return entry.itemId === sourceId;
+  if (entry.type === "decision" || entry.type === "sent-message") return entry.itemId === sourceId;
   if (entry.type === "html-render") {
     return (
       entry.itemId === sourceId || entry.render?.attachmentId === sourceId || entry.id === sourceId
@@ -1629,6 +1639,7 @@ function feedEntryFoldRunId(entry: ThreadFeedEntry, runlessKey: RunId | null): R
     return entry.message.role === "assistant" ? (entry.message.runId ?? runlessKey) : null;
   }
   return entry.type === "activity-group" ||
+    entry.type === "decision" ||
     entry.type === "html-render" ||
     entry.type === "home-widget" ||
     entry.type === "sent-message" ||
@@ -2130,6 +2141,7 @@ function latestRunsEqual(left: ThreadFeedLatestRun | null, right: ThreadFeedLate
 function staysOutOfFold(entry: ThreadFeedEntry): boolean {
   return (
     (entry.type === "message" && isQuietMessageDelivery(entry.message.delivery)) ||
+    entry.type === "decision" ||
     entry.type === "html-render" ||
     entry.type === "home-widget" ||
     entry.type === "sent-message" ||
@@ -3700,6 +3712,26 @@ export function buildThreadFeed(
       continue;
     }
     const createdAt = DateTime.formatIso(item.startedAt ?? item.updatedAt);
+    const decision =
+      item.type === "dynamic_tool" && item.status === "completed"
+        ? decisionFromToolItem(item)
+        : undefined;
+    if (decision) {
+      const entry: RawThreadFeedEntry = {
+        type: "decision",
+        itemId: item.id,
+        id: `decision:${row.visibility}:${row.sourceThreadId}:${row.sourceItemId}`,
+        historyEndOrdinal: item.ordinal,
+        createdAt,
+        runId: item.runId,
+        visibility: row.visibility,
+        decision,
+      };
+      projectedEntriesCache.set(row, { attemptId, locale, entries: [entry] });
+      entries.push(entry);
+      entryRows.push(index);
+      continue;
+    }
     const render =
       item.type === "dynamic_tool" && item.status === "completed"
         ? htmlRenderFromToolItem(item)

@@ -8074,7 +8074,7 @@
   "22c0a77dccd4a4b8": "Posteingang aktualisieren",
   "f7538c7cbf21846f": [["count", "plural", { "one": [["count"], " lower-priority item"], "other": [["count"], " lower-priority items"] }]],
   "e99e59828d5a1624": "Moved to Waiting",
-  "5211a9f3936d938d": "Deferred",
+  "5211a9f3936d938d": "Zurückgestellt",
   "87b5d9a6c003a819": "Entscheidungs-Posteingang",
   "1f3ac02534de46e8": "Decision queue",
   "c8d7e28a5901bf9f": "Investigating",
@@ -13555,5 +13555,8 @@
   "06575a536a0b6470": "Unumkehrbar · Schutz: Unterschrift",
   "6a2c84ef9ccded28": "Unumkehrbar · Schutz: Außenversand",
   "3b731ffa656d1e2d": "Genauen Wortlaut lesen",
-  "79aecad92baa40f7": "Vollständiger Kontext"
+  "79aecad92baa40f7": "Vollständiger Kontext",
+  "e14650b8d6fc70f1": "Im Posteingang öffnen",
+  "236cbd7727225f7e": "Posteingang kann nicht geladen werden",
+  "0806f9e7e3aff143": "Nicht mehr ausstehend"
 }

@@ -6628,7 +6628,7 @@
   "9bd9931c913fc285": ["Waiting · ", ["count"]],
   "f7538c7cbf21846f": [["count", "plural", { "one": [["count"], " lower-priority item"], "other": [["count"], " lower-priority items"] }]],
   "9e1510fcbfdbfdc9": "View all",
-  "5211a9f3936d938d": "Deferred",
+  "5211a9f3936d938d": "Отложено",
   "8ea627c2e3ff8d27": ["Edit note: ", ["note"]],
   "057a5722887a021b": "Add note or rule (optional)",
   "d05cf4d1bc97239d": ["Note: ", ["note"]],
@@ -9137,5 +9137,10 @@
   "2c6a2b31dea420de": "Надёжно сохранено для этой задачи",
   "3b731ffa656d1e2d": "Прочитать точный текст",
   "b80a69d1a77548f5": ["Показать всё (строк: ", ["count"], ")"],
-  "cbc8c349c33c0b8b": "Ещё"
+  "cbc8c349c33c0b8b": "Ещё",
+  "e14650b8d6fc70f1": "Открыть во входящих",
+  "8aabec9d9a447e59": "Добавить заметку...",
+  "dbc5269aaadd9eba": "Загрузка входящих",
+  "236cbd7727225f7e": "Не удалось загрузить входящие",
+  "0806f9e7e3aff143": "Ответ больше не требуется"
 }

@@ -7812,7 +7812,7 @@
   "22c0a77dccd4a4b8": "Atualizar caixa de entrada",
   "f7538c7cbf21846f": [["count", "plural", { "one": [["count"], " lower-priority item"], "other": [["count"], " lower-priority items"] }]],
   "e99e59828d5a1624": "Moved to Waiting",
-  "5211a9f3936d938d": "Deferred",
+  "5211a9f3936d938d": "Adiado",
   "87b5d9a6c003a819": "Caixa de entrada de decisões",
   "1f3ac02534de46e8": "Decision queue",
   "c8d7e28a5901bf9f": "Investigating",
@@ -13270,5 +13270,8 @@
   "06575a536a0b6470": "Irreversível · Proteção: assinatura",
   "6a2c84ef9ccded28": "Irreversível · Proteção: envio externo",
   "3b731ffa656d1e2d": "Ler o texto exato",
-  "79aecad92baa40f7": "Contexto completo"
+  "79aecad92baa40f7": "Contexto completo",
+  "e14650b8d6fc70f1": "Abrir na caixa de entrada",
+  "236cbd7727225f7e": "Não foi possível carregar a caixa de entrada",
+  "0806f9e7e3aff143": "Não está mais pendente"
 }

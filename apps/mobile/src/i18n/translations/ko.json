@@ -5635,7 +5635,7 @@
   "9bd9931c913fc285": ["Waiting · ", ["count"]],
   "f7538c7cbf21846f": [["count", "plural", { "one": [["count"], " lower-priority item"], "other": [["count"], " lower-priority items"] }]],
   "9e1510fcbfdbfdc9": "View all",
-  "5211a9f3936d938d": "Deferred",
+  "5211a9f3936d938d": "보류됨",
   "8ea627c2e3ff8d27": ["Edit note: ", ["note"]],
   "057a5722887a021b": "Add note or rule (optional)",
   "d05cf4d1bc97239d": ["Note: ", ["note"]],
@@ -7962,5 +7962,10 @@
   "2c6a2b31dea420de": "이 작업을 위해 안전하게 저장됨",
   "3b731ffa656d1e2d": "원문 읽기",
   "b80a69d1a77548f5": ["모두 보기(", ["count"], "줄)"],
-  "cbc8c349c33c0b8b": "더 보기"
+  "cbc8c349c33c0b8b": "더 보기",
+  "e14650b8d6fc70f1": "받은 편지함에서 열기",
+  "8aabec9d9a447e59": "메모 추가...",
+  "dbc5269aaadd9eba": "받은 편지함 불러오는 중",
+  "236cbd7727225f7e": "받은 편지함을 불러올 수 없습니다",
+  "0806f9e7e3aff143": "더 이상 대기 중이 아님"
 }

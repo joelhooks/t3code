@@ -131,8 +131,10 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as SqlError from "effect/sql/SqlError";
 import type * as Statement from "effect/sql/Statement";
+import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import { MCP_APP_OUTPUT_KEY } from "@t3tools/shared/mcpApp";
 import {
+  decisionFromToolItem,
   homeWidgetIdFromToolItem,
   htmlRenderFromToolItem,
   sentMessageFromToolItem,
@@ -755,6 +757,7 @@ export interface ProjectionRecordFilter {
   readonly nodeIds?: ReadonlyArray<NodeId>;
   readonly nodeRunId?: RunId;
   readonly turnItemRequestIds?: ReadonlyArray<RuntimeRequestId>;
+  readonly inlineWorkOutputOnly?: true;
   readonly turnItemTypes?: ReadonlyArray<OrchestrationV2TurnItem["type"]>;
   readonly turnItemStatuses?: ReadonlyArray<OrchestrationV2TurnItem["status"]>;
   /** Keep app-owned tasks, live nodes, attempts of queued or preparing runs and workspace preparation commands. */
@@ -2957,9 +2960,13 @@ function isQuietRunForShell(
   );
 }
 
-/** A tool call that showed the user a message or page, which counts as the run's reply. */
+/** A tool call that showed the user a message, decision or page, which counts as the run's reply. */
 function isToolReply(item: { readonly toolName: string | null; readonly output?: unknown }) {
-  return sentMessageFromToolItem(item) !== undefined || htmlRenderFromToolItem(item) !== undefined;
+  return (
+    decisionFromToolItem(item) !== undefined ||
+    sentMessageFromToolItem(item) !== undefined ||
+    htmlRenderFromToolItem(item) !== undefined
+  );
 }
 
 const decodeQuietRunTools = Schema.decodeEffect(
@@ -3162,12 +3169,19 @@ const INLINE_WORK_OUTPUT = new RegExp(
 const TOOL_NAME_PREFIX = /"toolName":"/i;
 const INLINE_TOOL_NAME = /(?:delegate.task|send.to.user|t3.widget.set)"/is;
 
-const isInlineWorkOutput = (payloadJson: string) => {
+const isInlineWorkOutput = (item: OrchestrationV2TurnItem, payloadJson: string) => {
+  if (item.type !== "dynamic_tool") return false;
+  // A missing decision can still have an ID that matches a marker in the raw payload.
+  if (resolveT3McpToolId(item.toolName) === "decision_show") {
+    return item.status === "completed" && decisionFromToolItem(item) !== undefined;
+  }
   if (INLINE_WORK_OUTPUT.test(payloadJson)) return true;
   const toolName = TOOL_NAME_PREFIX.exec(payloadJson);
   return (
-    toolName !== null &&
-    INLINE_TOOL_NAME.test(payloadJson.slice(toolName.index + toolName[0].length))
+    (toolName !== null &&
+      INLINE_TOOL_NAME.test(payloadJson.slice(toolName.index + toolName[0].length))) ||
+    // Code Mode widgets are `execute` items, which only the output names.
+    homeWidgetIdFromToolItem(item) !== undefined
   );
 };
 
@@ -4377,14 +4391,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 ${event.payload.status},
                 ${updatedAt},
                 ${payload},
-                ${
-                  event.payload.type === "dynamic_tool" &&
-                  // Code Mode widgets are `execute` items, which only the output names.
-                  (isInlineWorkOutput(payloadJson) ||
-                    homeWidgetIdFromToolItem(event.payload) !== undefined)
-                    ? 1
-                    : 0
-                }
+                ${isInlineWorkOutput(event.payload, payloadJson) ? 1 : 0}
             `;
               const full = sql`
               ON CONFLICT(turn_item_id)
@@ -5429,6 +5436,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         }
         ${filter?.turnItemId === undefined ? sql`` : sql`AND turn_item_id = ${filter.turnItemId}`}
         ${filter?.turnItemRequestIds === undefined ? sql`` : sql`AND json_extract(payload_json, '$.requestId') IN (SELECT value FROM json_each(${encodeIdList(filter.turnItemRequestIds)}))`}
+        ${filter?.inlineWorkOutputOnly ? sql`AND inline_work_output = 1` : sql``}
         ${filter?.turnItemTypes === undefined ? sql`` : sql`AND type IN (SELECT value FROM json_each(${encodeIdList(filter.turnItemTypes)}))`}
         ${filter?.turnItemStatuses === undefined ? sql`` : sql`AND status IN (SELECT value FROM json_each(${encodeIdList(filter.turnItemStatuses)}))`}
         ${filter?.turnItemRunId === undefined ? sql`` : sql`AND run_id = ${filter.turnItemRunId}`}
@@ -7321,6 +7329,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           filter?.turnItemId === undefined &&
           filter?.turnItemRequestIds === undefined &&
           filter?.turnItemStatuses === undefined &&
+          !filter?.inlineWorkOutputOnly &&
           filter?.turnItemRunId === undefined &&
           filter?.turnItemRunIds === undefined &&
           filter?.turnItemNodeIds === undefined &&
@@ -13457,7 +13466,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
 
     // Mirrors isQuietRunForShell up to the tool check, which quietRunFromToolsJson finishes.
     // NULL when the run is not a quiet candidate, else a JSON array of its possible tool replies.
-    // A sent message or rendered page always sets inline_work_output, and the markers keep
+    // A sent message, decision or rendered page always sets inline_work_output, and the markers keep
     // ordinary tool bodies off this path.
     const quietShellRunTools = (alias: string) => {
       const run = sql.literal(alias);
@@ -13490,7 +13499,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             AND shown.inline_work_output = 1
             AND shown.type = 'dynamic_tool'
             AND shown.status = 'completed'
-            AND (shown.payload_json LIKE '%sentMessage%' OR shown.payload_json LIKE '%htmlRender%')
+            AND (shown.payload_json LIKE '%sentMessage%' OR shown.payload_json LIKE '%htmlRender%'
+              OR shown.payload_json LIKE '%decision_show%')
         )
       END`;
     };

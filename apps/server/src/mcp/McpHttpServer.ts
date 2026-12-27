@@ -106,6 +106,8 @@ import { UiPreferencesToolkit } from "./toolkits/uiPreferences/tools.ts";
 import * as UiPreferencesHandlers from "./toolkits/uiPreferences/handlers.ts";
 import { HomeWidgetToolkit } from "./toolkits/homeWidgets/tools.ts";
 import * as HomeWidgetHandlers from "./toolkits/homeWidgets/handlers.ts";
+import { DecisionShowToolkit } from "./toolkits/decisionShow/tools.ts";
+import * as DecisionShowHandlers from "./toolkits/decisionShow/handlers.ts";
 import { DecisionSideChatToolkit } from "./toolkits/decisionSideChat/tools.ts";
 import * as DecisionSideChatHandlers from "./toolkits/decisionSideChat/handlers.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
@@ -1844,6 +1846,16 @@ const layerHomeWidgetToolkit = Layer.unwrap(
   ),
 );
 
+export const layerDecisionShowToolkit = Layer.unwrap(
+  Effect.map(Effect.serviceOption(DecisionInbox.DecisionInbox), (inbox) =>
+    Option.isSome(inbox) && inbox.value.isConfigured()
+      ? servedToolkitRegistration(DecisionShowToolkit, DecisionShowHandlers.layer).pipe(
+          Layer.provide(Layer.succeed(DecisionInbox.DecisionInbox, inbox.value)),
+        )
+      : Layer.empty,
+  ),
+);
+
 // Only advertise card-scoped side-chat tools when a remote decision store + signing secret is configured.
 export const layerDecisionSideChatToolkit = Layer.unwrap(
   Effect.map(Effect.serviceOption(DecisionInbox.DecisionInbox), (inbox) =>
@@ -1948,6 +1960,7 @@ export const layerTools = Layer.mergeAll(
   layerThemeToolkit,
   layerUiPreferencesToolkit,
   layerHomeWidgetToolkit,
+  layerDecisionShowToolkit,
   layerDecisionSideChatToolkit,
   layerPreviewControlsRegistration,
   layerWorktreeToolkitRegistration,

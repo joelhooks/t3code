@@ -8458,7 +8458,7 @@
   "22c0a77dccd4a4b8": "Odśwież skrzynkę",
   "f7538c7cbf21846f": [["count", "plural", { "one": [["count"], " lower-priority item"], "other": [["count"], " lower-priority items"] }]],
   "e99e59828d5a1624": "Moved to Waiting",
-  "5211a9f3936d938d": "Deferred",
+  "5211a9f3936d938d": "Odroczono",
   "87b5d9a6c003a819": "Skrzynka decyzji",
   "1f3ac02534de46e8": "Decision queue",
   "c8d7e28a5901bf9f": "Investigating",
@@ -14129,5 +14129,8 @@
   "06575a536a0b6470": "Nieodwracalne · Ochrona: podpis",
   "6a2c84ef9ccded28": "Nieodwracalne · Ochrona: wysyłka na zewnątrz",
   "3b731ffa656d1e2d": "Przeczytaj dokładną treść",
-  "79aecad92baa40f7": "Pełny kontekst"
+  "79aecad92baa40f7": "Pełny kontekst",
+  "e14650b8d6fc70f1": "Otwórz w skrzynce",
+  "236cbd7727225f7e": "Nie można wczytać skrzynki",
+  "0806f9e7e3aff143": "Już nie oczekuje na odpowiedź"
 }

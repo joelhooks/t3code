@@ -7090,7 +7090,7 @@
   "22c0a77dccd4a4b8": "받은 편지함 새로 고침",
   "f7538c7cbf21846f": [["count", "plural", { "one": [["count"], " lower-priority item"], "other": [["count"], " lower-priority items"] }]],
   "e99e59828d5a1624": "Moved to Waiting",
-  "5211a9f3936d938d": "Deferred",
+  "5211a9f3936d938d": "보류됨",
   "87b5d9a6c003a819": "결정 받은 편지함",
   "1f3ac02534de46e8": "Decision queue",
   "c8d7e28a5901bf9f": "Investigating",
@@ -12535,5 +12535,8 @@
   "06575a536a0b6470": "되돌릴 수 없음 · 보호: 서명",
   "6a2c84ef9ccded28": "되돌릴 수 없음 · 보호: 외부 전송",
   "3b731ffa656d1e2d": "원문 읽기",
-  "79aecad92baa40f7": "전체 맥락"
+  "79aecad92baa40f7": "전체 맥락",
+  "e14650b8d6fc70f1": "받은 편지함에서 열기",
+  "236cbd7727225f7e": "받은 편지함을 불러올 수 없습니다",
+  "0806f9e7e3aff143": "더 이상 대기 중이 아님"
 }

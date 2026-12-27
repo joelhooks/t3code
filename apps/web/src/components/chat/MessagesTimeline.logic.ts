@@ -90,6 +90,7 @@ import type { ThreadHistoryGapSeam } from "@t3tools/client-runtime/state/threads
 import type { ToolCallVisibility } from "@t3tools/contracts/settings";
 import { resolveT3McpToolDefinition } from "@t3tools/shared/t3McpToolPresentation";
 import { compactDynamicToolOutput } from "@t3tools/shared/toolOutput";
+import type { DecisionItemRef } from "@t3tools/client-runtime/cartridges";
 import { htmlRenderReferencesEqual, type HtmlRenderReference } from "@t3tools/shared/htmlRender";
 import { mcpAppReferencesEqual, type McpAppReference } from "@t3tools/shared/mcpApp";
 import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
@@ -111,6 +112,7 @@ export function timelineEntryRunId(entry: TimelineEntry): RunId | null {
     return entry.proposedPlan.runId;
   }
   if (
+    entry.kind === "decision" ||
     entry.kind === "html-render" ||
     entry.kind === "home-widget" ||
     entry.kind === "mcp-app" ||
@@ -752,6 +754,13 @@ type MessagesTimelineRowContent =
       proposedPlan: ProposedPlan;
     }
   | {
+      kind: "decision";
+      id: string;
+      createdAt: string;
+      visibility: OrchestrationV2ProjectedTurnItem["visibility"];
+      decision: DecisionItemRef;
+    }
+  | {
       kind: "html-render";
       id: string;
       createdAt: string;
@@ -955,6 +964,7 @@ function deriveSupersededAttemptFolds(
       unfoldedRunIds.has(entry.attempt.runId) ||
       (entry.kind === "message" && entry.message.role === "user") ||
       (entry.kind === "event" && entry.projectedItem.item.type === "handoff") ||
+      entry.kind === "decision" ||
       entry.kind === "html-render" ||
       entry.kind === "home-widget" ||
       entry.kind === "mcp-app" ||
@@ -2003,7 +2013,10 @@ export function deriveMessagesTimelineRows(
   const timelineEntries = timelineRowEntries(input);
   const embeddedResultRunIds = new Set<RunId>();
   for (const entry of timelineEntries) {
-    if ((entry.kind === "html-render" || entry.kind === "mcp-app") && entry.runId !== null) {
+    if (
+      (entry.kind === "decision" || entry.kind === "html-render" || entry.kind === "mcp-app") &&
+      entry.runId !== null
+    ) {
       embeddedResultRunIds.add(entry.runId);
     }
   }
@@ -2743,6 +2756,18 @@ export function deriveMessagesTimelineRows(
       continue;
     }
 
+    if (timelineEntry.kind === "decision") {
+      nextRows.push({
+        kind: "decision",
+        id: timelineEntry.id,
+        historyEndOrdinal: timelineEntry.historyOrdinal,
+        createdAt: timelineEntry.createdAt,
+        visibility: timelineEntry.visibility,
+        decision: timelineEntry.decision,
+      });
+      continue;
+    }
+
     if (timelineEntry.kind === "html-render") {
       nextRows.push({
         kind: "html-render",
@@ -3447,6 +3472,15 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
       );
     }
 
+    case "decision": {
+      const other = b as typeof a;
+      return (
+        a.createdAt === other.createdAt &&
+        a.visibility === other.visibility &&
+        a.decision.itemId === other.decision.itemId &&
+        a.decision.project === other.decision.project
+      );
+    }
     case "html-render": {
       // Tool updates rebuild entries; preserve frames for unchanged pages.
       const bh = b as typeof a;

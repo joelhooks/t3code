@@ -1,8 +1,15 @@
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { useGT, useMessages } from "gt-react-native";
-import { useEffect, useState } from "react";
-import { Platform, Pressable, StyleSheet, TextInput, View } from "react-native";
-import { KeyboardStickyView } from "react-native-keyboard-controller";
+import { use, useEffect, useEffectEvent, useRef, useState } from "react";
+import {
+  Platform,
+  Pressable,
+  StyleSheet,
+  TextInput,
+  View,
+  type TextInputInstance,
+} from "react-native";
+import { KeyboardEvents, KeyboardStickyView } from "react-native-keyboard-controller";
 import Animated, { FadeInDown, FadeOutDown, ReduceMotion } from "react-native-reanimated";
 
 import type { ComposerEditorSelection } from "../../components/ComposerEditor";
@@ -19,6 +26,7 @@ import { cn } from "../../lib/cn";
 import { MOBILE_MOTION } from "../../lib/designTokens";
 import { dismissKeyboard } from "../../lib/dismissKeyboard";
 import { useAccentPalette } from "../settings/appearance/useAccentPalette";
+import { RevealFeedInputContext } from "../threads/feedInputReveal";
 import {
   ComposerDictationButton,
   ComposerDictationError,
@@ -26,6 +34,41 @@ import {
 } from "../voice-input/ComposerDictationControl";
 import { useVoiceInputController } from "../voice-input/useVoiceInputController";
 import { resolveVoiceComposerPresentation } from "../voice-input/voiceInputPresentation";
+
+/** The note of a decision shown in a chat, which stays in view while the keyboard is up. */
+export function InlineDecisionNote(props: {
+  readonly value: string;
+  readonly editable: boolean;
+  readonly onChangeText: (note: string) => void;
+}) {
+  const gt = useGT();
+  const inputRef = useRef<TextInputInstance>(null);
+  const revealFeedInput = use(RevealFeedInputContext);
+  const revealWhileFocused = () => {
+    if (inputRef.current?.isFocused()) revealFeedInput(inputRef.current);
+  };
+  const onKeyboardShown = useEffectEvent(revealWhileFocused);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the keyboard finishes opening after the focus event
+  useEffect(() => {
+    const subscription = KeyboardEvents.addListener("keyboardDidShow", () => onKeyboardShown());
+    return () => subscription.remove();
+  }, []);
+
+  return (
+    <TextInput
+      ref={inputRef}
+      multiline
+      editable={props.editable}
+      accessibilityLabel={gt`Note`}
+      placeholder={gt`Add note...`}
+      className="min-h-[44px] rounded-2xl bg-card px-4 py-3 text-foreground"
+      value={props.value}
+      onChangeText={props.onChangeText}
+      onFocus={revealWhileFocused}
+      onLayout={revealWhileFocused}
+    />
+  );
+}
 
 export function DecisionNoteRow(props: {
   readonly value: string;

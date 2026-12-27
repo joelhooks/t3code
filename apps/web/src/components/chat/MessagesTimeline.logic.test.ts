@@ -1795,6 +1795,15 @@ describe("v2 run and attempt history", () => {
         },
       },
       {
+        id: "decision-entry",
+        kind: "decision" as const,
+        visibility: "inherited" as const,
+        createdAt: "2026-01-01T00:00:04Z",
+        runId,
+        attempt: supersededAttempt,
+        decision: { project: "app", itemId: "release" },
+      },
+      {
         id: "superseded-thread-created-entry",
         kind: "event" as const,
         createdAt: "2026-01-01T00:00:04.500Z",
@@ -1855,10 +1864,14 @@ describe("v2 run and attempt history", () => {
       "context-handoff-entry",
       "initial-user-entry",
       `attempt-fold:${supersededAttemptId}`,
+      "decision-entry",
       "superseded-thread-created-entry",
       "steer-user-entry",
       "active-assistant-entry",
     ]);
+    expect(collapsedRows.find((row) => row.kind === "decision")).toMatchObject({
+      visibility: "inherited",
+    });
     expect(collapsedRows.find((row) => row.kind === "attempt-fold")).toMatchObject({
       attemptId: supersededAttemptId,
       runId,
@@ -1877,6 +1890,7 @@ describe("v2 run and attempt history", () => {
       `attempt-fold:${supersededAttemptId}`,
       "superseded-assistant-entry",
       "superseded-work-entry",
+      "decision-entry",
       "superseded-thread-created-entry",
       "steer-user-entry",
       "active-assistant-entry",

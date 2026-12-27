@@ -1,11 +1,20 @@
 import {
+  buildDecisionInboxQueue,
   canConfirmDecision,
   classifyDecisionInboxFailure,
   decisionAfterInSection,
+  decisionDraftStoreKey,
+  decisionUndoAtom,
+  offerDecisionUndo,
+  inlineDecisionStatus,
+  resolveInlineDecision,
+  type DecisionItemRef,
   decisionAnswerSummaryLabel,
   decisionItemKey,
   prepareDecisionAnswerRequest,
+  resolveDecisionAction,
   resolveDecisionAnswerDraft,
+  resolveDecisionQueueSelection,
   DECISION_PREVIEW_LINES,
   decisionContextKind,
   decisionDisplayText,
@@ -26,7 +35,11 @@ import type {
   DecisionInboxRowGroup,
   DecisionInboxSettlement,
 } from "@t3tools/contracts/decisionInbox";
-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import { useNavigate } from "@tanstack/react-router";
+import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts/orchestrationV2";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { formatDayShort } from "@t3tools/shared/usageFormat";
 import { T, useGT, useLocale, useMessages } from "gt-react";
 import {
@@ -37,7 +50,7 @@ import {
   ChevronRightIcon,
   MessageSquareIcon,
 } from "lucide-react";
-import { useId, useState } from "react";
+import { use, useId, useState } from "react";
 
 import ChatMarkdown from "~/components/ChatMarkdown";
 import { RelativeTime } from "~/components/RelativeTime";
@@ -52,13 +65,14 @@ import { toastManager } from "~/components/ui/toast";
 import { usePrimarySettings } from "~/hooks/useSettings";
 import { observeResize } from "~/lib/observeResize";
 import { cn } from "~/lib/utils";
+import { useEnvironmentConnected } from "~/state/environments";
 import { useEnvironmentScope } from "~/state/session";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { formatUpcomingTimestamp } from "~/timestampFormat";
-import { decisionSettledLabel } from "./decisionInbox.logic";
+import { decisionFailureText, decisionSettledLabel } from "./decisionInbox.logic";
 import {
   clearDecisionDraftNote,
-  decisionDraftStoreKey,
+  useLiveDecisionInboxSync,
   getOrCreateDecisionSubmissionKey,
   markDecisionReopened,
   markDecisionSettled,
@@ -98,21 +112,108 @@ function useDueLabel(dueBy: string | undefined): string | null {
   return formatUpcomingTimestamp(dueBy, timestampFormat, undefined, undefined, messages) || dueBy;
 }
 
+export function InlineDecisionCard({
+  thread,
+  decision,
+  visibility,
+  canOperate,
+}: {
+  readonly thread: ScopedThreadRef;
+  readonly decision: DecisionItemRef;
+  readonly visibility: OrchestrationV2ProjectedTurnItem["visibility"];
+  readonly canOperate: boolean;
+}) {
+  const live = useLiveDecisionInboxSync(thread.environmentId);
+  const connected = useEnvironmentConnected(thread.environmentId);
+  const state = resolveInlineDecision(
+    connected ? live : { status: "pending" },
+    decision,
+    visibility,
+  );
+  const storeKey = decisionDraftStoreKey(thread.environmentId, decision);
+  const undo = useAtomValue(decisionUndoAtom(storeKey));
+  const navigate = useNavigate();
+  const m = useMessages();
+  const gt = useGT();
+  return (
+    <div className="my-2 overflow-hidden rounded-xl border border-border bg-card">
+      {state.kind === "ordinary" ? (
+        <DecisionCard
+          key={storeKey}
+          environmentId={thread.environmentId}
+          threadId={thread.threadId}
+          canOperateThread={canOperate}
+          selection={state.selection}
+          onNotice={(notice) => {
+            if (notice?.kind === "failure")
+              toastManager.add({ type: "warning", title: decisionFailureText(notice.failure, m) });
+          }}
+        />
+      ) : state.kind === "guarded" || state.kind === "inherited" ? (
+        <article className="flex flex-col items-start gap-3 p-4">
+          <div className="flex flex-wrap items-center gap-2">
+            {state.kind === "guarded" ? <Badge variant="error">{m(state.badge)}</Badge> : null}
+            <span className="text-xs text-muted-foreground">
+              {m(inlineDecisionStatus(state.status))}
+            </span>
+          </div>
+          <h3 className="text-base font-semibold wrap-anywhere">{state.title}</h3>
+          {state.kind === "guarded" ? (
+            <pre
+              aria-label={gt`Exact terms`}
+              className="w-full rounded-lg bg-code p-3 text-sm whitespace-pre-wrap wrap-anywhere"
+            >
+              {state.specifics}
+            </pre>
+          ) : null}
+          <Button
+            size="sm"
+            onClick={() =>
+              void navigate({
+                to: "/inbox/$environmentId/$itemId",
+                params: { environmentId: thread.environmentId, itemId: state.key },
+              })
+            }
+          >{gt`Open in Inbox`}</Button>
+        </article>
+      ) : (
+        <div
+          role="status"
+          className="flex items-center justify-between gap-3 px-4 py-3 text-sm text-muted-foreground"
+        >
+          <span className="flex min-w-0 items-center gap-2">
+            {state.kind === "answered" ? (
+              <span className="truncate font-medium text-foreground">{state.title}</span>
+            ) : null}
+            <span className="shrink-0">
+              {undo ? gt`Answered` : m(inlineDecisionStatus(state.kind))}
+            </span>
+          </span>
+          {undo ? <Button size="sm" variant="outline" onClick={undo.run}>{gt`Undo`}</Button> : null}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function DecisionCard(props: {
   readonly environmentId: EnvironmentId;
   readonly selection: DecisionQueueSelection;
-  readonly homeLabel: string;
+  readonly threadId?: ThreadId;
+  readonly canOperateThread?: boolean;
+  readonly homeLabel?: string;
   readonly startingSideChat?: boolean;
   readonly sendingNote?: boolean;
-  readonly onStep: (direction: 1 | -1) => void;
+  readonly onStep?: (direction: 1 | -1) => void;
   readonly onNotice: (notice: DecisionNotice | null) => void;
-  readonly onAskHome: () => void;
-  readonly onSendNote: (note: string) => Promise<DecisionSideChatNoteResult>;
+  readonly onAskHome?: () => void;
+  readonly onSendNote?: (note: string) => Promise<DecisionSideChatNoteResult>;
 }) {
   const {
     environmentId,
     selection,
-    homeLabel,
+    homeLabel = "",
+    threadId,
     startingSideChat = false,
     sendingNote = false,
     onStep,
@@ -125,7 +226,10 @@ export function DecisionCard(props: {
   const gt = useGT();
   const messages = useMessages();
   const dueLabel = useDueLabel(item.dueBy);
-  const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const canOperate =
+    useEnvironmentScope(environmentId, AuthOrchestrationOperateScope) &&
+    props.canOperateThread !== false;
+  const registry = use(RegistryContext);
   const answer = useAtomCommand(decisionInboxCommands.answer, { reportFailure: false });
   const defer = useAtomCommand(decisionInboxCommands.defer, { reportFailure: false });
   const undo = useAtomCommand(decisionInboxCommands.undo, { reportFailure: false });
@@ -185,11 +289,15 @@ export function DecisionCard(props: {
   };
 
   const confirm = async () => {
-    if (locked) return;
+    if (locked || useDecisionInboxStore.getState().submissions[draftKey]?.tag === "submitting")
+      return;
     setDecisionSubmission(draftKey, { tag: "submitting", action: "answer" });
     onNotice(null);
     const submissionKey = getOrCreateDecisionSubmissionKey(draftKey);
-    const prepared = await prepareDecisionAnswerRequest(item, draft, { submissionKey });
+    const prepared = await prepareDecisionAnswerRequest(item, draft, {
+      submissionKey,
+      ...(threadId === undefined ? {} : { threadId }),
+    });
     if (!prepared.ok) {
       fail(prepared.reason === "specifics-unreadable" ? "specifics-unreadable" : "rejected");
       return;
@@ -214,20 +322,18 @@ export function DecisionCard(props: {
             : summary
               ? gt`Sent · ${{ option: summary }}`
               : gt`Sent`;
-        const timeout = Math.min(15_000, Math.max(4_000, remainingUndoMs));
-        let undoing = false;
+        const timeout = Math.min(15_000, remainingUndoMs);
+        const onClick = offerDecisionUndo(registry, draftKey, remainingUndoMs, () => {
+          toastManager.close(toastId);
+          void undoAnswer(resolvedSubmissionKey);
+        });
         const toastId = toastManager.add({
           type: "success",
           title,
           timeout,
           actionProps: {
             children: gt`Undo`,
-            onClick: () => {
-              if (undoing) return;
-              undoing = true;
-              toastManager.close(toastId);
-              void undoAnswer(resolvedSubmissionKey);
-            },
+            onClick,
           },
         });
       }
@@ -242,17 +348,33 @@ export function DecisionCard(props: {
   };
 
   const putOff = async () => {
-    if (locked) return;
+    const inbox = useDecisionInboxStore.getState();
+    const action = resolveDecisionAction(item, "defer", threadId);
+    if (locked || action?.action !== "defer" || inbox.submissions[draftKey]?.tag === "submitting")
+      return;
+    const target = inbox.selectedByEnvironment[environmentId];
+    const keepSelected =
+      !action.advance &&
+      selection.section === "urgent" &&
+      resolveDecisionQueueSelection(
+        buildDecisionInboxQueue(inbox.byEnvironment[environmentId]?.response?.items ?? []),
+        target ?? null,
+        { fallbackToFirstUrgent: true },
+      )?.key === selection.key;
     setDecisionSubmission(draftKey, { tag: "submitting", action: "defer" });
     onNotice(null);
-    const result = await defer({
-      environmentId,
-      input: { itemId: item.itemId, project: item.project },
-    });
+    const result = await defer({ environmentId, input: action.input });
     if (result._tag === "Success") {
       setDecisionSubmission(draftKey, null);
       onNotice({ kind: "deferred" });
       markDecisionSettled(environmentId, item, "deferred");
+      // The same decision moved sections. Keep it open unless the user picked another while we waited.
+      if (
+        keepSelected &&
+        useDecisionInboxStore.getState().selectedByEnvironment[environmentId] === target
+      ) {
+        selectDecisionItem(environmentId, { ...item, status: "deferred" });
+      }
     } else {
       fail(
         isAtomCommandInterrupted(result)
@@ -265,7 +387,7 @@ export function DecisionCard(props: {
 
   const sendQuickNote = async () => {
     const trimmed = draft.note.trim();
-    if (locked || sendingNote || trimmed.length === 0) return;
+    if (!onSendNote || locked || sendingNote || trimmed.length === 0) return;
     onNotice(null);
     const sent = await onSendNote(trimmed);
     if (!sent.ok) {
@@ -391,6 +513,9 @@ export function DecisionCard(props: {
               <span data-decision-origin>{originLabel}</span>
               <span aria-hidden>·</span>
               <RelativeTime timestamp={item.createdAt} />
+              {threadId !== undefined && item.status === "deferred" ? (
+                <Badge>{gt`Deferred`}</Badge>
+              ) : null}
               {item.snoozeReason === "investigating" ? (
                 <>
                   <span aria-hidden>·</span>
@@ -469,7 +594,7 @@ export function DecisionCard(props: {
               disabled={locked || sendingNote}
               onChange={(event) => updateDraft({ note: event.target.value })}
             />
-            {draft.note.trim().length > 0 ? (
+            {onSendNote && draft.note.trim().length > 0 ? (
               <div className="flex items-center justify-end">
                 <Button
                   size="xs"
@@ -639,29 +764,31 @@ export function DecisionCard(props: {
           >
             <T context="button, puts a decision off">Later</T>
           </Button>
-          <Button variant="outline" size="sm" disabled={startingSideChat} onClick={onAskHome}>
-            {startingSideChat || sideChatActivity === "working" ? (
-              <Spinner size="xs" />
-            ) : hasActiveSideChat ? (
-              <span
-                aria-hidden
-                className={cn(
-                  "size-1.5 rounded-full",
-                  sideChatActivity === "replied" ? "bg-warning" : "bg-primary",
-                )}
-              />
-            ) : (
-              <MessageSquareIcon />
-            )}
-            {hasActiveSideChat
-              ? sideChatActivity === "replied"
-                ? gt`New reply`
-                : sideChatActivity === "working"
-                  ? gt`Working…`
-                  : gt`Open chat`
-              : gt`Ask ${{ name: homeLabel }}`}
-            {hasActiveSideChat ? <ChevronRightIcon /> : null}
-          </Button>
+          {onAskHome ? (
+            <Button variant="outline" size="sm" disabled={startingSideChat} onClick={onAskHome}>
+              {startingSideChat || sideChatActivity === "working" ? (
+                <Spinner size="xs" />
+              ) : hasActiveSideChat ? (
+                <span
+                  aria-hidden
+                  className={cn(
+                    "size-1.5 rounded-full",
+                    sideChatActivity === "replied" ? "bg-warning" : "bg-primary",
+                  )}
+                />
+              ) : (
+                <MessageSquareIcon />
+              )}
+              {hasActiveSideChat
+                ? sideChatActivity === "replied"
+                  ? gt`New reply`
+                  : sideChatActivity === "working"
+                    ? gt`Working…`
+                    : gt`Open chat`
+                : gt`Ask ${{ name: homeLabel }}`}
+              {hasActiveSideChat ? <ChevronRightIcon /> : null}
+            </Button>
+          ) : null}
           <div className="ms-auto">
             <Button
               size="sm"
@@ -677,7 +804,7 @@ export function DecisionCard(props: {
             <T>This connection cannot answer decisions.</T>
           </p>
         ) : null}
-        {count > 1 ? (
+        {onStep && count > 1 ? (
           <div className="flex items-center justify-end gap-1 text-xs text-muted-foreground tabular-nums">
             <span>{gt`${{ position: index + 1 }} of ${{ count }}`}</span>
             <Button

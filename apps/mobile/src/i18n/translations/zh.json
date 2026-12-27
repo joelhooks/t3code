@@ -5412,7 +5412,7 @@
   "9bd9931c913fc285": ["Waiting · ", ["count"]],
   "f7538c7cbf21846f": [["count", "plural", { "one": [["count"], " lower-priority item"], "other": [["count"], " lower-priority items"] }]],
   "9e1510fcbfdbfdc9": "View all",
-  "5211a9f3936d938d": "Deferred",
+  "5211a9f3936d938d": "已推迟",
   "8ea627c2e3ff8d27": ["Edit note: ", ["note"]],
   "057a5722887a021b": "Add note or rule (optional)",
   "d05cf4d1bc97239d": ["Note: ", ["note"]],
@@ -7739,5 +7739,10 @@
   "2c6a2b31dea420de": "已为此任务安全保存",
   "3b731ffa656d1e2d": "阅读原文",
   "b80a69d1a77548f5": ["显示全部（共 ", ["count"], " 行）"],
-  "cbc8c349c33c0b8b": "更多"
+  "cbc8c349c33c0b8b": "更多",
+  "e14650b8d6fc70f1": "在收件箱中打开",
+  "8aabec9d9a447e59": "添加备注...",
+  "dbc5269aaadd9eba": "正在加载收件箱",
+  "236cbd7727225f7e": "无法加载收件箱",
+  "0806f9e7e3aff143": "不再等待回复"
 }

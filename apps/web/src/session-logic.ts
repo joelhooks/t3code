@@ -31,6 +31,7 @@ import { turnItemDetailRevision } from "@t3tools/client-runtime/work-log/item-de
 import type { McpAppReference } from "@t3tools/shared/mcpApp";
 import {
   homeWidgetIdFromToolItem,
+  decisionFromToolItem,
   htmlRenderFromToolItem,
   mcpAppFromToolItem,
   sentMessageFromToolItem,
@@ -128,6 +129,14 @@ export type TimelineEntry = (
       readonly kind: "proposed-plan";
       readonly createdAt: string;
       readonly proposedPlan: ProposedPlan;
+    }
+  | {
+      readonly id: string;
+      readonly kind: "decision";
+      readonly createdAt: string;
+      readonly runId: RunId | null;
+      readonly visibility: OrchestrationV2ProjectedTurnItem["visibility"];
+      readonly decision: NonNullable<ReturnType<typeof decisionFromToolItem>>;
     }
   | {
       readonly id: string;
@@ -711,6 +720,24 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
         createdAt,
         historyOrdinal: item.ordinal,
         proposedPlan,
+        ...attemptMetadata,
+      });
+      continue;
+    }
+
+    const decision =
+      item.type === "dynamic_tool" && item.status === "completed"
+        ? decisionFromToolItem(item)
+        : undefined;
+    if (decision !== undefined) {
+      entries.push({
+        id: item.id,
+        kind: "decision",
+        createdAt,
+        historyOrdinal: item.ordinal,
+        runId: item.runId,
+        visibility: row.visibility,
+        decision,
         ...attemptMetadata,
       });
       continue;

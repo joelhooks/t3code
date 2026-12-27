@@ -1,6 +1,12 @@
 import {
   canConfirmDecision,
   decisionItemKey,
+  decisionDraftStoreKey,
+  decisionUndoAtom,
+  inlineDecisionStatus,
+  resolveDecisionAnswerDraft,
+  resolveInlineDecision,
+  type DecisionItemRef,
   formatDecisionDueDate,
   DECISION_PREVIEW_LINES,
   decisionContextKind,
@@ -13,6 +19,10 @@ import {
   type DecisionAnswerDraft,
 } from "@t3tools/client-runtime/cartridges";
 import type { DecisionInboxItem } from "@t3tools/contracts/decisionInbox";
+import { useAtomValue } from "@effect/atom-react";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts/orchestrationV2";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { T, useGT, useMessages, Var } from "gt-react-native";
 import { useEffect, useLayoutEffect, useState, type ReactNode, type RefObject } from "react";
@@ -55,9 +65,24 @@ import {
   PILL_PRESS_IN_TIMING,
   PILL_PRESS_OUT_TIMING,
 } from "./decisionInboxAnimations";
-import { DecisionNoteBar, DecisionNoteRow } from "./DecisionNoteField";
+import { DecisionNoteBar, DecisionNoteRow, InlineDecisionNote } from "./DecisionNoteField";
 import { FAILURE_NOTICES, formatDecisionAge } from "./decisionLabels";
-import { clearDecisionSubmission, type DecisionSubmission } from "./decisionInboxStore";
+import { useNowMinuteMs } from "../../lib/clock";
+import { appAtomRegistry } from "../../state/atom-registry";
+import { environmentPresentations } from "../../state/presentation";
+import { useEnvironmentScope } from "../../state/session";
+import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab";
+import {
+  clearDecisionSubmission,
+  decisionDraftsAtom,
+  decisionSubmissionsAtom,
+  recheckUnknownDecisionSubmission,
+  requestDecisionInboxDeepLink,
+  setDecisionDraft,
+  submitDecisionAction,
+  useLiveDecisionInbox,
+  type DecisionSubmission,
+} from "./decisionInboxStore";
 import { useActiveDecisionSideChatStatusForItem } from "./decisionSideChatStore";
 
 const FOOTER_ENTER_TIMING = {
@@ -71,28 +96,169 @@ const FOOTER_EXIT_TIMING = {
   reduceMotion: ReduceMotion.System,
 };
 
+export function InlineDecisionCard({
+  thread,
+  decision,
+  visibility,
+}: {
+  readonly thread: ScopedThreadRef;
+  readonly decision: DecisionItemRef;
+  readonly visibility: OrchestrationV2ProjectedTurnItem["visibility"];
+}) {
+  const { environmentId, threadId } = thread;
+  const storeKey = decisionDraftStoreKey(environmentId, decision);
+  const live = useLiveDecisionInbox(environmentId);
+  const connected =
+    useAtomValue(environmentPresentations.connectionPhaseAtom(environmentId)) === "connected";
+  const state = resolveInlineDecision(
+    connected ? live : { status: "pending" },
+    decision,
+    visibility,
+  );
+  const selectTab = useSelectWorkspaceTab();
+  const m = useMessages();
+  const gt = useGT();
+  const nowMs = useNowMinuteMs();
+  const canAnswer = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const undo = useAtomValue(decisionUndoAtom(storeKey));
+  const savedDraft = useAtomValue(decisionDraftsAtom, (drafts) => drafts[storeKey]);
+  const submission = useAtomValue(decisionSubmissionsAtom, (submissions) => submissions[storeKey]);
+
+  if (state.kind === "guarded" || state.kind === "inherited") {
+    return (
+      <View className="gap-3 rounded-2xl border border-border p-4">
+        <View className="flex-row flex-wrap items-center gap-2">
+          {state.kind === "guarded" ? (
+            <Text
+              textRole="caption"
+              className="rounded-full bg-danger px-2.5 py-1 font-t3-semibold text-danger-foreground"
+            >
+              {m(state.badge)}
+            </Text>
+          ) : null}
+          <Text textRole="caption" className="text-foreground-muted">
+            {m(inlineDecisionStatus(state.status))}
+          </Text>
+        </View>
+        <Text accessibilityRole="header" textRole="title" className="font-t3-bold text-foreground">
+          {state.title}
+        </Text>
+        {state.kind === "guarded" ? (
+          <Text selectable textRole="body" className="font-mono text-foreground">
+            {state.specifics}
+          </Text>
+        ) : null}
+        <Pressable
+          accessibilityRole="button"
+          className="min-h-[44px] items-center justify-center rounded-full bg-subtle-strong px-4 active:opacity-75"
+          onPress={() => {
+            requestDecisionInboxDeepLink({ environmentId, itemId: state.key });
+            selectTab("inbox");
+          }}
+        >
+          <Text
+            textRole="body"
+            className="font-t3-semibold text-foreground"
+          >{gt`Open in Inbox`}</Text>
+        </Pressable>
+      </View>
+    );
+  }
+  if (state.kind !== "ordinary") {
+    return (
+      <View className="flex-row items-center justify-between gap-3 rounded-2xl border border-border px-4 py-2">
+        <View className="min-w-0 flex-1 flex-row items-center gap-2">
+          {state.kind === "answered" ? (
+            <Text
+              textRole="footnote"
+              numberOfLines={1}
+              className="min-w-0 shrink font-t3-medium text-foreground"
+            >
+              {state.title}
+            </Text>
+          ) : null}
+          <Text textRole="footnote" className="shrink-0 text-foreground-muted">
+            {undo ? gt`Answered` : m(inlineDecisionStatus(state.kind))}
+          </Text>
+        </View>
+        {undo ? (
+          <Pressable
+            accessibilityRole="button"
+            className="min-h-[44px] justify-center px-3"
+            onPress={undo.run}
+          >
+            <Text textRole="body" className="font-t3-semibold text-foreground">
+              {gt`Undo`}
+            </Text>
+          </Pressable>
+        ) : null}
+      </View>
+    );
+  }
+  const { selection } = state;
+  const { item } = selection;
+  const submit = (action: "answer" | "defer") =>
+    void submitDecisionAction({ environmentId, threadId, selection, action, resolve: m });
+  return (
+    <View className="rounded-2xl border border-border pt-2">
+      <DecisionCard
+        key={storeKey}
+        inline
+        item={item}
+        environmentId={environmentId}
+        nowMs={nowMs}
+        showAskHomeInline={false}
+        draft={resolveDecisionAnswerDraft(item, savedDraft)}
+        onChangeDraft={(change) =>
+          setDecisionDraft(
+            storeKey,
+            change(
+              resolveDecisionAnswerDraft(item, appAtomRegistry.get(decisionDraftsAtom)[storeKey]),
+            ),
+          )
+        }
+        canAnswer={canAnswer}
+        submission={submission}
+        bottomInset={0}
+        sideInsets={{ left: 0, right: 0 }}
+        onDefer={() => submit("defer")}
+        onConfirm={() => submit("answer")}
+        onRecheckUnknown={() =>
+          void recheckUnknownDecisionSubmission({
+            environmentId,
+            selection,
+            inline: true,
+            resolve: m,
+          })
+        }
+      />
+    </View>
+  );
+}
+
 export function DecisionCard({
   scrollRef,
   ...props
 }: {
   readonly item: DecisionInboxItem;
   readonly environmentId: EnvironmentId;
-  readonly homeLabel: string;
+  readonly inline?: boolean;
+  readonly homeLabel?: string;
   readonly nowMs: number;
   readonly showAskHomeInline: boolean;
   readonly draft: DecisionAnswerDraft;
-  readonly readNote: () => string;
+  readonly readNote?: () => string;
   readonly onChangeDraft: (change: (draft: DecisionAnswerDraft) => DecisionAnswerDraft) => void;
   readonly canAnswer: boolean;
   readonly submission: DecisionSubmission | undefined;
   readonly startingSideChat?: boolean;
   readonly sendingNote?: boolean;
-  readonly scrollRef: RefObject<ScrollViewInstance | null>;
+  readonly scrollRef?: RefObject<ScrollViewInstance | null>;
   readonly bottomInset: number;
   readonly sideInsets: { readonly left: number; readonly right: number };
-  readonly onAskHome: () => void;
-  readonly onSendNote: (note: string) => Promise<boolean>;
-  readonly onDefer: () => void;
+  readonly onAskHome?: () => void;
+  readonly onSendNote?: (note: string) => Promise<boolean>;
+  readonly onDefer?: () => void;
   readonly onConfirm: () => void;
   readonly onRecheckUnknown: () => void;
   readonly outOfDateNotice?: string | null;
@@ -150,6 +316,7 @@ export function DecisionCard({
     }
   };
   const handleSendNote = () => {
+    if (!props.onSendNote || !props.readNote) return;
     const latestNote = props.readNote();
     if (latestNote.trim().length === 0) return;
     void props.onSendNote(latestNote).then((sent) => {
@@ -166,6 +333,7 @@ export function DecisionCard({
   const isUnknownFailure = isFailed && submission.effect === "unknown";
   const locked = !props.canAnswer || isSubmitting || isAccepted;
 
+  const deferDisabled = locked || item.status === "deferred";
   const desk = decisionOriginLabel(item);
   const age = formatDecisionAge(item.createdAt, props.nowMs, m);
   const due = item.dueBy ? formatDecisionDueDate(item.dueBy, props.nowMs, locale) : null;
@@ -197,16 +365,12 @@ export function DecisionCard({
     isSubmitting || isAccepted || (!isUnknownFailure && (!props.canAnswer || !confirmReady));
 
   return (
-    <View className="flex-1">
-      <ScrollView
-        ref={scrollRef}
-        className="flex-1"
-        keyboardDismissMode="on-drag"
-        keyboardShouldPersistTaps="handled"
-        contentInsetAdjustmentBehavior="never"
-        onScrollBeginDrag={closeNoteIfIdle}
-        contentContainerClassName="gap-4"
-        contentContainerStyle={{
+    <View className={props.inline ? undefined : "flex-1"}>
+      <DecisionCardContent
+        inline={props.inline}
+        scrollRef={scrollRef}
+        onDrag={closeNoteIfIdle}
+        insets={{
           paddingTop: props.showAskHomeInline ? 14 : 8,
           paddingBottom: Math.max(24, noteOpen ? noteBarHeight - footerHeight + 24 : 24),
           paddingLeft: props.sideInsets.left + 16,
@@ -243,6 +407,11 @@ export function DecisionCard({
                 </Text>
               ) : null}
             </Text>
+            {props.inline && item.status === "deferred" ? (
+              <Text textRole="caption" className="shrink-0 font-t3-semibold text-foreground">
+                {gt`Deferred`}
+              </Text>
+            ) : null}
             {props.showAskHomeInline ? (
               <Pressable
                 accessibilityRole="button"
@@ -256,7 +425,7 @@ export function DecisionCard({
                 onPress={() => {
                   dismissKeyboard();
                   closeNoteIfIdle();
-                  props.onAskHome();
+                  props.onAskHome?.();
                 }}
                 hitSlop={6}
                 className="min-h-[44px] max-w-48 shrink-0 flex-row items-center gap-1.5 rounded-full border border-border bg-card px-3.5 active:opacity-70"
@@ -288,7 +457,7 @@ export function DecisionCard({
                       : sideChatActivity === "working"
                         ? gt`Working…`
                         : gt`Open chat`
-                    : gt`Ask ${{ name: props.homeLabel }}`}
+                    : gt`Ask ${{ name: props.homeLabel ?? "" }}`}
                 </Text>
                 {hasActiveSideChat ? (
                   <SymbolView
@@ -513,13 +682,21 @@ export function DecisionCard({
             </Text>
           ) : null}
 
-          <DecisionNoteRow
-            value={draft.note}
-            disabled={locked}
-            sendingNote={sendingNote}
-            onPress={openNote}
-            onSendNote={handleSendNote}
-          />
+          {props.inline ? (
+            <InlineDecisionNote
+              editable={!locked}
+              value={draft.note}
+              onChangeText={(note) => props.onChangeDraft((current) => ({ ...current, note }))}
+            />
+          ) : (
+            <DecisionNoteRow
+              value={draft.note}
+              disabled={locked}
+              sendingNote={sendingNote}
+              onPress={openNote}
+              onSendNote={handleSendNote}
+            />
+          )}
           {context ? (
             <View className="overflow-hidden rounded-[20px] bg-card">
               <Pressable
@@ -675,7 +852,7 @@ export function DecisionCard({
             </View>
           ) : null}
         </View>
-      </ScrollView>
+      </DecisionCardContent>
 
       {/* Keep the action footer mounted in-flow so toggling the note bar never resizes the ScrollView. */}
       <Animated.View
@@ -701,7 +878,9 @@ export function DecisionCard({
             message={m(FAILURE_NOTICES[submission.failure])}
             icon="exclamationmark.triangle"
             tone="danger"
-            onDismiss={() => clearDecisionSubmission(decisionItemKey(item))}
+            onDismiss={() =>
+              clearDecisionSubmission(decisionDraftStoreKey(props.environmentId, item))
+            }
           />
         ) : null}
         {!props.canAnswer ? (
@@ -718,33 +897,35 @@ export function DecisionCard({
           fallbackColor={colors["--color-card"]}
           style={{ borderRadius: 999 }}
         >
-          <ActionPill
-            accessibilityLabel={gt({ context: "verb, defers the item" })`Later`}
-            disabled={locked}
-            busy={isSubmitting && submission.action === "defer"}
-            reduceMotion={reduceMotion}
-            containerClassName="shrink-0"
-            pressableClassName={cn(
-              "min-h-[48px] min-w-[96px] flex-row items-center justify-center gap-1.5 rounded-full bg-subtle-strong px-5 active:opacity-80",
-              locked && "opacity-50",
-            )}
-            onPress={() => {
-              dismissKeyboard();
-              props.onDefer();
-            }}
-          >
-            {isSubmitting && submission.action === "defer" ? (
-              <AppActivityIndicator size={14} colorClassName="accent-foreground" />
-            ) : null}
-            <Text
-              textRole="body"
-              maxFontSizeMultiplier={1.15}
-              numberOfLines={1}
-              className="font-t3-semibold text-foreground"
+          {props.onDefer ? (
+            <ActionPill
+              accessibilityLabel={gt({ context: "verb, defers the item" })`Later`}
+              disabled={deferDisabled}
+              busy={isSubmitting && submission.action === "defer"}
+              reduceMotion={reduceMotion}
+              containerClassName="shrink-0"
+              pressableClassName={cn(
+                "min-h-[48px] min-w-[96px] flex-row items-center justify-center gap-1.5 rounded-full bg-subtle-strong px-5 active:opacity-80",
+                deferDisabled && "opacity-50",
+              )}
+              onPress={() => {
+                dismissKeyboard();
+                props.onDefer?.();
+              }}
             >
-              {gt({ context: "verb, defers the item" })`Later`}
-            </Text>
-          </ActionPill>
+              {isSubmitting && submission.action === "defer" ? (
+                <AppActivityIndicator size={14} colorClassName="accent-foreground" />
+              ) : null}
+              <Text
+                textRole="body"
+                maxFontSizeMultiplier={1.15}
+                numberOfLines={1}
+                className="font-t3-semibold text-foreground"
+              >
+                {gt({ context: "verb, defers the item" })`Later`}
+              </Text>
+            </ActionPill>
+          ) : null}
           <ActionPill
             accessibilityLabel={confirmLabel}
             disabled={confirmDisabled}
@@ -787,28 +968,57 @@ export function DecisionCard({
         </GlassSurface>
       </Animated.View>
 
-      <DecisionNoteBar
-        key={itemKey}
-        open={noteOpen}
-        environmentId={props.environmentId}
-        ownerKey={`decision-note:${props.environmentId}:${itemKey}`}
-        label={decisionDisplayText(item.title)}
-        value={draft.note}
-        readValue={props.readNote}
-        disabled={locked}
-        sendingNote={sendingNote}
-        bottomInset={props.bottomInset}
-        sideInsets={props.sideInsets}
-        onChange={(note) => props.onChangeDraft((current) => ({ ...current, note }))}
-        onDone={() => {
-          dismissKeyboard();
-          setNoteState({ key: itemKey, open: false });
-        }}
-        onSendNote={handleSendNote}
-        onDictationBusyChange={setDictationBusy}
-        onHeightChange={setNoteBarHeight}
-      />
+      {props.readNote ? (
+        <DecisionNoteBar
+          key={itemKey}
+          open={noteOpen}
+          environmentId={props.environmentId}
+          ownerKey={`decision-note:${props.environmentId}:${itemKey}`}
+          label={decisionDisplayText(item.title)}
+          value={draft.note}
+          readValue={props.readNote}
+          disabled={locked}
+          sendingNote={sendingNote}
+          bottomInset={props.bottomInset}
+          sideInsets={props.sideInsets}
+          onChange={(note) => props.onChangeDraft((current) => ({ ...current, note }))}
+          onDone={() => {
+            dismissKeyboard();
+            setNoteState({ key: itemKey, open: false });
+          }}
+          onSendNote={handleSendNote}
+          onDictationBusyChange={setDictationBusy}
+          onHeightChange={setNoteBarHeight}
+        />
+      ) : null}
     </View>
+  );
+}
+
+function DecisionCardContent({
+  scrollRef,
+  ...props
+}: {
+  readonly inline: boolean | undefined;
+  readonly scrollRef: RefObject<ScrollViewInstance | null> | undefined;
+  readonly onDrag: () => void;
+  readonly insets: ViewStyle;
+  readonly children: ReactNode;
+}) {
+  if (props.inline) return <View className="gap-4 px-4 py-2">{props.children}</View>;
+  return (
+    <ScrollView
+      ref={scrollRef}
+      className="flex-1"
+      keyboardDismissMode="on-drag"
+      keyboardShouldPersistTaps="handled"
+      contentInsetAdjustmentBehavior="never"
+      onScrollBeginDrag={props.onDrag}
+      contentContainerClassName="gap-4"
+      contentContainerStyle={props.insets}
+    >
+      {props.children}
+    </ScrollView>
   );
 }
 

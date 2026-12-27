@@ -209,7 +209,7 @@ describe("HomeSummary", () => {
       Effect.provide(
         ProcessRunner.layer.pipe(
           Layer.provideMerge(NodeServices.layer),
-          Layer.provideMerge(NodeCrypto.layerSecureRandom),
+          Layer.provideMerge(NodeCrypto.layer),
         ),
       ),
     ),

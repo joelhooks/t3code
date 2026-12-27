@@ -7840,7 +7840,7 @@
   "22c0a77dccd4a4b8": "Actualizar bandeja",
   "f7538c7cbf21846f": [["count", "plural", { "one": [["count"], " lower-priority item"], "other": [["count"], " lower-priority items"] }]],
   "e99e59828d5a1624": "Moved to Waiting",
-  "5211a9f3936d938d": "Deferred",
+  "5211a9f3936d938d": "Aplazada",
   "87b5d9a6c003a819": "Bandeja de decisiones",
   "1f3ac02534de46e8": "Decision queue",
   "c8d7e28a5901bf9f": "Investigating",
@@ -13299,5 +13299,8 @@
   "06575a536a0b6470": "Irreversible · Protección: firma",
   "6a2c84ef9ccded28": "Irreversible · Protección: envío externo",
   "3b731ffa656d1e2d": "Leer el texto exacto",
-  "79aecad92baa40f7": "Contexto completo"
+  "79aecad92baa40f7": "Contexto completo",
+  "e14650b8d6fc70f1": "Abrir en la bandeja",
+  "236cbd7727225f7e": "No se puede cargar la bandeja",
+  "0806f9e7e3aff143": "Ya no está pendiente"
 }

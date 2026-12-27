@@ -37,6 +37,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Tracer from "effect/Tracer";
 import * as TestClock from "effect/testing/TestClock";
@@ -54,6 +55,8 @@ import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EventSink from "./EventSink.ts";
+import * as EffectWorker from "./EffectWorker.ts";
+import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
@@ -507,6 +510,149 @@ it.effect("sendToThread reports a queued message that already joined the turn as
     expect(retried.run.id).toBe(run.id);
   }).pipe(Effect.provide(makeLayer()));
 });
+
+it.effect.each(["steer", "queue", "interrupted", "lost acknowledgement"])(
+  "card echo reaches the conversation once (%s)",
+  (scenario) => {
+    const steer = scenario !== "queue";
+    const projectId = ProjectId.make("project:card");
+    const threadId = ThreadId.make("thread:card");
+    const adapter = McpToolkitSupport.makeScriptedProviderAdapter({
+      instanceId: codexInstanceId,
+      driver,
+      model: modelSelection.model,
+      cwd: process.cwd(),
+      turns: [],
+      capabilities: {
+        ...CodexProviderCapabilities,
+        turns: {
+          ...CodexProviderCapabilities.turns,
+          supportsActiveSteering: steer,
+          supportsSteeringByInterruptRestart: true,
+          supportsInterrupt: true,
+        },
+      },
+    });
+    return Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const running = yield* orchestrator.streamDomainEvents.pipe(
+        Stream.filter(
+          (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+        ),
+        Stream.take(1),
+        Stream.runDrain,
+        Effect.forkScoped,
+      );
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create:card"),
+        threadId,
+        projectId,
+        title: "Decision",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const first = yield* threads.sendToThread({
+        projectId,
+        threadId,
+        commandId: CommandId.make("first"),
+        messageId: MessageId.make("first"),
+        text: "Show me the decision",
+        attachments: [],
+        mode: "auto",
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* worker.drain();
+      yield* Fiber.join(running);
+      const echo = threads.sendToThread({
+        projectId,
+        threadId,
+        commandId: CommandId.make("echo"),
+        messageId: MessageId.make("echo"),
+        text: "Answer: Ship",
+        attachments: [],
+        mode: "card",
+        createdBy: "system",
+        creationSource: "server",
+      });
+      const dispatch = orchestrator.dispatch;
+      const attempts = vi.spyOn(orchestrator, "dispatch");
+      if (scenario === "interrupted") {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const now = yield* DateTime.now;
+        const runningRun = (yield* threads.getThreadProjection(threadId)).runs[0]!;
+        attempts.mockImplementationOnce((command) =>
+          eventSink
+            .write({
+              events: [
+                {
+                  id: EventId.make("interrupted"),
+                  type: "run.updated",
+                  threadId,
+                  runId: runningRun.id,
+                  occurredAt: now,
+                  payload: { ...runningRun, status: "interrupted", completedAt: now },
+                },
+              ],
+            })
+            .pipe(Effect.orDie, Effect.andThen(dispatch(command))),
+        );
+        const result = yield* echo;
+        expect(result.run.id).not.toBe(first.run.id);
+        expect(attempts.mock.calls.map(([command]) => command)).toMatchObject([
+          {
+            commandId: "echo",
+            messageId: "echo",
+            dispatchMode: { type: "steer_active", targetRunId: first.run.id },
+          },
+          {
+            commandId: "echo:queue",
+            messageId: "echo",
+            dispatchMode: { type: "queue_after_active" },
+            explicitQueue: true,
+          },
+        ]);
+        expect((yield* echo).dispatch.replayed).toBe(true);
+        const projection = yield* threads.getThreadProjection(threadId);
+        expect(projection.messages.map((message) => message.id)).toEqual(["first", "echo"]);
+        expect(projection.runs.filter((run) => run.userMessageId === "echo")).toHaveLength(1);
+        return;
+      }
+      if (scenario === "lost acknowledgement") {
+        attempts.mockImplementationOnce((command) =>
+          dispatch(command).pipe(
+            Effect.andThen(
+              Effect.fail(
+                new Orchestrator.OrchestratorDispatchError({
+                  commandId: command.commandId,
+                  commandType: command.type,
+                }),
+              ),
+            ),
+          ),
+        );
+        expect((yield* Effect.flip(echo))._tag).toBe("OrchestratorDispatchError");
+        expect(attempts).toHaveBeenCalledTimes(1);
+      }
+      const result = yield* echo;
+      expect(result.delivery).toBe(steer ? "steered" : "queued");
+      expect(result.run.id === first.run.id).toBe(steer);
+      expect(result.message).toMatchObject({ createdBy: "system", creationSource: "server" });
+      expect((yield* echo).dispatch.replayed).toBe(true);
+      const projection = yield* threads.getThreadProjection(threadId);
+      expect(projection.messages).toHaveLength(2);
+      expect(projection.runs.find((run) => run.id === first.run.id)?.status).toBe("running");
+    }).pipe(Effect.provide(makeLayer({ adapters: [adapter] })));
+  },
+);
 
 it.effect("sendToThread steer starts one turn when no turn is running", () => {
   const projectId = ProjectId.make("project:steer-idle");
