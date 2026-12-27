@@ -111,38 +111,44 @@ function postToPage(view: WebView<object> | null, message: unknown) {
 // hydration so that layout cannot replace a cached settled height.
 const SIZE_CHANGED_METHOD = "ui/notifications/size-changed";
 const SETTLED_SIZE_SCRIPT = `(() => {
+  const root = document.documentElement;
+  let lastWidth, lastHeight;
+  function measure() {
+    const width = window.innerWidth;
+    const boxHeight = root.getBoundingClientRect().height;
+    const height = Math.ceil(
+      root.scrollHeight > root.clientHeight ? Math.max(root.scrollHeight, boxHeight) : boxHeight
+    );
+    if (width === lastWidth && height === lastHeight) return;
+    lastWidth = width;
+    lastHeight = height;
+    window.ReactNativeWebView.postMessage(JSON.stringify({
+      jsonrpc: "2.0", method: ${JSON.stringify(SIZE_CHANGED_METHOD)}, params: { height, width }
+    }));
+  }
+  let observing = false;
   function start() {
-    window.removeEventListener("message", onMessage);
-    const root = document.documentElement;
-    let lastWidth, lastHeight;
-    function measure() {
-      const width = window.innerWidth;
-      const boxHeight = root.getBoundingClientRect().height;
-      const height = Math.ceil(
-        root.scrollHeight > root.clientHeight ? Math.max(root.scrollHeight, boxHeight) : boxHeight
-      );
-      if (width === lastWidth && height === lastHeight) return;
-      lastWidth = width;
-      lastHeight = height;
-      window.ReactNativeWebView.postMessage(JSON.stringify({
-        jsonrpc: "2.0", method: ${JSON.stringify(SIZE_CHANGED_METHOD)}, params: { height, width }
-      }));
-    }
+    observing = true;
     const observer = window.ResizeObserver && new ResizeObserver(measure);
     observer?.observe(root);
     function observeBody() {
       if (document.body) observer?.observe(document.body);
-      measure();
     }
-    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", observeBody);
-    else requestAnimationFrame(observeBody);
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", () => { observeBody(); measure(); });
+    } else observeBody();
     window.addEventListener("load", measure);
     window.addEventListener("resize", measure);
   }
-  function onMessage({ data }) {
-    if (data?.method === ${JSON.stringify(htmlRenderSettledMessage({}).method)} || data?.result?.ok) start();
-  }
-  window.addEventListener("message", onMessage);
+  window.addEventListener("message", ({ data }) => {
+    if (data?.method !== ${JSON.stringify(htmlRenderSettledMessage({}).method)} && !data?.result?.ok) return;
+    requestAnimationFrame(() => {
+      if (!observing) start();
+      lastWidth = undefined;
+      lastHeight = undefined;
+      measure();
+    });
+  });
 })();true;`;
 
 const OVERFLOW_MESSAGE_TYPE = "t3-html-render-overflow";

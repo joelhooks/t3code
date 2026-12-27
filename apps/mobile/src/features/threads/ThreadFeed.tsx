@@ -384,9 +384,8 @@ import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
 import { findSettledHtmlCard } from "@t3tools/client-runtime/cartridges";
 import { useSettledHtmlCards } from "./settledHtmlCardsStore";
 import {
-  createHtmlCardMeasurement,
+  settledHtmlCardHeights,
   htmlCardFrameHeight,
-  type HtmlCardHeights,
   type HtmlCardSize,
 } from "./settledHtmlCardHeight";
 import { htmlRenderRowHeight, ThreadHtmlRender } from "./HtmlRenderWebView";
@@ -5340,36 +5339,35 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const historyLoading = props.historyControls?.loading ?? false;
   const hasHtmlRenders = presentedFeed.some((entry) => entry.type === "html-render");
   const settledCards = useSettledHtmlCards(hasHtmlRenders);
-  const [measureCard] = useState(createHtmlCardMeasurement);
-  const [cardHeights, setCardHeights] = useState<HtmlCardHeights>(() => new Map());
+  const cardHeights = useSyncExternalStore(settledHtmlCardHeights.subscribe, () =>
+    settledHtmlCardHeights.getSnapshot(feedThreadKey),
+  );
   const cardAnswer = (render: HtmlRenderReference) =>
     findSettledHtmlCard(settledCards, { ...threadRef, attachmentId: render.attachmentId });
   const htmlFrameHeight = (render: HtmlRenderReference) =>
     htmlCardFrameHeight(render, contentWidth, cardAnswer(render), cardHeights);
   const onHtmlCardSize = useStableCallback(
     (entry: Extract<ThreadFeedEntry, { type: "html-render" }>, size: HtmlCardSize) => {
-      const next = measureCard(
+      settledHtmlCardHeights.measure(
         entry.render,
         contentWidth,
         cardAnswer(entry.render),
         size,
         performance.now(),
-      );
-      if (!next) return;
-      const list = listRef.current;
-      if (list) {
-        // MVCP handles offscreen changes. A visible card can itself be the default
-        // anchor, so hold the text below it when that's at the reading line.
-        const state = list.getState();
-        const index = state.indexByKey(entry.id);
-        if (index !== undefined && index >= state.start && index <= state.end) {
+        () => {
+          const list = listRef.current;
+          if (!list) return;
+          // MVCP handles offscreen changes. A visible card can itself be the default
+          // anchor, so hold the text below it when that's at the reading line.
+          const state = list.getState();
+          const index = state.indexByKey(entry.id);
+          if (index === undefined || index < state.start || index > state.end) return;
           const reading = feedReadingAnchor(list, groupedFeed, anchorTopInset);
           if (reading && (state.indexByKey(reading.key) ?? -1) > index) {
             list.anchorVisibleContent({ key: reading.key });
           }
-        }
-      }
-      setCardHeights(next);
+        },
+      );
     },
   );
   const listExtraData = {
