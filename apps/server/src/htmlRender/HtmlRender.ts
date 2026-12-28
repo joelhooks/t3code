@@ -12,6 +12,7 @@ import {
   htmlRenderTheme,
   htmlRenderThemeFragment,
   injectHtmlRenderBootstrap,
+  validateHtmlRenderActions,
   type HtmlRenderReference,
 } from "@t3tools/shared/htmlRender";
 import {
@@ -33,7 +34,11 @@ import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { openMediaFile } from "../assets/MediaFile.ts";
 import { extractedTextPath, resolveAttachmentRelativePath } from "../attachmentPaths.ts";
-import { createAttachmentId, removeAttachmentFiles } from "../attachmentStore.ts";
+import {
+  createAttachmentId,
+  parseAttachmentUuid,
+  removeAttachmentFiles,
+} from "../attachmentStore.ts";
 import { makeIsServerInternalPath } from "../auth/serverInternalPaths.ts";
 import { resolveRootCliCommand } from "../cli/invocation.ts";
 import * as ServerConfig from "../config.ts";
@@ -203,6 +208,11 @@ export class HtmlRenderStoreError extends Schema.TaggedError<HtmlRenderStoreErro
   }
 }
 
+export class HtmlRenderActionsError extends Schema.TaggedError<HtmlRenderActionsError>()(
+  "HtmlRenderActionsError",
+  { message: Schema.String },
+) {}
+
 export type HtmlRenderPrepareError =
   | HtmlRenderImagesNotFoundError
   | HtmlRenderLocalImagesDeniedError
@@ -234,6 +244,7 @@ export class HtmlRender extends Context.Service<
         readonly threadId: ThreadId;
         readonly title: string;
         readonly height: number;
+        readonly actions?: ReadonlyArray<string> | undefined;
         readonly localImages: boolean;
       },
     ) => Effect.Effect<
@@ -243,6 +254,7 @@ export class HtmlRender extends Context.Service<
       | HtmlRenderFileTooLargeError
       | HtmlRenderPrepareError
       | HtmlRenderStoreError
+      | HtmlRenderActionsError
     >;
     readonly preview: (
       input: HtmlRenderSource & {
@@ -720,10 +732,15 @@ const make = Effect.gen(function* () {
       readonly threadId: ThreadId;
       readonly title: string;
       readonly height: number;
+      readonly actions?: ReadonlyArray<string> | undefined;
       readonly localImages: boolean;
     },
   ) {
     const source = yield* readSource(input);
+    if (input.actions !== undefined) {
+      const error = validateHtmlRenderActions(input.actions);
+      if (error !== undefined) return yield* new HtmlRenderActionsError({ message: error });
+    }
     const html = yield* prepare(source, input.localImages);
     // The `-html` id suffix makes the asset route serve it as a sandboxed text/html document.
     const attachmentId = createAttachmentId(input.threadId, "html");
@@ -741,6 +758,9 @@ const make = Effect.gen(function* () {
       attachmentId,
       title: input.title.trim().slice(0, HTML_RENDER_MAX_TITLE_LENGTH) || "HTML",
       height: clampHtmlRenderHeight(input.height),
+      ...(input.actions === undefined
+        ? {}
+        : { cardRef: parseAttachmentUuid(attachmentId)!.slice(0, 8), actions: [...input.actions] }),
     };
     return yield* fileSystem.writeFileString(filePath, html).pipe(
       Effect.mapError((cause) => new HtmlRenderStoreError({ cause })),

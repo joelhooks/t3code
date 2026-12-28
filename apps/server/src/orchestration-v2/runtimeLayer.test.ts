@@ -31,6 +31,8 @@ import { assert, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
 import type { ApplicationStoredEvent } from "@t3tools/contracts/applicationEvent";
 import {
+  AuthSessionId,
+  GuestMessageId,
   CheckpointId,
   CheckpointRef,
   CommandId,
@@ -73,7 +75,10 @@ import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
-import { createAttachmentId } from "../attachmentStore.ts";
+import { makeDynamicToolItem, turnItemUpdatedEvent } from "../../testkit/PersistenceFixtures.ts";
+import { stampCommand } from "./messageSender.ts";
+import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
+import { createAttachmentId, parseAttachmentUuid } from "../attachmentStore.ts";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import * as ServerConfig from "../config.ts";
@@ -545,7 +550,7 @@ const layerProjectDeletionTest = Layer.mergeAll(
   Layer.provide(layerGitWorkflowTest),
   Layer.provide(McpSessionRegistryTestkit.layer),
   Layer.provide(McpProviderSessions.layer),
-  Layer.provide(SqlitePersistence.layerMemory),
+  Layer.provideMerge(SqlitePersistence.layerMemory),
   Layer.provide(layerCheckpointStoreTest),
   // Exposed so tests can reach the attachments directory that resource cleanup removes from.
   Layer.provideMerge(layerServerConfig),
@@ -1037,6 +1042,196 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
     }),
   );
 
+  it.effect(
+    "native HTML card taps serialize with the message, survive replay and refuse inherited or missing pages",
+    () =>
+      Effect.gen(function* () {
+        const projects = yield* ProjectService.ProjectService;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const projectId = ProjectId.make("tap-project");
+        const sourceThreadId = ThreadId.make("tap-source");
+        const forkThreadId = ThreadId.make("TAP-SOURCE");
+        yield* projects.create({
+          commandId: CommandId.make("tap-project"),
+          projectId,
+          title: "Page family",
+          workspaceRoot: "/work/tap",
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("tap-create"),
+          threadId: sourceThreadId,
+          projectId,
+          title: "Page source",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const inherited = yield* writeHtmlRenderRun({
+          threadId: sourceThreadId,
+          key: "tap",
+          actions: ["Save the file", "Delete the file"],
+          ordinal: 1,
+        });
+        const fork = (sourceThreadId: ThreadId, runId: RunId, targetThreadId: ThreadId) =>
+          orchestrator.dispatch({
+            type: "thread.fork",
+            commandId: CommandId.make(`tap:${targetThreadId}`),
+            sourceThreadId,
+            targetThreadId,
+            sourcePoint: { type: "run", runId },
+            createdBy: "user",
+            creationSource: "web",
+          });
+        const sql = yield* SqlClient.SqlClient;
+        const { attachmentId } = inherited;
+        const cardRef = parseAttachmentUuid(attachmentId)!.slice(0, 8);
+        const now = yield* DateTime.now;
+        const tap = (
+          id: string,
+          options: {
+            threadId?: ThreadId;
+            bot?: boolean;
+            agent?: boolean;
+            guest?: boolean;
+            person?: boolean;
+            index?: number;
+            attachmentId?: string;
+          } = {},
+        ) =>
+          orchestrator
+            .dispatch(
+              stampCommand(
+                {
+                  type: "message.dispatch",
+                  threadId: options.threadId ?? sourceThreadId,
+                  commandId: CommandId.make(id),
+                  messageId: MessageId.make(id),
+                  text: "/logout",
+                  attachments: [],
+                  typedByPerson: true,
+                  context: { version: 1, records: [] },
+                  createdBy: options.agent ? "agent" : "user",
+                  creationSource: options.agent ? "mcp" : "web",
+                  dispatchMode: { type: "start_immediately" },
+                  ...(options.guest ? { guestMessageId: GuestMessageId.make("guest") } : {}),
+                  htmlCardAction: {
+                    attachmentId: options.attachmentId ?? attachmentId,
+                    actionIndex: options.index ?? 1,
+                  },
+                },
+                {
+                  sessionId: AuthSessionId.make(id),
+                  method: "dpop-access-token",
+                  subject: "test",
+                  receivedAt: now,
+                  deviceType: options.bot ? "bot" : "mobile",
+                  proofKeyThumbprint: "key",
+                },
+              ),
+            )
+            .pipe(Effect.provideService(CommandSentByPerson, options.person ?? true));
+        yield* fork(sourceThreadId, inherited.runId, forkThreadId);
+        for (const [i, options] of [
+          { bot: true },
+          { agent: true },
+          { person: false },
+          { guest: true },
+          { index: 3 },
+          { threadId: forkThreadId },
+        ].entries()) {
+          yield* tap(`tap-refuse-${i}`, options).pipe(Effect.flip);
+        }
+        const rows = sql`SELECT answered_by_session_id,answered_by_proof_key_thumbprint FROM orchestration_v2_html_card_answers WHERE thread_id = ${sourceThreadId}`;
+        yield* sql`CREATE TEMP TRIGGER fail_tap BEFORE INSERT ON orchestration_v2_projection_messages WHEN NEW.message_id = 'tap-failure' BEGIN SELECT RAISE(ABORT,'test failure'); END`;
+        yield* tap("tap-failure").pipe(Effect.flip);
+        yield* sql`DROP TRIGGER fail_tap`;
+        assert.lengthOf(yield* rows, 0);
+        const results = yield* Effect.all(
+          [tap("tap-a").pipe(Effect.result), tap("tap-b").pipe(Effect.result)],
+          { concurrency: "unbounded" },
+        );
+        const success = results.find((result) => result._tag === "Success")?.success;
+        const failure = results.find((result) => result._tag === "Failure")?.failure;
+        assert.include(userFacingDispatchErrorMessage(failure) ?? "", "already_answered");
+        const id = results[0]._tag === "Success" ? "tap-a" : "tap-b";
+        const replay = yield* tap(id);
+        assert.isTrue(replay.replayed);
+        assert.equal(replay.sequence, success?.sequence);
+        const message = replay.storedEvents.flatMap(({ event }) =>
+          event.type === "message.updated" ? [event.payload] : [],
+        )[0]!;
+        const action = { attachmentId, cardRef, label: "Save the file", actionIndex: 1 };
+        assert.deepEqual(message.htmlCardAction, action);
+        assert.equal(message.text, `Save the file\n[ref: ${cardRef}:1]`);
+        assert.equal(message.creationSource, "html_card");
+        assert.isUndefined(senderOf(message)?.typedByPerson);
+        assert.isUndefined(message.context);
+        assert.deepEqual(yield* rows, [
+          { answered_by_session_id: id, answered_by_proof_key_thumbprint: "key" },
+        ]);
+        const answers = [{ ...action, answeredAt: DateTime.formatIso(message.createdAt) }];
+        assert.deepEqual(
+          (yield* projections.getThreadSnapshot(sourceThreadId)).projection.answeredHtmlCards,
+          answers,
+        );
+        assert.deepEqual(
+          (yield* projections.getThreadSnapshotWindow(sourceThreadId, { rowLimit: 1 })).projection
+            .answeredHtmlCards,
+          answers,
+        );
+        const after = ThreadId.make("tap-after");
+        yield* fork(sourceThreadId, inherited.runId, after);
+        yield* tap("tap-after-fork", { threadId: after }).pipe(Effect.flip);
+        const moved = ThreadId.make("thread:import:destination");
+        const sink = yield* EventSink.EventSinkV2;
+        assert.equal(
+          yield* sink.resolveHtmlCardAction(moved, {
+            attachmentId: createAttachmentId(moved, "html")!,
+            actionIndex: 1,
+          }),
+          "This HTML card cannot be answered in this thread.",
+        );
+        const missing = yield* writeHtmlRenderRun({
+          threadId: sourceThreadId,
+          key: "missing",
+          ordinal: 3,
+          actions: ["Save changes"],
+        });
+        const queued = yield* tap("tap-queued", { attachmentId: missing.attachmentId });
+        const queuedRun = queued.storedEvents.find(({ event }) => event.type === "message.updated")!
+          .event.runId!;
+        const edit = yield* orchestrator
+          .dispatch({
+            type: "queued-run.edit",
+            commandId: CommandId.make("edit-tap"),
+            threadId: sourceThreadId,
+            runId: queuedRun,
+            text: "Replace answer",
+          })
+          .pipe(Effect.provideService(CommandSentByPerson, true), Effect.flip);
+        assert.include(userFacingDispatchErrorMessage(edit) ?? "", "cannot be edited");
+        const expired = yield* writeHtmlRenderRun({
+          threadId: sourceThreadId,
+          key: "expired",
+          ordinal: 5,
+          actions: ["Save changes"],
+        });
+        yield* sql`DELETE FROM orchestration_v2_projection_turn_items WHERE run_id = ${expired.runId}`;
+        assert.include(
+          userFacingDispatchErrorMessage(
+            yield* tap("tap-missing", { attachmentId: expired.attachmentId }).pipe(Effect.flip),
+          ) ?? "",
+          "no longer available",
+        );
+      }),
+  );
+
   it.effect("deleted sources keep the html_render pages any live fork shows", () =>
     Effect.gen(function* () {
       const projects = yield* ProjectService.ProjectService;
@@ -1375,19 +1570,51 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         worktreePath: cwd,
       });
 
-      const completeMessage = (name: string) =>
+      const attachmentId = createAttachmentId(threadId, "html")!;
+      const cardRef = parseAttachmentUuid(attachmentId)!.slice(0, 8);
+      const tap = (name: string) =>
         Effect.gen(function* () {
-          yield* orchestrator.dispatch({
-            type: "message.dispatch",
-            commandId: CommandId.make(name),
-            createdBy: "user",
-            creationSource: "web",
-            threadId,
-            messageId: MessageId.make(name),
-            text: name,
-            attachments: [],
-            dispatchMode: { type: "start_immediately" },
-          });
+          return yield* orchestrator
+            .dispatch(
+              stampCommand(
+                {
+                  type: "message.dispatch",
+                  commandId: CommandId.make(name),
+                  threadId,
+                  messageId: MessageId.make(name),
+                  text: "",
+                  attachments: [],
+                  createdBy: "user",
+                  creationSource: "mobile",
+                  dispatchMode: { type: "queue_after_active" },
+                  htmlCardAction: { attachmentId, actionIndex: 1 },
+                },
+                {
+                  sessionId: AuthSessionId.make("rewind"),
+                  method: "dpop-access-token",
+                  subject: "test",
+                  receivedAt: yield* DateTime.now,
+                  deviceType: "mobile",
+                },
+              ),
+            )
+            .pipe(Effect.provideService(CommandSentByPerson, true));
+        });
+      const completeMessage = (name: string, answer = false) =>
+        Effect.gen(function* () {
+          if (answer) yield* tap(name);
+          else
+            yield* orchestrator.dispatch({
+              type: "message.dispatch",
+              commandId: CommandId.make(name),
+              createdBy: "user",
+              creationSource: "web",
+              threadId,
+              messageId: MessageId.make(name),
+              text: name,
+              attachments: [],
+              dispatchMode: { type: "start_immediately" },
+            });
           const projection = yield* orchestrator.getThreadProjection(threadId);
           const run = projection.runs.find((candidate) => candidate.userMessageId === name)!;
           const node = projection.nodes.find((candidate) => candidate.id === run.rootNodeId)!;
@@ -1466,7 +1693,28 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         });
 
       const first = yield* completeMessage("non-git-first");
-      const second = yield* completeMessage("non-git-second");
+      yield* eventSink.write({
+        events: [
+          turnItemUpdatedEvent(
+            "rewind-card",
+            makeDynamicToolItem(threadId, TurnItemId.make("rewind-card"), yield* DateTime.now, {
+              runId: first.run.id,
+              status: "completed",
+              toolName: "mcp__t3-code__html_render",
+              output: {
+                htmlRender: {
+                  attachmentId,
+                  cardRef,
+                  height: 300,
+                  title: "File",
+                  actions: ["Save the file"],
+                },
+              },
+            }),
+          ),
+        ],
+      });
+      const second = yield* completeMessage("non-git-second", true);
       const before = yield* orchestrator.getThreadProjection(threadId);
       assert.equal(
         before.checkpoints.find((checkpoint) => checkpoint.id === first.checkpoint.id)?.runId,
@@ -1522,6 +1770,14 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         });
 
       yield* rewind("non-git-rewind-first");
+      assert.equal(
+        (yield* orchestrator.getThreadProjection(threadId)).answeredHtmlCards?.[0]?.label,
+        "Save the file",
+      );
+      assert.include(
+        userFacingDispatchErrorMessage(yield* tap("repeat-rewound").pipe(Effect.flip)) ?? "",
+        "already_answered",
+      );
       assert.equal(rollbackThread.mock.calls[0]![0].target.type, "thread_start");
       assert.deepEqual(
         rollbackThread.mock.calls[0]![0].providerThreadTurns.map((turn) => turn.id),
@@ -3042,6 +3298,7 @@ it.layer(layerLegacyImportTest)("OrchestrationV2 legacy import", (it) => {
 const writeHtmlRenderRun = Effect.fn("test.writeHtmlRenderRun")(function* (input: {
   readonly threadId: ThreadId;
   readonly key: string;
+  readonly actions?: readonly string[];
   readonly ordinal: number;
 }) {
   const eventSink = yield* EventSink.EventSinkV2;
@@ -3128,14 +3385,26 @@ const writeHtmlRenderRun = Effect.fn("test.writeHtmlRenderRun")(function* (input
           output: [
             {
               type: "text",
-              text: JSON.stringify({ htmlRender: { attachmentId, title: "Page", height: 300 } }),
+              text: JSON.stringify({
+                htmlRender: {
+                  attachmentId,
+                  title: "Page",
+                  height: 300,
+                  ...(input.actions
+                    ? {
+                        actions: input.actions,
+                        cardRef: parseAttachmentUuid(attachmentId)!.slice(0, 8),
+                      }
+                    : {}),
+                },
+              }),
             },
           ],
         },
       },
     ],
   });
-  return { runId, pagePath };
+  return { runId, pagePath, attachmentId };
 });
 
 it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {

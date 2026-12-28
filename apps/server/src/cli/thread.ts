@@ -1549,6 +1549,7 @@ const threadShowCommand = Command.make("show", {
                 runId: item.runId,
                 createdBy: item.createdBy,
                 creationSource: item.creationSource,
+                ...(item.htmlCardAction ? { htmlCardAction: item.htmlCardAction } : {}),
                 senderThreadId: item.senderThreadId ?? null,
                 text,
               })),
@@ -1578,7 +1579,9 @@ const threadShowCommand = Command.make("show", {
             yield* Console.log(`Error: ${error}`);
           }
           for (const entry of messages) {
-            yield* Console.log(`\n[${entry.role}]\n${entry.text}`);
+            yield* Console.log(
+              `\n[${entry.htmlCardAction ? "user · tapped HTML card button" : entry.role}]\n${entry.text}`,
+            );
           }
         }),
       );

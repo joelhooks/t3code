@@ -2,6 +2,8 @@ import * as NodeVM from "node:vm";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
+  validateHtmlRenderActions,
+  htmlRenderReferencesEqual,
   createHtmlRenderReplyHandler,
   htmlRenderSettledMessage,
   readHtmlRenderReplyRequest,
@@ -11,7 +13,7 @@ import {
   readHtmlRenderImageRequest,
   readHtmlRenderLinkRequest,
 } from "./htmlRender.ts";
-import { htmlRenderFromToolItem } from "./toolOutput.ts";
+import { compactDynamicToolOutput, htmlRenderFromToolItem } from "./toolOutput.ts";
 
 const reference = { attachmentId: "thread-abc-123.html", title: "Chart", height: 420 };
 
@@ -973,5 +975,60 @@ describe("htmlRenderFromToolItem", () => {
     ] as const) {
       expect(htmlRenderFromToolItem({ toolName, output })).toEqual(reference);
     }
+  });
+});
+
+describe("native HTML actions", () => {
+  it("accepts only distinct verbatim ASCII labels", () => {
+    for (const labels of [
+      [],
+      ["A", "B", "C", "D", "E"],
+      ["A", "a"],
+      ...[
+        "",
+        " ",
+        " a",
+        "a ",
+        "a  b",
+        "a".repeat(61),
+        "a\n",
+        "a\t",
+        "a\x7f",
+        "a\u0000",
+        "aא",
+        "aش",
+        "a\u202e",
+        "a\u200b",
+        "aа",
+        "a\u00a0b",
+        "a💡",
+        "/go",
+        "$go",
+        "@go",
+        "!go",
+        "#go",
+      ].map((label) => [label]),
+    ]) {
+      expect(validateHtmlRenderActions(labels), JSON.stringify(labels)).toBeDefined();
+    }
+    expect(
+      validateHtmlRenderActions([
+        "A".repeat(60),
+        "1 more",
+        "Read [details](url)",
+        "Open https://example.org",
+      ]),
+    ).toBeUndefined();
+  });
+  it("preserves complete actions across repeated compaction within the metadata limit", () => {
+    const page = {
+      ...reference,
+      cardRef: "12de34ab",
+      actions: ["Save all changes", "Skip changes"],
+    };
+    const compact = compactDynamicToolOutput({ htmlRender: page, sentMessage: "界".repeat(4000) });
+    expect(compactDynamicToolOutput(compact)?.htmlRender).toEqual(page);
+    expect(new TextEncoder().encode(JSON.stringify(compact)).length).toBeLessThanOrEqual(8192);
+    expect(htmlRenderReferencesEqual(page, { ...page, actions: ["Skip changes"] })).toBe(false);
   });
 });

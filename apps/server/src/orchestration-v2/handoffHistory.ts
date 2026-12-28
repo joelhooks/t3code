@@ -207,6 +207,7 @@ export const handoffMessages = Effect.fn("orchestrationV2.handoffMessages")(func
         ...message,
         ...facts,
         sender,
+        ...(item.htmlCardAction ? { tappedHtmlCard: true as const } : {}),
         ...(resumed ? { usageLimitResume: true } : {}),
         ...(isAnswer(item) ||
         isApprovalFeedback(item) ||
@@ -254,6 +255,8 @@ function outcome(message: OrchestrationV2HistoricalMessage): string | undefined 
 }
 
 function author(message: OrchestrationV2HistoricalMessage): string {
+  if (message.tappedHtmlCard)
+    return "user tapped HTML card button, for that action at that time only";
   if (message.openWork) return "open work";
   if (message.sender === "unrecorded") return "answer to a question; who gave it was not recorded";
   if (message.decision) return "user decided, for that action at that time only";

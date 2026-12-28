@@ -150,6 +150,10 @@ export const dispatchCommand = Effect.fn("ThreadMessageIntake.dispatchCommand")(
   sender: { readonly managesProviders: boolean; readonly client?: ClientSender },
 ) {
   const incoming = stampCommand(received, sender.client);
+  if (incoming.type === "message.dispatch" && incoming.htmlCardAction) {
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    return yield* threads.dispatch(incoming);
+  }
   const command =
     incoming.type === "message.dispatch"
       ? yield* withGuestAttachments(incoming)

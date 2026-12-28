@@ -82,13 +82,19 @@ type MessageDispatchMode = Extract<
  * With attachments the same text is an ordinary prompt.
  */
 export function isProviderSignOutPrompt(message: {
+  readonly htmlCardAction?: unknown;
   readonly text: string;
   readonly attachments: ReadonlyArray<ChatAttachment>;
 }): boolean {
-  return message.attachments.length === 0 && message.text.trim().toLowerCase() === "/logout";
+  return (
+    message.htmlCardAction === undefined &&
+    message.attachments.length === 0 &&
+    message.text.trim().toLowerCase() === "/logout"
+  );
 }
 
 export function isNativeMaintenanceCommand(message: {
+  readonly htmlCardAction?: unknown;
   readonly text: string;
   readonly attachments: ReadonlyArray<ChatAttachment>;
   readonly context?:
@@ -96,6 +102,7 @@ export function isNativeMaintenanceCommand(message: {
     | undefined;
 }): boolean {
   return (
+    message.htmlCardAction === undefined &&
     message.attachments.length === 0 &&
     ["/compact", "/logout"].includes(message.text.trim().toLowerCase())
   );

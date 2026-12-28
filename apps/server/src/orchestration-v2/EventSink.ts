@@ -9,6 +9,7 @@ import {
   type ProjectId,
 } from "@t3tools/contracts/baseSchemas";
 import {
+  type OrchestrationV2HtmlCardAction,
   type OrchestrationV2Run,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2Subagent,
@@ -43,6 +44,7 @@ import type { UnsequencedProjectEvent } from "../persistence/OrchestrationEventS
 import { projectStoredEventForWire } from "./WireProjection.ts";
 import { makeRunOutcomeRecorder, type RunOutcome } from "./RunMetrics.ts";
 
+import * as HtmlCardAnswers from "./HtmlCardAnswers.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventStore from "./EventStore.ts";
@@ -240,7 +242,16 @@ export interface EventSinkV2Shape {
     },
     EventSinkV2Error
   >;
+  readonly htmlCardAnswerCommand: (
+    threadId: ThreadId,
+    attachmentId: string,
+  ) => Effect.Effect<string | undefined, EventSinkV2Error>;
+  readonly resolveHtmlCardAction: (
+    threadId: ThreadId,
+    action: Pick<OrchestrationV2HtmlCardAction, "attachmentId" | "actionIndex">,
+  ) => Effect.Effect<OrchestrationV2HtmlCardAction | string, EventSinkV2Error>;
   readonly commitCommand: (input: {
+    readonly htmlCardMessageId?: string;
     readonly commandId: CommandId;
     readonly threadId: ThreadId;
     readonly commandType: string;
@@ -1339,6 +1350,35 @@ const layerBase: Layer.Layer<
             return { ...existing, committed: false as const, cancelledEffectIds: [] };
           }
 
+          if (input.htmlCardMessageId !== undefined) {
+            const event = input.events.find(
+              (event) =>
+                event.type === "message.updated" && event.payload.id === input.htmlCardMessageId,
+            );
+            const error =
+              event?.type === "message.updated" && event.threadId === input.threadId
+                ? yield* HtmlCardAnswers.reserve(sql, input.commandId, event.payload)
+                : "No HTML card answer was recorded.";
+            if (error) {
+              const receipt: CommandReceiptStore.CommandReceiptV2 = {
+                commandId: input.commandId,
+                threadId: input.threadId,
+                commandType: input.commandType,
+                acceptedAt: input.acceptedAt,
+                resultSequence: yield* eventStore.latestSequence({ threadId: input.threadId }),
+                status: "rejected",
+                error,
+              };
+              yield* commandReceipts.upsert(receipt);
+              return {
+                receipt,
+                storedEvents: [],
+                committed: false as const,
+                cancelledEffectIds: [],
+              };
+            }
+          }
+
           // Maintenance can purge a deleted source. Only a fork can reuse a run
           // still shown by another live fork. A merge-back needs a live source.
           if (input.commandType === "thread.fork" || input.commandType === "thread.merge_back") {
@@ -1783,6 +1823,17 @@ const layerBase: Layer.Layer<
     );
 
     return EventSinkV2.of({
+      htmlCardAnswerCommand: (threadId, attachmentId) =>
+        sql<{
+          command_id: string;
+        }>`SELECT command_id FROM orchestration_v2_html_card_answers WHERE thread_id = ${threadId} AND attachment_id = ${attachmentId}`.pipe(
+          Effect.map((rows) => rows[0]?.command_id),
+          Effect.mapError((cause) => new EventSinkStreamError({ threadId, cause })),
+        ),
+      resolveHtmlCardAction: (threadId, action) =>
+        HtmlCardAnswers.resolve(sql, threadId, action).pipe(
+          Effect.mapError((cause) => new EventSinkStreamError({ threadId, cause })),
+        ),
       consumeProviderEvents: coordinator.consume,
       withProviderBatch,
       write: (input) =>

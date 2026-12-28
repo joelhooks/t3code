@@ -88,3 +88,24 @@ describe("V2 preview upgrade", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 });
+
+it.effect.each(["fresh", "183"])(
+  "creates HTML answer storage on %s and preserves it at startup",
+  (start) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const exists = sql`SELECT name FROM sqlite_master WHERE name IN ('orchestration_v2_html_card_answers','orchestration_v2_html_card_answers_thread_idx')`;
+      if (start === "183") {
+        yield* runMigrations({ toMigrationInclusive: 183 });
+        yield* sql`PRAGMA query_only = 1`;
+        yield* runMigrations();
+        assert.lengthOf(yield* exists, 0);
+        yield* sql`PRAGMA query_only = 0`;
+      }
+      yield* runMigrations();
+      assert.lengthOf(yield* exists, 2);
+      yield* sql`INSERT INTO orchestration_v2_html_card_answers VALUES ('a','t','12345678',1,'Save','c','m',NULL,NULL,NULL,NULL,'2026-01-01T00:00:00.000Z')`;
+      assert.deepEqual(yield* runMigrations(), []);
+      assert.lengthOf(yield* sql`SELECT attachment_id FROM orchestration_v2_html_card_answers`, 1);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+);

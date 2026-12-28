@@ -159,6 +159,23 @@ const OrchestrationV2CreationFields = {
   creationSource: OrchestrationV2CreationSource,
 } as const;
 
+const HtmlCardSelection = Schema.Struct({
+  attachmentId: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+  actionIndex: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 4 })),
+});
+export const OrchestrationV2HtmlCardAction = Schema.Struct({
+  ...HtmlCardSelection.fields,
+  cardRef: Schema.String.check(Schema.isPattern(/^[0-9a-f]{8}$/)),
+  label: TrimmedNonEmptyString,
+});
+export type OrchestrationV2HtmlCardAction = typeof OrchestrationV2HtmlCardAction.Type;
+
+export const OrchestrationV2AnsweredHtmlCard = Schema.Struct({
+  ...OrchestrationV2HtmlCardAction.fields,
+  answeredAt: IsoDateTime,
+});
+export type OrchestrationV2AnsweredHtmlCard = typeof OrchestrationV2AnsweredHtmlCard.Type;
+
 /**
  * The linked environment whose agent started this work here: its MCP session, label and paired
  * access. Set at creation and carried by derived work. Only `adopted` changes, once, when a user
@@ -811,6 +828,7 @@ export const RUN_STOPPED_BY_USER_REASON = "Stopped by user";
 export const RUN_STOPPED_BY_PROVIDER_REASON = "Stopped by the provider";
 
 interface CompactionMessageFields {
+  readonly htmlCardAction?: unknown;
   readonly role: string;
   readonly delivery?: OrchestrationV2MessageDelivery | "async" | undefined;
   readonly text: string;
@@ -823,6 +841,7 @@ interface CompactionMessageFields {
 /** A prompt that only asks the provider to compact, so its turn is the compaction itself. */
 export function isCompactionCommandMessage(message: CompactionMessageFields): boolean {
   return (
+    message.htmlCardAction === undefined &&
     message.role === "user" &&
     !(typeof message.delivery === "object" && isQuietMessageDelivery(message.delivery)) &&
     message.text.trim().toLowerCase() === IDLE_COMPACTION_TEXT &&
@@ -845,6 +864,7 @@ export function withMessageSenderNote(
     readonly senderThreadId?: ThreadId | undefined;
     readonly linkedSender?: OrchestrationV2LinkedSender | undefined;
     readonly delivery?: OrchestrationV2MessageDelivery | undefined;
+    readonly htmlCardAction?: OrchestrationV2HtmlCardAction | undefined;
   },
   text: string,
 ): string {
@@ -861,6 +881,9 @@ export function withMessageSenderNote(
             : message.creationSource === "html_card"
               ? "[T3 Code: this message was confirmed and sent from an embedded HTML card, not typed directly in the composer.]"
               : undefined;
+  if (message.htmlCardAction !== undefined) {
+    return `[T3 Code: the user tapped native action button ${message.htmlCardAction.actionIndex} on HTML card ${message.htmlCardAction.attachmentId} (ref ${message.htmlCardAction.cardRef}), not typed directly in the composer.]${text === "" ? "" : `\n\n${text}`}`;
+  }
   if (note === undefined || LEADING_COMMAND.test(text)) return text;
   const delivery = agent ? message.delivery : undefined;
   const attribution = [
@@ -883,10 +906,11 @@ export type OrchestrationV2GoalCommand =
 
 /** Reads a `/goal` control message. Messages with attachments are ordinary prompts. */
 export function parseGoalCommand(message: {
+  readonly htmlCardAction?: unknown;
   readonly text: string;
   readonly attachments?: ReadonlyArray<unknown> | undefined;
 }): OrchestrationV2GoalCommand | null {
-  if ((message.attachments?.length ?? 0) > 0) return null;
+  if (message.htmlCardAction !== undefined || (message.attachments?.length ?? 0) > 0) return null;
   const match = /^\/goal(?:\s+([\s\S]*))?$/u.exec(message.text.trim());
   if (match === null) return null;
   const argument = (match[1] ?? "").trim();
@@ -1591,6 +1615,7 @@ export const OrchestrationV2HistoricalMessage = Schema.Struct({
    * its work: its messages are kept like the user's, but they are never the user's word.
    * `unrecorded` is an answer to a question that does not say who gave it.
    */
+  tappedHtmlCard: Schema.optionalKey(Schema.Literal(true)),
   sender: Schema.optional(Schema.Literals(["user", "director", "other", "unrecorded"])),
   /** An answer to a question or a confirmed card: consent for one past action at most. */
   decision: Schema.optional(Schema.Literal(true)),
@@ -1966,6 +1991,7 @@ export const OrchestrationV2ConversationMessage = Schema.Struct({
   ),
   /** The fresh scheduled session whose question this message answers, which it continues. */
   askingProviderThreadId: Schema.optional(ProviderThreadId),
+  htmlCardAction: Schema.optional(OrchestrationV2HtmlCardAction),
 });
 export type OrchestrationV2ConversationMessage = typeof OrchestrationV2ConversationMessage.Type;
 
@@ -2457,6 +2483,7 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       linkedSender: Schema.optional(OrchestrationV2LinkedSender),
       delivery: Schema.optional(OrchestrationV2MessageDelivery),
       idleCompaction: Schema.optional(OrchestrationV2IdleCompaction),
+      htmlCardAction: OrchestrationV2ConversationMessage.fields.htmlCardAction,
       workflowScript: OrchestrationV2ConversationMessage.fields.workflowScript,
       freshContext: OrchestrationV2Run.fields.freshContext,
       inputIntent: OrchestrationV2UserMessageInputIntent,
@@ -2953,6 +2980,7 @@ export const OrchestrationV2ThreadProjection = Schema.Struct({
       item: ForwardCompatibleUnion(OrchestrationV2TurnItem.members, "type"),
     })),
   ),
+  answeredHtmlCards: Schema.optional(Schema.Array(OrchestrationV2AnsweredHtmlCard)),
   updatedAt: Schema.DateTimeUtc,
 });
 export type OrchestrationV2ThreadProjection = typeof OrchestrationV2ThreadProjection.Type;
@@ -4172,6 +4200,7 @@ export const OrchestrationV2Command = Schema.Union([
     askingProviderThreadId: Schema.optional(ProviderThreadId),
     /** Sends this pending guest message; the server uses the guest's text, not `text`. */
     guestMessageId: Schema.optional(GuestMessageId),
+    htmlCardAction: Schema.optional(HtmlCardSelection),
     ...OrchestrationV2CreationFields,
     scheduledTaskId: Schema.optional(ScheduledTaskId),
     senderThreadId: Schema.optional(ThreadId),

@@ -18,7 +18,11 @@ import {
   reconciledV2PreviewHistory,
   reconcileV2PreviewMigration,
 } from "./reconcileV2PreviewMigration.ts";
-import { ensureForkQuietContextIndexes, isTrailingForkMigration } from "./forkIndexes.ts";
+import {
+  ensureForkQuietContextIndexes,
+  ensureHtmlCardAnswersTable,
+  isTrailingForkMigration,
+} from "./forkIndexes.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", () => import("./Migrations/001_OrchestrationEvents.ts")],
@@ -751,6 +755,7 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
   );
   if (toMigrationInclusive === undefined) {
     yield* ensureForkQuietContextIndexes();
+    yield* ensureHtmlCardAnswersTable();
   }
   const migrations = executedMigrations.map(([id, name]) => `${id}_${name}`);
   yield* migrations.length === 0

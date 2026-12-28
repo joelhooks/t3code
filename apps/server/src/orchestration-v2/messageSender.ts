@@ -198,7 +198,11 @@ export const stampCommand = <C extends OrchestrationV2Command>(
     // A guest's words are not the sender's.
     case "message.dispatch":
       return command.guestMessageId === undefined
-        ? withClientSender(command, client, command.typedByPerson)
+        ? withClientSender(
+            command,
+            client,
+            command.htmlCardAction ? undefined : command.typedByPerson,
+          )
         : command;
     case "queued-run.edit":
     case "runtime-request.respond":

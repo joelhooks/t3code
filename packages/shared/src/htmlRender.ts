@@ -45,12 +45,40 @@ export const HTML_RENDER_MAX_HEIGHT = 2000;
 // page that grows with its frame, since vh units are rejected at publish.
 export const HTML_RENDER_MAX_FIT_HEIGHT = 20_000;
 export const HTML_RENDER_MAX_TITLE_LENGTH = 200;
+export const HTML_RENDER_MAX_ACTIONS = 4;
+export const HTML_RENDER_MAX_ACTION_LABEL_LENGTH = 60;
+
+/** The labels are stored verbatim and rendered as plain text by every client. */
+export function validateHtmlRenderActions(actions: ReadonlyArray<string>): string | undefined {
+  if (actions.length === 0 || actions.length > HTML_RENDER_MAX_ACTIONS) {
+    return `HTML card actions must contain 1 to ${HTML_RENDER_MAX_ACTIONS} labels.`;
+  }
+  const seen = new Set<string>();
+  for (const label of actions) {
+    if (
+      label.length === 0 ||
+      label.length > HTML_RENDER_MAX_ACTION_LABEL_LENGTH ||
+      label.trim() !== label ||
+      label.includes("  ") ||
+      !/^[\x20-\x7E]+$/.test(label) ||
+      !/^[A-Za-z0-9]/.test(label)
+    ) {
+      return `HTML card action labels must be printable ASCII, start with a letter or number, and contain no leading, trailing, or consecutive spaces. Labels are limited to ${HTML_RENDER_MAX_ACTION_LABEL_LENGTH} characters.`;
+    }
+    const key = label.toLowerCase();
+    if (seen.has(key)) return "HTML card action labels must be unique, ignoring case.";
+    seen.add(key);
+  }
+  return undefined;
+}
 
 export interface HtmlRenderReference {
   readonly attachmentId: string;
   readonly title: string;
   readonly height: number;
   readonly heights?: ReadonlyArray<readonly [width: number, height: number]>;
+  readonly cardRef?: string;
+  readonly actions?: ReadonlyArray<string>;
 }
 
 export const HTML_RENDER_MEASURE_WIDTHS = [320, 375, 430, 520, 640, 728, 860, 1000, 1144] as const;
@@ -81,7 +109,10 @@ function readMeasuredHeights(value: unknown) {
 
 export function readHtmlRenderReference(value: unknown): HtmlRenderReference | undefined {
   if (typeof value !== "object" || value === null) return undefined;
-  const { attachmentId, title, height, heights } = value as Record<string, unknown>;
+  const { attachmentId, title, height, heights, cardRef, actions } = value as Record<
+    string,
+    unknown
+  >;
   if (
     typeof attachmentId !== "string" ||
     attachmentId.length === 0 ||
@@ -93,11 +124,21 @@ export function readHtmlRenderReference(value: unknown): HtmlRenderReference | u
     return undefined;
   }
   const measured = readMeasuredHeights(heights);
+  const validActions =
+    Array.isArray(actions) &&
+    actions.every((label): label is string => typeof label === "string") &&
+    validateHtmlRenderActions(actions) === undefined
+      ? [...actions]
+      : undefined;
+  const validCardRef =
+    typeof cardRef === "string" && /^[0-9a-f]{8}$/.test(cardRef) ? cardRef : undefined;
   return {
     attachmentId,
     title: title.trim().slice(0, HTML_RENDER_MAX_TITLE_LENGTH) || "HTML",
     height: clampHtmlRenderHeight(height),
     ...(measured === undefined ? {} : { heights: measured }),
+    ...(validCardRef === undefined ? {} : { cardRef: validCardRef }),
+    ...(validActions === undefined ? {} : { actions: validActions }),
   };
 }
 
@@ -106,6 +147,9 @@ export function htmlRenderReferencesEqual(left: HtmlRenderReference, right: Html
     left.attachmentId === right.attachmentId &&
     left.title === right.title &&
     left.height === right.height &&
+    left.cardRef === right.cardRef &&
+    (left.actions ?? []).length === (right.actions ?? []).length &&
+    (left.actions ?? []).every((label, index) => right.actions?.[index] === label) &&
     (left.heights ?? []).length === (right.heights ?? []).length &&
     (left.heights ?? []).every(
       ([width, height], index) =>

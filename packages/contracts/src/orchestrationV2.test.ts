@@ -767,6 +767,25 @@ it("takes a root command's reason only as one short line, since a person approve
 });
 
 describe("withMessageSenderNote", () => {
+  it("always attributes a native HTML button, including command-looking text", () => {
+    expect(
+      withMessageSenderNote(
+        {
+          createdBy: "user",
+          creationSource: "html_card",
+          htmlCardAction: {
+            attachmentId: "test-html",
+            actionIndex: 1,
+            cardRef: "abcdef12",
+            label: "Save file",
+          },
+        },
+        "/compact",
+      ),
+    ).toBe(
+      "[T3 Code: the user tapped native action button 1 on HTML card test-html (ref abcdef12), not typed directly in the composer.]\n\n/compact",
+    );
+  });
   const thread = {
     createdBy: "agent",
     creationSource: "mcp",

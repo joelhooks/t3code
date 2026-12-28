@@ -246,6 +246,7 @@ export const make = Effect.gen(function* () {
       sideChats: true,
       vcsBranchStatus: true,
       inlineMessageContext: true,
+      htmlCardActions: true,
       requiredWorktreeBootstrap: true,
       worktreeLaunchWithoutBaseRef: true,
       threadSettlement: true,

@@ -33,3 +33,30 @@ export const ensureForkQuietContextIndexes = Effect.fn("ensureForkQuietContextIn
     `;
   },
 );
+
+/** Native HTML-card answers are durable application state, so they are created outside numbered migrations. */
+export const ensureHtmlCardAnswersTable = Effect.fn("ensureHtmlCardAnswersTable")(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const [queryOnly] = yield* sql<{ readonly query_only: number }>`PRAGMA query_only`;
+  if (queryOnly?.query_only) return;
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS orchestration_v2_html_card_answers (
+      attachment_id TEXT PRIMARY KEY,
+      thread_id TEXT NOT NULL,
+      card_ref TEXT NOT NULL,
+      action_index INTEGER NOT NULL,
+      label TEXT NOT NULL,
+      command_id TEXT NOT NULL,
+      message_id TEXT NOT NULL,
+      answered_by_session_id TEXT,
+      answered_by_subject TEXT,
+      answered_by_method TEXT,
+      answered_by_proof_key_thumbprint TEXT,
+      answered_at TEXT NOT NULL
+    )
+  `;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS orchestration_v2_html_card_answers_thread_idx
+    ON orchestration_v2_html_card_answers(thread_id, answered_at)
+  `;
+});

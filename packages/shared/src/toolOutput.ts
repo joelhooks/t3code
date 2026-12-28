@@ -301,6 +301,8 @@ export function compactDynamicToolOutput(
   if (readsThread && output.thread && oversized()) {
     output.thread = { threadId: output.thread.threadId };
   }
+  if (output.htmlRender && oversized()) delete output.sentMessage;
+  if (output.htmlRender && oversized()) delete output.htmlRender;
   return Object.keys(output).length === 0 ? undefined : output;
 }
 

@@ -5,9 +5,15 @@ import * as HtmlRender from "../../../htmlRender/HtmlRender.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { loadCaller } from "../../threadAccess.ts";
-import { HtmlPreviewToolkit, HtmlRenderToolkit, type HtmlToolkit } from "./tools.ts";
+import {
+  htmlCardActionsEnabled,
+  HtmlPreviewToolkit,
+  HtmlRenderToolkit,
+  type HtmlToolkit,
+} from "./tools.ts";
 
 const INVALID_PAGE_ERRORS = new Set([
+  "HtmlRenderActionsError",
   "HtmlRenderFileError",
   "HtmlRenderFileNotFoundError",
   "HtmlRenderFileTooLargeError",
@@ -89,8 +95,26 @@ const handlers = {
       const { thread } = yield* McpInvocationContext.requireThreadScope(scope, "html_render");
       const htmlRender = yield* HtmlRender.HtmlRender;
       const source = yield* pageSource(input);
+      const actions = "actions" in input ? input.actions : undefined;
+      if (
+        actions !== undefined &&
+        (!htmlCardActionsEnabled ||
+          !Array.isArray(actions) ||
+          !actions.every((label): label is string => typeof label === "string"))
+      ) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "HTML card actions are disabled or invalid.",
+        });
+      }
       const reference = yield* htmlRender
-        .publish({ ...source, threadId: thread.threadId, title: input.title, height: input.height })
+        .publish({
+          ...source,
+          threadId: thread.threadId,
+          title: input.title,
+          height: input.height,
+          actions,
+        })
         .pipe(Effect.mapError(toFailure));
       return {
         htmlRender: reference,

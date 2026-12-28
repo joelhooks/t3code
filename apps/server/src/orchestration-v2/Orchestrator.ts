@@ -335,6 +335,8 @@ import {
   carrySender,
   editedSender,
   isMarkedByPerson,
+  senderOf,
+  carryClientMark,
   MESSAGE_ID_TAKEN,
   messageIdFromClient,
   questionReplySender,
@@ -4063,6 +4065,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ...(queuedMessage.context ? { context: queuedMessage.context } : {}),
           createdBy: queuedMessage.createdBy,
           creationSource: queuedMessage.creationSource,
+          htmlCardAction: queuedMessage.htmlCardAction,
           ...(queuedMessage.scheduledTaskId === undefined
             ? {}
             : { scheduledTaskId: queuedMessage.scheduledTaskId }),
@@ -8210,6 +8213,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       | import("@t3tools/contracts/composerContext").OrchestrationMessageContext
       | undefined;
     readonly createdBy: OrchestrationV2ConversationMessage["createdBy"];
+    readonly htmlCardAction?: OrchestrationV2ConversationMessage["htmlCardAction"];
     readonly creationSource: OrchestrationV2ConversationMessage["creationSource"];
     readonly scheduledTaskId?: OrchestrationV2ConversationMessage["scheduledTaskId"];
     readonly senderThreadId?: OrchestrationV2ConversationMessage["senderThreadId"];
@@ -8363,6 +8367,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ...carrySender(input),
           createdBy: input.createdBy,
           creationSource: input.creationSource,
+          htmlCardAction: input.htmlCardAction,
           ...(input.delegatedCompletion === undefined
             ? {}
             : { delegatedCompletion: input.delegatedCompletion }),
@@ -8397,6 +8402,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const turnItem: OrchestrationV2TurnItem = {
           createdBy: input.createdBy,
           creationSource: input.creationSource,
+          htmlCardAction: input.htmlCardAction,
           ...(input.scheduledTaskId === undefined
             ? {}
             : { scheduledTaskId: input.scheduledTaskId }),
@@ -9250,9 +9256,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
     options?: {
       readonly preserveQueueHold: boolean;
+      readonly htmlCardAction?: OrchestrationV2ConversationMessage["htmlCardAction"];
       readonly askingProviderThreadId?: ProviderThreadId | undefined;
     },
   ) {
+    const card = options?.htmlCardAction ? { htmlCardAction: options.htmlCardAction } : {};
     yield* ensureWithinTurnInputLimit(command, command.text);
     const keepRunIds = [
       command.manualContinuationOfRunId,
@@ -10727,6 +10735,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       };
       const message: OrchestrationV2ConversationMessage = {
         ...carrySender(command),
+        ...card,
         createdBy: command.createdBy,
         creationSource: command.creationSource,
         ...(command.scheduledTaskId === undefined
@@ -10890,6 +10899,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ...(command.idleCompaction === undefined
               ? {}
               : { idleCompaction: command.idleCompaction }),
+            ...card,
             type: "user_message",
             messageId: command.messageId,
             inputIntent: "queued_turn",
@@ -11208,6 +11218,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       };
       const message: OrchestrationV2ConversationMessage = {
         ...carrySender(command),
+        ...card,
         createdBy: command.createdBy,
         creationSource: command.creationSource,
         ...(command.scheduledTaskId === undefined
@@ -11257,6 +11268,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         startedAt: now,
         completedAt: now,
         updatedAt: now,
+        ...card,
         type: "user_message",
         messageId: command.messageId,
         inputIntent: "turn_start",
@@ -15543,6 +15555,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...(queuedMessage.context ? { context: queuedMessage.context } : {}),
       createdBy: queuedMessage.createdBy,
       creationSource: queuedMessage.creationSource,
+      htmlCardAction: queuedMessage.htmlCardAction,
       ...(queuedMessage.scheduledTaskId === undefined
         ? {}
         : { scheduledTaskId: queuedMessage.scheduledTaskId }),
@@ -15818,6 +15831,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         commandId: command.commandId,
         commandType: command.type,
         cause: `Queued run ${queuedRun.id} has no user message.`,
+      });
+    }
+    if (queuedMessage.htmlCardAction) {
+      return yield* new OrchestratorCommandRejectedError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "HTML card answers cannot be edited.",
       });
     }
     if (
@@ -20468,6 +20488,27 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "message.dispatch": {
         const thread = yield* refuseNativeSubagentMessage(command);
         yield* refuseMovedThread(command, thread.handoff);
+        if (command.htmlCardAction) {
+          const action = yield* eventSink
+            .resolveHtmlCardAction(command.threadId, command.htmlCardAction)
+            .pipe(mapDispatchError(command));
+          if (typeof action === "string")
+            return yield* new OrchestratorCommandRejectedError({
+              commandId: command.commandId,
+              commandType: command.type,
+              cause: action,
+            });
+          const dispatched = {
+            ...command,
+            text: `${action.label}\n[ref: ${action.cardRef}:${action.actionIndex}]`,
+          };
+          cancelUnsettledEffects = yield* dispatchMessage(dispatched, events, effects, {
+            preserveQueueHold: false,
+            htmlCardAction: action,
+          });
+          yield* recordSubagentFollowup(dispatched, events).pipe(mapDispatchError(command));
+          break;
+        }
         const guestSend =
           command.guestMessageId === undefined
             ? undefined
@@ -20923,6 +20964,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return yield* replayCommandReceipt(command, existingReceipt.value);
     }
 
+    if (command.type === "message.dispatch" && command.htmlCardAction) {
+      const prior = yield* eventSink
+        .htmlCardAnswerCommand(command.threadId, command.htmlCardAction.attachmentId)
+        .pipe(mapDispatchError(command));
+      if (prior === command.commandId) {
+        const storedEvents = yield* eventSink
+          .readByCommandId({ commandId: command.commandId })
+          .pipe(Stream.runCollect, mapDispatchError(command));
+        return { replayed: true, sequence: storedEvents.at(-1)?.sequence ?? 0, storedEvents };
+      }
+      if (prior !== undefined)
+        return yield* new OrchestratorCommandRejectedError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "already_answered: This HTML card has already been answered.",
+        });
+    }
     const newMessageId = messageIdFromClient(command);
     if (
       newMessageId !== undefined &&
@@ -21122,6 +21180,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const acceptedAt = plan.events.at(-1)?.occurredAt ?? (yield* DateTime.now);
     const committed = yield* eventSink
       .commitCommand({
+        ...(command.type === "message.dispatch" && command.htmlCardAction
+          ? { htmlCardMessageId: command.messageId }
+          : {}),
         commandId: command.commandId,
         threadId: commandThreadId(command),
         commandType: command.type,
@@ -22435,7 +22496,43 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }),
     // dispatchCommandWithReceipt owns the dispatch span.
     dispatch: Effect.fnUntraced(function* (command) {
-      const marked = withPersonMark(command, yield* CommandSentByPerson);
+      const person = yield* CommandSentByPerson;
+      if (command.type === "message.dispatch" && command.htmlCardAction) {
+        const sender = senderOf(command)?.sentBy;
+        if (
+          !person ||
+          !sender ||
+          sender.deviceType === "bot" ||
+          command.createdBy !== "user" ||
+          !["mobile", "web", "html_card"].includes(command.creationSource) ||
+          command.guestMessageId !== undefined ||
+          command.scheduledTaskId !== undefined ||
+          command.notification !== undefined ||
+          command.senderThreadId !== undefined ||
+          command.linkedSender !== undefined
+        ) {
+          return yield* new OrchestratorCommandRejectedError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "Only a person in this thread can answer an HTML card.",
+          });
+        }
+        command = {
+          ...carryClientMark(command),
+          ...carrySender(command),
+          type: "message.dispatch",
+          commandId: command.commandId,
+          threadId: command.threadId,
+          messageId: command.messageId,
+          htmlCardAction: command.htmlCardAction,
+          text: "",
+          attachments: [],
+          createdBy: "user",
+          creationSource: "html_card",
+          dispatchMode: { type: "queue_after_active" },
+        };
+      }
+      const marked = withPersonMark(command, person);
       return yield* dispatchWithReceipt(marked).pipe(
         Effect.provideService(CommandSentByPerson, false),
       );

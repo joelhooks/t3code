@@ -475,6 +475,12 @@ const itemIds = (threadId: ThreadId) =>
     projections.getThreadProjection(threadId),
   ).pipe(Effect.map((projection) => projection.turnItems.map((item) => String(item.id))));
 
+const seedHtmlAnswer = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`INSERT INTO orchestration_v2_html_card_answers VALUES ('page','thread:main','12345678',1,'Save','c','m',NULL,NULL,NULL,NULL,'2026-01-01T00:00:00.000Z')`;
+  return sql`SELECT label FROM orchestration_v2_html_card_answers WHERE attachment_id='page'`;
+});
+
 it.effect("steps of idle threads go and everything a person reads stays", () =>
   Effect.gen(function* () {
     const now = yield* DateTime.now;
@@ -547,6 +553,7 @@ it.effect("steps of idle threads go and everything a person reads stays", () =>
         makeRun(working, RunId.make("run:working"), now, { status: "running" }),
       ),
     ]);
+    const answer = yield* seedHtmlAnswer;
     const all = ["read", "unnamed", "failed", "page", "recording", "answer"];
     const kept = all.slice(2);
     const remaining = Effect.forEach(
@@ -568,6 +575,7 @@ it.effect("steps of idle threads go and everything a person reads stays", () =>
     // A file restore reads a side chat's steps, a running thread is not idle, and a live fork of a
     // deleted fork still shows the first thread's steps.
     assert.deepEqual(yield* remaining, [kept, kept, all, all, all, all]);
+    assert.deepEqual(yield* answer, [{ label: "Save" }]);
   }).pipe(Effect.provide(layerTest)),
 );
 
@@ -1366,8 +1374,10 @@ it.layer(compactionReplayLayer)("ProjectionMaintenanceV2 and ProjectionReplay", 
         assert.isFalse(broken.valid);
         assert.deepEqual(broken.unreadableThreadIds, [threadId]);
 
+        const answer = yield* seedHtmlAnswer;
         const rebuilt = yield* replay.rebuild;
         assert.isTrue(rebuilt.valid);
+        assert.deepEqual(yield* answer, [{ label: "Save" }]);
         assert.lengthOf((yield* projectionStore.getThreadProjection(threadId)).turnItems, 151);
         assert.equal((yield* projectionStore.getThreadShell(threadId))?.itemCount, 151);
       }),
