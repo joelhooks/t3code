@@ -3,6 +3,8 @@ import { useInsertionEffect, useLayoutEffect, useRef, useState } from "react";
 
 import type { MenuProps } from "./Menu.types";
 
+const RECYCLED_ROW_NON_TOUCH_GUARD_MS = 800;
+
 /** UIKit may ask for a menu long after touch-down, when the list has already reused the view. */
 export function useMenuTarget(
   props: Pick<MenuProps, "resetKey" | "onPressAction">,
@@ -17,6 +19,8 @@ export function useMenuTarget(
   const [generation, setGeneration] = useState(0);
   const mounted = useRef<{ generation: number; key: string | undefined } | null>(null);
   const onResetRef = useRef(onReset);
+  const lastKey = useRef(resetKey);
+  const reusedAt = useRef(Number.NEGATIVE_INFINITY);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Commit the latest native press cleanup before the row's layout effect runs.
   useInsertionEffect(() => {
     onResetRef.current = onReset;
@@ -25,6 +29,10 @@ export function useMenuTarget(
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Only the mounted native trigger may start a menu without a touch.
   useLayoutEffect(() => {
     mounted.current = { generation, key: resetKey };
+    if (lastKey.current !== resetKey) {
+      lastKey.current = resetKey;
+      reusedAt.current = performance.now();
+    }
     return () => {
       mounted.current = null;
     };
@@ -52,6 +60,17 @@ export function useMenuTarget(
     remember,
     begin() {
       if (!active()) return false;
+      // UIKit can lose touch-down during row reuse but still recognize the old long press.
+      if (
+        held.current === null &&
+        resetKey !== undefined &&
+        performance.now() - reusedAt.current < RECYCLED_ROW_NON_TOUCH_GUARD_MS
+      ) {
+        mounted.current = null;
+        onResetRef.current?.();
+        setGeneration((current) => current + 1);
+        return false;
+      }
       // Secondary clicks and accessibility actions can arrive without touch-down.
       if (held.current === null || held.current.closed) return remember();
       return resetKey === undefined || held.current.key === resetKey;

@@ -33,6 +33,7 @@ function renderMenu() {
       ),
     remove: () => act(() => root.render(null)),
     target: () => target,
+    trigger: () => container.querySelector("button")!,
     cancelled,
     tap: () => act(() => container.querySelector("button")!.click()),
     pin,
@@ -113,7 +114,61 @@ it("ignores late recognition after the pressed row leaves the list", () => {
   expect(menu.pin).not.toHaveBeenCalled();
 });
 
+it("cancels recognition when touch-down was lost as the row switched chats", () => {
+  using now = vi.spyOn(performance, "now").mockReturnValue(0);
+  using menu = renderMenu();
+  menu.row("host:a", { id: "a" });
+  const trigger = menu.trigger();
+  menu.row("host:b", { id: "b" });
+  expect(menu.trigger()).toBe(trigger);
+  const recycled = menu.target();
+  now.mockReturnValue(799);
+  act(() => {
+    expect(recycled.begin()).toBe(false);
+  });
+  expect(menu.trigger()).not.toBe(trigger);
+  expect(menu.cancelled).toHaveBeenCalledOnce();
+  expect(recycled.begin()).toBe(false);
+  recycled.select(pinEvent);
+  menu.target().select(pinEvent);
+  expect(menu.pin).not.toHaveBeenCalled();
+});
+
+it("allows a real touch and a quick non-touch reopen on the new chat", () => {
+  using now = vi.spyOn(performance, "now").mockReturnValue(0);
+  using menu = renderMenu();
+  menu.row("host:a", { id: "a" });
+  const next = { id: "b" };
+  menu.row("host:b", next);
+  now.mockReturnValue(50);
+  const attached = menu.down();
+  expect(menu.target().begin()).toBe(true);
+  menu.target().select(pinEvent);
+  expect(menu.pin.mock.calls[0]?.[0]).toBe(next);
+  menu.target().close();
+  const updated = { ...next };
+  menu.row("host:b", updated);
+  now.mockReturnValue(600);
+  expect(menu.target().begin()).toBe(true);
+  menu.target().select(pinEvent);
+  expect(menu.pin.mock.calls[1]?.[0]).toBe(updated);
+  expect(attached()).toBe(true);
+});
+
+it("allows a non-touch menu 800 ms after switching chats without a touch", () => {
+  using now = vi.spyOn(performance, "now").mockReturnValue(0);
+  using menu = renderMenu();
+  menu.row("host:a", { id: "a" });
+  const next = { id: "b" };
+  menu.row("host:b", next);
+  now.mockReturnValue(800);
+  expect(menu.target().begin()).toBe(true);
+  menu.target().select(pinEvent);
+  expect(menu.pin.mock.calls[0]?.[0]).toBe(next);
+});
+
 it("rejects late events from the recycled view but allows a fresh non-touch menu", () => {
+  using now = vi.spyOn(performance, "now").mockReturnValue(0);
   using menu = renderMenu();
   menu.row("host:a", { id: "a" });
   const attached = menu.down();
@@ -132,6 +187,7 @@ it("rejects late events from the recycled view but allows a fresh non-touch menu
   }
   menu.target().select(pinEvent);
   expect(menu.pin).not.toHaveBeenCalled();
+  now.mockReturnValue(801);
   expect(menu.target().begin()).toBe(true);
   menu.target().select(pinEvent);
   expect(menu.pin.mock.calls[0]?.[0]).toBe(next);
