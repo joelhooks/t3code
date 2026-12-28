@@ -37,6 +37,7 @@ import { openAccount } from "../layout/account-presentation";
 import { MOBILE_RAIL_PRIMARY_CAPACITY } from "../layout/workspace/navigation-tab-order";
 import { touchSudo } from "../../native/touchSudo";
 import { useDecisionInboxUrgentCount } from "../decision-inbox/decisionInboxStore";
+import { tapTab } from "../diagnostics/uiTapCounts";
 
 export function SettingsRouteScreen() {
   const list = useSettingsListPlacement();
@@ -372,6 +373,9 @@ function useOverflowRows(): SettingsListRow[] {
     ...(tab === "inbox" && urgentInboxCount > 0
       ? { value: String(urgentInboxCount), valuePosition: "trailing" as const }
       : {}),
-    onPress: () => selectTab(tab),
+    onPress: () => {
+      tapTab(tab);
+      selectTab(tab);
+    },
   }));
 }

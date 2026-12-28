@@ -6,6 +6,7 @@ import { SymbolView } from "../../../components/ui/AppSymbol";
 import { AppText as Text } from "../../../components/ui/AppText";
 import { Menu } from "../../../components/ui/Menu";
 import { useAndroidControlSizing } from "../../../components/ui/useAndroidControlSizing";
+import { tapTab } from "../../diagnostics/uiTapCounts";
 import { isSharedSlotTab, type SharedSlotTab } from "./navigation-tab-order";
 import { useSelectWorkspaceTab } from "./useSelectWorkspaceTab";
 import { effectiveMobilePreferencesAtom } from "../../../state/agent-ui-preferences";
@@ -48,7 +49,10 @@ export function SharedSlotTitle(props: { readonly tab: SharedSlotTab }) {
         }))}
       onPressAction={({ nativeEvent }) => {
         const id = nativeEvent.event;
-        if (isSharedSlotTab(id) && id !== props.tab) selectTab(id);
+        if (isSharedSlotTab(id) && id !== props.tab) {
+          tapTab(id);
+          selectTab(id);
+        }
       }}
     >
       <Pressable

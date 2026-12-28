@@ -1,6 +1,7 @@
 import { useGT, useMessages } from "gt-react-native";
 
 import type { AppBarMenu, AppBarMenuItem } from "../../../components/ui/AppBar.types";
+import { tapTab } from "../../diagnostics/uiTapCounts";
 import { useDecisionInboxUrgentCount } from "../../decision-inbox/decisionInboxStore";
 import { MOBILE_RAIL_PRIMARY_CAPACITY } from "./navigation-tab-order";
 import {
@@ -39,7 +40,10 @@ export function useOverflowNavigationMenu(capacity = MOBILE_RAIL_PRIMARY_CAPACIT
         ? gt`${{ count: urgentInboxCount }} urgent`
         : undefined,
     selected: !settingsOpen && selectedTab === tab,
-    onPress: () => selectTab(tab),
+    onPress: () => {
+      tapTab(tab);
+      selectTab(tab);
+    },
   }));
 
   const menu: AppBarMenu | null =
