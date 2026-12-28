@@ -4,6 +4,7 @@ import {
   EnvironmentId,
   MessageId,
   ProjectId,
+  RunAttemptId,
   RunId,
   ThreadId,
   TurnItemId,
@@ -30,6 +31,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { ClaudeProviderCapabilities } from "./Adapters/ClaudeAdapter.ts";
+import { DelegateLaunches } from "./DelegateLaunches.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
@@ -206,16 +208,42 @@ describe("limitRecoveryCommand arming", () => {
     assert.equal(arm?.type, "thread.metadata.update");
   });
 
+  const admissionCases = ["claudeAgent", "claude-proxy"].flatMap((provider) =>
+    [
+      { seconds: 300, queued: false },
+      { seconds: 301, queued: false },
+      { seconds: 71 * 3600, queued: false },
+      { seconds: 71 * 3600, queued: true },
+    ].map(({ seconds, queued }) => ({
+      name: `${provider} ${queued ? "queued" : "new"} delegate with a ${seconds}s limit`,
+      provider,
+      seconds,
+      queued,
+    })),
+  );
   it.effect.each([
-    { cancel: "after its limit", cancelStatus: "failed", resumed: false },
-    { cancel: "as its limit lands", cancelStatus: "cancel_requested", resumed: false },
-    { cancel: "never", cancelStatus: null, resumed: true },
+    ...admissionCases,
+    {
+      name: "cancel after limit",
+      cancel: "after its limit",
+      cancelStatus: "failed",
+      resumed: false,
+    },
+    {
+      name: "cancel during limit",
+      cancel: "as its limit lands",
+      cancelStatus: "cancel_requested",
+      resumed: false,
+    },
+    { name: "resume at reset", cancel: "never", cancelStatus: null, resumed: true },
   ] as const)(
-    "a delegated child whose task is cancelled $cancel resumes at the reset: $resumed",
-    ({ cancel, cancelStatus, resumed }) =>
+    "delegated task admission and recovery after the provider reports a usage limit ($name)",
+    (scenario) =>
       Effect.gen(function* () {
         const driver = ProviderDriverKind.make("claudeAgent");
-        const instanceId = ProviderInstanceId.make("claudeAgent");
+        const instanceId = ProviderInstanceId.make(
+          "provider" in scenario ? scenario.provider : "claudeAgent",
+        );
         const modelSelection = { instanceId, model: "claude-test" };
         const cwd = yield* checkpointWorkspace("task-cancel-usage-limit");
         let limitInFlight: Effect.Effect<void> = Effect.void;
@@ -360,6 +388,11 @@ describe("limitRecoveryCommand arming", () => {
             return result.status;
           });
           const now = yield* DateTime.now;
+          const resetAt = DateTime.formatIso(
+            DateTime.add(now, {
+              seconds: "seconds" in scenario ? scenario.seconds : 60,
+            }),
+          );
           const childFailed = yield* watch(
             (event) =>
               event.type === "run.updated" &&
@@ -384,16 +417,78 @@ describe("limitRecoveryCommand arming", () => {
                 failure: {
                   class: "usage_limit",
                   message: "Claude usage limit reached.",
-                  code: null,
+                  code: "api_error_429",
                   retryable: null,
-                  resetAt: DateTime.formatIso(DateTime.add(now, { minutes: 1 })),
+                  resetAt,
                 },
+                ...(instanceId === "claude-proxy" && { modelCooldown: { resetAt } }),
                 threadDisposition: "reusable",
               },
             ] satisfies ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>,
             (event) => Queue.offer(child.events, event),
             { discard: true },
           );
+          if ("seconds" in scenario) {
+            const reportLimit = Effect.gen(function* () {
+              yield* hitLimit;
+              yield* Fiber.join(childFailed);
+            });
+            if (scenario.queued) {
+              // Occupy the only slot until the running child reports its limit.
+              const launches = yield* DelegateLaunches;
+              yield* launches.acquire(instanceId, parentThreadId, RunAttemptId.make("busy"), {
+                capacity: 1,
+                release: Effect.void,
+              });
+            } else {
+              yield* reportLimit;
+              yield* worker.drain();
+            }
+            yield* orchestrator.dispatch({ ...delegation, commandId: CommandId.make("sibling") });
+            const sibling = (yield* orchestrator.getThreadProjection(
+              parentThreadId,
+            )).subagents.find((item) => item.id !== task.id)!;
+            const parked = yield* Deferred.make<void>();
+            const start = yield* worker
+              .runOnce({
+                launchSlot: { capacity: 1, release: Deferred.succeed(parked, undefined) },
+              })
+              .pipe(Effect.forkScoped);
+            yield* Deferred.await(parked);
+            if (scenario.queued) {
+              yield* TestClock.adjust(1);
+              assert.isUndefined(start.pollUnsafe());
+              assert.equal((yield* service.taskStatus(scope, sibling.id)).status, "starting");
+              yield* reportLimit;
+            }
+            if (scenario.seconds === 300) {
+              yield* TestClock.adjust(299_999);
+              assert.isUndefined(start.pollUnsafe());
+              assert.lengthOf(turns, 2);
+              yield* TestClock.adjust(1);
+              yield* Fiber.join(start);
+              assert.equal(turns.at(-1)?.turn.threadId, sibling.childThreadId);
+              return;
+            }
+            const before = yield* Clock.currentTimeMillis;
+            yield* Fiber.join(start);
+            yield* worker.drain();
+            assert.equal(yield* Clock.currentTimeMillis, before);
+            assert.lengthOf(turns, 2);
+            const blocked = yield* orchestrator.getThreadProjection(sibling.childThreadId!);
+            assert.equal(blocked.runs[0]?.status, "failed");
+            assert.isNull(blocked.runs[0]?.startedAt);
+            const error = blocked.turnItems.find((item) => item.type === "error");
+            assert.equal(error?.failure.class, "usage_limit");
+            assert.equal(error?.failure.resetAt, resetAt);
+            const result = yield* service.taskStatus(scope, sibling.id);
+            assert.equal(result.status, "failed");
+            assert.equal(result.workState, "result_available");
+            assert.include(result.summary ?? "", resetAt);
+            assert.include(result.summary ?? "", "use another model");
+            return;
+          }
+          const { cancel, cancelStatus, resumed } = scenario;
           let cancelled: string | null = null;
           if (cancel === "as its limit lands") {
             limitInFlight = hitLimit;
