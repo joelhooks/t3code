@@ -129,6 +129,9 @@ const withService = <A, E>(
     readonly whileIssuingCredential?: (
       secrets: ServerSecretStore.ServerSecretStore["Service"],
     ) => Effect.Effect<void, ServerSecretStore.SecretStoreError>;
+    readonly afterIssuingCredential?: (
+      secrets: ServerSecretStore.ServerSecretStore["Service"],
+    ) => Effect.Effect<void, ServerSecretStore.SecretStoreError>;
     readonly onHttpRequest?: (
       url: string,
       secrets: ServerSecretStore.ServerSecretStore["Service"],
@@ -144,6 +147,8 @@ const withService = <A, E>(
     readonly connectCredentialRequests: Array<
       Parameters<EnvironmentAuth.EnvironmentAuth["Service"]["issueConnectCredential"]>[0]
     >;
+    readonly issuedConnectCredentials: Array<string>;
+    readonly auth: EnvironmentAuth.EnvironmentAuth["Service"];
   }) => Effect.Effect<A, E, never>,
 ) =>
   Effect.gen(function* () {
@@ -153,6 +158,7 @@ const withService = <A, E>(
     const connectCredentialRequests: Array<
       Parameters<EnvironmentAuth.EnvironmentAuth["Service"]["issueConnectCredential"]>[0]
     > = [];
+    const issuedConnectCredentials: Array<string> = [];
     const layerBase = makeBaseLayer(options.policy);
     const layerRealSecrets = ServerSecretStore.layer.pipe(
       Layer.tap((context) => {
@@ -199,6 +205,14 @@ const withService = <A, E>(
                 Effect.orDie(options.whileIssuingCredential?.(secrets) ?? Effect.void),
               ),
               Effect.andThen(real.issueConnectCredential(input)),
+              Effect.tap((issued) =>
+                Effect.sync(() => {
+                  issuedConnectCredentials.push(issued.credential);
+                }),
+              ),
+              Effect.tap(() =>
+                Effect.orDie(options.afterIssuingCredential?.(secrets) ?? Effect.void),
+              ),
             ),
         });
       }),
@@ -261,6 +275,7 @@ const withService = <A, E>(
     );
     return yield* Effect.gen(function* () {
       const link = yield* CloudLink.CloudLink;
+      const auth = yield* EnvironmentAuth.EnvironmentAuth;
       const secrets = yield* ServerSecretStore.ServerSecretStore;
       const fs = yield* FileSystem.FileSystem;
       const config = yield* ServerConfig.ServerConfig;
@@ -277,6 +292,8 @@ const withService = <A, E>(
         awarenessLinkForgets,
         appliedConfigs,
         connectCredentialRequests,
+        issuedConnectCredentials,
+        auth,
       });
     }).pipe(
       Effect.provide(
@@ -338,16 +355,55 @@ const signMintProof = signRelayJwt({
   },
 }).pipe(Effect.provide(NodePlatformCrypto.layerSignature));
 
-it.effect("hands out no credential when the host changes accounts while minting it", () =>
+it.effect("revokes a credential when the host changes accounts while minting it", () =>
   withService(
     {
       whileIssuingCredential: (secrets) =>
         secrets.set(CLOUD_LINKED_USER_ID, encode("someone-else")),
     },
-    ({ link }) =>
+    ({ link, auth, issuedConnectCredentials }) =>
       Effect.gen(function* () {
         const error = yield* Effect.flip(link.mintCredential({ proof: yield* signMintProof }));
         assert.equal(error._tag, "CloudLinkProofRejectedError");
+        const pairingLinks = yield* auth.listPairingLinks();
+        assert.isFalse(
+          pairingLinks.some((link) => link.subject === EnvironmentAuth.CLOUD_CONNECT_SUBJECT),
+        );
+        const exchanged = yield* auth
+          .exchangeBootstrapCredentialForAccessToken(
+            issuedConnectCredentials[0]!,
+            undefined,
+            { deviceType: "desktop" },
+            { proofKeyThumbprint: "client-jkt" },
+          )
+          .pipe(Effect.flip);
+        assert.equal(exchanged._tag, "ServerAuthInvalidCredentialError");
+      }),
+  ),
+);
+
+it.effect("revokes a credential when the host unlinks while minting it", () =>
+  withService(
+    {
+      afterIssuingCredential: (secrets) => secrets.remove(CLOUD_LINKED_USER_ID),
+    },
+    ({ link, auth, issuedConnectCredentials }) =>
+      Effect.gen(function* () {
+        const error = yield* Effect.flip(link.mintCredential({ proof: yield* signMintProof }));
+        assert.equal(error._tag, "CloudLinkProofRejectedError");
+        const pairingLinks = yield* auth.listPairingLinks();
+        assert.isFalse(
+          pairingLinks.some((link) => link.subject === EnvironmentAuth.CLOUD_CONNECT_SUBJECT),
+        );
+        const exchanged = yield* auth
+          .exchangeBootstrapCredentialForAccessToken(
+            issuedConnectCredentials[0]!,
+            undefined,
+            { deviceType: "desktop" },
+            { proofKeyThumbprint: "client-jkt" },
+          )
+          .pipe(Effect.flip);
+        assert.equal(exchanged._tag, "ServerAuthInvalidCredentialError");
       }),
   ),
 );

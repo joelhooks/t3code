@@ -589,7 +589,7 @@ export class EnvironmentAuth extends Context.Service<
       readonly proofKeyThumbprint: string;
       readonly requireApproval: boolean;
     }) => Effect.Effect<
-      { readonly credential: string; readonly expiresAt: DateTime.Utc },
+      { readonly id: string; readonly credential: string; readonly expiresAt: DateTime.Utc },
       ServerAuthInternalError | ManagedLimits.ManagedPolicyRefusedError
     >;
     readonly approveConnectDevice: (
@@ -1409,7 +1409,11 @@ export const make = Effect.gen(function* () {
         .findPendingConnect(proofKeyThumbprint)
         .pipe(Effect.mapError((cause) => new ServerAuthConnectDevicesError({ cause })));
       if (Option.isSome(pending)) {
-        return { credential: pending.value.credential, expiresAt: pending.value.expiresAt };
+        return {
+          id: pending.value.id,
+          credential: pending.value.credential,
+          expiresAt: pending.value.expiresAt,
+        };
       }
     }
     const issued = yield* createPairingLinkLocked({
@@ -1421,7 +1425,7 @@ export const make = Effect.gen(function* () {
       proofKeyThumbprint,
       ...(mustWait ? { requiresConnectApproval: true } : {}),
     });
-    return { credential: issued.credential, expiresAt: issued.expiresAt };
+    return { id: issued.id, credential: issued.credential, expiresAt: issued.expiresAt };
   });
 
   const approveConnectDevice: EnvironmentAuth["Service"]["approveConnectDevice"] = (

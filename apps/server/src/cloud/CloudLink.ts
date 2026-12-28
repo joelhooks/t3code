@@ -1839,9 +1839,13 @@ const make = Effect.fn("CloudLink.make")(function* (options?: {
         proofKeyThumbprint: proof.clientProofKeyThumbprint,
         requireApproval: settings.requireConnectDeviceApproval,
       });
-      // A link that changed since the check above may have ended its sessions before this credential
-      // existed. Nobody has the credential yet, so not answering with it is enough.
-      if ((yield* readInstalledCloudUserId) !== linkedCloudUserId) {
+      const currentCloudUserId = yield* readInstalledCloudUserId.pipe(
+        Effect.catchTags({
+          ServerAuthLinkedCloudAccountMissingError: () => Effect.succeed(null),
+        }),
+      );
+      if (currentCloudUserId !== linkedCloudUserId) {
+        yield* environmentAuth.revokePairingLink(issued.id);
         return yield* new CloudLinkProofRejectedError({ request: "mint" });
       }
       const responsePayload = {
