@@ -1484,6 +1484,58 @@ const make = Effect.gen(function* () {
     return nested;
   });
 
+  const copiedSubmoduleTags = Effect.fn("StorageCleanup.copiedSubmoduleTags")(
+    function* (cwd: string, adminDir: string, submodule: string, directory: string) {
+      const root = yield* fs.realPath(cwd);
+      if (!inside(root, submodule)) return [];
+      const original = path.join(yield* worktreeRepository(cwd), path.relative(root, submodule));
+      // An empty submodule directory must not fall back to the parent repository's tags.
+      const source = yield* git.execute({
+        operation: "StorageCleanup.originalSubmodule",
+        cwd: original,
+        args: ["--git-dir=.git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+      });
+      if (source.stdoutTruncated || source.stderrTruncated) return [];
+      const store = yield* fs.realPath(source.stdout.replace(/\n$/, ""));
+      if (
+        [root, adminDir, directory].some(
+          (dir) => pathKey(dir) === pathKey(store) || inside(dir, store),
+        )
+      )
+        return [];
+      const tags = (gitDir: string) =>
+        git.execute({
+          operation: "StorageCleanup.submoduleTags",
+          cwd,
+          args: [
+            "--git-dir",
+            gitDir,
+            "for-each-ref",
+            "--format=%(refname)%09%(objectname)%09%(objecttype)%09%(*objectname)%09%(*objecttype)",
+            "refs/tags/",
+          ],
+          maxOutputBytes: 4 * 1024 * 1024,
+        });
+      const local = yield* tags(directory);
+      if (!local.stdout || local.stdoutTruncated || local.stderrTruncated) return [];
+      const other = yield* tags(store);
+      if (other.stdoutTruncated || other.stderrTruncated) return [];
+      // Compare the tag object as well as its target: a different annotation is local work.
+      const originals = new Set(other.stdout.split("\n"));
+      const exclusions: string[] = [];
+      for (const line of local.stdout.split("\n")) {
+        if (!originals.has(line) || line.includes("\uFFFD")) continue;
+        const [ref, , type, , peeledType] = line.split("\t");
+        if (type !== "commit" && peeledType !== "commit") continue;
+        // --exclude accepts globs. Only literal tag names may leave the history check.
+        if (ref?.startsWith("refs/tags/") && !/[\\*?[]/.test(ref))
+          exclusions.push(`--exclude=${ref}`);
+      }
+      return exclusions;
+    },
+    Effect.orElseSucceed(() => []),
+  );
+
   const submoduleRemoval = Effect.fn("StorageCleanup.submoduleRemoval")(
     function* (
       cwd: string,
@@ -1491,18 +1543,20 @@ const make = Effect.gen(function* () {
       gitlinks: Gitlink[],
       nestedCheckouts?: ReadonlySet<string>,
     ) {
-      const inspect = (args: string[]) =>
+      const inspect = (args: string[], stdin?: string) =>
         git.execute({
           operation: "StorageCleanup.submodules",
           cwd,
           args,
+          ...(stdin === undefined ? {} : { stdin }),
           maxOutputBytes: 64 * 1024,
           appendTruncationMarker: true,
         });
       const admin = yield* inspect(["rev-parse", "--absolute-git-dir"]);
       if (admin.stdoutTruncated || admin.stderrTruncated)
         return { force: false, reason: "submodule inspection exceeded the limit" };
-      const modules = path.join(admin.stdout.replace(/\n$/, ""), "modules");
+      const adminDir = admin.stdout.replace(/\n$/, "");
+      const modules = path.join(adminDir, "modules");
       const stored = yield* fs.exists(modules);
       let paths: string[] = [];
       if (stored || (yield* fs.exists(path.join(cwd, ".gitmodules")))) {
@@ -1520,11 +1574,14 @@ const make = Effect.gen(function* () {
         return { force: false, reason: null };
       }
       const pending = [modules];
+      const populated = new Map<string, string>();
       for (const submodule of paths) {
         const directory = yield* inspect(["-C", submodule, "rev-parse", "--absolute-git-dir"]);
         if (directory.stdoutTruncated || directory.stderrTruncated)
           return { force: false, reason: "submodule inspection exceeded the limit" };
-        pending.push(directory.stdout.replace(/\n$/, ""));
+        const gitDir = directory.stdout.replace(/\n$/, "");
+        populated.set(gitDir, submodule);
+        pending.push(gitDir);
       }
       const visited = new Set<string>();
       while (pending.length > 0) {
@@ -1538,7 +1595,7 @@ const make = Effect.gen(function* () {
         if ((yield* fs.stat(directory)).type !== "Directory")
           return { force: false, reason: "submodule repository could not be inspected" };
         if (yield* fs.exists(path.join(directory, "HEAD"))) {
-          const unpushed = yield* inspect([
+          const revisions = [
             "--git-dir",
             directory,
             "--work-tree",
@@ -1546,13 +1603,26 @@ const make = Effect.gen(function* () {
             "rev-list",
             "--max-count=1",
             "HEAD",
-            // Checkpoint refs hold workspace snapshots, not commits a user could lose.
-            "--exclude=refs/t3/*",
-            "--all",
-            "--reflog",
-            "--not",
-            "--remotes",
-          ]);
+          ];
+          // Checkpoint refs hold workspace snapshots, not commits a user could lose.
+          const refs = ["--exclude=refs/t3/*", "--all"];
+          const history = ["--reflog", "--not", "--remotes"];
+          let unpushed = yield* inspect([...revisions, ...refs, ...history]);
+          const submodule = populated.get(directory);
+          if (
+            !unpushed.stdoutTruncated &&
+            !unpushed.stderrTruncated &&
+            unpushed.stdout.trim() !== "" &&
+            submodule !== undefined
+          ) {
+            const copied = yield* copiedSubmoduleTags(cwd, adminDir, submodule, directory);
+            // Keep the exclusions with --all on stdin: thousands of tags can exceed argv limits.
+            if (copied.length > 0)
+              unpushed = yield* inspect(
+                [...revisions, ...history, "--not", "--stdin"],
+                [...copied, ...refs, ""].join("\n"),
+              );
+          }
           if (unpushed.stdoutTruncated || unpushed.stderrTruncated)
             return { force: false, reason: "submodule inspection exceeded the limit" };
           if (unpushed.stdout.trim() !== "")

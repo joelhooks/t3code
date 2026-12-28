@@ -2024,6 +2024,70 @@ it.live("keeps nested submodule files protected by the current keep rule", () =>
   ),
 );
 
+it.live.each([
+  { copy: "identical", outcome: "removed" },
+  { copy: "worktree only", outcome: "kept" },
+  { copy: "different commit", outcome: "kept" },
+  { copy: "different annotation", outcome: "kept" },
+  { copy: "missing original submodule", outcome: "kept" },
+  { copy: "identical but also in a reflog", outcome: "kept" },
+])("checks submodule backup tags before cleanup ($copy)", ({ copy, outcome }) =>
+  runCleanupTest(
+    Effect.gen(function* () {
+      const { service, fs, repo, worktree, submodule, command } = yield* submoduleCleanupFixture();
+      // commit-tree leaves no reflog, as if the backup tag outlived the rebase's reflog.
+      const commit = (yield* command(submodule, [
+        "commit-tree",
+        "HEAD^{tree}",
+        "-p",
+        "HEAD",
+        "-m",
+        "before rebase",
+      ])).stdout.trim();
+      yield* command(submodule, ["tag", "-a", "backup", "-m", "saved work", commit]);
+      yield* command(submodule, ["tag", "back", "HEAD"]);
+      if (copy !== "missing original submodule") {
+        const original = `${repo}/module`;
+        yield* command(repo, ["clone", "--no-tags", submodule, original]);
+        yield* command(original, [
+          "fetch",
+          "--no-tags",
+          submodule,
+          "refs/tags/back:refs/tags/back",
+        ]);
+        if (copy !== "worktree only") {
+          yield* command(original, ["fetch", submodule, "refs/tags/backup:refs/tags/backup"]);
+          if (copy === "different commit" || copy === "different annotation") {
+            yield* command(original, [
+              "-c",
+              "user.name=Cleanup test",
+              "-c",
+              "user.email=cleanup@example.test",
+              "tag",
+              "-f",
+              "-a",
+              "backup",
+              "-m",
+              "other work",
+              copy === "different commit" ? "HEAD" : commit,
+            ]);
+          }
+          if (copy === "identical but also in a reflog") {
+            yield* command(submodule, ["branch", "topic", commit]);
+            yield* command(submodule, ["branch", "-f", "topic", "HEAD"]);
+          }
+        }
+      }
+      const report = yield* service.runNow;
+      expect(report.entries.find((entry) => entry.path === worktree)).toMatchObject({
+        outcome,
+        ...(outcome === "kept" ? { reason: expect.stringContaining("remote-tracking") } : {}),
+      });
+      expect(yield* fs.exists(worktree)).toBe(outcome === "kept");
+    }),
+  ),
+);
+
 it.live("keeps unpushed submodule history after checkout and deinitialization", () =>
   runCleanupTest(
     Effect.gen(function* () {
