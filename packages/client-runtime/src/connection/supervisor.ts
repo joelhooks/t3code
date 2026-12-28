@@ -37,7 +37,7 @@ import {
 import * as RpcSession from "../rpc/session.ts";
 import type { ConnectionPersistenceError } from "../platform/persistence.ts";
 import { safeErrorLogAttributes } from "../errors/safeLog.ts";
-import { NETWORK_BLOCKING_HINT } from "../errors/network.ts";
+import { RELAY_TIMEOUT_HINT } from "../errors/network.ts";
 import { makeConnectionCause } from "./connectionCause.ts";
 import * as ConnectionWakeups from "./wakeups.ts";
 import {
@@ -385,7 +385,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
   );
   const setupTimeout = msg`${{ host: target.label }} did not respond during connection setup.`;
   const setupTimeoutDetail = usesRelay
-    ? translatableDetail(setupTimeout, NETWORK_BLOCKING_HINT)
+    ? translatableDetail(setupTimeout, RELAY_TIMEOUT_HINT)
     : translatableDetail(setupTimeout);
   yield* annotateTarget(target);
 

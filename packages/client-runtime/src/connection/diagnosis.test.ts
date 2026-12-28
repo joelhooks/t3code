@@ -20,7 +20,10 @@ import {
   type ConnectionAttemptError,
   type SupervisorConnectionState,
 } from "./model.ts";
-import { ManagedRelayRequestFailedError } from "../relay/managedRelay.ts";
+import {
+  ManagedRelayRequestFailedError,
+  ManagedRelayRequestTimeoutError,
+} from "../relay/managedRelay.ts";
 
 const backoff = (lastFailure: ConnectionAttemptError): SupervisorConnectionState => ({
   ...AVAILABLE_CONNECTION_STATE,
@@ -83,6 +86,18 @@ describe("presentConnectionDiagnosis", () => {
     const diagnosis = diagnose(backoff(failure), "direct");
     expect(diagnosis?.headline).toBe("T3 Code on Mac mini returned an error");
     expect(diagnosis?.facts).toContainEqual(["HTTP status", "500"]);
+  });
+
+  it("distinguishes a slow relay from a device that cannot reach it", () => {
+    const timeout = new ManagedRelayRequestTimeoutError({
+      activity: "Relay environment connection",
+      timeoutMs: 10_000,
+      traceId: null,
+    });
+    const diagnosis = diagnose(backoff(mapManagedRelayError(timeout)));
+    expect(diagnosis?.headline).toBe("T3 Connect did not answer in time");
+    expect(diagnosis?.steps[0]).toContain("T3 Code retries on its own");
+    expect(timeout.message).toContain("T3 Connect may be slow");
   });
 
   it("stops at T3 Connect when this device cannot reach the relay", () => {
