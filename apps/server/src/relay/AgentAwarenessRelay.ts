@@ -34,6 +34,7 @@ import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
+import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -234,11 +235,13 @@ function waitIdentity(state: RelayAgentActivityState, waitRequestId: string | nu
 
 const HOME_THREAD_ID_ENV = "T3CODE_HOME_THREAD_ID";
 const DECISION_INBOX_POLL_INTERVAL = "30 seconds";
+const encodeUrgentKeys = Schema.encodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)));
 
 /** The inbox row to publish, and the decisions behind it so new ones alert as a new wait. */
 interface DecisionInboxActivity {
   readonly state: AgentAwarenessState | null;
   readonly urgentKeys: ReadonlySet<string>;
+  readonly waitId: string | null;
 }
 
 const RELAY_AGENT_ACTIVITY_DETAIL_MAX_LENGTH = 160;
@@ -514,10 +517,18 @@ const readMirror = Effect.gen(function* () {
     environmentId: EnvironmentId,
     threadId: ThreadId,
     state: RelayAgentActivityState | null,
+    waitId?: string | null,
   ) {
     const path = `/v1/environments/${encodeURIComponent(environmentId)}/threads/${encodeURIComponent(threadId)}/agent-activity`;
     const request = HttpClientRequest.post(baseUrl + path).pipe(
-      HttpClientRequest.bodyJsonUnsafe({ environmentId, threadId, state }),
+      HttpClientRequest.bodyJsonUnsafe({
+        environmentId,
+        threadId,
+        state:
+          state !== null && isWaitingPhase(state.phase) && waitId != null
+            ? { ...state, waitId }
+            : state,
+      }),
     );
     yield* http
       .execute(token ? HttpClientRequest.bearerToken(request, token) : request)
@@ -757,9 +768,10 @@ const makePublisher = Effect.fn("AgentAwarenessRelay.makePublisher")(function* (
     const publishState = Effect.fn("relay.agent_activity.publish")(function* (input: {
       readonly projectId: string | null;
       readonly state: RelayAgentActivityState | null;
+      readonly waitId?: string | null;
       readonly reason: string;
     }) {
-      if (mirror) return yield* mirror(environmentId, threadId, input.state);
+      if (mirror) return yield* mirror(environmentId, threadId, input.state, input.waitId);
       if (!relayConfig) return;
       if (cachedRelayClient === undefined) {
         cachedRelayClient = yield* makeRelayClient(relayConfig);
@@ -861,7 +873,7 @@ const makePublisher = Effect.fn("AgentAwarenessRelay.makePublisher")(function* (
             projectId: null,
             state: standIn.state,
             subagentWait: null,
-            waitRequestId: null,
+            waitRequestId: wake?.alert ? wake.identity : (inboxActivity?.waitId ?? null),
             reason: "snapshot" as const,
           };
     const failure = standIn === null ? threadShell?.unattendedFailure : undefined;
@@ -1054,6 +1066,7 @@ const makePublisher = Effect.fn("AgentAwarenessRelay.makePublisher")(function* (
     yield* publishState({
       projectId: snapshot.projectId,
       state,
+      waitId: snapshot.waitRequestId,
       reason: snapshot.reason,
     }).pipe(withRelayClientTracing);
     if (state !== null && wake?.alert !== undefined) {
@@ -1451,6 +1464,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
   source: AgentAwarenessSource,
 ) {
   const decisionInboxActivity = yield* Ref.make<DecisionInboxActivity | null>(null);
+  const digest = yield* Digest.Digest;
   const relay = yield* makePublisher(source, null, decisionInboxActivity);
   const mirror = yield* readMirror;
   const secondary = mirror ? yield* makePublisher(source, mirror, decisionInboxActivity) : null;
@@ -1488,7 +1502,14 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
         (announced ? previous?.state?.updatedAt : undefined) ??
         DateTime.formatIso(yield* DateTime.now),
     });
-    yield* Ref.set(decisionInboxActivity, { state, urgentKeys });
+    // A replacement can leave the count unchanged. Identify the set without sending its keys.
+    let waitId: string | null = null;
+    if (state !== null) {
+      const keys = yield* encodeUrgentKeys([...urgentKeys].sort());
+      const hash = yield* digest.digestHex(Digest.sha256, new TextEncoder().encode(keys));
+      waitId = hash.slice(0, 16);
+    }
+    yield* Ref.set(decisionInboxActivity, { state, urgentKeys, waitId });
     yield* enqueue(DECISION_INBOX_ACTIVITY_THREAD_ID);
   });
 

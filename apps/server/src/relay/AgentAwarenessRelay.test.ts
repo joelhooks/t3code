@@ -51,6 +51,7 @@ const THREAD_ID = ThreadId.make("relay-thread");
 const SECOND_THREAD_ID = ThreadId.make("relay-thread-2");
 const PROJECT_ID = ProjectId.make("relay-project");
 const NOW = "2026-09-04T12:00:00.000Z";
+const MIRROR_URL = "https://mirror.example.test";
 
 function shell(overrides: Partial<OrchestrationV2ThreadShell> = {}): OrchestrationV2ThreadShell {
   return {
@@ -333,6 +334,27 @@ const makeTestRelay = Effect.fnUntraced(function* (
     currentProject,
     shellReads,
     publications,
+    assertMirrorWaitId(
+      threadId: string,
+      waitId: string | null,
+      phase?: RelayAgentActivityState["phase"],
+    ) {
+      const path = `/threads/${encodeURIComponent(threadId)}/agent-activity`;
+      const sent = publications.filter(({ url }) => url.endsWith(path));
+      const connect = sent.findLast(({ url }) => url.startsWith("https://relay.example.test/"));
+      const mirror = sent.findLast(({ url }) => url.startsWith(MIRROR_URL));
+      assert.isDefined(connect);
+      assert.isDefined(mirror);
+      if (phase !== undefined) assert.equal(mirror.state?.phase, phase);
+      assert.notProperty(mirror.body, "waitId");
+      assert.notProperty(connect.body, "waitId");
+      assert.notNestedProperty(connect.body, "state.waitId");
+      assert.deepNestedPropertyVal(
+        mirror.body,
+        "state",
+        waitId === null ? connect.state : { ...connect.state, waitId },
+      );
+    },
     catchUp,
   };
 });
@@ -427,8 +449,8 @@ describe("AgentAwarenessRelay", () => {
         createdAt: "2026-09-04T12:30:00.000Z",
       });
       const decisions = yield* Ref.make<ReadonlyArray<DecisionInboxItem>>([later]);
-      const { relay, publications } = yield* makeTestRelay({
-        env: { T3CODE_HOME_THREAD_ID: "home-1" },
+      const { relay, publications, assertMirrorWaitId } = yield* makeTestRelay({
+        env: { T3CODE_HOME_THREAD_ID: "home-1", T3CODE_AGENT_AWARENESS_MIRROR_URL: MIRROR_URL },
         decisions: Ref.get(decisions),
       });
       yield* relay.start();
@@ -451,6 +473,11 @@ describe("AgentAwarenessRelay", () => {
       assert.isFalse(JSON.stringify(both).includes("Approve the vendor quote"));
       assert.isFalse(JSON.stringify(both).includes("Launch"));
       assert.equal(both?.deepLink, `/threads/${both?.environmentId}/home-1?view=inbox`);
+      // SHA-256 of the sorted JSON decision keys, independent of source order.
+      assertMirrorWaitId("decision-inbox", "bf9037c20242491d");
+      const countBeforeReorder = publications.length;
+      yield* poll([first, second, later]);
+      assert.equal(publications.length, countBeforeReorder);
 
       const one = (yield* poll([later, second])).at(-1)?.state;
       assert.equal(one?.projectTitle, "Inbox");
@@ -458,9 +485,16 @@ describe("AgentAwarenessRelay", () => {
       assert.equal(one?.threadTitle, "1 decision waiting");
       assert.isFalse(JSON.stringify(one).includes("Pick a launch date"));
       assert.equal(one?.updatedAt, both?.updatedAt);
+      assertMirrorWaitId("decision-inbox", "165a77dd110171c5");
 
-      const answered = yield* poll([later, { ...second, status: "answered" }]);
+      const replacement = (yield* poll([later, first])).at(-1)?.state;
+      assert.equal(replacement?.headline, "1 urgent");
+      assert.isAbove(Date.parse(replacement!.updatedAt), Date.parse(one!.updatedAt));
+      assertMirrorWaitId("decision-inbox", "50b0cb5fa4f35e64");
+
+      const answered = yield* poll([later, { ...first, status: "answered" }]);
       assert.isNull(answered.at(-1)?.state);
+      assertMirrorWaitId("decision-inbox", null);
       const count = answered.length;
       assert.equal((yield* poll([later])).length, count);
     }),
@@ -473,7 +507,8 @@ describe("AgentAwarenessRelay", () => {
         { threadId, since: Date.parse(NOW), sentTo: [] },
       ]);
       const changes = yield* Queue.unbounded<ThreadId>();
-      const { relay, currentShell, publications } = yield* makeTestRelay({
+      const { relay, currentShell, publications, assertMirrorWaitId } = yield* makeTestRelay({
+        env: { T3CODE_AGENT_AWARENESS_MIRROR_URL: MIRROR_URL },
         wakeAlerts: {
           all: Ref.get(waiting),
           changes: Stream.fromQueue(changes),
@@ -488,11 +523,15 @@ describe("AgentAwarenessRelay", () => {
       });
       const toldOf = (id: string) =>
         publications
-          .filter(({ url }) => url.includes(`/threads/${encodeURIComponent(id)}/`))
+          .filter(
+            ({ url }) =>
+              !url.startsWith(MIRROR_URL) && url.includes(`/threads/${encodeURIComponent(id)}/`),
+          )
           .map(({ state }) => state?.phase);
       yield* relay.start();
       yield* settle;
       assert.deepEqual(toldOf(`wake:${threadId}`), ["waiting_for_input"]);
+      assertMirrorWaitId(`wake:${threadId}`, `wake:${Date.parse(NOW)}`);
 
       // A phone alerts when a row begins to wait, so the question needs a row of its own.
       yield* Ref.set(currentShell, {
@@ -510,13 +549,39 @@ describe("AgentAwarenessRelay", () => {
       yield* settle;
       assert.equal(toldOf(threadId).at(-1), "waiting_for_input");
       assert.lengthOf(toldOf(`wake:${threadId}`), 1);
+      assertMirrorWaitId(threadId, "question");
 
       yield* Ref.set(waiting, []);
       yield* Queue.offer(changes, threadId);
       yield* settle;
       yield* settle;
       assert.deepEqual(toldOf(`wake:${threadId}`), ["waiting_for_input", undefined]);
+      assertMirrorWaitId(`wake:${threadId}`, null);
       assert.equal(toldOf(threadId).at(-1), "waiting_for_input");
+    }),
+  );
+
+  it.effect("sends a child approval ID only to the mirror while the parent waits", () =>
+    Effect.gen(function* () {
+      const child = yield* Ref.make<OrchestrationV2ThreadShell | null>(waitingChild());
+      const parent = yield* Ref.make(shell());
+      const { relay, assertMirrorWaitId } = yield* makeTestRelay({
+        env: { T3CODE_AGENT_AWARENESS_MIRROR_URL: MIRROR_URL },
+        readShell: (id) => (id === CHILD_THREAD_ID ? Ref.get(child) : Ref.get(parent)),
+      });
+      yield* relay.publishThread(THREAD_ID);
+      yield* relay.drain;
+      assertMirrorWaitId(THREAD_ID, null, "running");
+      yield* relay.publishThread(CHILD_THREAD_ID);
+      yield* relay.drain;
+      assertMirrorWaitId(THREAD_ID, "child-request", "waiting_for_approval");
+      yield* Ref.set(parent, shell({ status: "completed" }));
+      yield* Ref.set(child, null);
+      yield* relay.publishThread(CHILD_THREAD_ID);
+      yield* relay.drain;
+      yield* TestClock.adjust("5 seconds");
+      yield* relay.drain;
+      assertMirrorWaitId(THREAD_ID, null, "completed");
     }),
   );
 
