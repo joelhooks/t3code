@@ -12,6 +12,7 @@ export function useMenuTarget(
   const held = useRef<{
     key: string;
     action: MenuProps["onPressAction"];
+    closed: boolean;
   } | null>(null);
   const [generation, setGeneration] = useState(0);
   const mounted = useRef<{ generation: number; key: string | undefined } | null>(null);
@@ -40,7 +41,11 @@ export function useMenuTarget(
   const active = () =>
     mounted.current?.generation === generation && mounted.current.key === resetKey;
   const remember = () => {
-    if (active() && resetKey !== undefined) held.current = { key: resetKey, action: onPressAction };
+    if (!active()) return false;
+    if (resetKey !== undefined) {
+      held.current = { key: resetKey, action: onPressAction, closed: false };
+    }
+    return true;
   };
   return {
     generation,
@@ -48,10 +53,15 @@ export function useMenuTarget(
     begin() {
       if (!active()) return false;
       // Secondary clicks and accessibility actions can arrive without touch-down.
-      if (held.current === null) remember();
-      return resetKey === undefined || held.current?.key === resetKey;
+      if (held.current === null || held.current.closed) return remember();
+      return resetKey === undefined || held.current.key === resetKey;
     },
-    // Only a completed tap releases the target. UIKit can send a selection after dismissal.
+    // UIKit can deliver a selection after dismissal. Keep this action until the next opening.
+    close() {
+      if (!active()) return false;
+      if (held.current !== null) held.current.closed = true;
+      return true;
+    },
     clear() {
       if (active()) held.current = null;
     },

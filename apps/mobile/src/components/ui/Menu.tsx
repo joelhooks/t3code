@@ -102,6 +102,7 @@ export function Menu(props: MenuProps) {
       props.onOpenMenu?.();
     };
     menuProps.onCloseMenu = () => {
+      if (!target.close()) return;
       menuPress.current.isPreparing = false;
       menuPress.current.isOpen = false;
       // Keep cancellation through finger-up even if the menu dismisses first.
@@ -114,7 +115,7 @@ export function Menu(props: MenuProps) {
     };
   } else if (resetKey !== undefined) {
     menuProps.onMenuInteractionStart = () => {
-      if (!target.begin()) return;
+      if (!target.remember()) return;
       props.onMenuInteractionStart?.();
     };
     menuProps.onOpenMenu = () => {
@@ -123,6 +124,7 @@ export function Menu(props: MenuProps) {
       props.onOpenMenu?.();
     };
     menuProps.onCloseMenu = () => {
+      if (!target.close()) return;
       menuPress.current.isOpen = false;
       props.onCloseMenu?.();
     };

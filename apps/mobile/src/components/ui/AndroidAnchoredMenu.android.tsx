@@ -1,6 +1,6 @@
 import type { MenuAction, MenuComponentProps } from "@react-native-menu/menu";
 import { cloneElement, isValidElement, type ReactElement, type ReactNode } from "react";
-import { use, useRef, useState } from "react";
+import { use, useLayoutEffect, useRef, useState } from "react";
 import type {
   AccessibilityProps,
   PressableProps,
@@ -32,6 +32,7 @@ type AnchorSnapshot = {
   readonly height: number;
   readonly keyboardWasVisible: boolean;
   readonly resetKey: string | undefined;
+  readonly onCloseMenu: (() => void) | undefined;
 };
 
 type OverlayFrame = {
@@ -46,6 +47,7 @@ export type AndroidAnchoredMenuProps = {
   readonly resetKey?: string;
   readonly title?: string;
   readonly onPressAction?: MenuComponentProps["onPressAction"];
+  readonly onCloseMenu?: () => void;
   readonly accessibilityLabel?: AccessibilityProps["accessibilityLabel"];
   readonly accessibilityHint?: AccessibilityProps["accessibilityHint"];
   readonly accessibilityState?: AccessibilityProps["accessibilityState"];
@@ -157,6 +159,8 @@ function extractTriggerAccessibility(
 export function AndroidAnchoredMenu(props: AndroidAnchoredMenuProps) {
   const { scale, menuWidth: desiredMenuWidth, menuItemHeight } = useAndroidControlSizing();
   const [anchor, setAnchor] = useState<AnchorSnapshot | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Notify the trigger after dismissal, including when hiding the keyboard drops the anchor during render.
+  useLayoutEffect(() => anchor?.onCloseMenu, [anchor]);
   const [path, setPath] = useState<readonly MenuAction[]>([]);
   const [overlay, setOverlay] = useState<OverlayFrame | null>(null);
   const windowHinge = use(WindowHingeContext);
@@ -190,6 +194,7 @@ export function AndroidAnchoredMenu(props: AndroidAnchoredMenuProps) {
         height,
         keyboardWasVisible: keyboardVisible,
         resetKey: props.resetKey,
+        onCloseMenu: props.onCloseMenu,
       });
     });
   };

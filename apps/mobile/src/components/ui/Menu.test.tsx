@@ -86,6 +86,21 @@ it("binds a non-touch menu at interaction start and keeps that action through op
   expect(menu.pin.mock.calls[0]?.[0]).toBe(thread);
 });
 
+it("delivers a late selection after close and refreshes the action on the next non-touch open", () => {
+  using menu = renderMenu();
+  const first = { id: "a", position: 1 };
+  const next = { id: "a", position: 2 };
+  menu.row("host:a", first);
+  expect(menu.target().begin()).toBe(true);
+  menu.target().close();
+  menu.row("host:a", next);
+  menu.target().select(pinEvent);
+  expect(menu.pin.mock.calls[0]?.[0]).toBe(first);
+  expect(menu.target().begin()).toBe(true);
+  menu.target().select(pinEvent);
+  expect(menu.pin.mock.calls[1]?.[0]).toBe(next);
+});
+
 it("ignores late recognition after the pressed row leaves the list", () => {
   using menu = renderMenu();
   menu.row("host:a", { id: "a" });
@@ -109,7 +124,9 @@ it("rejects late events from the recycled view but allows a fresh non-touch menu
   // The old view can receive the new props before its replacement mounts.
   const retiring = menu.cancelled.mock.calls[0]![0];
   for (const late of [held, retiring]) {
+    expect(late.remember()).toBe(false);
     expect(late.begin()).toBe(false);
+    expect(late.close()).toBe(false);
     expect(late.begin()).toBe(false);
     late.select(pinEvent);
   }

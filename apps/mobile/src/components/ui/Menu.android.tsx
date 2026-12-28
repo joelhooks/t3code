@@ -22,6 +22,7 @@ export function Menu(props: MenuProps) {
         title={props.title}
         style={props.style}
         onPressAction={target.select}
+        onCloseMenu={target.close}
       >
         {(open) => {
           const { onPress } = child.props;
