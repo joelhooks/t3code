@@ -55,6 +55,19 @@ export type PullRequestChecksState = typeof PullRequestChecksState.Type;
 export const PullRequestMergeability = Schema.Literals(["mergeable", "conflicting", "unknown"]);
 export type PullRequestMergeability = typeof PullRequestMergeability.Type;
 
+/** GitHub supplies this even for deleted authors. Other hosts omit it. */
+export const PullRequestAuthorAssociation = Schema.Literals([
+  "COLLABORATOR",
+  "CONTRIBUTOR",
+  "FIRST_TIMER",
+  "FIRST_TIME_CONTRIBUTOR",
+  "MANNEQUIN",
+  "MEMBER",
+  "NONE",
+  "OWNER",
+]);
+export type PullRequestAuthorAssociation = typeof PullRequestAuthorAssociation.Type;
+
 /** `fast-forward` refuses unless the head contains the base, where `rebase` rewrites the branch onto it. */
 export const PullRequestMergeMethod = Schema.Literals([
   "merge",
@@ -157,6 +170,7 @@ export const PullRequestComment = Schema.Struct({
   id: TrimmedNonEmptyString,
   kind: PullRequestCommentKind,
   author: Schema.NullOr(PullRequestActor),
+  authorAssociation: Schema.optional(PullRequestAuthorAssociation),
   body: Schema.String,
   createdAt: IsoDateTime,
   editedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
@@ -179,6 +193,7 @@ export type PullRequestReviewVerdict = typeof PullRequestReviewVerdict.Type;
 export const PullRequestThreadComment = Schema.Struct({
   id: TrimmedNonEmptyString,
   author: Schema.NullOr(PullRequestActor),
+  authorAssociation: Schema.optional(PullRequestAuthorAssociation),
   body: Schema.String,
   createdAt: IsoDateTime,
   editedAt: Schema.optional(Schema.NullOr(IsoDateTime)),

@@ -67,6 +67,7 @@ fragment ThreadComment on PullRequestReviewComment {
     login
     avatarUrl
   }
+  authorAssociation
   body
   createdAt
   lastEditedAt
@@ -327,6 +328,7 @@ fragment ConversationComment on PullRequestReviewComment {
   author {
     login
   }
+  authorAssociation
   body
   createdAt
   lastEditedAt
@@ -362,6 +364,7 @@ query PullRequestConversation(
           author {
             login
           }
+          authorAssociation
           body
           state
           isMinimized
@@ -400,6 +403,7 @@ query PullRequestConversationLegacy(
           author {
             login
           }
+          authorAssociation
           body
           state
           submittedAt
@@ -422,6 +426,7 @@ fragment PullRequestConversationFields on PullRequest {
       author {
         login
       }
+      authorAssociation
       body
       createdAt
       lastEditedAt

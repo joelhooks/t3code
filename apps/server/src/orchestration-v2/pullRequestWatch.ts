@@ -23,7 +23,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 /** Bounds consecutive comment-only wakes to stop bot reply loops; check, conflict, or push news resets it. */
-export const PULL_REQUEST_WATCH_WAKE_LIMIT = 10;
+export const PULL_REQUEST_WATCH_WAKE_LIMIT = 5;
 /** How long a head may go without any check before the agent is told none reported. */
 export const PULL_REQUEST_WATCH_NO_CHECKS_MS = 15 * 60_000;
 const LISTED_ITEMS = 10;
@@ -87,6 +87,33 @@ const decodeCodexProgress = Schema.decodeUnknownOption(
 
 const botLogin = (remark: PullRequestComment) =>
   remark.author?.login.toLowerCase().replace(/\[bot\]$/, "");
+
+const TRUSTED_AUTHOR_ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
+const TRUSTED_REVIEW_APPS = new Set([
+  "coderabbitai",
+  "macroscopeapp",
+  "macroscope-app",
+  "cursor",
+  "chatgpt-codex-connector",
+  "copilot-pull-request-reviewer",
+  "gemini-code-assist",
+  "greptile-apps",
+  "greptile",
+  "cubic-dev-ai",
+  "claude",
+  "devin-ai-integration",
+]);
+
+function isTrustedRemark(remark: PullRequestComment): boolean {
+  const { author, authorAssociation } = remark;
+  if (authorAssociation === undefined) return true;
+  if (author === null) return false;
+  // GitHub review apps can have association NONE. Plain status comments need a known sender.
+  if (author.isBot || /\[bot\]$/i.test(author.login)) {
+    return remark.kind !== "issue-comment" || TRUSTED_REVIEW_APPS.has(botLogin(remark) ?? "");
+  }
+  return TRUSTED_AUTHOR_ASSOCIATIONS.has(authorAssociation);
+}
 
 /** Identifies the failed pre-merge checks in a CodeRabbit summary; null when it lists none. */
 function preMergeFailuresDigest(body: string): string | null {
@@ -375,7 +402,8 @@ export function evaluatePullRequestWatch(
   });
   let reportedPreMergeFailures = watch.reportedPreMergeFailures;
   const actionable = fresh.filter(
-    (remark) => !isReviewAcknowledgement(remark, watch.reportedPreMergeFailures),
+    (remark) =>
+      isTrustedRemark(remark) && !isReviewAcknowledgement(remark, watch.reportedPreMergeFailures),
   );
   for (const remark of actionable) {
     if (remark.kind !== "issue-comment" || botLogin(remark) !== "coderabbitai") continue;
@@ -609,10 +637,12 @@ function changeLines(
       return [
         `- All ${change.count} ${change.required ? "required " : ""}${change.count === 1 ? "check" : "checks"} passed${context.commit}.`,
       ];
-    case "remarks":
+    case "remarks": {
+      const trusted = change.remarks.filter(isTrustedRemark);
+      if (trusted.length === 0) return [];
       return [
-        `- ${change.remarks.length} new ${change.remarks.length === 1 ? "comment" : "comments"}:`,
-        ...listed(change.remarks, (remark) => {
+        `- ${trusted.length} new ${trusted.length === 1 ? "comment" : "comments"}:`,
+        ...listed(trusted, (remark) => {
           const where = remark.path === null ? "" : ` on ${remark.path}`;
           const body = snippet(remark.body);
           const verdict = remark.reviewState ?? "reviewed";
@@ -625,6 +655,7 @@ function changeLines(
           return `  - ${remark.author?.login ?? "someone"}${where}: ${said}${remark.url ? ` ${remark.url}` : ""}`;
         }),
       ];
+    }
     case "no-checks":
       return [
         `- No checks have reported${context.commit} after ${change.minutes} minutes. None may be configured to run on this change.`,

@@ -1,5 +1,9 @@
 import { MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import { type PullRequestCheck, PullRequestComment } from "@t3tools/contracts/pullRequest";
+import {
+  type PullRequestAuthorAssociation,
+  type PullRequestCheck,
+  PullRequestComment,
+} from "@t3tools/contracts/pullRequest";
 import { ThreadPullRequestWatch } from "@t3tools/contracts/threadPullRequest";
 import { assert, describe, it } from "@effect/vitest";
 import { offerablePromptSuggestion } from "@t3tools/provider-core/server/promptSuggestion";
@@ -67,10 +71,12 @@ const remark = (
   login: string,
   createdAt: string,
   body = "Please rename this.",
+  authorAssociation: PullRequestAuthorAssociation = "MEMBER",
 ): PullRequestComment => ({
   id: `${login}-${createdAt}`,
   kind: "review-comment",
   author: { login, name: null, avatarUrl: null },
+  authorAssociation,
   body,
   createdAt,
   url: `https://github.com/o/r/pull/1#${login}`,
@@ -935,6 +941,90 @@ describe("evaluatePullRequestWatch", () => {
     assert.deepEqual(evaluatePullRequestWatch(report.next, detail(), comments).changes, []);
   });
 
+  it("ignores untrusted remarks even alongside a conflict and trusted reviews", () => {
+    const at = "2026-10-02T12:06:00Z";
+    const ignored: PullRequestComment[] = [
+      remark("outsider", at, "stranger text", "CONTRIBUTOR"),
+      remark("cursor", at, "same name as an app", "NONE"),
+      { ...remark("other[bot]", at, "unknown app", "COLLABORATOR"), kind: "issue-comment" },
+      { ...remark("deleted", at, "missing author"), author: null, kind: "issue-comment" },
+    ];
+    const quiet = evaluatePullRequestWatch(watch({ wakes: 4 }), detail(), ignored);
+    assert.deepEqual(quiet.changes, []);
+    assert.equal(quiet.next.wakes, 4);
+    assert.equal(quiet.next.remarksThrough, at);
+    assert.isFalse(quiet.exhausted);
+
+    const app = remark("MacroscopeApp", at, "app finding", "NONE");
+    const trusted: PullRequestComment[] = [
+      { ...app, kind: "issue-comment", author: { ...app.author!, isBot: true } },
+      { ...remark("owner", at, "owner feedback", "OWNER"), kind: "issue-comment" },
+      remark("collaborator", at, "line feedback", "COLLABORATOR"),
+    ];
+    const report = evaluatePullRequestWatch(watch(), detail({ mergeability: "conflicting" }), [
+      ...ignored,
+      ...trusted,
+    ]);
+    assert.deepEqual(report.changes, [
+      { kind: "remarks", remarks: trusted },
+      { kind: "conflicting" },
+    ]);
+    const message = pullRequestWatchMessage({
+      number: 1,
+      url: "https://github.com/o/r/pull/1",
+      baseBranch: "main",
+      headSha: null,
+      report: { ...report, changes: [...report.changes, { kind: "remarks", remarks: ignored }] },
+    });
+    for (const comment of trusted) assert.include(message.text, comment.body);
+    for (const comment of ignored) assert.notInclude(message.text, comment.body);
+  });
+
+  it("wakes for an installed app's reviews and inline feedback, but skips its status comments", () => {
+    const at = "2026-10-02T12:06:00Z";
+    const app = remark("review-app", at, "Check the return value.", "NONE");
+    const author = { ...app.author!, isBot: true };
+    const status: PullRequestComment = { ...app, author, kind: "issue-comment", body: "Starting." };
+    const quiet = evaluatePullRequestWatch(watch(), detail(), [status]);
+    assert.deepEqual(quiet.changes, []);
+    const reviews: PullRequestComment[] = [
+      { ...app, author, kind: "review", id: "review", body: "Needs a guard." },
+      { ...app, author, id: "inline" },
+    ];
+    const report = evaluatePullRequestWatch(quiet.next, detail(), reviews);
+    assert.deepEqual(report.changes, [{ kind: "remarks", remarks: reviews }]);
+    const message = pullRequestWatchMessage({
+      number: 1,
+      url: "https://github.com/o/r/pull/1",
+      baseBranch: "main",
+      headSha: null,
+      report,
+    });
+    for (const review of reviews) assert.include(message.text, review.body);
+    assert.notInclude(message.text, status.body);
+  });
+
+  it("keeps comments and login-based noise filtering on hosts without associations", () => {
+    const at = "2026-10-02T12:06:00Z";
+    const comment = (login: string, body: string): PullRequestComment => ({
+      ...remark(login, at, body),
+      kind: "issue-comment",
+      authorAssociation: undefined,
+    });
+    const comments = [
+      comment("reviewer", "Needs a test."),
+      { ...comment("deleted", "See the earlier discussion."), author: null },
+      comment("coderabbitai", "Failed checks (1 warning)\n| Title check |"),
+      comment("other[bot]", "Build finished."),
+    ];
+    const report = evaluatePullRequestWatch(watch(), detail(), [
+      ...comments,
+      comment("CodeRabbitAI", codeRabbitReply("Review triggered.")),
+    ]);
+    assert.deepEqual(report.changes, [{ kind: "remarks", remarks: comments }]);
+    assert.equal(report.next.reportedPreMergeFailures?.remarkId, comments[2]!.id);
+  });
+
   it("records Codex progress without waking the agent and reports findings and the edited result", () => {
     const codexSummary = (
       status: "running" | "completed",
@@ -1038,7 +1128,7 @@ describe("evaluatePullRequestWatch", () => {
         ...remark("coderabbitai[bot]", "2026-10-02T12:06:00Z", body),
         id: `coderabbit-${index}`,
       })),
-      remark("other-bot[bot]", "2026-10-02T12:06:00Z", bodies[0]),
+      remark("gemini-code-assist[bot]", "2026-10-02T12:06:00Z", bodies[0], "NONE"),
       remark("reviewer", "2026-10-02T12:06:00Z", bodies[0]),
     ];
     const report = evaluatePullRequestWatch(watch(), detail(), comments);
@@ -1165,7 +1255,7 @@ describe("evaluatePullRequestWatch", () => {
 
   it("stops after the wake limit unless the head moves", () => {
     const comments = [remark("reviewer", "2026-10-02T12:10:00Z")];
-    const tired = watch({ headSha: "aaaaaaaaaa", wakes: PULL_REQUEST_WATCH_WAKE_LIMIT - 1 });
+    const tired = watch({ headSha: "aaaaaaaaaa", wakes: 4 });
     assert.isTrue(evaluatePullRequestWatch(tired, detail(), comments).exhausted);
     const pushed = evaluatePullRequestWatch(tired, detail({ headSha: "cccccccccc" }), comments);
     assert.isFalse(pushed.exhausted);

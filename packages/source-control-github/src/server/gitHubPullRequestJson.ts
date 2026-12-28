@@ -4,6 +4,7 @@ import * as Exit from "effect/Exit";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as GraphQL from "effect/graphql/GraphQL";
+import { PullRequestAuthorAssociation } from "@t3tools/contracts/pullRequest";
 import type {
   PullRequestStackMembership,
   PullRequestActor,
@@ -822,10 +823,15 @@ function isReviewVerdict(reviewState: string | null): boolean {
   }
 }
 
+const isAuthorAssociation = Schema.is(PullRequestAuthorAssociation);
+const toAuthorAssociation = (value: string | undefined): PullRequestAuthorAssociation =>
+  isAuthorAssociation(value) ? value : "NONE";
+
 interface RemarkFields {
   readonly id: string;
   readonly lastEditedAt: string | null;
   readonly author: ActorFields | null;
+  readonly authorAssociation?: string;
   readonly body: string;
   readonly url: string | null;
   readonly isMinimized?: boolean;
@@ -845,6 +851,7 @@ function toComments(raw: {
       id: comment.id,
       kind: "issue-comment",
       author: toActor(comment.author),
+      authorAssociation: toAuthorAssociation(comment.authorAssociation),
       body: comment.body ?? "",
       createdAt: comment.createdAt,
       editedAt: comment.lastEditedAt ?? null,
@@ -868,6 +875,7 @@ function toComments(raw: {
         id: review.id,
         kind: "review",
         author: toActor(review.author),
+        authorAssociation: toAuthorAssociation(review.authorAssociation),
         body: review.body ?? "",
         createdAt: submittedAt,
         editedAt: review.lastEditedAt ?? null,
@@ -1629,6 +1637,7 @@ export function reviewThreadConversation(
       id: comment.id,
       kind: "review-comment",
       author: comment.author,
+      authorAssociation: toAuthorAssociation(comment.authorAssociation),
       body: comment.body,
       createdAt: comment.createdAt,
       editedAt: comment.editedAt ?? null,
@@ -1673,6 +1682,7 @@ function toThreadComment(
   return {
     id: comment.id,
     author: toActor(comment.author),
+    authorAssociation: toAuthorAssociation(comment.authorAssociation),
     body: comment.body,
     createdAt: comment.createdAt,
     editedAt: comment.lastEditedAt,

@@ -105,6 +105,7 @@ const reactionGroups = (groups: ReadonlyArray<Json> | undefined) =>
     named: { nodes: nodesIn(reactors).map((node) => ({ __typename: "User", ...node })) },
   }));
 const remark = ({ author, reactionGroups: groups, ...raw }: Json) => ({
+  authorAssociation: "MEMBER",
   body: "",
   lastEditedAt: null,
   isMinimized: false,
@@ -682,6 +683,7 @@ describe("pull request detail decoding", () => {
     );
 
     expect(detail.comments.map((comment) => comment.id)).toEqual(["c1", "r5"]);
+    expect(detail.comments.map((comment) => comment.authorAssociation)).toEqual(["NONE", "NONE"]);
   });
 });
 
@@ -893,6 +895,7 @@ describe("review thread decoding", () => {
           {
             id: "c1",
             author: { login: "bilal", name: null, avatarUrl: "https://avatars/b.png" },
+            authorAssociation: "MEMBER",
             body: "first",
             createdAt: "2026-07-01T00:00:00Z",
             editedAt: "2026-07-02T00:00:00Z",
@@ -902,6 +905,7 @@ describe("review thread decoding", () => {
           {
             id: "c2",
             author: { login: "bilal", name: null, avatarUrl: "https://avatars/b.png" },
+            authorAssociation: "MEMBER",
             body: "second",
             createdAt: "2026-07-01T00:00:00Z",
             editedAt: null,

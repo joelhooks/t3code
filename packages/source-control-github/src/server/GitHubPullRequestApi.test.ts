@@ -384,6 +384,7 @@ function threadComments(
     nodes: ids.map((id) => ({
       id,
       author,
+      authorAssociation: "NONE",
       body: id,
       createdAt: "2026-07-01T00:00:00Z",
       lastEditedAt: null,
@@ -3912,7 +3913,23 @@ layer("GitHubPullRequestApi.layer", (it) => {
         );
       mockedExecute.mockReturnValueOnce(
         page("Mon, 14 Dec 2026 10:00:00 GMT", {
-          comments: { nodes: [issue, { ...hidden, isMinimized: true }], pageInfo: lastPage },
+          comments: {
+            nodes: [
+              {
+                ...issue,
+                author: { __typename: "User", login: "maintainer" },
+                authorAssociation: "MEMBER",
+              },
+              {
+                ...issue,
+                id: "unknown",
+                author: { __typename: "User", login: "guest" },
+                authorAssociation: "FUTURE_ASSOCIATION",
+              },
+              { ...hidden, isMinimized: true },
+            ],
+            pageInfo: lastPage,
+          },
           reviews: { nodes: [], pageInfo: next("reviews") },
           reviewThreads: { nodes: [thread("t1", "first")], pageInfo: next("threads") },
           reviewDismissals: { nodes: [], pageInfo: lastPage },
@@ -3924,6 +3941,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
             nodes: [
               {
                 ...issue,
+                author: { __typename: "Bot", login: "coderabbitai" },
                 id: "approval",
                 body: "",
                 state: "APPROVED",
@@ -3950,10 +3968,18 @@ layer("GitHubPullRequestApi.layer", (it) => {
       });
       expect(conversation.comments.map((comment) => comment.id)).toEqual([
         "issue",
+        "unknown",
         "approval",
         "first",
         "second",
       ]);
+      expect(conversation.comments[0]?.authorAssociation).toBe("MEMBER");
+      expect(conversation.comments[1]?.authorAssociation).toBe("NONE");
+      expect(conversation.comments[2]).toMatchObject({
+        author: { isBot: true },
+        authorAssociation: "NONE",
+      });
+      expect(conversation.comments[3]).toMatchObject({ author: null, authorAssociation: "NONE" });
       expect(conversation.reviewThreads[1]?.nextCommentsCursor).toBe("replies");
       assert.isTrue(conversation.commentsTruncated);
       assert.isFalse(conversation.reviewThreadsTruncated);
