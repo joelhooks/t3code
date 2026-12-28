@@ -50,8 +50,8 @@ function encodeThreadDeepLink(input: {
   }
 }
 
-function normalizeAgentNotificationDeepLink(link: string): string | null {
-  if (!link.startsWith("/") || link.startsWith("//")) {
+export function normalizeAgentNotificationDeepLink(link: string | null): string | null {
+  if (link === null || !link.startsWith("/") || link.startsWith("//")) {
     return null;
   }
   const target = parseDeepLinkTarget(link, { strictQuery: true });

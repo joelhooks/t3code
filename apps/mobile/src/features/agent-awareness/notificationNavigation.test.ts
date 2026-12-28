@@ -3,6 +3,7 @@ import * as Notifications from "expo-notifications";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { consumeAndroidLaunchIntent } from "../../native/androidLaunchIntent";
+import { foregroundNotificationBehavior } from "./foregroundNotificationBehavior";
 import { installAgentNotificationNavigation } from "./notificationNavigation";
 import { consumeLastAgentNotificationResponse } from "./notificationResponseConsumer";
 
@@ -45,6 +46,30 @@ function responseWithData(data: Record<string, unknown>, identifier = "notificat
 afterEach(() => {
   readyQueue.length = 0;
   vi.restoreAllMocks();
+});
+
+describe("foregroundNotificationBehavior", () => {
+  it("suppresses the open chat across path encodings but still alerts for other targets", () => {
+    const behavior = (deepLink: string, onScreen: string | null) =>
+      foregroundNotificationBehavior(
+        (responseWithData({ deepLink }) as NotificationResponse).notification,
+        onScreen,
+      );
+    const chat = "/threads/env/mcp%3Aabc";
+    expect(behavior(chat, "/threads/env/mcp:abc")).toMatchObject({
+      shouldShowBanner: false,
+      shouldShowList: false,
+      shouldPlaySound: false,
+    });
+    expect(behavior("/threads/env/mcp:abc", chat).shouldShowBanner).toBe(false);
+    expect(behavior("/threads/e%3A1/a%2Bb%2Fc", "/threads/e:1/a+b%2Fc").shouldShowBanner).toBe(
+      false,
+    );
+    expect(behavior(chat, "/threads/env/mcp:def").shouldShowBanner).toBe(true);
+    expect(behavior(chat, "/threads/other/mcp:abc").shouldShowBanner).toBe(true);
+    expect(behavior(`${chat}?view=inbox`, "/threads/env/mcp:abc").shouldShowBanner).toBe(true);
+    expect(behavior(chat, null).shouldShowBanner).toBe(true);
+  });
 });
 
 describe("extractAgentNotificationDeepLink", () => {

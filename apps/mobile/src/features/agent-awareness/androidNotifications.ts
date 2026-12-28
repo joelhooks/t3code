@@ -2,6 +2,8 @@ import Constants from "expo-constants";
 import { requireOptionalNativeModule } from "expo";
 import { Linking, Platform } from "react-native";
 
+import { normalizeAgentNotificationDeepLink } from "./notificationPayload";
+
 interface AndroidAgentNotifications {
   configure(deviceId: string, userId: string, scheme: string, ongoingEnabled: boolean): void;
   clear(): void;
@@ -43,7 +45,7 @@ export function clearAndroidAgentNotifications(): void {
 }
 
 export function setAndroidThreadOnScreen(path: string | null): void {
-  native?.setThreadOnScreen?.(path);
+  native?.setThreadOnScreen?.(normalizeAgentNotificationDeepLink(path));
 }
 
 export function supportsAndroidLiveUpdateSettings(): boolean {
