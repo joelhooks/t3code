@@ -12,6 +12,7 @@ import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime"
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { RootCheckerIdentity } from "@t3tools/contracts/rootRequest";
 import * as Effect from "effect/Effect";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { T, useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
@@ -88,7 +89,7 @@ const machinesAtom = Atom.make((get) => {
     machines.push({
       environment: projectEnvironmentPresentation(environmentId, presentation),
       query,
-      absent: result._tag === "Success" && result.value.identity === null,
+      absent: AsyncResult.getOrElse(result, () => null)?.identity === null,
     });
   }
   return machines;
@@ -168,7 +169,12 @@ function MachineSetup(props: {
   const [checked, setChecked] = useState(false);
 
   // No checker on this machine: nothing to set up, so nothing to show.
-  if (identity === null && setup.failure === null && !connectionGone) return null;
+  if (identity === null) return null;
+  // A cached answer can still describe an existing key, but creating one needs a live machine.
+  const offline =
+    connectionGone || (phoneKey === null && props.environment.connection.phase !== "connected");
+  const noReply = offline || setup.failure !== null;
+  if (phoneKey === null && identity === undefined && !noReply) return null;
 
   const run = async (work: () => Promise<string | null | void>) => {
     setBusy(true);
@@ -230,21 +236,33 @@ function MachineSetup(props: {
   const state = rootSetupState(phoneKey, setup, connectionGone);
   const checkAgain = () => {
     setError(null);
-    if (connectionGone) void retryConnection(environmentId);
+    if (offline) void retryConnection(environmentId);
     else setup.refresh();
   };
   const problem =
     error ??
-    (setup.failure !== null || connectionGone
+    (noReply
       ? rootRequestFailureMessage(setup.failure, props.environment.connection.phase, m)
       : checked && state === "hand-over" && !setup.isPending
         ? gt`The machine doesn't have this iPhone's key yet.`
         : null);
 
+  const retry = (
+    <Button
+      label={gt`Try again`}
+      tone="primary"
+      fullWidth
+      loading={busy || (setup.isPending && !offline)}
+      onPress={checkAgain}
+    />
+  );
+
   return (
     <SettingsSection title={label}>
       <View className="gap-4 p-4">
-        {state === "no-key" || state === "fingers-changed" || state === "key-gone" ? (
+        {state === "no-key" && noReply ? (
+          retry
+        ) : state === "no-key" || state === "fingers-changed" || state === "key-gone" ? (
           <>
             <Text className="text-base text-foreground">
               {state === "no-key" ? (
@@ -288,13 +306,7 @@ function MachineSetup(props: {
             <Text className="text-base text-foreground">
               <T>The app can't tell yet whether this machine takes this iPhone's key.</T>
             </Text>
-            <Button
-              label={gt`Try again`}
-              tone="primary"
-              fullWidth
-              loading={busy || (setup.isPending && !connectionGone)}
-              onPress={checkAgain}
-            />
+            {retry}
             <Button
               label={gt`Remove`}
               tone="text"
