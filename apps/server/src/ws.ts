@@ -59,6 +59,8 @@ import {
   type GitManagerServiceError,
   type GitRunStackedActionInput,
   type GitRunStackedActionResult,
+  type VcsCreateWorktreeInput,
+  type VcsRemoveWorktreeInput,
 } from "@t3tools/contracts/git";
 import type { ResolvedKeybindingsConfig } from "@t3tools/contracts/keybindings";
 import { OrchestrationDispatchCommandError } from "@t3tools/contracts/orchestrationDispatch";
@@ -391,6 +393,7 @@ import * as AgentSessionScanner from "./project/AgentSessionScanner.ts";
 import * as AgentSessionImporter from "./project/AgentSessionImporter.ts";
 import * as UsageLimitSources from "./usage/UsageLimitSources.ts";
 import { requestUrl } from "./requestUrl.ts";
+import { makeIsInsideManagedWorktreesDirectory } from "./worktreesDirectory.ts";
 
 const CONFIG_DISCOVERY_TIMEOUT = Duration.seconds(5);
 const isProviderUploadFeedbackError = Schema.is(ProviderUploadFeedbackError);
@@ -2248,6 +2251,35 @@ export const projectCommandsForScopes = (
     ? "permitted"
     : "request-not-permitted";
 
+export const makeWorktreeRequests = Effect.fn("ws.makeWorktreeRequests")(function* (
+  scopes: ReadonlyArray<AuthEnvironmentScope>,
+) {
+  const taskFolders = yield* TaskFolders.TaskFolders;
+  const managed = yield* makeIsInsideManagedWorktreesDirectory;
+  const projectCommands = projectCommandsForScopes(scopes);
+  return {
+    managed,
+    createForProjectFolder: (input: VcsCreateWorktreeInput) =>
+      taskFolders.createForProjectFolder(input, { projectCommands }),
+    remove: Effect.fn("ws.removeWorktree")(function* (input: VcsRemoveWorktreeInput) {
+      if (!(yield* managed(input.path))) {
+        return yield* new GitCommandError({
+          operation: "GitWorkflowService.removeWorktree",
+          command: "git worktree remove",
+          cwd: input.cwd,
+          detail: "T3 Code did not create this worktree, so it was kept.",
+        });
+      }
+      yield* taskFolders.removeWorktree({
+        cwd: input.cwd,
+        path: input.path,
+        force: input.force === true,
+        projectCommands,
+      });
+    }),
+  };
+});
+
 export const resolveSearchThreadInput = Effect.fn("ws.orchestrationV2.resolveSearchThreadInput")(
   function* (input: OrchestrationV2SearchThreadInput) {
     if (input.skills !== undefined) return input;
@@ -3634,7 +3666,7 @@ const layerWsRpc = (
                 ...result,
                 tasks: result.tasks.map(({ webhook: _webhook, ...task }) => task),
               };
-        const projectCommands = projectCommandsForScopes(currentSession.scopes);
+        const worktreeRequests = yield* makeWorktreeRequests(currentSession.scopes);
         const authorizeEffect = <A, E, R>(
           requiredScope: AuthEnvironmentScope,
           effect: Effect.Effect<A, E, R>,
@@ -3911,8 +3943,10 @@ const layerWsRpc = (
               ),
             ),
           [ORCHESTRATION_V2_WS_METHODS.getWorktreeThreadIds]: (input) =>
-            taskFolders.worktreeThreadIds(input.worktreePath).pipe(
-              Effect.map((threadIds) => ({ threadIds })),
+            Effect.all({
+              threadIds: taskFolders.worktreeThreadIds(input.worktreePath),
+              managed: worktreeRequests.managed(input.worktreePath),
+            }).pipe(
               Effect.mapError(
                 (cause) =>
                   new OrchestrationV2GetShellSnapshotError({
@@ -5074,7 +5108,7 @@ const layerWsRpc = (
           [WS_METHODS.vcsListRefs]: (input) => gitWorkflow.listRefs(input),
           [WS_METHODS.vcsCreateWorktree]: (input) =>
             // A project that tracks repositories gets a task folder, as its new worktree threads do.
-            taskFolders.createForProjectFolder(input, { projectCommands }).pipe(
+            worktreeRequests.createForProjectFolder(input).pipe(
               Effect.mapError(
                 (cause) =>
                   new GitCommandError({
@@ -5091,33 +5125,26 @@ const layerWsRpc = (
               Effect.tap(() => refreshStatusForCwd(input.cwd)),
             ),
           [WS_METHODS.vcsRemoveWorktree]: (input) =>
-            taskFolders
-              .removeWorktree({
-                cwd: input.cwd,
-                path: input.path,
-                force: input.force === true,
-                projectCommands,
-              })
-              .pipe(
-                Effect.mapError((cause) =>
-                  cause._tag === "TaskFolderError"
-                    ? new GitCommandError({
-                        operation: "TaskFolders.remove",
-                        command: "git worktree remove",
-                        cwd: input.cwd,
-                        detail: cause.detail,
-                      })
-                    : cause,
-                ),
-                // No project-root refresh here: the client awaits vcs.refreshStatus right after, and a
-                // second refresh would queue behind this one and reread an unchanged repository.
-                // Subscribers of the removed checkout learn it is no longer a repository.
-                Effect.tap(() =>
-                  vcsStatusBroadcaster
-                    .refreshLocalStatus(input.path)
-                    .pipe(Effect.ignoreCause({ log: true }), Effect.forkDetach, Effect.asVoid),
-                ),
+            worktreeRequests.remove(input).pipe(
+              Effect.mapError((cause) =>
+                cause._tag === "TaskFolderError"
+                  ? new GitCommandError({
+                      operation: "TaskFolders.remove",
+                      command: "git worktree remove",
+                      cwd: input.cwd,
+                      detail: cause.detail,
+                    })
+                  : cause,
               ),
+              // No project-root refresh here: the client awaits vcs.refreshStatus right after, and a
+              // second refresh would queue behind this one and reread an unchanged repository.
+              // Subscribers of the removed checkout learn it is no longer a repository.
+              Effect.tap(() =>
+                vcsStatusBroadcaster
+                  .refreshLocalStatus(input.path)
+                  .pipe(Effect.ignoreCause({ log: true }), Effect.forkDetach, Effect.asVoid),
+              ),
+            ),
           [WS_METHODS.vcsCreateRef]: (input) =>
             (input.switchRef
               ? captureBeforeCheckout("GitWorkflowService.createRef", input.cwd).pipe(

@@ -25,6 +25,8 @@ import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   AuthSettingsWriteScope,
+  AuthSourceControlWriteScope,
+  AuthTerminalOperateScope,
   type AuthAccessStreamEvent,
 } from "@t3tools/contracts/auth";
 import {
@@ -114,6 +116,8 @@ import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServer from "effect/http/HttpServer";
 import * as Context from "effect/Context";
 import * as Ws from "./ws.ts";
+import * as ServerConfig from "./config.ts";
+import * as TaskFolders from "./workspace/TaskFolders.ts";
 import type * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as RpcMessage from "effect/rpc/RpcMessage";
@@ -507,6 +511,60 @@ const makeLayerConfigSources = () => {
 };
 
 const layerConfigSources = makeLayerConfigSources();
+
+it.effect(
+  "worktree requests run layout commands only with permission and keep unmanaged checkouts",
+  () =>
+    Effect.gen(function* () {
+      const { worktreesDir } = yield* ServerConfig.ServerConfig;
+      const managedWorktree = NodePath.join(worktreesDir, "repo", "feature");
+      const requested = Effect.fnUntraced(function* (
+        scopes: ReadonlyArray<AuthEnvironmentScope>,
+        removePath = managedWorktree,
+      ) {
+        const seen: TaskFolders.ProjectCommandsNow[] = [];
+        const requests = yield* Ws.makeWorktreeRequests(scopes).pipe(
+          provideServiceOverride(TaskFolders.TaskFolders, {
+            createForProjectFolder: (_input, options) =>
+              Effect.sync(() => seen.push(options.projectCommands)).pipe(
+                Effect.as({ worktree: { path: managedWorktree, refName: "feature" } }),
+              ),
+            removeWorktree: (input) =>
+              Effect.sync(() => {
+                seen.push(input.projectCommands);
+              }),
+          }),
+        );
+        yield* requests.createForProjectFolder({
+          cwd: "/repo",
+          refName: "main",
+          newRefName: "feature",
+          path: null,
+        });
+        const exit = yield* requests
+          .remove({ cwd: "/repo", path: removePath, force: true })
+          .pipe(Effect.exit);
+        return { seen, removed: exit._tag };
+      });
+      assert.deepEqual(yield* requested([AuthSourceControlWriteScope]), {
+        seen: ["request-not-permitted", "request-not-permitted"],
+        removed: "Success",
+      });
+      assert.deepEqual(
+        yield* requested([AuthSourceControlWriteScope, AuthOrchestrationOperateScope]),
+        { seen: ["permitted", "permitted"], removed: "Success" },
+      );
+      assert.deepEqual(yield* requested([AuthSourceControlWriteScope, AuthTerminalOperateScope]), {
+        seen: ["permitted", "permitted"],
+        removed: "Success",
+      });
+      // A worktree the user made outside T3 Code's folder is never removed.
+      assert.deepEqual(
+        yield* requested([AuthSourceControlWriteScope, AuthTerminalOperateScope], "/repo-feature"),
+        { seen: ["permitted"], removed: "Failure" },
+      );
+    }).pipe(Effect.provide(Layer.fresh(layerConfigSources))),
+);
 
 const layerServerConfigRpcServices = (id: string, analytics = makeTestAnalytics()) =>
   Layer.mergeAll(

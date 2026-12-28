@@ -685,25 +685,24 @@ export function useThreadActions() {
       if (worktreePath === null) {
         return null;
       }
-      // A shell that leaves idle subagent children out cannot prove nobody else uses the
-      // worktree, so the server's list decides. A failed read keeps the worktree.
-      if (environmentConfig?.shellThreadFamilies === true) {
-        const occupants = await loadWorktreeThreadIds({
-          environmentId: threadRef.environmentId,
-          input: { worktreePath },
-        });
-        return occupants._tag === "Success" &&
-          !occupants.value.threadIds.some(
-            (threadId) => threadId !== threadRef.threadId && !removedIds.has(threadId),
-          )
-          ? worktreePath
-          : null;
+      // Only the server can confirm ownership and see occupants omitted from the shell.
+      const occupants = await loadWorktreeThreadIds({
+        environmentId: threadRef.environmentId,
+        input: { worktreePath },
+      });
+      if (
+        occupants._tag !== "Success" ||
+        occupants.value.managed !== true ||
+        occupants.value.threadIds.some(
+          (threadId) => threadId !== threadRef.threadId && !removedIds.has(threadId),
+        )
+      ) {
+        return null;
       }
-      // Without worktreeThreadIds, deleting an archived thread must re-check a fresh
-      // archived snapshot so a concurrent archive on another client keeps its checkout.
-      if (archivedThread === null) {
+      if (environmentConfig?.shellThreadFamilies === true || archivedThread === null) {
         return worktreePath;
       }
+      // Recheck concurrent archives and projects on servers with a separate archived snapshot.
       const freshArchived = await loadArchivedShellSnapshot({
         environmentId: threadRef.environmentId,
         input: {},
