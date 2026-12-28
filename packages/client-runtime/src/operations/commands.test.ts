@@ -373,12 +373,25 @@ describe("V2 environment commands", () => {
         attachmentId: "page",
         actionIndex: 1,
         label: "Save file",
+        turnItemId: TurnItemId.make("tool"),
+        expectedLabel: "Save file",
         cardRef: "abcdef12",
       };
-      const send = Effect.fnUntraced(function* (htmlCardActions: boolean) {
-        const supervisor = yield* makeSupervisor({ commands, projects: [], htmlCardActions });
+      const send = Effect.fnUntraced(function* (
+        htmlCardActions: boolean,
+        joinRunId: RunId | null = null,
+        refused: string[] = [],
+      ) {
+        const supervisor = yield* makeSupervisor({
+          commands,
+          projects: [],
+          htmlCardActions,
+          refused,
+        });
         yield* startThreadTurn({
           commandId: CommandId.make("native-tap"),
+          joinRunId,
+          dispatchMode: "queue",
           threadId: v2ThreadId,
           message: {
             messageId: MessageId.make("tap"),
@@ -403,12 +416,24 @@ describe("V2 environment commands", () => {
           messageId: "tap",
           text: "",
           attachments: [],
-          htmlCardAction: { attachmentId: "page", actionIndex: 1 },
+          htmlCardAction: {
+            attachmentId: "page",
+            actionIndex: 1,
+            turnItemId: "tool",
+            expectedLabel: "Save file",
+          },
           createdBy: "user",
           creationSource: "html_card",
           dispatchMode: { type: "queue_after_active" },
         },
       ]);
+      const [queue] = commands.splice(0);
+      const active = RunId.make("active");
+      const steer = { ...queue, dispatchMode: { type: "steer_active", targetRunId: active } };
+      yield* send(true, active);
+      expect(commands.splice(0)).toEqual([steer]);
+      yield* send(true, active, ["native-tap"]);
+      expect(commands).toEqual([steer, { ...queue, commandId: "native-tap:queue" }]);
     }).pipe(Effect.provide(layerTestRandom)),
   );
 

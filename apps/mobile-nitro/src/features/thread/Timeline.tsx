@@ -2441,6 +2441,7 @@ function HtmlRenderEntry(props: {
   return (
     <TimelineHtmlRender
       movement={cardMovement}
+      turnItemId={props.entry.turnItemId}
       sourceThreadId={props.entry.sourceThreadId}
       visibility={props.entry.visibility}
       canQuote={canQuote}

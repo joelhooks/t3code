@@ -913,9 +913,9 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
         ...translatableMessage(msg("This server does not support HTML card buttons.")),
       });
     }
-    const { attachmentId, actionIndex } = input.message.htmlCardAction;
+    const { attachmentId, actionIndex, turnItemId, expectedLabel } = input.message.htmlCardAction;
     input.onSent?.();
-    return yield* dispatchMessage(
+    return yield* dispatchJoiningMessage(
       {
         type: "message.dispatch",
         commandId,
@@ -926,9 +926,10 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
         text: "",
         attachments: [],
         dispatchMode: { type: "queue_after_active" },
-        htmlCardAction: { attachmentId, actionIndex },
+        htmlCardAction: { attachmentId, actionIndex, turnItemId, expectedLabel },
       },
-      false,
+      input.joinRunId,
+      input.resendAfterSocketLoss ?? true,
     );
   }
   const attachments = yield* persistAttachments(
@@ -1084,19 +1085,34 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
     ...(requestedMode !== "queue" ? { deliveryIntent: requestedMode } : {}),
     dispatchMode,
   };
-  if (requestedMode !== "queue" || input.joinRunId === undefined) {
+  return yield* dispatchJoiningMessage(
+    message,
+    requestedMode === "queue" ? input.joinRunId : undefined,
+    resend,
+  );
+});
+
+const dispatchJoiningMessage = Effect.fn("EnvironmentCommands.dispatchJoiningMessage")(function* (
+  message: Parameters<typeof dispatchMessage>[0],
+  joinRunId: RunId | null | undefined,
+  resend: boolean,
+) {
+  if (joinRunId === undefined) {
     return yield* dispatchMessage(message, resend);
   }
   // The server stores a message id once, so the second send cannot repeat a message that arrived.
   return yield* dispatchMessage(
-    input.joinRunId === null
+    joinRunId === null
       ? message
-      : { ...message, dispatchMode: { type: "steer_active", targetRunId: input.joinRunId } },
+      : { ...message, dispatchMode: { type: "steer_active", targetRunId: joinRunId } },
     resend,
   ).pipe(
     Effect.catchTags({
       OrchestrationV2DispatchCommandError: () =>
-        dispatchMessage({ ...message, commandId: CommandId.make(`${commandId}:queue`) }, resend),
+        dispatchMessage(
+          { ...message, commandId: CommandId.make(`${message.commandId}:queue`) },
+          resend,
+        ),
     }),
   );
 });

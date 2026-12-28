@@ -1,6 +1,7 @@
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import {
   CommandId,
+  TurnItemId,
   EnvironmentId,
   MessageId,
   ProjectId,
@@ -403,6 +404,14 @@ it("picks the turn a card's reply joins when it delivers, not at the tap", async
       messageId: MessageId.make(messageId),
       dispatchMode: "queue",
       joinsRunningTurn: true,
+      htmlCardAction: {
+        attachmentId: "page",
+        turnItemId: TurnItemId.make("item"),
+        expectedLabel: "Save",
+        cardRef: "abcdef12",
+        actionIndex: 1,
+        label: "Save",
+      },
       creationSource: "html_card",
     });
     await state.manager.enqueue(tap);
@@ -981,6 +990,8 @@ describe("compaction before a queued send", () => {
 describe("queued delivery timing", () => {
   const action = {
     attachmentId: "page",
+    turnItemId: TurnItemId.make("item"),
+    expectedLabel: "Save the file",
     cardRef: "abcdef12",
     actionIndex: 1,
     label: "Save the file",

@@ -477,8 +477,9 @@ const itemIds = (threadId: ThreadId) =>
 
 const seedHtmlAnswer = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  yield* sql`INSERT INTO orchestration_v2_html_card_offers VALUES ('page','thread:main','12345678','["Save"]','2026-01-01T00:00:00.000Z')`;
   yield* sql`INSERT INTO orchestration_v2_html_card_answers VALUES ('page','thread:main','12345678',1,'Save','c','m',NULL,NULL,NULL,NULL,'2026-01-01T00:00:00.000Z')`;
-  return sql`SELECT label FROM orchestration_v2_html_card_answers WHERE attachment_id='page'`;
+  return sql`SELECT label FROM orchestration_v2_html_card_answers JOIN orchestration_v2_html_card_offers USING (attachment_id) WHERE attachment_id='page'`;
 });
 
 it.effect("steps of idle threads go and everything a person reads stays", () =>

@@ -1,3 +1,4 @@
+import { isHtmlCardActionsEnabled } from "./cardActions.ts";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -21,6 +22,8 @@ import {
   type ThemeAppearance,
 } from "@t3tools/shared/themePalettes";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -48,6 +51,7 @@ import * as ThreadViewers from "../orchestration-v2/ThreadViewers.ts";
 import * as PreviewBrowser from "../preview/PreviewBrowser.ts";
 import * as PreviewBrowserHost from "../preview/PreviewBrowserHost.ts";
 
+const encodeActions = Schema.encodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)));
 const MIB = 1024 * 1024;
 const MAX_IMAGE_BYTES = 10 * MIB;
 const MAX_PAGE_BYTES = 25 * MIB;
@@ -571,6 +575,7 @@ const MEASURE_FRAGMENT = htmlRenderThemeFragment(
 );
 
 const make = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const config = yield* ServerConfig.ServerConfig;
@@ -737,8 +742,11 @@ const make = Effect.gen(function* () {
     },
   ) {
     const source = yield* readSource(input);
-    if (input.actions !== undefined) {
-      const error = validateHtmlRenderActions(input.actions);
+    const actions = input.actions;
+    if (actions !== undefined) {
+      if (!isHtmlCardActionsEnabled())
+        return yield* new HtmlRenderActionsError({ message: "HTML card actions are disabled." });
+      const error = validateHtmlRenderActions(actions);
       if (error !== undefined) return yield* new HtmlRenderActionsError({ message: error });
     }
     const html = yield* prepare(source, input.localImages);
@@ -758,9 +766,6 @@ const make = Effect.gen(function* () {
       attachmentId,
       title: input.title.trim().slice(0, HTML_RENDER_MAX_TITLE_LENGTH) || "HTML",
       height: clampHtmlRenderHeight(input.height),
-      ...(input.actions === undefined
-        ? {}
-        : { cardRef: parseAttachmentUuid(attachmentId)!.slice(0, 8), actions: [...input.actions] }),
     };
     return yield* fileSystem.writeFileString(filePath, html).pipe(
       Effect.mapError((cause) => new HtmlRenderStoreError({ cause })),
@@ -777,6 +782,22 @@ const make = Effect.gen(function* () {
               ),
             )
           : Effect.void,
+      ),
+      Effect.tap(() =>
+        actions === undefined
+          ? Effect.void
+          : Effect.gen(function* () {
+              const cardRef = parseAttachmentUuid(attachmentId)!.slice(0, 8);
+              const createdAt = DateTime.formatIso(yield* DateTime.now);
+              const actionsJson = yield* encodeActions(actions).pipe(
+                Effect.mapError((cause) => new HtmlRenderStoreError({ cause })),
+              );
+              yield* sql`INSERT INTO orchestration_v2_html_card_offers
+          (attachment_id, thread_id, card_ref, actions_json, created_at)
+          VALUES (${attachmentId}, ${input.threadId}, ${cardRef}, ${actionsJson}, ${createdAt})`.pipe(
+                Effect.mapError((cause) => new HtmlRenderStoreError({ cause })),
+              );
+            }),
       ),
       Effect.andThen((measured) => {
         const reference: HtmlRenderReference = {
@@ -800,6 +821,11 @@ const make = Effect.gen(function* () {
       Effect.onError(() =>
         Effect.all(
           [
+            actions === undefined
+              ? Effect.void
+              : sql`DELETE FROM orchestration_v2_html_card_offers WHERE attachment_id = ${attachmentId} AND thread_id = ${input.threadId}`.pipe(
+                  Effect.ignore,
+                ),
             removeAttachmentFiles(fileSystem, filePath).pipe(Effect.ignore),
             mcpSessions.takeHtmlRender(input.threadId, input, baseReference).pipe(Effect.ignore),
           ],

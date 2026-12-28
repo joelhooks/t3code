@@ -514,7 +514,7 @@ export function HtmlRenderTimelineRow({
           }
         />
       </AssistantCitationSource>
-      {row.htmlRender.actions && threadRef ? (
+      {row.turnItemId && threadRef ? (
         <HtmlCardActionBar key={row.htmlRender.attachmentId} row={row} thread={threadRef} />
       ) : null}
       {/* The highlight observer needs a data-thread-find-text node to notice this row mounting. */}

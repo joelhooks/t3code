@@ -2026,17 +2026,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
       // Nitro reports keyboard and follow-end offsets through onScroll. Content above a
       // stationary card can also move it without changing that offset.
       const replaceRows = () => {
-        if (
-          changedIndex >= 0 &&
-          listed.some(
-            (row, index) =>
-              index >= changedIndex &&
-              row.type === "embed" &&
-              row.data.entry.type === "html-render" &&
-              row.data.entry.render.actions,
-          )
-        )
-          cardMovement.moved();
+        cardMovement.moved();
         rows.replaceData(listed);
       };
       if (rows.itemCount > 0 && isListScrolling()) {

@@ -40,6 +40,19 @@ export const ensureHtmlCardAnswersTable = Effect.fn("ensureHtmlCardAnswersTable"
   const [queryOnly] = yield* sql<{ readonly query_only: number }>`PRAGMA query_only`;
   if (queryOnly?.query_only) return;
   yield* sql`
+    CREATE TABLE IF NOT EXISTS orchestration_v2_html_card_offers (
+      attachment_id TEXT PRIMARY KEY,
+      thread_id TEXT NOT NULL,
+      card_ref TEXT NOT NULL,
+      actions_json TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )
+  `;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS orchestration_v2_html_card_offers_thread_idx
+    ON orchestration_v2_html_card_offers(thread_id, created_at)
+  `;
+  yield* sql`
     CREATE TABLE IF NOT EXISTS orchestration_v2_html_card_answers (
       attachment_id TEXT PRIMARY KEY,
       thread_id TEXT NOT NULL,

@@ -1,3 +1,4 @@
+import { isHtmlCardActionsEnabled } from "../../../htmlRender/cardActions.ts";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 
@@ -5,12 +6,7 @@ import * as HtmlRender from "../../../htmlRender/HtmlRender.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { loadCaller } from "../../threadAccess.ts";
-import {
-  htmlCardActionsEnabled,
-  HtmlPreviewToolkit,
-  HtmlRenderToolkit,
-  type HtmlToolkit,
-} from "./tools.ts";
+import { HtmlPreviewToolkit, type makeHtmlRenderToolkit, type HtmlToolkit } from "./tools.ts";
 
 const INVALID_PAGE_ERRORS = new Set([
   "HtmlRenderActionsError",
@@ -98,7 +94,7 @@ const handlers = {
       const actions = "actions" in input ? input.actions : undefined;
       if (
         actions !== undefined &&
-        (!htmlCardActionsEnabled ||
+        (!isHtmlCardActionsEnabled() ||
           !Array.isArray(actions) ||
           !actions.every((label): label is string => typeof label === "string"))
       ) {
@@ -129,6 +125,7 @@ export const layerPreview = McpToolAccess.toLayer(HtmlPreviewToolkit, {
   html_preview: handlers.html_preview,
 });
 
-export const layerRender = McpToolAccess.toLayer(HtmlRenderToolkit, {
-  html_render: handlers.html_render,
-});
+export const layerRender = (toolkit: ReturnType<typeof makeHtmlRenderToolkit>) =>
+  McpToolAccess.toLayer(toolkit, {
+    html_render: handlers.html_render,
+  });

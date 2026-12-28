@@ -1,4 +1,5 @@
-import { HtmlRenderToolkit, htmlCardActionsEnabled } from "./html/tools.ts";
+import { isHtmlCardActionsEnabled } from "../../htmlRender/cardActions.ts";
+import { makeHtmlRenderToolkit } from "./html/tools.ts";
 import { expect, it } from "@effect/vitest";
 import {
   CommandId,
@@ -299,7 +300,8 @@ it("bounds public command rejections and redacts internal dispatch causes", () =
 it.effect("returns an HTML render reference that Codex and Claude tool rows both carry", () =>
   Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
-    const tool = HtmlRenderToolkit.tools.html_render;
+    const tool = makeHtmlRenderToolkit().tools.html_render;
+    const htmlCardActionsEnabled = isHtmlCardActionsEnabled();
     expect("actions" in tool.parametersSchema.fields).toBe(htmlCardActionsEnabled);
     expect(tool.description?.includes("standalone meaning")).toBe(htmlCardActionsEnabled);
     const result = yield* server
@@ -321,10 +323,8 @@ it.effect("returns an HTML render reference that Codex and Claude tool rows both
       output: result.structuredContent,
     });
     expect(reference).toMatchObject({ title: "Revenue", height: 240 });
-    if (htmlCardActionsEnabled) {
-      expect(reference?.actions).toEqual(["Save the file"]);
-      expect(reference?.cardRef).toMatch(/^[0-9a-f]{8}$/);
-    } else expect(reference?.actions).toBeUndefined();
+    expect(reference).not.toHaveProperty("actions");
+    expect(reference).not.toHaveProperty("cardRef");
     expect(
       htmlRenderFromToolItem({ toolName: "mcp__t3-code__html_render", output: result.content }),
     ).toEqual(reference);

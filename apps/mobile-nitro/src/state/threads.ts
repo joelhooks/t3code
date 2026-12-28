@@ -405,8 +405,9 @@ export function sendMessage(
     pick && !modelSelectionsEqual(pick, thread.projection.thread.modelSelection) ? pick : undefined;
   const running = thread.projection.runs.some((run) => BUSY_THREAD_STATUSES.has(run.status));
   // Queued, since steering a running turn with a compaction is rejected.
+  const joinsRunningTurn = input.joinsRunningTurn || input.htmlCardAction !== undefined;
   const dispatchMode =
-    input.compactFirst || input.joinsRunningTurn
+    input.compactFirst || joinsRunningTurn
       ? ("queue" as const)
       : running && input.followUp !== undefined
         ? input.followUp
@@ -463,7 +464,7 @@ export function sendMessage(
         runtimeMode,
         interactionMode,
         dispatchMode,
-        ...(input.joinsRunningTurn
+        ...(joinsRunningTurn
           ? { joinRunId: cardReplyRunId(thread.projection, modelSelection) }
           : {}),
         ...(input.freshContext ? { freshContext: true } : {}),

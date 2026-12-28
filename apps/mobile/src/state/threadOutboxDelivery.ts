@@ -1224,7 +1224,7 @@ export function createThreadOutboxDelivery(): {
         interactionMode: sendSettings.interactionMode,
         createdAt: queuedMessage.createdAt,
         dispatchMode: queuedMessage.dispatchMode ?? "start",
-        ...(queuedMessage.joinsRunningTurn
+        ...(queuedMessage.joinsRunningTurn || queuedMessage.htmlCardAction
           ? {
               joinRunId: Option.match(
                 Option.flatMap(peekMountedThread(queuedMessage), (loaded) => loaded.data),

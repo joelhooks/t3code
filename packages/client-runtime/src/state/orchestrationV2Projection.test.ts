@@ -975,6 +975,23 @@ it("restores deduped bodies from the records it already holds, also in a partial
       label: "Save the file",
       actionIndex: 1,
     };
+    const offer = {
+      attachmentId: action.attachmentId,
+      cardRef: action.cardRef,
+      actions: [action.label],
+    };
+    const card = event("turn-item.updated", {
+      ...commandItem("card", "", 401),
+      type: "dynamic_tool",
+      status: "completed",
+      toolName: "html_render",
+      input: {},
+      offeredHtmlCard: offer,
+    });
+    const withCard = applyOrchestrationV2ProjectionEvent(withReply, card, options);
+    expect(applyOrchestrationV2ProjectionEvent(withCard, card, options)?.offeredHtmlCards).toEqual([
+      offer,
+    ]);
     const answerEvent = event("message.updated", {
       ...note,
       creationSource: "html_card",

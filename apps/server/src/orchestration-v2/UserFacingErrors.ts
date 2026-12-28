@@ -25,7 +25,7 @@ const backgroundWorkRefusals: ReadonlySet<string> = new Set(
 
 /** Read from the text because command receipts replay a rejection as text alone. */
 export function dispatchErrorCode(detail: string | undefined): string | undefined {
-  if (detail?.startsWith("already_answered:")) return "already_answered";
+  if (detail?.startsWith("This card was already answered: ")) return "already_answered";
   return detail !== undefined && backgroundWorkRefusals.has(detail)
     ? ORCHESTRATION_V2_BACKGROUND_WORK_RUNNING_CODE
     : undefined;

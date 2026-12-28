@@ -1258,8 +1258,19 @@ describe("HTML renders in the timeline", () => {
     expect(entries.find((entry) => entry.kind === "html-render")).toMatchObject({
       sourceThreadId: item.threadId,
       visibility: "inherited",
-      htmlRender: page,
+      htmlRender,
+      turnItemId: item.id,
     });
+    const script = turn({
+      ...base("script", 2),
+      type: "dynamic_tool",
+      toolName: "execute",
+      input: {},
+      output: { htmlRender: page },
+    });
+    const entry = script.find((row) => row.kind === "html-render");
+    expect(entry?.htmlRender).toEqual(htmlRender);
+    expect(entry?.turnItemId).toBeUndefined();
   });
 
   it("shows a completed render in place, above the reply, through the turn fold", () => {

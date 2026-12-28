@@ -1,3 +1,4 @@
+import { recordNativeHtmlCardTap } from "@t3tools/client-runtime/html-card-actions";
 import {
   composerRequiresModifier,
   composerShortcutEmpty,
@@ -5319,9 +5320,30 @@ export default function ChatView(props: ChatViewProps) {
           available: canReplyFromHtml,
           nativeActions: {
             supported: serverConfig?.environment.capabilities.htmlCardActions === true,
+            offers: serverProjection?.offeredHtmlCards,
             answers: serverProjection?.answeredHtmlCards,
-            send: (htmlCardAction) =>
-              sendAppMessage("", { creationSource: "html_card", htmlCardAction }),
+            send: async (htmlCardAction) => {
+              const thread = appAtomRegistry.get(
+                environmentThreadDetails.threadAtom(routeThreadRef),
+              );
+              const key = JSON.stringify([
+                routeThreadKey,
+                htmlCardAction.turnItemId,
+                htmlCardAction.actionIndex,
+                htmlCardAction.expectedLabel,
+              ]);
+              const unanswered = unansweredCardTapRef.current;
+              await sendAppMessage("", {
+                creationSource: "html_card",
+                htmlCardAction,
+                tap:
+                  unanswered?.key === key
+                    ? unanswered
+                    : { key, commandId: CommandId.make(randomUUID()), messageId: newMessageId() },
+                joinRunId: thread === null ? null : cardReplyRunId(thread.projection),
+              });
+              recordNativeHtmlCardTap(routeThreadRef, htmlCardAction);
+            },
           },
           apply: applyHtmlReply,
           focusComposer: scheduleComposerFocusStable,

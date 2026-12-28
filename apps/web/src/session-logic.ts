@@ -33,6 +33,7 @@ import {
   homeWidgetIdFromToolItem,
   decisionFromToolItem,
   htmlRenderFromToolItem,
+  isHtmlRenderTool,
   mcpAppFromToolItem,
   sentMessageFromToolItem,
 } from "@t3tools/shared/toolOutput";
@@ -141,6 +142,7 @@ export type TimelineEntry = (
   | {
       readonly id: string;
       readonly kind: "html-render";
+      readonly turnItemId?: TurnItemId;
       readonly createdAt: string;
       readonly runId: RunId | null;
       readonly htmlRender: HtmlRenderReference;
@@ -754,6 +756,9 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
       entries.push({
         id: item.id,
         kind: "html-render",
+        ...(item.type === "dynamic_tool" && isHtmlRenderTool(item.toolName)
+          ? { turnItemId: item.id }
+          : {}),
         sourceThreadId: row.sourceThreadId,
         visibility: row.visibility,
         createdAt,

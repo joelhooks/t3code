@@ -5,6 +5,7 @@ import { EnvironmentRpcUnavailableError } from "@t3tools/client-runtime/rpc";
 import { EnvironmentAuthorizationError } from "@t3tools/contracts/auth";
 import {
   CommandId,
+  TurnItemId,
   EnvironmentId,
   MessageId,
   ProjectId,
@@ -757,6 +758,8 @@ describe("thread outbox", () => {
       ...htmlCard,
       htmlCardAction: {
         attachmentId: "page",
+        turnItemId: TurnItemId.make("item"),
+        expectedLabel: "Save the file",
         cardRef: "abcdef12",
         label: "Save the file",
         actionIndex: 1,

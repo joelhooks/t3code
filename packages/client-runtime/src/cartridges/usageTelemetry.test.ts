@@ -1,3 +1,4 @@
+import { recordNativeHtmlCardTap } from "../htmlCardActions.ts";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import {
@@ -134,6 +135,36 @@ describe("private usage telemetry", () => {
     expect(rest[0][0].id).toBe(52);
     expect(rest[1]).toMatchObject([{ id: 102, event: "approval_respond" }]);
     buffer.stop();
+  });
+
+  it("counts a native tap by card ref and button number without its label", async () => {
+    vi.useFakeTimers();
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(new Response());
+    const stop = startUsageTelemetry({ ...options, fetch }, () => () => {});
+    try {
+      recordNativeHtmlCardTap(ref, {
+        attachmentId: "file-html",
+        cardRef: "abcdef12",
+        actionIndex: 2,
+        label: "Save the file",
+      });
+      await vi.advanceTimersByTimeAsync(500);
+      const body = String(fetch.mock.calls[0]![1]!.body);
+      expect(body).not.toContain("Save the file");
+      expect(body).not.toContain("file-html");
+      expect(JSON.parse(body).events).toMatchObject([
+        { event: "app_foreground" },
+        {
+          event: "html_card_action",
+          actionDetail: "send",
+          cardId: "abcdef12",
+          actionId: "2",
+          actionKind: "tap",
+        },
+      ]);
+    } finally {
+      stop();
+    }
   });
 
   it("emits opaque card metadata on html_card_action and drops invalid or prose identifiers", async () => {

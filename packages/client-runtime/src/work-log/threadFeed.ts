@@ -106,6 +106,7 @@ import {
   homeWidgetIdFromToolItem,
   decisionFromToolItem,
   htmlRenderFromToolItem,
+  isHtmlRenderTool,
   sentMessageFromToolItem,
   mcpAppFromToolItem,
 } from "@t3tools/shared/toolOutput";
@@ -237,6 +238,7 @@ type RawThreadFeedEntry = (
     }
   | {
       readonly type: "html-render";
+      readonly turnItemId?: TurnItemId;
       readonly sourceThreadId: ThreadId;
       readonly visibility: OrchestrationV2ProjectedTurnItem["visibility"];
       readonly itemId: TurnItemId;
@@ -3744,6 +3746,9 @@ export function buildThreadFeed(
     if (render) {
       const entry: RawThreadFeedEntry = {
         type: "html-render",
+        ...(item.type === "dynamic_tool" && isHtmlRenderTool(item.toolName)
+          ? { turnItemId: item.id }
+          : {}),
         sourceThreadId: row.sourceThreadId,
         visibility: row.visibility,
         itemId: item.id,

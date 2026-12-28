@@ -1,3 +1,4 @@
+import { isHtmlCardActionsEnabled } from "../htmlRender/cardActions.ts";
 import { graphemeSegmenter } from "@t3tools/shared/graphemes";
 import {
   type GuestShareId,
@@ -10293,6 +10294,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       yield* ensureGoalCommandSupported(command, command, modelSelection.instanceId);
       yield* dispatchSteerIntoRun({
+        ...card,
         ...carrySender(command),
         command,
         events,
@@ -20966,11 +20968,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
     if (command.type === "message.dispatch" && command.htmlCardAction) {
       const prior = yield* eventSink
-        .htmlCardAnswerCommand(command.threadId, command.htmlCardAction.attachmentId)
+        .htmlCardAnswerCommand(command.threadId, command.messageId, command.htmlCardAction)
         .pipe(mapDispatchError(command));
-      if (prior === command.commandId) {
+      if (prior && typeof prior !== "string") {
+        const original = yield* commandReceipts
+          .getByCommandId(prior.commandId)
+          .pipe(mapDispatchError(command));
+        if (Option.isSome(original))
+          return yield* replayCommandReceipt(
+            { ...command, commandId: prior.commandId },
+            original.value,
+          );
         const storedEvents = yield* eventSink
-          .readByCommandId({ commandId: command.commandId })
+          .readByCommandId({ commandId: prior.commandId })
           .pipe(Stream.runCollect, mapDispatchError(command));
         return { replayed: true, sequence: storedEvents.at(-1)?.sequence ?? 0, storedEvents };
       }
@@ -20978,7 +20988,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         return yield* new OrchestratorCommandRejectedError({
           commandId: command.commandId,
           commandType: command.type,
-          cause: "already_answered: This HTML card has already been answered.",
+          cause: prior,
         });
     }
     const newMessageId = messageIdFromClient(command);
@@ -21181,7 +21191,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const committed = yield* eventSink
       .commitCommand({
         ...(command.type === "message.dispatch" && command.htmlCardAction
-          ? { htmlCardMessageId: command.messageId }
+          ? { htmlCard: { messageId: command.messageId, selection: command.htmlCardAction } }
           : {}),
         commandId: command.commandId,
         threadId: commandThreadId(command),
@@ -22498,6 +22508,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     dispatch: Effect.fnUntraced(function* (command) {
       const person = yield* CommandSentByPerson;
       if (command.type === "message.dispatch" && command.htmlCardAction) {
+        if (!isHtmlCardActionsEnabled())
+          return yield* new OrchestratorCommandRejectedError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "HTML card actions are disabled.",
+          });
         const sender = senderOf(command)?.sentBy;
         if (
           !person ||
@@ -22529,7 +22545,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           attachments: [],
           createdBy: "user",
           creationSource: "html_card",
-          dispatchMode: { type: "queue_after_active" },
+          dispatchMode:
+            command.dispatchMode.type === "steer_active"
+              ? { type: "steer_active", targetRunId: command.dispatchMode.targetRunId }
+              : { type: "queue_after_active" },
         };
       }
       const marked = withPersonMark(command, person);

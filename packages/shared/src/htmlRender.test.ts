@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   validateHtmlRenderActions,
-  htmlRenderReferencesEqual,
   createHtmlRenderReplyHandler,
   htmlRenderSettledMessage,
   readHtmlRenderReplyRequest,
@@ -1020,15 +1019,15 @@ describe("native HTML actions", () => {
       ]),
     ).toBeUndefined();
   });
-  it("preserves complete actions across repeated compaction within the metadata limit", () => {
+  it("keeps large HTML pages and discards tool-supplied buttons across repeated compaction", () => {
     const page = {
       ...reference,
       cardRef: "12de34ab",
       actions: ["Save all changes", "Skip changes"],
     };
     const compact = compactDynamicToolOutput({ htmlRender: page, sentMessage: "界".repeat(4000) });
-    expect(compactDynamicToolOutput(compact)?.htmlRender).toEqual(page);
-    expect(new TextEncoder().encode(JSON.stringify(compact)).length).toBeLessThanOrEqual(8192);
-    expect(htmlRenderReferencesEqual(page, { ...page, actions: ["Skip changes"] })).toBe(false);
+    expect(compactDynamicToolOutput(compact)?.htmlRender).toEqual(reference);
+    expect(compact?.sentMessage).toBe("界".repeat(4000));
+    expect(new TextEncoder().encode(JSON.stringify(compact)).length).toBeGreaterThan(8192);
   });
 });

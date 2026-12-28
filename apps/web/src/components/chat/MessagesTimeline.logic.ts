@@ -762,6 +762,7 @@ type MessagesTimelineRowContent =
     }
   | {
       kind: "html-render";
+      turnItemId?: TurnItemId | undefined;
       id: string;
       createdAt: string;
       htmlRender: HtmlRenderReference;
@@ -2777,6 +2778,7 @@ export function deriveMessagesTimelineRows(
         historyEndOrdinal: timelineEntry.historyOrdinal,
         createdAt: timelineEntry.createdAt,
         htmlRender: timelineEntry.htmlRender,
+        turnItemId: timelineEntry.turnItemId,
         sourceThreadId: timelineEntry.sourceThreadId,
         visibility: timelineEntry.visibility,
       });
@@ -3489,6 +3491,7 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
       // Tool updates rebuild entries; preserve frames for unchanged pages.
       const bh = b as typeof a;
       return (
+        a.turnItemId === bh.turnItemId &&
         a.sourceThreadId === bh.sourceThreadId &&
         a.visibility === bh.visibility &&
         a.createdAt === bh.createdAt &&

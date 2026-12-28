@@ -1,14 +1,32 @@
 import {
   isMovedThreadId,
+  type HtmlCardSelection,
+  type OrchestrationV2OfferedHtmlCard,
   type OrchestrationV2AnsweredHtmlCard,
   type OrchestrationV2HtmlCardAction,
 } from "@t3tools/contracts/orchestrationV2";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { recordHtmlCardAction } from "./cartridges/usageTelemetry.ts";
 import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
 
-export type HtmlCardSelection = Pick<OrchestrationV2HtmlCardAction, "attachmentId" | "actionIndex">;
+export type { HtmlCardSelection };
+export type HtmlCardButton = OrchestrationV2HtmlCardAction & HtmlCardSelection;
+
+export function recordNativeHtmlCardTap(
+  thread: ScopedThreadRef,
+  action: OrchestrationV2HtmlCardAction,
+) {
+  recordHtmlCardAction(thread, "send", {
+    cardId: action.cardRef,
+    actionId: String(action.actionIndex),
+    actionKind: "tap",
+  });
+}
 
 export function htmlCardBar(input: {
   readonly render: HtmlRenderReference;
+  readonly turnItemId: HtmlCardSelection["turnItemId"] | undefined;
+  readonly offers: readonly OrchestrationV2OfferedHtmlCard[] | undefined;
   readonly threadId: string;
   readonly sourceThreadId: string;
   readonly visibility: string;
@@ -16,15 +34,18 @@ export function htmlCardBar(input: {
   readonly answers: readonly OrchestrationV2AnsweredHtmlCard[] | undefined;
   readonly pending?: OrchestrationV2HtmlCardAction | undefined;
 }) {
-  const { attachmentId, cardRef, actions } = input.render;
+  const { attachmentId } = input.render;
+  const { turnItemId } = input;
+  const offer = input.offers?.find((row) => row.attachmentId === attachmentId);
   if (
-    !actions ||
-    !cardRef ||
+    !turnItemId ||
+    !offer ||
     input.visibility !== "local" ||
     input.sourceThreadId !== input.threadId ||
     isMovedThreadId(input.threadId)
   )
     return null;
+  const { cardRef, actions } = offer;
   const answer = input.answers?.find((a) => a.attachmentId === attachmentId);
   const pending = input.pending?.attachmentId === attachmentId ? input.pending : undefined;
   if (!input.supported && !answer && !pending) return null;
@@ -35,7 +56,14 @@ export function htmlCardBar(input: {
     actions:
       answer || pending
         ? []
-        : actions.map((label, i) => ({ attachmentId, cardRef, label, actionIndex: i + 1 })),
+        : actions.map((label, i) => ({
+            attachmentId,
+            cardRef,
+            label,
+            turnItemId,
+            expectedLabel: label,
+            actionIndex: i + 1,
+          })),
   };
 }
 
@@ -88,13 +116,47 @@ export function createHtmlCardMovement() {
 }
 export type HtmlCardMovement = ReturnType<typeof createHtmlCardMovement>;
 
-export function beginHtmlCardPress(
+export function createHtmlCardHeightObserver() {
+  let previous: number | undefined;
+  return (height: number, movement: HtmlCardMovement | undefined) => {
+    if (height !== previous) movement?.moved();
+    previous = height;
+  };
+}
+
+type Rect = { x: number; y: number; width: number; height: number };
+type Measure = (done: (rect: Rect | undefined) => void) => void;
+
+export function visibleCardRect(rect: Rect | undefined, window: { width: number; height: number }) {
+  if (!rect) return;
+  const { x, y, width, height } = rect;
+  return Number.isFinite(x + y + width + height) &&
+    width > 0 &&
+    height > 0 &&
+    x + width > 0 &&
+    y + height > 0 &&
+    x < window.width &&
+    y < window.height
+    ? rect
+    : undefined;
+}
+
+export function beginHtmlCardPress(movement: HtmlCardMovement, key: string, measure: Measure) {
+  const accept = movement.begin(key);
+  if (!accept) return null;
+  const start = new Promise<Rect | undefined>(measure);
+  return async (target: string) => {
+    const end = new Promise<Rect | undefined>(measure);
+    const [a, b] = await Promise.all([start, end]);
+    return !!a && !!b && accept(target) && Math.abs(b.x - a.x) <= 1 && Math.abs(b.y - a.y) <= 1;
+  };
+}
+
+export function acceptHtmlCardPress(
   movement: HtmlCardMovement,
   key: string,
-  measure: (done: (visible: boolean) => void) => void,
+  press: ReturnType<typeof beginHtmlCardPress> | undefined,
 ) {
-  const accept = movement.begin(key);
-  if (!accept) return;
-  const visible = new Promise<boolean>((resolve) => measure(resolve));
-  return async (target: string) => (await visible) && accept(target);
+  // Assistive activation has no touch start. A rejected start must stay rejected.
+  return press === undefined ? !!movement.begin(key) : (press?.(key) ?? false);
 }

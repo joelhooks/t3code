@@ -6,11 +6,14 @@ import { createContext } from "react";
 export const HtmlRenderThread = createContext<{
   readonly nativeActions?: {
     readonly supported: boolean;
+    readonly offers:
+      | readonly import("@t3tools/contracts/orchestrationV2").OrchestrationV2OfferedHtmlCard[]
+      | undefined;
     readonly answers:
       | readonly import("@t3tools/contracts/orchestrationV2").OrchestrationV2AnsweredHtmlCard[]
       | undefined;
     readonly send: (
-      selection: import("@t3tools/client-runtime/html-card-actions").HtmlCardSelection,
+      selection: import("@t3tools/client-runtime/html-card-actions").HtmlCardButton,
     ) => Promise<void>;
   };
   readonly available: (thread: ScopedThreadRef) => boolean;

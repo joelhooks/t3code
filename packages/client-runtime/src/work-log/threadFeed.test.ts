@@ -274,6 +274,29 @@ it("finds a cited HTML preview by its tool item id", () => {
   ]);
   expect(feed.some((entry) => threadFeedEntryMatchesSource(entry, item.id))).toBe(true);
 
+  const page = feed.find((entry) => entry.type === "html-render");
+  expect(page?.turnItemId).toBe(item.id);
+  const script = buildThreadFeed([
+    projected(
+      {
+        ...item,
+        toolName: "execute",
+        output: {
+          htmlRender: {
+            attachmentId: "report",
+            title: "Chart",
+            height: 240,
+            cardRef: "abcdef12",
+            actions: ["Save file"],
+          },
+        },
+      },
+      0,
+    ),
+  ]);
+  const scriptPage = script.find((entry) => entry.type === "html-render");
+  expect(scriptPage?.render).toEqual(page?.render);
+  expect(scriptPage?.turnItemId).toBeUndefined();
   const step = (sourceId: string) =>
     threadMessageJumpStep({
       sourceId,

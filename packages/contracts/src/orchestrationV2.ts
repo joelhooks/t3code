@@ -159,16 +159,30 @@ const OrchestrationV2CreationFields = {
   creationSource: OrchestrationV2CreationSource,
 } as const;
 
-const HtmlCardSelection = Schema.Struct({
+const HtmlCardChoice = Schema.Struct({
   attachmentId: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
   actionIndex: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 4 })),
 });
+const HtmlCardLabel = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(60));
+export const HtmlCardSelection = Schema.Struct({
+  ...HtmlCardChoice.fields,
+  turnItemId: TurnItemId,
+  expectedLabel: HtmlCardLabel,
+});
+export type HtmlCardSelection = typeof HtmlCardSelection.Type;
 export const OrchestrationV2HtmlCardAction = Schema.Struct({
-  ...HtmlCardSelection.fields,
+  ...HtmlCardChoice.fields,
   cardRef: Schema.String.check(Schema.isPattern(/^[0-9a-f]{8}$/)),
   label: TrimmedNonEmptyString,
 });
 export type OrchestrationV2HtmlCardAction = typeof OrchestrationV2HtmlCardAction.Type;
+
+export const OrchestrationV2OfferedHtmlCard = Schema.Struct({
+  attachmentId: HtmlCardChoice.fields.attachmentId,
+  cardRef: OrchestrationV2HtmlCardAction.fields.cardRef,
+  actions: Schema.Array(HtmlCardLabel).check(Schema.isMinLength(1), Schema.isMaxLength(4)),
+});
+export type OrchestrationV2OfferedHtmlCard = typeof OrchestrationV2OfferedHtmlCard.Type;
 
 export const OrchestrationV2AnsweredHtmlCard = Schema.Struct({
   ...OrchestrationV2HtmlCardAction.fields,
@@ -2724,6 +2738,7 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
     Schema.Struct({
       ...base,
       type: Schema.Literal("dynamic_tool"),
+      offeredHtmlCard: Schema.optional(OrchestrationV2OfferedHtmlCard),
       toolName: Schema.NullOr(TrimmedNonEmptyString),
       viewedImagePath: Schema.optional(TrimmedNonEmptyString),
       /** Read when the tool finished, so clients reserve the image's space before it loads. */
@@ -2980,6 +2995,7 @@ export const OrchestrationV2ThreadProjection = Schema.Struct({
       item: ForwardCompatibleUnion(OrchestrationV2TurnItem.members, "type"),
     })),
   ),
+  offeredHtmlCards: Schema.optional(Schema.Array(OrchestrationV2OfferedHtmlCard)),
   answeredHtmlCards: Schema.optional(Schema.Array(OrchestrationV2AnsweredHtmlCard)),
   updatedAt: Schema.DateTimeUtc,
 });

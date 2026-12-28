@@ -5665,7 +5665,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     }
   };
   const handleTotalSizeChange = () => {
-    if (isAtEndRef.current !== false) cardMovement.moved();
+    cardMovement.moved();
     handleMetricsChange();
     scheduleHistoryAutoLoadSettle();
   };
@@ -6079,7 +6079,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
         : resolveThreadFeedFixedItemSize("run-fold");
     }
     if (entry.type === "html-render") {
-      return entry.render.actions ? undefined : htmlRenderRowHeight(htmlFrameHeight(entry.render));
+      return entry.turnItemId ? undefined : htmlRenderRowHeight(htmlFrameHeight(entry.render));
     }
     if (workRowSizing.fixedRowHeight === undefined) {
       return undefined;
@@ -6435,9 +6435,11 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
               traceScroll("release", { native: event.nativeEvent });
               keyboardDismissDragOriginRef.current = null;
             }}
+            onContentSizeChange={(_width, height) => {
+              cardMovement.moved();
+              if (feedScrollTrace) traceScroll("resize", { nativeHeight: height });
+            }}
             {...(feedScrollTrace && {
-              onContentSizeChange: (_width, height) =>
-                traceScroll("resize", { nativeHeight: height }),
               onMomentumScrollBegin: (event) => traceScroll("glide", { native: event.nativeEvent }),
               onMomentumScrollEnd: (event) => traceScroll("stop", { native: event.nativeEvent }),
             })}

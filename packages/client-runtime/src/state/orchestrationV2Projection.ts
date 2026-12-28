@@ -619,7 +619,14 @@ export function applyOrchestrationV2ProjectionEvent(
         itemIndex === -1
           ? appendById(projection.turnItems, payload)
           : replaceById(projection.turnItems, itemIndex, payload);
-      const next = { ...base, turnItems };
+      const offer = payload.type === "dynamic_tool" ? payload.offeredHtmlCard : undefined;
+      const next = {
+        ...base,
+        turnItems,
+        ...(offer && !base.offeredHtmlCards?.some((row) => row.attachmentId === offer.attachmentId)
+          ? { offeredHtmlCards: [...(base.offeredHtmlCards ?? []), offer] }
+          : {}),
+      };
       // Only interrupt requests can change another item's visibility. Streaming
       // text/tool updates must not recheck every row against every run.
       const visible =

@@ -301,8 +301,6 @@ export function compactDynamicToolOutput(
   if (readsThread && output.thread && oversized()) {
     output.thread = { threadId: output.thread.threadId };
   }
-  if (output.htmlRender && oversized()) delete output.sentMessage;
-  if (output.htmlRender && oversized()) delete output.htmlRender;
   return Object.keys(output).length === 0 ? undefined : output;
 }
 
@@ -320,14 +318,15 @@ export function decisionFromToolItem(item: {
     : undefined;
 }
 
+export function isHtmlRenderTool(toolName: string | null | undefined) {
+  return resolveT3McpToolId(toolName) === HTML_RENDER_TOOL_NAME;
+}
+
 export function htmlRenderFromToolItem(item: {
   readonly toolName: string | null | undefined;
   readonly output?: unknown;
 }): HtmlRenderReference | undefined {
-  if (
-    item.toolName !== OPENCODE_CODE_MODE_TOOL_NAME &&
-    resolveT3McpToolId(item.toolName) !== HTML_RENDER_TOOL_NAME
-  ) {
+  if (item.toolName !== OPENCODE_CODE_MODE_TOOL_NAME && !isHtmlRenderTool(item.toolName)) {
     return undefined;
   }
   const output = compactDynamicToolOutput(item.output);

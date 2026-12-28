@@ -19,6 +19,8 @@ export function HtmlCardActionBar({
   const native = context?.nativeActions;
   const bar = htmlCardBar({
     ...row,
+    turnItemId: row.turnItemId,
+    offers: native?.offers,
     threadId: thread.threadId,
     render: row.htmlRender,
     answers: native?.answers,
@@ -53,7 +55,7 @@ function Buttons({
   const blocked = useSyncExternalStore(movement.subscribe, movement.blocked);
   const [sending, setSending] = useState(false);
   const element = useRef<HTMLDivElement>(null);
-  const press = useRef<((target: HTMLButtonElement) => boolean) | undefined>(undefined);
+  const press = useRef<((target: HTMLButtonElement) => boolean) | null | undefined>(undefined);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Observe the mounted bar and its scrolling ancestors.
   useLayoutEffect(() => {
     const root = element.current!;
@@ -94,7 +96,7 @@ function Buttons({
           size="multiline"
           disabled={blocked || sending}
           onPointerDown={(event) => {
-            press.current = undefined;
+            press.current = null;
             if (!event.isTrusted || !event.isPrimary || event.button !== 0) return;
             const button = event.currentTarget;
             const start = button.getBoundingClientRect();
@@ -118,7 +120,13 @@ function Buttons({
           onClick={(event) => {
             const accept = press.current;
             press.current = undefined;
-            if (!event.isTrusted || !accept?.(event.currentTarget) || sending) return;
+            if (!event.isTrusted || sending || movement.blocked()) return;
+            if (
+              accept !== undefined
+                ? !accept?.(event.currentTarget)
+                : event.detail !== 0 || !movement.begin(action.label)
+            )
+              return;
             setSending(true);
             void send(action).catch((error: unknown) => {
               setSending(false);
