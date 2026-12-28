@@ -266,6 +266,7 @@ describe("GitHubRest", () => {
                         baseRefName: "main",
                         headRefName: "feature",
                         headRefOid: "f".repeat(40),
+                        mergeCommit: null,
                         state: "OPEN",
                         isDraft: false,
                         mergedAt: null,
