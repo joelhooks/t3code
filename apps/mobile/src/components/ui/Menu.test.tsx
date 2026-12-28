@@ -10,17 +10,30 @@ function renderMenu() {
   const root = createRoot(container);
   const pin = vi.fn();
   let target: ReturnType<typeof useMenuTarget>;
+  const cancelled = vi.fn<(view: ReturnType<typeof useMenuTarget>) => void>();
   function Row(props: { row: string; thread: object }) {
-    target = useMenuTarget({
-      resetKey: props.row,
-      onPressAction: () => pin(props.thread),
-    });
+    target = useMenuTarget(
+      {
+        resetKey: props.row,
+        onPressAction: () => pin(props.thread),
+      },
+      () => cancelled(target),
+    );
     return <button key={target.generation} onTouchStart={target.remember} onClick={target.clear} />;
   }
   return {
-    row: (row: string, thread: object) => act(() => root.render(<Row row={row} thread={thread} />)),
+    row: (row: string, thread: object, above = false) =>
+      act(() =>
+        root.render(
+          <>
+            {above && <div />}
+            <Row row={row} thread={thread} />
+          </>,
+        ),
+      ),
     remove: () => act(() => root.render(null)),
     target: () => target,
+    cancelled,
     tap: () => act(() => container.querySelector("button")!.click()),
     pin,
     down() {
@@ -39,55 +52,83 @@ function renderMenu() {
 
 const pinEvent = { nativeEvent: { event: "pin" } };
 
-it("keeps the native view mounted when a row moves after a completed tap", () => {
+it("keeps the native view mounted when a row is reused after a completed tap", () => {
   using menu = renderMenu();
-  const thread = { id: "a" };
-  menu.row("host:a:1", thread);
+  menu.row("host:a", { id: "a" });
   const attached = menu.down();
   menu.tap();
-  menu.row("host:a:2", thread);
+  menu.row("host:b", { id: "b" });
   expect(attached()).toBe(true);
 });
 
-it("keeps the exact thread from touch-down through recognition and selection", () => {
+it("keeps the menu on the exact thread touched when another row moves above it", () => {
   using menu = renderMenu();
   const thread = { id: "a" };
-  menu.row("host:a:1", thread);
+  menu.row("host:a", thread);
   const attached = menu.down();
-  menu.row("host:a:1", { ...thread });
+  menu.row("host:a", { ...thread });
+  expect(menu.target().begin()).toBe(true);
+  menu.row("host:a", { ...thread }, true);
   expect(attached()).toBe(true);
-  expect(menu.target().matches()).toBe(true);
+  expect(menu.target().begin()).toBe(true);
   menu.target().select(pinEvent);
   expect(menu.pin.mock.calls[0]?.[0]).toBe(thread);
 });
 
-it.each([null, "host:b:1", "host:a:2"])(
-  "cancels recognition when the pressed row becomes %s",
-  (key) => {
-    using menu = renderMenu();
-    menu.row("host:a:1", { id: "a" });
-    const attached = menu.down();
-    const held = menu.target();
-    if (key === null) menu.remove();
-    else menu.row(key, { id: key });
-    expect(attached()).toBe(false);
-    expect(held.matches()).toBe(false);
-    expect(menu.target().matches()).toBe(false);
-    held.select(pinEvent);
-    menu.target().select(pinEvent);
-    expect(menu.pin).not.toHaveBeenCalled();
-  },
-);
+it("binds a non-touch menu at interaction start and keeps that action through open", () => {
+  using menu = renderMenu();
+  const thread = { id: "a" };
+  menu.row("host:a", thread);
+  expect(menu.target().begin()).toBe(true);
+  menu.row("host:a", { ...thread });
+  expect(menu.target().begin()).toBe(true);
+  menu.target().select(pinEvent);
+  expect(menu.pin.mock.calls[0]?.[0]).toBe(thread);
+});
+
+it("ignores late recognition after the pressed row leaves the list", () => {
+  using menu = renderMenu();
+  menu.row("host:a", { id: "a" });
+  const attached = menu.down();
+  const held = menu.target();
+  menu.remove();
+  expect(attached()).toBe(false);
+  expect(held.begin()).toBe(false);
+  held.select(pinEvent);
+  expect(menu.pin).not.toHaveBeenCalled();
+});
+
+it("rejects late events from the recycled view but allows a fresh non-touch menu", () => {
+  using menu = renderMenu();
+  menu.row("host:a", { id: "a" });
+  const attached = menu.down();
+  const held = menu.target();
+  const next = { id: "b" };
+  menu.row("host:b", next);
+  expect(attached()).toBe(false);
+  // The old view can receive the new props before its replacement mounts.
+  const retiring = menu.cancelled.mock.calls[0]![0];
+  for (const late of [held, retiring]) {
+    expect(late.begin()).toBe(false);
+    expect(late.begin()).toBe(false);
+    late.select(pinEvent);
+  }
+  menu.target().select(pinEvent);
+  expect(menu.pin).not.toHaveBeenCalled();
+  expect(menu.target().begin()).toBe(true);
+  menu.target().select(pinEvent);
+  expect(menu.pin.mock.calls[0]?.[0]).toBe(next);
+});
 
 it("dismisses an open menu and drops its selection even after the replacement is touched", () => {
   using menu = renderMenu();
-  menu.row("host:a:1", { id: "a" });
+  menu.row("host:a", { id: "a" });
   const attached = menu.down();
   const open = menu.target();
-  expect(open.matches()).toBe(true);
-  menu.row("host:b:1", { id: "b" });
+  expect(open.begin()).toBe(true);
+  menu.row("host:b", { id: "b" });
   expect(attached()).toBe(false);
-  menu.row("host:a:1", { id: "a" });
+  menu.row("host:a", { id: "a" });
   menu.down();
   open.select(pinEvent);
   expect(menu.pin).not.toHaveBeenCalled();

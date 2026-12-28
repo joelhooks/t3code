@@ -11,49 +11,54 @@ export function useMenuTarget(
   const { resetKey, onPressAction } = props;
   const held = useRef<{
     key: string;
-    generation: number;
     action: MenuProps["onPressAction"];
   } | null>(null);
   const [generation, setGeneration] = useState(0);
+  const mounted = useRef<{ generation: number; key: string | undefined } | null>(null);
   const onResetRef = useRef(onReset);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Commit the latest native press cleanup before the row's layout effect runs.
   useInsertionEffect(() => {
     onResetRef.current = onReset;
   }, [onReset]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Ignore queued native selections after the trigger leaves the list.
-  useLayoutEffect(
-    () => () => {
-      held.current = null;
-    },
-    [],
-  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Only the mounted native trigger may start a menu without a touch.
+  useLayoutEffect(() => {
+    mounted.current = { generation, key: resetKey };
+    return () => {
+      mounted.current = null;
+    };
+  }, [generation, resetKey]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Replacing the touched native view cancels recognition or dismisses its open menu.
   useLayoutEffect(() => {
     if (held.current === null || held.current.key === resetKey) return;
+    mounted.current = null;
     held.current = null;
     onResetRef.current?.();
     setGeneration((current) => current + 1);
   }, [resetKey]);
 
-  const current = () => {
-    const target = held.current;
-    return target?.key === resetKey && target?.generation === generation ? target : null;
+  const active = () =>
+    mounted.current?.generation === generation && mounted.current.key === resetKey;
+  const remember = () => {
+    if (active() && resetKey !== undefined) held.current = { key: resetKey, action: onPressAction };
   };
   return {
     generation,
-    remember() {
-      if (resetKey !== undefined)
-        held.current = { key: resetKey, generation, action: onPressAction };
+    remember,
+    begin() {
+      if (!active()) return false;
+      // Secondary clicks and accessibility actions can arrive without touch-down.
+      if (held.current === null) remember();
+      return resetKey === undefined || held.current?.key === resetKey;
     },
     // Only a completed tap releases the target. UIKit can send a selection after dismissal.
     clear() {
-      if (current() !== null) held.current = null;
+      if (active()) held.current = null;
     },
-    matches: () => resetKey === undefined || current() !== null,
     select(event: NativeActionEvent) {
+      if (!active()) return;
       if (resetKey === undefined) onPressAction?.(event);
-      else current()?.action?.(event);
+      else if (held.current?.key === resetKey) held.current.action?.(event);
     },
   };
 }

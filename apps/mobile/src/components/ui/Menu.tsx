@@ -89,12 +89,12 @@ export function Menu(props: MenuProps) {
     });
     /* oxlint-enable react/refs */
     menuProps.onMenuInteractionStart = () => {
-      if (!target.matches()) return;
+      if (!target.begin()) return;
       menuPress.current.isPreparing = true;
       props.onMenuInteractionStart?.();
     };
     menuProps.onOpenMenu = () => {
-      if (!target.matches()) return;
+      if (!target.begin()) return;
       menuPress.current.isPreparing = false;
       menuPress.current.isOpen = true;
       menuPress.current.suppressPress = true;
@@ -114,11 +114,11 @@ export function Menu(props: MenuProps) {
     };
   } else if (resetKey !== undefined) {
     menuProps.onMenuInteractionStart = () => {
-      target.remember();
+      if (!target.begin()) return;
       props.onMenuInteractionStart?.();
     };
     menuProps.onOpenMenu = () => {
-      if (!target.matches()) return;
+      if (!target.begin()) return;
       menuPress.current.isOpen = true;
       props.onOpenMenu?.();
     };

@@ -1501,7 +1501,6 @@ export const ThreadListPendingRow = memo(function ThreadListPendingRow(props: {
 }, rowPropsEqual);
 
 export const ThreadListRow = memo(function ThreadListRow(props: {
-  readonly rowIndex?: number;
   readonly anchored?: boolean | undefined;
   readonly homeChild?: boolean | undefined;
   readonly outline?: ThreadGroupRow | undefined;
@@ -2950,7 +2949,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
               : menuActions),
         ]}
         onPressAction={handleMenuAction}
-        resetKey={`${rowIdentity}:${props.rowIndex}`}
+        resetKey={rowIdentity}
         shouldOpenOnLongPress
       >
         {rowContent(close, accessibility)}

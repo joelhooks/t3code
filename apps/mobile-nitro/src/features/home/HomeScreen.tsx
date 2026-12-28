@@ -270,9 +270,9 @@ const chatRenderers: ListRenderers<Rows> = {
   shelfGap: ({ item }) => <View layout={{ height: item.height }} />,
   chips: ({ item }) => <MenuChips groups={item.data.groups} inset={20} />,
   group: ({ item }) => <ThreadGroupHeader {...item.data} />,
-  thread: ({ item, index }) => <ThreadListRow {...item.data} rowIndex={index} />,
-  threadGroup: ({ item, index }) => <ThreadListRow {...item.data} rowIndex={index} />,
-  threadSlim: ({ item, index }) => <ThreadListRow {...item.data} rowIndex={index} />,
+  thread: ({ item }) => <ThreadListRow {...item.data} />,
+  threadGroup: ({ item }) => <ThreadListRow {...item.data} />,
+  threadSlim: ({ item }) => <ThreadListRow {...item.data} />,
   pending: ({ item }) => (
     <PendingTaskRow
       task={item.data.task}

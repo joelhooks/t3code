@@ -26,7 +26,7 @@ export function Menu(props: MenuProps) {
         {(open) => {
           const { onPress } = child.props;
           const openFromHold = () => {
-            if (!target.matches()) return;
+            if (!target.begin()) return;
             void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
             open();
           };

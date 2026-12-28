@@ -1276,7 +1276,7 @@ export function threadRowsEqual(left: ThreadRowData, right: ThreadRowData): bool
   );
 }
 
-function ThreadListRowView(props: ThreadRowData & { readonly rowIndex: number }) {
+function ThreadListRowView(props: ThreadRowData) {
   const theme = useTheme();
   const rowStyles = themeRowStyles(theme);
   const m = useMessages();
@@ -1969,9 +1969,9 @@ function ThreadListRowView(props: ThreadRowData & { readonly rowIndex: number })
         return handleAction(id, shownPresets("swipe")) ?? Promise.resolve(false);
       }}
     >
-      {/* A native long press belongs to the row and position that received touch-down. */}
+      {/* Retire the native gesture only when its cell switches chats. */}
       <ContextMenu
-        key={`${rowKey}:${props.rowIndex}`}
+        key={rowKey}
         items={menuItems}
         onSelect={(id) => void handleAction(id, shownPresets("menu"))}
       >
@@ -1981,10 +1981,7 @@ function ThreadListRowView(props: ThreadRowData & { readonly rowIndex: number })
   );
 }
 
-export const ThreadListRow = memo(
-  ThreadListRowView,
-  (left, right) => left.rowIndex === right.rowIndex && threadRowsEqual(left, right),
-);
+export const ThreadListRow = memo(ThreadListRowView, threadRowsEqual);
 
 const SWIPE_BUTTONS = {
   snooze: {
