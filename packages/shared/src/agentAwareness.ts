@@ -212,8 +212,8 @@ export function projectWaitingWakeAwareness(input: {
   return {
     environmentId,
     threadId: wakeActivityThreadId(thread.id),
-    projectTitle: "Open it to run or drop the wake.",
-    threadTitle: `A wake is waiting in ${thread.title}`,
+    projectTitle: "A wake is waiting. Open it to run or drop it.",
+    threadTitle: thread.title,
     phase: "waiting_for_input",
     headline: headlineForPhase("waiting_for_input"),
     modelTitle: thread.modelSelection.model,

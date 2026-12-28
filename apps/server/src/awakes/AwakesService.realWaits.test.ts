@@ -152,8 +152,8 @@ it.layer(RealServer.layer.pipe(Layer.provideMerge(NodeServices.layer)), {
       const [alert] = yield* awaitTold(server, 1);
       expect(alert?.state).toMatchObject({
         phase: "waiting_for_input",
-        threadTitle: expect.stringMatching(/^A wake is waiting in \S/),
-        projectTitle: "Open it to run or drop the wake.",
+        threadTitle: expect.stringMatching(/^(Hello|Clock moved \d+ ms)$/),
+        projectTitle: "A wake is waiting. Open it to run or drop it.",
         deepLink: expect.stringContaining(encodeURIComponent(threadId)),
       });
       yield* raiseWake(world, server, "second");
@@ -179,7 +179,7 @@ it.layer(RealServer.layer.pipe(Layer.provideMerge(NodeServices.layer)), {
       yield* awaitWait(world, again, "third", "stop");
       yield* back.advanceClock(MINUTE);
       const next = (yield* awaitTold(again, 3)).at(-1)?.state;
-      expect(next?.threadTitle).toContain("A wake is waiting in ");
+      expect(next?.threadTitle).toMatch(/^Clock moved \d+ ms$/);
       expect(next?.updatedAt).not.toBe(alert?.state?.updatedAt);
       yield* back.say("carry on");
       yield* world.mail(threadId, "mail between");
