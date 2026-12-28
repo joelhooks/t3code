@@ -15,6 +15,59 @@ import { htmlRenderFromToolItem } from "./toolOutput.ts";
 
 const reference = { attachmentId: "thread-abc-123.html", title: "Chart", height: 420 };
 
+describe("HTML card reply references", () => {
+  const attachmentId =
+    "mcp-138653a9-4c1b-4ad8-b212-312b0aeca222-a17e04cf-42f7-4e53-a76d-85df9088756a-html";
+  const card = { cardId: "release", actionId: "ship" };
+  const line = "[ref: release:ship]";
+  const atLimit = "x".repeat(16_000 - line.length - 1);
+
+  it.each([
+    ["both IDs", card, attachmentId, "Yes", `Yes\n${line}`],
+    ["card alone", { cardId: "release" }, attachmentId, "Yes", "Yes\n[ref: release]"],
+    ["attachment alone", {}, attachmentId, "Yes", "Yes\n[ref: a17e04cf]"],
+    [
+      "invalid card ID",
+      { ...card, cardId: "bad id" },
+      attachmentId,
+      "Yes",
+      "Yes\n[ref: a17e04cf:ship]",
+    ],
+    ["action alone", { actionId: "ship" }, "legacy", "Yes", "Yes\n[ref: ship]"],
+    ["no usable IDs", { actionId: "bad id" }, undefined, "Yes", "Yes"],
+    ["existing line", card, undefined, `Yes\n${line}  \n`, `Yes\n${line}  \n`],
+    ["existing line before a note", card, undefined, `Yes\n${line}\nNote`, `Yes\n${line}\nNote`],
+    ["inline mention", card, undefined, `Yes ${line}`, `Yes ${line}\n${line}`],
+    ["exact limit", card, undefined, atLimit, `${atLimit}\n${line}`],
+    ["over limit", card, undefined, atLimit + "x", atLimit + "x"],
+  ] as const)(
+    "confirms and delivers the same text with %s",
+    async (_, ids, attachment, text, expected) => {
+      const confirm = vi.fn(async () => true);
+      const apply = vi.fn(async () => true);
+      const reply = await createHtmlRenderReplyHandler()(
+        { id: 1, action: "send", text, ...ids },
+        { attachmentId: attachment, available: () => true, confirm, apply },
+      );
+      expect(reply.result.ok).toBe(true);
+      expect(confirm).toHaveBeenCalledWith(expected);
+      expect(apply).toHaveBeenCalledWith(expected);
+    },
+  );
+
+  it.each(["replace", "append"] as const)("leaves %s draft text intact", async (action) => {
+    const text = "  Draft text\n";
+    const confirm = vi.fn(async () => true);
+    const apply = vi.fn(async () => true);
+    await createHtmlRenderReplyHandler()(
+      { id: 1, action, text, ...card },
+      { attachmentId, available: () => true, confirm, apply },
+    );
+    expect(confirm).toHaveBeenCalledWith(text);
+    expect(apply).toHaveBeenCalledWith(text);
+  });
+});
+
 describe("htmlRenderFrameHeight", () => {
   const responsive = {
     attachmentId: "a",

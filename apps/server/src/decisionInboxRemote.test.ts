@@ -776,7 +776,7 @@ describe("DecisionInbox remote adapter", () => {
           threadId: "home",
           createdBy: "system",
           creationSource: "server",
-          text: expect.stringContaining("Ship now"),
+          text: "### Q1. Approve release window?\nAnswer: Ship now (your recommendation)\n[ref: card-1 choice=ship]",
         });
         expect(isEligibleHumanRulingMessage(sent[0]!)).toBe(false);
         expect(receipts).toEqual([]);

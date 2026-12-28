@@ -114,6 +114,7 @@ function htmlRenderResource(attachmentId: string, title: string) {
  */
 function HtmlRenderFrame(props: {
   readonly thread: ScopedThreadRef;
+  readonly attachmentId: string;
   readonly title: string;
   readonly uri: string;
   readonly onCite?: ((text: string) => boolean) | undefined;
@@ -199,8 +200,9 @@ function HtmlRenderFrame(props: {
           const send = post.current;
           if (request && send) {
             const { environmentId, threadId } = props.thread;
-            const { action, text } = request;
+            const { action } = request;
             void handleReply(request, {
+              attachmentId: props.attachmentId,
               available: () => {
                 const shell = appAtomRegistry.get(
                   environmentThreadShells.threadShellAtom(props.thread),
@@ -216,7 +218,7 @@ function HtmlRenderFrame(props: {
                   ) === "connected"
                 );
               },
-              confirm: async () => {
+              confirm: async (text) => {
                 if (action !== "send") await waitForComposerDraftsLoaded();
                 return confirmAlert({
                   title:
@@ -232,7 +234,7 @@ function HtmlRenderFrame(props: {
                         : m(msg({ context: "verb, replaces the draft" })`Replace`),
                 });
               },
-              apply: async () => {
+              apply: async (text) => {
                 if (action === "send") {
                   const key = JSON.stringify([request.cardId, request.actionId, text]);
                   const tap =
@@ -487,6 +489,7 @@ export function TimelineHtmlRender(props: {
           <HtmlRenderFrame
             key={page.key}
             thread={{ environmentId: props.environmentId, threadId: props.threadId }}
+            attachmentId={attachmentId}
             title={title}
             uri={page.uri}
             onCite={
@@ -532,6 +535,7 @@ export function HtmlRenderScreen() {
         <HtmlRenderFrame
           key={page.key}
           thread={params}
+          attachmentId={params.attachmentId}
           title={params.title}
           uri={page.uri}
           onCite={

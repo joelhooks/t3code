@@ -937,6 +937,20 @@ describe("buildThreadFeed", () => {
     expect(fold).toMatchObject({ label: "Worked for 1s", createdAt: "2026-06-20T00:00:02.000Z" });
   });
 
+  it("keeps a decision reply and its reference in a single chat message", () => {
+    const text = "### Q1. Ship?\nAnswer: Yes\nNote: After review\n[ref: dec-123 plan=ship]";
+    const reply: OrchestrationV2TurnItem = {
+      ...userMessage(),
+      messageId: MessageId.make("decision-inbox-answer:123"),
+      createdBy: "system",
+      creationSource: "server",
+      text,
+    };
+    expect(buildThreadFeed([projected(reply, 0)])).toMatchObject([
+      { type: "message", message: { text } },
+    ]);
+  });
+
   it("keeps async answers in question history instead of user bubbles", () => {
     const requestId = RuntimeRequestId.make("question");
     const answer = { requestId, answers: { color: "", sizes: [] }, attachmentsByQuestionId: {} };

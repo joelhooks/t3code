@@ -86,16 +86,23 @@ describe("HtmlRenderDocument", () => {
       const src = URL.createObjectURL(new Blob([html], { type: "text/html" }));
       using _url = { [Symbol.dispose]: () => URL.revokeObjectURL(src) };
       const threadRef = scopeThreadRef(EnvironmentId.make("local"), ThreadId.make("thread"));
+      const attachmentId = "thread-a17e04cf-42f7-4e53-a76d-85df9088756a-html";
+      const expected = "Yes\n[ref: a17e04cf]";
       const apply = vi.fn(async () => true);
       await using screen = await render(
         <HtmlRenderThread value={{ available: () => true, apply }}>
           <ConfirmDialogHost />
           {mode === "inline" ? (
-            <HtmlRenderDocument src={src} title="Report" threadRef={threadRef} />
+            <HtmlRenderDocument
+              src={src}
+              title="Report"
+              threadRef={threadRef}
+              attachmentId={attachmentId}
+            />
           ) : (
             <HtmlRenderDialog
               src={src}
-              htmlRender={{ attachmentId: "report", title: "Report", height: 300 }}
+              htmlRender={{ attachmentId, title: "Report", height: 300 }}
               threadRef={threadRef}
               onClose={() => {}}
             />
@@ -112,12 +119,14 @@ describe("HtmlRenderDocument", () => {
       );
       await button.click();
       await expect
-        .element(page.getByRole("alertdialog").getByText("Yes", { exact: true }))
+        .element(page.getByRole("alertdialog").getByText(expected, { exact: true }))
         .toBeVisible();
       expect(apply).not.toHaveBeenCalled();
       await page.getByRole("button", { name: "Confirm", exact: true }).click();
       await vi.waitFor(() => expect(reported).toHaveBeenCalledWith({ ok: true }));
-      expect(apply).toHaveBeenCalledWith(expect.objectContaining({ action: "send", text: "Yes" }));
+      expect(apply).toHaveBeenCalledWith(
+        expect.objectContaining({ action: "send", text: expected }),
+      );
     },
   );
 
@@ -184,7 +193,10 @@ describe("HtmlRenderDocument", () => {
         mode === "inline" ? screen.getByTitle("Card") : page.getByRole("dialog").getByTitle("Card");
       const sendButton = page.frameLocator(frame).getByRole("button", { name: "Ship now" });
       await sendButton.click();
-      await expect.element(page.getByRole("alertdialog").getByText(/Ship now/)).toBeVisible();
+      const expected = "Ship now\n[ref: card-1:ship-now]";
+      await expect
+        .element(page.getByRole("alertdialog").getByText(expected, { exact: true }))
+        .toBeVisible();
       await page.getByRole("button", { name: "Cancel", exact: true }).click();
       await vi.waitFor(() =>
         expect(reported).toHaveBeenCalledWith({
@@ -219,7 +231,7 @@ describe("HtmlRenderDocument", () => {
       expect(apply).toHaveBeenCalledWith(
         expect.objectContaining({
           action: "send",
-          text: "Ship now",
+          text: expected,
           cardId: "card-1",
           actionId: "ship-now",
           actionKind: "tap",

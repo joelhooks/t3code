@@ -415,7 +415,7 @@ describe("DecisionInbox", () => {
         recordedAt: "2026-06-01T12:00:00.000Z",
         payload: {
           ...answer,
-          text: "### Q1. Ship the release?\nAnswer: Ship it (your recommendation)",
+          text: "### Q1. Ship the release?\nAnswer: Ship it (your recommendation)\n[ref: a plan=ship]",
         },
       });
 
@@ -814,7 +814,7 @@ describe("DecisionInbox", () => {
           },
           payload: {
             ...answerRequest,
-            text: "### Q1. Ship the release?\nAnswer: Ship it (your recommendation)",
+            text: "### Q1. Ship the release?\nAnswer: Ship it (your recommendation)\n[ref: a plan=ship]",
           },
         });
 
@@ -1047,7 +1047,9 @@ describe("DecisionInbox", () => {
         });
         expect(receiptMsg.text).toContain("Pay the invoice?");
         expect(receiptMsg.text).toContain("Item: g (demo)");
-        expect(receiptMsg.text).toContain("Answer: Ship it (your recommendation)");
+        expect(receiptMsg.text).toContain(
+          "Answer: Ship it (your recommendation)\n[ref: g plan=ship]",
+        );
         expect(receiptMsg.text).toContain("Guard: money");
         expect(receiptMsg.text).toContain(`Specifics hash: ${specificsHash}`);
         expect(receiptMsg.text).toContain(`Receipt: ${guardedResult.receiptId}`);

@@ -2,7 +2,11 @@ import type { DecisionInboxChoice, DecisionInboxItem } from "@t3tools/contracts/
 import * as Hex from "effect/encoding/Hex";
 import { describe, expect, it } from "vite-plus/test";
 
-import { hashDecisionChoices, hashDecisionContent } from "./decisionInbox.ts";
+import {
+  formatDecisionAnswerText,
+  hashDecisionChoices,
+  hashDecisionContent,
+} from "./decisionInbox.ts";
 
 const sha256Hex = async (text: string) =>
   Hex.encode(
@@ -22,6 +26,66 @@ const sampleChoices: ReadonlyArray<DecisionInboxChoice> = [
     ],
   },
 ];
+
+describe("formatDecisionAnswerText", () => {
+  const item: DecisionInboxItem = {
+    itemId: "dec-123",
+    project: "demo",
+    kind: "decision",
+    title: "Ship the release?",
+    why: "",
+    body: "",
+    choices: sampleChoices,
+    refs: [],
+    createdAt: "2026-06-01T10:00:00.000Z",
+    urgency: "now",
+    status: "open",
+  };
+  const heading = "### Q1. Ship the release?";
+
+  it("references only offered choices in presentation order", () => {
+    const timing = {
+      key: "timing",
+      label: "When",
+      suggest: "",
+      options: [{ id: "now", label: "Now", outcome: "" }],
+    };
+    expect(formatDecisionAnswerText(item, { values: { plan: "ship" } })).toBe(
+      `${heading}\nAnswer: Ship it (your recommendation)\n[ref: dec-123 plan=ship]`,
+    );
+    expect(
+      formatDecisionAnswerText(
+        { ...item, choices: [...item.choices, timing] },
+        {
+          values: { timing: "now", plan: "ship", extra: "ignored" },
+          note: " After review ",
+        },
+      ),
+    ).toBe(
+      `${heading}\nAnswer: Plan: Ship it (your recommendation)\nAnswer: When: Now\nNote: After review\n[ref: dec-123 plan=ship timing=now]`,
+    );
+  });
+
+  it("keeps skipped answers, free text and row labels outside the reference", () => {
+    expect(formatDecisionAnswerText(item, { values: { plan: "invalid" } })).toBe(
+      `${heading}\nSkipped\n[ref: dec-123]`,
+    );
+    expect(formatDecisionAnswerText(item, { values: {}, note: "Ask first" })).toBe(
+      `${heading}\nOther: Ask first\n[ref: dec-123]`,
+    );
+    const rows = {
+      key: "targets",
+      label: "Targets",
+      items: [{ v: "web", label: "Web", on: false }],
+    };
+    expect(
+      formatDecisionAnswerText(
+        { ...item, choices: [], rows },
+        { values: {}, rows: { targets: ["web"] } },
+      ),
+    ).toBe(`${heading}\nAnswer: Targets: Web\n[ref: dec-123]`);
+  });
+});
 
 describe("hashDecisionChoices", () => {
   it("hashes the canonical choice shape matching key, option id, and option label", async () => {

@@ -446,6 +446,7 @@ it("shows a card as answered while its reply waits, and opens it again unless th
   const reply = (attachmentId: string) =>
     message({
       messageId: MessageId.make(`reply-${attachmentId}`),
+      text: "Approve\n[ref: ferry:approve]",
       dispatchMode: "queue",
       joinsRunningTurn: true,
       creationSource: "html_card",
@@ -491,6 +492,9 @@ it("shows a card as answered while its reply waits, and opens it again unless th
   expect(remaining()).toEqual([]);
   expect(new Set(seen)).toEqual(new Set(["approve"]));
   expect(answered("delivered")).toBe("approve");
+  expect(state.start.mock.calls.at(-1)![0].input.message.text).toBe(
+    "Approve\n[ref: ferry:approve]",
+  );
 });
 
 it("keeps the cards already on disk when a reply is delivered before they are loaded", async () => {

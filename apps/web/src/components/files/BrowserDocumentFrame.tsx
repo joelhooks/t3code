@@ -604,9 +604,10 @@ export function HtmlRenderDocument(props: {
         return;
       }
       void handleReply(request, {
+        attachmentId: props.attachmentId,
         available: () =>
           frameRef.current === frame && frame.contentWindow === page && thread.available(ref),
-        confirm: () => {
+        confirm: (text) => {
           const alreadySettled =
             request.action === "send" &&
             (settled !== null ||
@@ -622,14 +623,10 @@ export function HtmlRenderDocument(props: {
               : request.action === "replace"
                 ? m(msg("Replace draft"))
                 : m(msg("Add to chat"));
-          return requestConfirmDialog(
-            `${title}\n${request.text}`,
-            { initialFocus: "cancel" },
-            view,
-          );
+          return requestConfirmDialog(`${title}\n${text}`, { initialFocus: "cancel" }, view);
         },
-        apply: async () => {
-          const applied = await thread.apply(request);
+        apply: async (text) => {
+          const applied = await thread.apply({ ...request, text });
           if (applied && request.action === "send" && props.attachmentId) {
             const entry: SettledHtmlCardEntry = {
               environmentId: ref.environmentId,

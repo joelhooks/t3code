@@ -417,6 +417,23 @@ export interface HtmlRenderReplyRequest {
   readonly actionKind?: HtmlRenderActionKind;
 }
 
+// The thread segment can contain a UUID too. Only the UUID before -html belongs to the page.
+const HTML_RENDER_ATTACHMENT_UUID = /(?:^|-)([0-9a-f]{8})-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}-html$/i;
+
+function formatHtmlRenderReplyText(request: HtmlRenderReplyRequest, attachmentId?: string) {
+  const { text } = request;
+  if (request.action !== "send") return text;
+  const cardRef =
+    validOpaqueCardId(request.cardId) ?? attachmentId?.match(HTML_RENDER_ATTACHMENT_UUID)?.[1];
+  const actionId = validOpaqueCardId(request.actionId);
+  const ref = [cardRef, actionId].filter(Boolean).join(":");
+  if (!ref) return text;
+  const line = `[ref: ${ref}]`;
+  if (text.split("\n").some((part) => part.trim() === line)) return text;
+  const formatted = `${text}\n${line}`;
+  return validReplyText(formatted) ? formatted : text;
+}
+
 function shouldSkipHtmlRenderConfirm(request: HtmlRenderReplyRequest): boolean {
   // Empty append only focuses the composer without writing text; every non-empty send or draft
   // write must be confirmed by the native host outside the HTML frame.
@@ -466,9 +483,10 @@ export function createHtmlRenderReplyHandler() {
   return async (
     request: HtmlRenderReplyRequest,
     host: {
+      readonly attachmentId?: string | undefined;
       readonly available: () => boolean;
-      readonly confirm: () => Promise<boolean> | undefined;
-      readonly apply: () => Promise<boolean>;
+      readonly confirm: (text: string) => Promise<boolean> | undefined;
+      readonly apply: (text: string) => Promise<boolean>;
     },
   ) => {
     const reply = (error?: string) => htmlRenderReplyResult(request.id, error);
@@ -476,11 +494,12 @@ export function createHtmlRenderReplyHandler() {
     busy = true;
     try {
       if (!host.available()) return reply("unavailable");
+      const text = formatHtmlRenderReplyText(request, host.attachmentId);
       if (!shouldSkipHtmlRenderConfirm(request)) {
-        if (!(await host.confirm())) return reply("declined");
+        if (!(await host.confirm(text))) return reply("declined");
         if (!host.available()) return reply("unavailable");
       }
-      return (await host.apply()) ? reply() : reply("request-failed");
+      return (await host.apply(text)) ? reply() : reply("request-failed");
     } catch {
       return reply("request-failed");
     } finally {

@@ -400,8 +400,9 @@ export function HtmlRenderWebView(props: {
               return;
             }
             const thread = props.thread;
-            const { action, text } = request;
+            const { action } = request;
             void handleReply(request, {
+              attachmentId: props.attachmentId,
               available: () => {
                 if (!thread || webView.current !== view || !isCurrent(thread)) return false;
                 const shell = readThreadShell(thread);
@@ -414,7 +415,7 @@ export function HtmlRenderWebView(props: {
                   ) === "connected"
                 );
               },
-              confirm: async () => {
+              confirm: async (text) => {
                 if (action !== "send") await waitForComposerDraftsLoaded();
                 const answer =
                   action === "send" && thread
@@ -450,7 +451,7 @@ export function HtmlRenderWebView(props: {
                   });
                 });
               },
-              apply: async () => {
+              apply: async (text) => {
                 if (!thread) return false;
                 const { environmentId, threadId } = thread;
                 const messageId = MessageId.make(uuidv4());

@@ -108,11 +108,13 @@ export function formatDecisionAnswerText(
   selection: DecisionAnswerSelection,
 ): string {
   const lines: string[] = [];
+  const choiceParts: string[] = [];
   for (const choice of item.choices) {
     const option = choice.options.find(
       (candidate) => candidate.id === selection.values[choice.key],
     );
     if (option === undefined) continue;
+    choiceParts.push(`${choice.key}=${option.id}`);
     const axis = item.choices.length > 1 ? `${choice.label}: ` : "";
     const recommended = option.id === choice.suggest ? " (your recommendation)" : "";
     lines.push(`Answer: ${axis}${option.label}${recommended}`);
@@ -128,5 +130,6 @@ export function formatDecisionAnswerText(
   if (note)
     lines.push(`${lines.length === 0 && item.choices.length > 0 ? "Other" : "Note"}: ${note}`);
   if (lines.length === 0) lines.push("Skipped");
-  return [`### Q1. ${item.title.replace(/\s+/gu, " ").trim()}`, ...lines].join("\n");
+  const refLine = `[ref: ${[item.itemId, ...choiceParts].join(" ")}]`;
+  return [`### Q1. ${item.title.replace(/\s+/gu, " ").trim()}`, ...lines, refLine].join("\n");
 }

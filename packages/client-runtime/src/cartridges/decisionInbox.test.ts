@@ -189,12 +189,12 @@ describe("Decision inbox", () => {
         note: " After lunch ",
       }),
     ).toBe(
-      `${heading}\nAnswer: Ship it (your recommendation)\nAnswer: Targets: Web, iOS\nNote: After lunch`,
+      `${heading}\nAnswer: Ship it (your recommendation)\nAnswer: Targets: Web, iOS\nNote: After lunch\n[ref: a plan=ship]`,
     );
     expect(formatDecisionAnswerText(item, { values: {}, note: "Ask legal" })).toBe(
-      `${heading}\nOther: Ask legal`,
+      `${heading}\nOther: Ask legal\n[ref: a]`,
     );
-    expect(formatDecisionAnswerText(item, { values: {} })).toBe(`${heading}\nSkipped`);
+    expect(formatDecisionAnswerText(item, { values: {} })).toBe(`${heading}\nSkipped\n[ref: a]`);
   });
 
   it("groups waiting items by urgency, soonest due then oldest first", () => {
