@@ -383,11 +383,7 @@ import { InlineDecisionCard } from "../decision-inbox/DecisionCard";
 import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
 import { findSettledHtmlCard } from "@t3tools/client-runtime/cartridges";
 import { useSettledHtmlCards } from "./settledHtmlCardsStore";
-import {
-  settledHtmlCardHeights,
-  htmlCardFrameHeight,
-  type HtmlCardSize,
-} from "./settledHtmlCardHeight";
+import { settledHtmlCardHeights, htmlCardFrameHeight } from "./settledHtmlCardHeight";
 import { htmlRenderRowHeight, ThreadHtmlRender } from "./HtmlRenderWebView";
 import { ThreadMcpApp } from "./McpAppWebView";
 import { assetEnvironment, useAssetUrl, useRefreshAssetUrl } from "../../state/assets";
@@ -2644,10 +2640,7 @@ function renderFeedEntry(
     readonly markdownContentWidth: number;
     readonly contentWidth: number;
     readonly htmlFrameHeight: (render: HtmlRenderReference) => number;
-    readonly onHtmlCardSize: (
-      entry: Extract<ThreadFeedEntry, { type: "html-render" }>,
-      size: HtmlCardSize,
-    ) => void;
+    readonly beforeHtmlCardResize: (id: string) => void;
     readonly threadRef: ScopedThreadRef;
     readonly threadTitle: string;
     readonly workflowOpening: WorkflowOpening | null;
@@ -2791,7 +2784,8 @@ function renderFeedEntry(
         onCiteAssistantText={props.onCiteAssistantText}
         entry={entry}
         frameHeight={props.htmlFrameHeight(entry.render)}
-        onSettledSize={props.onHtmlCardSize}
+        frameWidth={props.contentWidth}
+        beforeResize={props.beforeHtmlCardResize}
         iconColor={iconSubtleColor}
       />
     );
@@ -5346,30 +5340,19 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     findSettledHtmlCard(settledCards, { ...threadRef, attachmentId: render.attachmentId });
   const htmlFrameHeight = (render: HtmlRenderReference) =>
     htmlCardFrameHeight(render, contentWidth, cardAnswer(render), cardHeights);
-  const onHtmlCardSize = useStableCallback(
-    (entry: Extract<ThreadFeedEntry, { type: "html-render" }>, size: HtmlCardSize) => {
-      settledHtmlCardHeights.measure(
-        entry.render,
-        contentWidth,
-        cardAnswer(entry.render),
-        size,
-        performance.now(),
-        () => {
-          const list = listRef.current;
-          if (!list) return;
-          // MVCP handles offscreen changes. A visible card can itself be the default
-          // anchor, so hold the text below it when that's at the reading line.
-          const state = list.getState();
-          const index = state.indexByKey(entry.id);
-          if (index === undefined || index < state.start || index > state.end) return;
-          const reading = feedReadingAnchor(list, groupedFeed, anchorTopInset);
-          if (reading && (state.indexByKey(reading.key) ?? -1) > index) {
-            list.anchorVisibleContent({ key: reading.key });
-          }
-        },
-      );
-    },
-  );
+  const beforeHtmlCardResize = useStableCallback((id: string) => {
+    const list = listRef.current;
+    if (!list) return;
+    // MVCP handles offscreen changes. A visible card can itself be the default
+    // anchor, so hold the text below it when that's at the reading line.
+    const state = list.getState();
+    const index = state.indexByKey(id);
+    if (index === undefined || index < state.start || index > state.end) return;
+    const reading = feedReadingAnchor(list, groupedFeed, anchorTopInset);
+    if (reading && (state.indexByKey(reading.key) ?? -1) > index) {
+      list.anchorVisibleContent({ key: reading.key });
+    }
+  });
   const listExtraData = {
     htmlFrameHeight,
     appearance: listAppearanceData,
@@ -6246,7 +6229,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             markdownContentWidth,
             contentWidth,
             htmlFrameHeight,
-            onHtmlCardSize,
+            beforeHtmlCardResize,
             threadRef,
             threadTitle: props.threadTitle,
             skills: props.skills,

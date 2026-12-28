@@ -27,7 +27,7 @@ import {
   htmlRenderSettledMessage,
 } from "@t3tools/shared/htmlRender";
 import { T, useGT, msg, useMessages } from "gt-react-native";
-import { useEffect, useRef, useState, memo, useContext } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, memo, useContext } from "react";
 import {
   Dimensions,
   Platform,
@@ -80,7 +80,7 @@ import { tryOpenInAppLink } from "../../lib/openExternalUrl";
 import type { ScrawlCanvasProps } from "../files/scrawl/ScrawlCanvas";
 import { ScrawlWebView } from "../files/scrawl/ScrawlWebView";
 import type { ThreadFeedEntry } from "@t3tools/client-runtime/work-log/thread-feed";
-import type { HtmlCardSize } from "./settledHtmlCardHeight";
+import { settledHtmlCardHeights } from "./settledHtmlCardHeight";
 import { getAnsweredHtmlCard, useSettledHtmlCard } from "./settledHtmlCardsStore";
 
 const ROW_BOTTOM_MARGIN = 8;
@@ -201,7 +201,11 @@ export function HtmlRenderWebView(props: {
   readonly title: string;
   readonly onCite?: ((text: string) => boolean) | undefined;
   readonly nested: boolean;
-  readonly onSettledSize?: (size: HtmlCardSize) => void;
+  readonly inlineFrame?: {
+    readonly render: HtmlRenderEntry["render"];
+    readonly width: number;
+    readonly beforeResize: () => void;
+  };
   readonly onLoad?: () => void;
   readonly onLoadError?: () => void;
   readonly scrawl?: ScrawlCanvasProps;
@@ -228,6 +232,13 @@ export function HtmlRenderWebView(props: {
   );
   const [initialTheme] = useState(theme);
   const [generation, setGeneration] = useState(0);
+  const [page] = useState(settledHtmlCardHeights.createPage);
+  const answerKey = settled && settledHtmlCardSyncKey(settled);
+  const frameWidth = props.inlineFrame?.width;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cancel pending WebView measurements when the page, answer or frame goes away
+  useLayoutEffect(() => {
+    if (answerKey !== null && frameWidth !== undefined) return page.reset;
+  }, [page, answerKey, frameWidth]);
   const [loaded, setLoaded] = useState(false);
   const [overflow, setOverflow] = useState(NO_OVERFLOW);
   const [preview, setPreview] = useState<FilePreviewSource | null>(null);
@@ -261,6 +272,7 @@ export function HtmlRenderWebView(props: {
     postToPage(webView.current, htmlRenderSettledMessage(toHtmlRenderSettledState(settled)));
   }, [loaded, settled]);
   const restart = () => {
+    page.reset();
     crashes.current += 1;
     if (crashes.current > 1) {
       props.onLoadError?.();
@@ -332,7 +344,10 @@ export function HtmlRenderWebView(props: {
           if (/^https?:/i.test(url)) void openLink(url);
           else void tryOpenInAppLink(url);
         }}
-        onLoadStart={cutLoad.handleLoadStart}
+        onLoadStart={() => {
+          page.reset();
+          cutLoad.handleLoadStart();
+        }}
         onLoadProgress={cutLoad.handleLoadProgress}
         onLoad={(event) => void (event.nativeEvent.loading || props.onLoad?.())}
         onLoadEnd={() => {
@@ -354,7 +369,7 @@ export function HtmlRenderWebView(props: {
         onContentProcessDidTerminate={restart}
         onRenderProcessGone={restart}
         injectedJavaScript={
-          (props.onSettledSize ? SETTLED_SIZE_SCRIPT : "") +
+          (props.inlineFrame ? SETTLED_SIZE_SCRIPT : "") +
           (detectNestedOverflow ? OVERFLOW_SCRIPT : "") +
           HTML_RENDER_NATIVE_OPEN_IMAGE_SCRIPT +
           HTML_RENDER_NATIVE_SELECTION_SCRIPT
@@ -363,7 +378,17 @@ export function HtmlRenderWebView(props: {
           const message = parseMessage(event.nativeEvent.data);
           const size = readHtmlRenderContentSize(message);
           if (size) {
-            if (settled) props.onSettledSize?.(size);
+            const frame = props.inlineFrame;
+            if (frame && settled) {
+              page.measure(
+                frame.render,
+                frame.width,
+                settled,
+                size,
+                performance.now(),
+                frame.beforeResize,
+              );
+            }
             return;
           }
           const request = readHtmlRenderReplyRequest(message);
@@ -573,7 +598,8 @@ export const ThreadHtmlRender = memo(function ThreadHtmlRender(props: {
   readonly citeItemId: string | undefined;
   readonly entry: HtmlRenderEntry;
   readonly frameHeight: number;
-  readonly onSettledSize: (entry: HtmlRenderEntry, size: HtmlCardSize) => void;
+  readonly frameWidth: number;
+  readonly beforeResize: (id: string) => void;
   readonly iconColor: ColorValue;
 }) {
   const gt = useGT();
@@ -665,7 +691,11 @@ export const ThreadHtmlRender = memo(function ThreadHtmlRender(props: {
             title={title}
             onCite={onCite}
             nested
-            onSettledSize={(size) => props.onSettledSize(props.entry, size)}
+            inlineFrame={{
+              render: props.entry.render,
+              width: props.frameWidth,
+              beforeResize: () => props.beforeResize(props.entry.id),
+            }}
             onLoadError={handleLoadError}
           />
         ) : failed || asset._tag === "Failure" ? (
