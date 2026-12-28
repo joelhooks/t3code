@@ -464,7 +464,9 @@ function WorkspaceColumns(
                 tab={settingsOpen ? "settings" : selectedTab}
                 onStartNewTask={
                   // The Duo's sidebar carries compose; iPad also offers the empty-state action.
-                  deviceType === "duo-unfolded" && compose ? undefined : openNewTask
+                  deviceType === "duo-unfolded" && compose
+                    ? undefined
+                    : (compose?.onPress ?? openNewTask)
                 }
               />
             </ColumnContent>

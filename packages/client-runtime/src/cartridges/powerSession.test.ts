@@ -101,7 +101,16 @@ describe("UI counts in the power summary", () => {
     const { session, disk } = setup();
     session.screen("pad");
     session.returned();
-    for (const id of ["secret", "constructor", "__proto__", "toString"]) session.tap(id);
+    for (const id of [
+      "secret",
+      "top.back",
+      "top.filter",
+      "top.more",
+      "constructor",
+      "__proto__",
+      "toString",
+    ])
+      session.tap(id);
     expect(session.read()).not.toHaveProperty("ui");
     session.tap("sidebar.thread-row");
     session.left();

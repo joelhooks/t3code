@@ -202,14 +202,6 @@ function AppBarView(props: AppBarProps & { readonly searchState?: SearchState })
   const menuView = props.menus?.map((menu) => (
     <AndroidAnchoredMenu
       key={menu.title}
-      onOpenMenu={() => {
-        if (menu.icon === "ellipsis") tap("top.more");
-        if (
-          menu.icon === "line.3.horizontal.decrease.circle" ||
-          menu.icon === "line.3.horizontal.decrease.circle.fill"
-        )
-          tap("top.filter");
-      }}
       actions={menuActionsFromAppBarItems(menu.items)}
       title={menu.status ?? menu.title}
       onPressAction={({ nativeEvent }) => selectMenuItem(menu.items, nativeEvent.event)}

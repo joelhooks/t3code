@@ -45,7 +45,6 @@ export type AndroidAnchoredMenuProps = {
   readonly actions: readonly MenuAction[];
   readonly resetKey?: string;
   readonly title?: string;
-  readonly onOpenMenu?: (() => void) | undefined;
   readonly onPressAction?: MenuComponentProps["onPressAction"];
   readonly accessibilityLabel?: AccessibilityProps["accessibilityLabel"];
   readonly accessibilityHint?: AccessibilityProps["accessibilityHint"];
@@ -183,7 +182,6 @@ export function AndroidAnchoredMenu(props: AndroidAnchoredMenuProps) {
   }
 
   const open = () => {
-    props.onOpenMenu?.();
     anchorNode?.measureInWindow((x, y, width, height) => {
       setAnchor({
         x,

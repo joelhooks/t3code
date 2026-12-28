@@ -3,7 +3,6 @@ import { useGT } from "gt-react-native";
 import { useState } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 
-import { tap } from "../diagnostics/uiTapCounts";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { useControlTheme } from "../../components/ui/useControlTheme";
@@ -47,10 +46,7 @@ export function DecisionSideChatBanner(props: {
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={gt`Back to decision`}
-          onPress={() => {
-            tap("top.back");
-            props.onBackToInbox();
-          }}
+          onPress={props.onBackToInbox}
           hitSlop={8}
           className="min-h-[32px] shrink-0 flex-row items-center gap-1 rounded-full bg-subtle px-2.5 py-1 active:opacity-75"
         >

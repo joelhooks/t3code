@@ -100,25 +100,29 @@ export function WorkspaceToolbar(props: {
     lastNativeQueryRef.current = tab.query;
     searchRef.current?.setText(tab.query);
   }, [selectedTab, tab.query]);
+  const skipNextSearchFocusTapRef = useRef(false);
   const focusSearch = () => {
     if (!isTabActive(selectedTab)) return false;
+    skipNextSearchFocusTapRef.current = true;
     if (duoSearch || !NATIVE_LIQUID_GLASS_SUPPORTED) enterSearch();
     searchRef.current?.focus();
     return true;
   };
   const tapSearch = () => {
-    tap("top.search");
-    focusSearch();
+    if (focusSearch()) tap("top.search");
   };
   const cancelSearch = () => {
+    skipNextSearchFocusTapRef.current = false;
     if (selectedTab === "threads") rememberSearch(tab.query);
     lastNativeQueryRef.current = "";
     workspace.cancelSearch(selectedTab);
   };
-  const searchFocused = () =>
-    tab.searchMode === "resting"
-      ? enterSearch()
-      : workspace.dispatch({ type: "search", tab: selectedTab });
+  const searchFocused = () => {
+    if (skipNextSearchFocusTapRef.current) skipNextSearchFocusTapRef.current = false;
+    else tap("top.search");
+    if (tab.searchMode === "resting") enterSearch();
+    else workspace.dispatch({ type: "search", tab: selectedTab });
+  };
   useHardwareKeyboardCommand("focusSearch", focusSearch);
   // Home draws the Settings list under the `Settings` route, which holds navigation focus.
   const settingsListOnTop = useNavigationState(
@@ -144,7 +148,10 @@ export function WorkspaceToolbar(props: {
       // which would hide the query that still filters the list.
       if (NATIVE_LIQUID_GLASS_SUPPORTED) {
         searchRef.current?.setActive(true);
-        if (tab.searchMode === "active") searchRef.current?.focus();
+        if (tab.searchMode === "active") {
+          skipNextSearchFocusTapRef.current = true;
+          searchRef.current?.focus();
+        }
       }
     }
   };
@@ -225,7 +232,10 @@ export function WorkspaceToolbar(props: {
                   placeholder: searchLabel,
                   cancelButtonHidden: foldedSearch,
                   onFocus: searchFocused,
-                  onBlur: () => workspace.dispatch({ type: "expand", tab: selectedTab }),
+                  onBlur: () => {
+                    skipNextSearchFocusTapRef.current = false;
+                    workspace.dispatch({ type: "expand", tab: selectedTab });
+                  },
                   onSearchButtonPress: () => {
                     if (selectedTab === "threads") rememberSearch(tab.query);
                     if (selectedTab === "pullRequests" && openPullRequestReference(tab.query)) {

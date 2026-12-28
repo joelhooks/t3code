@@ -93,6 +93,7 @@ it("sends the same single hourly request with repeated tab taps, a fold and an I
         setUiScreen("duo-unfolded");
         trackBackButtonTap("Thread", "gesture", () => {});
         trackBackButtonTap("Thread", "header", () => {});
+        tap("top.search");
         inboxVisible();
         tap("card.confirm");
         inboxAnswered("private");
@@ -124,7 +125,7 @@ it("sends the same single hourly request with repeated tab taps, a fold and an I
           ui: {
             screens: {
               "duo-folded": { seconds: 1, taps: { "tabs.inbox": 2, "card.ask": 1 } },
-              "duo-unfolded": { seconds: 3599, taps: { "top.back": 1, "card.confirm": 1 } },
+              "duo-unfolded": { seconds: 3599, taps: { "top.search": 1, "card.confirm": 1 } },
             },
             inbox: { answered: 1, bounced: 1 },
           },

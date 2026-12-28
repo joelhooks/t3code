@@ -1,4 +1,3 @@
-import { tap } from "../../features/diagnostics/uiTapCounts";
 import { AppActivityIndicator } from "./AppActivityIndicator";
 import { Column, Text as NativeText, RNHostView } from "@expo/ui/jetpack-compose";
 import { useGT } from "gt-react-native";
@@ -163,7 +162,6 @@ export function AndroidScreenHeader(props: {
               )}
               {overflowActions.length > 0 ? (
                 <AndroidAnchoredMenu
-                  onOpenMenu={() => tap("top.more")}
                   actions={overflowActions.map((action, index) => ({
                     id: String(index),
                     title: action.accessibilityLabel,

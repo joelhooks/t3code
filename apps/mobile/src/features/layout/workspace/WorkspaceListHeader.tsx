@@ -3,6 +3,7 @@ import { useEffect, useRef } from "react";
 import type { SearchBarCommands } from "react-native-screens";
 
 import { NativeStackScreenOptions } from "../../../native/StackHeader";
+import { tap } from "../../diagnostics/uiTapCounts";
 import { useHardwareKeyboardCommand } from "../../keyboard/hardwareKeyboardCommands";
 import { getConnectionAwareBrandHeaderOptions } from "./brand-header-options";
 import { useOverflowNavigationMenu } from "./useOverflowNavigationMenu";
@@ -26,6 +27,7 @@ function SidebarColumnHeader(
   const m = useMessages();
   const { search, sidebar } = props;
   const searchBarRef = useRef<SearchBarCommands>(null);
+  const skipNextSearchFocusTapRef = useRef(false);
   const lastNativeQueryRef = useRef(search.value);
   const rememberSearch = useRememberThreadSearch();
   const { menu: moreMenu } = useOverflowNavigationMenu();
@@ -36,7 +38,10 @@ function SidebarColumnHeader(
     searchBarRef.current?.setText(search.value);
   }, [search.value]);
   useHardwareKeyboardCommand("focusSearch", () => {
-    const focus = () => searchBarRef.current?.focus();
+    const focus = () => {
+      skipNextSearchFocusTapRef.current = true;
+      searchBarRef.current?.focus();
+    };
     if (!sidebar.visible) {
       sidebar.onRequestVisibility();
       // Focus once the revealed sidebar has slid in.
@@ -77,11 +82,17 @@ function SidebarColumnHeader(
           obscureBackground: false,
           placeholder: search.placeholder,
           placement: "stacked",
-          onFocus: () => search.onActiveChange?.(true),
+          onFocus: () => {
+            if (skipNextSearchFocusTapRef.current) skipNextSearchFocusTapRef.current = false;
+            else tap("top.search");
+            search.onActiveChange?.(true);
+          },
           onBlur: () => {
+            skipNextSearchFocusTapRef.current = false;
             if (lastNativeQueryRef.current.trim().length === 0) search.onActiveChange?.(false);
           },
           onCancelButtonPress: () => {
+            skipNextSearchFocusTapRef.current = false;
             rememberSearch(search.value);
             lastNativeQueryRef.current = "";
             search.onChangeText("");

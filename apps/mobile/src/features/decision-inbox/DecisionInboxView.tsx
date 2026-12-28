@@ -30,7 +30,6 @@ import Animated, {
   type EntryExitAnimationFunction,
 } from "react-native-reanimated";
 
-import { tap } from "../diagnostics/uiTapCounts";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import type { AppBarMenu } from "../../components/ui/AppBar.types";
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -716,10 +715,7 @@ export function DecisionInboxView(props: {
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={gt`Back to inbox`}
-                    onPress={() => {
-                      tap("top.back");
-                      closeDetail();
-                    }}
+                    onPress={closeDetail}
                     hitSlop={6}
                     className="active:opacity-75"
                   >
@@ -1241,7 +1237,6 @@ function InboxMoreMenuButton(props: { readonly menu: AppBarMenu | null }) {
       title={menu.title}
       accessibilityLabel={menu.title}
       actions={actions}
-      onOpenMenu={() => tap("top.more")}
       onPressAction={({ nativeEvent }) => {
         const item = findAppBarMenuItem(menu.items, nativeEvent.event);
         if (item && !item.disabled) item.onPress();

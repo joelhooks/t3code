@@ -12,7 +12,6 @@ import {
 } from "react";
 import { Pressable, View } from "react-native";
 
-import { tap } from "../../features/diagnostics/uiTapCounts";
 import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
 import { AndroidAnchoredMenu } from "./AndroidAnchoredMenu.android";
 import { AndroidHeaderIconButton } from "./AndroidScreenHeader.android";
@@ -142,7 +141,6 @@ function WorkspaceAppBarView(props: WorkspaceAppBarProps) {
   const filterMenu = filter ? (
     <AndroidAnchoredMenu
       actions={filter.actions}
-      onOpenMenu={() => tap("top.filter")}
       onPressAction={({ nativeEvent }) => filter.onSelect(nativeEvent.event)}
     >
       {(open) =>
