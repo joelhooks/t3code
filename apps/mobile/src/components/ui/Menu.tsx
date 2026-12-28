@@ -2,10 +2,9 @@ import { MenuView } from "@react-native-menu/menu";
 import {
   cloneElement,
   isValidElement,
-  useLayoutEffect,
+  useCallback,
   useMemo,
   useRef,
-  useState,
   type ComponentProps,
   type ReactElement,
 } from "react";
@@ -15,6 +14,7 @@ import { useAppearancePreferences } from "../../features/settings/appearance/App
 import { withMenuActionIconColors } from "../../lib/menu-action-colors";
 import { perfProbe } from "../../features/development/perf-probe-hooks";
 import type { MenuProps } from "./Menu.types";
+import { useMenuTarget } from "./useMenuTarget";
 
 const ThemedMenuView = withUniwind(
   function NativeMenuView({
@@ -50,29 +50,19 @@ export function Menu(props: MenuProps) {
   const menuPress = useRef({ isPreparing: false, isOpen: false, suppressPress: false });
   const pendingPress = useRef<(() => void) | null>(null);
 
-  const [generation, setGeneration] = useState(0);
-  const { resetKey } = props;
-  const openedFor = useRef(resetKey);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- UIKit keeps an open menu up when a recycled row changes item; remounting the native view dismisses it
-  useLayoutEffect(() => {
-    if (!menuPress.current.isOpen || openedFor.current === resetKey) return;
+  const resetPress = useCallback(() => {
+    pendingPress.current = null;
     menuPress.current = { isPreparing: false, isOpen: false, suppressPress: true };
-    setGeneration((current) => current + 1);
-  }, [resetKey]);
-
-  const { className: _className, resetKey: _resetKey, ...menuProps } = props;
-  // UIKit takes about 0.4 s to open a menu, and the row can change item in that time.
-  const closeIfRowChanged = () => {
-    if (openedFor.current === resetKey) return;
-    menuPress.current.isOpen = false;
-    setGeneration((current) => current + 1);
-  };
+  }, []);
+  const target = useMenuTarget(props, resetPress);
+  const { className: _className, resetKey, ...menuProps } = props;
   let children = menuProps.children;
   if (props.shouldOpenOnLongPress && isValidElement(children)) {
     const child = children as ReactElement<Pick<PressableProps, "onTouchStart" | "onPress">>;
     /* oxlint-disable react/refs -- Cloning the trigger installs event callbacks; the refs are accessed when those callbacks run. */
     children = cloneElement(child, {
       onTouchStart: (event) => {
+        if (!menuPress.current.isOpen) target.remember();
         // onPressIn can repeat within one gesture when a finger leaves and re-enters the row.
         menuPress.current.isPreparing = false;
         menuPress.current.suppressPress = menuPress.current.isOpen;
@@ -91,22 +81,25 @@ export function Menu(props: MenuProps) {
           pendingPress.current = () => child.props.onPress?.(event);
           return;
         }
-        child.props.onPress?.(event);
+        if (child.props.onPress) {
+          child.props.onPress(event);
+          if (isTouch && !menuPress.current.isOpen) target.clear();
+        }
       },
     });
     /* oxlint-enable react/refs */
     menuProps.onMenuInteractionStart = () => {
+      if (!target.matches()) return;
       menuPress.current.isPreparing = true;
-      openedFor.current = resetKey;
       props.onMenuInteractionStart?.();
     };
     menuProps.onOpenMenu = () => {
+      if (!target.matches()) return;
       menuPress.current.isPreparing = false;
       menuPress.current.isOpen = true;
       menuPress.current.suppressPress = true;
       pendingPress.current = null;
       props.onOpenMenu?.();
-      closeIfRowChanged();
     };
     menuProps.onCloseMenu = () => {
       menuPress.current.isPreparing = false;
@@ -121,29 +114,28 @@ export function Menu(props: MenuProps) {
     };
   } else if (resetKey !== undefined) {
     menuProps.onMenuInteractionStart = () => {
-      openedFor.current = resetKey;
+      target.remember();
       props.onMenuInteractionStart?.();
     };
     menuProps.onOpenMenu = () => {
+      if (!target.matches()) return;
       menuPress.current.isOpen = true;
       props.onOpenMenu?.();
-      closeIfRowChanged();
     };
     menuProps.onCloseMenu = () => {
       menuPress.current.isOpen = false;
       props.onCloseMenu?.();
     };
   }
-  const { onPressAction } = props;
-  const probe = perfProbe;
-  if (probe && onPressAction)
+  if (props.onPressAction && (perfProbe || resetKey !== undefined)) {
     menuProps.onPressAction = (event) => {
-      probe.menuAction();
-      onPressAction(event);
+      perfProbe?.menuAction();
+      target.select(event);
     };
+  }
   return (
     <ThemedMenuView
-      key={generation}
+      key={target.generation}
       {...menuProps}
       iconColorClassName="accent-icon"
       destructiveIconColorClassName="accent-danger-foreground"

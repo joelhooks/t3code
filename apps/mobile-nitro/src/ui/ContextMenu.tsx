@@ -81,16 +81,23 @@ export function ContextMenu(
   const ref = useCallback(
     (view: ContextMenuView | null) => {
       if (view === null) return;
-      view.setOnSelect((id) => handler.current(id));
+      let active = true;
+      let selection: typeof onSelect | undefined;
+      view.setOnSelect((id) => {
+        if (active) (selection ?? handler.current)(id);
+      });
       if (lazy) {
         view.setItemProvider(() => {
+          selection = handler.current;
           const current = provider.current;
           return flattenMenu(typeof current === "function" ? current() : current);
         });
       }
       return () => {
         if (lazy) view.setItemProvider(undefined);
+        active = false;
         view.setOnSelect(undefined);
+        view.items = [];
       };
     },
     [lazy],

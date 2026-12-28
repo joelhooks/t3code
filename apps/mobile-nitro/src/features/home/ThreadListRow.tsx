@@ -1276,7 +1276,7 @@ export function threadRowsEqual(left: ThreadRowData, right: ThreadRowData): bool
   );
 }
 
-function ThreadListRowView(props: ThreadRowData) {
+function ThreadListRowView(props: ThreadRowData & { readonly rowIndex: number }) {
   const theme = useTheme();
   const rowStyles = themeRowStyles(theme);
   const m = useMessages();
@@ -1969,14 +1969,22 @@ function ThreadListRowView(props: ThreadRowData) {
         return handleAction(id, shownPresets("swipe")) ?? Promise.resolve(false);
       }}
     >
-      <ContextMenu items={menuItems} onSelect={(id) => void handleAction(id, shownPresets("menu"))}>
+      {/* A native long press belongs to the row and position that received touch-down. */}
+      <ContextMenu
+        key={`${rowKey}:${props.rowIndex}`}
+        items={menuItems}
+        onSelect={(id) => void handleAction(id, shownPresets("menu"))}
+      >
         {row}
       </ContextMenu>
     </SwipeActions>
   );
 }
 
-export const ThreadListRow = memo(ThreadListRowView, threadRowsEqual);
+export const ThreadListRow = memo(
+  ThreadListRowView,
+  (left, right) => left.rowIndex === right.rowIndex && threadRowsEqual(left, right),
+);
 
 const SWIPE_BUTTONS = {
   snooze: {

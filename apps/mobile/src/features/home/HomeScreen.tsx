@@ -687,18 +687,18 @@ export function HomeScreen(props: HomeScreenProps) {
     return false;
   };
 
-  const renderItem = ({ item }: { readonly item: HomeListItem }) => {
+  const renderItem = ({ item, index }: { readonly item: HomeListItem; readonly index: number }) => {
     // Pending rows place their own hint, below the section divider they may start with.
     const jumpHint = item.type === "list-pending" ? undefined : jumpHintByKey?.get(item.key);
     // Always a fragment, so the hint coming and going never remounts the row under it.
     return (
       <>
-        {renderRow(item)}
+        {renderRow(item, index)}
         {jumpHint ? <ThreadJumpHintBadge label={jumpHint} /> : null}
       </>
     );
   };
-  const renderRow = (item: HomeListItem) => {
+  const renderRow = (item: HomeListItem, index: number) => {
     if (item.type === "list-shelf-spacer") {
       return <ThreadListShelfSpacer store={shelfAnchor.store} />;
     }
@@ -826,6 +826,7 @@ export function HomeScreen(props: HomeScreenProps) {
       rowPermissionsByEnvironmentId.get(thread.environmentId) ?? DEFAULT_THREAD_ROW_PERMISSIONS;
     return (
       <ThreadListRow
+        rowIndex={index}
         threadSwipes={threadSwipes}
         rowLayout={layoutFor(item.item.outline)}
         pane={sidebarSurface ? "sidebar" : "screen"}
