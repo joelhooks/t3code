@@ -8184,6 +8184,7 @@
   "00ee9bc96b08e6bd": "This app can't approve root commands.",
   "45da1ccde53cb422": "Touch ID isn't available. Add a fingerprint in the iPhone's settings, then come back here.",
   "674abedb71830b57": "Connect to the machine first.",
+  "a604c7966bd47063": "None of your machines has this set up yet.",
   "2d29c204aee5459a": "This iPhone isn't set up yet.",
   "246956f77fa38ba4": "The fingerprints on this iPhone changed, so its key no longer works.",
   "0982ba9fe038deae": "This iPhone's key is gone.",

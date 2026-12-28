@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { useFocusEffect } from "@react-navigation/native";
 import {
   groupedHex,
   ROOT_FORGET_COMMAND,
@@ -25,8 +26,11 @@ import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { touchSudo } from "../../native/touchSudo";
 import type { TouchSudo, TouchSudoKey } from "../../native/touchSudoTypes";
 import { appAtomRegistry } from "../../state/atom-registry";
-import { type EnvironmentPresentation, useEnvironments } from "../../state/environments";
-import { environmentPresentations } from "../../state/presentation";
+import {
+  type EnvironmentPresentation,
+  projectEnvironmentPresentation,
+} from "../../state/environments";
+import { connectedEnvironmentIdsAtom, environmentPresentations } from "../../state/presentation";
 import { useEnvironmentQuery } from "../../state/query";
 import { rootRequestAtoms } from "../../state/rootRequests";
 import { serverEnvironment } from "../../state/server";
@@ -74,12 +78,35 @@ export function SettingsRootCommandsRouteScreen() {
   );
 }
 
+// Keep queries for machines without a checker mounted so reconnecting checks them again.
+const machinesAtom = Atom.make((get) => {
+  const machines = [];
+  for (const [environmentId, presentation] of get(environmentPresentations.presentationsAtom)) {
+    if (!presentation.serverConfig?.environment.capabilities.rootRequests) continue;
+    const query = serverEnvironment.rootCheckerSetup({ environmentId, input: {} });
+    const result = get(query);
+    machines.push({
+      environment: projectEnvironmentPresentation(environmentId, presentation),
+      query,
+      absent: result._tag === "Success" && !result.waiting && result.value.identity === null,
+    });
+  }
+  return machines;
+}).pipe(Atom.withLabel("mobile:root-command-machines"));
+
+function refreshMachines() {
+  for (const { environment, query } of appAtomRegistry.get(machinesAtom)) {
+    if (environment.connection.phase === "connected" && !appAtomRegistry.get(query).waiting) {
+      appAtomRegistry.refresh(query);
+    }
+  }
+}
+
 function TouchSudoSettings({ touch }: { readonly touch: TouchSudo }) {
   const { data: phone, refresh } = useEnvironmentQuery(phoneAtom);
-  const { environments } = useEnvironments();
-  const machines = environments.filter(
-    (environment) => environment.serverConfig?.environment.capabilities.rootRequests === true,
-  );
+  const machines = useAtomValue(machinesAtom);
+  const connected = useAtomValue(connectedEnvironmentIdsAtom);
+  useFocusEffect(refreshMachines);
   if (phone === null) return null;
   if (!phone.available && phone.key === null) {
     return (
@@ -90,18 +117,26 @@ function TouchSudoSettings({ touch }: { readonly touch: TouchSudo }) {
       </Note>
     );
   }
-  if (machines.length === 0) {
+  if (machines.length === 0 && connected.length === 0) {
     return (
       <Note>
         <T>Connect to the machine first.</T>
       </Note>
     );
   }
-  return machines.map((environment) => (
+  if (machines.every((machine) => machine.absent)) {
+    return (
+      <Note>
+        <T>None of your machines has this set up yet.</T>
+      </Note>
+    );
+  }
+  return machines.map(({ environment, query }) => (
     <MachineSetup
       key={environment.environmentId}
       touch={touch}
       environment={environment}
+      query={query}
       phoneKey={phone.key}
       onChanged={refresh}
     />
@@ -111,6 +146,7 @@ function TouchSudoSettings({ touch }: { readonly touch: TouchSudo }) {
 function MachineSetup(props: {
   readonly touch: TouchSudo;
   readonly environment: EnvironmentPresentation;
+  readonly query: ReturnType<typeof serverEnvironment.rootCheckerSetup>;
   readonly phoneKey: TouchSudoKey | null;
   readonly onChanged: () => void;
 }) {
@@ -118,9 +154,7 @@ function MachineSetup(props: {
   const m = useMessages();
   const { touch, phoneKey } = props;
   const { environmentId, label } = props.environment;
-  const setup = useEnvironmentQuery(
-    serverEnvironment.rootCheckerSetup({ environmentId, input: {} }),
-  );
+  const setup = useEnvironmentQuery(props.query);
   const connectionGone = useAtomValue(rootRequestAtoms.connectionGoneAtom(environmentId));
   const retryConnection = useRetryEnvironment();
   const identity = setup.data?.identity;
@@ -134,7 +168,7 @@ function MachineSetup(props: {
   const [checked, setChecked] = useState(false);
 
   // No checker on this machine: nothing to set up, so nothing to show.
-  if (identity === null) return null;
+  if (identity === null && setup.failure === null && !connectionGone) return null;
 
   const run = async (work: () => Promise<string | null | void>) => {
     setBusy(true);

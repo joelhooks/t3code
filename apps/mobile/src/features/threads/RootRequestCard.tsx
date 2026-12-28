@@ -30,7 +30,7 @@ import { Button } from "../../components/ui/Button";
 import { touchSudo } from "../../native/touchSudo";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { environmentPresentations } from "../../state/presentation";
-import { rootRequestAtoms } from "../../state/rootRequests";
+import { expiredRootRequestAtom, rootRequestAtoms } from "../../state/rootRequests";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { openSettings } from "../settings/settings-navigation";
@@ -58,6 +58,7 @@ export function RootRequestCard(props: {
   if (display.kind === "pending") {
     return (
       <PendingRootRequest
+        key={item.id}
         environmentId={props.environmentId}
         item={item}
         asked={asked}
@@ -115,6 +116,8 @@ function PendingRootRequest(props: {
   );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const expiredAtom = expiredRootRequestAtom(item.id);
+  const expired = useAtomValue(expiredAtom);
   const [needsSetup, setNeedsSetup] = useState(false);
   // Kept while the machine can't be reached, also when the card closes, so that one touch is enough.
   const sentAtom = rootRequestAtoms.sentApprovalAtom(item.id);
@@ -122,7 +125,9 @@ function PendingRootRequest(props: {
   const signature = sent?.signature ?? null;
   // Sent, and the machine hasn't had the chance to answer or its answer isn't on the card yet.
   const onItsWay = sent?.state === "sending" || sent?.state === "accepted";
-  const problem = error ?? sentRootApprovalMessage(sent, props.copy, m);
+  const problem =
+    error ??
+    (expired ? touchRefusalMessage("expired", m) : sentRootApprovalMessage(sent, props.copy, m));
   const inFlight = useRef(false);
 
   const once = async (work: () => Promise<void>) => {
@@ -156,7 +161,8 @@ function PendingRootRequest(props: {
     const result = await touchSudo.approve(item.request);
     if ("refusal" in result) {
       setNeedsSetup(touchNeedsSetup(result.refusal));
-      setError(touchRefusalMessage(result.refusal, m));
+      if (result.refusal === "expired") appAtomRegistry.set(expiredAtom, true);
+      else setError(touchRefusalMessage(result.refusal, m));
       return;
     }
     await sendApproval(result.signature);
@@ -192,7 +198,7 @@ function PendingRootRequest(props: {
       )}
       {touchSudo === null ? (
         <Text className="font-sans text-sm text-foreground-muted">{m(ROOT_REQUEST_ELSEWHERE)}</Text>
-      ) : needsSetup ? (
+      ) : expired ? null : needsSetup ? (
         <Button
           label={gt`Set up this iPhone`}
           tone="primary"
