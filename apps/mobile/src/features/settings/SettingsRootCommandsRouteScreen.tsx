@@ -88,7 +88,7 @@ const machinesAtom = Atom.make((get) => {
     machines.push({
       environment: projectEnvironmentPresentation(environmentId, presentation),
       query,
-      absent: result._tag === "Success" && !result.waiting && result.value.identity === null,
+      absent: result._tag === "Success" && result.value.identity === null,
     });
   }
   return machines;
