@@ -2461,6 +2461,7 @@ export default function ChatView(props: ChatViewProps) {
       readonly creationSource?: OrchestrationV2CreationSource;
       readonly joinRunId?: RunId | null;
       readonly tap?: UnansweredCardTap;
+      readonly htmlCardAction?: import("@t3tools/client-runtime/html-card-actions").HtmlCardSelection;
     },
   ) => {
     if (!isServerThread || activeThreadId === null) {
@@ -2476,6 +2477,7 @@ export default function ChatView(props: ChatViewProps) {
         ...(options?.tap === undefined ? {} : { commandId: options.tap.commandId }),
         message: {
           messageId: options?.tap?.messageId ?? newMessageId(),
+          htmlCardAction: options?.htmlCardAction,
           role: "user",
           text,
           attachments: [],
@@ -5315,6 +5317,12 @@ export default function ChatView(props: ChatViewProps) {
       <HtmlRenderThread
         value={{
           available: canReplyFromHtml,
+          nativeActions: {
+            supported: serverConfig?.environment.capabilities.htmlCardActions === true,
+            answers: serverProjection?.answeredHtmlCards,
+            send: (htmlCardAction) =>
+              sendAppMessage("", { creationSource: "html_card", htmlCardAction }),
+          },
           apply: applyHtmlReply,
           focusComposer: scheduleComposerFocusStable,
         }}

@@ -1,3 +1,14 @@
+import { useAtomValue } from "@effect/atom-react";
+import { createContext, useSyncExternalStore } from "react";
+import {
+  htmlCardBar,
+  type HtmlCardMovement,
+  beginHtmlCardPress,
+} from "@t3tools/client-runtime/html-card-actions";
+import type { QueuedThreadMessage } from "../../state/thread-outbox-model";
+import { serverEnvironment } from "../../state/server";
+import { environmentThreadDetails } from "../../state/threads";
+import { useEnvironmentScopeDenied } from "../../state/session";
 import {
   ASSISTANT_CITATION_MAX_TEXT_LENGTH,
   type AssistantCitation,
@@ -727,6 +738,130 @@ export const ThreadHtmlRender = memo(function ThreadHtmlRender(props: {
           </View>
         )}
       </View>
+      {props.entry.render.actions ? (
+        <NativeCardBar key={attachmentId} thread={props.thread} entry={props.entry} />
+      ) : null}
     </View>
   );
 });
+
+export const HtmlCardFeed = createContext<{
+  movement: HtmlCardMovement;
+  queued: readonly QueuedThreadMessage[];
+} | null>(null);
+
+function NativeCardBar({ thread, entry }: { thread: ScopedThreadRef; entry: HtmlRenderEntry }) {
+  const feed = useContext(HtmlCardFeed);
+  const supported = useAtomValue(
+    serverEnvironment.configValueAtom(thread.environmentId),
+    (config) => config?.environment.capabilities.htmlCardActions === true,
+  );
+  const answers = useAtomValue(
+    environmentThreadDetails.threadAtom(thread),
+    (value) => value?.projection.answeredHtmlCards,
+  );
+  const denied = useEnvironmentScopeDenied(thread.environmentId, AuthOrchestrationOperateScope);
+  const gt = useGT();
+  const pending = feed?.queued.find(
+    (message) => message.htmlCardAction?.attachmentId === entry.render.attachmentId,
+  )?.htmlCardAction;
+  const bar = htmlCardBar({
+    ...entry,
+    threadId: thread.threadId,
+    supported: supported && !denied,
+    answers,
+    pending,
+  });
+  if (!bar || !feed) return null;
+  return (
+    <View className="mt-2 gap-2">
+      {bar.answered ? (
+        <Text
+          style={{ writingDirection: "ltr" }}
+          className="text-sm text-foreground-muted"
+        >{gt`Answered: ${{ label: bar.answered }}`}</Text>
+      ) : bar.pending ? (
+        <Text
+          style={{ writingDirection: "ltr" }}
+          className="text-sm text-foreground-muted"
+        >{gt`Pending: ${{ label: bar.pending }}`}</Text>
+      ) : (
+        <NativeActions bar={bar} thread={thread} movement={feed.movement} />
+      )}
+      <Text className="font-mono text-xs text-foreground-muted" style={{ writingDirection: "ltr" }}>
+        {bar.refText}
+      </Text>
+    </View>
+  );
+}
+
+function NativeActions({
+  thread,
+  bar,
+  movement,
+}: {
+  thread: ScopedThreadRef;
+  bar: NonNullable<ReturnType<typeof htmlCardBar>>;
+  movement: HtmlCardMovement;
+}) {
+  const blocked = useSyncExternalStore(movement.subscribe, movement.blocked);
+  const press = useRef<ReturnType<typeof beginHtmlCardPress>>(undefined);
+  const busy = useRef(false);
+  const gt = useGT();
+  const navigation = useNavigation();
+  return (
+    <View onLayout={movement.moved} className="gap-2" style={{ opacity: blocked ? 0.45 : 1 }}>
+      {bar.actions.map((action) => (
+        <Pressable
+          accessibilityRole="button"
+          key={action.label}
+          disabled={blocked}
+          className="min-h-11 justify-center rounded-xl border border-border px-3 py-2 active:opacity-60"
+          onPressIn={(event) => {
+            const target = event.currentTarget;
+            press.current = beginHtmlCardPress(movement, action.label, (done) =>
+              typeof target === "number"
+                ? done(true)
+                : target.measureInWindow((x, y, width, height) =>
+                    done(Number.isFinite(x + y) && width > 0 && height > 0),
+                  ),
+            );
+          }}
+          onPress={async () => {
+            const accept = press.current;
+            press.current = undefined;
+            if (!accept || !(await accept(action.label)) || busy.current || !navigation.isFocused())
+              return;
+            const shell = readThreadShell(thread);
+            if (!shell || isProviderNativeSubagentThread(shell.source)) return;
+            busy.current = true;
+            try {
+              await enqueueThreadOutboxMessage({
+                ...thread,
+                commandId: CommandId.make(uuidv4()),
+                messageId: MessageId.make(uuidv4()),
+                text: action.label,
+                attachments: [],
+                dispatchMode: "queue",
+                creationSource: "html_card",
+                restoreToDraft: false,
+                htmlCardAction: action,
+                createdAt: new Date().toISOString(),
+              });
+            } catch {
+              Dialog.alert(gt`Could not send message`, gt`Please try again.`);
+            }
+            busy.current = false;
+          }}
+        >
+          <Text
+            style={{ writingDirection: "ltr" }}
+            className="text-center font-medium text-foreground"
+          >
+            {action.label}
+          </Text>
+        </Pressable>
+      ))}
+    </View>
+  );
+}

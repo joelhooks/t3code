@@ -117,6 +117,7 @@ import {
   withSecretNames,
 } from "./userMessageText.ts";
 import { HomeWidgetCard } from "./HomeWidgetCard.tsx";
+import { ltrCardText } from "./userMessageText.ts";
 import { TimelineHtmlRender } from "./HtmlRender.tsx";
 import { TimelineMcpApp } from "./McpApp.tsx";
 import { useMcpSignIn } from "./McpSignInSheet.tsx";
@@ -146,6 +147,7 @@ import type { ComposerReplyTarget } from "../../state/composerDrafts.ts";
 
 /** What a row needs from the screen besides its own entry: toggles, copy and history. */
 export interface TimelineActions {
+  readonly cardMovement: import("@t3tools/client-runtime/html-card-actions").HtmlCardMovement;
   readonly threadRef: ScopedThreadRef;
   readonly workspaceRoot: string | null;
   readonly canQuote: boolean;
@@ -940,6 +942,19 @@ const UserMessage = memo(function UserMessage(props: {
     message.projectedItem?.item.type === "user_message"
       ? message.projectedItem.item.modelSwitch
       : undefined;
+  if (message.htmlCardAction)
+    return (
+      <View layout={USER_OUTER_LAYOUT}>
+        <View layout={{ ...USER_BUBBLE_LAYOUT, maxWidth: "100%" }} style={styles.userBubble}>
+          <Text fontSize={12} color={theme.userBubbleForegroundMuted}>
+            {m(msg("Tapped button"))}
+          </Text>
+          <Text fontSize={16} color={theme.userBubbleForeground}>
+            {ltrCardText(message.text)}
+          </Text>
+        </View>
+      </View>
+    );
   if (isThreadMoveMessage(message)) {
     return (
       <View>
@@ -2422,9 +2437,12 @@ function ViewedImagesEntry(props: {
 function HtmlRenderEntry(props: {
   readonly entry: Extract<ThreadFeedEntry, { type: "html-render" }>;
 }) {
-  const { threadRef, canQuoteBase, canQuote } = useActions();
+  const { threadRef, canQuoteBase, canQuote, cardMovement } = useActions();
   return (
     <TimelineHtmlRender
+      movement={cardMovement}
+      sourceThreadId={props.entry.sourceThreadId}
+      visibility={props.entry.visibility}
       canQuote={canQuote}
       citeItemId={canQuoteBase ? props.entry.itemId : undefined}
       key={props.entry.render.attachmentId}

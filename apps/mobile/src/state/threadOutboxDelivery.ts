@@ -510,7 +510,7 @@ export const restoreRejectedQueuedMessage = Effect.fn("ThreadOutbox.restoreRejec
         return "deferred" as const;
       }
       const revision = threadOutboxRevision(queuedMessage.messageId);
-      if (queuedMessage.restoreToDraft === false) {
+      if (queuedMessage.htmlCardAction || queuedMessage.restoreToDraft === false) {
         const removed = yield* storage("remove-unsendable", queuedMessage.messageId, () =>
           removeThreadOutboxMessage(queuedMessage, revision, () => !editing()),
         );
@@ -1017,6 +1017,15 @@ export function createThreadOutboxDelivery(): {
       serverEnvironment.configValueAtom(queuedMessage.environmentId),
     );
     if (!serverConfig) return yield* retryDelivery;
+    if (
+      queuedMessage.htmlCardAction &&
+      serverConfig.environment.capabilities.htmlCardActions !== true
+    ) {
+      return yield* restoreQueuedMessage(
+        queuedMessage,
+        initialMessages(msg("This server does not support HTML card buttons.")),
+      );
+    }
     const settings = resolveQueuedThreadSettings(queuedMessage, thread, serverConfig.providers);
     if (isModelSelectionUnavailable(serverConfig, settings.modelSelection, thread.projectId)) {
       const { title, detail } = describeUnavailableModelSelection(
@@ -1185,15 +1194,19 @@ export function createThreadOutboxDelivery(): {
         message: {
           messageId: queuedMessage.messageId,
           role: "user",
-          typedByPerson: queuedMessage.typedByPerson,
-          ...serializeComposerMessageForServer(
-            queuedMessage.text,
-            uploadedComposerContext(
-              queuedMessage.context,
-              queuedMessage.attachments,
-              prepared.attachments,
-            ),
-          ),
+          ...(queuedMessage.htmlCardAction
+            ? { htmlCardAction: queuedMessage.htmlCardAction, text: "" }
+            : {
+                typedByPerson: queuedMessage.typedByPerson,
+                ...serializeComposerMessageForServer(
+                  queuedMessage.text,
+                  uploadedComposerContext(
+                    queuedMessage.context,
+                    queuedMessage.attachments,
+                    prepared.attachments,
+                  ),
+                ),
+              }),
           ...(queuedMessage.replyToMessageId === undefined
             ? {}
             : { replyToMessageId: queuedMessage.replyToMessageId }),

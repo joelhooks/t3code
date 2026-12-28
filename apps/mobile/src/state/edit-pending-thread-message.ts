@@ -30,6 +30,7 @@ import {
 /** Take delivery ownership before any await; the durable draft then takes ownership of the files. */
 export async function editPendingThreadMessage(message: QueuedThreadMessage): Promise<boolean> {
   if (
+    message.htmlCardAction ||
     (message.creation && !message.holdReason) ||
     appAtomRegistry.get(dispatchingQueuedMessageIdsAtom)[message.messageId] ||
     appAtomRegistry.get(editingQueuedMessageIdsAtom)[message.messageId]
@@ -95,7 +96,7 @@ export async function editPendingThreadMessage(message: QueuedThreadMessage): Pr
 
 export async function removeHeldThreadMessage(message: QueuedThreadMessage): Promise<boolean> {
   if (
-    !message.holdReason ||
+    (!message.holdReason && !message.htmlCardAction) ||
     appAtomRegistry.get(dispatchingQueuedMessageIdsAtom)[message.messageId] ||
     appAtomRegistry.get(editingQueuedMessageIdsAtom)[message.messageId]
   )

@@ -382,6 +382,7 @@ export function sendMessage(
     readonly followUp?: ActiveTurnComposerAction;
     readonly canSteer?: boolean;
     /** An HTML card's reply: joins the running turn where it can, whatever the follow-up setting. */
+    readonly htmlCardAction?: import("@t3tools/client-runtime/html-card-actions").HtmlCardSelection;
     readonly joinsRunningTurn?: boolean;
     /** Repeats an earlier send that got no answer; the server keeps the first that arrives. */
     readonly ids?: { readonly commandId: CommandId; readonly messageId: MessageId };
@@ -446,6 +447,7 @@ export function sendMessage(
         ...(input.ids === undefined ? {} : { commandId: input.ids.commandId }),
         message: {
           messageId: input.ids?.messageId ?? MessageId.make(randomUUID()),
+          htmlCardAction: input.htmlCardAction,
           role: "user",
           text: restoreAttachmentOnlyBootstrapPrompt(
             input.text,

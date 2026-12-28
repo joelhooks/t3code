@@ -186,6 +186,9 @@ export interface ThreadFeedMessage {
   readonly inputIntent?: OrchestrationV2UserMessageInputIntent;
   readonly createdBy?: OrchestrationV2Actor;
   readonly creationSource?: OrchestrationV2CreationSource;
+  readonly htmlCardAction?:
+    | import("@t3tools/contracts/orchestrationV2").OrchestrationV2HtmlCardAction
+    | undefined;
   readonly scheduledTaskId?: ScheduledTaskId;
   readonly senderThreadId?: ThreadId;
   readonly delivery?: import("@t3tools/contracts/forkOrchestration").OrchestrationV2MessageDelivery;
@@ -234,6 +237,8 @@ type RawThreadFeedEntry = (
     }
   | {
       readonly type: "html-render";
+      readonly sourceThreadId: ThreadId;
+      readonly visibility: OrchestrationV2ProjectedTurnItem["visibility"];
       readonly itemId: TurnItemId;
       readonly id: string;
       readonly createdAt: string;
@@ -3739,6 +3744,8 @@ export function buildThreadFeed(
     if (render) {
       const entry: RawThreadFeedEntry = {
         type: "html-render",
+        sourceThreadId: row.sourceThreadId,
+        visibility: row.visibility,
         itemId: item.id,
         id: `html-render:${row.visibility}:${row.sourceThreadId}:${row.sourceItemId}`,
         historyEndOrdinal: item.ordinal,
@@ -3810,6 +3817,7 @@ export function buildThreadFeed(
                 inputIntent: item.inputIntent,
                 createdBy: item.createdBy,
                 creationSource: item.creationSource,
+                ...(item.htmlCardAction ? { htmlCardAction: item.htmlCardAction } : {}),
                 ...(item.scheduledTaskId ? { scheduledTaskId: item.scheduledTaskId } : {}),
                 ...(item.senderThreadId ? { senderThreadId: item.senderThreadId } : {}),
                 ...(item.delivery ? { delivery: item.delivery } : {}),

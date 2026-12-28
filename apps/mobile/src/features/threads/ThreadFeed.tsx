@@ -1,3 +1,6 @@
+import { createHtmlCardMovement } from "@t3tools/client-runtime/html-card-actions";
+import { Keyboard } from "react-native";
+import { HtmlCardFeed } from "./HtmlRenderWebView";
 import { projectPanelPath } from "@t3tools/client-runtime/project-entry-path";
 import { useAtomValue } from "@effect/atom-react";
 import {
@@ -3359,7 +3362,18 @@ function renderFeedEntry(
                   })}
                 </View>
               ) : null}
-              {renderedText.trim().length > 0 ? (
+              {message.htmlCardAction || entry.pendingMessage?.htmlCardAction ? (
+                <View>
+                  <Text className="text-xs text-user-bubble-foreground opacity-70">
+                    {m(msg("Tapped button"))}
+                  </Text>
+                  <Text className="text-user-bubble-foreground" style={{ writingDirection: "ltr" }}>
+                    {message.htmlCardAction
+                      ? message.text
+                      : entry.pendingMessage?.htmlCardAction?.label}
+                  </Text>
+                </View>
+              ) : renderedText.trim().length > 0 ? (
                 <MarkdownImageAvailableWidthContext value={bubbleContentMaxWidth}>
                   <CollapsibleUserMessageBody
                     foldKey={
@@ -3507,7 +3521,23 @@ function renderFeedEntry(
                     ? m(msg({ context: "message not yet sent" })`Pending`)
                     : props.formatMessageTime(message.createdAt)}
               </Text>
-              {props.onEditPendingMessage !== null &&
+              {entry.pendingMessage?.htmlCardAction &&
+              !entry.acknowledged &&
+              !held &&
+              props.onReviewPendingMessage &&
+              entry.pendingMessage.messageId !== props.dispatchingMessageId ? (
+                <Button
+                  label={m(msg("Remove"))}
+                  size="compact"
+                  tone="text"
+                  onPress={() => {
+                    if (entry.pendingMessage)
+                      props.onReviewPendingMessage?.(entry.pendingMessage, "remove");
+                  }}
+                />
+              ) : null}
+              {!entry.pendingMessage?.htmlCardAction &&
+              props.onEditPendingMessage !== null &&
               entry.pendingMessage &&
               !entry.acknowledged &&
               !held &&
@@ -3582,12 +3612,14 @@ function renderFeedEntry(
                   disabled={reviewing}
                   onPress={() => props.onReviewPendingMessage?.(held, "send")}
                 />
-                <Button
-                  label={m(msg("Edit"))}
-                  size="compact"
-                  disabled={reviewing || !props.onEditPendingMessage}
-                  onPress={() => props.onReviewPendingMessage?.(held, "edit")}
-                />
+                {!held.htmlCardAction ? (
+                  <Button
+                    label={m(msg("Edit"))}
+                    size="compact"
+                    disabled={reviewing || !props.onEditPendingMessage}
+                    onPress={() => props.onReviewPendingMessage?.(held, "edit")}
+                  />
+                ) : null}
                 <Button
                   label={m(msg("Remove"))}
                   size="compact"
@@ -4214,6 +4246,20 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const copyFeedbackTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const workRowCopyRef = useRef<WorkRowCopyCoordinator | null>(null);
   const headerMaterialVisibleRef = useRef(false);
+  const [cardMovement] = useState(createHtmlCardMovement);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keyboard animation moves the list even without a drag.
+  useEffect(() => {
+    const subscriptions = (
+      [
+        "keyboardWillShow",
+        "keyboardDidShow",
+        "keyboardWillHide",
+        "keyboardDidHide",
+        "keyboardDidChangeFrame",
+      ] as const
+    ).map((event) => Keyboard.addListener(event, cardMovement.moved));
+    return () => subscriptions.forEach((subscription) => subscription.remove());
+  }, [cardMovement]);
   const isAtEndRef = useRef<boolean | null>(null);
   const tabActive = useContext(NativeWorkspaceTabActivityContext)?.active ?? true;
   const tabActiveRef = useRef(tabActive);
@@ -5488,6 +5534,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   };
 
   const handleViewportLayout = (event: LayoutChangeEvent) => {
+    cardMovement.moved();
     const nextWidth = Math.round(event.nativeEvent.layout.width);
     const nextHeight = Math.round(event.nativeEvent.layout.height);
     if (splitLayout) lastSplitViewport = { windowWidth, width: nextWidth, height: nextHeight };
@@ -5588,6 +5635,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     });
   });
   const handleScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    cardMovement.moved();
     const { nativeEvent } = event;
     reportHeaderMaterialVisibility(
       nativeEvent.contentOffset.y + (usesNativeAutomaticInsets ? barInset : 0) > 6,
@@ -5617,6 +5665,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     }
   };
   const handleTotalSizeChange = () => {
+    if (isAtEndRef.current !== false) cardMovement.moved();
     handleMetricsChange();
     scheduleHistoryAutoLoadSettle();
   };
@@ -6030,7 +6079,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
         : resolveThreadFeedFixedItemSize("run-fold");
     }
     if (entry.type === "html-render") {
-      return htmlRenderRowHeight(htmlFrameHeight(entry.render));
+      return entry.render.actions ? undefined : htmlRenderRowHeight(htmlFrameHeight(entry.render));
     }
     if (workRowSizing.fixedRowHeight === undefined) {
       return undefined;
@@ -6536,7 +6585,13 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       </View>
     </PresentationSource>
   );
-  return <RevealFeedInputContext value={revealFeedInput}>{content}</RevealFeedInputContext>;
+  return (
+    <RevealFeedInputContext value={revealFeedInput}>
+      <HtmlCardFeed value={{ movement: cardMovement, queued: props.queuedMessages }}>
+        {content}
+      </HtmlCardFeed>
+    </RevealFeedInputContext>
+  );
 });
 
 function ThreadFeedGapControl(props: { loading?: boolean; onLoad: () => Promise<unknown> }) {

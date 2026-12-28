@@ -10,7 +10,7 @@ import {
   type OrchestrationV2TurnItem,
   isQuietMessage,
 } from "@t3tools/contracts/orchestrationV2";
-import type * as DateTime from "effect/DateTime";
+import * as DateTime from "effect/DateTime";
 import {
   restoreSubagentBodies,
   restoreTurnItemBodies,
@@ -572,8 +572,23 @@ export function applyOrchestrationV2ProjectionEvent(
       };
     case "runtime-request.updated":
       return { ...base, runtimeRequests: upsertEntity(base.runtimeRequests, event.payload) };
-    case "message.updated":
-      return { ...base, messages: upsertEntity(base.messages, event.payload) };
+    case "message.updated": {
+      const action = event.payload.htmlCardAction;
+      const messages = upsertEntity(base.messages, event.payload);
+      if (
+        !action ||
+        base.answeredHtmlCards?.some((answer) => answer.attachmentId === action.attachmentId)
+      )
+        return { ...base, messages };
+      return {
+        ...base,
+        messages,
+        answeredHtmlCards: [
+          ...(base.answeredHtmlCards ?? []),
+          { ...action, answeredAt: DateTime.formatIso(event.payload.createdAt) },
+        ],
+      };
+    }
     case "plan.updated":
       return { ...base, plans: upsertEntity(base.plans, event.payload) };
     case "turn-item.updated": {

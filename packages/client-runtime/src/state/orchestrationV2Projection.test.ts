@@ -969,6 +969,22 @@ it("restores deduped bodies from the records it already holds, also in a partial
       runId: null,
       delivery: { wake: "never", cc: [{ threadId }] },
     } as const;
+    const action = {
+      attachmentId: "page",
+      cardRef: "abcdef12",
+      label: "Save the file",
+      actionIndex: 1,
+    };
+    const answerEvent = event("message.updated", {
+      ...note,
+      creationSource: "html_card",
+      htmlCardAction: action,
+      createdAt: now,
+    });
+    const answered = applyOrchestrationV2ProjectionEvent(withReply, answerEvent, options);
+    expect(
+      applyOrchestrationV2ProjectionEvent(answered, answerEvent, options)?.answeredHtmlCards,
+    ).toEqual([{ ...action, answeredAt: DateTime.formatIso(now) }]);
     const withNote = applyOrchestrationV2ProjectionEvent(
       withReply,
       event("message.updated", note),

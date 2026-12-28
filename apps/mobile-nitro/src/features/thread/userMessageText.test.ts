@@ -2,7 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { formatAssistantCitationHref } from "@t3tools/shared/assistantCitations";
 
-import { userMessageMarkdown, withoutAssistantCitations } from "./userMessageText.ts";
+import { ltrCardText, userMessageMarkdown, withoutAssistantCitations } from "./userMessageText.ts";
 
 const markdown = (text: string) => userMessageMarkdown(text, text);
 
@@ -90,4 +90,11 @@ describe("userMessageMarkdown", () => {
       ),
     ).toBe("+page.svelte 1.5 https://example.com");
   });
+});
+
+it("isolates native HTML card text without interpreting markup or links", () => {
+  const label = "Save [file](https://example.org)";
+  expect(ltrCardText(label + "\n[ref: abcdef12:1]")).toBe(
+    "\u2066" + label + "\u2069\n\u2066[ref: abcdef12:1]\u2069",
+  );
 });

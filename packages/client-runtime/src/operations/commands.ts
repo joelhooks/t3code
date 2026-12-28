@@ -224,6 +224,7 @@ export interface StartThreadTurnInput extends ThreadCommandInput {
     readonly context?: import("@t3tools/contracts/composerContext").OrchestrationMessageContext;
     readonly idleCompaction?: import("@t3tools/contracts/orchestrationV2").OrchestrationV2IdleCompaction;
     readonly replyToMessageId?: MessageId;
+    readonly htmlCardAction?: import("../htmlCardActions.ts").HtmlCardSelection | undefined;
     /** From `draft-origin`. Leave it out for text the message box did not produce. */
     readonly typedByPerson?: boolean | undefined;
   };
@@ -903,6 +904,33 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
 ) {
   if (input.waitForSession) yield* awaitSession();
   const commandId = yield* allocateCommandId(input);
+  if (input.message.htmlCardAction) {
+    const config = yield* getInitialServerConfig();
+    if (config.environment.capabilities.htmlCardActions !== true) {
+      const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+      return yield* new EnvironmentRpcUnavailableError({
+        environmentId: supervisor.target.environmentId,
+        ...translatableMessage(msg("This server does not support HTML card buttons.")),
+      });
+    }
+    const { attachmentId, actionIndex } = input.message.htmlCardAction;
+    input.onSent?.();
+    return yield* dispatchMessage(
+      {
+        type: "message.dispatch",
+        commandId,
+        threadId: input.threadId,
+        messageId: input.message.messageId,
+        createdBy: "user",
+        creationSource: "html_card",
+        text: "",
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        htmlCardAction: { attachmentId, actionIndex },
+      },
+      false,
+    );
+  }
   const attachments = yield* persistAttachments(
     input.threadId,
     input.message.messageId,

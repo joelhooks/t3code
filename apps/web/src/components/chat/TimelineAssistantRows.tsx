@@ -1,3 +1,4 @@
+import { HtmlCardActionBar } from "./HtmlCardActionBar";
 import { markComposerDraftHtmlCardTainted } from "../../composerDraftStore";
 import { htmlRenderQuotes, htmlRenderCitation } from "@t3tools/client-runtime/html-render-citation";
 import { ReadAloudButton, toastReadAloudError } from "./ReadAloudButton";
@@ -513,6 +514,9 @@ export function HtmlRenderTimelineRow({
           }
         />
       </AssistantCitationSource>
+      {row.htmlRender.actions && threadRef ? (
+        <HtmlCardActionBar key={row.htmlRender.attachmentId} row={row} thread={threadRef} />
+      ) : null}
       {/* The highlight observer needs a data-thread-find-text node to notice this row mounting. */}
       <span
         aria-hidden

@@ -1,3 +1,4 @@
+import { createHtmlCardMovement } from "@t3tools/client-runtime/html-card-actions";
 import { resolveThreadRequest } from "@t3tools/client-runtime/state/thread-status";
 import { hasPendingMergeBack } from "@t3tools/client-runtime/state/thread-workflows";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
@@ -1644,6 +1645,13 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
   const [openAnchorKey, setOpenAnchorKey] = useState<string | null | undefined>(() =>
     openAtLastUserMessage ? undefined : null,
   );
+  const [cardMovement] = useState(createHtmlCardMovement);
+  const previousCardLayout = useRef("");
+  useLayoutEffect(() => {
+    const layout = `${embedWidth}:${contentSidesLeft}:${contentSidesRight}`;
+    if (previousCardLayout.current !== layout) cardMovement.moved();
+    previousCardLayout.current = layout;
+  }, [cardMovement, embedWidth, contentSidesLeft, contentSidesRight]);
   const [rows] = useState(
     () =>
       new ListDataSource<Rows>({
@@ -1988,40 +1996,53 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
         };
       }, 450);
     };
-    if (
-      rows.itemCount !== listed.length ||
-      listed.some((item, index) => {
-        const previous = rows.getItem(index);
-        if (previous.type !== item.type || previous.key !== item.key) return true;
-        if (previous.type === "history" || item.type === "history") {
-          return (
-            previous.type !== "history" ||
-            item.type !== "history" ||
-            !sameHistoryRow(previous, item)
-          );
-        }
-        if (previous.type === "worktreeSetup" || item.type === "worktreeSetup") {
-          return (
-            previous.type !== "worktreeSetup" ||
-            item.type !== "worktreeSetup" ||
-            !sameWorktreeSetupRow(previous, item)
-          );
-        }
-        if (previous.type === "pendingGuest" || item.type === "pendingGuest") {
-          return (
-            previous.type !== "pendingGuest" ||
-            item.type !== "pendingGuest" ||
-            !samePendingGuestRow(previous, item)
-          );
-        }
-        if (previous.type === "mergeBack" || item.type === "mergeBack") return false;
-        return !sameEntryRow(previous, item);
-      })
-    ) {
+    const changedIndex = listed.findIndex((item, index) => {
+      if (index >= rows.itemCount) return true;
+      const previous = rows.getItem(index);
+      if (previous.type !== item.type || previous.key !== item.key) return true;
+      if (previous.type === "history" || item.type === "history") {
+        return (
+          previous.type !== "history" || item.type !== "history" || !sameHistoryRow(previous, item)
+        );
+      }
+      if (previous.type === "worktreeSetup" || item.type === "worktreeSetup") {
+        return (
+          previous.type !== "worktreeSetup" ||
+          item.type !== "worktreeSetup" ||
+          !sameWorktreeSetupRow(previous, item)
+        );
+      }
+      if (previous.type === "pendingGuest" || item.type === "pendingGuest") {
+        return (
+          previous.type !== "pendingGuest" ||
+          item.type !== "pendingGuest" ||
+          !samePendingGuestRow(previous, item)
+        );
+      }
+      if (previous.type === "mergeBack" || item.type === "mergeBack") return false;
+      return !sameEntryRow(previous, item);
+    });
+    if (rows.itemCount !== listed.length || changedIndex >= 0) {
+      // Nitro reports keyboard and follow-end offsets through onScroll. Content above a
+      // stationary card can also move it without changing that offset.
+      const replaceRows = () => {
+        if (
+          changedIndex >= 0 &&
+          listed.some(
+            (row, index) =>
+              index >= changedIndex &&
+              row.type === "embed" &&
+              row.data.entry.type === "html-render" &&
+              row.data.entry.render.actions,
+          )
+        )
+          cardMovement.moved();
+        rows.replaceData(listed);
+      };
       if (rows.itemCount > 0 && isListScrolling()) {
         void waitForScrollIdle().then(() => {
           if (!cancelled) {
-            rows.replaceData(listed);
+            replaceRows();
             schedulePrewarm();
           }
         });
@@ -2030,7 +2051,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
           if (prewarmTimer !== undefined) clearTimeout(prewarmTimer);
         };
       }
-      rows.replaceData(listed);
+      replaceRows();
     }
     schedulePrewarm();
     return () => {
@@ -2039,6 +2060,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
     };
   }, [
     activeWorkStartedAt,
+    cardMovement,
     embedWidth,
     environmentId,
     expandedGroups,
@@ -2108,6 +2130,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
   const actions = useMemo<TimelineActions>(
     () => ({
       threadRef,
+      cardMovement,
       workspaceRoot: cwd,
       canQuote,
       relayMail: { rows: mailRows },
@@ -2156,6 +2179,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
         }),
     }),
     [
+      cardMovement,
       canQuote,
       canQuoteBase,
       cwd,
@@ -2172,6 +2196,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
     () => (
       <List
         dataSource={rows}
+        onScroll={cardMovement.moved}
         renderers={renderers}
         estimatedItemSize={140}
         {...(jumpAnchor
@@ -2189,7 +2214,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
         layout={{ flex: 1 }}
       />
     ),
-    [rows, jumpAnchor, openAnchorKey, contentSidesLeft, contentSidesRight],
+    [rows, cardMovement, jumpAnchor, openAnchorKey, contentSidesLeft, contentSidesRight],
   );
 
   const showEmptyPlaceholder =

@@ -1,3 +1,4 @@
+import { ltrCardText } from "./userMessageText.ts";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import {
   collectComposerModelMentions,
@@ -145,7 +146,13 @@ function ThreadQueue(props: { readonly target: QueueTarget }) {
     const entry = queuedRuns[index];
     if (entry === undefined) return;
     if (action === "edit") {
-      if (editBlockedReason !== null || savingEdit || isQueuedRunEditSaving(target)) return;
+      if (
+        entry.message?.htmlCardAction ||
+        editBlockedReason !== null ||
+        savingEdit ||
+        isQueuedRunEditSaving(target)
+      )
+        return;
       const thread = appAtomRegistry.get(environmentThreadDetails.quietThreadAtom(target));
       const followsThreadSelection = entry.message?.followsThreadSelection === true;
       const originalText = restoreTrailingTokenSpace(
@@ -259,6 +266,7 @@ function ThreadQueue(props: { readonly target: QueueTarget }) {
           !busy &&
           !savingEdit &&
           !isEditing &&
+          !message?.htmlCardAction &&
           context?.guest === undefined &&
           editBlockedReason === null;
         const presentation = message ? resolveUserMessagePresentation(message) : null;
@@ -298,14 +306,25 @@ function ThreadQueue(props: { readonly target: QueueTarget }) {
                       {m(msg("Sent by T3 Code"))}
                     </Text>
                   ) : null}
-                  <Text
-                    fontSize={14}
-                    color={isEditing ? theme.muted : theme.foreground}
-                    numberOfLines={1}
-                    iosRenderer="label"
-                  >
-                    {context?.guest === undefined ? title : `${context.guest.name}  ${title}`}
-                  </Text>
+                  {message?.htmlCardAction ? (
+                    <>
+                      <Text color={theme.muted} fontSize={12}>
+                        {m(msg("Tapped button"))}
+                      </Text>
+                      <Text color={theme.foreground} fontSize={14}>
+                        {ltrCardText(message.text)}
+                      </Text>
+                    </>
+                  ) : (
+                    <Text
+                      fontSize={14}
+                      color={isEditing ? theme.muted : theme.foreground}
+                      numberOfLines={1}
+                      iosRenderer="label"
+                    >
+                      {context?.guest === undefined ? title : `${context.guest.name}  ${title}`}
+                    </Text>
+                  )}
                 </View>
                 {isEditing ? (
                   <Text fontSize={11} color={theme.primary}>

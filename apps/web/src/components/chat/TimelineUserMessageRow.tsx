@@ -404,24 +404,35 @@ export function UserMessageRow({ row }: { row: Extract<TimelineRow, { kind: "mes
     presentation.attribution === "agent" && ctx.relayMail
       ? relayMailForMessage(row.message, presentation.delivery, ctx.relayMail.rows)
       : null;
-  const specialRow =
-    ctx.workflowOpening?.messageId === row.message.id ? (
-      <WorkflowOpeningBlock
-        opening={ctx.workflowOpening}
-        environmentId={ctx.activeThreadEnvironmentId}
-        onOpenThread={(threadId, intent) =>
-          ctx.onOpenThread(ThreadId.make(threadId), undefined, intent)
-        }
-      />
-    ) : isThreadMoveMessage(row.message) ? (
-      <ThreadMovedRow
-        from={row.message.linkedSender ?? null}
-        toEnvironmentId={ctx.activeThreadEnvironmentId}
-        onOpenThread={ctx.onOpenThread}
-      />
-    ) : batch ? (
-      <RelayMailCards key={row.message.id} batch={batch} />
-    ) : null;
+  const specialRow = row.message.htmlCardAction ? (
+    <div className="ms-auto w-fit max-w-[85%] rounded-2xl bg-message px-4 py-2 text-message-foreground">
+      <div className="text-xs opacity-70">
+        <T>Tapped button</T>
+      </div>
+      <div
+        dir="ltr"
+        className="whitespace-pre-wrap [overflow-wrap:anywhere] [unicode-bidi:isolate]"
+      >
+        {row.message.text}
+      </div>
+    </div>
+  ) : ctx.workflowOpening?.messageId === row.message.id ? (
+    <WorkflowOpeningBlock
+      opening={ctx.workflowOpening}
+      environmentId={ctx.activeThreadEnvironmentId}
+      onOpenThread={(threadId, intent) =>
+        ctx.onOpenThread(ThreadId.make(threadId), undefined, intent)
+      }
+    />
+  ) : isThreadMoveMessage(row.message) ? (
+    <ThreadMovedRow
+      from={row.message.linkedSender ?? null}
+      toEnvironmentId={ctx.activeThreadEnvironmentId}
+      onOpenThread={ctx.onOpenThread}
+    />
+  ) : batch ? (
+    <RelayMailCards key={row.message.id} batch={batch} />
+  ) : null;
   return (
     <>
       {item?.type === "user_message" && item.freshContext ? <FreshSessionRow /> : null}

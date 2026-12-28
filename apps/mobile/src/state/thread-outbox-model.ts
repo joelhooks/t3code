@@ -37,7 +37,10 @@ import type { ComposerDispatchMode } from "@t3tools/client-runtime/state/compose
 import { loadDraftOrigin } from "@t3tools/client-runtime/draft-origin";
 import type { DraftComposerAttachment } from "../lib/composerImages";
 import { scopedThreadKey } from "../lib/scopedEntities";
-import { OrchestrationV2CreationSource } from "@t3tools/contracts/orchestrationV2";
+import {
+  OrchestrationV2HtmlCardAction,
+  OrchestrationV2CreationSource,
+} from "@t3tools/contracts/orchestrationV2";
 
 export {
   resolveThreadOutboxDeliveryAction,
@@ -78,6 +81,7 @@ export const QueuedThreadMessageSchema = Schema.Struct({
   dispatchMode: Schema.optional(Schema.Literals(["auto", "queue", "steer", "restart"])),
   joinsRunningTurn: Schema.optional(Schema.Literal(true)),
   creationSource: Schema.optional(OrchestrationV2CreationSource),
+  htmlCardAction: Schema.optional(OrchestrationV2HtmlCardAction),
   htmlCard: Schema.optional(
     Schema.Struct({
       attachmentId: Schema.String,
@@ -135,6 +139,7 @@ export interface QueuedThreadMessage {
   readonly joinsRunningTurn?: true;
   readonly creationSource?: OrchestrationV2CreationSource;
   /** The card and button it answers. The card counts as answered while this waits. */
+  readonly htmlCardAction?: OrchestrationV2HtmlCardAction;
   readonly htmlCard?: {
     readonly attachmentId: string;
     readonly cardId?: string | undefined;

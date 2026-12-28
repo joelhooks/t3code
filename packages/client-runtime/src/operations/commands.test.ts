@@ -98,6 +98,7 @@ const makeSupervisor = Effect.fn("TestEnvironmentCommands.makeSupervisor")(funct
   readonly projectionRequests?: ThreadId[];
   readonly projectionInputs?: OrchestrationV2GetThreadProjectionInput[];
   readonly advertiseThreadStop?: boolean;
+  readonly htmlCardActions?: boolean;
   /** Command ids the server answers with a refusal. */
   readonly refused?: ReadonlyArray<string>;
 }) {
@@ -156,6 +157,7 @@ const makeSupervisor = Effect.fn("TestEnvironmentCommands.makeSupervisor")(funct
       environment: {
         capabilities: {
           repositoryIdentity: true,
+          ...(input.htmlCardActions ? { htmlCardActions: true } : {}),
           ...(input.advertiseThreadStop === true ? { threadStop: true } : {}),
         },
       },
@@ -361,6 +363,52 @@ describe("V2 environment commands", () => {
         });
       }
       expect(projectionRequests).toEqual([]);
+    }).pipe(Effect.provide(layerTestRandom)),
+  );
+
+  it.effect("sends only the selection to a capable server and nothing to an older server", () =>
+    Effect.gen(function* () {
+      const commands: OrchestrationV2Command[] = [];
+      const action = {
+        attachmentId: "page",
+        actionIndex: 1,
+        label: "Save file",
+        cardRef: "abcdef12",
+      };
+      const send = Effect.fnUntraced(function* (htmlCardActions: boolean) {
+        const supervisor = yield* makeSupervisor({ commands, projects: [], htmlCardActions });
+        yield* startThreadTurn({
+          commandId: CommandId.make("native-tap"),
+          threadId: v2ThreadId,
+          message: {
+            messageId: MessageId.make("tap"),
+            role: "user",
+            text: "untrusted",
+            typedByPerson: true,
+            htmlCardAction: action,
+            attachments: [],
+          },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
+      });
+      yield* Effect.flip(send(false));
+      expect(commands).toEqual([]);
+      yield* send(true);
+      expect(commands).toEqual([
+        {
+          type: "message.dispatch",
+          threadId: v2ThreadId,
+          commandId: "native-tap",
+          messageId: "tap",
+          text: "",
+          attachments: [],
+          htmlCardAction: { attachmentId: "page", actionIndex: 1 },
+          createdBy: "user",
+          creationSource: "html_card",
+          dispatchMode: { type: "queue_after_active" },
+        },
+      ]);
     }).pipe(Effect.provide(layerTestRandom)),
   );
 

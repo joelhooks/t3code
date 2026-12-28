@@ -753,6 +753,16 @@ describe("thread outbox", () => {
       joinsRunningTurn: true as const,
     };
     expect(decodeQueuedThreadMessage(encodeQueuedThreadMessage(htmlCard))).toEqual(htmlCard);
+    const native = {
+      ...htmlCard,
+      htmlCardAction: {
+        attachmentId: "page",
+        cardRef: "abcdef12",
+        label: "Save the file",
+        actionIndex: 1,
+      },
+    };
+    expect(decodeQueuedThreadMessage(encodeQueuedThreadMessage(native))).toEqual(native);
 
     const legacy = queuedMessage({
       messageId: "message-legacy",

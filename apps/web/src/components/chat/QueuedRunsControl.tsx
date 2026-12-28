@@ -167,7 +167,7 @@ export function QueuedRunsControl({
       serverIndex,
       text,
       // A guest's message keeps the guest's words; the owner can cancel it, not rewrite it.
-      editable: context?.guest === undefined,
+      editable: context?.guest === undefined && !message?.htmlCardAction,
       attachments,
       thumbnails: attachments.filter(isImageAttachment).map<ChatImageAttachment>((attachment) => {
         const previewUrl = queuedImageUrlById.get(attachment.id);
@@ -249,6 +249,7 @@ export function QueuedRunsControl({
       if (
         !latest ||
         latest.context?.guest !== undefined ||
+        latest.message?.htmlCardAction ||
         props.editingRunId !== null ||
         props.isSavingEdit === true ||
         props.editBlockedReason !== null ||
@@ -720,7 +721,16 @@ function QueuedMessage(props: {
               </span>
             ) : null}
             {/* In full, like a sent turn: a queued message is read before it is sent. */}
-            {props.previewText ? (
+            {props.message?.htmlCardAction ? (
+              <>
+                <div className="text-xs opacity-70">
+                  <T>Tapped button</T>
+                </div>
+                <p dir="ltr" className="whitespace-pre-wrap wrap-anywhere [unicode-bidi:isolate]">
+                  {props.message.text}
+                </p>
+              </>
+            ) : props.previewText ? (
               <QueuedMessageText text={props.previewText} environmentId={props.environmentId} />
             ) : null}
           </div>

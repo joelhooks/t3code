@@ -1251,6 +1251,17 @@ describe("HTML renders in the timeline", () => {
       supportsConversationRollback: false,
     }).map((row) => row.kind);
 
+  it("keeps native button ownership through a fork", () => {
+    const page = { ...htmlRender, cardRef: "abcdef12", actions: ["Save the file"] };
+    const item = renderCall("completed", { htmlRender: page });
+    const entries = turn(item, "inherited");
+    expect(entries.find((entry) => entry.kind === "html-render")).toMatchObject({
+      sourceThreadId: item.threadId,
+      visibility: "inherited",
+      htmlRender: page,
+    });
+  });
+
   it("shows a completed render in place, above the reply, through the turn fold", () => {
     const entries = turn(
       renderCall("completed", { structuredContent: { htmlRender }, content: [] }),

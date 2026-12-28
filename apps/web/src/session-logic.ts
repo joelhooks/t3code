@@ -144,6 +144,8 @@ export type TimelineEntry = (
       readonly createdAt: string;
       readonly runId: RunId | null;
       readonly htmlRender: HtmlRenderReference;
+      readonly sourceThreadId: ThreadId;
+      readonly visibility: OrchestrationV2ProjectedTurnItem["visibility"];
     }
   | {
       readonly id: string;
@@ -679,6 +681,7 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
           ? {
               createdBy: item.createdBy,
               creationSource: item.creationSource,
+              ...(item.htmlCardAction ? { htmlCardAction: item.htmlCardAction } : {}),
               ...(item.senderThreadId !== undefined ? { senderThreadId: item.senderThreadId } : {}),
               ...(item.delivery ? { delivery: item.delivery } : {}),
               ...(item.linkedSender !== undefined ? { linkedSender: item.linkedSender } : {}),
@@ -751,6 +754,8 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
       entries.push({
         id: item.id,
         kind: "html-render",
+        sourceThreadId: row.sourceThreadId,
+        visibility: row.visibility,
         createdAt,
         historyOrdinal: item.ordinal,
         runId: item.runId,

@@ -69,7 +69,7 @@ const state = vi.hoisted(() => ({
   config: {
     shellThreadFamilies: false,
     providers: [{ instanceId: "codex", driver: "codex", models: [] }],
-    environment: { capabilities: {} },
+    environment: { capabilities: { htmlCardActions: true } },
   },
 }));
 vi.mock("react-native", () => ({ Alert: { alert: vi.fn() } }));
@@ -979,6 +979,53 @@ describe("compaction before a queued send", () => {
 });
 
 describe("queued delivery timing", () => {
+  const action = {
+    attachmentId: "page",
+    cardRef: "abcdef12",
+    actionIndex: 1,
+    label: "Save the file",
+  };
+  it("removes a pending HTML action without allowing an edit", async () => {
+    const queued = message({
+      htmlCardAction: action,
+      text: action.label,
+      creationSource: "html_card",
+    });
+    await state.manager.enqueue(queued);
+    expect(await editPendingThreadMessage(queued)).toBe(false);
+    expect(await removeHeldThreadMessage(queued)).toBe(true);
+    expect(remaining()).toEqual([]);
+    expect(state.start).not.toHaveBeenCalled();
+  });
+
+  it("retries a native HTML action with the same command and no composer text", async () => {
+    setOperateGrant("secondary", true);
+    const queued = message({
+      htmlCardAction: action,
+      text: action.label,
+      creationSource: "html_card",
+      dispatchMode: "queue",
+      restoreToDraft: false,
+    });
+    await state.manager.enqueue(queued);
+    state.start.mockResolvedValueOnce(
+      AsyncResult.failure(Cause.fail(new Error("Socket is not connected"))),
+    );
+    await runDrain();
+    expect(remaining()[0]?.htmlCardAction).toEqual(action);
+    state.delivery?.dispose();
+    state.delivery = null;
+    await runDrain();
+    expect(state.start).toHaveBeenCalledTimes(2);
+    for (const [call] of state.start.mock.calls)
+      expect(call.input).toMatchObject({
+        commandId: queued.commandId,
+        creationSource: "html_card",
+        message: { htmlCardAction: action, text: "" },
+      });
+    expect(remaining()).toEqual([]);
+  });
+
   /** Runs `change`, then resolves once the delivery it starts has settled. */
   async function deliveryAfter(change: () => void): Promise<void> {
     const started = Promise.withResolvers<void>();

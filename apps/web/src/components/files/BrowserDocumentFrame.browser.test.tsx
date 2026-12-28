@@ -1,3 +1,4 @@
+import { HtmlCardActionBar } from "../chat/HtmlCardActionBar";
 import {
   FILE_PREVIEW_SCROLL_SCRIPT,
   HTML_RENDER_ESCAPE_SCRIPT,
@@ -415,6 +416,51 @@ describe("HtmlRenderDocument", () => {
     expect(apply).toHaveBeenCalledTimes(1);
   });
 
+  it("only accepts a trusted native HTML tap on a still, fully wrapped plain label", async () => {
+    const thread = scopeThreadRef(EnvironmentId.make("local"), ThreadId.make("page"));
+    const send = vi.fn(async () => {});
+    const label = "Save [file](https://example.org/long-path-without-spaces)";
+    await using screen = await render(
+      <HtmlRenderThread
+        value={{
+          available: () => true,
+          apply: async () => false,
+          nativeActions: { supported: true, answers: undefined, send },
+        }}
+      >
+        <div style={{ width: 170 }}>
+          <HtmlCardActionBar
+            thread={thread}
+            row={{
+              kind: "html-render",
+              id: "item",
+              sourceThreadId: thread.threadId,
+              visibility: "local",
+              createdAt: "2026-01-01T00:00:00.000Z",
+              htmlRender: {
+                attachmentId: "page",
+                cardRef: "abcdef12",
+                actions: [label],
+                title: "File",
+                height: 300,
+              },
+            }}
+          />
+        </div>
+      </HtmlRenderThread>,
+    );
+    const button = screen.getByRole("button", { name: label });
+    await expect.element(button).toBeEnabled();
+    const node = button.element();
+    expect(node.querySelector("a")).toBeNull();
+    expect(node.scrollWidth).toBeLessThanOrEqual(node.clientWidth);
+    node.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, isPrimary: true }));
+    node.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    expect(send).not.toHaveBeenCalled();
+    await button.click();
+    expect(send).toHaveBeenCalledOnce();
+  });
+
   const renderCardThatMakesUpItsSelection = async (thread: string) => {
     const html = injectHtmlRenderBootstrap(`
       <button onclick='parent.postMessage({ jsonrpc: "2.0", method: "t3/notifications/selection",
@@ -442,6 +488,8 @@ describe("HtmlRenderDocument", () => {
         <HtmlRenderTimelineRow
           row={{
             kind: "html-render",
+            sourceThreadId: threadRef.threadId,
+            visibility: "local",
             id: "item",
             createdAt: "2026-12-25T00:00:00.000Z",
             htmlRender: { attachmentId: "card", title: "Card", height: 300 },
