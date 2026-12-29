@@ -41,6 +41,33 @@ function setup() {
   } satisfies ComponentProps<typeof ComposerPrimaryActions>;
 }
 
+it("shortens answered questions to Submit in compact mode and keeps Skip distinct", async () => {
+  const props = setup();
+  const view = (compact: boolean, answers: Record<string, string>) => (
+    <ComposerPrimaryActions
+      {...props}
+      compact={compact}
+      pendingAction={{
+        questionIndex: 0,
+        isLastQuestion: true,
+        canAdvance: true,
+        isResponding: false,
+        submit: pendingUserInputSubmitAction(answers),
+        onAdvance: vi.fn(),
+      }}
+    />
+  );
+  await using screen = await render(view(true, {}));
+  const button = (name: string) => screen.getByRole("button", { name, exact: true });
+  await expect.element(button("Skip")).toBeVisible();
+  await screen.rerender(view(true, { color: "Blue" }));
+  await expect.element(button("Submit")).toBeVisible();
+  await screen.rerender(view(false, { color: "Blue" }));
+  await expect.element(button("Submit answer")).toBeVisible();
+  await screen.rerender(view(false, { color: "Blue", size: "Large" }));
+  await expect.element(button("Submit answers")).toBeVisible();
+});
+
 it.each(["resume", "draft", "question"] as const)(
   "keeps repeat Stop clicks from reaching the action that replaces it (%s)",
   async (mode) => {
@@ -92,9 +119,7 @@ it.each(["resume", "draft", "question"] as const)(
         hasSendableContent: mode === "draft",
       }),
     );
-    const action = { resume: "Resume thread", draft: "Submit message", question: "Submit answer" }[
-      mode
-    ];
+    const action = { resume: "Resume thread", draft: "Submit message", question: "Submit" }[mode];
     expect(screen.getByRole("button", { name: "Stop generation" }).query()).toBeNull();
     expect(target()).toBe(screen.getByRole("button", { name: action, exact: true }).element());
     await act(() => {

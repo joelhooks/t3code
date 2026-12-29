@@ -92,7 +92,7 @@ const formatPendingPrimaryActionLabel = (
       ? resolve(msg({ context: "button that goes to the next question" })`Next`)
       : resolve(msg("Next question"));
   }
-  if (voiceInputActive && input.submit.isSkip) {
+  if ((compact && !input.submit.isSkip) || (voiceInputActive && input.submit.isSkip)) {
     return resolve(msg({ context: "verb, submits answers" })`Submit`);
   }
   return resolve(input.submit.label);
