@@ -1023,7 +1023,10 @@ describe("evaluatePullRequestWatch", () => {
     const comments = [
       comment("reviewer", "Needs a test."),
       { ...comment("deleted", "See the earlier discussion."), author: null },
-      comment("coderabbitai", "Failed checks (1 warning)\n| Title check |"),
+      comment(
+        "coderabbitai",
+        "<!-- pre_merge_checks_walkthrough_start -->\nFailed checks (1 warning)\n| Title check |\n<!-- pre_merge_checks_walkthrough_end -->",
+      ),
       comment("other[bot]", "Build finished."),
     ];
     const report = evaluatePullRequestWatch(watch(), detail(), [
