@@ -17,6 +17,7 @@ import {
   MessageId,
   NodeId,
   ProjectId,
+  ProviderSessionId,
   ProviderThreadId,
   RunId,
   RuntimeRequestId,
@@ -84,6 +85,7 @@ import {
   rejectPendingCommand,
   threadWithHistory,
   type FakeDriver,
+  type FakeThread,
 } from "../../test/fakeEnvironment";
 import { openApp } from "../../test/openApp";
 import { trackPendingWorkspaceDefault } from "~/lib/draftWorkspaceDefaults";
@@ -751,9 +753,8 @@ it("a send leaves a queued message alone that was opened for an edit before it e
   );
 });
 
-it("requires an explicit Skip when an optional question has no answer", async () => {
-  await page.viewport(1400, 900);
-  const thread = threadWithHistory("optional-choice", 1);
+function optionalChoiceThread(capability: "live" | "message"): FakeThread {
+  const thread = threadWithHistory(`optional-choice-${capability}`, 1);
   const requestId = RuntimeRequestId.make("choice");
   const nodeId = NodeId.make("question");
   const question = {
@@ -763,37 +764,44 @@ it("requires an explicit Skip when an optional question has no answer", async ()
     required: false,
     options: [{ label: "Blue", description: "Use blue" }],
   };
-  using _environment = installFakeEnvironment(
-    [
+  return {
+    ...thread,
+    items: [
+      thread.items[0]!,
       {
-        ...thread,
-        items: [
-          thread.items[0]!,
-          {
-            ...thread.items.find((item) => item.type === "assistant_message")!,
-            nodeId,
-            type: "user_input_request",
-            requestId,
-            questions: [question],
-          },
-        ],
-        runtimeRequests: [
-          {
-            id: requestId,
-            nodeId,
-            providerTurnId: null,
-            nativeRequestRef: null,
-            kind: "user_input",
-            status: "pending",
-            responseCapability: { type: "message" },
-            createdAt: thread.runs[0]!.requestedAt,
-            resolvedAt: null,
-          },
-        ],
+        ...thread.items.find((item) => item.type === "assistant_message")!,
+        nodeId,
+        type: "user_input_request",
+        requestId,
+        questions:
+          capability === "live"
+            ? [question]
+            : [question, { ...question, id: "other", question: "Choose another color" }],
       },
     ],
-    { acceptCommands: true },
-  );
+    runtimeRequests: [
+      {
+        id: requestId,
+        nodeId,
+        providerTurnId: null,
+        nativeRequestRef: null,
+        kind: "user_input",
+        status: "pending",
+        responseCapability:
+          capability === "live"
+            ? { type: "live", providerSessionId: ProviderSessionId.make("session") }
+            : { type: "message" },
+        createdAt: thread.runs[0]!.requestedAt,
+        resolvedAt: null,
+      },
+    ],
+  };
+}
+
+it("requires an explicit Skip when an optional question has no answer", async () => {
+  await page.viewport(1400, 900);
+  const thread = optionalChoiceThread("live");
+  using _environment = installFakeEnvironment([thread], { acceptCommands: true });
   await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
   const skip = page.getByRole("button", { name: "Skip", exact: true });
   const responses = () =>
@@ -812,6 +820,32 @@ it("requires an explicit Skip when an optional question has no answer", async ()
   expect(responses()).toEqual([]);
   await userEvent.click(skip);
   await vi.waitFor(() => expect(responses().map((command) => command.answers)).toEqual([{}]));
+});
+
+it("dismisses recovered optional questions without sending an empty answer on Enter", async () => {
+  await page.viewport(1400, 900);
+  const thread = optionalChoiceThread("message");
+  using _environment = installFakeEnvironment([thread], { acceptCommands: true });
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  await userEvent.click(page.getByRole("button", { name: "Next question", exact: true }));
+  const submit = page.getByRole("button", { name: "Submit answer", exact: true });
+  await expect.element(submit).toBeDisabled();
+  expect(page.getByRole("button", { name: "Skip", exact: true }).query()).toBeNull();
+  await userEvent.click(page.getByTestId("composer-editor"));
+  await userEvent.keyboard("{Enter}");
+  await userEvent.keyboard("Green");
+  await expect.element(submit).toBeEnabled();
+  await userEvent.keyboard("{ControlOrMeta>}a{/ControlOrMeta}{Backspace}");
+  await expect.element(submit).toBeDisabled();
+  await userEvent.click(page.getByRole("button", { name: "Dismiss question without answering" }));
+  await vi.waitFor(() =>
+    expect(dispatchedCommands().map((command) => command.type)).toContain(
+      "thread.user-input.dismiss",
+    ),
+  );
+  expect(dispatchedCommands().some((command) => command.type === "runtime-request.respond")).toBe(
+    false,
+  );
 });
 
 it("Enter on an empty prompt resumes an interrupted thread", async () => {

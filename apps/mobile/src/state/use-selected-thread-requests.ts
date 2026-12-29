@@ -519,7 +519,7 @@ export function useSelectedThreadRequests() {
     if (answers === null) return;
     // A draft cleared between render and press must never turn Submit into Skip.
     const isSkip = Object.keys(answers).length === 0;
-    if (isSkip && !submission?.skip) return;
+    if (isSkip && (request.dismissible || !submission?.skip)) return;
     const threadKey = scopedThreadKey(selectedThreadShell.environmentId, selectedThreadShell.id);
     const pick = appAtomRegistry.get(composerDraftsAtom)[threadKey]?.modelSelection;
     userInputResponsesInFlight.current.add(activeRequestKey);

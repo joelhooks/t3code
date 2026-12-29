@@ -351,7 +351,7 @@ export function PendingUserInputCard(props: {
   const drafts = userInputDrafts(useAtomValue(userInputDraftsAtom), props.threadRef, request);
   const responding = useAtomValue(respondingRequestsAtom)[request.requestId] === true;
   const answers = buildPendingUserInputAnswers(request.questions, drafts);
-  const submit = pendingUserInputSubmitAction(answers);
+  const submit = pendingUserInputSubmitAction(answers, { dismissible: request.dismissible });
   const canRespond = request.responseCapability !== "not_resumable";
   const disabled = !canRespond || responding;
   const stop = props.onStop ? (

@@ -189,7 +189,9 @@ function deriveActivePendingDraft(
     activePendingQuestionIndex,
     activePendingProgress,
     activePendingResolvedAnswers,
-    activePendingSubmitAction: pendingUserInputSubmitAction(activePendingResolvedAnswers),
+    activePendingSubmitAction: pendingUserInputSubmitAction(activePendingResolvedAnswers, {
+      dismissible: activePendingUserInput?.dismissible,
+    }),
   };
 }
 
@@ -737,7 +739,7 @@ export function usePendingThreadRequests(input: {
       ) {
         return;
       }
-      if (activePendingResolvedAnswers) {
+      if (!activePendingSubmitAction.disabled && activePendingResolvedAnswers) {
         void onRespondToUserInput(activePendingUserInput.requestId, activePendingResolvedAnswers);
       }
       return;

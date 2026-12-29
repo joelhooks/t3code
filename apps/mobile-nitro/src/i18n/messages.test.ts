@@ -24,13 +24,20 @@ describe("mobile-nitro i18n (GT v12)", () => {
   it("distinguishes skipping a question from submitting an answer in the mobile catalog", async () => {
     await applyLanguage("de", []);
     const question = { id: "color", options: [{ label: "Blue" }], required: false };
-    const button = (color: PendingUserInputDraftAnswer) => {
+    const button = (color: PendingUserInputDraftAnswer, dismissible = false) => {
       const action = pendingUserInputSubmitAction(
         buildPendingUserInputAnswers([question], { color }),
+        { dismissible },
       );
       return { label: m(action.label), tone: action.tone, disabled: action.disabled };
     };
     expect(button({})).toEqual({ label: "Überspringen", tone: "secondary", disabled: false });
+    expect(button({}, true)).toEqual({
+      label: "Antwort senden",
+      tone: "secondary",
+      disabled: true,
+    });
+    expect(m(msg("Dismiss without answering"))).toBe("Ohne Antwort schließen");
     expect(button({ selectedOptionValues: ["Blue"] })).toEqual({
       label: "Antwort senden",
       tone: "primary",

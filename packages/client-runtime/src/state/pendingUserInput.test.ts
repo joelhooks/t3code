@@ -122,10 +122,14 @@ describe("buildPendingUserInputAnswers", () => {
     ];
     const empty = buildPendingUserInputAnswers(questions, {});
     expect(empty).toEqual({});
-    expect(pendingUserInputSubmitAction(empty)).toMatchObject({
+    const skip = {
       isSkip: true,
       disabled: false,
-    });
+      tone: "secondary",
+      label: "Skip",
+    };
+    expect(pendingUserInputSubmitAction(empty)).toEqual(skip);
+    expect(pendingUserInputSubmitAction(empty, { dismissible: false })).toEqual(skip);
 
     for (const scope of [
       { selectedOptionValues: ["Node.js"] },
@@ -140,6 +144,43 @@ describe("buildPendingUserInputAnswers", () => {
         disabled: false,
       });
     }
+  });
+
+  it("requires an answer or dismissal for optional choices recovered after a server restart", () => {
+    const request = {
+      responseCapability: "message",
+      dismissible: true,
+      questions: [
+        { ...singleSelectQuestion, required: false },
+        { ...compatQuestion, required: false },
+      ],
+    } as const;
+    const scope = { selectedOptionValues: ["Node.js"] };
+    const compat = { selectedOptionValues: ["Keep current envelope"] };
+    const action = (drafts: { scope?: typeof scope; compat?: typeof compat }) =>
+      pendingUserInputSubmitAction(
+        buildPendingUserInputAnswers(request.questions, drafts),
+        request,
+      );
+
+    expect(action({})).toEqual({
+      isSkip: false,
+      disabled: true,
+      tone: "secondary",
+      label: "Submit answer",
+    });
+    expect(action({ scope })).toEqual({
+      isSkip: false,
+      disabled: false,
+      tone: "primary",
+      label: "Submit answer",
+    });
+    expect(action({ scope, compat })).toEqual({
+      isSkip: false,
+      disabled: false,
+      tone: "primary",
+      label: "Submit answers",
+    });
   });
 
   it("blocks a missing required answer and an optional answer with a pending upload", () => {

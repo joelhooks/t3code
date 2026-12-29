@@ -1,5 +1,6 @@
 import {
   buildPendingUserInputAnswers,
+  pendingUserInputSubmitAction,
   type PendingUserInputDraftAnswer,
   setPendingUserInputCustomAnswer,
   togglePendingUserInputOptionSelection,
@@ -186,7 +187,11 @@ export function submitUserInput(ref: ThreadRef, request: ThreadPendingUserInput)
     request.questions,
     userInputDrafts(appAtomRegistry.get(userInputDraftsAtom), ref, request),
   );
-  if (answers === null || request.responseCapability === "not_resumable") {
+  if (
+    answers === null ||
+    request.responseCapability === "not_resumable" ||
+    pendingUserInputSubmitAction(answers, { dismissible: request.dismissible }).disabled
+  ) {
     return Promise.resolve(undefined);
   }
   const thread = appAtomRegistry.get(environmentThreadDetails.threadAtom(ref));

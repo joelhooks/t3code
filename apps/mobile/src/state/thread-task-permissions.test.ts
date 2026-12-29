@@ -332,6 +332,12 @@ beforeEach(() => {
   state.feedback.mockResolvedValue(AsyncResult.success({ feedbackId: "feedback" }));
 });
 
+function submitAction(card: ReturnType<typeof useSelectedThreadRequests>) {
+  return pendingUserInputSubmitAction(card.activePendingUserInputAnswers, {
+    dismissible: card.activePendingUserInput?.dismissible,
+  });
+}
+
 function optionalCard(id: string, question = state.question) {
   state.grantedEnvironments.add("secondary");
   const value = question.options[0]!.label;
@@ -828,7 +834,7 @@ describe("mobile task permissions", () => {
       const answer = card.activePendingUserInputDrafts[state.question.id];
       expect(answer).toMatchObject({ attachmentCount: 1 });
       expect(answer).not.toHaveProperty("selectedOptionValues");
-      expect(pendingUserInputSubmitAction(card.activePendingUserInputAnswers).disabled).toBe(true);
+      expect(submitAction(card).disabled).toBe(true);
     },
   );
 
@@ -886,16 +892,14 @@ describe("mobile task permissions", () => {
       tap,
       request: { requestId },
     } = optionalCard("quick-choice");
-    expect(pendingUserInputSubmitAction(card.activePendingUserInputAnswers)).toMatchObject({
+    expect(submitAction(card)).toMatchObject({
       label: "Skip",
       tone: "secondary",
       disabled: false,
     });
     tap();
     const submitted = card.onSubmitUserInput();
-    expect(
-      pendingUserInputSubmitAction(useSelectedThreadRequests().activePendingUserInputAnswers),
-    ).toMatchObject({
+    expect(submitAction(useSelectedThreadRequests())).toMatchObject({
       label: "Submit answer",
       tone: "primary",
       disabled: false,
@@ -925,7 +929,7 @@ describe("mobile task permissions", () => {
       expect(retained.activePendingUserInputDrafts.language).toMatchObject({
         selectedOptionValues: ["TypeScript"],
       });
-      expect(pendingUserInputSubmitAction(retained.activePendingUserInputAnswers)).toMatchObject({
+      expect(submitAction(retained)).toMatchObject({
         label: "Submit answer",
         tone: "primary",
         disabled: false,
@@ -988,6 +992,25 @@ describe("mobile task permissions", () => {
       [{ sentBy: "option", optionTaps: 1, choiceSet: true, elapsedMs: 900, optionCount: 1 }],
       [{ sentBy: "submit", optionTaps: 1, choiceSet: true, elapsedMs: 100, optionCount: 1 }],
     ]);
+  });
+
+  it("refuses a stale Skip after a restart makes the question dismissible", async () => {
+    const { card, request } = optionalCard("recovered");
+    state.pendingRequests = {
+      approvals: [],
+      userInputs: [{ ...request, responseCapability: "message", dismissible: true }],
+    };
+    const recovered = useSelectedThreadRequests();
+    expect(submitAction(recovered)).toEqual({
+      label: "Submit answer",
+      isSkip: false,
+      disabled: true,
+      tone: "secondary",
+    });
+    await card.onSubmitUserInput({ skip: true, optionTaps: 0, elapsedMs: 600 });
+    expect(state.answer).not.toHaveBeenCalled();
+    await recovered.onDismissUserInput();
+    expect(state.dismiss).toHaveBeenCalledOnce();
   });
 
   it("sends an empty answer only for an explicit Skip", async () => {
