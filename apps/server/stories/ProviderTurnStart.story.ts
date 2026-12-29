@@ -1,6 +1,10 @@
+import * as NodeV8 from "node:v8";
+import * as NodeVM from "node:vm";
+
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { ProviderSessionId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ConversationMessage } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Duration from "effect/Duration";
@@ -386,7 +390,64 @@ const assertStartupFailure = (thread: ThreadId, title: string) =>
     assert.equal(turnItems.findLast((item) => item.type === "error")?.title, title);
   });
 
+NodeV8.setFlagsFromString("--expose-gc");
+const collectGarbage = NodeVM.runInNewContext("gc") as () => void;
+
 describe("Regressions: Provider turn startup", () => {
+  it.effect("a turn started after a provider switch lets go of earlier handoffs", () => {
+    const thread = Thread.ref("switch-back-release");
+    const codexModel = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
+    const claudeModel = {
+      instanceId: ProviderInstanceId.make("claude"),
+      model: "claude-sonnet-4-6",
+    };
+    let loaded: ReadonlyArray<WeakRef<object>> = [];
+    let loadedEveryRun = false;
+    const switchStory = Story.make({
+      name: "switch-back-release",
+      defaultModel: codexModel,
+      providers: { codex: { driver: "codex" }, claude: { driver: "claudeAgent" } },
+      wrapProjectionStore: (store) => ({
+        ...store,
+        getTurnStartContext: (threadId, runId) =>
+          store.getTurnStartContext(threadId, runId).pipe(
+            Effect.tap((context) =>
+              Effect.sync(() => {
+                loadedEveryRun = !context.omittedCompletedRuns;
+                loaded = context.contextHandoffs
+                  .filter((handoff) => handoff.delivery !== undefined)
+                  .map((handoff) => new WeakRef(handoff));
+              }),
+            ),
+          ),
+      }),
+    });
+    const { codex, claude } = switchStory.providers;
+    return switchStory(
+      Story.runningTurn(thread, "First request"),
+      Story.emit(Provider.turnCompleted(thread)),
+      Story.when(Thread.switchProvider(thread, claudeModel)),
+      Story.when(Thread.send(thread, "Second request")),
+      Story.call(codex.unloadThread, { threadId: thread }),
+      Story.succeed(codex.unloadThread),
+      Story.turnStarts(thread, /Second request/, { provider: claude, model: claudeModel.model }),
+      Story.emit(Provider.turnCompleted(thread)),
+      Story.when(Thread.switchProvider(thread, codexModel)),
+      Story.when(Thread.send(thread, "Third request")),
+      Story.call(claude.unloadThread, { threadId: thread }),
+      Story.succeed(claude.unloadThread),
+      Story.turnStarts(thread, /Third request/, { provider: codex, model: codexModel.model }),
+      Story.projection(thread, ({ runs }) => {
+        assert.equal(runs.at(-1)?.status, "running");
+        // Only a start that loads every run can reuse the loaded context for its run records.
+        assert.isTrue(loadedEveryRun);
+        assert.lengthOf(loaded, 1);
+        collectGarbage();
+        assert.isUndefined(loaded[0]?.deref());
+      }),
+    );
+  });
+
   it.effect.each([
     { carriesOver: "nothing", recovers: false },
     { carriesOver: "a turn run here", recovers: true },
@@ -698,6 +759,161 @@ describe("Regressions: Provider turn startup", () => {
         thread,
         /^(?![\s\S]*MARKER_UPDATE_BODY)[\s\S]*t3_thread_read .*"itemId":"turn-item:message:/,
       ),
+    );
+  });
+});
+
+describe("Messages that wait for a starting turn", () => {
+  const claudeModel = { instanceId: ProviderInstanceId.make("claude"), model: "claude-test" };
+  const make = (keepsPromptStart = false) =>
+    Story.make({
+      name: "joined-steers",
+      providers: {
+        codex: { driver: "codex", scriptOpenSession: true },
+        claude: { driver: "claudeAgent", keepsPromptStart, scriptOpenSession: true },
+      },
+    });
+  const agentMail = {
+    createdBy: "agent",
+    creationSource: "mcp",
+    senderThreadId: Thread.ref("the-sender"),
+  } as const;
+
+  it.effect("join its first prompt once, and stay messages of their own", () => {
+    const t = Thread.ref("joined");
+    const joined = make();
+    const { codex } = joined.providers;
+    let before: ReadonlyArray<OrchestrationV2ConversationMessage> = [];
+    const own = (message: OrchestrationV2ConversationMessage) => {
+      // Where it is, and a choice that ends with the waiting, may change. Nothing else.
+      const {
+        runId: _run,
+        nodeId: _node,
+        updatedAt: _at,
+        followsThreadSelection: _follows,
+        ...rest
+      } = message;
+      return rest;
+    };
+    return joined(
+      Story.when(Thread.create(t)),
+      Story.when(Thread.send(t, "FIRST")),
+      Story.call(codex.openSession, { threadId: t }),
+      Story.when(Thread.steer(t, "TYPED")),
+      Story.when(Thread.steer(t, "MAIL", agentMail)),
+      Story.projection(t, ({ messages }) => {
+        before = messages;
+      }),
+      Story.succeed(codex.openSession),
+      Story.call(codex.startTurn, { threadId: t, text: /^FIRST\n\nTYPED\n\n[\s\S]*MAIL$/ }),
+      // Until the provider has the prompt, nothing says that the two were delivered.
+      Story.runs(t, ["running", "queued", "queued"]),
+      Story.succeed(codex.startTurn),
+      Story.emit(Provider.turnRunning(t)),
+      Story.runs(t, ["running", "cancelled", "cancelled"]),
+      Story.projection(t, ({ messages, turnItems }) => {
+        assert.deepEqual(messages.map(own), before.map(own));
+        const items = turnItems.filter((item) => item.type === "user_message");
+        assert.deepEqual(
+          items.map((item) => [item.text, item.createdBy, item.senderThreadId, item.status]),
+          [
+            ["FIRST", "user", undefined, "completed"],
+            ["TYPED", "user", undefined, "completed"],
+            ["MAIL", "agent", agentMail.senderThreadId, "completed"],
+          ],
+        );
+      }),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.when(Thread.send(t, "LATER")),
+      Story.turnStarts(t, "LATER", { provider: codex }),
+    );
+  });
+
+  it.effect.each([false, true])(
+    "arrive exactly once when the provider changes at that moment (record below: %s)",
+    (keepsPromptStart) => {
+      const t = Thread.ref("joined-switch");
+      const joined = make(keepsPromptStart);
+      const { codex, claude } = joined.providers;
+      return joined(
+        Story.when(Thread.create(t)),
+        Story.when(Thread.send(t, "OLD_REQUEST")),
+        Story.call(codex.openSession, { threadId: t }),
+        Story.succeed(codex.openSession),
+        Story.turnStarts(t, "OLD_REQUEST", { provider: codex }),
+        Story.emit(Provider.turnCompleted(t)),
+        Story.when(Thread.switchProvider(t, claudeModel)),
+        Story.when(Thread.send(t, "NEW_REQUEST")),
+        Story.call(codex.unloadThread, { threadId: t }),
+        Story.succeed(codex.unloadThread),
+        Story.call(claude.openSession, { threadId: t }),
+        Story.when(Thread.steer(t, "AND_THIS")),
+        Story.succeed(claude.openSession),
+        Story.call(claude.startTurn, {
+          threadId: t,
+          // Once each: neither may turn up a second time in the record.
+          text: keepsPromptStart
+            ? /^User message:\nNEW_REQUEST\n\nAND_THIS\n\n\[End of the new message(?:(?!NEW_REQUEST|AND_THIS)[\s\S])*OLD_REQUEST(?:(?!NEW_REQUEST|AND_THIS)[\s\S])*$/
+            : /^(?:(?!NEW_REQUEST|AND_THIS)[\s\S])*OLD_REQUEST(?:(?!NEW_REQUEST|AND_THIS)[\s\S])*User message:\nNEW_REQUEST\n\nAND_THIS$/,
+        }),
+        Story.succeed(claude.startTurn),
+        Story.emit(Provider.turnRunning(t)),
+        Story.emit(Provider.turnCompleted(t)),
+        Story.when(Thread.send(t, "LATER")),
+        Story.turnStarts(t, "LATER", { provider: claude }),
+      );
+    },
+  );
+
+  it.effect("wait on when Stop comes before the provider has the prompt", () => {
+    const t = Thread.ref("joined-stop");
+    const joined = make();
+    const { codex } = joined.providers;
+    return joined(
+      Story.when(Thread.create(t)),
+      Story.when(Thread.send(t, "FIRST")),
+      Story.call(codex.openSession, { threadId: t }),
+      Story.when(Thread.steer(t, "AND_THIS")),
+      Story.succeed(codex.openSession),
+      Story.call(codex.startTurn, { threadId: t, text: "FIRST\n\nAND_THIS" }),
+      // Some providers announce a turn before they take its prompt.
+      Story.emit(Provider.noWait(Provider.turnRunning(t))),
+      Story.when(Thread.stop(t)),
+      Story.runs(t, ["interrupted", "queued:held"]),
+      Story.projection(t, ({ messages, turnItems }) => {
+        assert.isFalse(
+          turnItems.some(
+            (item) =>
+              item.type === "user_message" &&
+              item.text === "AND_THIS" &&
+              item.status === "completed",
+          ),
+        );
+        assert.equal(messages.filter(({ text }) => text === "AND_THIS").length, 1);
+      }),
+      Story.when(Thread.resumeQueue(t)),
+      Story.turnStarts(t, /AND_THIS$/, { provider: codex }),
+      Story.runs(t, ["interrupted", "running"]),
+    );
+  });
+
+  it.effect("wait on when the provider refuses the prompt", () => {
+    const t = Thread.ref("joined-refused");
+    const joined = make();
+    const { codex } = joined.providers;
+    return joined(
+      Story.when(Thread.create(t)),
+      Story.when(Thread.send(t, "FIRST")),
+      Story.call(codex.openSession, { threadId: t }),
+      Story.when(Thread.steer(t, "AND_THIS")),
+      Story.succeed(codex.openSession),
+      Story.call(codex.startTurn, { threadId: t, text: "FIRST\n\nAND_THIS" }),
+      Story.emit(Provider.noWait(Provider.turnRunning(t))),
+      Story.fail(codex.startTurn, Provider.startError(new Error("The provider refused it"))),
+      Story.runs(t, ["failed", "queued:held"]),
+      Story.when(Thread.resumeQueue(t)),
+      Story.turnStarts(t, /AND_THIS$/, { provider: codex }),
+      Story.runs(t, ["failed", "running"]),
     );
   });
 });

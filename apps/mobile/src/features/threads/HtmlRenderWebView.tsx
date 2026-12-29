@@ -394,14 +394,7 @@ export function HtmlRenderWebView(props: {
             const frame = props.inlineFrame;
             reportHeight(size.height, frame?.movement);
             if (frame && settled) {
-              page.measure(
-                frame.render,
-                frame.width,
-                settled,
-                size,
-                performance.now(),
-                frame.beforeResize,
-              );
+              page.measure(frame.render, frame.width, settled, size, frame.beforeResize);
             }
             return;
           }

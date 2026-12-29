@@ -4,7 +4,7 @@ import * as Effect from "effect/Effect";
 import * as Migrator from "effect/sql/Migrator";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import { migrationManifest, runMigrations } from "./Migrations.ts";
+import { BUILD_MIGRATION_HEAD, migrationManifest, runMigrations } from "./Migrations.ts";
 import PullRequestFilesViewed from "./Migrations/053_PullRequestFilesViewed.ts";
 import RemoveRedundantProjectionIndexes from "./Migrations/056_RemoveRedundantProjectionIndexes.ts";
 import OrchestrationV2 from "./Migrations/055_OrchestrationV2.ts";
@@ -94,16 +94,23 @@ it.effect.each(["fresh", "183"])(
   (start) =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      const exists = sql`SELECT name FROM sqlite_master WHERE name IN ('orchestration_v2_html_card_answers','orchestration_v2_html_card_answers_thread_idx')`;
+      const exists = sql`SELECT name FROM sqlite_master WHERE name IN (
+        'orchestration_v2_html_card_offers', 'orchestration_v2_html_card_offers_thread_idx',
+        'orchestration_v2_html_card_answers', 'orchestration_v2_html_card_answers_thread_idx'
+      )`;
       if (start === "183") {
         yield* runMigrations({ toMigrationInclusive: 183 });
+        assert.deepStrictEqual(
+          yield* runMigrations({ toMigrationInclusive: BUILD_MIGRATION_HEAD }),
+          migrationManifest.filter(([id]) => id > 183),
+        );
         yield* sql`PRAGMA query_only = 1`;
         yield* runMigrations();
         assert.lengthOf(yield* exists, 0);
         yield* sql`PRAGMA query_only = 0`;
       }
       yield* runMigrations();
-      assert.lengthOf(yield* exists, 2);
+      assert.lengthOf(yield* exists, 4);
       yield* sql`INSERT INTO orchestration_v2_html_card_answers VALUES ('a','t','12345678',1,'Save','c','m',NULL,NULL,NULL,NULL,'2026-01-01T00:00:00.000Z')`;
       assert.deepEqual(yield* runMigrations(), []);
       assert.lengthOf(yield* sql`SELECT attachment_id FROM orchestration_v2_html_card_answers`, 1);

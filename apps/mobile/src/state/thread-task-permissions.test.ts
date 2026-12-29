@@ -234,6 +234,7 @@ vi.mock("./use-composer-drafts", async () => {
     setFreshSessionPending: state.setFreshPending,
     clearComposerDraftContent: state.clearDraft,
     clearComposerDraft: state.clearDraft,
+    flushComposerDrafts: async () => {},
     setComposerDraftText: (_key: string, text: string, options?: { typed?: boolean }) => {
       state.draft.text = text;
       state.draft.origin = options?.typed ? { typedText: text } : undefined;

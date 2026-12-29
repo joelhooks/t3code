@@ -1,9 +1,13 @@
 import type { ProviderInstanceEnvironment } from "@t3tools/contracts/providerInstance";
 import type { ClaudeSettings } from "@t3tools/contracts/settings";
+import * as Clock from "effect/Clock";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 
 import {
   mergeProviderInstanceEnvironment,
@@ -13,6 +17,7 @@ import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import { parseGitfileTarget } from "../../project/worktreeContainer.ts";
+import { removeEmptyDirectory } from "../../vcs/removeEmptyDirectory.ts";
 import { readClaudeSettingsEnv } from "./ClaudeSkills.ts";
 
 const quotePath = Schema.encodeSync(Schema.fromJsonString(Schema.String));
@@ -97,6 +102,139 @@ export const mergeClaudeProcessEnvironment = Effect.fn("mergeClaudeProcessEnviro
   return settingsEntrypoint
     ? { ...environment, CLAUDE_CODE_ENTRYPOINT: settingsEntrypoint }
     : environment;
+});
+
+// The home Claude gets while it copies a session, in that session's project folder. It holds
+// projects/c with a link to the original and the copy.
+export const CLAUDE_COPY_HOME_PREFIX = "t3-copy-";
+const UUID = "[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}";
+const COPY_HOME_NAME = new RegExp(`^${CLAUDE_COPY_HOME_PREFIX}${UUID}$`);
+const TRANSCRIPT_NAME = new RegExp(`^${UUID}\\.jsonl$`);
+// A copy takes seconds, but another server can share this Claude home, and a computer can sleep.
+const LEFT_COPY_MIN_AGE_MS = Duration.toMillis("1 day");
+const decodeForkedLine = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ forkedFrom: Schema.Struct({ sessionId: Schema.String }) })),
+);
+
+// Returns why the folder has to stay, if it does. Transcripts must never be lost, so a file goes
+// only while the project folder has the same file, or the session it was copied from.
+const removeLeftCopy = Effect.fnUntraced(function* (projectDir: string, name: string) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const home = path.join(projectDir, name);
+  const sessions = path.join(home, "projects", "c");
+  const folders: string[] = [];
+  let entries: ReadonlyArray<FileSystem.DirectoryEntry> = [];
+  for (const [folder, only] of [
+    [home, "projects"],
+    [path.dirname(sessions), "c"],
+    [sessions, undefined],
+  ] as const) {
+    const { mtime } = yield* fileSystem.stat(folder);
+    const age = (yield* Clock.currentTimeMillis) - (Option.getOrUndefined(mtime)?.getTime() ?? NaN);
+    if (!(age >= LEFT_COPY_MIN_AGE_MS)) return undefined;
+    folders.unshift(folder);
+    entries = yield* fileSystem.readDirectoryEntries(folder);
+    if (only === undefined || entries.length === 0) break;
+    if (entries.length > 1 || entries[0]!.name !== only || entries[0]!.type !== "Directory")
+      return "it holds something else";
+  }
+
+  const linked: string[] = [];
+  const copies: string[] = [];
+  for (const entry of entries) {
+    if (!TRANSCRIPT_NAME.test(entry.name)) return "it holds something else";
+    const inProject = yield* Effect.all([
+      fileSystem.stat(path.join(sessions, entry.name)),
+      fileSystem.stat(path.join(projectDir, entry.name)),
+    ]).pipe(
+      Effect.map(
+        ([here, there]) =>
+          here.type === "File" &&
+          // A hard link must not be the last name of its file.
+          (entry.type === "SymbolicLink" || Option.getOrElse(here.nlink, () => 1) > 1) &&
+          here.dev === there.dev &&
+          Option.getOrElse(here.ino, () => 0) !== 0 &&
+          Option.getOrUndefined(here.ino) === Option.getOrUndefined(there.ino),
+      ),
+      Effect.orElseSucceed(() => false),
+    );
+    if (inProject) linked.push(entry.name);
+    else if (entry.type === "File") copies.push(entry.name);
+    else return "its link does not lead to a session in the project folder";
+  }
+  for (const copy of copies) {
+    const file = path.join(sessions, copy);
+    if ((yield* fileSystem.stat(file)).size === 0n) continue;
+    // A first line can say that the history was cut; every message names the original.
+    const origin = yield* fileSystem.stream(file).pipe(
+      Stream.decodeText,
+      Stream.splitLines,
+      Stream.take(2),
+      Stream.map((text) => decodeForkedLine(text)),
+      Stream.filter(Option.isSome),
+      Stream.runHead,
+    );
+    const source = Option.getOrUndefined(Option.flatten(origin))?.forkedFrom.sessionId;
+    if (!linked.includes(`${source}.jsonl`)) return "it may hold the only copy of a session";
+  }
+
+  // The link goes last, so an interrupted removal can still be finished. Removing a link, of
+  // either kind, leaves the original alone.
+  for (const file of [...copies, ...linked]) yield* fileSystem.remove(path.join(sessions, file));
+  for (const folder of folders) {
+    if (!(yield* removeEmptyDirectory(folder))) return "something was added to it";
+  }
+  yield* Effect.logInfo("Removed a session copy that a stopped server left behind", { home });
+  return undefined;
+});
+
+/** Removes the copy homes that a killed server could not remove itself. */
+export const removeLeftClaudeCopies = Effect.fn("removeLeftClaudeCopies")(function* (
+  claudeHome: string,
+) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const folderNames = (directory: string) =>
+    fileSystem.readDirectoryEntries(directory).pipe(
+      Effect.map((entries) =>
+        entries.flatMap((entry) => (entry.type === "Directory" ? [entry.name] : [])),
+      ),
+      Effect.orElseSucceed((): string[] => []),
+    );
+  const projects = path.join(claudeHome, "projects");
+  yield* Effect.forEach(
+    yield* folderNames(projects),
+    Effect.fnUntraced(function* (project) {
+      const projectDir = path.join(projects, project);
+      for (const name of yield* folderNames(projectDir)) {
+        if (!COPY_HOME_NAME.test(name)) continue;
+        const home = path.join(projectDir, name);
+        yield* removeLeftCopy(projectDir, name).pipe(
+          Effect.flatMap((reason) =>
+            reason === undefined
+              ? Effect.void
+              : Effect.logWarning("Kept a session copy that a stopped server left behind", {
+                  home,
+                  reason,
+                }),
+          ),
+          Effect.catch((cause) =>
+            // Another server can be faster.
+            fileSystem.exists(home).pipe(
+              Effect.orElseSucceed(() => true),
+              Effect.flatMap((exists) =>
+                exists
+                  ? Effect.logWarning("Could not remove a left session copy", { home, cause })
+                  : Effect.void,
+              ),
+            ),
+          ),
+        );
+      }
+    }),
+    { concurrency: 4, discard: true },
+  );
 });
 
 /** managed-mcp.json excludes other MCP config and forbids --strict-mcp-config; omit the flag when present. */

@@ -978,7 +978,6 @@ function DecisionRows(props: {
         >
           <span className="flex h-5 items-center">
             <Checkbox
-              variant="contrast"
               checked={selected.includes(row.v)}
               disabled={disabled}
               onCheckedChange={(checked) =>

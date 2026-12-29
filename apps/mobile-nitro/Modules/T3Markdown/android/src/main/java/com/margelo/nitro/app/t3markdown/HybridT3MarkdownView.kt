@@ -87,6 +87,12 @@ private constructor(
   private var onLayoutInvalidatedListener: Callback<() -> Unit>? = null
   private var onTaskListItemPressListener: Callback<(index: Double, checked: Boolean, text: String) -> Unit>? = null
 
+  // One per view, not per render, so an image still loading lists the view once however often it renders.
+  // It holds the view weakly: a slow download must not keep it alive.
+  private val onImageLoaded: () -> Unit = WeakReference(this).let { view ->
+    { mainHandler.post { view.get()?.onImageBitmapLoaded() } }
+  }
+
   override var markdown: String = ""
     set(value) {
       if (field == value) return
@@ -293,9 +299,7 @@ private constructor(
     val styleKey = styleJson
     val linksKey = linksJson
     val softBreaks = preserveSoftBreaks
-    val onImageLoaded: () -> Unit = {
-      mainHandler.post { selfRef.get()?.onImageBitmapLoaded() }
-    }
+    val onImageLoaded = this.onImageLoaded
     val rendered = renderCached(source, styleKey, linksKey, style, links, density, softBreaks, formulas, shownImages, onImageLoaded)
     val built = if (timed) System.nanoTime() else 0L
     pendingMath = rendered.takeIf { it.needsMath }
@@ -370,7 +374,7 @@ private constructor(
     private val imageBitmapCache = object : LruCache<String, Bitmap>(16 * 1024 * 1024) {
       override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
-    private val pendingImageWaiters = ConcurrentHashMap<String, MutableList<() -> Unit>>()
+    private val pendingImageWaiters = ConcurrentHashMap<String, MutableSet<() -> Unit>>()
     private val imageHttpClient = OkHttpClient()
     private val imageExecutor = Executors.newFixedThreadPool(3) { r ->
       Thread(r, "t3-md-image").apply { isDaemon = true }
@@ -653,7 +657,7 @@ private constructor(
           existing.add(onLoaded)
           shouldFetch = false
         } else {
-          pendingImageWaiters[url] = mutableListOf(onLoaded)
+          pendingImageWaiters[url] = mutableSetOf(onLoaded)
           shouldFetch = true
         }
       }
@@ -662,7 +666,7 @@ private constructor(
           val bmp = decodeImageFromUrl(url)
           if (bmp != null) imageBitmapCache.put(url, bmp)
           val waiters = synchronized(pendingImageWaiters) {
-            pendingImageWaiters.remove(url) ?: emptyList()
+            pendingImageWaiters.remove(url) ?: emptySet()
           }
           if (bmp != null) {
             for (cb in waiters) cb()

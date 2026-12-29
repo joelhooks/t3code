@@ -8,6 +8,10 @@ import {
   type OrchestrationV2ThreadProjection,
   OrchestrationV2ContextHandoff,
 } from "@t3tools/contracts/orchestrationV2";
+import type {
+  ElementContextDetails,
+  KnownComposerContextRecord,
+} from "@t3tools/contracts/composerContext";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -25,10 +29,14 @@ import {
   handoffTokenCapConfig,
   handoffByteCap,
   handoffTotalByteCap,
+  type HistoricalAttachedContext,
   limitCommandOutput,
 } from "@t3tools/provider-core/server/handoffBudget";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
-import { collectComposerContextReferences } from "@t3tools/shared/composerContextReferences";
+import {
+  collectComposerContextReferences,
+  formatComposerContextProviderPayload,
+} from "@t3tools/shared/composerContextReferences";
 import { createOrchestrationV2TurnItemVisibility } from "@t3tools/shared/orchestrationV2Timeline";
 import { turnItemsSinceContextBoundary } from "./contextBoundary.ts";
 import {
@@ -506,6 +514,84 @@ function withContextSources(
   return text === item.text ? item : { ...item, text };
 }
 
+const ATTACHED_KINDS = {
+  "review-comment": "Review comment",
+  "preview-annotation": "Preview annotation",
+  element: "Element",
+  terminal: "Terminal",
+} as const;
+
+const withoutCapture = <Element extends ElementContextDetails>(element: Element): Element => ({
+  ...element,
+  htmlPreview: "",
+  styles: "",
+});
+
+/**
+ * What the user attached to a message and referenced in it: their comments and what they point at,
+ * and apart from those the captured diffs, terminal text, HTML and styles, which share
+ * `excerptChars` so one message cannot fill the history with them.
+ */
+export function attachedContext(
+  item: OrchestrationV2TurnItem,
+  excerptChars: number,
+  /** Where secret cards write files. A capture that names it can show a secret, so it stays out. */
+  secretFilesDir?: string,
+): HistoricalAttachedContext | undefined {
+  if (item.type !== "user_message" || !item.context) return undefined;
+  const referenced = new Set(
+    collectComposerContextReferences(item.text).map((ref) => ref.contextId),
+  );
+  const comments: Array<string> = [];
+  const excerpts: Array<string> = [];
+  let room = excerptChars;
+  for (const record of item.context.records) {
+    if ("payload" in record || !(record.kind in ATTACHED_KINDS)) continue;
+    if (!referenced.delete(record.contextId)) continue;
+    const name = `${ATTACHED_KINDS[record.kind as keyof typeof ATTACHED_KINDS]} ${record.contextId}`;
+    const comment = (stripped: KnownComposerContextRecord) =>
+      comments.push(`[${name}]\n${removeSecrets(formatComposerContextProviderPayload(stripped))}`);
+    const excerpt = (label: string, captured: string) => {
+      if (room <= 0 || captured.trim() === "") return;
+      if (secretFilesDir !== undefined && captured.includes(secretFilesDir)) return;
+      // Before the cut: half a key has no shape to go by.
+      const text = removeSecrets(captured);
+      const kept =
+        text.length <= room
+          ? text
+          : `${text.slice(0, room).replace(/[\uD800-\uDBFF]$/u, "")}\n[truncated]`;
+      room -= kept.length;
+      excerpts.push(`[${name} ${label}]\n${kept}`);
+    };
+    switch (record.kind) {
+      case "review-comment":
+        comment({ ...record, diff: "" });
+        excerpt(record.fenceLanguage ?? "diff", record.diff);
+        break;
+      case "preview-annotation":
+        comment({ ...record, elements: (record.elements ?? []).map(withoutCapture) });
+        for (const [index, element] of (record.elements ?? []).entries()) {
+          excerpt(`element ${index + 1} html`, element.htmlPreview);
+          excerpt(`element ${index + 1} styles`, element.styles);
+        }
+        break;
+      case "element":
+        comment(withoutCapture(record));
+        excerpt("html", record.htmlPreview);
+        excerpt("styles", record.styles);
+        break;
+      case "terminal":
+        excerpt(`${record.terminalLabel} lines ${record.lineStart}-${record.lineEnd}`, record.text);
+        break;
+    }
+  }
+  if (comments.length === 0 && excerpts.length === 0) return undefined;
+  return {
+    ...(comments.length === 0 ? {} : { attachedComments: comments.join("\n") }),
+    ...(excerpts.length === 0 ? {} : { attachedExcerpts: excerpts.join("\n") }),
+  };
+}
+
 export function pastedTextSources(
   item: Extract<OrchestrationV2TurnItem, { type: "user_message" }>,
   attachmentsDir: string,
@@ -534,6 +620,7 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
     const tokenCap = yield* handoffTokenCapConfig.pipe(
       Effect.orElseSucceed(() => DEFAULT_HANDOFF_TOKEN_CAP),
     );
+    const excerptChars = Math.floor(handoffByteCap(tokenCap) / 8);
 
     /** Picks and frames the history, and records what stayed behind. */
     const selectForHandoff = Effect.fn("orchestrationV2.contextHandoff.select")(function* (input: {
@@ -558,6 +645,7 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
       const unreadRuns = unread.flatMap((item) =>
         item.runId === null ? [] : (ordinals.get(item.runId) ?? []),
       );
+      const secretFilesDir = path.join(secretsDir, "files");
       const messages = yield* handoffMessages({
         items: input.items.flatMap((item) =>
           "skipped" in item || "unread" in item
@@ -566,7 +654,8 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
         ),
         runs: input.runs,
         director,
-        secretFilesDir: path.join(secretsDir, "files"),
+        secretFilesDir,
+        attached: (item) => attachedContext(item, excerptChars, secretFilesDir),
       });
       // The caller's range runs from the first missed run to the last; the target may have run
       // some in between itself.

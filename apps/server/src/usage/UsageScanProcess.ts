@@ -19,6 +19,7 @@ import * as Layer from "effect/Layer";
 import * as Semaphore from "effect/Semaphore";
 
 import * as ServerConfig from "../config.ts";
+import type { RateTable } from "./usagePricing.ts";
 import { makeScanPeer } from "./usageScanPeer.ts";
 import { DESKTOP_HOST_SCOPE_ENV } from "./usageTranscriptReader.ts";
 import { LITELLM_RATES_URL, UsageService } from "./UsageService.ts";
@@ -28,6 +29,7 @@ import * as UsageSources from "./UsageSources.ts";
 export interface UsageScanMethods {
   readonly readSummary: (input: UsageSummaryInput) => Effect.Effect<UsageSummary, UsageReadError>;
   readonly refreshRates: () => Effect.Effect<UsagePricing, UsageReadError>;
+  readonly readRates: () => Effect.Effect<RateTable | null, UsageReadError>;
   /** Finishes any save still running. */
   readonly flush: () => Effect.Effect<void, UsageReadError>;
 }
@@ -238,6 +240,10 @@ export const make = Effect.fn("UsageScanProcess.make")(function* (options?: {
         knownModels: 0,
       })),
       Effect.withSpan("UsageScanProcess.refreshRates"),
+    ),
+    readRates: call((remote) => remote.readRates()).pipe(
+      Effect.orElseSucceed(() => null),
+      Effect.withSpan("UsageScanProcess.readRates"),
     ),
   });
 });

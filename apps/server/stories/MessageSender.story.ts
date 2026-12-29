@@ -27,13 +27,22 @@ const tablet = device("tablet");
 const from = (
   client: Omit<ClientSender, "receivedAt">,
   command: CommandBuilder,
+  typedByPerson = false,
 ): CommandBuilder => {
   const stamped = Effect.flatMap((built: OrchestrationV2ServerCommand) =>
     Effect.map(DateTime.now, (receivedAt) =>
       built.type === "message.dispatch" ||
       built.type === "queued-run.edit" ||
       built.type === "runtime-request.respond"
-        ? stampCommand(built, { ...client, receivedAt })
+        ? stampCommand(
+            typedByPerson && built.type === "message.dispatch"
+              ? { ...built, typedByPerson }
+              : built,
+            {
+              ...client,
+              receivedAt,
+            },
+          )
         : built,
     ),
   );
@@ -104,6 +113,35 @@ describe("Spec: Message sender record", () => {
       Story.turnStarts(t1, /from an agent/),
       Story.emit(Provider.turnCompleted(t1)),
       senders(t1, { "from the phone": sentByPhone, "from an agent": undefined }),
+    );
+  });
+
+  it.effect("stays on each message that joins the first prompt of a starting turn", () => {
+    const t1 = Thread.ref("sender-joined");
+    const joined = Story.make({
+      name: "sender-joined",
+      providers: { codex: { driver: "codex", scriptOpenSession: true } },
+    });
+    const typedByPhone: MessageSender = { ...sentByPhone, typedByPerson: true };
+    return joined(
+      Story.when(Thread.create(t1)),
+      Story.when(from(tablet, Thread.send(t1, "first"))),
+      Story.call(Provider.openSession, { threadId: t1 }),
+      Story.when(from(phone, Thread.steer(t1, "typed on the phone"), true)),
+      Story.when(from(phone, Thread.steer(t1, "a card on the phone"))),
+      Story.when(Thread.steer(t1, "from an agent", { createdBy: "agent", creationSource: "mcp" })),
+      Story.succeed(Provider.openSession),
+      Story.turnStarts(
+        t1,
+        /^first\n\ntyped on the phone\n\na card on the phone\n\n[\s\S]*from an agent$/,
+      ),
+      Story.runs(t1, ["running", "cancelled", "cancelled", "cancelled"]),
+      senders(t1, {
+        first: { version: 1, sentBy: tablet },
+        "typed on the phone": typedByPhone,
+        "a card on the phone": sentByPhone,
+        "from an agent": undefined,
+      }),
     );
   });
 
