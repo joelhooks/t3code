@@ -70,9 +70,14 @@ export function useQuestionSubmission(props: QuestionSubmissionProps, blocked: b
   return {
     cancel,
     restartGuard,
-    beginDrag() {
-      cancel();
-      restartGuard();
+    scrollHandlers: {
+      onScroll: restartGuard,
+      onScrollBeginDrag() {
+        cancel();
+        restartGuard();
+      },
+      onScrollEndDrag: restartGuard,
+      onMomentumScrollEnd: restartGuard,
     },
     submit: () => submit(key),
     skip: () => submit(key, { skip: true }),

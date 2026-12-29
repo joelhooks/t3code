@@ -142,6 +142,7 @@ function QuestionLayout(props: {
   readonly cardMaxHeight: DerivedValue<number>;
   readonly footerHeight: SharedValue<number>;
   readonly hasNext: boolean;
+  readonly scrollHandlers: ReturnType<typeof useQuestionSubmission>["scrollHandlers"];
   readonly children: ReactNode;
 }) {
   const { cardMaxHeight, footerHeight, hasNext } = props;
@@ -160,6 +161,7 @@ function QuestionLayout(props: {
         bounces={false}
         keyboardShouldPersistTaps="handled"
         nestedScrollEnabled
+        {...props.scrollHandlers}
         style={[{ flexGrow: 0 }, textStyle]}
       >
         {props.text}
@@ -305,10 +307,7 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
         contentContainerClassName="gap-2.5 pb-1"
         keyboardShouldPersistTaps="handled"
         nestedScrollEnabled
-        onScroll={actions.restartGuard}
-        onScrollBeginDrag={actions.beginDrag}
-        onScrollEndDrag={actions.restartGuard}
-        onMomentumScrollEnd={actions.restartGuard}
+        {...actions.scrollHandlers}
         showsVerticalScrollIndicator
         style={{ flexShrink: 1 }}
       >
@@ -328,6 +327,7 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
               cardMaxHeight={maxHeight}
               footerHeight={footerHeight}
               hasNext={index < count - 1}
+              scrollHandlers={actions.scrollHandlers}
               text={
                 <QuestionText
                   markdown={question.question}
