@@ -606,11 +606,10 @@ describe("reviewing delayed sends", () => {
     });
     expect(sendHeldMessageNow(remaining()[0]!)).toBe(true);
     await finished.promise.finally(release);
-    const [renewed, automatic] = state.start.mock.calls.map(
-      ([call]) => call.input.message.tappedAt,
-    );
-    expect(renewed).toBe(ago(0));
-    expect(automatic).toBe(next.createdAt);
+    expect(state.start.mock.calls.map(([call]) => call.input.message.tappedAt)).toEqual([
+      head.createdAt,
+      next.createdAt,
+    ]);
     expect(state.start.mock.calls.map(([call]) => call.input.message.messageId)).toEqual([
       "message",
       "second",
@@ -731,11 +730,12 @@ describe("queued PR checkout", () => {
     expect(state.draftText).toContain(queuedPullRequest().text);
   });
 
-  it("renews a held first message's tap before checkout without vouching for unseen words", async () => {
+  it("keeps the first Send time through Send now and checkout without vouching for unseen words", async () => {
     setOperateGrant("secondary", true);
+    const createdAt = ago(360);
     await state.manager.enqueue({
       ...queuedPullRequest(),
-      createdAt: ago(360),
+      createdAt,
       spokenUnseen: true,
       typedByPerson: true,
     });
@@ -750,7 +750,7 @@ describe("queued PR checkout", () => {
     expect(sendHeldMessageNow(held)).toBe(true);
     expect(await delivered).toBe(true);
     const sent = state.start.mock.calls[0]?.[0].input.message;
-    expect(sent).toMatchObject({ tappedAt: ago(0), spokenUnseen: true });
+    expect(sent).toMatchObject({ tappedAt: createdAt, spokenUnseen: true });
     expect(sent).not.toHaveProperty("typedByPerson");
   });
 

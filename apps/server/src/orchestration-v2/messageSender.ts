@@ -60,7 +60,7 @@ export const MessageSender = Schema.Struct({
    * message again. Not part of the session, which an edit names too.
    */
   receivedAt: Schema.optionalKey(Schema.String),
-  /** The client's own untrusted clock and claim, unlike the server-recorded receivedAt. */
+  /** First Send on the client's clock. Unlike receivedAt, this time is unverified and can be any date. */
   tappedAt: Schema.optionalKey(Schema.String),
   spokenUnseen: Schema.optionalKey(Schema.Literal(true)),
   /** About the text as `sentBy` sent it, before any edit. */

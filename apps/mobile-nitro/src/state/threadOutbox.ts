@@ -599,12 +599,11 @@ export async function enqueueNewChat(
 
 /** Sends a refused chat again. */
 export function retryQueuedChat(messageId: MessageId): Promise<boolean> {
-  const createdAt = new Date().toISOString();
   return runSerialized(async () => {
     const chats = readOutbox().map((chat) => {
       if (chat.messageId !== messageId) return chat;
       const { failure: _failure, ...retry } = chat;
-      return { ...retry, createdAt };
+      return retry;
     });
     try {
       await writeOutbox(chats);
