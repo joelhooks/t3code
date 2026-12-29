@@ -4,9 +4,10 @@ import {
   type ThreadUserInputQuestion,
 } from "@t3tools/client-runtime/state/thread-requests";
 import { useStableCallback } from "../../lib/useStableCallback";
+import type { QuestionSubmission } from "../../state/use-selected-thread-requests";
 import type { PendingUserInputCardProps } from "./PendingUserInputCard";
 
-const SLIDE_IN_GUARD_MS = 600;
+const SETTLE_MS = 600;
 const OPTION_SUBMIT_DELAY_MS = 200;
 
 export function useQuestionSubmission(
@@ -23,50 +24,64 @@ export function useQuestionSubmission(
 ) {
   const { requestId, questions } = props.pendingUserInput;
   const key = userInputDraftKey(props.environmentId, props.threadId, requestId);
-  const card = useRef({ key, appearedAt: 0, optionTaps: 0 });
+  const card = useRef({ key, appearedAt: 0, stillSince: 0, optionTaps: 0 });
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cancel = useStableCallback(() => {
     if (timer.current !== null) clearTimeout(timer.current);
     timer.current = null;
   });
+  const restartGuard = useStableCallback(() => {
+    cancel();
+    card.current.stillSince = performance.now();
+  });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- measure from card appearance, not request creation or a streaming rerender
   useLayoutEffect(() => {
-    card.current = { key, appearedAt: performance.now(), optionTaps: 0 };
+    const now = performance.now();
+    card.current = { key, appearedAt: now, stillSince: now, optionTaps: 0 };
     return cancel;
   }, [key, cancel]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a covered screen can stay mounted on the navigation stack
   useLayoutEffect(() => {
     if (blocked) cancel();
-  }, [blocked, cancel]);
+    else restartGuard();
+  }, [blocked, cancel, restartGuard]);
 
-  const submit = useStableCallback((requestKey: string, expectedOption?: string) => {
-    if (requestKey !== card.current.key) return;
-    cancel();
-    if (expectedOption !== undefined && blocked) return;
-    void props.onSubmit({
-      optionTaps: card.current.optionTaps,
-      elapsedMs: Math.round(performance.now() - card.current.appearedAt),
-      ...(expectedOption !== undefined ? { expectedOption } : {}),
-    });
-  });
+  const submit = useStableCallback(
+    (requestKey: string, intent: Pick<QuestionSubmission, "expectedOption" | "skip"> = {}) => {
+      if (requestKey !== card.current.key || blocked) return;
+      const now = performance.now();
+      if (intent.skip && now - card.current.stillSince < SETTLE_MS) return;
+      cancel();
+      void props.onSubmit({
+        optionTaps: card.current.optionTaps,
+        elapsedMs: Math.round(now - card.current.appearedAt),
+        ...intent,
+      });
+    },
+  );
   return {
     cancel,
+    restartGuard,
     submit: () => submit(key),
+    skip: () => submit(key, { skip: true }),
     selectOption(question: ThreadUserInputQuestion, value: string) {
       if (key !== card.current.key) return;
       cancel();
       card.current.optionTaps++;
-      const elapsed = performance.now() - card.current.appearedAt;
+      const stillMs = performance.now() - card.current.stillSince;
       const selected = props.onSelectOption(requestId, question, value);
       if (
         !selected ||
         blocked ||
         questions.length !== 1 ||
         question.multiSelect ||
-        elapsed < SLIDE_IN_GUARD_MS
+        stillMs < SETTLE_MS
       )
         return;
-      timer.current = setTimeout(() => submit(key, value), OPTION_SUBMIT_DELAY_MS);
+      timer.current = setTimeout(
+        () => submit(key, { expectedOption: value }),
+        OPTION_SUBMIT_DELAY_MS,
+      );
     },
     changeCustomAnswer(questionId: string, value: string) {
       if (key !== card.current.key) return;

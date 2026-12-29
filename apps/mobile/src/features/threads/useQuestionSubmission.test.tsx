@@ -82,25 +82,119 @@ it("ticks immediately during slide-in and sends only the last later tap after it
   });
 });
 
-it("cancels on untick, typing, a new blocker or explicit submission", () => {
+it("sends a double tap on the same option just once, 200 ms after the last tap", () => {
   using card = mount();
   vi.advanceTimersByTime(600);
   card.actions.selectOption(question, "Blue");
-  card.props.onSelectOption.mockReturnValueOnce(false);
+  vi.advanceTimersByTime(100);
+  card.actions.selectOption(question, "Blue");
+  vi.advanceTimersByTime(199);
+  expect(card.props.onSubmit).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(1);
+  expect(card.props.onSubmit).toHaveBeenCalledExactlyOnceWith({
+    expectedOption: "Blue",
+    optionTaps: 2,
+    elapsedMs: 900,
+  });
+});
+
+it("only ticks as the card replaces the composer and sends a fresh tap on that tick once settled", () => {
+  using card = mount();
+  card.actions.selectOption(question, "Blue");
+  expect(card.props.onSelectOption).toHaveBeenCalledExactlyOnceWith("first", question, "Blue");
+  vi.advanceTimersByTime(600);
+  expect(card.props.onSubmit).not.toHaveBeenCalled();
   card.actions.selectOption(question, "Blue");
   vi.advanceTimersByTime(200);
+  expect(card.props.onSubmit).toHaveBeenCalledExactlyOnceWith({
+    expectedOption: "Blue",
+    optionTaps: 2,
+    elapsedMs: 800,
+  });
+});
+
+it("ignores Skip until the card has been still for 600 ms", () => {
+  using card = mount();
+  vi.advanceTimersByTime(599);
+  card.actions.skip();
+  expect(card.props.onSubmit).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(1);
+  card.actions.skip();
+  expect(card.props.onSubmit).toHaveBeenCalledExactlyOnceWith({
+    skip: true,
+    optionTaps: 0,
+    elapsedMs: 600,
+  });
+});
+
+it.each(["option", "custom"])("accepts an explicit %s answer during the guard", (kind) => {
+  using card = mount();
+  if (kind === "option") card.actions.selectOption(question, "Blue");
+  else card.actions.changeCustomAnswer(question.id, "Other");
+  vi.advanceTimersByTime(100);
+  card.actions.submit();
+  expect(card.props.onSubmit).toHaveBeenCalledExactlyOnceWith({
+    optionTaps: kind === "option" ? 1 : 0,
+    elapsedMs: 100,
+  });
+});
+
+it("guards the next card against a second tap in the same spot", () => {
+  using card = mount();
+  vi.advanceTimersByTime(600);
+  card.actions.selectOption(question, "Blue");
+  vi.advanceTimersByTime(200);
+  expect(card.props.onSubmit).toHaveBeenCalledOnce();
+  card.props.pendingUserInput = {
+    ...card.props.pendingUserInput,
+    requestId: RuntimeRequestId.make("next"),
+  };
+  card.render();
+  vi.advanceTimersByTime(80);
+  card.actions.selectOption(question, "Blue");
+  expect(card.props.onSelectOption).toHaveBeenLastCalledWith("next", question, "Blue");
+  vi.advanceTimersByTime(600);
+  expect(card.props.onSubmit).toHaveBeenCalledOnce();
+});
+
+it.each(["scroll or height change", "unblock"])(
+  "cancels on %s and restarts only the guard, measured from the last event",
+  (event) => {
+    using card = mount();
+    vi.advanceTimersByTime(600);
+    card.actions.selectOption(question, "Blue");
+    vi.advanceTimersByTime(100);
+    if (event === "unblock") card.render(true);
+    else card.actions.restartGuard();
+    vi.advanceTimersByTime(500);
+    if (event === "unblock") card.render(false);
+    else card.actions.restartGuard();
+    vi.advanceTimersByTime(599);
+    card.actions.skip();
+    card.actions.selectOption(question, "Blue");
+    vi.advanceTimersByTime(201);
+    expect(card.props.onSubmit).not.toHaveBeenCalled();
+    card.actions.selectOption(question, "Blue");
+    vi.advanceTimersByTime(200);
+    expect(card.props.onSubmit).toHaveBeenCalledExactlyOnceWith({
+      expectedOption: "Blue",
+      optionTaps: 3,
+      elapsedMs: 2200,
+    });
+  },
+);
+
+it("cancels on typing or explicit submission", () => {
+  using card = mount();
+  vi.advanceTimersByTime(600);
   card.actions.selectOption(question, "Green");
   card.actions.changeCustomAnswer(question.id, "Other");
-  vi.advanceTimersByTime(200);
-  card.actions.selectOption(question, "Blue");
-  card.render(true);
-  card.render(false);
   vi.advanceTimersByTime(200);
   expect(card.props.onSubmit).not.toHaveBeenCalled();
   card.actions.selectOption(question, "Green");
   card.actions.submit();
   vi.advanceTimersByTime(200);
-  expect(card.props.onSubmit).toHaveBeenCalledExactlyOnceWith({ optionTaps: 5, elapsedMs: 1200 });
+  expect(card.props.onSubmit).toHaveBeenCalledExactlyOnceWith({ optionTaps: 2, elapsedMs: 800 });
 });
 
 it("cancels across requests, retained thread changes and unmount, restarting each guard", () => {

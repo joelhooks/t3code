@@ -178,8 +178,10 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
     notifyCoverage();
   };
   const handleCardLayout = (event: LayoutChangeEvent) => {
-    cardHeightRef.current = event.nativeEvent.layout.height;
-    cardHeight.set(event.nativeEvent.layout.height);
+    const { height } = event.nativeEvent.layout;
+    if (height !== cardHeightRef.current) actions.restartGuard();
+    cardHeightRef.current = height;
+    cardHeight.set(height);
     notifyCoverage();
   };
   const cardAnimatedStyle = useAnimatedStyle(() => {
@@ -264,6 +266,10 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
         contentContainerClassName="gap-2.5 pb-1"
         keyboardShouldPersistTaps="handled"
         nestedScrollEnabled
+        onScroll={actions.restartGuard}
+        onScrollBeginDrag={actions.restartGuard}
+        onScrollEndDrag={actions.restartGuard}
+        onMomentumScrollEnd={actions.restartGuard}
         showsVerticalScrollIndicator
         style={{ flexShrink: 1 }}
       >
@@ -402,7 +408,7 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
             fullWidth
             tone={submit.tone}
             disabled={!props.canOperateThread || responseDisabled || submit.disabled}
-            onPress={actions.submit}
+            onPress={submit.isSkip ? actions.skip : actions.submit}
           />
         </View>
         {stopButton(false)}

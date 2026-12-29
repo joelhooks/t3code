@@ -332,23 +332,24 @@ beforeEach(() => {
   state.feedback.mockResolvedValue(AsyncResult.success({ feedbackId: "feedback" }));
 });
 
-function optionalCard(id: string) {
+function optionalCard(id: string, question = state.question) {
   state.grantedEnvironments.add("secondary");
+  const value = question.options[0]!.label;
   const request = {
     requestId: RuntimeRequestId.make(id),
     createdAt: "2026-09-05T00:00:00.000Z",
     responseCapability: "live" as const,
     dismissible: false,
-    questions: [{ ...state.question, required: false }],
+    questions: [{ ...question, required: false }],
   };
   state.pendingRequests = { approvals: [], userInputs: [request] };
   const card = useSelectedThreadRequests();
   return {
     request,
     card,
-    tap: () => card.onSelectUserInputOption(request.requestId, state.question, "TypeScript"),
-    send: () =>
-      card.onSubmitUserInput({ expectedOption: "TypeScript", elapsedMs: 900, optionTaps: 1 }),
+    tap: () => card.onSelectUserInputOption(request.requestId, question, value),
+    send: (optionTaps = 1) =>
+      card.onSubmitUserInput({ expectedOption: value, elapsedMs: 900, optionTaps }),
   };
 }
 
@@ -943,33 +944,83 @@ describe("mobile task permissions", () => {
     },
   );
 
-  it("never turns an untick or replacement text into an automatic answer", async () => {
+  it("retries an offline answer by tapping the already selected option", async () => {
     using telemetry = vi.spyOn(usage, "recordQuestionAnswer");
-    const { card, request, tap, send } = optionalCard("untick");
+    const { tap, send } = optionalCard("retry-option");
+    state.answer.mockRejectedValueOnce(new Error("offline"));
     expect(tap()).toBe(true);
-    expect(tap()).toBe(false);
+    expect((await send())?._tag).toBe("Failure");
+    expect(tap()).toBe(true);
+    expect(useSelectedThreadRequests().activePendingUserInputAnswers).toEqual({
+      language: "TypeScript",
+    });
+    expect((await send(2))?._tag).toBe("Success");
+    expect(state.answer).toHaveBeenCalledTimes(2);
+    expect(state.answer.mock.calls[1]).toStrictEqual(state.answer.mock.calls[0]);
+    expect(telemetry).toHaveBeenLastCalledWith({
+      sentBy: "option",
+      optionTaps: 2,
+      choiceSet: true,
+      elapsedMs: 900,
+      optionCount: 1,
+    });
+  });
+
+  it("sends the same command for a tap and an explicit Submit, keeping the gesture in telemetry", async () => {
+    using telemetry = vi.spyOn(usage, "recordQuestionAnswer");
+    const { card, request, tap, send } = optionalCard("choice", {
+      id: "choice",
+      header: "Confirm",
+      question: "Send now?",
+      options: [{ label: "Send it", description: "Send now" }],
+      multiSelect: false,
+    });
+    expect(tap()).toBe(true);
     await send();
+    expect(tap()).toBe(true);
+    await card.onSubmitUserInput({ optionTaps: 1, elapsedMs: 100 });
+    const command = {
+      environmentId: "secondary",
+      input: { threadId: "thread", requestId: request.requestId, answers: { choice: "Send it" } },
+    };
+    expect(state.answer.mock.calls).toStrictEqual([[command], [command]]);
+    expect(telemetry.mock.calls).toStrictEqual([
+      [{ sentBy: "option", optionTaps: 1, choiceSet: true, elapsedMs: 900, optionCount: 1 }],
+      [{ sentBy: "submit", optionTaps: 1, choiceSet: true, elapsedMs: 100, optionCount: 1 }],
+    ]);
+  });
+
+  it("sends an empty answer only for an explicit Skip", async () => {
+    using telemetry = vi.spyOn(usage, "recordQuestionAnswer");
+    const { card } = optionalCard("skip");
+    await card.onSubmitUserInput({ optionTaps: 0, elapsedMs: 100 });
     expect(state.answer).not.toHaveBeenCalled();
-    await card.onSubmitUserInput({ optionTaps: 2, elapsedMs: 1500 });
+    expect(telemetry).not.toHaveBeenCalled();
+    await card.onSubmitUserInput({ skip: true, optionTaps: 0, elapsedMs: 600 });
     expect(state.answer.mock.calls[0]![0].input.answers).toEqual({});
     expect(telemetry).toHaveBeenCalledExactlyOnceWith({
       sentBy: "skip",
-      optionTaps: 2,
+      optionTaps: 0,
       choiceSet: false,
-      elapsedMs: 1500,
+      elapsedMs: 600,
       optionCount: 1,
     });
+  });
+
+  it("never turns replacement text into an automatic answer", async () => {
+    using telemetry = vi.spyOn(usage, "recordQuestionAnswer");
+    const { card, request, tap, send } = optionalCard("custom");
     expect(tap()).toBe(true);
     card.onChangeUserInputCustomAnswer(request.requestId, state.question.id, "custom");
     await send();
-    expect(state.answer).toHaveBeenCalledTimes(1);
-    await card.onSubmitUserInput({ optionTaps: 1, elapsedMs: 2400 });
-    expect(state.answer.mock.calls[1]![0].input.answers).toEqual({ language: "custom" });
-    expect(telemetry).toHaveBeenLastCalledWith({
+    expect(state.answer).not.toHaveBeenCalled();
+    await card.onSubmitUserInput({ optionTaps: 1, elapsedMs: 200 });
+    expect(state.answer.mock.calls[0]![0].input.answers).toEqual({ language: "custom" });
+    expect(telemetry).toHaveBeenCalledExactlyOnceWith({
       sentBy: "submit",
       optionTaps: 1,
       choiceSet: false,
-      elapsedMs: 2400,
+      elapsedMs: 200,
       optionCount: 1,
     });
   });

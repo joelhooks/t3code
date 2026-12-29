@@ -81,14 +81,10 @@ function setUserInputDraftOption(
   requestKey: string,
   question: ThreadUserInputQuestion,
   value: string,
-  allowUntick: boolean,
 ) {
   const current = appAtomRegistry.get(userInputDraftsByRequestKeyAtom);
   const draft = seededDraft(current[requestKey], question);
-  const next =
-    allowUntick && isPendingUserInputOptionSelected(question, draft, value)
-      ? { customAnswer: "" }
-      : togglePendingUserInputOptionSelection(question, draft, value);
+  const next = togglePendingUserInputOptionSelection(question, draft, value);
   appAtomRegistry.set(userInputDraftsByRequestKeyAtom, {
     ...current,
     [requestKey]: { ...current[requestKey], [question.id]: next },
@@ -226,6 +222,7 @@ export interface QuestionSubmission {
   readonly optionTaps: number;
   readonly elapsedMs: number;
   readonly expectedOption?: string;
+  readonly skip?: true;
 }
 
 export function useSelectedThreadRequests() {
@@ -361,12 +358,7 @@ export function useSelectedThreadRequests() {
       }
     }
     // The typed text is the user's own words: keep it in the thread's draft, not nowhere.
-    const { displaced, selected } = setUserInputDraftOption(
-      requestKey,
-      question,
-      value,
-      activePendingUserInput.questions.length === 1 && !question.multiSelect,
-    );
+    const { displaced, selected } = setUserInputDraftOption(requestKey, question, value);
     if (displaced) {
       const threadKey = scopedThreadKey(selectedThreadShell.environmentId, selectedThreadShell.id);
       setComposerDraftText(
@@ -525,14 +517,16 @@ export function useSelectedThreadRequests() {
       ),
     );
     if (answers === null) return;
+    // A draft cleared between render and press must never turn Submit into Skip.
+    const isSkip = Object.keys(answers).length === 0;
+    if (isSkip && !submission?.skip) return;
     const threadKey = scopedThreadKey(selectedThreadShell.environmentId, selectedThreadShell.id);
     const pick = appAtomRegistry.get(composerDraftsAtom)[threadKey]?.modelSelection;
     userInputResponsesInFlight.current.add(activeRequestKey);
     setRespondingUserInputId(request.requestId);
     // Count dispatches, including failed attempts and manual retries. Never include answer content.
     recordQuestionAnswer({
-      sentBy:
-        expectedOption !== undefined ? "option" : Object.keys(answers).length ? "submit" : "skip",
+      sentBy: expectedOption !== undefined ? "option" : isSkip ? "skip" : "submit",
       optionTaps: submission?.optionTaps ?? 0,
       choiceSet: request.questions.some(
         (question) =>
