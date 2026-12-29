@@ -196,18 +196,19 @@ export function buildPendingUserInputAnswers(
 
 export function pendingUserInputSubmitAction(
   answers: Record<string, PendingUserInputAnswer> | null,
+  options?: { readonly dismissible?: boolean | undefined },
 ) {
   // An empty selection ([]) and an attachment-only answer ("") still have a key.
   const count = answers === null ? null : Object.keys(answers).length;
+  const isSkip = count === 0 && !options?.dismissible;
   return {
-    isSkip: count === 0,
-    disabled: count === null,
+    isSkip,
+    disabled: !isSkip && !count,
     tone: count ? "primary" : "secondary",
-    label:
-      count === 0
-        ? msg("Skip")
-        : count !== null && count > 1
-          ? msg("Submit answers")
-          : msg("Submit answer"),
+    label: isSkip
+      ? msg("Skip")
+      : count !== null && count > 1
+        ? msg("Submit answers")
+        : msg("Submit answer"),
   } as const;
 }

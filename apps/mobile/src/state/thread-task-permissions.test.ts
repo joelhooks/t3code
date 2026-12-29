@@ -330,6 +330,12 @@ beforeEach(() => {
   state.feedback.mockResolvedValue(AsyncResult.success({ feedbackId: "feedback" }));
 });
 
+function submitAction(card: ReturnType<typeof useSelectedThreadRequests>) {
+  return pendingUserInputSubmitAction(card.activePendingUserInputAnswers, {
+    dismissible: card.activePendingUserInput?.dismissible,
+  });
+}
+
 function optionalCard(id: string, question = state.question) {
   state.grantedEnvironments.add("secondary");
   const value = question.options[0]!.label;
@@ -349,6 +355,14 @@ function optionalCard(id: string, question = state.question) {
     send: (optionTaps = 1) =>
       card.onSubmitUserInput({ expectedOption: value, elapsedMs: 900, optionTaps }),
   };
+}
+
+function recoverQuestion(request: PendingThreadRequests["userInputs"][number]) {
+  state.pendingRequests = {
+    approvals: [],
+    userInputs: [{ ...request, responseCapability: "message", dismissible: true }],
+  };
+  return useSelectedThreadRequests();
 }
 
 describe("mobile task permissions", () => {
@@ -826,7 +840,7 @@ describe("mobile task permissions", () => {
       const answer = card.activePendingUserInputDrafts[state.question.id];
       expect(answer).toMatchObject({ attachmentCount: 1 });
       expect(answer).not.toHaveProperty("selectedOptionValues");
-      expect(pendingUserInputSubmitAction(card.activePendingUserInputAnswers).disabled).toBe(true);
+      expect(submitAction(card).disabled).toBe(true);
     },
   );
 
@@ -884,16 +898,14 @@ describe("mobile task permissions", () => {
       tap,
       request: { requestId },
     } = optionalCard("quick-choice");
-    expect(pendingUserInputSubmitAction(card.activePendingUserInputAnswers)).toMatchObject({
+    expect(submitAction(card)).toMatchObject({
       label: "Skip",
       tone: "secondary",
       disabled: false,
     });
     tap();
     const submitted = card.onSubmitUserInput();
-    expect(
-      pendingUserInputSubmitAction(useSelectedThreadRequests().activePendingUserInputAnswers),
-    ).toMatchObject({
+    expect(submitAction(useSelectedThreadRequests())).toMatchObject({
       label: "Submit answer",
       tone: "primary",
       disabled: false,
@@ -919,11 +931,12 @@ describe("mobile task permissions", () => {
       await send();
       expect(state.answer).toHaveBeenCalledTimes(1);
       expect((await attempt)?._tag).toBe("Failure");
+      expect(Alert.alert).toHaveBeenCalledExactlyOnceWith("Could not send the answer", "offline");
       const retained = useSelectedThreadRequests();
       expect(retained.activePendingUserInputDrafts.language).toMatchObject({
         selectedOptionValues: ["TypeScript"],
       });
-      expect(pendingUserInputSubmitAction(retained.activePendingUserInputAnswers)).toMatchObject({
+      expect(submitAction(retained)).toMatchObject({
         label: "Submit answer",
         tone: "primary",
         disabled: false,
@@ -932,6 +945,7 @@ describe("mobile task permissions", () => {
         "Success",
       );
       expect(state.answer).toHaveBeenCalledTimes(2);
+      expect(Alert.alert).toHaveBeenCalledOnce();
       expect(state.answer.mock.calls[1]).toEqual(state.answer.mock.calls[0]);
       expect(state.answer.mock.calls[1]![0].input.answers).toEqual({ language: "TypeScript" });
       expect(telemetry.mock.calls).toEqual([
@@ -941,6 +955,62 @@ describe("mobile task permissions", () => {
       expect(useSelectedThreadRequests().activePendingUserInputAnswers).toEqual({});
     },
   );
+
+  it("shows a failed Submit once and keeps the selected answer for retry", async () => {
+    const { card, tap } = optionalCard("manual-retry");
+    state.answer.mockResolvedValueOnce(
+      AsyncResult.failure(Cause.fail(new Error("Answer refused"))),
+    );
+    expect(tap()).toBe(true);
+    expect((await card.onSubmitUserInput())?._tag).toBe("Failure");
+    expect(Alert.alert).toHaveBeenCalledExactlyOnceWith(
+      "Could not send the answer",
+      "Answer refused",
+    );
+    expect(useSelectedThreadRequests().activePendingUserInputDrafts.language).toMatchObject({
+      selectedOptionValues: ["TypeScript"],
+    });
+    expect((await card.onSubmitUserInput())?._tag).toBe("Success");
+    expect(Alert.alert).toHaveBeenCalledOnce();
+  });
+
+  it.each(["failure", "rejection"])("shows a dismissal %s once and allows retry", async (kind) => {
+    const card = recoverQuestion(optionalCard(`dismiss-${kind}`).request);
+    const error = new Error("Dismissal refused");
+    if (kind === "failure")
+      state.dismiss.mockResolvedValueOnce(AsyncResult.failure(Cause.fail(error)));
+    else state.dismiss.mockRejectedValueOnce(error);
+    const attempt = card.onDismissUserInput();
+    await card.onDismissUserInput();
+    expect(state.dismiss).toHaveBeenCalledOnce();
+    expect((await attempt)?._tag).toBe("Failure");
+    expect(Alert.alert).toHaveBeenCalledExactlyOnceWith("The request failed.", "Dismissal refused");
+    expect((await card.onDismissUserInput())?._tag).toBe("Success");
+    expect(Alert.alert).toHaveBeenCalledOnce();
+  });
+
+  it("keeps interruptions and successful answers and dismissals silent", async () => {
+    const { card, tap } = optionalCard("interrupted-answer");
+    const interrupted = AsyncResult.failure(Cause.interrupt());
+    state.answer.mockResolvedValueOnce(interrupted);
+    expect(tap()).toBe(true);
+    expect((await card.onSubmitUserInput())?._tag).toBe("Failure");
+    expect((await card.onSubmitUserInput())?._tag).toBe("Success");
+
+    const recovered = recoverQuestion(optionalCard("interrupted-dismiss").request);
+    state.dismiss.mockResolvedValueOnce(interrupted);
+    expect((await recovered.onDismissUserInput())?._tag).toBe("Failure");
+    expect((await recovered.onDismissUserInput())?._tag).toBe("Success");
+    expect(Alert.alert).not.toHaveBeenCalled();
+  });
+
+  it("suggests retrying when no failure reason is available", async () => {
+    const { card, tap } = optionalCard("no-reason");
+    state.answer.mockRejectedValueOnce(new Error(""));
+    tap();
+    await card.onSubmitUserInput();
+    expect(Alert.alert).toHaveBeenCalledExactlyOnceWith("Could not send the answer", "Try again.");
+  });
 
   it("retries an offline answer by tapping the already selected option", async () => {
     using telemetry = vi.spyOn(usage, "recordQuestionAnswer");
@@ -986,6 +1056,21 @@ describe("mobile task permissions", () => {
       [{ sentBy: "option", optionTaps: 1, choiceSet: true, elapsedMs: 900, optionCount: 1 }],
       [{ sentBy: "submit", optionTaps: 1, choiceSet: true, elapsedMs: 100, optionCount: 1 }],
     ]);
+  });
+
+  it("refuses a stale Skip after a restart makes the question dismissible", async () => {
+    const { card, request } = optionalCard("recovered");
+    const recovered = recoverQuestion(request);
+    expect(submitAction(recovered)).toEqual({
+      label: "Submit answer",
+      isSkip: false,
+      disabled: true,
+      tone: "secondary",
+    });
+    await card.onSubmitUserInput({ skip: true, optionTaps: 0, elapsedMs: 600 });
+    expect(state.answer).not.toHaveBeenCalled();
+    await recovered.onDismissUserInput();
+    expect(state.dismiss).toHaveBeenCalledOnce();
   });
 
   it("sends an empty answer only for an explicit Skip", async () => {

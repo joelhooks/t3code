@@ -30,7 +30,13 @@ import { useRef, useState } from "react";
 
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { recordQuestionAnswer } from "@t3tools/client-runtime/cartridges";
-import { settlePromise } from "@t3tools/client-runtime/state/runtime";
+import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import {
+  type AtomCommandResult,
+  isAtomCommandInterrupted,
+  settlePromise,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ProviderApprovalDecision } from "@t3tools/contracts/providerPolicy";
 import {
@@ -421,6 +427,32 @@ export function useSelectedThreadRequests() {
     return result;
   };
 
+  const runUserInputCommand = async <A, E>(
+    failureTitle: string,
+    execute: () => Promise<AtomCommandResult<A, E>>,
+  ) => {
+    if (
+      !activePendingUserInput ||
+      !activeRequestKey ||
+      userInputResponsesInFlight.current.has(activeRequestKey)
+    )
+      return;
+    const { requestId } = activePendingUserInput;
+    userInputResponsesInFlight.current.add(activeRequestKey);
+    setRespondingUserInputId(requestId);
+    const attempt = await settlePromise(execute);
+    userInputResponsesInFlight.current.delete(activeRequestKey);
+    setRespondingUserInputId((current) => (current === requestId ? null : current));
+    const result = attempt._tag === "Success" ? attempt.value : attempt;
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      Dialog.alert(
+        m(failureTitle),
+        errorDisplayMessage(squashAtomCommandFailure(result), m) ?? m(msg("Try again.")),
+      );
+    }
+    return result;
+  };
+
   const onSubmitUserInput = async (submission?: QuestionSubmission) => {
     if (
       !selectedThreadShell ||
@@ -437,8 +469,7 @@ export function useSelectedThreadRequests() {
     )?.userInputs[0];
     if (
       request?.requestId !== activePendingUserInput.requestId ||
-      request.responseCapability === "not_resumable" ||
-      userInputResponsesInFlight.current.has(activeRequestKey)
+      request.responseCapability === "not_resumable"
     )
       return;
     // A press can update the draft before React commits a new submit handler.
@@ -519,28 +550,26 @@ export function useSelectedThreadRequests() {
     if (answers === null) return;
     // A draft cleared between render and press must never turn Submit into Skip.
     const isSkip = Object.keys(answers).length === 0;
-    if (isSkip && !submission?.skip) return;
+    if (isSkip && (request.dismissible || !submission?.skip)) return;
     const threadKey = scopedThreadKey(selectedThreadShell.environmentId, selectedThreadShell.id);
     const pick = appAtomRegistry.get(composerDraftsAtom)[threadKey]?.modelSelection;
-    userInputResponsesInFlight.current.add(activeRequestKey);
-    setRespondingUserInputId(request.requestId);
-    // Count dispatches, including failed attempts and manual retries. Never include answer content.
-    recordQuestionAnswer({
-      sentBy: expectedOption !== undefined ? "option" : isSkip ? "skip" : "submit",
-      optionTaps: submission?.optionTaps ?? 0,
-      choiceSet: request.questions.some(
-        (question) =>
-          normalizeSelectedOptionValues(question, drafts[question.id]?.selectedOptionValues)
-            .length > 0,
-      ),
-      elapsedMs: submission?.elapsedMs ?? 0,
-      optionCount: request.questions.reduce(
-        (count, question) => count + question.options.length,
-        0,
-      ),
-    });
-    const attempt = await settlePromise(() =>
-      respondToUserInput({
+    const result = await runUserInputCommand(msg("Could not send the answer"), () => {
+      // Count dispatches, including failed attempts and manual retries. Never include answer content.
+      recordQuestionAnswer({
+        sentBy: expectedOption !== undefined ? "option" : isSkip ? "skip" : "submit",
+        optionTaps: submission?.optionTaps ?? 0,
+        choiceSet: request.questions.some(
+          (question) =>
+            normalizeSelectedOptionValues(question, drafts[question.id]?.selectedOptionValues)
+              .length > 0,
+        ),
+        elapsedMs: submission?.elapsedMs ?? 0,
+        optionCount: request.questions.reduce(
+          (count, question) => count + question.options.length,
+          0,
+        ),
+      });
+      return respondToUserInput({
         environmentId,
         input: {
           threadId,
@@ -551,12 +580,9 @@ export function useSelectedThreadRequests() {
             ? { attachmentsByQuestionId: Object.fromEntries(attachmentsByQuestionId) }
             : {}),
         },
-      }),
-    );
-    userInputResponsesInFlight.current.delete(activeRequestKey);
-    setRespondingUserInputId((current) => (current === request.requestId ? null : current));
-    const result = attempt._tag === "Success" ? attempt.value : attempt;
-    if (result._tag === "Success") {
+      });
+    });
+    if (result?._tag === "Success") {
       collectAnsweredRequestDrafts(environmentId, threadId, request.requestId);
     }
     return result;
@@ -571,18 +597,15 @@ export function useSelectedThreadRequests() {
       return;
     }
 
-    setRespondingUserInputId(activePendingUserInput.requestId);
-    const result = await dismissUserInput({
-      environmentId: selectedThreadShell.environmentId,
-      input: {
-        threadId: selectedThreadShell.id,
-        requestId: activePendingUserInput.requestId,
-      },
-    });
-    setRespondingUserInputId((current) =>
-      current === activePendingUserInput.requestId ? null : current,
+    return runUserInputCommand(msg("The request failed."), () =>
+      dismissUserInput({
+        environmentId: selectedThreadShell.environmentId,
+        input: {
+          threadId: selectedThreadShell.id,
+          requestId: activePendingUserInput.requestId,
+        },
+      }),
     );
-    return result;
   };
 
   return {

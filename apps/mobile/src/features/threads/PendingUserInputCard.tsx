@@ -181,7 +181,9 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
   const m = useMessages();
   const { colorScheme } = useControlTheme();
   const count = props.pendingUserInput.questions.length;
-  const submit = pendingUserInputSubmitAction(props.answers);
+  const submit = pendingUserInputSubmitAction(props.answers, {
+    dismissible: props.pendingUserInput.dismissible,
+  });
   const canRespond = props.pendingUserInput.responseCapability !== "not_resumable";
   const isResponding = props.respondingUserInputId === props.pendingUserInput.requestId;
   const responseDisabled = !canRespond || isResponding;
