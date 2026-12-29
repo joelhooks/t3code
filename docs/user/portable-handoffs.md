@@ -6,6 +6,7 @@ When you switch providers mid-thread, continue after a portable restart, or fork
 
 - Short conversations transfer intact.
 - In longer conversations your messages and decisions go in first: everything you typed, the cards you confirmed and the questions you answered. Then comes open work, such as an unfinished task list or a command without a result. The newest answers fill what is left.
+- Line comments, page annotations, picked elements, and terminal excerpts transfer with the message they were attached to. Your comments come right after your messages; the captured diffs, terminal output, HTML, and styles follow and may be shortened.
 - Messages from other agents, commands and tool calls only get the remaining room. In a thread an agent delegated, that agent's messages are kept like yours, marked as coming from an agent.
 - A very long message, such as a pasted log, keeps its beginning and end.
 - Each message says when it was sent and whether its turn finished, stopped or failed. The new model is told that finished requests are done, and that an earlier yes covers nothing new: expect it to ask again.

@@ -1,5 +1,6 @@
 import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as DateTime from "effect/DateTime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
@@ -7,7 +8,11 @@ import {
   isThreadWorking,
   sortInboxThreadsByReturn,
 } from "./threadInbox.ts";
-import { resolveThreadListRowStatus, resolveThreadListStatus } from "./threadStatus.ts";
+import {
+  hasUnseenCompletion,
+  resolveThreadListRowStatus,
+  resolveThreadListStatus,
+} from "./threadStatus.ts";
 
 const environmentId = EnvironmentId.make("environment-1");
 
@@ -264,6 +269,18 @@ describe("resolveThreadListStatus", () => {
     expect(resolveThreadListRowStatus({ ...row, lastVisitedAt: "2026-03-09T10:01:00.000Z" })).toBe(
       "working",
     );
+    // A scheduled check that said nothing leaves an older result unread, and the failure comes first.
+    const quiet = {
+      ...row,
+      runtime: null,
+      source: {
+        latestRunQuiet: true,
+        lastResultAt: DateTime.makeUnsafe("2026-03-09T10:00:30.000Z"),
+        pendingRuntimeRequest: null,
+      },
+    };
+    expect(resolveThreadListRowStatus({ ...quiet, lastVisitedAt: before })).toBe("failed");
+    expect(hasUnseenCompletion({ ...quiet, lastVisitedAt: before })).toBe(true);
   });
 
   it("reports worktree setup as preparing, and failed only while the latest run failed", () => {

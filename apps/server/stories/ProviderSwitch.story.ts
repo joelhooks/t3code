@@ -231,6 +231,61 @@ describe("Spec: Provider Switch & Context Handoff", () => {
     );
   });
 
+  it.effect("[#65699] Send now on a queued answer keeps it for the session that asked", () => {
+    const t = Thread.ref("scheduled-ask-promote");
+    return story(
+      ...scheduledRunAsks(t),
+      Story.when(Thread.send(t, "keep planning")),
+      Story.turnStarts(t, /keep planning$/),
+      Story.when(Thread.queue(t, "then summarize")),
+      Story.when(Thread.respond(t, "ask", { answers: { q: "Yes" } })),
+      // A turn on another session can't take the answer, so Send now only moves it to the front.
+      Story.when(Thread.promoteQueued(t, 1)),
+      Story.when(Thread.promoteQueued(t)),
+      Story.rejected("OrchestratorDispatchError", /An answer to a scheduled task's question/),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.turnStarts(t, /Delete these\?\nYes$/),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.turnStarts(t, "then summarize"),
+      Story.projection(t, ({ runs, messages }) => {
+        const sessionOf = (prompt: RegExp) =>
+          runs.find((run) =>
+            prompt.test(messages.find((message) => message.id === run.userMessageId)?.text ?? ""),
+          )?.providerThreadId;
+        assert.equal(sessionOf(/Delete these\?/), runs[1]?.providerThreadId);
+        assert.equal(sessionOf(/^then summarize$/), runs[0]?.providerThreadId);
+      }),
+    );
+  });
+
+  it.effect.each([false, true])(
+    "[#65699] Send now after the turn has ended keeps an answer for its session (restarted: %s)",
+    (restarted) => {
+      const t = Thread.ref("scheduled-ask-no-turn");
+      return story(
+        ...scheduledRunAsks(t),
+        Story.when(Thread.send(t, "keep planning")),
+        Story.turnStarts(t, /keep planning$/),
+        Story.when(Thread.respond(t, "ask", { answers: { q: "Yes" } })),
+        Story.when(Thread.stop(t)),
+        Story.call(Provider.interruptTurn, { threadId: t }),
+        Story.succeed(Provider.interruptTurn),
+        Story.emit(Provider.turnInterrupted(t)),
+        Story.runs(t, ["completed", "completed", "interrupted", "queued:held"]),
+        ...(restarted ? [Story.reconcile("startup", { abortInFlightCalls: true })] : []),
+        // A client that has not heard of the end yet still names the ended turn.
+        Story.when(Thread.promoteQueued(t, 0, { shownRun: 2 })),
+        Story.rejected("OrchestratorDispatchError", /./),
+        Story.runs(t, ["completed", "completed", "interrupted", "queued:held"]),
+        Story.when(Thread.resumeQueue(t)),
+        Story.turnStarts(t, /Delete these\?\nYes$/),
+        Story.projection(t, ({ runs }) => {
+          assert.equal(runs[3]?.providerThreadId, runs[1]?.providerThreadId);
+        }),
+      );
+    },
+  );
+
   it.effect("keeps the scheduled question through a refused reply until acceptance", () => {
     const t = Thread.ref("scheduled-question");
     return story(

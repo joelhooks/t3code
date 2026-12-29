@@ -80,7 +80,6 @@ export function createHtmlCardHeightStore() {
       width: number,
       settled: SettledHtmlCardEntry | null,
       size: HtmlCardSize,
-      now: number,
       beforeResize?: () => void,
     ) {
       if (!settled) return reset();
@@ -91,22 +90,26 @@ export function createHtmlCardHeightStore() {
       if (size.width === undefined || Math.abs(size.width - width) > 1) return;
       const thread = scopedThreadKey(settled.environmentId, settled.threadId);
       const fullHeight = htmlRenderFrameHeight(render, width);
-      const height = Math.min(fullHeight, follow(size.height, now));
-      const current = getSnapshot(thread).get(key) ?? fullHeight;
-      if (height > current && pending?.height === height) return;
-      cancelGrowth();
-      if (height === current) return;
-      const apply = () => {
-        pending = undefined;
-        beforeResize?.();
-        save(thread, key, height);
-      };
-      // A reopened page can briefly show unanswered controls while hydration collapses them.
-      if (height > current) {
-        pending = { height, timer: setTimeout(apply, GROWTH_DELAY_MS) };
-      } else {
-        apply();
-      }
+      const page = follow;
+      follow(size.height, width, (measured) => {
+        if (follow !== page) return;
+        const height = Math.min(fullHeight, measured);
+        const current = getSnapshot(thread).get(key) ?? fullHeight;
+        if (height > current && pending?.height === height) return;
+        cancelGrowth();
+        if (height === current) return;
+        const apply = () => {
+          pending = undefined;
+          beforeResize?.();
+          save(thread, key, height);
+        };
+        // A reopened page can briefly show unanswered controls while hydration collapses them.
+        if (height > current) {
+          pending = { height, timer: setTimeout(apply, GROWTH_DELAY_MS) };
+        } else {
+          apply();
+        }
+      });
     }
 
     return { measure, reset };

@@ -25,14 +25,14 @@ it("shrinks only the settled answer at its measured width", () => {
   const store = createHtmlCardHeightStore();
   const page = store.createPage();
   const report = (width: number, height: number) => {
-    page.measure(render, width, answer, { width, height }, 0);
+    page.measure(render, width, answer, { width, height });
     return htmlCardFrameHeight(render, width, answer, store.getSnapshot(thread));
   };
   const full = htmlRenderFrameHeight(render, 360);
-  page.measure(render, 360, null, { width: 360, height: 120 }, 0);
+  page.measure(render, 360, null, { width: 360, height: 120 });
   expect(htmlCardFrameHeight(render, 360, null, store.getSnapshot(thread))).toBe(full);
   expect(report(360, 120)).toBe(120);
-  page.measure(render, 720, answer, { width: 360, height: 120 }, 0);
+  page.measure(render, 720, answer, { width: 360, height: 120 });
   expect(htmlCardFrameHeight(render, 720, answer, store.getSnapshot(thread))).toBe(
     htmlRenderFrameHeight(render, 720),
   );
@@ -47,15 +47,15 @@ it("restores the height on remount and accepts an unchanged measurement for a se
   const size = { width: 360, height: 120 };
   const firstFeed = vi.fn();
   const unmount = store.subscribe(firstFeed);
-  page.measure(render, 360, answer, size, 0);
+  page.measure(render, 360, answer, size);
   unmount();
   const secondFeed = vi.fn();
   const unsubscribe = store.subscribe(secondFeed);
   expect(htmlCardFrameHeight(render, 360, answer, store.getSnapshot(thread))).toBe(120);
   const again = { ...answer, sentAt: "2026-01-01T00:01:00Z" };
   const reopened = store.createPage();
-  reopened.measure(render, 360, again, size, 1);
-  reopened.measure(render, 360, again, size, 2);
+  reopened.measure(render, 360, again, size);
+  reopened.measure(render, 360, again, size);
   expect(htmlCardFrameHeight(render, 360, again, store.getSnapshot(thread))).toBe(120);
   expect(firstFeed).toHaveBeenCalledTimes(1);
   expect(secondFeed).toHaveBeenCalledTimes(1);
@@ -67,13 +67,13 @@ it("evicts the oldest of 201 measurements across threads and keeps the latest", 
   const page = store.createPage();
   const other = { ...answer, threadId: ThreadId.make("other") };
   const otherThread = scopedThreadKey(other.environmentId, other.threadId);
-  page.measure(render, 360, answer, { width: 360, height: 120 }, 0);
+  page.measure(render, 360, answer, { width: 360, height: 120 });
   const first = store.getSnapshot(thread);
   for (let width = 360; width < 559; width++) {
-    page.measure(render, width, other, { width, height: 150 }, 0);
+    page.measure(render, width, other, { width, height: 150 });
   }
   expect(store.getSnapshot(thread)).toBe(first);
-  page.measure(render, 559, other, { width: 559, height: 180 }, 0);
+  page.measure(render, 559, other, { width: 559, height: 180 });
   expect(htmlCardFrameHeight(render, 360, answer, store.getSnapshot(thread))).toBe(
     htmlRenderFrameHeight(render, 360),
   );
@@ -92,7 +92,7 @@ function cachedCard() {
     return {
       reset: page.reset,
       report: (height: number, settled: typeof answer | null = answer) =>
-        page.measure(render, 360, settled, { width: 360, height }, 0),
+        page.measure(render, 360, settled, { width: 360, height }),
     };
   };
   open().report(120);
@@ -167,6 +167,9 @@ it("cancels growth on shrink, withdrawal and page teardown", () => {
   expect(vi.getTimerCount()).toBe(1);
   page.reset();
   expect(vi.getTimerCount()).toBe(0);
-  vi.advanceTimersByTime(300);
+  // A page that grows on every resize can still have a delayed measurement in flight.
+  for (let height = 101; height <= 109; height++) report(height);
+  page.reset();
+  vi.runAllTimers();
   expect(card.height()).toBe(100);
 });

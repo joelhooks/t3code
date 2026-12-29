@@ -3,7 +3,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeZlib from "node:zlib";
 
 import type { UsageProviderKind } from "@t3tools/contracts/usage";
-import type { TranscriptUsageFormat } from "@t3tools/provider-core/server/usage";
+import type { TranscriptUsageFormat, UsageRecord } from "@t3tools/provider-core/server/usage";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -99,7 +99,7 @@ export const makeScanStore = Effect.fn("UsageScanStore.make")(function* (
     Effect.withTracerEnabled(false),
   );
 
-  const readScan = Effect.gen(function* () {
+  const readScan = Effect.fnUntraced(function* (pool: Map<string, UsageRecord>) {
     const sql = yield* open({ readonly: true });
     // One read transaction, so a save by another server cannot change rows between reads.
     return yield* sql.withTransaction(
@@ -119,7 +119,7 @@ export const makeScanStore = Effect.fn("UsageScanStore.make")(function* (
           const decoded = Option.liftThrowable(() =>
             NodeZlib.zstdDecompressSync(row!.entry).toString("utf8"),
           )().pipe(Option.flatMap(decodeJson), Option.getOrNull);
-          for (const [path, entry] of decodeScanCache(decoded, formats)) {
+          for (const [path, entry] of decodeScanCache(decoded, formats, pool)) {
             files.set(path, entry);
             ids.set(path, id);
             entries.add(entry);
@@ -133,19 +133,23 @@ export const makeScanStore = Effect.fn("UsageScanStore.make")(function* (
         return { files, extra, complete };
       }),
     );
-  }).pipe(Effect.scoped);
+  }, Effect.scoped);
 
-  /** Undefined when nothing usable is saved. A damaged file is removed and costs a full scan. */
-  const load = exists.pipe(
-    Effect.flatMap((found) => (found ? readScan : Effect.undefined)),
-    Effect.catch((error) =>
-      Effect.logWarning("Usage cache unreadable; scanning again", { cause: error }).pipe(
-        Effect.andThen(removeIfDamaged(error)),
-        Effect.as(undefined),
+  /**
+   * Undefined when nothing usable is saved. A damaged file is removed and costs a full scan. Rows
+   * stand alone on disk; `pool` makes Claude's forked transcripts share their records again.
+   */
+  const load = (pool: Map<string, UsageRecord>) =>
+    exists.pipe(
+      Effect.flatMap((found) => (found ? readScan(pool) : Effect.undefined)),
+      Effect.catch((error) =>
+        Effect.logWarning("Usage cache unreadable; scanning again", { cause: error }).pipe(
+          Effect.andThen(removeIfDamaged(error)),
+          Effect.as(undefined),
+        ),
       ),
-    ),
-    Effect.withTracerEnabled(false),
-  );
+      Effect.withTracerEnabled(false),
+    );
 
   const save = Effect.fn("UsageScanStore.save")(
     function* (cache: ScanCache, extra: ScanExtra) {

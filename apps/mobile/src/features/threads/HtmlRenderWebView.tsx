@@ -380,14 +380,7 @@ export function HtmlRenderWebView(props: {
           if (size) {
             const frame = props.inlineFrame;
             if (frame && settled) {
-              page.measure(
-                frame.render,
-                frame.width,
-                settled,
-                size,
-                performance.now(),
-                frame.beforeResize,
-              );
+              page.measure(frame.render, frame.width, settled, size, frame.beforeResize);
             }
             return;
           }

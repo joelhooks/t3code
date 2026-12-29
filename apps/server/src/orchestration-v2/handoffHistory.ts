@@ -11,7 +11,10 @@ import {
   type OrchestrationV2Run,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
-import { historicalMessage } from "@t3tools/provider-core/server/handoffBudget";
+import {
+  type HistoricalAttachedContext,
+  historicalMessage,
+} from "@t3tools/provider-core/server/handoffBudget";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
@@ -142,6 +145,8 @@ export const handoffMessages = Effect.fn("orchestrationV2.handoffMessages")(func
   readonly director: ThreadDirector | null;
   /** Where secret cards write files. A command that names it can print a secret, so it stays out. */
   readonly secretFilesDir: string;
+  /** What the person attached to a message, without its secrets. */
+  readonly attached?: (item: UserMessage) => HistoricalAttachedContext | undefined;
 }) {
   const runs = new Map(input.runs?.map((run) => [run.id, run]));
   const answered = new Set<string>(
@@ -205,6 +210,7 @@ export const handoffMessages = Effect.fn("orchestrationV2.handoffMessages")(func
     return [
       {
         ...message,
+        ...input.attached?.(item),
         ...facts,
         sender,
         ...(resumed ? { usageLimitResume: true } : {}),
@@ -221,7 +227,10 @@ export const handoffMessages = Effect.fn("orchestrationV2.handoffMessages")(func
   for (const item of input.items) {
     for (const message of read(item)) {
       messages.push({ ...message, text: removeSecrets(message.text) });
-      unbroken += message.text.length;
+      unbroken +=
+        message.text.length +
+        (message.attachedComments?.length ?? 0) +
+        (message.attachedExcerpts?.length ?? 0);
     }
     // A long thread holds megabytes, and nothing else on the server runs meanwhile.
     if (unbroken < CLEAN_CHARS_AT_ONCE) continue;
@@ -288,7 +297,14 @@ function renderMessage(
     author(message),
     message.role === "user" ? outcome(message) : undefined,
   ].filter((part) => part !== undefined);
-  return `[Earlier: ${label.join("; ")}]\n${message.text}`;
+  return [
+    `[Earlier: ${label.join("; ")}]`,
+    message.text,
+    message.attachedComments,
+    message.attachedExcerpts,
+  ]
+    .filter((part) => part !== undefined)
+    .join("\n");
 }
 
 /** What the model reads, in order: `context`, the record, open work, then `closing`. */
@@ -489,12 +505,17 @@ export function selectHandoffHistory(input: {
   // The blank line between messages is four bytes in JSON.
   const messageCost = (message: OrchestrationV2HistoricalMessage): number =>
     jsonBytes(renderMessage(message)) + 4 + PART_BYTES + threadBytes;
-  const whole = input.messages.reduce((sum, message) => sum + messageCost(message), 0);
+  // Weighed apart from their messages, so an excerpt never costs one its place or its length.
+  const stored = input.messages.map(
+    ({ attachedComments: _, attachedExcerpts: __, ...message }): OrchestrationV2HistoricalMessage =>
+      message,
+  );
+  const whole = stored.reduce((sum, message) => sum + messageCost(message), 0);
   const limit = Math.min(MESSAGE_BYTES, Math.max(400, Math.floor(input.budget / 8)));
   const messages =
     whole <= Math.min(room, input.fill)
-      ? input.messages
-      : input.messages.map((message) =>
+      ? stored
+      : stored.map((message) =>
           cutMiddle(message, message.openWork ? Math.min(OPEN_WORK_BYTES, limit * 3) : limit),
         );
 
@@ -523,6 +544,25 @@ export function selectHandoffHistory(input: {
       )
         return;
   };
+  /** No read brings back what was attached, unlike an item that was left out. Newest first. */
+  const addAttached = (field: keyof HistoricalAttachedContext, within: number) => {
+    for (let index = messages.length - 1; index >= 0; index--) {
+      const { attachedComments, attachedExcerpts } = input.messages[index]!;
+      const text = field === "attachedComments" ? attachedComments : attachedExcerpts;
+      if (text === undefined || !selected.has(index)) continue;
+      // An excerpt is no use without the comment made on it.
+      if (
+        field === "attachedExcerpts" &&
+        attachedComments !== undefined &&
+        messages[index]!.attachedComments === undefined
+      )
+        continue;
+      const cost = jsonBytes(`\n${text}`) - 2;
+      if (used + cost > within) continue;
+      messages[index] = { ...messages[index]!, [field]: text };
+      used += cost;
+    }
+  };
   const findLast = (wanted: (message: OrchestrationV2HistoricalMessage) => boolean) =>
     messages.findLastIndex((message) => message.aside !== true && wanted(message));
 
@@ -544,6 +584,8 @@ export function selectHandoffHistory(input: {
     room,
   );
   addNewest(isKept, room);
+  // Comments are the person's words, so they rank with the requests, behind every one of those.
+  addAttached("attachedComments", room);
 
   // A thread whose requests alone pass `fill` still gets its newest answers.
   const fill = Math.min(room, Math.max(input.fill, used + input.fill / 4));
@@ -557,6 +599,7 @@ export function selectHandoffHistory(input: {
   const finals = new Set(lastAnswers.values());
   // A request beside its answer reads as done.
   addNewest((message, index) => finals.has(index) && asked.has(message.runId), fill);
+  addAttached("attachedExcerpts", fill);
   addNewest((_, index) => finals.has(index), fill);
   addNewest((message) => omissionKind(message) === "answer", fill);
   addNewest((message) => omissionKind(message) === "mail", fill);
