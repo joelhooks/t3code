@@ -62,13 +62,41 @@ describe("contextBoundaryOrdinal", () => {
     assert.strictEqual(contextBoundaryOrdinal(projection), 0);
     assert.strictEqual(turnItemsSinceContextBoundary(projection).boundary, 0);
   });
+
+  it("keeps the conversation across a scheduled fresh run with only user messages", () => {
+    const turnItems = [
+      prompt(1, "run-1", "message-1"),
+      prompt(4, null, "message-2", "task-scheduled"),
+    ];
+    const projection = {
+      runs: [run(1, "completed"), run(2, "completed", true)],
+      turnItems,
+    };
+
+    assert.strictEqual(contextBoundaryOrdinal(projection), 0);
+    assert.deepStrictEqual(turnItemsSinceContextBoundary(projection).turnItems, turnItems);
+  });
+
+  it("keeps /clear and later prompts when only user messages are loaded", () => {
+    const clear = prompt(4, "run-2", "message-2");
+    const scheduled = prompt(9, "run-3", "message-3", "task-scheduled");
+    const projection = {
+      runs: [run(1, "completed"), run(2, "completed", true), run(3, "running", true)],
+      turnItems: [prompt(1, "run-1", "message-1"), clear, scheduled],
+    };
+
+    assert.deepStrictEqual(turnItemsSinceContextBoundary(projection), {
+      boundary: 2,
+      turnItems: [clear, scheduled],
+    });
+  });
 });
 
 function prompt(
   ordinal: number,
   runId: string | null,
   messageId: string,
-  scheduledTaskId: string,
+  scheduledTaskId?: string,
 ): OrchestrationV2TurnItem {
   return {
     createdBy: "user",
@@ -89,7 +117,9 @@ function prompt(
     updatedAt: now,
     type: "user_message",
     messageId: MessageId.make(messageId),
-    scheduledTaskId: ScheduledTaskId.make(scheduledTaskId),
+    ...(scheduledTaskId === undefined
+      ? {}
+      : { scheduledTaskId: ScheduledTaskId.make(scheduledTaskId) }),
     inputIntent: "turn_start",
     text: "",
     attachments: [],
