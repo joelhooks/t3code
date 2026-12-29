@@ -157,7 +157,28 @@ it("guards the next card against a second tap in the same spot", () => {
   expect(card.props.onSubmit).toHaveBeenCalledOnce();
 });
 
-it.each(["scroll or height change", "unblock"])(
+it("keeps the original send when the footer changes height and scrolls 50 ms after a tap", () => {
+  using card = mount();
+  vi.advanceTimersByTime(600);
+  card.actions.selectOption(question, "Blue");
+  vi.advanceTimersByTime(50);
+  card.actions.restartGuard();
+  vi.advanceTimersByTime(149);
+  expect(card.props.onSubmit).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(1);
+  expect(card.props.onSubmit).toHaveBeenCalledExactlyOnceWith({
+    expectedOption: "Blue",
+    optionTaps: 1,
+    elapsedMs: 800,
+  });
+  vi.advanceTimersByTime(449);
+  card.actions.skip();
+  card.actions.selectOption(question, "Green");
+  vi.advanceTimersByTime(200);
+  expect(card.props.onSubmit).toHaveBeenCalledOnce();
+});
+
+it.each(["drag", "unblock"])(
   "cancels on %s and restarts only the guard, measured from the last event",
   (event) => {
     using card = mount();
@@ -165,7 +186,7 @@ it.each(["scroll or height change", "unblock"])(
     card.actions.selectOption(question, "Blue");
     vi.advanceTimersByTime(100);
     if (event === "unblock") card.render(true);
-    else card.actions.restartGuard();
+    else card.actions.beginDrag();
     vi.advanceTimersByTime(500);
     if (event === "unblock") card.render(false);
     else card.actions.restartGuard();
@@ -181,6 +202,22 @@ it.each(["scroll or height change", "unblock"])(
       optionTaps: 3,
       elapsedMs: 2200,
     });
+  },
+);
+
+it.each(["option", "custom"])(
+  "allows explicit %s submission while focus blocks Skip and automatic answers",
+  (kind) => {
+    using card = mount();
+    card.render(true);
+    vi.advanceTimersByTime(600);
+    card.actions.skip();
+    card.actions.selectOption(question, "Blue");
+    vi.advanceTimersByTime(200);
+    expect(card.props.onSubmit).not.toHaveBeenCalled();
+    if (kind === "custom") card.actions.changeCustomAnswer(question.id, "Other");
+    card.actions.submit();
+    expect(card.props.onSubmit).toHaveBeenCalledExactlyOnceWith({ optionTaps: 1, elapsedMs: 800 });
   },
 );
 

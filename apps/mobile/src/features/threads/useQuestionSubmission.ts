@@ -30,8 +30,8 @@ export function useQuestionSubmission(
     if (timer.current !== null) clearTimeout(timer.current);
     timer.current = null;
   });
+  // Ticking can wrap the footer and move the scroll view after a valid tap.
   const restartGuard = useStableCallback(() => {
-    cancel();
     card.current.stillSince = performance.now();
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- measure from card appearance, not request creation or a streaming rerender
@@ -48,7 +48,8 @@ export function useQuestionSubmission(
 
   const submit = useStableCallback(
     (requestKey: string, intent: Pick<QuestionSubmission, "expectedOption" | "skip"> = {}) => {
-      if (requestKey !== card.current.key || blocked) return;
+      if (requestKey !== card.current.key) return;
+      if (blocked && (intent.skip || intent.expectedOption !== undefined)) return;
       const now = performance.now();
       if (intent.skip && now - card.current.stillSince < SETTLE_MS) return;
       cancel();
@@ -62,6 +63,10 @@ export function useQuestionSubmission(
   return {
     cancel,
     restartGuard,
+    beginDrag() {
+      cancel();
+      restartGuard();
+    },
     submit: () => submit(key),
     skip: () => submit(key, { skip: true }),
     selectOption(question: ThreadUserInputQuestion, value: string) {

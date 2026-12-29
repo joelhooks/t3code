@@ -267,7 +267,7 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
         keyboardShouldPersistTaps="handled"
         nestedScrollEnabled
         onScroll={actions.restartGuard}
-        onScrollBeginDrag={actions.restartGuard}
+        onScrollBeginDrag={actions.beginDrag}
         onScrollEndDrag={actions.restartGuard}
         onMomentumScrollEnd={actions.restartGuard}
         showsVerticalScrollIndicator
