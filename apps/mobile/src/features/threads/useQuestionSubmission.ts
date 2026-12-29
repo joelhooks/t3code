@@ -3,25 +3,32 @@ import {
   userInputDraftKey,
   type ThreadUserInputQuestion,
 } from "@t3tools/client-runtime/state/thread-requests";
+import type { PendingUserInput } from "@t3tools/client-runtime/work-log/thread-feed";
+import type { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { useStableCallback } from "../../lib/useStableCallback";
 import type { QuestionSubmission } from "../../state/use-selected-thread-requests";
-import type { PendingUserInputCardProps } from "./PendingUserInputCard";
 
 const SETTLE_MS = 600;
 const OPTION_SUBMIT_DELAY_MS = 200;
 
-export function useQuestionSubmission(
-  props: Pick<
-    PendingUserInputCardProps,
-    | "environmentId"
-    | "threadId"
-    | "pendingUserInput"
-    | "onSelectOption"
-    | "onChangeCustomAnswer"
-    | "onSubmit"
-  >,
-  blocked: boolean,
-) {
+interface QuestionSubmissionProps {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly pendingUserInput: PendingUserInput;
+  readonly onSelectOption: (
+    requestId: RuntimeRequestId,
+    question: ThreadUserInputQuestion,
+    value: string,
+  ) => boolean;
+  readonly onChangeCustomAnswer: (
+    requestId: RuntimeRequestId,
+    questionId: string,
+    customAnswer: string,
+  ) => void;
+  readonly onSubmit: (submission: QuestionSubmission) => Promise<unknown>;
+}
+
+export function useQuestionSubmission(props: QuestionSubmissionProps, blocked: boolean) {
   const { requestId, questions } = props.pendingUserInput;
   const key = userInputDraftKey(props.environmentId, props.threadId, requestId);
   const card = useRef({ key, appearedAt: 0, stillSince: 0, optionTaps: 0 });
