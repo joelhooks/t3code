@@ -744,6 +744,14 @@ describe("thread outbox", () => {
     ).toBe(true);
   });
 
+  it("remembers an unseen transcript across an outbox restart", () => {
+    const message = {
+      ...queuedMessage({ messageId: "dictated", createdAt: "2026-06-08T10:00:05.000Z" }),
+      spokenUnseen: true,
+    };
+    expect(decodeQueuedThreadMessage(encodeQueuedThreadMessage(message))).toEqual(message);
+  });
+
   it("round-trips creationSource html_card through outbox encoding while keeping legacy messages compatible", () => {
     const htmlCard = {
       ...queuedMessage({

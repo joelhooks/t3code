@@ -1,3 +1,4 @@
+import { type ComposerTap, composerTap } from "@t3tools/client-runtime/draft-origin";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { cleanSpeechTranscript } from "@t3tools/shared/speechCleanup";
 import { useAtomValue } from "@effect/atom-react";
@@ -141,7 +142,11 @@ export type VoiceInputSnapshot = {
   readonly elapsedSeconds: number;
   readonly focusedOwners: ReadonlySet<string>;
   /** A send waits until the recording or transcript is in the owner's draft. */
-  readonly pendingSend: { readonly ownerKey: string; readonly committed: boolean } | null;
+  readonly pendingSend: {
+    readonly ownerKey: string;
+    readonly committed: boolean;
+    readonly tap: ComposerTap;
+  } | null;
   readonly rawAudio: boolean;
 };
 
@@ -240,22 +245,22 @@ class GlobalVoiceSession {
     ) {
       return false;
     }
-    this.setPendingSend({ ownerKey, committed: false });
+    this.setPendingSend({ ownerKey, committed: false, tap: composerTap(!this.snapshot.rawAudio) });
     if (phase === "recording") void this.controller?.stop();
     return true;
   }
 
   /** Claims the owner's queued send once it may fire; the caller then sends the draft. */
-  takePendingSend(ownerKey: string): boolean {
+  takePendingSend(ownerKey: string): ComposerTap | null {
     const pending = this.snapshot.pendingSend;
     if (
       pending?.ownerKey !== ownerKey ||
       resolvePendingVoiceSend(this.snapshot.state.phase, pending.committed) !== "fire"
     ) {
-      return false;
+      return null;
     }
     this.setPendingSend(null);
-    return true;
+    return pending.tap;
   }
 
   cancelPendingSend(ownerKey: string): void {

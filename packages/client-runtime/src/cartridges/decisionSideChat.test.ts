@@ -6,11 +6,17 @@ import { projectComposerContextForProvider } from "@t3tools/shared/composerConte
 import * as Schema from "effect/Schema";
 
 import { formatDecisionSideChatTitle } from "./decisionInbox.ts";
-import { decisionItemKey } from "./decisionInboxAnswer.ts";
+import {
+  decisionItemKey,
+  decisionNoteSend,
+  editDecisionNote,
+  initialDecisionAnswerDraft,
+} from "./decisionInboxAnswer.ts";
 import {
   buildDecisionSideChatMessagePayload,
   buildDecisionSideChatNotePayload,
   decisionSideChatKeyForItem,
+  decisionSideChatNote,
   findDecisionSideChatForThread,
   hydratePersistedDecisionSideChatsInMap,
   parsePersistedDecisionSideChats,
@@ -69,6 +75,36 @@ const THREAD_A = ThreadId.make("thread-a");
 const THREAD_B = ThreadId.make("thread-b");
 
 describe("decisionSideChat", () => {
+  it("vouches only for an entire note from the field, without the decision reference", () => {
+    const item = makeItem();
+    const empty = initialDecisionAnswerDraft(item);
+    for (const source of ["editor", "dictation"] as const) {
+      const note = decisionNoteSend(editDecisionNote(empty, "  please proceed  ", source));
+      expect(decisionSideChatNote(item, note, false)).toEqual({
+        text: "please proceed",
+        typedByPerson: true,
+      });
+      expect(decisionSideChatNote(item, note, true)).toEqual(
+        buildDecisionSideChatNotePayload(item, note.text),
+      );
+      const unseen = { ...note, tap: { ...note.tap, spokenUnseen: true as const } };
+      for (const attach of [false, true]) {
+        const message = decisionSideChatNote(item, unseen, attach);
+        expect(message).toMatchObject({ spokenUnseen: true });
+        expect(message).not.toHaveProperty("typedByPerson");
+      }
+    }
+    const inserted = editDecisionNote(empty, "suggested note", "unverified");
+    const modified = editDecisionNote(inserted, "suggested note!", "editor");
+    const cleared = editDecisionNote(modified, "", "editor");
+    const undone = editDecisionNote(cleared, modified.note, "editor");
+    for (const draft of [inserted, modified, undone]) {
+      expect(decisionSideChatNote(item, decisionNoteSend(draft), false)).toEqual({
+        text: draft.note,
+      });
+    }
+  });
+
   it("formats a concise side-chat title from the decision card", () => {
     expect(formatDecisionSideChatTitle(makeItem({ title: "  Ship\n  the release?  " }))).toBe(
       "Ship the release?",

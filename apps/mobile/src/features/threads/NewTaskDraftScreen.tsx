@@ -1,6 +1,6 @@
 import { createWorktreeWhileTyping } from "@t3tools/client-runtime/state/vcs";
 import { T, useGT, useMessages, Var } from "gt-react-native";
-import { isTypedEdit } from "@t3tools/client-runtime/draft-origin";
+import { type ComposerTap, isTypedEdit } from "@t3tools/client-runtime/draft-origin";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { DraftEnvironmentControl } from "./DraftEnvironmentControl";
 import { NativeScrollEdgeEffectsContext } from "../../native/NativeScrollViewMarker";
@@ -661,7 +661,9 @@ export function NewTaskDraftScreen(props: {
     locked: isComposerInteractionLocked,
   });
 
-  async function handleStart(): Promise<import("@t3tools/contracts/baseSchemas").MessageId | null> {
+  async function handleStart(
+    tap?: ComposerTap,
+  ): Promise<import("@t3tools/contracts/baseSchemas").MessageId | null> {
     const selectedProject = flow.selectedProject;
     const draftKey = flow.draftKey;
     if (
@@ -753,6 +755,7 @@ export function NewTaskDraftScreen(props: {
     }
 
     const message = flow.buildPendingTaskMessage(creationMetadata, {
+      tap,
       currentCheckoutBranch: queuesInsteadOfStarting ? null : flow.currentCheckoutBranchName,
     });
     if (!message) {
@@ -1216,7 +1219,7 @@ export function NewTaskDraftScreen(props: {
         onRemoveDraftImage={flow.removeAttachment}
         onStopThread={() => {}}
         onResumeQueue={null}
-        onSendMessage={handleStart}
+        onSendMessage={(_followUp, _beforeDispatch, _onWillEnqueue, tap) => handleStart(tap)}
         offersSideChat={false}
         onSendCommand={async () => null}
         onReconnectEnvironment={() => onReconnectEnvironment(selectedProject.environmentId)}

@@ -1,3 +1,11 @@
+import {
+  type DraftOrigin,
+  type ComposerTap,
+  composerTap,
+  isTypedEdit,
+  nextDraftOrigin,
+  noteReplacedDraft,
+} from "../draftOrigin.ts";
 import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts/orchestrationV2";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
@@ -31,6 +39,7 @@ export interface DecisionAnswerDraft {
   readonly values: Readonly<Record<string, string>>;
   readonly rows: ReadonlyArray<string>;
   readonly note: string;
+  readonly noteOrigin?: DraftOrigin | undefined;
 }
 
 export type DecisionItemRef = Pick<DecisionInboxItem, "project" | "itemId">;
@@ -197,8 +206,27 @@ export function resolveDecisionAnswerDraft(
     values: {},
     rows: item.rows?.items.filter((row) => row.on).map((row) => row.v) ?? [],
     note: saved?.note ?? "",
+    ...(saved?.noteOrigin ? { noteOrigin: saved.noteOrigin } : {}),
   };
 }
+
+export function editDecisionNote(
+  draft: DecisionAnswerDraft,
+  note: string,
+  source: "editor" | "dictation" | "unverified",
+): DecisionAnswerDraft {
+  const before = { text: draft.note, origin: draft.noteOrigin };
+  noteReplacedDraft(before, { text: note });
+  const typed = source === "dictation" || (source === "editor" && isTypedEdit(before, note));
+  return { ...draft, note, noteOrigin: typed ? nextDraftOrigin(before, note, true) : undefined };
+}
+
+export const decisionNoteSend = (draft: DecisionAnswerDraft, tap: ComposerTap = composerTap()) => ({
+  text: draft.note.trim(),
+  origin: draft.noteOrigin,
+  tap,
+});
+export type DecisionNoteSend = ReturnType<typeof decisionNoteSend>;
 
 export function toggleDecisionRow(draft: DecisionAnswerDraft, value: string): DecisionAnswerDraft {
   return {

@@ -87,6 +87,8 @@ const QueuedNewChat = Schema.Struct({
   /** Context chips the first message carries, such as the pull request it is about. */
   context: Schema.optional(OrchestrationMessageContext),
   createdAt: Schema.String,
+  creationSource: Schema.optional(Schema.Literals(["mobile", "html_card"])),
+  spokenUnseen: Schema.optional(Schema.Boolean),
   /** Why the server refused it; it then waits for Retry or Delete. */
   failure: Schema.optional(Schema.String),
 });
@@ -375,10 +377,13 @@ async function deliver(chat: QueuedNewChat) {
         environmentId: chat.environmentId,
         input: {
           commandId: chat.commandId,
-          creationSource: "mobile",
+          creationSource: chat.creationSource ?? "mobile",
           threadId: chat.threadId,
           message: {
             messageId: chat.messageId,
+            ...(chat.creationSource === "mobile"
+              ? { tappedAt: chat.createdAt, ...(chat.spokenUnseen ? { spokenUnseen: true } : {}) }
+              : {}),
             role: "user",
             text: restoreAttachmentOnlyBootstrapPrompt(chat.text, uploaded.references.length > 0),
             attachments: uploaded.references,
@@ -594,11 +599,12 @@ export async function enqueueNewChat(
 
 /** Sends a refused chat again. */
 export function retryQueuedChat(messageId: MessageId): Promise<boolean> {
+  const createdAt = new Date().toISOString();
   return runSerialized(async () => {
     const chats = readOutbox().map((chat) => {
       if (chat.messageId !== messageId) return chat;
       const { failure: _failure, ...retry } = chat;
-      return retry;
+      return { ...retry, createdAt };
     });
     try {
       await writeOutbox(chats);

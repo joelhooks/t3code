@@ -1,3 +1,4 @@
+import { type ComposerTap } from "@t3tools/client-runtime/draft-origin";
 import {
   type ActiveTurnComposerAction,
   resolveComposerDispatchMode,
@@ -393,6 +394,7 @@ export function sendMessage(
     /** The model the composer shows; without it, the composer's pick. */
     readonly modelSelection?: ModelSelection | null;
     readonly creationSource?: OrchestrationV2CreationSource;
+    readonly tap?: ComposerTap | undefined;
     /** For a sender that keeps the text until then: the message may wait for a reconnect. */
     readonly onSent?: () => void;
   },
@@ -449,6 +451,7 @@ export function sendMessage(
         message: {
           messageId: input.ids?.messageId ?? MessageId.make(randomUUID()),
           htmlCardAction: input.htmlCardAction,
+          ...input.tap,
           role: "user",
           text: restoreAttachmentOnlyBootstrapPrompt(
             input.text,

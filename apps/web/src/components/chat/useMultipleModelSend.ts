@@ -1,3 +1,4 @@
+import { type ComposerTap } from "@t3tools/client-runtime/draft-origin";
 import { useMessages, msg, plural, part } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
@@ -89,6 +90,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
     draftSendState(routeThreadKey);
 
   return async ({
+    tap,
     threadId,
     project,
     branch,
@@ -103,6 +105,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
     isCurrentSend,
     draftChangedDuringPreparation,
   }: {
+    readonly tap: ComposerTap | undefined;
     readonly threadId: ThreadId;
     readonly project: EnvironmentProject;
     readonly branch: string;
@@ -180,7 +183,9 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
                 environmentId,
                 input: {
                   threadId: targetThreadId,
+                  creationSource: tap ? "web" : "html_card",
                   message: {
+                    ...tap,
                     messageId: newMessageId(),
                     role: "user",
                     attachments,

@@ -9,6 +9,7 @@ import {
   ProviderSessionId,
   RunId,
   RuntimeRequestId,
+  ScheduledTaskId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
@@ -127,6 +128,55 @@ describe("who sent a message", () => {
     expect(senderOf(stampCommand(vouching, undefined))).toBeUndefined();
   });
 
+  it("accepts only canonical client times and never vouches for an unseen transcript", () => {
+    const tappedAt = "2026-01-01T09:58:00.000Z";
+    const input = { ...send, typedByPerson: true, spokenUnseen: true };
+    expect(senderOf(stampCommand({ ...input, tappedAt }, phone))).toEqual({
+      ...sentByPhone,
+      tappedAt,
+      spokenUnseen: true,
+    });
+    for (const invalid of [
+      undefined,
+      null,
+      0,
+      {},
+      ["bad"],
+      "yesterday",
+      "2026-02-30T00:00:00.000Z",
+      "2026-01-01",
+      "2026-01-01T00:00:00.000+01:00",
+      "+999999-01-01T00:00:00.000Z",
+    ]) {
+      expect(senderOf(stampCommand({ ...input, tappedAt: invalid }, phone))).toEqual({
+        ...sentByPhone,
+        spokenUnseen: true,
+      });
+    }
+  });
+
+  it("discards composer claims for programs, guests, schedules and cards", () => {
+    for (const marks of [{ typedByPerson: true }, { spokenUnseen: true }]) {
+      const input = { ...send, ...marks, tappedAt: receivedAt };
+      const bot = { ...phone, deviceType: "bot" as const };
+      expect(senderOf(stampCommand(input, bot))).toEqual({
+        ...sentByPhone,
+        sentBy: { ...phoneSession, deviceType: "bot" },
+      });
+      for (const command of [
+        { ...input, createdBy: "agent" as const },
+        { ...input, creationSource: "mcp" as const },
+        { ...input, creationSource: "html_card" as const },
+        { ...input, scheduledTaskId: ScheduledTaskId.make("scheduled") },
+        { ...input, senderThreadId: send.threadId },
+      ])
+        expect(senderOf(stampCommand(command, phone))).toEqual(sentByPhone);
+      expect(
+        senderOf(stampCommand({ ...input, guestMessageId: GuestMessageId.make("guest") }, phone)),
+      ).toBeUndefined();
+    }
+  });
+
   it.each([
     ["one session that vouches for every other edit", [phone, phone], [true, false]],
     [
@@ -139,7 +189,7 @@ describe("who sent a message", () => {
       const message: OrchestrationV2ConversationMessage = withClientSender(
         makeMessage(send.threadId, send.messageId, DateTime.makeUnsafe(0), { role: "user" }),
         phone,
-        true,
+        { typedByPerson: true },
       );
       for (let edit = 1; edit <= count; edit++) {
         const command = stampCommand(
@@ -272,7 +322,11 @@ it.effect("keeps the stamp in the database and out of every wire encoding", () =
     yield* sink.write({
       events: [
         threadCreatedEvent("stored:thread", makeThread(threadId, now), now),
-        messageUpdatedEvent("stored:stamped", withClientSender(message, phone, true), now),
+        messageUpdatedEvent(
+          "stored:stamped",
+          withClientSender(message, phone, { typedByPerson: true }),
+          now,
+        ),
         messageUpdatedEvent("stored:old", { ...message, id: MessageId.make("old") }, now),
       ],
     });

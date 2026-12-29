@@ -1,3 +1,4 @@
+import { type ComposerTap, composerTap } from "@t3tools/client-runtime/draft-origin";
 import { leadingBoundary } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import { useAtomValue } from "@effect/atom-react";
 import {
@@ -629,6 +630,7 @@ export const Composer = memo(function Composer(props: {
     attachments: ReadonlyArray<DraftAttachment>,
     /** The records the text's mention chips name. */
     context: OrchestrationMessageContext | undefined,
+    tap: ComposerTap | undefined,
   ) => Promise<string | null>;
   readonly placeholder?: string;
   /** True when the thread's workspace folder is missing; blocks sending new messages. */
@@ -1255,6 +1257,7 @@ export const Composer = memo(function Composer(props: {
     text: string,
     records: ReturnType<typeof composerDraftContext>,
     sendingReviewCommentIds: NonNullable<Parameters<typeof takeReviewComments>[2]>,
+    tap: ComposerTap | undefined,
   ) => {
     setError(null);
     const approvals = props.run?.approvals ?? [];
@@ -1395,7 +1398,7 @@ export const Composer = memo(function Composer(props: {
       // stored draft, so only that clears. Held until it answers, so a running upload finishes.
       clearComposerDraft(draftKey);
       setHandingOff(true);
-      const failure = await props.onSend(text, sending, context).catch((error: unknown) => {
+      const failure = await props.onSend(text, sending, context, tap).catch((error: unknown) => {
         // A failed save may follow the chat's queueing, so the text is not restored as a draft.
         setHandingOff(false);
         release();
@@ -1423,6 +1426,7 @@ export const Composer = memo(function Composer(props: {
       );
       const sideRecords = [...records, ...(reviewComments.context?.records ?? [])];
       const started = await startSideChat({
+        tap,
         source: props.threadRef,
         prompt: restoreAttachmentOnlyBootstrapPrompt(reviewComments.text, references.length > 0),
         attachments: references,
@@ -1485,9 +1489,10 @@ export const Composer = memo(function Composer(props: {
       compaction.compactsOnSend(reviewComments.text, keptFullHistory);
     setSentOverSuggestion(composerKey, props.run?.promptSuggestion?.runId ?? null);
     if (replyTargetForSend !== null) clearComposerReplyTarget(composerKey);
-    const htmlCardTainted = isComposerDraftHtmlCardTainted(draftKey);
+    const htmlCardTainted = tap === undefined;
     if (htmlCardTainted) clearComposerDraftHtmlCardTaint(draftKey);
     const result = await sendMessage({
+      tap,
       ...props.threadRef,
       text: reviewComments.text,
       attachments: references,
@@ -1523,7 +1528,7 @@ export const Composer = memo(function Composer(props: {
     }
     settle(failure, failure !== null ? reviewComments.restore : undefined);
   };
-  const send = async (followUp?: ActiveTurnComposerAction) => {
+  const send = async (followUp?: ActiveTurnComposerAction, tap = composerTap()) => {
     if (!canSend || sendInFlightRef.current || !attachmentsCurrent()) return;
     const sending = attachments;
     const typed = draftRef.current;
@@ -1547,8 +1552,15 @@ export const Composer = memo(function Composer(props: {
     let handOffSucceeded = false;
     try {
       handOffSucceeded =
-        (await performSend(followUp, sending, typed, text, records, sendingReviewCommentIds)) ===
-        true;
+        (await performSend(
+          followUp,
+          sending,
+          typed,
+          text,
+          records,
+          sendingReviewCommentIds,
+          isComposerDraftHtmlCardTainted(draftKey) ? undefined : tap,
+        )) === true;
     } finally {
       if (!handOffSucceeded) {
         sendInFlightRef.current = false;
@@ -1576,10 +1588,11 @@ export const Composer = memo(function Composer(props: {
   const sendAfterDictation = useEffectEvent(() => {
     if (!sendOpen || sendInFlightRef.current || !attachmentsCurrent()) return;
     const queued = queuedFollowUp.current;
-    if (!dictation.takeQueuedSend()) return;
+    const tap = dictation.takeQueuedSend();
+    if (!tap) return;
     queuedFollowUp.current = null;
     if (queued !== null && queued.draftKey !== draftKey) return;
-    void send(queued?.followUp);
+    void send(queued?.followUp, tap);
   });
   // Wait until the render includes both the voice result and any late imports.
   useEffect(() => {

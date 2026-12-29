@@ -1,3 +1,4 @@
+import { type ComposerTap } from "@t3tools/client-runtime/draft-origin";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-labels";
 import { rememberModelOptions } from "@t3tools/client-runtime/model-option-memory";
@@ -437,6 +438,8 @@ export function defaultWorkspaceMode(
  * its environment (`queued`) rather than starting now.
  */
 export async function startNewChat(input: {
+  readonly tap?: ComposerTap | undefined;
+  readonly htmlCard?: boolean;
   readonly draft: NewChatDraft;
   readonly text: string;
   readonly attachments: ReadonlyArray<DraftAttachment>;
@@ -518,7 +521,15 @@ export async function startNewChat(input: {
     ...(workspaceMode === "worktree" && draft.repositories !== null
       ? { repositories: draft.repositories }
       : {}),
-    createdAt: new Date().toISOString(),
+    createdAt: input.tap?.tappedAt ?? new Date().toISOString(),
+    ...(input.htmlCard
+      ? { creationSource: "html_card" as const }
+      : input.tap
+        ? {
+            creationSource: "mobile" as const,
+            ...(input.tap.spokenUnseen && { spokenUnseen: true }),
+          }
+        : {}),
   }).catch((error: unknown) => {
     chips.restore();
     throw error;

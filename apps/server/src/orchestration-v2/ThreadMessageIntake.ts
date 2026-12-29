@@ -4,7 +4,10 @@ import { appendUserInputAttachmentPaths } from "../provider/userInputAttachments
 import { AuthProvidersManageScope } from "@t3tools/contracts/auth";
 import type { CommandId } from "@t3tools/contracts/baseSchemas";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
-import type { OrchestrationV2Command } from "@t3tools/contracts/orchestrationV2";
+import {
+  type ComposerClaims,
+  type OrchestrationV2Command,
+} from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
@@ -17,6 +20,7 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as AttachmentClaims from "./AttachmentClaims.ts";
 import { isProviderSignOutPrompt } from "./CommandPolicy.ts";
 import {
+  acceptsComposerClaims,
   type ClientSender,
   stampCommand,
   withClientMark,
@@ -374,12 +378,11 @@ export const makeAttachmentSender = Effect.gen(function* () {
 
 export const launchThread = Effect.fn("ThreadMessageIntake.launchThread")(function* ({
   client,
-  typedByPerson,
+  claims,
   ...received
 }: ThreadLaunch.ThreadLaunchInput & {
   readonly client?: ClientSender;
-  /** What the client said of the first message's text. */
-  readonly typedByPerson?: boolean | undefined;
+  readonly claims?: ComposerClaims | undefined;
 }) {
   const input: ThreadLaunch.ThreadLaunchInput =
     client === undefined || received.initialMessage === undefined
@@ -387,7 +390,17 @@ export const launchThread = Effect.fn("ThreadMessageIntake.launchThread")(functi
       : {
           ...received,
           initialMessage: withClientMark(
-            withClientSender(received.initialMessage, client, typedByPerson),
+            withClientSender(
+              received.initialMessage,
+              client,
+              acceptsComposerClaims({
+                ...received.initialMessage,
+                createdBy: received.createdBy,
+                creationSource: received.creationSource,
+              })
+                ? claims
+                : undefined,
+            ),
           ),
         };
   const launches = yield* ThreadLaunch.ThreadLaunchService;

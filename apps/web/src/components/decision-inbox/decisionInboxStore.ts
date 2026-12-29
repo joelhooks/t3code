@@ -2,6 +2,7 @@ import {
   buildDecisionInboxQueue,
   classifyDecisionInboxFailure,
   decisionItemKey,
+  editDecisionNote,
   decisionSideChatKeyForItem,
   findDecisionQueueItemById,
   findDecisionSideChatForThread,
@@ -154,7 +155,7 @@ export function clearDecisionDraftNote(key: string): void {
     if (current === undefined || current.note.length === 0) return state;
     const { [key]: _previousKey, ...submissionKeys } = state.submissionKeys;
     return {
-      drafts: { ...state.drafts, [key]: { ...current, note: "" } },
+      drafts: { ...state.drafts, [key]: editDecisionNote(current, "", "unverified") },
       submissionKeys,
     };
   });

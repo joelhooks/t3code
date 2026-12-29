@@ -362,6 +362,12 @@ describe("mobile task permissions", () => {
     const composer = useThreadComposerState(NO_SIDE_CHATS);
     composer.onChangeDraftMessage("Approved", { typed: true });
     await composer.onSendMessage();
+    const tappedAt = "2026-12-01T00:00:00.000Z";
+    await composer.onSendMessage(undefined, undefined, undefined, { tappedAt, spokenUnseen: true });
+    expect(state.enqueue.mock.calls[1]?.[0]).toMatchObject({
+      createdAt: tappedAt,
+      spokenUnseen: true,
+    });
     composer.onChangeDraftMessage("Approved");
     await composer.onSendMessage();
     state.draft.origin = { htmlCard: true };
@@ -370,6 +376,7 @@ describe("mobile task permissions", () => {
       state.enqueue.mock.calls.map(([sent]) => [sent.typedByPerson, sent.creationSource]),
     ).toEqual([
       [true, "mobile"],
+      [undefined, "mobile"],
       [undefined, "mobile"],
       [undefined, "html_card"],
     ]);
@@ -483,6 +490,7 @@ describe("mobile task permissions", () => {
       { environmentId: "secondary", threadId: "thread" },
       {
         text: "why does this fail?",
+        tappedAt: expect.any(String),
         attachments: [],
         draftAttachments: [],
         titleSeed: "why does this fail?",

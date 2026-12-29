@@ -14,7 +14,8 @@ import * as Schema from "effect/Schema";
 
 import type { ThreadRunSummary, ThreadRuntimeSummary } from "../state/models.ts";
 import { formatAskHomeDecisionPrompt } from "./decisionInbox.ts";
-import { decisionItemKey } from "./decisionInboxAnswer.ts";
+import { composerTextClaims } from "../draftOrigin.ts";
+import { decisionItemKey, type DecisionNoteSend } from "./decisionInboxAnswer.ts";
 
 export const DECISION_CONTEXT_KIND = "decision";
 const DECISION_SIDE_CHAT_NOTE_INSTRUCTION =
@@ -473,4 +474,18 @@ export function buildDecisionSideChatNotePayload(
     item,
     instruction: DECISION_SIDE_CHAT_NOTE_INSTRUCTION,
   });
+}
+
+export function decisionSideChatNote(
+  item: DecisionInboxItem,
+  note: DecisionNoteSend,
+  attachContext: boolean,
+) {
+  const payload = attachContext
+    ? buildDecisionSideChatNotePayload(item, note.text)
+    : { text: note.text };
+  return {
+    ...payload,
+    ...composerTextClaims(attachContext ? { text: note.text } : note, payload.text, note.tap),
+  };
 }

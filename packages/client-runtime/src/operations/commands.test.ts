@@ -292,6 +292,9 @@ describe("V2 environment commands", () => {
           messageId: MessageId.make("message-existing-worktree"),
           role: "user",
           text: "Continue here",
+          tappedAt: "2026-06-19T23:59:59.000Z",
+          spokenUnseen: true,
+          typedByPerson: true,
           attachments: [],
         },
         runtimeMode: "full-access",
@@ -312,7 +315,9 @@ describe("V2 environment commands", () => {
         },
       }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
 
+      expect(launches[0]?.initialMessage).not.toHaveProperty("typedByPerson");
       expect(launches[0]).toMatchObject({
+        initialMessage: { tappedAt: "2026-06-19T23:59:59.000Z", spokenUnseen: true },
         threadId: v2ThreadId,
         title: "Continue here",
         generateTitle: true,
@@ -347,6 +352,9 @@ describe("V2 environment commands", () => {
             messageId: MessageId.make(`message-${mode}`),
             role: "user",
             text: mode,
+            tappedAt: "2026-06-19T23:59:59.000Z",
+            spokenUnseen: true,
+            typedByPerson: true,
             attachments: [],
           },
           runtimeMode: "full-access",
@@ -355,8 +363,11 @@ describe("V2 environment commands", () => {
           dispatchMode: mode,
         }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
 
+        expect(commands.at(-1)).not.toHaveProperty("typedByPerson");
         expect(commands.at(-1)).toMatchObject({
           type: "message.dispatch",
+          tappedAt: "2026-06-19T23:59:59.000Z",
+          spokenUnseen: true,
           titleSeed: mode,
           dispatchMode: { type: expectedType },
           ...(mode === "queue" || mode === "start" ? {} : { deliveryIntent: mode }),
@@ -398,6 +409,8 @@ describe("V2 environment commands", () => {
             role: "user",
             text: "untrusted",
             typedByPerson: true,
+            tappedAt: "2026-06-19T23:59:59.000Z",
+            spokenUnseen: true,
             htmlCardAction: action,
             attachments: [],
           },

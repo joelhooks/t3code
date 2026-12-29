@@ -17,8 +17,8 @@ function setup() {
       readResetGeneration: () => generation,
       blocked,
       onPasteImages,
-      onSubmit: (action) => {
-        if (!blocked) onSubmit(action);
+      onSubmit: (action, tap) => {
+        if (!blocked) onSubmit(action, tap);
       },
     });
     useLayoutEffect(() => {
@@ -93,12 +93,13 @@ it("keeps the draft unsent when an accepted paste fails", async () => {
 
 it("sends once when dictation and pastes finish on the original draft", async () => {
   using state = setup();
-  const release = state.queue.afterDictation("steer");
+  const tap = { tappedAt: "2026-06-08T10:00:05.000Z", spokenUnseen: true } as const;
+  const release = state.queue.afterDictation("steer", tap);
   const finishContext = state.queue.beginContextPaste();
   act(release);
   expect(state.onSubmit).not.toHaveBeenCalled();
   act(() => finishContext(true));
-  expect(state.onSubmit).toHaveBeenCalledExactlyOnceWith("steer");
+  expect(state.onSubmit).toHaveBeenCalledExactlyOnceWith("steer", tap);
   state.onSubmit.mockClear();
   const stale = state.queue.afterDictation();
   const finishStale = state.queue.beginContextPaste();
@@ -123,7 +124,7 @@ it("sends once when dictation and pastes finish on the original draft", async ()
   await Promise.all([first, second]);
   expect(state.onSubmit).not.toHaveBeenCalled();
   state.setBlocked(false);
-  expect(state.onSubmit).toHaveBeenCalledExactlyOnceWith("steer");
+  expect(state.onSubmit).toHaveBeenCalledExactlyOnceWith("steer", undefined);
   state.setBlocked(true);
   state.setBlocked(false);
   expect(state.onSubmit).toHaveBeenCalledOnce();

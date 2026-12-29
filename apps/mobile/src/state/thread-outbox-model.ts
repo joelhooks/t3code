@@ -76,6 +76,7 @@ export const QueuedThreadMessageSchema = Schema.Struct({
   commandId: CommandId,
   text: Schema.String,
   typedByPerson: Schema.optional(Schema.Boolean),
+  spokenUnseen: Schema.optional(Schema.Boolean),
   restoreToDraft: Schema.optional(Schema.Boolean),
   context: Schema.optional(OrchestrationMessageContext),
   replyToMessageId: Schema.optional(MessageId),
@@ -134,6 +135,7 @@ export interface QueuedThreadMessage {
   readonly commandId: CommandId;
   readonly text: string;
   readonly typedByPerson?: boolean | undefined;
+  readonly spokenUnseen?: boolean | undefined;
   readonly restoreToDraft?: boolean;
   readonly context?: OrchestrationMessageContext;
   readonly replyToMessageId?: MessageId;
@@ -199,9 +201,13 @@ export function queuedWorkspaceSettings(queuedMessage: QueuedThreadMessage) {
 export const queuedMessageOrigin = ({
   text,
   typedByPerson,
+  spokenUnseen,
   creationSource,
-}: Pick<QueuedThreadMessage, "text" | "typedByPerson" | "creationSource">) =>
-  loadDraftOrigin(text, { typed: typedByPerson, htmlCard: creationSource === "html_card" });
+}: Pick<QueuedThreadMessage, "text" | "typedByPerson" | "spokenUnseen" | "creationSource">) =>
+  loadDraftOrigin(text, {
+    typed: !spokenUnseen && typedByPerson,
+    htmlCard: creationSource === "html_card",
+  });
 
 export interface ThreadSettingsSnapshot {
   readonly modelSelection: ModelSelectionType;

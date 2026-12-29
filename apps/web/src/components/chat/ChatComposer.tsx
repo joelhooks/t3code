@@ -1,3 +1,4 @@
+import { type ComposerTap, composerTap } from "@t3tools/client-runtime/draft-origin";
 import { copySnapshot } from "./copySnapshot";
 import { composerRequiresModifier } from "@t3tools/client-runtime/composer-shortcut-context";
 import { voiceMessageDuration } from "@t3tools/shared/speech";
@@ -634,6 +635,7 @@ export interface ChatComposerProps {
     e?: { preventDefault: () => void },
     dispatchMode?: ComposerDispatchMode,
     submissionIntent?: ComposerSubmissionIntent,
+    tap?: ComposerTap,
   ) => void;
   onSteerNextQueuedMessage: () => boolean;
   /** Queued messages, or background work the thread waits on. */
@@ -642,6 +644,7 @@ export interface ChatComposerProps {
     e?: { preventDefault: () => void },
     dispatchMode?: ComposerDispatchMode,
     submissionIntent?: ComposerSubmissionIntent,
+    tap?: ComposerTap,
     directAnnotation?: {
       annotation: PreviewAnnotationPayload;
       image: ComposerImageAttachment | null;
@@ -2999,7 +3002,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     (
       dispatchMode?: ComposerDispatchMode,
       submissionIntent?: ComposerSubmissionIntent,
-      options?: { readonly afterDictation?: boolean },
+      options?: { readonly afterDictation?: boolean; readonly tap?: ComposerTap },
     ) => void
   >(() => {});
   const turnActive = phase === "running" || phase === "connecting";
@@ -3032,12 +3035,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     submissionIntent?: ComposerSubmissionIntent,
     options?: {
       readonly afterDictation?: boolean;
+      readonly tap?: ComposerTap;
       readonly fromShortcut?: boolean;
       readonly ctrlEnter?: boolean;
       readonly sendsQueuedMessage?: boolean;
       readonly staysInThread?: boolean;
     },
   ) => {
+    const tap = options?.tap ?? composerTap(voiceInputActive && !speechInput.rawAudio);
     const sendIntent = options?.staysInThread ? "foreground" : submissionIntent;
     if (voiceInputActive && !options?.afterDictation) {
       event?.preventDefault();
@@ -3062,7 +3067,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         const stillLive =
           composerMountedRef.current && attachmentTargetKeyRef.current === queuedOwnerKey;
         if (stillLive) {
-          submitComposerRef.current(dispatchMode, sendIntent, { afterDictation: true });
+          submitComposerRef.current(dispatchMode, sendIntent, { afterDictation: true, tap });
           return;
         }
         if (!capturedDetachedSend || !capturedSendContext) return;
@@ -3090,7 +3095,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           submissionTarget: capturedSubmissionTarget,
           event: undefined,
           onSend: (sendEvent) => {
-            capturedDetachedSend(sendEvent, resolvedDispatchMode, sendIntent, undefined, {
+            capturedDetachedSend(sendEvent, resolvedDispatchMode, sendIntent, tap, undefined, {
               prompt: transcribedText,
               sendContext: {
                 ...capturedSendContext,
@@ -3130,7 +3135,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     if (
       activeThreadId &&
       questionAttachmentTarget &&
-      submitAfterPreparingImages(() => submitComposerRef.current(dispatchMode, sendIntent))
+      submitAfterPreparingImages(() => submitComposerRef.current(dispatchMode, sendIntent, { tap }))
     ) {
       event?.preventDefault();
       return false;
@@ -3190,6 +3195,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               canSteer,
             }),
           sendIntent,
+          tap,
         );
         return !providerInputRejectedRef.current;
       },

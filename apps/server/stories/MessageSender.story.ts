@@ -1,6 +1,9 @@
 import { assert, describe, it } from "@effect/vitest";
 import { AuthSessionId } from "@t3tools/contracts/baseSchemas";
-import type { OrchestrationV2ServerCommand } from "@t3tools/contracts/orchestrationV2";
+import type {
+  ComposerClaims,
+  OrchestrationV2ServerCommand,
+} from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
@@ -27,22 +30,17 @@ const tablet = device("tablet");
 const from = (
   client: Omit<ClientSender, "receivedAt">,
   command: CommandBuilder,
-  typedByPerson = false,
+  claims: ComposerClaims = {},
 ): CommandBuilder => {
   const stamped = Effect.flatMap((built: OrchestrationV2ServerCommand) =>
     Effect.map(DateTime.now, (receivedAt) =>
       built.type === "message.dispatch" ||
       built.type === "queued-run.edit" ||
       built.type === "runtime-request.respond"
-        ? stampCommand(
-            typedByPerson && built.type === "message.dispatch"
-              ? { ...built, typedByPerson }
-              : built,
-            {
-              ...client,
-              receivedAt,
-            },
-          )
+        ? stampCommand(built.type === "message.dispatch" ? { ...built, ...claims } : built, {
+            ...client,
+            receivedAt,
+          })
         : built,
     ),
   );
@@ -88,6 +86,32 @@ const editors = (
 describe("Spec: Message sender record", () => {
   const story = Story.make({ name: "message-sender" });
 
+  it.effect(
+    "keeps the tap separate from receipt and an unseen transcript separate from typing",
+    () => {
+      const thread = Thread.ref("sender-tap");
+      const tappedAt = "2026-01-01T09:58:00.000Z";
+      return story(
+        Story.when(Thread.create(thread)),
+        Story.when(from(phone, Thread.send(thread, "seen"), { tappedAt, typedByPerson: true })),
+        Story.turnStarts(thread, "seen"),
+        Story.when(
+          from(phone, Thread.queue(thread, "unseen"), {
+            tappedAt,
+            typedByPerson: true,
+            spokenUnseen: true,
+          }),
+          from(phone, Thread.queue(thread, "bad time"), { tappedAt: "invalid" }),
+        ),
+        senders(thread, {
+          seen: { ...sentByPhone, tappedAt, typedByPerson: true },
+          unseen: { ...sentByPhone, tappedAt, spokenUnseen: true },
+          "bad time": sentByPhone,
+        }),
+      );
+    },
+  );
+
   it.effect("follows a message through the queue, a restart and its turn", () => {
     const t1 = Thread.ref("sender-queue");
     return story(
@@ -127,7 +151,7 @@ describe("Spec: Message sender record", () => {
       Story.when(Thread.create(t1)),
       Story.when(from(tablet, Thread.send(t1, "first"))),
       Story.call(Provider.openSession, { threadId: t1 }),
-      Story.when(from(phone, Thread.steer(t1, "typed on the phone"), true)),
+      Story.when(from(phone, Thread.steer(t1, "typed on the phone"), { typedByPerson: true })),
       Story.when(from(phone, Thread.steer(t1, "a card on the phone"))),
       Story.when(Thread.steer(t1, "from an agent", { createdBy: "agent", creationSource: "mcp" })),
       Story.succeed(Provider.openSession),

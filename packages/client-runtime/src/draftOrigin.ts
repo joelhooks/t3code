@@ -1,3 +1,4 @@
+import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 
 /**
@@ -14,6 +15,23 @@ export interface DraftOrigin {
 export interface DraftText {
   readonly text: string;
   readonly origin?: DraftOrigin | undefined;
+}
+
+export interface ComposerTap {
+  readonly tappedAt: string;
+  readonly spokenUnseen?: true;
+}
+
+/** Capture before waiting for transcription, attachments or routing. */
+export const composerTap = (spokenUnseen = false): ComposerTap => ({
+  tappedAt: DateTime.formatIso(DateTime.nowUnsafe()),
+  ...(spokenUnseen ? { spokenUnseen: true } : {}),
+});
+
+export function composerTextClaims(draft: DraftText, sent: string, tap?: ComposerTap) {
+  if (draft.origin?.htmlCard) return {};
+  if (tap?.spokenUnseen) return { spokenUnseen: true as const };
+  return typedByPerson(draft, sent) ? { typedByPerson: true as const } : {};
 }
 
 const isBlank = (text: string) => text.trim() === "";

@@ -1,5 +1,7 @@
 import { ServerAuthSessionMethod } from "@t3tools/contracts/auth";
 import {
+  type ComposerClaims,
+  isEligibleHumanRulingMessage,
   type OrchestrationV2Command,
   type OrchestrationV2ConversationMessage,
   OrchestrationV2ConversationMessageJson,
@@ -58,6 +60,9 @@ export const MessageSender = Schema.Struct({
    * message again. Not part of the session, which an edit names too.
    */
   receivedAt: Schema.optionalKey(Schema.String),
+  /** The client's own untrusted clock and claim, unlike the server-recorded receivedAt. */
+  tappedAt: Schema.optionalKey(Schema.String),
+  spokenUnseen: Schema.optionalKey(Schema.Literal(true)),
   /** About the text as `sentBy` sent it, before any edit. */
   typedByPerson: TypedByPerson,
   /**
@@ -122,11 +127,40 @@ export const withPersonMark = <C extends object>(command: C, sentByPerson: boole
 export const isMarkedByPerson = (command: object): boolean =>
   (command as { readonly [BY_PERSON]?: true })[BY_PERSON] === true;
 
-const sentBy = (
-  { sessionId, method, subject, deviceType, proofKeyThumbprint, receivedAt }: ClientSender,
-  typedByPerson: boolean | undefined,
-): SenderCarrier => ({
-  [SENDER]: {
+type ComposerMessage = Pick<
+  Extract<OrchestrationV2Command, { type: "message.dispatch" }>,
+  | "createdBy"
+  | "creationSource"
+  | "scheduledTaskId"
+  | "context"
+  | "senderThreadId"
+  | "linkedSender"
+  | "htmlCardAction"
+>;
+
+export function acceptsComposerClaims(message: ComposerMessage): boolean {
+  return (
+    isEligibleHumanRulingMessage(message) &&
+    !message.htmlCardAction &&
+    !message.senderThreadId &&
+    !message.linkedSender
+  );
+}
+
+function validTapTime(value: unknown): value is string {
+  if (typeof value !== "string" || value.length !== 24) return false;
+  const time = DateTime.make(value);
+  return Option.isSome(time) && DateTime.formatIso(time.value) === value;
+}
+
+export const withClientSender = <A extends object>(
+  value: A,
+  client: ClientSender,
+  claims?: ComposerClaims,
+): A => {
+  const { sessionId, method, subject, deviceType, proofKeyThumbprint, receivedAt } = client;
+  const { tappedAt, typedByPerson, spokenUnseen } = isPersonSession(client) ? (claims ?? {}) : {};
+  const sender: MessageSender = {
     version: 1,
     sentBy: {
       sessionId,
@@ -136,19 +170,12 @@ const sentBy = (
       ...(proofKeyThumbprint === undefined ? {} : { proofKeyThumbprint }),
     },
     receivedAt: DateTime.formatIso(receivedAt),
-    ...(typedByPerson ? { typedByPerson } : {}),
-  },
-});
-
-/** `typedByPerson` is what the client said of the text. */
-export const withClientSender = <A extends object>(
-  value: A,
-  client: ClientSender,
-  typedByPerson?: boolean,
-): A => ({
-  ...value,
-  ...sentBy(client, typedByPerson),
-});
+    ...(validTapTime(tappedAt) ? { tappedAt } : {}),
+    // An unseen transcript can never vouch for the text, even if a client sends both claims.
+    ...(spokenUnseen ? { spokenUnseen: true } : typedByPerson ? { typedByPerson: true } : {}),
+  };
+  return { ...value, [SENDER]: sender };
+};
 
 const FROM_CLIENT = Symbol("t3/orchestration-v2/fromClient");
 
@@ -198,11 +225,7 @@ export const stampCommand = <C extends OrchestrationV2Command>(
     // A guest's words are not the sender's.
     case "message.dispatch":
       return command.guestMessageId === undefined
-        ? withClientSender(
-            command,
-            client,
-            command.htmlCardAction ? undefined : command.typedByPerson,
-          )
+        ? withClientSender(command, client, acceptsComposerClaims(command) ? command : undefined)
         : command;
     case "queued-run.edit":
     case "runtime-request.respond":
@@ -231,7 +254,7 @@ export const editedSender = (
 ): SenderCarrier => {
   const sender = senderOf(message) ?? { version: 1 };
   const by = senderOf(command)?.sentBy;
-  const typedByPerson = by !== undefined && command.typedByPerson === true;
+  const typedByPerson = by !== undefined && isPersonSession(by) && command.typedByPerson === true;
   const edits = sender.edits ?? [];
   const last = edits.at(-1);
   // A run of edits by one editor is one entry, so an editor in a loop cannot grow the message.

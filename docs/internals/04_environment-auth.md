@@ -53,14 +53,14 @@ model.
   out of the contracts. The device type in it is the client's own word, not proof of the device.
   `receivedAt` is the server's clock when the message first came in. Use it to order messages, not
   `createdAt`, which moves when the server requeues or promotes a message.
-  `typedByPerson` is also the client's own word: it says the text came from the message box, by typing, pasting or dictation.
-  It does not say "these are the person's exact words", because a model may have cleaned up what was
-  dictated. The person has seen the result, though: words a queued Send takes before they are shown
-  do not get it. A message and every one of its edits need it before the present text is vouched for.
-  Only `apps/mobile` sends it, so text from any other client reads as not known. Whatever else fills
-  a draft there ends it by doing nothing
-  ([`draftOrigin.ts`](../../packages/client-runtime/src/draftOrigin.ts)), so never mark the
-  exceptions instead. MCP tools have no such input, because an agent cannot vouch for a person.
+  `tappedAt` is the client's untrusted clock at Send. Only the server records `receivedAt`.
+  `typedByPerson` is the client's claim that the message box produced all the text by typing,
+  pasting or reviewed dictation. A model may have cleaned up the transcript. Dictation sent
+  before the person saw it gets `spokenUnseen` instead, even if a client claims both.
+  A message and every edit need `typedByPerson` before the present text is vouched for.
+  The mobile composer and mobile and web Inbox note fields track draft origin
+  ([`draftOrigin.ts`](../../packages/client-runtime/src/draftOrigin.ts)). An added decision
+  reference breaks that claim. Missing claims mean unknown. MCP tools have no such input.
 - **Backward-compatible scope evolution.** Token exchange intersects requested scopes with the
   pairing grant, dropping retired/unknown names and failing before consuming a link if none remain.
   Stored grants are never expanded when scopes split. Auth responses preserve legacy `scopes`

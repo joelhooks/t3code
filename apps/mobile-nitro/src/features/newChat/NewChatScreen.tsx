@@ -1,3 +1,4 @@
+import { type ComposerTap } from "@t3tools/client-runtime/draft-origin";
 import { MACHINE_SYMBOLS } from "@t3tools/client-runtime/machine-symbols";
 import { useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -333,6 +334,7 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
     text: string,
     attachments: ReadonlyArray<DraftAttachment>,
     mentions: OrchestrationMessageContext | undefined,
+    tap: ComposerTap | undefined,
   ) => {
     if (submitting) return m(msg("Starting the thread…"));
     if (cloning) return m(msg("Wait for the project clone to finish."));
@@ -344,6 +346,8 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
     return sendNewChat(draft.threadId, async () => {
       const result = await startNewChat({
         draft: effective,
+        tap,
+        htmlCard: tap === undefined,
         text,
         attachments,
         mentions,

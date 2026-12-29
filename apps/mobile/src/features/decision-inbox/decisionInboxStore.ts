@@ -7,6 +7,7 @@ import {
   decisionDraftStoreKey,
   offerDecisionUndo,
   decisionItemKey,
+  editDecisionNote,
   groupDecisionInboxItems,
   mergeDecisionInboxState,
   parseCachedDecisionInbox,
@@ -370,7 +371,7 @@ export function clearDecisionDraftNote(key: string): void {
   if (current === undefined || current.note.length === 0) return;
   appAtomRegistry.set(decisionDraftsAtom, {
     ...appAtomRegistry.get(decisionDraftsAtom),
-    [key]: { ...current, note: "" },
+    [key]: editDecisionNote(current, "", "unverified"),
   });
 }
 

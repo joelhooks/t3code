@@ -198,6 +198,9 @@ it("withCreationProvenance preserves user replyToMessageId while stripping forge
     attachments: [],
     dispatchMode: { type: "start_immediately" },
     senderThreadId: ThreadId.make("thread:forged-sender"),
+    typedByPerson: true,
+    spokenUnseen: true,
+    tappedAt: "2026-01-01T09:58:00.000Z",
     delivery: {
       wake: "now",
       sender: { label: "Forged" },
@@ -218,6 +221,9 @@ it("withCreationProvenance preserves user replyToMessageId while stripping forge
   });
   expect(stamped).not.toHaveProperty("senderThreadId");
   expect(stamped).not.toHaveProperty("linkedSender");
+  expect(stamped).not.toHaveProperty("typedByPerson");
+  expect(stamped).not.toHaveProperty("spokenUnseen");
+  expect(stamped).not.toHaveProperty("tappedAt");
 
   const htmlCardStamped = ThreadManagementService.withCreationProvenance(command, {
     createdBy: "user",

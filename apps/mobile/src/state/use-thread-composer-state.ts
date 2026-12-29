@@ -1,6 +1,11 @@
 import { useComposerAttachmentActions } from "./use-composer-attachment-actions";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
-import { typedByPerson } from "@t3tools/client-runtime/draft-origin";
+import {
+  type ComposerTap,
+  composerTap,
+  composerTextClaims,
+  typedByPerson,
+} from "@t3tools/client-runtime/draft-origin";
 import * as Effect from "effect/Effect";
 import * as Dialog from "../components/ui/Dialog";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
@@ -602,7 +607,7 @@ export function useThreadComposerState(input: {
     removeQueuedRunEditAttachment(selectedThreadKey, attachmentId);
   };
 
-  const saveQueuedRunEdit = async () => {
+  const saveQueuedRunEdit = async (tap: ComposerTap) => {
     const thread = selectedThreadShell;
     if (!thread || savingQueuedEditRef.current) return;
     const threadKey = scopedThreadKey(thread.environmentId, thread.id);
@@ -691,7 +696,8 @@ export function useThreadComposerState(input: {
         threadId: thread.id,
         runId: edit.runId,
         text: editedText,
-        typedByPerson: typedByPerson(draft, editedText),
+        typedByPerson:
+          tap.spokenUnseen || draft.origin?.htmlCard ? undefined : typedByPerson(draft, editedText),
         ...(!edit.followsThreadSelection || draft.modelSelection
           ? { modelSelection: draft.modelSelection ?? thread.modelSelection }
           : {}),
@@ -729,6 +735,7 @@ export function useThreadComposerState(input: {
       hasAttachmentsOrContext: boolean,
     ) => Promise<boolean | "responded">,
     onWillEnqueue?: () => void,
+    tap = composerTap(),
   ) => {
     if (
       selectedThreadShell &&
@@ -746,7 +753,7 @@ export function useThreadComposerState(input: {
 
     const editKey = scopedThreadKey(selectedThreadShell.environmentId, selectedThreadShell.id);
     if (getQueuedRunEdit(editKey) !== null) {
-      await saveQueuedRunEdit();
+      await saveQueuedRunEdit(tap);
       return null;
     }
     if (input.workspaceMissing) return null;
@@ -853,6 +860,7 @@ export function useThreadComposerState(input: {
               ),
               attachments: prepared.attachments,
               draftAttachments: attachments,
+              ...(draft.origin?.htmlCard ? {} : tap),
               titleSeed: deriveThreadTitleSeed(
                 { text: sideChatCommand.prompt, attachments },
                 resolve,
@@ -1063,7 +1071,7 @@ export function useThreadComposerState(input: {
       messageId,
       commandId: CommandId.make(metadata.commandId),
       text: sentText,
-      typedByPerson: typedByPerson(draft, sentText),
+      ...composerTextClaims(draft, sentText, tap),
       attachments,
       context: decisionPayload?.context ?? draft.context,
       ...(replyTarget ? { replyToMessageId: replyTarget.messageId } : {}),
@@ -1077,7 +1085,7 @@ export function useThreadComposerState(input: {
           : { dispatchMode: followUpDispatchMode }),
       ...(freshContext ? { freshContext: true } : {}),
       creationSource: draft.origin?.htmlCard ? "html_card" : "mobile",
-      createdAt: metadata.createdAt,
+      createdAt: tap.tappedAt,
     });
     clearComposerDraftContent(threadKey, { deferAttachmentCleanup: true });
     if (freshContext) setFreshSessionPending(threadKey, false);

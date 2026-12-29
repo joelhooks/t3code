@@ -720,8 +720,26 @@ const preserveUploadedAttachmentsForEditor = Effect.fn(
   yield* Effect.promise(() => flushComposerDrafts());
 });
 
+function outboxClaims(message: QueuedThreadMessage, tappedAt: string) {
+  if (
+    message.htmlCard ||
+    message.htmlCardAction ||
+    message.creationSource === "html_card" ||
+    message.context?.guest
+  )
+    return {};
+  return {
+    tappedAt,
+    ...(message.spokenUnseen
+      ? { spokenUnseen: true }
+      : message.typedByPerson
+        ? { typedByPerson: true }
+        : {}),
+  };
+}
+
 // A tap authorizes this exact head for one attempt. The held row stays on disk throughout.
-const sendNowAtom = Atom.make(new Set<QueuedThreadMessage>()).pipe(Atom.keepAlive);
+const sendNowAtom = Atom.make(new Map<QueuedThreadMessage, string>()).pipe(Atom.keepAlive);
 
 function connected(environmentId: EnvironmentId) {
   return appAtomRegistry
@@ -743,7 +761,10 @@ export function sendHeldMessageNow(message: QueuedThreadMessage): boolean {
     appAtomRegistry.get(threadOutboxManager.queuedMessagesByThreadKeyAtom)[key]?.[0] !== message
   )
     return false;
-  appAtomRegistry.set(sendNowAtom, new Set(appAtomRegistry.get(sendNowAtom)).add(message));
+  appAtomRegistry.set(
+    sendNowAtom,
+    new Map(appAtomRegistry.get(sendNowAtom)).set(message, new Date().toISOString()),
+  );
   return true;
 }
 
@@ -1011,6 +1032,7 @@ export function createThreadOutboxDelivery(): {
 
   const sendQueuedMessage = Effect.fn("ThreadOutbox.sendQueuedMessage")(function* (
     queuedMessage: QueuedThreadMessage,
+    tappedAt: string,
     thread: EnvironmentThreadShell,
     hasAccess: () => boolean,
   ) {
@@ -1200,7 +1222,7 @@ export function createThreadOutboxDelivery(): {
           ...(queuedMessage.htmlCardAction
             ? { htmlCardAction: queuedMessage.htmlCardAction, text: "" }
             : {
-                typedByPerson: queuedMessage.typedByPerson,
+                ...outboxClaims(queuedMessage, tappedAt),
                 ...serializeComposerMessageForServer(
                   queuedMessage.text,
                   uploadedComposerContext(
@@ -1266,6 +1288,7 @@ export function createThreadOutboxDelivery(): {
 
   const sendQueuedCreation = Effect.fn("ThreadOutbox.sendQueuedCreation")(function* (
     queuedMessage: QueuedThreadMessage,
+    tappedAt: string,
     creation: QueuedThreadCreation,
     projectCwd: string,
     hasAccess: () => boolean,
@@ -1418,7 +1441,7 @@ export function createThreadOutboxDelivery(): {
           messageId: queuedMessage.messageId,
           createdAt: queuedMessage.createdAt,
           titleText: queuedMessage.text,
-          typedByPerson: queuedMessage.typedByPerson,
+          ...outboxClaims(queuedMessage, tappedAt),
           creationSource: queuedMessage.creationSource,
           ...serializeComposerMessageForServer(
             trimMessageText(queuedMessage.text),
@@ -1525,7 +1548,9 @@ export function createThreadOutboxDelivery(): {
     if (retryNotBefore(messageId) > Date.now()) {
       return { _tag: "Wait", until: retryNotBefore(messageId) };
     }
-    const manual = inputs.sendNow.has(nextQueuedMessage);
+    const renewedAt = inputs.sendNow.get(nextQueuedMessage);
+    const manual = renewedAt !== undefined;
+    const tappedAt = renewedAt ?? nextQueuedMessage.createdAt;
     const held = nextQueuedMessage.holdReason;
     const unsaved = unsavedHolds.get(nextQueuedMessage);
     const revision = threadOutboxRevision(messageId);
@@ -1550,7 +1575,7 @@ export function createThreadOutboxDelivery(): {
       messageId,
       run: Effect.gen(function* () {
         if (manual) {
-          const requests = new Set(appAtomRegistry.get(sendNowAtom));
+          const requests = new Map(appAtomRegistry.get(sendNowAtom));
           if (!requests.delete(nextQueuedMessage)) return;
           appAtomRegistry.set(sendNowAtom, requests);
         }
@@ -1756,11 +1781,11 @@ export function createThreadOutboxDelivery(): {
       }
       if (creation !== undefined) {
         return yield* creationProjectCwd !== null
-          ? sendQueuedCreation(nextQueuedMessage, creation, creationProjectCwd, canSend)
+          ? sendQueuedCreation(nextQueuedMessage, tappedAt, creation, creationProjectCwd, canSend)
           : restoreQueuedMessage(nextQueuedMessage, m(msg("This project is no longer available.")));
       }
       return yield* thread !== undefined
-        ? sendQueuedMessage(nextQueuedMessage, thread, canSend)
+        ? sendQueuedMessage(nextQueuedMessage, tappedAt, thread, canSend)
         : retryDelivery;
     });
     return dispatch(run);
@@ -1845,9 +1870,9 @@ export function createThreadOutboxDelivery(): {
     for (const id of readyConnections.keys()) if (!ready.has(id)) readyConnections.delete(id);
     for (const id of ready) if (!readyConnections.has(id)) readyConnections.set(id, Symbol());
     const requested = appAtomRegistry.get(sendNowAtom);
-    const active = new Set(
+    const active = new Map(
       [...requested].filter(
-        (message) =>
+        ([message]) =>
           ready.has(message.environmentId) &&
           queued.includes(message) &&
           !isEditingQueuedMessage(message.messageId),
@@ -1918,7 +1943,7 @@ export function createThreadOutboxDelivery(): {
       }
       threadFibers.clear();
       retries.clear();
-      appAtomRegistry.set(sendNowAtom, new Set());
+      appAtomRegistry.set(sendNowAtom, new Map());
       appAtomRegistry.set(retryingQueuedMessageIdsAtom, {});
       for (const blocked of blockedRecoveries.values()) blocked.unsubscribe();
       blockedRecoveries.clear();

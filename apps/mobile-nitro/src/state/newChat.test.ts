@@ -143,6 +143,7 @@ const send = (overrides: { readonly isGitRepo?: boolean; readonly threadId?: str
   if (draft === null) throw new Error("no draft");
   return startNewChat({
     draft: { ...draft, threadId: ThreadId.make(overrides.threadId ?? "thread") },
+    tap: { tappedAt: "2026-06-08T10:00:05.000Z", spokenUnseen: true },
     text: "hello",
     attachments: [],
     currentBranch: "main",
@@ -297,6 +298,11 @@ it("starts a new chat on the model and options the last one was sent with", asyn
   };
   await send({ threadId: "picked" });
   await send({ threadId: "unpicked" });
+  expect(enqueueNewChat.mock.calls[0]?.[0]).toMatchObject({
+    createdAt: "2026-06-08T10:00:05.000Z",
+    creationSource: "mobile",
+    spokenUnseen: true,
+  });
   expect(enqueueNewChat.mock.calls[0]?.[0].modelSelection).toEqual(lastUsed);
   expect(enqueueNewChat.mock.calls[1]?.[0].modelSelection).toEqual(lastUsed);
 });

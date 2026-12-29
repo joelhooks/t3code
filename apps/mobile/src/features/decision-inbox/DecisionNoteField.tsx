@@ -1,3 +1,4 @@
+import { type ComposerTap, composerTap } from "@t3tools/client-runtime/draft-origin";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { useGT, useMessages } from "gt-react-native";
 import { use, useCallback, useEffect, useEffectEvent, useId, useRef, useState } from "react";
@@ -87,7 +88,7 @@ export function DecisionNoteRow(props: {
   readonly disabled: boolean;
   readonly sendingNote?: boolean;
   readonly onPress: () => void;
-  readonly onSendNote: () => void;
+  readonly onSendNote: (tap?: ComposerTap) => void;
 }) {
   const gt = useGT();
   const palette = useAccentPalette();
@@ -194,9 +195,9 @@ interface DecisionNoteBarContentProps {
   readonly sendingNote?: boolean;
   readonly bottomInset: number;
   readonly sideInsets: { readonly left: number; readonly right: number };
-  readonly onChange: (value: string) => void;
+  readonly onChange: (value: string, source: "editor" | "dictation" | "unverified") => void;
   readonly onDone: () => void;
-  readonly onSendNote: () => void;
+  readonly onSendNote: (tap?: ComposerTap) => void;
   readonly onDictationBusyChange: (busy: boolean) => void;
   readonly onHeightChange?: (height: number) => void;
 }
@@ -232,7 +233,8 @@ function DecisionNoteBarContent(props: DecisionNoteBarContentProps) {
     readDraftMessage: props.readValue,
     selection,
     disabled: props.disabled || sendingNote,
-    onChangeDraftMessage: props.onChange,
+    onChangeDraftMessage: (value, _selection, sendsUnseen) =>
+      props.onChange(value, sendsUnseen ? "unverified" : "dictation"),
     onChangeSelection: setSelection,
   });
   const { phase } = voice.state;
@@ -253,7 +255,8 @@ function DecisionNoteBarContent(props: DecisionNoteBarContentProps) {
   const handleSendPress = () => {
     if (sendDisabled) return;
     if (phase === "recording") {
-      voice.queueSend(() => props.onSendNote());
+      const tap = composerTap(true);
+      voice.queueSend(() => props.onSendNote(tap));
       return;
     }
     dismissKeyboard();
@@ -346,7 +349,7 @@ function DecisionNoteBarContent(props: DecisionNoteBarContentProps) {
               autoFocus
               accessibilityLabel={gt`Note`}
               value={props.value}
-              onChangeText={props.onChange}
+              onChangeText={(value) => props.onChange(value, "editor")}
               selection={selection}
               onSelectionChange={({ nativeEvent }) => setSelection(nativeEvent.selection)}
               readOnly={props.disabled || sendingNote || voice.freezesEditor}

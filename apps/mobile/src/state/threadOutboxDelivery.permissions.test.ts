@@ -347,12 +347,14 @@ it.each([true, undefined])(
   "delivers whether a person typed the text (%s)",
   async (typedByPerson) => {
     setOperateGrant("secondary", true);
-    await state.manager.enqueue(message({ typedByPerson }));
+    const createdAt = ago(1);
+    await state.manager.enqueue(message({ typedByPerson, createdAt }));
     await runDrain();
     await state.manager.enqueue(
       message({
         typedByPerson,
-        ...(typedByPerson ? {} : { creationSource: "html_card" as const }),
+        createdAt,
+        ...(typedByPerson ? {} : { creationSource: "html_card" as const, spokenUnseen: true }),
         messageId: MessageId.make("typed-new-thread"),
         threadId: ThreadId.make("typed-new-thread"),
         modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
@@ -371,10 +373,18 @@ it.each([true, undefined])(
         input.bootstrap !== undefined,
         input.message.typedByPerson,
         input.creationSource,
+        input.message.tappedAt,
+        input.message.spokenUnseen,
       ]),
     ).toEqual([
-      [false, typedByPerson, "mobile"],
-      [true, typedByPerson, typedByPerson ? "mobile" : "html_card"],
+      [false, typedByPerson, "mobile", createdAt, undefined],
+      [
+        true,
+        typedByPerson,
+        typedByPerson ? "mobile" : "html_card",
+        typedByPerson ? createdAt : undefined,
+        undefined,
+      ],
     ]);
   },
 );
@@ -596,6 +606,11 @@ describe("reviewing delayed sends", () => {
     });
     expect(sendHeldMessageNow(remaining()[0]!)).toBe(true);
     await finished.promise.finally(release);
+    const [renewed, automatic] = state.start.mock.calls.map(
+      ([call]) => call.input.message.tappedAt,
+    );
+    expect(renewed).toBe(ago(0));
+    expect(automatic).toBe(next.createdAt);
     expect(state.start.mock.calls.map(([call]) => call.input.message.messageId)).toEqual([
       "message",
       "second",
@@ -714,6 +729,29 @@ describe("queued PR checkout", () => {
     expect(remaining()[0]?.holdReason).toBe("expired");
     expect(await editPendingThreadMessage(remaining()[0]!)).toBe(true);
     expect(state.draftText).toContain(queuedPullRequest().text);
+  });
+
+  it("renews a held first message's tap before checkout without vouching for unseen words", async () => {
+    setOperateGrant("secondary", true);
+    await state.manager.enqueue({
+      ...queuedPullRequest(),
+      createdAt: ago(360),
+      spokenUnseen: true,
+      typedByPerson: true,
+    });
+    await runDrain();
+    const held = remaining()[0]!;
+    expect(held.holdReason).toBe("expired");
+    const delivered = waitForThreadOutboxDelivery(held);
+    state.checkout.mockImplementationOnce(async () => {
+      vi.setSystemTime(now + 60_000);
+      return AsyncResult.success(preparedCheckout);
+    });
+    expect(sendHeldMessageNow(held)).toBe(true);
+    expect(await delivered).toBe(true);
+    const sent = state.start.mock.calls[0]?.[0].input.message;
+    expect(sent).toMatchObject({ tappedAt: ago(0), spokenUnseen: true });
+    expect(sent).not.toHaveProperty("typedByPerson");
   });
 
   it("waits for the provider's PR checkout and launches in that worktree", async () => {

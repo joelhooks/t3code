@@ -234,6 +234,7 @@ it("a first New worktree send reaches launch while Git status is pending", async
   await userEvent.keyboard("{Enter}");
   await vi.waitFor(() => expect(launch.calls).toHaveLength(1));
   expect(launch.calls[0]?.workspaceStrategy).toEqual({ type: "worktree" });
+  expect(launch.calls[0]?.initialMessage?.tappedAt).toEqual(expect.stringMatching(/^\d{4}-.*Z$/));
   const projectCheck = page.getByText("Check project and base branch", { exact: true }).first();
   await expect.element(projectCheck).toBeVisible();
   const setup = page.getByRole("region", { name: "Worktree setup" });
@@ -691,6 +692,9 @@ it("a rejected send leaves the timeline when a new draft was typed meanwhile", a
   await userEvent.keyboard("Failed prompt{Enter}");
   await vi.waitFor(() =>
     expect(dispatchedCommands().map((command) => command.type)).toContain("message.dispatch"),
+  );
+  expect(dispatchedCommands().find((command) => command.type === "message.dispatch")).toMatchObject(
+    { tappedAt: expect.stringMatching(/^\d{4}-.*Z$/) },
   );
   await expect.element(page.getByText("Failed prompt")).toBeVisible();
   await userEvent.keyboard("Next draft");

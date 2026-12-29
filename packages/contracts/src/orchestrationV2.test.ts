@@ -695,6 +695,46 @@ describe("thread message delivery", () => {
   const decodeSend = Schema.decodeUnknownSync(OrchestratorMcpThreadSendInput);
   const input = { threadId: ThreadId.make("target"), message: "review" };
 
+  it("accepts older senders and unreadable client times on both send RPCs", () => {
+    const dispatch = Schema.decodeUnknownSync(
+      Schema.toCodecJson(OrchestrationV2RpcSchemas.dispatchCommand.input),
+    );
+    const launch = Schema.decodeUnknownSync(
+      Schema.toCodecJson(OrchestrationV2RpcSchemas.launchThread.input),
+    );
+    for (const claims of [
+      {},
+      { tappedAt: null },
+      { tappedAt: 42 },
+      { tappedAt: { bad: true } },
+      { tappedAt: "unreadable", spokenUnseen: true },
+    ]) {
+      const message = { messageId: "message", text: "hello", attachments: [], ...claims };
+      const common = { threadId: "thread", commandId: "command", creationSource: "mobile" };
+      expect(
+        dispatch({
+          ...common,
+          type: "message.dispatch",
+          ...message,
+          createdBy: "user",
+          dispatchMode: { type: "start_immediately" },
+        }),
+      ).toMatchObject(message);
+      expect(
+        launch({
+          ...common,
+          projectId: "project",
+          title: "hello",
+          modelSelection: { instanceId: "devReplay", model: "multi-turn" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          workspaceStrategy: { type: "root" },
+          initialMessage: message,
+        }).initialMessage,
+      ).toEqual(message);
+    }
+  });
+
   it("rejects quiet delivery on the public dispatch RPC before attribution is stripped", () => {
     const decode = Schema.decodeUnknownSync(
       Schema.toCodecJson(OrchestrationV2RpcSchemas.dispatchCommand.input),

@@ -1,3 +1,4 @@
+import { type ComposerTap } from "@t3tools/client-runtime/draft-origin";
 import {
   voiceInputBlocksSubmission,
   type VoiceInputState,
@@ -29,7 +30,7 @@ export type Dictation = {
   readonly sendReady: boolean;
   /** Stops recording and sends once the transcript is committed; false when it cannot queue. */
   readonly queueSend: () => boolean;
-  readonly takeQueuedSend: () => boolean;
+  readonly takeQueuedSend: () => ComposerTap | null;
 };
 
 /**

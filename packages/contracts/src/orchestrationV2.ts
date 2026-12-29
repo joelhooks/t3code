@@ -3901,6 +3901,16 @@ export const OrchestrationV2DomainEventJson = Schema.Union([
 ]);
 export type OrchestrationV2DomainEventJson = typeof OrchestrationV2DomainEventJson.Type;
 
+export const ComposerClaims = Schema.Struct({
+  /** Untrusted client time. An unreadable claim must never prevent delivery. */
+  tappedAt: Schema.optional(Schema.Unknown),
+  /** All the text came from the message box by typing, pasting or reviewed dictation. */
+  typedByPerson: Schema.optional(Schema.Boolean),
+  /** Dictation sent before the transcript was shown. */
+  spokenUnseen: Schema.optional(Schema.Boolean),
+});
+export type ComposerClaims = typeof ComposerClaims.Type;
+
 export const OrchestrationV2Command = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("thread.stop"),
@@ -4263,12 +4273,7 @@ export const OrchestrationV2Command = Schema.Union([
     threadId: ThreadId,
     messageId: MessageId,
     text: Schema.String,
-    /**
-     * The client's word that all of `text` came from its message box, by typing, pasting or
-     * dictation. A model may have cleaned up what was dictated, so these need not be the person's
-     * exact words. Absent means not known.
-     */
-    typedByPerson: Schema.optional(Schema.Boolean),
+    ...ComposerClaims.fields,
     context: Schema.optional(OrchestrationMessageContext),
     attachments: Schema.Array(ChatAttachment),
     titleSeed: Schema.optional(TrimmedNonEmptyString),
@@ -4990,8 +4995,7 @@ export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
     Schema.Struct({
       messageId: Schema.optional(MessageId),
       text: Schema.String,
-      /** As on `message.dispatch`. */
-      typedByPerson: Schema.optional(Schema.Boolean),
+      ...ComposerClaims.fields,
       context: Schema.optional(OrchestrationMessageContext),
       attachments: Schema.Array(ChatAttachment),
     }),

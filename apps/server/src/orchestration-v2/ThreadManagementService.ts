@@ -159,11 +159,23 @@ export function withCreationProvenance(
       return { ...rest, ...provenance };
     }
     case "message.dispatch": {
-      const { delivery, senderThreadId: _sender, linkedSender: _linked, ...rest } = command;
+      const {
+        delivery,
+        senderThreadId,
+        linkedSender,
+        typedByPerson,
+        tappedAt,
+        spokenUnseen,
+        ...rest
+      } = command;
       const replyToMessageId = delivery?.replyToMessageId;
       return {
         ...rest,
         ...provenance,
+        // Replacing the actor and stripping agent routing must not turn agent claims into a person's.
+        ...(command.createdBy === "user" && !senderThreadId && !linkedSender
+          ? { typedByPerson, tappedAt, spokenUnseen }
+          : {}),
         ...(replyToMessageId === undefined
           ? {}
           : { delivery: { wake: "now" as const, replyToMessageId } }),

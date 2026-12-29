@@ -1,6 +1,10 @@
+import { type ComposerTap } from "@t3tools/client-runtime/draft-origin";
 import {
   canConfirmDecision,
   decisionItemKey,
+  decisionNoteSend,
+  type DecisionNoteSend,
+  editDecisionNote,
   decisionDraftStoreKey,
   decisionUndoAtom,
   inlineDecisionStatus,
@@ -248,7 +252,7 @@ export function DecisionCard({
   readonly nowMs: number;
   readonly showAskHomeInline: boolean;
   readonly draft: DecisionAnswerDraft;
-  readonly readNote?: () => string;
+  readonly readNote?: () => DecisionAnswerDraft;
   readonly onChangeDraft: (change: (draft: DecisionAnswerDraft) => DecisionAnswerDraft) => void;
   readonly canAnswer: boolean;
   readonly submission: DecisionSubmission | undefined;
@@ -258,7 +262,7 @@ export function DecisionCard({
   readonly bottomInset: number;
   readonly sideInsets: { readonly left: number; readonly right: number };
   readonly onAskHome?: () => void;
-  readonly onSendNote?: (note: string) => Promise<boolean>;
+  readonly onSendNote?: (note: DecisionNoteSend) => Promise<boolean>;
   readonly onDefer?: () => void;
   readonly onConfirm: () => void;
   readonly onRecheckUnknown: () => void;
@@ -316,10 +320,10 @@ export function DecisionCard({
       setNoteState({ key: itemKey, open: false });
     }
   };
-  const handleSendNote = () => {
+  const handleSendNote = (tap?: ComposerTap) => {
     if (!props.onSendNote || !props.readNote) return;
-    const latestNote = props.readNote();
-    if (latestNote.trim().length === 0) return;
+    const latestNote = decisionNoteSend(props.readNote(), tap);
+    if (latestNote.text.length === 0) return;
     void props.onSendNote(latestNote).then((sent) => {
       if (sent) {
         dismissKeyboard();
@@ -694,7 +698,9 @@ export function DecisionCard({
             <InlineDecisionNote
               editable={!locked}
               value={draft.note}
-              onChangeText={(note) => props.onChangeDraft((current) => ({ ...current, note }))}
+              onChangeText={(note) =>
+                props.onChangeDraft((current) => editDecisionNote(current, note, "editor"))
+              }
             />
           ) : (
             <DecisionNoteRow
@@ -987,12 +993,14 @@ export function DecisionCard({
           ownerKey={`decision-note:${props.environmentId}:${itemKey}`}
           label={decisionDisplayText(item.title)}
           value={draft.note}
-          readValue={props.readNote}
+          readValue={() => props.readNote?.().note ?? ""}
           disabled={locked}
           sendingNote={sendingNote}
           bottomInset={props.bottomInset}
           sideInsets={props.sideInsets}
-          onChange={(note) => props.onChangeDraft((current) => ({ ...current, note }))}
+          onChange={(note, source) =>
+            props.onChangeDraft((current) => editDecisionNote(current, note, source))
+          }
           onDone={() => {
             dismissKeyboard();
             setNoteState({ key: itemKey, open: false });

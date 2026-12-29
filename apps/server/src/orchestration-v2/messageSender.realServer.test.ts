@@ -229,7 +229,8 @@ it.live("records the device each message came in on, and shows it to nobody", ()
       (at: unknown) => typeof at === "string" && at >= startedAt && at < "2100",
     );
     const onPhone = { version: 1, receivedAt, sentBy: session(phone, "mobile") };
-    const typedOnPhone = { ...onPhone, typedByPerson: true };
+    const tappedAt = "2026-01-01T09:58:00.000Z";
+    const typedOnPhone = { ...onPhone, tappedAt, typedByPerson: true };
     yield* Effect.all([phone.clearReceived, tablet.clearReceived]);
 
     const threadId = world.threadId;
@@ -250,7 +251,7 @@ it.live("records the device each message came in on, and shows it to nobody", ()
       text,
       attachments: [],
       dispatchMode: { type: "queue_after_active" },
-      createdBy: "agent",
+      createdBy: "user",
       creationSource: "web",
     });
     const taken = (messageId: string) =>
@@ -268,7 +269,7 @@ it.live("records the device each message came in on, and shows it to nobody", ()
 
     // The long turn keeps what follows it in the queue, where the tablet edits it.
     yield* fs.writeFileString(world.holdPath, "");
-    yield* phone.dispatch({ ...say("sent", "marmalade first"), typedByPerson: true });
+    yield* phone.dispatch({ ...say("sent", "marmalade first"), tappedAt, typedByPerson: true });
     yield* phone.dispatch(say("edited", "marmalade draft"));
     const [queued] = yield* world.read<{ readonly runId: string }>(
       "statev2.sqlite",
@@ -281,7 +282,7 @@ it.live("records the device each message came in on, and shows it to nobody", ()
       text: "marmalade second",
       typedByPerson: true,
     });
-    yield* phone.call("orchestration.launchThread", {
+    const firstMessage = {
       ...forged,
       commandId: "launch",
       threadId: "launched",
@@ -295,11 +296,34 @@ it.live("records the device each message came in on, and shows it to nobody", ()
         ...forged,
         messageId: "launch",
         text: "marmalade launch",
+        tappedAt,
         typedByPerson: true,
         attachments: [],
       },
+    };
+    yield* phone.call("orchestration.launchThread", firstMessage);
+    for (const [id, creationSource, claims] of [
+      ["invalid-time", "mobile", { tappedAt: "invalid", spokenUnseen: true, typedByPerson: true }],
+      ["card", "html_card", { tappedAt, typedByPerson: true, spokenUnseen: true }],
+      ["legacy", "mobile", {}],
+    ] as const) {
+      yield* phone.call("orchestration.launchThread", {
+        ...firstMessage,
+        commandId: id,
+        threadId: id,
+        creationSource,
+        initialMessage: { messageId: id, text: id, attachments: [], ...claims },
+      });
+      expect(yield* stampOf(world, id)).toEqual(
+        id === "invalid-time" ? { ...onPhone, spokenUnseen: true } : onPhone,
+      );
+    }
+    yield* unproven.dispatch({
+      ...say("unproven", "marmalade third"),
+      tappedAt: { invalid: true },
+      spokenUnseen: true,
+      typedByPerson: true,
     });
-    yield* unproven.dispatch(say("unproven", "marmalade third"));
     yield* fs.remove(world.holdPath);
     yield* Effect.forEach(["sent", "edited", "launch", "unproven"], taken);
 
@@ -310,6 +334,7 @@ it.live("records the device each message came in on, and shows it to nobody", ()
       version: 1,
       receivedAt,
       sentBy: unprovenSession,
+      spokenUnseen: true,
     });
     const editedStamp = {
       ...onPhone,
@@ -372,6 +397,8 @@ it.live("records the device each message came in on, and shows it to nobody", ()
       tablet.sessionId,
       "senderStamp",
       "typedByPerson",
+      "spokenUnseen",
+      "tappedAt",
       "forged-",
     ]) {
       expect(sentOut.includes(secret), secret).toBe(false);

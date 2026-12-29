@@ -1,3 +1,4 @@
+import { composerTap } from "@t3tools/client-runtime/draft-origin";
 import * as Equal from "effect/Equal";
 import { type M, useMessages, msg } from "gt-react";
 import {
@@ -492,6 +493,7 @@ export function useComposerSend(input: ComposerSendInput) {
     e?: { preventDefault: () => void },
     dispatchMode: ComposerDispatchMode = "auto",
     submissionIntent: ComposerSubmissionIntent = "foreground",
+    tap = composerTap(),
     directAnnotation?: {
       annotation: PreviewAnnotationPayload;
       image: ComposerImageAttachment | null;
@@ -504,6 +506,7 @@ export function useComposerSend(input: ComposerSendInput) {
     e?.preventDefault();
     // What the user pressed send on; uploads below can take a while, and a redirect must not
     // decline approvals for a draft that changed meanwhile.
+    const htmlCardTainted = isComposerDraftHtmlCardTainted(composerDraftTarget);
     let promptAtSend = detachedOverride ? detachedOverride.prompt : promptRef.current;
     const isCurrentRouteThread = () => currentRouteThreadKeyRef.current === routeThreadKey;
     const fork =
@@ -786,6 +789,7 @@ export function useComposerSend(input: ComposerSendInput) {
         if (currentRouteThreadKeyRef.current !== routeThreadKey) return false;
         const attachmentIds = boundAttachmentIds(attachments, snapshot.attachments);
         return onSideChat({
+          ...(htmlCardTainted ? {} : tap),
           attachments,
           // In-place image edits retain the draft id but change the cached byte fingerprint.
           draftAttachments: snapshot.attachments.map((attachment) =>
@@ -1550,6 +1554,7 @@ export function useComposerSend(input: ComposerSendInput) {
     });
     if (multipleModelSelections !== null) {
       await sendToMultipleModels({
+        tap: htmlCardTainted ? undefined : tap,
         threadId: threadIdForSend,
         project: activeProject,
         branch: activeThreadBranch!,
@@ -1780,7 +1785,6 @@ export function useComposerSend(input: ComposerSendInput) {
         markDecisionSideChatContextInjected(environmentId, threadIdForSend, true);
       }
       const sendThreadRef = scopeThreadRef(environmentId, threadIdForSend);
-      const htmlCardTainted = isComposerDraftHtmlCardTainted(sendThreadRef);
       if (htmlCardTainted) clearComposerDraftHtmlCardTaint(sendThreadRef);
       const launch = startThreadTurn({
         environmentId,
@@ -1790,6 +1794,7 @@ export function useComposerSend(input: ComposerSendInput) {
           message: {
             messageId: messageIdForSend,
             role: "user",
+            ...(htmlCardTainted ? {} : tap),
             attachments: turnAttachmentsResult.value,
             ...(replyToMessageId === undefined ? {} : { replyToMessageId }),
             ...withMessageContext({
@@ -2144,8 +2149,9 @@ export function useComposerSend(input: ComposerSendInput) {
     return { result, draftReady: draftStatus === "ready", sameRoute };
   };
   const sendWithEnvironmentRefresh = async (...args: Parameters<typeof onSend>) => {
+    const [, , , , directAnnotation] = args;
     const refresh =
-      args[3] || sendInFlightRef.current || readPendingEnvironmentChange() !== null
+      directAnnotation || sendInFlightRef.current || readPendingEnvironmentChange() !== null
         ? null
         : refreshBeforeSend(isGitRepo);
     if (refresh === null) return onSend(...args);
@@ -2157,6 +2163,7 @@ export function useComposerSend(input: ComposerSendInput) {
   const sendWithEnvironmentRefreshLatest = useStableCallback(sendWithEnvironmentRefresh);
   const onSendWithRouting = async (...args: Parameters<typeof onSend>) => {
     args[0]?.preventDefault();
+    args[3] ??= composerTap();
     toastManager.close(notSentToastId);
     const workspaceDefault =
       draftId && !sendInFlightRef.current ? readPendingWorkspaceDefault(draftId) : null;

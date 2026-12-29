@@ -1,5 +1,6 @@
 import {
-  buildDecisionSideChatNotePayload,
+  decisionSideChatNote,
+  type DecisionNoteSend,
   decisionItemKey,
   formatAskHomeDecisionPrompt,
   formatDecisionSideChatTitle,
@@ -252,9 +253,10 @@ export function useDecisionSideChat(input: {
 
   const sendNote = async (
     item: DecisionInboxItem,
-    note: string,
+    note: DecisionNoteSend,
   ): Promise<DecisionSideChatNoteResult> => {
-    const trimmed = note.trim();
+    const trimmed = note.text;
+    const sentAt = note.tap.tappedAt;
     if (trimmed.length === 0) return { ok: false, reason: "empty" };
     const itemKey = decisionItemKey(item);
     if (pendingKeyRef.current !== null) return { ok: false, reason: "busy" };
@@ -292,7 +294,6 @@ export function useDecisionSideChat(input: {
           text: trimmed,
           hasStarted,
         });
-        const sentAt = new Date().toISOString();
         setDecisionSideChatLink({
           ...existing,
           item,
@@ -306,9 +307,6 @@ export function useDecisionSideChat(input: {
             ? targetDraft.modelSelectionByProvider[targetDraft.activeProvider]
             : undefined) ?? existingShell.modelSelection;
         const runtimeMode = targetDraft?.runtimeMode ?? existingShell.runtimeMode;
-        const payload = attachContext
-          ? buildDecisionSideChatNotePayload(item, trimmed)
-          : { text: trimmed, context: undefined };
         const turn = await startThreadTurn({
           environmentId: existing.environmentId,
           input: {
@@ -318,8 +316,8 @@ export function useDecisionSideChat(input: {
               messageId: newMessageId(),
               role: "user",
               attachments: [],
-              text: payload.text,
-              ...(payload.context ? { context: payload.context } : {}),
+              ...decisionSideChatNote(item, note, attachContext),
+              tappedAt: sentAt,
             },
             modelSelection,
             titleSeed: formatDecisionSideChatTitle(item),
@@ -343,7 +341,6 @@ export function useDecisionSideChat(input: {
         return { ok: false, reason: "unavailable" };
       }
 
-      const sentAt = new Date().toISOString();
       setDecisionSideChatLink({
         environmentId: forked.environmentId,
         decisionKey: itemKey,
@@ -355,9 +352,6 @@ export function useDecisionSideChat(input: {
       });
       forked.clearUnconfirmedFork();
 
-      const notePayload = forked.alreadyStarted
-        ? { text: trimmed, context: undefined }
-        : buildDecisionSideChatNotePayload(item, trimmed);
       const turn = await startThreadTurn({
         environmentId: forked.environmentId,
         input: {
@@ -367,8 +361,8 @@ export function useDecisionSideChat(input: {
             messageId: newMessageId(),
             role: "user",
             attachments: [],
-            text: notePayload.text,
-            ...(notePayload.context ? { context: notePayload.context } : {}),
+            ...decisionSideChatNote(item, note, !forked.alreadyStarted),
+            tappedAt: sentAt,
           },
           modelSelection: forked.modelSelection,
           titleSeed: formatDecisionSideChatTitle(item),

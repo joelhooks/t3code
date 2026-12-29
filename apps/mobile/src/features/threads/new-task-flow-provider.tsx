@@ -1,7 +1,7 @@
 import { ActiveNewTaskContext, ActiveNewTaskEnvironmentContext } from "../../state/active-new-task";
 import { orderPinnedEnvironmentsFirst } from "@t3tools/client-runtime/state/presentation";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
-import { typedByPerson } from "@t3tools/client-runtime/draft-origin";
+import { type ComposerTap, composerTextClaims } from "@t3tools/client-runtime/draft-origin";
 import { mSource, msg, useMessages } from "gt-react-native";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 import { normalizeSelectionOptions, trimMessageText } from "@t3tools/shared/model";
@@ -220,6 +220,7 @@ type NewTaskFlowContextValue = {
   readonly buildPendingTaskMessage: (
     metadata: TurnCommandMetadata,
     options?: {
+      readonly tap?: ComposerTap | undefined;
       readonly currentCheckoutBranch?: string | null;
     },
   ) => QueuedThreadMessage | null;
@@ -827,7 +828,10 @@ export function NewTaskFlowProvider(
 
   const buildPendingTaskMessage = (
     metadata: TurnCommandMetadata,
-    options?: { readonly currentCheckoutBranch?: string | null },
+    options?: {
+      readonly tap?: ComposerTap | undefined;
+      readonly currentCheckoutBranch?: string | null;
+    },
   ): QueuedThreadMessage | null => {
     if (!selectedProject || !selectedProjectDraftKey) {
       return null;
@@ -861,7 +865,7 @@ export function NewTaskFlowProvider(
       messageId: MessageId.make(metadata.messageId),
       commandId: CommandId.make(metadata.commandId),
       text,
-      typedByPerson: typedByPerson(draft, text),
+      ...composerTextClaims(draft, text, options?.tap),
       ...(draft.origin?.htmlCard ? { creationSource: "html_card" as const } : {}),
       attachments: draft.attachments,
       context: draft.context,
@@ -894,7 +898,7 @@ export function NewTaskFlowProvider(
         ...(draft.group ? { group: draft.group } : {}),
       },
       sourceDraftKey: selectedProjectDraftKey,
-      createdAt: new Date().toISOString(),
+      createdAt: options?.tap?.tappedAt ?? new Date().toISOString(),
     };
   };
 

@@ -3,6 +3,7 @@ import {
   decisionDisplayText,
   decisionOriginLabel,
   decisionItemKey,
+  type DecisionNoteSend,
   decisionDraftStoreKey,
   resolveDecisionAnswerDraft,
   type DecisionInboxQueue,
@@ -146,7 +147,7 @@ export function DecisionInboxView(props: {
   readonly onAskHome: (item: DecisionInboxItem) => void;
   readonly onSendNote: (
     item: DecisionInboxItem,
-    note: string,
+    note: DecisionNoteSend,
   ) => Promise<DecisionSideChatNoteResult>;
 }) {
   const gt = useGT();
@@ -432,7 +433,7 @@ export function DecisionInboxView(props: {
           nowMs={nowMs}
           showAskHomeInline={showAskHomeInline}
           draft={resolveDecisionAnswerDraft(item, drafts[draftStoreKey])}
-          readNote={() => readDraft().note}
+          readNote={readDraft}
           onChangeDraft={(change) => setDecisionDraft(draftStoreKey, change(readDraft()))}
           canAnswer={canAnswer}
           submission={submissions[draftStoreKey]}

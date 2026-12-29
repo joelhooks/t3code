@@ -1133,6 +1133,8 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
                   text: "/logout",
                   attachments: [],
                   typedByPerson: true,
+                  tappedAt: DateTime.formatIso(now),
+                  spokenUnseen: true,
                   context: { version: 1, records: [] },
                   createdBy: options.agent ? "agent" : "user",
                   creationSource: options.agent ? "mcp" : "web",
@@ -1246,6 +1248,8 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
         assert.equal(message.text, `Save the file\n[ref: ${cardRef}:1]`);
         assert.equal(message.creationSource, "html_card");
         assert.isUndefined(senderOf(message)?.typedByPerson);
+        assert.isUndefined(senderOf(message)?.tappedAt);
+        assert.isUndefined(senderOf(message)?.spokenUnseen);
         assert.isUndefined(message.context);
         assert.deepEqual(yield* rows, [
           { answered_by_session_id: id, answered_by_proof_key_thumbprint: "key" },

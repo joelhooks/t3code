@@ -19,6 +19,7 @@ import type { ChatAttachment, UploadChatAttachment } from "@t3tools/contracts/ch
 import type { ThreadEnvMode } from "@t3tools/contracts/environment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
+  isHumanComposerCreationSource,
   ORCHESTRATION_V2_WS_METHODS,
   OrchestrationV2CheckpointUnavailableError,
   type OrchestrationV2Command,
@@ -228,6 +229,8 @@ export interface StartThreadTurnInput extends ThreadCommandInput {
     readonly htmlCardAction?: import("../htmlCardActions.ts").HtmlCardSelection | undefined;
     /** From `draft-origin`. Leave it out for text the message box did not produce. */
     readonly typedByPerson?: boolean | undefined;
+    readonly tappedAt?: string | undefined;
+    readonly spokenUnseen?: boolean | undefined;
   };
   readonly modelSelection?: ModelSelection;
   readonly titleSeed?: string;
@@ -946,6 +949,14 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
   );
   const resend = input.resendAfterSocketLoss ?? true;
   input.onSent?.();
+  const { tappedAt, typedByPerson, spokenUnseen } = input.message;
+  const claims =
+    isHumanComposerCreationSource(input.creationSource ?? "web") && !context?.guest
+      ? {
+          ...(tappedAt === undefined ? {} : { tappedAt }),
+          ...(spokenUnseen ? { spokenUnseen: true } : typedByPerson ? { typedByPerson: true } : {}),
+        }
+      : {};
   const bootstrap = input.bootstrap?.createThread;
   const existingThread = input.bootstrap?.existingThread;
   const prepareWorktree = input.bootstrap?.prepareWorktree;
@@ -1001,7 +1012,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
       initialMessage: {
         messageId: input.message.messageId,
         text: input.message.text,
-        ...(input.message.typedByPerson ? { typedByPerson: true } : {}),
+        ...claims,
         ...(context ? { context } : {}),
         attachments,
       },
@@ -1028,7 +1039,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
           attachments.length === 0
             ? MANUAL_CONTINUATION_FALLBACK_TEXT
             : input.message.text,
-        ...(input.message.typedByPerson ? { typedByPerson: true } : {}),
+        ...claims,
         ...(context ? { context } : {}),
         ...(input.message.idleCompaction === undefined
           ? {}
@@ -1066,7 +1077,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
     threadId: input.threadId,
     messageId: input.message.messageId,
     text: input.message.text,
-    ...(input.message.typedByPerson ? { typedByPerson: true } : {}),
+    ...claims,
     ...(context ? { context } : {}),
     ...(input.message.idleCompaction === undefined
       ? {}

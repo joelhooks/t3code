@@ -11,6 +11,9 @@ import {
   type DecisionItemRef,
   decisionAnswerSummaryLabel,
   decisionItemKey,
+  decisionNoteSend,
+  type DecisionNoteSend,
+  editDecisionNote,
   prepareDecisionAnswerRequest,
   resolveDecisionAction,
   resolveDecisionAnswerDraft,
@@ -207,7 +210,7 @@ export function DecisionCard(props: {
   readonly onStep?: (direction: 1 | -1) => void;
   readonly onNotice: (notice: DecisionNotice | null) => void;
   readonly onAskHome?: () => void;
-  readonly onSendNote?: (note: string) => Promise<DecisionSideChatNoteResult>;
+  readonly onSendNote?: (note: DecisionNoteSend) => Promise<DecisionSideChatNoteResult>;
 }) {
   const {
     environmentId,
@@ -389,7 +392,7 @@ export function DecisionCard(props: {
     const trimmed = draft.note.trim();
     if (!onSendNote || locked || sendingNote || trimmed.length === 0) return;
     onNotice(null);
-    const sent = await onSendNote(trimmed);
+    const sent = await onSendNote(decisionNoteSend(draft));
     if (!sent.ok) {
       if (sent.reason !== "empty" && sent.reason !== "busy") {
         toastManager.add({
@@ -592,7 +595,16 @@ export function DecisionCard(props: {
               placeholder={gt`Add note...`}
               value={draft.note}
               disabled={locked || sendingNote}
-              onChange={(event) => updateDraft({ note: event.target.value })}
+              onChange={(event) => {
+                const input = event.nativeEvent;
+                const typed =
+                  input.isTrusted &&
+                  input instanceof InputEvent &&
+                  !input.inputType.startsWith("history");
+                updateDraft(
+                  editDecisionNote(draft, event.target.value, typed ? "editor" : "unverified"),
+                );
+              }}
             />
             {onSendNote && draft.note.trim().length > 0 ? (
               <div className="flex items-center justify-end">

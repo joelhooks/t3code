@@ -1,3 +1,4 @@
+import { type ComposerTap } from "@t3tools/client-runtime/draft-origin";
 import { useAtomValue } from "@effect/atom-react";
 import { FORK_UNAVAILABLE } from "@t3tools/client-runtime/state/composer-dispatch";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -188,6 +189,7 @@ function failureMessage(
 export async function startSideChat(
   input: {
     readonly source: ScopedThreadRef;
+    readonly tap: ComposerTap | undefined;
     readonly prompt: string;
     readonly attachments: ReadonlyArray<ChatAttachment>;
     readonly draftAttachments: ReadonlyArray<{ readonly id: string }>;
@@ -328,7 +330,9 @@ export async function startSideChat(
       input: {
         commandId: turnId,
         threadId: targetThreadId,
+        creationSource: input.tap ? "mobile" : "html_card",
         message: {
+          ...input.tap,
           messageId,
           role: "user",
           text: input.prompt,
