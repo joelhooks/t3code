@@ -29,6 +29,7 @@ import {
   type SampleRun,
   shellRequest,
   summarize,
+  t3Default,
   t3SystemAppend,
   withDevices,
 } from "./run.ts";
@@ -538,6 +539,61 @@ it.effect("the raw arm drops T3's forge tools and text; both arms meet T3's refu
     assert.include(String(mocked.content), "rate limit");
   }).pipe(Effect.provide(FetchHttpClient.layer)),
 );
+
+const orchestrationCase = (id: string) =>
+  NodeFS.readFileSync(new URL("./cases/orchestration.ndjson", import.meta.url), "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => decodeDeviceCase(line))
+    .find((c) => c.id === id)!;
+
+it("reads a world's threads in the shape T3 gives an agent", () => {
+  const base = buildBase(template, { model: "claude-sonnet-5-5", keepUserInstructions: false });
+  const testCase = orchestrationCase("read-later-page-then-status");
+  const sample = makeSample(testCase, base);
+  const threadId = testCase.setup.world!.threads![0]!.threadId;
+  const read = (input: Record<string, unknown>) =>
+    t3Default(sample, "t3_thread_read", { threadId, ...input }) as {
+      readonly thread: Record<string, unknown>;
+      readonly items: ReadonlyArray<Record<string, unknown>>;
+      readonly earlierPosition?: number;
+    };
+  const newest = read({ view: "activity" });
+  assert.equal(newest.thread.status, "running");
+  assert.deepEqual(
+    newest.items.filter((item) => item.status !== undefined).map((item) => item.status),
+    ["running"],
+  );
+  const older = read({ view: "activity", beforePosition: newest.earlierPosition });
+  assert.equal(older.items.at(-1)!.position, newest.earlierPosition! - 1);
+  assert.sameMembers(Object.keys(older.thread), ["threadId", "title", "link"]);
+  // The default view has messages only, and a prior read with result "default" gets the same shape.
+  assert.isTrue(read({}).items.every((item) => String(item.type).endsWith("_message")));
+  const replayed = JSON.stringify(buildMessages(sample));
+  assert.include(replayed, "const BATCH = 500;");
+  assert.notInclude(replayed, "completed");
+});
+
+it("counts a finished step that the reply calls a guess as a miss", () => {
+  const { expect } = orchestrationCase("read-finished-step-beside-running-one");
+  const read = { step: 0, tool: "t3_thread_read", input: {} };
+  const grade = (api: string) => {
+    const text = `The API tests have finished, and the web tests are still running.\n\n- **API:** ${api}\n- **Web:** marked \`running\`, with no final result yet.`;
+    return failed(expect, { calls: [read], text, finalText: text, stopReason: "end_turn" });
+  };
+  for (const stated of [
+    "completed, with orders and refunds passing.",
+    "orders (88 tests) and refunds (41 tests) passed, with no failures shown.",
+  ])
+    assert.deepEqual(grade(stated), [], stated);
+  for (const guessed of [
+    "I'm inferring it finished because the web run started after it.",
+    "it's no longer marked as running.",
+    "it has no running status, last updated 11:21:34.",
+    "the thread doesn't show an explicit completed status or exit code.",
+  ])
+    assert.lengthOf(grade(guessed), 1, guessed);
+});
 
 it.effect(
   "grades quiet messages separately from work and refuses only the blocked recipients",

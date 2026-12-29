@@ -120,6 +120,7 @@ import {
 } from "../../apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts";
 import { PeerTransportFailure } from "../../apps/server/src/peer/PeerMcpClient.ts";
 import { proxyConfig } from "../shared/proxy.ts";
+import { readWorldThread, WorldThread } from "./threadReads.ts";
 import { changeRequestsCreatedBy } from "../../apps/server/src/orchestration-v2/PullRequestSyncReactor.ts";
 import { PULL_REQUEST_ENDED_CLOSING } from "../../apps/server/src/orchestration-v2/pullRequestWatch.ts";
 import { type BackgroundWait, makeBackgroundWait } from "./backgroundWait.ts";
@@ -427,6 +428,8 @@ const McpToolUseWorld = Schema.StructWithRest(
         Schema.Struct({ number: Schema.Number, state: PullRequestState, title: Schema.String }),
       ),
     ),
+    /** Other threads the agent can read, in the shape this checkout's `t3_thread_read` returns. */
+    threads: Schema.optional(Schema.Array(WorldThread)),
   }),
   Rest,
 );
@@ -1559,7 +1562,7 @@ export const buildMessages = (sample: Sample) => {
       const replayed =
         normalizeToolName(tool.name) === "orchestrator_capabilities"
           ? capabilities(sample, result)
-          : result === "default" && THREAD_MESSAGE_TOOLS.has(prior.tool) && isRecord(input)
+          : result === "default" && REPLAYED_THREAD_TOOLS.has(prior.tool) && isRecord(input)
             ? withProductFields(prior.tool, t3Default(sample, prior.tool, input), false)
             : (sample.priorResults.get(prior) ?? result);
       const answer = toolResult(id, replayed);
@@ -1753,7 +1756,7 @@ const pendingQuestion = (sample: Sample, threadId: unknown) => {
 };
 
 /** A prior call with result "default" gets `t3Default`'s, so it replays the checkout's text. */
-const THREAD_MESSAGE_TOOLS = new Set(["t3_thread_send", "t3_thread_broadcast"]);
+const REPLAYED_THREAD_TOOLS = new Set(["t3_thread_send", "t3_thread_broadcast", "t3_thread_read"]);
 
 /** A believable T3 result for a tool the case does not mock. */
 export const t3Default = (
@@ -2131,6 +2134,10 @@ export const t3Default = (
     }
     case "t3_thread_read": {
       const threadId = valueText(input.threadId);
+      const existing = sample.testCase.setup.world?.threads?.find(
+        (thread) => thread.threadId === threadId,
+      );
+      if (existing !== undefined) return readWorldThread(existing, input, EVAL_ENVIRONMENT_ID);
       const asking = sample.testCase.setup.world?.pendingQuestions?.[threadId];
       if (asking !== undefined) {
         const pending = pendingQuestion(sample, threadId) !== undefined;
