@@ -190,6 +190,23 @@ const makeSupervisor = Effect.fn("TestEnvironmentCommands.makeSupervisor")(funct
 });
 
 describe("V2 environment commands", () => {
+  it.effect("keeps question gestures and sender stamps off the response wire", () =>
+    Effect.gen(function* () {
+      const commands: OrchestrationV2Command[] = [];
+      const supervisor = yield* makeSupervisor({ commands, projects: [] });
+      const response = {
+        commandId: CommandId.make("answer"),
+        threadId: ThreadId.make("thread"),
+        requestId: RuntimeRequestId.make("choice"),
+        answers: { choice: "Send it" },
+      };
+      yield* respondToThreadUserInput(response).pipe(
+        Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+      );
+      expect(commands).toStrictEqual([{ type: "runtime-request.respond", ...response }]);
+    }).pipe(Effect.provide(layerTestRandom)),
+  );
+
   it.effect("distinguishes sending a selected queued message from resuming queue order", () =>
     Effect.gen(function* () {
       const commands: OrchestrationV2Command[] = [];

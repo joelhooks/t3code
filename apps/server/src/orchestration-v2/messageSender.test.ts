@@ -485,10 +485,10 @@ const pendingRequest = (
               requestId,
               questions: [
                 {
-                  id: "ship",
-                  header: "Ship",
-                  question: "Ship it now?",
-                  options: [{ label: "Yes, ship it", description: "Deploys" }],
+                  id: "choice",
+                  header: "Confirm",
+                  question: "Send now?",
+                  options: [{ label: "Send it", description: "Send now" }],
                 },
               ],
             },
@@ -515,7 +515,8 @@ it.effect("marks the replies the server writes out, whoever gave them", () =>
           occurredAt: now,
           payload: makeProviderSession(sessionId, now),
         },
-        ...pendingRequest(threadId, sessionId, "person", "user_input", now),
+        ...pendingRequest(threadId, sessionId, "option", "user_input", now),
+        ...pendingRequest(threadId, sessionId, "submit", "user_input", now),
         ...pendingRequest(threadId, sessionId, "agent", "user_input", now),
         ...pendingRequest(threadId, sessionId, "declined", "command", now),
       ],
@@ -528,8 +529,9 @@ it.effect("marks the replies the server writes out, whoever gave them", () =>
       createdBy: "user" as const,
       creationSource: "mobile" as const,
     });
-    const answers = { ship: "Yes, ship it" };
-    yield* orchestrator.dispatch(stampCommand({ ...respond("person"), answers }, phone));
+    const answers = { choice: "Send it" };
+    yield* orchestrator.dispatch(stampCommand({ ...respond("option"), answers }, phone));
+    yield* orchestrator.dispatch(stampCommand({ ...respond("submit"), answers }, phone));
     yield* orchestrator.dispatch({
       ...respond("agent"),
       answers,
@@ -540,10 +542,12 @@ it.effect("marks the replies the server writes out, whoever gave them", () =>
       stampCommand({ ...respond("declined"), decision: "decline", feedback: "use the api" }, phone),
     );
 
-    expect(yield* storedStamp("async-answer:person")).toEqual({
+    const picked = yield* storedStamp("async-answer:option");
+    expect(picked).toStrictEqual({
       ...sentByPhone,
       answer: { to: "question", input: "picked" },
     });
+    expect(yield* storedStamp("async-answer:submit")).toStrictEqual(picked);
     expect(yield* storedStamp("async-answer:agent")).toEqual({
       version: 1,
       answer: { to: "question", input: "picked" },

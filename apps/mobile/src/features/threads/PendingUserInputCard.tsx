@@ -9,7 +9,7 @@ import {
   textDirection,
   type TextDirection,
 } from "@t3tools/shared/textDirection";
-import { useNavigation } from "@react-navigation/native";
+import { useIsFocused, useNavigation } from "@react-navigation/native";
 import { T, useGT, useMessages, plural, part } from "gt-react-native";
 import { useRef, type ReactNode } from "react";
 import { Platform, Pressable, ScrollView, View, type LayoutChangeEvent } from "react-native";
@@ -27,6 +27,9 @@ import { useControlTheme } from "../../components/ui/useControlTheme";
 import { ControlPill } from "../../components/ui/ControlPill";
 import { ListSection } from "../../components/ui/ListSection";
 import { cn } from "../../lib/cn";
+import { useAppActive } from "../../lib/appState";
+import type { QuestionSubmission } from "../../state/use-selected-thread-requests";
+import { useQuestionSubmission } from "./useQuestionSubmission";
 import { resolveMarkdownLinkPresentation } from "../../lib/markdownLinks";
 import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
 import { useOpenPullRequest } from "../../native/useOpenPullRequest";
@@ -68,13 +71,13 @@ export interface PendingUserInputCardProps {
     requestId: RuntimeRequestId,
     question: ThreadUserInputQuestion,
     value: string,
-  ) => void;
+  ) => boolean;
   readonly onChangeCustomAnswer: (
     requestId: RuntimeRequestId,
     questionId: string,
     customAnswer: string,
   ) => void;
-  readonly onSubmit: () => Promise<unknown>;
+  readonly onSubmit: (submission: QuestionSubmission) => Promise<unknown>;
   readonly onDismiss: () => Promise<unknown>;
 }
 
@@ -180,6 +183,17 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
   const canRespond = props.pendingUserInput.responseCapability !== "not_resumable";
   const isResponding = props.respondingUserInputId === props.pendingUserInput.requestId;
   const responseDisabled = !canRespond || isResponding;
+  const focused = useIsFocused();
+  const active = useAppActive();
+  const actions = useQuestionSubmission(
+    props,
+    !focused ||
+      !active ||
+      props.collapsed ||
+      !props.canOperateThread ||
+      responseDisabled ||
+      Object.values(props.drafts).some((draft) => draft.attachmentsBlocked),
+  );
   const setDirection = markdownFieldsDirection(
     props.pendingUserInput.questions.flatMap((question) => [
       question.header,
@@ -203,8 +217,10 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
     notifyCoverage();
   };
   const handleCardLayout = (event: LayoutChangeEvent) => {
-    cardHeightRef.current = event.nativeEvent.layout.height;
-    cardHeight.set(event.nativeEvent.layout.height);
+    const { height } = event.nativeEvent.layout;
+    if (height !== cardHeightRef.current) actions.restartGuard();
+    cardHeightRef.current = height;
+    cardHeight.set(height);
     notifyCoverage();
   };
   const cardAnimatedStyle = useAnimatedStyle(() => {
@@ -238,7 +254,10 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
         variant="danger"
         className={compact ? "bg-transparent" : undefined}
         disabled={!props.canOperateThread}
-        onPress={props.onStopThread}
+        onPress={() => {
+          actions.cancel();
+          props.onStopThread?.();
+        }}
       />
     ) : null;
   const bar = (
@@ -286,6 +305,10 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
         contentContainerClassName="gap-2.5 pb-1"
         keyboardShouldPersistTaps="handled"
         nestedScrollEnabled
+        onScroll={actions.restartGuard}
+        onScrollBeginDrag={actions.beginDrag}
+        onScrollEndDrag={actions.restartGuard}
+        onMomentumScrollEnd={actions.restartGuard}
         showsVerticalScrollIndicator
         style={{ flexShrink: 1 }}
       >
@@ -350,13 +373,7 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
                             "min-h-14 flex-row items-center gap-3 px-4 py-3 active:bg-subtle",
                             responseDisabled && "opacity-45",
                           )}
-                          onPress={() =>
-                            props.onSelectOption(
-                              props.pendingUserInput.requestId,
-                              question,
-                              optionValue,
-                            )
-                          }
+                          onPress={() => actions.selectOption(question, optionValue)}
                         >
                           <View className="min-w-0 flex-1 gap-0.5">
                             <Text
@@ -417,9 +434,7 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
                   disabled={responseDisabled}
                   hidden={props.collapsed}
                   value={draft?.customAnswer ?? ""}
-                  onChangeText={(value) =>
-                    props.onChangeCustomAnswer(props.pendingUserInput.requestId, question.id, value)
-                  }
+                  onChangeText={(value) => actions.changeCustomAnswer(question.id, value)}
                   onInputFocusChange={props.onInputFocusChange}
                 />
               ) : null}
@@ -429,7 +444,10 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
       </ScrollView>
       <View
         className="gap-2.5"
-        onLayout={(event) => footerHeight.set(event.nativeEvent.layout.height)}
+        onLayout={(event) => {
+          footerHeight.set(event.nativeEvent.layout.height);
+          actions.restartGuard();
+        }}
       >
         <View className="flex-row items-center gap-3">
           <ControlPill
@@ -443,7 +461,7 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
               fullWidth
               tone={submit.tone}
               disabled={!props.canOperateThread || responseDisabled || submit.disabled}
-              onPress={() => void props.onSubmit()}
+              onPress={submit.isSkip ? actions.skip : actions.submit}
             />
           </View>
           {stopButton(false)}
@@ -453,7 +471,10 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
             label={gt`Dismiss without answering`}
             tone="text"
             disabled={isResponding}
-            onPress={() => void props.onDismiss()}
+            onPress={() => {
+              actions.cancel();
+              void props.onDismiss();
+            }}
           />
         ) : null}
         {!props.canOperateThread ? (

@@ -8,6 +8,7 @@ import {
   recordBackButtonTap,
   recordHtmlCardAction,
   recordPostTransitionInteraction,
+  recordQuestionAnswer,
   recordRenderError,
   recordSplashBackstop,
   recordTransitionLand,
@@ -135,6 +136,53 @@ describe("private usage telemetry", () => {
     expect(rest[0][0].id).toBe(52);
     expect(rest[1]).toMatchObject([{ id: 102, event: "approval_respond" }]);
     buffer.stop();
+  });
+
+  it("sends only the five structural question fields and the usage envelope", async () => {
+    vi.useFakeTimers();
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(new Response());
+    const stop = startUsageTelemetry(
+      { ...options, surface: "ios", deviceClass: "phone", fetch },
+      () => () => {},
+    );
+    try {
+      const detail = {
+        sentBy: "option",
+        optionTaps: 2,
+        choiceSet: true,
+        elapsedMs: 870,
+        optionCount: 3,
+        question: "Private question",
+        label: "Private option",
+        answer: "Private text",
+        threadId: "private",
+      } as const;
+      recordQuestionAnswer(detail);
+      // @ts-expect-error Unexpected runtime data must not escape through the enum.
+      recordQuestionAnswer({ ...detail, sentBy: "Private text" });
+      recordQuestionAnswer({ ...detail, elapsedMs: Number.NaN });
+      await vi.advanceTimersByTimeAsync(500);
+      const body = JSON.parse(String(fetch.mock.calls[0]![1]!.body));
+      expect(body.events).toEqual([
+        expect.objectContaining({ event: "app_foreground" }),
+        {
+          id: 2,
+          at: expect.any(String),
+          surface: "ios",
+          deviceClass: "phone",
+          localHour: expect.any(Number),
+          timeZone: expect.any(String),
+          event: "question_answer",
+          sentBy: "option",
+          optionTaps: 2,
+          choiceSet: true,
+          elapsedMs: 870,
+          optionCount: 3,
+        },
+      ]);
+    } finally {
+      stop();
+    }
   });
 
   it("counts a native tap by card ref and button number without its label", async () => {

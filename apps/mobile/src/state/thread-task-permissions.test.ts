@@ -1,4 +1,5 @@
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import * as usage from "@t3tools/client-runtime/cartridges";
 import {
   EnvironmentId,
   MessageId,
@@ -24,6 +25,7 @@ import type { QueuedRunEdit } from "./queued-run-edit";
 import type { PendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
 import { pendingUserInputSubmitAction } from "@t3tools/client-runtime/state/pending-user-input";
 import { sendApprovalFeedback } from "@t3tools/client-runtime/state/thread-requests";
+import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import type * as Atom from "effect/reactivity/Atom";
@@ -161,7 +163,7 @@ vi.mock("@effect/atom-react", async () => {
   const { appAtomRegistry } = await import("./atom-registry");
   return { useAtomValue: <A>(atom: Atom.Atom<A>) => appAtomRegistry.get(atom) };
 });
-vi.mock("./entities", () => ({ useEnvironmentServerConfig: () => null }));
+vi.mock("./entities", () => ({ useEnvironmentServerConfig: () => state.serverConfig }));
 vi.mock("./orchestration", () => ({ orchestrationEnvironment: {} }));
 vi.mock("./query", () => ({ useEnvironmentQuery: () => ({ data: undefined }) }));
 vi.mock("./session", () => ({
@@ -216,10 +218,12 @@ vi.mock("./use-thread-outbox", async () => {
 vi.mock("./thread-outbox", () => ({ enqueueThreadOutboxMessage: state.enqueue }));
 vi.mock("./composer-attachment-uploads", async () => {
   const { Atom } = await import("effect/reactivity");
+  const { composerAttachmentUploadBlockReason, composerAttachmentsStillUploading } =
+    await import("../lib/composerAttachmentUploadQueue");
   return {
     composerAttachmentUploadsAtom: Atom.make({}),
-    composerAttachmentUploadBlockReason: () => null,
-    composerAttachmentsStillUploading: () => false,
+    composerAttachmentUploadBlockReason,
+    composerAttachmentsStillUploading,
     uploadComposerAttachmentShared: vi.fn(),
   };
 });
@@ -273,6 +277,7 @@ import { Alert } from "react-native";
 import { useThreadComposerState } from "./use-thread-composer-state";
 import { useSelectedThreadRequests } from "./use-selected-thread-requests";
 import { appAtomRegistry } from "./atom-registry";
+import { composerAttachmentUploadsAtom } from "./composer-attachment-uploads";
 import {
   questionAttachmentDraftKey,
   questionAttachmentPreparationAtom,
@@ -296,6 +301,9 @@ beforeEach(() => {
   };
   state.freshPending = false;
   state.questionDrafts = {};
+  appAtomRegistry.set(composerDraftsAtom, {});
+  appAtomRegistry.set(composerAttachmentUploadsAtom, {});
+  appAtomRegistry.set(questionAttachmentPreparationAtom, {});
   state.compactModel = null;
   state.compactDueAt = "";
   state.thread.latestRun = null;
@@ -321,6 +329,27 @@ beforeEach(() => {
   state.dismiss.mockResolvedValue(AsyncResult.success(undefined));
   state.feedback.mockResolvedValue(AsyncResult.success({ feedbackId: "feedback" }));
 });
+
+function optionalCard(id: string, question = state.question) {
+  state.grantedEnvironments.add("secondary");
+  const value = question.options[0]!.label;
+  const request = {
+    requestId: RuntimeRequestId.make(id),
+    createdAt: "2026-09-05T00:00:00.000Z",
+    responseCapability: "live" as const,
+    dismissible: false,
+    questions: [{ ...question, required: false }],
+  };
+  state.pendingRequests = { approvals: [], userInputs: [request] };
+  const card = useSelectedThreadRequests();
+  return {
+    request,
+    card,
+    tap: () => card.onSelectUserInputOption(request.requestId, question, value),
+    send: (optionTaps = 1) =>
+      card.onSubmitUserInput({ expectedOption: value, elapsedMs: 900, optionTaps }),
+  };
+}
 
 describe("mobile task permissions", () => {
   it("consumes an approval reply without queueing a parent message", async () => {
@@ -850,28 +879,17 @@ describe("mobile task permissions", () => {
   );
 
   it("sends the tapped option even when Submit runs before the card renders again", async () => {
-    state.grantedEnvironments.add("secondary");
-    const requestId = RuntimeRequestId.make("quick-choice");
-    const question = { ...state.question, required: false };
-    state.pendingRequests = {
-      approvals: [],
-      userInputs: [
-        {
-          requestId,
-          createdAt: "2026-09-05T00:00:00.000Z",
-          responseCapability: "live",
-          dismissible: false,
-          questions: [question],
-        },
-      ],
-    };
-    const card = useSelectedThreadRequests();
+    const {
+      card,
+      tap,
+      request: { requestId },
+    } = optionalCard("quick-choice");
     expect(pendingUserInputSubmitAction(card.activePendingUserInputAnswers)).toMatchObject({
       label: "Skip",
       tone: "secondary",
       disabled: false,
     });
-    card.onSelectUserInputOption(requestId, question, "TypeScript");
+    tap();
     const submitted = card.onSubmitUserInput();
     expect(
       pendingUserInputSubmitAction(useSelectedThreadRequests().activePendingUserInputAnswers),
@@ -885,6 +903,179 @@ describe("mobile task permissions", () => {
       environmentId: "secondary",
       input: { threadId: "thread", requestId, answers: { language: "TypeScript" } },
     });
+  });
+
+  it.each(["failure", "rejection"])(
+    "keeps the tick after offline %s and accepts a manual retry",
+    async (kind) => {
+      using telemetry = vi.spyOn(usage, "recordQuestionAnswer");
+      const { card, tap, send } = optionalCard(kind);
+      const offline = new Error("offline");
+      if (kind === "failure")
+        state.answer.mockResolvedValueOnce(AsyncResult.failure(Cause.fail(offline)));
+      else state.answer.mockRejectedValueOnce(offline);
+      expect(tap()).toBe(true);
+      const attempt = send();
+      await send();
+      expect(state.answer).toHaveBeenCalledTimes(1);
+      expect((await attempt)?._tag).toBe("Failure");
+      const retained = useSelectedThreadRequests();
+      expect(retained.activePendingUserInputDrafts.language).toMatchObject({
+        selectedOptionValues: ["TypeScript"],
+      });
+      expect(pendingUserInputSubmitAction(retained.activePendingUserInputAnswers)).toMatchObject({
+        label: "Submit answer",
+        tone: "primary",
+        disabled: false,
+      });
+      expect((await card.onSubmitUserInput({ optionTaps: 1, elapsedMs: 2100 }))?._tag).toBe(
+        "Success",
+      );
+      expect(state.answer).toHaveBeenCalledTimes(2);
+      expect(state.answer.mock.calls[1]).toEqual(state.answer.mock.calls[0]);
+      expect(state.answer.mock.calls[1]![0].input.answers).toEqual({ language: "TypeScript" });
+      expect(telemetry.mock.calls).toEqual([
+        [{ sentBy: "option", optionTaps: 1, choiceSet: true, elapsedMs: 900, optionCount: 1 }],
+        [{ sentBy: "submit", optionTaps: 1, choiceSet: true, elapsedMs: 2100, optionCount: 1 }],
+      ]);
+      expect(useSelectedThreadRequests().activePendingUserInputAnswers).toEqual({});
+    },
+  );
+
+  it("retries an offline answer by tapping the already selected option", async () => {
+    using telemetry = vi.spyOn(usage, "recordQuestionAnswer");
+    const { tap, send } = optionalCard("retry-option");
+    state.answer.mockRejectedValueOnce(new Error("offline"));
+    expect(tap()).toBe(true);
+    expect((await send())?._tag).toBe("Failure");
+    expect(tap()).toBe(true);
+    expect(useSelectedThreadRequests().activePendingUserInputAnswers).toEqual({
+      language: "TypeScript",
+    });
+    expect((await send(2))?._tag).toBe("Success");
+    expect(state.answer).toHaveBeenCalledTimes(2);
+    expect(state.answer.mock.calls[1]).toStrictEqual(state.answer.mock.calls[0]);
+    expect(telemetry).toHaveBeenLastCalledWith({
+      sentBy: "option",
+      optionTaps: 2,
+      choiceSet: true,
+      elapsedMs: 900,
+      optionCount: 1,
+    });
+  });
+
+  it("sends the same command for a tap and an explicit Submit, keeping the gesture in telemetry", async () => {
+    using telemetry = vi.spyOn(usage, "recordQuestionAnswer");
+    const { card, request, tap, send } = optionalCard("choice", {
+      id: "choice",
+      header: "Confirm",
+      question: "Send now?",
+      options: [{ label: "Send it", description: "Send now" }],
+      multiSelect: false,
+    });
+    expect(tap()).toBe(true);
+    await send();
+    expect(tap()).toBe(true);
+    await card.onSubmitUserInput({ optionTaps: 1, elapsedMs: 100 });
+    const command = {
+      environmentId: "secondary",
+      input: { threadId: "thread", requestId: request.requestId, answers: { choice: "Send it" } },
+    };
+    expect(state.answer.mock.calls).toStrictEqual([[command], [command]]);
+    expect(telemetry.mock.calls).toStrictEqual([
+      [{ sentBy: "option", optionTaps: 1, choiceSet: true, elapsedMs: 900, optionCount: 1 }],
+      [{ sentBy: "submit", optionTaps: 1, choiceSet: true, elapsedMs: 100, optionCount: 1 }],
+    ]);
+  });
+
+  it("sends an empty answer only for an explicit Skip", async () => {
+    using telemetry = vi.spyOn(usage, "recordQuestionAnswer");
+    const { card } = optionalCard("skip");
+    await card.onSubmitUserInput({ optionTaps: 0, elapsedMs: 100 });
+    expect(state.answer).not.toHaveBeenCalled();
+    expect(telemetry).not.toHaveBeenCalled();
+    await card.onSubmitUserInput({ skip: true, optionTaps: 0, elapsedMs: 600 });
+    expect(state.answer.mock.calls[0]![0].input.answers).toEqual({});
+    expect(telemetry).toHaveBeenCalledExactlyOnceWith({
+      sentBy: "skip",
+      optionTaps: 0,
+      choiceSet: false,
+      elapsedMs: 600,
+      optionCount: 1,
+    });
+  });
+
+  it("never turns replacement text into an automatic answer", async () => {
+    using telemetry = vi.spyOn(usage, "recordQuestionAnswer");
+    const { card, request, tap, send } = optionalCard("custom");
+    expect(tap()).toBe(true);
+    card.onChangeUserInputCustomAnswer(request.requestId, state.question.id, "custom");
+    await send();
+    expect(state.answer).not.toHaveBeenCalled();
+    await card.onSubmitUserInput({ optionTaps: 1, elapsedMs: 200 });
+    expect(state.answer.mock.calls[0]![0].input.answers).toEqual({ language: "custom" });
+    expect(telemetry).toHaveBeenCalledExactlyOnceWith({
+      sentBy: "submit",
+      optionTaps: 1,
+      choiceSet: false,
+      elapsedMs: 200,
+      optionCount: 1,
+    });
+  });
+
+  it("rechecks request, permission, preparation and upload state without losing the tick", async () => {
+    using telemetry = vi.spyOn(usage, "recordQuestionAnswer");
+    const { card, request, tap, send } = optionalCard("blocked");
+    expect(tap()).toBe(true);
+    state.pendingRequests = { approvals: [], userInputs: [] };
+    await send();
+    state.pendingRequests = {
+      approvals: [],
+      userInputs: [{ ...request, responseCapability: "not_resumable" }],
+    };
+    await send();
+    state.pendingRequests = { approvals: [], userInputs: [request] };
+    state.grantedEnvironments.clear();
+    await send();
+    state.grantedEnvironments.add("secondary");
+    const environmentId = EnvironmentId.make("secondary");
+    const key = questionAttachmentDraftKey(
+      environmentId,
+      ThreadId.make("thread"),
+      request.requestId,
+      state.question.id,
+    );
+    appAtomRegistry.set(questionAttachmentPreparationAtom, { [key]: 1 });
+    await send();
+    appAtomRegistry.set(questionAttachmentPreparationAtom, {});
+    const image: DraftComposerImageAttachment = {
+      type: "image",
+      id: "image",
+      name: "image.png",
+      mimeType: "image/png",
+      sizeBytes: 5,
+      previewUri: "file:///image.png",
+      fileUri: "file:///image.png",
+      uploadedAttachmentId: "uploaded",
+      uploadEnvironmentId: environmentId,
+    };
+    appAtomRegistry.set(composerDraftsAtom, { [key]: { text: "", attachments: [image] } });
+    appAtomRegistry.set(composerAttachmentUploadsAtom, {
+      "secondary:image": { status: "uploading", progress: 0.5 },
+    });
+    await send();
+    appAtomRegistry.set(composerAttachmentUploadsAtom, {
+      "secondary:image": { status: "failed", reason: "offline" },
+    });
+    await send();
+    expect(state.answer).not.toHaveBeenCalled();
+    expect(telemetry).not.toHaveBeenCalled();
+    appAtomRegistry.set(composerDraftsAtom, {});
+    expect(useSelectedThreadRequests().activePendingUserInputAnswers).toEqual({
+      language: "TypeScript",
+    });
+    await card.onSubmitUserInput();
+    expect(state.answer).toHaveBeenCalledTimes(1);
   });
 
   it("keeps answer drafts editable after revocation while blocking their submission", async () => {
