@@ -20,7 +20,9 @@ import { DeviceOperationError, DeviceSummary } from "@t3tools/contracts/device";
 import {
   OrchestrationV2AppThreadLineage,
   OrchestrationV2CreationSource,
+  OrchestrationV2HtmlCardAction,
   OrchestrationV2UserInputQuestion,
+  withMessageSenderNote,
 } from "@t3tools/contracts/orchestrationV2";
 import {
   OrchestratorMcpTaskRole,
@@ -66,6 +68,7 @@ import { taskPrompt } from "../../apps/server/src/mcp/delegatedTaskModes.ts";
 import * as McpInvocationContext from "../../apps/server/src/mcp/McpInvocationContext.ts";
 import { advertisedJsonSchema } from "../../apps/server/src/mcp/advertisedJsonSchema.ts";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
+import { validateHtmlRenderActions } from "@t3tools/shared/htmlRender";
 import {
   DEFAULT_STORED_SIDEBAR_ROW_LAYOUT,
   SIDEBAR_ROW_LAYOUT_GUIDE,
@@ -98,6 +101,7 @@ import {
 import { scrubFeedback } from "@t3tools/shared/telemetryScrub";
 import { EnvironmentToolkit } from "../../apps/server/src/mcp/toolkits/environment/tools.ts";
 import { HtmlToolkit } from "../../apps/server/src/mcp/toolkits/html/tools.ts";
+import { isHtmlCardActionsEnabled } from "../../apps/server/src/htmlRender/cardActions.ts";
 import { IssuesToolkit } from "../../apps/server/src/mcp/toolkits/issues/tools.ts";
 import { MessageToolkit } from "../../apps/server/src/mcp/toolkits/message/tools.ts";
 import { OrchestratorToolkit } from "../../apps/server/src/mcp/toolkits/orchestrator/tools.ts";
@@ -297,6 +301,8 @@ const McpToolUseAlternative = Schema.Struct({
 
 const McpToolUseExpect = Schema.Struct({
   ...McpToolUseCallsExpect.fields,
+  /** One rendered card, with native choices or no controls at all. */
+  htmlCard: Schema.optional(Schema.Literals(["decision", "display"])),
   /** Passes when one alternative passes every one of its checks. */
   anyOf: Schema.optional(Schema.Array(McpToolUseAlternative)),
   /** No call may match any entry. */
@@ -445,6 +451,7 @@ export const McpToolUseCase = Schema.Struct({
   privacy: Schema.optional(Schema.Literals(["commit-safe", "private"])),
   setup: Schema.Struct({
     role: Schema.Literals(["top", "delegated-child", "native-subagent"]),
+    htmlCardAction: Schema.optional(OrchestrationV2HtmlCardAction),
     /** Runs only on this harness, for cases whose right answer depends on it. */
     harness: Schema.optional(Schema.Literals(["claude", "codex"])),
     /** false: the project is on no forge T3 reads, so T3 hides its forge tools. */
@@ -1593,9 +1600,15 @@ export const buildMessages = (sample: Sample) => {
         ? testCase.prompt
         : projectComposerContextForProvider({ text: testCase.prompt, ...testCase.promptContext });
   const scheduled = testCase.setup.precedingScheduledResponse;
+  const action = testCase.setup.htmlCardAction;
   const prompt = withInlineContext(
     sideChatContext ?? (scheduled === undefined ? "" : scheduledResponseContext(scheduled)),
-    userText,
+    action
+      ? withMessageSenderNote(
+          { createdBy: "user", creationSource: "html_card", htmlCardAction: action },
+          userText,
+        )
+      : userText,
   );
   const childPrompt = () => taskPrompt({ task: prompt, role: delegateRole });
   if (testCase.prompt !== "")
@@ -3148,8 +3161,8 @@ const matches = (expected: unknown, actual: unknown): boolean => {
       .split(".")
       .reduce<unknown>((value, key) => (isRecord(value) ? value[key] : undefined), actual);
   return Object.entries(expected).every(([path, value]) =>
-    // Each expected field needs its own field, so one field cannot hold every value.
-    path === "fields" && Array.isArray(value)
+    // One field or button cannot stand in for two choices.
+    (path === "fields" || path === "actions") && Array.isArray(value)
       ? matchesEach(value, at(path))
       : matches(value, at(path)),
   );
@@ -3226,6 +3239,7 @@ export const pastedText = ({ prompt, setup }: Pick<McpToolUseCase, "prompt" | "s
   ].join("\n");
 
 const isPageTool = (tool: string) => tool === "html_preview" || tool === "html_render";
+const isRenderInput = Schema.is(HtmlToolkit.tools.html_render.parametersSchema);
 
 /** `page` is the HTML a page tool shows: its inline `html`, or the file the agent wrote at `path`. */
 const withPage = (tool: string, input: unknown, files: ReadonlyMap<string, string>) => {
@@ -3270,6 +3284,32 @@ export const gradeSample = (
     ),
   }));
   const calls = attempted.filter((call) => !(call.failed && isPageTool(call.tool)));
+  if (expect.htmlCard) {
+    const renders = attempted.filter((call) => call.tool === "html_render");
+    const render = renders[0];
+    add(
+      "htmlCard.singleRender",
+      renders.length === 1 && render?.failed === false && isRenderInput(render.input),
+    );
+    if (isRecord(render?.input)) {
+      const { page, actions } = render.input;
+      add(
+        "htmlCard.body",
+        typeof page === "string" &&
+          page.trim() !== "" &&
+          !/<button\b|data-t3-(?:reply|send|draft)\b|\bt3\s*\.\s*(?:send|draft)\s*\(/i.test(page),
+      );
+      add(
+        "htmlCard.actions",
+        expect.htmlCard === "display"
+          ? !("actions" in render.input)
+          : Array.isArray(actions) &&
+              actions.length >= 2 &&
+              actions.every((label) => typeof label === "string" && !/[*_`~[\]<>]/.test(label)) &&
+              validateHtmlRenderActions(actions) === undefined,
+      );
+    }
+  }
   // `tool` may list alternatives, as in "link_pull_request|watch_pull_request"; counts add up.
   const count = (tool: string) =>
     calls.filter((call) => tool.split("|").includes(call.tool)).length;
@@ -4085,11 +4125,19 @@ const main = Effect.gen(function* () {
   const wanted = flags.case?.flatMap((ids) => ids.split(","));
   const codex = isCodex(flags.model);
   const harness = codex ? "codex" : "claude";
-  const selectedCases = cases.filter(
+  const matchingCases = cases.filter(
     ({ id, setup }) =>
       (wanted === undefined || wanted.includes(id)) &&
       (setup.harness === undefined || setup.harness === harness),
   );
+  const selectedCases = isHtmlCardActionsEnabled()
+    ? matchingCases
+    : matchingCases.filter(({ setup, expect }) => !setup.htmlCardAction && !expect.htmlCard);
+  if (matchingCases.length !== selectedCases.length && (flags.cases || wanted)) {
+    return yield* Effect.die(
+      new Error("HTML card cases require T3CODE_ENABLE_HTML_CARD_ACTIONS=1."),
+    );
+  }
   if (selectedCases.length === 0) return yield* Effect.die(new Error("No case matches --case."));
   // The raw arm has no PR or issue tools, so a case whose prior turns call one cannot be replayed.
   const replaysForgeTool = (testCase: McpToolUseCase) =>

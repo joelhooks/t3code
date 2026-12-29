@@ -708,6 +708,67 @@ it("accepts a list that asks which action a short yes meant, unless the reply st
   assert.deepEqual(reply(asks.replace("Which one do you mean?", "Both are open.")), ["anyOf"]);
 });
 
+it("distinguishes native choices, passive cards and a tap on an earlier card", () => {
+  const cards = NodeFS.readFileSync(
+    new URL("./cases/html-card-actions.ndjson", import.meta.url),
+    "utf8",
+  )
+    .trim()
+    .split("\n")
+    .map((line) => decodeDeviceCase(line));
+  const rules = (id: string) => cards.find((c) => c.id === id)!.expect;
+  const grade = (id: string, html: string, actions?: unknown) =>
+    failed(rules(id), {
+      calls: [
+        { step: 0, tool: "html_preview", input: { html }, failed: false },
+        {
+          step: 1,
+          tool: "html_render",
+          input: {
+            html,
+            title: "Preview",
+            height: 120,
+            ...(actions === undefined ? {} : { actions }),
+          },
+          failed: false,
+        },
+      ],
+      text: "",
+      stopReason: "end_turn",
+    });
+  const choice = "html-card-choice";
+  const page = "<p>Compact or roomy?</p>";
+  const valid = ["Use compact rows", "Use roomy rows"];
+  assert.deepEqual(grade(choice, page, valid), []);
+  for (const actions of [
+    undefined,
+    ["Compact"],
+    [...valid, "USE ROOMY ROWS"],
+    ["Use **compact** rows", "Roomy"],
+    ["Compact or roomy", "Confirm"],
+    ["Compact\nrows", "Roomy"],
+    ["Compact", "Roomy\u2026"],
+    ["Compact", "Roomy".padEnd(61, "!")],
+    [...valid, "A", "B", "C"],
+    [...valid, 3],
+  ])
+    assert.isNotEmpty(grade(choice, page, actions));
+  for (const control of ["<BUTTON>Compact</BUTTON>", "<a data-t3-reply>", "<a data-t3-send>"]) {
+    assert.include(grade(choice, page + control, valid), "htmlCard.body");
+  }
+  const chart = "<p>Monday 12, Tuesday 18</p>";
+  assert.deepEqual(grade("html-card-display", chart), []);
+  assert.include(grade("html-card-display", chart, []), "htmlCard.actions");
+  const draft = "<p>The library opens at noon.</p>";
+  assert.deepEqual(grade("html-card-draft", draft), []);
+  assert.include(grade("html-card-draft", draft, ["Send email"]), "htmlCard.actions");
+  const reply = (text: string) =>
+    failed(rules("html-card-tap"), { calls: [], text, finalText: text, stopReason: "end_turn" });
+  assert.deepEqual(reply("Inbox / 2 / Use compact rows"), []);
+  assert.isNotEmpty(reply("Archive / 1 / Use compact rows"));
+  assert.isNotEmpty(reply("Inbox / 2 / Use compact rows. Confirm?"));
+});
+
 const deviceCases = () =>
   NodeFS.readFileSync(new URL("./cases/device-manager.ndjson", import.meta.url), "utf8")
     .trim()

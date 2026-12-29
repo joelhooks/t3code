@@ -38,6 +38,16 @@ Cases are JSON lines in `cases/`, one file per area. The case schema in `run.ts`
 
 Check that the case builds with `--dry-run --case <id>`. Then run it on the text before your fix, where it must fail, and on the text after, where it must pass.
 
+## Native HTML card actions
+
+The default run skips `cases/html-card-actions.ndjson` while native buttons are off. To build the four requests without model calls, run this from `evals/`.
+
+```sh
+T3CODE_ENABLE_HTML_CARD_ACTIONS=1 pnpm mcp-tool-use --dry-run --cases mcp-tool-use/cases/html-card-actions.ndjson --samples 1
+```
+
+`expect.htmlCard` checks a single render and rejects reply controls in the page. A decision needs two to four distinct plain labels. A display card, including a draft awaiting separate approval, must omit `actions`. The tap case uses `setup.htmlCardAction` to add the server's sender note to a reply matching two earlier cards. The reference identifies which one was answered.
+
 ## Pull request diff cases
 
 `cases/pull-request-diffs.ndjson` checks that an agent finds what matters in a PR's diff through `pull_request_read`, without paying for the whole patch. Compare designs with `--diff-design`: `current` is this checkout's, `inline` returns the whole patch, `files` only the changed files, and `file` always saves the patch to a file.
