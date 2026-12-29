@@ -8854,5 +8854,6 @@
   "57cdf8a072906efa": ["Misto · não foi possível verificar ", ["environment"]],
   "b6a3887f9f88accc": ["Misto · conectado em ", ["count"], " de ", ["total"]],
   "48f84d1e9a268072": ["Misto · conectado em ", ["count"], " de ", ["total"]],
-  "e093287cf174e3bb": "Sem permissão para alterar"
+  "e093287cf174e3bb": "Sem permissão para alterar",
+  "c9b52596d9e065c0": "Pular"
 }

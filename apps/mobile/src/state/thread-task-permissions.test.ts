@@ -22,6 +22,7 @@ import {
 import type { DraftComposerImageAttachment } from "../lib/composerImages";
 import type { QueuedRunEdit } from "./queued-run-edit";
 import type { PendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
+import { pendingUserInputSubmitAction } from "@t3tools/client-runtime/state/pending-user-input";
 import { sendApprovalFeedback } from "@t3tools/client-runtime/state/thread-requests";
 import * as DateTime from "effect/DateTime";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -792,9 +793,11 @@ describe("mobile task permissions", () => {
       expect(state.clearDraft).not.toHaveBeenCalled();
       if (preparing) expect(state.appendAttachments).not.toHaveBeenCalled();
       // The image is still the question's answer, with no option beside it.
-      const answer = useSelectedThreadRequests().activePendingUserInputDrafts[state.question.id];
+      const card = useSelectedThreadRequests();
+      const answer = card.activePendingUserInputDrafts[state.question.id];
       expect(answer).toMatchObject({ attachmentCount: 1 });
       expect(answer).not.toHaveProperty("selectedOptionValues");
+      expect(pendingUserInputSubmitAction(card.activePendingUserInputAnswers).disabled).toBe(true);
     },
   );
 
@@ -845,6 +848,44 @@ describe("mobile task permissions", () => {
       expect(threadDraftWrites).not.toEqual([]);
     },
   );
+
+  it("sends the tapped option even when Submit runs before the card renders again", async () => {
+    state.grantedEnvironments.add("secondary");
+    const requestId = RuntimeRequestId.make("quick-choice");
+    const question = { ...state.question, required: false };
+    state.pendingRequests = {
+      approvals: [],
+      userInputs: [
+        {
+          requestId,
+          createdAt: "2026-09-05T00:00:00.000Z",
+          responseCapability: "live",
+          dismissible: false,
+          questions: [question],
+        },
+      ],
+    };
+    const card = useSelectedThreadRequests();
+    expect(pendingUserInputSubmitAction(card.activePendingUserInputAnswers)).toMatchObject({
+      label: "Skip",
+      tone: "secondary",
+      disabled: false,
+    });
+    card.onSelectUserInputOption(requestId, question, "TypeScript");
+    const submitted = card.onSubmitUserInput();
+    expect(
+      pendingUserInputSubmitAction(useSelectedThreadRequests().activePendingUserInputAnswers),
+    ).toMatchObject({
+      label: "Submit answer",
+      tone: "primary",
+      disabled: false,
+    });
+    await submitted;
+    expect(state.answer).toHaveBeenCalledWith({
+      environmentId: "secondary",
+      input: { threadId: "thread", requestId, answers: { language: "TypeScript" } },
+    });
+  });
 
   it("keeps answer drafts editable after revocation while blocking their submission", async () => {
     state.pendingRequests = {

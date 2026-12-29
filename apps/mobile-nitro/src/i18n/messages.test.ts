@@ -1,4 +1,9 @@
 import {
+  buildPendingUserInputAnswers,
+  pendingUserInputSubmitAction,
+  type PendingUserInputDraftAnswer,
+} from "@t3tools/client-runtime/state/pending-user-input";
+import {
   buildThreadFeed,
   workEntryRowLabel,
   workEntrySpokenLabel,
@@ -14,6 +19,24 @@ import { applyLanguage, currentFormattingLocale, m, SUPPORTED_LOCALES } from "./
 describe("mobile-nitro i18n (GT v12)", () => {
   afterEach(async () => {
     await applyLanguage("en", []);
+  });
+
+  it("distinguishes skipping a question from submitting an answer in the mobile catalog", async () => {
+    await applyLanguage("de", []);
+    const question = { id: "color", options: [{ label: "Blue" }], required: false };
+    const button = (color: PendingUserInputDraftAnswer) => {
+      const action = pendingUserInputSubmitAction(
+        buildPendingUserInputAnswers([question], { color }),
+      );
+      return { label: m(action.label), tone: action.tone, disabled: action.disabled };
+    };
+    expect(button({})).toEqual({ label: "Überspringen", tone: "secondary", disabled: false });
+    expect(button({ selectedOptionValues: ["Blue"] })).toEqual({
+      label: "Antwort senden",
+      tone: "primary",
+      disabled: false,
+    });
+    expect(button({ attachmentsBlocked: true }).disabled).toBe(true);
   });
 
   it("renders plain strings, variables, plurals, and selects in English by default", () => {

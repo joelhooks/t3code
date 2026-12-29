@@ -1,3 +1,5 @@
+import { msg } from "gt-i18n";
+
 /** The question fields answer handling reads. Web and mobile question types both fit it. */
 export interface PendingUserInputQuestion {
   readonly id: string;
@@ -190,4 +192,22 @@ export function buildPendingUserInputAnswers(
   }
 
   return Object.fromEntries(entries);
+}
+
+export function pendingUserInputSubmitAction(
+  answers: Record<string, PendingUserInputAnswer> | null,
+) {
+  // An empty selection ([]) and an attachment-only answer ("") still have a key.
+  const count = answers === null ? null : Object.keys(answers).length;
+  return {
+    isSkip: count === 0,
+    disabled: count === null,
+    tone: count ? "primary" : "secondary",
+    label:
+      count === 0
+        ? msg("Skip")
+        : count !== null && count > 1
+          ? msg("Submit answers")
+          : msg("Submit answer"),
+  } as const;
 }

@@ -8635,5 +8635,6 @@
   "57cdf8a072906efa": ["Blandat · kunde inte kontrollera ", ["environment"]],
   "b6a3887f9f88accc": ["Blandat · ansluten på ", ["count"], " av ", ["total"]],
   "48f84d1e9a268072": ["Blandat · inloggad på ", ["count"], " av ", ["total"]],
-  "e093287cf174e3bb": "Ingen behörighet att ändra"
+  "e093287cf174e3bb": "Ingen behörighet att ändra",
+  "c9b52596d9e065c0": "Hoppa över"
 }

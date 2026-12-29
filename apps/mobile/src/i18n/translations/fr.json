@@ -8903,5 +8903,6 @@
   "57cdf8a072906efa": ["Mixte · vérification impossible : ", ["environment"]],
   "b6a3887f9f88accc": ["Mixte · connecté sur ", ["count"], " sur ", ["total"]],
   "48f84d1e9a268072": ["Mixte · connecté sur ", ["count"], " sur ", ["total"]],
-  "e093287cf174e3bb": "Pas d'autorisation de le modifier"
+  "e093287cf174e3bb": "Pas d'autorisation de le modifier",
+  "c9b52596d9e065c0": "Ignorer"
 }

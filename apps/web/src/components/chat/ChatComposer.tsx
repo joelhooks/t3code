@@ -662,7 +662,7 @@ export interface ChatComposerProps {
   onResume: () => void;
   onInterrupt: () => void;
   onSelectActivePendingUserInputOption: (questionId: string, optionValue: string) => boolean;
-  onAdvanceActivePendingUserInput: () => void;
+  onAdvanceActivePendingUserInput: (intent?: "skip") => void;
   onDismissActivePendingUserInput: (requestId: RuntimeRequestId) => void;
   onPreviousActivePendingUserInputQuestion: () => void;
   onChangeActivePendingUserInputCustomAnswer: (
@@ -861,7 +861,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   } = props;
   const {
     activePendingProgress: incomingPendingProgress,
-    activePendingResolvedAnswers,
+    activePendingSubmitAction,
     activePendingDraftAnswers,
     activePendingQuestionIndex,
   } = usePendingUserInputDraft({
@@ -2530,7 +2530,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           !(questionPreparations[attachmentTargetKey] ?? 0) &&
           !(activePendingProgress.isLastQuestion && otherQuestionVoiceActive),
         isResponding: activePendingIsResponding,
-        isComplete: Boolean(activePendingResolvedAnswers),
+        submit: activePendingSubmitAction,
+        onAdvance: onAdvanceActivePendingUserInput,
       }
     : null;
   const citationVoiceDraft = createComposerCitationVoiceDraft({
@@ -3014,7 +3015,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       return false;
     }
     if (activePendingProgress) {
-      return activePendingProgress.isLastQuestion && Boolean(activePendingResolvedAnswers);
+      return activePendingProgress.isLastQuestion && !activePendingSubmitAction.disabled;
     }
     return hasMessageToSend;
   };
@@ -5589,6 +5590,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                       compact
                       canOperateThread={canOperateThread}
                       pendingAction={pendingPrimaryAction}
+                      voiceInputActive={voiceInputActive}
                       isRunning={false}
                       canInterrupt={false}
                       isSendBusy={isSendBusy}

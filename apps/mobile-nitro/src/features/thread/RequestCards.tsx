@@ -1,5 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
-import { isPendingUserInputOptionSelected } from "@t3tools/client-runtime/state/pending-user-input";
+import {
+  buildPendingUserInputAnswers,
+  isPendingUserInputOptionSelected,
+  pendingUserInputSubmitAction,
+} from "@t3tools/client-runtime/state/pending-user-input";
 import {
   approvalTextParts,
   FULL_ACCESS_OVERRIDE_QUESTION,
@@ -10,7 +14,6 @@ import {
   type ThreadPendingApproval,
   type ThreadPendingUserInput,
 } from "@t3tools/client-runtime/state/thread-requests";
-import { buildPendingUserInputAnswers } from "@t3tools/client-runtime/state/pending-user-input";
 import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ProviderApprovalOption } from "@t3tools/contracts/providerPolicy";
@@ -387,6 +390,7 @@ export function PendingUserInputCard(props: {
   const drafts = userInputDrafts(useAtomValue(userInputDraftsAtom), props.threadRef, request);
   const responding = useAtomValue(respondingRequestsAtom)[request.requestId] === true;
   const answers = buildPendingUserInputAnswers(request.questions, drafts);
+  const submit = pendingUserInputSubmitAction(answers);
   const canRespond = request.responseCapability !== "not_resumable";
   const disabled = !canRespond || responding;
   const stop = props.onStop ? (
@@ -597,12 +601,10 @@ export function PendingUserInputCard(props: {
           </View>
           <View layout={{ flex: 1 }}>
             <Button
-              label={
-                request.questions.length === 1 ? m(msg("Submit answer")) : m(msg("Submit answers"))
-              }
+              label={m(submit.label)}
               fullWidth
-              tone={answers ? "primary" : "secondary"}
-              disabled={!props.canOperate || disabled || answers === null}
+              tone={submit.tone}
+              disabled={!props.canOperate || disabled || submit.disabled}
               onPress={() => void submitUserInput(props.threadRef, request)}
             />
           </View>

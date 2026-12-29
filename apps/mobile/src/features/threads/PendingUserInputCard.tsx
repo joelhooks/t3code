@@ -10,7 +10,7 @@ import {
   type TextDirection,
 } from "@t3tools/shared/textDirection";
 import { useNavigation } from "@react-navigation/native";
-import { T, useGT, plural, part } from "gt-react-native";
+import { T, useGT, useMessages, plural, part } from "gt-react-native";
 import { useRef, type ReactNode } from "react";
 import { Platform, Pressable, ScrollView, View, type LayoutChangeEvent } from "react-native";
 import Animated, {
@@ -41,6 +41,7 @@ import { useLiveThreadLinkLabels } from "../../state/entities";
 import { serverEnvironment } from "../../state/server";
 import {
   isPendingUserInputOptionSelected,
+  pendingUserInputSubmitAction,
   type PendingUserInputDraftAnswer,
 } from "@t3tools/client-runtime/state/pending-user-input";
 import type { PendingUserInput } from "@t3tools/client-runtime/work-log/thread-feed";
@@ -172,8 +173,10 @@ function QuestionLayout(props: {
 
 export function PendingUserInputCard(props: PendingUserInputCardProps) {
   const gt = useGT();
+  const m = useMessages();
   const { colorScheme } = useControlTheme();
   const count = props.pendingUserInput.questions.length;
+  const submit = pendingUserInputSubmitAction(props.answers);
   const canRespond = props.pendingUserInput.responseCapability !== "not_resumable";
   const isResponding = props.respondingUserInputId === props.pendingUserInput.requestId;
   const responseDisabled = !canRespond || isResponding;
@@ -436,10 +439,10 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
           />
           <View className="min-w-0 flex-1">
             <Button
-              label={count === 1 ? gt`Submit answer` : gt`Submit answers`}
+              label={m(submit.label)}
               fullWidth
-              tone={props.answers ? "primary" : "secondary"}
-              disabled={!props.canOperateThread || responseDisabled || props.answers === null}
+              tone={submit.tone}
+              disabled={!props.canOperateThread || responseDisabled || submit.disabled}
               onPress={() => void props.onSubmit()}
             />
           </View>

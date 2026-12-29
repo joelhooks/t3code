@@ -9041,5 +9041,6 @@
   "57cdf8a072906efa": ["Gemischt · nicht prüfbar: ", ["environment"]],
   "b6a3887f9f88accc": ["Gemischt · verbunden auf ", ["count"], " von ", ["total"]],
   "48f84d1e9a268072": ["Gemischt · angemeldet auf ", ["count"], " von ", ["total"]],
-  "e093287cf174e3bb": "Keine Berechtigung zum Ändern"
+  "e093287cf174e3bb": "Keine Berechtigung zum Ändern",
+  "c9b52596d9e065c0": "Überspringen"
 }

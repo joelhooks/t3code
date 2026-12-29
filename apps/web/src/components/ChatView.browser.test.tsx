@@ -16,9 +16,11 @@ import {
   EnvironmentId,
   EventId,
   MessageId,
+  NodeId,
   ProjectId,
   ProviderThreadId,
   RunId,
+  RuntimeRequestId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
@@ -776,6 +778,69 @@ it("a send leaves a queued message alone that was opened for an edit before it e
       expect.objectContaining({ type: "queued-run.edit", text: "Queued message" }),
     ),
   );
+});
+
+it("requires an explicit Skip when an optional question has no answer", async () => {
+  await page.viewport(1400, 900);
+  const thread = threadWithHistory("optional-choice", 1);
+  const requestId = RuntimeRequestId.make("choice");
+  const nodeId = NodeId.make("question");
+  const question = {
+    id: "color",
+    header: "Color",
+    question: "Choose a color",
+    required: false,
+    options: [{ label: "Blue", description: "Use blue" }],
+  };
+  using _environment = installFakeEnvironment(
+    [
+      {
+        ...thread,
+        items: [
+          thread.items[0]!,
+          {
+            ...thread.items.find((item) => item.type === "assistant_message")!,
+            nodeId,
+            type: "user_input_request",
+            requestId,
+            questions: [question],
+          },
+        ],
+        runtimeRequests: [
+          {
+            id: requestId,
+            nodeId,
+            providerTurnId: null,
+            nativeRequestRef: null,
+            kind: "user_input",
+            status: "pending",
+            responseCapability: { type: "message" },
+            createdAt: thread.runs[0]!.requestedAt,
+            resolvedAt: null,
+          },
+        ],
+      },
+    ],
+    { acceptCommands: true },
+  );
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  const skip = page.getByRole("button", { name: "Skip", exact: true });
+  const responses = () =>
+    dispatchedCommands().filter((command) => command.type === "runtime-request.respond");
+  await expect.element(skip).toHaveClass("bg-secondary");
+  await userEvent.click(page.getByTestId("composer-editor"));
+  await userEvent.keyboard("{Enter}");
+  await userEvent.keyboard("Green");
+  await expect
+    .element(page.getByRole("button", { name: "Submit answer" }))
+    .toHaveClass("bg-message-action");
+  await userEvent.keyboard("{ControlOrMeta>}a{/ControlOrMeta}{Backspace}");
+  await expect.element(skip).toBeEnabled();
+  skip.element().focus();
+  await userEvent.keyboard("{Enter}");
+  expect(responses()).toEqual([]);
+  await userEvent.click(skip);
+  await vi.waitFor(() => expect(responses().map((command) => command.answers)).toEqual([{}]));
 });
 
 it("Enter on an empty prompt resumes an interrupted thread", async () => {

@@ -1,5 +1,7 @@
 import "~/index.css";
 
+import { pendingUserInputSubmitAction } from "@t3tools/client-runtime/state/pending-user-input";
+
 import { createRef, type ComponentProps } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { act, fakeTimers, render } from "../../../test/render";
@@ -39,6 +41,33 @@ function setup() {
   } satisfies ComponentProps<typeof ComposerPrimaryActions>;
 }
 
+it("shortens answered questions to Submit in compact mode and keeps Skip distinct", async () => {
+  const props = setup();
+  const view = (compact: boolean, answers: Record<string, string>) => (
+    <ComposerPrimaryActions
+      {...props}
+      compact={compact}
+      pendingAction={{
+        questionIndex: 0,
+        isLastQuestion: true,
+        canAdvance: true,
+        isResponding: false,
+        submit: pendingUserInputSubmitAction(answers),
+        onAdvance: vi.fn(),
+      }}
+    />
+  );
+  await using screen = await render(view(true, {}));
+  const button = (name: string) => screen.getByRole("button", { name, exact: true });
+  await expect.element(button("Skip")).toBeVisible();
+  await screen.rerender(view(true, { color: "Blue" }));
+  await expect.element(button("Submit")).toBeVisible();
+  await screen.rerender(view(false, { color: "Blue" }));
+  await expect.element(button("Submit answer")).toBeVisible();
+  await screen.rerender(view(false, { color: "Blue", size: "Large" }));
+  await expect.element(button("Submit answers")).toBeVisible();
+});
+
 it.each(["resume", "draft", "question"] as const)(
   "keeps repeat Stop clicks from reaching the action that replaces it (%s)",
   async (mode) => {
@@ -51,7 +80,8 @@ it.each(["resume", "draft", "question"] as const)(
             isLastQuestion: true,
             canAdvance: true,
             isResponding: false,
-            isComplete: true,
+            submit: pendingUserInputSubmitAction({ choice: "Blue" }),
+            onAdvance: vi.fn(),
           }
         : null;
     const view = (overrides: Partial<ComponentProps<typeof ComposerPrimaryActions>> = {}) => (
