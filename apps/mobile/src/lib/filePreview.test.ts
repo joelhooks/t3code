@@ -93,6 +93,7 @@ vi.mock("react-native", () => ({
   useWindowDimensions: () => ({ width: 390, height: 844, fontScale: 1 }),
   Text: ({ children }: { children?: ReactNode }) => createElement("span", null, children),
   AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
+  Keyboard: { addListener: () => ({ remove() {} }) },
   AccessibilityInfo: {
     isReduceMotionEnabled: async () => true,
     addEventListener: () => ({ remove() {} }),
@@ -356,7 +357,9 @@ vi.mock("../features/threads/thread-subagent-group", () => ({ ThreadSubagentGrou
 vi.mock("../features/threads/CollapsibleUserMessageBody", () => ({
   CollapsibleUserMessageBody: (props: { children: ReactNode }) => props.children,
 }));
-vi.mock("../features/threads/HtmlRenderWebView", () => ({}));
+vi.mock("../features/threads/HtmlRenderWebView", () => ({
+  HtmlCardFeed: (props: { children: ReactNode }) => props.children,
+}));
 vi.mock("../features/threads/settledHtmlCardsStore", () => ({ useSettledHtmlCards: () => ({}) }));
 vi.mock("../features/threads/McpAppWebView", () => ({}));
 vi.mock("../features/layout/AdaptiveWorkspaceLayout", () => ({
