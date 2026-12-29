@@ -46,6 +46,14 @@ export interface UsagePostTransitionInteractionDetail {
   readonly interactionKind: UsagePostTransitionInteractionKind;
 }
 
+export interface UsageQuestionAnswerDetail {
+  readonly sentBy: "option" | "submit" | "skip";
+  readonly optionTaps: number;
+  readonly choiceSet: boolean;
+  readonly elapsedMs: number;
+  readonly optionCount: number;
+}
+
 const OPAQUE_CARD_IDENTIFIER = /^[A-Za-z0-9._:-]{1,64}$/;
 const SAFE_STRUCTURAL_IDENTIFIER = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
 const SAFE_ERROR_CODE_CHARS = /^[A-Za-z][A-Za-z0-9_-]*$/;
@@ -168,7 +176,7 @@ export function classifyScrollOffsetBucket(input: {
   return "bottom";
 }
 
-export interface UsageTelemetryEvent {
+export interface UsageTelemetryEvent extends Partial<UsageQuestionAnswerDetail> {
   readonly id: number;
   readonly at: string;
   readonly event:
@@ -178,6 +186,7 @@ export interface UsageTelemetryEvent {
     | "thread_jump"
     | "turn_send"
     | "approval_respond"
+    | "question_answer"
     | "html_card_action"
     | "render_error"
     | "splash_backstop"
@@ -318,6 +327,29 @@ export function createUsageTelemetryBuffer(options: UsageOptions) {
     }
   }
 
+  function recordQuestionAnswerEvent(detail: UsageQuestionAnswerDetail) {
+    if (!url || stopped) return;
+    try {
+      const { sentBy, optionTaps, choiceSet, elapsedMs, optionCount } = detail;
+      if (
+        (sentBy !== "option" && sentBy !== "submit" && sentBy !== "skip") ||
+        typeof choiceSet !== "boolean" ||
+        ![optionTaps, elapsedMs, optionCount].every((n) => Number.isSafeInteger(n) && n >= 0)
+      )
+        return;
+      pushEvent({
+        event: "question_answer",
+        sentBy,
+        optionTaps,
+        choiceSet,
+        elapsedMs,
+        optionCount,
+      });
+    } catch {
+      // Telemetry must never interrupt an answer.
+    }
+  }
+
   function recordRenderErrorEvent(boundary: UsageRenderErrorBoundary, error: unknown) {
     if (!url || stopped) return;
     try {
@@ -416,6 +448,7 @@ export function createUsageTelemetryBuffer(options: UsageOptions) {
 
   return {
     record,
+    recordQuestionAnswer: recordQuestionAnswerEvent,
     recordRenderError: recordRenderErrorEvent,
     recordSplashBackstop: recordSplashBackstopEvent,
     recordTransitionLand: recordTransitionLandEvent,
@@ -454,6 +487,10 @@ export function startUsageTelemetry(
 
 export function recordThreadOpen(ref: ScopedThreadRef) {
   reporter?.record("thread_open", ref);
+}
+
+export function recordQuestionAnswer(detail: UsageQuestionAnswerDetail) {
+  reporter?.recordQuestionAnswer(detail);
 }
 
 export function recordHtmlCardAction(

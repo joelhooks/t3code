@@ -91,7 +91,6 @@ import {
   declinePendingApprovals,
   sendApprovalFeedback,
   type ApprovalResponder,
-  type ThreadUserInputQuestion,
 } from "@t3tools/client-runtime/state/thread-requests";
 import { useDeadlinePassed } from "../../lib/clock";
 import {
@@ -246,7 +245,7 @@ import { ManagedRuntimeModeNotice } from "./ManagedRuntimeModeNotice";
 import { FreshSessionNotice } from "./FreshSessionNotice";
 import { ComposerFeedback } from "./ComposerFeedback";
 import { ComposerUsageLimits } from "./ComposerUsageLimits";
-import { PendingUserInputCard } from "./PendingUserInputCard";
+import { PendingUserInputCard, type PendingUserInputCardProps } from "./PendingUserInputCard";
 import { ProviderSubagentBar } from "./ProviderSubagentBar";
 import { ThreadCreationFailedCard } from "./ThreadCreationFailedCard";
 import {
@@ -412,17 +411,9 @@ export interface ThreadDetailScreenProps {
   readonly onReconnectEnvironment: () => void;
   readonly canSwitchThreadProvider: boolean;
   readonly onRespondToApproval: ApprovalResponder;
-  readonly onSelectUserInputOption: (
-    requestId: RuntimeRequestId,
-    question: ThreadUserInputQuestion,
-    value: string,
-  ) => void;
-  readonly onChangeUserInputCustomAnswer: (
-    requestId: RuntimeRequestId,
-    questionId: string,
-    customAnswer: string,
-  ) => void;
-  readonly onSubmitUserInput: () => Promise<unknown>;
+  readonly onSelectUserInputOption: PendingUserInputCardProps["onSelectOption"];
+  readonly onChangeUserInputCustomAnswer: PendingUserInputCardProps["onChangeCustomAnswer"];
+  readonly onSubmitUserInput: PendingUserInputCardProps["onSubmit"];
   readonly onDismissUserInput: () => Promise<unknown>;
   readonly showContent?: boolean;
 }
