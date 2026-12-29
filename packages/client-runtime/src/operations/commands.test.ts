@@ -98,6 +98,7 @@ const makeSupervisor = Effect.fn("TestEnvironmentCommands.makeSupervisor")(funct
   readonly projectionRequests?: ThreadId[];
   readonly projectionInputs?: OrchestrationV2GetThreadProjectionInput[];
   readonly advertiseThreadStop?: boolean;
+  readonly htmlCardActions?: boolean;
   /** Command ids the server answers with a refusal. */
   readonly refused?: ReadonlyArray<string>;
 }) {
@@ -156,6 +157,7 @@ const makeSupervisor = Effect.fn("TestEnvironmentCommands.makeSupervisor")(funct
       environment: {
         capabilities: {
           repositoryIdentity: true,
+          ...(input.htmlCardActions ? { htmlCardActions: true } : {}),
           ...(input.advertiseThreadStop === true ? { threadStop: true } : {}),
         },
       },
@@ -361,6 +363,77 @@ describe("V2 environment commands", () => {
         });
       }
       expect(projectionRequests).toEqual([]);
+    }).pipe(Effect.provide(layerTestRandom)),
+  );
+
+  it.effect("sends only the selection to a capable server and nothing to an older server", () =>
+    Effect.gen(function* () {
+      const commands: OrchestrationV2Command[] = [];
+      const action = {
+        attachmentId: "page",
+        actionIndex: 1,
+        label: "Save file",
+        turnItemId: TurnItemId.make("tool"),
+        expectedLabel: "Save file",
+        cardRef: "abcdef12",
+      };
+      const send = Effect.fnUntraced(function* (
+        htmlCardActions: boolean,
+        joinRunId: RunId | null = null,
+        refused: string[] = [],
+      ) {
+        const supervisor = yield* makeSupervisor({
+          commands,
+          projects: [],
+          htmlCardActions,
+          refused,
+        });
+        yield* startThreadTurn({
+          commandId: CommandId.make("native-tap"),
+          joinRunId,
+          dispatchMode: "queue",
+          threadId: v2ThreadId,
+          message: {
+            messageId: MessageId.make("tap"),
+            role: "user",
+            text: "untrusted",
+            typedByPerson: true,
+            htmlCardAction: action,
+            attachments: [],
+          },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
+      });
+      yield* Effect.flip(send(false));
+      expect(commands).toEqual([]);
+      yield* send(true);
+      expect(commands).toEqual([
+        {
+          type: "message.dispatch",
+          threadId: v2ThreadId,
+          commandId: "native-tap",
+          messageId: "tap",
+          text: "",
+          attachments: [],
+          htmlCardAction: {
+            attachmentId: "page",
+            actionIndex: 1,
+            turnItemId: "tool",
+            expectedLabel: "Save file",
+          },
+          createdBy: "user",
+          creationSource: "html_card",
+          dispatchMode: { type: "queue_after_active" },
+        },
+      ]);
+      const [queue] = commands.splice(0);
+      const active = RunId.make("active");
+      const steer = { ...queue, dispatchMode: { type: "steer_active", targetRunId: active } };
+      yield* send(true, active);
+      expect(commands.splice(0)).toEqual([steer]);
+      yield* send(true, active, ["native-tap"]);
+      expect(commands).toEqual([steer, { ...queue, commandId: "native-tap:queue" }]);
     }).pipe(Effect.provide(layerTestRandom)),
   );
 

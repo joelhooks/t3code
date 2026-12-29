@@ -762,9 +762,12 @@ type MessagesTimelineRowContent =
     }
   | {
       kind: "html-render";
+      turnItemId?: TurnItemId | undefined;
       id: string;
       createdAt: string;
       htmlRender: HtmlRenderReference;
+      sourceThreadId: string;
+      visibility: string;
     }
   | {
       kind: "sent-message";
@@ -2775,6 +2778,9 @@ export function deriveMessagesTimelineRows(
         historyEndOrdinal: timelineEntry.historyOrdinal,
         createdAt: timelineEntry.createdAt,
         htmlRender: timelineEntry.htmlRender,
+        turnItemId: timelineEntry.turnItemId,
+        sourceThreadId: timelineEntry.sourceThreadId,
+        visibility: timelineEntry.visibility,
       });
       continue;
     }
@@ -3484,7 +3490,13 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
     case "html-render": {
       // Tool updates rebuild entries; preserve frames for unchanged pages.
       const bh = b as typeof a;
-      return a.createdAt === bh.createdAt && htmlRenderReferencesEqual(a.htmlRender, bh.htmlRender);
+      return (
+        a.turnItemId === bh.turnItemId &&
+        a.sourceThreadId === bh.sourceThreadId &&
+        a.visibility === bh.visibility &&
+        a.createdAt === bh.createdAt &&
+        htmlRenderReferencesEqual(a.htmlRender, bh.htmlRender)
+      );
     }
 
     case "sent-message": {

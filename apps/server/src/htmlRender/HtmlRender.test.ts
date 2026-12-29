@@ -18,6 +18,9 @@ import * as NodeURL from "node:url";
 
 import { resolveAttachmentPathById } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
+import * as SqlClient from "effect/sql/SqlClient";
+import { vi } from "vite-plus/test";
+import * as Sqlite from "../persistence/Sqlite.ts";
 import * as HtmlRender from "./HtmlRender.ts";
 import * as ThreadViewers from "../orchestration-v2/ThreadViewers.ts";
 import * as PreviewBrowser from "../preview/PreviewBrowser.ts";
@@ -31,6 +34,7 @@ const layerHtmlRender = (
   ),
 ) =>
   HtmlRender.layer.pipe(
+    Layer.provideMerge(Sqlite.layerMemory),
     Layer.provideMerge(ThreadViewers.layer),
     Layer.provide(
       Layer.succeed(
@@ -53,6 +57,46 @@ const layerTest = layerHtmlRender();
 const PNG_BYTES = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 describe("HtmlRender", () => {
+  it.effect("publishes only validated, enabled offers separately from the page", () =>
+    Effect.gen(function* () {
+      const html = yield* HtmlRender.HtmlRender;
+      const sql = yield* SqlClient.SqlClient;
+      const input = {
+        threadId: ThreadId.make("offers"),
+        title: "File",
+        height: 200,
+        html: "<p>File</p>",
+        localImages: false,
+        actions: ["Save file"],
+      };
+      vi.stubEnv("T3CODE_ENABLE_HTML_CARD_ACTIONS", "0");
+      yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
+      expect(yield* html.publish(input).pipe(Effect.flip)).toMatchObject({
+        message: "This card can't be answered here.",
+      });
+      vi.stubEnv("T3CODE_ENABLE_HTML_CARD_ACTIONS", "1");
+      yield* html.publish({ ...input, actions: [""] }).pipe(Effect.flip);
+      yield* html.publish({ ...input, actions: undefined });
+      const page = yield* html.publish(input);
+      expect(page).not.toHaveProperty("actions");
+      expect(page).not.toHaveProperty("cardRef");
+      const sessions = yield* McpProviderSessions.McpProviderSessions;
+      const record = vi
+        .spyOn(sessions, "recordHtmlRender")
+        .mockReturnValueOnce(Effect.die("interrupted"));
+      yield* Effect.addFinalizer(() => Effect.sync(() => record.mockRestore()));
+      expect((yield* html.publish(input).pipe(Effect.exit))._tag).toBe("Failure");
+      expect(
+        yield* sql`SELECT attachment_id,thread_id,actions_json FROM orchestration_v2_html_card_offers`,
+      ).toEqual([
+        {
+          attachment_id: page.attachmentId,
+          thread_id: input.threadId,
+          actions_json: '["Save file"]',
+        },
+      ]);
+    }).pipe(Effect.provide(layerTest)),
+  );
   it.effect("refuses to read an existing local image for a caller without local images", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;

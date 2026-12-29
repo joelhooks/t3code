@@ -1,3 +1,6 @@
+import { lastOfferedHtmlCardIndex } from "@t3tools/client-runtime/html-card-actions";
+import { createTimelineCardMovement } from "./timelineCardMovement.ts";
+import type { KeyboardInsetView } from "app-t3uikit";
 import { resolveThreadRequest } from "@t3tools/client-runtime/state/thread-status";
 import { hasPendingMergeBack } from "@t3tools/client-runtime/state/thread-workflows";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
@@ -171,7 +174,7 @@ import {
   useComposerQuoteLocked,
   focusComposer,
 } from "./Composer.tsx";
-import { useThreadContentInsets, useTimelineEmbedWidth } from "./embedWidth.ts";
+import { useScreenSize, useThreadContentInsets, useTimelineEmbedWidth } from "./embedWidth.ts";
 import { GitOverviewScreen } from "./git/GitOverviewScreen.tsx";
 import { useThreadGitMenu } from "./git/useThreadGitMenu.ts";
 import { useThreadTitleMenu } from "./useThreadTitleMenu.ts";
@@ -1269,6 +1272,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
     () => toggleInspectorMode("agents"),
     [toggleInspectorMode],
   );
+  const keyboardInset = useRef<KeyboardInsetView>(null);
   const runHandlersRef = useRef({ stop, resume });
   useLayoutEffect(() => {
     runHandlersRef.current = { stop, resume };
@@ -1374,7 +1378,12 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
     >
       {shouldMountInspector ? <SplitInspector config={inspectorConfig} /> : null}
       {/* Native keyboard avoidance: the composer (last child) rides the keyboard, the list gains inset. */}
-      <KeyboardInset anchorsToEnd layout={{ flex: 1 }} style={{ background: theme.screen }}>
+      <KeyboardInset
+        ref={keyboardInset}
+        anchorsToEnd
+        layout={{ flex: 1 }}
+        style={{ background: theme.screen }}
+      >
         <NavigationBar
           minimization="automatic"
           title={{
@@ -1437,6 +1446,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
               })}
         />
         <ThreadTimelinePane
+          keyboardInset={keyboardInset}
           threadRef={threadRef}
           guestShare={guestShare}
           shellPreparing={shell?.runtime?.status === "preparing"}
@@ -1534,6 +1544,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
 const noMail = Atom.make(AsyncResult.initial<never, never>(false));
 
 interface ThreadTimelinePaneProps {
+  readonly keyboardInset: React.RefObject<KeyboardInsetView | null>;
   readonly threadRef: ScopedThreadRef;
   readonly guestShare: ReturnType<typeof useThreadGuestShare>;
   readonly shellPreparing: boolean;
@@ -1558,6 +1569,7 @@ interface ThreadTimelinePaneProps {
  */
 const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelinePaneProps) {
   const {
+    keyboardInset,
     threadRef,
     guestShare,
     shellPreparing,
@@ -1644,6 +1656,16 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
   const [openAnchorKey, setOpenAnchorKey] = useState<string | null | undefined>(() =>
     openAtLastUserMessage ? undefined : null,
   );
+  const [cardMovement] = useState(() =>
+    createTimelineCardMovement(() => keyboardInset.current?.pinnedToEnd === true),
+  );
+  const { height } = useScreenSize();
+  const previousCardLayout = useRef("");
+  useLayoutEffect(() => {
+    const layout = `${embedWidth}:${height}:${contentSidesLeft}:${contentSidesRight}`;
+    if (previousCardLayout.current !== layout) cardMovement.moved();
+    previousCardLayout.current = layout;
+  }, [cardMovement, embedWidth, height, contentSidesLeft, contentSidesRight]);
   const [rows] = useState(
     () =>
       new ListDataSource<Rows>({
@@ -1988,40 +2010,48 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
         };
       }, 450);
     };
-    if (
-      rows.itemCount !== listed.length ||
-      listed.some((item, index) => {
-        const previous = rows.getItem(index);
-        if (previous.type !== item.type || previous.key !== item.key) return true;
-        if (previous.type === "history" || item.type === "history") {
-          return (
-            previous.type !== "history" ||
-            item.type !== "history" ||
-            !sameHistoryRow(previous, item)
-          );
-        }
-        if (previous.type === "worktreeSetup" || item.type === "worktreeSetup") {
-          return (
-            previous.type !== "worktreeSetup" ||
-            item.type !== "worktreeSetup" ||
-            !sameWorktreeSetupRow(previous, item)
-          );
-        }
-        if (previous.type === "pendingGuest" || item.type === "pendingGuest") {
-          return (
-            previous.type !== "pendingGuest" ||
-            item.type !== "pendingGuest" ||
-            !samePendingGuestRow(previous, item)
-          );
-        }
-        if (previous.type === "mergeBack" || item.type === "mergeBack") return false;
-        return !sameEntryRow(previous, item);
-      })
-    ) {
+    const changedIndex = listed.findIndex((item, index) => {
+      if (index >= rows.itemCount) return true;
+      const previous = rows.getItem(index);
+      if (previous.type !== item.type || previous.key !== item.key) return true;
+      if (previous.type === "history" || item.type === "history") {
+        return (
+          previous.type !== "history" || item.type !== "history" || !sameHistoryRow(previous, item)
+        );
+      }
+      if (previous.type === "worktreeSetup" || item.type === "worktreeSetup") {
+        return (
+          previous.type !== "worktreeSetup" ||
+          item.type !== "worktreeSetup" ||
+          !sameWorktreeSetupRow(previous, item)
+        );
+      }
+      if (previous.type === "pendingGuest" || item.type === "pendingGuest") {
+        return (
+          previous.type !== "pendingGuest" ||
+          item.type !== "pendingGuest" ||
+          !samePendingGuestRow(previous, item)
+        );
+      }
+      if (previous.type === "mergeBack" || item.type === "mergeBack") return false;
+      return !sameEntryRow(previous, item);
+    });
+    const lastOfferedIndex = lastOfferedHtmlCardIndex(listed, projection?.offeredHtmlCards, (row) =>
+      row.type === "embed" && row.data.entry.type === "html-render"
+        ? row.data.entry.render.attachmentId
+        : undefined,
+    );
+    if (rows.itemCount !== listed.length || changedIndex >= 0) {
+      // Nitro reports keyboard and follow-end offsets through onScroll. Content above a
+      // stationary card can also move it without changing that offset.
+      const replaceRows = () => {
+        cardMovement.updateRows(listed, lastOfferedIndex, changedIndex);
+        rows.replaceData(listed);
+      };
       if (rows.itemCount > 0 && isListScrolling()) {
         void waitForScrollIdle().then(() => {
           if (!cancelled) {
-            rows.replaceData(listed);
+            replaceRows();
             schedulePrewarm();
           }
         });
@@ -2030,7 +2060,9 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
           if (prewarmTimer !== undefined) clearTimeout(prewarmTimer);
         };
       }
-      rows.replaceData(listed);
+      replaceRows();
+    } else {
+      cardMovement.updateRows(listed, lastOfferedIndex);
     }
     schedulePrewarm();
     return () => {
@@ -2039,6 +2071,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
     };
   }, [
     activeWorkStartedAt,
+    cardMovement,
     embedWidth,
     environmentId,
     expandedGroups,
@@ -2108,6 +2141,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
   const actions = useMemo<TimelineActions>(
     () => ({
       threadRef,
+      cardMovement,
       workspaceRoot: cwd,
       canQuote,
       relayMail: { rows: mailRows },
@@ -2156,6 +2190,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
         }),
     }),
     [
+      cardMovement,
       canQuote,
       canQuoteBase,
       cwd,
@@ -2172,6 +2207,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
     () => (
       <List
         dataSource={rows}
+        onScroll={cardMovement.moved}
         renderers={renderers}
         estimatedItemSize={140}
         {...(jumpAnchor
@@ -2189,7 +2225,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
         layout={{ flex: 1 }}
       />
     ),
-    [rows, jumpAnchor, openAnchorKey, contentSidesLeft, contentSidesRight],
+    [rows, cardMovement, jumpAnchor, openAnchorKey, contentSidesLeft, contentSidesRight],
   );
 
   const showEmptyPlaceholder =

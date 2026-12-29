@@ -45,6 +45,32 @@ export const HTML_RENDER_MAX_HEIGHT = 2000;
 // page that grows with its frame, since vh units are rejected at publish.
 export const HTML_RENDER_MAX_FIT_HEIGHT = 20_000;
 export const HTML_RENDER_MAX_TITLE_LENGTH = 200;
+export const HTML_RENDER_MAX_ACTIONS = 4;
+export const HTML_RENDER_MAX_ACTION_LABEL_LENGTH = 60;
+
+/** The labels are stored verbatim and rendered as plain text by every client. */
+export function validateHtmlRenderActions(actions: ReadonlyArray<string>): string | undefined {
+  if (actions.length === 0 || actions.length > HTML_RENDER_MAX_ACTIONS) {
+    return `HTML card actions must contain 1 to ${HTML_RENDER_MAX_ACTIONS} labels.`;
+  }
+  const seen = new Set<string>();
+  for (const label of actions) {
+    if (
+      label.length === 0 ||
+      label.length > HTML_RENDER_MAX_ACTION_LABEL_LENGTH ||
+      label.trim() !== label ||
+      label.includes("  ") ||
+      !/^[\x20-\x7E]+$/.test(label) ||
+      !/^[A-Za-z0-9]/.test(label)
+    ) {
+      return `HTML card action labels must be printable ASCII, start with a letter or number, and contain no leading, trailing, or consecutive spaces. Labels are limited to ${HTML_RENDER_MAX_ACTION_LABEL_LENGTH} characters.`;
+    }
+    const key = label.toLowerCase();
+    if (seen.has(key)) return "HTML card action labels must be unique, ignoring case.";
+    seen.add(key);
+  }
+  return undefined;
+}
 
 export interface HtmlRenderReference {
   readonly attachmentId: string;

@@ -91,6 +91,7 @@ export interface ChatMessage {
   readonly streaming: boolean;
   readonly createdBy?: OrchestrationV2Actor;
   readonly creationSource?: OrchestrationV2CreationSource;
+  readonly htmlCardAction?: import("@t3tools/contracts/orchestrationV2").OrchestrationV2HtmlCardAction;
   readonly scheduledTaskId?: ScheduledTaskId;
   readonly senderThreadId?: ThreadId;
   readonly delivery?: OrchestrationV2MessageDelivery;

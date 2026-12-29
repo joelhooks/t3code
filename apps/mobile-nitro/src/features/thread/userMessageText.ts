@@ -98,3 +98,10 @@ export function userMessageMarkdown(source: string, shown: string): string | nul
   }
   return markdown;
 }
+
+// Nitro Text has no writingDirection prop. Isolate every paragraph, including the reference line.
+export const ltrCardText = (text: string) =>
+  text
+    .split("\n")
+    .map((line) => "\u2066" + line + "\u2069")
+    .join("\n");

@@ -1,3 +1,4 @@
+import { recordNativeHtmlCardTap } from "@t3tools/client-runtime/html-card-actions";
 import {
   composerRequiresModifier,
   composerShortcutEmpty,
@@ -2461,6 +2462,7 @@ export default function ChatView(props: ChatViewProps) {
       readonly creationSource?: OrchestrationV2CreationSource;
       readonly joinRunId?: RunId | null;
       readonly tap?: UnansweredCardTap;
+      readonly htmlCardAction?: import("@t3tools/client-runtime/html-card-actions").HtmlCardSelection;
     },
   ) => {
     if (!isServerThread || activeThreadId === null) {
@@ -2476,6 +2478,7 @@ export default function ChatView(props: ChatViewProps) {
         ...(options?.tap === undefined ? {} : { commandId: options.tap.commandId }),
         message: {
           messageId: options?.tap?.messageId ?? newMessageId(),
+          htmlCardAction: options?.htmlCardAction,
           role: "user",
           text,
           attachments: [],
@@ -5315,6 +5318,33 @@ export default function ChatView(props: ChatViewProps) {
       <HtmlRenderThread
         value={{
           available: canReplyFromHtml,
+          nativeActions: {
+            supported: serverConfig?.environment.capabilities.htmlCardActions === true,
+            offers: serverProjection?.offeredHtmlCards,
+            answers: serverProjection?.answeredHtmlCards,
+            send: async (htmlCardAction) => {
+              const thread = appAtomRegistry.get(
+                environmentThreadDetails.threadAtom(routeThreadRef),
+              );
+              const key = JSON.stringify([
+                routeThreadKey,
+                htmlCardAction.turnItemId,
+                htmlCardAction.actionIndex,
+                htmlCardAction.expectedLabel,
+              ]);
+              const unanswered = unansweredCardTapRef.current;
+              await sendAppMessage("", {
+                creationSource: "html_card",
+                htmlCardAction,
+                tap:
+                  unanswered?.key === key
+                    ? unanswered
+                    : { key, commandId: CommandId.make(randomUUID()), messageId: newMessageId() },
+                joinRunId: thread === null ? null : cardReplyRunId(thread.projection),
+              });
+              recordNativeHtmlCardTap(routeThreadRef, htmlCardAction);
+            },
+          },
           apply: applyHtmlReply,
           focusComposer: scheduleComposerFocusStable,
         }}

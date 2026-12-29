@@ -1,4 +1,5 @@
 import type { ProjectThreadAwarenessV2Input } from "@t3tools/shared/agentAwareness";
+import * as HtmlCardAnswers from "./HtmlCardAnswers.ts";
 import {
   type PlanId,
   type GuestShareId,
@@ -817,7 +818,7 @@ const inheritsForkConversation = ({
 
 export type ProjectionRecordField = Exclude<
   keyof OrchestrationV2ThreadProjection,
-  "thread" | "updatedAt" | "visibleTurnItems"
+  "thread" | "updatedAt" | "visibleTurnItems" | "answeredHtmlCards" | "offeredHtmlCards"
 >;
 export type ProjectionRecords<K extends ProjectionRecordField> = Pick<
   OrchestrationV2ThreadProjection,
@@ -7383,6 +7384,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           providerTurns,
           runtimeRequests,
           messages: orderedMessages,
+          ...(fields === undefined ? yield* HtmlCardAnswers.read(sql, threadId) : {}),
           plans,
           turnItems,
           checkpointScopes,

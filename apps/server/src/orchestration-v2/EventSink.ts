@@ -9,6 +9,8 @@ import {
   type ProjectId,
 } from "@t3tools/contracts/baseSchemas";
 import {
+  type OrchestrationV2HtmlCardAction,
+  type HtmlCardSelection,
   type OrchestrationV2Run,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2Subagent,
@@ -18,6 +20,7 @@ import {
   OrchestrationV2ProviderThreadNativeMetadata,
   OrchestrationV2StoredEvent,
 } from "@t3tools/contracts/orchestrationV2";
+import { isHtmlRenderTool, htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
 import { ProviderUserInputAnswers } from "@t3tools/contracts/providerPolicy";
 import { ThreadTokenUsageSnapshot } from "@t3tools/contracts/providerRuntime";
 import * as ProviderCommitBatch from "./ProviderCommitBatch.ts";
@@ -43,6 +46,7 @@ import type { UnsequencedProjectEvent } from "../persistence/OrchestrationEventS
 import { projectStoredEventForWire } from "./WireProjection.ts";
 import { makeRunOutcomeRecorder, type RunOutcome } from "./RunMetrics.ts";
 
+import * as HtmlCardAnswers from "./HtmlCardAnswers.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventStore from "./EventStore.ts";
@@ -240,7 +244,17 @@ export interface EventSinkV2Shape {
     },
     EventSinkV2Error
   >;
+  readonly htmlCardAnswerCommand: (
+    threadId: ThreadId,
+    messageId: string,
+    selection: HtmlCardSelection,
+  ) => Effect.Effect<{ commandId: CommandId } | string | undefined, EventSinkV2Error>;
+  readonly resolveHtmlCardAction: (
+    threadId: ThreadId,
+    action: HtmlCardSelection,
+  ) => Effect.Effect<OrchestrationV2HtmlCardAction | string, EventSinkV2Error>;
   readonly commitCommand: (input: {
+    readonly htmlCard?: { messageId: string; selection: HtmlCardSelection };
     readonly commandId: CommandId;
     readonly threadId: ThreadId;
     readonly commandType: string;
@@ -723,6 +737,17 @@ const layerBase: Layer.Layer<
               event.payload.runId === null ? undefined : runOrdinals.get(event.payload.runId),
               event.payload.id === moveTurnItemToEnd,
             );
+            if (
+              payload.type === "dynamic_tool" &&
+              payload.status === "completed" &&
+              isHtmlRenderTool(payload.toolName)
+            ) {
+              const page = htmlRenderFromToolItem(payload);
+              const offeredHtmlCard =
+                page && (yield* HtmlCardAnswers.offer(sql, event.threadId, page.attachmentId));
+              if (offeredHtmlCard || payload.offeredHtmlCard)
+                return { ...event, payload: { ...payload, offeredHtmlCard } };
+            }
             return { ...event, payload };
           }),
         { concurrency: 1 },
@@ -889,7 +914,11 @@ const layerBase: Layer.Layer<
       ) {
         const position =
           event.type === "turn-item.updated" &&
-          (event.payload.type === "dynamic_tool" || event.payload.type === "command_execution") &&
+          (event.payload.type === "command_execution" ||
+            (event.payload.type === "dynamic_tool" &&
+              !(
+                event.payload.status === "completed" && isHtmlRenderTool(event.payload.toolName)
+              ))) &&
           input.moveTurnItemToEnd === undefined
             ? TurnItemPositionStore.preparePosition(sql, {
                 threadId: event.payload.threadId,
@@ -1325,6 +1354,19 @@ const layerBase: Layer.Layer<
       const result = yield* commitThenPublish(
         [input.threadId, ...projectedThreadIds(input.events)],
         Effect.gen(function* () {
+          // Check inside the transaction before inserting a second receipt for a lost steer reply.
+          const prior =
+            input.htmlCard &&
+            (yield* HtmlCardAnswers.priorAnswer(
+              sql,
+              input.threadId,
+              input.htmlCard.messageId,
+              input.htmlCard.selection,
+            ));
+          if (prior && typeof prior !== "string") {
+            const original = yield* existingCommandResult(prior.commandId);
+            return { ...original, committed: false as const, cancelledEffectIds: [] };
+          }
           const reserved = yield* commandReceipts.insertIfAbsent({
             commandId: input.commandId,
             threadId: input.threadId,
@@ -1337,6 +1379,36 @@ const layerBase: Layer.Layer<
           if (!reserved) {
             const existing = yield* existingCommandResult(input.commandId);
             return { ...existing, committed: false as const, cancelledEffectIds: [] };
+          }
+
+          if (input.htmlCard) {
+            const { messageId, selection } = input.htmlCard;
+            const event = input.events.find(
+              (event) => event.type === "message.updated" && event.payload.id === messageId,
+            );
+            const error =
+              prior ??
+              (event?.type === "message.updated" && event.threadId === input.threadId
+                ? yield* HtmlCardAnswers.reserve(sql, input.commandId, event.payload, selection)
+                : "No HTML card answer was recorded.");
+            if (error) {
+              const receipt: CommandReceiptStore.CommandReceiptV2 = {
+                commandId: input.commandId,
+                threadId: input.threadId,
+                commandType: input.commandType,
+                acceptedAt: input.acceptedAt,
+                resultSequence: yield* eventStore.latestSequence({ threadId: input.threadId }),
+                status: "rejected",
+                error,
+              };
+              yield* commandReceipts.upsert(receipt);
+              return {
+                receipt,
+                storedEvents: [],
+                committed: false as const,
+                cancelledEffectIds: [],
+              };
+            }
           }
 
           // Maintenance can purge a deleted source. Only a fork can reuse a run
@@ -1783,6 +1855,14 @@ const layerBase: Layer.Layer<
     );
 
     return EventSinkV2.of({
+      htmlCardAnswerCommand: (threadId, messageId, selection) =>
+        HtmlCardAnswers.priorAnswer(sql, threadId, messageId, selection).pipe(
+          Effect.mapError((cause) => new EventSinkStreamError({ threadId, cause })),
+        ),
+      resolveHtmlCardAction: (threadId, action) =>
+        HtmlCardAnswers.resolve(sql, threadId, action).pipe(
+          Effect.mapError((cause) => new EventSinkStreamError({ threadId, cause })),
+        ),
       consumeProviderEvents: coordinator.consume,
       withProviderBatch,
       write: (input) =>

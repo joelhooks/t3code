@@ -4,6 +4,7 @@
   "type": "module",
   "exports": {
     "./thread-message-jump": "./src/threadMessageJump.ts",
+    "./html-card-actions": "./src/htmlCardActions.ts",
     "./html-render-citation": "./src/htmlRenderCitation.ts",
     "./access-matrix": "./src/accessMatrix.ts",
     "./background-grace": "./src/backgroundGrace.ts",

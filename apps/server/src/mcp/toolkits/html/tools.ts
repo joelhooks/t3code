@@ -1,3 +1,4 @@
+import { isHtmlCardActionsEnabled } from "../../../htmlRender/cardActions.ts";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import {
   HTML_RENDER_COLUMN_WIDTH,
@@ -6,6 +7,8 @@ import {
   HTML_RENDER_MAX_HEIGHT,
   HTML_RENDER_MAX_TITLE_LENGTH,
   HTML_RENDER_MIN_HEIGHT,
+  HTML_RENDER_MAX_ACTIONS,
+  HTML_RENDER_MAX_ACTION_LABEL_LENGTH,
   HTML_RENDER_THEME_GUIDE,
   HTML_RENDER_TOOL_NAME,
 } from "@t3tools/shared/htmlRender";
@@ -78,46 +81,62 @@ export const HtmlPreviewTool = Tool.make("html_preview", {
   .annotate(Tool.OpenWorld, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
-// This affects only the caller's thread, not its workspace, so read-only sandboxes and plan mode may use it.
-const HtmlRenderTool = Tool.make(HTML_RENDER_TOOL_NAME, {
-  description: `Show a finished HTML page (chart, diagram, mockup) inline in this thread, above your final reply. Do not announce or restate the page. Frame fits height to ${HTML_RENDER_MAX_FIT_HEIGHT}px. On mobile, content past the given height scrolls. ${HTML_RENDER_LAYOUT_GUIDE} ${HTML_RENDER_THEME_GUIDE}`,
-  parameters: Schema.Struct({
-    path: Schema.optional(HtmlPath),
-    html: Schema.optional(Html),
-    title: Schema.String.check(
-      Schema.isMinLength(1),
-      Schema.isMaxLength(HTML_RENDER_MAX_TITLE_LENGTH),
-    ),
-    height: Schema.Int.annotate({
-      description: `Frame height in CSS pixels, ${HTML_RENDER_MIN_HEIGHT} to ${HTML_RENDER_MAX_HEIGHT}. Use the contentHeight from html_preview.`,
-    }),
+const renderFields = {
+  path: Schema.optional(HtmlPath),
+  html: Schema.optional(Html),
+  title: Schema.String.check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(HTML_RENDER_MAX_TITLE_LENGTH),
+  ),
+  height: Schema.Int.annotate({
+    description: `Frame height in CSS pixels, ${HTML_RENDER_MIN_HEIGHT} to ${HTML_RENDER_MAX_HEIGHT}. Use the contentHeight from html_preview.`,
   }),
-  success: Schema.Struct({
-    htmlRender: Schema.Struct({
-      attachmentId: Schema.String,
-      title: Schema.String,
-      height: Schema.Number,
-      heights: Schema.optional(Schema.Array(Schema.Tuple([Schema.Int, Schema.Int]))),
+};
+const renderReference = {
+  attachmentId: Schema.String,
+  title: Schema.String,
+  height: Schema.Number,
+  heights: Schema.optional(Schema.Array(Schema.Tuple([Schema.Int, Schema.Int]))),
+};
+function makeHtmlRenderTool() {
+  const htmlCardActionsEnabled = isHtmlCardActionsEnabled();
+  const renderParameters = htmlCardActionsEnabled
+    ? Schema.Struct({
+        ...renderFields,
+        actions: Schema.optional(
+          Schema.Array(Schema.String)
+            .check(Schema.isMinLength(1), Schema.isMaxLength(HTML_RENDER_MAX_ACTIONS))
+            .annotate({
+              description: `Optional 1 to ${HTML_RENDER_MAX_ACTIONS} standalone plain-text button labels. Each is at most ${HTML_RENDER_MAX_ACTION_LABEL_LENGTH} printable ASCII characters and must start with a letter or number.`,
+            }),
+        ),
+      })
+    : Schema.Struct(renderFields);
+  // This affects only the caller's thread, not its workspace, so read-only sandboxes and plan mode may use it.
+  return Tool.make(HTML_RENDER_TOOL_NAME, {
+    description: `Show a finished HTML page (chart, diagram, mockup) inline in this thread, above your final reply. Do not announce or restate the page. Frame fits height to ${HTML_RENDER_MAX_FIT_HEIGHT}px. On mobile, content past the given height scrolls. ${HTML_RENDER_LAYOUT_GUIDE} ${HTML_RENDER_THEME_GUIDE}${htmlCardActionsEnabled ? ` When using actions, each label must carry its complete standalone meaning because the HTML body can change after buttons unlock. Use labels such as "Delete the 4 stale rows", never "Option 1" or "Confirm", and do not duplicate the buttons inside the HTML.` : ""}`,
+    parameters: renderParameters,
+    success: Schema.Struct({
+      htmlRender: Schema.Struct(renderReference),
+      message: Schema.String,
     }),
-    message: Schema.String,
-  }),
-  failure: OrchestratorMcpFailure,
-  failureMode: "return",
-  dependencies: [
-    McpInvocationContext.McpInvocationContext,
-    ThreadManagementService.ThreadManagementService,
-    HtmlRender.HtmlRender,
-  ],
-})
-  .annotate(Tool.Title, "Render HTML")
-  .annotate(Tool.Readonly, true)
-  .annotate(Tool.Destructive, false)
-  .annotate(Tool.Idempotent, false)
-  .annotate(Tool.OpenWorld, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
-
+    failure: OrchestratorMcpFailure,
+    failureMode: "return",
+    dependencies: [
+      McpInvocationContext.McpInvocationContext,
+      ThreadManagementService.ThreadManagementService,
+      HtmlRender.HtmlRender,
+    ],
+  })
+    .annotate(Tool.Title, "Render HTML")
+    .annotate(Tool.Readonly, true)
+    .annotate(Tool.Destructive, false)
+    .annotate(Tool.Idempotent, false)
+    .annotate(Tool.OpenWorld, true)
+    .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+}
 export const HtmlPreviewToolkit = Toolkit.make(HtmlPreviewTool);
 
-export const HtmlRenderToolkit = Toolkit.make(HtmlRenderTool);
+export const makeHtmlRenderToolkit = () => Toolkit.make(makeHtmlRenderTool());
 
-export const HtmlToolkit = Toolkit.make(HtmlPreviewTool, HtmlRenderTool);
+export const HtmlToolkit = Toolkit.make(HtmlPreviewTool, makeHtmlRenderTool());

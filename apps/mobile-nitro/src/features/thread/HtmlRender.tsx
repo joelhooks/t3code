@@ -1,3 +1,16 @@
+import { ltrCardText } from "./userMessageText.ts";
+import { useAtomValue } from "@effect/atom-react";
+import { useSyncExternalStore } from "react";
+import {
+  htmlCardBar,
+  createHtmlCardHeightObserver,
+  type HtmlCardMovement,
+  beginHtmlCardPress,
+  acceptHtmlCardPress,
+  visibleCardRect,
+  recordNativeHtmlCardTap,
+} from "@t3tools/client-runtime/html-card-actions";
+import monoFont from "../../assets/fonts/MesloLGS-NF-Regular.ttf";
 import {
   HTML_RENDER_CITE_HEIGHT,
   htmlRenderQuotes,
@@ -17,6 +30,7 @@ import {
 import {
   HTML_RENDER_NATIVE_SELECTION_SCRIPT,
   readHtmlRenderSelection,
+  readHtmlRenderContentSize,
   htmlRenderFileName,
   htmlRenderFrameHeight,
   htmlRenderThemeFragment,
@@ -29,7 +43,7 @@ import {
 } from "@t3tools/shared/htmlRender";
 import { themeColorWithAlpha } from "@t3tools/shared/mobileTheme";
 import { msg } from "gt-i18n";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useLayoutEffect } from "react";
 import { type StackNavigationProp, useNavigation, useRoute } from "nitro-ui-navigation";
 import { Text, useRootContext, View, type ViewRef } from "nitro-ui-renderer";
 
@@ -46,7 +60,10 @@ import { type PostToPage, WebView } from "../../ui/WebView.tsx";
 import { useTimelineEmbedWidth } from "./embedWidth.ts";
 import { useHtmlRenderTheme } from "./htmlRenderTheme.ts";
 import { recordHtmlCardAction } from "@t3tools/client-runtime/cartridges";
-import { isAtomCommandOutcomeUnknown } from "@t3tools/client-runtime/state/runtime";
+import {
+  isAtomCommandOutcomeUnknown,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
 import { randomUUID } from "../../platform/native.ts";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { isProviderNativeSubagentThread } from "@t3tools/contracts/orchestrationV2";
@@ -58,9 +75,17 @@ import {
 } from "../../state/composerDrafts.ts";
 import { environmentPresentations } from "../../state/environments.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
-import { readEnvironmentScope } from "../../state/server.ts";
-import { environmentThreadShells, sendMessage } from "../../state/threads.ts";
-import { confirmAlert } from "../../ui/uikit.ts";
+import {
+  readEnvironmentScope,
+  serverEnvironment,
+  useEnvironmentScope,
+} from "../../state/server.ts";
+import {
+  environmentThreadShells,
+  environmentThreadDetails,
+  sendMessage,
+} from "../../state/threads.ts";
+import { confirmAlert, showAlert } from "../../ui/uikit.ts";
 import { focusComposer, queueComposerDraft } from "./Composer.tsx";
 
 const ROW_BOTTOM_MARGIN = 8;
@@ -119,6 +144,7 @@ function HtmlRenderFrame(props: {
   readonly uri: string;
   readonly onCite?: ((text: string) => boolean) | undefined;
   readonly nested: boolean;
+  readonly movement?: HtmlCardMovement;
   readonly onLoad: () => void;
   readonly onLoadError?: () => void;
 }) {
@@ -132,6 +158,7 @@ function HtmlRenderFrame(props: {
   const theme = useHtmlRenderTheme();
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
   const [handleReply] = useState(createHtmlRenderReplyHandler);
+  const [reportHeight] = useState(createHtmlCardHeightObserver);
   // A send that got no answer may have arrived, so the next tap repeats it under its ids.
   const unansweredTap = useRef<{
     readonly key: string;
@@ -196,6 +223,8 @@ function HtmlRenderFrame(props: {
         onTerminate={restart}
         onMessage={(data) => {
           const message = parseMessage(data);
+          const size = readHtmlRenderContentSize(message);
+          if (size) return reportHeight(size.height, props.movement);
           const request = readHtmlRenderReplyRequest(message);
           const send = post.current;
           if (request && send) {
@@ -431,6 +460,10 @@ function PageUnavailable(props: { readonly onReload: () => void }) {
 
 /** apps/mobile's ThreadHtmlRender: the page at its measured height, with a full-screen button. */
 export function TimelineHtmlRender(props: {
+  readonly movement: HtmlCardMovement;
+  readonly turnItemId: TurnItemId | undefined;
+  readonly sourceThreadId: ThreadId;
+  readonly visibility: string;
   readonly citeItemId: TurnItemId | undefined;
   readonly canQuote: boolean;
   readonly environmentId: EnvironmentId;
@@ -443,6 +476,11 @@ export function TimelineHtmlRender(props: {
   const width = useTimelineEmbedWidth();
   const { attachmentId, title } = props.render;
   const height = htmlRenderFrameHeight(props.render, width);
+  const previousHeight = useRef(height);
+  useLayoutEffect(() => {
+    if (height !== previousHeight.current) props.movement.moved();
+    previousHeight.current = height;
+  }, [height, props.movement]);
   const resource = htmlRenderResource(attachmentId, title);
   const page = useHtmlRenderPage(props.environmentId, resource);
   return (
@@ -498,6 +536,7 @@ export function TimelineHtmlRender(props: {
                 : undefined
             }
             nested
+            movement={props.movement}
             onLoad={page.handleLoad}
             onLoadError={page.handleLoadError}
           />
@@ -515,6 +554,135 @@ export function TimelineHtmlRender(props: {
           </View>
         )}
       </View>
+      {props.turnItemId ? <NativeCardBar key={attachmentId} {...props} /> : null}
+    </View>
+  );
+}
+
+function NativeCardBar(props: Parameters<typeof TimelineHtmlRender>[0]) {
+  const theme = useTheme();
+  const m = useMessages();
+  const supported = useAtomValue(
+    serverEnvironment.configValueAtom(props.environmentId),
+    (config) => config?.environment.capabilities.htmlCardActions === true,
+  );
+  const canSend = useEnvironmentScope(props.environmentId, AuthOrchestrationOperateScope);
+  const connected =
+    useAtomValue(environmentPresentations.connectionPhaseAtom(props.environmentId)) === "connected";
+  const answers = useAtomValue(
+    environmentThreadDetails.threadAtom(props),
+    (value) => value?.projection.answeredHtmlCards,
+  );
+  const offers = useAtomValue(
+    environmentThreadDetails.threadAtom(props),
+    (value) => value?.projection.offeredHtmlCards,
+  );
+  const bar = htmlCardBar({
+    ...props,
+    offers,
+    supported: supported && canSend && connected,
+    answers,
+  });
+  if (!bar) return null;
+  return (
+    <View layout={{ marginTop: 8, gap: 6 }}>
+      {bar.answered ? (
+        <Text fontSize={14} color={theme.muted}>
+          {ltrCardText(m(msg`Answered: ${{ label: bar.answered }}`))}
+        </Text>
+      ) : (
+        <NativeActions thread={props} movement={props.movement} bar={bar} />
+      )}
+      <Text font={monoFont} fontSize={12} color={theme.muted}>
+        {ltrCardText(bar.refText)}
+      </Text>
+    </View>
+  );
+}
+
+function NativeActions({
+  thread,
+  movement,
+  bar,
+}: {
+  thread: ScopedThreadRef;
+  movement: HtmlCardMovement;
+  bar: NonNullable<ReturnType<typeof htmlCardBar>>;
+}) {
+  const theme = useTheme();
+  const m = useMessages();
+  const navigation = useNavigation();
+  const blocked = useSyncExternalStore(movement.subscribe, movement.blocked);
+  const [sending, setSending] = useState(false);
+  const root = useRootContext();
+  const buttons = useRef(new Map<number, ViewRef>());
+  const press = useRef<ReturnType<typeof beginHtmlCardPress> | undefined>(undefined);
+  return (
+    <View layout={{ gap: 8 }} style={{ opacity: blocked || sending ? 0.45 : 1 }}>
+      {bar.actions.map((action) => (
+        <View
+          key={action.label}
+          ref={(button) => {
+            if (button) buttons.current.set(action.actionIndex, button);
+            else buttons.current.delete(action.actionIndex);
+          }}
+        >
+          <Pressable
+            disabled={blocked || sending}
+            layout={{ minHeight: 44, justifyContent: "center", padding: 12, borderWidth: 1 }}
+            style={{
+              background: theme.card,
+              cornerRadius: 12,
+              borderColor: theme.border,
+            }}
+            onPressStart={() => {
+              const button = buttons.current.get(action.actionIndex);
+              press.current = beginHtmlCardPress(movement, action.label, (done) => {
+                if (!button || buttons.current.get(action.actionIndex) !== button)
+                  return done(undefined);
+                done(visibleCardRect(button.getFrameInWindow(), root.view.getFrame()));
+              });
+            }}
+            onPressCancel={() => {
+              press.current = undefined;
+            }}
+            onPress={async () => {
+              const accept = press.current;
+              press.current = undefined;
+              if (
+                !(await acceptHtmlCardPress(movement, action.label, accept)) ||
+                sending ||
+                !navigation.isFocused()
+              )
+                return;
+              const shell = appAtomRegistry.get(environmentThreadShells.threadShellAtom(thread));
+              if (!shell || isProviderNativeSubagentThread(shell.source)) return;
+              setSending(true);
+              const result = await sendMessage({
+                environmentId: thread.environmentId,
+                threadId: thread.threadId,
+                text: "",
+                creationSource: "html_card",
+                htmlCardAction: action,
+                joinsRunningTurn: true,
+              });
+              if (result?._tag === "Success") recordNativeHtmlCardTap(thread, action);
+              else {
+                setSending(false);
+                const error = result?._tag === "Failure" && squashAtomCommandFailure(result);
+                void showAlert(
+                  m(msg("Could not send message")),
+                  error instanceof Error ? error.message : m(msg("Please try again.")),
+                );
+              }
+            }}
+          >
+            <Text color={theme.foreground} fontSize={16} textAlign="center">
+              {ltrCardText(action.label)}
+            </Text>
+          </Pressable>
+        </View>
+      ))}
     </View>
   );
 }

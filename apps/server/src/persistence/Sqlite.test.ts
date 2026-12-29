@@ -80,6 +80,21 @@ it.effect("upgrades an existing database on a read-write worker connection", () 
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
+it.effect("keeps HTML answers locked across server database restarts", () =>
+  Effect.gen(function* () {
+    const dir = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+    const filename = (yield* Path.Path).join(dir, "answers.sqlite");
+    const attempt = (id: string) =>
+      Effect.gen(function* () {
+        yield* runMigrations();
+        const sql = yield* SqlClient.SqlClient;
+        return yield* sql`INSERT INTO orchestration_v2_html_card_answers VALUES ('a','t','12345678',1,'Save',${id},'m',NULL,NULL,NULL,NULL,'2026-01-01T00:00:00.000Z') ON CONFLICT DO NOTHING RETURNING command_id`;
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename })));
+    assert.deepEqual(yield* attempt("first"), [{ command_id: "first" }]);
+    assert.deepEqual(yield* attempt("second"), []);
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
 const ownT3Home = Effect.fn(function* () {
   const { serverRuntimeStatePath } = yield* ServerConfig.ServerConfig;
   // An empty home, so no boot service installed on this machine is read.

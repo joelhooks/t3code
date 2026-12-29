@@ -1632,6 +1632,7 @@ function timelineItem(input: {
     createdBy:
       message === undefined ? null : idleCompactionOf(message) ? "system" : message.createdBy,
     creationSource: message?.creationSource ?? null,
+    ...(message?.htmlCardAction ? { htmlCardAction: message.htmlCardAction } : {}),
     ...(message?.senderThreadId === undefined ? {} : { senderThreadId: message.senderThreadId }),
     ...(message?.linkedSender === undefined ? {} : { linkedSender: message.linkedSender }),
     ...(message?.delivery === undefined ? {} : { delivery: message.delivery }),

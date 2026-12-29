@@ -3379,7 +3379,10 @@ export const layerOrchestrationDispatchWsRpc = (options: {
                     ? threadLaunch.retryPreparation(command)
                     : ThreadMessageIntake.dispatchCommand(
                         ThreadManagementService.withCreationProvenance(command, {
-                          createdBy: "user",
+                          createdBy:
+                            command.type === "message.dispatch" && command.htmlCardAction
+                              ? command.createdBy
+                              : "user",
                           creationSource:
                             ("creationSource" in command ? command.creationSource : undefined) ??
                             "web",

@@ -1,3 +1,4 @@
+import { HTML_CARD_DISABLED_MESSAGE, isHtmlCardActionsEnabled } from "./cardActions.ts";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -12,6 +13,7 @@ import {
   htmlRenderTheme,
   htmlRenderThemeFragment,
   injectHtmlRenderBootstrap,
+  validateHtmlRenderActions,
   type HtmlRenderReference,
 } from "@t3tools/shared/htmlRender";
 import {
@@ -20,6 +22,8 @@ import {
   type ThemeAppearance,
 } from "@t3tools/shared/themePalettes";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -33,7 +37,11 @@ import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { openMediaFile } from "../assets/MediaFile.ts";
 import { extractedTextPath, resolveAttachmentRelativePath } from "../attachmentPaths.ts";
-import { createAttachmentId, removeAttachmentFiles } from "../attachmentStore.ts";
+import {
+  createAttachmentId,
+  parseAttachmentUuid,
+  removeAttachmentFiles,
+} from "../attachmentStore.ts";
 import { makeIsServerInternalPath } from "../auth/serverInternalPaths.ts";
 import { resolveRootCliCommand } from "../cli/invocation.ts";
 import * as ServerConfig from "../config.ts";
@@ -43,6 +51,7 @@ import * as ThreadViewers from "../orchestration-v2/ThreadViewers.ts";
 import * as PreviewBrowser from "../preview/PreviewBrowser.ts";
 import * as PreviewBrowserHost from "../preview/PreviewBrowserHost.ts";
 
+const encodeActions = Schema.encodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)));
 const MIB = 1024 * 1024;
 const MAX_IMAGE_BYTES = 10 * MIB;
 const MAX_PAGE_BYTES = 25 * MIB;
@@ -203,6 +212,11 @@ export class HtmlRenderStoreError extends Schema.TaggedError<HtmlRenderStoreErro
   }
 }
 
+export class HtmlRenderActionsError extends Schema.TaggedError<HtmlRenderActionsError>()(
+  "HtmlRenderActionsError",
+  { message: Schema.String },
+) {}
+
 export type HtmlRenderPrepareError =
   | HtmlRenderImagesNotFoundError
   | HtmlRenderLocalImagesDeniedError
@@ -234,6 +248,7 @@ export class HtmlRender extends Context.Service<
         readonly threadId: ThreadId;
         readonly title: string;
         readonly height: number;
+        readonly actions?: ReadonlyArray<string> | undefined;
         readonly localImages: boolean;
       },
     ) => Effect.Effect<
@@ -243,6 +258,7 @@ export class HtmlRender extends Context.Service<
       | HtmlRenderFileTooLargeError
       | HtmlRenderPrepareError
       | HtmlRenderStoreError
+      | HtmlRenderActionsError
     >;
     readonly preview: (
       input: HtmlRenderSource & {
@@ -559,6 +575,7 @@ const MEASURE_FRAGMENT = htmlRenderThemeFragment(
 );
 
 const make = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const config = yield* ServerConfig.ServerConfig;
@@ -720,10 +737,18 @@ const make = Effect.gen(function* () {
       readonly threadId: ThreadId;
       readonly title: string;
       readonly height: number;
+      readonly actions?: ReadonlyArray<string> | undefined;
       readonly localImages: boolean;
     },
   ) {
     const source = yield* readSource(input);
+    const actions = input.actions;
+    if (actions !== undefined) {
+      if (!isHtmlCardActionsEnabled())
+        return yield* new HtmlRenderActionsError({ message: HTML_CARD_DISABLED_MESSAGE });
+      const error = validateHtmlRenderActions(actions);
+      if (error !== undefined) return yield* new HtmlRenderActionsError({ message: error });
+    }
     const html = yield* prepare(source, input.localImages);
     // The `-html` id suffix makes the asset route serve it as a sandboxed text/html document.
     const attachmentId = createAttachmentId(input.threadId, "html");
@@ -758,6 +783,22 @@ const make = Effect.gen(function* () {
             )
           : Effect.void,
       ),
+      Effect.tap(() =>
+        actions === undefined
+          ? Effect.void
+          : Effect.gen(function* () {
+              const cardRef = parseAttachmentUuid(attachmentId)!.slice(0, 8);
+              const createdAt = DateTime.formatIso(yield* DateTime.now);
+              const actionsJson = yield* encodeActions(actions).pipe(
+                Effect.mapError((cause) => new HtmlRenderStoreError({ cause })),
+              );
+              yield* sql`INSERT INTO orchestration_v2_html_card_offers
+          (attachment_id, thread_id, card_ref, actions_json, created_at)
+          VALUES (${attachmentId}, ${input.threadId}, ${cardRef}, ${actionsJson}, ${createdAt})`.pipe(
+                Effect.mapError((cause) => new HtmlRenderStoreError({ cause })),
+              );
+            }),
+      ),
       Effect.andThen((measured) => {
         const reference: HtmlRenderReference = {
           ...baseReference,
@@ -780,6 +821,11 @@ const make = Effect.gen(function* () {
       Effect.onError(() =>
         Effect.all(
           [
+            actions === undefined
+              ? Effect.void
+              : sql`DELETE FROM orchestration_v2_html_card_offers WHERE attachment_id = ${attachmentId} AND thread_id = ${input.threadId}`.pipe(
+                  Effect.ignore,
+                ),
             removeAttachmentFiles(fileSystem, filePath).pipe(Effect.ignore),
             mcpSessions.takeHtmlRender(input.threadId, input, baseReference).pipe(Effect.ignore),
           ],

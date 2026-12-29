@@ -1,3 +1,18 @@
+import { useAtomValue } from "@effect/atom-react";
+import { createContext, useSyncExternalStore } from "react";
+import {
+  htmlCardBar,
+  createHtmlCardHeightObserver,
+  type HtmlCardMovement,
+  beginHtmlCardPress,
+  acceptHtmlCardPress,
+  visibleCardRect,
+  recordNativeHtmlCardTap,
+} from "@t3tools/client-runtime/html-card-actions";
+import type { QueuedThreadMessage } from "../../state/thread-outbox-model";
+import { serverEnvironment } from "../../state/server";
+import { environmentThreadDetails } from "../../state/threads";
+import { useEnvironmentScopeDenied } from "../../state/session";
 import {
   ASSISTANT_CITATION_MAX_TEXT_LENGTH,
   type AssistantCitation,
@@ -83,13 +98,9 @@ import type { ThreadFeedEntry } from "@t3tools/client-runtime/work-log/thread-fe
 import { settledHtmlCardHeights } from "./settledHtmlCardHeight";
 import { getAnsweredHtmlCard, useSettledHtmlCard } from "./settledHtmlCardsStore";
 
-const ROW_BOTTOM_MARGIN = 8;
-const ACTION_ROW_HEIGHT = 32;
-const FULL_SCREEN_GUTTER = 16;
+import { HTML_ROW_BOTTOM_MARGIN, HTML_ACTION_ROW_HEIGHT } from "./thread-feed-item-size";
 
-export function htmlRenderRowHeight(frameHeight: number) {
-  return ACTION_ROW_HEIGHT + frameHeight + ROW_BOTTOM_MARGIN;
-}
+const FULL_SCREEN_GUTTER = 16;
 
 export function useHtmlRenderTheme() {
   const { themeId, themeAppearance, themeVariables, systemColorsActive } =
@@ -204,6 +215,7 @@ export function HtmlRenderWebView(props: {
   readonly inlineFrame?: {
     readonly render: HtmlRenderEntry["render"];
     readonly width: number;
+    readonly movement: HtmlCardMovement | undefined;
     readonly beforeResize: () => void;
   };
   readonly onLoad?: () => void;
@@ -233,6 +245,7 @@ export function HtmlRenderWebView(props: {
   const [initialTheme] = useState(theme);
   const [generation, setGeneration] = useState(0);
   const [page] = useState(settledHtmlCardHeights.createPage);
+  const [reportHeight] = useState(createHtmlCardHeightObserver);
   const answerKey = settled && settledHtmlCardSyncKey(settled);
   const frameWidth = props.inlineFrame?.width;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cancel pending WebView measurements when the page, answer or frame goes away
@@ -379,6 +392,7 @@ export function HtmlRenderWebView(props: {
           const size = readHtmlRenderContentSize(message);
           if (size) {
             const frame = props.inlineFrame;
+            reportHeight(size.height, frame?.movement);
             if (frame && settled) {
               page.measure(
                 frame.render,
@@ -606,6 +620,7 @@ export const ThreadHtmlRender = memo(function ThreadHtmlRender(props: {
   const gt = useGT();
   const navigation = useNavigation();
   const { attachmentId, title } = props.entry.render;
+  const movement = useContext(HtmlCardFeed)?.movement;
   const { citeItemId, onCiteAssistantText } = props;
   const onCite =
     htmlRenderQuotes.offered && citeItemId && onCiteAssistantText
@@ -652,8 +667,8 @@ export const ThreadHtmlRender = memo(function ThreadHtmlRender(props: {
   };
 
   return (
-    <View style={{ marginBottom: ROW_BOTTOM_MARGIN }}>
-      <View style={{ height: ACTION_ROW_HEIGHT }} className="flex-row items-start justify-end">
+    <View style={{ marginBottom: HTML_ROW_BOTTOM_MARGIN }}>
+      <View style={{ height: HTML_ACTION_ROW_HEIGHT }} className="flex-row items-start justify-end">
         {uri !== null && !failed ? (
           <Pressable
             accessibilityRole="button"
@@ -682,7 +697,7 @@ export const ThreadHtmlRender = memo(function ThreadHtmlRender(props: {
           </Pressable>
         ) : null}
       </View>
-      <View style={{ height: props.frameHeight }}>
+      <View onLayout={movement?.moved} style={{ height: props.frameHeight }}>
         {uri !== null && !failed ? (
           <HtmlRenderWebView
             thread={props.thread}
@@ -695,7 +710,11 @@ export const ThreadHtmlRender = memo(function ThreadHtmlRender(props: {
             inlineFrame={{
               render: props.entry.render,
               width: props.frameWidth,
-              beforeResize: () => props.beforeResize(props.entry.id),
+              movement,
+              beforeResize: () => {
+                movement?.moved();
+                props.beforeResize(props.entry.id);
+              },
             }}
             onLoadError={handleLoadError}
           />
@@ -727,6 +746,147 @@ export const ThreadHtmlRender = memo(function ThreadHtmlRender(props: {
           </View>
         )}
       </View>
+      {props.entry.turnItemId ? (
+        <NativeCardBar key={attachmentId} thread={props.thread} entry={props.entry} />
+      ) : null}
     </View>
   );
 });
+
+export const HtmlCardFeed = createContext<{
+  movement: HtmlCardMovement;
+  queued: readonly QueuedThreadMessage[];
+} | null>(null);
+
+function NativeCardBar({ thread, entry }: { thread: ScopedThreadRef; entry: HtmlRenderEntry }) {
+  const feed = useContext(HtmlCardFeed);
+  const supported = useAtomValue(
+    serverEnvironment.configValueAtom(thread.environmentId),
+    (config) => config?.environment.capabilities.htmlCardActions === true,
+  );
+  const offers = useAtomValue(
+    environmentThreadDetails.threadAtom(thread),
+    (value) => value?.projection.offeredHtmlCards,
+  );
+  const answers = useAtomValue(
+    environmentThreadDetails.threadAtom(thread),
+    (value) => value?.projection.answeredHtmlCards,
+  );
+  const denied = useEnvironmentScopeDenied(thread.environmentId, AuthOrchestrationOperateScope);
+  const gt = useGT();
+  const pending = feed?.queued.find(
+    (message) => message.htmlCardAction?.attachmentId === entry.render.attachmentId,
+  )?.htmlCardAction;
+  const bar = htmlCardBar({
+    ...entry,
+    turnItemId: entry.turnItemId,
+    offers,
+    threadId: thread.threadId,
+    supported: supported && !denied,
+    answers,
+    pending,
+  });
+  if (!bar || !feed) return null;
+  return (
+    <View className="mt-2 gap-2">
+      {bar.answered ? (
+        <Text
+          style={{ writingDirection: "ltr" }}
+          className="text-sm text-foreground-muted"
+        >{gt`Answered: ${{ label: bar.answered }}`}</Text>
+      ) : bar.pending ? (
+        <Text
+          style={{ writingDirection: "ltr" }}
+          className="text-sm text-foreground-muted"
+        >{gt`Pending: ${{ label: bar.pending }}`}</Text>
+      ) : (
+        <NativeActions bar={bar} thread={thread} movement={feed.movement} />
+      )}
+      <Text className="font-mono text-xs text-foreground-muted" style={{ writingDirection: "ltr" }}>
+        {bar.refText}
+      </Text>
+    </View>
+  );
+}
+
+function NativeActions({
+  thread,
+  bar,
+  movement,
+}: {
+  thread: ScopedThreadRef;
+  bar: NonNullable<ReturnType<typeof htmlCardBar>>;
+  movement: HtmlCardMovement;
+}) {
+  const blocked = useSyncExternalStore(movement.subscribe, movement.blocked);
+  const press = useRef<ReturnType<typeof beginHtmlCardPress> | undefined>(undefined);
+  const buttons = useRef(new Map<number, ViewInstance>());
+  const busy = useRef(false);
+  const gt = useGT();
+  const navigation = useNavigation();
+  return (
+    <View onLayout={movement.moved} className="gap-2" style={{ opacity: blocked ? 0.45 : 1 }}>
+      {bar.actions.map((action) => (
+        <Pressable
+          accessibilityRole="button"
+          key={action.label}
+          ref={(button) => {
+            if (button) buttons.current.set(action.actionIndex, button);
+            else buttons.current.delete(action.actionIndex);
+          }}
+          disabled={blocked}
+          className="min-h-11 justify-center rounded-xl border border-border px-3 py-2 active:opacity-60"
+          onPressIn={() => {
+            const target = buttons.current.get(action.actionIndex);
+            press.current = beginHtmlCardPress(movement, action.label, (done) => {
+              if (!target || target !== buttons.current.get(action.actionIndex))
+                return done(undefined);
+              target.measureInWindow((x, y, width, height) =>
+                done(visibleCardRect({ x, y, width, height }, Dimensions.get("window"))),
+              );
+            });
+          }}
+          onPress={async () => {
+            const start = press.current;
+            press.current = undefined;
+            if (
+              !(await acceptHtmlCardPress(movement, action.label, start)) ||
+              busy.current ||
+              !navigation.isFocused()
+            )
+              return;
+            const shell = readThreadShell(thread);
+            if (!shell || isProviderNativeSubagentThread(shell.source)) return;
+            busy.current = true;
+            try {
+              await enqueueThreadOutboxMessage({
+                ...thread,
+                commandId: CommandId.make(uuidv4()),
+                messageId: MessageId.make(uuidv4()),
+                text: action.label,
+                attachments: [],
+                dispatchMode: "queue",
+                creationSource: "html_card",
+                restoreToDraft: false,
+                htmlCardAction: action,
+                joinsRunningTurn: true,
+                createdAt: new Date().toISOString(),
+              });
+              recordNativeHtmlCardTap(thread, action);
+            } catch {
+              Dialog.alert(gt`Could not send message`, gt`Please try again.`);
+            }
+            busy.current = false;
+          }}
+        >
+          <Text
+            style={{ writingDirection: "ltr" }}
+            className="text-center font-medium text-foreground"
+          >
+            {action.label}
+          </Text>
+        </Pressable>
+      ))}
+    </View>
+  );
+}

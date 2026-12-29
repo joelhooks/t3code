@@ -74,7 +74,17 @@ import { hostedThreadLink } from "@t3tools/shared/threadLinks";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { msg, plural, part } from "gt-i18n";
-import { createContext, memo, useContext, useEffect, useMemo, useRef, useState } from "react";
+import {
+  createContext,
+  memo,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import type { createTimelineCardMovement } from "./timelineCardMovement.ts";
 import { useSecondClock } from "../../lib/useSecondClock.ts";
 import { type StackNavigationProp, useNavigation } from "nitro-ui-navigation";
 import { Text, View } from "nitro-ui-renderer";
@@ -117,6 +127,7 @@ import {
   withSecretNames,
 } from "./userMessageText.ts";
 import { HomeWidgetCard } from "./HomeWidgetCard.tsx";
+import { ltrCardText } from "./userMessageText.ts";
 import { TimelineHtmlRender } from "./HtmlRender.tsx";
 import { TimelineMcpApp } from "./McpApp.tsx";
 import { useMcpSignIn } from "./McpSignInSheet.tsx";
@@ -146,6 +157,7 @@ import type { ComposerReplyTarget } from "../../state/composerDrafts.ts";
 
 /** What a row needs from the screen besides its own entry: toggles, copy and history. */
 export interface TimelineActions {
+  readonly cardMovement: ReturnType<typeof createTimelineCardMovement>;
   readonly threadRef: ScopedThreadRef;
   readonly workspaceRoot: string | null;
   readonly canQuote: boolean;
@@ -940,6 +952,19 @@ const UserMessage = memo(function UserMessage(props: {
     message.projectedItem?.item.type === "user_message"
       ? message.projectedItem.item.modelSwitch
       : undefined;
+  if (message.htmlCardAction)
+    return (
+      <View layout={USER_OUTER_LAYOUT}>
+        <View layout={{ ...USER_BUBBLE_LAYOUT, maxWidth: "100%" }} style={styles.userBubble}>
+          <Text fontSize={12} color={theme.userBubbleForegroundMuted}>
+            {m(msg("Tapped button"))}
+          </Text>
+          <Text fontSize={16} color={theme.userBubbleForeground}>
+            {ltrCardText(message.text)}
+          </Text>
+        </View>
+      </View>
+    );
   if (isThreadMoveMessage(message)) {
     return (
       <View>
@@ -1134,6 +1159,13 @@ const UserMessage = memo(function UserMessage(props: {
 
 const noStreamingText = Atom.make<string | null>(null);
 
+function useStreamingRowMovement(key: string, text: string | null | undefined) {
+  const { cardMovement } = useActions();
+  useLayoutEffect(() => {
+    if (text != null) cardMovement.textChanged(key);
+  }, [cardMovement, key, text]);
+}
+
 const AssistantMessage = memo(function AssistantMessage(props: {
   readonly entry: Extract<ThreadFeedEntry, { type: "message" }>;
   readonly showMeta: boolean;
@@ -1150,6 +1182,7 @@ const AssistantMessage = memo(function AssistantMessage(props: {
       ? environmentThreadDetails.assistantMessageTextAtom(threadRef, itemId)
       : noStreamingText,
   );
+  useStreamingRowMovement(props.entry.id, liveText);
   const onCite = useCiteSelection(message.id);
   const text = liveText ?? message.text;
   const shownText = useMemo(() => blankCodexQuestionFences(text), [text]);
@@ -1479,6 +1512,7 @@ const WorkToggle = memo(function WorkToggle(props: {
     liveReasoningText !== null
       ? formatLiveThoughtPreview(liveReasoningText) || entry.thought
       : entry.thought;
+  useStreamingRowMovement(entry.id, liveReasoningText !== null ? thought : null);
   const icon = entry.toolSurface
     ? (ACTIVITY_SYMBOL[entry.toolSurface as ThreadFeedActivity["icon"]] ??
       summarySymbol(entry.summaryKind))
@@ -1830,6 +1864,7 @@ function ThreadReadLink(props: { readonly target: ScopedThreadRef }) {
 }
 
 const WorkRow = memo(function WorkRow(props: {
+  readonly entryId: string;
   readonly row: ThreadFeedActivity;
   readonly expanded: boolean;
 }) {
@@ -1857,6 +1892,7 @@ const WorkRow = memo(function WorkRow(props: {
       ? environmentThreadDetails.reasoningTextAtom(threadRef, item.id)
       : noStreamingText,
   );
+  useStreamingRowMovement(props.entryId, expanded ? liveReasoningText : null);
   const mcpSignIn = useMcpSignIn(threadRef.environmentId, item);
   const openAgentThread = useOpenAgentThread();
   if (item.type === "error" && item.status === "failed") return <ErrorRow row={row} />;
@@ -2309,7 +2345,12 @@ const ActivityGroup = memo(function ActivityGroup(props: {
   return (
     <View layout={entry.continuesWorkLog ? ACTIVITY_GROUP_CONT : ACTIVITY_GROUP_END}>
       {entry.activities.map((activity) => (
-        <WorkRow key={activity.id} row={activity} expanded={expanded.has(activity.id)} />
+        <WorkRow
+          key={activity.id}
+          entryId={entry.id}
+          row={activity}
+          expanded={expanded.has(activity.id)}
+        />
       ))}
     </View>
   );
@@ -2422,9 +2463,13 @@ function ViewedImagesEntry(props: {
 function HtmlRenderEntry(props: {
   readonly entry: Extract<ThreadFeedEntry, { type: "html-render" }>;
 }) {
-  const { threadRef, canQuoteBase, canQuote } = useActions();
+  const { threadRef, canQuoteBase, canQuote, cardMovement } = useActions();
   return (
     <TimelineHtmlRender
+      movement={cardMovement}
+      turnItemId={props.entry.turnItemId}
+      sourceThreadId={props.entry.sourceThreadId}
+      visibility={props.entry.visibility}
       canQuote={canQuote}
       citeItemId={canQuoteBase ? props.entry.itemId : undefined}
       key={props.entry.render.attachmentId}

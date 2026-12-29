@@ -224,6 +224,7 @@ export interface StartThreadTurnInput extends ThreadCommandInput {
     readonly context?: import("@t3tools/contracts/composerContext").OrchestrationMessageContext;
     readonly idleCompaction?: import("@t3tools/contracts/orchestrationV2").OrchestrationV2IdleCompaction;
     readonly replyToMessageId?: MessageId;
+    readonly htmlCardAction?: import("../htmlCardActions.ts").HtmlCardSelection | undefined;
     /** From `draft-origin`. Leave it out for text the message box did not produce. */
     readonly typedByPerson?: boolean | undefined;
   };
@@ -903,6 +904,34 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
 ) {
   if (input.waitForSession) yield* awaitSession();
   const commandId = yield* allocateCommandId(input);
+  if (input.message.htmlCardAction) {
+    const config = yield* getInitialServerConfig();
+    if (config.environment.capabilities.htmlCardActions !== true) {
+      const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+      return yield* new EnvironmentRpcUnavailableError({
+        environmentId: supervisor.target.environmentId,
+        ...translatableMessage(msg("This server does not support HTML card buttons.")),
+      });
+    }
+    const { attachmentId, actionIndex, turnItemId, expectedLabel } = input.message.htmlCardAction;
+    input.onSent?.();
+    return yield* dispatchJoiningMessage(
+      {
+        type: "message.dispatch",
+        commandId,
+        threadId: input.threadId,
+        messageId: input.message.messageId,
+        createdBy: "user",
+        creationSource: "html_card",
+        text: "",
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        htmlCardAction: { attachmentId, actionIndex, turnItemId, expectedLabel },
+      },
+      input.joinRunId,
+      input.resendAfterSocketLoss ?? true,
+    );
+  }
   const attachments = yield* persistAttachments(
     input.threadId,
     input.message.messageId,
@@ -1056,19 +1085,34 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
     ...(requestedMode !== "queue" ? { deliveryIntent: requestedMode } : {}),
     dispatchMode,
   };
-  if (requestedMode !== "queue" || input.joinRunId === undefined) {
+  return yield* dispatchJoiningMessage(
+    message,
+    requestedMode === "queue" ? input.joinRunId : undefined,
+    resend,
+  );
+});
+
+const dispatchJoiningMessage = Effect.fn("EnvironmentCommands.dispatchJoiningMessage")(function* (
+  message: Parameters<typeof dispatchMessage>[0],
+  joinRunId: RunId | null | undefined,
+  resend: boolean,
+) {
+  if (joinRunId === undefined) {
     return yield* dispatchMessage(message, resend);
   }
   // The server stores a message id once, so the second send cannot repeat a message that arrived.
   return yield* dispatchMessage(
-    input.joinRunId === null
+    joinRunId === null
       ? message
-      : { ...message, dispatchMode: { type: "steer_active", targetRunId: input.joinRunId } },
+      : { ...message, dispatchMode: { type: "steer_active", targetRunId: joinRunId } },
     resend,
   ).pipe(
     Effect.catchTags({
       OrchestrationV2DispatchCommandError: () =>
-        dispatchMessage({ ...message, commandId: CommandId.make(`${commandId}:queue`) }, resend),
+        dispatchMessage(
+          { ...message, commandId: CommandId.make(`${message.commandId}:queue`) },
+          resend,
+        ),
     }),
   );
 });

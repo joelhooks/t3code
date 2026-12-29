@@ -199,6 +199,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
     if (action === "edit") {
       if (editBlockedReason !== null || isSavingEdit || isQueuedRunEditSaving(threadKey)) return;
       const entry = queuedRuns[index]!;
+      if (entry.message?.htmlCardAction) return;
       void Haptics.selectionAsync();
       beginQueuedRunEdit(
         threadKey,
@@ -324,7 +325,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
             !queuedRuns[index]!.stopBlocksPromotion &&
             (!queuedRuns[index]!.startsOwnTurn || workflow?.promoteSkipsCompaction === true),
           canSendNow: !workspaceMissing && workflow?.canSendNow === true,
-          editBlocked: editBlockedReason !== null,
+          editBlocked: editBlockedReason !== null || !!message?.htmlCardAction,
           isEditing: editing?.runId === run.id,
           isSavingEdit,
           isGuestMessage: context?.guest !== undefined,
@@ -403,21 +404,33 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
                       {message ? (
                         <QueuedRunSender environmentId={target.environmentId} message={message} />
                       ) : null}
-                      <Text
-                        className={
-                          controls.isEditing
-                            ? "text-sm text-foreground-muted"
-                            : "text-sm text-foreground"
-                        }
-                        numberOfLines={1}
-                      >
-                        {context?.guest === undefined ? null : (
-                          <Text className="font-t3-medium text-adaptive-fuchsia-600-300">
-                            {`${context.guest.name}  `}
+                      {message?.htmlCardAction ? (
+                        <>
+                          <Text className="text-xs text-foreground-muted">{gt`Tapped button`}</Text>
+                          <Text
+                            style={{ writingDirection: "ltr" }}
+                            className="text-sm text-foreground"
+                          >
+                            {message.text}
                           </Text>
-                        )}
-                        {title}
-                      </Text>
+                        </>
+                      ) : (
+                        <Text
+                          className={
+                            controls.isEditing
+                              ? "text-sm text-foreground-muted"
+                              : "text-sm text-foreground"
+                          }
+                          numberOfLines={1}
+                        >
+                          {context?.guest === undefined ? null : (
+                            <Text className="font-t3-medium text-adaptive-fuchsia-600-300">
+                              {`${context.guest.name}  `}
+                            </Text>
+                          )}
+                          {title}
+                        </Text>
+                      )}
                     </View>
                     {controls.isEditing ? (
                       <Text className="shrink-0 text-2xs tracking-wide text-primary">

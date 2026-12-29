@@ -10,7 +10,7 @@ import {
   type OrchestrationV2TurnItem,
   isQuietMessage,
 } from "@t3tools/contracts/orchestrationV2";
-import type * as DateTime from "effect/DateTime";
+import * as DateTime from "effect/DateTime";
 import {
   restoreSubagentBodies,
   restoreTurnItemBodies,
@@ -572,8 +572,23 @@ export function applyOrchestrationV2ProjectionEvent(
       };
     case "runtime-request.updated":
       return { ...base, runtimeRequests: upsertEntity(base.runtimeRequests, event.payload) };
-    case "message.updated":
-      return { ...base, messages: upsertEntity(base.messages, event.payload) };
+    case "message.updated": {
+      const action = event.payload.htmlCardAction;
+      const messages = upsertEntity(base.messages, event.payload);
+      if (
+        !action ||
+        base.answeredHtmlCards?.some((answer) => answer.attachmentId === action.attachmentId)
+      )
+        return { ...base, messages };
+      return {
+        ...base,
+        messages,
+        answeredHtmlCards: [
+          ...(base.answeredHtmlCards ?? []),
+          { ...action, answeredAt: DateTime.formatIso(event.payload.createdAt) },
+        ],
+      };
+    }
     case "plan.updated":
       return { ...base, plans: upsertEntity(base.plans, event.payload) };
     case "turn-item.updated": {
@@ -604,7 +619,14 @@ export function applyOrchestrationV2ProjectionEvent(
         itemIndex === -1
           ? appendById(projection.turnItems, payload)
           : replaceById(projection.turnItems, itemIndex, payload);
-      const next = { ...base, turnItems };
+      const offer = payload.type === "dynamic_tool" ? payload.offeredHtmlCard : undefined;
+      const next = {
+        ...base,
+        turnItems,
+        ...(offer && !base.offeredHtmlCards?.some((row) => row.attachmentId === offer.attachmentId)
+          ? { offeredHtmlCards: [...(base.offeredHtmlCards ?? []), offer] }
+          : {}),
+      };
       // Only interrupt requests can change another item's visibility. Streaming
       // text/tool updates must not recheck every row against every run.
       const visible =

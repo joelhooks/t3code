@@ -33,6 +33,9 @@ private constructor(
       host.anchorsToEnd = value
     }
 
+  override val pinnedToEnd: Boolean
+    get() = host.pinnedToEnd
+
   override var contentRise: Double
     get() = host.contentRise.toDouble()
     set(value) {
@@ -64,6 +67,8 @@ private class KeyboardInsetHostView(context: Context) : NitroViewGroup(context) 
   // How far the riding children currently lift for the keyboard.
   private var imeBottomPx = 0
   private var boundList: EndAnchoredList? = null
+  val pinnedToEnd: Boolean
+    get() = boundList?.isPinnedToEnd == true
 
   var anchorsToEnd: Boolean = false
     set(value) {

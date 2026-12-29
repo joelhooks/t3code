@@ -1,3 +1,4 @@
+import { HtmlCardActionBar } from "../chat/HtmlCardActionBar";
 import {
   FILE_PREVIEW_SCROLL_SCRIPT,
   HTML_RENDER_ESCAPE_SCRIPT,
@@ -5,7 +6,7 @@ import {
   injectHtmlRenderBootstrap,
   readFilePreviewScroll,
 } from "@t3tools/shared/htmlRender";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { htmlRenderQuotes } from "@t3tools/client-runtime/html-render-citation";
 import type { ComponentProps } from "react";
@@ -415,6 +416,75 @@ describe("HtmlRenderDocument", () => {
     expect(apply).toHaveBeenCalledTimes(1);
   });
 
+  it.each(["pointer", "{Enter}", "{Space}"])(
+    "only accepts a trusted native HTML tap on a still, fully wrapped plain label via %s",
+    async (key) => {
+      const thread = scopeThreadRef(EnvironmentId.make("local"), ThreadId.make("page"));
+      const send = vi.fn(async () => {});
+      const label = "Save [file](https://example.org/long-path-without-spaces)";
+      await using screen = await render(
+        <HtmlRenderThread
+          value={{
+            available: () => true,
+            apply: async () => false,
+            nativeActions: {
+              supported: true,
+              offers: [{ attachmentId: "page", cardRef: "abcdef12", actions: [label] }],
+              answers: undefined,
+              send,
+            },
+          }}
+        >
+          <div style={{ width: 170 }}>
+            <HtmlCardActionBar
+              thread={thread}
+              row={{
+                kind: "html-render",
+                id: "item",
+                turnItemId: TurnItemId.make("item"),
+                sourceThreadId: thread.threadId,
+                visibility: "local",
+                createdAt: "2026-01-01T00:00:00.000Z",
+                htmlRender: {
+                  attachmentId: "page",
+                  title: "File",
+                  height: 300,
+                },
+              }}
+            />
+          </div>
+        </HtmlRenderThread>,
+      );
+      const button = screen.getByRole("button", { name: label });
+      await expect.element(button).toBeEnabled();
+      const node = button.element();
+      expect(node.querySelector("a")).toBeNull();
+      expect(node.scrollWidth).toBeLessThanOrEqual(node.clientWidth);
+      node.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, isPrimary: true }));
+      node.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      expect(send).not.toHaveBeenCalled();
+      if (key === "pointer") await button.click();
+      else {
+        (node as HTMLButtonElement).focus();
+        window.dispatchEvent(new Event("scroll"));
+        await expect.element(button).toBeDisabled();
+        await userEvent.keyboard(key);
+        expect(send).not.toHaveBeenCalled();
+        await expect.element(button).toBeEnabled();
+        (node as HTMLButtonElement).focus();
+        await userEvent.keyboard(key);
+      }
+      expect(send).toHaveBeenCalledExactlyOnceWith({
+        turnItemId: "item",
+        attachmentId: "page",
+        cardRef: "abcdef12",
+        actionIndex: 1,
+        label,
+        expectedLabel: label,
+      });
+    },
+  );
+
   const renderCardThatMakesUpItsSelection = async (thread: string) => {
     const html = injectHtmlRenderBootstrap(`
       <button onclick='parent.postMessage({ jsonrpc: "2.0", method: "t3/notifications/selection",
@@ -442,6 +512,8 @@ describe("HtmlRenderDocument", () => {
         <HtmlRenderTimelineRow
           row={{
             kind: "html-render",
+            sourceThreadId: threadRef.threadId,
+            visibility: "local",
             id: "item",
             createdAt: "2026-12-25T00:00:00.000Z",
             htmlRender: { attachmentId: "card", title: "Card", height: 300 },
