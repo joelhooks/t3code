@@ -14,6 +14,8 @@ final class HybridKeyboardInsetView: HybridKeyboardInsetViewSpec {
     didSet { view.anchorsToEnd = anchorsToEnd }
   }
 
+  var pinnedToEnd: Bool { view.pinnedToEnd }
+
   var contentRise: Double = 0 {
     didSet { view.contentRise = CGFloat(contentRise) }
   }
@@ -27,6 +29,7 @@ final class KeyboardInsetHostView: UIView {
   private var appliedInset: CGFloat = 0
   private var appliedIndicatorInset: CGFloat = 0
   private weak var insetScrollView: UIScrollView?
+  var pinnedToEnd: Bool { (insetScrollView as? EndAnchoredList)?.isPinnedToEnd ?? false }
   private weak var observedComposer: UIView?
   private var composerBoundsObservation: NSKeyValueObservation?
   private var composerPositionObservation: NSKeyValueObservation?

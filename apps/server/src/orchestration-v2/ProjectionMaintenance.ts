@@ -90,6 +90,7 @@ export const DELETED_THREAD_CONTENT_TABLES = [
   "orchestration_v2_turn_item_positions",
   "orchestration_v2_projection_turn_items",
   "orchestration_v2_projection_messages",
+  "orchestration_v2_html_card_offers",
   "orchestration_v2_projection_nodes",
   "orchestration_v2_projection_runs",
   "orchestration_v2_projection_subagents",

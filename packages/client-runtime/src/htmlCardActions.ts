@@ -67,6 +67,18 @@ export function htmlCardBar(input: {
   };
 }
 
+export function lastOfferedHtmlCardIndex<Row>(
+  rows: readonly Row[],
+  offers: readonly { readonly attachmentId: string }[] | undefined,
+  attachmentId: (row: Row) => string | undefined,
+) {
+  if (!offers?.length) return -1;
+  return rows.findLastIndex((row) => {
+    const id = attachmentId(row);
+    return id !== undefined && offers.some((offer) => offer.attachmentId === id);
+  });
+}
+
 const STILL_MS = 500;
 // oxlint-disable-next-line effecttsgo/global-timers -- A synchronous external store shared by DOM and native event handlers owns this one-shot timer.
 const schedule = (callback: () => void, delay: number) => setTimeout(callback, delay);
@@ -95,6 +107,9 @@ export function createHtmlCardMovement() {
   };
   return {
     moved,
+    rowChanged(index: number, lastOfferedIndex: number, pinned: boolean) {
+      if (pinned || (index >= 0 && index <= lastOfferedIndex)) moved();
+    },
     blocked: () => timer !== undefined,
     subscribe(listener: () => void) {
       listeners.add(listener);

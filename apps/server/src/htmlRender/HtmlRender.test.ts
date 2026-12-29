@@ -71,7 +71,9 @@ describe("HtmlRender", () => {
       };
       vi.stubEnv("T3CODE_ENABLE_HTML_CARD_ACTIONS", "0");
       yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
-      yield* html.publish(input).pipe(Effect.flip);
+      expect(yield* html.publish(input).pipe(Effect.flip)).toMatchObject({
+        message: "This card can't be answered here.",
+      });
       vi.stubEnv("T3CODE_ENABLE_HTML_CARD_ACTIONS", "1");
       yield* html.publish({ ...input, actions: [""] }).pipe(Effect.flip);
       yield* html.publish({ ...input, actions: undefined });

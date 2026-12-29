@@ -98,13 +98,9 @@ import type { ThreadFeedEntry } from "@t3tools/client-runtime/work-log/thread-fe
 import { settledHtmlCardHeights } from "./settledHtmlCardHeight";
 import { getAnsweredHtmlCard, useSettledHtmlCard } from "./settledHtmlCardsStore";
 
-const ROW_BOTTOM_MARGIN = 8;
-const ACTION_ROW_HEIGHT = 32;
-const FULL_SCREEN_GUTTER = 16;
+import { HTML_ROW_BOTTOM_MARGIN, HTML_ACTION_ROW_HEIGHT } from "./thread-feed-item-size";
 
-export function htmlRenderRowHeight(frameHeight: number) {
-  return ACTION_ROW_HEIGHT + frameHeight + ROW_BOTTOM_MARGIN;
-}
+const FULL_SCREEN_GUTTER = 16;
 
 export function useHtmlRenderTheme() {
   const { themeId, themeAppearance, themeVariables, systemColorsActive } =
@@ -671,8 +667,8 @@ export const ThreadHtmlRender = memo(function ThreadHtmlRender(props: {
   };
 
   return (
-    <View style={{ marginBottom: ROW_BOTTOM_MARGIN }}>
-      <View style={{ height: ACTION_ROW_HEIGHT }} className="flex-row items-start justify-end">
+    <View style={{ marginBottom: HTML_ROW_BOTTOM_MARGIN }}>
+      <View style={{ height: HTML_ACTION_ROW_HEIGHT }} className="flex-row items-start justify-end">
         {uri !== null && !failed ? (
           <Pressable
             accessibilityRole="button"

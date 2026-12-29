@@ -475,10 +475,10 @@ const itemIds = (threadId: ThreadId) =>
     projections.getThreadProjection(threadId),
   ).pipe(Effect.map((projection) => projection.turnItems.map((item) => String(item.id))));
 
-const seedHtmlAnswer = Effect.gen(function* () {
+const seedHtmlAnswer = Effect.fnUntraced(function* (threadId = "thread:main") {
   const sql = yield* SqlClient.SqlClient;
-  yield* sql`INSERT INTO orchestration_v2_html_card_offers VALUES ('page','thread:main','12345678','["Save"]','2026-01-01T00:00:00.000Z')`;
-  yield* sql`INSERT INTO orchestration_v2_html_card_answers VALUES ('page','thread:main','12345678',1,'Save','c','m',NULL,NULL,NULL,NULL,'2026-01-01T00:00:00.000Z')`;
+  yield* sql`INSERT INTO orchestration_v2_html_card_offers VALUES ('page',${threadId},'12345678','["Save"]','2026-01-01T00:00:00.000Z')`;
+  yield* sql`INSERT INTO orchestration_v2_html_card_answers VALUES ('page',${threadId},'12345678',1,'Save','c','m',NULL,NULL,NULL,NULL,'2026-01-01T00:00:00.000Z')`;
   return sql`SELECT label FROM orchestration_v2_html_card_answers JOIN orchestration_v2_html_card_offers USING (attachment_id) WHERE attachment_id='page'`;
 });
 
@@ -554,7 +554,7 @@ it.effect("steps of idle threads go and everything a person reads stays", () =>
         makeRun(working, RunId.make("run:working"), now, { status: "running" }),
       ),
     ]);
-    const answer = yield* seedHtmlAnswer;
+    const answer = yield* seedHtmlAnswer();
     const all = ["read", "unnamed", "failed", "page", "recording", "answer"];
     const kept = all.slice(2);
     const remaining = Effect.forEach(
@@ -793,12 +793,23 @@ it.effect("a deleted thread keeps only its tombstone", () =>
     yield* writeThread(deleted, now);
     yield* writeThread(live, now);
     const liveProjection = yield* projections.getThreadProjection(live.id);
+    const sql = yield* SqlClient.SqlClient;
+    const answerWithOffer = yield* seedHtmlAnswer(deleted.id);
+    assert.deepEqual(yield* answerWithOffer, [{ label: "Save" }]);
     assert.equal(yield* searchMatches("secret in thread:purge-deleted"), 1);
 
     yield* deleteThread(deleted, now);
     assert.isAbove(yield* maintenance.purgeDeletedThread(deleted.id), 0);
 
     assert.equal(yield* contentRowCount(deleted.id), 0);
+    assert.deepEqual(
+      yield* sql`SELECT attachment_id FROM orchestration_v2_html_card_offers WHERE thread_id = ${deleted.id}`,
+      [],
+    );
+    assert.deepEqual(
+      yield* sql`SELECT label FROM orchestration_v2_html_card_answers WHERE thread_id = ${deleted.id}`,
+      [{ label: "Save" }],
+    );
     assert.equal(yield* searchMatches("secret in thread:purge-deleted"), 0);
     assert.deepEqual(yield* remainingEventIds(deleted.id), [
       "event:purge:thread:purge-deleted",
@@ -1375,7 +1386,7 @@ it.layer(compactionReplayLayer)("ProjectionMaintenanceV2 and ProjectionReplay", 
         assert.isFalse(broken.valid);
         assert.deepEqual(broken.unreadableThreadIds, [threadId]);
 
-        const answer = yield* seedHtmlAnswer;
+        const answer = yield* seedHtmlAnswer();
         const rebuilt = yield* replay.rebuild;
         assert.isTrue(rebuilt.valid);
         assert.deepEqual(yield* answer, [{ label: "Save" }]);

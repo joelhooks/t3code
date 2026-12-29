@@ -4,12 +4,81 @@ import {
   acceptHtmlCardPress,
   visibleCardRect,
   createHtmlCardMovement,
+  lastOfferedHtmlCardIndex,
   htmlCardBar,
 } from "@t3tools/client-runtime/html-card-actions";
 import { TurnItemId } from "@t3tools/contracts/baseSchemas";
 import { act, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
+import {
+  htmlCardBarIds,
+  htmlRenderRowHeight,
+  rowsChangedThroughCard,
+} from "./thread-feed-item-size";
+
+it("keeps the fixed frame and chrome height unless this attachment has a native bar", () => {
+  const card = {
+    type: "html-render",
+    turnItemId: TurnItemId.make("tool"),
+    render: { attachmentId: "page" },
+  };
+  const other = { attachmentId: "other" };
+  const height = (ids: ReadonlySet<string>) => htmlRenderRowHeight(card.render, 200, ids);
+  expect(height(htmlCardBarIds(undefined, undefined, []))).toBe(240);
+  expect(height(htmlCardBarIds([other], [other], [{ htmlCardAction: other }]))).toBe(240);
+  expect(height(htmlCardBarIds([card.render], undefined, []))).toBeUndefined();
+  expect(height(htmlCardBarIds(undefined, [card.render], []))).toBeUndefined();
+  expect(
+    height(htmlCardBarIds(undefined, undefined, [{ htmlCardAction: card.render }])),
+  ).toBeUndefined();
+});
+
+it("detects fixed row insertions and removals only through the last offered card", () => {
+  const rows = [{ id: "first" }, { id: "offer" }, { id: "stream" }];
+  const extra = { id: "extra" };
+  const above = [extra, ...rows];
+  const below = [...rows, extra];
+  expect(rowsChangedThroughCard(rows, above, 2)).toBe(true);
+  expect(rowsChangedThroughCard(above, rows, 1)).toBe(true);
+  expect(rowsChangedThroughCard(rows, below, 1)).toBe(false);
+  expect(rowsChangedThroughCard(below, rows, 1)).toBe(false);
+});
+
+it("Mobile blocks for 500 ms on growth through an offer or at the end, but allows streaming below it", () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  const movement = createHtmlCardMovement();
+  const unsubscribe = movement.subscribe(() => {});
+  try {
+    const offers = [{ attachmentId: "first" }, { attachmentId: "last" }];
+    const entries = [
+      { type: "html-render", render: offers[0] },
+      { type: "message" },
+      { type: "html-render", render: offers[1] },
+      { type: "message" },
+      { type: "html-render", render: { attachmentId: "plain" } },
+    ];
+    const last = lastOfferedHtmlCardIndex(entries, offers, (entry) => entry.render?.attachmentId);
+    expect(last).toBe(2);
+    vi.advanceTimersByTime(500);
+    for (let frame = 0; frame < 60; frame++) {
+      movement.rowChanged(3, last, false);
+      vi.advanceTimersByTime(16);
+      expect(movement.blocked()).toBe(false);
+    }
+    for (const index of [1, 2, 3]) {
+      movement.rowChanged(index, last, index === 3);
+      expect(movement.blocked()).toBe(true);
+      vi.advanceTimersByTime(499);
+      expect(movement.blocked()).toBe(true);
+      vi.advanceTimersByTime(1);
+      expect(movement.blocked()).toBe(false);
+    }
+  } finally {
+    unsubscribe();
+    vi.useRealTimers();
+  }
+});
 
 it("measures at press-in and release, never during 120 scroll frames, and blocks late height changes away from the bottom", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);

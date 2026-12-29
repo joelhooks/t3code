@@ -1,4 +1,4 @@
-import { isHtmlCardActionsEnabled } from "./cardActions.ts";
+import { HTML_CARD_DISABLED_MESSAGE, isHtmlCardActionsEnabled } from "./cardActions.ts";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -745,7 +745,7 @@ const make = Effect.gen(function* () {
     const actions = input.actions;
     if (actions !== undefined) {
       if (!isHtmlCardActionsEnabled())
-        return yield* new HtmlRenderActionsError({ message: "HTML card actions are disabled." });
+        return yield* new HtmlRenderActionsError({ message: HTML_CARD_DISABLED_MESSAGE });
       const error = validateHtmlRenderActions(actions);
       if (error !== undefined) return yield* new HtmlRenderActionsError({ message: error });
     }

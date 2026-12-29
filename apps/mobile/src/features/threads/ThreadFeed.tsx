@@ -1,6 +1,9 @@
-import { createHtmlCardMovement } from "@t3tools/client-runtime/html-card-actions";
+import {
+  createHtmlCardMovement,
+  lastOfferedHtmlCardIndex,
+} from "@t3tools/client-runtime/html-card-actions";
+import type { EnvironmentThread } from "@t3tools/client-runtime/state/shell";
 import { Keyboard } from "react-native";
-import { HtmlCardFeed } from "./HtmlRenderWebView";
 import { projectPanelPath } from "@t3tools/client-runtime/project-entry-path";
 import { useAtomValue } from "@effect/atom-react";
 import {
@@ -381,13 +384,18 @@ import {
   type ThreadFeedRow,
 } from "./pending-thread-feed";
 import type { QueuedThreadMessage } from "../../state/thread-outbox-model";
-import { resolveThreadFeedFixedItemSize } from "./thread-feed-item-size";
+import {
+  resolveThreadFeedFixedItemSize,
+  htmlCardBarIds,
+  htmlRenderRowHeight,
+  rowsChangedThroughCard,
+} from "./thread-feed-item-size";
 import { InlineDecisionCard } from "../decision-inbox/DecisionCard";
 import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
 import { findSettledHtmlCard } from "@t3tools/client-runtime/cartridges";
 import { useSettledHtmlCards } from "./settledHtmlCardsStore";
 import { settledHtmlCardHeights, htmlCardFrameHeight } from "./settledHtmlCardHeight";
-import { htmlRenderRowHeight, ThreadHtmlRender } from "./HtmlRenderWebView";
+import { HtmlCardFeed, ThreadHtmlRender } from "./HtmlRenderWebView";
 import { ThreadMcpApp } from "./McpAppWebView";
 import { assetEnvironment, useAssetUrl, useRefreshAssetUrl } from "../../state/assets";
 import { useAtomQueryRunner } from "../../state/use-atom-query-runner";
@@ -4199,6 +4207,8 @@ function MessageJumpHighlight(props: { readonly reduceMotion: boolean }) {
   );
 }
 
+const NO_THREAD_ATOM = Atom.make<EnvironmentThread | null>(null);
+
 export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const gt = useGT();
   const locale = useLocale();
@@ -5378,6 +5388,36 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const gapRowsKey = gapSeamsByRow.size === 0 ? "" : JSON.stringify([...gapSeamsByRow]);
   const historyLoading = props.historyControls?.loading ?? false;
   const hasHtmlRenders = presentedFeed.some((entry) => entry.type === "html-render");
+  const cardThread =
+    hasHtmlRenders && props.detailRef
+      ? environmentThreadDetails.threadAtom(props.detailRef)
+      : NO_THREAD_ATOM;
+  const offers = useAtomValue(cardThread, (thread) => thread?.projection.offeredHtmlCards);
+  const answers = useAtomValue(cardThread, (thread) => thread?.projection.answeredHtmlCards);
+  const barIds = useMemo(
+    () => htmlCardBarIds(offers, answers, props.queuedMessages),
+    [offers, answers, props.queuedMessages],
+  );
+  const barKey = useMemo(() => JSON.stringify([...barIds]), [barIds]);
+  const lastOfferedIndex = useMemo(
+    () =>
+      lastOfferedHtmlCardIndex(groupedFeed, offers, (row) =>
+        row.type === "html-render" ? row.render.attachmentId : undefined,
+      ),
+    [groupedFeed, offers],
+  );
+  const previousRows = useRef(groupedFeed);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Inserting or removing fixed rows can shift a button without a size event.
+  useLayoutEffect(() => {
+    const previous = previousRows.current;
+    previousRows.current = groupedFeed;
+    if (previous === groupedFeed || lastOfferedIndex < 0) return;
+    if (
+      (isAtEndRef.current && previous.length !== groupedFeed.length) ||
+      rowsChangedThroughCard(previous, groupedFeed, lastOfferedIndex)
+    )
+      cardMovement.moved();
+  }, [groupedFeed, lastOfferedIndex, cardMovement]);
   const settledCards = useSettledHtmlCards(hasHtmlRenders);
   const cardHeights = useSyncExternalStore(settledHtmlCardHeights.subscribe, () =>
     settledHtmlCardHeights.getSnapshot(feedThreadKey),
@@ -5634,9 +5674,11 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       }
     });
   });
+  const lastScrollY = useRef<number | undefined>(undefined);
   const handleScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
-    cardMovement.moved();
     const { nativeEvent } = event;
+    if (lastScrollY.current !== nativeEvent.contentOffset.y) cardMovement.moved();
+    lastScrollY.current = nativeEvent.contentOffset.y;
     reportHeaderMaterialVisibility(
       nativeEvent.contentOffset.y + (usesNativeAutomaticInsets ? barInset : 0) > 6,
     );
@@ -5665,11 +5707,12 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     }
   };
   const handleTotalSizeChange = () => {
-    cardMovement.moved();
+    if (isAtEndRef.current) cardMovement.moved();
     handleMetricsChange();
     scheduleHistoryAutoLoadSettle();
   };
   const handleHeaderSizeChange = (size: number) => {
+    cardMovement.moved();
     if (Number.isFinite(size)) {
       headerSizeRef.current = size;
     }
@@ -5930,7 +5973,8 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   // A cached row needs the current feed and motion preference when toggled.
   const preserveDisclosurePosition = useStableCallback(captureDisclosurePosition);
 
-  const handleItemSizeChanged = (info: { readonly itemKey: string; readonly size: number }) => {
+  const handleItemSizeChanged = (info: { readonly itemKey: string; readonly index: number }) => {
+    cardMovement.rowChanged(info.index, lastOfferedIndex, isAtEndRef.current === true);
     // A stream can resize rows every frame. Let an idle toggle finish if work starts mid-hold.
     if (!working && disclosureMotionRef.current && !disclosureMotionRef.current.playing) {
       settleDisclosureAfterLayout();
@@ -6079,7 +6123,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
         : resolveThreadFeedFixedItemSize("run-fold");
     }
     if (entry.type === "html-render") {
-      return entry.turnItemId ? undefined : htmlRenderRowHeight(htmlFrameHeight(entry.render));
+      return htmlRenderRowHeight(entry.render, htmlFrameHeight(entry.render), barIds);
     }
     if (workRowSizing.fixedRowHeight === undefined) {
       return undefined;
@@ -6126,17 +6170,18 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   // after the commit that hands it rows at the new geometry; clearing earlier
   // re-caches old sizes.
   const { textSizeKey } = workRowSizing;
-  const previousRowGeometry = useRef({ textSizeKey, contentWidth, gapRowsKey });
+  const previousRowGeometry = useRef({ textSizeKey, contentWidth, gapRowsKey, barKey });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears LegendList size caches after the commit that brings new row geometry
   useLayoutEffect(() => {
     const previous = previousRowGeometry.current;
     if (
       previous.textSizeKey === textSizeKey &&
       previous.contentWidth === contentWidth &&
+      previous.barKey === barKey &&
       previous.gapRowsKey === gapRowsKey
     )
       return;
-    previousRowGeometry.current = { textSizeKey, contentWidth, gapRowsKey };
+    previousRowGeometry.current = { textSizeKey, contentWidth, gapRowsKey, barKey };
     const list = listRef.current;
     // Rows re-wrap, so MVCP's hold on the first visible row's top would let a long message above
     // the reading line move the passage being read. Take the row under the line while the list
@@ -6170,6 +6215,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     textSizeKey,
     contentWidth,
     hasHtmlRenders,
+    barKey,
     gapRowsKey,
     listRef,
     previousRowGeometry,
@@ -6436,7 +6482,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
               keyboardDismissDragOriginRef.current = null;
             }}
             onContentSizeChange={(_width, height) => {
-              cardMovement.moved();
+              if (isAtEndRef.current) cardMovement.moved();
               if (feedScrollTrace) traceScroll("resize", { nativeHeight: height });
             }}
             {...(feedScrollTrace && {

@@ -1,4 +1,4 @@
-import { isHtmlCardActionsEnabled } from "../htmlRender/cardActions.ts";
+import { HTML_CARD_DISABLED_MESSAGE, isHtmlCardActionsEnabled } from "../htmlRender/cardActions.ts";
 import { graphemeSegmenter } from "@t3tools/shared/graphemes";
 import {
   type GuestShareId,
@@ -22512,7 +22512,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           return yield* new OrchestratorCommandRejectedError({
             commandId: command.commandId,
             commandType: command.type,
-            cause: "HTML card actions are disabled.",
+            cause: HTML_CARD_DISABLED_MESSAGE,
           });
         const sender = senderOf(command)?.sentBy;
         if (

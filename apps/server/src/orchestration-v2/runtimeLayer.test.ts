@@ -1166,11 +1166,11 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
         yield* sink.write({ events: [turnItemUpdatedEvent("script-result", fake)] });
         vi.stubEnv("T3CODE_ENABLE_HTML_CARD_ACTIONS", "0");
         for (const turnItemId of [inherited.turnItemId, fakeId]) {
-          assert.include(
+          assert.equal(
             userFacingDispatchErrorMessage(
               yield* tap("disabled-" + turnItemId, { turnItemId }).pipe(Effect.flip),
-            ) ?? "",
-            "disabled",
+            ),
+            "This card can't be answered here.",
           );
         }
         vi.stubEnv("T3CODE_ENABLE_HTML_CARD_ACTIONS", "1");
