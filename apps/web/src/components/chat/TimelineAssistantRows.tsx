@@ -22,7 +22,10 @@ import { type ChatMessage } from "../../types";
 import ChatMarkdown from "../ChatMarkdown";
 import { formatReplyPreviewText } from "@t3tools/client-runtime/user-message";
 import { GitForkIcon, LayoutGridIcon, ReplyIcon } from "lucide-react";
-import { captureAssistantMessageOpening } from "~/lib/assistantTextSelection";
+import {
+  captureAssistantMessageOpening,
+  type AssistantCitationSourceAnchor,
+} from "~/lib/assistantTextSelection";
 import { responseContextRecord } from "~/lib/composerContextRecords";
 import { Button } from "../ui/button";
 import { ProposedPlanCard } from "./ProposedPlanCard";
@@ -466,8 +469,11 @@ export function HtmlRenderTimelineRow({
   const { onCiteAssistantText, onAskAssistantTextInSideChat } = ctx;
   const onCite =
     htmlRenderQuotes.offered && threadRef && onCiteAssistantText
-      ? (text: string) => {
-          const inserted = onCiteAssistantText(htmlRenderCitation(threadRef, row.id, text));
+      ? (text: string, sourceAnchor?: AssistantCitationSourceAnchor) => {
+          const inserted = onCiteAssistantText(
+            htmlRenderCitation(threadRef, row.id, text),
+            sourceAnchor,
+          );
           if (inserted) markComposerDraftHtmlCardTainted(threadRef);
           return inserted;
         }

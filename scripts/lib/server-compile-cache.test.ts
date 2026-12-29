@@ -167,18 +167,17 @@ it.each(["app"])(
     const root = NodeFS.realpathSync(
       NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-cache-engine-")),
     );
-    const evaluate = (code: string) =>
-      spawnSync(process.execPath, ["--input-type=module", "-e", code], {
-        env: {
-          ...process.env,
-          NODE_DEBUG_NATIVE: "COMPILE_CACHE",
-          NODE_COMPILE_CACHE: undefined,
-          NODE_DISABLE_COMPILE_CACHE: undefined,
-        },
+    const env = {
+      ...process.env,
+      NODE_DEBUG_NATIVE: "COMPILE_CACHE",
+      NODE_COMPILE_CACHE: undefined,
+      NODE_DISABLE_COMPILE_CACHE: undefined,
+    };
+    const run = (code: string) => {
+      const result = spawnSync(process.execPath, ["--input-type=module", "-e", code], {
+        env,
         encoding: "utf8",
       });
-    const run = (code: string) => {
-      const result = evaluate(code);
       expect(result.status, result.stderr).toBe(0);
       return result.stderr;
     };
@@ -248,8 +247,14 @@ it.each(["app"])(
         NodePath.join(producer, `${archive}.asar/apps/server/dist/binCli-stale.mjs`),
         "export const answer = 41;",
       );
-      const stale = evaluate(
-        `import {generatePreparedServerCache} from ${JSON.stringify(helper)}; await generatePreparedServerCache(${JSON.stringify(producer)});`,
+      const stale = spawnSync(
+        process.execPath,
+        [
+          "--input-type=module",
+          "-e",
+          `import {generatePreparedServerCache} from ${JSON.stringify(helper)}; await generatePreparedServerCache(${JSON.stringify(producer)});`,
+        ],
+        { env, encoding: "utf8" },
       );
       expect(stale.status).not.toBe(0);
       expect(stale.stderr).toContain("Ambiguous bundled CLI entry");

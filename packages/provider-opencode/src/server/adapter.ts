@@ -462,7 +462,7 @@ interface ActiveOpenCodeTurn {
   readonly partIdsByMessage: Map<string, Set<string>>;
   readonly toolNamesByCallId: Map<string, string>;
   mcpServerNames?: ReadonlyArray<string>;
-  readonly providerTurn: OrchestrationV2ProviderTurn;
+  providerTurn: OrchestrationV2ProviderTurn;
   // The last running text or reasoning node sent; deltas repeat it until the part completes.
   lastRunningTextNode: string | null;
   nextItemOrdinal: number;
@@ -3746,10 +3746,25 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
               return;
             }
             case "session.error": {
+              const sessionId = event.properties.sessionID;
+              // OpenCode names no session when it could not load a skill, agent, command or plugin.
+              // It goes on without it, and so does every turn.
+              if (sessionId === undefined) {
+                yield* Effect.logWarning(
+                  "OpenCode reported an error outside of any session.",
+                  Cause.fail(openCodeErrorMessage(event)),
+                ).pipe(
+                  Effect.annotateLogs({
+                    provider: OPENCODE_PROVIDER,
+                    errorTag: event.properties.error?.name,
+                  }),
+                );
+                return;
+              }
+              const state = threads.get(sessionId);
               const overflowTurn =
-                event.properties.error?.name === "ContextOverflowError" &&
-                event.properties.sessionID !== undefined
-                  ? threads.get(event.properties.sessionID)?.activeTurn
+                event.properties.error?.name === "ContextOverflowError"
+                  ? state?.activeTurn
                   : undefined;
               if (overflowTurn !== undefined && overflowTurn !== null) {
                 // OpenCode stays busy and auto-compacts; the turn fails only if it idles uncompacted.
@@ -3760,18 +3775,10 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                 });
                 return;
               }
-              if (event.properties.sessionID !== undefined) {
-                sessionErrorOutcomes.set(
-                  event.properties.sessionID,
-                  isMessageAbortedError(event) ? "interrupted" : "failed",
-                );
-              }
-              const states =
-                event.properties.sessionID === undefined
-                  ? Array.from(threads.values()).filter((state) => state.activeTurn !== null)
-                  : [threads.get(event.properties.sessionID)].filter(
-                      (state): state is OpenCodeThreadState => state !== undefined,
-                    );
+              sessionErrorOutcomes.set(
+                sessionId,
+                isMessageAbortedError(event) ? "interrupted" : "failed",
+              );
               const error = event.properties.error;
               const message = openCodeErrorMessage(event);
               const usageLimit =
@@ -3785,26 +3792,17 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                 code: error?.name ?? null,
                 class: usageLimit ? "usage_limit" : "provider_error",
               });
-              if (
-                !isMessageAbortedError(event) &&
-                (event.properties.sessionID === undefined ||
-                  states.some((state) => state.parentSubagent === null))
-              ) {
+              if (state === undefined) return;
+              if (!isMessageAbortedError(event) && state.parentSubagent === null) {
                 yield* updateProviderSession("error", failure.message);
               }
-              for (const state of states) {
-                if (state.activeTurn !== null) {
-                  yield* finalizeTurn(
-                    state,
-                    state.activeTurn,
-                    terminalStatusForError(event, state.activeTurn),
-                    {
-                      failure,
-                      threadDisposition:
-                        event.properties.sessionID === undefined ? "broken" : "reusable",
-                    },
-                  );
-                }
+              if (state.activeTurn !== null) {
+                yield* finalizeTurn(
+                  state,
+                  state.activeTurn,
+                  terminalStatusForError(event, state.activeTurn),
+                  { failure, threadDisposition: "reusable" },
+                );
               }
               return;
             }
@@ -4123,9 +4121,14 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
           abortController: AbortController,
           messageText: string,
           appContext: AppNotes | undefined,
-          onPromptOffer: NonNullable<
-            ProviderAdapter.ProviderAdapterTurnInput["onPromptOffer"]
-          > = Effect.void,
+          {
+            onPromptOffer = Effect.void,
+            promptHandover,
+            bareCommand,
+          }: Pick<
+            ProviderAdapter.ProviderAdapterTurnInput,
+            "onPromptOffer" | "bareCommand" | "promptHandover"
+          > = {},
         ) {
           const sendIfLive =
             <A>(send: (signal: AbortSignal) => Promise<A>) =>
@@ -4150,15 +4153,18 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
             system: turnSystemPrompt(turn, selectedVariant),
             ...(selectedVariant === undefined ? {} : { variant: selectedVariant }),
           };
-          const match = messageText.trim().match(/^\/(\S+)(?:\s+([\s\S]*))?$/);
+          const match = (bareCommand?.text ?? messageText)
+            .trim()
+            .match(/^\/(\S+)(?:\s+([\s\S]*))?$/);
           const command = match
             ? (yield* OpenCodeRuntime.loadOpenCodeCommands(client, abortController.signal).pipe(
                 Effect.timeout("10 seconds"),
                 Effect.orElseSucceed(() => []),
               )).find((entry) => entry.name === match[1])
             : undefined;
-          yield* onPromptOffer;
           if (!command) {
+            yield* onPromptOffer;
+            yield* promptHandover?.sending ?? Effect.void;
             const appNotes = unseenAppNotes(appContext, state.deliveredAppNotes);
             const prompt =
               appNotes.length === 0
@@ -4182,6 +4188,15 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
             if (sent) recordAppNotes(state.deliveredAppNotes, appNotes);
             return;
           }
+          if (bareCommand === undefined) {
+            yield* onPromptOffer;
+          } else {
+            if (!turnIsLive(state, turn)) return;
+            turn.providerTurn = { ...turn.providerTurn, contextDeferred: true };
+            yield* emitProviderTurn(state, turn, "running", null);
+            yield* bareCommand.onSend;
+          }
+          yield* promptHandover?.sending ?? Effect.void;
           const receipt = Deferred.makeUnsafe<void>();
           commandReceipts.set(payload.messageID, receipt);
           const controllers =
@@ -4199,7 +4214,10 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
               : {}),
             ...(payload.agent ? { agent: payload.agent } : {}),
             ...(payload.variant ? { variant: payload.variant } : {}),
-            parts: payload.parts?.filter((part) => part.type === "file") ?? [],
+            parts:
+              bareCommand === undefined
+                ? (payload.parts?.filter((part) => part.type === "file") ?? [])
+                : [],
           };
           const request = yield* sdkCall(
             "session.command",
@@ -5247,10 +5265,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                 admissionAbortController!,
                 turnInput.message.text,
                 turnInput.resume ? undefined : turnInput.appContext,
-                Effect.andThen(
-                  turnInput.onPromptOffer ?? Effect.void,
-                  turnInput.promptHandover?.sending ?? Effect.void,
-                ),
+                turnInput,
               ).pipe(
                 // An aborted admission also ends normally, sent or not.
                 Effect.tap(() =>

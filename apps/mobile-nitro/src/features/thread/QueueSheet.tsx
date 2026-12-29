@@ -326,7 +326,7 @@ function ThreadQueue(props: { readonly target: QueueTarget }) {
                   )}
                 </View>
                 {isEditing ? (
-                  <Text fontSize={11} color={theme.primary}>
+                  <Text fontSize={11} color={theme.primaryText}>
                     {m(
                       msg({ context: "status badge on the queued message being edited" })`Editing`,
                     ).toUpperCase()}
@@ -434,6 +434,7 @@ export function openQueueSheet(target: QueueTarget): void {
     sheet,
     mNow(msg({ context: "title of the queued messages sheet" })`Queued`),
     "",
+    true,
     () => {},
     () => appAtomRegistry.set(targetAtom, null),
   );

@@ -90,6 +90,7 @@ vi.mock("../connection/runtime", async () => {
   };
 });
 vi.mock("../components/ui/Dialog", () => ({ alert: vi.fn(), confirm: state.pendingTaskConfirm }));
+vi.mock("../features/voice-input/VoiceInputProvider", () => ({ voiceInputAtom: {} }));
 vi.mock("./shell", () => ({ environmentShell: {} }));
 vi.mock("./session", async () => {
   const { Atom } = await import("effect/reactivity");
@@ -195,6 +196,7 @@ vi.mock("./use-composer-drafts", async () => {
     appendComposerDraftAttachments: vi.fn(),
     clearComposerDraft: vi.fn(),
     clearComposerDraftContent: vi.fn(),
+    dropUnreadableComposerDrafts: vi.fn(() => []),
     flushComposerDrafts: vi.fn(async () => {}),
     getComposerDraftSnapshot: vi.fn(() => ({ text: state.draftText, attachments: [] })),
     mergeComposerDraftContent: vi.fn(async (_key: string, input: { text: string }) => {

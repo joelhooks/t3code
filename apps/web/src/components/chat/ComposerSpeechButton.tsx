@@ -86,8 +86,9 @@ type SpeechControlsProps = {
   /** Compact matches the `xs` buttons beside text-field editors. */
   size?: "default" | "compact" | undefined;
   /**
-   * Errors and model downloads appear in `ComposerSpeechNotice`, floating
-   * beside this control, so the control keeps one size in every state.
+   * Errors, a model download and transcript cleanup report in `ComposerSpeechNotice`, floating
+   * beside this control, so the control keeps one size in every state: the size of the Send
+   * button it sits next to.
    */
   floatingStatus?: boolean | undefined;
   /** A first-use model download in progress: the mic stays busy until it ends. */
@@ -140,8 +141,10 @@ function ComposerSpeechButton(props: SpeechControlsProps) {
       render={
         <Button
           type="button"
-          size={props.size === "compact" ? "icon-xs" : "icon-sm"}
-          variant="ghost"
+          size={
+            props.size === "compact" ? "icon-xs" : props.floatingStatus ? "icon-pill" : "icon-sm"
+          }
+          variant={recording ? "secondary" : "ghost"}
           aria-label={label}
           aria-busy={!idle && !recording ? true : undefined}
           aria-disabled={!idle && !recording ? true : undefined}

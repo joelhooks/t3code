@@ -55,6 +55,10 @@ describe("filterSettingsSections", () => {
     { query: "read aloud", expected: [["Interface", ["Voice"]]] },
     { query: "rail", expected: [["Interface", ["Navigation tabs"]]] },
     { query: "more menu", expected: [["Interface", ["Navigation tabs"]]] },
+    { query: "unarchive project", expected: [["Code", ["Projects"]]] },
+    { query: "automatic updates", expected: [["Server settings", ["Provider accounts"]]] },
+    { query: "status checks", expected: [["Server settings", ["Provider accounts"]]] },
+    { query: "compact idle threads", expected: [["Server settings", ["Provider accounts"]]] },
     {
       query: "server settings",
       expected: [["Server settings", ["Provider accounts", "Source control & issues"]]],

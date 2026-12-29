@@ -1213,7 +1213,7 @@ export function CloudVoiceScreen() {
     }
     if (commit) await commitGrant(commit);
     reloadKeys();
-    navigation.goBack();
+    if (navigation.isFocused()) navigation.goBack();
   };
 
   if (!AsyncResult.isSuccess(keysResult) || !keysResult.value || !connection) {
@@ -1293,8 +1293,10 @@ export function CloudVoiceScreen() {
                     confirmTitle: m(msg`Use ${{ provider: label }}`),
                   }).then((confirmed) => {
                     if (confirmed) {
-                      void commitGrant(pendingCloudVoiceChoice(environmentId, provider)).then(() =>
-                        navigation.goBack(),
+                      void commitGrant(pendingCloudVoiceChoice(environmentId, provider)).then(
+                        () => {
+                          if (navigation.isFocused()) navigation.goBack();
+                        },
                       );
                     }
                   });
@@ -1340,9 +1342,9 @@ export function CloudVoiceScreen() {
         return;
       }
       if (grantChanges) {
-        void commitGrant(() => chooseVoiceDestination(environmentId, provider, model)).then(() =>
-          navigation.goBack(),
-        );
+        void commitGrant(() => chooseVoiceDestination(environmentId, provider, model)).then(() => {
+          if (navigation.isFocused()) navigation.goBack();
+        });
       } else {
         navigation.goBack();
       }
