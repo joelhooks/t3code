@@ -1,5 +1,5 @@
 import { useGT } from "gt-react-native";
-import { Pressable, ScrollView } from "react-native";
+import { Pressable, ScrollView, useWindowDimensions, View } from "react-native";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { Chip } from "../../components/ui/Chip";
 import { ListFilterMenu } from "../layout/workspace/ListFilterMenu";
@@ -23,6 +23,7 @@ export function ThreadListFilters(props: {
   readonly gutter: number;
 }) {
   const gt = useGT();
+  const { fontScale } = useWindowDimensions();
   const { themeAppearance } = useAppearancePreferences();
   const selectedEnvironment = props.environments.find(
     (environment) => environment.environmentId === props.selectedEnvironmentId,
@@ -30,13 +31,8 @@ export function ThreadListFilters(props: {
   const selectedProject = props.projects.find(
     (project) => project.key === props.selectedProjectKey,
   );
-  return (
-    <ScrollView
-      horizontal
-      showsHorizontalScrollIndicator={false}
-      style={{ marginHorizontal: -props.gutter, overflow: "visible" }}
-      contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 2, paddingBottom: 10, gap: 8 }}
-    >
+  const chips = (
+    <>
       <ListFilterMenu
         label={selectedEnvironment?.label ?? gt`All environments`}
         selectionIcon={selectedEnvironment?.icon}
@@ -99,6 +95,7 @@ export function ThreadListFilters(props: {
           accessibilityRole="button"
           accessibilityLabel={gt`Reset thread filters`}
           className="h-8 w-8 items-center justify-center"
+          hitSlop={6}
           onPress={() => {
             props.onEnvironmentChange(null);
             props.onProjectChange(null);
@@ -118,6 +115,37 @@ export function ThreadListFilters(props: {
           onPress={props.onToggleSelectionMode}
         />
       ) : null}
+    </>
+  );
+
+  // The scroller lets menu dismissals draw outside it. At larger text sizes that would also
+  // put the last chips under the Duo's status rail. Wrap inside the inset column instead.
+  if (fontScale > 1) {
+    return (
+      <View
+        style={{
+          marginHorizontal: -props.gutter,
+          flexDirection: "row",
+          flexWrap: "wrap",
+          alignItems: "center",
+          paddingHorizontal: 20,
+          paddingTop: 6,
+          paddingBottom: 10,
+          gap: 12,
+        }}
+      >
+        {chips}
+      </View>
+    );
+  }
+  return (
+    <ScrollView
+      horizontal
+      showsHorizontalScrollIndicator={false}
+      style={{ marginHorizontal: -props.gutter, overflow: "visible" }}
+      contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 2, paddingBottom: 10, gap: 8 }}
+    >
+      {chips}
     </ScrollView>
   );
 }

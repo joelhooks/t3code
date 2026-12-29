@@ -21,6 +21,8 @@ import { type Theme, useTheme } from "./theme.ts";
 
 // apps/mobile's Chip: a 32 pt pill, footnote medium in the muted foreground.
 const CHIP_HEIGHT = 32;
+// Keep the space around the pill inside the tap target, including in a clipped horizontal list.
+const CHIP_TARGET_LAYOUT = { paddingTop: 2, paddingBottom: 10 };
 const CHIP_LAYOUT = {
   flexDirection: "row" as const,
   alignItems: "center" as const,
@@ -81,18 +83,20 @@ export function FilterMenuChip(props: {
   const icon = props.icon ? "line.3.horizontal.decrease" : props.selectionIcon;
   const { onSelect } = props;
   return (
-    <View layout={CHIP_LAYOUT} style={chipStyle(theme, active)}>
-      {icon ? <Icon name={icon} size={15} color={tint} /> : null}
-      <Text
-        fontSize={13}
-        fontWeight="medium"
-        color={active ? theme.primaryForeground : theme.muted}
-        numberOfLines={1}
-        iosRenderer="core-text"
-      >
-        {props.label}
-      </Text>
-      {props.icon === true ? null : <Icon name="chevron.down" size={11} color={tint} />}
+    <View layout={CHIP_TARGET_LAYOUT}>
+      <View layout={CHIP_LAYOUT} style={chipStyle(theme, active)}>
+        {icon ? <Icon name={icon} size={15} color={tint} /> : null}
+        <Text
+          fontSize={13}
+          fontWeight="medium"
+          color={active ? theme.primaryForeground : theme.muted}
+          numberOfLines={1}
+          iosRenderer="core-text"
+        >
+          {props.label}
+        </Text>
+        {props.icon === true ? null : <Icon name="chevron.down" size={11} color={tint} />}
+      </View>
       <MenuOverlay
         items={props.items}
         accessibilityTitle={props.accessibilityTitle}
@@ -138,30 +142,32 @@ export function ButtonChip(props: { readonly chip: ChipButton }) {
   const active = props.chip.active === true;
   const hasLeadingIcon = props.chip.icon !== undefined;
   return (
-    <Pressable onPress={props.chip.onPress} layout={CHIP_LAYOUT} style={chipStyle(theme, active)}>
-      {props.chip.icon ? (
-        <Icon
-          name={props.chip.icon}
-          size={14}
-          color={active ? theme.primaryForeground : theme.iconMuted}
-        />
-      ) : null}
-      <Text
-        fontSize={13}
-        fontWeight="medium"
-        color={active ? theme.primaryForeground : theme.muted}
-        numberOfLines={1}
-        iosRenderer="core-text"
-      >
-        {props.chip.label}
-      </Text>
-      {hasLeadingIcon && !props.chip.dismisses ? null : (
-        <Icon
-          name={props.chip.dismisses === true ? "xmark" : "chevron.down"}
-          size={11}
-          color={active ? theme.primaryForeground : theme.iconMuted}
-        />
-      )}
+    <Pressable onPress={props.chip.onPress} layout={CHIP_TARGET_LAYOUT}>
+      <View layout={CHIP_LAYOUT} style={chipStyle(theme, active)}>
+        {props.chip.icon ? (
+          <Icon
+            name={props.chip.icon}
+            size={14}
+            color={active ? theme.primaryForeground : theme.iconMuted}
+          />
+        ) : null}
+        <Text
+          fontSize={13}
+          fontWeight="medium"
+          color={active ? theme.primaryForeground : theme.muted}
+          numberOfLines={1}
+          iosRenderer="core-text"
+        >
+          {props.chip.label}
+        </Text>
+        {hasLeadingIcon && !props.chip.dismisses ? null : (
+          <Icon
+            name={props.chip.dismisses === true ? "xmark" : "chevron.down"}
+            size={11}
+            color={active ? theme.primaryForeground : theme.iconMuted}
+          />
+        )}
+      </View>
     </Pressable>
   );
 }
@@ -170,9 +176,8 @@ export function ButtonChip(props: { readonly chip: ChipButton }) {
 // starts right at the row, so it gets the same room above as below.
 const CHIP_ROW_LAYOUT = {
   flex: undefined,
-  height: CHIP_HEIGHT,
-  marginTop: Platform.OS === "android" ? 12 : 2,
-  marginBottom: 10,
+  height: CHIP_HEIGHT + CHIP_TARGET_LAYOUT.paddingTop + CHIP_TARGET_LAYOUT.paddingBottom,
+  marginTop: Platform.OS === "android" ? 10 : 0,
 };
 
 type ChipRows = {
