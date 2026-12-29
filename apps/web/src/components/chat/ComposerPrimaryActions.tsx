@@ -33,13 +33,15 @@ import {
   alternateComposerDispatchAction,
   resolveComposerDispatchMode,
 } from "@t3tools/client-runtime/state/composer-dispatch";
+import type { pendingUserInputSubmitAction } from "@t3tools/client-runtime/state/pending-user-input";
 
 interface PendingActionState {
   questionIndex: number;
   isLastQuestion: boolean;
   canAdvance: boolean;
   isResponding: boolean;
-  isComplete: boolean;
+  submit: ReturnType<typeof pendingUserInputSubmitAction>;
+  onAdvance: (intent?: "skip") => void;
 }
 
 interface ComposerPrimaryActionsProps {
@@ -79,26 +81,21 @@ interface ComposerPrimaryActionsProps {
 }
 
 const formatPendingPrimaryActionLabel = (
-  input: {
-    compact: boolean;
-    isLastQuestion: boolean;
-    isResponding: boolean;
-    questionIndex: number;
-  },
+  input: PendingActionState,
+  compact: boolean,
+  voiceInputActive: boolean,
   resolve: MessageResolver,
 ) => {
-  if (input.isResponding) {
-    return resolve(msg("Submitting..."));
-  }
-  if (input.compact) {
-    return input.isLastQuestion
-      ? resolve(msg({ context: "verb, submits answers" })`Submit`)
-      : resolve(msg({ context: "button that goes to the next question" })`Next`);
-  }
+  if (input.isResponding) return resolve(msg("Submitting..."));
   if (!input.isLastQuestion) {
-    return resolve(msg("Next question"));
+    return compact
+      ? resolve(msg({ context: "button that goes to the next question" })`Next`)
+      : resolve(msg("Next question"));
   }
-  return input.questionIndex > 0 ? resolve(msg("Submit answers")) : resolve(msg("Submit answer"));
+  if (voiceInputActive && input.submit.isSkip) {
+    return resolve(msg({ context: "verb, submits answers" })`Submit`);
+  }
+  return resolve(input.submit.label);
 };
 
 const STOP_PENDING_MAX_MS = 10_000;
@@ -380,6 +377,14 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
   );
 
   if (pendingAction) {
+    const label = formatPendingPrimaryActionLabel(pendingAction, compact, voiceInputActive, m);
+    const disabled =
+      !canOperateThread ||
+      isEnvironmentUnavailable ||
+      isSendDisabled ||
+      pendingAction.isResponding ||
+      (!voiceInputActive &&
+        (pendingAction.isLastQuestion ? pendingAction.submit.disabled : !pendingAction.canAdvance));
     return (
       <div className={cn("flex items-center justify-end", compact ? "gap-1.5" : "gap-2")}>
         {pendingAction.questionIndex > 0 ? (
@@ -407,34 +412,35 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
           )
         ) : null}
         {children}
-        <button
-          type="submit"
-          className={cn(messageActionPillClassName, "h-8 sm:h-7", compact ? "px-3" : "px-4")}
-          {...pointerFocusProps}
-          onClick={(event) => {
-            if (stopPhase === "landed") event.preventDefault();
-          }}
-          disabled={
-            !canOperateThread ||
-            isEnvironmentUnavailable ||
-            isSendDisabled ||
-            pendingAction.isResponding ||
-            (!voiceInputActive &&
-              (pendingAction.isLastQuestion
-                ? !pendingAction.isComplete
-                : !pendingAction.canAdvance))
-          }
-        >
-          {formatPendingPrimaryActionLabel(
-            {
-              compact,
-              isLastQuestion: pendingAction.isLastQuestion,
-              isResponding: pendingAction.isResponding,
-              questionIndex: pendingAction.questionIndex,
-            },
-            m,
-          )}
-        </button>
+        {pendingAction.isLastQuestion && pendingAction.submit.isSkip && !voiceInputActive ? (
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm-pill"
+            {...pointerFocusProps}
+            disabled={disabled}
+            onClick={() => {
+              if (stopPhase !== "landed") pendingAction.onAdvance("skip");
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") event.preventDefault();
+            }}
+          >
+            {label}
+          </Button>
+        ) : (
+          <button
+            type="submit"
+            className={cn(messageActionPillClassName, "h-8 sm:h-7", compact ? "px-3" : "px-4")}
+            {...pointerFocusProps}
+            onClick={(event) => {
+              if (stopPhase === "landed") event.preventDefault();
+            }}
+            disabled={disabled}
+          >
+            {label}
+          </button>
+        )}
         {canInterrupt || stopPhase === "pending" || stopPhase === "timedOut"
           ? renderStopGenerationButton(true)
           : null}

@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   buildPendingUserInputAnswers,
   isPendingUserInputOptionSelected,
+  pendingUserInputSubmitAction,
   resolvePendingUserInputAnswer,
   setPendingUserInputCustomAnswer,
   togglePendingUserInputOptionSelection,
@@ -114,6 +115,48 @@ const compatQuestion = {
 } as const;
 
 describe("buildPendingUserInputAnswers", () => {
+  it("skips only when every optional choice is unanswered", () => {
+    const questions = [
+      { ...singleSelectQuestion, required: false },
+      { ...compatQuestion, required: false },
+    ];
+    const empty = buildPendingUserInputAnswers(questions, {});
+    expect(empty).toEqual({});
+    expect(pendingUserInputSubmitAction(empty)).toMatchObject({
+      isSkip: true,
+      disabled: false,
+    });
+
+    for (const scope of [
+      { selectedOptionValues: ["Node.js"] },
+      { customAnswer: "Another option" },
+      { attachmentCount: 1 },
+    ]) {
+      const answers = buildPendingUserInputAnswers(questions, { scope });
+      expect(answers).toEqual({ scope: expect.any(String) });
+      expect(pendingUserInputSubmitAction(answers)).toMatchObject({
+        isSkip: false,
+        label: "Submit answer",
+        disabled: false,
+      });
+    }
+  });
+
+  it("blocks a missing required answer and an optional answer with a pending upload", () => {
+    for (const answers of [
+      buildPendingUserInputAnswers([{ ...singleSelectQuestion, required: true }], {}),
+      buildPendingUserInputAnswers([{ ...singleSelectQuestion, required: false }], {
+        scope: { attachmentCount: 1, attachmentsBlocked: true },
+      }),
+    ]) {
+      expect(answers).toBeNull();
+      expect(pendingUserInputSubmitAction(answers)).toMatchObject({
+        isSkip: false,
+        disabled: true,
+      });
+    }
+  });
+
   it("returns a canonical answer map for complete prompts", () => {
     expect(
       buildPendingUserInputAnswers([singleSelectQuestion, compatQuestion], {
@@ -140,6 +183,19 @@ describe("buildPendingUserInputAnswers", () => {
       "Lint",
     );
     const scope = { selectedOptionValues: ["Node.js"] };
+
+    const explicitNone = buildPendingUserInputAnswers(
+      [
+        { ...singleSelectQuestion, required: false },
+        { ...extrasQuestion, required: false },
+      ],
+      { extras: uncheckedAgain },
+    );
+    expect(explicitNone).toEqual({ extras: [] });
+    expect(pendingUserInputSubmitAction(explicitNone)).toMatchObject({
+      isSkip: false,
+      disabled: false,
+    });
 
     expect(buildPendingUserInputAnswers([singleSelectQuestion, extrasQuestion], { scope })).toEqual(
       { scope: "Node.js", extras: [] },

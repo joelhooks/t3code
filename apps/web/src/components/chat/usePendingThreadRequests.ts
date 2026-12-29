@@ -35,6 +35,7 @@ import {
 import { composerDraftContentChanged } from "./composerSend.logic";
 import {
   buildPendingUserInputAnswers,
+  pendingUserInputSubmitAction,
   setPendingUserInputCustomAnswer,
   togglePendingUserInputOptionSelection,
   type PendingUserInputDraftAnswer,
@@ -188,6 +189,7 @@ function deriveActivePendingDraft(
     activePendingQuestionIndex,
     activePendingProgress,
     activePendingResolvedAnswers,
+    activePendingSubmitAction: pendingUserInputSubmitAction(activePendingResolvedAnswers),
   };
 }
 
@@ -698,13 +700,16 @@ export function usePendingThreadRequests(input: {
     setPendingUserInputAnswersByRequestId,
   });
 
-  const onAdvanceActivePendingUserInput = () => {
+  const onAdvanceActivePendingUserInput = (intent?: "skip") => {
     if (!activePendingUserInput || activePendingUserInput.responseCapability === "not_resumable") {
       return;
     }
-    const { activePendingProgress, activePendingResolvedAnswers } =
+    const { activePendingProgress, activePendingResolvedAnswers, activePendingSubmitAction } =
       readPendingUserInputDraft(draftScope);
     if (!activePendingProgress) return;
+    // Enter, form submission and option auto-advance must never send an empty answer map.
+    const skipping = activePendingProgress.isLastQuestion && activePendingSubmitAction.isSkip;
+    if (skipping !== (intent === "skip")) return;
     if (
       activeThreadId &&
       activePendingProgress.activeQuestion &&

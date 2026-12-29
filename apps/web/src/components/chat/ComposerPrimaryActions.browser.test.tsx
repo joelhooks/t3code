@@ -1,5 +1,7 @@
 import "~/index.css";
 
+import { pendingUserInputSubmitAction } from "@t3tools/client-runtime/state/pending-user-input";
+
 import { createRef, type ComponentProps } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { act, fakeTimers, render } from "../../../test/render";
@@ -51,7 +53,8 @@ it.each(["resume", "draft", "question"] as const)(
             isLastQuestion: true,
             canAdvance: true,
             isResponding: false,
-            isComplete: true,
+            submit: pendingUserInputSubmitAction({ choice: "Blue" }),
+            onAdvance: vi.fn(),
           }
         : null;
     const view = (overrides: Partial<ComponentProps<typeof ComposerPrimaryActions>> = {}) => (
@@ -89,7 +92,9 @@ it.each(["resume", "draft", "question"] as const)(
         hasSendableContent: mode === "draft",
       }),
     );
-    const action = { resume: "Resume thread", draft: "Submit message", question: "Submit" }[mode];
+    const action = { resume: "Resume thread", draft: "Submit message", question: "Submit answer" }[
+      mode
+    ];
     expect(screen.getByRole("button", { name: "Stop generation" }).query()).toBeNull();
     expect(target()).toBe(screen.getByRole("button", { name: action, exact: true }).element());
     await act(() => {

@@ -249,18 +249,19 @@ export function useSelectedThreadRequests() {
   );
   const preparationCounts = useAtomValue(questionAttachmentPreparationAtom);
   const uploadStates = useAtomValue(composerAttachmentUploadsAtom);
-  // Suggested answers are shown until the user edits them; only edits are stored.
-  const activePendingUserInputAnswerDrafts =
+  const activeRequestKey =
     activePendingUserInput && selectedThreadShell
+      ? userInputDraftKey(
+          selectedThreadShell.environmentId,
+          selectedThreadShell.id,
+          activePendingUserInput.requestId,
+        )
+      : null;
+  const activePendingUserInputAnswerDrafts =
+    activePendingUserInput && activeRequestKey
       ? seedUserInputDraftAnswers(
           activePendingUserInput.questions,
-          userInputDraftsByRequestKey[
-            userInputDraftKey(
-              selectedThreadShell.environmentId,
-              selectedThreadShell.id,
-              activePendingUserInput.requestId,
-            )
-          ] ?? {},
+          userInputDraftsByRequestKey[activeRequestKey] ?? {},
         )
       : {};
   const activePendingUserInputDrafts =
@@ -410,6 +411,7 @@ export function useSelectedThreadRequests() {
     if (
       !selectedThreadShell ||
       !activePendingUserInput ||
+      !activeRequestKey ||
       activePendingUserInput.responseCapability === "not_resumable" ||
       !activePendingUserInputAnswers ||
       !readEnvironmentScope(selectedThreadShell.environmentId, AuthOrchestrationOperateScope)
@@ -424,6 +426,11 @@ export function useSelectedThreadRequests() {
       "",
     );
     if (userInputResponsesInFlight.current.has(responseKey)) return;
+    // A press can update the draft before React commits a new submit handler.
+    const drafts = seedUserInputDraftAnswers(
+      activePendingUserInput.questions,
+      appAtomRegistry.get(userInputDraftsByRequestKeyAtom)[activeRequestKey] ?? {},
+    );
     const attachmentsByQuestionId = new Map<
       string,
       import("@t3tools/contracts/providerPolicy").UserInputAttachments[string]
@@ -462,6 +469,16 @@ export function useSelectedThreadRequests() {
         })),
       );
     }
+    const answers = buildPendingUserInputAnswers(
+      activePendingUserInput.questions,
+      Object.fromEntries(
+        activePendingUserInput.questions.map(({ id }) => [
+          id,
+          { ...drafts[id], attachmentCount: attachmentsByQuestionId.get(id)?.length ?? 0 },
+        ]),
+      ),
+    );
+    if (answers === null) return;
     const threadKey = scopedThreadKey(selectedThreadShell.environmentId, selectedThreadShell.id);
     const pick = appAtomRegistry.get(composerDraftsAtom)[threadKey]?.modelSelection;
     userInputResponsesInFlight.current.add(responseKey);
@@ -471,7 +488,7 @@ export function useSelectedThreadRequests() {
       input: {
         threadId: selectedThreadShell.id,
         requestId: activePendingUserInput.requestId,
-        answers: activePendingUserInputAnswers,
+        answers,
         ...questionAnswerModel(activePendingUserInput, selectedThreadShell.modelSelection, pick),
         ...(attachmentsByQuestionId.size > 0
           ? { attachmentsByQuestionId: Object.fromEntries(attachmentsByQuestionId) }
