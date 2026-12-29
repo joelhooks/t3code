@@ -76,6 +76,11 @@ export const OPEN_PULL_REQUEST = {
   labels: { nodes: [] },
   stack: null,
   stackEntry: null,
+  statusCheckRollup: {
+    state: "FAILURE",
+    contexts: { nodes: [{ __typename: "CheckRun", name: "build" }], pageInfo: onePage },
+  },
+  potentialMergeCommit: null,
   commits: {
     nodes: [
       {
@@ -88,6 +93,7 @@ export const OPEN_PULL_REQUEST = {
               nodes: [
                 {
                   __typename: "CheckRun",
+                  id: "CR_9",
                   name: "build",
                   status: "COMPLETED",
                   conclusion: "FAILURE",

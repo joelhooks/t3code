@@ -336,7 +336,7 @@ const CASES: ReadonlyArray<Case> = [
       state: "closed",
     },
     writes: [
-      "UpdatePullRequest",
+      "repos/acme/web/pulls/7",
       "repos/acme/web/issues/7/labels",
       "repos/acme/web/issues/7/labels/old",
       "repos/acme/web/pulls/7/requested_reviewers",
