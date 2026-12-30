@@ -847,7 +847,7 @@ describe("decisionSideChat MCP toolkit", () => {
         const recovered = yield* editCard({ title: "Try again" });
         expect(recovered.structuredContent).toMatchObject({
           message: expect.stringContaining(
-            'Edit already recorded.\nTitle: "Confirm vendor renewal terms?" → "Should we renew?"\nAnswer this one on the card.',
+            'Edit already recorded.\nTitle: "Confirm vendor renewal terms?" → "Should we renew?"\nAnswer this one on the card. It changed, so a desk has to check again that the pick can be undone.',
           ),
         });
         expect(store.edits).toHaveLength(1);
@@ -884,14 +884,14 @@ describe("decisionSideChat MCP toolkit", () => {
         store.loseReply = false;
         expect((yield* editCard(undefined, "restore")).structuredContent).toMatchObject({
           message: expect.stringContaining(
-            'Take-back already recorded.\nRestored option: "Cancel"\nAnswer this one on the card.',
+            'Take-back already recorded.\nRestored option: "Cancel"\nAnswer this one on the card. It changed, so a desk has to check again that the pick can be undone.',
           ),
         });
         store.messages.push(human("undo my last edit", "again", 6));
         yield* read();
         expect((yield* editCard(undefined, "again")).structuredContent).toMatchObject({
           message: expect.stringContaining(
-            'Title: "Should we renew?" → "Confirm vendor renewal terms?"\nAnswer this one on the card.\nCall decision_show',
+            'Title: "Should we renew?" → "Confirm vendor renewal terms?"\nAnswer this one on the card. It changed, so a desk has to check again that the pick can be undone.\nCall decision_show',
           ),
         });
         expect(store.card.reversible).toBeNull();
@@ -929,7 +929,7 @@ describe("decisionSideChat MCP toolkit", () => {
               "restore",
               "put option B back",
               undefined,
-              'Restored option: "Cancel"\nAnswer this one on the card.',
+              'Restored option: "Cancel"\nAnswer this one on the card. It changed, so a desk has to check again that the pick can be undone.',
             ],
             ["again", "undo my last edit", undefined, 'Status: "Active" → "Pending"'],
             ["why", 'set the why to "Ready"', { why: "Ready" }, 'Why: cleared → "Ready"'],
@@ -1106,6 +1106,9 @@ describe("decisionSideChat MCP toolkit", () => {
             "drop option 2",
             "drop the second option",
             "drop B",
+            "take b off the card",
+            "B is out",
+            "all but B",
             "clear the Hold option",
             "clear option 2",
           ]) {
@@ -1114,6 +1117,18 @@ describe("decisionSideChat MCP toolkit", () => {
             );
           }
           for (const [words, choice] of [
+            ["drop 2 pls", "hold"],
+            ["no 2", "hold"],
+            ["no two", "hold"],
+            ["2 👎", "hold"],
+            ["strike hold", "hold"],
+            ["hold looks wrong", "hold"],
+            ["drop the second one, it's stale", "hold"],
+            ["take Hold off the list", "hold"],
+            ["Hold's out", "hold"],
+            ["except Hold", "hold"],
+            ["skip Hold", "hold"],
+            ["cross out Hold", "hold"],
             ["drop Hold, thanks", "hold"],
             ["yes, drop Hold", "hold"],
             ["please drop Hold", "hold"],
@@ -1233,6 +1248,26 @@ describe("decisionSideChat MCP toolkit", () => {
         store.capability = { status: 200, body: { sideChatAnswers: true, sideChatEdits } };
         const original = store.card;
         yield* Effect.gen(function* () {
+          for (const label of ["Drop", "Remove", "Skip", "Kill", "Delete", "Cancel request"]) {
+            const card = {
+              ...original,
+              choices: [
+                { value: "action", label },
+                { value: "hold", label: "Hold" },
+              ],
+            };
+            for (const words of [
+              "go with " + label,
+              "pick " + label,
+              "yes, " + label,
+              label + ", it's faster",
+            ]) {
+              expect(
+                (yield* pickOnCard(store, card, words, { choice: "action" })).isError,
+                words,
+              ).toBe(false);
+            }
+          }
           for (const words of [
             "Replace the roof",
             "Update now",
@@ -1264,6 +1299,7 @@ describe("decisionSideChat MCP toolkit", () => {
             expect(result.isError, words).toBe(false);
           }
           for (const [label, words] of [
+            ["Skip", "Skip please"],
             ["Update now", "yes, update now"],
             ["Update docs", "Update docs, they're stale"],
             ["Update docs", "Update docs: they're stale"],
@@ -1485,6 +1521,37 @@ describe("decisionSideChat MCP toolkit", () => {
         }).pipe(Effect.provide(chatServer(store)));
       }),
   );
+
+  it.live("explains rejected edit text and preserves an unrelated multiline fact", () =>
+    Effect.gen(function* () {
+      const store = yield* storeFixture;
+      const note = { k: "Note", v: "Line one\nLine two" };
+      store.card = { ...store.card, facts: [note, { k: "City", v: "Paris" }] };
+      store.messages.push(opening("change City to Rome", "opening", store.card));
+      yield* Effect.gen(function* () {
+        yield* read();
+        const city = (value: string) => ({
+          facts: [
+            { label: note.k, value: note.v },
+            { label: "City", value },
+          ],
+        });
+        for (const ch of ["\u2028", "\u2029", "\u200b", "\n"]) {
+          const invalid = yield* Effect.flip(editCard({ title: "A" + ch + "B" }));
+          expect(invalid.message).toContain("single line without control or invisible characters");
+          const result = yield* editCard(city("Rome" + ch));
+          expect(result.isError).toBe(true);
+          expect(result.content[0]).toMatchObject({
+            text: expect.stringContaining("Nothing was changed"),
+          });
+        }
+        expect(store.edits).toEqual([]);
+        expect((yield* editCard(city("Rome"))).isError).toBe(false);
+        expect(store.card.facts).toEqual([note, { k: "City", v: "Rome" }]);
+      }).pipe(Effect.provide(chatServer(store)));
+    }),
+  );
+
   it.live("refuses stale, guarded, unpaired and unverified edits before either write", () =>
     Effect.gen(function* () {
       const store = yield* storeFixture;
@@ -2990,6 +3057,60 @@ describe("decisionSideChat MCP toolkit", () => {
       }),
   );
 
+  it.live("distinguishes guarded picks from missing undoability and ineligible cards", () =>
+    Effect.gen(function* () {
+      const store = yield* storeFixture;
+      store.messages.push(opening());
+      const { reversible: _reversible, ...card } = store.card;
+      const guard = { class: "money", specifics: "Charge a fee." };
+      yield* Effect.gen(function* () {
+        yield* read();
+        for (const decision of [
+          card,
+          { ...card, reversible: null },
+          { ...card, reversible: { value: false } },
+        ]) {
+          store.card = decision;
+          const result = yield* answer();
+          expect(result.isError).toBe(true);
+          expect(result.content[0]).toMatchObject({
+            text: expect.stringContaining(
+              JSON.stringify(
+                "Nothing was recorded. A desk has to mark this card as undoable before you can answer it from the chat. The Inbox button above works now. Tell the person that first, including why. Then show the card with decision_show.",
+              ),
+            ),
+          });
+        }
+        for (const decision of [
+          { ...card, guard },
+          { ...card, guard, reversible: { value: true } },
+        ]) {
+          store.card = decision;
+          expect((yield* answer()).content[0]).toMatchObject({
+            text: expect.stringContaining(
+              JSON.stringify(
+                "Nothing was recorded. This guarded card needs confirmation in the Inbox. Tell the person that first, including why. Then show the card with decision_show. Point to its Inbox button.",
+              ),
+            ),
+          });
+        }
+        for (const decision of [
+          { ...card, need: "approval" },
+          { ...card, need: "hands" },
+          { ...card, choices: [] },
+        ]) {
+          store.card = decision;
+          expect((yield* answer()).content[0]).toMatchObject({
+            text: expect.stringContaining(
+              "Nothing was recorded. Only reversible decisions with choices can be answered here.",
+            ),
+          });
+        }
+        expect(store.submissions).toEqual([]);
+      }).pipe(Effect.provide(chatServer(store)));
+    }),
+  );
+
   it.live("fails closed on each capability read and every unsafe, stale or incomplete card", () =>
     Effect.gen(function* () {
       const store = yield* storeFixture;
@@ -3014,9 +3135,7 @@ describe("decisionSideChat MCP toolkit", () => {
         const { need: _need, reversible: _reversible, ...withoutBoth } = original;
         for (const card of [
           { ...withoutBoth, reversible: { value: true } },
-          { ...withoutBoth, need: "decision" },
-          ...["approval", "hands", "unknown"].map((need) => ({ ...original, need })),
-          { ...original, reversible: { value: false } },
+          { ...original, need: "unknown" },
           { ...original, state: "resolved" },
           { ...original, state: "answered" },
           { ...original, answer: { submissionKey: "another" } },
@@ -3028,7 +3147,6 @@ describe("decisionSideChat MCP toolkit", () => {
           { ...original, contentChangedAt: Number.NaN },
           { ...original, title: "Changed" },
           { ...original, choices: [{ value: "renew", label: "Changed" }] },
-          { ...original, choices: [] },
           {
             ...original,
             rows: [{ key: "region", label: "Region", options: [{ value: "west", label: "West" }] }],
@@ -3037,12 +3155,6 @@ describe("decisionSideChat MCP toolkit", () => {
           store.card = card;
           expect((yield* answer()).isError).toBe(true);
         }
-        store.card = { ...original, guard: { class: "money", specifics: "Charge a fee." } };
-        expect((yield* answer()).content[0]).toMatchObject({
-          text: expect.stringContaining(
-            "Nothing was recorded. This guarded card needs confirmation in the Inbox.",
-          ),
-        });
         store.card = original;
         expect((yield* answer({ contentDigest: "old" })).content[0]).toMatchObject({
           text: expect.stringContaining("Nothing was recorded. The card or message changed"),
@@ -3383,6 +3495,45 @@ describe("decisionSideChat MCP toolkit", () => {
           expect(store.submissions).toEqual([]);
         }).pipe(Effect.provide(chatServer(store)));
       }),
+  );
+
+  it.live.each([false, true])("distinguishes numbers from labels with edits %s", (sideChatEdits) =>
+    Effect.gen(function* () {
+      const store = yield* storeFixture;
+      store.capability = { status: 200, body: { sideChatAnswers: true, sideChatEdits } };
+      const original = store.card;
+      const durations = {
+        ...original,
+        choices: ["1 year", "2 years", "3 years"].map((label) => ({ value: label, label })),
+      };
+      const times = {
+        ...original,
+        choices: ["2 pm", "3 pm", "4 pm"].map((label) => ({ value: label, label })),
+      };
+      yield* Effect.gen(function* () {
+        for (const choice of ["3 pm", "4 pm"]) {
+          expect((yield* pickOnCard(store, times, "3", { choice })).isError).toBe(true);
+        }
+        const days = {
+          ...original,
+          choices: ["30 days", "60 days", "90 days"].map((label) => ({ value: label, label })),
+        };
+        for (const words of ["no 60 days", "60 days 👎"]) {
+          expect((yield* pickOnCard(store, days, words, { choice: "60 days" })).isError).toBe(true);
+        }
+        expect(store.submissions).toEqual([]);
+        for (const [card, words, choice] of [
+          [original, "Renew is the clear one", "renew"],
+          [original, "2 sounds good", "cancel"],
+          [original, "go with 2, it's cheaper", "cancel"],
+          [times, "3 pm", "3 pm"],
+          [days, "let's do 60 days", "60 days"],
+          [durations, "3 year please", "3 years"],
+        ] as const) {
+          expect((yield* pickOnCard(store, card, words, { choice })).isError, words).toBe(false);
+        }
+      }).pipe(Effect.provide(chatServer(store)));
+    }),
   );
 
   it.live("accepts explicit picks, matching numbers and delegation", () =>

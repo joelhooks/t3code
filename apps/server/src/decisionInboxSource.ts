@@ -128,6 +128,8 @@ export const chatAnswerRefusals = {
   guarded: "This guarded card needs confirmation in the Inbox.",
   answer_disabled: "Side-chat answers are off or unavailable.",
   ineligible_answer: "Only reversible decisions with choices can be answered here.",
+  not_undoable:
+    "A desk has to mark this card as undoable before you can answer it from the chat. The Inbox button above works now.",
   unclear_answer: "The message doesn't clearly select that option or ask me to pick.",
   missing_answer: "I couldn't verify a new answer from you in this chat.",
   stale_answer: "The card or message changed or is no longer current.",

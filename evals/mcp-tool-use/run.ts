@@ -3017,7 +3017,12 @@ export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(fun
   if (decision && name === "decision_AnswerDecision_send" && mock === undefined) {
     const refusal = decision.guard
       ? "guarded"
-      : (testCase.setup.sideChat?.answerRefusal ?? "unclear_answer");
+      : (testCase.setup.sideChat?.answerRefusal ??
+        (decision.kind === "decision" &&
+        decision.choices.length > 0 &&
+        decision.reversible?.value !== true
+          ? "not_undoable"
+          : "unclear_answer"));
     const error = new DecisionInboxSideChatError(
       refusal === "outcome_unknown" ? { code: refusal } : { code: "invalid_request", refusal },
     );

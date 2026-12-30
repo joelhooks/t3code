@@ -507,6 +507,14 @@ it.effect("caps the side chat context block without summarizing discarded parent
     const context = handoff.summaryText;
     assert.include(context, "decision_GetDecision_ask");
     assert.include(context, "decision_CloseDecision_send");
+    assert.include(
+      context,
+      "Nothing was recorded. This guarded card needs confirmation in the Inbox.",
+    );
+    assert.include(
+      context,
+      "Nothing was recorded. A desk has to mark this card as undoable before you can answer it from the chat. The Inbox button above works now.",
+    );
     assert.isBelow(summarizedItems, parentItems.length);
 
     assert.include(context, "- Earlier items truncated.");
