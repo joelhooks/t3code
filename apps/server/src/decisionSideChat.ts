@@ -524,6 +524,66 @@ export function readSideChatMessages(
   };
 }
 
+// The attachment stores formatAskHomeDecisionPrompt text. The content digest omits
+// displayed terms such as the reason, stakes and facts.
+function sideChatCardPrompt(item: DecisionInboxItem) {
+  const desk = item.desk?.trim();
+  const status = item.statusSummary?.trim();
+  const details = [`Item: ${item.itemId} (${item.project})`];
+  if (desk) details.push(`Desk: ${desk}`);
+  details.push(`Kind: ${item.kind}, ${item.urgency}${item.dueBy ? `, due ${item.dueBy}` : ""}`);
+  if (status) details.push(`Status: ${status}`);
+  if (item.why) details.push(`Why: ${item.why}`);
+  if (item.stakes) details.push(`Stakes: ${item.stakes}`);
+  if (item.reversible) {
+    const { value, why } = item.reversible;
+    details.push(`Reversible: ${value ? "yes" : "no"}${why ? `, ${why}` : ""}`);
+  }
+  if (item.assumes?.length) details.push(`Assumes: ${item.assumes.join("; ")}`);
+  if (item.refs.length) details.push(`Refs: ${item.refs.join(", ")}`);
+
+  const sections = [
+    "Help me think through this decision. Don't answer it or act on it for me.",
+    `## ${item.title.replace(/\s+/gu, " ").trim()}`,
+    details.join("\n"),
+  ];
+  if (item.facts?.length) {
+    sections.push("Facts:\n" + item.facts.map(({ k, v }) => `- ${k}: ${v}`).join("\n"));
+  }
+  if (item.body.trim()) sections.push(truncate(item.body, 2_000));
+  for (const choice of item.choices) {
+    const options = choice.options.map((option) => {
+      const recommended = choice.suggest === option.id ? " (recommended)" : "";
+      return `- ${option.label}${recommended}${option.outcome ? `: ${option.outcome}` : ""}`;
+    });
+    sections.push([`${choice.label}:`, ...options].join("\n"));
+  }
+  if (item.rows) {
+    sections.push(
+      `${item.rows.label}:\n${item.rows.items.map((row) => `- ${row.label}`).join("\n")}`,
+    );
+  }
+  if (item.guard) sections.push(`Exact ${item.guard.class} specifics:\n${item.guard.specifics}`);
+  return sections.join("\n\n");
+}
+
+// Quick notes predate the wake instruction, and older clients omitted the secret reminder.
+// Match whole suffixes so a similar paragraph in the card is still checked.
+const originalNote =
+  "\n\nWork on the user's note and feedback for this decision. Investigate or draft what they asked for, then reply concisely with what you found or recommend so they can decide.";
+const noteWithWake =
+  originalNote +
+  " If decision annotation or wake tools are available, record your summary and wake the card once finished.";
+const secretReminder =
+  "\n\nHard rule: Never ask the user to type a password, passcode, OTP, API key, or secret in chat, and never accept or run a command with a secret typed in chat (chat messages are persisted in transcripts). If the user offers to type one, stop them before they send it, never use it, and direct them to `request_secret`, the composer Add Secret action, or an interactive terminal pane instead. When the user proactively attaches a secret file reference via Add Secret, consume it from that file path without ever echoing, printing, or logging its value.";
+const sideChatPromptEndings = new Set([
+  "",
+  originalNote,
+  noteWithWake,
+  secretReminder,
+  noteWithWake + secretReminder,
+]);
+
 export function currentSideChatTerms(
   item: DecisionInboxItem,
   record: RemoteCardRecord,
@@ -539,44 +599,12 @@ export function currentSideChatTerms(
     return false;
   const opening = message.opening;
   if (!opening) return true;
-  // Older clients store rendered options, with no digest. The app's instruction and secret
-  // handling reminder follow the final choice block. Neither is part of the person's words.
-  const options = item.choices
-    .map((choice) =>
-      [
-        choice.label + ":",
-        ...choice.options.map(
-          (option) =>
-            "- " +
-            option.label +
-            (choice.suggest === option.id ? " (recommended)" : "") +
-            (option.outcome ? ": " + option.outcome : ""),
-        ),
-      ].join("\n"),
-    )
-    .join("\n\n");
-  const beforeInstruction = opening.prompt
-    .replace(/\n\nHard rule: Never ask the user [^\n]+logging its value\.$/u, "")
-    .replace(
-      /\n\nWork on the user's note and feedback for this decision\. [^\n]+once finished\.$/u,
-      "",
-    );
-  const guard = item.guard
-    ? "\n\nExact " + item.guard.class + " specifics:\n" + item.guard.specifics
-    : "";
-  const suffix = (options ? "\n\n" + options : "") + guard;
-  if (opening.title !== item.title || !beforeInstruction.endsWith(suffix)) return false;
-  // Anchor the first choice to the preceding body, facts or item metadata. A suffix alone
-  // also matches a card that lost its first question.
-  const prefix = beforeInstruction.slice(0, beforeInstruction.length - suffix.length);
-  if (item.body.trim()) return prefix.endsWith("\n\n" + truncate(item.body, 2_000));
-  if (item.facts?.length)
-    return prefix.endsWith(
-      "\n\nFacts:\n" + item.facts.map(({ k, v }) => "- " + k + ": " + v).join("\n"),
-    );
-  return prefix
-    .slice(prefix.lastIndexOf("\n\n") + 2)
-    .startsWith("Item: " + item.itemId + " (" + item.project + ")");
+  if (opening.title !== item.title) return false;
+  const prompt = sideChatCardPrompt(item);
+  return (
+    opening.prompt.startsWith(prompt) &&
+    sideChatPromptEndings.has(opening.prompt.slice(prompt.length))
+  );
 }
 
 export function boundTo(record: RemoteCardRecord, scope: SideChatScope) {
