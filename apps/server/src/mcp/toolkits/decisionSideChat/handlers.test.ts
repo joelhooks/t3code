@@ -563,7 +563,7 @@ function human(text: string, id = "message", offset = 2, typed = true) {
     creationSource: "mobile",
     text,
   });
-  return withClientSender(message, { ...person, receivedAt }, typed);
+  return withClientSender(message, { ...person, receivedAt }, { typedByPerson: typed });
 }
 
 function opening(words = "renew", id = "opening") {
@@ -946,8 +946,12 @@ describe("decisionSideChat MCP toolkit", () => {
             { ...reply, ...editedSender(reply, edit, receivedAt) },
             { ...reply, createdBy: "agent", creationSource: "mcp" },
             human("prefilled", "message", 2, false),
-            withClientSender(reply, { ...unbound, receivedAt }, true),
-            withClientSender(reply, { ...person, deviceType: "bot", receivedAt }, true),
+            withClientSender(reply, { ...unbound, receivedAt }, { typedByPerson: true }),
+            withClientSender(
+              reply,
+              { ...person, deviceType: "bot", receivedAt },
+              { typedByPerson: true },
+            ),
             makeMessage(BOUND_THREAD_ID, reply.id, receivedAt, { role: "user", text: "renew" }),
             { ...reply, threadId: UNBOUND_THREAD_ID },
           ] as const) {
