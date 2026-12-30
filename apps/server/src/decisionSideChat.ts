@@ -379,22 +379,33 @@ const generic = new Set([
   "on",
 ]);
 
-function exactLabelPick(choice: DecisionInboxItem["choices"][number], text: string) {
-  const direct = optionText(text);
-  const request = direct
-    .replace(/^(?:(?:yes|ok|okay|please),? )+/u, "")
+const politeLead = /^(?:(?:yes|ok|okay|please|just),? )+/u;
+
+function stripPoliteWords(words: string) {
+  return words
+    .replace(politeLead, "")
     .replace(/(?:[🙏👍👏🙂😊🙌🤝❤][\ufe0f\p{Emoji_Modifier}]*)+$/u, "")
     .trimEnd()
     .replace(/,? (?:please|thanks|thank you|today)$/u, "");
-  const names = new Set([
+}
+
+function exactLabelPick(choice: DecisionInboxItem["choices"][number], text: string) {
+  const direct = optionText(text);
+  const selection = /^(?:go with|pick|choose|make it) /u;
+  const withoutLead = direct.replace(politeLead, "");
+  const request = stripPoliteWords(direct);
+  // A selection phrase or a polite word can itself be part of the label.
+  for (const name of new Set([
     direct,
+    direct.replace(selection, ""),
+    withoutLead,
+    withoutLead.replace(selection, ""),
     request,
-    request.replace(/^(?:go with|pick|choose|make it) /u, ""),
-  ]);
-  if (!choice.options.some((option) => names.has(optionText(option.label)))) return;
-  return choice.options.filter(
-    (option) => names.has(optionText(option.label)) || names.has(optionText(option.id)),
-  );
+    request.replace(selection, ""),
+  ])) {
+    if (choice.options.some((option) => optionText(option.label) === name))
+      return exactOption(choice, name);
+  }
 }
 
 export function matchesSideChatChoice(
@@ -710,8 +721,20 @@ function editWords(text: string) {
 }
 
 function isSideChatEditRequest(text: string, item: DecisionInboxItem) {
-  const words = editWords(text);
+  const words = stripPoliteWords(optionText(text));
   if (/^(?:undo|take back|revert|restore|put .+ back)\b/u.test(words)) return true;
+  if (
+    /^(?:drop|remove|delete|clear|rename|reword|shorten|add option)\b|\banything but\b/u.test(words)
+  ) {
+    const phrase = " " + tokens(text).join(" ") + " ";
+    const mentions = (name: string) => phrase.includes(" " + tokens(name).join(" ") + " ");
+    if (
+      item.choices.some(({ options }) =>
+        options.some(({ id, label }) => mentions(id) || mentions(label)),
+      )
+    )
+      return true;
+  }
   const verb = editVerb.exec(words)?.[0];
   if (!verb) return false;
   const { subject } = editSubject(words.slice(verb.length).trim());
@@ -724,21 +747,30 @@ function isSideChatEditRequest(text: string, item: DecisionInboxItem) {
   );
 }
 
-export function namesSideChatEdit(text: string, edits?: readonly PersonEdit[] | null) {
+const editObject =
+  /\b(?:edits?|title|headline|status(?:summary)?|summary|why|reason|rationale|facts?|dropping|removals?|options?|choice changes?|(?:restore|put|remove|drop) (?:the )?choice)\b/u;
+
+export function namesSideChatEdit(text: string, bareUndoIsAmbiguous: boolean) {
   const words = editWords(text);
-  if (words === "undo") return !!edits?.length;
-  const directive = editParts(words)[0]!.part.split(/\s+(?:because|since|as)\s+/u, 1)[0]!;
-  if (
-    /^(?:undo|take back|revert) (?:my |the |that |this )?(?:answer|pick|vote|choice)\b(?! (?:changes?|edits?)\b)/u.test(
-      directive,
+  if (words === "undo") return bareUndoIsAmbiguous;
+  let foundUndo = false;
+  for (const { part } of editParts(words)) {
+    const start = part.search(/\b(?:undo|take back|revert|restore|put .+ back)\b/u);
+    if (start < 0) {
+      if (foundUndo && /^i mean\b/u.test(part) && editObject.test(part)) return true;
+      continue;
+    }
+    foundUndo = true;
+    const directive = part.slice(start).split(/\s+(?:because|since|as)\s+/u, 1)[0]!;
+    if (
+      /^(?:undo|take back|revert) (?:my |the |that |this )?(?:answer|pick|vote|choice)\b(?! (?:changes?|edits?|removals?)\b)/u.test(
+        directive,
+      )
     )
-  )
-    return false;
-  return (
-    /\b(?:edits?|title|headline|status(?:summary)?|summary|why|reason|rationale|facts?|dropping|(?:option|choice) changes?|(?:restore|put|remove|drop) (?:the )?(?:option|choice))\b/u.test(
-      directive,
-    ) || matchesSideChatTakeBackEdit(words)
-  );
+      continue;
+    if (editObject.test(directive)) return true;
+  }
+  return !foundUndo && editObject.test(words);
 }
 
 // Mask each quote at its original length so separators inside it stay part of the value.
@@ -926,11 +958,11 @@ function editClauses(text: string) {
   return clauses;
 }
 
-function matchesValue({ verb, replacement }: EditClause, value: string | null) {
+function matchesValue({ verb, replacement }: EditClause, value: string | null, current?: string) {
   if (removeVerb.test(verb)) return value === null && replacement === undefined;
   if (!value?.trim()) return false;
   return replacement === undefined
-    ? /^(?:shorten|rewrite|reword|fix|tighten)$/u.test(verb)
+    ? !!current?.trim() && /^(?:shorten|rewrite|reword|fix|tighten)$/u.test(verb)
     : !!literal(replacement) && literal(replacement) === literal(value);
 }
 
@@ -948,7 +980,7 @@ function factChangeAllowed(
   if (after && (!grounded(after.label) || !grounded(after.value) || !after.label.trim()))
     return false;
   if (before && after && (before.k !== after.label || before.v === after.value)) return false;
-  if (!matchesValue(clause, after?.value ?? null)) return false;
+  if (!matchesValue(clause, after?.value ?? null, before?.v)) return false;
   // A facts patch replaces the list. Every other entry must survive in order.
   const expected = current.filter((fact) => fact !== before);
   const rest = (next ?? []).filter((fact) => fact !== after);
@@ -1037,7 +1069,7 @@ export function matchesSideChatEdit(
       const value = patch[key];
       if (
         value === undefined ||
-        !matchesValue(clause, value) ||
+        !matchesValue(clause, value, item[key]) ||
         (value === null ? !item[key] : value === item[key] || !grounded(value))
       )
         return false;

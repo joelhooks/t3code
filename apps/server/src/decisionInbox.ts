@@ -2378,8 +2378,12 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
       chat?.itemId !== item.itemId ||
       chat.project !== item.project ||
       chat.latest?.messageId !== input.messageId ||
+      chat.latest.words.length > 4000 ||
       isSideChatQuestion(chat.latest.words) ||
-      namesSideChatEdit(chat.latest.words, record.personEdits)
+      namesSideChatEdit(
+        chat.latest.words,
+        item.status !== "answered" && !!record.personEdits?.length,
+      )
     )
       return yield* invalidChat();
     const own = yield* ownsAnswer(record, input);
