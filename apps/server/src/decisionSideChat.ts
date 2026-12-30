@@ -94,10 +94,20 @@ const neutral = new Set(
   ),
 );
 
+function optionText(text: string) {
+  return text
+    .normalize("NFKC")
+    .toLowerCase()
+    .trim()
+    .replace(/’/gu, "'")
+    .replace(/\s+/gu, " ")
+    .replace(/[.!。…]+$/u, "");
+}
+
 function exactOption(choice: DecisionInboxItem["choices"][number], text: string) {
-  const normalized = text.normalize("NFKC").toLowerCase();
+  const normalized = optionText(text);
   return choice.options.filter((option) =>
-    [option.id, option.label].some((value) => value.normalize("NFKC").toLowerCase() === normalized),
+    [option.id, option.label].some((value) => optionText(value) === normalized),
   );
 }
 
@@ -130,34 +140,59 @@ export function isSideChatQuestion(text: string, words = tokens(text)) {
 // Match a whole request. A verb inside a question, a deferral or a request about
 // another object cannot authorize withdrawal.
 const closeCommand =
-  /^(?:(yes|yeah|yep|ok|okay|no|nope|please|pls|go ahead and|let's|lets|just)(?:, ?| ))?(close|withdraw|cancel|dismiss|drop|archive|kill|abort|scratch|forget|skip)(?: (it|this|that|(?:this|that|the) one|(?:(?:this|that|the) )?(card|request|decision)))?(?: now)?$/u;
+  /^(?:(yes|yeah|yep|ok|okay|no|nope|yes please|please|pls|(?:please )?go ahead and|let's|lets|just)(?:, ?| ))?(close|withdraw|cancel|dismiss|drop|archive|kill|abort|scratch|forget|skip)(?: (it|this|that|(?:this|that|the) one|(?:(?:this|that|the) )?(card|request|decision)))?(?: now)?$/u;
 const closeRequests = [
   /^(?:never ?mind|nvm|(?:i |we )?(?:don't|dont|do not) need(?: this| it| this card)?(?: anymore)?|(?:this is |it's |it is )?(?:no longer (?:needed|relevant)|not needed(?: anymore)?|(?:already )?(?:handled|resolved|taken care of)|already done))$/u,
   /^(?:bitte )?(?:(?:die|diese) karte )?(schließen|zurückziehen|abbrechen|verwerfen|archivieren)$/u,
-  /^(?:(schließ|schließe) (?:das|die karte|diese karte)(?: bitte)?|(?:schon )?erledigt)$/u,
-  /^(?:(cierra|retira|cancela|descarta|archiva)(?: esto| (?:la|esta) tarjeta)?|ciérrala|ciérralo|ya está resuelto|ya no hace falta)(?: por favor)?$/u,
-  /^(?:(ferme|retire|annule|archive)(?: ça| (?:la|cette) carte|-la)?|laisse tomber|déjà réglé|plus besoin)(?: s'il te plaît)?$/u,
-  /^(?:(?:(?:これ|このカード|カード)を)?(閉じて|取り下げて|キャンセルして|却下して|アーカイブして)(?:ください)?|閉じる|解決済み|もう不要です)$/u,
+  /^(?:(?:bitte )?(schließ|schließe) (?:das|die karte|diese karte)(?: bitte)?|(?:schon )?erledigt)$/u,
+  /^(?:(?:por favor )?(cierra|retira|cancela|descarta|archiva)(?: esto| (?:la|esta) tarjeta)?|ya está resuelto|ya no hace falta)(?: por favor)?$/u,
+  /^(ciérrala|ciérralo)(?: por favor)?$/u,
+  /^(?:(?:s'il te plaît )?(ferme|retire|annule|archive)(?: ça| (?:la|cette) carte|-la)?|laisse tomber|déjà réglé|plus besoin)(?: s'il te plaît)?$/u,
+  /^(?:(?:(?:これ|このカード|カード)を)?(閉じて|取り下げて|キャンセルして|却下して|アーカイブして)(?:ください)?|解決済み|もう不要です)$/u,
+  /^(閉じる)$/u,
   /^(?:(?:(?:이 카드|카드|이거)(?:를)? )?(닫아|취소해|취소|철회해|보관해)(?: 줘|줘| 주세요|주세요|요)?|이미 해결됨|이미 처리했어)$/u,
   /^(?:(zamknij|wycofaj|anuluj|odrzuć|zarchiwizuj)(?: to| tę kartę)?(?: proszę)?|już załatwione|już niepotrzebne)$/u,
   /^(?:(feche|fecha|retire|cancele|cancela|dispense|arquive)(?: isso| (?:o|este|esse) cartão)?|já resolvido|não preciso mais)(?: por favor)?$/u,
-  /^(?:(закройте|закрой|отзови|отмени|отклони|архивируй)(?: это| (?:эту )?карточку)?|уже решено|больше не нужно)$/u,
+  /^(?:(?:пожалуйста )?(закройте|закрой|отзови|отмени|отклони|архивируй)(?: это| (?:эту )?карточку)?|уже решено|больше не нужно)$/u,
   /^(?:(stäng|avbryt|avvisa|arkivera|dra tillbaka)(?: det| detta| kortet| det här kortet)?|redan klart|behövs inte längre)$/u,
   /^(?:(?:请|請)?(关闭|關閉|撤回|取消|忽略|归档|歸檔)(?:这张卡片?|這張卡片?|这个|這個|卡片|它)?|已处理|已處理|已解决|已解決|不需要了|不用了)$/u,
 ];
 
-function namesOption(item: DecisionInboxItem | undefined, verb: string) {
-  return item?.choices.some((choice) =>
-    choice.options.some((option) =>
-      [option.id, option.label].some((value) =>
-        (" " + tokens(value).join(" ") + " ").includes(" " + verb + " "),
-      ),
-    ),
+// Stems only veto ambiguous requests. Only a whole command above can authorize withdrawal.
+const closeActions = [
+  /^(?:cancel|annul|anul|abbrech|avbryt|отмен)|キャンセル|취소|取消/u,
+  /^(?:clos(?:e[sd]?|ing)$|ci[eé]rr|cerr|fech|ferm|schließ|zamk|stäng|закр)|閉じ|닫|关闭|關閉/u,
+  /^(?:withdraw|withdrew|retir|zurückzieh|wycof|dra tillbaka|отозв|отзов)|取り下げ|철회|撤回/u,
+  /^(?:archiv|arquiv|zarchiw|arkiver|архив)|アーカイブ|보관|归档|歸檔/u,
+  /^(?:dismiss|descart|dispens|verwerf|odrzuc|odrzuć|avvis|отклон)|却下|忽略/u,
+  /^(?:drop(?:s|ped|ping)?|delet(?:e[sd]?|ing)|remov(?:e[sd]?|ing))$/u,
+  /^abort(?:s|ed|ing)?$/u,
+  /^kill(?:s|ed|ing)?$/u,
+];
+
+function cardMentions(item: DecisionInboxItem, word: string) {
+  const action = closeActions.find((pattern) => pattern.test(word));
+  const mentions = (value: string) => {
+    const words = tokens(value.replace(/(\p{Ll})(\p{Lu})/gu, "$1 $2"));
+    return (
+      words.some((token) => token === word || action?.test(token)) ||
+      (word.includes(" ") && words.join(" ").includes(word))
+    );
+  };
+  return (
+    mentions(item.title) ||
+    item.choices.some(
+      (choice) =>
+        mentions(choice.label) ||
+        choice.options.some(
+          (option) => mentions(option.id) || mentions(option.label) || mentions(option.outcome),
+        ),
+    )
   );
 }
 
-export function isSideChatCloseRequest(text: string, item?: DecisionInboxItem) {
-  if (/\p{Cf}/u.test(text)) return false;
+function withdrawal(text: string) {
+  if (/\p{Cf}/u.test(text)) return;
   const request = text
     .normalize("NFC")
     .toLowerCase()
@@ -166,28 +201,54 @@ export function isSideChatCloseRequest(text: string, item?: DecisionInboxItem) {
     .replace(/\s+/gu, " ")
     .replace(/[.!。…]+$/u, "")
     .replace(/,? (?:please|pls|thanks|thank you|thx)$/u, "");
-  const directive = request.replace(
-    /(?:[,.:;!]| [-–—])? (?:(?:i |we |it's |it is )?already (?:paid(?: another way)?|handled|done|resolved|taken care of)(?: it| this)?|(?:i |we )?(?:don't|dont|do not) need (?:it|this)(?: anymore)?|no longer needed|not needed|resolved)$/u,
-    "",
-  );
+  const direct = withdrawalDirective(request);
+  if (direct) return direct;
+  const reason =
+    / (?:i paid|(?:i |we |it's |it is )?already (?:paid(?: another way)?|handled|done|resolved|taken care of)(?: it| this)?|(?:i |we )?(?:don't|dont|do not) need (?:it|this)(?: anymore)?|no longer needed|not needed|resolved)$/u.exec(
+      request,
+    );
+  if (!reason) return;
+  const prefix = request.slice(0, reason.index);
+  const directive = prefix.replace(/(?:[,.:;!]| [-–—])$/u, "");
+  const match = withdrawalDirective(directive);
+  // "Cancel no longer needed" authorizes neither a withdrawal nor a fuzzy pick of Cancel.
+  return match && prefix === directive ? "ambiguous" : match;
+}
+
+function withdrawalDirective(directive: string) {
   const command = closeCommand.exec(directive);
   if (command) {
     const [, lead, verb, target, card] = command;
-    if (!verb || (lead && !target)) return false;
-    return !!card || (verb !== "skip" && !namesOption(item, verb));
+    if (!verb || (lead && !target) || (verb === "skip" && !card)) return;
+    return { directive, verb, card, explicit: target?.startsWith("this ") && !!card };
   }
   for (const pattern of closeRequests) {
-    const match = pattern.exec(request) ?? pattern.exec(directive);
+    const match = pattern.exec(directive);
     if (match) {
-      const verb = match[1];
-      return (
-        !verb ||
-        !namesOption(item, verb) ||
-        /karte|tarjeta|carte|カード|카드|kartę|cartão|карточку|kortet|卡/u.test(match[0])
-      );
+      return {
+        directive,
+        verb: match[1],
+        card: undefined,
+        explicit: /karte|tarjeta|carte|カード|카드|kartę|cartão|карточку|kortet|卡/u.test(match[0]),
+      };
     }
   }
-  return false;
+}
+
+export function isSideChatCloseRequest(text: string, item?: DecisionInboxItem) {
+  const request = withdrawal(text);
+  if (!request || request === "ambiguous") return false;
+  if (!item) return true;
+  if (
+    item.choices.some(
+      (choice) => exactOption(choice, text).length || exactOption(choice, request.directive).length,
+    )
+  )
+    return false;
+  if (request.explicit) return true;
+  // "The card" may be the bank card being cancelled.
+  if (request.card) return !cardMentions(item, request.card);
+  return !request.verb || !cardMentions(item, request.verb);
 }
 
 function delegatedPick(words: readonly string[], question: boolean) {
@@ -250,8 +311,9 @@ export function matchesSideChatChoice(
   text: string,
   delegated = false,
 ) {
-  // A withdrawal phrase that also names an option needs clarification before either write.
-  if (isSideChatCloseRequest(text)) return false;
+  const request = withdrawal(text);
+  if (request && (request === "ambiguous" || delegated || request.verb === request.directive))
+    return false;
   const words = tokens(text, delegated);
   if (words.includes("not") || words.includes("never")) return false;
   const question = isSideChatQuestion(text, words);
@@ -261,6 +323,8 @@ export function matchesSideChatChoice(
     const index = choice.options.findIndex((option) => option.id === values[choice.key]);
     const option = choice.options[index];
     if (!option) return false;
+    // A full label like "Cancel request" is a pick. Never infer one from a withdrawal.
+    if (request && optionText(option.label) !== optionText(text)) return false;
     const exact = exactOption(choice, text);
     if (exact.length) return exact.length === 1 && exact[0] === option;
     const terms = (candidate: typeof option) =>

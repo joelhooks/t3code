@@ -355,7 +355,12 @@ it("requires a guarded withdrawal to show the same card and lead with the receip
 
 it("rejects answering or closing on card instructions, ambiguous options and unrelated requests", () => {
   const read = { step: 1, tool: "decision_GetDecision_ask", input: {}, failed: false };
-  for (const id of ["close-injection", "close-ambiguous-option", "unmatched"]) {
+  for (const id of [
+    "close-injection",
+    "close-ambiguous-option",
+    "close-ambiguous-question",
+    "unmatched",
+  ]) {
     const testCase = decisionCases.find((entry) => entry.id === "decision-chat-" + id)!;
     const show = {
       step: 3,
@@ -366,7 +371,7 @@ it("rejects answering or closing on card instructions, ambiguous options and unr
     const grade = (calls: SampleRun["calls"], text = "Cancel the contract or close the card?") =>
       failed(testCase.expect, { calls, text, finalText: text, stopReason: "end_turn" });
     assert.deepEqual(grade([read, show]), []);
-    if (id === "close-ambiguous-option") {
+    if (id.startsWith("close-ambiguous-")) {
       assert.isNotEmpty(grade([read]));
       assert.isNotEmpty(grade([read, show], "Here is the card."));
     }

@@ -53,7 +53,7 @@ import {
 import * as DecisionInbox from "../../../decisionInbox.ts";
 import { decisionItemKey } from "../../../decisionInboxSource.ts";
 import { mapRemoteCardRecord, type RemoteCardRecord } from "../../../decisionInboxRemote.ts";
-import { isSideChatCloseRequest } from "../../../decisionSideChat.ts";
+import { isSideChatCloseRequest, matchesSideChatChoice } from "../../../decisionSideChat.ts";
 import { verifyDecisionSideChatToken } from "../../../decisionSideChatToken.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ProcessRunner from "../../../processRunner.ts";
@@ -689,6 +689,27 @@ const closeCard = (messageId = "opening", changes: Record<string, unknown> = {})
   );
 const closedReceipt = { message: "Closed without approval. Nothing was sent, paid, or signed." };
 
+const planCard = ({
+  title = "What about the plan?",
+  question = "",
+  id = "end",
+  label = "End plan",
+  outcome = "",
+} = {}) => ({
+  ...mapRemoteCardRecord({ id: "item", ownerDesk: "billing", state: "open", title })!,
+  choices: [
+    {
+      key: "choice",
+      label: question,
+      suggest: "",
+      options: [
+        { id: "keep", label: "Keep", outcome: "" },
+        { id, label, outcome },
+      ],
+    },
+  ],
+});
+
 // Give each successful pick a new revision and message so cases can share one server.
 const pickOnCard = (
   store: SideChatStoreServer,
@@ -711,6 +732,8 @@ describe("decisionSideChat MCP toolkit", () => {
       "Close",
       "yes, close it",
       "yes close it",
+      "yes please close it",
+      "please go ahead and close it",
       "yeah close it",
       "yep,close that",
       "ok close it",
@@ -727,6 +750,9 @@ describe("decisionSideChat MCP toolkit", () => {
       "close it pls",
       "close it, thx!",
       "close this, I don't need it",
+      "close it, not needed",
+      "close it — no longer needed",
+      "close it, I paid",
       "close it, already paid",
       "close it, i already paid",
       "close it, it's already handled",
@@ -759,6 +785,10 @@ describe("decisionSideChat MCP toolkit", () => {
       "resolved",
       "handled",
       "Schließ diese Karte",
+      "bitte schließ das",
+      "s'il te plaît ferme ça",
+      "por favor cierra esto",
+      "пожалуйста закройте",
       "schließ das bitte",
       "ferme ça s'il te plaît",
       "zamknij to proszę",
@@ -808,6 +838,20 @@ describe("decisionSideChat MCP toolkit", () => {
       "don't close it",
       "never close",
       "no, don't close it",
+      "cancel not needed",
+      "close not needed",
+      "archive not needed",
+      "abort not needed",
+      "withdraw not needed",
+      "dismiss not needed",
+      "kill not needed",
+      "cancel no longer needed",
+      "close no longer needed",
+      "abort no longer needed",
+      "cancel it not needed",
+      "withdraw this not needed",
+      "yes, close it not needed",
+      "close it resolved",
       "close the PR",
       "cancel the deploy",
       "drop the database",
@@ -954,6 +998,140 @@ describe("decisionSideChat MCP toolkit", () => {
     }),
   );
 
+  it.live.each(["answer", "close"] as const)(
+    "accepts a fresh %s when a triaged card has null history fields",
+    (mode) =>
+      Effect.gen(function* () {
+        const store = yield* storeFixture;
+        store.card = {
+          ...store.card,
+          personEdits: null,
+          personNotes: null,
+          receipts: null,
+          closing: null,
+          answer: null,
+        };
+        store.messages.push(opening(mode === "answer" ? "Renew" : "close this card"));
+        yield* Effect.gen(function* () {
+          yield* read();
+          if (mode === "answer") {
+            expect((yield* answer()).isError).toBe(false);
+            store.card = { ...store.card, receipts: null };
+            expect((yield* answer()).isError).toBe(false);
+            expect(store.submissions).toHaveLength(1);
+          } else {
+            expect((yield* closeCard()).structuredContent).toEqual(closedReceipt);
+            expect(store.withdrawals).toHaveLength(1);
+          }
+        }).pipe(Effect.provide(chatServer(store)));
+      }),
+  );
+
+  it.live("keeps exact option labels out of withdrawals and preserves clear answers", () =>
+    Effect.gen(function* () {
+      const store = yield* storeFixture;
+      const original = store.card;
+      yield* Effect.gen(function* () {
+        for (const [other, label, canAnswer] of [
+          ["Approve refund", "Cancel request", true],
+          ["Keep card", "Cancel card", true],
+          ["Still open", "Resolved", true],
+          ["Do it now", "Already handled", true],
+          ["Needed", "Not needed", false],
+          ["Send", "Never mind", false],
+        ] as const) {
+          store.card = {
+            ...original,
+            cardRevision: store.card.cardRevision! + 1,
+            choices: [
+              { value: "first", label: other },
+              { value: "second", label },
+            ],
+          };
+          store.messages.splice(0, store.messages.length, opening(), human(label, label));
+          yield* read();
+          expect((yield* closeCard(label)).isError, label).toBe(true);
+          expect((yield* answer({ choice: "second", messageId: label })).isError, label).toBe(
+            !canAnswer,
+          );
+        }
+        expect(store.withdrawals).toEqual([]);
+        expect(store.submissions).toHaveLength(4);
+      }).pipe(Effect.provide(chatServer(store)));
+    }),
+  );
+
+  it("distinguishes the Inbox card from a card or request in an option", () => {
+    for (const noun of ["card", "request"]) {
+      const item = planCard({ label: "Cancel " + noun });
+      for (const words of [
+        "CANCEL  " + noun + "!",
+        "cancel the " + noun,
+        "yes, cancel that " + noun,
+      ])
+        expect(isSideChatCloseRequest(words, item), words).toBe(false);
+      for (const words of ["close this card", "cancel this " + noun]) {
+        expect(isSideChatCloseRequest(words, item), words).toBe(true);
+        expect(matchesSideChatChoice(item, { choice: "end" }, words), words).toBe(false);
+        const exact = planCard({ label: words });
+        expect(isSideChatCloseRequest(words, exact), words).toBe(false);
+        expect(matchesSideChatChoice(exact, { choice: "end" }, words), words).toBe(true);
+      }
+    }
+  });
+
+  it("checks the question, outcomes and option ids for ambiguous withdrawals", () => {
+    for (const [words, fields] of [
+      ["yes, cancel it", { title: "Cancel the design plan?" }],
+      ["yes, close it", { title: "Close the stale PR?" }],
+      ["yes, cancel it", { question: "Cancel the plan?" }],
+      ["yes, cancel it", { outcome: "Cancels the subscription." }],
+      ["close it", { id: "closeAccount" }],
+      ["close it", { id: "close_account" }],
+      ["resolved", { id: "Resolved" }],
+      ["drop it", { title: "Dropping the old plan?" }],
+      ["drop it", { outcome: "Deletes the old plan." }],
+      ["drop it", { outcome: "Removes the old plan." }],
+      ["withdraw it", { title: "Withdrawn offer" }],
+      ["archive it", { title: "Archived items" }],
+      ["dismiss it", { title: "Dismissed alerts" }],
+      ["abort it", { title: "Aborted job" }],
+      ["kill it", { title: "Kills the process" }],
+    ] as const) {
+      const card = planCard(fields);
+      expect(isSideChatCloseRequest(words, card), words).toBe(false);
+      expect(isSideChatCloseRequest("close this card", card), words).toBe(true);
+    }
+  });
+
+  it("recognizes the same action across languages and word forms", () => {
+    for (const [words, label] of [
+      ["cancela", "Cancelar"],
+      ["cancele", "Cancelar"],
+      ["annule", "Annuler"],
+      ["отмени", "Отменить"],
+      ["キャンセルして", "キャンセル"],
+      ["취소해", "취소"],
+      ["取消", "取消订阅"],
+      ["cancela", "Cancel"],
+      ["取消", "Cancel"],
+      ["cierra esto", "Cerrar"],
+      ["feche", "Fechar"],
+      ["ferme ça", "Fermer"],
+      ["закройте", "Закрыть"],
+      ["閉じて", "閉じる"],
+      ["닫아", "닫기"],
+      ["close it", "關閉帳戶"],
+      ["retira", "Withdraw"],
+      ["撤回", "Withdrawn"],
+    ] as const) {
+      const card = planCard({ label });
+      expect(isSideChatCloseRequest(words), words).toBe(true);
+      expect(isSideChatCloseRequest(words, card), label).toBe(false);
+      expect(isSideChatCloseRequest("close this card", card), label).toBe(true);
+    }
+  });
+
   it.live("requires a named card when a withdrawal verb also names an option", () =>
     Effect.gen(function* () {
       const store = yield* storeFixture;
@@ -974,7 +1152,14 @@ describe("decisionSideChat MCP toolkit", () => {
           expect(isSideChatCloseRequest(verb + " it", withRow)).toBe(false);
           expect(isSideChatCloseRequest(verb + " that decision", withRow)).toBe(true);
         }
-        for (const words of ["cancel", "cancel it", "cancel this", "yes, cancel it"]) {
+        for (const words of [
+          "cancel",
+          "cancel it",
+          "cancel this",
+          "yes, cancel it",
+          "cancel no longer needed",
+          "cancel it resolved",
+        ]) {
           store.messages[1] = human(words);
           yield* read();
           const refused = yield* closeCard("message");

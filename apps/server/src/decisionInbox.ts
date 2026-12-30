@@ -1399,7 +1399,7 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
     ids: { submissionKey: string; receiptId: string; closeReceiptId: string },
   ) {
     return (
-      (record.receipts !== undefined &&
+      (record.receipts != null &&
         (!Array.isArray(record.receipts) ||
           record.receipts.some(
             (receipt) =>
@@ -1408,12 +1408,12 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
               receipt.receiptId === ids.receiptId ||
               receipt.saidInChat?.messageId === messageId,
           ))) ||
-      (record.personEdits !== undefined &&
+      (record.personEdits != null &&
         (!Array.isArray(record.personEdits) ||
           record.personEdits.some(
             (edit) => !edit?.saidInChat || edit.saidInChat.messageId === messageId,
           ))) ||
-      (record.personNotes !== undefined &&
+      (record.personNotes != null &&
         (!Array.isArray(record.personNotes) ||
           record.personNotes.some(
             (note) =>
@@ -1500,7 +1500,7 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
         !record.contentDigest ||
         record.contentDigest !== sideChat.contentDigest ||
         item.choices.length === 0 ||
-        (record.receipts !== undefined && !Array.isArray(record.receipts)) ||
+        (record.receipts != null && !Array.isArray(record.receipts)) ||
         (recovered && recovered !== "undone"
           ? record.state !== "answered" ||
             existing?.said.messageId !== sideChat.messageId ||

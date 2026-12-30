@@ -191,8 +191,8 @@ export interface RemoteCardRecord {
   readonly contentChangedAt?: number | null;
   readonly undoForMs?: number;
   readonly undoUntil?: number | string | null;
-  readonly receipts?: ReadonlyArray<RemoteSubmissionReceipt>;
-  readonly personEdits?: ReadonlyArray<{ readonly saidInChat: SaidInChat }>;
+  readonly receipts?: ReadonlyArray<RemoteSubmissionReceipt> | null;
+  readonly personEdits?: ReadonlyArray<{ readonly saidInChat: SaidInChat }> | null;
   readonly personNotes?: ReadonlyArray<{
     readonly noteId: string;
     readonly receiptId: string;
@@ -200,8 +200,8 @@ export interface RemoteCardRecord {
     readonly cardRevision: number;
     readonly saidInChat?: SaidInChat;
     readonly withdrawn?: boolean;
-  }>;
-  readonly closing?: { readonly withdrawn?: boolean; readonly quote?: string };
+  }> | null;
+  readonly closing?: { readonly withdrawn?: boolean; readonly quote?: string } | null;
   readonly answer?: {
     readonly submissionKey?: string;
     readonly provenance?: {
@@ -329,7 +329,7 @@ export function recoverRemoteAnswer(
 ): RemoteDecisionAnswerResult | "undone" | undefined {
   const { submissionKey } = request;
   if (!submissionKey) return undefined;
-  if (record.receipts !== undefined && !Array.isArray(record.receipts)) return undefined;
+  if (record.receipts != null && !Array.isArray(record.receipts)) return undefined;
   const receipt = record.receipts?.find((entry) => entry?.submissionKey === submissionKey);
   if (receipt?.undone === true || receipt?.undoneAt != null) return "undone";
   const { answer } = record;
@@ -340,7 +340,7 @@ export function recoverRemoteAnswer(
   const fields = remoteAnswerFields(record, request);
   if (
     !receiptId ||
-    (record.receipts !== undefined && receipt?.receiptId !== receiptId) ||
+    (record.receipts != null && receipt?.receiptId !== receiptId) ||
     !recordedAt ||
     !undoUntil ||
     !matchesRemoteChoices(answer.values, fields.values) ||
