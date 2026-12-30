@@ -1139,6 +1139,8 @@ describe("decisionSideChat MCP toolkit", () => {
             ["drop 2 now", "hold"],
             ["drop the second now", "hold"],
             ["remove the second from the card", "hold"],
+            ["get rid of the second", "hold"],
+            ["get rid of 2 please", "hold"],
             ["everything except Renew", "renew"],
             ["anything other than Renew", "renew"],
             ["delete the Hold option", "hold"],
@@ -1179,6 +1181,44 @@ describe("decisionSideChat MCP toolkit", () => {
             (yield* pickOnCard(store, removeLabelCard, "remove the Archive option", {
               choice: "archive",
             })).isError,
+          ).toBe(true);
+          // Removal by position or explicit "option"/"card" must stay refused even when that option starts with the verb.
+          const dropSupportCard = {
+            ...card,
+            choices: [
+              { value: "renew", label: "Renew" },
+              { value: "drop_support", label: "Drop support for Node 18" },
+              { value: "wait", label: "Wait" },
+            ],
+          };
+          for (const words of [
+            "drop option 2",
+            "drop 2",
+            "drop the second option",
+            "drop the support option",
+            "drop support from the card",
+          ]) {
+            expect(
+              (yield* pickOnCard(store, dropSupportCard, words, { choice: "drop_support" }))
+                .isError,
+              words,
+            ).toBe(true);
+          }
+          const updateDocsCard = {
+            ...card,
+            choices: [
+              { value: "docs", label: "Update docs" },
+              { value: "hold", label: "Hold" },
+              { value: "wait", label: "Wait for legal" },
+            ],
+          };
+          expect(
+            (yield* pickOnCard(
+              store,
+              updateDocsCard,
+              "update the docs option to say Refresh docs",
+              { choice: "docs" },
+            )).isError,
           ).toBe(true);
           expect(store.submissions).toEqual([]);
         }).pipe(Effect.provide(chatServer(store)));
@@ -1279,6 +1319,9 @@ describe("decisionSideChat MCP toolkit", () => {
             "Renew, add 1 seat",
             "Renew and update the first page",
             "Renew and delete the old one",
+            "Renew and drop 2 seats",
+            "Renew, remove the second line item",
+            "Renew, drop the first draft",
             "Clear win for Renew",
           ]) {
             expect(
@@ -1343,6 +1386,14 @@ describe("decisionSideChat MCP toolkit", () => {
             "undo your edit, it's wrong",
             "undo that, I mean your edit",
             "your edit was wrong, undo it",
+            "undo that because your edit was wrong",
+            "your edit was wrong so undo it",
+            "undo the choice I just dropped",
+            "undo the choice you dropped",
+            "undo the choice you removed",
+            "undo the choice that I dropped",
+            "undo the choice wording change",
+            "undo my answer's edit",
             "I changed the title, take it back",
             "undo that, I meant the status change",
             "undo that, the status change",

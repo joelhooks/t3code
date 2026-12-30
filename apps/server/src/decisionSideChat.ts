@@ -789,7 +789,10 @@ function mentionsOptionPosition(index: number, words: readonly string[], isRemov
     const next = words[position + 1] ?? "";
     if (positionMarkers.has(prev) || positionMarkers.has(next)) return true;
     if (isRemoval && (isOrdinal || isDigit)) {
-      return position === 0 || (position === 1 && prev === "the");
+      return (
+        (position === 0 || (position === 1 && prev === "the")) &&
+        /^(?:|now|today|please|thanks|one|thing|button|from|for)$/u.test(next)
+      );
     }
     return false;
   });
@@ -844,19 +847,23 @@ function isSideChatEditRequest(text: string, item: DecisionInboxItem) {
     if (insideLabel(start, end)) continue;
     if (++checked > 24) break;
     const verbWord = action[0];
-    const isRemoval = removeVerb.test(verbWord);
+    const isRemoval = removeVerb.test(verbWord) || verbWord === "get rid of";
     const target = words.slice(end, end + 120).trim();
     const direct = (
       verbWord === "clear" ? target.replace(/^(?:out|off|away) /u, "") : target
     ).replace(/^(?:the )?(?:(?:option|choice) )?/u, "");
     const terms = verbWord === "clear" ? tokens(direct).slice(0, 1) : tokens(target);
     const matched: Array<{ readonly label: string }> = [];
+    let positional = false;
     for (const entries of prepared) {
       for (let index = 0; index < entries.length; index++) {
         const entry = entries[index]!;
+        const byPosition =
+          item.choices.length === 1 && mentionsOptionPosition(index, terms, isRemoval);
+        positional ||= byPosition;
         if (
           matchesDistinctTerms(entry.option, entry.distinct, terms) ||
-          (item.choices.length === 1 && mentionsOptionPosition(index, terms, isRemoval)) ||
+          byPosition ||
           startsWithName(direct, entry.option.label) ||
           startsWithName(direct, entry.option.id)
         ) {
@@ -867,6 +874,8 @@ function isSideChatEditRequest(text: string, item: DecisionInboxItem) {
     if (matched.length > 0) {
       // A shortened pick like "let's drop support" for "Drop support for Node 18" matches only its own multi-word label.
       const ownShortPick =
+        !positional &&
+        !/\b(?:options?|choices?|card|list)\b/u.test(target) &&
         !direct.startsWith(verbWord + " ") &&
         matched.every(({ label }) => label.startsWith(verbWord + " "));
       if (!ownShortPick) return true;
@@ -938,6 +947,9 @@ function adjacentPart(
 const undoAction =
   /\b(?:undo|take (?:(?:it|that|this|(?:my |the |that |this )?(?:answer|pick|vote|choice)) )?back|revert|restore|put .+ back|(?:cancel|change) my (?:answer|pick|vote|choice))\b/u;
 
+const editedChoice =
+  /\b(?:answer|pick|vote|choice)(?:'s)?(?: (?:that|which))? (?:(?:(?:i|you|we)(?:'ve| have)?|was|got) (?:just |already |accidentally )?(?:dropped|removed|deleted|renamed|reworded|edited|changed|added)|(?:(?:title|label|wording|status|reason) )?(?:changes?|edits?|removals?|renames?|drops?))\b(?! my mind)/u;
+
 export function namesSideChatEdit(text: string, bareUndoIsAmbiguous: boolean) {
   const words = editWords(text);
   if (words === "undo") return bareUndoIsAmbiguous;
@@ -955,18 +967,23 @@ export function namesSideChatEdit(text: string, bareUndoIsAmbiguous: boolean) {
       continue;
     }
     foundUndo = true;
-    const directive = part.slice(start).split(/\s+(?:because|since|as|so)\s+/u, 1)[0]!;
+    const beforeUndo = part.slice(0, start).trim();
+    const afterStart = part.slice(start);
+    const [directive = "", trailing = ""] = afterStart.split(/\s+(?:because|since|as|so)\s+/u, 2);
     if (
       /^(?:(?:undo|take back|revert|change|cancel) (?:my |the |that |this )?(?:answer|pick|vote|choice)|take (?:my |the |that |this )?(?:answer|pick|vote|choice) back)\b(?! (?:changes?|edits?|removals?)\b)/u.test(
         directive,
       ) &&
-      !/\b(?:choice|option) i (?:dropped|removed|edited|changed)\b/u.test(directive)
+      !editedChoice.test(directive)
     )
       continue;
+    if (editedChoice.test(directive)) return true;
     if (
       /^(?:(?:undo|revert|take back) (?:it|that|this)|take (?:it|that|this) back)$/u.test(directive)
     ) {
       if (
+        neighborNamesEdit(beforeUndo) ||
+        neighborNamesEdit(trailing) ||
         neighborNamesEdit(adjacentPart(parts, index, -1)) ||
         neighborNamesEdit(adjacentPart(parts, index, 1))
       )
