@@ -55,20 +55,67 @@ const layerHtmlRender = (
   );
 const layerTest = layerHtmlRender();
 
-const mockMeasurement = (height: number | "empty" | "failed" | "unavailable") =>
-  vi.spyOn(HeadlessChrome, "measureHtmlRender").mockImplementation(({ widths, onHeight }) => {
+const mockMeasurement = (height: number | "empty" | "partial" | "failed" | "unavailable") =>
+  vi.spyOn(HeadlessChrome, "measureHtmlRender").mockImplementation(({ widths, onMeasure }) => {
     if (height === "failed") {
       return Effect.fail(
         new HeadlessChrome.HtmlRenderBrowserError({ reason: "measurement failed" }),
       );
     }
     return Effect.sync(() => {
-      if (typeof height === "number") {
-        for (const width of widths) onHeight(width, height);
+      for (const width of widths) {
+        if (typeof height === "number" || (height === "partial" && width !== 430)) {
+          onMeasure(width, {
+            height: typeof height === "number" ? height : 200,
+            horizontal: false,
+            vertical: false,
+          });
+        }
       }
       return "File";
     });
   });
+
+const UNMEASURABLE =
+  "Could not measure this page for phones. Nothing was shown. Try again, or render it without actions.";
+const HORIZONTAL =
+  "On phones the right side of this page would be cut off. Nothing was shown. Make it fit within phone width, or render it without actions.";
+const VERTICAL =
+  "On phones this page would be cut off above its buttons. Nothing was shown. Shorten it to at most 2000 px at phone width and pass its full height, or render it without actions.";
+
+const checkCard = Effect.fn("test.checkCard")(function* (
+  html: string,
+  height: number,
+  refusal?: string,
+) {
+  vi.stubEnv("T3CODE_ENABLE_HTML_CARD_ACTIONS", "1");
+  yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
+  const render = yield* HtmlRender.HtmlRender;
+  const sessions = yield* McpProviderSessions.McpProviderSessions;
+  const sql = yield* SqlClient.SqlClient;
+  const fs = yield* FileSystem.FileSystem;
+  const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+  const threadId = ThreadId.make("card-fit");
+  const input = { threadId, title: "File", html, height, localImages: false };
+  const card = render.publish({ ...input, actions: ["Save file"] });
+  if (refusal === undefined) {
+    const published = yield* card;
+    expect(yield* sessions.takeHtmlRender(threadId, input)).toEqual(published);
+  } else {
+    const error = yield* card.pipe(Effect.flip);
+    expect(error).toBeInstanceOf(HtmlRender.HtmlRenderActionsError);
+    expect(error.message).toBe(refusal);
+    expect(yield* fs.readDirectory(attachmentsDir)).toEqual([]);
+    expect(yield* sessions.takeHtmlRender(threadId, input)).toBeUndefined();
+    expect(yield* sql`SELECT attachment_id FROM orchestration_v2_html_card_offers`).toEqual([]);
+  }
+
+  const page = yield* render.publish(input);
+  expect(yield* sessions.takeHtmlRender(threadId, input)).toEqual(page);
+  const path = resolveAttachmentPathById({ attachmentsDir, attachmentId: page.attachmentId });
+  expect(yield* fs.readFileString(path!)).toContain(input.html);
+  return page;
+});
 
 const PNG_BYTES = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
@@ -121,35 +168,69 @@ describe("HtmlRender", () => {
     { measured: 2001, height: 9000 },
     { measured: "unavailable", height: 400 },
     { measured: "empty", height: 400 },
+    { measured: "partial", height: 400 },
     { measured: "failed", height: 400 },
   ] as const)(
     "refuses only the action card when measured height is $measured",
     ({ measured, height }) =>
       Effect.gen(function* () {
-        vi.stubEnv("T3CODE_ENABLE_HTML_CARD_ACTIONS", "1");
-        yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
         using _measure = mockMeasurement(measured);
-        const html = yield* HtmlRender.HtmlRender;
-        const sessions = yield* McpProviderSessions.McpProviderSessions;
-        const sql = yield* SqlClient.SqlClient;
-        const fs = yield* FileSystem.FileSystem;
-        const { attachmentsDir } = yield* ServerConfig.ServerConfig;
-        const threadId = ThreadId.make("card-fit");
-        const input = { threadId, title: "File", html: "<p>File</p>", height, localImages: false };
-        const error = yield* html.publish({ ...input, actions: ["Save file"] }).pipe(Effect.flip);
-        expect(error).toBeInstanceOf(HtmlRender.HtmlRenderActionsError);
-        expect(error.message).toBe(
-          "On phones this page would be cut off above its buttons. Nothing was shown. Shorten it to at most 2000 px at phone width and pass its full height, or render it without actions.",
-        );
-        expect(yield* fs.readDirectory(attachmentsDir)).toEqual([]);
-        expect(yield* sessions.takeHtmlRender(threadId, input)).toBeUndefined();
-        expect(yield* sql`SELECT attachment_id FROM orchestration_v2_html_card_offers`).toEqual([]);
-
-        const page = yield* html.publish(input);
-        expect(yield* sessions.takeHtmlRender(threadId, input)).toEqual(page);
-        const path = resolveAttachmentPathById({ attachmentsDir, attachmentId: page.attachmentId });
-        expect(yield* fs.readFileString(path!)).toContain(input.html);
+        const refusal = typeof measured === "number" ? VERTICAL : UNMEASURABLE;
+        yield* checkCard("<p>File</p>", height, refusal);
       }).pipe(Effect.provide(layerHtmlRender(measured === "unavailable" ? undefined : "browser"))),
+  );
+
+  const word = "W".repeat(100);
+  const table = '<table style="width:700px"><tr><td>File</td></tr></table>';
+  it.live.each([
+    { name: "wide table", html: table, refusal: HORIZONTAL },
+    { name: "unbreakable word", html: `<p>${word}</p>`, refusal: HORIZONTAL },
+    {
+      name: "word clipped only at 520px",
+      html: "<style>@media (width:520px){div{width:4ch;overflow:clip}}</style><div><span>Filename</span></div>",
+      refusal: HORIZONTAL,
+    },
+    {
+      name: "hidden word",
+      html: `<div style="overflow:hidden">${word}</div>`,
+      refusal: HORIZONTAL,
+    },
+    {
+      name: "scrollbar hidden by the page",
+      html: `<div style="overflow-x:auto;scrollbar-width:none">${word}</div>`,
+      refusal: HORIZONTAL,
+    },
+    {
+      name: "hidden second line",
+      html: '<div style="height:21px;overflow:hidden">First<br><span>Second</span></div>',
+      refusal: VERTICAL,
+    },
+    {
+      name: "absolute content shorter than the viewport",
+      html: '<div style="position:absolute;top:0;height:700px">File</div>',
+      refusal: VERTICAL,
+      expectedHeight: 700,
+    },
+    {
+      name: "hanging whitespace",
+      html: '<div style="width:5ch;font-family:monospace;white-space:pre-wrap;overflow:hidden">Hello \t</div>',
+      refusal: undefined,
+      expectedHeight: 37,
+    },
+    {
+      name: "scrollable table and text",
+      html: `<div style="overflow-x:auto">${table}</div><div style="overflow-y:scroll;height:40px"><p style="margin-top:2100px">More</p></div>`,
+      refusal: undefined,
+    },
+  ])("checks phone fit in Chrome for $name", ({ html, refusal, expectedHeight }, ctx) =>
+    Effect.gen(function* () {
+      const executable = (yield* HostProcess.Environment)[TEST_BROWSER_ENV];
+      if (!executable) return ctx.skip(`Set ${TEST_BROWSER_ENV} to run this test.`);
+      const page = yield* checkCard(html, 400, refusal).pipe(
+        Effect.provide(layerHtmlRender(executable)),
+      );
+      if (expectedHeight !== undefined) expect(page.heights).toContainEqual([320, expectedHeight]);
+    }),
   );
 
   it.effect("refuses to read an existing local image for a caller without local images", () =>
