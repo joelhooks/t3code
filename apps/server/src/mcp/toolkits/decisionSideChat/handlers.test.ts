@@ -1244,6 +1244,8 @@ describe("decisionSideChat MCP toolkit", () => {
           ["can you just pick one for me?", "renew", true],
           ["could you please choose", "cancel", true],
           ["go with your recommendation", "renew", true],
+          ["do what you recommend", "renew", true],
+          ["go with what you recommend", "renew", true],
           ["dealer’s choice", "renew", true],
           ["entscheide du", "renew", true],
           ["elige tú", "renew", true],
@@ -1283,6 +1285,10 @@ describe("decisionSideChat MCP toolkit", () => {
           "what do you recommend?",
           "what's your rec",
           "what's your rec?",
+          "whats your rec",
+          "whats your recommendation",
+          "ok but what do you recommend",
+          "so which would you pick",
           "your call？",
           "pick for me؟",
           "which would you pick?",
@@ -1423,6 +1429,17 @@ describe("decisionSideChat MCP toolkit", () => {
           rows: { purge: "keep" },
         });
         expect(keep.structuredContent).toEqual({ message: "Recorded: Keep, Purge old data: Keep" });
+        const colors = {
+          ...card,
+          choices: [
+            { value: "blue", label: "Blue coat" },
+            { value: "red", label: "Red coat" },
+          ],
+        };
+        expect(
+          (yield* pickOnCard(store, colors, "give me the red one", { choice: "red" }))
+            .structuredContent,
+        ).toEqual({ message: "Recorded: Red coat" });
       }).pipe(Effect.provide(chatServer(store)));
     }),
   );

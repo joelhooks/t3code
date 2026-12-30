@@ -121,7 +121,9 @@ function bareAgreement(text: string, item?: DecisionInboxItem) {
 export function isSideChatQuestion(text: string, words = tokens(text)) {
   return (
     /[?？؟]/u.test(text) ||
-    /^(?:what|which|why|how|who|when|is|does|can|could|should)$/u.test(words[0] ?? "")
+    /^(?:what|whats|which|why|whys|how|hows|who|whos|where|wheres|when|is|are|does|did|can|could|should|explain|wdyt)$/u.test(
+      words[0] ?? "",
+    )
   );
 }
 
@@ -132,6 +134,7 @@ function delegatedPick(words: readonly string[], question: boolean) {
     !/^(?:can|could|would|will) you (?:just |please )?(?:pick|choose|decide)\b/u.test(phrase)
   )
     return false;
+  if (/\b(?:what|which) (?:do|would) you\b/u.test(phrase)) return false;
   const we = words.indexOf("we");
   if (we !== -1 && words.includes("decide", we + 1)) return false;
   if (/\b(?:later|tomorrow|i (?:ll |will )?decide|let me decide)\b/u.test(phrase)) return false;
