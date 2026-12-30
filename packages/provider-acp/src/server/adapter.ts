@@ -2293,7 +2293,9 @@ interface ActiveAcpTurn {
    */
   completedPreSteerStep: { readonly reply: ActiveTextSegment | null } | null;
   /** Steers the server resends if unread, each with its read check until the read is reported. */
-  readonly launchNotices: Map<MessageId, Effect.Effect<boolean> | "read">;
+  readonly launchNotices: Map<MessageId, Effect.Effect<boolean> | "read" | "reported">;
+  launchNoticeScan: Fiber.Fiber<void> | undefined;
+  rescanLaunchNotices: boolean;
 }
 
 const PROMPT_OUTCOME_CHECK_TIMEOUT = Duration.seconds(5);
@@ -4893,21 +4895,21 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 ...(atPromptStart ? { atPromptStart: true } : {}),
               });
 
+        const hasOpenLaunchNotices = (context: ActiveAcpTurn) =>
+          context.launchNotices.values().some((check) => typeof check !== "string");
+
         const readLaunchNotices = Effect.fnUntraced(function* (context: ActiveAcpTurn) {
-          const read: Array<MessageId> = [];
           for (const [messageId, wasRead] of context.launchNotices) {
-            if (wasRead !== "read" && (yield* wasRead)) read.push(messageId);
+            // A later read can time out, or Stop can interrupt this scan before it reports.
+            if (typeof wasRead !== "string" && (yield* wasRead)) {
+              context.launchNotices.set(messageId, "read");
+            }
           }
-          return read;
         });
 
-        const reportReadLaunchNotices = Effect.fnUntraced(function* (
-          context: ActiveAcpTurn,
-          messageIds: ReadonlyArray<MessageId>,
-        ) {
-          for (const messageId of messageIds) {
-            if (context.launchNotices.get(messageId) === "read") continue;
-            context.launchNotices.set(messageId, "read");
+        const reportReadLaunchNotices = Effect.fnUntraced(function* (context: ActiveAcpTurn) {
+          for (const [messageId, state] of context.launchNotices) {
+            if (state !== "read") continue;
             yield* emitProviderEvent({
               type: "steer.updated",
               driver,
@@ -4916,7 +4918,48 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               messageId,
               status: "completed",
             });
+            context.launchNotices.set(messageId, "reported");
           }
+        });
+
+        const requestLaunchNoticeScan = Effect.fnUntraced(function* (context: ActiveAcpTurn) {
+          if (!hasOpenLaunchNotices(context)) return;
+          if (context.launchNoticeScan !== undefined) {
+            context.rescanLaunchNotices = true;
+            return;
+          }
+          const generation = yield* Ref.get(runtimeCallbackGeneration);
+          context.launchNoticeScan = yield* Effect.gen(function* () {
+            do {
+              context.rescanLaunchNotices = false;
+              yield* readLaunchNotices(context);
+              const current = yield* runRuntimeCallbackAtGeneration(
+                generation,
+                Effect.suspend(() =>
+                  context.finalized ? Effect.void : reportReadLaunchNotices(context),
+                ),
+              );
+              if (Option.isNone(current) || context.finalized) return;
+            } while (context.rescanLaunchNotices && hasOpenLaunchNotices(context));
+          }).pipe(
+            Effect.ensuring(
+              Effect.sync(() => {
+                context.launchNoticeScan = undefined;
+              }),
+            ),
+            Effect.forkIn(sessionScope),
+          );
+        });
+
+        const settleLaunchNotices = Effect.fnUntraced(function* (context: ActiveAcpTurn) {
+          if (context.launchNotices.size === 0) return;
+          // Finalization may hold the callback permit the usage scan needs to report.
+          yield* Effect.gen(function* () {
+            if (context.launchNoticeScan !== undefined)
+              yield* Fiber.interrupt(context.launchNoticeScan);
+            yield* readLaunchNotices(context);
+          }).pipe(Effect.timeoutOption("2 seconds"));
+          yield* reportReadLaunchNotices(context);
         });
 
         const emitPendingSteer = Effect.fnUntraced(function* (
@@ -4980,20 +5023,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         ) {
           const update = notification.update;
           if (update.sessionUpdate === "usage_update" && context.launchNotices.size > 0) {
-            const generation = yield* Ref.get(runtimeCallbackGeneration);
-            yield* readLaunchNotices(context).pipe(
-              Effect.flatMap((read) =>
-                read.length === 0
-                  ? Effect.void
-                  : runRuntimeCallbackAtGeneration(
-                      generation,
-                      Effect.suspend(() =>
-                        context.finalized ? Effect.void : reportReadLaunchNotices(context, read),
-                      ),
-                    ),
-              ),
-              Effect.forkIn(sessionScope),
-            );
+            yield* requestLaunchNoticeScan(context);
           }
           const boundary = context.steerBoundary;
           if (boundary === undefined) return;
@@ -11526,7 +11556,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           }
           yield* mcpSessions.clearToolResults(context.input.threadId);
           yield* settlePendingPromptSteers(context, settledStatus);
-          yield* reportReadLaunchNotices(context, yield* readLaunchNotices(context));
+          yield* settleLaunchNotices(context);
           yield* closeTextStreams(context);
           if (settledStatus === "completed") yield* markClosingAssistantSegments(context);
           // Ingestion may stop at turn.terminal, before a delayed flush would run.
@@ -13316,6 +13346,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               pendingPromptSteers: [],
               completedPreSteerStep: null,
               launchNotices: new Map(),
+              launchNoticeScan: undefined,
+              rescanLaunchNotices: false,
             };
             const carryover = yield* Ref.getAndSet(carryoverSubagents, null);
             let rehydratedCarryoverSubagents: ReadonlyArray<ActiveAcpSubagent> = [];

@@ -2772,6 +2772,116 @@ describe("AntigravityAdapter work after the prompt ends", () => {
       }).pipe(Effect.provide(layerSession)),
     );
 
+    const noticeId = (index: number) => MessageId.make(`notice-${index}`);
+    const openNoticeTurn = Effect.fnUntraced(function* (
+      count: number,
+      steerWasRead: NonNullable<AcpAdapterFlavor["steerWasRead"]>,
+    ) {
+      const agy = yield* openRunningCommand(
+        {},
+        {
+          agentVersion: "1.6.5",
+          holdsFirstPrompt: true,
+          initialToolCalls: [u.msg("Working.")],
+          skipInitialReply: true,
+          skipInitialUsage: true,
+          flavorOverrides: {
+            hasPendingReply: () => Effect.succeed(false),
+            watchPromptOutcome: () => Effect.succeed(() => Effect.succeed("completed" as const)),
+            steerWasRead,
+          },
+        },
+      );
+      const turn = yield* agy.thread.startTurn("prompt 1");
+      yield* agy.harness.awaitEventOf(
+        "turn_item.updated",
+        (e) => e.turnItem.type === "assistant_message",
+      );
+      for (let index = 0; index < count; index++) {
+        const messageId = noticeId(index);
+        yield* turn.steer(messageId, { messageId, requeuedIfUnread: true });
+      }
+      return { agy, turn };
+    });
+
+    it.effect.each([
+      { ending: "Stop", stop: true },
+      { ending: "completion", stop: false },
+    ])("shares two seconds across three launch notice receipts on $ending", ({ stop }) =>
+      Effect.gen(function* () {
+        const started = yield* Deferred.make<void>();
+        const firstRead = yield* Deferred.make<boolean>();
+        let active = 0;
+        const { agy, turn } = yield* openNoticeTurn(3, (_check, text) =>
+          Effect.acquireUseRelease(
+            Effect.sync(() => active++),
+            () =>
+              Deferred.succeed(started, undefined).pipe(
+                Effect.andThen(text === noticeId(0) ? Deferred.await(firstRead) : Effect.never),
+              ),
+            () => Effect.sync(() => active--),
+          ),
+        );
+        if (stop) {
+          yield* agy.send(AGY_USAGE);
+          yield* Deferred.await(started);
+        }
+        const ending = yield* Effect.gen(function* () {
+          if (stop) yield* turn.interrupt({ requestRuntimeRestart: true });
+          return yield* turn.awaitTerminal();
+        }).pipe(Effect.forkScoped({ startImmediately: true }));
+        yield* agy.releaseSteer;
+        yield* Deferred.await(started);
+        yield* TestClock.adjust("1 second");
+        // The next notice only gets the remaining second, even after a successful read.
+        if (!stop) yield* Deferred.succeed(firstRead, true);
+        yield* TestClock.adjust("999 millis");
+        assert.isUndefined(ending.pollUnsafe());
+        assert.equal(active, 1);
+        yield* TestClock.adjust("1 millis");
+        assert.isDefined(ending.pollUnsafe());
+        assert.equal((yield* Fiber.join(ending)).status, stop ? "interrupted" : "completed");
+        assert.equal(active, 0);
+        assert.deepEqual(
+          steerEvents(agy.harness.events()),
+          stop ? [] : [[noticeId(0), "completed", false]],
+        );
+      }).pipe(Effect.provide(layerSession)),
+    );
+
+    it.effect("coalesces usage updates during a launch notice scan into one more scan", () =>
+      Effect.gen(function* () {
+        const started = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        let reads = 0;
+        const { agy, turn } = yield* openNoticeTurn(1, () =>
+          Effect.gen(function* () {
+            if (++reads === 1) {
+              yield* Deferred.succeed(started, undefined);
+              yield* Deferred.await(release);
+              return false;
+            }
+            return reads === 3;
+          }),
+        );
+        yield* agy.send(AGY_USAGE);
+        yield* Deferred.await(started);
+        for (let i = 0; i < 5; i++) yield* agy.send(AGY_USAGE);
+        yield* TestClock.adjust(0);
+        assert.equal(reads, 1);
+        yield* Deferred.succeed(release, undefined);
+        yield* TestClock.adjust(0);
+        assert.equal(reads, 2);
+        yield* agy.send(AGY_USAGE);
+        yield* agy.harness.awaitEventOf("steer.updated", (e) => e.status === "completed");
+        yield* agy.send(AGY_USAGE);
+        yield* agy.releaseSteer;
+        yield* turn.awaitTerminal();
+        assert.equal(reads, 3);
+        assert.deepEqual(steerEvents(agy.harness.events()), [[noticeId(0), "completed", false]]);
+      }).pipe(Effect.provide(layerSession)),
+    );
+
     // Step order recorded from agy 1.6.5: a steer becomes user input only once agy takes it.
     it.effect.each([
       { label: "keeps a launch notice unread through the old step's own tool call", read: false },
