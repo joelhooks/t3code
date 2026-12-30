@@ -7,6 +7,7 @@ import { isNetworkPath } from "@t3tools/shared/path";
 import {
   clampHtmlRenderHeight,
   HTML_RENDER_COLUMN_WIDTH,
+  HTML_RENDER_MAX_PHONE_WIDTH,
   HTML_RENDER_MAX_TITLE_LENGTH,
   HTML_RENDER_MEASURE_FONTS,
   HTML_RENDER_MEASURE_WIDTHS,
@@ -570,6 +571,7 @@ const MEASURE_WIDTHS = [
   ...HTML_RENDER_MEASURE_WIDTHS.filter((width) => width !== HTML_RENDER_COLUMN_WIDTH),
   HTML_RENDER_COLUMN_WIDTH,
 ];
+const PHONE_WIDTHS = MEASURE_WIDTHS.filter((width) => width <= HTML_RENDER_MAX_PHONE_WIDTH);
 
 const MEASURE_FRAGMENT = htmlRenderThemeFragment(
   htmlRenderTheme(T3_CODE_DARK_THEME_COLORS, "dark", HTML_RENDER_MEASURE_FONTS),
@@ -619,17 +621,18 @@ const make = Effect.gen(function* () {
     );
 
   const measure = Effect.fn("HtmlRender.measure")(
-    function* (html: string) {
+    function* (html: string, checkPhoneFit: boolean) {
       const executable = yield* previewBrowser.installed;
       if (Option.isNone(executable)) return undefined;
-      const heights: Array<readonly [number, number]> = [];
+      const measurements = new Map<number, HeadlessChrome.PageMeasurement>();
       const text = yield* launching(executable.value, (noSandbox) =>
         HeadlessChrome.measureHtmlRender({
           executable: executable.value,
           noSandbox,
           html,
           widths: MEASURE_WIDTHS,
-          onHeight: (width, height) => heights.push([width, height]),
+          checkPhoneFit,
+          onMeasure: (width, measurement) => measurements.set(width, measurement),
           urlFragment: MEASURE_FRAGMENT,
         }).pipe(Effect.provideContext(services)),
       ).pipe(
@@ -637,7 +640,7 @@ const make = Effect.gen(function* () {
           duration: MEASURE_TIMEOUT,
           orElse: () => {
             // All widths can be ready while the optional text reply is still in flight.
-            if (heights.length === MEASURE_WIDTHS.length) return Effect.succeed("");
+            if (measurements.size === MEASURE_WIDTHS.length) return Effect.succeed("");
             return Effect.fail(
               new HeadlessChrome.HtmlRenderBrowserError({
                 reason: `measuring took longer than ${MEASURE_TIMEOUT}`,
@@ -646,7 +649,10 @@ const make = Effect.gen(function* () {
           },
         }),
       );
-      return { heights: heights.toSorted(([left], [right]) => left - right), text };
+      const heights = [...measurements]
+        .map(([width, { height }]) => [width, height] as const)
+        .sort(([left], [right]) => left - right);
+      return { heights, text, phone: PHONE_WIDTHS.map((width) => measurements.get(width)) };
     },
     Effect.catch((cause) =>
       Effect.logWarning("Could not measure an HTML render.", { cause }).pipe(Effect.as(undefined)),
@@ -761,18 +767,32 @@ const make = Effect.gen(function* () {
     if (attachmentId === null || filePath === null) {
       return yield* new HtmlRenderStoreError({ cause: new Error("Invalid thread id.") });
     }
-    const measured = yield* measure(html);
+    const measured = yield* measure(html, actions !== undefined);
     const reference: HtmlRenderReference = {
       attachmentId,
       title: input.title.trim().slice(0, HTML_RENDER_MAX_TITLE_LENGTH) || "HTML",
       height: clampHtmlRenderHeight(input.height),
       ...(measured === undefined ? {} : { heights: measured.heights }),
     };
-    if (actions !== undefined && !htmlRenderFitsPhone(reference)) {
-      return yield* new HtmlRenderActionsError({
-        message:
-          "On phones this page would be cut off above its buttons. Nothing was shown. Shorten it to at most 2000 px at phone width and pass its full height, or render it without actions.",
-      });
+    if (actions !== undefined) {
+      if (!measured || measured.phone.some((sample) => sample === undefined)) {
+        return yield* new HtmlRenderActionsError({
+          message:
+            "Could not measure this page for phones. Nothing was shown. Try again, or render it without actions.",
+        });
+      }
+      if (measured.phone.some((sample) => sample?.horizontal)) {
+        return yield* new HtmlRenderActionsError({
+          message:
+            "On phones the right side of this page would be cut off. Nothing was shown. Make it fit within phone width, or render it without actions.",
+        });
+      }
+      if (measured.phone.some((sample) => sample?.vertical) || !htmlRenderFitsPhone(reference)) {
+        return yield* new HtmlRenderActionsError({
+          message:
+            "On phones this page would be cut off above its buttons. Nothing was shown. Shorten it to at most 2000 px at phone width and pass its full height, or render it without actions.",
+        });
+      }
     }
     return yield* fileSystem.writeFileString(filePath, html).pipe(
       Effect.mapError((cause) => new HtmlRenderStoreError({ cause })),

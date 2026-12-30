@@ -1,6 +1,6 @@
 import { graphemePrefix } from "@t3tools/shared/graphemes";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { HTML_RENDER_COLUMN_WIDTH } from "@t3tools/shared/htmlRender";
+import { HTML_RENDER_COLUMN_WIDTH, HTML_RENDER_MAX_PHONE_WIDTH } from "@t3tools/shared/htmlRender";
 import type { ThemeAppearance } from "@t3tools/shared/themePalettes";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -189,13 +189,152 @@ const consoleMessageFromEvent = (method: string, params: unknown): ConsoleMessag
 // Wait for fonts and two paint frames to capture late layout.
 const SETTLE_EXPRESSION =
   "document.fonts.ready.then(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))))";
-// scrollHeight is at least viewport height; use the root box for shorter pages.
-const MEASURE_EXPRESSION =
-  "(() => { const root = document.documentElement; return root.scrollHeight > root.clientHeight ? root.scrollHeight : root.getBoundingClientRect().height; })()";
+const MEASURE_EXPRESSION = (checkOverflow: boolean) => String.raw`(() => {
+  const root = document.documentElement;
+  let horizontal = false;
+  let vertical = false;
+  const result = () => ({
+    height: Math.max(root.getBoundingClientRect().height,
+      root.scrollHeight > root.clientHeight ? root.scrollHeight : 0),
+    horizontal,
+    vertical,
+  });
+  if (!${checkOverflow} || !document.body) return result();
+
+  // Check the final layout of entrance animations. Infinite animations cannot finish.
+  for (const anim of document.getAnimations()) {
+    try {
+      anim.finish();
+    } catch {
+      try {
+        anim.cancel();
+      } catch {}
+    }
+  }
+
+  const scrolls = mode => mode === "auto" || mode === "scroll";
+  function clipStart(limit, mode, edge, border, canScroll, distanceToStart) {
+    if (mode === "visible") return limit;
+    const start = edge + parseFloat(border);
+    if (canScroll && edge >= limit - 1) return start - distanceToStart;
+    return Math.max(limit, start);
+  }
+  function clipEnd(limit, mode, edge, border, canScroll) {
+    if (mode === "visible") return limit;
+    if (canScroll && edge <= limit + 1) return Infinity;
+    return Math.min(limit, edge - parseFloat(border));
+  }
+  const viewport = { left: 0, right: Math.min(root.clientWidth, innerWidth), top: 0, bottom: Infinity };
+  const bounds = new Map([[root, viewport]]);
+  const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+  const range = document.createRange();
+  const outsideX = (rect, box) => rect.left < box.left - 1 || rect.right > box.right + 1;
+  function outsideY(rect, box, lineHeight, fontSize) {
+    // A font's ink box can extend above and below a tight line box.
+    const extra = lineHeight >= fontSize * 0.8 && rect.height >= fontSize * 0.8
+      ? Math.max(0, (rect.height - lineHeight) / 2) : 0;
+    return rect.top < box.top - 1 - extra || rect.bottom > box.bottom + 1 + extra;
+  }
+  for (let node = document.body; node && !horizontal; node = walk.nextNode()) {
+    let parent = bounds.get(node.parentElement);
+    if (!parent) continue;
+    if (node.nodeType === Node.TEXT_NODE) {
+      if (!node.data.trim() || node.parentElement.matches("details:not([open])")) continue;
+      const style = getComputedStyle(node.parentElement);
+      if (style.visibility !== "visible") continue;
+      const lineHeight = parseFloat(style.lineHeight);
+      const fontSize = parseFloat(style.fontSize);
+      range.selectNodeContents(node);
+      const outside = rect => rect.width && rect.height &&
+        (outsideX(rect, parent) || outsideY(rect, parent, lineHeight, fontSize));
+      if (![...range.getClientRects()].some(outside)) continue;
+      // Whitespace can hang past the end of a wrapped line.
+      for (const word of node.data.matchAll(/\S+/g)) {
+        range.setStart(node, word.index);
+        range.setEnd(node, word.index + word[0].length);
+        const rect = [...range.getClientRects()].find(outside);
+        if (!rect) continue;
+        if (outsideX(rect, parent)) horizontal = true;
+        if (outsideY(rect, parent, lineHeight, fontSize)) vertical = true;
+        break;
+      }
+      continue;
+    }
+    const style = getComputedStyle(node);
+    if (style.display === "contents") {
+      bounds.set(node, parent);
+      continue;
+    }
+    if (style.contentVisibility === "hidden" || !node.checkVisibility({ checkOpacity: true })) continue;
+    const rect = node.getBoundingClientRect();
+    // Screen reader labels deliberately clip their text into a one-pixel box.
+    if (rect.width <= 1 && rect.height <= 1 && (style.clip !== "auto" || style.clipPath !== "none")) continue;
+    // An out-of-flow box escapes overflow between itself and its containing block.
+    if (style.position === "absolute" || style.position === "fixed") {
+      if (rect.width > 0 && rect.height > 0 && (rect.right <= 0 || rect.bottom <= 0)) continue;
+      parent = bounds.get(node.offsetParent) ?? viewport;
+    }
+    const inlineText = style.display === "inline" && !node.matches("svg,img,canvas,video,iframe,object");
+    // A hidden box can still clip descendants that restore visibility.
+    if (style.visibility === "visible" && !inlineText && rect.width && rect.height) {
+      if (outsideX(rect, parent)) horizontal = true;
+      if (outsideY(rect, parent)) vertical = true;
+    }
+    const { overflowX: x, overflowY: y } = style;
+    // With a visible root, body overflow applies to the viewport, not the body box.
+    if (inlineText || (x === "visible" && y === "visible") ||
+        (node === document.body && getComputedStyle(root).overflow === "visible")) {
+      bounds.set(node, parent);
+      continue;
+    }
+    // The outer WebView can't scroll. Inner scrollers have their own indicators,
+    // but headless Chrome hides them, so check the page's CSS rather than gutter size.
+    const bar = (scrolls(x) || scrolls(y)) && style.scrollbarWidth !== "none" && style.pointerEvents !== "none"
+      ? getComputedStyle(node, "::-webkit-scrollbar") : null;
+    const showsBar = bar && bar.display !== "none";
+    const touch = style.touchAction;
+    const pans = axis => touch === "auto" || touch === "manipulation" || touch.includes("pan-" + axis);
+    const scrollX = showsBar && scrolls(x) && pans("x") && bar.height !== "0px" &&
+      node.clientWidth >= 40 && node.scrollWidth > node.clientWidth;
+    const scrollY = showsBar && scrolls(y) && pans("y") && bar.width !== "0px" &&
+      node.clientHeight >= 24 && node.scrollHeight > node.clientHeight;
+    let distanceLeft = 0;
+    let distanceTop = 0;
+    if (scrollX || scrollY) {
+      // RTL and reversed flex layouts can scroll past zero. Centered content can start out of reach.
+      const savedLeft = node.scrollLeft;
+      const savedTop = node.scrollTop;
+      try {
+        node.scrollTo({
+          ...(scrollX ? { left: -1e7 } : {}),
+          ...(scrollY ? { top: -1e7 } : {}),
+          behavior: "instant",
+        });
+        distanceLeft = savedLeft - node.scrollLeft;
+        distanceTop = savedTop - node.scrollTop;
+      } finally {
+        node.scrollTo({ left: savedLeft, top: savedTop, behavior: "instant" });
+      }
+    }
+    bounds.set(node, {
+      left: clipStart(parent.left, x, rect.left, style.borderLeftWidth, scrollX, distanceLeft),
+      right: clipEnd(parent.right, x, rect.right, style.borderRightWidth, scrollX),
+      top: clipStart(parent.top, y, rect.top, style.borderTopWidth, scrollY, distanceTop),
+      bottom: clipEnd(parent.bottom, y, rect.bottom, style.borderBottomWidth, scrollY),
+    });
+  }
+  return result();
+})()`;
 
 const Ignored = Schema.Unknown;
 const Navigation = Schema.Struct({ errorText: Schema.optional(Schema.String) });
-const Measured = Schema.Struct({ result: Schema.Struct({ value: Schema.Finite }) });
+const PageMeasurement = Schema.Struct({
+  height: Schema.Finite,
+  horizontal: Schema.Boolean,
+  vertical: Schema.Boolean,
+});
+export type PageMeasurement = typeof PageMeasurement.Type;
+const Measured = Schema.Struct({ result: Schema.Struct({ value: PageMeasurement }) });
 
 // Effect's spawner names the signal that ended a child only in its error message.
 const EXIT_SIGNAL = /signal: '(SIG[A-Z0-9]+)'/;
@@ -513,14 +652,20 @@ const launchBrowser = Effect.fnUntraced(function* (input: {
       Ignored,
       sessionId,
     );
-    yield* send(
-      "Emulation.setDeviceMetricsOverride",
-      { width, height: VIEWPORT_HEIGHT, deviceScaleFactor: 1, mobile: false },
-      Ignored,
-      sessionId,
-    );
+    const setHeight = (height: number) =>
+      send(
+        "Emulation.setDeviceMetricsOverride",
+        { width, height, deviceScaleFactor: 1, mobile: false },
+        Ignored,
+        sessionId,
+      );
+    yield* setHeight(VIEWPORT_HEIGHT);
 
-    const load = Effect.fnUntraced(function* (body: Uint8Array, urlFragment: string) {
+    const load = Effect.fnUntraced(function* (
+      body: Uint8Array,
+      urlFragment: string,
+      checkOverflow = false,
+    ) {
       const loaded = yield* Deferred.make<void, BrowserFailure>();
       events.body = body;
       events.loaded = loaded;
@@ -542,11 +687,33 @@ const launchBrowser = Effect.fnUntraced(function* (input: {
       );
       const measured = yield* send(
         "Runtime.evaluate",
-        { expression: MEASURE_EXPRESSION, returnByValue: true },
+        { expression: MEASURE_EXPRESSION(checkOverflow), returnByValue: true },
         Measured,
         sessionId,
       );
-      return Math.max(0, Math.ceil(measured.result.value));
+      const value = measured.result.value;
+      if (value.height >= VIEWPORT_HEIGHT) return { ...value, height: Math.ceil(value.height) };
+
+      // scrollHeight has a viewport floor that can mask absolute content. Probe below it
+      // after the fit check, freezing page scripts so resize handlers can't change the page.
+      const short = yield* Effect.gen(function* () {
+        yield* send("Emulation.setScriptExecutionDisabled", { value: true }, Ignored, sessionId);
+        yield* setHeight(1);
+        return yield* send(
+          "Runtime.evaluate",
+          { expression: "document.documentElement.scrollHeight", returnByValue: true },
+          Schema.Struct({ result: Schema.Struct({ value: Schema.Finite }) }),
+          sessionId,
+        );
+      }).pipe(
+        Effect.onExit(() => setHeight(VIEWPORT_HEIGHT).pipe(Effect.asVoid)),
+        Effect.onExit(() =>
+          send("Emulation.setScriptExecutionDisabled", { value: false }, Ignored, sessionId).pipe(
+            Effect.asVoid,
+          ),
+        ),
+      );
+      return { ...value, height: Math.ceil(Math.max(value.height, short.result.value)) };
     });
 
     const readText = send(
@@ -644,7 +811,7 @@ export const captureHtmlScreenshot = Effect.fn("headlessChrome.captureHtmlScreen
       profileDirectory: path.join(directory, "profile"),
     });
     const page = yield* browser.openPage(input.width, input.appearance);
-    const contentHeight = yield* page.load(pageBody(input.html), input.urlFragment);
+    const { height: contentHeight } = yield* page.load(pageBody(input.html), input.urlFragment);
     const capturedHeight = Math.max(1, Math.min(contentHeight, MAX_CAPTURE_HEIGHT));
     const png = yield* page.screenshot(capturedHeight);
     return {
@@ -672,7 +839,8 @@ export const measureHtmlRender = Effect.fn("headlessChrome.measureHtmlRender")(f
   readonly noSandbox: boolean;
   readonly html: string;
   readonly widths: ReadonlyArray<number>;
-  readonly onHeight: (width: number, height: number) => void;
+  readonly checkPhoneFit: boolean;
+  readonly onMeasure: (width: number, measurement: PageMeasurement) => void;
   readonly urlFragment: string;
 }) {
   const path = yield* Path.Path;
@@ -690,8 +858,12 @@ export const measureHtmlRender = Effect.fn("headlessChrome.measureHtmlRender")(f
       browser.openPage(width, "dark").pipe(
         Effect.flatMap((page) =>
           Effect.gen(function* () {
-            const height = yield* page.load(body, input.urlFragment);
-            input.onHeight(width, height);
+            const measurement = yield* page.load(
+              body,
+              input.urlFragment,
+              input.checkPhoneFit && width <= HTML_RENDER_MAX_PHONE_WIDTH,
+            );
+            input.onMeasure(width, measurement);
             if (width === HTML_RENDER_COLUMN_WIDTH) text = yield* page.readText;
           }).pipe(Effect.ensuring(page.close)),
         ),

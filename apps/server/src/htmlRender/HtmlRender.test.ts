@@ -55,20 +55,67 @@ const layerHtmlRender = (
   );
 const layerTest = layerHtmlRender();
 
-const mockMeasurement = (height: number | "empty" | "failed" | "unavailable") =>
-  vi.spyOn(HeadlessChrome, "measureHtmlRender").mockImplementation(({ widths, onHeight }) => {
+const mockMeasurement = (height: number | "empty" | "partial" | "failed" | "unavailable") =>
+  vi.spyOn(HeadlessChrome, "measureHtmlRender").mockImplementation(({ widths, onMeasure }) => {
     if (height === "failed") {
       return Effect.fail(
         new HeadlessChrome.HtmlRenderBrowserError({ reason: "measurement failed" }),
       );
     }
     return Effect.sync(() => {
-      if (typeof height === "number") {
-        for (const width of widths) onHeight(width, height);
+      for (const width of widths) {
+        if (typeof height === "number" || (height === "partial" && width !== 430)) {
+          onMeasure(width, {
+            height: typeof height === "number" ? height : 200,
+            horizontal: false,
+            vertical: false,
+          });
+        }
       }
       return "File";
     });
   });
+
+const UNMEASURABLE =
+  "Could not measure this page for phones. Nothing was shown. Try again, or render it without actions.";
+const HORIZONTAL =
+  "On phones the right side of this page would be cut off. Nothing was shown. Make it fit within phone width, or render it without actions.";
+const VERTICAL =
+  "On phones this page would be cut off above its buttons. Nothing was shown. Shorten it to at most 2000 px at phone width and pass its full height, or render it without actions.";
+
+const checkCard = Effect.fn("test.checkCard")(function* (
+  html: string,
+  height: number,
+  refusal?: string,
+) {
+  vi.stubEnv("T3CODE_ENABLE_HTML_CARD_ACTIONS", "1");
+  yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
+  const render = yield* HtmlRender.HtmlRender;
+  const sessions = yield* McpProviderSessions.McpProviderSessions;
+  const sql = yield* SqlClient.SqlClient;
+  const fs = yield* FileSystem.FileSystem;
+  const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+  const threadId = ThreadId.make("card-fit");
+  const input = { threadId, title: "File", html, height, localImages: false };
+  const card = render.publish({ ...input, actions: ["Save file"] });
+  if (refusal === undefined) {
+    const published = yield* card;
+    expect(yield* sessions.takeHtmlRender(threadId, input)).toEqual(published);
+  } else {
+    const error = yield* card.pipe(Effect.flip);
+    expect(error).toBeInstanceOf(HtmlRender.HtmlRenderActionsError);
+    expect(error.message).toBe(refusal);
+    expect(yield* fs.readDirectory(attachmentsDir)).toEqual([]);
+    expect(yield* sessions.takeHtmlRender(threadId, input)).toBeUndefined();
+    expect(yield* sql`SELECT attachment_id FROM orchestration_v2_html_card_offers`).toEqual([]);
+  }
+
+  const page = yield* render.publish(input);
+  expect(yield* sessions.takeHtmlRender(threadId, input)).toEqual(page);
+  const path = resolveAttachmentPathById({ attachmentsDir, attachmentId: page.attachmentId });
+  expect(yield* fs.readFileString(path!)).toContain(input.html);
+  return page;
+});
 
 const PNG_BYTES = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
@@ -121,35 +168,278 @@ describe("HtmlRender", () => {
     { measured: 2001, height: 9000 },
     { measured: "unavailable", height: 400 },
     { measured: "empty", height: 400 },
+    { measured: "partial", height: 400 },
     { measured: "failed", height: 400 },
   ] as const)(
     "refuses only the action card when measured height is $measured",
     ({ measured, height }) =>
       Effect.gen(function* () {
-        vi.stubEnv("T3CODE_ENABLE_HTML_CARD_ACTIONS", "1");
-        yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
         using _measure = mockMeasurement(measured);
-        const html = yield* HtmlRender.HtmlRender;
-        const sessions = yield* McpProviderSessions.McpProviderSessions;
-        const sql = yield* SqlClient.SqlClient;
-        const fs = yield* FileSystem.FileSystem;
-        const { attachmentsDir } = yield* ServerConfig.ServerConfig;
-        const threadId = ThreadId.make("card-fit");
-        const input = { threadId, title: "File", html: "<p>File</p>", height, localImages: false };
-        const error = yield* html.publish({ ...input, actions: ["Save file"] }).pipe(Effect.flip);
-        expect(error).toBeInstanceOf(HtmlRender.HtmlRenderActionsError);
-        expect(error.message).toBe(
-          "On phones this page would be cut off above its buttons. Nothing was shown. Shorten it to at most 2000 px at phone width and pass its full height, or render it without actions.",
-        );
-        expect(yield* fs.readDirectory(attachmentsDir)).toEqual([]);
-        expect(yield* sessions.takeHtmlRender(threadId, input)).toBeUndefined();
-        expect(yield* sql`SELECT attachment_id FROM orchestration_v2_html_card_offers`).toEqual([]);
-
-        const page = yield* html.publish(input);
-        expect(yield* sessions.takeHtmlRender(threadId, input)).toEqual(page);
-        const path = resolveAttachmentPathById({ attachmentsDir, attachmentId: page.attachmentId });
-        expect(yield* fs.readFileString(path!)).toContain(input.html);
+        const refusal = typeof measured === "number" ? VERTICAL : UNMEASURABLE;
+        yield* checkCard("<p>File</p>", height, refusal);
       }).pipe(Effect.provide(layerHtmlRender(measured === "unavailable" ? undefined : "browser"))),
+  );
+
+  const word = "W".repeat(100);
+  const table = '<table style="width:700px"><tr><td>File</td></tr></table>';
+  const paragraphs = "<p>One</p><p>Two</p><p>Three</p>";
+  const steps = '<div style="flex:none;width:140px;height:48px">Step</div>'.repeat(5);
+  const absolute = '<div style="position:absolute;top:0;height:700px">File</div>';
+  const atOrigin = (style: string, content: string) =>
+    `<body style="margin:0"><div style="position:absolute;top:0;left:0;width:100%">
+      <div style="position:absolute;${style}">${content}</div></div>`;
+  it.live.each([
+    { name: "wide table", html: table, refusal: HORIZONTAL },
+    { name: "unbreakable word", html: `<p>${word}</p>`, refusal: HORIZONTAL },
+    {
+      name: "word clipped only at 520px",
+      html: "<style>@media (width:520px){div{width:4ch;overflow:clip}}</style><div><span>Filename</span></div>",
+      refusal: HORIZONTAL,
+    },
+    {
+      name: "hidden word",
+      html: `<div style="overflow:hidden">${word}</div>`,
+      refusal: HORIZONTAL,
+    },
+    {
+      name: "text cut off on the left",
+      html: '<div style="overflow:hidden"><span style="margin-left:-60px">Deletes everything</span></div>',
+      refusal: HORIZONTAL,
+    },
+    {
+      name: "text cut off at the top",
+      html: '<div style="overflow:hidden"><p style="margin-top:-40px">Deletes everything</p></div>',
+      refusal: VERTICAL,
+    },
+    {
+      name: "wide table fading in after a delay",
+      html: `<style>@keyframes fade {from{opacity:0} to{opacity:1}}
+        table{animation:fade 1s 0.1s both}</style>${table}`,
+      refusal: HORIZONTAL,
+    },
+    ...[-20, 20].map((offset) => ({
+      name: `card sliding in from ${offset}px`,
+      html: `<style>@keyframes enter {from{opacity:0;transform:translateX(${offset}px)}}
+        div{animation:enter 1s both}</style><div>File</div>`,
+      refusal: undefined,
+    })),
+    {
+      name: "card with an infinite spinner",
+      html: `<style>@keyframes spin {to{transform:rotate(1turn)}}
+        div{width:16px;height:16px;animation:spin 1s linear infinite}</style><div>↻</div>File`,
+      refusal: undefined,
+    },
+    {
+      name: "wide inline SVG",
+      html: '<div style="overflow:hidden"><svg width="700" height="80"></svg></div>',
+      refusal: HORIZONTAL,
+    },
+    {
+      name: "tall inline canvas",
+      html: '<div style="overflow:clip;height:40px"><canvas width="80" height="300"></canvas></div>',
+      refusal: VERTICAL,
+    },
+    {
+      name: "scrollbar hidden by the page",
+      html: `<div style="overflow-x:auto;scrollbar-width:none">${word}</div>`,
+      refusal: HORIZONTAL,
+    },
+    {
+      name: "hidden second line",
+      html: '<div style="height:21px;overflow:hidden">First<br><span>Second</span></div>',
+      refusal: VERTICAL,
+    },
+    {
+      name: "wide child of a zero-height wrapper at the origin",
+      html: atOrigin("width:700px", "File"),
+      refusal: HORIZONTAL,
+    },
+    {
+      name: "left-cut child of a zero-height wrapper at the origin",
+      html: atOrigin("left:-60px", "Deletes everything"),
+      refusal: HORIZONTAL,
+    },
+    {
+      name: "clipped second line in a zero-height wrapper at the origin",
+      html: atOrigin("height:20px;overflow:hidden", "First<br>Deletes everything"),
+      refusal: VERTICAL,
+    },
+    {
+      name: "absolute content shorter than the viewport",
+      html: absolute,
+      refusal: VERTICAL,
+      expectedHeight: 700,
+    },
+    {
+      name: "absolute content with body overflow propagated to the viewport",
+      html: `<style>body{overflow:hidden}</style>${absolute}`,
+      refusal: VERTICAL,
+      expectedHeight: 700,
+    },
+    {
+      name: "content taller than a fixed root",
+      html: '<style>html{height:300px}</style><div style="height:700px">File</div>',
+      refusal: VERTICAL,
+      expectedHeight: 708,
+    },
+    {
+      name: "closed details in a rounded card",
+      html: `<div style="overflow:hidden;border-radius:8px"><details><summary>File</summary>More<p>${"Long description ".repeat(500)}</p></details></div>`,
+      refusal: undefined,
+      expectedHeight: 37,
+    },
+    ...["fixed;inset:0", "fixed;bottom:8px", "absolute;inset:0"].map((position) => ({
+      name: `viewport positioning with ${position}`,
+      html: `<div style="position:${position}">Note</div>${paragraphs}`,
+      refusal: undefined,
+      expectedHeight: 135,
+    })),
+    {
+      name: "viewport-dependent layout and a resize handler",
+      html: `<div id="box" style="height:min(200px,100vmin);overflow:hidden">File</div><script>
+        window.onresize = () => { if (innerHeight < 10) box.style.height = "2500px"; };
+      </script>`,
+      refusal: undefined,
+      expectedHeight: 216,
+    },
+    {
+      name: "removed body",
+      html: "<body><script>document.body.remove()</script>",
+      refusal: undefined,
+      expectedHeight: 16,
+    },
+    {
+      name: "screen reader label",
+      html: '<span style="position:absolute;width:1px;height:1px;overflow:hidden;white-space:nowrap;clip:rect(0,0,0,0)">Save file</span>File',
+      refusal: undefined,
+    },
+    ...[
+      "absolute;left:-10000px;width:1px;height:1px;overflow:hidden",
+      "absolute;left:-9999px",
+      "fixed;top:-40px",
+    ].map((position) => ({
+      name: `off-screen link with position:${position}`,
+      html: `<a href="#file" style="position:${position}">Skip to file</a><main id="file">File</main>`,
+      refusal: undefined,
+    })),
+    {
+      name: "non-rendered content",
+      html: `<div style="visibility:hidden;width:700px">${word}</div><div style="content-visibility:hidden;height:1px;overflow:hidden">More</div>`,
+      refusal: undefined,
+    },
+    {
+      name: "visible table inside a hidden parent",
+      html: `<style>table{visibility:visible}</style><div style="visibility:hidden">${table}</div>`,
+      refusal: HORIZONTAL,
+    },
+    {
+      name: "tight heading line height",
+      html: '<h1 style="font-size:32px;line-height:1;overflow:hidden">File</h1>',
+      refusal: undefined,
+    },
+    {
+      name: "text clipped to a one-pixel line",
+      html: '<div style="height:1px;line-height:1px;overflow:hidden">Deletes everything</div>',
+      refusal: VERTICAL,
+    },
+    {
+      name: "positioned content outside a static clip",
+      html: '<div style="position:relative;height:100px"><div style="overflow:hidden;height:10px"><div style="position:absolute;top:40px">File</div><div style="position:fixed;top:70px">Note</div></div></div>',
+      refusal: undefined,
+    },
+    {
+      name: "floats under propagated body overflow",
+      html: "<style>body{overflow-x:hidden}div{float:left;width:50%}</style><div>File</div><div>Folder</div>",
+      refusal: undefined,
+    },
+    ...[
+      "height:0",
+      "height:1px",
+      "height:5px",
+      "pointer-events:none",
+      "touch-action:none",
+      "touch-action:pan-x",
+    ].map((style) => ({
+      name: `unusable vertical scroller with ${style}`,
+      html: `<div style="overflow-y:auto;height:40px;${style}">File<br>Folder<br>Deletes everything</div>`,
+      refusal: VERTICAL,
+    })),
+    ...["width:5px", "touch-action:pan-y"].map((style) => ({
+      name: `unusable horizontal scroller with ${style}`,
+      html: `<div style="overflow-x:auto;${style}">${table}</div>`,
+      refusal: HORIZONTAL,
+    })),
+    {
+      name: "hanging whitespace",
+      html: '<div style="width:5ch;font-family:monospace;white-space:pre-wrap;overflow:hidden">Hello \t</div>',
+      refusal: undefined,
+      expectedHeight: 37,
+    },
+    {
+      name: "centered steps beyond the horizontal scroll range",
+      html: `<div style="display:flex;justify-content:center;overflow-x:auto">${steps}</div>`,
+      refusal: HORIZONTAL,
+    },
+    {
+      name: "table beyond the horizontal scroll range",
+      html: `<style>table{margin-left:-60px}</style><div style="overflow-x:auto">${table}</div>`,
+      refusal: HORIZONTAL,
+    },
+    {
+      name: "centered steps beyond the vertical scroll range",
+      html: `<div style="display:flex;flex-direction:column;justify-content:center;height:120px;overflow-y:auto">${steps}</div>`,
+      refusal: VERTICAL,
+    },
+    {
+      name: "first line beyond the vertical scroll range",
+      html: `<div style="height:80px;overflow-y:auto"><div style="margin-top:-40px">Deletes everything</div>${"Line<br>".repeat(8)}</div>`,
+      refusal: VERTICAL,
+    },
+    {
+      name: "scrollable table and text",
+      html: `<div style="overflow-x:auto">${table}</div><div style="overflow-y:scroll;height:40px"><p style="margin-top:2100px">More</p></div>`,
+      refusal: undefined,
+    },
+    {
+      name: "right-to-left table scroller",
+      html: `<div dir="rtl" style="overflow-x:auto">${table}</div>`,
+      refusal: undefined,
+    },
+    {
+      name: "table scroller on a right-to-left page",
+      html: `<script>document.documentElement.dir = "rtl"</script><div style="overflow-x:auto">${table}</div>`,
+      refusal: undefined,
+    },
+    {
+      name: "scrollable steps in a reversed row",
+      html: `<div style="display:flex;flex-direction:row-reverse;overflow-x:auto">${steps}</div>`,
+      refusal: undefined,
+    },
+    {
+      name: "table scrolled horizontally",
+      html: `<div id="box" style="overflow-x:auto">${table}</div><script>box.scrollLeft = 150</script>`,
+      refusal: undefined,
+    },
+    {
+      name: "log scrolled to the end",
+      html: `<div id="box" style="height:80px;overflow-y:auto">${paragraphs}</div>
+        <script>box.scrollTop = box.scrollHeight</script>`,
+      refusal: undefined,
+    },
+    {
+      name: "log in reverse order",
+      html: `<div style="display:flex;flex-direction:column-reverse;height:80px;overflow-y:auto">${paragraphs}</div>`,
+      refusal: undefined,
+    },
+  ])("checks phone fit in Chrome for $name", (card, ctx) =>
+    Effect.gen(function* () {
+      const executable = (yield* HostProcess.Environment)[TEST_BROWSER_ENV];
+      if (!executable) return ctx.skip(`Set ${TEST_BROWSER_ENV} to run this test.`);
+      const page = yield* checkCard(card.html, 400, card.refusal).pipe(
+        Effect.provide(layerHtmlRender(executable)),
+      );
+      if ("expectedHeight" in card) expect(page.heights).toContainEqual([320, card.expectedHeight]);
+    }),
   );
 
   it.effect("refuses to read an existing local image for a caller without local images", () =>
@@ -642,6 +932,23 @@ describe("HtmlRender", () => {
         expect(texts).toContain("secret: none");
         expect(texts.join(" ")).not.toContain("abc123");
       }).pipe(Effect.scoped, Effect.provide(layerHtmlRender(executable)));
+    }),
+  );
+
+  it.live("restores scripting before capturing a short preview", (ctx) =>
+    Effect.gen(function* () {
+      const executable = (yield* HostProcess.Environment)[TEST_BROWSER_ENV];
+      if (!executable) return ctx.skip(`Set ${TEST_BROWSER_ENV} to run this test.`);
+      yield* Effect.gen(function* () {
+        const render = yield* HtmlRender.HtmlRender;
+        const html = "<style>body{margin:0;height:64px;background:green}</style><body>";
+        const expected = yield* render.preview({ html, localImages: false });
+        const preview = yield* render.preview({
+          html: `${html}<style>@media (scripting:none){body{background:red}}</style>`,
+          localImages: false,
+        });
+        expect(preview.png).toBe(expected.png);
+      }).pipe(Effect.provide(layerHtmlRender(executable)));
     }),
   );
 

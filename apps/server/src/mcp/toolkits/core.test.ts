@@ -323,7 +323,7 @@ it.effect("returns an HTML render reference that Codex and Claude tool rows both
       // The fresh server has no browser installed to measure this page.
       expect(declaredFailure(yield* render(["Save the file"]))).toMatchObject({
         code: "invalid_request",
-        message: expect.stringContaining("On phones this page would be cut off above its buttons."),
+        message: expect.stringContaining("Could not measure this page for phones."),
       });
     }
     const result = yield* render();

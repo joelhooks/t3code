@@ -80,6 +80,7 @@ export interface HtmlRenderReference {
 }
 
 export const HTML_RENDER_MEASURE_WIDTHS = [320, 375, 430, 520, 640, 728, 860, 1000, 1144] as const;
+export const HTML_RENDER_MAX_PHONE_WIDTH = 520;
 
 export const HTML_RENDER_COLUMN_WIDTH = 728;
 
@@ -167,7 +168,7 @@ export function htmlRenderFrameHeight(reference: HtmlRenderReference, width: num
 }
 
 export function htmlRenderFitsPhone(reference: HtmlRenderReference) {
-  const phoneHeights = reference.heights?.filter(([width]) => width <= 520);
+  const phoneHeights = reference.heights?.filter(([width]) => width <= HTML_RENDER_MAX_PHONE_WIDTH);
   if (!phoneHeights?.length) return false;
   return phoneHeights.every(
     ([width, height]) => htmlRenderFrameHeight(reference, width) >= Math.round(height),
