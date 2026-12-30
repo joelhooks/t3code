@@ -37,6 +37,7 @@ import {
   resolveDecisionQueueSelection,
   toggleDecisionRow,
   unansweredDecisionChoiceCount,
+  withDecisionReopened,
   withDecisionStatus,
 } from "./decisionInboxAnswer.ts";
 
@@ -164,6 +165,36 @@ describe("decision answers", () => {
       title: item.title,
       key: decisionItemKey(item),
       status: "open",
+    });
+  });
+
+  it("drops picks on a revision-only edit and accepts a fresh answer after Undo", async () => {
+    const { guard: _guard, ...ordinary } = guarded;
+    const item = { ...ordinary, cardRevision: 1 };
+    const picked = {
+      ...initialDecisionAnswerDraft(item),
+      values: { direction: "pay" },
+      note: "Check",
+    };
+    const edited = { ...item, cardRevision: 2, why: "New due date" };
+    expect(resolveDecisionAnswerDraft(edited, picked)).toMatchObject({ values: {}, note: "Check" });
+
+    const answered = withDecisionStatus(inbox([item]), item, "answered");
+    const reopened = withDecisionReopened(answered, item);
+    const current = { ...reopened.items[0]!, cardRevision: 2 };
+    expect(current.status).toBe("open");
+    const fresh = resolveDecisionAnswerDraft(current, picked);
+    expect(canConfirmDecision(current, fresh)).toBe(false);
+    const threadId = ThreadId.make("chat");
+    expect(
+      await prepareDecisionAnswerRequest(
+        current,
+        { ...fresh, values: { direction: "hold" } },
+        { threadId },
+      ),
+    ).toMatchObject({
+      ok: true,
+      request: { cardRevision: 2, values: { direction: "hold" }, threadId },
     });
   });
 

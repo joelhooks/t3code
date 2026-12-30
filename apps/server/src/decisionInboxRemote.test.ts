@@ -658,10 +658,14 @@ describe("DecisionInbox remote adapter", () => {
 
   it("maps remote CardRecords cleanly, skips proposed, handles row:choice collision, and normalizes guards", () => {
     expect(mapRemoteCardRecord(makeCard({ state: "proposed" }))).toBeNull();
+    expect(mapRemoteCardRecord(makeCard({ contentChangedAt: null }))).not.toHaveProperty(
+      "contentChangedAt",
+    );
 
     const mapped = mapRemoteCardRecord(
       makeCard({
         need: "approval",
+        contentChangedAt: FIXED_NOW_MS,
         bucket: "waiting",
         state: "snoozed",
         snoozeReason: "investigating",
@@ -700,6 +704,8 @@ describe("DecisionInbox remote adapter", () => {
       why: "Cutover needs a go-ahead.",
       body: "Second paragraph of context.\n\nExtra details here.",
       cardRevision: 4,
+      contentDigest: "remote-digest-card-1",
+      contentChangedAt: FIXED_NOW_MS,
       snoozeReason: "investigating",
       snoozedUntil: "2026-06-02T12:00:00.000Z",
       sideChatRef: { environmentId: "env-1", threadId: "thread-side-1" },

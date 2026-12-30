@@ -38,6 +38,9 @@ const isCardContext = Schema.is(
     project: Schema.NonEmptyString,
     title: Schema.NonEmptyString,
     prompt: Schema.NonEmptyString,
+    cardRevision: Schema.optionalKey(Schema.Number),
+    contentDigest: Schema.optionalKey(Schema.String),
+    contentChangedAt: Schema.optionalKey(Schema.Number),
   }),
 );
 
@@ -483,7 +486,7 @@ function attachedCard(message: OrchestrationV2ConversationMessage) {
     !fromPerson(message)
   )
     return;
-  const { project, itemId, title, prompt } = record.payload;
+  const { project, itemId, title } = record.payload;
   if (
     record.contextId !== toKindScopedComposerContextId("decision", project + ":" + itemId) ||
     record.label !== sanitizeComposerContextLabel(title, "decision")
@@ -500,7 +503,7 @@ function attachedCard(message: OrchestrationV2ConversationMessage) {
     words.includes("<t3-context")
   )
     return;
-  return { project, itemId, title, prompt, words };
+  return { ...record.payload, words };
 }
 
 export function readSideChatMessages(
@@ -642,7 +645,13 @@ export function currentSideChatTerms(
     return false;
   const opening = message.opening;
   if (!opening) return true;
-  if (opening.title !== item.title) return false;
+  if (
+    opening.title !== item.title ||
+    (opening.cardRevision !== undefined && opening.cardRevision !== record.cardRevision) ||
+    (opening.contentDigest !== undefined && opening.contentDigest !== record.contentDigest) ||
+    (opening.contentChangedAt !== undefined && opening.contentChangedAt !== changed)
+  )
+    return false;
   const prompt = sideChatCardPrompt(item);
   return (
     opening.prompt.startsWith(prompt) &&

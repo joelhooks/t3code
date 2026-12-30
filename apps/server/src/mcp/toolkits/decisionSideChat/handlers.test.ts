@@ -1477,6 +1477,34 @@ describe("decisionSideChat MCP toolkit", () => {
     }
   });
 
+  it.live("checks the prompt for an older opening attachment without version fields", () =>
+    Effect.gen(function* () {
+      const store = yield* storeFixture;
+      const {
+        cardRevision: _revision,
+        contentDigest: _digest,
+        contentChangedAt: _changed,
+        ...item
+      } = mapRemoteCardRecord(store.card)!;
+      const legacy = (why: string) => {
+        const { text, context } = buildDecisionSideChatMessagePayload({
+          text: "Renew",
+          item: { ...item, why },
+        });
+        return { ...human(text, "opening", 1, false), context };
+      };
+      yield* Effect.gen(function* () {
+        store.messages[0] = legacy("Previous reason");
+        yield* read();
+        expect((yield* answer()).isError).toBe(true);
+        expect(store.submissions).toEqual([]);
+        store.messages[0] = legacy(item.why);
+        yield* read();
+        expect((yield* answer()).structuredContent).toEqual({ message: "Recorded: Renew" });
+      }).pipe(Effect.provide(chatServer(store)));
+    }),
+  );
+
   it.live.each(["answer", "close"] as const)(
     "requires every displayed term to match for an opening %s, even after a fresh read",
     (mode) =>
@@ -1485,7 +1513,7 @@ describe("decisionSideChat MCP toolkit", () => {
         const card = {
           ...store.card,
           why: "Renewal is tomorrow.\n\nThe vendor confirmed the date.",
-          body: "The contract runs for one year.",
+          body: "x".repeat(2_001) + "The contract runs for one year.",
           facts: [{ k: "Seats", v: "10" }],
           statusSummary: "Ready for review",
           stakes: "Annual fee",
@@ -1514,6 +1542,10 @@ describe("decisionSideChat MCP toolkit", () => {
             { why: "" },
             { facts: [] },
             { body: "The contract runs for two years." },
+            { cardRevision: 1 },
+            { contentDigest: "previous-digest" },
+            { contentChangedAt: START - 1 },
+            { body: "x".repeat(2_001) + "The contract runs for two years.", cardRevision: 1 },
             { suggest: "cancel" },
             { guard: { class: "signature", specifics: "Sign the renewal." } },
           ]) {
@@ -2455,7 +2487,7 @@ describe("decisionSideChat MCP toolkit", () => {
       Effect.gen(function* () {
         const store = yield* storeFixture;
         store.card = { ...store.card, contentChangedAt: START + 1, updatedAt: START + 50 };
-        store.messages.push(opening("Renew for one year."));
+        store.messages.push(opening("Renew for one year.", "opening", store.card));
         yield* Effect.gen(function* () {
           expect((yield* read()).structuredContent).toMatchObject({
             messageId: "opening",

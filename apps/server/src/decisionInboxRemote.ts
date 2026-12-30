@@ -620,6 +620,9 @@ export function mapRemoteCardRecord(record: RemoteCardRecord): DecisionInboxItem
     ...(typeof record.cardRevision === "number" && Number.isFinite(record.cardRevision)
       ? { cardRevision: record.cardRevision }
       : {}),
+    ...(typeof record.contentChangedAt === "number" && Number.isFinite(record.contentChangedAt)
+      ? { contentChangedAt: record.contentChangedAt }
+      : {}),
     ...(snoozeReason === undefined ? {} : { snoozeReason }),
     ...(snoozedUntil === undefined ? {} : { snoozedUntil }),
     ...(notes.length === 0 ? {} : { notes }),
