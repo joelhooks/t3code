@@ -817,6 +817,7 @@ const make = Effect.gen(function* () {
     `;
     if (answers.length === 0) return undefined;
     const size = BigInt(Buffer.byteLength(html));
+    let newest: Parameters<typeof htmlRenderMessage>[0];
     for (const answer of answers) {
       const filePath = pagePath(answer.attachmentId);
       if (filePath === null) continue;
@@ -826,13 +827,15 @@ const make = Effect.gen(function* () {
         .readFileString(filePath)
         .pipe(Effect.orElseSucceed(() => undefined));
       if (saved !== html) continue;
-      return {
+      const tap = {
         label: answer.label,
         answeredAt: answer.answeredAt,
         status: yield* tapStatus(threadId, answer.messageId),
       };
+      if (tap.status === "waiting") return tap;
+      newest ??= tap;
     }
-    return undefined;
+    return newest;
   });
 
   const publish = Effect.fn("HtmlRender.publish")(function* (

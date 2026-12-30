@@ -473,6 +473,32 @@ describe("Spec: A Turn Whose Agent Ran Out of Memory", () => {
     );
   });
 
+  it.effect("keeps a waiting message held when a person stops the resumed turn", () => {
+    const t1 = Thread.ref("memory-queued-stop");
+    return story(
+      Story.runningTurn(t1, "build everything"),
+      Story.when(Thread.queue(t1, "then write it up")),
+      Story.emit(memoryKill(t1)),
+      Story.turnStarts(t1, RESUMED),
+      Story.when(Thread.stop(t1)),
+      Story.call(Provider.interruptTurn, { threadId: t1 }),
+      Story.emit(Provider.turnInterrupted(t1)),
+      Story.succeed(Provider.interruptTurn),
+      Story.when(
+        Thread.send(t1, "something else", { createdBy: "agent", creationSource: "server" }),
+      ),
+      Story.turnStarts(t1, /something else/),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.projection(t1, (p) => {
+        const waiting = p.runs.filter((run) => run.status === "queued");
+        assert.deepEqual(
+          waiting.map((run) => [run.queueHeld, run.queueHoldReason]),
+          [[true, "stop"]],
+        );
+      }),
+    );
+  });
+
   it.effect("ends as a failure where threads may not continue by themselves", () => {
     const t1 = Thread.ref("memory-disabled");
     return Story.make({ name: "memory-off", continueThreadsAfterServerUpdate: false })(

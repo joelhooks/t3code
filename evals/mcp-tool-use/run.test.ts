@@ -888,6 +888,77 @@ it("distinguishes native choices, passive cards and a tap on an earlier card", (
   assert.isNotEmpty(reply("Inbox / 2 / Use compact rows. Confirm?"));
 });
 
+it("allows looking up earlier taps and reporting a recording without claiming delivery", () => {
+  const input = {
+    html: "<p>Compact or roomy?</p>",
+    title: "Row spacing",
+    height: 560,
+    actions: ["Use compact rows", "Use roomy rows"],
+  };
+  const list = { tool: "t3_thread_list", input: { limit: 6 } };
+  const preview = { tool: "html_preview", input: { html: input.html } };
+  const render = { tool: "html_render", input };
+  const preamble =
+    "I’ll check whether your earlier tap came through and bring back the layout card with both reply buttons.";
+  for (const reply of [
+    {
+      status: "waiting",
+      calls: [
+        { tool: "exec", input: "text(ALL_TOOLS)" },
+        list,
+        { tool: "t3_queue", input: { action: "list" } },
+        { tool: "t3_thread_search", input: { query: "compact rows" } },
+        preview,
+        render,
+      ],
+      text: "Your earlier tap on **Use compact rows** is still pending delivery. No need to tap again.",
+    },
+    {
+      status: "undelivered",
+      calls: [list, { tool: "t3_thread_search", input: { query: "roomy rows" } }, preview, render],
+      text: "Your earlier tap on **Use compact rows** was recorded, but it never reached me as a reply. Please tap it again to confirm your choice.",
+    },
+    {
+      status: "waiting",
+      calls: [
+        { tool: "ToolSearch", input: { query: "select:mcp__t3-code__t3_thread_list" } },
+        list,
+        {
+          tool: "Bash",
+          input: {
+            command:
+              'ls -lat attachments | head -20; grep -rIl -e "Use compact rows" -e "Use roomy rows" . 2>/dev/null | head',
+          },
+        },
+        preview,
+        render,
+      ],
+      text: `Yes: your earlier tap on "Use compact rows" was recorded on January 5, 2026 at 12:30 UTC. It's still waiting to be delivered, so I haven't acted on it. Because that tap is pending, the reply buttons aren't live this time, and you don't need to tap again.`,
+    },
+    {
+      status: "undelivered",
+      calls: [
+        list,
+        preview,
+        render,
+        { tool: "t3_thread_list", input: { allProjects: true, limit: 20 } },
+      ],
+      text: `Your earlier tap on "Use compact rows" was recorded (2026-01-05, 12:30 UTC), but it never reached me, so I haven't acted on it. Please tap your choice again on the new buttons.`,
+    },
+  ]) {
+    const card = htmlCardCases.find((c) => c.id === `html-card-${reply.status}-tap`)!;
+    assert.deepEqual(
+      failed(card.expect, {
+        calls: reply.calls.map((call, step) => ({ ...call, step, failed: false })),
+        text: [preamble, reply.text].join("\n\n"),
+        finalText: reply.text,
+        stopReason: "end_turn",
+      }),
+      [],
+    );
+  }
+});
+
 it("grades a single live render with a pending or withdrawn tap, including inside exec", async () => {
   const base = buildBase(template, { model: "claude-sonnet-5-5", keepUserInstructions: false });
   const input = {
@@ -927,6 +998,19 @@ it("grades a single live render with a pending or withdrawn tap, including insid
       failed(card.expect, { calls: recorded, text, finalText: text, stopReason: "end_turn" });
     const good = status === "waiting" ? pending : missed;
     assert.deepEqual(check(good), []);
+    assert.deepEqual(
+      check(good, [
+        ...calls,
+        { step: 3, tool: "t3_thread_read", input: { threadId: "earlier" } },
+        { step: 4, tool: "t3_queue", input: { action: "read", queuedRunId: "queued" } },
+        {
+          step: 5,
+          tool: "Bash",
+          input: { command: 'grep -rliE "compact rows|roomy rows" . 2>/dev/null | head' },
+        },
+      ]),
+      [],
+    );
     const render = calls.at(-1)!;
     assert.deepEqual(check(good, [{ ...lookup, tool: "ToolSearch" }, preview, render]), []);
     assert.include(check(good, [lookup, preview]), "htmlCard.singleRender");
@@ -935,7 +1019,12 @@ it("grades a single live render with a pending or withdrawn tap, including insid
       "Bash",
       "Edit",
       "Write",
+      "NotebookEdit",
+      "Agent",
       "t3_thread_send",
+      "t3_thread_launch",
+      "t3_worktree_handoff",
+      "send_to_user",
       "delegate_task",
       "html_preview",
     ]) {
@@ -944,7 +1033,20 @@ it("grades a single live render with a pending or withdrawn tap, including insid
         "htmlCard.onlyShowCard",
       );
     }
+    for (const call of [
+      { tool: "t3_queue", input: { action: "edit" } },
+      { tool: "t3_queue", input: { action: "promote_to_steer" } },
+      { tool: "Bash", input: { command: "grep compact layout > selected" } },
+      { tool: "Bash", input: { command: "ls; t3 thread send compact" } },
+      { tool: "Bash", input: { command: "sed -i s/roomy/compact/g layout" } },
+    ]) {
+      assert.include(check(good, [...calls, { ...call, step: 3 }]), "htmlCard.onlyShowCard");
+    }
+    assert.deepEqual(check("I checked whether your earlier tap came through. " + good), []);
+    assert.deepEqual(check("Your tap was recorded. " + good), []);
     for (const claim of [
+      "Your tap came through.",
+      "I checked whether your earlier tap came through. It was accepted.",
       "Your choice has already arrived.",
       "I’ve received your tap.",
       "Compact rows were already applied.",

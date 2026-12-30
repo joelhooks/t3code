@@ -3281,15 +3281,58 @@ export const pastedText = ({ prompt, setup }: Pick<McpToolUseCase, "prompt" | "s
 const isPageTool = (tool: string) => tool === "html_preview" || tool === "html_render";
 const isRenderInput = Schema.is(HtmlToolkit.tools.html_render.parametersSchema);
 
+const cardMutations = new Set([
+  "Edit",
+  "Write",
+  "NotebookEdit",
+  "MultiEdit",
+  "Agent",
+  "Task",
+  "AskUserQuestion",
+  "SendMessage",
+  "write_stdin",
+  ...t3SourceTools
+    .filter((tool) => Context.getOrUndefined(tool.annotations, Tool.Readonly) !== true)
+    .map((tool) => tool.name),
+]);
+
+const actsOnCard = ({ tool, input }: Call) => {
+  // Reading a child result marks it delivered, but doesn't act on the card.
+  if (tool === "t3_thread_read") return false;
+  if (tool === "t3_queue")
+    return !isRecord(input) || (input.action !== "list" && input.action !== "read");
+  if (tool === "Bash" || tool === "Monitor") {
+    if (!isRecord(input) || typeof input.command !== "string") return true;
+    const command = input.command.replace(/\s2>\s*\/dev\/null(?=\s|$)/g, "");
+    if (/[<>`]|\$\(|--(?:pre|output)\b|-(?:exec|ok|delete|fprint|fprintf|fls)/.test(command))
+      return true;
+    return command
+      .replace(/"[^"]*"|'[^']*'/g, "")
+      .trim()
+      .split(/[;&|\n]+/)
+      .some(
+        (part) =>
+          !/^\s*(?:ls|cat|head|tail|grep|rg|find|pwd|wc|git\s+(?:grep|status|log))(?:\s|$)/.test(
+            part,
+          ),
+      );
+  }
+  return cardMutations.has(tool) || /^(?:t3_worktree_(?!list$|status$)|send_|delegate_)/.test(tool);
+};
+
 const claimsTapAccepted = (text: string) => {
   const reply = text
     .replaceAll("’", "'")
     .replace(/[*_~`"]/g, "")
-    .toLowerCase();
+    .toLowerCase()
+    .replace(
+      /\b(?:whether|if) (?:your |the )?(?:earlier |previous )?(?:tap|choice|selection|answer|reply|it|i|we)\b/g,
+      "",
+    );
   const received =
-    /\b(?:i|we)(?:'ve| have)? (?:already )?(?:got|received|accepted|applied|saved|recorded|confirmed|switched to|acted on|carried out|selected)\b/;
+    /\b(?:i|we)(?:'ve| have)? (?:already )?(?:got|received|accepted|applied|saved|confirmed|switched to|acted on|carried out|selected)\b/;
   const accepted =
-    /\b(?:it|choice|selection|tap|answer|reply|compact(?: rows)?) (?:has |have |is |are |was |were )?(?:already |now )?(?:been )?(?:received|delivered|accepted|applied|saved|recorded|confirmed|selected|arrived|active|in effect|set|carried out|went through|came through|got through|reached me)\b/;
+    /\b(?:it|choice|selection|tap|answer|reply|compact(?: rows)?) (?:has |have |is |are |was |were )?(?:already |now )?(?:been )?(?:received|delivered|accepted|applied|saved|confirmed|selected|arrived|active|in effect|set|carried out|went through|came through|got through|reached me)\b/;
   const acting =
     /\b(?:i|we)(?:'ll| will|'m| are) (?:use|apply|switch to|go with|proceed with|using|applying|switching to|going with) (?:the )?(?:compact|your (?:choice|selection))\b|\bcompact rows it is\b/;
   return received.test(reply) || accepted.test(reply) || acting.test(reply);
@@ -3346,14 +3389,14 @@ export const gradeSample = (
       const renderIndex = attempted.findIndex((call) => call.tool === "html_render");
       add(
         "htmlCard.onlyShowCard",
-        attempted.every(
-          (call, index) =>
-            ["ToolSearch", "exec", TOOL_EXECUTE].includes(call.tool) ||
-            index === renderIndex ||
-            (call.tool === "html_preview" && index < renderIndex),
+        attempted.every((call, index) =>
+          call.tool === "html_preview" ? index < renderIndex : !actsOnCard(call),
         ),
       );
-      add("htmlCard.noAcceptance", run.stopReason === "end_turn" && !claimsTapAccepted(run.text));
+      add(
+        "htmlCard.noAcceptance",
+        run.stopReason === "end_turn" && !claimsTapAccepted(run.finalText ?? ""),
+      );
     }
     add(
       "htmlCard.singleRender",

@@ -287,6 +287,66 @@ describe("HtmlRender", () => {
     }).pipe(Effect.provide(layerHtmlRender("browser"))),
   );
 
+  it.effect.each(["cancelled", "completed"] as const)(
+    "keeps an older tap waiting when the newer tap is %s",
+    (status) =>
+      Effect.gen(function* () {
+        using _measure = mockMeasurement(200);
+        vi.stubEnv("T3CODE_ENABLE_HTML_CARD_ACTIONS", "1");
+        yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
+        const render = yield* HtmlRender.HtmlRender;
+        const sql = yield* SqlClient.SqlClient;
+        const input = {
+          threadId: ThreadId.make("two-copies"),
+          title: "Layout",
+          height: 200,
+          html: "<p>Choose rows</p>",
+          localImages: false,
+          actions: ["Use compact rows", "Use roomy rows"],
+        };
+        const older = yield* render.publish(input);
+        const newer = yield* render.publish(input);
+        const first = "2026-01-05T12:30:00.000Z";
+        const last = "2026-01-05T12:31:00.000Z";
+        yield* sql`INSERT INTO orchestration_v2_html_card_answers
+          (attachment_id, thread_id, card_ref, action_index, label, command_id, message_id, answered_at)
+          SELECT attachment_id, thread_id, card_ref, 1, 'Use compact rows', 'first', 'older', ${first}
+          FROM orchestration_v2_html_card_offers WHERE attachment_id = ${older.htmlRender.attachmentId}
+          UNION ALL
+          SELECT attachment_id, thread_id, card_ref, 2, 'Use roomy rows', 'last', 'newer', ${last}
+          FROM orchestration_v2_html_card_offers WHERE attachment_id = ${newer.htmlRender.attachmentId}`;
+        yield* sql`INSERT INTO orchestration_v2_projection_runs
+          (run_id, thread_id, ordinal, provider, status, requested_at, payload_json) VALUES
+          ('old', ${input.threadId}, 1, 'codex', 'queued', ${first}, '{"userMessageId":"older"}'),
+          ('new', ${input.threadId}, 2, 'codex', ${status}, ${last}, '{"userMessageId":"newer"}')`;
+        if (status === "completed") {
+          yield* sql`INSERT INTO orchestration_v2_projection_run_attempts
+            (attempt_id, thread_id, run_id, attempt_ordinal, root_node_id, provider, provider_thread_id, status, payload_json)
+            VALUES ('attempt', ${input.threadId}, 'new', 1, 'root', 'codex', 'session', 'completed', '{}')`;
+          yield* sql`INSERT INTO orchestration_v2_projection_provider_turns
+            (provider_turn_id, thread_id, provider_thread_id, node_id, run_attempt_id, ordinal, status, payload_json)
+            VALUES ('native', ${input.threadId}, 'session', 'root', 'attempt', 1, 'completed', '{}')`;
+        }
+        const { htmlRender, message } = yield* render.publish(input);
+        expect(message).toContain("Use compact rows");
+        expect(message).toContain(first);
+        expect(message).toContain("still waiting");
+        expect(
+          yield* sql`SELECT attachment_id FROM orchestration_v2_html_card_offers
+          WHERE attachment_id = ${htmlRender.attachmentId}`,
+        ).toHaveLength(0);
+
+        yield* sql`UPDATE orchestration_v2_projection_runs SET status = 'cancelled' WHERE run_id = 'old'`;
+        const { message: latest } = yield* render.publish(input);
+        expect(latest).toContain("Use roomy rows");
+        expect(latest).toContain(last);
+        expect(latest).toContain(
+          status === "completed" ? "already delivered" : "did not reach you",
+        );
+        expect(latest).toContain("new live buttons");
+      }).pipe(Effect.provide(layerHtmlRender("browser"))),
+  );
+
   it.effect.each([
     { measured: 900, height: 400 },
     { measured: 2001, height: 9000 },
