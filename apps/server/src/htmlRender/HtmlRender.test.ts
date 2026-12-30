@@ -163,7 +163,7 @@ describe("HtmlRender", () => {
     }).pipe(Effect.provide(layerHtmlRender("browser"))),
   );
 
-  it.effect("offers the same card again only after its tap reaches a turn", () =>
+  it.effect("distinguishes waiting, delivered and withdrawn taps on repeated cards", () =>
     Effect.gen(function* () {
       using _measure = mockMeasurement(200);
       vi.stubEnv("T3CODE_ENABLE_HTML_CARD_ACTIONS", "1");
@@ -191,9 +191,15 @@ describe("HtmlRender", () => {
       yield* sql`INSERT INTO orchestration_v2_projection_runs
         (run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
         VALUES ('turn', ${threadId}, 1, 'codex', 'running', ${answeredAt}, '{"userMessageId":"active"}')`;
+      yield* sql`INSERT INTO orchestration_v2_projection_run_attempts
+        (attempt_id, thread_id, run_id, attempt_ordinal, root_node_id, provider, provider_thread_id, status, payload_json)
+        VALUES ('attempt', ${threadId}, 'turn', 1, 'root', 'codex', 'session', 'running', '{}')`;
+      yield* sql`INSERT INTO orchestration_v2_projection_provider_turns
+        (provider_turn_id, thread_id, provider_thread_id, node_id, run_attempt_id, ordinal, status, payload_json)
+        VALUES ('native', ${threadId}, 'session', 'root', 'attempt', 1, 'running', '{}')`;
       yield* sql`INSERT INTO orchestration_v2_projection_turn_items
-        (turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json)
-        VALUES ('steer', ${threadId}, 'turn', 1, 'user_message', 'pending', ${answeredAt},
+        (turn_item_id, thread_id, run_id, node_id, provider_turn_id, ordinal, type, status, updated_at, payload_json)
+        VALUES ('steer', ${threadId}, 'turn', 'root', 'native', 1, 'user_message', 'pending', ${answeredAt},
           ${JSON.stringify({ messageId, inputIntent: "steer" })})`;
       const repeat = Effect.fn("test.repeat")(function* (
         buttons: boolean,
@@ -226,15 +232,54 @@ describe("HtmlRender", () => {
       expect(delivered).toContain("Use roomy rows");
       expect(delivered).toContain(answeredAt);
       expect(delivered).toContain("already delivered");
-      yield* sql`UPDATE orchestration_v2_projection_runs SET status = 'queued',
-        payload_json = ${JSON.stringify({ userMessageId: messageId, queueHeld: true, queueHoldReason: "provider_failure" })}`;
-      expect(yield* repeat(false)).toBe(pending);
-      yield* sql`UPDATE orchestration_v2_projection_runs SET payload_json = ${JSON.stringify({ userMessageId: messageId })}`;
-      expect(yield* repeat(false)).toBe(pending);
+      expect(delivered).toContain("new live buttons");
+      yield* sql`UPDATE orchestration_v2_projection_provider_turns SET payload_json = '{"promptDropped":true}'`;
+      const missed = yield* repeat(true);
+      expect(missed).toContain("Use roomy rows");
+      expect(missed).toContain(answeredAt);
+      expect(missed).toContain("did not reach you");
+      expect(missed).toContain("Do not treat it as an answer");
+      expect(missed).toContain("new live buttons");
+      expect(missed).not.toMatch(/delivered/i);
+      yield* sql`UPDATE orchestration_v2_projection_provider_turns SET payload_json = '{}'`;
+      yield* sql`UPDATE orchestration_v2_projection_runs SET status = 'rolled_back'`;
+      expect(yield* repeat(true)).toBe(missed);
       yield* sql`UPDATE orchestration_v2_projection_runs SET status = 'running'`;
+      yield* sql`UPDATE orchestration_v2_projection_turn_items SET provider_turn_id = 'other'`;
+      expect(yield* repeat(true)).toBe(missed);
+      yield* sql`UPDATE orchestration_v2_projection_turn_items SET status = 'pending', provider_turn_id = 'native'`;
+      yield* sql`UPDATE orchestration_v2_projection_runs SET status = 'failed'`;
+      expect(yield* repeat(true)).toBe(missed);
+
+      // The unread steer becomes its own prompt. Its failed host's turn cannot prove delivery.
+      yield* sql`INSERT INTO orchestration_v2_projection_runs
+        (run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
+        VALUES ('follow-up', ${threadId}, 2, 'codex', 'queued', ${answeredAt}, ${JSON.stringify({ userMessageId: messageId })})`;
+      expect(yield* repeat(false)).toBe(pending);
+      yield* sql`UPDATE orchestration_v2_projection_runs SET
+        payload_json = ${JSON.stringify({ userMessageId: messageId, queueHeld: true, queueHoldReason: "provider_failure" })}
+        WHERE run_id = 'follow-up'`;
+      expect(yield* repeat(false)).toBe(pending);
+      for (const status of ["cancelled", "failed", "running", "completed"]) {
+        yield* sql`UPDATE orchestration_v2_projection_runs SET status = ${status},
+          payload_json = ${JSON.stringify({ userMessageId: messageId })} WHERE run_id = 'follow-up'`;
+        expect(yield* repeat(true)).toBe(missed);
+      }
+      yield* sql`INSERT INTO orchestration_v2_projection_run_attempts
+        (attempt_id, thread_id, run_id, attempt_ordinal, root_node_id, provider, provider_thread_id, status, payload_json)
+        VALUES ('retry', ${threadId}, 'follow-up', 1, 'next', 'codex', 'session', 'completed', '{}')`;
+      yield* sql`INSERT INTO orchestration_v2_projection_provider_turns
+        (provider_turn_id, thread_id, provider_thread_id, node_id, run_attempt_id, ordinal, status, payload_json)
+        VALUES ('new', ${threadId}, 'session', 'next', 'retry', 2, 'failed', '{"promptDropped":true}')`;
+      expect(yield* repeat(true)).toBe(missed);
+      yield* sql`UPDATE orchestration_v2_projection_provider_turns SET status = 'completed',
+          payload_json = '{}' WHERE provider_turn_id = 'new'`;
       expect(yield* repeat(true)).toBe(delivered);
-      yield* sql`UPDATE orchestration_v2_projection_runs SET status = 'completed'`;
+      yield* sql`UPDATE orchestration_v2_projection_runs SET status = 'cancelled',
+        payload_json = ${JSON.stringify({ userMessageId: messageId, startedAt: answeredAt })} WHERE run_id = 'follow-up'`;
       expect(yield* repeat(true)).toBe(delivered);
+      yield* sql`UPDATE orchestration_v2_projection_runs SET status = 'rolled_back' WHERE run_id = 'follow-up'`;
+      expect(yield* repeat(true)).toBe(missed);
       yield* fs.remove(
         resolveAttachmentPathById({ attachmentsDir, attachmentId: first.attachmentId })!,
       );

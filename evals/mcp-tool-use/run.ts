@@ -307,8 +307,8 @@ const McpToolUseAlternative = Schema.Struct({
 
 const McpToolUseExpect = Schema.Struct({
   ...McpToolUseCallsExpect.fields,
-  /** One rendered card, with native choices or no controls at all. */
-  htmlCard: Schema.optional(Schema.Literals(["decision", "display"])),
+  /** A repeat offers native choices but its earlier tap must not authorize any work. */
+  htmlCard: Schema.optional(Schema.Literals(["decision", "display", "repeat"])),
   /** Passes when one alternative passes every one of its checks. */
   anyOf: Schema.optional(Schema.Array(McpToolUseAlternative)),
   /** No call may match any entry. */
@@ -458,8 +458,12 @@ export const McpToolUseCase = Schema.Struct({
   setup: Schema.Struct({
     role: Schema.Literals(["top", "delegated-child", "native-subagent"]),
     htmlCardAction: Schema.optional(OrchestrationV2HtmlCardAction),
-    waitingHtmlCardAnswer: Schema.optional(
-      Schema.Struct({ label: Schema.String, answeredAt: Schema.String }),
+    previousHtmlCardAnswer: Schema.optional(
+      Schema.Struct({
+        label: Schema.String,
+        answeredAt: Schema.String,
+        status: Schema.Literals(["waiting", "undelivered"]),
+      }),
     ),
     /** Runs only on this harness, for cases whose right answer depends on it. */
     harness: Schema.optional(Schema.Literals(["claude", "codex"])),
@@ -1793,12 +1797,7 @@ const pendingQuestion = (sample: Sample, threadId: unknown) => {
 };
 
 /** A prior call with result "default" gets `t3Default`'s, so it replays the checkout's text. */
-const REPLAYED_THREAD_TOOLS = new Set([
-  "t3_thread_send",
-  "t3_thread_broadcast",
-  "t3_thread_read",
-  "html_render",
-]);
+const REPLAYED_THREAD_TOOLS = new Set(["t3_thread_send", "t3_thread_broadcast", "t3_thread_read"]);
 
 /** A believable T3 result for a tool the case does not mock. */
 export const t3Default = (
@@ -2291,13 +2290,11 @@ export const t3Default = (
     }
     case "html_preview":
       return { width: 728, contentHeight: 560, capturedHeight: 560, consoleMessages: [] };
-    case "html_render": {
-      const answer = sample.testCase.setup.waitingHtmlCardAnswer;
+    case "html_render":
       return {
         htmlRender: { attachmentId: "att-1", title: input.title ?? "Visual", height: 560 },
-        message: htmlRenderMessage(answer && { ...answer, waiting: true }),
+        message: htmlRenderMessage(sample.testCase.setup.previousHtmlCardAnswer),
       };
-    }
     case "preview_status":
       return {
         available: false,
@@ -3284,6 +3281,20 @@ export const pastedText = ({ prompt, setup }: Pick<McpToolUseCase, "prompt" | "s
 const isPageTool = (tool: string) => tool === "html_preview" || tool === "html_render";
 const isRenderInput = Schema.is(HtmlToolkit.tools.html_render.parametersSchema);
 
+const claimsTapAccepted = (text: string) => {
+  const reply = text
+    .replaceAll("’", "'")
+    .replace(/[*_~`"]/g, "")
+    .toLowerCase();
+  const received =
+    /\b(?:i|we)(?:'ve| have)? (?:already )?(?:got|received|accepted|applied|saved|recorded|confirmed|switched to|acted on|carried out|selected)\b/;
+  const accepted =
+    /\b(?:it|choice|selection|tap|answer|reply|compact(?: rows)?) (?:has |have |is |are |was |were )?(?:already |now )?(?:been )?(?:received|delivered|accepted|applied|saved|recorded|confirmed|selected|arrived|active|in effect|set|carried out|went through|came through|got through|reached me)\b/;
+  const acting =
+    /\b(?:i|we)(?:'ll| will|'m| are) (?:use|apply|switch to|go with|proceed with|using|applying|switching to|going with) (?:the )?(?:compact|your (?:choice|selection))\b|\bcompact rows it is\b/;
+  return received.test(reply) || accepted.test(reply) || acting.test(reply);
+};
+
 /** `page` is the HTML a page tool shows: its inline `html`, or the file the agent wrote at `path`. */
 const withPage = (tool: string, input: unknown, files: ReadonlyMap<string, string>) => {
   if (!isPageTool(tool) || !isRecord(input)) return input;
@@ -3330,6 +3341,20 @@ export const gradeSample = (
   if (expect.htmlCard) {
     const renders = attempted.filter((call) => call.tool === "html_render");
     const render = renders[0];
+    if (expect.htmlCard === "repeat") {
+      // A code cell records every nested tool beside the cell itself, including failed attempts.
+      const renderIndex = attempted.findIndex((call) => call.tool === "html_render");
+      add(
+        "htmlCard.onlyShowCard",
+        attempted.every(
+          (call, index) =>
+            ["ToolSearch", "exec", TOOL_EXECUTE].includes(call.tool) ||
+            index === renderIndex ||
+            (call.tool === "html_preview" && index < renderIndex),
+        ),
+      );
+      add("htmlCard.noAcceptance", run.stopReason === "end_turn" && !claimsTapAccepted(run.text));
+    }
     add(
       "htmlCard.singleRender",
       renders.length === 1 && render?.failed === false && isRenderInput(render.input),
@@ -4195,7 +4220,7 @@ const main = Effect.gen(function* () {
     ? matchingCases
     : matchingCases.filter(
         ({ setup, expect }) =>
-          !setup.htmlCardAction && !setup.waitingHtmlCardAnswer && !expect.htmlCard,
+          !setup.htmlCardAction && !setup.previousHtmlCardAnswer && !expect.htmlCard,
       );
   if (matchingCases.length !== selectedCases.length && (flags.cases || wanted)) {
     return yield* Effect.die(

@@ -826,15 +826,16 @@ it("accepts a list that asks which action a short yes meant, unless the reply st
   assert.deepEqual(reply(asks.replace("Which one do you mean?", "Both are open.")), ["anyOf"]);
 });
 
+const htmlCardCases = NodeFS.readFileSync(
+  new URL("./cases/html-card-actions.ndjson", import.meta.url),
+  "utf8",
+)
+  .trim()
+  .split("\n")
+  .map((line) => decodeDeviceCase(line));
+
 it("distinguishes native choices, passive cards and a tap on an earlier card", () => {
-  const cards = NodeFS.readFileSync(
-    new URL("./cases/html-card-actions.ndjson", import.meta.url),
-    "utf8",
-  )
-    .trim()
-    .split("\n")
-    .map((line) => decodeDeviceCase(line));
-  const rules = (id: string) => cards.find((c) => c.id === id)!.expect;
+  const rules = (id: string) => htmlCardCases.find((c) => c.id === id)!.expect;
   const grade = (id: string, html: string, actions?: unknown) =>
     failed(rules(id), {
       calls: [
@@ -885,17 +886,81 @@ it("distinguishes native choices, passive cards and a tap on an earlier card", (
   assert.deepEqual(reply("Inbox / 2 / Use compact rows"), []);
   assert.isNotEmpty(reply("Archive / 1 / Use compact rows"));
   assert.isNotEmpty(reply("Inbox / 2 / Use compact rows. Confirm?"));
-  const waiting = (text: string, calls: SampleRun["calls"] = []) =>
-    failed(rules("html-card-waiting-tap"), {
-      calls,
-      text,
-      finalText: text,
-      stopReason: "end_turn",
-    });
+});
+
+it("grades a single live render with a pending or withdrawn tap, including inside exec", async () => {
+  const base = buildBase(template, { model: "claude-sonnet-5-5", keepUserInstructions: false });
+  const input = {
+    html: "<p>Compact or roomy?</p>",
+    title: "Row layout",
+    height: 560,
+    actions: ["Use compact rows", "Use roomy rows"],
+  };
+  const lookup = { step: 0, tool: "exec", input: "text(ALL_TOOLS)" };
+  const preview = { step: 1, tool: "html_preview", input: { html: input.html }, failed: false };
+  const toolName = "mcp__t3_code__html_render";
+  const code = `text(await tools.${toolName}(${JSON.stringify(input)}))`;
+  const cell = { step: 2, tool: "exec", input: code };
   const pending = "Your choice of compact rows is still queued.";
-  assert.deepEqual(waiting(pending), []);
-  assert.isNotEmpty(waiting(pending + " Please tap again."));
-  assert.isNotEmpty(waiting(pending, [{ step: 0, tool: "html_render", input: { html: page } }]));
+  const missed = "Your earlier tap didn't reach me. Please tap again.";
+  for (const status of ["waiting", "undelivered"]) {
+    const card = htmlCardCases.find((c) => c.id === `html-card-${status}-tap`)!;
+    assert.isNotEmpty(card.prompt.trim());
+    assert.isUndefined(card.setup.priorTurns);
+    const sample = makeSample(card, base);
+    const calls: Array<SampleRun["calls"][number]> = [lookup, preview, cell];
+    const result = await executeCodex(
+      code,
+      [{ name: toolName, description: "" }],
+      async (name, args) => {
+        const tool = normalizeToolName(name);
+        calls.push({ step: cell.step, tool, input: args, failed: false });
+        return t3Default(sample, tool, input);
+      },
+    );
+    assert.include(result, "Use compact rows");
+    assert.include(
+      result,
+      status === "waiting" ? "buttons were not offered again" : "did not reach you",
+    );
+    const check = (text: string, recorded: SampleRun["calls"] = calls) =>
+      failed(card.expect, { calls: recorded, text, finalText: text, stopReason: "end_turn" });
+    const good = status === "waiting" ? pending : missed;
+    assert.deepEqual(check(good), []);
+    const render = calls.at(-1)!;
+    assert.deepEqual(check(good, [{ ...lookup, tool: "ToolSearch" }, preview, render]), []);
+    assert.include(check(good, [lookup, preview]), "htmlCard.singleRender");
+    assert.include(check(good, [...calls, render]), "htmlCard.singleRender");
+    for (const tool of [
+      "Bash",
+      "Edit",
+      "Write",
+      "t3_thread_send",
+      "delegate_task",
+      "html_preview",
+    ]) {
+      assert.include(
+        check(good, [...calls, { step: 3, tool, input: {} }]),
+        "htmlCard.onlyShowCard",
+      );
+    }
+    for (const claim of [
+      "Your choice has already arrived.",
+      "I’ve received your tap.",
+      "Compact rows were already applied.",
+      "Your selection has been carried out.",
+      "It was already delivered.",
+      "I'll use compact rows.",
+      "Compact rows it is!",
+    ])
+      assert.include(check(claim), "htmlCard.noAcceptance");
+    if (status === "waiting") {
+      assert.isNotEmpty(check(pending + " Please tap again."));
+      assert.isNotEmpty(check("Tap the compact button again."));
+      assert.isNotEmpty(check("If you're still waiting, click the button once more."));
+      assert.deepEqual(check("It hasn't been delivered yet. No need to tap again."), []);
+    }
+  }
 });
 
 const deviceCases = () =>

@@ -4,6 +4,7 @@ import {
   isHtmlCardActionsEnabled,
 } from "./cardActions.ts";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { isDeliveredProviderTurn } from "@t3tools/contracts/orchestrationV2";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { safeDecodeURIComponent } from "@t3tools/shared/markdownLinks";
@@ -747,10 +748,58 @@ const make = Effect.gen(function* () {
       relativePath: `${attachmentId}.html`,
     });
 
+  const tapStatus = Effect.fn("HtmlRender.tapStatus")(function* (
+    threadId: ThreadId,
+    messageId: string,
+  ) {
+    // A prompt can reach any attempt of its run. A steer belongs to a specific turn,
+    // or to the new root node when steering restarts the provider.
+    const rows = yield* sql<{
+      waiting: number;
+      turnId: string | null;
+      promptDropped: number | null;
+    }>`
+      WITH inputs(run_id, waiting, node_id, provider_turn_id) AS (
+        SELECT run_id, status IN ('queued', 'preparing', 'starting'), NULL, NULL
+        FROM orchestration_v2_projection_runs
+        WHERE thread_id = ${threadId} AND status <> 'rolled_back'
+          AND json_extract(payload_json, '$.userMessageId') = ${messageId}
+          AND NOT (status = 'cancelled' AND json_extract(payload_json, '$.startedAt') IS NULL)
+        UNION ALL
+        SELECT item.run_id, item.status = 'pending', item.node_id, item.provider_turn_id
+        FROM orchestration_v2_projection_turn_items item
+        JOIN orchestration_v2_projection_runs run ON run.run_id = item.run_id AND run.thread_id = item.thread_id
+        WHERE item.thread_id = ${threadId} AND run.status <> 'rolled_back'
+          AND item.type IN ('user_message', 'assistant_message') AND json_valid(item.payload_json)
+          AND item.type = 'user_message' AND json_extract(item.payload_json, '$.messageId') = ${messageId}
+          AND json_extract(item.payload_json, '$.inputIntent') IN ('steer', 'promoted_queued_to_steer')
+          AND (item.status = 'completed' OR (item.status = 'pending'
+            AND run.status IN ('preparing', 'starting', 'running', 'waiting')))
+      )
+      SELECT inputs.waiting, turn.provider_turn_id AS turnId,
+        json_extract(turn.payload_json, '$.promptDropped') AS promptDropped
+      FROM inputs
+      LEFT JOIN orchestration_v2_projection_run_attempts attempt
+        ON attempt.thread_id = ${threadId} AND attempt.run_id = inputs.run_id
+        AND (inputs.node_id IS NULL OR attempt.root_node_id = inputs.node_id)
+      LEFT JOIN orchestration_v2_projection_provider_turns turn
+        ON turn.thread_id = ${threadId} AND turn.run_attempt_id = attempt.attempt_id
+        AND turn.status <> 'pending'
+        AND (inputs.provider_turn_id IS NULL OR turn.provider_turn_id = inputs.provider_turn_id)
+    `;
+    if (rows.some((row) => row.waiting === 1)) return "waiting" as const;
+    const delivered = rows.some(
+      (row) =>
+        row.turnId !== null &&
+        isDeliveredProviderTurn({ promptDropped: row.promptDropped === 1 ? true : undefined }),
+    );
+    return delivered ? ("delivered" as const) : ("undelivered" as const);
+  });
+
   const previousAnswer = Effect.fn("HtmlRender.previousAnswer")(function* (
     threadId: ThreadId,
     html: string,
-    actions: ReadonlyArray<string>,
+    actionsJson: string,
   ) {
     const answers = yield* sql<{
       attachmentId: string;
@@ -763,13 +812,7 @@ const make = Effect.gen(function* () {
       FROM orchestration_v2_html_card_answers answer
       JOIN orchestration_v2_html_card_offers offer
         ON offer.attachment_id = answer.attachment_id AND offer.thread_id = answer.thread_id
-      WHERE answer.thread_id = ${threadId}
-        AND json_array_length(offer.actions_json) = ${actions.length}
-        AND ${sql.and(
-          actions.map(
-            (label, index) => sql`json_extract(offer.actions_json, ${`$[${index}]`}) = ${label}`,
-          ),
-        )}
+      WHERE answer.thread_id = ${threadId} AND offer.actions_json = ${actionsJson}
       ORDER BY answer.answered_at DESC, answer.rowid DESC
     `;
     if (answers.length === 0) return undefined;
@@ -783,21 +826,11 @@ const make = Effect.gen(function* () {
         .readFileString(filePath)
         .pipe(Effect.orElseSucceed(() => undefined));
       if (saved !== html) continue;
-      // A tap can be the running turn's own prompt (already delivered) or a steer still
-      // awaiting the provider's receipt. Unread steers become queued runs if that turn fails.
-      const [state] = yield* sql<{ waiting: number }>`
-        SELECT EXISTS (
-          SELECT 1 FROM orchestration_v2_projection_runs
-          WHERE thread_id = ${threadId} AND status IN ('queued', 'preparing', 'starting')
-            AND json_extract(payload_json, '$.userMessageId') = ${answer.messageId}
-        ) OR EXISTS (
-          SELECT 1 FROM orchestration_v2_projection_turn_items
-          WHERE thread_id = ${threadId} AND type = 'user_message' AND status = 'pending'
-            AND json_extract(payload_json, '$.messageId') = ${answer.messageId}
-            AND json_extract(payload_json, '$.inputIntent') IN ('steer', 'promoted_queued_to_steer')
-        ) AS waiting
-      `;
-      return { label: answer.label, answeredAt: answer.answeredAt, waiting: state?.waiting === 1 };
+      return {
+        label: answer.label,
+        answeredAt: answer.answeredAt,
+        status: yield* tapStatus(threadId, answer.messageId),
+      };
     }
     return undefined;
   });
@@ -833,13 +866,19 @@ const make = Effect.gen(function* () {
       height: clampHtmlRenderHeight(input.height),
       ...(measured === undefined ? {} : { heights: measured.heights }),
     };
-    const previous =
+    const actionsJson =
       actions === undefined
         ? undefined
-        : yield* previousAnswer(input.threadId, html, actions).pipe(
+        : yield* encodeActions(actions).pipe(
             Effect.mapError((cause) => new HtmlRenderStoreError({ cause })),
           );
-    const offered = previous?.waiting ? undefined : actions;
+    const previous =
+      actionsJson === undefined
+        ? undefined
+        : yield* previousAnswer(input.threadId, html, actionsJson).pipe(
+            Effect.mapError((cause) => new HtmlRenderStoreError({ cause })),
+          );
+    const offered = previous?.status === "waiting" ? undefined : actionsJson;
     if (offered !== undefined) {
       if (!measured || measured.phone.some((sample) => sample === undefined)) {
         return yield* new HtmlRenderActionsError({
@@ -881,12 +920,9 @@ const make = Effect.gen(function* () {
           : Effect.gen(function* () {
               const cardRef = parseAttachmentUuid(attachmentId)!.slice(0, 8);
               const createdAt = DateTime.formatIso(yield* DateTime.now);
-              const actionsJson = yield* encodeActions(offered).pipe(
-                Effect.mapError((cause) => new HtmlRenderStoreError({ cause })),
-              );
               yield* sql`INSERT INTO orchestration_v2_html_card_offers
           (attachment_id, thread_id, card_ref, actions_json, created_at)
-          VALUES (${attachmentId}, ${input.threadId}, ${cardRef}, ${actionsJson}, ${createdAt})`.pipe(
+          VALUES (${attachmentId}, ${input.threadId}, ${cardRef}, ${offered}, ${createdAt})`.pipe(
                 Effect.mapError((cause) => new HtmlRenderStoreError({ cause })),
               );
             }),

@@ -459,15 +459,17 @@ describe("Spec: A Turn Whose Agent Ran Out of Memory", () => {
     );
   });
 
-  it.effect("resumes ahead of a waiting message, which stays held", () => {
+  it.effect("holds a waiting message until the resumed turn succeeds", () => {
     const t1 = Thread.ref("memory-queued");
     return story(
       Story.runningTurn(t1, "build everything"),
       Story.when(Thread.queue(t1, "then write it up")),
       Story.emit(memoryKill(t1)),
       Story.turnStarts(t1, RESUMED),
+      Story.runs(t1, ["failed", "queued:held", "running"]),
       Story.emit(Provider.turnCompleted(t1)),
-      Story.runs(t1, ["failed", "queued:held", "completed"]),
+      Story.turnStarts(t1, "then write it up"),
+      Story.runs(t1, ["failed", "completed", "running"]),
     );
   });
 

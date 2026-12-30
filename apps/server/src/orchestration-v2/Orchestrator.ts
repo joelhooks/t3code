@@ -10967,9 +10967,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   .filter((candidate) => candidate.status === "queued")
                   .map((candidate) => candidate.queuePosition ?? candidate.ordinal),
               ) + 1),
-        // Positions only order one lane. A later notification must not pass an unread steer
-        // just because its follow-up run was created after the notification.
-        requestedAt: steeredMessage?.createdAt ?? now,
+        requestedAt: now,
         startedAt: null,
         completedAt: null,
         checkpointId: null,
@@ -11040,7 +11038,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.context ? { context: command.context } : {}),
         attachments: command.attachments,
         streaming: false,
-        createdAt: run.requestedAt,
+        createdAt: now,
         updatedAt: now,
         ...(delegatedCompletion === undefined ? {} : { delegatedCompletion }),
         ...(askingProviderThreadId === undefined ? {} : { askingProviderThreadId }),

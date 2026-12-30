@@ -5273,7 +5273,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
     });
 
   it.effect(
-    "requeues an unread card tap ahead of a later notification when the provider recovers",
+    "requeues an unread card tap behind an intervening notification but ahead of later mail",
     () =>
       Effect.gen(function* () {
         vi.stubEnv("T3CODE_ENABLE_HTML_CARD_ACTIONS", "1");
@@ -5378,12 +5378,12 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         );
         yield* thread.send("recovery", "agent", true);
         yield* thread.end("recovery", "completed");
-        assert.equal(yield* Queue.take(thread.startedRunIds), held.id);
+        assert.equal(yield* Queue.take(thread.startedRunIds), news.id);
         yield* thread.releasedAfter("tap", "recovery");
+        yield* thread.end("news", "completed");
+        assert.equal(yield* Queue.take(thread.startedRunIds), held.id);
         yield* thread.end("tap", "completed");
         assert.equal(yield* Queue.take(thread.startedRunIds), mail.id);
-        yield* thread.end("mail", "completed");
-        assert.equal(yield* Queue.take(thread.startedRunIds), news.id);
       }),
   );
 
