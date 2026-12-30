@@ -298,7 +298,7 @@ function delegatedPick(text: string, item?: DecisionInboxItem) {
   const request = text.replace(/(?:[🙏👍👏🙂😊🙌🤝❤][\ufe0f\p{Emoji_Modifier}]*)+$/u, "").trimEnd();
   const normalized = request.normalize("NFKC").toLowerCase().replace(/’/gu, "'");
   // "I'm not sure it's your call" questions the handoff. A pause starts a new clause.
-  if (/\b(?:know|not\s+sure|idk)[^\S\r\n]+(?:it'?s|your|up\s+to|what)\b/u.test(normalized))
+  if (/\b(?:know|mind|not[\s-]+sure|idk)[^\S\r\n]+(?:it'?s|your|up\s+to|what)\b/u.test(normalized))
     return false;
   const phrase = normalized
     .replace(/\b(know|sure|idk) *[:;]/gu, "$1 ")
@@ -311,10 +311,19 @@ function delegatedPick(text: string, item?: DecisionInboxItem) {
     )
     .replace(/^(?:please |pls |just )+/u, "")
     .replace(/ (?:please|pls|thanks|thank you|thx)$/u, "");
-  const command = phrase.replace(/^(?:it'?s|let'?s) /u, "").replace(/ for me$/u, "");
+  const handoff = (value: string) =>
+    optionText(value)
+      .replace(/^(?:(?:it'?s|let'?s|you|just|please|pls|ok|okay|yes|yeah|yep|sure|hey)[, ]+)+/u, "")
+      .replace(/ for me$/u, "")
+      .trim();
+  const command = handoff(phrase);
   if (
-    item?.choices.some((choice) =>
-      [text, request, phrase, command].some((words) => exactOption(choice, words).length),
+    item?.choices.some(
+      (choice) =>
+        [text, request, phrase].some((words) => exactOption(choice, words).length) ||
+        choice.options.some(
+          ({ id, label }) => handoff(id) === command || handoff(label) === command,
+        ),
     )
   )
     return false;

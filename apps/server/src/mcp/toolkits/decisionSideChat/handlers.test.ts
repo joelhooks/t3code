@@ -1213,6 +1213,9 @@ describe("decisionSideChat MCP toolkit", () => {
       expect(matchesSideChatChoice(card, { choice: "end" }, words)).toBe(true);
     }
     for (const [label, words] of [
+      ["It's your call", "your call"],
+      ["You decide", "decide"],
+      ["Pick for me", "you pick"],
       ["Your call", "it's your call"],
       ["Up to you", "it's up to you"],
       ["Go with your recommendation", "let's go with your recommendation"],
@@ -2558,6 +2561,10 @@ describe("decisionSideChat MCP toolkit", () => {
           "never decide this for me",
           "not sure",
           "i don't care",
+          "not-sure it's your call",
+          "I'm not-sure it's your call",
+          "not-sure it's up to you",
+          "I don't mind your call",
           "I'm not sure it's your call",
           "not sure it's up to you",
           "I don't know it's up to you",
