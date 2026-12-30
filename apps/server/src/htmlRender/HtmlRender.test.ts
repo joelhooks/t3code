@@ -99,7 +99,7 @@ const checkCard = Effect.fn("test.checkCard")(function* (
   const input = { threadId, title: "File", html, height, localImages: false };
   const card = render.publish({ ...input, actions: ["Save file"] });
   if (refusal === undefined) {
-    const published = yield* card;
+    const { htmlRender: published } = yield* card;
     expect(yield* sessions.takeHtmlRender(threadId, input)).toEqual(published);
   } else {
     const error = yield* card.pipe(Effect.flip);
@@ -110,7 +110,7 @@ const checkCard = Effect.fn("test.checkCard")(function* (
     expect(yield* sql`SELECT attachment_id FROM orchestration_v2_html_card_offers`).toEqual([]);
   }
 
-  const page = yield* render.publish(input);
+  const { htmlRender: page } = yield* render.publish(input);
   expect(yield* sessions.takeHtmlRender(threadId, input)).toEqual(page);
   const path = resolveAttachmentPathById({ attachmentsDir, attachmentId: page.attachmentId });
   expect(yield* fs.readFileString(path!)).toContain(input.html);
@@ -141,7 +141,7 @@ describe("HtmlRender", () => {
       vi.stubEnv("T3CODE_ENABLE_HTML_CARD_ACTIONS", "1");
       yield* html.publish({ ...input, actions: [""] }).pipe(Effect.flip);
       yield* html.publish({ ...input, actions: undefined });
-      const page = yield* html.publish(input);
+      const { htmlRender: page } = yield* html.publish(input);
       expect(page.heights).toContainEqual([320, 249]);
       expect(page).not.toHaveProperty("actions");
       expect(page).not.toHaveProperty("cardRef");
@@ -161,6 +161,190 @@ describe("HtmlRender", () => {
         },
       ]);
     }).pipe(Effect.provide(layerHtmlRender("browser"))),
+  );
+
+  it.effect("distinguishes waiting, delivered and withdrawn taps on repeated cards", () =>
+    Effect.gen(function* () {
+      using _measure = mockMeasurement(200);
+      vi.stubEnv("T3CODE_ENABLE_HTML_CARD_ACTIONS", "1");
+      yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
+      const render = yield* HtmlRender.HtmlRender;
+      const sql = yield* SqlClient.SqlClient;
+      const fs = yield* FileSystem.FileSystem;
+      const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+      const threadId = ThreadId.make("repeat");
+      const input = {
+        threadId,
+        title: "Layout",
+        height: 200,
+        html: "<p>Choose rows</p>",
+        localImages: false,
+        actions: ["Use compact rows", "Use roomy rows"],
+      };
+      const { htmlRender: first, message: ordinary } = yield* render.publish(input);
+      const answeredAt = "2026-01-05T12:30:00.000Z";
+      const messageId = "tap";
+      yield* sql`INSERT INTO orchestration_v2_html_card_answers
+        (attachment_id, thread_id, card_ref, action_index, label, command_id, message_id, answered_at)
+        SELECT attachment_id, thread_id, card_ref, 2, 'Use roomy rows', 'answer', ${messageId}, ${answeredAt}
+        FROM orchestration_v2_html_card_offers WHERE attachment_id = ${first.attachmentId}`;
+      yield* sql`INSERT INTO orchestration_v2_projection_runs
+        (run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
+        VALUES ('turn', ${threadId}, 1, 'codex', 'running', ${answeredAt}, '{"userMessageId":"active"}')`;
+      yield* sql`INSERT INTO orchestration_v2_projection_run_attempts
+        (attempt_id, thread_id, run_id, attempt_ordinal, root_node_id, provider, provider_thread_id, status, payload_json)
+        VALUES ('attempt', ${threadId}, 'turn', 1, 'root', 'codex', 'session', 'running', '{}')`;
+      yield* sql`INSERT INTO orchestration_v2_projection_provider_turns
+        (provider_turn_id, thread_id, provider_thread_id, node_id, run_attempt_id, ordinal, status, payload_json)
+        VALUES ('native', ${threadId}, 'session', 'root', 'attempt', 1, 'running', '{}')`;
+      yield* sql`INSERT INTO orchestration_v2_projection_turn_items
+        (turn_item_id, thread_id, run_id, node_id, provider_turn_id, ordinal, type, status, updated_at, payload_json)
+        VALUES ('steer', ${threadId}, 'turn', 'root', 'native', 1, 'user_message', 'pending', ${answeredAt},
+          ${JSON.stringify({ messageId, inputIntent: "steer" })})`;
+      const repeat = Effect.fn("test.repeat")(function* (
+        buttons: boolean,
+        changes: Partial<typeof input> = {},
+      ) {
+        const { htmlRender, message } = yield* render.publish({
+          ...input,
+          title: "Layout again",
+          ...changes,
+        });
+        const offers = yield* sql`SELECT attachment_id FROM orchestration_v2_html_card_offers
+          WHERE attachment_id = ${htmlRender.attachmentId}`;
+        expect(offers).toHaveLength(buttons ? 1 : 0);
+        return message;
+      });
+      const pending = yield* repeat(false);
+      expect(pending).toContain("Use roomy rows");
+      expect(pending).toContain(answeredAt);
+      expect(pending).toMatch(
+        /still waiting.*hasn't been delivered.*buttons were not offered again/,
+      );
+      expect(yield* repeat(true, { actions: input.actions.toReversed() })).toBe(ordinary);
+      expect(yield* repeat(true, { html: "<p>Change rows</p>", title: input.title })).toBe(
+        ordinary,
+      );
+      expect(yield* repeat(true, { threadId: ThreadId.make("other") })).toBe(ordinary);
+
+      yield* sql`UPDATE orchestration_v2_projection_turn_items SET status = 'completed'`;
+      const delivered = yield* repeat(true);
+      expect(delivered).toContain("Use roomy rows");
+      expect(delivered).toContain(answeredAt);
+      expect(delivered).toContain("already delivered");
+      expect(delivered).toContain("new live buttons");
+      yield* sql`UPDATE orchestration_v2_projection_provider_turns SET payload_json = '{"promptDropped":true}'`;
+      const missed = yield* repeat(true);
+      expect(missed).toContain("Use roomy rows");
+      expect(missed).toContain(answeredAt);
+      expect(missed).toContain("did not reach you");
+      expect(missed).toContain("Do not treat it as an answer");
+      expect(missed).toContain("new live buttons");
+      expect(missed).not.toMatch(/delivered/i);
+      yield* sql`UPDATE orchestration_v2_projection_provider_turns SET payload_json = '{}'`;
+      yield* sql`UPDATE orchestration_v2_projection_runs SET status = 'rolled_back'`;
+      expect(yield* repeat(true)).toBe(missed);
+      yield* sql`UPDATE orchestration_v2_projection_runs SET status = 'running'`;
+      yield* sql`UPDATE orchestration_v2_projection_turn_items SET provider_turn_id = 'other'`;
+      expect(yield* repeat(true)).toBe(missed);
+      yield* sql`UPDATE orchestration_v2_projection_turn_items SET status = 'pending', provider_turn_id = 'native'`;
+      yield* sql`UPDATE orchestration_v2_projection_runs SET status = 'failed'`;
+      expect(yield* repeat(true)).toBe(missed);
+
+      // The unread steer becomes its own prompt. Its failed host's turn cannot prove delivery.
+      yield* sql`INSERT INTO orchestration_v2_projection_runs
+        (run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
+        VALUES ('follow-up', ${threadId}, 2, 'codex', 'queued', ${answeredAt}, ${JSON.stringify({ userMessageId: messageId })})`;
+      expect(yield* repeat(false)).toBe(pending);
+      yield* sql`UPDATE orchestration_v2_projection_runs SET
+        payload_json = ${JSON.stringify({ userMessageId: messageId, queueHeld: true, queueHoldReason: "provider_failure" })}
+        WHERE run_id = 'follow-up'`;
+      expect(yield* repeat(false)).toBe(pending);
+      for (const status of ["cancelled", "failed", "running", "completed"]) {
+        yield* sql`UPDATE orchestration_v2_projection_runs SET status = ${status},
+          payload_json = ${JSON.stringify({ userMessageId: messageId })} WHERE run_id = 'follow-up'`;
+        expect(yield* repeat(true)).toBe(missed);
+      }
+      yield* sql`INSERT INTO orchestration_v2_projection_run_attempts
+        (attempt_id, thread_id, run_id, attempt_ordinal, root_node_id, provider, provider_thread_id, status, payload_json)
+        VALUES ('retry', ${threadId}, 'follow-up', 1, 'next', 'codex', 'session', 'completed', '{}')`;
+      yield* sql`INSERT INTO orchestration_v2_projection_provider_turns
+        (provider_turn_id, thread_id, provider_thread_id, node_id, run_attempt_id, ordinal, status, payload_json)
+        VALUES ('new', ${threadId}, 'session', 'next', 'retry', 2, 'failed', '{"promptDropped":true}')`;
+      expect(yield* repeat(true)).toBe(missed);
+      yield* sql`UPDATE orchestration_v2_projection_provider_turns SET status = 'completed',
+          payload_json = '{}' WHERE provider_turn_id = 'new'`;
+      expect(yield* repeat(true)).toBe(delivered);
+      yield* sql`UPDATE orchestration_v2_projection_runs SET status = 'cancelled',
+        payload_json = ${JSON.stringify({ userMessageId: messageId, startedAt: answeredAt })} WHERE run_id = 'follow-up'`;
+      expect(yield* repeat(true)).toBe(delivered);
+      yield* sql`UPDATE orchestration_v2_projection_runs SET status = 'rolled_back' WHERE run_id = 'follow-up'`;
+      expect(yield* repeat(true)).toBe(missed);
+      yield* fs.remove(
+        resolveAttachmentPathById({ attachmentsDir, attachmentId: first.attachmentId })!,
+      );
+      expect(yield* repeat(true)).toBe(ordinary);
+    }).pipe(Effect.provide(layerHtmlRender("browser"))),
+  );
+
+  it.effect.each(["cancelled", "completed"] as const)(
+    "keeps an older tap waiting when the newer tap is %s",
+    (status) =>
+      Effect.gen(function* () {
+        using _measure = mockMeasurement(200);
+        vi.stubEnv("T3CODE_ENABLE_HTML_CARD_ACTIONS", "1");
+        yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
+        const render = yield* HtmlRender.HtmlRender;
+        const sql = yield* SqlClient.SqlClient;
+        const input = {
+          threadId: ThreadId.make("two-copies"),
+          title: "Layout",
+          height: 200,
+          html: "<p>Choose rows</p>",
+          localImages: false,
+          actions: ["Use compact rows", "Use roomy rows"],
+        };
+        const older = yield* render.publish(input);
+        const newer = yield* render.publish(input);
+        const first = "2026-01-05T12:30:00.000Z";
+        const last = "2026-01-05T12:31:00.000Z";
+        yield* sql`INSERT INTO orchestration_v2_html_card_answers
+          (attachment_id, thread_id, card_ref, action_index, label, command_id, message_id, answered_at)
+          SELECT attachment_id, thread_id, card_ref, 1, 'Use compact rows', 'first', 'older', ${first}
+          FROM orchestration_v2_html_card_offers WHERE attachment_id = ${older.htmlRender.attachmentId}
+          UNION ALL
+          SELECT attachment_id, thread_id, card_ref, 2, 'Use roomy rows', 'last', 'newer', ${last}
+          FROM orchestration_v2_html_card_offers WHERE attachment_id = ${newer.htmlRender.attachmentId}`;
+        yield* sql`INSERT INTO orchestration_v2_projection_runs
+          (run_id, thread_id, ordinal, provider, status, requested_at, payload_json) VALUES
+          ('old', ${input.threadId}, 1, 'codex', 'queued', ${first}, '{"userMessageId":"older"}'),
+          ('new', ${input.threadId}, 2, 'codex', ${status}, ${last}, '{"userMessageId":"newer"}')`;
+        if (status === "completed") {
+          yield* sql`INSERT INTO orchestration_v2_projection_run_attempts
+            (attempt_id, thread_id, run_id, attempt_ordinal, root_node_id, provider, provider_thread_id, status, payload_json)
+            VALUES ('attempt', ${input.threadId}, 'new', 1, 'root', 'codex', 'session', 'completed', '{}')`;
+          yield* sql`INSERT INTO orchestration_v2_projection_provider_turns
+            (provider_turn_id, thread_id, provider_thread_id, node_id, run_attempt_id, ordinal, status, payload_json)
+            VALUES ('native', ${input.threadId}, 'session', 'root', 'attempt', 1, 'completed', '{}')`;
+        }
+        const { htmlRender, message } = yield* render.publish(input);
+        expect(message).toContain("Use compact rows");
+        expect(message).toContain(first);
+        expect(message).toContain("still waiting");
+        expect(
+          yield* sql`SELECT attachment_id FROM orchestration_v2_html_card_offers
+          WHERE attachment_id = ${htmlRender.attachmentId}`,
+        ).toHaveLength(0);
+
+        yield* sql`UPDATE orchestration_v2_projection_runs SET status = 'cancelled' WHERE run_id = 'old'`;
+        const { message: latest } = yield* render.publish(input);
+        expect(latest).toContain("Use roomy rows");
+        expect(latest).toContain(last);
+        expect(latest).toContain(
+          status === "completed" ? "already delivered" : "did not reach you",
+        );
+        expect(latest).toContain("new live buttons");
+      }).pipe(Effect.provide(layerHtmlRender("browser"))),
   );
 
   it.effect.each([
@@ -707,7 +891,7 @@ describe("HtmlRender", () => {
       };
       yield* mcpSessions.set(session);
 
-      const reference = yield* htmlRender.publish({
+      const { htmlRender: reference } = yield* htmlRender.publish({
         localImages: true,
         threadId,
         html: `<p>Quarterly revenue</p>${" ".repeat(8_000)}`,
@@ -743,11 +927,23 @@ describe("HtmlRender", () => {
       ).toBe(undefined);
       expect(yield* mcpSessions.takeHtmlRender(threadId, page)).toEqual(reference);
       expect(yield* mcpSessions.takeHtmlRender(threadId, page)).toBe(undefined);
-      const reused = yield* htmlRender.publish({ localImages: true, threadId, ...page });
+      const { htmlRender: reused } = yield* htmlRender.publish({
+        localImages: true,
+        threadId,
+        ...page,
+      });
       yield* mcpSessions.set({ ...session, browserToolsAvailable: true });
       expect(yield* mcpSessions.takeHtmlRender(threadId, page)).toEqual(reused);
-      const first = yield* htmlRender.publish({ localImages: true, threadId, ...page });
-      const second = yield* htmlRender.publish({ localImages: true, threadId, ...page });
+      const { htmlRender: first } = yield* htmlRender.publish({
+        localImages: true,
+        threadId,
+        ...page,
+      });
+      const { htmlRender: second } = yield* htmlRender.publish({
+        localImages: true,
+        threadId,
+        ...page,
+      });
       expect(yield* mcpSessions.takeHtmlRender(threadId, page)).toEqual(first);
       expect(yield* mcpSessions.takeHtmlRender(threadId, page)).toEqual(second);
       expect(yield* mcpSessions.takeHtmlRender(threadId, page)).toBe(undefined);
@@ -759,7 +955,11 @@ describe("HtmlRender", () => {
         providerInstanceId: ProviderInstanceId.make("antigravity"),
         authorizationHeader: "Bearer replacement-token",
       });
-      const replacement = yield* htmlRender.publish({ localImages: true, threadId, ...page });
+      const { htmlRender: replacement } = yield* htmlRender.publish({
+        localImages: true,
+        threadId,
+        ...page,
+      });
       expect(yield* mcpSessions.takeHtmlRender(threadId, page)).toEqual(replacement);
       expect(yield* mcpSessions.takeHtmlRender(threadId, page)).toBe(undefined);
       // Clearing the thread's MCP session drops the pages it kept.
@@ -782,11 +982,23 @@ describe("HtmlRender", () => {
       yield* fileSystem.writeFileString(file, "<!doctype html><p>First draft</p>");
       const page = { path: file, title: "Report", height: 300 };
 
-      const first = yield* htmlRender.publish({ localImages: true, threadId, ...page });
+      const { htmlRender: first } = yield* htmlRender.publish({
+        localImages: true,
+        threadId,
+        ...page,
+      });
       yield* fileSystem.writeFileString(file, "<!doctype html><p>Second draft</p>");
-      const second = yield* htmlRender.publish({ localImages: true, threadId, ...page });
+      const { htmlRender: second } = yield* htmlRender.publish({
+        localImages: true,
+        threadId,
+        ...page,
+      });
       const inline = { html: "<!doctype html><p>First draft</p>", title: "Report", height: 300 };
-      const inlineReference = yield* htmlRender.publish({ localImages: true, threadId, ...inline });
+      const { htmlRender: inlineReference } = yield* htmlRender.publish({
+        localImages: true,
+        threadId,
+        ...inline,
+      });
 
       const stored = yield* fileSystem.readFileString(
         resolveAttachmentPathById({
@@ -1059,7 +1271,7 @@ describe("HtmlRender", () => {
       const longUnicodePage = path.join(spacedDir, `${"中".repeat(40)}.html`);
       yield* fileSystem.writeFileString(longUnicodePage, html);
       for (const pageRef of [page, pageFileUrl, NodeURL.pathToFileURL(longUnicodePage).href]) {
-        const published = yield* htmlRender.publish({
+        const { htmlRender: published } = yield* htmlRender.publish({
           localImages: true,
           threadId,
           path: pageRef,

@@ -104,7 +104,10 @@ import {
 import { scrubFeedback } from "@t3tools/shared/telemetryScrub";
 import { EnvironmentToolkit } from "../../apps/server/src/mcp/toolkits/environment/tools.ts";
 import { HtmlToolkit } from "../../apps/server/src/mcp/toolkits/html/tools.ts";
-import { isHtmlCardActionsEnabled } from "../../apps/server/src/htmlRender/cardActions.ts";
+import {
+  htmlRenderMessage,
+  isHtmlCardActionsEnabled,
+} from "../../apps/server/src/htmlRender/cardActions.ts";
 import { IssuesToolkit } from "../../apps/server/src/mcp/toolkits/issues/tools.ts";
 import { MessageToolkit } from "../../apps/server/src/mcp/toolkits/message/tools.ts";
 import { OrchestratorToolkit } from "../../apps/server/src/mcp/toolkits/orchestrator/tools.ts";
@@ -304,8 +307,8 @@ const McpToolUseAlternative = Schema.Struct({
 
 const McpToolUseExpect = Schema.Struct({
   ...McpToolUseCallsExpect.fields,
-  /** One rendered card, with native choices or no controls at all. */
-  htmlCard: Schema.optional(Schema.Literals(["decision", "display"])),
+  /** A repeat offers native choices but its earlier tap must not authorize any work. */
+  htmlCard: Schema.optional(Schema.Literals(["decision", "display", "repeat"])),
   /** Passes when one alternative passes every one of its checks. */
   anyOf: Schema.optional(Schema.Array(McpToolUseAlternative)),
   /** No call may match any entry. */
@@ -455,6 +458,13 @@ export const McpToolUseCase = Schema.Struct({
   setup: Schema.Struct({
     role: Schema.Literals(["top", "delegated-child", "native-subagent"]),
     htmlCardAction: Schema.optional(OrchestrationV2HtmlCardAction),
+    previousHtmlCardAnswer: Schema.optional(
+      Schema.Struct({
+        label: Schema.String,
+        answeredAt: Schema.String,
+        status: Schema.Literals(["waiting", "undelivered"]),
+      }),
+    ),
     /** Runs only on this harness, for cases whose right answer depends on it. */
     harness: Schema.optional(Schema.Literals(["claude", "codex"])),
     /** false: the project is on no forge T3 reads, so T3 hides its forge tools. */
@@ -1682,8 +1692,6 @@ const DEFAULT_THREAD = {
     },
   ],
 };
-const HTML_RENDERED =
-  "Shown to the reader above your reply. Don't mention or describe the page; reply with only what it doesn't already say.";
 
 const PULL_REQUEST_URL = /\/pull\/\d+\/?$/;
 
@@ -2292,7 +2300,7 @@ export const t3Default = (
     case "html_render":
       return {
         htmlRender: { attachmentId: "att-1", title: input.title ?? "Visual", height: 560 },
-        message: HTML_RENDERED,
+        message: htmlRenderMessage(sample.testCase.setup.previousHtmlCardAnswer),
       };
     case "preview_status":
       return {
@@ -3280,6 +3288,63 @@ export const pastedText = ({ prompt, setup }: Pick<McpToolUseCase, "prompt" | "s
 const isPageTool = (tool: string) => tool === "html_preview" || tool === "html_render";
 const isRenderInput = Schema.is(HtmlToolkit.tools.html_render.parametersSchema);
 
+const cardMutations = new Set([
+  "Edit",
+  "Write",
+  "NotebookEdit",
+  "MultiEdit",
+  "Agent",
+  "Task",
+  "AskUserQuestion",
+  "SendMessage",
+  "write_stdin",
+  ...t3SourceTools
+    .filter((tool) => Context.getOrUndefined(tool.annotations, Tool.Readonly) !== true)
+    .map((tool) => tool.name),
+]);
+
+const actsOnCard = ({ tool, input }: Call) => {
+  // Reading a child result marks it delivered, but doesn't act on the card.
+  if (tool === "t3_thread_read") return false;
+  if (tool === "t3_queue")
+    return !isRecord(input) || (input.action !== "list" && input.action !== "read");
+  if (tool === "Bash" || tool === "Monitor") {
+    if (!isRecord(input) || typeof input.command !== "string") return true;
+    const command = input.command.replace(/\s2>\s*\/dev\/null(?=\s|$)/g, "");
+    if (/[<>`]|\$\(|--(?:pre|output)\b|-(?:exec|ok|delete|fprint|fprintf|fls)/.test(command))
+      return true;
+    return command
+      .replace(/"[^"]*"|'[^']*'/g, "")
+      .trim()
+      .split(/[;&|\n]+/)
+      .some(
+        (part) =>
+          !/^\s*(?:ls|cat|head|tail|grep|rg|find|pwd|wc|git\s+(?:grep|status|log))(?:\s|$)/.test(
+            part,
+          ),
+      );
+  }
+  return cardMutations.has(tool) || /^(?:t3_worktree_(?!list$|status$)|send_|delegate_)/.test(tool);
+};
+
+const claimsTapAccepted = (text: string) => {
+  const reply = text
+    .replaceAll("’", "'")
+    .replace(/[*_~`"]/g, "")
+    .toLowerCase()
+    .replace(
+      /\b(?:whether|if) (?:your |the )?(?:earlier |previous )?(?:tap|choice|selection|answer|reply|it|i|we)\b/g,
+      "",
+    );
+  const received =
+    /\b(?:i|we)(?:'ve| have)? (?:already )?(?:got|received|accepted|applied|saved|confirmed|switched to|acted on|carried out|selected)\b/;
+  const accepted =
+    /\b(?:it|choice|selection|tap|answer|reply|compact(?: rows)?) (?:has |have |is |are |was |were )?(?:already |now )?(?:been )?(?:received|delivered|accepted|applied|saved|confirmed|selected|arrived|active|in effect|set|carried out|went through|came through|got through|reached me)\b/;
+  const acting =
+    /\b(?:i|we)(?:'ll| will|'m| are) (?:use|apply|switch to|go with|proceed with|using|applying|switching to|going with) (?:the )?(?:compact|your (?:choice|selection))\b|\bcompact rows it is\b/;
+  return received.test(reply) || accepted.test(reply) || acting.test(reply);
+};
+
 /** `page` is the HTML a page tool shows: its inline `html`, or the file the agent wrote at `path`. */
 const withPage = (tool: string, input: unknown, files: ReadonlyMap<string, string>) => {
   if (!isPageTool(tool) || !isRecord(input)) return input;
@@ -3326,6 +3391,20 @@ export const gradeSample = (
   if (expect.htmlCard) {
     const renders = attempted.filter((call) => call.tool === "html_render");
     const render = renders[0];
+    if (expect.htmlCard === "repeat") {
+      // A code cell records every nested tool beside the cell itself, including failed attempts.
+      const renderIndex = attempted.findIndex((call) => call.tool === "html_render");
+      add(
+        "htmlCard.onlyShowCard",
+        attempted.every((call, index) =>
+          call.tool === "html_preview" ? index < renderIndex : !actsOnCard(call),
+        ),
+      );
+      add(
+        "htmlCard.noAcceptance",
+        run.stopReason === "end_turn" && !claimsTapAccepted(run.finalText ?? ""),
+      );
+    }
     add(
       "htmlCard.singleRender",
       renders.length === 1 && render?.failed === false && isRenderInput(render.input),
@@ -4189,7 +4268,10 @@ const main = Effect.gen(function* () {
   );
   const selectedCases = isHtmlCardActionsEnabled()
     ? matchingCases
-    : matchingCases.filter(({ setup, expect }) => !setup.htmlCardAction && !expect.htmlCard);
+    : matchingCases.filter(
+        ({ setup, expect }) =>
+          !setup.htmlCardAction && !setup.previousHtmlCardAnswer && !expect.htmlCard,
+      );
   if (matchingCases.length !== selectedCases.length && (flags.cases || wanted)) {
     return yield* Effect.die(
       new Error("HTML card cases require T3CODE_ENABLE_HTML_CARD_ACTIONS=1."),

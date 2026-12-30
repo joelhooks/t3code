@@ -1286,49 +1286,7 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
         const active = (yield* orchestrator.getThreadProjection(sourceThreadId)).runs.find(
           (run) => run.userMessageId === id,
         )!;
-        const provider = (yield* orchestrator.getThreadProjection(
-          sourceThreadId,
-        )).providerThreads.find((row) => row.id === active.providerThreadId)!;
-        const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
-        const get = vi.spyOn(sessions, "get").mockReturnValue(
-          Effect.succeedSome({
-            providerSession: { capabilities: CodexProviderCapabilities },
-          } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime),
-        );
-        yield* Effect.addFinalizer(() => Effect.sync(() => get.mockRestore()));
-        const common = { threadId: sourceThreadId, runId: active.id, occurredAt: now };
-        yield* sink.write({
-          events: [
-            {
-              ...common,
-              id: EventId.make("tap-running"),
-              type: "run.updated",
-              payload: { ...active, status: "running", startedAt: now },
-            },
-            {
-              ...common,
-              id: EventId.make("tap-provider"),
-              type: "provider-thread.updated",
-              payload: { ...provider, providerSessionId: ProviderSessionId.make("tap-session") },
-            },
-            {
-              ...common,
-              id: EventId.make("tap-turn"),
-              type: "provider-turn.updated",
-              payload: {
-                id: ProviderTurnId.make("tap-turn"),
-                providerThreadId: provider.id,
-                nodeId: active.rootNodeId!,
-                runAttemptId: active.activeAttemptId,
-                nativeTurnRef: null,
-                ordinal: active.ordinal,
-                status: "running",
-                startedAt: now,
-                completedAt: null,
-              },
-            },
-          ],
-        });
+        const common = yield* startSteerableTurn(active);
         const selection = {
           attachmentId: missing.attachmentId,
           turnItemId: missing.turnItemId,
@@ -3543,6 +3501,60 @@ it.layer(layerLegacyImportTest)("OrchestrationV2 legacy import", (it) => {
   );
 });
 
+const startSteerableTurn = Effect.fn("test.startSteerableTurn")(function* (
+  active: OrchestrationV2Run,
+) {
+  const { threadId } = active;
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const sink = yield* EventSink.EventSinkV2;
+  const now = yield* DateTime.now;
+  const provider = (yield* orchestrator.getThreadProjection(threadId)).providerThreads.find(
+    (row) => row.id === active.providerThreadId,
+  )!;
+  const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+  const get = vi.spyOn(sessions, "get").mockReturnValue(
+    Effect.succeedSome({
+      providerSession: { capabilities: CodexProviderCapabilities },
+      reportsSteerAcceptance: true,
+    } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime),
+  );
+  yield* Effect.addFinalizer(() => Effect.sync(() => get.mockRestore()));
+  const common = { threadId, runId: active.id, occurredAt: now };
+  yield* sink.write({
+    events: [
+      {
+        ...common,
+        id: EventId.make("tap-running"),
+        type: "run.updated",
+        payload: { ...active, status: "running", startedAt: now },
+      },
+      {
+        ...common,
+        id: EventId.make("tap-provider"),
+        type: "provider-thread.updated",
+        payload: { ...provider, providerSessionId: ProviderSessionId.make("tap-session") },
+      },
+      {
+        ...common,
+        id: EventId.make("tap-turn"),
+        type: "provider-turn.updated",
+        payload: {
+          id: ProviderTurnId.make("tap-turn"),
+          providerThreadId: provider.id,
+          nodeId: active.rootNodeId!,
+          runAttemptId: active.activeAttemptId,
+          nativeTurnRef: null,
+          ordinal: active.ordinal,
+          status: "running",
+          startedAt: now,
+          completedAt: null,
+        },
+      },
+    ],
+  });
+  return common;
+});
+
 const seedOffer = Effect.fn("test.seedOffer")(function* (
   threadId: ThreadId,
   attachmentId: string,
@@ -5248,20 +5260,172 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
 
       // The run-update listener places failure holds after the terminal event commits.
       const awaitHeld = (key: string) =>
-        Effect.gen(function* () {
-          const run = yield* runFor(key);
-          yield* eventSink.stream({ threadId, afterSequence: 0, eventType: "run.updated" }).pipe(
-            Stream.filter(
-              (stored) =>
-                stored.event.type === "run.updated" &&
-                stored.event.payload.id === run.id &&
-                stored.event.payload.queueHeld === true,
-            ),
-            Stream.runHead,
-          );
-        });
+        eventSink.stream({ threadId, afterSequence: 0, eventType: "run.updated" }).pipe(
+          Stream.filter(
+            (stored) =>
+              stored.event.type === "run.updated" &&
+              stored.event.payload.userMessageId === `${threadId}:message:${key}` &&
+              stored.event.payload.queueHeld === true,
+          ),
+          Stream.runHead,
+        );
       return { send, runFor, end, startedRunIds, releasedAfter, awaitHeld };
     });
+
+  it.effect(
+    "requeues an unread card tap behind an intervening notification but ahead of later mail",
+    () =>
+      Effect.gen(function* () {
+        vi.stubEnv("T3CODE_ENABLE_HTML_CARD_ACTIONS", "1");
+        yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const sink = yield* EventSink.EventSinkV2;
+        const threadId = ThreadId.make("tap-recovery");
+        const thread = yield* queueTestThread(threadId);
+        yield* thread.send("active", "user", true);
+        const active = yield* thread.runFor("active");
+        yield* startSteerableTurn(active);
+        const attachmentId = createAttachmentId(threadId, "html")!;
+        const turnItemId = TurnItemId.make("tap-recovery-card");
+        const now = yield* DateTime.now;
+        yield* seedOffer(threadId, attachmentId, ["Save changes"]);
+        yield* sink.write({
+          events: [
+            turnItemUpdatedEvent(
+              "tap-recovery-card",
+              makeDynamicToolItem(threadId, turnItemId, now, {
+                runId: active.id,
+                status: "completed",
+                toolName: "mcp__t3-code__html_render",
+                output: { htmlRender: { attachmentId, title: "Changes", height: 300 } },
+              }),
+            ),
+          ],
+        });
+        const messageId = MessageId.make(`${threadId}:message:tap`);
+        const tap = yield* orchestrator
+          .dispatch(
+            stampCommand(
+              {
+                type: "message.dispatch",
+                commandId: CommandId.make("tap-recovery-answer"),
+                threadId,
+                messageId,
+                text: "",
+                attachments: [],
+                createdBy: "user",
+                creationSource: "mobile",
+                dispatchMode: { type: "steer_active", targetRunId: active.id },
+                htmlCardAction: {
+                  attachmentId,
+                  turnItemId,
+                  actionIndex: 1,
+                  expectedLabel: "Save changes",
+                },
+              },
+              {
+                sessionId: AuthSessionId.make("tap-recovery"),
+                method: "dpop-access-token",
+                subject: "test",
+                receivedAt: now,
+                deviceType: "mobile",
+              },
+            ),
+          )
+          .pipe(Effect.provideService(CommandSentByPerson, true));
+        assert.isTrue(
+          tap.storedEvents.some(
+            ({ event }) =>
+              event.type === "turn-item.updated" &&
+              event.payload.type === "user_message" &&
+              event.payload.messageId === messageId &&
+              event.payload.inputIntent === "steer" &&
+              event.payload.status === "pending",
+          ),
+        );
+        yield* TestClock.adjust("1 second");
+        yield* thread.send("mail", "agent", false);
+        yield* TestClock.adjust("1 second");
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("tap-recovery-news"),
+          threadId,
+          messageId: MessageId.make(`${threadId}:message:news`),
+          text: "news",
+          attachments: [],
+          createdBy: "agent",
+          creationSource: "server",
+          notification: { source: { kind: "system" }, outcome: "updated", summary: "News" },
+          dispatchMode: { type: "queue_after_active" },
+        });
+        yield* TestClock.adjust("1 second");
+        yield* thread.end("active", "failed");
+        yield* thread.awaitHeld("tap");
+        const held = yield* thread.runFor("tap");
+        const mail = yield* thread.runFor("mail");
+        const news = yield* thread.runFor("news");
+        for (const run of [held, mail, news]) {
+          assert.include(run, {
+            status: "queued",
+            queueHeld: true,
+            queueHoldReason: "provider_failure",
+          });
+        }
+        const projection = yield* orchestrator.getThreadProjection(threadId);
+        assert.equal(
+          projection.messages.find((m) => m.id === messageId)?.htmlCardAction?.attachmentId,
+          attachmentId,
+        );
+        yield* thread.send("recovery", "agent", true);
+        yield* thread.end("recovery", "completed");
+        assert.equal(yield* Queue.take(thread.startedRunIds), news.id);
+        yield* thread.releasedAfter("tap", "recovery");
+        yield* thread.end("news", "completed");
+        assert.equal(yield* Queue.take(thread.startedRunIds), held.id);
+        yield* thread.end("tap", "completed");
+        assert.equal(yield* Queue.take(thread.startedRunIds), mail.id);
+      }),
+  );
+
+  it.effect("a completed turn leaves all other holds on a person's messages alone", () =>
+    Effect.gen(function* () {
+      const sink = yield* EventSink.EventSinkV2;
+      const threadId = ThreadId.make("held-other-reasons");
+      const thread = yield* queueTestThread(threadId);
+      yield* thread.send("active", "agent", true);
+      const reasons = [
+        undefined,
+        "restart_limit",
+        "workspace",
+        "restart",
+        "joined",
+        "provider_disabled",
+      ] as const;
+      for (const reason of reasons) {
+        yield* thread.send(reason ?? "legacy", "user", false);
+      }
+      yield* thread.send("next", "agent", false);
+      const events = yield* Effect.forEach(reasons, (reason) =>
+        Effect.gen(function* () {
+          const key = reason ?? "legacy";
+          const run = yield* thread.runFor(key);
+          return runEvent(`held-${key}`, "run.updated", {
+            ...run,
+            queueHeld: true,
+            ...(reason === undefined ? {} : { queueHoldReason: reason }),
+          });
+        }),
+      );
+      yield* sink.write({ events });
+      yield* thread.end("active", "completed");
+      assert.equal(yield* Queue.take(thread.startedRunIds), (yield* thread.runFor("next")).id);
+      for (const reason of reasons) {
+        const run = yield* thread.runFor(reason ?? "legacy");
+        assert.isTrue(run.queueHeld);
+        assert.equal(run.queueHoldReason, reason);
+      }
+    }),
+  );
 
   it.effect("keeps held agent messages while the thread's worktree setup is unresolved", () =>
     Effect.gen(function* () {

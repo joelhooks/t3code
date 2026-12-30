@@ -4602,9 +4602,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     Effect.catchCause((cause) => Effect.logWarning("Failed to end a restart load", { cause })),
   );
 
-  // A hold waits for a person to review what they queued. Nobody reviews messages from agents,
-  // the server or scheduled tasks, so a later completed run releases those unless it was stopped.
-  // A Stop on the held message itself outlasts any later run: only a person undoes it.
+  // A later completion releases unattended mail. For a person's message only a provider_failure
+  // hold clears, and only after that provider succeeds. Stop, restart_limit and holds without a
+  // recorded reason always wait for a person.
   const releaseUnattendedHolds = Effect.fn("Orchestrator.releaseUnattendedHolds")(function* (
     threadId: ThreadId,
     completedRunId: RunId,
@@ -4623,23 +4623,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
     // Only the newest run completing shows the thread moved past the hold; a late or
     // bookkeeping update to an older run, overtaken by a failure or Stop, does not.
+    const completedRun = latestExecutedRun(projection.runs);
     if (
-      latestExecutedRun(projection.runs)?.id !== completedRunId ||
+      completedRun?.id !== completedRunId ||
       projection.turnItems.length > 0 ||
       worktreeSetupPending(projection)
     )
       return;
-    const { messages } = projection;
-    const unattended = new Set(
-      messages
-        .filter((message) => message.createdBy !== "user" || message.scheduledTaskId !== undefined)
-        .map((message) => message.id),
-    );
-    const now = yield* DateTime.now;
-    const released = held.filter(
-      (run) => unattended.has(run.userMessageId) && holdMayEndItself(run),
-    );
+    const messages = new Map(projection.messages.map((message) => [message.id, message]));
+    const released = held.filter((run) => {
+      const message = messages.get(run.userMessageId);
+      if (message === undefined || !holdMayEndItself(run)) return false;
+      if (message.createdBy !== "user" || message.scheduledTaskId !== undefined) return true;
+      return (
+        run.queueHoldReason === "provider_failure" &&
+        queuedRunModelSelection(projection, run).instanceId === completedRun.providerInstanceId
+      );
+    });
     if (released.length === 0) return;
+    const now = yield* DateTime.now;
     yield* writeSystemEvents(
       released.map((run) => ({
         type: "run.updated" as const,
@@ -9506,7 +9508,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       readonly askingProviderThreadId?: ProviderThreadId | undefined;
     },
   ) {
-    const card = options?.htmlCardAction ? { htmlCardAction: options.htmlCardAction } : {};
     yield* ensureWithinTurnInputLimit(command, command.text);
     const keepRunIds = [
       command.manualContinuationOfRunId,
@@ -9533,13 +9534,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
     const runTraces = yield* runTracesOnce(command.threadId);
     // An answer declined as a steer comes back as a follow-up of its stored message.
+    const steeredMessage =
+      command.steerFollowUpOfRunId === undefined
+        ? undefined
+        : projection.messages.find((message) => message.id === command.messageId);
+    const action = options?.htmlCardAction ?? steeredMessage?.htmlCardAction;
+    const card = action ? { htmlCardAction: action } : {};
     const askedOn =
       options?.askingProviderThreadId ??
       (command.notification === undefined ? undefined : command.askingProviderThreadId) ??
-      (command.steerFollowUpOfRunId === undefined
-        ? undefined
-        : projection.messages.find((message) => message.id === command.messageId)
-            ?.askingProviderThreadId) ??
+      steeredMessage?.askingProviderThreadId ??
       (yield* reportingPrivateSession(command, projection));
     const askingSession = yield* sessionNamed(projection, command, askedOn);
     const { askingProviderThreadId: _named, ...unnamedCommand } = command;
