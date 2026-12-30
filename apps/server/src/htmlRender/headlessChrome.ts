@@ -189,20 +189,14 @@ const consoleMessageFromEvent = (method: string, params: unknown): ConsoleMessag
 // Wait for fonts and two paint frames to capture late layout.
 const SETTLE_EXPRESSION =
   "document.fonts.ready.then(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))))";
-// scrollHeight is at least the viewport height. A shorter root box can miss absolute children.
 const MEASURE_EXPRESSION = (checkOverflow: boolean) => String.raw`(() => {
   const root = document.documentElement;
-  const width = Math.min(root.clientWidth, innerWidth);
-  const taller = root.scrollHeight > root.clientHeight;
-  const margin = style => parseFloat(style.marginBottom) || 0;
-  let height = Math.max(taller ? root.scrollHeight : 0,
-    root.getBoundingClientRect().bottom + margin(getComputedStyle(root)));
-  const phone = ${checkOverflow};
-  let horizontal = phone && root.scrollWidth - width > 1;
+  const height = Math.max(root.getBoundingClientRect().height,
+    root.scrollHeight > root.clientHeight ? root.scrollHeight : 0);
+  let horizontal = false;
   let vertical = false;
   const result = () => ({ height, horizontal, vertical });
-  const check = phone && !horizontal;
-  if (taller && !check) return result();
+  if (!${checkOverflow} || !document.body) return result();
 
   const scrolls = mode => mode === "auto" || mode === "scroll";
   function clipEdge(limit, mode, edge, border, canScroll) {
@@ -210,60 +204,80 @@ const MEASURE_EXPRESSION = (checkOverflow: boolean) => String.raw`(() => {
     if (canScroll && edge <= limit + 1) return Infinity;
     return Math.min(limit, edge - parseFloat(border));
   }
-  const bounds = new Map([[root, { right: width, bottom: Infinity, grows: true }]]);
-  const walk = document.createTreeWalker(document.body,
-    NodeFilter.SHOW_ELEMENT | (check ? NodeFilter.SHOW_TEXT : 0));
+  const viewport = { left: 0, right: Math.min(root.clientWidth, innerWidth), top: 0, bottom: Infinity };
+  const bounds = new Map([[root, viewport]]);
+  const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
   const range = document.createRange();
-  for (let node = document.body; node; node = walk.nextNode()) {
-    const parent = bounds.get(node.parentElement);
+  const outsideX = (rect, box) => rect.left < box.left - 1 || rect.right > box.right + 1;
+  function outsideY(rect, box, lineHeight) {
+    // A font's ink box can extend above and below a tight line box.
+    const extra = lineHeight ? Math.max(0, (rect.height - lineHeight) / 2) : 0;
+    return rect.top < box.top - 1 - extra || rect.bottom > box.bottom + 1 + extra;
+  }
+  for (let node = document.body; node && !horizontal; node = walk.nextNode()) {
+    let parent = bounds.get(node.parentElement);
     if (!parent) continue;
     if (node.nodeType === Node.TEXT_NODE) {
-      if (horizontal || !node.data.trim() || getComputedStyle(node.parentElement).visibility !== "visible") continue;
+      if (!node.data.trim() || node.parentElement.matches("details:not([open])")) continue;
+      const lineHeight = parseFloat(getComputedStyle(node.parentElement).lineHeight);
       range.selectNodeContents(node);
       const outside = rect => rect.width && rect.height &&
-        (rect.right - parent.right > 1 || rect.bottom - parent.bottom > 1);
+        (outsideX(rect, parent) || outsideY(rect, parent, lineHeight));
       if (![...range.getClientRects()].some(outside)) continue;
       // Whitespace can hang past the end of a wrapped line.
-      for (let i = 0; i < node.length; i++) {
-        if (/\s/.test(node.data[i])) continue;
-        range.setStart(node, i);
-        range.setEnd(node, i + 1);
-        const rect = range.getBoundingClientRect();
-        if (!outside(rect)) continue;
-        if (rect.right - parent.right > 1) horizontal = true;
-        if (rect.bottom - parent.bottom > 1) vertical = true;
+      for (const word of node.data.matchAll(/\S+/g)) {
+        range.setStart(node, word.index);
+        range.setEnd(node, word.index + word[0].length);
+        const rect = [...range.getClientRects()].find(outside);
+        if (!rect) continue;
+        if (outsideX(rect, parent)) horizontal = true;
+        if (outsideY(rect, parent, lineHeight)) vertical = true;
         break;
       }
       continue;
     }
-    if (/^(STYLE|SCRIPT)$/.test(node.tagName)) continue;
     const style = getComputedStyle(node);
-    if (style.display === "none" || style.opacity === "0") continue;
+    if (style.display === "contents") {
+      bounds.set(node, parent);
+      continue;
+    }
+    if (style.contentVisibility === "hidden" ||
+        !node.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) continue;
     const rect = node.getBoundingClientRect();
-    if (style.visibility === "visible") {
-      if (parent.grows) {
-        height = Math.max(height, rect.bottom + (node === document.body ? margin(style) : 0));
-      }
-      if (check && rect.width && rect.height && style.display !== "inline" && rect.right - parent.right > 1) {
-        horizontal = true;
-      }
+    // Screen reader labels deliberately clip their text into a one-pixel box.
+    if (rect.width <= 1 && rect.height <= 1 && (style.clip !== "auto" || style.clipPath !== "none")) continue;
+    // An out-of-flow box escapes overflow between itself and its containing block.
+    if (style.position === "absolute" || style.position === "fixed") {
+      parent = bounds.get(node.offsetParent) ?? viewport;
+    }
+    const inlineText = style.display === "inline" && !node.matches("svg,img,canvas,video,iframe,object");
+    if (!inlineText && rect.width && rect.height) {
+      if (outsideX(rect, parent)) horizontal = true;
+      if (outsideY(rect, parent)) vertical = true;
     }
     const { overflowX: x, overflowY: y } = style;
-    if ((x === "visible" && y === "visible") || style.display === "inline" || style.display === "contents") {
+    // With a visible root, body overflow applies to the viewport, not the body box.
+    if (inlineText || (x === "visible" && y === "visible") ||
+        (node === document.body && getComputedStyle(root).overflow === "visible")) {
       bounds.set(node, parent);
       continue;
     }
     // The outer WebView can't scroll. Inner scrollers have their own indicators,
     // but headless Chrome hides them, so check the page's CSS rather than gutter size.
-    const bar = check && node !== document.body && (scrolls(x) || scrolls(y)) && style.scrollbarWidth !== "none"
+    const bar = (scrolls(x) || scrolls(y)) && style.scrollbarWidth !== "none" && style.pointerEvents !== "none"
       ? getComputedStyle(node, "::-webkit-scrollbar") : null;
     const showsBar = bar && bar.display !== "none";
-    const scrollX = showsBar && scrolls(x) && bar.height !== "0px" && node.scrollWidth > node.clientWidth;
-    const scrollY = showsBar && scrolls(y) && bar.width !== "0px" && node.scrollHeight > node.clientHeight;
+    const touch = style.touchAction;
+    const pans = axis => touch === "auto" || touch === "manipulation" || touch.includes("pan-" + axis);
+    const scrollX = showsBar && scrolls(x) && pans("x") && bar.height !== "0px" &&
+      node.clientWidth >= 40 && node.scrollWidth > node.clientWidth;
+    const scrollY = showsBar && scrolls(y) && pans("y") && bar.width !== "0px" &&
+      node.clientHeight >= 24 && node.scrollHeight > node.clientHeight;
     bounds.set(node, {
+      left: x === "visible" ? parent.left : Math.max(parent.left, rect.left + parseFloat(style.borderLeftWidth)),
       right: clipEdge(parent.right, x, rect.right, style.borderRightWidth, scrollX),
+      top: y === "visible" ? parent.top : Math.max(parent.top, rect.top + parseFloat(style.borderTopWidth)),
       bottom: clipEdge(parent.bottom, y, rect.bottom, style.borderBottomWidth, scrollY),
-      grows: parent.grows && y === "visible",
     });
   }
   return result();
@@ -595,12 +609,14 @@ const launchBrowser = Effect.fnUntraced(function* (input: {
       Ignored,
       sessionId,
     );
-    yield* send(
-      "Emulation.setDeviceMetricsOverride",
-      { width, height: VIEWPORT_HEIGHT, deviceScaleFactor: 1, mobile: false },
-      Ignored,
-      sessionId,
-    );
+    const setHeight = (height: number) =>
+      send(
+        "Emulation.setDeviceMetricsOverride",
+        { width, height, deviceScaleFactor: 1, mobile: false },
+        Ignored,
+        sessionId,
+      );
+    yield* setHeight(VIEWPORT_HEIGHT);
 
     const load = Effect.fnUntraced(function* (
       body: Uint8Array,
@@ -633,7 +649,20 @@ const launchBrowser = Effect.fnUntraced(function* (input: {
         sessionId,
       );
       const value = measured.result.value;
-      return { ...value, height: Math.max(0, Math.ceil(value.height)) };
+      if (value.height >= VIEWPORT_HEIGHT) return { ...value, height: Math.ceil(value.height) };
+
+      // scrollHeight has a viewport floor that can mask absolute content. Probe below it
+      // after the fit check, freezing page scripts so resize handlers can't change the page.
+      yield* send("Emulation.setScriptExecutionDisabled", { value: true }, Ignored, sessionId);
+      yield* setHeight(1);
+      const short = yield* send(
+        "Runtime.evaluate",
+        { expression: "document.documentElement.scrollHeight", returnByValue: true },
+        Schema.Struct({ result: Schema.Struct({ value: Schema.Finite }) }),
+        sessionId,
+      );
+      yield* setHeight(VIEWPORT_HEIGHT);
+      return { ...value, height: Math.ceil(Math.max(value.height, short.result.value)) };
     });
 
     const readText = send(

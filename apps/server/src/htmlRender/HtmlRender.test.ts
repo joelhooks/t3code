@@ -182,6 +182,8 @@ describe("HtmlRender", () => {
 
   const word = "W".repeat(100);
   const table = '<table style="width:700px"><tr><td>File</td></tr></table>';
+  const paragraphs = "<p>One</p><p>Two</p><p>Three</p>";
+  const absolute = '<div style="position:absolute;top:0;height:700px">File</div>';
   it.live.each([
     { name: "wide table", html: table, refusal: HORIZONTAL },
     { name: "unbreakable word", html: `<p>${word}</p>`, refusal: HORIZONTAL },
@@ -196,6 +198,21 @@ describe("HtmlRender", () => {
       refusal: HORIZONTAL,
     },
     {
+      name: "text cut off on the left",
+      html: '<div style="overflow:hidden"><span style="margin-left:-60px">Deletes everything</span></div>',
+      refusal: HORIZONTAL,
+    },
+    {
+      name: "wide inline SVG",
+      html: '<div style="overflow:hidden"><svg width="700" height="80"></svg></div>',
+      refusal: HORIZONTAL,
+    },
+    {
+      name: "tall inline canvas",
+      html: '<div style="overflow:clip;height:40px"><canvas width="80" height="300"></canvas></div>',
+      refusal: VERTICAL,
+    },
+    {
       name: "scrollbar hidden by the page",
       html: `<div style="overflow-x:auto;scrollbar-width:none">${word}</div>`,
       refusal: HORIZONTAL,
@@ -207,10 +224,90 @@ describe("HtmlRender", () => {
     },
     {
       name: "absolute content shorter than the viewport",
-      html: '<div style="position:absolute;top:0;height:700px">File</div>',
+      html: absolute,
       refusal: VERTICAL,
       expectedHeight: 700,
     },
+    {
+      name: "absolute content with body overflow propagated to the viewport",
+      html: `<style>body{overflow:hidden}</style>${absolute}`,
+      refusal: VERTICAL,
+      expectedHeight: 700,
+    },
+    {
+      name: "content taller than a fixed root",
+      html: '<style>html{height:300px}</style><div style="height:700px">File</div>',
+      refusal: VERTICAL,
+      expectedHeight: 708,
+    },
+    {
+      name: "closed details in a rounded card",
+      html: `<div style="overflow:hidden;border-radius:8px"><details><summary>File</summary>More<p>${"Long description ".repeat(500)}</p></details></div>`,
+      refusal: undefined,
+      expectedHeight: 37,
+    },
+    ...["fixed;inset:0", "fixed;bottom:8px", "absolute;inset:0"].map((position) => ({
+      name: `viewport positioning with ${position}`,
+      html: `<div style="position:${position}">Note</div>${paragraphs}`,
+      refusal: undefined,
+      expectedHeight: 135,
+    })),
+    {
+      name: "viewport-dependent layout and a resize handler",
+      html: `<div id="box" style="height:min(200px,100vmin);overflow:hidden">File</div><script>
+        window.onresize = () => { if (innerHeight < 10) box.style.height = "2500px"; };
+      </script>`,
+      refusal: undefined,
+      expectedHeight: 216,
+    },
+    {
+      name: "removed body",
+      html: "<body><script>document.body.remove()</script>",
+      refusal: undefined,
+      expectedHeight: 16,
+    },
+    {
+      name: "screen reader label",
+      html: '<span style="position:absolute;width:1px;height:1px;overflow:hidden;white-space:nowrap;clip:rect(0,0,0,0)">Save file</span>File',
+      refusal: undefined,
+    },
+    {
+      name: "non-rendered content",
+      html: '<div style="visibility:hidden;width:700px">File</div><div style="content-visibility:hidden;height:1px;overflow:hidden">More</div>',
+      refusal: undefined,
+    },
+    {
+      name: "tight heading line height",
+      html: '<h1 style="font-size:32px;line-height:1;overflow:hidden">File</h1>',
+      refusal: undefined,
+    },
+    {
+      name: "positioned content outside a static clip",
+      html: '<div style="position:relative;height:100px"><div style="overflow:hidden;height:10px"><div style="position:absolute;top:40px">File</div><div style="position:fixed;top:70px">Note</div></div></div>',
+      refusal: undefined,
+    },
+    {
+      name: "floats under propagated body overflow",
+      html: "<style>body{overflow-x:hidden}div{float:left;width:50%}</style><div>File</div><div>Folder</div>",
+      refusal: undefined,
+    },
+    ...[
+      "height:0",
+      "height:1px",
+      "height:5px",
+      "pointer-events:none",
+      "touch-action:none",
+      "touch-action:pan-x",
+    ].map((style) => ({
+      name: `unusable vertical scroller with ${style}`,
+      html: `<div style="overflow-y:auto;height:40px;${style}">File<br>Folder<br>Deletes everything</div>`,
+      refusal: VERTICAL,
+    })),
+    ...["width:5px", "touch-action:pan-y"].map((style) => ({
+      name: `unusable horizontal scroller with ${style}`,
+      html: `<div style="overflow-x:auto;${style}">${table}</div>`,
+      refusal: HORIZONTAL,
+    })),
     {
       name: "hanging whitespace",
       html: '<div style="width:5ch;font-family:monospace;white-space:pre-wrap;overflow:hidden">Hello \t</div>',
