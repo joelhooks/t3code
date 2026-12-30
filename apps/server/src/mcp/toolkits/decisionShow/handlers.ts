@@ -18,7 +18,7 @@ export const layer = McpToolAccess.toLayer(DecisionShowToolkit, {
       const inbox = yield* DecisionInbox.DecisionInbox;
       return yield* inbox.resolveWaiting(id, { threadId: thread.threadId, environmentId }).pipe(
         Effect.map(
-          (ref) =>
+          ({ inChat, ...ref }) =>
             ({
               ...ref,
               message:
@@ -26,7 +26,9 @@ export const layer = McpToolAccess.toLayer(DecisionShowToolkit, {
                   ? "Closed without approval"
                   : ref.status === "answered"
                     ? "Answer recorded"
-                    : DECISION_SHOW_TITLE,
+                    : inChat
+                      ? "Decision shown"
+                      : DECISION_SHOW_TITLE,
             }) as const,
         ),
         Effect.mapError(

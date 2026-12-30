@@ -145,6 +145,10 @@ const chatEditRefusals = {
   edit_sender: "I couldn't verify a new request from you on a paired device. Please say it again.",
   edit_stale: "The card or message changed or could not be verified. Read the card and ask again.",
   edit_long_body: "The opening message showed only part of the card. Please say the request again.",
+  edit_extra_body:
+    "The reason includes extra body paragraphs that cannot be overwritten from chat.",
+  take_back_changed:
+    "The card changed since that edit, so I can't undo it. Please ask for the change directly.",
   invalid_edit: "I couldn't match every change to your request. Please specify the exact edit.",
   edit_mixed: "Please ask for the edit or the pick separately.",
   edit_missing: "There is no edit left to take back.",

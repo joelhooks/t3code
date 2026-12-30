@@ -16,7 +16,12 @@ const DecisionShowTool = Tool.make("decision_show", {
   success: Schema.Struct({
     project: Schema.String,
     itemId: Schema.String,
-    message: Schema.Literals([DECISION_SHOW_TITLE, "Answer recorded", "Closed without approval"]),
+    message: Schema.Literals([
+      DECISION_SHOW_TITLE,
+      "Decision shown",
+      "Answer recorded",
+      "Closed without approval",
+    ]),
     status: Schema.optionalKey(Schema.Literals(["answered", "closed"])),
   }),
   failure: OrchestratorMcpFailure,

@@ -105,7 +105,7 @@ import {
   isSideChatCloseRequest,
   isSideChatQuestion,
   matchesSideChatChoice,
-  isSideChatEditRequest,
+  namesSideChatEdit,
   matchesSideChatEdit,
   matchesSideChatTakeBackEdit,
   mixedSideChatEdit,
@@ -219,7 +219,10 @@ export class DecisionInbox extends Context.Service<
       id: string,
       scope?: SideChatScope,
     ) => Effect.Effect<
-      Pick<DecisionInboxItem, "project" | "itemId"> & { readonly status?: "answered" | "closed" },
+      Pick<DecisionInboxItem, "project" | "itemId"> & {
+        readonly status?: "answered" | "closed";
+        readonly inChat?: boolean;
+      },
       DecisionLookupError | DecisionInboxUnavailableError
     >;
     readonly list: () => Effect.Effect<DecisionInboxListResponse, DecisionInboxUnavailableError>;
@@ -1008,7 +1011,15 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
     if (matches.length > 1) return yield* new DecisionLookupError({ reason: "ambiguous" });
     if (decisionInboxBucket(item) === null)
       return yield* new DecisionLookupError({ reason: "closed" });
-    return { project: item.project, itemId: item.itemId };
+    const inChat =
+      scope &&
+      item.sideChatRef?.threadId === scope.threadId &&
+      item.sideChatRef.environmentId === scope.environmentId &&
+      item.kind === "decision" &&
+      !item.guard &&
+      item.reversible?.value === true &&
+      item.choices.length > 0;
+    return { project: item.project, itemId: item.itemId, ...(inChat ? { inChat } : {}) };
   });
 
   const publishResponse = Effect.fn("DecisionInbox.publishResponse")(function* (
@@ -2160,7 +2171,7 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
     )
       return yield* refuse("edit_stale");
     if (note.length > 4000) return yield* refuse("invalid_edit");
-    if (mixedSideChatEdit(note)) return yield* refuse("edit_mixed");
+    if (mixedSideChatEdit(note, item)) return yield* refuse("edit_mixed");
     const request = {
       target: record.id,
       threadId,
@@ -2173,6 +2184,8 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
     };
     let write;
     if (patch !== undefined) {
+      if (patch.why !== undefined && record.why !== item.why)
+        return yield* refuse("edit_extra_body");
       if (
         (patch.dropChoice !== undefined && record.rows != null) ||
         (patch.facts !== undefined && !sameEditFacts(record.facts, item.facts)) ||
@@ -2205,6 +2218,12 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
           );
           if (!saved) return yield* unknown();
           const recovered = receipt(saved.record, true);
+          if (
+            patch === undefined &&
+            error.code === "edit_conflict" &&
+            !saved.record.personEdits?.some((edit) => edit?.saidInChat?.messageId === messageId)
+          )
+            return yield* refuse("take_back_changed");
           if (!recovered) return yield* error;
           return recovered;
         }),
@@ -2358,10 +2377,7 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
       chat.project !== item.project ||
       chat.latest?.messageId !== input.messageId ||
       isSideChatQuestion(chat.latest.words) ||
-      (isSideChatEditRequest(chat.latest.words) &&
-        !/^(?:please )?(?:undo|take back|revert) (?:that|it|(?:my |the )?(?:last )?(?:answer|pick|decision|choice))[.!]?$/iu.test(
-          chat.latest.words.trim(),
-        ))
+      namesSideChatEdit(chat.latest.words)
     )
       return yield* invalidChat();
     const own = yield* ownsAnswer(record, input);

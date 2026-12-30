@@ -128,7 +128,7 @@ it("limits edits to named fields, explicitly removed facts and verified details"
     expect(match("shorten the title", patch)).toBe(false);
   expect(match('change title to "Renew?"', { title: "Different" })).toBe(false);
   expect(match("shorten title and why", { title, why: "Fixes" })).toBe(true);
-  expect(match("update status summary", { statusSummary: "Pending" })).toBe(true);
+  expect(match("update status summary to Pending", { statusSummary: "Pending" })).toBe(true);
   expect(match("update status", { statusSummary: "x".repeat(151) })).toBe(false);
   expect(match("edit why", { why: null })).toBe(false);
   expect(match("clear why", { why: null })).toBe(true);
@@ -158,12 +158,151 @@ it("limits edits to named fields, explicitly removed facts and verified details"
     "15%",
   ]) {
     const value = "Pay " + detail;
-    for (const patch of [{ title: value }, { why: value }, { statusSummary: value }]) {
-      expect(match("change title and why and status", patch), detail).toBe(false);
-      expect(match('change title and why and status to "' + value + '"', patch), detail).toBe(true);
+    for (const field of ["title", "why", "statusSummary"]) {
+      const patch = { [field]: value };
+      expect(match("rewrite " + field, patch), detail).toBe(false);
+      expect(match("change " + field + ' to "' + value + '"', patch), detail).toBe(true);
     }
   }
   expect(match("rewrite the title", { title: "Pay $40" })).toBe(true);
+  for (const prefix of ["C$", "US$", "A$", "CA$", "NZ$", "£", "€", "¥"])
+    expect(match("rewrite title", { title: prefix + "40" }), prefix).toBe(false);
+  for (const scale of [
+    " thousand",
+    " million",
+    " billion",
+    " trillion",
+    "k",
+    "m",
+    "b",
+    "bn",
+    "%",
+    " percent",
+  ])
+    expect(match("rewrite title", { title: "$40" + scale }), scale).toBe(false);
+  expect(match("rewrite why", { why: "Terms may change." })).toBe(true);
+  for (const date of ["5 May", "May 5", "May 2026"])
+    expect(
+      matchesSideChatEdit({ ...editable, body: "5 or 2026" }, { title: date }, "rewrite title"),
+      date,
+    ).toBe(false);
+  expect(
+    matchesSideChatEdit(
+      { ...editable, body: "renew by friday" },
+      { title: "Renew by Friday" },
+      "rewrite title",
+    ),
+  ).toBe(true);
+});
+
+it("accounts for every edit clause and rejects partial or ambiguous patches", () => {
+  const title = "Renew?";
+  const why = "Legal already agreed to everything.";
+  const statusSummary = "Pending";
+  for (const [words, patch] of [
+    ["Shorten the title, the why is fine", { title, why }],
+    ["Shorten the title, status is good", { title, statusSummary }],
+    ["fix the title, why did it change", { title, why }],
+    ["change the title to Costs and why they matter", { why }],
+    ["change the title to Costs, status and owner", { statusSummary }],
+    ["shorten the title, actually leave it", { title }],
+    ["change the title. No, leave it", { title }],
+    ["shorten the title after Sam replies", { title }],
+    ["change the title is a bad idea", { title }],
+    ["shorten the title and why", { title }],
+    ["shorten the title and rewrite title", { title }],
+    ["change the title", { title }],
+    ["clear the facts, except Cost", { facts: null }],
+    ["remove the facts, keep Cost", { facts: null }],
+    ["remove the facts but keep Cost", { facts: null }],
+    ["clear facts and leave Cost alone", { facts: null }],
+  ] as const)
+    expect(matchesSideChatEdit(editable, patch, words), words).toBe(false);
+  for (const words of [
+    "drop B, actually no",
+    "drop B, once legal agrees",
+    "drop Hold, wait",
+    "drop Hold, nevermind",
+    "drop Hold, but only after Sam agrees",
+    "drop Hold; ask me first",
+    "drop Hold, next week",
+    "drop B and take A",
+    "drop B and use A",
+    "drop B, A it is",
+    "drop B, let's do A",
+    "drop B and ship",
+    "drop B and archive the card",
+    "drop Hold and Wait",
+  ])
+    expect(matchesSideChatEdit(editable, { dropChoice: "hold" }, words), words).toBe(false);
+
+  const question = editable.choices[0];
+  const clash = {
+    ...editable,
+    choices: [
+      { ...question, options: [...question.options, { id: "cost", label: "Cost", outcome: "" }] },
+    ],
+  };
+  const facts = editable.facts.slice(1).map(({ k, v }) => ({ label: k, value: v }));
+  for (const patch of [{ facts }, { dropChoice: "cost" }, { facts, dropChoice: "cost" }])
+    expect(matchesSideChatEdit(clash, patch, "remove Cost")).toBe(false);
+  expect(matchesSideChatEdit(clash, { facts }, "remove the Cost fact")).toBe(true);
+  expect(matchesSideChatEdit(clash, { dropChoice: "cost" }, "remove option Cost")).toBe(true);
+  const rents = {
+    ...editable,
+    facts: [
+      { k: "Rent", v: "$40" },
+      { k: "rent", v: "$30" },
+    ],
+  };
+  for (const value of ["$30", "$50"])
+    expect(
+      matchesSideChatEdit(
+        rents,
+        {
+          facts: [
+            { label: "Rent", value: "$50" },
+            { label: "rent", value },
+          ],
+        },
+        "change Rent to $50",
+      ),
+    ).toBe(false);
+  const reason = { ...editable, facts: [{ k: "Reason", v: "Old" }] };
+  const replacement = [{ label: "Reason", value: "X" }];
+  for (const patch of [{ why: "X" }, { facts: replacement }, { why: "X", facts: replacement }])
+    expect(matchesSideChatEdit(reason, patch, "change the reason to X")).toBe(false);
+});
+
+it("binds each literal replacement to its own target, keeping quoted clauses intact", () => {
+  const match = (words: string, patch: Parameters<typeof matchesSideChatEdit>[1]) =>
+    matchesSideChatEdit(editable, patch, words);
+  expect(match("change the title to Renew now", { title: "Cancel the vendor contract" })).toBe(
+    false,
+  );
+  expect(match('change the title to "Renew now" please', { title: "Cancel the contract" })).toBe(
+    false,
+  );
+  const words = 'change the title to "A plan" and the why to "It ends"';
+  expect(match(words, { title: "Other", why: "Unrelated" })).toBe(false);
+  expect(match(words, { title: "It ends", why: "A plan" })).toBe(false);
+  expect(match(words, { title: "A plan", why: "It ends." })).toBe(true);
+  for (const title of [
+    "Costs and why they matter",
+    "Should we renew?",
+    "close this card",
+    "Costs, status and owner",
+  ])
+    expect(match('change title to "' + title + '" please', { title }), title).toBe(true);
+  for (const separator of [" to ", " as ", " with ", ": "]) {
+    const request = "rewrite status" + separator + "Renew now please";
+    expect(match(request, { statusSummary: "Renew NOW!" })).toBe(true);
+    expect(match(request, { statusSummary: "Pending" })).toBe(false);
+  }
+  const owner = (value: string) =>
+    editable.facts.map(({ k, v }) => ({ label: k, value: k === "Owner" ? value : v }));
+  expect(match("change Owner to Kim", { facts: owner("Someone else") })).toBe(false);
+  expect(match("change Owner to Kim", { facts: owner("Kim") })).toBe(true);
 });
 
 it("separates dropping an option from withdrawal, answering and restoring it", () => {

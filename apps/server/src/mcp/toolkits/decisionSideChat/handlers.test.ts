@@ -159,6 +159,7 @@ interface EditRequest {
 interface SideChatStoreServer {
   readonly edits: EditRequest[];
   conflictAfterEdit?: boolean;
+  conflictBeforeEdit?: boolean;
   card: RemoteCardRecord;
   capability: { status: number; body: unknown } | "disconnect";
   submitError?: string;
@@ -261,6 +262,7 @@ async function startFakeSideChatStore(): Promise<SideChatStoreServer> {
         store.edits.push(request);
         const { input, target } = request;
         if (
+          store.conflictBeforeEdit ||
           target !== card.id ||
           input.cardRevision !== card.cardRevision ||
           input.contentDigest !== card.contentDigest ||
@@ -901,6 +903,145 @@ describe("decisionSideChat MCP toolkit", () => {
     }),
   );
 
+  it.live("preserves all reasoning when the displayed why is only the first paragraph", () =>
+    Effect.gen(function* () {
+      const store = yield* storeFixture;
+      const why = "It lapses soon.\n\nLegal needs 30 days of notice.\n\nThe discount ends with it.";
+      store.card = { ...store.card, why };
+      yield* Effect.gen(function* () {
+        for (const [words, value] of [
+          ["shorten the why", "It lapses."],
+          ["clear the why", null],
+        ] as const) {
+          store.messages[0] = opening(words, "opening", store.card);
+          expect((yield* read()).structuredContent).toMatchObject({
+            decision: {
+              why: "It lapses soon.",
+              body: "Legal needs 30 days of notice.\n\nThe discount ends with it.",
+            },
+          });
+          expect((yield* editCard({ why: value })).content[0]).toMatchObject({
+            text: expect.stringContaining("extra body paragraphs"),
+          });
+          expect(store.card.why).toBe(why);
+        }
+        expect(store.edits).toEqual([]);
+      }).pipe(Effect.provide(chatServer(store)));
+    }),
+  );
+
+  it.live("explains an unrecoverable take-back after the card changed", () =>
+    Effect.gen(function* () {
+      const store = yield* storeFixture;
+      store.messages.push(opening("shorten the why"));
+      yield* Effect.gen(function* () {
+        yield* read();
+        expect((yield* editCard({ why: "It renews." })).isError).toBe(false);
+        store.messages.push(human("undo that edit", "restore", 3));
+        yield* read();
+        store.conflictBeforeEdit = true;
+        const result = yield* editCard(undefined, "restore");
+        expect(result.content[0]).toMatchObject({
+          text: expect.stringMatching(/changed since that edit.*directly/u),
+        });
+        expect(result.content[0]).not.toMatchObject({
+          text: expect.stringMatching(/read the card again/iu),
+        });
+      }).pipe(Effect.provide(chatServer(store)));
+    }),
+  );
+
+  it.live.each([false, true])(
+    "records exact option labels that start with edit verbs with edits %s",
+    (sideChatEdits) =>
+      Effect.gen(function* () {
+        const store = yield* storeFixture;
+        store.capability = { status: 200, body: { sideChatAnswers: true, sideChatEdits } };
+        const original = store.card;
+        yield* Effect.gen(function* () {
+          for (const words of [
+            "Replace the roof",
+            "Update now",
+            "go with Update now",
+            "pick Update now",
+            "choose Update now",
+            "Add Zulip",
+            "Restore from backup",
+            "go with Remove the feature",
+            "Fix the leak",
+            "Make a copy",
+            "Set a date",
+            "Change the plan",
+            "Edit the draft",
+            "Delete the file",
+            "Drop B",
+            "Trim the list",
+            "Correct the name",
+            "Rename the file",
+            "Revert the change",
+            "Undo the change",
+          ]) {
+            const label = words.replace(/^(?:go with|pick|choose) /u, "");
+            const card = {
+              ...original,
+              choices: [{ value: "first", label }, ...original.choices!],
+            };
+            const result = yield* pickOnCard(store, card, words, { choice: "first" });
+            expect(result.isError, words).toBe(false);
+          }
+          store.card = {
+            ...original,
+            choices: [{ value: "first", label: "Drop B" }, ...original.choices!],
+          };
+          store.messages.splice(0, store.messages.length, opening("Drop B", "opening", store.card));
+          yield* read();
+          expect((yield* editCard({ dropChoice: "renew" })).isError).toBe(true);
+          expect(store.edits).toEqual([]);
+        }).pipe(Effect.provide(chatServer(store)));
+      }),
+  );
+
+  it.live.each([false, true])(
+    "distinguishes answer undo from edit undo with edits %s",
+    (sideChatEdits) =>
+      Effect.gen(function* () {
+        const store = yield* storeFixture;
+        store.capability = { status: 200, body: { sideChatAnswers: true, sideChatEdits } };
+        store.messages.push(opening());
+        yield* Effect.gen(function* () {
+          yield* read();
+          expect((yield* answer()).isError).toBe(false);
+          const answered = store.card;
+          for (const words of [
+            "undo that edit",
+            "take back my last edit",
+            "revert the title change",
+            "put option B back",
+          ]) {
+            store.messages[1] = human(words, words);
+            yield* read();
+            expect((yield* undo(words)).isError, words).toBe(true);
+          }
+          expect(store.undos).toEqual([]);
+          for (const words of [
+            "undo",
+            "undo my answer please",
+            "undo that please",
+            "undo it, I meant Hold",
+            "change my answer",
+            "undo the Renew answer",
+            "undo your answer",
+            "undo it, I meant option B",
+          ]) {
+            store.card = answered;
+            store.messages[1] = human(words, words);
+            yield* read();
+            expect((yield* undo(words)).isError, words).toBe(false);
+          }
+          expect(store.undos).toHaveLength(8);
+        }).pipe(Effect.provide(chatServer(store)));
+      }),
+  );
   it.live("refuses stale, guarded, unpaired and unverified edits before either write", () =>
     Effect.gen(function* () {
       const store = yield* storeFixture;
@@ -1034,6 +1175,9 @@ describe("decisionSideChat MCP toolkit", () => {
           ["shorten the title", { title: "Renew?", dropChoice: "hold" }],
           ["shorten the title", { title: "Renew?", why: "New terms" }],
           ["drop B and go with A", { dropChoice: "cancel" }],
+          ["drop B and take A", { dropChoice: "cancel" }],
+          ["drop B, A it is", { dropChoice: "cancel" }],
+          ["pick A then drop B", { dropChoice: "cancel" }],
           ['change the title to "close this card"', { title: "close this card" }],
         ] as const) {
           store.messages[0] = opening(words, "opening", store.card);
@@ -1391,7 +1535,7 @@ describe("decisionSideChat MCP toolkit", () => {
           ).toEqual({
             itemId: card.id,
             project: card.ownerDesk,
-            message: "Open the Inbox to answer",
+            message: "Decision shown",
           });
 
           store.messages[0] = opening(words, "opening", card);

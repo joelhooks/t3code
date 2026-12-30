@@ -88,7 +88,7 @@ const editRead = { messageId: TrimmedNonEmptyString, contentDigest: TrimmedNonEm
 const DecisionEditTool = Tool.make("decision_EditDecision_send", {
   ...mutation,
   description:
-    "Explicit edits to unguarded decisions only. Patch named fields only. Keep other facts in order. Drop one option by id only if two remain. Show and quote the receipt.",
+    "Only for open, unguarded decision cards. Never call on approvals, hands-on, bulletins or guarded cards. Show the card and explain why nothing changed. Patch only explicit edits. Preserve other facts in order. Drop one option by id only if two remain. Show and quote the receipt.",
   parameters: Schema.Struct({ ...editRead, patch: SideChatEditPatch }),
 })
   .annotate(Tool.Strict, true)
@@ -101,7 +101,7 @@ const DecisionEditTool = Tool.make("decision_EditDecision_send", {
 const DecisionTakeBackEditTool = Tool.make("decision_TakeBackEdit_send", {
   ...mutation,
   description:
-    "Undo the latest edit on explicit request. For bare undo, show and ask. Quote the receipt.",
+    "Undo the latest edit only on explicit request. Never on bare undo. Quote the receipt.",
   parameters: Schema.Struct(editRead),
 })
   .annotate(Tool.Strict, true)
@@ -142,7 +142,7 @@ const DecisionUndoTool = Tool.make("decision_UndoDecision_send", {
 
 const DecisionAnnotateTool = Tool.make("decision_AnnotateDecision_send", {
   description:
-    "Append an investigation note to the decision card bound to this side-chat thread, and optionally wake the card back into the user's inbox.",
+    "Write an investigation note to this chat's decision card and optionally wake it in the Inbox.",
   parameters: Schema.Struct({
     body: TrimmedNonEmptyString.annotate({
       description: "Concise plain-English finding or summary to record on the bound decision card.",
@@ -159,7 +159,7 @@ const DecisionAnnotateTool = Tool.make("decision_AnnotateDecision_send", {
     ),
     decisionId: Schema.optionalKey(
       TrimmedNonEmptyString.annotate({
-        description: "Omit this. The thread binds the card. Never pass the attachment ID.",
+        description: "Omit. Never pass the attachment ID.",
       }),
     ),
   }),
@@ -194,7 +194,7 @@ const DecisionWakeTool = Tool.make("decision_WakeDecision_send", {
     ),
     decisionId: Schema.optionalKey(
       TrimmedNonEmptyString.annotate({
-        description: "Omit this. The thread binds the card. Never pass the attachment ID.",
+        description: "Omit. Never pass the attachment ID.",
       }),
     ),
   }),
