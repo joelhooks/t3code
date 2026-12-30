@@ -22,6 +22,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { vi } from "vite-plus/test";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as HtmlRender from "./HtmlRender.ts";
+import * as HeadlessChrome from "./headlessChrome.ts";
 import * as ThreadViewers from "../orchestration-v2/ThreadViewers.ts";
 import * as PreviewBrowser from "../preview/PreviewBrowser.ts";
 
@@ -54,11 +55,27 @@ const layerHtmlRender = (
   );
 const layerTest = layerHtmlRender();
 
+const mockMeasurement = (height: number | "empty" | "failed" | "unavailable") =>
+  vi.spyOn(HeadlessChrome, "measureHtmlRender").mockImplementation(({ widths, onHeight }) => {
+    if (height === "failed") {
+      return Effect.fail(
+        new HeadlessChrome.HtmlRenderBrowserError({ reason: "measurement failed" }),
+      );
+    }
+    return Effect.sync(() => {
+      if (typeof height === "number") {
+        for (const width of widths) onHeight(width, height);
+      }
+      return "File";
+    });
+  });
+
 const PNG_BYTES = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 describe("HtmlRender", () => {
   it.effect("publishes only validated, enabled offers separately from the page", () =>
     Effect.gen(function* () {
+      using _measure = mockMeasurement(249);
       const html = yield* HtmlRender.HtmlRender;
       const sql = yield* SqlClient.SqlClient;
       const input = {
@@ -78,6 +95,7 @@ describe("HtmlRender", () => {
       yield* html.publish({ ...input, actions: [""] }).pipe(Effect.flip);
       yield* html.publish({ ...input, actions: undefined });
       const page = yield* html.publish(input);
+      expect(page.heights).toContainEqual([320, 249]);
       expect(page).not.toHaveProperty("actions");
       expect(page).not.toHaveProperty("cardRef");
       const sessions = yield* McpProviderSessions.McpProviderSessions;
@@ -95,8 +113,45 @@ describe("HtmlRender", () => {
           actions_json: '["Save file"]',
         },
       ]);
-    }).pipe(Effect.provide(layerTest)),
+    }).pipe(Effect.provide(layerHtmlRender("browser"))),
   );
+
+  it.effect.each([
+    { measured: 900, height: 400 },
+    { measured: 2001, height: 9000 },
+    { measured: "unavailable", height: 400 },
+    { measured: "empty", height: 400 },
+    { measured: "failed", height: 400 },
+  ] as const)(
+    "refuses only the action card when measured height is $measured",
+    ({ measured, height }) =>
+      Effect.gen(function* () {
+        vi.stubEnv("T3CODE_ENABLE_HTML_CARD_ACTIONS", "1");
+        yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
+        using _measure = mockMeasurement(measured);
+        const html = yield* HtmlRender.HtmlRender;
+        const sessions = yield* McpProviderSessions.McpProviderSessions;
+        const sql = yield* SqlClient.SqlClient;
+        const fs = yield* FileSystem.FileSystem;
+        const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+        const threadId = ThreadId.make("card-fit");
+        const input = { threadId, title: "File", html: "<p>File</p>", height, localImages: false };
+        const error = yield* html.publish({ ...input, actions: ["Save file"] }).pipe(Effect.flip);
+        expect(error).toBeInstanceOf(HtmlRender.HtmlRenderActionsError);
+        expect(error.message).toBe(
+          "On phones this page would be cut off above its buttons. Nothing was shown. Shorten it to at most 2000 px at phone width and pass its full height, or render it without actions.",
+        );
+        expect(yield* fs.readDirectory(attachmentsDir)).toEqual([]);
+        expect(yield* sessions.takeHtmlRender(threadId, input)).toBeUndefined();
+        expect(yield* sql`SELECT attachment_id FROM orchestration_v2_html_card_offers`).toEqual([]);
+
+        const page = yield* html.publish(input);
+        expect(yield* sessions.takeHtmlRender(threadId, input)).toEqual(page);
+        const path = resolveAttachmentPathById({ attachmentsDir, attachmentId: page.attachmentId });
+        expect(yield* fs.readFileString(path!)).toContain(input.html);
+      }).pipe(Effect.provide(layerHtmlRender(measured === "unavailable" ? undefined : "browser"))),
+  );
+
   it.effect("refuses to read an existing local image for a caller without local images", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
