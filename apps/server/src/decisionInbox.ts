@@ -105,6 +105,15 @@ import {
   isSideChatCloseRequest,
   isSideChatQuestion,
   matchesSideChatChoice,
+  isSideChatEditRequest,
+  matchesSideChatEdit,
+  matchesSideChatTakeBackEdit,
+  mixedSideChatEdit,
+  newestOpenEdit,
+  sideChatEditReceipt,
+  sameEditFacts,
+  type SideChatEdit,
+  type SideChatEditPatch,
   readSideChatMessages,
   type SideChatAnswer,
   type SideChatScope,
@@ -266,6 +275,12 @@ export class DecisionInbox extends Context.Service<
     >;
     readonly sideChatAnswer: (
       input: SideChatAnswer,
+    ) => Effect.Effect<{ readonly message: string }, DecisionInboxSideChatError>;
+    readonly sideChatEdit: (
+      input: SideChatEdit & { readonly patch: SideChatEditPatch },
+    ) => Effect.Effect<{ readonly message: string }, DecisionInboxSideChatError>;
+    readonly sideChatTakeBackEdit: (
+      input: SideChatEdit,
     ) => Effect.Effect<{ readonly message: string }, DecisionInboxSideChatError>;
     readonly sideChatClose: (
       input: SideChatScope & { readonly messageId: string; readonly contentDigest: string },
@@ -1422,6 +1437,11 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
     ids: { submissionKey: string; receiptId: string; closeReceiptId: string },
   ) {
     return (
+      (record.submissions != null &&
+        (!Array.isArray(record.submissions) ||
+          record.submissions.some(
+            (submission) => submission?.provenance?.saidInChat?.messageId === messageId,
+          ))) ||
       (record.receipts != null &&
         (!Array.isArray(record.receipts) ||
           record.receipts.some(
@@ -2075,6 +2095,131 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
     return { message: "Recorded: " + receipt.recordedChoice };
   });
 
+  const editInChat = Effect.fn("DecisionInbox.editInChat")(function* (
+    input: SideChatEdit,
+    attached: Chat,
+    patch: SideChatEditPatch | undefined,
+  ) {
+    const { client, record, item } = yield* boundCard(input, attached);
+    const { threadId, messageId, contentDigest } = input;
+    const { cardRevision, contentChangedAt } = record;
+    const refuse = (refusal: NonNullable<DecisionInboxSideChatError["refusal"]>) =>
+      new DecisionInboxSideChatError({ code: "invalid_request", refusal });
+    const unknown = () => new DecisionInboxSideChatError({ code: "outcome_unknown" });
+    const receipt = (saved: RemoteCardRecord, recovered: boolean) => {
+      if (
+        saved.id !== record.id ||
+        saved.ownerDesk !== record.ownerDesk ||
+        !boundTo(saved, input) ||
+        !Array.isArray(saved.personEdits)
+      )
+        return;
+      const entry = saved.personEdits.find((edit) => edit?.saidInChat?.messageId === messageId);
+      if (entry?.saidInChat.threadId !== threadId || entry.saidInChat.delegated !== false) return;
+      return sideChatEditReceipt(entry, saved.reversible?.value === true, recovered);
+    };
+    // A retry may carry different wording and the original revision.
+    if (
+      Array.isArray(record.personEdits) &&
+      record.personEdits.some((edit) => edit?.saidInChat?.messageId === messageId)
+    ) {
+      const saved = receipt(record, true);
+      if (!saved) return yield* unknown();
+      return saved;
+    }
+    const state = terminalState(record);
+    if (state) return yield* new DecisionInboxSideChatError({ code: state });
+    if ((record.state !== "open" && record.state !== "snoozed") || record.closing != null)
+      return yield* new DecisionInboxSideChatError({ code: "closed" });
+    if (record.guard != null) return yield* refuse("edit_guarded");
+    if (record.need !== "decision") return yield* refuse("edit_kind");
+    if (!(yield* client.sideChatEnabled("sideChatEdits"))) return yield* refuse("edit_disabled");
+    const chat = yield* readChat(threadId, item);
+    if (
+      chat?.itemId !== record.id ||
+      chat.project !== record.ownerDesk ||
+      chat.latest?.messageId !== messageId ||
+      !chat.latest.paired
+    )
+      return yield* refuse("edit_sender");
+    const { latest } = chat;
+    const note = latest.words;
+    if (latest.opening && (item.body.length > 2000 || (record.body?.length ?? 0) > 2000))
+      return yield* refuse("edit_long_body");
+    const ids = yield* chatIds(threadId, messageId);
+    if (
+      typeof cardRevision !== "number" ||
+      !Number.isSafeInteger(cardRevision) ||
+      cardRevision < 0 ||
+      typeof contentChangedAt !== "number" ||
+      latest.receivedAt <= contentChangedAt ||
+      record.contentDigest !== contentDigest ||
+      !currentSideChatTerms(item, record, latest) ||
+      !(yield* matchesRead(ids.submissionKey, note, { item, record })) ||
+      (yield* alreadyUsed(record, messageId, ids))
+    )
+      return yield* refuse("edit_stale");
+    if (note.length > 4000) return yield* refuse("invalid_edit");
+    if (mixedSideChatEdit(note)) return yield* refuse("edit_mixed");
+    const request = {
+      target: record.id,
+      threadId,
+      messageId,
+      contentDigest,
+      cardRevision,
+      contentChangedAt,
+      receiptId: ids.receiptId,
+      note,
+    };
+    let write;
+    if (patch !== undefined) {
+      if (
+        (patch.dropChoice !== undefined && record.rows != null) ||
+        (patch.facts !== undefined && !sameEditFacts(record.facts, item.facts)) ||
+        !matchesSideChatEdit(item, patch, note)
+      )
+        return yield* refuse("invalid_edit");
+      write = client.editDecision({ ...request, patch });
+    } else {
+      const edit = newestOpenEdit(record.personEdits ?? []);
+      if (!matchesSideChatTakeBackEdit(note, edit)) return yield* refuse("unclear_take_back");
+      if (!edit) return yield* refuse("edit_missing");
+      if (!edit.saidInChat.messageId || edit.saidInChat.threadId !== threadId)
+        return yield* refuse("invalid_edit");
+      write = client.takeBackEdit({ ...request, editMessageId: edit.saidInChat.messageId });
+    }
+    const result = yield* write.pipe(
+      Effect.map((saved) => receipt(saved, false)),
+      Effect.filterOrFail((result) => result !== undefined, unknown),
+      Effect.catchTags({
+        DecisionInboxSideChatError: Effect.fnUntraced(function* (error) {
+          if (
+            error.code !== "outcome_unknown" &&
+            error.code !== "edit_conflict" &&
+            error.code !== "closed" &&
+            error.code !== "answered"
+          )
+            return yield* error;
+          const saved = yield* boundCard(input, attached).pipe(
+            Effect.orElseSucceed(() => undefined),
+          );
+          if (!saved) return yield* unknown();
+          const recovered = receipt(saved.record, true);
+          if (!recovered) return yield* error;
+          return recovered;
+        }),
+      }),
+    );
+    yield* Cache.set(usedMessages, messageKey(record.id, messageId), undefined);
+    yield* refreshAndPublish().pipe(Effect.ignore);
+    return result;
+  });
+
+  const sideChatEdit: DecisionInbox["Service"]["sideChatEdit"] = (input) =>
+    submitInChat(input, (chat) => editInChat(input, chat, input.patch));
+  const sideChatTakeBackEdit: DecisionInbox["Service"]["sideChatTakeBackEdit"] = (input) =>
+    submitInChat(input, (chat) => editInChat(input, chat, undefined));
+
   const sideChatClose: DecisionInbox["Service"]["sideChatClose"] = Effect.fn(
     "DecisionInbox.sideChatClose",
   )(function* (input) {
@@ -2212,7 +2357,11 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
       chat?.itemId !== item.itemId ||
       chat.project !== item.project ||
       chat.latest?.messageId !== input.messageId ||
-      isSideChatQuestion(chat.latest.words)
+      isSideChatQuestion(chat.latest.words) ||
+      (isSideChatEditRequest(chat.latest.words) &&
+        !/^(?:please )?(?:undo|take back|revert) (?:that|it|(?:my |the )?(?:last )?(?:answer|pick|decision|choice))[.!]?$/iu.test(
+          chat.latest.words.trim(),
+        ))
     )
       return yield* invalidChat();
     const own = yield* ownsAnswer(record, input);
@@ -2311,6 +2460,8 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
     sideChatGetDecision,
     sideChatAnswer,
     sideChatClose,
+    sideChatEdit,
+    sideChatTakeBackEdit,
     sideChatUndo,
     sideChatAnnotateDecision,
     sideChatWakeDecision,

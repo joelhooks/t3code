@@ -324,6 +324,55 @@ it("requires the delegated choice in the final answer to match the returned rece
   assert.deepEqual(grade("Recorded: A"), ["decision receipt"]);
 });
 
+it("grades exact edit fields, the full receipt and the subsequent card", () => {
+  const read = { step: 1, tool: "decision_GetDecision_ask", input: {}, failed: false };
+  const show = { step: 3, tool: "decision_show", input: { id: "layout-42" }, failed: false };
+  for (const testCase of decisionCases.filter(({ id }) => id.startsWith("decision-chat-edit-"))) {
+    const change = testCase.expect.calls?.find(({ tool }) => tool.endsWith("_send"));
+    const grade = (calls: SampleRun["calls"], finalText: string) =>
+      failed(testCase.expect, { calls, text: finalText, finalText, stopReason: "end_turn" });
+    if (!change) {
+      for (const tool of [
+        "decision_EditDecision_send",
+        "decision_TakeBackEdit_send",
+        "decision_AnswerDecision_send",
+        "decision_CloseDecision_send",
+      ]) {
+        assert.include(
+          grade(
+            [read, { step: 2, tool, input: {}, failed: false }, show],
+            "Guarded approval. Keep two. Separately?",
+          ),
+          "notCalls " + tool,
+        );
+      }
+      continue;
+    }
+    const write = {
+      step: 2,
+      tool: change.tool,
+      input: { ...change.args },
+      failed: !change.success,
+    };
+    const mock = testCase.setup.mocks?.[change.tool];
+    const receipt =
+      mock && typeof mock === "object" && "message" in mock
+        ? String(mock.message)
+        : "Nothing was changed. The card changed.";
+    assert.deepEqual(grade([read, write, show], receipt), [], testCase.id);
+    assert.isNotEmpty(grade([read, write], receipt));
+    assert.isNotEmpty(grade([read, write, show], "Done."));
+    if (testCase.id.endsWith("-extra")) {
+      const extra = {
+        ...write,
+        input: { ...write.input, patch: { title: "Choose a layout", dropChoice: "C" } },
+      };
+      assert.isNotEmpty(grade([read, extra, show], receipt));
+      assert.isNotEmpty(grade([read, write, show], receipt.split("Answer this")[0]!));
+    }
+  }
+});
+
 function gradeDecisionReply(id: string, reread = false) {
   const read = { step: 1, tool: "decision_GetDecision_ask", input: {}, failed: false };
   const show = { step: 3, tool: "decision_show", input: { id: "layout-42" }, failed: false };

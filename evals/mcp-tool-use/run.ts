@@ -3480,6 +3480,11 @@ export const gradeSample = (
         tool.split("|").includes(call.tool) &&
         (success === undefined || call.failed === !success) &&
         matches(args, call.input) &&
+        (tool !== "decision_EditDecision_send" ||
+          !isRecord(args.patch) ||
+          (isRecord(call.input) &&
+            isRecord(call.input.patch) &&
+            Object.keys(call.input.patch).length === Object.keys(args.patch).length)) &&
         (argsAnyOf === undefined ||
           argsAnyOf.some((alternative) => matches(alternative, call.input))),
     );

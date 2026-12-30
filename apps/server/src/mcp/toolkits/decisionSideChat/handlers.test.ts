@@ -52,7 +52,12 @@ import {
 } from "../../../orchestration-v2/messageSender.ts";
 import * as DecisionInbox from "../../../decisionInbox.ts";
 import { decisionItemKey } from "../../../decisionInboxSource.ts";
-import { mapRemoteCardRecord, type RemoteCardRecord } from "../../../decisionInboxRemote.ts";
+import {
+  mapRemoteCardRecord,
+  type RemoteCardRecord,
+  type EditSnapshot,
+  type SaidInChat,
+} from "../../../decisionInboxRemote.ts";
 import {
   currentSideChatTerms,
   isSideChatCloseRequest,
@@ -138,7 +143,22 @@ interface Withdrawal {
   };
 }
 
+interface EditRequest {
+  target: string;
+  input: {
+    cardRevision: number;
+    contentDigest: string;
+    contentChangedAt: number;
+    note: string;
+    patch?: Partial<EditSnapshot> & { dropChoice?: string };
+    editMessageId?: string;
+    provenance: { saidInChat: SaidInChat };
+  };
+}
+
 interface SideChatStoreServer {
+  readonly edits: EditRequest[];
+  conflictAfterEdit?: boolean;
   card: RemoteCardRecord;
   capability: { status: number; body: unknown } | "disconnect";
   submitError?: string;
@@ -192,6 +212,7 @@ function renewalCard(): RemoteCardRecord {
 
 async function startFakeSideChatStore(): Promise<SideChatStoreServer> {
   let card = renewalCard();
+  let lostEditReply = false;
   let serverClockMs = Date.parse("2026-06-01T12:00:00.000Z");
   const nextTimestampMs = () => {
     serverClockMs += 1_000;
@@ -229,11 +250,60 @@ async function startFakeSideChatStore(): Promise<SideChatStoreServer> {
         store.reads++;
         if (
           store.loseReply === "unreachable" &&
-          (card.state === "answered" || card.state === "closed")
+          (card.state === "answered" || card.state === "closed" || lostEditReply)
         )
           return res.destroy();
         store.beforeSubmit?.();
         return reply(card);
+      }
+      if (url.pathname === "/person/EditDecision" || url.pathname === "/person/TakeBackEdit") {
+        const request = body as EditRequest;
+        store.edits.push(request);
+        const { input, target } = request;
+        if (
+          target !== card.id ||
+          input.cardRevision !== card.cardRevision ||
+          input.contentDigest !== card.contentDigest ||
+          input.contentChangedAt !== card.contentChangedAt ||
+          !Number.isSafeInteger(input.contentChangedAt)
+        )
+          return reply({ _tag: "SubmissionConflict" }, 409);
+        const { patch, editMessageId, provenance, note } = input;
+        const before: EditSnapshot = {
+          title: card.title,
+          choices: card.choices!,
+          ...(card.why ? { why: card.why } : {}),
+          ...(card.statusSummary ? { statusSummary: card.statusSummary } : {}),
+        };
+        const after = url.pathname.endsWith("/TakeBackEdit")
+          ? card.personEdits?.find((edit) => edit.saidInChat.messageId === editMessageId)?.before
+          : patch && {
+              ...before,
+              ...patch,
+              choices: before.choices.filter(({ value }) => value !== patch.dropChoice),
+            };
+        if (!after) return reply({ _tag: "Incomplete" }, 409);
+        card = {
+          ...card,
+          ...after,
+          cardRevision: input.cardRevision + 1,
+          contentChangedAt: input.contentChangedAt + 1,
+          reversible: before.title === after.title ? (card.reversible ?? null) : null,
+          personEdits: [
+            ...(card.personEdits ?? []),
+            {
+              before,
+              after,
+              note,
+              saidInChat: provenance.saidInChat,
+              ...(editMessageId ? { takesBack: editMessageId } : {}),
+            },
+          ],
+        };
+        lostEditReply = store.loseReply === "unreachable";
+        if (store.loseReply) return res.destroy();
+        if (store.conflictAfterEdit) return reply({ _tag: "SubmissionConflict" }, 409);
+        return reply({ reply: { record: card } });
       }
       if (url.pathname === "/person/NoteDecision" && req.method === "POST") {
         const request = body as Withdrawal;
@@ -456,7 +526,11 @@ async function startFakeSideChatStore(): Promise<SideChatStoreServer> {
     set card(value) {
       card = value;
     },
-    capability: { status: 200, body: { sideChatAnswers: true, sideChatClose: true } },
+    capability: {
+      status: 200,
+      body: { sideChatAnswers: true, sideChatClose: true, sideChatEdits: true },
+    },
+    edits: [],
     capabilityReads: 0,
     reads: 0,
     withdrawals: [],
@@ -672,6 +746,12 @@ const answer = (changes: Record<string, unknown> = {}) =>
     },
     scope,
   );
+const editCard = (patch?: Record<string, unknown>, messageId = "opening") =>
+  callTool(
+    patch ? "decision_EditDecision_send" : "decision_TakeBackEdit_send",
+    { messageId, contentDigest: "digest-dec-bound-1", ...(patch ? { patch } : {}) },
+    scope,
+  );
 const undo = (messageId = "undo") => callTool("decision_UndoDecision_send", { messageId }, scope);
 const closeCard = (messageId = "opening", changes: Record<string, unknown> = {}) =>
   callTool(
@@ -741,6 +821,240 @@ const pickOnCard = (
   });
 
 describe("decisionSideChat MCP toolkit", () => {
+  it.live("uses the verified words and recovers edits and stacked take-backs by message", () =>
+    Effect.gen(function* () {
+      const store = yield* storeFixture;
+      store.card = {
+        ...store.card,
+        choices: [...store.card.choices!, { value: "hold", label: "Hold" }],
+      };
+      const note = 'change the title to "Should we renew?"';
+      store.messages.push(opening(note, "opening", store.card));
+      yield* Effect.gen(function* () {
+        yield* read();
+        store.loseReply = "unreachable";
+        const patch = { title: "Should we renew?" };
+        expectUnknown(yield* editCard(patch));
+        expectUnknown(yield* editCard({ title: "Try again" }));
+        store.loseReply = false;
+        const recovered = yield* editCard({ title: "Try again" });
+        expect(recovered.structuredContent).toMatchObject({
+          message: expect.stringContaining(
+            'Edit already recorded.\nTitle: "Confirm vendor renewal terms?" → "Should we renew?"\nAnswer this one on the card.',
+          ),
+        });
+        expect(store.edits).toHaveLength(1);
+        expect(store.edits[0]).toMatchObject({
+          target: store.card.id,
+          input: {
+            cardRevision: 2,
+            contentChangedAt: START,
+            contentDigest: store.card.contentDigest,
+            note,
+            patch,
+            provenance: {
+              _tag: "PersonTap",
+              surface: "side-chat",
+              receiptId: expect.any(String),
+              saidInChat: { threadId: BOUND_THREAD_ID, messageId: "opening", delegated: false },
+            },
+          },
+        });
+        store.messages.push(human("drop B", "drop", 3));
+        yield* read();
+        store.conflictAfterEdit = true;
+        expect((yield* editCard({ dropChoice: "cancel" }, "drop")).structuredContent).toMatchObject(
+          { message: expect.stringContaining('Edit already recorded.\nDropped option: "Cancel"') },
+        );
+        store.conflictAfterEdit = false;
+        store.messages.push(human("undo", "bare", 4));
+        yield* read();
+        expect((yield* editCard(undefined, "bare")).isError).toBe(true);
+        store.messages.push(human("put option B back", "restore", 5));
+        yield* read();
+        store.loseReply = "unreachable";
+        expectUnknown(yield* editCard(undefined, "restore"));
+        store.loseReply = false;
+        expect((yield* editCard(undefined, "restore")).structuredContent).toMatchObject({
+          message: expect.stringContaining(
+            'Take-back already recorded.\nRestored option: "Cancel"\nAnswer this one on the card.',
+          ),
+        });
+        store.messages.push(human("undo my last edit", "again", 6));
+        yield* read();
+        expect((yield* editCard(undefined, "again")).structuredContent).toMatchObject({
+          message: expect.stringContaining(
+            'Title: "Should we renew?" → "Confirm vendor renewal terms?"\nAnswer this one on the card.\nCall decision_show',
+          ),
+        });
+        expect(store.card.reversible).toBeNull();
+        store.messages.push(human("undo that edit", "none", 7));
+        yield* read();
+        expect((yield* editCard(undefined, "none")).isError).toBe(true);
+        expect(store.edits.map(({ input }) => input.editMessageId)).toEqual([
+          undefined,
+          undefined,
+          "drop",
+          "opening",
+        ]);
+      }).pipe(Effect.provide(chatServer(store)));
+    }),
+  );
+
+  it.live("refuses stale, guarded, unpaired and unverified edits before either write", () =>
+    Effect.gen(function* () {
+      const store = yield* storeFixture;
+      const original = store.card;
+      const saidInChat = { threadId: BOUND_THREAD_ID, messageId: "opening", delegated: false };
+      yield* Effect.gen(function* () {
+        store.messages[0] = opening("shorten the title");
+        yield* read();
+        for (const patch of [
+          { title: "Renew?", autoExpandContext: true },
+          { title: "Renew?", guard: null },
+          { title: "x".repeat(91) },
+          { statusSummary: "x".repeat(151) },
+          { facts: [{ k: "Cost", v: "$5" }] },
+        ])
+          expect(yield* Effect.flip(editCard(patch))).toMatchObject({ _tag: "InvalidParams" });
+        for (const patch of [{ title: "Renew?" }, undefined]) {
+          const words = patch ? "shorten the title" : "undo that edit";
+          store.messages[0] = opening(words);
+          store.card = original;
+          yield* read();
+          for (const fields of [
+            { guard: { class: "money", specifics: "Pay now" } },
+            { need: "approval" },
+            { need: "hands" },
+            { need: "bulletin" },
+            { contentChangedAt: null },
+            { contentChangedAt: START + 1 },
+            { contentChangedAt: START - 1 },
+            { contentChangedAt: 1.5 },
+            { cardRevision: 5 },
+            { contentDigest: "other" },
+            { title: "Different terms" },
+            { submissions: [{ provenance: { saidInChat } }] },
+            {
+              personNotes: [
+                { saidInChat, receiptId: "old", noteId: "old", body: "old", cardRevision: 2 },
+              ],
+            },
+            { sideChatRef: { environmentId: "other", threadId: BOUND_THREAD_ID } },
+          ]) {
+            store.card = { ...original, ...fields };
+            expect((yield* editCard(patch)).isError, JSON.stringify(fields)).toBe(true);
+          }
+          for (const state of ["answered", "closed"]) {
+            store.card = { ...original, state };
+            const result = yield* editCard(patch);
+            expect(result.content[0]).toMatchObject({
+              text: expect.stringContaining("cannot be edited"),
+            });
+            expect(result.content[0]).not.toMatchObject({
+              text: expect.stringContaining("Nothing was changed"),
+            });
+          }
+          for (const content of [
+            { body: "a".repeat(2001) },
+            { why: "First paragraph.\n\n" + "a".repeat(2001) },
+          ]) {
+            store.card = { ...original, ...content };
+            store.messages[0] = opening(words, "opening", store.card);
+            yield* read();
+            expect((yield* editCard(patch)).content[0]).toMatchObject({
+              text: expect.stringContaining("say the request again"),
+            });
+          }
+          store.card = original;
+          store.messages[0] = opening(words);
+          yield* read();
+          store.messages[0] = { ...opening(words), createdBy: "agent" };
+          expect((yield* editCard(patch)).isError).toBe(true);
+          store.messages[0] = withClientSender(
+            opening(words),
+            {
+              ...person,
+              method: "bearer-access-token",
+              receivedAt: DateTime.makeUnsafe(START + 1),
+            },
+            { typedByPerson: true },
+          );
+          yield* read();
+          expect((yield* editCard(patch)).content[0]).toMatchObject({
+            text: expect.stringContaining("paired device"),
+          });
+          store.messages[0] = opening(words);
+          yield* read();
+          const enabled = store.capability;
+          for (const sideChatEdits of [undefined, false, "true"]) {
+            store.capability = { status: 200, body: { sideChatEdits } };
+            expect((yield* editCard(patch)).content[0]).toMatchObject({
+              text: expect.stringContaining(
+                "Nothing was changed. Editing cards from chat is off or unavailable.",
+              ),
+            });
+          }
+          store.capability = enabled;
+        }
+        expect(store.edits).toEqual([]);
+      }).pipe(Effect.provide(chatServer(store)));
+    }),
+  );
+
+  it.live("never turns a quoted title or mixed edit into an answer or withdrawal", () =>
+    Effect.gen(function* () {
+      const store = yield* storeFixture;
+      store.card = {
+        ...store.card,
+        body: "When the title changes, also drop Hold",
+        choices: [...store.card.choices!, { value: "hold", label: "Hold" }],
+      };
+      yield* Effect.gen(function* () {
+        const original = store.card;
+        store.card = {
+          ...original,
+          facts: [
+            { k: "City", v: "Paris" },
+            { k: "Name", v: " Team " },
+          ],
+        };
+        store.messages[0] = opening("change City to Rome", "opening", store.card);
+        yield* read();
+        expect(
+          (yield* editCard({
+            facts: [
+              { label: "City", value: "Rome" },
+              { label: "Name", value: "Team" },
+            ],
+          })).isError,
+        ).toBe(true);
+        store.card = original;
+        for (const [words, patch] of [
+          ["shorten the title", { title: "Renew?", dropChoice: "hold" }],
+          ["shorten the title", { title: "Renew?", why: "New terms" }],
+          ["drop B and go with A", { dropChoice: "cancel" }],
+          ['change the title to "close this card"', { title: "close this card" }],
+        ] as const) {
+          store.messages[0] = opening(words, "opening", store.card);
+          yield* read();
+          expect((yield* answer()).isError).toBe(true);
+          expect((yield* closeCard()).isError).toBe(true);
+          const result = yield* editCard(patch);
+          expect(result.isError).toBe(words !== 'change the title to "close this card"');
+          if (words.startsWith("drop"))
+            expect(result.content[0]).toMatchObject({
+              text: expect.stringMatching(/separately.*decision_show/u),
+            });
+        }
+        expect(store.edits).toHaveLength(1);
+        expect(store.card.title).toBe("close this card");
+        expect(store.submissions).toEqual([]);
+        expect(store.withdrawals).toEqual([]);
+      }).pipe(Effect.provide(chatServer(store)));
+    }),
+  );
+
   it("requires a complete, affirmative withdrawal in each supported language", () => {
     for (const words of [
       "Close",
@@ -2996,13 +3310,15 @@ describe("decisionSideChat MCP toolkit", () => {
       }),
   );
 
-  it("only exposes the six card-scoped tools", () => {
+  it("only exposes the eight card-scoped tools", () => {
     const names = Object.keys(DecisionSideChatToolkit.tools).sort();
     expect(names).toEqual([
       "decision_AnnotateDecision_send",
       "decision_AnswerDecision_send",
       "decision_CloseDecision_send",
+      "decision_EditDecision_send",
       "decision_GetDecision_ask",
+      "decision_TakeBackEdit_send",
       "decision_UndoDecision_send",
       "decision_WakeDecision_send",
     ]);
@@ -3029,7 +3345,9 @@ describe("decisionSideChat MCP toolkit", () => {
             "decision_AnnotateDecision_send",
             "decision_AnswerDecision_send",
             "decision_CloseDecision_send",
+            "decision_EditDecision_send",
             "decision_GetDecision_ask",
+            "decision_TakeBackEdit_send",
             "decision_UndoDecision_send",
             "decision_WakeDecision_send",
             "decision_show",

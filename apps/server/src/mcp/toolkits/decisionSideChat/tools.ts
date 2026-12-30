@@ -6,6 +6,7 @@ import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
 import * as Schema from "effect/Schema";
 
+import { SideChatEditPatch } from "../../../decisionSideChat.ts";
 import * as DecisionInbox from "../../../decisionInbox.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -83,6 +84,33 @@ const DecisionAnswerTool = Tool.make("decision_AnswerDecision_send", {
   .annotate(Tool.OpenWorld, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
+const editRead = { messageId: TrimmedNonEmptyString, contentDigest: TrimmedNonEmptyString };
+const DecisionEditTool = Tool.make("decision_EditDecision_send", {
+  ...mutation,
+  description:
+    "Explicit edits to unguarded decisions only. Patch named fields only. Keep other facts in order. Drop one option by id only if two remain. Show and quote the receipt.",
+  parameters: Schema.Struct({ ...editRead, patch: SideChatEditPatch }),
+})
+  .annotate(Tool.Strict, true)
+  .annotate(Tool.Title, "Edit a decision card")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, true)
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const DecisionTakeBackEditTool = Tool.make("decision_TakeBackEdit_send", {
+  ...mutation,
+  description:
+    "Undo the latest edit on explicit request. For bare undo, show and ask. Quote the receipt.",
+  parameters: Schema.Struct(editRead),
+})
+  .annotate(Tool.Strict, true)
+  .annotate(Tool.Title, "Take back an edit")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, true)
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
 const DecisionCloseTool = Tool.make("decision_CloseDecision_send", {
   ...mutation,
   description:
@@ -102,7 +130,7 @@ const DecisionCloseTool = Tool.make("decision_CloseDecision_send", {
 const DecisionUndoTool = Tool.make("decision_UndoDecision_send", {
   ...mutation,
   description:
-    "Undo only on a newer explicit request. Read decision_GetDecision_ask first. On UndoTooLate the service saves the request as a note instead. Report the result and call decision_show.",
+    "Undo only an answer on a newer explicit request. Read decision_GetDecision_ask first. On UndoTooLate the service saves the request as a note instead. Report the result and call decision_show.",
   parameters: Schema.Struct({ messageId: TrimmedNonEmptyString }),
 })
   .annotate(Tool.Strict, true)
@@ -189,6 +217,8 @@ export const DecisionSideChatToolkit = Toolkit.make(
   DecisionGetTool,
   DecisionAnswerTool,
   DecisionCloseTool,
+  DecisionEditTool,
+  DecisionTakeBackEditTool,
   DecisionUndoTool,
   DecisionAnnotateTool,
   DecisionWakeTool,

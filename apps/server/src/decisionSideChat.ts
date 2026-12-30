@@ -16,7 +16,7 @@ import { truncate } from "@t3tools/shared/String";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 
-import type { RemoteCardRecord } from "./decisionInboxRemote.ts";
+import type { EditSnapshot, PersonEdit, RemoteCardRecord } from "./decisionInboxRemote.ts";
 import { isPersonSession, senderOf } from "./orchestration-v2/messageSender.ts";
 
 export interface SideChatScope {
@@ -383,6 +383,7 @@ export function matchesSideChatChoice(
   delegated = false,
 ) {
   const request = withdrawal(text);
+  if ((!request && isSideChatEditRequest(text)) || mixedSideChatEdit(text)) return false;
   if (request && (request === "ambiguous" || delegated || request.verb === request.directive))
     return false;
   if (delegated) return delegatedPick(text, item);
@@ -642,4 +643,323 @@ export function boundTo(record: RemoteCardRecord, scope: SideChatScope) {
     record.sideChatRef?.threadId === scope.threadId &&
     record.sideChatRef.environmentId === scope.environmentId
   );
+}
+
+export const SideChatEditPatch = Schema.Struct({
+  title: Schema.optionalKey(Schema.NonEmptyString.check(Schema.isMaxLength(90))),
+  statusSummary: Schema.optionalKey(Schema.NonEmptyString.check(Schema.isMaxLength(150))),
+  why: Schema.optionalKey(Schema.NullOr(Schema.NonEmptyString)),
+  facts: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Array(
+        Schema.Struct({
+          label: Schema.NonEmptyString.check(Schema.isMaxLength(80)),
+          value: Schema.NonEmptyString.check(Schema.isMaxLength(1000)),
+        }),
+      ),
+    ),
+  ),
+  dropChoice: Schema.optionalKey(Schema.NonEmptyString),
+});
+const isEditPatch = Schema.is(SideChatEditPatch);
+export type SideChatEditPatch = typeof SideChatEditPatch.Type;
+
+export interface SideChatEdit extends SideChatScope {
+  readonly messageId: string;
+  readonly contentDigest: string;
+}
+
+const editVerb =
+  /^(?:change|edit|update|set|rewrite|shorten|rename|replace|fix|add|remove|delete|drop|clear|revise|reword|correct|trim|make)\b/u;
+const removeVerb = /^(?:remove|delete|drop|clear)\b/u;
+
+function editWords(text: string) {
+  return optionText(text)
+    .replace(/^(?:please |just )+/u, "")
+    .replace(/,? please$/u, "");
+}
+
+export function isSideChatEditRequest(text: string) {
+  const words = editWords(text);
+  return editVerb.test(words) || /^(?:undo|take back|revert|restore|put .+ back)\b/u.test(words);
+}
+
+// A quoted replacement can itself be a question or a command.
+function editCommand(text: string) {
+  return editWords(text.replace(/"[^"]*"|“[^”]*”|‘[^’]*’|(?<!\w)'[^']*'(?!\w)/gu, "«value»"));
+}
+
+export function mixedSideChatEdit(text: string) {
+  const command = editCommand(text);
+  return (
+    /\b(?:go with|pick|choose|select|vote for|opt for|approve|answer|submit|close|withdraw|cancel the card|use option|take option)\b/u.test(
+      command,
+    ) &&
+    /\b(?:change|edit|drop|remove|delete|update|rename|shorten|set|clear|undo|restore)\b/u.test(
+      command,
+    )
+  );
+}
+
+function namedOption(options: readonly { id: string; label: string }[], name: string) {
+  const target = optionText(name).replace(/^(?:the )?(?:option|choice) /u, "");
+  if (
+    /^(?:it|this|that|one|(?:the |this |that )?(?:one|card|request|decision|option|choice))$/u.test(
+      target,
+    )
+  )
+    return;
+  const position = /^[a-z]$/u.test(target) ? target.charCodeAt(0) - 97 : ordinals.indexOf(target);
+  const matches = options.filter(
+    ({ id, label }, index) =>
+      index === position || optionText(id) === target || optionText(label) === target,
+  );
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+function canDrop(item: DecisionInboxItem, id: string, command: string) {
+  const question = item.choices[0];
+  if (!question || item.rows || item.choices.length !== 1 || question.key !== "choice")
+    return false;
+  const name = /^(?:drop|remove|delete) (.+)$/u.exec(command)?.[1];
+  if (!name || namedOption(question.options, name)?.id !== id) return false;
+  const real = question.options.filter(
+    (option) =>
+      ![option.id, option.label].some((value) => /^(?:later|skip)$/u.test(optionText(value))),
+  );
+  return real.length >= 3 && real.some((option) => option.id === id);
+}
+
+export function newestOpenEdit(edits: readonly PersonEdit[]) {
+  const takenBack = new Set<string>();
+  for (let index = edits.length - 1; index >= 0; index--) {
+    const edit = edits[index]!;
+    if (edit.takesBack !== undefined) takenBack.add(edit.takesBack);
+    else if (!takenBack.has(edit.saidInChat.messageId)) return edit;
+  }
+}
+
+export function matchesSideChatTakeBackEdit(text: string, edit?: PersonEdit) {
+  const command = editWords(text);
+  if (/^(?:undo|take back|revert) (?:that|the|my|the last|my last|this) edit$/u.test(command))
+    return true;
+  const { before, after } = edit ?? {};
+  if (/^(?:undo|revert|take back) (?:that|the|my) title change$/u.test(command))
+    return !edit || (!!before && !!after && before.title !== after.title);
+  const option =
+    /^(?:put (?:option|choice) (.+) back|restore (?:option|choice) (.+)|undo dropping (.+))$/u.exec(
+      command,
+    );
+  const name = option?.[1] ?? option?.[2] ?? option?.[3];
+  if (!name || /[?？؟]|\b(?:not|never|later|tomorrow|and|or)\b/u.test(name)) return false;
+  if (!edit) return /^[\p{L}\p{N}_-]+$/u.test(name);
+  if (!isSnapshot(before) || !isSnapshot(after)) return false;
+  const target = namedOption(
+    before.choices.map(({ value, label }) => ({ id: value, label })),
+    name,
+  );
+  return !!target && !after.choices.some(({ value }) => value === target.id);
+}
+
+const links =
+  /(?:https?:\/\/|www\.)[^\s<>"“”]+|(?<![\w.+-])[\w.+-]+@[\w.-]+\.\w+|(?<![\w.-])(?:[\w-]+\.)+[a-z]{2,}(?:\/[^\s<>"“”]*)?/giu;
+const dates =
+  /\b(?:(?:\d{1,2}(?:st|nd|rd|th)? +)?(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?:\.? +\d{1,2}(?:st|nd|rd|th)?)?(?:,? +\d{4})?|monday|tuesday|wednesday|thursday|friday|saturday|sunday|tomorrow|today|yesterday)\b/giu;
+const quantities =
+  /(?:(?:\p{Sc}|USD|EUR|GBP|CAD|AUD|JPY) *)?[+-]?\p{N}+(?:[.,:/-]\p{N}+)*(?:%|[km]\b| *(?:\p{Sc}|USD|EUR|GBP|CAD|AUD|JPY|dollars?|euros?|pounds?))?/giu;
+
+function details(text: string) {
+  const normalized = text.normalize("NFKC");
+  return [links, dates, quantities]
+    .flatMap((pattern) => normalized.match(pattern) ?? [])
+    .map((detail) => detail.replace(/[.,!?)]+$/u, ""));
+}
+
+const isFact = Schema.is(Schema.Struct({ k: Schema.String, v: Schema.String }));
+
+// Mapping for display trims strings and skips malformed entries. A full-list write must preserve both.
+export function sameEditFacts(
+  raw: RemoteCardRecord["facts"],
+  displayed: DecisionInboxItem["facts"],
+) {
+  if (raw === undefined) return !displayed?.length;
+  return (
+    Array.isArray(raw) &&
+    raw.length === (displayed?.length ?? 0) &&
+    raw.every(
+      (fact, index) =>
+        isFact(fact) && fact.k === displayed?.[index]?.k && fact.v === displayed?.[index]?.v,
+    )
+  );
+}
+
+function factChangeAllowed(
+  item: DecisionInboxItem,
+  next: SideChatEditPatch["facts"],
+  clauses: readonly string[],
+  grounded: (value: string) => boolean,
+) {
+  const current = item.facts ?? [];
+  const clear = clauses.some((part) =>
+    /^(?:clear|delete|remove|drop) (?:all )?(?:the )?facts$/u.test(part),
+  );
+  if (!next?.length && clear) return current.length > 0;
+  if (!next) return false;
+  const byLabel = new Map(current.map(({ k, v }) => [k, v]));
+  const labels = new Set(next.map(({ label }) => label));
+  if (byLabel.size !== current.length || labels.size !== next.length) return false;
+  const kept = current.filter(({ k }) => labels.has(k));
+  let index = 0;
+  let changed = false;
+  const named = (label: string, remove: boolean) =>
+    clauses.some((part) => {
+      if (!editVerb.test(part) || removeVerb.test(part) !== remove) return false;
+      if (part.startsWith("drop ") && !/\bfact\b/u.test(part)) return false;
+      const subject = part
+        .replace(editVerb, "")
+        .trim()
+        .replace(/^(?:the |a )/u, "")
+        .replace(/^facts?[: ]+ */u, "")
+        .split(/ (?:to|with|as) |[:=]/u)[0]!
+        .replace(/ fact$/u, "");
+      return (
+        subject === label.toLowerCase() &&
+        (/\bfacts?\b/u.test(part) || !/^(?:title|why|status|summary|option|choice)$/u.test(subject))
+      );
+    });
+  for (const { k } of current) {
+    if (labels.has(k)) continue;
+    if (!named(k, true)) return false;
+    changed = true;
+  }
+  for (const { label, value } of next) {
+    if (!label.trim() || !value.trim()) return false;
+    if (byLabel.has(label) && kept[index++]?.k !== label) return false;
+    if (byLabel.get(label) === value) continue;
+    if (!named(label, false) || !grounded(label) || !grounded(value)) return false;
+    changed = true;
+  }
+  return changed;
+}
+
+export function matchesSideChatEdit(
+  item: DecisionInboxItem,
+  patch: SideChatEditPatch,
+  text: string,
+) {
+  const command = editCommand(text);
+  if (
+    !editVerb.test(command) ||
+    mixedSideChatEdit(text) ||
+    /[?？؟]|\b(?:not|never|don't|dont|later|tomorrow|maybe|unless|if|instead|or)\b/u.test(
+      command,
+    ) ||
+    !isEditPatch(patch) ||
+    !Object.keys(patch).length ||
+    Object.keys(patch).some((key) => !Object.hasOwn(SideChatEditPatch.fields, key))
+  )
+    return false;
+  const clauses = command.split(/(?:, *|; *| and )(?:and )?(?:also )?/u);
+  const replacement = /\b(?:to|as|with)\s+["“‘'](.+)["”’']\s*[.!]?\s*$/iu.exec(text);
+  const sources = [
+    text,
+    item.title,
+    item.body,
+    item.why,
+    item.statusSummary,
+    item.stakes,
+    item.dueBy,
+    ...item.refs,
+    ...(item.assumes ?? []),
+    ...(item.facts ?? []).flatMap(({ k, v }) => [k, v]),
+    ...item.choices.flatMap((choice) => [
+      choice.label,
+      ...choice.options.flatMap(({ label, outcome }) => [label, outcome]),
+    ]),
+  ];
+  const known = new Set(sources.flatMap((value) => (value ? details(value) : [])));
+  const grounded = (value: string) => details(value).every((detail) => known.has(detail));
+  const fields = {
+    title: /^(?:title|headline)\b/u,
+    statusSummary: /^(?:status(?: summary)?|summary|statussummary)\b/u,
+    why: /^(?:why|reason|rationale)\b/u,
+  };
+  for (const field of ["title", "statusSummary", "why"] as const) {
+    const value = patch[field];
+    if (value === undefined) continue;
+    if (value === null ? !item[field] : !value.trim() || value === item[field] || !grounded(value))
+      return false;
+    if (
+      !clauses.some((part) => {
+        const verb = editVerb.exec(part)?.[0] ?? editVerb.exec(command)![0];
+        const subject = part
+          .replace(editVerb, "")
+          .trim()
+          .replace(/^(?:the |this |card |the card's )+/u, "");
+        if (!fields[field].test(subject) || removeVerb.test(verb) !== (value === null))
+          return false;
+        if (value === null) return !subject.replace(fields[field], "").trim();
+        return clauses.length !== 1 || !replacement || value === replacement[1];
+      })
+    )
+      return false;
+  }
+  if (patch.facts !== undefined && !factChangeAllowed(item, patch.facts, clauses, grounded))
+    return false;
+  if (
+    patch.dropChoice !== undefined &&
+    !clauses.some((part) => canDrop(item, patch.dropChoice!, part))
+  )
+    return false;
+  return true;
+}
+
+const isSnapshot = Schema.is(
+  Schema.Struct({
+    title: Schema.String,
+    statusSummary: Schema.optional(Schema.String),
+    why: Schema.optional(Schema.String),
+    facts: Schema.optional(Schema.Array(Schema.Struct({ k: Schema.String, v: Schema.String }))),
+    choices: Schema.Array(Schema.Struct({ value: Schema.String, label: Schema.String })),
+  }),
+);
+
+export function sideChatEditReceipt(edit: PersonEdit, reversible: boolean, recovered: boolean) {
+  const { before, after } = edit;
+  if (!isSnapshot(before) || !isSnapshot(after)) return;
+  const lines: string[] = [];
+  const quoted = (text: string | undefined) =>
+    text === undefined ? "cleared" : JSON.stringify(text);
+  const change = (name: string, oldValue?: string, newValue?: string) => {
+    if (oldValue !== newValue)
+      lines.push(name + ": " + quoted(oldValue) + " → " + quoted(newValue));
+  };
+  change("Title", before.title, after.title);
+  change("Status", before.statusSummary, after.statusSummary);
+  change("Why", before.why, after.why);
+  const facts = (snapshot: EditSnapshot) => new Map(snapshot.facts?.map(({ k, v }) => [k, v]));
+  const oldFacts = facts(before);
+  const newFacts = facts(after);
+  for (const [key, value] of oldFacts) {
+    if (!newFacts.has(key)) lines.push("Removed fact " + quoted(key) + ": " + quoted(value));
+    else change("Fact " + quoted(key), value, newFacts.get(key));
+  }
+  for (const [key, value] of newFacts) {
+    if (!oldFacts.has(key)) lines.push("Added fact " + quoted(key) + ": " + quoted(value));
+  }
+  for (const option of before.choices) {
+    if (!after.choices.some(({ value }) => value === option.value))
+      lines.push("Dropped option: " + quoted(option.label));
+  }
+  for (const option of after.choices) {
+    if (!before.choices.some(({ value }) => value === option.value))
+      lines.push("Restored option: " + quoted(option.label));
+  }
+  if (!lines.length) return;
+  if (recovered)
+    lines.unshift(edit.takesBack ? "Take-back already recorded." : "Edit already recorded.");
+  if (before.title !== after.title || (edit.takesBack && !reversible))
+    lines.push("Answer this one on the card.");
+  lines.push("Call decision_show now and quote the receipt.");
+  return { message: lines.join("\n") };
 }

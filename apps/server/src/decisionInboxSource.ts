@@ -137,6 +137,23 @@ export const chatAnswerRefusals = {
   answer_denied: "The decision service refused permission to answer this card.",
 } as const;
 
+const chatEditRefusals = {
+  edit_disabled: "Editing cards from chat is off or unavailable.",
+  edit_guarded:
+    "Guarded cards cannot be edited from chat. Leave a note for the desk or handle it in the Inbox.",
+  edit_kind: "Only unguarded decision cards can be edited from chat.",
+  edit_sender: "I couldn't verify a new request from you on a paired device. Please say it again.",
+  edit_stale: "The card or message changed or could not be verified. Read the card and ask again.",
+  edit_long_body: "The opening message showed only part of the card. Please say the request again.",
+  invalid_edit: "I couldn't match every change to your request. Please specify the exact edit.",
+  edit_mixed: "Please ask for the edit or the pick separately.",
+  edit_missing: "There is no edit left to take back.",
+  unclear_take_back:
+    "Please say which edit you want to undo, or ask to undo the answer separately.",
+} as const;
+
+const chatRefusals = { ...chatAnswerRefusals, ...chatEditRefusals };
+
 export class DecisionInboxSideChatError extends Schema.TaggedError<DecisionInboxSideChatError>()(
   "DecisionInboxSideChatError",
   {
@@ -145,6 +162,8 @@ export class DecisionInboxSideChatError extends Schema.TaggedError<DecisionInbox
       "unbound_thread",
       "decision_mismatch",
       "answer_changed",
+      "edit_unauthorized",
+      "edit_conflict",
       "close_disabled",
       "close_unauthorized",
       "close_conflict",
@@ -157,7 +176,7 @@ export class DecisionInboxSideChatError extends Schema.TaggedError<DecisionInbox
       "outcome_unknown",
       "unavailable",
     ]),
-    refusal: Schema.optionalKey(Schema.Literals(Record.keys(chatAnswerRefusals))),
+    refusal: Schema.optionalKey(Schema.Literals(Record.keys(chatRefusals))),
     decisionId: Schema.optional(Schema.String),
     cause: Schema.optional(Schema.Defect()),
   },
@@ -174,6 +193,10 @@ export class DecisionInboxSideChatError extends Schema.TaggedError<DecisionInbox
         return "The bound decision card was not found.";
       case "answer_changed":
         return "The recorded answer changed.";
+      case "edit_unauthorized":
+        return "You are not authorized to edit this card.";
+      case "edit_conflict":
+        return "The card changed or the message was already used. Read the card again.";
       case "close_disabled":
         return "Closing cards from side chat is off or unavailable.";
       case "close_unauthorized":
@@ -190,7 +213,7 @@ export class DecisionInboxSideChatError extends Schema.TaggedError<DecisionInbox
         return "This card is already closed. This message did not change it.";
       case "invalid_request":
         return this.refusal
-          ? chatAnswerRefusals[this.refusal]
+          ? chatRefusals[this.refusal]
           : "The decision side-chat request was rejected.";
       case "outcome_unknown":
         return "The submission outcome is unknown. Check the card before trying again.";

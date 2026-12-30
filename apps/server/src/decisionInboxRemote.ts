@@ -34,6 +34,7 @@ import {
   DecisionInboxUndoTooLateError,
   type DecisionInboxSnapshot,
 } from "./decisionInboxSource.ts";
+import type { SideChatEditPatch } from "./decisionSideChat.ts";
 import {
   isValidDecisionSideChatSecret,
   mintDecisionSideChatToken,
@@ -156,6 +157,34 @@ export interface SaidInChat {
   readonly delegated: boolean;
 }
 
+export interface EditSnapshot {
+  readonly title: string;
+  readonly statusSummary?: string;
+  readonly why?: string;
+  readonly facts?: ReadonlyArray<DecisionInboxFact>;
+  readonly choices: ReadonlyArray<RemoteCardChoiceOption>;
+}
+
+export interface PersonEdit {
+  readonly at?: number;
+  readonly note?: string;
+  readonly saidInChat: SaidInChat;
+  readonly before?: EditSnapshot;
+  readonly after?: EditSnapshot;
+  readonly takesBack?: string;
+}
+
+interface EditInput {
+  readonly target: string;
+  readonly cardRevision: number;
+  readonly contentDigest: string;
+  readonly contentChangedAt: number;
+  readonly receiptId: string;
+  readonly threadId: string;
+  readonly messageId: string;
+  readonly note: string;
+}
+
 export interface RemoteCardRecord {
   readonly id: string;
   readonly ownerDesk: string;
@@ -192,7 +221,10 @@ export interface RemoteCardRecord {
   readonly undoForMs?: number;
   readonly undoUntil?: number | string | null;
   readonly receipts?: ReadonlyArray<RemoteSubmissionReceipt> | null;
-  readonly personEdits?: ReadonlyArray<{ readonly saidInChat: SaidInChat }> | null;
+  readonly personEdits?: ReadonlyArray<PersonEdit> | null;
+  readonly submissions?: ReadonlyArray<{
+    readonly provenance?: { readonly saidInChat?: SaidInChat };
+  }>;
   readonly personNotes?: ReadonlyArray<{
     readonly noteId: string;
     readonly receiptId: string;
@@ -673,8 +705,14 @@ export interface RemoteDecisionInboxClient {
     DecisionInboxUnavailableError | DecisionInboxItemNotFoundError
   >;
   readonly sideChatEnabled: (
-    capability: "sideChatAnswers" | "sideChatClose",
+    capability: "sideChatAnswers" | "sideChatClose" | "sideChatEdits",
   ) => Effect.Effect<boolean>;
+  readonly editDecision: (
+    input: EditInput & { readonly patch: SideChatEditPatch },
+  ) => Effect.Effect<RemoteCardRecord, DecisionInboxSideChatError>;
+  readonly takeBackEdit: (
+    input: EditInput & { readonly editMessageId: string },
+  ) => Effect.Effect<RemoteCardRecord, DecisionInboxSideChatError>;
   readonly closeDecision: (input: {
     readonly target: string;
     readonly body: string;
@@ -891,7 +929,11 @@ export function createRemoteDecisionInboxClient(
           ...(serialized === undefined
             ? { cache: "no-store", redirect: "error" }
             : { body: serialized }),
-          ...(input.path === "/person/NoteDecision" ? { redirect: "error" } : {}),
+          ...(["/person/NoteDecision", "/person/EditDecision", "/person/TakeBackEdit"].includes(
+            input.path,
+          )
+            ? { redirect: "error" }
+            : {}),
           signal,
         });
         const text = await response.text();
@@ -1036,6 +1078,107 @@ export function createRemoteDecisionInboxClient(
     records.set(record.id, record);
     syncSideChatBindingFromRecord(record);
     return { record, item: mapped };
+  });
+
+  const sendEdit = Effect.fn("DecisionInboxRemote.sendEdit")(function* (
+    request:
+      | Parameters<RemoteDecisionInboxClient["editDecision"]>[0]
+      | Parameters<RemoteDecisionInboxClient["takeBackEdit"]>[0],
+  ) {
+    const {
+      target,
+      cardRevision,
+      contentDigest,
+      contentChangedAt,
+      receiptId,
+      threadId,
+      messageId,
+      note,
+    } = request;
+    if (!Number.isSafeInteger(contentChangedAt) || contentChangedAt < 0)
+      return yield* new DecisionInboxSideChatError({ code: "stale_read" });
+    const action = "patch" in request ? "EditDecision" : "TakeBackEdit";
+    const change =
+      "patch" in request
+        ? {
+            patch: {
+              ...request.patch,
+              facts:
+                request.patch.facts?.map(({ label, value }) => ({ k: label, v: value })) ??
+                request.patch.facts,
+            },
+          }
+        : { editMessageId: request.editMessageId };
+    const response = yield* requestJson({
+      path: "/person/" + action,
+      operation: "answer",
+      bearerToken: config.token,
+      body: {
+        target,
+        input: {
+          cardRevision,
+          contentDigest,
+          contentChangedAt,
+          note,
+          ...change,
+          provenance: {
+            _tag: "PersonTap",
+            surface: "side-chat",
+            receiptId,
+            saidInChat: { threadId, messageId, delegated: false },
+          },
+        },
+      },
+    }).pipe(
+      Effect.mapError(
+        (cause) => new DecisionInboxSideChatError({ code: "outcome_unknown", cause }),
+      ),
+    );
+    if (!response.ok && response.status < 500) {
+      if (response.status === 401 || response.status === 403)
+        return yield* new DecisionInboxSideChatError({ code: "edit_unauthorized" });
+      switch (extractRejectionTag(response.json)) {
+        case "AlreadyClosed":
+          return yield* new DecisionInboxSideChatError({
+            code:
+              isRawRecord(response.json) &&
+              isRawRecord(response.json.record) &&
+              response.json.record.state === "answered"
+                ? "answered"
+                : "closed",
+          });
+        case "SubmissionConflict":
+          return yield* new DecisionInboxSideChatError({ code: "edit_conflict" });
+        case "Incomplete":
+          return yield* new DecisionInboxSideChatError({
+            code: "invalid_request",
+            refusal: "invalid_edit",
+          });
+        case "NotFound":
+          return yield* new DecisionInboxSideChatError({ code: "not_found" });
+        case "Unauthorized":
+          return yield* new DecisionInboxSideChatError({ code: "edit_unauthorized" });
+      }
+    }
+    const { record } = extractCommandRecord(response.json);
+    if (
+      !response.ok ||
+      !record ||
+      record.id !== target ||
+      !Array.isArray(record.personEdits) ||
+      !record.personEdits.some(
+        (entry) =>
+          entry?.saidInChat?.threadId === threadId &&
+          entry.saidInChat.messageId === messageId &&
+          entry.saidInChat.delegated === false &&
+          entry.before &&
+          entry.after &&
+          entry.takesBack === ("editMessageId" in request ? request.editMessageId : undefined),
+      )
+    )
+      return yield* new DecisionInboxSideChatError({ code: "outcome_unknown" });
+    upsertRecord(record, yield* currentIsoNow);
+    return record;
   });
 
   const closeDecision: RemoteDecisionInboxClient["closeDecision"] = Effect.fn(
@@ -1774,6 +1917,8 @@ export function createRemoteDecisionInboxClient(
     load,
     getDecision,
     sideChatEnabled,
+    editDecision: sendEdit,
+    takeBackEdit: sendEdit,
     closeDecision,
     submitDecision,
     undoDecision,

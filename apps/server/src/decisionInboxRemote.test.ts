@@ -41,7 +41,11 @@ import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import { describe, expect } from "vite-plus/test";
 
 import * as DecisionInbox from "./decisionInbox.ts";
-import { mapRemoteCardRecord, type RemoteCardRecord } from "./decisionInboxRemote.ts";
+import {
+  createRemoteDecisionInboxClient,
+  mapRemoteCardRecord,
+  type RemoteCardRecord,
+} from "./decisionInboxRemote.ts";
 import * as ProcessRunner from "./processRunner.ts";
 import { emptyProjection } from "./orchestration-v2/ProjectionStore.ts";
 import {
@@ -566,6 +570,92 @@ const acquireRoutes = (
 };
 
 describe("DecisionInbox remote adapter", () => {
+  it.live(
+    "sends exact person edit inputs and keeps uncertain outcomes distinct from rejections",
+    () =>
+      Effect.gen(function* () {
+        const sent: unknown[] = [];
+        let status = 409;
+        let reply: unknown;
+        const client = createRemoteDecisionInboxClient(
+          { baseUrl: "https://example.test", token: BEARER_TOKEN },
+          {
+            fetch: async (url, init) => {
+              sent.push({ url, body: JSON.parse(String(init?.body)), method: init?.method });
+              if (reply === "disconnect") throw new Error("offline");
+              return Response.json(reply, { status });
+            },
+          },
+        );
+        const base = {
+          target: "card-1",
+          threadId: "thread",
+          messageId: "msg",
+          receiptId: "receipt",
+          cardRevision: 4,
+          contentChangedAt: FIXED_NOW_MS,
+          contentDigest: "digest",
+          note: "Change the Region fact to east",
+        };
+        const patch = { facts: [{ label: "Region", value: "east" }] };
+        const edit = client.editDecision({ ...base, patch });
+        const undo = client.takeBackEdit({ ...base, editMessageId: "previous" });
+        for (const contentChangedAt of [NaN, 1.5, -1]) {
+          yield* Effect.flip(client.editDecision({ ...base, contentChangedAt, patch }));
+        }
+        expect(sent).toHaveLength(0);
+        for (const [tag, code] of [
+          ["SubmissionConflict", "edit_conflict"],
+          ["Unauthorized", "edit_unauthorized"],
+          ["AlreadyClosed", "closed"],
+          ["NotFound", "not_found"],
+          ["Incomplete", "invalid_request"],
+        ]) {
+          reply = { _tag: tag };
+          for (const call of [edit, undo]) expect((yield* Effect.flip(call)).code).toBe(code);
+        }
+        const input = {
+          cardRevision: 4,
+          contentDigest: "digest",
+          contentChangedAt: FIXED_NOW_MS,
+          note: base.note,
+          provenance: {
+            _tag: "PersonTap",
+            surface: "side-chat",
+            receiptId: "receipt",
+            saidInChat: { threadId: "thread", messageId: "msg", delegated: false },
+          },
+        };
+        expect(sent.slice(0, 2)).toEqual([
+          {
+            method: "POST",
+            url: "https://example.test/person/EditDecision",
+            body: {
+              target: "card-1",
+              input: { ...input, patch: { facts: [{ k: "Region", v: "east" }] } },
+            },
+          },
+          {
+            method: "POST",
+            url: "https://example.test/person/TakeBackEdit",
+            body: { target: "card-1", input: { ...input, editMessageId: "previous" } },
+          },
+        ]);
+        for (const [code, body] of [
+          [503, { _tag: "Incomplete" }],
+          [200, { record: makeCard() }],
+          [200, { reply: null }],
+          [409, {}],
+          [200, "disconnect"],
+        ] as const) {
+          status = code;
+          reply = body;
+          for (const call of [edit, undo])
+            expect((yield* Effect.flip(call)).code).toBe("outcome_unknown");
+        }
+      }),
+  );
+
   it("maps remote CardRecords cleanly, skips proposed, handles row:choice collision, and normalizes guards", () => {
     expect(mapRemoteCardRecord(makeCard({ state: "proposed" }))).toBeNull();
 

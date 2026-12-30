@@ -11,6 +11,7 @@ const toMcpFailure = (error: DecisionInboxSideChatError): OrchestratorMcpFailure
   switch (error.code) {
     case "unbound_thread":
     case "decision_mismatch":
+    case "edit_unauthorized":
     case "close_unauthorized":
       return new OrchestratorMcpFailure({ code: "capability_denied", message: error.message });
     case "not_found":
@@ -18,6 +19,7 @@ const toMcpFailure = (error: DecisionInboxSideChatError): OrchestratorMcpFailure
     case "closed":
     case "answer_changed":
     case "close_disabled":
+    case "edit_conflict":
     case "close_conflict":
     case "stale_read":
     case "unclear_close":
@@ -47,6 +49,21 @@ export const answerFailure = (error: DecisionInboxSideChatError) =>
           (error.refusal === "guarded" ? " Point to its Inbox button." : ""),
   });
 
+const editFailure = (error: DecisionInboxSideChatError) => {
+  const message =
+    error.code === "answered"
+      ? "This card already has an answer and cannot be edited."
+      : error.code === "closed"
+        ? "This card is already closed and cannot be edited."
+        : error.code === "outcome_unknown" || error.code === "unavailable"
+          ? decisionState(error) + " Say the outcome is unknown."
+          : "Nothing was changed. " + error.message;
+  return new OrchestratorMcpFailure({
+    code: toMcpFailure(error).code,
+    message: message + " Tell the person why and call decision_show now.",
+  });
+};
+
 const callingScope = (operation: string) =>
   McpInvocationContext.McpInvocationContext.pipe(
     Effect.flatMap((scope) => McpInvocationContext.requireThreadScope(scope, operation)),
@@ -70,6 +87,22 @@ export const layer = McpToolAccess.toLayer(DecisionSideChatToolkit, {
       return yield* inbox
         .sideChatAnswer({ ...input, ...scope })
         .pipe(Effect.mapError(answerFailure));
+    }),
+  ),
+  decision_EditDecision_send: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const scope = yield* callingScope("decision_EditDecision_send");
+      const inbox = yield* DecisionInbox.DecisionInbox;
+      return yield* inbox.sideChatEdit({ ...input, ...scope }).pipe(Effect.mapError(editFailure));
+    }),
+  ),
+  decision_TakeBackEdit_send: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const scope = yield* callingScope("decision_TakeBackEdit_send");
+      const inbox = yield* DecisionInbox.DecisionInbox;
+      return yield* inbox
+        .sideChatTakeBackEdit({ ...input, ...scope })
+        .pipe(Effect.mapError(editFailure));
     }),
   ),
   decision_CloseDecision_send: McpToolAccess.actsAsCaller(({ messageId, contentDigest }) =>

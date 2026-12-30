@@ -472,6 +472,14 @@ const T3_MCP_TOOL_DEFINITIONS = {
     ["Close", "Closing", "Closed", "a decision without approval"],
     "question-respond",
   ),
+  decision_EditDecision_send: tool(
+    ["Edit", "Editing", "Edited", "a decision card"],
+    "question-respond",
+  ),
+  decision_TakeBackEdit_send: tool(
+    ["Undo", "Undoing", "Undid", "a decision card edit"],
+    "question-respond",
+  ),
   decision_UndoDecision_send: tool(
     ["Undo", "Undoing", "Undid", "a side-chat decision"],
     "question-respond",

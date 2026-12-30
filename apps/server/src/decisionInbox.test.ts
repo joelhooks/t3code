@@ -36,6 +36,13 @@ import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as TestClock from "effect/testing/TestClock";
 import { describe, expect } from "vite-plus/test";
 
+import {
+  matchesSideChatEdit,
+  matchesSideChatTakeBackEdit,
+  sideChatEditReceipt,
+  isSideChatCloseRequest,
+  matchesSideChatChoice,
+} from "./decisionSideChat.ts";
 import * as DecisionInbox from "./decisionInbox.ts";
 import * as ThreadManagementService from "./orchestration-v2/ThreadManagementService.ts";
 import * as ProcessRunner from "./processRunner.ts";
@@ -70,6 +77,207 @@ const openItem = {
   createdAt: "2026-06-01T10:00:00.000Z",
   urgency: "now",
 };
+
+const editable = {
+  ...openItem,
+  kind: "decision",
+  urgency: "now",
+  status: "open",
+  statusSummary: "Ready",
+  facts: [
+    { k: "Cost", v: "$40" },
+    { k: "Owner", v: "Team" },
+    { k: "City", v: "Paris" },
+  ],
+  choices: [
+    {
+      ...choice,
+      key: "choice",
+      options: [...choice.options, { id: "wait", label: "Wait", outcome: "" }],
+    },
+  ],
+} as const;
+
+it("limits edits to named fields, explicitly removed facts and verified details", () => {
+  const title = "Ship?";
+  const facts = editable.facts.map(({ k, v }) => ({ label: k, value: v }));
+  const cost = { label: "Cost", value: "$50" };
+  const match = (words: string, patch: Parameters<typeof matchesSideChatEdit>[1]) =>
+    matchesSideChatEdit(editable, patch, words);
+  for (const words of [
+    "sure",
+    "should we change the title?",
+    "change title?",
+    "later",
+    "change the title tomorrow",
+    "don't change title",
+    "close the card",
+    "go with A",
+    "when the title changes, also drop Hold",
+  ])
+    expect(match(words, { title }), words).toBe(false);
+  for (const patch of [
+    {},
+    { title: editable.title },
+    { title: "a".repeat(91) },
+    { title, why: null },
+    { title, why: "other" },
+    { title, dropChoice: "hold" },
+    { title, autoExpandContext: true },
+  ])
+    expect(match("shorten the title", patch)).toBe(false);
+  expect(match('change title to "Renew?"', { title: "Different" })).toBe(false);
+  expect(match("shorten title and why", { title, why: "Fixes" })).toBe(true);
+  expect(match("update status summary", { statusSummary: "Pending" })).toBe(true);
+  expect(match("update status", { statusSummary: "x".repeat(151) })).toBe(false);
+  expect(match("edit why", { why: null })).toBe(false);
+  expect(match("clear why", { why: null })).toBe(true);
+  expect(match("edit facts", { facts: null })).toBe(false);
+  expect(match("clear all facts", { facts: null })).toBe(true);
+  expect(match("remove the Owner fact", { facts: [facts[0]!, facts[2]!] })).toBe(true);
+  expect(
+    match("add fact Color: Blue", { facts: [...facts, { label: "Color", value: "Blue" }] }),
+  ).toBe(true);
+  const words = "change Cost to $50";
+  expect(match(words, { facts: [cost, ...facts.slice(1)] })).toBe(true);
+  for (const next of [
+    [cost],
+    [cost, ...facts.slice(1).reverse()],
+    [cost, { label: "Owner", value: "Other" }, facts[2]!],
+    [{ ...cost, value: "$500" }, ...facts.slice(1)],
+  ])
+    expect(match(words, { facts: next })).toBe(false);
+  for (const detail of [
+    "$400",
+    "25",
+    "2027-04-01",
+    "April 1, 2027",
+    "https://example.test/a",
+    "a@example.test",
+    "£15",
+    "15%",
+  ]) {
+    const value = "Pay " + detail;
+    for (const patch of [{ title: value }, { why: value }, { statusSummary: value }]) {
+      expect(match("change title and why and status", patch), detail).toBe(false);
+      expect(match('change title and why and status to "' + value + '"', patch), detail).toBe(true);
+    }
+  }
+  expect(match("rewrite the title", { title: "Pay $40" })).toBe(true);
+});
+
+it("separates dropping an option from withdrawal, answering and restoring it", () => {
+  const patch = { dropChoice: "hold" };
+  expect(matchesSideChatEdit(editable, patch, "drop B")).toBe(true);
+  for (const words of [
+    "drop B and go with A",
+    "drop it",
+    "drop that",
+    "drop the card",
+    "drop this card",
+    "drop this one",
+    "drop this option",
+  ]) {
+    expect(matchesSideChatEdit(editable, patch, words), words).toBe(false);
+  }
+  expect(matchesSideChatChoice(editable, { choice: "ship" }, "drop B and go with A")).toBe(false);
+  expect(isSideChatCloseRequest("drop this option", editable)).toBe(false);
+  const question = editable.choices[0];
+  const options = question.options;
+  const labelled = {
+    ...editable,
+    choices: [
+      { ...question, options: [...options, { id: "drop", label: "Drop this card", outcome: "" }] },
+    ],
+  };
+  expect(isSideChatCloseRequest("drop this card", labelled)).toBe(false);
+  expect(matchesSideChatEdit(labelled, { dropChoice: "drop" }, "drop this card")).toBe(false);
+  for (const item of [
+    { ...editable, choices: [question, question] },
+    { ...editable, rows: { key: "plans", label: "Plans", items: [] } },
+    { ...editable, choices: [{ ...question, options: options.slice(0, 2) }] },
+    {
+      ...editable,
+      choices: [{ ...question, options: [...options, { id: "B", label: "Else", outcome: "" }] }],
+    },
+  ])
+    expect(matchesSideChatEdit(item, patch, "drop B")).toBe(false);
+  for (const id of ["later", "skip"]) {
+    const reserved = { id, label: id, outcome: "" };
+    expect(
+      matchesSideChatEdit(
+        { ...editable, choices: [{ ...question, options: [...options, reserved] }] },
+        { dropChoice: id },
+        "drop " + id,
+      ),
+    ).toBe(false);
+    expect(
+      matchesSideChatEdit(
+        { ...editable, choices: [{ ...question, options: [...options.slice(0, 2), reserved] }] },
+        patch,
+        "drop B",
+      ),
+    ).toBe(false);
+  }
+  for (const words of [
+    "undo that edit",
+    "undo my last edit",
+    "take back that edit",
+    "take back my last edit",
+    "revert that edit",
+    "revert the title change",
+    "put option B back",
+    "restore option B",
+    "undo dropping B",
+  ])
+    expect(matchesSideChatTakeBackEdit(words), words).toBe(true);
+  for (const words of [
+    "undo",
+    "yes",
+    "don't undo that edit",
+    "can you undo that edit?",
+    "undo that edit tomorrow",
+    "undo that answer",
+  ])
+    expect(matchesSideChatTakeBackEdit(words), words).toBe(false);
+});
+
+it("quotes every persisted field and fact change even on a recovered receipt", () => {
+  const before = {
+    title: "Old",
+    why: "Reason",
+    statusSummary: "Ready",
+    facts: [
+      { k: "City", v: "Paris" },
+      { k: "Owner", v: "Team" },
+    ],
+    choices: [{ value: "hold", label: "Hold" }],
+  };
+  const after = {
+    title: "New",
+    statusSummary: "Waiting",
+    facts: [
+      { k: "City", v: "Rome" },
+      { k: "Cost", v: "$40" },
+    ],
+    choices: [],
+  };
+  const saidInChat = { threadId: "thread", messageId: "message", delegated: false };
+  const receipt = sideChatEditReceipt({ before, after, saidInChat }, false, true);
+  for (const line of [
+    "Edit already recorded.",
+    'Title: "Old" → "New"',
+    'Status: "Ready" → "Waiting"',
+    'Why: "Reason" → cleared',
+    'Fact "City": "Paris" → "Rome"',
+    'Added fact "Cost": "$40"',
+    'Removed fact "Owner": "Team"',
+    'Dropped option: "Hold"',
+    "Answer this one on the card.",
+    "decision_show",
+  ])
+    expect(receipt?.message).toContain(line);
+});
 
 const guardedItem = {
   ...openItem,
