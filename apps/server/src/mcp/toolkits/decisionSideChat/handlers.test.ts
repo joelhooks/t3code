@@ -807,6 +807,11 @@ describe("decisionSideChat MCP toolkit", () => {
           ).toMatchObject({ itemId: store.card.id, status: "answered" });
           expect((yield* undo("opening")).isError).toBe(true);
           store.capability = { status: 200, body: { sideChatAnswers: false } };
+          store.messages.push(human("can you pick something else?", "question"));
+          yield* read();
+          expect((yield* undo("question")).isError).toBe(true);
+          expect(store.undos).toEqual([]);
+          store.messages.pop();
           store.messages.push(human("undo that", "undo"));
           yield* read();
           expect((yield* undo()).structuredContent).toEqual({ message: "Undone." });
@@ -1225,9 +1230,19 @@ describe("decisionSideChat MCP toolkit", () => {
           ["take two", "cancel", false],
           ["the second one", "cancel", false],
           ["#1", "renew", false],
+          ["i don't care pick for me", "renew", true],
+          ["not sure, you decide", "renew", true],
+          ["doesn't matter, pick one", "renew", true],
+          ["I don't really mind. You choose", "renew", true],
+          ["I don't know, you decide", "renew", true],
+          ["go with your rec", "renew", true],
+          ["surprise me", "renew", true],
           ["pick for me", "renew", true],
           ["you pick", "cancel", true],
           ["you decide", "cancel", true],
+          ["your call", "cancel", true],
+          ["can you just pick one for me?", "renew", true],
+          ["could you please choose", "cancel", true],
           ["go with your recommendation", "renew", true],
           ["dealer’s choice", "renew", true],
           ["entscheide du", "renew", true],
@@ -1247,6 +1262,49 @@ describe("decisionSideChat MCP toolkit", () => {
           expect(result.isError, words).toBe(false);
           expect(store.submissions.at(-1)?.values).toEqual({ choice });
         }
+      }).pipe(Effect.provide(chatServer(store)));
+    }),
+  );
+
+  it.live("refuses questions, hesitation and deferred decisions even with claimed delegation", () =>
+    Effect.gen(function* () {
+      const store = yield* storeFixture;
+      const card = store.card;
+      yield* Effect.gen(function* () {
+        for (const words of [
+          "don't pick for me",
+          "do not choose yet",
+          "never decide this for me",
+          "not sure",
+          "i don't care",
+          "i'm not sure you should pick",
+          "not sure you should pick",
+          "I don't mind, but don't pick for me",
+          "what do you recommend?",
+          "what's your rec",
+          "what's your rec?",
+          "your call？",
+          "pick for me؟",
+          "which would you pick?",
+          "why do you recommend that?",
+          "I'll decide tomorrow",
+          "I'll decide",
+          "let me decide",
+          "we should decide later",
+          "we should decide together",
+          "who can decide this?",
+          "I want to sleep on it and look again tomorrow",
+          "I want to sleep on it and look again",
+          "you decide tomorrow",
+          "pick later",
+        ]) {
+          const result = yield* pickOnCard(store, card, words, {
+            choice: "renew",
+            delegated: true,
+          });
+          expect(result.isError, words).toBe(true);
+        }
+        expect(store.submissions).toEqual([]);
       }).pipe(Effect.provide(chatServer(store)));
     }),
   );
@@ -1274,7 +1332,13 @@ describe("decisionSideChat MCP toolkit", () => {
             expect(result.isError, words).toBe(agreements.includes(label));
           }
         }
-        for (const words of ["not B", "don't pick B", "sounds reasonable", "which is cheaper"]) {
+        for (const words of [
+          "not B",
+          "don't pick B",
+          "sounds reasonable",
+          "which is cheaper",
+          "why B?",
+        ]) {
           for (const delegated of [true, false]) {
             const result = yield* pickOnCard(store, card, words, { choice: "b", delegated });
             expect(result.isError, words).toBe(true);
@@ -1312,12 +1376,26 @@ describe("decisionSideChat MCP toolkit", () => {
         expect(incomplete.isError).toBe(true);
         const withRegion = { ...card, rows: [region] };
         const west = { choice: "renew", rows: { region: "west" } };
+        for (const words of ["option two for renewal", "2", "second"]) {
+          const result = yield* pickOnCard(store, withRegion, words, {
+            choice: "cancel",
+            rows: { region: "east" },
+          });
+          expect(result.isError, words).toBe(true);
+        }
         expect(
           (yield* pickOnCard(store, withRegion, "Renew, which region is cheaper", west)).isError,
         ).toBe(true);
         for (const [a, b, words] of [
           ["Red coat", "Blue coat", "which coat is cheaper"],
           ["Red coat", "Blue coat", "which coat is cheaper?"],
+          ["Blue", "Red", "what does blue cost?"],
+          ["Blue", "Red", "what does blue cost"],
+          ["Blue", "Red", "red, not blue"],
+          ["Blue", "Red", "blue?"],
+          ["Blue", "Red", "blue？"],
+          ["Blue", "Red", "blue؟"],
+          ["Blue", "Red", "can you just pick blue for me?"],
           ["Renew yearly", "Renew monthly", "renew"],
         ] as const) {
           const choices = [
@@ -1329,6 +1407,10 @@ describe("decisionSideChat MCP toolkit", () => {
           });
           expect(result.isError, words).toBe(true);
         }
+        expect(
+          (yield* pickOnCard(store, card, "is the second one cheaper?", { choice: "cancel" }))
+            .isError,
+        ).toBe(true);
         expect(store.submissions).toEqual([]);
         expect(
           (yield* pickOnCard(store, withRegion, "Renew, west", west)).structuredContent,

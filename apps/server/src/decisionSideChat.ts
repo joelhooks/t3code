@@ -61,18 +61,21 @@ const filler = new Set(
     .split(" "),
 );
 
-function tokens(text: string): readonly string[] {
-  return (
-    text
-      .normalize("NFKC")
-      .toLowerCase()
-      .replace(/[\ufe0e\ufe0f\p{Cf}]/gu, "")
-      .replace(/\b[cd]['’](?=est\b|accord\b)/gu, "")
-      .replace(/n['’]t\b/gu, " not")
-      .replace(/['’](?:s|m|re)\b/gu, "")
-      .replace(/\+\s*1(?!\d)|:thumbs?_?up:|:skin-tone-\d:/gu, " ")
-      .match(/[\p{L}\p{N}\p{M}]+/gu) ?? []
-  );
+function tokens(text: string, delegated = false): readonly string[] {
+  const normalized = text
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[\ufe0e\ufe0f\p{Cf}]/gu, "")
+    .replace(/\b[cd]['’](?=est\b|accord\b)/gu, "")
+    .replace(/n['’]t\b/gu, " not")
+    .replace(/['’](?:s|m|re)\b/gu, "")
+    .replace(/\+\s*1(?!\d)|:thumbs?_?up:|:skin-tone-\d:/gu, " ");
+  const answer = delegated
+    ? normalized
+        .replace(/\b(?:does\s+)?not\s+(?:really\s+)?(?:care|matter|mind|know)\b/gu, " ")
+        .replace(/^\s*not\s+sure\b(?!\s+you\s+should\b)|\bnot\s+sure(?=\s*[,.])/gu, " ")
+    : normalized;
+  return answer.match(/[\p{L}\p{N}\p{M}]+/gu) ?? [];
 }
 
 function isFiller(word: string) {
@@ -115,11 +118,25 @@ function bareAgreement(text: string, item?: DecisionInboxItem) {
   );
 }
 
-function delegatedPick(words: readonly string[]) {
-  if (words.length > 8) return true;
-  const phrase = words.join(" ");
+export function isSideChatQuestion(text: string, words = tokens(text)) {
   return (
-    /(?:^| )(?:pick|choose|decide|your call|up to you|whatever you think|recommend|recommendation|suggest|suggestion|dealer choice|best one|best option)(?: |$)/u.test(
+    /[?？؟]/u.test(text) ||
+    /^(?:what|which|why|how|who|when|is|does|can|could|should)$/u.test(words[0] ?? "")
+  );
+}
+
+function delegatedPick(words: readonly string[], question: boolean) {
+  const phrase = words.join(" ");
+  if (
+    question &&
+    !/^(?:can|could|would|will) you (?:just |please )?(?:pick|choose|decide)\b/u.test(phrase)
+  )
+    return false;
+  const we = words.indexOf("we");
+  if (we !== -1 && words.includes("decide", we + 1)) return false;
+  if (/\b(?:later|tomorrow|i (?:ll |will )?decide|let me decide)\b/u.test(phrase)) return false;
+  return (
+    /(?:^| )(?:pick|choose|decide|your call|up to you|whatever you think|rec|recommend|recommendation|surprise me|suggest|suggestion|dealer choice|best one|best option)(?: |$)/u.test(
       phrase,
     ) ||
     /(?:^| )(?:wähl|wähle|entscheide|deine wahl|deine entscheidung|empfehlung|elige|tú decides|recomendación|choisis|décide|à toi de choisir|recommandation|wybierz|zdecyduj|twój wybór|escolha|escolhe|decida|recomendação|выбери|реши|на твой выбор|välj|bestäm|du väljer|du bestämmer)(?: |$)/u.test(
@@ -167,9 +184,11 @@ export function matchesSideChatChoice(
   text: string,
   delegated = false,
 ) {
-  const words = tokens(text);
+  const words = tokens(text, delegated);
   if (words.includes("not") || words.includes("never")) return false;
-  if (delegated) return delegatedPick(words);
+  const question = isSideChatQuestion(text, words);
+  if (delegated) return delegatedPick(words, question);
+  if (question) return false;
   return item.choices.every((choice) => {
     const index = choice.options.findIndex((option) => option.id === values[choice.key]);
     const option = choice.options[index];
@@ -185,9 +204,11 @@ export function matchesSideChatChoice(
     }
     return words.some(
       (word, position) =>
-        word === ordinals[index] ||
-        (word === numbers[index] && (position === 0 || numberPrefixes.has(words[position - 1]!))) ||
-        word.replace(/(st|nd|rd|th)$/u, "") === String(index + 1) ||
+        (item.choices.length === 1 &&
+          (word === ordinals[index] ||
+            (word === numbers[index] &&
+              (position === 0 || numberPrefixes.has(words[position - 1]!))) ||
+            word.replace(/(st|nd|rd|th)$/u, "") === String(index + 1))) ||
         (distinct.has(word) &&
           !isFiller(word) &&
           !neutral.has(word) &&

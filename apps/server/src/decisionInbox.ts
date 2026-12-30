@@ -101,6 +101,7 @@ import {
 import {
   boundTo,
   currentSideChatTerms,
+  isSideChatQuestion,
   matchesSideChatChoice,
   readSideChatMessages,
   type SideChatAnswer,
@@ -1843,7 +1844,6 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
     if (
       !chat?.latest ||
       chat.latest.messageId !== input.messageId ||
-      /[?？؟]\s*$/u.test(chat.latest.words) ||
       Object.hasOwn(input.rows ?? {}, "choice")
     )
       return yield* invalidChat();
@@ -1896,7 +1896,8 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
     if (
       chat?.itemId !== item.itemId ||
       chat.project !== item.project ||
-      chat.latest?.messageId !== input.messageId
+      chat.latest?.messageId !== input.messageId ||
+      isSideChatQuestion(chat.latest.words)
     )
       return yield* invalidChat();
     const own = yield* ownsAnswer(record, input);
