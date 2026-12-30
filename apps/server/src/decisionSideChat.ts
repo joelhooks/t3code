@@ -191,6 +191,23 @@ function cardMentions(item: DecisionInboxItem, word: string) {
   );
 }
 
+const statusStop = new Set(["already", "this", "longer", "anymore"]);
+const settled = /^(?:done|handled|resolved|taken)$/u;
+
+function statusFitsOption(item: DecisionInboxItem, directive: string) {
+  const status = tokens(directive).filter((word) => word.length > 3 && !statusStop.has(word));
+  return item.choices.some((choice) =>
+    choice.options.some((option) =>
+      tokens(option.id + " " + option.label).some((token) =>
+        status.some(
+          (word) =>
+            token.slice(0, 4) === word.slice(0, 4) || (settled.test(token) && settled.test(word)),
+        ),
+      ),
+    ),
+  );
+}
+
 function withdrawal(text: string) {
   if (/\p{Cf}/u.test(text)) return;
   const request = text
@@ -229,7 +246,10 @@ function withdrawalDirective(directive: string) {
         directive,
         verb: match[1],
         card: undefined,
-        explicit: /karte|tarjeta|carte|カード|카드|kartę|cartão|карточку|kortet|卡/u.test(match[0]),
+        explicit:
+          /diese karte|esta tarjeta|cette carte|このカード|이 카드|tę kartę|est[ea] cartão|esse cartão|эту карточку|det här kortet|[这這][张張]卡/u.test(
+            match[0],
+          ),
       };
     }
   }
@@ -248,7 +268,9 @@ export function isSideChatCloseRequest(text: string, item?: DecisionInboxItem) {
   if (request.explicit) return true;
   // "The card" may be the bank card being cancelled.
   if (request.card) return !cardMentions(item, request.card);
-  return !request.verb || !cardMentions(item, request.verb);
+  return request.verb
+    ? !cardMentions(item, request.verb)
+    : !statusFitsOption(item, request.directive);
 }
 
 function delegatedPick(words: readonly string[], question: boolean) {
@@ -324,7 +346,7 @@ export function matchesSideChatChoice(
     const option = choice.options[index];
     if (!option) return false;
     // A full label like "Cancel request" is a pick. Never infer one from a withdrawal.
-    if (request && optionText(option.label) !== optionText(text)) return false;
+    if (request?.verb && optionText(option.label) !== optionText(text)) return false;
     const exact = exactOption(choice, text);
     if (exact.length) return exact.length === 1 && exact[0] === option;
     const terms = (candidate: typeof option) =>

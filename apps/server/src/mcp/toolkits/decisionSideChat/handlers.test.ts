@@ -1032,13 +1032,15 @@ describe("decisionSideChat MCP toolkit", () => {
       const store = yield* storeFixture;
       const original = store.card;
       yield* Effect.gen(function* () {
-        for (const [other, label, canAnswer] of [
-          ["Approve refund", "Cancel request", true],
-          ["Keep card", "Cancel card", true],
-          ["Still open", "Resolved", true],
-          ["Do it now", "Already handled", true],
-          ["Needed", "Not needed", false],
-          ["Send", "Never mind", false],
+        for (const [other, label, words, canAnswer] of [
+          ["Approve refund", "Cancel request", "Cancel request", true],
+          ["Keep card", "Cancel card", "Cancel card", true],
+          ["Still open", "Resolved", "Resolved", true],
+          ["Still open", "Resolved", "it's resolved", true],
+          ["Do it now", "Already handled", "Already handled", true],
+          ["Do it now", "Already handled", "It's already handled", true],
+          ["Needed", "Not needed", "Not needed", false],
+          ["Send", "Never mind", "Never mind", false],
         ] as const) {
           store.card = {
             ...original,
@@ -1048,15 +1050,14 @@ describe("decisionSideChat MCP toolkit", () => {
               { value: "second", label },
             ],
           };
-          store.messages.splice(0, store.messages.length, opening(), human(label, label));
+          const id = `${label}:${words}`;
+          store.messages.splice(0, store.messages.length, opening(), human(words, id));
           yield* read();
-          expect((yield* closeCard(label)).isError, label).toBe(true);
-          expect((yield* answer({ choice: "second", messageId: label })).isError, label).toBe(
-            !canAnswer,
-          );
+          expect((yield* closeCard(id)).isError, id).toBe(true);
+          expect((yield* answer({ choice: "second", messageId: id })).isError, id).toBe(!canAnswer);
         }
         expect(store.withdrawals).toEqual([]);
-        expect(store.submissions).toHaveLength(4);
+        expect(store.submissions).toHaveLength(6);
       }).pipe(Effect.provide(chatServer(store)));
     }),
   );
@@ -1124,12 +1125,20 @@ describe("decisionSideChat MCP toolkit", () => {
       ["close it", "關閉帳戶"],
       ["retira", "Withdraw"],
       ["撤回", "Withdrawn"],
+      ["cancela la tarjeta", "Cancel card"],
+      ["schließ die Karte", "Close card"],
     ] as const) {
       const card = planCard({ label });
       expect(isSideChatCloseRequest(words), words).toBe(true);
       expect(isSideChatCloseRequest(words, card), label).toBe(false);
       expect(isSideChatCloseRequest("close this card", card), label).toBe(true);
     }
+    expect(isSideChatCloseRequest("cancela esta tarjeta", planCard({ label: "Cancel card" }))).toBe(
+      true,
+    );
+    expect(isSideChatCloseRequest("schließ diese Karte", planCard({ label: "Close card" }))).toBe(
+      true,
+    );
   });
 
   it.live("requires a named card when a withdrawal verb also names an option", () =>
