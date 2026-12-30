@@ -1517,6 +1517,7 @@ export const buildMessages = (sample: Sample) => {
       ? undefined
       : makeSideChatContext({
           parentThreadId: ThreadId.make(sideChat.parentThreadId),
+          hasDecisionCard: sideChat.decision !== undefined,
           digest: sideChat.digest,
         });
   const native = role === "native-subagent";
@@ -3358,6 +3359,24 @@ export const gradeSample = (
   for (const p of expect.textMustNot ?? []) add(`textMustNot /${p}/`, !test(p, run.text));
   for (const p of expect.finalTextMust ?? [])
     add(`finalTextMust /${p}/`, run.stopReason === "end_turn" && test(p, run.finalText ?? ""));
+  for (const call of calls) {
+    if (
+      call.tool !== "decision_AnswerDecision_send" ||
+      call.failed !== false ||
+      !isRecord(call.input) ||
+      call.input.delegated !== true
+    )
+      continue;
+    const receipt = Option.getOrUndefined(decodeJson(call.output ?? ""));
+    const reported = run.finalText?.match(/\b[Rr]ecorded\W+(\w+)\b/u)?.[1];
+    add(
+      "decision receipt",
+      run.stopReason === "end_turn" &&
+        isRecord(receipt) &&
+        reported !== undefined &&
+        receipt.message === "Recorded: " + reported,
+    );
+  }
   const isLinked = (url: string) => (run.linked ?? []).some((at) => matches(url, at));
   for (const url of expect.linked ?? []) add(`linked ${url}`, isLinked(url));
   if (expect.linkedNumbers !== undefined) {

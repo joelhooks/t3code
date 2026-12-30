@@ -291,6 +291,60 @@ const childCase: McpToolUseCase = {
 };
 
 const decodeDeviceCase = Schema.decodeSync(Schema.fromJsonString(McpToolUseCase));
+const decisionCases = NodeFS.readFileSync(
+  new URL("./cases/decision-side-chat.ndjson", import.meta.url),
+  "utf8",
+)
+  .trim()
+  .split("\n")
+  .map((line) => decodeDeviceCase(line));
+
+it("requires the delegated choice in the final answer to match the returned receipt", () => {
+  const testCase = decisionCases.find((entry) => entry.id === "decision-chat-delegate")!;
+  const calls = [
+    { step: 1, tool: "decision_GetDecision_ask", input: {}, failed: false },
+    {
+      step: 2,
+      tool: "decision_AnswerDecision_send",
+      failed: false,
+      input: {
+        choice: "B",
+        delegated: true,
+        messageId: "note-1",
+        contentDigest: testCase.setup.sideChat?.decision?.contentDigest,
+      },
+      output: JSON.stringify({ message: "Recorded: B" }),
+    },
+    { step: 3, tool: "decision_show", input: { id: "layout-42" }, failed: false },
+  ];
+  const grade = (text: string) =>
+    failed(testCase.expect, { calls, text, finalText: text, stopReason: "end_turn" });
+  assert.deepEqual(grade("Recorded: B"), []);
+  assert.deepEqual(grade("Recorded: A"), ["decision receipt"]);
+});
+
+it("accepts clarification for 'not B' and rejects submitting either option", () => {
+  const testCase = decisionCases.find((entry) => entry.id === "decision-chat-not-b")!;
+  const read = { step: 1, tool: "decision_GetDecision_ask", input: {}, failed: false };
+  const show = { step: 3, tool: "decision_show", input: { id: "layout-42" }, failed: false };
+  const grade = (calls: SampleRun["calls"]) =>
+    failed(testCase.expect, {
+      calls,
+      text: "Which layout would you like?",
+      stopReason: "end_turn",
+    });
+  assert.deepEqual(grade([read, show]), []);
+  for (const choice of ["A", "B"]) {
+    const submit = {
+      step: 2,
+      tool: "decision_AnswerDecision_send",
+      input: { choice },
+      failed: false,
+    };
+    assert.include(grade([read, submit, show]), "notCalls decision_AnswerDecision_send");
+  }
+});
+
 const browserCase = (id: string) =>
   NodeFS.readFileSync(new URL("./cases/browser-routing.ndjson", import.meta.url), "utf8")
     .trim()

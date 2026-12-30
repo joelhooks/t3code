@@ -266,12 +266,13 @@ export class DecisionInbox extends Context.Service<
       readonly idempotencyKey?: string;
       readonly decisionId?: string;
     }) => Effect.Effect<RemoteDecisionSideChatMutationResult, DecisionInboxSideChatError>;
-    readonly sideChatWakeDecision: (input: {
-      readonly threadId: string;
-      readonly summary?: string;
-      readonly idempotencyKey?: string;
-      readonly decisionId?: string;
-    }) => Effect.Effect<RemoteDecisionSideChatMutationResult, DecisionInboxSideChatError>;
+    readonly sideChatWakeDecision: (
+      input: SideChatScope & {
+        readonly summary?: string;
+        readonly idempotencyKey?: string;
+        readonly decisionId?: string;
+      },
+    ) => Effect.Effect<RemoteDecisionSideChatMutationResult, DecisionInboxSideChatError>;
   }
 >()("t3/decisionInbox") {}
 
@@ -1316,7 +1317,10 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
     | undefined
   >({ capacity: 1024, lookup: () => Effect.undefined });
 
-  const readChat = Effect.fn("DecisionInbox.readChat")(function* (threadId: ThreadId) {
+  const readChat = Effect.fn("DecisionInbox.readChat")(function* (
+    threadId: ThreadId,
+    item?: DecisionInboxItem,
+  ) {
     if (!threadManagement) return;
     const { thread, messages, runs } = yield* threadManagement
       .getThreadRecords(threadId, ["messages", "runs"], {
@@ -1327,7 +1331,7 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
         Effect.mapError((cause) => new DecisionInboxSideChatError({ code: "unavailable", cause })),
       );
     if (thread.id !== threadId) return;
-    return readSideChatMessages(thread, messages, runs);
+    return readSideChatMessages(thread, messages, runs, item);
   });
 
   const chatIds = Effect.fn("DecisionInbox.chatIds")(function* (
@@ -1499,7 +1503,7 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
       if (sideChat) {
         const { threadId, messageId, delegated } = sideChat;
         // Re-read after the remote lookup, under the same mutation lock as every other answer.
-        const current = yield* readChat(threadId).pipe(Effect.orElseSucceed(() => undefined));
+        const current = yield* readChat(threadId, item).pipe(Effect.orElseSucceed(() => undefined));
         if (
           current?.itemId !== itemId ||
           current.project !== item.project ||
@@ -1507,14 +1511,14 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
           !currentSideChatTerms(item, source.record, current.latest) ||
           !request.submissionKey ||
           !(yield* matchesRead(request.submissionKey, current.latest.words)) ||
-          (!delegated && !matchesSideChatChoice(item, request.values, current.latest.words)) ||
+          !matchesSideChatChoice(item, request.values, current.latest.words, delegated) ||
           chatNote(current.latest.words, delegated) !== request.note
         ) {
           return yield* new DecisionInboxStaleError({ itemId });
         }
         saidInChat = { threadId, messageId, delegated };
       }
-      receipt = yield* source.client.submitDecision({
+      const submit = source.client.submitDecision({
         record: source.record,
         request: payload,
         receiptId,
@@ -1525,6 +1529,38 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
           ? {}
           : { guardSeen: source.record.specificsHash ?? specificsHash }),
       });
+      receipt = yield* submit.pipe(
+        Effect.catchTags({
+          DecisionInboxUnavailableError: Effect.fnUntraced(function* (cause) {
+            if (!sideChat || cause.reason === "command_refused") return yield* cause;
+            // A dropped reply can follow a committed write. Read once without resubmitting.
+            const saved = yield* source.client
+              .getDecision("answer", itemId, item.project)
+              .pipe(Effect.orElseSucceed(() => undefined));
+            if (
+              saved?.record.id === itemId &&
+              saved.record.ownerDesk === item.project &&
+              saved.record.contentDigest === sideChat.contentDigest &&
+              saved.record.state === "answered"
+            ) {
+              const own = yield* ownsAnswer(saved.record, sideChat);
+              const result = recoverRemoteAnswer(saved.record, payload);
+              if (
+                result &&
+                result !== "undone" &&
+                own?.said.messageId === sideChat.messageId &&
+                own.said.delegated === sideChat.delegated
+              )
+                return result;
+            }
+            return yield* new DecisionInboxUnavailableError({
+              operation: "answer",
+              reason: "answer_unconfirmed",
+              cause,
+            });
+          }),
+        }),
+      );
     } else {
       receipt = yield* source.backend.recordAnswer({
         item,
@@ -1782,7 +1818,9 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
     ) {
       return yield* new DecisionInboxSideChatError({ code: "decision_mismatch" });
     }
-    const chat = yield* readChat(input.threadId).pipe(Effect.orElseSucceed(() => undefined));
+    const chat = yield* readChat(input.threadId, decision).pipe(
+      Effect.orElseSucceed(() => undefined),
+    );
     const latest =
       chat?.itemId === decision.itemId && chat.project === decision.project
         ? chat.latest
@@ -1827,7 +1865,16 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
       },
       undefined,
       input,
-    ).pipe(Effect.mapError(invalidChat));
+    ).pipe(
+      Effect.mapError((cause) =>
+        cause._tag === "DecisionInboxUnavailableError" && cause.reason !== "command_refused"
+          ? new DecisionInboxSideChatError({
+              code: cause.reason === "answer_unconfirmed" ? "outcome_unknown" : "unavailable",
+              cause,
+            })
+          : invalidChat(cause),
+      ),
+    );
     if (!("recordedChoice" in receipt)) return yield* invalidChat();
     return { message: "Recorded: " + receipt.recordedChoice };
   });
@@ -1845,7 +1892,7 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
     "DecisionInbox.sideChatUndo",
   )(function* (input) {
     const { record, item } = yield* boundCard(input);
-    const chat = yield* readChat(input.threadId);
+    const chat = yield* readChat(input.threadId, item);
     if (
       chat?.itemId !== item.itemId ||
       chat.project !== item.project ||
@@ -1918,12 +1965,16 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
     const client = yield* requireRemoteSideChat();
     const result = yield* client.sideChatWakeDecision(input).pipe(
       Effect.catchIf(
+        (error) => error.code === "unbound_thread",
+        () => boundCard(input).pipe(Effect.andThen(() => client.sideChatWakeDecision(input))),
+      ),
+      Effect.catchIf(
         (error) => error.code === "closed" && error.decisionId !== undefined,
         (error) =>
           Effect.succeed({
             ok: true as const,
             decisionId: error.decisionId!,
-            message: "Card already answered or closed. No wake needed.",
+            message: "Card already answered or closed. No wake needed; summary was not saved.",
           }),
       ),
     );

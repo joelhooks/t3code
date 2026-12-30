@@ -86,7 +86,7 @@ const DecisionAnswerTool = Tool.make("decision_AnswerDecision_send", {
 const DecisionUndoTool = Tool.make("decision_UndoDecision_send", {
   ...mutation,
   description:
-    "Undo this side chat's answer only on a newer explicit request. Read decision_GetDecision_ask first. After 60 seconds the request goes to the card as a note. Report the result and call decision_show.",
+    "Undo only on a newer explicit request. Read decision_GetDecision_ask first. On UndoTooLate the service saves the request as a note instead. Report the result and call decision_show.",
   parameters: Schema.Struct({ messageId: TrimmedNonEmptyString }),
 })
   .annotate(Tool.Strict, true)

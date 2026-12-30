@@ -12,6 +12,7 @@ import {
   toKindScopedComposerContextId,
 } from "@t3tools/shared/composerContextReferences";
 import { DECISION_SIDE_CHAT_STARTERS } from "@t3tools/shared/decisionInbox";
+import { truncate } from "@t3tools/shared/String";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 
@@ -42,29 +43,33 @@ const isCardContext = Schema.is(
 
 const filler = new Set(
   [
-    "ok okay okey okie okidoki okiedokie okeydokey k kk kay yes y ya yep yea yeah yup yip sure surething absolutely",
+    "ok okay okey okie okidoki okiedokie okeydokey kk kay yes ya yep yea yeah yup yip sure surething absolutely",
     "affirmative agreed agree approve approved alright allright fine soundsgood looksgood lgtm goahead doit go yessir ofcourse yesplease",
-    "thumbsup thumbs up sounds good looks great cool awesome perfect correct right confirmed confirm ship it please thanks thank you",
-    "then ahead do so that this works work for to me i with of course thing very much all well indeed now proceed no nope nah nay",
+    "thumbsup thumbs up sounds good looks great cool awesome perfect correct confirmed confirm it please thanks thank you",
+    "do so works course well indeed proceed no nope nah nay",
+    "love nice done excellent not",
     "ja japp javisst jo okej visst gärna självklart bra tack precis kör nej einverstanden jawohl klar genau passt in ordnung bitte danke gut richtig nein",
-    "sí si vale claro de acuerdo deacuerdo está bien perfecto gracias por favor correcto dale listo oui ouais daccord d accord c est bien sûr biensûr ça marche merci parfait non",
-    "はい うん ええ 了解 了解です オーケー オッケー オッケイ いいよ そうです お願いします 承知しました わかりました 分かりました いいです 大丈夫です もちろん いいえ",
-    "네 넵 예 응 그래 좋아 좋아요 좋습니다 알겠어 알겠습니다 맞아요 물론 ᄋᄋ ᄋᄏ 아니요",
+    "sí si vale claro de acuerdo deacuerdo está bien perfecto gracias por favor correcto dale listo oui ouais daccord accord est bien sûr biensûr ça marche merci parfait non bon très je suis hazlo adelante estoy alles klingt tudo concordo låter gör det",
+    "はい うん ええ 了解 了解です オーケー オッケー オッケイ いいよ そうです お願いします 承知しました わかりました 分かりました いいです 大丈夫です もちろん いいえ いいですね それでお願いします",
+    "네 넵 예 응 그래 좋아 좋아요 좋습니다 알겠어 알겠습니다 맞아요 물론 ᄋᄋ ᄋᄏ 아니요 그렇게 해 좋네요",
     "tak jasne dobrze zgoda oczywiście pewnie proszę dzięki dziękuję nie sim certo tá beleza estábem esta bem com certeza obrigado obrigada pode não",
-    "да ага ок окей хорошо ладно конечно согласен согласна давай договорились верно точно спасибо пожалуйста нет",
-    "好 好的 是 是的 行 可以 对 對 嗯 好啊 没问题 沒問題 同意 好吧 确认 確認 没错 沒錯 当然 當然 谢谢 謝謝 不",
-    "نعم हाँ हां evet igen ใช่ vâng tamam ναι כן بله",
+    "да ага ок окей хорошо ладно конечно согласен согласна давай договорились верно точно спасибо пожалуйста нет отлично сделай это",
+    "好 好的 是 是的 行 可以 对 對 嗯 好啊 没问题 沒問題 同意 好吧 确认 確認 没错 沒錯 当然 當然 谢谢 謝謝 不 可以的 就这样",
+    "نعم हाँ हां ठीक है evet igen ใช่ vâng tamam ναι כן بله",
   ]
     .join(" ")
     .split(" "),
 );
 
-function tokens(text: string) {
+function tokens(text: string): readonly string[] {
   return (
     text
       .normalize("NFKC")
       .toLowerCase()
       .replace(/[\ufe0e\ufe0f\p{Cf}]/gu, "")
+      .replace(/\b[cd]['’](?=est\b|accord\b)/gu, "")
+      .replace(/n['’]t\b/gu, " not")
+      .replace(/['’](?:s|m|re)\b/gu, "")
       .replace(/\+\s*1(?!\d)|:thumbs?_?up:|:skin-tone-\d:/gu, " ")
       .match(/[\p{L}\p{N}\p{M}]+/gu) ?? []
   );
@@ -73,17 +78,61 @@ function tokens(text: string) {
 function isFiller(word: string) {
   return (
     filler.has(word) ||
-    /^(?:y+e+[asp]+h*|ye+a+h*|yu+p+|o+k+(?:a+y+)?|k+|(?:yes|ok|oui|ja|да|好[的啊吧]?|是的?|嗯|对|네|넵|응|はい|うん)+)$/u.test(
+    /^(?:y+e+[asp]+h*|ye+a+h*|yu+p+|o+k+(?:a+y+)?|k{2,}|(?:yes|ok|oui|ja|да|好[的啊吧]?|是的?|嗯|对|네|넵|응|はい|うん)+)$/u.test(
       word,
     )
   );
 }
 
-function bareAgreement(text: string) {
-  const words = tokens(text);
-  return words.every(isFiller) || isFiller(words.join(""));
+// These complete ordinary agreements but can also name a choice on their own.
+const neutral = new Set(
+  "then work right all now ahead that this for to me with of thing very much is let send ship make problem idea".split(
+    " ",
+  ),
+);
+
+function exactOption(choice: DecisionInboxItem["choices"][number], text: string) {
+  const normalized = text.normalize("NFKC").toLowerCase();
+  return choice.options.filter((option) =>
+    [option.id, option.label].some((value) => value.normalize("NFKC").toLowerCase() === normalized),
+  );
 }
 
+function bareAgreement(text: string, item?: DecisionInboxItem) {
+  const words = tokens(text);
+  const phrase = words.join(" ");
+  if (words.length === 1 && (neutral.has(phrase) || /^[iky]$/u.test(phrase))) {
+    // The first read locates the card. Get and the final read can check its actual labels.
+    return (
+      item !== undefined && !item.choices.some((choice) => exactOption(choice, text).length === 1)
+    );
+  }
+  return (
+    words.every((word) => isFiller(word) || neutral.has(word) || word === "i") ||
+    isFiller(words.join("")) ||
+    phrase === "sounds like a plan" ||
+    phrase === "w porządku"
+  );
+}
+
+function delegatedPick(words: readonly string[]) {
+  if (words.length > 8) return true;
+  const phrase = words.join(" ");
+  return (
+    /(?:^| )(?:pick|choose|decide|your call|up to you|whatever you think|recommend|recommendation|suggest|suggestion|dealer choice|best one|best option)(?: |$)/u.test(
+      phrase,
+    ) ||
+    /(?:^| )(?:wähl|wähle|entscheide|deine wahl|deine entscheidung|empfehlung|elige|tú decides|recomendación|choisis|décide|à toi de choisir|recommandation|wybierz|zdecyduj|twój wybór|escolha|escolhe|decida|recomendação|выбери|реши|на твой выбор|välj|bestäm|du väljer|du bestämmer)(?: |$)/u.test(
+      phrase,
+    ) ||
+    /選んで|決めて|任せします|任せます|任せる|골라|정해 줘|결정해|你选|你来选|你来决定|帮我选|你决定|你選|你來選|你來決定|幫我選/u.test(
+      phrase,
+    )
+  );
+}
+
+const numbers = ["one", "two", "three", "four", "five"];
+const numberPrefixes = new Set(["option", "choice", "number", "pick", "take", "use", "choose"]);
 const ordinals = [
   "first",
   "second",
@@ -110,34 +159,43 @@ const generic = new Set([
   "take",
   "want",
   "on",
-  "a",
 ]);
 
-// Short direct replies need evidence for the selected option, even outside the agreement list.
-// A delegated pick need not repeat the card.
 export function matchesSideChatChoice(
   item: DecisionInboxItem,
   values: Readonly<Record<string, string>>,
   text: string,
+  delegated = false,
 ) {
   const words = tokens(text);
-  if (words.length > 8) return true;
-  return item.choices.some((choice) => {
+  if (words.includes("not") || words.includes("never")) return false;
+  if (delegated) return delegatedPick(words);
+  return item.choices.every((choice) => {
     const index = choice.options.findIndex((option) => option.id === values[choice.key]);
     const option = choice.options[index];
     if (!option) return false;
-    const terms = new Set(
-      tokens([choice.label, option.id, option.label, option.outcome].join(" ")),
-    );
+    const exact = exactOption(choice, text);
+    if (exact.length) return exact.length === 1 && exact[0] === option;
+    const terms = (candidate: typeof option) =>
+      tokens([candidate.id, candidate.label, candidate.outcome].join(" "));
+    const distinct = new Set(terms(option));
+    for (const other of choice.options) {
+      if (other === option) continue;
+      for (const term of terms(other)) distinct.delete(term);
+    }
     return words.some(
-      (word) =>
+      (word, position) =>
         word === ordinals[index] ||
+        (word === numbers[index] && (position === 0 || numberPrefixes.has(words[position - 1]!))) ||
         word.replace(/(st|nd|rd|th)$/u, "") === String(index + 1) ||
-        (terms.has(word) &&
+        (distinct.has(word) &&
           !isFiller(word) &&
-          (!generic.has(word) ||
-            word === option.id.toLowerCase() ||
-            word === option.label.toLowerCase())),
+          !neutral.has(word) &&
+          (word === "a"
+            ? position === words.length - 1 || words[position - 1] === "option"
+            : !generic.has(word) ||
+              word === option.id.toLowerCase() ||
+              word === option.label.toLowerCase())),
     );
   });
 }
@@ -213,6 +271,7 @@ export function readSideChatMessages(
   thread: OrchestrationV2AppThread,
   messages: ReadonlyArray<OrchestrationV2ConversationMessage>,
   runs: ReadonlyArray<OrchestrationV2Run>,
+  item?: DecisionInboxItem,
 ) {
   if (
     !thread.lineage.sideChat ||
@@ -241,7 +300,7 @@ export function readSideChatMessages(
       !fromPerson(message) ||
       message.attachments.length ||
       !words ||
-      bareAgreement(words) ||
+      bareAgreement(words, item) ||
       DECISION_SIDE_CHAT_STARTERS.some((starter) => starter === words) ||
       (message !== opening &&
         (senderOf(message)?.typedByPerson !== true || message.context?.records.length))
@@ -304,7 +363,19 @@ export function currentSideChatTerms(
       /\n\nWork on the user's note and feedback for this decision\. [^\n]+once finished\.$/u,
       "",
     );
-  return opening.title === item.title && beforeInstruction.endsWith("\n\n" + options);
+  const suffix = "\n\n" + options;
+  if (opening.title !== item.title || !beforeInstruction.endsWith(suffix)) return false;
+  // Anchor the first choice to the preceding body, facts or item metadata. A suffix alone
+  // also matches a card that lost its first question.
+  const prefix = beforeInstruction.slice(0, -suffix.length);
+  if (item.body.trim()) return prefix.endsWith("\n\n" + truncate(item.body, 2_000));
+  if (item.facts?.length)
+    return prefix.endsWith(
+      "\n\nFacts:\n" + item.facts.map(({ k, v }) => "- " + k + ": " + v).join("\n"),
+    );
+  return prefix
+    .slice(prefix.lastIndexOf("\n\n") + 2)
+    .startsWith("Item: " + item.itemId + " (" + item.project + ")");
 }
 
 export function boundTo(record: RemoteCardRecord, scope: SideChatScope) {

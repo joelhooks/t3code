@@ -11746,6 +11746,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? null
         : yield* contextHandoffService
             .prepareSideChatContext({
+              hasDecisionCard:
+                command.context?.records.some((record) => record.kind === "decision") === true,
               threadId: command.threadId,
               parentThreadId: sourceProjection.thread.id,
               targetRunId: runId,

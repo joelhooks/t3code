@@ -18,6 +18,7 @@ const toMcpFailure = (error: DecisionInboxSideChatError): OrchestratorMcpFailure
     case "invalid_request":
       return new OrchestratorMcpFailure({ code: "invalid_request", message: error.message });
     case "not_configured":
+    case "outcome_unknown":
     case "unavailable":
       return new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message });
   }
@@ -87,11 +88,11 @@ export const layer = McpToolAccess.toLayer(DecisionSideChatToolkit, {
   ),
   decision_WakeDecision_send: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      const { threadId } = yield* callingScope("decision_WakeDecision_send");
+      const scope = yield* callingScope("decision_WakeDecision_send");
       const inbox = yield* DecisionInbox.DecisionInbox;
       return yield* inbox
         .sideChatWakeDecision({
-          threadId,
+          ...scope,
           ...(input.summary === undefined ? {} : { summary: input.summary }),
           ...(input.idempotencyKey === undefined ? {} : { idempotencyKey: input.idempotencyKey }),
           ...(input.decisionId === undefined ? {} : { decisionId: input.decisionId }),

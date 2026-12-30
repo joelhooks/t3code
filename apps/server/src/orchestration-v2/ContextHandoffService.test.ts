@@ -335,6 +335,7 @@ it.effect("caps the side chat context block without summarizing discarded parent
     }));
     const service = yield* ContextHandoffService.ContextHandoffServiceV2;
     const handoff = yield* service.prepareSideChatContext({
+      hasDecisionCard: true,
       parentThreadId,
       threadId: ThreadId.make("thread:side-chat"),
       targetRunId: RunId.make("run:side-chat"),
@@ -347,6 +348,7 @@ it.effect("caps the side chat context block without summarizing discarded parent
       createdAt: DateTime.makeUnsafe(0),
     });
     const context = handoff.summaryText;
+    assert.include(context, "decision_GetDecision_ask");
     assert.isBelow(summarizedItems, parentItems.length);
 
     assert.include(context, "- Earlier items truncated.");
@@ -366,6 +368,7 @@ it.effect("caps the side chat context block without summarizing discarded parent
     });
     assert.isTrue(framingOnly.startsWith("You are in a side chat beside the main thread."));
     assert.notInclude(framingOnly, "Main thread activity");
+    assert.notInclude(framingOnly, "decision_GetDecision_ask");
 
     const multiFilePatch = ContextHandoffService.makeSideChatContext({
       parentThreadId,
