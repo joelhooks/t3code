@@ -537,6 +537,31 @@ it("matches quantities with their units and refuses conflicting positions for pi
   }
 });
 
+it("keeps exact option labels starting with No or Drop it pickable and stays linear on repeated endings", () => {
+  const question = editable.choices[0];
+  for (const [labels, pick, rejected] of [
+    [["Apply change", "No change", "Wait"], "No change", "No change 👎"],
+    [["Delete it", "No, keep it", "Wait"], "No, keep it", "No, keep it ❌"],
+    [["Full refund", "No refund", "Wait"], "No refund please", "no refund 👎"],
+    [["Keep it", "Drop it", "Wait"], "go with Drop it", "Drop it 👎"],
+  ] as const) {
+    const options = question.options.map((option, i) => ({ ...option, label: labels[i]! }));
+    const item = { ...editable, choices: [{ ...question, options }] };
+    expect(
+      options.filter(({ id }) => matchesSideChatChoice(item, { choice: id }, pick)),
+      pick,
+    ).toEqual([options[1]]);
+    expect(
+      options.filter(({ id }) => matchesSideChatChoice(item, { choice: id }, rejected)),
+      rejected,
+    ).toEqual([]);
+  }
+  expect(matchesSideChatChoice(editable, { choice: "hold" }, "go with Drop it")).toBe(false);
+
+  const repeated = "2" + " works for me".repeat(60) + " x";
+  expect(matchesSideChatChoice(editable, { choice: "hold" }, repeated)).toBe(false);
+});
+
 it("resolves a position, id and label to a single option for picks and drops", () => {
   const question = editable.choices[0];
   for (const [ids, labels, aligned] of [

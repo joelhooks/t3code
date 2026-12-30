@@ -432,7 +432,7 @@ function selectionTarget(text: string) {
       "",
     )
     .replace(
-      /(?:[,.]? (?:please|pls|plz|(?:and )?thanks|thank you|thx|ty|cheers|it is|(?:sounds|looks|is|seems) (?:good|great|fine|best|perfect)|works(?: for me)?|makes sense|feels right|is the (?:one|clear one|winner|way to go)|is my (?:pick|choice)|wins|for me|for now|for sure|now|today|then|i think|obviously|of course|lgtm|all the way|yes|ok|let's go|go ahead|final answer))+$/u,
+      /(?:[,.]? (?:please|pls|plz|(?:and )?thanks|thank you|thx|ty|cheers|it is|(?:sounds|looks|is|seems) (?:good|great|fine|best|perfect)|works|makes sense|feels right|is the (?:one|clear one|winner|way to go)|is my (?:pick|choice)|wins|for me|for now|for sure|now|today|then|i think|obviously|of course|lgtm|all the way|yes|ok|let's go|go ahead|final answer))+$/u,
       "",
     )
     .replace(
@@ -482,16 +482,12 @@ export function matchesSideChatChoice(
     return false;
   if (delegated) return delegatedPick(text, item);
   const words = tokens(text);
-  if (
-    words.includes("not") ||
-    words.includes("never") ||
-    /[👎❌]/u.test(text) ||
+  if (words.includes("not") || words.includes("never") || /[👎❌]/u.test(text)) return false;
+  if (isSideChatQuestion(text, words)) return false;
+  const negativePhrase =
     /^(?:no(?!\.)|nope|nah)\b.+| (?:looks? wrong|is (?:wrong|bad|a no)|(?:drop|remove) it)$/u.test(
       optionText(text),
-    )
-  )
-    return false;
-  if (isSideChatQuestion(text, words)) return false;
+    );
   const target = item.choices.length === 1 ? selectionTarget(text) : undefined;
   return item.choices.every((choice) => {
     const index = choice.options.findIndex((option) => option.id === values[choice.key]);
@@ -509,6 +505,7 @@ export function matchesSideChatChoice(
     }
     // A full label like "Cancel request" is a pick. Never infer one from a withdrawal.
     if (labels) return true;
+    if (negativePhrase) return false;
     if (request?.verb) return false;
     if (!request && pickEditParts(text, item).some(({ part }) => isSideChatEditRequest(part, item)))
       return false;
