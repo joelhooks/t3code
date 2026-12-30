@@ -1192,6 +1192,9 @@ describe("decisionSideChat MCP toolkit", () => {
       ["close it", { id: "closeAccount" }],
       ["close it", { id: "close_account" }],
       ["resolved", { id: "Resolved" }],
+      ["drop the card", { title: "Replace the bank card?" }],
+      ["never mind the card", { label: "Cancel card" }],
+      ["never mind, close the card", { label: "Close card" }],
       ["drop it", { title: "Dropping the old plan?" }],
       ["drop it", { outcome: "Deletes the old plan." }],
       ["drop it", { outcome: "Removes the old plan." }],
@@ -1302,10 +1305,12 @@ describe("decisionSideChat MCP toolkit", () => {
       "nevermind",
       "nvm",
       "never mind, already paid",
-      ...["forget", "scratch", "abort", "cancel"].flatMap((verb) =>
+      ...["forget", "scratch", "abort", "cancel", "drop"].flatMap((verb) =>
         ["", " it", " this", " that"].map((target) => verb + target),
       ),
       "yes, cancel it",
+      "just drop it",
+      "let's drop it",
       "laisse tomber",
       "laisse tomber s'il te plaît",
       "abbrechen",
@@ -1327,6 +1332,17 @@ describe("decisionSideChat MCP toolkit", () => {
     for (const words of [
       "never mind this card",
       "nevermind this card",
+      "never mind the card",
+      "never mind, close this card",
+      "never mind, close the card",
+      "drop this card",
+      "just drop this card",
+      "drop the card",
+      "kill it",
+      "handled",
+      "already done",
+      "not needed",
+      "I don't need it",
       "cancel this card",
       "forget this card",
       "scratch this card",
@@ -1365,6 +1381,7 @@ describe("decisionSideChat MCP toolkit", () => {
         "nvm",
         "forget it",
         "forget that",
+        "drop it",
         "scratch that",
         "cancel that",
         "abort",
@@ -2003,7 +2020,6 @@ describe("decisionSideChat MCP toolkit", () => {
           { ...withoutBoth, reversible: { value: true } },
           { ...withoutBoth, need: "decision" },
           ...["approval", "hands", "unknown"].map((need) => ({ ...original, need })),
-          { ...original, guard: { class: "money", specifics: "Charge a fee." } },
           { ...original, reversible: { value: false } },
           { ...original, state: "resolved" },
           { ...original, state: "answered" },
@@ -2025,12 +2041,23 @@ describe("decisionSideChat MCP toolkit", () => {
           store.card = card;
           expect((yield* answer()).isError).toBe(true);
         }
+        store.card = { ...original, guard: { class: "money", specifics: "Charge a fee." } };
+        expect((yield* answer()).content[0]).toMatchObject({
+          text: expect.stringContaining(
+            "Nothing was recorded. This guarded card needs confirmation in the Inbox.",
+          ),
+        });
         store.card = original;
+        expect((yield* answer({ contentDigest: "old" })).content[0]).toMatchObject({
+          text: expect.stringContaining("Nothing was recorded. The card or message changed"),
+        });
+        expect((yield* answer({ delegated: true })).content[0]).toMatchObject({
+          text: expect.stringContaining("Nothing was recorded. The message doesn't clearly"),
+        });
         for (const changes of [
           { choice: "invalid" },
           { rows: { extra: "invalid" } },
           { messageId: "missing" },
-          { contentDigest: "old" },
         ]) {
           expect((yield* answer(changes)).isError).toBe(true);
         }
@@ -2391,6 +2418,19 @@ describe("decisionSideChat MCP toolkit", () => {
           ["go with your rec", "renew", true],
           ["surprise me", "renew", true],
           ["pick for me", "renew", true],
+          ["pick one for me", "renew", true],
+          ["you choose", "renew", true],
+          ["up to you", "renew", true],
+          ["dealers choice", "renew", true],
+          ["whatever you think", "renew", true],
+          ["use your recommendation", "renew", true],
+          ["i don't care, pick for me", "renew", true],
+          ["don't care, pick one", "renew", true],
+          ["fuck it pick one", "renew", true],
+          ["please pick for me", "renew", true],
+          ["ok pick for me", "renew", true],
+          ["yeah just pick one", "renew", true],
+          ["sure, your call", "renew", true],
           ["you pick", "cancel", true],
           ["you decide", "cancel", true],
           ["your call", "cancel", true],
@@ -2440,6 +2480,16 @@ describe("decisionSideChat MCP toolkit", () => {
           "what's your rec?",
           "whats your rec",
           "whats your recommendation",
+          "ok whats your rec",
+          "ok what's your rec",
+          "ok why do you recommend that",
+          "explain your suggestion first",
+          "why do you recommend blue?",
+          "let me think about it",
+          "you pick, but explain first",
+          "pick one for me if you have time",
+          "your call, what do you think",
+          "you decide, I don't care",
           "ok but what do you recommend",
           "so which would you pick",
           "your call？",
@@ -2649,6 +2699,9 @@ describe("decisionSideChat MCP toolkit", () => {
           text: expect.stringContaining("decision_show"),
         });
         expect(unknown.content[0]).not.toMatchObject({ text: expect.stringContaining("rejected") });
+        expect(unknown.content[0]).not.toMatchObject({
+          text: expect.stringContaining("Nothing was recorded"),
+        });
         expect(store.submissions).toHaveLength(1);
       }).pipe(Effect.provide(chatServer(store)));
     }),

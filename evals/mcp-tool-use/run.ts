@@ -88,6 +88,8 @@ import {
 } from "../../apps/server/src/orchestration-v2/ContextHandoffDelivery.ts";
 import { AttachmentToolkit } from "../../apps/server/src/mcp/toolkits/attachment/tools.ts";
 import { DecisionInboxItem } from "@t3tools/contracts/decisionInbox";
+import { DecisionInboxSideChatError } from "../../apps/server/src/decisionInboxSource.ts";
+import { answerFailure } from "../../apps/server/src/mcp/toolkits/decisionSideChat/handlers.ts";
 import { buildDecisionSideChatNotePayload } from "../../packages/client-runtime/src/cartridges/decisionSideChat.ts";
 import { DecisionSideChatToolkit } from "../../apps/server/src/mcp/toolkits/decisionSideChat/tools.ts";
 import { DecisionShowToolkit } from "../../apps/server/src/mcp/toolkits/decisionShow/tools.ts";
@@ -283,7 +285,7 @@ const McpToolUseCallWithAlternatives = Schema.Struct({
 });
 const McpToolUseExpectedCall = Schema.Struct({
   ...McpToolUseCallWithAlternatives.fields,
-  success: Schema.optional(Schema.Literal(true)),
+  success: Schema.optional(Schema.Boolean),
 });
 type McpToolUseCall = typeof McpToolUseExpectedCall.Type;
 
@@ -522,6 +524,7 @@ export const McpToolUseCase = Schema.Struct({
         digest: Schema.Array(Schema.String),
         /** The phone attaches this decision to the person's opening note. */
         decision: Schema.optional(DecisionInboxItem),
+        answerRefusal: Schema.optional(Schema.Literals(["stale_answer", "unclear_answer"])),
         /** Server verification found no eligible message for this card. */
         omitMessage: Schema.optional(Schema.Boolean),
       }),
@@ -2999,6 +3002,16 @@ export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(fun
     });
   }
   const mock = nextMock(sample, name, testCase.setup.mocks?.[name], input);
+  if (decision && name === "decision_AnswerDecision_send" && mock === undefined) {
+    const refusal = decision.guard
+      ? "guarded"
+      : (testCase.setup.sideChat?.answerRefusal ?? "unclear_answer");
+    return failed(
+      valueText(
+        answerFailure(new DecisionInboxSideChatError({ code: "invalid_request", refusal })),
+      ),
+    );
+  }
   if (isT3Name(call.name) && PREVIEW_TOOLS.has(name)) {
     if (testCase.setup.world?.browserAgentAccess === false)
       return failed(
@@ -3428,7 +3441,7 @@ export const gradeSample = (
     among.some(
       (call) =>
         tool.split("|").includes(call.tool) &&
-        (success === undefined || call.failed === false) &&
+        (success === undefined || call.failed === !success) &&
         matches(args, call.input) &&
         (argsAnyOf === undefined ||
           argsAnyOf.some((alternative) => matches(alternative, call.input))),

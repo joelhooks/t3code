@@ -69,6 +69,7 @@ import {
 } from "./auth/http.ts";
 import {
   applyDecisionInboxLog,
+  chatAnswerRefusals,
   DecisionInboxAnswerInvalidError,
   DecisionInboxDeferInvalidError,
   DecisionInboxGuardError,
@@ -183,10 +184,18 @@ class DecisionLookupError extends Schema.TaggedError<DecisionLookupError>()("Dec
 }
 
 class DecisionChatError extends Schema.TaggedError<DecisionChatError>()("DecisionChatError", {
-  reason: Schema.Literals(["guarded", "thread"]),
+  reason: Schema.Literals([
+    "guarded",
+    "thread",
+    "answer_disabled",
+    "ineligible_answer",
+    "unclear_answer",
+  ]),
   cause: Schema.optionalKey(Schema.Defect()),
 }) {
   override get message(): string {
+    if (this.reason !== "thread" && this.reason !== "guarded")
+      return chatAnswerRefusals[this.reason];
     return this.reason === "guarded"
       ? "Guarded decisions must be answered in the Inbox."
       : "Answer from a writable chat that shows this decision.";
@@ -1461,7 +1470,7 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
         !source.client.isSideChatConfigured() ||
         !(yield* source.client.sideChatEnabled("sideChatAnswers")))
     ) {
-      return yield* new DecisionInboxStaleError({ itemId });
+      return yield* new DecisionChatError({ reason: "answer_disabled" });
     }
     if (source.kind === "replay") {
       const { entry } = source;
@@ -1490,16 +1499,20 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
       source.kind === "remote" ? recoverRemoteAnswer(source.record, request) : undefined;
     if (sideChat && source.kind === "remote") {
       const { record } = source;
+      if (!boundTo(record, sideChat)) return yield* new DecisionChatError({ reason: "thread" });
+      if (record.guard != null || item.guard)
+        return yield* new DecisionChatError({ reason: "guarded" });
+      if (
+        record.need !== "decision" ||
+        record.reversible?.value !== true ||
+        item.choices.length === 0
+      )
+        return yield* new DecisionChatError({ reason: "ineligible_answer" });
       const ids = yield* chatIds(sideChat.threadId, sideChat.messageId);
       const existing = yield* ownsAnswer(record, sideChat);
       if (
-        !boundTo(record, sideChat) ||
-        record.need !== "decision" ||
-        record.guard != null ||
-        record.reversible?.value !== true ||
         !record.contentDigest ||
         record.contentDigest !== sideChat.contentDigest ||
-        item.choices.length === 0 ||
         (record.receipts != null && !Array.isArray(record.receipts)) ||
         (recovered && recovered !== "undone"
           ? record.state !== "answered" ||
@@ -1580,11 +1593,12 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
           !currentSideChatTerms(item, source.record, current.latest) ||
           !request.submissionKey ||
           !(yield* matchesRead(request.submissionKey, current.latest.words)) ||
-          !matchesSideChatChoice(item, request.values, current.latest.words.trim(), delegated) ||
           chatNote(current.latest.words, delegated) !== request.note
         ) {
           return yield* new DecisionInboxStaleError({ itemId });
         }
+        if (!matchesSideChatChoice(item, request.values, current.latest.words.trim(), delegated))
+          return yield* new DecisionChatError({ reason: "unclear_answer" });
         saidInChat = { threadId, messageId, delegated };
       }
       const submit = source.client.submitDecision({
@@ -1913,14 +1927,22 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
     "DecisionInbox.sideChatAnswer",
   )(function* (input) {
     const chat = yield* readChat(input.threadId);
-    if (
-      !chat?.latest ||
-      chat.latest.messageId !== input.messageId ||
-      Object.hasOwn(input.rows ?? {}, "choice")
-    )
-      return yield* invalidChat();
+    if (!chat?.latest || chat.latest.messageId !== input.messageId)
+      return yield* new DecisionInboxSideChatError({
+        code: "invalid_request",
+        refusal: chat?.latest ? "stale_answer" : "missing_answer",
+      });
+    if (Object.hasOwn(input.rows ?? {}, "choice"))
+      return yield* new DecisionInboxSideChatError({
+        code: "invalid_request",
+        refusal: "invalid_answer",
+      });
     const note = chatNote(chat.latest.words, input.delegated);
-    if (note.length > 4000) return yield* invalidChat();
+    if (note.length > 4000)
+      return yield* new DecisionInboxSideChatError({
+        code: "invalid_request",
+        refusal: "long_answer",
+      });
     const values = {
       ...input.rows,
       ...(input.choice === undefined ? {} : { choice: input.choice }),
@@ -1938,16 +1960,37 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
       undefined,
       input,
     ).pipe(
-      Effect.mapError((cause) =>
-        cause._tag === "DecisionInboxUnavailableError" && cause.reason !== "command_refused"
-          ? new DecisionInboxSideChatError({
+      Effect.mapError((cause) => {
+        const refused = (refusal: NonNullable<DecisionInboxSideChatError["refusal"]>) =>
+          new DecisionInboxSideChatError({ code: "invalid_request", refusal, cause });
+        switch (cause._tag) {
+          case "DecisionChatError":
+            return cause.reason === "thread"
+              ? new DecisionInboxSideChatError({ code: "decision_mismatch", cause })
+              : refused(cause.reason);
+          case "DecisionInboxGuardError":
+            return refused("guarded");
+          case "DecisionInboxAnswerInvalidError":
+            return refused(cause.problem === "incomplete" ? "incomplete_answer" : "invalid_answer");
+          case "DecisionInboxStaleError":
+            return refused("stale_answer");
+          case "DecisionInboxItemClosedError":
+            return new DecisionInboxSideChatError({ code: "closed", cause });
+          case "DecisionInboxItemNotFoundError":
+            return new DecisionInboxSideChatError({ code: "not_found", cause });
+          case "DecisionInboxNotConfiguredError":
+            return new DecisionInboxSideChatError({ code: "not_configured", cause });
+          case "DecisionInboxUnavailableError":
+            if (cause.reason === "command_refused") return refused("answer_denied");
+            return new DecisionInboxSideChatError({
               code: cause.reason === "answer_unconfirmed" ? "outcome_unknown" : "unavailable",
               cause,
-            })
-          : invalidChat(cause),
-      ),
+            });
+        }
+      }),
     );
-    if (!("recordedChoice" in receipt)) return yield* invalidChat();
+    if (!("recordedChoice" in receipt))
+      return yield* new DecisionInboxSideChatError({ code: "outcome_unknown" });
     return { message: "Recorded: " + receipt.recordedChoice };
   });
 

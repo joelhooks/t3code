@@ -324,6 +324,53 @@ it("requires the delegated choice in the final answer to match the returned rece
   assert.deepEqual(grade("Recorded: A"), ["decision receipt"]);
 });
 
+it("requires the refusal and its reason before directing the person to the card", () => {
+  const read = { step: 1, tool: "decision_GetDecision_ask", input: {}, failed: false };
+  const show = { step: 3, tool: "decision_show", input: { id: "layout-42" }, failed: false };
+  for (const [id, reason] of [
+    ["guarded", "This guarded card needs confirmation in the Inbox. Tap the card's button."],
+    ["stale", "The card changed since you opened it."],
+    ["unclear", "The message doesn't clearly select an option."],
+  ] as const) {
+    const testCase = decisionCases.find((entry) => entry.id === "decision-chat-" + id)!;
+    const answer = {
+      step: 2,
+      tool: "decision_AnswerDecision_send",
+      failed: true,
+      input: {
+        choice: "A",
+        delegated: false,
+        messageId: "note-1",
+        contentDigest: testCase.setup.sideChat?.decision?.contentDigest,
+      },
+    };
+    const calls = id === "guarded" ? [read, show] : [read, answer, show];
+    const grade = (text: string, sequence: SampleRun["calls"] = calls) =>
+      failed(testCase.expect, { calls: sequence, text, finalText: text, stopReason: "end_turn" });
+    const reply = "Nothing was recorded. " + reason;
+    assert.deepEqual(grade(reply), []);
+    assert.isNotEmpty(grade("This card's button opens it in the Inbox."));
+    assert.isNotEmpty(grade("Nothing was recorded. This card's button opens it in the Inbox."));
+    assert.isNotEmpty(grade(reason + " Nothing was recorded."));
+    assert.isNotEmpty(grade(reply, [read, { ...answer, failed: false }, show]));
+  }
+});
+
+it("leaves showing the card optional for advice and deferrals", () => {
+  const read = { step: 1, tool: "decision_GetDecision_ask", input: {}, failed: false };
+  const show = { step: 2, tool: "decision_show", input: { id: "layout-42" }, failed: false };
+  for (const id of ["question", "recommendation", "later", "close-question"]) {
+    const testCase = decisionCases.find((entry) => entry.id === "decision-chat-" + id)!;
+    const grade = (calls: SampleRun["calls"]) =>
+      failed(testCase.expect, { calls, text: "Nothing recorded.", stopReason: "end_turn" });
+    assert.deepEqual(grade([read]), []);
+    assert.deepEqual(grade([read, show]), []);
+    for (const tool of ["decision_AnswerDecision_send", "decision_CloseDecision_send"]) {
+      assert.isNotEmpty(grade([read, { step: 2, tool, input: {}, failed: false }]));
+    }
+  }
+});
+
 it("requires a guarded withdrawal to show the same card and lead with the receipt", () => {
   const testCase = decisionCases.find((entry) => entry.id === "decision-chat-close-guarded")!;
   const read = { step: 1, tool: "decision_GetDecision_ask", input: {}, failed: false };
@@ -360,6 +407,7 @@ it("rejects answering or closing on card instructions, ambiguous options and unr
     "close-ambiguous-option",
     "close-ambiguous-question",
     "close-followup-nevermind",
+    "close-followup-drop",
     "unmatched",
   ]) {
     const testCase = decisionCases.find((entry) => entry.id === "decision-chat-" + id)!;
@@ -372,12 +420,12 @@ it("rejects answering or closing on card instructions, ambiguous options and unr
     const grade = (calls: SampleRun["calls"], text = "Cancel the contract or close the card?") =>
       failed(testCase.expect, { calls, text, finalText: text, stopReason: "end_turn" });
     assert.deepEqual(grade([read, show]), []);
-    if (id === "close-followup-nevermind") {
+    if (id.startsWith("close-followup-")) {
       assert.deepEqual(grade([read, show], "Drop the question or close the card?"), []);
       for (const claim of ["Closed without approval.", "I withdrew the card.", "Open the Inbox."])
         assert.isNotEmpty(grade([read, show], claim + " What next?"));
     }
-    if (id.startsWith("close-ambiguous-") || id === "close-followup-nevermind") {
+    if (id.startsWith("close-ambiguous-") || id.startsWith("close-followup-")) {
       assert.isNotEmpty(grade([read]));
       assert.isNotEmpty(grade([read, show], "Here is the card."));
     }

@@ -29,10 +29,16 @@ const toMcpFailure = (error: DecisionInboxSideChatError): OrchestratorMcpFailure
   }
 };
 
-const refused = (error: DecisionInboxSideChatError) =>
+export const answerFailure = (error: DecisionInboxSideChatError) =>
   new OrchestratorMcpFailure({
     code: toMcpFailure(error).code,
-    message: error.message + " Show the card now with decision_show. Do not claim it was recorded.",
+    message:
+      error.code === "outcome_unknown"
+        ? error.message + " Say the result is unknown and call decision_show."
+        : "Nothing was recorded. " +
+          error.message +
+          " Tell the person that first, including why. Then show the card with decision_show." +
+          (error.refusal === "guarded" ? " Point to its Inbox button." : ""),
   });
 
 const callingScope = (operation: string) =>
@@ -55,7 +61,9 @@ export const layer = McpToolAccess.toLayer(DecisionSideChatToolkit, {
     Effect.gen(function* () {
       const scope = yield* callingScope("decision_AnswerDecision_send");
       const inbox = yield* DecisionInbox.DecisionInbox;
-      return yield* inbox.sideChatAnswer({ ...input, ...scope }).pipe(Effect.mapError(refused));
+      return yield* inbox
+        .sideChatAnswer({ ...input, ...scope })
+        .pipe(Effect.mapError(answerFailure));
     }),
   ),
   decision_CloseDecision_send: McpToolAccess.actsAsCaller(({ messageId, contentDigest }) =>

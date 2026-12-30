@@ -61,7 +61,7 @@ const filler = new Set(
     .split(" "),
 );
 
-function tokens(text: string, delegated = false): readonly string[] {
+function tokens(text: string): readonly string[] {
   const normalized = text
     .normalize("NFKC")
     .toLowerCase()
@@ -70,12 +70,7 @@ function tokens(text: string, delegated = false): readonly string[] {
     .replace(/n['’]t\b/gu, " not")
     .replace(/['’](?:s|m|re)\b/gu, "")
     .replace(/\+\s*1(?!\d)|:thumbs?_?up:|:skin-tone-\d:/gu, " ");
-  const answer = delegated
-    ? normalized
-        .replace(/\b(?:does\s+)?not\s+(?:really\s+)?(?:care|matter|mind|know)\b/gu, " ")
-        .replace(/^\s*not\s+sure\b(?!\s+you\s+should\b)|\bnot\s+sure(?=\s*[,.])/gu, " ")
-    : normalized;
-  return answer.match(/[\p{L}\p{N}\p{M}]+/gu) ?? [];
+  return normalized.match(/[\p{L}\p{N}\p{M}]+/gu) ?? [];
 }
 
 function isFiller(word: string) {
@@ -235,8 +230,8 @@ function withdrawal(text: string) {
 }
 
 function withdrawalDirective(directive: string) {
-  const named = /^(never ?mind|nvm) this card$/u.exec(directive);
-  if (named) return { directive, verb: named[1], card: "card", explicit: true };
+  const named = /^(never ?mind|nvm)(?:, ?close)? (this|the) card$/u.exec(directive);
+  if (named) return { directive, verb: named[1], card: "card", explicit: named[2] === "this" };
   const command = closeCommand.exec(directive);
   if (command) {
     const [, lead, verb, target, card] = command;
@@ -269,7 +264,8 @@ export function isSideChatCloseRequest(
   // After the opener, the person may be dropping their last question.
   if (options?.followUp && !request.card && !request.explicit) {
     const action = request.verb ?? request.directive;
-    if (/^(?:never ?mind|nvm|laisse tomber|forget|scratch|abort)\b/u.test(action)) return false;
+    if (/^(?:never ?mind|nvm|laisse tomber|forget|scratch|abort|drop)\b/u.test(action))
+      return false;
     if (
       cancelAction.test(action) &&
       !/karte|tarjeta|carte|カード|카드|cartão|карточку|kortet|卡片/u.test(request.directive)
@@ -291,25 +287,36 @@ export function isSideChatCloseRequest(
     : !statusFitsOption(item, request.directive);
 }
 
-function delegatedPick(words: readonly string[], question: boolean) {
-  const phrase = words.join(" ");
-  if (
-    question &&
-    !/^(?:can|could|would|will) you (?:just |please )?(?:pick|choose|decide)\b/u.test(phrase)
-  )
-    return false;
-  if (/\b(?:what|which) (?:do|would) you\b/u.test(phrase)) return false;
-  const we = words.indexOf("we");
-  if (we !== -1 && words.includes("decide", we + 1)) return false;
-  if (/\b(?:later|tomorrow|i (?:ll |will )?decide|let me decide)\b/u.test(phrase)) return false;
+// Only a complete handoff authorizes a pick. Indifference is a lead-in, never
+// something to strip from the middle of a discussion.
+function delegatedPick(text: string) {
+  const phrase = text
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/’/gu, "'")
+    .replace(/[,.!。、…\s]+/gu, " ")
+    .trim()
+    .replace(/^(?:(?:ok|okay|yes|yeah|yep|sure|please|pls|just) )+/u, "")
+    .replace(
+      /^(?:(?:i )?(?:don't|dont|do not) (?:really )?(?:care|mind|know)|(?:it )?(?:doesn't|doesnt|does not) matter|(?:i'm |i am )?not sure|fuck it) /u,
+      "",
+    )
+    .replace(/^(?:please |pls |just )+/u, "")
+    .replace(/ (?:please|pls|thanks|thank you|thx)$/u, "");
   return (
-    /(?:^| )(?:pick|choose|decide|your call|up to you|whatever you think|rec|recommend|recommendation|surprise me|suggest|suggestion|dealer choice|best one|best option)(?: |$)/u.test(
+    /^(?:can|could|would|will) you (?:just |please )?(?:pick|choose|decide)(?: one)?(?: for me)?[?؟]?$/u.test(
       phrase,
     ) ||
-    /(?:^| )(?:wähl|wähle|entscheide|deine wahl|deine entscheidung|empfehlung|elige|tú decides|recomendación|choisis|décide|à toi de choisir|recommandation|wybierz|zdecyduj|twój wybór|escolha|escolhe|decida|recomendação|выбери|реши|на твой выбор|välj|bestäm|du väljer|du bestämmer)(?: |$)/u.test(
+    /^(?:(?:you )?(?:pick|choose|decide)(?: one)?(?: for me)?|your call|up to you|whatever you think|surprise me|dealer'?s choice)$/u.test(
       phrase,
     ) ||
-    /選んで|決めて|任せします|任せます|任せる|골라|정해 줘|결정해|你选|你来选|你来决定|帮我选|你决定|你選|你來選|你來決定|幫我選/u.test(
+    /^(?:(?:go with|use) your (?:rec|recommendation|suggestion)|(?:do|go with) what you (?:recommend|suggest))$/u.test(
+      phrase,
+    ) ||
+    /^(?:(?:wähl|wähle|entscheide)(?: du| für mich)?|deine wahl|deine entscheidung|elige(?: tú| por mí)?|tú decides|choisis|décide|à toi de choisir|(?:ty )?(?:wybierz|zdecyduj)|twój wybór|escolha|escolhe|decida|você decide|(?:выбери|реши)(?: за меня)?|на твой выбор|välj|bestäm|du väljer|du bestämmer)$/u.test(
+      phrase,
+    ) ||
+    /^(?:選んで|決めて|お?任せ(?:します|ます|る)|(?:골라|정해|결정해)(?: ?줘)?|你选|你来选|你来决定|帮我选|你决定|你選|你來選|你來決定|幫我選)$/u.test(
       phrase,
     )
   );
@@ -354,11 +361,10 @@ export function matchesSideChatChoice(
   const request = withdrawal(text);
   if (request && (request === "ambiguous" || delegated || request.verb === request.directive))
     return false;
-  const words = tokens(text, delegated);
+  if (delegated) return delegatedPick(text);
+  const words = tokens(text);
   if (words.includes("not") || words.includes("never")) return false;
-  const question = isSideChatQuestion(text, words);
-  if (delegated) return delegatedPick(words, question);
-  if (question) return false;
+  if (isSideChatQuestion(text, words)) return false;
   return item.choices.every((choice) => {
     const index = choice.options.findIndex((option) => option.id === values[choice.key]);
     const option = choice.options[index];
@@ -495,7 +501,7 @@ export function readSideChatMessages(
       !fromPerson(message) ||
       message.attachments.length ||
       !trimmed ||
-      bareAgreement(trimmed, item) ||
+      (bareAgreement(trimmed, item) && !delegatedPick(trimmed)) ||
       DECISION_SIDE_CHAT_STARTERS.some((starter) => starter === trimmed) ||
       (message !== opening && (stamp?.typedByPerson !== true || message.context?.records.length))
     )

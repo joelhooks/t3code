@@ -18,6 +18,7 @@ import {
 import { hashDecisionContent } from "@t3tools/shared/decisionInbox";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
+import * as Record from "effect/Record";
 import * as Schema from "effect/Schema";
 
 export interface DecisionInboxSnapshot {
@@ -123,6 +124,19 @@ export class DecisionInboxUndoUnsupportedError extends Schema.TaggedError<Decisi
   }
 }
 
+export const chatAnswerRefusals = {
+  guarded: "This guarded card needs confirmation in the Inbox.",
+  answer_disabled: "Side-chat answers are off or unavailable.",
+  ineligible_answer: "Only reversible decisions with choices can be answered here.",
+  unclear_answer: "The message doesn't clearly select that option or ask me to pick.",
+  missing_answer: "I couldn't verify a new answer from you in this chat.",
+  stale_answer: "The card or message changed or is no longer current.",
+  incomplete_answer: "The card rejected the answer because it needs a selection for every choice.",
+  invalid_answer: "The selection doesn't match the choices on this card.",
+  long_answer: "The message is too long to record as an answer.",
+  answer_denied: "The decision service refused permission to answer this card.",
+} as const;
+
 export class DecisionInboxSideChatError extends Schema.TaggedError<DecisionInboxSideChatError>()(
   "DecisionInboxSideChatError",
   {
@@ -142,6 +156,7 @@ export class DecisionInboxSideChatError extends Schema.TaggedError<DecisionInbox
       "outcome_unknown",
       "unavailable",
     ]),
+    refusal: Schema.optionalKey(Schema.Literals(Record.keys(chatAnswerRefusals))),
     decisionId: Schema.optional(Schema.String),
     cause: Schema.optional(Schema.Defect()),
   },
@@ -171,7 +186,9 @@ export class DecisionInboxSideChatError extends Schema.TaggedError<DecisionInbox
       case "closed":
         return "The bound decision card is already closed.";
       case "invalid_request":
-        return "The decision side-chat request was rejected.";
+        return this.refusal
+          ? chatAnswerRefusals[this.refusal]
+          : "The decision side-chat request was rejected.";
       case "outcome_unknown":
         return "The submission outcome is unknown. Check the card before trying again.";
       case "unavailable":
