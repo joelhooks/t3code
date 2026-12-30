@@ -464,6 +464,14 @@ const T3_MCP_TOOL_DEFINITIONS = {
   awakes_watch: tool(["Use", "Using", "Used", "thread watches"], "schedule-update"),
   decision_show: tool(["Show", "Showing", "Showed", "an Inbox decision"], "question-read"),
   decision_GetDecision_ask: tool(["Read", "Reading", "Read", "a decision card"], "question-read"),
+  decision_AnswerDecision_send: tool(
+    ["Record", "Recording", "Recorded", "a side-chat decision"],
+    "question-respond",
+  ),
+  decision_UndoDecision_send: tool(
+    ["Undo", "Undoing", "Undid", "a side-chat decision"],
+    "question-respond",
+  ),
   decision_AnnotateDecision_send: tool(
     ["Annotate", "Annotating", "Annotated", "a decision card"],
     "question-respond",

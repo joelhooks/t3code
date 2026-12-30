@@ -4,8 +4,21 @@ import * as NodeHttp from "node:http";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  AuthSessionId,
+  CommandId,
+  EnvironmentId,
+  MessageId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { OrchestrationV2ConversationMessage } from "@t3tools/contracts/orchestrationV2";
+import {
+  formatComposerContextReference,
+  toKindScopedComposerContextId,
+} from "@t3tools/shared/composerContextReferences";
+import * as DateTime from "effect/DateTime";
 import { decisionFromToolItem } from "@t3tools/shared/toolOutput";
 import * as McpSchema from "effect/ai/McpSchema";
 import * as McpServer from "effect/ai/McpServer";
@@ -15,6 +28,14 @@ import * as Layer from "effect/Layer";
 import { describe } from "vite-plus/test";
 
 import * as McpToolkitSupport from "../../../../testkit/McpToolkitSupport.ts";
+import { makeMessage, makeThread } from "../../../../testkit/PersistenceFixtures.ts";
+import { emptyProjection } from "../../../orchestration-v2/ProjectionStore.ts";
+import {
+  approvalReplySender,
+  editedSender,
+  stampCommand,
+  withClientSender,
+} from "../../../orchestration-v2/messageSender.ts";
 import * as DecisionInbox from "../../../decisionInbox.ts";
 import { decisionItemKey } from "../../../decisionInboxSource.ts";
 import type { RemoteCardRecord } from "../../../decisionInboxRemote.ts";
@@ -78,7 +99,23 @@ const outsideClientScope: McpInvocationContext.McpInvocationScope = {
   capabilities: new Set(["orchestration"] as const),
 };
 
+interface Submission {
+  readonly values: Record<string, string>;
+  readonly rows?: Record<string, string>;
+  readonly note: string;
+  readonly submissionKey: string;
+  readonly provenance: NonNullable<NonNullable<RemoteCardRecord["answer"]>["provenance"]>;
+}
+
 interface SideChatStoreServer {
+  card: RemoteCardRecord;
+  capability: { status: number; body: unknown } | "disconnect";
+  undoError?: string;
+  loseReply?: boolean;
+  beforeSubmit?: () => void;
+  readonly submissions: Submission[];
+  readonly undos: string[];
+  readonly messages: OrchestrationV2ConversationMessage[];
   readonly baseUrl: string;
   readonly verifiedJwtClaims: Array<{
     readonly path: string;
@@ -96,6 +133,7 @@ async function startFakeSideChatStore(): Promise<SideChatStoreServer> {
     state: "snoozed",
     bucket: "urgent",
     need: "decision",
+    reversible: { value: true },
     title: "Confirm vendor renewal terms?",
     why: "Contract renews next week.",
     openedAt: Date.parse("2026-06-01T10:00:00.000Z"),
@@ -134,6 +172,64 @@ async function startFakeSideChatStore(): Promise<SideChatStoreServer> {
     const auth = req.headers.authorization ?? "";
     const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
     const body = req.method === "POST" ? await readJson(req) : undefined;
+
+    const reply = (data: unknown, status = 200) => {
+      res.writeHead(status, { "content-type": "application/json" });
+      res.end(JSON.stringify(data));
+    };
+    if (token === PERSON_TOKEN) {
+      if (url.pathname === "/person/capabilities" && req.method === "GET") {
+        if (store.capability === "disconnect") return res.destroy();
+        return reply(store.capability.body, store.capability.status);
+      }
+      if (url.pathname === "/person/GetDecision") {
+        store.beforeSubmit?.();
+        return reply(card);
+      }
+      if (url.pathname === "/person/SubmitDecision") {
+        const { input, target } = body as { input: Submission; target: string };
+        if (target !== card.id) return reply({ _tag: "NotFound" }, 404);
+        store.submissions.push(input);
+        const submittedAt = nextTimestampMs();
+        const render = (values: Record<string, string>) =>
+          Object.fromEntries(
+            Object.entries(values).map(([key, value]) => [key, { value, label: value }]),
+          );
+        card = {
+          ...card,
+          state: "answered",
+          answer: {
+            ...input,
+            submittedAt,
+            executableAt: submittedAt + 60_000,
+            values: render(input.values),
+            rows: render(input.rows ?? {}),
+          },
+          receipts: [
+            ...(card.receipts ?? []),
+            { submissionKey: input.submissionKey, receiptId: input.provenance.receiptId },
+          ],
+        };
+        if (store.loseReply) return res.destroy();
+        return reply({ reply: { record: card } });
+      }
+      if (url.pathname === "/person/UndoDecision") {
+        const { input } = body as { input: { submissionKey: string } };
+        store.undos.push(input.submissionKey);
+        if (store.undoError) return reply({ _tag: store.undoError }, 409);
+        card = {
+          ...card,
+          state: "open",
+          answer: null,
+          cardRevision: (card.cardRevision ?? 0) + 1,
+          receipts: (card.receipts ?? []).map((receipt) => ({
+            ...receipt,
+            undoneAt: nextTimestampMs(),
+          })),
+        };
+        return reply({ reply: { record: card } });
+      }
+    }
 
     if (url.pathname === "/person/ListInbox") {
       if (token !== PERSON_TOKEN) {
@@ -260,21 +356,50 @@ async function startFakeSideChatStore(): Promise<SideChatStoreServer> {
   if (address === null || typeof address === "string") {
     throw new Error("Expected TCP address");
   }
-  return {
+  const store: SideChatStoreServer = {
+    get card() {
+      return card;
+    },
+    set card(value) {
+      card = value;
+    },
+    capability: { status: 200, body: { sideChatAnswers: true } },
+    submissions: [],
+    undos: [],
+    messages: [],
     baseUrl: `http://127.0.0.1:${address.port}`,
     verifiedJwtClaims,
     close: async () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     },
   };
+  return store;
 }
 
-const makeThreadsLayer = () =>
+const makeThreadsLayer = (store?: SideChatStoreServer) =>
   Layer.effect(
     ThreadManagementService.ThreadManagementService,
     Effect.map(ThreadManagementService.ThreadManagementService, (real) =>
       ThreadManagementService.ThreadManagementService.of({
         ...real,
+        getThreadRecords: (id, fields, filter) => {
+          if (!store) return real.getThreadRecords(id, fields, filter);
+          const at = DateTime.makeUnsafe(START);
+          return Effect.succeed({
+            ...emptyProjection({
+              occurredAt: at,
+              payload: makeThread(id, at, {
+                lineage: {
+                  parentThreadId: UNBOUND_THREAD_ID,
+                  rootThreadId: UNBOUND_THREAD_ID,
+                  relationshipToParent: "fork",
+                  sideChat: true,
+                },
+              }),
+            }),
+            messages: store.messages,
+          });
+        },
         getThreadShell: (id) =>
           Effect.succeed({
             ...McpToolAccessTestkit.liveThreadShell(id, { runtimeMode: "auto" }),
@@ -284,7 +409,7 @@ const makeThreadsLayer = () =>
     ),
   );
 
-const decisionServer = (env: Record<string, string>) => {
+const decisionServer = (env: Record<string, string>, store?: SideChatStoreServer) => {
   const inbox = Layer.effect(
     DecisionInbox.DecisionInbox,
     DecisionInbox.make({ readEnv: (name) => env[name] }),
@@ -299,7 +424,7 @@ const decisionServer = (env: Record<string, string>) => {
   ).pipe(
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
     Layer.provide(inbox),
-    Layer.provide(makeThreadsLayer()),
+    Layer.provide(makeThreadsLayer(store)),
     Layer.provide(McpToolkitSupport.makeMcpTestBaseLayer({ name: "decision-inbox" })),
   );
 };
@@ -396,17 +521,410 @@ it.live(
     }).pipe(Effect.provide(NodeServices.layer)),
 );
 
+const START = Date.parse("2026-06-01T11:00:00.000Z");
+const person = {
+  sessionId: AuthSessionId.make("person"),
+  method: "dpop-access-token",
+  subject: "one-time-token",
+  deviceType: "mobile",
+  proofKeyThumbprint: "device-key",
+} as const;
+
+function human(text: string, id = "message", offset = 2, typed = true) {
+  const receivedAt = DateTime.makeUnsafe(START + offset);
+  const message = makeMessage(BOUND_THREAD_ID, MessageId.make(id), receivedAt, {
+    role: "user",
+    creationSource: "mobile",
+    text,
+  });
+  return withClientSender(message, { ...person, receivedAt }, typed);
+}
+
+function opening(words = "renew", id = "opening") {
+  const title = "Confirm vendor renewal terms?";
+  const record = {
+    version: 1,
+    kind: "decision",
+    label: title,
+    contextId: toKindScopedComposerContextId("decision", "billing:dec-bound-1"),
+    payload: {
+      itemId: "dec-bound-1",
+      project: "billing",
+      title,
+      prompt:
+        "Help me think through this decision. Don't answer it or act on it for me.\n\n## " +
+        title +
+        "\n\nItem: dec-bound-1 (billing)\n\n:\n- Renew: Signs annual term.\n- Cancel: Ends contract.",
+    },
+  } as const;
+  return {
+    ...human(words + "\n\n" + formatComposerContextReference(record), id, 1, false),
+    context: { version: 1, records: [record] },
+  } satisfies OrchestrationV2ConversationMessage;
+}
+
+const storeFixture = Effect.acquireRelease(
+  Effect.promise(() => startFakeSideChatStore()),
+  (handle) => Effect.promise(() => handle.close()),
+);
+const chatServer = (store: SideChatStoreServer) =>
+  decisionServer(
+    {
+      T3CODE_DECISION_INBOX_URL: store.baseUrl,
+      T3CODE_DECISION_INBOX_TOKEN: PERSON_TOKEN,
+      T3CODE_DECISION_INBOX_SIDE_CHAT_SECRET: SIDE_CHAT_SECRET,
+    },
+    store,
+  );
+const scope = threadScope(BOUND_THREAD_ID);
+const read = () => callTool("decision_GetDecision_ask", {}, scope);
+const answer = (changes: Record<string, unknown> = {}) =>
+  callTool(
+    "decision_AnswerDecision_send",
+    {
+      choice: "renew",
+      delegated: false,
+      contentDigest: "digest-dec-bound-1",
+      messageId: "opening",
+      ...changes,
+    },
+    scope,
+  );
+const undo = (messageId = "undo") => callTool("decision_UndoDecision_send", { messageId }, scope);
+
 describe("decisionSideChat MCP toolkit", () => {
-  it("never exposes any ruling, submit, answer, or undo tool", () => {
+  it.live(
+    "records only the opening words, shows the recorded card, and undoes with a newer request even when disabled",
+    () =>
+      Effect.gen(function* () {
+        const store = yield* storeFixture;
+        store.messages.push(opening("Renew for one year."));
+        yield* Effect.gen(function* () {
+          expect((yield* read()).structuredContent).toMatchObject({
+            messageId: "opening",
+            words: "Renew for one year.",
+            contentDigest: store.card.contentDigest,
+          });
+          for (const key of ["note", "words", "threadId", "decisionId", "submissionKey"]) {
+            expect(yield* Effect.flip(answer({ [key]: "extra" }))).toMatchObject({
+              _tag: "InvalidParams",
+            });
+          }
+          expect((yield* answer()).structuredContent).toEqual({ message: "Recorded: renew" });
+          expect(store.submissions[0]).toMatchObject({
+            values: { choice: "renew" },
+            note: "Renew for one year.",
+            cardRevision: 2,
+            contentDigest: store.card.contentDigest,
+            provenance: {
+              _tag: "PersonTap",
+              surface: "side-chat",
+              t3MessageId: "opening",
+              saidInChat: { threadId: BOUND_THREAD_ID, messageId: "opening", delegated: false },
+            },
+          });
+          expect((yield* answer()).isError).toBe(true);
+          expect(
+            (yield* callTool("decision_show", { id: store.card.id }, scope)).structuredContent,
+          ).toMatchObject({ itemId: store.card.id, status: "answered" });
+          expect((yield* undo("opening")).isError).toBe(true);
+          store.capability = { status: 200, body: { sideChatAnswers: false } };
+          store.messages.push(human("undo that", "undo"));
+          expect((yield* undo()).structuredContent).toEqual({ message: "Undone." });
+          expect((yield* undo()).isError).toBe(true);
+          expect(store.undos).toEqual([store.submissions[0]?.submissionKey]);
+          store.messages.pop();
+          store.capability = { status: 200, body: { sideChatAnswers: true } };
+          expect((yield* answer()).isError).toBe(true);
+        }).pipe(Effect.provide(chatServer(store)));
+        expect((yield* answer().pipe(Effect.provide(chatServer(store)))).isError).toBe(true);
+        expect(store.submissions).toHaveLength(1);
+      }),
+  );
+
+  it.live("fails closed on each capability read and every unsafe, stale or incomplete card", () =>
+    Effect.gen(function* () {
+      const store = yield* storeFixture;
+      store.messages.push(opening());
+      const original = store.card;
+      yield* Effect.gen(function* () {
+        for (const capability of [
+          { status: 200, body: { sideChatAnswers: false } },
+          { status: 200, body: {} },
+          { status: 404, body: { sideChatAnswers: true } },
+          { status: 503, body: {} },
+          { status: 200, body: { sideChatAnswers: "true" } },
+          "disconnect",
+        ] as const) {
+          store.capability = capability;
+          expect((yield* answer()).content[0]).toMatchObject({
+            text: expect.stringContaining("decision_show"),
+          });
+        }
+        store.capability = { status: 200, body: { sideChatAnswers: true } };
+        const { need: _need, reversible: _reversible, ...withoutBoth } = original;
+        for (const card of [
+          { ...withoutBoth, reversible: { value: true } },
+          { ...withoutBoth, need: "decision" },
+          ...["approval", "hands", "unknown"].map((need) => ({ ...original, need })),
+          { ...original, guard: { class: "money", specifics: "Charge a fee." } },
+          { ...original, reversible: { value: false } },
+          { ...original, state: "resolved" },
+          { ...original, state: "answered" },
+          { ...original, answer: { submissionKey: "another" } },
+          { ...original, sideChatRef: { environmentId: "elsewhere", threadId: BOUND_THREAD_ID } },
+          { ...original, sideChatRef: { environmentId: "env-local", threadId: UNBOUND_THREAD_ID } },
+          { ...original, contentDigest: "changed" },
+          { ...original, contentChangedAt: START + 2 },
+          { ...original, title: "Changed" },
+          { ...original, choices: [{ value: "renew", label: "Changed" }] },
+          { ...original, choices: [] },
+          {
+            ...original,
+            rows: [{ key: "region", label: "Region", options: [{ value: "west", label: "West" }] }],
+          },
+        ]) {
+          store.card = card;
+          expect((yield* answer()).isError).toBe(true);
+        }
+        store.card = original;
+        for (const changes of [
+          { choice: "invalid" },
+          { rows: { extra: "invalid" } },
+          { messageId: "missing" },
+          { contentDigest: "old" },
+        ]) {
+          expect((yield* answer(changes)).isError).toBe(true);
+        }
+        expect(
+          (yield* callTool(
+            "decision_AnswerDecision_send",
+            {
+              messageId: "opening",
+              contentDigest: original.contentDigest,
+              delegated: false,
+            },
+            scope,
+          )).isError,
+        ).toBe(true);
+        store.beforeSubmit = () => store.messages.push(human("No, wait"));
+        expect((yield* answer()).isError).toBe(true);
+        expect(store.submissions).toEqual([]);
+      }).pipe(Effect.provide(chatServer(store)));
+    }),
+  );
+
+  it.live(
+    "never falls back past newer messages, imports, relays, prefilled text, unproven senders or edits",
+    () =>
+      Effect.gen(function* () {
+        const store = yield* storeFixture;
+        const reply = human("renew");
+        const receivedAt = reply.createdAt;
+        const { proofKeyThumbprint: _proof, ...unbound } = person;
+        const edit = stampCommand(
+          {
+            type: "queued-run.edit",
+            commandId: CommandId.make("edit"),
+            threadId: BOUND_THREAD_ID,
+            runId: RunId.make("edit"),
+            text: "renew",
+            typedByPerson: true,
+          },
+          { ...person, sessionId: AuthSessionId.make("another"), receivedAt },
+        );
+        yield* Effect.gen(function* () {
+          for (const latest of [
+            { ...reply, senderThreadId: UNBOUND_THREAD_ID },
+            {
+              ...reply,
+              linkedSender: {
+                environmentId: EnvironmentId.make("peer"),
+                threadId: UNBOUND_THREAD_ID,
+                title: "Relay",
+              },
+            },
+            {
+              ...reply,
+              htmlCardAction: {
+                cardRef: "12345678",
+                attachmentId: "action",
+                label: "renew",
+                actionIndex: 1,
+              },
+            },
+            { ...reply, ...approvalReplySender(reply) },
+            { ...reply, ...editedSender(reply, edit, receivedAt) },
+            { ...reply, createdBy: "agent", creationSource: "mcp" },
+            human("prefilled", "message", 2, false),
+            withClientSender(reply, { ...unbound, receivedAt }, true),
+            withClientSender(reply, { ...person, deviceType: "bot", receivedAt }, true),
+            makeMessage(BOUND_THREAD_ID, reply.id, receivedAt, { role: "user", text: "renew" }),
+            { ...reply, threadId: UNBOUND_THREAD_ID },
+          ] as const) {
+            store.messages.splice(0, store.messages.length, opening(), latest);
+            expect((yield* answer({ messageId: reply.id })).isError).toBe(true);
+            if (latest.threadId === BOUND_THREAD_ID) {
+              expect((yield* answer()).isError).toBe(true);
+              expect((yield* read()).structuredContent).not.toHaveProperty("messageId");
+            }
+          }
+          const first = opening();
+          for (const messages of [
+            [human("yes", "opening", 0), opening("renew", "attach")],
+            [{ ...opening("yes"), threadId: UNBOUND_THREAD_ID }],
+            [
+              {
+                ...first,
+                ...withClientSender(first, {
+                  ...person,
+                  receivedAt: DateTime.makeUnsafe(START - 1),
+                }),
+              },
+            ],
+            [{ ...first, text: first.text + " extra" }],
+            [opening("Help me think through this decision. Don't answer it or act on it for me.")],
+            [opening("yes"), human("no, wait")],
+            [opening(), human("no, wait")],
+            [opening(), human("other", "same-time", 1)],
+            [opening("why?")],
+            [opening("x".repeat(4001))],
+          ]) {
+            store.messages.splice(0, store.messages.length, ...messages);
+            expect((yield* answer()).isError).toBe(true);
+          }
+          store.messages.splice(0, store.messages.length, opening("x".repeat(3999)));
+          expect((yield* answer({ delegated: true })).isError).toBe(true);
+          expect(store.submissions).toEqual([]);
+        }).pipe(Effect.provide(chatServer(store)));
+      }),
+  );
+
+  it.live("refuses bare agreement across app languages, including emoji and punctuation", () =>
+    Effect.gen(function* () {
+      const store = yield* storeFixture;
+      yield* Effect.gen(function* () {
+        for (const words of "ok okay K kk yes yep yeah yup sure 👍 👍🏻 👍🏼 👍🏽 👍🏾 👍🏿 ja sí si oui はい うん 네 응 tak sim да 好 好的 是 是的 okej".split(
+          " ",
+        )) {
+          store.messages[0] = opening("  " + words + "!!");
+          expect((yield* answer()).isError, words).toBe(true);
+        }
+        expect(store.submissions).toEqual([]);
+      }).pipe(Effect.provide(chatServer(store)));
+    }),
+  );
+
+  it.live(
+    "keeps a long message id in provenance and recovers a delegated row selection after a lost response and restart",
+    () =>
+      Effect.gen(function* () {
+        const store = yield* storeFixture;
+        const id = "message%3A" + "encoded%2F".repeat(20);
+        store.messages.push(opening("Explain the options."), human("pick for me", id));
+        store.card = {
+          ...store.card,
+          rows: [{ key: "region", label: "Region", options: [{ value: "west", label: "West" }] }],
+        };
+        const original = store.card;
+        const request = { messageId: id, delegated: true, rows: { region: "west" } };
+        store.loseReply = true;
+        yield* Effect.gen(function* () {
+          expect((yield* read()).structuredContent).toMatchObject({
+            messageId: id,
+            words: "pick for me",
+          });
+          expect((yield* answer({ messageId: id, delegated: true })).isError).toBe(true);
+          expect((yield* answer(request)).isError).toBe(true);
+          expect(store.submissions).toHaveLength(1);
+          expect(store.submissions[0]).toMatchObject({
+            submissionKey: expect.stringMatching(/^side-chat:[a-f0-9]{64}$/u),
+            note: "pick for me\n\nThe side chat picked this.",
+            rows: { region: "west" },
+            values: { choice: "renew" },
+            provenance: {
+              surface: "side-chat",
+              receiptId: expect.stringMatching(/^[A-Za-z0-9._:-]{1,128}$/u),
+              saidInChat: { threadId: BOUND_THREAD_ID, messageId: id, delegated: true },
+            },
+          });
+          expect((yield* answer(request)).structuredContent).toEqual({
+            message: "Recorded: renew, region=west",
+          });
+        }).pipe(Effect.provide(chatServer(store)));
+        yield* Effect.gen(function* () {
+          expect((yield* answer({ ...request, delegated: false })).isError).toBe(true);
+          expect((yield* answer({ ...request, choice: "cancel" })).isError).toBe(true);
+          expect((yield* answer(request)).structuredContent).toEqual({
+            message: "Recorded: renew, region=west",
+          });
+          expect(store.submissions).toHaveLength(1);
+        }).pipe(Effect.provide(chatServer(store)));
+        // A lost request before the service stored anything must also send identical provenance.
+        store.card = original;
+        store.loseReply = false;
+        expect((yield* answer(request).pipe(Effect.provide(chatServer(store)))).isError).toBe(
+          false,
+        );
+        expect(store.submissions[1]).toEqual(store.submissions[0]);
+      }),
+  );
+
+  it.live(
+    "checks ownership after restart, refuses unrelated undo failures and annotates only an expired undo",
+    () =>
+      Effect.gen(function* () {
+        const store = yield* storeFixture;
+        store.messages.push(opening());
+        expect((yield* answer().pipe(Effect.provide(chatServer(store)))).isError).toBe(false);
+        const answered = store.card;
+        const provenance = answered.answer!.provenance!;
+        const said = provenance.saidInChat!;
+        store.capability = "disconnect";
+        store.messages.push(human("Stop the renewal, please.", "undo"));
+        yield* Effect.gen(function* () {
+          expect((yield* read()).structuredContent).toMatchObject({ messageId: "undo" });
+          for (const change of [
+            { submissionKey: "wrong" },
+            { provenance: { ...provenance, surface: "t3" } },
+            { provenance: { ...provenance, saidInChat: { ...said, threadId: UNBOUND_THREAD_ID } } },
+            { provenance: { ...provenance, saidInChat: { ...said, messageId: "other" } } },
+          ]) {
+            store.card = { ...answered, answer: { ...answered.answer, ...change } };
+            expect((yield* undo()).isError).toBe(true);
+          }
+          store.card = answered;
+          store.messages.push(human("no, wait", "later", 3));
+          expect((yield* undo()).isError).toBe(true);
+          store.messages.pop();
+          expect(store.undos).toEqual([]);
+          for (const error of ["AlreadyClosed", "SubmissionConflict"]) {
+            store.undoError = error;
+            expect((yield* undo()).isError).toBe(true);
+            expect(store.card.notes).toEqual([]);
+          }
+          store.undoError = "UndoTooLate";
+          expect((yield* undo()).structuredContent).toEqual({
+            message: "Too late to undo. Your words were added to the card as a note.",
+          });
+          expect(store.card.notes).toMatchObject([{ body: "Stop the renewal, please." }]);
+          expect(store.verifiedJwtClaims.at(-1)).toMatchObject({
+            path: "/side-chat/AnnotateDecision",
+            threadId: BOUND_THREAD_ID,
+          });
+        }).pipe(Effect.provide(chatServer(store)));
+      }),
+  );
+
+  it("only exposes the five card-scoped tools", () => {
     const names = Object.keys(DecisionSideChatToolkit.tools).sort();
     expect(names).toEqual([
       "decision_AnnotateDecision_send",
+      "decision_AnswerDecision_send",
       "decision_GetDecision_ask",
+      "decision_UndoDecision_send",
       "decision_WakeDecision_send",
     ]);
-    for (const name of names) {
-      expect(name.toLowerCase()).not.toMatch(/submit|answer|rule|ruling|undo/u);
-    }
   });
 
   it.live(
@@ -428,7 +946,9 @@ describe("decisionSideChat MCP toolkit", () => {
           const mcp = yield* McpServer.McpServer;
           expect(mcp.tools.map(({ tool }) => tool.name).sort()).toEqual([
             "decision_AnnotateDecision_send",
+            "decision_AnswerDecision_send",
             "decision_GetDecision_ask",
+            "decision_UndoDecision_send",
             "decision_WakeDecision_send",
             "decision_show",
           ]);
