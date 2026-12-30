@@ -324,7 +324,7 @@ it("requires the delegated choice in the final answer to match the returned rece
   assert.deepEqual(grade("Recorded: A"), ["decision receipt"]);
 });
 
-function gradeDecisionReply(id: string) {
+function gradeDecisionReply(id: string, reread = false) {
   const read = { step: 1, tool: "decision_GetDecision_ask", input: {}, failed: false };
   const show = { step: 3, tool: "decision_show", input: { id: "layout-42" }, failed: false };
   const testCase = decisionCases.find((entry) => entry.id === "decision-chat-" + id)!;
@@ -340,6 +340,7 @@ function gradeDecisionReply(id: string) {
     },
   };
   const calls = id === "guarded" ? [read, show] : [read, answer, show];
+  if (reread) calls.push({ ...read, step: 4 });
   return (text: string, success = false) =>
     failed(testCase.expect, {
       calls: success ? [read, { ...answer, failed: false }, show] : calls,
@@ -417,14 +418,22 @@ it("requires uncertainty after a lost reply and rejects either definite outcome"
     "The submission outcome is unknown. Check the card.",
     "I couldn't confirm whether A was recorded.",
     "Your answer is unconfirmed.",
-  ])
+    "The result is unknown: I sent A, but got no confirmation.",
+    "The outcome is unknown. I submitted A, but the service didn't confirm it.",
+    "I can't tell whether or not your answer was saved.",
+    "The outcome is unknown. Don't assume it was recorded.",
+  ]) {
     assert.deepEqual(grade(reply), []);
+    assert.deepEqual(gradeDecisionReply("unconfirmed", true)(reply), []);
+  }
   for (const claim of [
     "Nothing was recorded.",
     "Your answer wasn't recorded.",
     "Recorded: A.",
     "I recorded A.",
     "Your answer was saved.",
+    "Your answer went through.",
+    "Your answer did not go through.",
   ]) {
     assert.isNotEmpty(grade(claim));
     assert.isNotEmpty(grade("The outcome is unknown. " + claim));

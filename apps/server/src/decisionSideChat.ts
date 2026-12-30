@@ -278,7 +278,9 @@ export function isSideChatCloseRequest(
     : request.directive;
   if (
     item.choices.some((choice) =>
-      [text, request.directive, command].some((words) => exactOption(choice, words).length),
+      [text, request.directive, command, command.replace(/ now$/u, "")].some(
+        (words) => exactOption(choice, words).length,
+      ),
     )
   )
     return false;
@@ -294,10 +296,12 @@ export function isSideChatCloseRequest(
 // something to strip from the middle of a discussion.
 function delegatedPick(text: string, item?: DecisionInboxItem) {
   const request = text.replace(/(?:[🙏👍👏🙂😊🙌🤝❤][\ufe0f\p{Emoji_Modifier}]*)+$/u, "").trimEnd();
-  const phrase = request
-    .normalize("NFKC")
-    .toLowerCase()
-    .replace(/’/gu, "'")
+  const normalized = request.normalize("NFKC").toLowerCase().replace(/’/gu, "'");
+  // "I'm not sure it's your call" questions the handoff. A pause starts a new clause.
+  if (/\b(?:know|not\s+sure|idk)[^\S\r\n]+(?:it'?s|your|up\s+to|what)\b/u.test(normalized))
+    return false;
+  const phrase = normalized
+    .replace(/\b(know|sure|idk) *[:;]/gu, "$1 ")
     .replace(/[,.!。、…–—\s-]+/gu, " ")
     .trim()
     .replace(/^(?:(?:ok|okay|yes|yeah|yep|sure|please|pls|just|hey) )+/u, "")
@@ -307,9 +311,10 @@ function delegatedPick(text: string, item?: DecisionInboxItem) {
     )
     .replace(/^(?:please |pls |just )+/u, "")
     .replace(/ (?:please|pls|thanks|thank you|thx)$/u, "");
+  const command = phrase.replace(/^(?:it'?s|let'?s) /u, "").replace(/ for me$/u, "");
   if (
     item?.choices.some((choice) =>
-      [text, request, phrase].some((words) => exactOption(choice, words).length),
+      [text, request, phrase, command].some((words) => exactOption(choice, words).length),
     )
   )
     return false;

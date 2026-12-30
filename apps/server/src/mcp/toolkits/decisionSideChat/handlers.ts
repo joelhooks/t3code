@@ -30,12 +30,17 @@ const toMcpFailure = (error: DecisionInboxSideChatError): OrchestratorMcpFailure
   }
 };
 
+const decisionState = (error: DecisionInboxSideChatError) =>
+  error.code === "unavailable"
+    ? error.message + " The card's current state is unknown."
+    : error.message;
+
 export const answerFailure = (error: DecisionInboxSideChatError) =>
   new OrchestratorMcpFailure({
     code: toMcpFailure(error).code,
     message:
-      error.code === "outcome_unknown"
-        ? error.message + " Say the result is unknown and call decision_show."
+      error.code === "outcome_unknown" || error.code === "unavailable"
+        ? decisionState(error) + " Say the result is unknown and call decision_show."
         : (error.code === "answered" || error.code === "closed" ? "" : "Nothing was recorded. ") +
           error.message +
           " Tell the person that first, including why. Then show the card with decision_show." +
@@ -77,7 +82,7 @@ export const layer = McpToolAccess.toLayer(DecisionSideChatToolkit, {
             new OrchestratorMcpFailure({
               code: toMcpFailure(error).code,
               message:
-                error.message +
+                decisionState(error) +
                 " Show the card now with decision_show. Do not claim you closed it.",
             }),
         ),

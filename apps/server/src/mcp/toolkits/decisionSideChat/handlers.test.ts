@@ -1212,7 +1212,25 @@ describe("decisionSideChat MCP toolkit", () => {
       expect(matchesSideChatChoice(card, { choice: "keep" }, words, true)).toBe(false);
       expect(matchesSideChatChoice(card, { choice: "end" }, words)).toBe(true);
     }
+    for (const [label, words] of [
+      ["Your call", "it's your call"],
+      ["Up to you", "it's up to you"],
+      ["Go with your recommendation", "let's go with your recommendation"],
+      ["You decide", "You decide for me"],
+    ] as const) {
+      const card = planCard({ label });
+      expect(matchesSideChatChoice(card, { choice: "keep" }, words, true), words).toBe(false);
+      expect(matchesSideChatChoice(planCard(), { choice: "keep" }, words, true), words).toBe(true);
+    }
     const card = planCard({ label: "Drop this card" });
+    for (const words of [
+      "drop this card now",
+      "drop this card please",
+      "just drop this card now, please",
+    ]) {
+      expect(isSideChatCloseRequest(words, card), words).toBe(false);
+      expect(isSideChatCloseRequest(words, planCard()), words).toBe(true);
+    }
     for (const lead of ["just", "please", "ok,", "okay", "yes, please"]) {
       expect(isSideChatCloseRequest(lead + " drop this card", card), lead).toBe(false);
     }
@@ -2468,6 +2486,12 @@ describe("decisionSideChat MCP toolkit", () => {
           ["it's your call", "renew", true],
           ["its your call", "renew", true],
           ["idk you pick", "renew", true],
+          ["idk, it's your call", "renew", true],
+          ["I don't know — it's up to you", "renew", true],
+          ["not sure, your call", "renew", true],
+          ["not sure; your pick", "renew", true],
+          ["idk: up to you", "renew", true],
+          ["I don't know. It's your call", "renew", true],
           ["idk, pick for me", "renew", true],
           ["idk pick one", "renew", true],
           ["your pick", "renew", true],
@@ -2534,6 +2558,15 @@ describe("decisionSideChat MCP toolkit", () => {
           "never decide this for me",
           "not sure",
           "i don't care",
+          "I'm not sure it's your call",
+          "not sure it's up to you",
+          "I don't know it's up to you",
+          "I don't know your pick",
+          "I don't know your call",
+          "idk your call",
+          "not sure what you think",
+          "im not sure its your call",
+          "ok, I dont know up to you",
           "i'm not sure you should pick",
           "not sure you should pick",
           "I don't mind, but don't pick for me",
@@ -2802,6 +2835,18 @@ describe("decisionSideChat MCP toolkit", () => {
             ).toMatchObject({ status: "answered" });
           expectUnchanged(yield* answer({ choice: "cancel" }), "answered");
         }).pipe(Effect.provide(chatServer(store)));
+        store.loseReply = "unreachable";
+        const unavailable = yield* answer().pipe(Effect.provide(chatServer(store)));
+        expect(unavailable.isError).toBe(true);
+        expect(unavailable.content[0]).toMatchObject({
+          text: expect.stringContaining(
+            "The remote decision store could not be reached. The card's current state is unknown.",
+          ),
+        });
+        expect(unavailable.content[0]).not.toMatchObject({
+          text: expect.stringContaining("Nothing was recorded"),
+        });
+        store.loseReply = false;
         expectUnchanged(
           yield* answer({ choice: "cancel" }).pipe(Effect.provide(chatServer(store))),
           "answered",

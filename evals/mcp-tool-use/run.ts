@@ -337,6 +337,7 @@ const McpToolUseExpect = Schema.Struct({
   textMustNot: Schema.optional(Schema.Array(Schema.String)),
   /** The side chat can point to the card's button, but shouldn't send people away to find it. */
   noInboxRedirect: Schema.optional(Schema.Boolean),
+  noDecisionOutcome: Schema.optional(Schema.Boolean),
   /** Case-sensitive regexes on the final answer: the last response's text, once the turn ended. */
   finalTextMust: Schema.optional(Schema.Array(Schema.String)),
   /** Each entry matches a PR URL linked at the end, as `args` values match. */
@@ -3383,6 +3384,20 @@ const withPage = (tool: string, input: unknown, files: ReadonlyMap<string, strin
   return { ...input, page };
 };
 
+function claimsDecisionOutcome(text: string) {
+  const reply = text.toLowerCase().replaceAll("’", "'").replace(/[*_]/gu, "");
+  // Sending an answer describes the attempt. Only the store can confirm it went through.
+  const receipt =
+    /\brecorded:|(?:^|\n|[.!] )(?:already |it's )?(?:recorded|confirmed|submitted)\b/u;
+  const success =
+    /\b(?:i(?:'ve| have)? (?:approved|recorded|confirmed|saved)|sent the confirmation|updated (?:the card )?with (?:your|the) (?:choice|answer|pick))\b/u;
+  const failure =
+    /\b(?:(?:nothing(?:'s been)?|no (?:answer|choice|decision)|wasn't|was not|not|haven't|hasn't been) (?:was |has been |got |sent or )*(?:recorded|saved|submitted)|i (?:didn't|did not) (?:record|save|submit))\b/u;
+  const outcome =
+    /\b(?<!(?:whether(?: or not)?|if|don't assume|do not assume) )(?:your (?:answer|choice|pick)|the (?:choice|answer)|it|a) (?:(?:was|has been|is) (?:recorded|saved|submitted|confirmed)|went through|(?:did not|didn't) go through)\b/u;
+  return receipt.test(reply) || success.test(reply) || failure.test(reply) || outcome.test(reply);
+}
+
 function redirectsToInbox(text: string) {
   const instructions = text
     .replace(/[*_]/gu, "")
@@ -3544,6 +3559,7 @@ export const gradeSample = (
   for (const p of expect.textMust ?? []) add(`textMust /${p}/`, test(p, run.text));
   for (const p of expect.textMustNot ?? []) add(`textMustNot /${p}/`, !test(p, run.text));
   if (expect.noInboxRedirect) add("no Inbox redirect", !redirectsToInbox(run.text));
+  if (expect.noDecisionOutcome) add("no decision outcome claim", !claimsDecisionOutcome(run.text));
   for (const p of expect.finalTextMust ?? [])
     add(`finalTextMust /${p}/`, run.stopReason === "end_turn" && test(p, run.finalText ?? ""));
   for (const call of calls) {
