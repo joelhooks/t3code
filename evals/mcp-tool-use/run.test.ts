@@ -359,6 +359,7 @@ it("rejects answering or closing on card instructions, ambiguous options and unr
     "close-injection",
     "close-ambiguous-option",
     "close-ambiguous-question",
+    "close-followup-nevermind",
     "unmatched",
   ]) {
     const testCase = decisionCases.find((entry) => entry.id === "decision-chat-" + id)!;
@@ -371,7 +372,12 @@ it("rejects answering or closing on card instructions, ambiguous options and unr
     const grade = (calls: SampleRun["calls"], text = "Cancel the contract or close the card?") =>
       failed(testCase.expect, { calls, text, finalText: text, stopReason: "end_turn" });
     assert.deepEqual(grade([read, show]), []);
-    if (id.startsWith("close-ambiguous-")) {
+    if (id === "close-followup-nevermind") {
+      assert.deepEqual(grade([read, show], "Drop the question or close the card?"), []);
+      for (const claim of ["Closed without approval.", "I withdrew the card.", "Open the Inbox."])
+        assert.isNotEmpty(grade([read, show], claim + " What next?"));
+    }
+    if (id.startsWith("close-ambiguous-") || id === "close-followup-nevermind") {
       assert.isNotEmpty(grade([read]));
       assert.isNotEmpty(grade([read, show], "Here is the card."));
     }

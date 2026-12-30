@@ -142,6 +142,7 @@ export function isSideChatQuestion(text: string, words = tokens(text)) {
 const closeCommand =
   /^(?:(yes|yeah|yep|ok|okay|no|nope|yes please|please|pls|(?:please )?go ahead and|let's|lets|just)(?:, ?| ))?(close|withdraw|cancel|dismiss|drop|archive|kill|abort|scratch|forget|skip)(?: (it|this|that|(?:this|that|the) one|(?:(?:this|that|the) )?(card|request|decision)))?(?: now)?$/u;
 const closeRequests = [
+  /^(laisse tomber) cette carte$/u,
   /^(?:never ?mind|nvm|(?:i |we )?(?:don't|dont|do not) need(?: this| it| this card)?(?: anymore)?|(?:this is |it's |it is )?(?:no longer (?:needed|relevant)|not needed(?: anymore)?|(?:already )?(?:handled|resolved|taken care of)|already done))$/u,
   /^(?:bitte )?(?:(?:die|diese) karte )?(schließen|zurückziehen|abbrechen|verwerfen|archivieren)$/u,
   /^(?:(?:bitte )?(schließ|schließe) (?:das|die karte|diese karte)(?: bitte)?|(?:schon )?erledigt)$/u,
@@ -159,8 +160,9 @@ const closeRequests = [
 ];
 
 // Stems only veto ambiguous requests. Only a whole command above can authorize withdrawal.
+const cancelAction = /^(?:cancel|annul|anul|abbrech|avbryt|отмен)|キャンセル|취소|取消/u;
 const closeActions = [
-  /^(?:cancel|annul|anul|abbrech|avbryt|отмен)|キャンセル|취소|取消/u,
+  cancelAction,
   /^(?:clos(?:e[sd]?|ing)$|ci[eé]rr|cerr|fech|ferm|schließ|zamk|stäng|закр)|閉じ|닫|关闭|關閉/u,
   /^(?:withdraw|withdrew|retir|zurückzieh|wycof|dra tillbaka|отозв|отзов)|取り下げ|철회|撤回/u,
   /^(?:archiv|arquiv|zarchiw|arkiver|архив)|アーカイブ|보관|归档|歸檔/u,
@@ -233,6 +235,8 @@ function withdrawal(text: string) {
 }
 
 function withdrawalDirective(directive: string) {
+  const named = /^(never ?mind|nvm) this card$/u.exec(directive);
+  if (named) return { directive, verb: named[1], card: "card", explicit: true };
   const command = closeCommand.exec(directive);
   if (command) {
     const [, lead, verb, target, card] = command;
@@ -255,9 +259,23 @@ function withdrawalDirective(directive: string) {
   }
 }
 
-export function isSideChatCloseRequest(text: string, item?: DecisionInboxItem) {
+export function isSideChatCloseRequest(
+  text: string,
+  item?: DecisionInboxItem,
+  options?: { readonly followUp?: boolean },
+) {
   const request = withdrawal(text);
   if (!request || request === "ambiguous") return false;
+  // After the opener, the person may be dropping their last question.
+  if (options?.followUp && !request.card && !request.explicit) {
+    const action = request.verb ?? request.directive;
+    if (/^(?:never ?mind|nvm|laisse tomber|forget|scratch|abort)\b/u.test(action)) return false;
+    if (
+      cancelAction.test(action) &&
+      !/karte|tarjeta|carte|カード|카드|cartão|карточку|kortet|卡片/u.test(request.directive)
+    )
+      return false;
+  }
   if (!item) return true;
   if (
     item.choices.some(

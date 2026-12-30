@@ -633,7 +633,11 @@ function human(text: string, id = "message", offset = 2, typed = true) {
   return withClientSender(message, { ...person, receivedAt }, { typedByPerson: typed });
 }
 
-function opening(words = "renew", id = "opening") {
+function opening(
+  words = "renew",
+  id = "opening",
+  options = "- Renew: Signs annual term.\n- Cancel: Ends contract.",
+) {
   const title = "Confirm vendor renewal terms?";
   const record = {
     version: 1,
@@ -647,7 +651,8 @@ function opening(words = "renew", id = "opening") {
       prompt:
         "Help me think through this decision. Don't answer it or act on it for me.\n\n## " +
         title +
-        "\n\nItem: dec-bound-1 (billing)\n\n:\n- Renew: Signs annual term.\n- Cancel: Ends contract.",
+        "\n\nItem: dec-bound-1 (billing)\n\n:\n" +
+        options,
     },
   } as const;
   return {
@@ -1188,10 +1193,118 @@ describe("decisionSideChat MCP toolkit", () => {
           expect((yield* answer({ choice: "cancel", messageId: words })).isError, words).toBe(true);
           expect((yield* closeCard(words)).structuredContent, words).toEqual(closedReceipt);
         }
-        store.card = { ...original, choices: [{ value: "renew", label: "Renew" }] };
-        store.messages[1] = human("cancel", "plain");
-        yield* read();
-        expect((yield* closeCard("plain")).structuredContent).toEqual(closedReceipt);
+        expect(store.submissions).toEqual([]);
+      }).pipe(Effect.provide(chatServer(store)));
+    }),
+  );
+
+  it("distinguishes dropping a question from withdrawing the card in a follow-up", () => {
+    const card = planCard();
+    for (const words of [
+      "never mind",
+      "nevermind",
+      "nvm",
+      "never mind, already paid",
+      ...["forget", "scratch", "abort", "cancel"].flatMap((verb) =>
+        ["", " it", " this", " that"].map((target) => verb + target),
+      ),
+      "yes, cancel it",
+      "laisse tomber",
+      "laisse tomber s'il te plaît",
+      "abbrechen",
+      "cancela",
+      "cancela esto",
+      "annule",
+      "annule-la",
+      "отмени",
+      "취소",
+      "取消",
+      "キャンセルして",
+      "anuluj",
+      "cancele",
+      "avbryt",
+    ]) {
+      expect(isSideChatCloseRequest(words, card, { followUp: false }), words).toBe(true);
+      expect(isSideChatCloseRequest(words, card, { followUp: true }), words).toBe(false);
+    }
+    for (const words of [
+      "never mind this card",
+      "nevermind this card",
+      "cancel this card",
+      "forget this card",
+      "scratch this card",
+      "abort this card",
+      "close this",
+      "close it",
+      "close this card",
+      "withdraw this",
+      "dismiss it",
+      "no longer needed",
+      "close this, I don't need it",
+      "yes, close it",
+      "laisse tomber cette carte",
+      "die Karte abbrechen",
+      "cancela esta tarjeta",
+      "请取消这张卡片",
+    ]) {
+      expect(isSideChatCloseRequest(words, card), words).toBe(true);
+      expect(isSideChatCloseRequest(words, card, { followUp: true }), words).toBe(true);
+    }
+  });
+
+  it.live("only accepts ambiguous cancellations as opening messages", () =>
+    Effect.gen(function* () {
+      const store = yield* storeFixture;
+      const card = {
+        ...store.card,
+        choices: [
+          { value: "A", label: "A" },
+          { value: "B", label: "B" },
+        ],
+      };
+      const question = opening("what does B cost?", "question", "- A\n- B");
+      const ambiguous = [
+        "never mind",
+        "nvm",
+        "forget it",
+        "forget that",
+        "scratch that",
+        "cancel that",
+        "abort",
+        "cancel",
+      ];
+      yield* Effect.gen(function* () {
+        store.card = card;
+        store.messages.push(question);
+        for (const words of ambiguous) {
+          store.messages[1] = human(words, words);
+          yield* read();
+          const refused = yield* closeCard(words);
+          expect(refused.isError, words).toBe(true);
+          expect(refused.content[0]).toMatchObject({
+            text: expect.stringContaining("close this card"),
+          });
+        }
+        expect(store.withdrawals).toEqual([]);
+        for (const words of ambiguous) {
+          store.card = card;
+          const id = "opening-" + words;
+          store.messages.splice(0, store.messages.length, opening(words, id, "- A\n- B"));
+          yield* read();
+          expect((yield* closeCard(id)).structuredContent, words).toEqual(closedReceipt);
+        }
+        for (const words of [
+          "never mind this card",
+          "cancel this card",
+          "forget this card",
+          "close this card",
+          "close it",
+        ]) {
+          store.card = card;
+          store.messages.splice(0, store.messages.length, question, human(words, words));
+          yield* read();
+          expect((yield* closeCard(words)).structuredContent, words).toEqual(closedReceipt);
+        }
         expect(store.submissions).toEqual([]);
       }).pipe(Effect.provide(chatServer(store)));
     }),

@@ -1990,7 +1990,7 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
       return yield* new DecisionInboxSideChatError({ code: "stale_read" });
     const body = chat.latest.words;
     if (body.length < 1 || body.length > 4000) return yield* invalidChat();
-    if (!isSideChatCloseRequest(body, item))
+    if (!isSideChatCloseRequest(body, item, { followUp: !chat.latest.opening }))
       return yield* new DecisionInboxSideChatError({ code: "unclear_close" });
 
     const matches = (saved: RemoteCardRecord) =>
