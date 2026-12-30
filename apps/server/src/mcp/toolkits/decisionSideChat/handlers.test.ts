@@ -1048,20 +1048,20 @@ describe("decisionSideChat MCP toolkit", () => {
         store.capability = { status: 200, body: { sideChatAnswers: true, sideChatEdits } };
         const original = store.card;
         yield* Effect.gen(function* () {
-          for (const [short, label] of [
-            ["Send", "Send today"],
-            ["Ship", "Ship today"],
-            ["Renew", "Yes, renew"],
-            ["Pay", "Pay today"],
-            ["Close", "Please close"],
-            ["Renew", "Make it renew"],
+          for (const [short, label, decorated] of [
+            ["Send", "Send today", "Send today 👍"],
+            ["Ship", "Ship today", "go with Ship today 🙏"],
+            ["Renew", "Yes, renew", "Yes, renew please"],
+            ["Pay", "Pay today", "yes, Pay today 👍"],
+            ["Close", "Please close", "Please close, thanks"],
+            ["Renew", "Make it renew", "yes, go with Make it renew please 👍"],
           ] as const) {
             const choices = [
               { value: "short", label: short },
               { value: "full", label },
             ];
             const card = { ...original, choices };
-            for (const words of [label, "go with " + label, "yes, go with " + label]) {
+            for (const words of [label, "go with " + label, "yes, go with " + label, decorated]) {
               expect(
                 (yield* pickOnCard(store, card, words, { choice: "short" })).isError,
                 words,
@@ -1084,10 +1084,54 @@ describe("decisionSideChat MCP toolkit", () => {
         store.capability = { status: 200, body: { sideChatAnswers: true, sideChatEdits } };
         const card = {
           ...store.card,
-          choices: [...store.card.choices!, { value: "hold", label: "Hold" }],
+          choices: [
+            { value: "renew", label: "Renew" },
+            { value: "hold", label: "Hold" },
+            { value: "wait", label: "Wait" },
+          ],
+        };
+        const longer = {
+          ...card,
+          choices: [
+            { value: "A", label: "Renew for one year" },
+            { value: "B", label: "Hold until May" },
+            { value: "C", label: "Wait for legal" },
+          ],
         };
         yield* Effect.gen(function* () {
+          for (const words of [
+            "drop Hold",
+            "drop the hold option",
+            "rename Hold to Pause",
+            "drop option 2",
+            "drop the second option",
+            "drop B",
+            "clear the Hold option",
+            "clear option 2",
+          ]) {
+            expect((yield* pickOnCard(store, longer, words, { choice: "B" })).isError, words).toBe(
+              true,
+            );
+          }
           for (const [words, choice] of [
+            ["drop Hold, thanks", "hold"],
+            ["yes, drop Hold", "hold"],
+            ["please drop Hold", "hold"],
+            ["yes, change the title to Renew", "renew"],
+            ["change Hold to Pause", "hold"],
+            ["replace Hold with Pause", "hold"],
+            ["update Hold to Pause", "hold"],
+            ["edit Hold", "hold"],
+            ["fix Hold", "hold"],
+            ["let's drop Hold", "hold"],
+            ["yeah drop Hold", "hold"],
+            ["get rid of Hold", "hold"],
+            ["add an option Renew monthly", "renew"],
+            ["add another option Renew", "renew"],
+            ["add the option Renew", "renew"],
+            ["everything but Renew", "renew"],
+            ["anything except Renew", "renew"],
+            ["anything but Renew", "renew"],
             ["drop Hold 👍", "hold"],
             ["drop Hold today", "hold"],
             ["clear Hold from the card", "hold"],
@@ -1150,6 +1194,12 @@ describe("decisionSideChat MCP toolkit", () => {
           }
           for (const [label, words] of [
             ["Update now", "yes, update now"],
+            ["Remove legacy", "Remove legacy, it's dead code"],
+            ["Remove legacy", "Remove legacy now"],
+            ["Remove legacy", "sure, Remove legacy"],
+            ["Drop support", "Drop support, nobody uses it"],
+            ["Delete it", "Delete it, we have a backup"],
+            ["Clear cache", "Clear cache now"],
             ["Remove legacy", "Remove legacy please"],
             ["Remove legacy", "Remove legacy, please"],
             ["Remove legacy", "please Remove legacy"],
@@ -1169,7 +1219,11 @@ describe("decisionSideChat MCP toolkit", () => {
               words,
             ).toBe(false);
           }
-          for (const words of ["make it Renew", "go with Renew and update the team"]) {
+          for (const words of [
+            "make it Renew",
+            "go with Renew and update the team",
+            "Clear win for Renew",
+          ]) {
             expect(
               (yield* pickOnCard(store, original, words, { choice: "renew" })).isError,
               words,
@@ -1213,6 +1267,16 @@ describe("decisionSideChat MCP toolkit", () => {
             "hmm, undo my last edit",
             "never mind, undo my last edit",
             "yes, put option B back",
+            "the last edit was wrong, undo it",
+            "my edit was wrong. Undo it",
+            "the title change, undo that",
+            "I edited the title, undo it",
+            "undo that, I meant the status change",
+            "undo that, the status change",
+            "undo this, my last edit",
+            "I dropped option B, take it back",
+            "undo the choice I dropped",
+            "undo my answer, the status change",
             "undo that, I mean the status change",
             "undo my answer, I mean the title change",
             "undo the choice removal",
@@ -1250,6 +1314,17 @@ describe("decisionSideChat MCP toolkit", () => {
             "undo the Renew answer",
             "undo your answer",
             "undo it, I meant option B",
+            "take it back, I misread the title",
+            "take that back, wrong option",
+            "I picked the wrong option, take it back",
+            "undo option B",
+            "undo the option I picked",
+            "undo the choice I picked",
+            "undo that, I mean option B",
+            "take that back, the status changed",
+            "cancel my answer, the status is wrong",
+            "change my answer to option B",
+            "take this back, here's why: I misread a fact",
           ];
           for (const words of answerUndos) {
             store.card = answered;
@@ -1268,6 +1343,7 @@ describe("decisionSideChat MCP toolkit", () => {
           yield* read();
           expect((yield* undo("after-edit")).isError).toBe(false);
           expect(store.card.state).toBe("open");
+          expect((yield* undo("after-edit")).structuredContent).toEqual({ message: "Undone." });
           store.messages[1] = human("undo", "ambiguous");
           yield* read();
           expect((yield* undo("ambiguous")).isError).toBe(true);

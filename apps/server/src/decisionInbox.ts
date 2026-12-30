@@ -2379,10 +2379,19 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
       chat.project !== item.project ||
       chat.latest?.messageId !== input.messageId ||
       chat.latest.words.length > 4000 ||
-      isSideChatQuestion(chat.latest.words) ||
+      isSideChatQuestion(chat.latest.words)
+    )
+      return yield* invalidChat();
+    const words = chat.latest.words;
+    const undoKey = (yield* chatIds(input.threadId, input.messageId)).submissionKey;
+    // The remote receipt identifies the original answer, not the message that undid it.
+    const retryKey = "undo:" + messageKey(record.id, undoKey);
+    if (
       namesSideChatEdit(
-        chat.latest.words,
-        item.status !== "answered" && !!record.personEdits?.length,
+        words,
+        item.status !== "answered" &&
+          !!record.personEdits?.length &&
+          !(yield* Cache.has(usedMessages, retryKey)),
       )
     )
       return yield* invalidChat();
@@ -2404,8 +2413,6 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
       }
       return yield* invalidChat();
     }
-    const words = chat.latest.words;
-    const undoKey = (yield* chatIds(input.threadId, input.messageId)).submissionKey;
     if (!earlier.some((id) => id === own.said.messageId) || !(yield* matchesRead(undoKey, words)))
       return yield* invalidChat();
     return yield* undoUnlocked({
@@ -2413,6 +2420,7 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
       itemId: item.itemId,
       submissionKey: own.submissionKey,
     }).pipe(
+      Effect.tap(() => Cache.set(usedMessages, retryKey, undefined)),
       Effect.as({ message: "Undone." }),
       Effect.catchTags({
         DecisionInboxUndoTooLateError: () =>
