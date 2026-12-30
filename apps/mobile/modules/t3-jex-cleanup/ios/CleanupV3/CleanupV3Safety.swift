@@ -137,144 +137,106 @@ nonisolated enum CleanupV3Safety {
         return quotativeRight.contains(right)
     }
 
-    // MARK: A "don't" and the words after it
+    // MARK: Near a "no"
 
-    /// Negations that need a verb after them, so losing the next words hands them another.
-    private static let verbNegations: Set<String> = ["never", "cannot", "dont", "doesnt", "didnt", "cant", "wont", "shouldnt", "couldnt", "wouldnt"]
-    private static let beNegations: Set<String> = ["isn't", "aren't", "wasn't", "weren't", "ain't"]
-    /// These say no to the noun after them and have no other verb to lose: "without Sam".
-    private static let nounNegations: Set<String> = ["without", "stop", "avoid", "quit"]
-    /// Marks a new sentence or thought may follow. A comma isn't one.
-    private static let sentenceEnds: Set<Character> = [".", "?", "!", ";", ":", "\u{2026}", "\u{2014}", "\u{2013}"]
-    private static let auxiliaries: Set<String> = [
-        "do", "does", "did", "can", "could", "will", "would", "should", "shall", "may", "might", "must",
+    /// "Don't merge it, sorry, close it" must never become "Don't close it", nor lose its "don't".
+    /// Telling a safe correction from one that flips takes endless exceptions, so near a no none is
+    /// applied: what was said stays, which is never wrong. Only hesitation and stutter still go.
+    private static let noWords: Set<String> = [
+        "no", "nope", "nah", "not", "never", "none", "nothing", "nobody", "nowhere", "neither", "nor", "cannot", "without",
+        "unless", "except", "instead", "rather", "hardly", "barely", "rarely", "against", "quit", "quits", "quitting",
+        "dont", "doesnt", "didnt", "cant", "wont", "isnt", "arent", "wasnt", "werent", "shouldnt", "couldnt", "wouldnt",
+        "mustnt", "neednt", "hasnt", "havent", "hadnt",
     ]
-    /// What may stand between a "don't" and its verb: "want to", "think we should".
-    private static let leadsToVerb: Set<String> = [
-        "able", "afford", "allowed", "be", "been", "believe", "can", "could", "do", "get", "going", "gonna", "got", "gotta", "guess",
-        "had", "has", "have", "he", "i", "if", "intend", "it", "like", "mean", "meant", "need", "needed", "needs", "plan",
-        "planning", "ready", "reason", "she", "should", "suppose", "supposed", "sure", "that", "they", "think", "to", "tried", "try",
-        "trying", "wanna", "want", "wanted", "wants", "we", "will", "would", "you",
-    ]
-    private static let functionWords: Set<String> = [
-        "a", "about", "after", "all", "an", "and", "any", "as", "at", "before", "behind", "between", "by", "during", "every",
-        "for", "from", "he", "her", "hers", "him", "his", "i", "in", "inside", "into", "it", "its", "me", "mine", "my", "of",
-        "off", "on", "onto", "or", "our", "out", "outside", "over", "she", "some", "that", "the", "their", "them", "these",
-        "they", "this", "those", "through", "to", "under", "until", "up", "us", "via", "we", "with", "without", "you", "your",
-    ]
-    private static let adverbs: Set<String> = [
-        "also", "always", "even", "ever", "just", "maybe", "now", "only", "please", "really", "still", "then", "actually",
-    ]
-    private static let numbersAndTimes: Set<String> = [
-        "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "fifteen", "twenty",
-        "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety", "hundred", "thousand", "half",
-        "today", "tomorrow", "tonight", "yesterday", "morning", "afternoon", "evening", "noon", "midnight",
+    /// Verbs that say no, in any form: "stop", "stopping", "refused".
+    private static let noVerbs = ["stop", "avoid", "refus", "skip", "forbid", "prevent", "refrain", "prohibit", "disallow"]
+    /// "No" and "no, wait" also announce a correction, right before its new words.
+    private static let noCues: Set<String> = ["no", "nope", "nah"]
+    private static let cueWords: Set<String> = ["wait", "sorry", "actually", "scratch", "that", "i", "mean", "hold", "on", "no", "rather", "make"]
+    private static let titles: Set<String> = ["mr", "mrs", "ms", "dr", "st", "vs", "etc", "prof", "jr", "sr", "inc", "ltd", "approx", "dept"]
+    private static let hesitations: Set<String> = ["um", "umm", "uh", "uhh", "uhm", "er", "erm", "hm", "hmm", "mm", "mhm", "ah"]
+    private static let openers: Set<String> = ["so", "okay", "ok", "well", "alright", "yeah"]
+    /// A phrase never ends in one of these, so saying it again is a stutter ("open the, open the file").
+    private static let unfinished: Set<String> = [
+        "a", "an", "the", "my", "your", "our", "their", "his", "its", "and", "or", "but", "if", "because", "i", "we", "they", "he", "she",
+        "to", "of", "is", "are", "was", "were",
     ]
 
     private static func plain(_ word: String) -> String {
         CleanupV3ITN.norm(word).replacingOccurrences(of: "\u{2019}", with: "'")
     }
 
-    /// "Quickly", but never the verbs that end alike ("don't reply to him").
-    private static func isAdverb(_ plain: String) -> Bool {
-        adverbs.contains(plain) || (plain.hasSuffix("ly") && !plain.hasSuffix("ply") && !["fly", "rely", "rally", "tally", "bully"].contains(plain))
+    private static func saysNo(_ words: [String], at index: Int) -> Bool {
+        let word = plain(words[index])
+        return noWords.contains(word) || word.hasSuffix("n't") || noVerbs.contains(where: word.hasPrefix)
+            || (word == "hold" && index + 1 < words.count && plain(words[index + 1]) == "off")
     }
 
-    private static func isNegation(_ plain: String) -> Bool {
-        negations.contains(plain) || plain.hasSuffix("n't") || verbNegations.contains(plain) || nounNegations.contains(plain)
+    private static func endsInMark(_ word: String) -> Bool {
+        word.last.map { ",.;:!?\u{2026}\u{2014}\u{2013}".contains($0) } ?? false
     }
 
-    private static func ends(_ word: String, with marks: Set<Character>) -> Bool {
-        word.reversed().first { !"\"')]}\u{201d}\u{2019}".contains($0) }.map(marks.contains) ?? false
+    /// The end of a sentence, never "Dr.", "p.m.", an initial or "Don't...".
+    private static func endsSentence(_ word: String) -> Bool {
+        let bare = String(word.reversed().drop { "\"')]}\u{201d}\u{2019}".contains($0) }.reversed())
+        guard let last = bare.last, ".?!".contains(last) else { return false }
+        if last != "." { return true }
+        let stem = bare.dropLast().lowercased()
+        return !stem.hasSuffix(".") && !stem.contains(".") && stem.count >= 2 && !titles.contains(stem)
     }
 
-    /// Whether the two words are of one kind a correction swaps: names, numbers and times, or the
-    /// small words in front of a noun. Never two plain words, as either may be a verb.
-    private static func isSwap(_ old: String, _ new: String) -> Bool {
-        func isNamed(_ word: String) -> Bool {
-            let bare = CleanupV3ProtectedTerms.bare(word)
-            return bare.unicodeScalars.contains(where: CleanupV3ProtectedTerms.isNumericScalar)
-                || numbersAndTimes.contains(plain(word))
-                || (word.first { $0.isLetter }?.isUppercase == true && !functionWords.contains(plain(word)))
+    /// Which words stand in a sentence with a no in it, or in the one after.
+    private static func nearNo(_ words: [String], actions: [CleanupV3Action]) -> [Bool] {
+        var sentence = [Int](repeating: 0, count: words.count), count = 0, first = 0
+        for i in words.indices {
+            sentence[i] = count
+            // A lone "Sorry." is no sentence to hide behind.
+            if endsSentence(words[i]), i > first { (count, first) = (count + 1, i + 1) }
         }
-        if functionWords.contains(plain(old)) { return functionWords.contains(plain(new)) }
-        return isNamed(old) && isNamed(new)
-    }
-
-    /// Whether a correction would take a whole "don't" away: "Don't send the email, sorry. Save it as a
-    /// draft" says two things. It may go only when what follows takes it back or says it anew in the
-    /// same sentence ("Don't merge it, sorry, merge it", "I didn't, I didn't see it").
-    private static func losesNegation(_ words: [String], actions: [CleanupV3Action], start: Int, end: Int) -> Bool {
-        let cut = (start..<end).filter { actions[$0] == .deleteRestart || actions[$0] == .deleteCorrection }
-        let said = cut.map { plain(words[$0]) }
-        func isDont(_ word: String) -> Bool { word == "not" || word.hasSuffix("n't") || verbNegations.contains(word) }
-        guard let dont = said.lastIndex(where: isDont) else { return false }
-        /// What was not to be done, which has to come again without the "don't".
-        let verb = said[(dont + 1)...].first { !functionWords.contains($0) && !leadsToVerb.contains($0) && !isAdverb($0) }
-        if cut.contains(where: { ends(words[$0], with: sentenceEnds) }) { return true }
-        for i in (end..<words.count).prefix(12) where !actions[i].isDelete {
-            let word = plain(words[i])
-            if isDont(word) || word == verb { return false }
-            if ends(words[i], with: sentenceEnds) { break }
-        }
-        return true
-    }
-
-    /// Whether deleting `start..<end` would hand a "don't" to another instruction: "Don't merge it,
-    /// sorry, close it" must never become "Don't close it". After a negation in the same clause a
-    /// correction goes through only when it plainly swaps like for like and leaves the verb alone
-    /// ("Don't call Sam, sorry, Priya"). In doubt the words stay as said, which is never wrong.
-    private static func movesNegation(_ words: [String], actions: [CleanupV3Action], start: Int, end: Int) -> Bool {
-        let cut = (start..<end).filter { actions[$0] == .deleteRestart || actions[$0] == .deleteCorrection }
-        guard !cut.isEmpty else { return false }
-        // Said again, or broken off and said again: "open the, open the file", "ren, rename".
-        let crossesSentence = cut.contains { ends(words[$0], with: sentenceEnds) }
-        let isStutter = !crossesSentence && cut.enumerated().allSatisfy { offset, old in
-            let at = end + offset, word = plain(words[old])
-            return at < words.count && !word.isEmpty && plain(words[at]).hasPrefix(word)
-        }
-        if isStutter { return false }
-
-        // Back to the last negation in this clause. The bound keeps a long line linear.
-        var after: [String] = [], negation: Int?, crossedComma = false, needsVerb = false
-        for i in stride(from: start - 1, through: max(0, start - 24), by: -1) where !actions[i].isDelete {
-            if ends(words[i], with: sentenceEnds) { break }
-            let word = plain(words[i]), hasComma = ends(words[i], with: [","])
-            // "No, merge it" answers, it negates nothing.
-            if word == "no", hasComma { break }
-            if isNegation(word) {
-                let helper = (0..<i).last { !actions[$0].isDelete }.map { plain(words[$0]) }
-                needsVerb = verbNegations.contains(word) || (word.hasSuffix("n't") && !beNegations.contains(word))
-                    || (word == "not" && helper.map(auxiliaries.contains) == true)
-                // A comma ends its reach, as in "that's not it, open the log", unless it still waits
-                // for its verb: "don't, under any circumstances, merge it", "don't think, you know, we".
-                if !crossedComma || hasComma || (needsVerb && after.allSatisfy(leadsToVerb.contains)) { negation = i }
-                break
+        var hasNo = [Bool](repeating: false, count: count + 2)
+        for i in words.indices where saysNo(words, at: i) {
+            // Not the no of "three, no, four" and "three, no wait, four", which stands alone after a
+            // pause at the end of the words cut. "Under no circumstances" does count.
+            if noCues.contains(plain(words[i])), actions[i].isDelete, i > 0, endsInMark(words[i]) || endsInMark(words[i - 1]) {
+                let rest = words[(i + 1)...].enumerated().prefix { actions[i + 1 + $0.offset].isDelete }
+                if i + 1 + rest.count < words.count, rest.allSatisfy({ $0.element.isEmpty || cueWords.contains(plain($0.element)) }) { continue }
             }
-            crossedComma = crossedComma || hasComma
-            if word == "you", after.first == "know" {
-                after.removeFirst()
-            } else if !isAdverb(word) {
-                after.insert(word, at: 0)
-            }
+            hasNo[sentence[i]] = true
         }
-        guard let negation else { return false }
-        // "Why don't we call Sam" asks for it.
-        if (0..<negation).last(where: { !actions[$0].isDelete }).map({ plain(words[$0]) }) == "why" { return false }
+        return sentence.map { hasNo[$0] || ($0 > 0 && hasNo[$0 - 1]) }
+    }
 
-        // "Don't call Sam, sorry. Close the ticket": what follows is a sentence of its own, and its
-        // capital says nothing about a name.
-        guard !crossesSentence,
-              let next = (end..<words.count).first(where: { !actions[$0].isDelete && !isAdverb(plain(words[$0])) }),
-              !words[end..<next].contains(where: { ends($0, with: sentenceEnds) }) else { return true }
-        // "Don't deploy today, sorry, deploy tomorrow" and "use Python, sorry, use Rust" say the verb again.
-        let again = [plain(words[next])] + cut.dropFirst().map { plain(words[$0]) }
-        if again.contains(where: { !functionWords.contains($0) && !leadsToVerb.contains($0) && after.contains($0) }) { return true }
+    /// Whether the words cut at `cut` are said again right after: "the, the", "open the, open the
+    /// file", "I didn't, I didn't", "ren, rename". Never "merge it, merge it now", which may take
+    /// a "don't" back.
+    private static func isStutter(_ words: [String], cut: [Int], end: Int) -> Bool {
+        guard let last = cut.last, end + cut.count <= words.count, !cut.contains(where: { endsSentence(words[$0]) }) else { return false }
+        let said = cut.map { plain(words[$0]) }, again = (end..<end + cut.count).map { plain(words[$0]) }
+        guard said.dropLast().elementsEqual(again.dropLast()), let a = said.last, let b = again.last, !a.isEmpty else { return false }
+        if a != b { return a.count <= 3 && b.hasPrefix(a) }
+        return unfinished.contains(a) || plain(words[last]).hasSuffix("n't") || said.contains { $0 == "not" || $0.hasSuffix("n't") }
+    }
 
-        // With no verb of its own left before the cut, the "not" would land on what follows. "Not
-        // Monday, sorry, Tuesday" may well mean Tuesday.
-        if !nounNegations.contains(plain(words[negation])), after.allSatisfy(leadsToVerb.contains) { return true }
-        return !isSwap(words[cut[0]], words[next])
+    /// Takes back every deletion near a no that isn't hesitation or stutter. Returns how many words.
+    private static func keepNearNo(_ words: [String], actions: inout [CleanupV3Action]) -> Int {
+        guard actions.contains(where: \.isDelete) else { return 0 }
+        let guarded = nearNo(words, actions: actions)
+        var restored = 0, start = 0
+        while start < words.count {
+            guard actions[start].isDelete else { start += 1; continue }
+            let end = actions[start...].firstIndex { !$0.isDelete } ?? words.count
+            defer { start = end }
+            let rest = (start..<end).filter { i in
+                let word = plain(words[i])
+                if hesitations.contains(word) || (actions[i] == .deleteOpener && openers.contains(word)) { return false }
+                // "It's not, like, ready", never "I don't like it".
+                return !(actions[i] == .deleteFiller && word == "like" && endsInMark(words[i]) && i > 0 && endsInMark(words[i - 1]))
+            }
+            guard rest.contains(where: { guarded[$0] }), !isStutter(words, cut: rest, end: end) else { continue }
+            for i in rest { actions[i] = .keep }
+            restored += rest.count
+        }
+        return restored
     }
 
     @discardableResult
@@ -284,7 +246,7 @@ nonisolated enum CleanupV3Safety {
         paired: [Bool],
         terms: CleanupV3ProtectedTerms
     ) -> Int {
-        var restored = 0
+        var restored = keepNearNo(words, actions: &actions)
         var start = 0
         while start < actions.count {
             guard actions[start].isDelete else {
@@ -318,15 +280,13 @@ nonisolated enum CleanupV3Safety {
                 break
             }
 
-            let veto = movesNegation(words, actions: actions, start: start, end: end)
-                || losesNegation(words, actions: actions, start: start, end: end)
-                || (start..<end).contains { i in
-                    if isQuotative(words, at: i) && actions[i] == .deleteFiller {
-                        return true
-                    }
-                    let inRepeat = repeatEnd.map { i < $0 } ?? false
-                    return !paired[i] && !inRepeat && isProtected(words[i], terms: terms)
+            let veto = (start..<end).contains { i in
+                if isQuotative(words, at: i) && actions[i] == .deleteFiller {
+                    return true
                 }
+                let inRepeat = repeatEnd.map { i < $0 } ?? false
+                return !paired[i] && !inRepeat && isProtected(words[i], terms: terms)
+            }
             if veto {
                 for index in start..<end {
                     actions[index] = .keep
