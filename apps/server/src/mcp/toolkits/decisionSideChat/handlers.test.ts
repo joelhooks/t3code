@@ -1118,6 +1118,11 @@ describe("decisionSideChat MCP toolkit", () => {
           }
           for (const [words, choice] of [
             ["drop 2 pls", "hold"],
+            ["no 2", "hold"],
+            ["no two", "hold"],
+            ["2 👎", "hold"],
+            ["strike hold", "hold"],
+            ["hold looks wrong", "hold"],
             ["drop the second one, it's stale", "hold"],
             ["take Hold off the list", "hold"],
             ["Hold's out", "hold"],
@@ -1516,6 +1521,37 @@ describe("decisionSideChat MCP toolkit", () => {
         }).pipe(Effect.provide(chatServer(store)));
       }),
   );
+
+  it.live("explains rejected edit text and preserves an unrelated multiline fact", () =>
+    Effect.gen(function* () {
+      const store = yield* storeFixture;
+      const note = { k: "Note", v: "Line one\nLine two" };
+      store.card = { ...store.card, facts: [note, { k: "City", v: "Paris" }] };
+      store.messages.push(opening("change City to Rome", "opening", store.card));
+      yield* Effect.gen(function* () {
+        yield* read();
+        const city = (value: string) => ({
+          facts: [
+            { label: note.k, value: note.v },
+            { label: "City", value },
+          ],
+        });
+        for (const ch of ["\u2028", "\u2029", "\u200b", "\n"]) {
+          const invalid = yield* Effect.flip(editCard({ title: "A" + ch + "B" }));
+          expect(invalid.message).toContain("single line without control or invisible characters");
+          const result = yield* editCard(city("Rome" + ch));
+          expect(result.isError).toBe(true);
+          expect(result.content[0]).toMatchObject({
+            text: expect.stringContaining("Nothing was changed"),
+          });
+        }
+        expect(store.edits).toEqual([]);
+        expect((yield* editCard(city("Rome"))).isError).toBe(false);
+        expect(store.card.facts).toEqual([note, { k: "City", v: "Rome" }]);
+      }).pipe(Effect.provide(chatServer(store)));
+    }),
+  );
+
   it.live("refuses stale, guarded, unpaired and unverified edits before either write", () =>
     Effect.gen(function* () {
       const store = yield* storeFixture;
@@ -3459,6 +3495,45 @@ describe("decisionSideChat MCP toolkit", () => {
           expect(store.submissions).toEqual([]);
         }).pipe(Effect.provide(chatServer(store)));
       }),
+  );
+
+  it.live.each([false, true])("distinguishes numbers from labels with edits %s", (sideChatEdits) =>
+    Effect.gen(function* () {
+      const store = yield* storeFixture;
+      store.capability = { status: 200, body: { sideChatAnswers: true, sideChatEdits } };
+      const original = store.card;
+      const durations = {
+        ...original,
+        choices: ["1 year", "2 years", "3 years"].map((label) => ({ value: label, label })),
+      };
+      const times = {
+        ...original,
+        choices: ["2 pm", "3 pm", "4 pm"].map((label) => ({ value: label, label })),
+      };
+      yield* Effect.gen(function* () {
+        for (const choice of ["3 pm", "4 pm"]) {
+          expect((yield* pickOnCard(store, times, "3", { choice })).isError).toBe(true);
+        }
+        const days = {
+          ...original,
+          choices: ["30 days", "60 days", "90 days"].map((label) => ({ value: label, label })),
+        };
+        for (const words of ["no 60 days", "60 days 👎"]) {
+          expect((yield* pickOnCard(store, days, words, { choice: "60 days" })).isError).toBe(true);
+        }
+        expect(store.submissions).toEqual([]);
+        for (const [card, words, choice] of [
+          [original, "Renew is the clear one", "renew"],
+          [original, "2 sounds good", "cancel"],
+          [original, "go with 2, it's cheaper", "cancel"],
+          [times, "3 pm", "3 pm"],
+          [days, "let's do 60 days", "60 days"],
+          [durations, "3 year please", "3 years"],
+        ] as const) {
+          expect((yield* pickOnCard(store, card, words, { choice })).isError, words).toBe(false);
+        }
+      }).pipe(Effect.provide(chatServer(store)));
+    }),
   );
 
   it.live("accepts explicit picks, matching numbers and delegation", () =>

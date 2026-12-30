@@ -349,7 +349,7 @@ function delegatedPick(text: string, item?: DecisionInboxItem) {
   );
 }
 
-const numbers = ["one", "two", "three", "four", "five"];
+const numbers = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
 const ordinals = [
   "first",
   "second",
@@ -380,7 +380,7 @@ const generic = new Set([
 
 const politeLead = /^(?:yes|ok|okay|please|just|sure),? /u;
 const selectionLead = /^(?:go with|pick|choose|make it) /u;
-const trailingEmoji = /(?:[🙏👍👏🙂😊🙌🤝❤][\ufe0f\p{Emoji_Modifier}]*)+$/u;
+const trailingEmoji = /(?:[🙏👍👏🙂😊🙌🤝❤✅🚀🔥💯🎉][\ufe0f\p{Emoji_Modifier}]*)+$/u;
 
 function exactLabelPick(choice: DecisionInboxItem["choices"][number], text: string) {
   const direct = optionText(text);
@@ -409,17 +409,66 @@ function numberPosition(word: string) {
 // A number in a reason or an instruction about something else cannot authorize a pick.
 function selectionTarget(text: string) {
   return optionText(text)
+    .replace(/^[👍✅][\ufe0f\p{Emoji_Modifier}]* */u, "")
+    .replace(/ (?::\)|haha|lol)$/u, "")
     .replace(trailingEmoji, "")
     .trimEnd()
-    .replace(/^(?:(?:ya|yeah|yep|yup|yes|ok|okay|sure|alright|please|pls|just),? )+/u, "")
-    .replace(/^(?:let'?s |i'll |i will |i )/u, "")
     .replace(
-      /^(?:go (?:with|for)|do|pick|choose|select|take|use|make it|vote(?: for)?|put me down for|want|i'd like|my pick is|opt for) /u,
+      /^(?:(?:ya|yeah|yea|yep|yup|yes|ok|okay|k|kk|sure|alright|right|fine|great|cool|perfect|please|pls|just|definitely|def|hmm|um|well|so|hey|hi|aye|i think|i'd say|i say),? )+/u,
       "",
     )
-    .replace(/,? (?:please|pls|thanks|thank you|thx)$/u, "")
-    .replace(/^(?:the )?(?:(?:option|choice|number|item|no\.?) )?#?/u, "")
-    .replace(/ (?:one|option|choice|item)$/u, "");
+    .replace(/^(?:let'?s|i'll|i will|i'd|i would|i'?m|we'll|we|i) /u, "")
+    .replace(/^(?:rather|like to|want to) /u, "")
+    .replace(
+      /^(?:(?:run|roll|stick|proceed|go forward|move forward) with|(?:go|going)(?: ahead)?(?: with| for)?|do|pick|choose|select|take|have|use|make it|vot(?:e|ing)(?: for)?|(?:put|mark) me down for|count me in for|want|like|prefer|opt for|approved?|confirm) /u,
+      "",
+    )
+    .replace(
+      /^(?:(?:my|the|final) )?(?:answer|pick|vote|choice|option)(?: is|:) |^final answer /u,
+      "",
+    )
+    .replace(
+      /(?:,| [-–—]| because| since) (?:it's|it is|that's) (?:cheaper|safer|faster|better|easier|simpler|more reliable)$/u,
+      "",
+    )
+    .replace(
+      /(?:[,.]? (?:please|pls|plz|(?:and )?thanks|thank you|thx|ty|cheers|it is|(?:sounds|looks|is|seems) (?:good|great|fine|best|perfect)|works(?: for me)?|makes sense|feels right|is the (?:one|clear one|winner|way to go)|is my (?:pick|choice)|wins|for me|for now|for sure|now|today|then|i think|obviously|of course|lgtm|all the way|yes|ok|let's go|go ahead|final answer))+$/u,
+      "",
+    )
+    .replace(
+      /^(?:the )?(?:(?:option|choice|number|answer|item|button|column|num|nr|opt\.?)(?: number)?[ -](?:the )?|no\. ?)?#? ?/u,
+      "",
+    )
+    .replace(/ (?:one|option|choice|item)$/u, "")
+    .replace(/^(?:\((\d+)\)|["'“](\d+)["'”]|\*\*(\d+)\*\*|(\d+)[)~])$/u, "$1$2$3$4");
+}
+
+// Match whole quantities and units. "3 year" names "3 years", never "1 year" or "30 years".
+function labelTerms(text: string): readonly string[] {
+  return (
+    optionText(text)
+      .replace(/(?<=\d),(?=\d{3}\b)/gu, "")
+      .replace(/%/gu, " percent ")
+      .replace(/\b(day|year|week|month|seat|column)s\b/gu, "$1")
+      .replace(
+        /\b(?:january|february|march|april|june|july|august|september|october|november|december)\b/gu,
+        (month) => month.slice(0, 3),
+      )
+      .match(/\d+(?:\.\d+)?|[\p{L}\p{M}]+/gu) ?? []
+  ).map((term) => (numbers.includes(term) ? String(numbers.indexOf(term) + 1) : term));
+}
+
+function isNumberTerm(term: string) {
+  return /^\d/u.test(term) || ordinals.includes(term);
+}
+
+function namesNumberedLabel(terms: readonly string[], label: readonly string[]) {
+  // A shortened label can omit words, as in "drop Node 18" for "Drop support for Node 18".
+  let next = 0;
+  for (const word of label) {
+    if (word === terms[next]) next++;
+  }
+  return next === terms.length;
 }
 
 export function matchesSideChatChoice(
@@ -433,21 +482,29 @@ export function matchesSideChatChoice(
     return false;
   if (delegated) return delegatedPick(text, item);
   const words = tokens(text);
-  if (words.includes("not") || words.includes("never")) return false;
+  if (
+    words.includes("not") ||
+    words.includes("never") ||
+    /[👎❌]/u.test(text) ||
+    /^(?:no(?!\.)|nope|nah)\b.+| (?:looks? wrong|is (?:wrong|bad|a no)|(?:drop|remove) it)$/u.test(
+      optionText(text),
+    )
+  )
+    return false;
   if (isSideChatQuestion(text, words)) return false;
+  const target = item.choices.length === 1 ? selectionTarget(text) : undefined;
   return item.choices.every((choice) => {
     const index = choice.options.findIndex((option) => option.id === values[choice.key]);
     const option = choice.options[index];
     if (!option) return false;
     const labels = exactLabelPick(choice, text);
     if (labels && (labels.length !== 1 || labels[0] !== option)) return false;
-    if (item.choices.length === 1) {
-      const target = selectionTarget(text);
+    if (target) {
       if (
         numberPosition(target) >= 0 ||
         (/^[a-z]$/u.test(target) && exactOption(choice, target).length)
       )
-        return resolveOption(choice.options, target) === option;
+        return resolveOption(choice.options, target, true) === option;
       if (labels && numberPosition(optionText(option.label)) >= 0) return false;
     }
     // A full label like "Cancel request" is a pick. Never infer one from a withdrawal.
@@ -457,6 +514,18 @@ export function matchesSideChatChoice(
       return false;
     const exact = exactOption(choice, text);
     if (exact.length) return exact.length === 1 && exact[0] === option;
+    if (target) {
+      const terms = labelTerms(target);
+      if (terms.some(isNumberTerm)) {
+        const candidates = choice.options.map(({ label }) => labelTerms(label));
+        const named = choice.options.filter(
+          ({ id }, i) => optionText(id) === target || namesNumberedLabel(terms, candidates[i]!),
+        );
+        if (named.length) return named.length === 1 && named[0] === option;
+        // A unit left over from an unmatched quantity is not evidence for a pick.
+        if (candidates.some((label) => label.some(isNumberTerm))) return false;
+      }
+    }
     const { distinct } = distinctOptionTerms(choice)[index]!;
     return matchesDistinctTerms(
       option,
@@ -693,8 +762,13 @@ export function boundTo(record: RemoteCardRecord, scope: SideChatScope) {
   );
 }
 
+const invalidEditCharacter = /[\p{Cf}\p{Cc}\p{Zl}\p{Zp}]/u;
 const editText = Schema.NonEmptyString.check(
-  Schema.makeFilter((value) => !/[\p{Cf}\p{Cc}]/u.test(value)),
+  Schema.makeFilter(
+    (value) =>
+      !invalidEditCharacter.test(value) ||
+      "Use a single line without control or invisible characters.",
+  ),
 );
 
 export const SideChatEditPatch = Schema.Struct({
@@ -705,8 +779,8 @@ export const SideChatEditPatch = Schema.Struct({
     Schema.NullOr(
       Schema.Array(
         Schema.Struct({
-          label: editText.check(Schema.isMaxLength(80)),
-          value: editText.check(Schema.isMaxLength(1000)),
+          label: Schema.NonEmptyString.check(Schema.isMaxLength(80)),
+          value: Schema.NonEmptyString.check(Schema.isMaxLength(1000)),
         }),
       ),
     ),
@@ -733,7 +807,7 @@ function editWords(text: string) {
 
 const cardField = /\b(?:title|headline|status(?:summary)?|summary|why|reason|rationale|facts?)\b/u;
 const optionAction =
-  /\b(?:(drop|remove|delete|clear|get rid of|scrap|lose|kill|nix|cross out|skip|omit|exclude|cut|toss|ditch|nuke|pull|except|(?:everything|anything|all) but|anything other than)|rename|reword|shorten|change|replace|update|edit|fix|add)\b/gu;
+  /\b(?:(drop|remove|delete|clear|get rid of|scrap|lose|kill|nix|cross out|skip|omit|exclude|cut|toss|ditch|nuke|pull|strike|scratch|bin|trash|leave out|rule out|eliminate|except|(?:everything|anything|all) but|anything other than)|rename|reword|shorten|change|replace|update|edit|fix|add)\b/gu;
 const positionMarkers = new Set(["option", "choice", "number"]);
 const isWordChar = (ch: string | undefined) => ch !== undefined && /[\p{L}\p{N}]/u.test(ch);
 
@@ -874,6 +948,8 @@ function isSideChatEditRequest(text: string, item: DecisionInboxItem) {
       continue;
     if (++checked > 24) break;
     const verbWord = action[0];
+    if (verbWord === "clear" && words.endsWith("the ", start) && words.slice(end) === " one")
+      continue;
     const isRemoval = action[1] !== undefined;
     const target = words.slice(end, end + 120).trim();
     const direct = (
@@ -1071,13 +1147,34 @@ function namedOption(options: readonly { id: string; label: string }[], name: st
   return resolveOption(options, target);
 }
 
-function resolveOption(options: readonly { id: string; label: string }[], target: string) {
-  const position = /^[a-z]$/u.test(target) ? target.charCodeAt(0) - 97 : numberPosition(target);
+function resolveOption(
+  options: readonly { id: string; label: string }[],
+  target: string,
+  picking = false,
+) {
+  const numericPosition = numberPosition(target);
+  const position = /^[a-z]$/u.test(target) ? target.charCodeAt(0) - 97 : numericPosition;
+  const number = ordinals.includes(target) ? target : String(numericPosition + 1);
   const matches = options.filter(
     ({ id, label }, index) =>
-      index === position || optionText(id) === target || optionText(label) === target,
+      index === position ||
+      optionText(id) === target ||
+      optionText(label) === target ||
+      (numericPosition >= 0 &&
+        (optionText(id) === number ||
+          numbers[numericPosition] === optionText(id) ||
+          labelTerms(label).includes(number))),
   );
-  return matches.length === 1 ? matches[0] : undefined;
+  const match = matches[0];
+  if (!match || matches.length !== 1) return;
+  // A partial label can veto a conflicting removal, never authorize one.
+  if (
+    picking ||
+    options[position] === match ||
+    optionText(match.id) === target ||
+    optionText(match.label) === target
+  )
+    return match;
 }
 
 function canDrop(item: DecisionInboxItem, id: string, clause: EditClause) {
@@ -1230,7 +1327,15 @@ function factChangeAllowed(
   const before = current.find(({ k }) => optionText(k) === label);
   const after = next?.find((fact) => optionText(fact.label) === label);
   if (!before && (!after || clause.verb !== "add")) return false;
-  if (after && (!grounded(after.label) || !grounded(after.value) || !after.label.trim()))
+  // A whole-list patch may carry untouched facts that predate the single-line rule.
+  if (
+    after &&
+    (invalidEditCharacter.test(after.label) ||
+      invalidEditCharacter.test(after.value) ||
+      !grounded(after.label) ||
+      !grounded(after.value) ||
+      !after.label.trim())
+  )
     return false;
   if (before && after && (before.k !== after.label || before.v === after.value)) return false;
   if (!matchesValue(clause, after?.value ?? null, before?.v)) return false;

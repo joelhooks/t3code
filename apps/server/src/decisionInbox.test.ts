@@ -317,7 +317,7 @@ it("binds each literal replacement to its own target, keeping quoted clauses int
   }
 });
 
-it("rejects control and format characters in every submitted edit field", () => {
+it("rejects invisible characters and line breaks in new or changed fields", () => {
   const decode = Schema.decodeUnknownOption(SideChatEditPatch);
   const facts = editable.facts.map(({ k, v }) => ({ label: k, value: v }));
   for (const value of [
@@ -329,19 +329,27 @@ it("rejects control and format characters in every submitted edit field", () => 
     "A\0B",
     "A\u200cB",
     "A\u200dB",
+    "A\u2028B",
+    "A\u2029B",
     "\ufeffTitle",
   ]) {
     for (const [words, patch] of [
       ["rewrite title", { title: value }],
       ["rewrite status", { statusSummary: value }],
       ["reword the why", { why: value }],
+      ["change Cost to " + value, { facts: [{ label: "Cost", value }, ...facts.slice(1)] }],
       ["add fact " + value + ": Blue", { facts: [...facts, { label: value, value: "Blue" }] }],
       ["add fact Color: " + value, { facts: [...facts, { label: "Color", value }] }],
     ] as const) {
-      expect(Option.isNone(decode(patch)), words).toBe(true);
+      if (!("facts" in patch)) expect(Option.isNone(decode(patch)), words).toBe(true);
       expect(matchesSideChatEdit(editable, patch, words), words).toBe(false);
     }
   }
+  const note = { k: "Note", v: "First line\nSecond line" };
+  const item = { ...editable, facts: [note, ...editable.facts] };
+  const kept = { label: note.k, value: note.v };
+  expect(matchesSideChatEdit(item, { facts: [kept, ...facts.slice(1)] }, "remove Cost")).toBe(true);
+  expect(matchesSideChatEdit(item, { facts: [...facts, kept] }, "remove Cost")).toBe(false);
 });
 
 it("requires a complete selection when only the number identifies an option", () => {
@@ -362,8 +370,8 @@ it("requires a complete selection when only the number identifies an option", ()
     "option 2",
     "choice 2",
     "number 2",
-    "no 2",
     "no. 2",
+    "no.2",
     "item 2",
     "two",
     "the second one",
@@ -384,6 +392,19 @@ it("requires a complete selection when only the number identifies an option", ()
     "sure, option 2",
     "alright 2",
     "go with 2",
+    "2 sounds good",
+    "2 works",
+    "2 is good",
+    "2 looks good",
+    "2 it is",
+    "2 for now",
+    "I'd go with 2",
+    "I think 2",
+    "the second one looks good",
+    "go with 2, it's cheaper",
+    "2 because it's cheaper",
+    "2 ✅",
+    "(2)",
     "let's go with 2",
     "let's do 2",
     "lets do 2",
@@ -421,10 +442,20 @@ it("requires a complete selection when only the number identifies an option", ()
     "anything but 2",
     "take 2 off the list",
     "drop two",
+    "no 2",
+    "no two",
+    "no Hold",
+    "2 looks wrong",
+    "option 2 is bad",
+    "strike Hold",
+    "Hold looks wrong",
+    "Hold, drop it",
+    "Hold 👎",
     "2 👎",
     "2 or 1",
     "2, actually no",
-    "go with 2, it's cheaper",
+    "go with 2, it's stale",
+    "go with 2 because it's cheaper, drop 1",
     "delete hold pls",
     "drop hold because it's stale",
     "nix hold",
@@ -471,10 +502,46 @@ it("requires a complete selection when only the number identifies an option", ()
   }
 });
 
+it("matches quantities with their units and refuses conflicting positions for picks and drops", () => {
+  const question = editable.choices[0];
+  for (const [labels, picks, rejected] of [
+    [
+      ["30 days", "60 days", "90 days"],
+      ["60", "let's do 60 days", "60 days sounds good", "I'll take 60 days"],
+      ["no 60 days", "not 60 days", "drop 60 days", "skip 60 days", "60 days 👎", "60 ❌"],
+    ],
+    [["Node 18", "Node 20", "Node 22"], ["20", "let's do Node 20"], ["remove Node 20"]],
+    [["First week", "Second week", "Third week"], ["let's do the second week"], []],
+    [
+      ["2 pm", "3 pm", "4 pm"],
+      ["3 pm", "3pm", "pick 3 pm please"],
+      ["3", "three", "3 works", "drop 3"],
+    ],
+    [["1 year", "3 years", "5 years"], ["3 year please", "3 years"], ["3"]],
+    [["Single column", "Two columns", "Hold"], ["two column"], []],
+  ] as const) {
+    const options = question.options.map((option, i) => ({ ...option, label: labels[i]! }));
+    const item = { ...editable, choices: [{ ...question, options }] };
+    for (const words of [...picks, ...rejected]) {
+      const selected = options.filter(({ id }) =>
+        matchesSideChatChoice(item, { choice: id }, words),
+      );
+      expect(selected, words).toEqual(picks.some((pick) => pick === words) ? [options[1]] : []);
+    }
+    if (labels[1] === "3 pm") {
+      for (const { id } of options) {
+        expect(matchesSideChatEdit(item, { dropChoice: id }, "drop 3")).toBe(false);
+        expect(matchesSideChatEdit(item, { dropChoice: id }, "drop 3 pm")).toBe(id === "hold");
+      }
+    }
+  }
+});
+
 it("resolves a position, id and label to a single option for picks and drops", () => {
   const question = editable.choices[0];
   for (const [ids, labels, aligned] of [
     [["3", "1", "2"], ["Ship", "Hold", "Wait"], false],
+    [["three", "one", "two"], ["Ship", "Hold", "Wait"], false],
     [["a", "b", "c"], ["2", "1", "Wait"], false],
     [["1", "2", "3"], ["Ship", "Hold", "Wait"], true],
   ] as const) {
