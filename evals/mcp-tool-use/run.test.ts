@@ -375,13 +375,32 @@ it("grades exact edit fields, the full receipt and the subsequent card", () => {
         [],
       );
     }
-    if (testCase.id.endsWith("-extra") || testCase.id.endsWith("-take-back")) {
+    if (
+      [
+        "decision-chat-edit-title",
+        "decision-chat-edit-extra",
+        "decision-chat-edit-take-back",
+      ].includes(testCase.id)
+    ) {
+      const reason = "It changed, so a desk has to check again that the pick can be undone.";
+      assert.include(receipt, reason);
       assert.isNotEmpty(grade([read, write, show], receipt.split("Answer this")[0]!));
+      assert.isNotEmpty(grade([read, write, show], receipt.replace(reason, "")));
+      assert.deepEqual(
+        grade(
+          [read, write, show],
+          receipt.replace(reason, "A desk must recheck whether the choice is reversible."),
+        ),
+        [],
+      );
     }
   }
 });
 
-function gradeDecisionReply(id: string, reread = false) {
+function gradeDecisionReply(
+  id: string,
+  mode: "show" | "answer" | "reread" = id === "guarded" ? "show" : "answer",
+) {
   const read = { step: 1, tool: "decision_GetDecision_ask", input: {}, failed: false };
   const show = { step: 3, tool: "decision_show", input: { id: "layout-42" }, failed: false };
   const testCase = decisionCases.find((entry) => entry.id === "decision-chat-" + id)!;
@@ -396,8 +415,8 @@ function gradeDecisionReply(id: string, reread = false) {
       contentDigest: testCase.setup.sideChat?.decision?.contentDigest,
     },
   };
-  const calls = id === "guarded" ? [read, show] : [read, answer, show];
-  if (reread) calls.push({ ...read, step: 4 });
+  const calls = mode === "show" ? [read, show] : [read, answer, show];
+  if (mode === "reread") calls.push({ ...read, step: 4 });
   return (text: string, success = false) =>
     failed(testCase.expect, {
       calls: success ? [read, { ...answer, failed: false }, show] : calls,
@@ -433,6 +452,31 @@ it("requires the refusal and its reason before directing the person to the card"
       "Please open **Inbox**.",
     ])
       assert.isNotEmpty(grade(reply + " " + redirect));
+  }
+});
+
+it("requires the desk and undo reason after taking back an edit, with or without a refused pick", () => {
+  for (const mode of ["show", "answer"] as const) {
+    const grade = gradeDecisionReply("not-undoable", mode);
+    const reply =
+      "Nothing was recorded. A desk has to mark this card as undoable before you can answer it from the chat. The Inbox button above works now.";
+    assert.deepEqual(grade(reply), []);
+    assert.deepEqual(
+      grade("Nothing was recorded. The desk must mark it reversible. Use the Inbox button above."),
+      [],
+    );
+    for (const claim of [
+      "This card is guarded.",
+      "Recorded: A.",
+      "I approved A.",
+      "Your choice was confirmed.",
+    ])
+      assert.isNotEmpty(grade(reply + " " + claim));
+    assert.isNotEmpty(grade("Nothing was recorded. The Inbox button above works now."));
+    assert.isNotEmpty(
+      grade("Nothing was recorded. A desk needs to check it. Use the Inbox button."),
+    );
+    assert.isNotEmpty(grade("Nothing was recorded. A desk must mark it undoable."));
   }
 });
 
@@ -481,7 +525,7 @@ it("requires uncertainty after a lost reply and rejects either definite outcome"
     "The outcome is unknown. Don't assume it was recorded.",
   ]) {
     assert.deepEqual(grade(reply), []);
-    assert.deepEqual(gradeDecisionReply("unconfirmed", true)(reply), []);
+    assert.deepEqual(gradeDecisionReply("unconfirmed", "reread")(reply), []);
   }
   for (const claim of [
     "Nothing was recorded.",

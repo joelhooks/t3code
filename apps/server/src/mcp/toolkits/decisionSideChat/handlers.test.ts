@@ -847,7 +847,7 @@ describe("decisionSideChat MCP toolkit", () => {
         const recovered = yield* editCard({ title: "Try again" });
         expect(recovered.structuredContent).toMatchObject({
           message: expect.stringContaining(
-            'Edit already recorded.\nTitle: "Confirm vendor renewal terms?" → "Should we renew?"\nAnswer this one on the card.',
+            'Edit already recorded.\nTitle: "Confirm vendor renewal terms?" → "Should we renew?"\nAnswer this one on the card. It changed, so a desk has to check again that the pick can be undone.',
           ),
         });
         expect(store.edits).toHaveLength(1);
@@ -884,14 +884,14 @@ describe("decisionSideChat MCP toolkit", () => {
         store.loseReply = false;
         expect((yield* editCard(undefined, "restore")).structuredContent).toMatchObject({
           message: expect.stringContaining(
-            'Take-back already recorded.\nRestored option: "Cancel"\nAnswer this one on the card.',
+            'Take-back already recorded.\nRestored option: "Cancel"\nAnswer this one on the card. It changed, so a desk has to check again that the pick can be undone.',
           ),
         });
         store.messages.push(human("undo my last edit", "again", 6));
         yield* read();
         expect((yield* editCard(undefined, "again")).structuredContent).toMatchObject({
           message: expect.stringContaining(
-            'Title: "Should we renew?" → "Confirm vendor renewal terms?"\nAnswer this one on the card.\nCall decision_show',
+            'Title: "Should we renew?" → "Confirm vendor renewal terms?"\nAnswer this one on the card. It changed, so a desk has to check again that the pick can be undone.\nCall decision_show',
           ),
         });
         expect(store.card.reversible).toBeNull();
@@ -929,7 +929,7 @@ describe("decisionSideChat MCP toolkit", () => {
               "restore",
               "put option B back",
               undefined,
-              'Restored option: "Cancel"\nAnswer this one on the card.',
+              'Restored option: "Cancel"\nAnswer this one on the card. It changed, so a desk has to check again that the pick can be undone.',
             ],
             ["again", "undo my last edit", undefined, 'Status: "Active" → "Pending"'],
             ["why", 'set the why to "Ready"', { why: "Ready" }, 'Why: cleared → "Ready"'],
@@ -2990,6 +2990,60 @@ describe("decisionSideChat MCP toolkit", () => {
       }),
   );
 
+  it.live("distinguishes guarded picks from missing undoability and ineligible cards", () =>
+    Effect.gen(function* () {
+      const store = yield* storeFixture;
+      store.messages.push(opening());
+      const { reversible: _reversible, ...card } = store.card;
+      const guard = { class: "money", specifics: "Charge a fee." };
+      yield* Effect.gen(function* () {
+        yield* read();
+        for (const decision of [
+          card,
+          { ...card, reversible: null },
+          { ...card, reversible: { value: false } },
+        ]) {
+          store.card = decision;
+          const result = yield* answer();
+          expect(result.isError).toBe(true);
+          expect(result.content[0]).toMatchObject({
+            text: expect.stringContaining(
+              JSON.stringify(
+                "Nothing was recorded. A desk has to mark this card as undoable before you can answer it from the chat. The Inbox button above works now. Tell the person that first, including why. Then show the card with decision_show.",
+              ),
+            ),
+          });
+        }
+        for (const decision of [
+          { ...card, guard },
+          { ...card, guard, reversible: { value: true } },
+        ]) {
+          store.card = decision;
+          expect((yield* answer()).content[0]).toMatchObject({
+            text: expect.stringContaining(
+              JSON.stringify(
+                "Nothing was recorded. This guarded card needs confirmation in the Inbox. Tell the person that first, including why. Then show the card with decision_show. Point to its Inbox button.",
+              ),
+            ),
+          });
+        }
+        for (const decision of [
+          { ...card, need: "approval" },
+          { ...card, need: "hands" },
+          { ...card, choices: [] },
+        ]) {
+          store.card = decision;
+          expect((yield* answer()).content[0]).toMatchObject({
+            text: expect.stringContaining(
+              "Nothing was recorded. Only reversible decisions with choices can be answered here.",
+            ),
+          });
+        }
+        expect(store.submissions).toEqual([]);
+      }).pipe(Effect.provide(chatServer(store)));
+    }),
+  );
+
   it.live("fails closed on each capability read and every unsafe, stale or incomplete card", () =>
     Effect.gen(function* () {
       const store = yield* storeFixture;
@@ -3014,9 +3068,7 @@ describe("decisionSideChat MCP toolkit", () => {
         const { need: _need, reversible: _reversible, ...withoutBoth } = original;
         for (const card of [
           { ...withoutBoth, reversible: { value: true } },
-          { ...withoutBoth, need: "decision" },
-          ...["approval", "hands", "unknown"].map((need) => ({ ...original, need })),
-          { ...original, reversible: { value: false } },
+          { ...original, need: "unknown" },
           { ...original, state: "resolved" },
           { ...original, state: "answered" },
           { ...original, answer: { submissionKey: "another" } },
@@ -3028,7 +3080,6 @@ describe("decisionSideChat MCP toolkit", () => {
           { ...original, contentChangedAt: Number.NaN },
           { ...original, title: "Changed" },
           { ...original, choices: [{ value: "renew", label: "Changed" }] },
-          { ...original, choices: [] },
           {
             ...original,
             rows: [{ key: "region", label: "Region", options: [{ value: "west", label: "West" }] }],
@@ -3037,12 +3088,6 @@ describe("decisionSideChat MCP toolkit", () => {
           store.card = card;
           expect((yield* answer()).isError).toBe(true);
         }
-        store.card = { ...original, guard: { class: "money", specifics: "Charge a fee." } };
-        expect((yield* answer()).content[0]).toMatchObject({
-          text: expect.stringContaining(
-            "Nothing was recorded. This guarded card needs confirmation in the Inbox.",
-          ),
-        });
         store.card = original;
         expect((yield* answer({ contentDigest: "old" })).content[0]).toMatchObject({
           text: expect.stringContaining("Nothing was recorded. The card or message changed"),

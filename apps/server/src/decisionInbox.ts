@@ -198,6 +198,7 @@ class DecisionChatError extends Schema.TaggedError<DecisionChatError>()("Decisio
     "thread",
     "answer_disabled",
     "ineligible_answer",
+    "not_undoable",
     "unclear_answer",
   ]),
   cause: Schema.optionalKey(Schema.Defect()),
@@ -1580,12 +1581,10 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
       const { record } = source;
       if (record.guard != null || item.guard)
         return yield* new DecisionChatError({ reason: "guarded" });
-      if (
-        record.need !== "decision" ||
-        record.reversible?.value !== true ||
-        item.choices.length === 0
-      )
+      if (record.need !== "decision" || item.choices.length === 0)
         return yield* new DecisionChatError({ reason: "ineligible_answer" });
+      if (record.reversible?.value !== true)
+        return yield* new DecisionChatError({ reason: "not_undoable" });
       const ids = yield* chatIds(sideChat.threadId, sideChat.messageId);
       if (
         !record.contentDigest ||

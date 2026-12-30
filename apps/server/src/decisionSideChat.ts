@@ -1353,7 +1353,9 @@ export function sideChatEditReceipt(edit: PersonEdit, reversible: boolean, recov
   if (recovered)
     lines.unshift(edit.takesBack ? "Take-back already recorded." : "Edit already recorded.");
   if (before.title !== after.title || (edit.takesBack && !reversible))
-    lines.push("Answer this one on the card.");
+    lines.push(
+      "Answer this one on the card. It changed, so a desk has to check again that the pick can be undone.",
+    );
   lines.push("Call decision_show now and quote the receipt.");
   return { message: lines.join("\n") };
 }

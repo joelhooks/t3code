@@ -431,7 +431,7 @@ it("quotes every persisted field and fact change even on a recovered receipt", (
     'Added fact "Cost": "$40"',
     'Removed fact "Owner": "Team"',
     'Dropped option: "Hold"',
-    "Answer this one on the card.",
+    "Answer this one on the card. It changed, so a desk has to check again that the pick can be undone.",
     "decision_show",
   ])
     expect(receipt?.message).toContain(line);
