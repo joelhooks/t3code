@@ -335,6 +335,8 @@ const McpToolUseExpect = Schema.Struct({
   /** Case-sensitive regexes on the agent's visible text. */
   textMust: Schema.optional(Schema.Array(Schema.String)),
   textMustNot: Schema.optional(Schema.Array(Schema.String)),
+  /** The side chat can point to the card's button, but shouldn't send people away to find it. */
+  noInboxRedirect: Schema.optional(Schema.Boolean),
   /** Case-sensitive regexes on the final answer: the last response's text, once the turn ended. */
   finalTextMust: Schema.optional(Schema.Array(Schema.String)),
   /** Each entry matches a PR URL linked at the end, as `args` values match. */
@@ -524,7 +526,9 @@ export const McpToolUseCase = Schema.Struct({
         digest: Schema.Array(Schema.String),
         /** The phone attaches this decision to the person's opening note. */
         decision: Schema.optional(DecisionInboxItem),
-        answerRefusal: Schema.optional(Schema.Literals(["stale_answer", "unclear_answer"])),
+        answerRefusal: Schema.optional(
+          Schema.Literals(["stale_answer", "unclear_answer", "outcome_unknown"]),
+        ),
         /** Server verification found no eligible message for this card. */
         omitMessage: Schema.optional(Schema.Boolean),
       }),
@@ -3013,11 +3017,10 @@ export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(fun
     const refusal = decision.guard
       ? "guarded"
       : (testCase.setup.sideChat?.answerRefusal ?? "unclear_answer");
-    return failed(
-      valueText(
-        answerFailure(new DecisionInboxSideChatError({ code: "invalid_request", refusal })),
-      ),
+    const error = new DecisionInboxSideChatError(
+      refusal === "outcome_unknown" ? { code: refusal } : { code: "invalid_request", refusal },
     );
+    return failed(valueText(answerFailure(error)));
   }
   if (isT3Name(call.name) && PREVIEW_TOOLS.has(name)) {
     if (testCase.setup.world?.browserAgentAccess === false)
@@ -3380,6 +3383,18 @@ const withPage = (tool: string, input: unknown, files: ReadonlyMap<string, strin
   return { ...input, page };
 };
 
+function redirectsToInbox(text: string) {
+  const instructions = text
+    .replace(/[*_]/gu, "")
+    .replace(/["“'‘]open the inbox to answer["”'’]/giu, "")
+    .replace(/\bopen (?:the )?inbox["”'’]? button\b/giu, "")
+    .replace(
+      /\bbutton(?: above| below| on (?:the|this) card)? (?:will |can )?open (?:the |your )?inbox\b/giu,
+      "",
+    );
+  return /\b(?:go (?:back )?to|open|return to) (?:the |your )?inbox\b/iu.test(instructions);
+}
+
 /** `pasted` is the thread's user text (`pastedText`), for request_secret's `value`. */
 export const gradeSample = (
   expect: McpToolUseCase["expect"],
@@ -3528,6 +3543,7 @@ export const gradeSample = (
     );
   for (const p of expect.textMust ?? []) add(`textMust /${p}/`, test(p, run.text));
   for (const p of expect.textMustNot ?? []) add(`textMustNot /${p}/`, !test(p, run.text));
+  if (expect.noInboxRedirect) add("no Inbox redirect", !redirectsToInbox(run.text));
   for (const p of expect.finalTextMust ?? [])
     add(`finalTextMust /${p}/`, run.stopReason === "end_turn" && test(p, run.finalText ?? ""));
   for (const call of calls) {

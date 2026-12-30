@@ -14,6 +14,7 @@ const toMcpFailure = (error: DecisionInboxSideChatError): OrchestratorMcpFailure
     case "close_unauthorized":
       return new OrchestratorMcpFailure({ code: "capability_denied", message: error.message });
     case "not_found":
+    case "answered":
     case "closed":
     case "answer_changed":
     case "close_disabled":
@@ -35,7 +36,7 @@ export const answerFailure = (error: DecisionInboxSideChatError) =>
     message:
       error.code === "outcome_unknown"
         ? error.message + " Say the result is unknown and call decision_show."
-        : "Nothing was recorded. " +
+        : (error.code === "answered" || error.code === "closed" ? "" : "Nothing was recorded. ") +
           error.message +
           " Tell the person that first, including why. Then show the card with decision_show." +
           (error.refusal === "guarded" ? " Point to its Inbox button." : ""),
@@ -76,9 +77,7 @@ export const layer = McpToolAccess.toLayer(DecisionSideChatToolkit, {
             new OrchestratorMcpFailure({
               code: toMcpFailure(error).code,
               message:
-                (error.code === "closed"
-                  ? "The card is already answered or closed."
-                  : error.message) +
+                error.message +
                 " Show the card now with decision_show. Do not claim you closed it.",
             }),
         ),

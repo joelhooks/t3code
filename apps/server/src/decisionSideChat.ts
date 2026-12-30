@@ -236,7 +236,7 @@ function withdrawalDirective(directive: string) {
   if (command) {
     const [, lead, verb, target, card] = command;
     if (!verb || (lead && !target) || (verb === "skip" && !card)) return;
-    return { directive, verb, card, explicit: target?.startsWith("this ") && !!card };
+    return { directive, lead, verb, card, explicit: target?.startsWith("this ") && !!card };
   }
   for (const pattern of closeRequests) {
     const match = pattern.exec(directive);
@@ -273,9 +273,12 @@ export function isSideChatCloseRequest(
       return false;
   }
   if (!item) return true;
+  const command = request.lead
+    ? request.directive.slice(request.lead.length).replace(/^,? */u, "")
+    : request.directive;
   if (
-    item.choices.some(
-      (choice) => exactOption(choice, text).length || exactOption(choice, request.directive).length,
+    item.choices.some((choice) =>
+      [text, request.directive, command].some((words) => exactOption(choice, words).length),
     )
   )
     return false;
@@ -289,28 +292,35 @@ export function isSideChatCloseRequest(
 
 // Only a complete handoff authorizes a pick. Indifference is a lead-in, never
 // something to strip from the middle of a discussion.
-function delegatedPick(text: string) {
-  const phrase = text
+function delegatedPick(text: string, item?: DecisionInboxItem) {
+  const request = text.replace(/(?:[🙏👍👏🙂😊🙌🤝❤][\ufe0f\p{Emoji_Modifier}]*)+$/u, "").trimEnd();
+  const phrase = request
     .normalize("NFKC")
     .toLowerCase()
     .replace(/’/gu, "'")
-    .replace(/[,.!。、…\s]+/gu, " ")
+    .replace(/[,.!。、…–—\s-]+/gu, " ")
     .trim()
-    .replace(/^(?:(?:ok|okay|yes|yeah|yep|sure|please|pls|just) )+/u, "")
+    .replace(/^(?:(?:ok|okay|yes|yeah|yep|sure|please|pls|just|hey) )+/u, "")
     .replace(
-      /^(?:(?:i )?(?:don't|dont|do not) (?:really )?(?:care|mind|know)|(?:it )?(?:doesn't|doesnt|does not) matter|(?:i'm |i am )?not sure|fuck it) /u,
+      /^(?:(?:i )?(?:don't|dont|do not) (?:really )?(?:care|mind|know)|(?:it )?(?:doesn't|doesnt|does not) matter|(?:i'm |i am )?not sure|idk|fuck it) /u,
       "",
     )
     .replace(/^(?:please |pls |just )+/u, "")
     .replace(/ (?:please|pls|thanks|thank you|thx)$/u, "");
+  if (
+    item?.choices.some((choice) =>
+      [text, request, phrase].some((words) => exactOption(choice, words).length),
+    )
+  )
+    return false;
   return (
     /^(?:can|could|would|will) you (?:just |please )?(?:pick|choose|decide)(?: one)?(?: for me)?[?؟]?$/u.test(
       phrase,
     ) ||
-    /^(?:(?:you )?(?:pick|choose|decide)(?: one)?(?: for me)?|your call|up to you|whatever you think|surprise me|dealer'?s choice)$/u.test(
+    /^(?:(?:you )?(?:pick|choose|decide)(?: one)?(?: for me)?|(?:it'?s )?(?:your call|up to you)|your pick|pick whichever|whatever you recommend|(?:do )?whatever you think(?: is best)?|surprise me|dealer'?s choice)$/u.test(
       phrase,
     ) ||
-    /^(?:(?:go with|use) your (?:rec|recommendation|suggestion)|(?:do|go with) what you (?:recommend|suggest))$/u.test(
+    /^(?:(?:(?:let'?s )?go with|use|take) your (?:rec|recommendation|suggestion)|(?:do|go with) what you (?:recommend|suggest))$/u.test(
       phrase,
     ) ||
     /^(?:(?:wähl|wähle|entscheide)(?: du| für mich)?|deine wahl|deine entscheidung|elige(?: tú| por mí)?|tú decides|choisis|décide|à toi de choisir|(?:ty )?(?:wybierz|zdecyduj)|twój wybór|escolha|escolhe|decida|você decide|(?:выбери|реши)(?: за меня)?|на твой выбор|välj|bestäm|du väljer|du bestämmer)$/u.test(
@@ -361,7 +371,7 @@ export function matchesSideChatChoice(
   const request = withdrawal(text);
   if (request && (request === "ambiguous" || delegated || request.verb === request.directive))
     return false;
-  if (delegated) return delegatedPick(text);
+  if (delegated) return delegatedPick(text, item);
   const words = tokens(text);
   if (words.includes("not") || words.includes("never")) return false;
   if (isSideChatQuestion(text, words)) return false;

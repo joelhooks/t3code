@@ -679,6 +679,28 @@ const closeCard = (messageId = "opening", changes: Record<string, unknown> = {})
     { messageId, contentDigest: "digest-dec-bound-1", ...changes },
     scope,
   );
+function expectUnknown(result: Effect.Success<ReturnType<typeof answer>>) {
+  expect(result.isError).toBe(true);
+  expect(result.content[0]).toMatchObject({ text: expect.stringContaining("outcome is unknown") });
+  expect(result.content[0]).not.toMatchObject({
+    text: expect.stringContaining("Nothing was recorded"),
+  });
+}
+
+function expectUnchanged(
+  result: Effect.Success<ReturnType<typeof answer>>,
+  state: "answered" | "closed",
+) {
+  expect(result.isError).toBe(true);
+  const reason = state === "answered" ? "already has an answer" : "already closed";
+  expect(result.content[0]).toMatchObject({
+    text: expect.stringContaining(reason + ". This message did not change it."),
+  });
+  expect(result.content[0]).not.toMatchObject({
+    text: expect.stringContaining("Nothing was recorded"),
+  });
+}
+
 const closedReceipt = { message: "Closed without approval. Nothing was sent, paid, or signed." };
 
 const planCard = ({
@@ -1183,6 +1205,19 @@ describe("decisionSideChat MCP toolkit", () => {
     }
   });
 
+  it("keeps exact option labels out of delegation and polite withdrawals", () => {
+    for (const label of ["You decide", "Use your recommendation"]) {
+      const card = planCard({ label });
+      const words = label.toLowerCase() + "!";
+      expect(matchesSideChatChoice(card, { choice: "keep" }, words, true)).toBe(false);
+      expect(matchesSideChatChoice(card, { choice: "end" }, words)).toBe(true);
+    }
+    const card = planCard({ label: "Drop this card" });
+    for (const lead of ["just", "please", "ok,", "okay", "yes, please"]) {
+      expect(isSideChatCloseRequest(lead + " drop this card", card), lead).toBe(false);
+    }
+  });
+
   it("checks the question, outcomes and option ids for ambiguous withdrawals", () => {
     for (const [words, fields] of [
       ["yes, cancel it", { title: "Cancel the design plan?" }],
@@ -1535,7 +1570,7 @@ describe("decisionSideChat MCP toolkit", () => {
           for (const change of [{ answer: { submissionKey: "other" } }, { answeredAt: START }]) {
             store.card = { ...original, ...change };
             expect((yield* closeCard()).content[0]).toMatchObject({
-              text: expect.stringContaining("already answered or closed"),
+              text: expect.stringContaining("already has an answer"),
             });
           }
           store.card = original;
@@ -1773,6 +1808,12 @@ describe("decisionSideChat MCP toolkit", () => {
           text: expect.stringContaining("Closed without approval"),
         });
         expect(store.reads - before).toBe(2);
+        expectUnknown(yield* closeCard());
+        expectUnknown(yield* answer());
+        store.loseReply = false;
+        expectUnknown(yield* answer());
+        expect((yield* closeCard()).structuredContent).toEqual(closedReceipt);
+        expectUnchanged(yield* answer(), "closed");
         expect(store.withdrawals).toHaveLength(7);
         expect(store.withdrawals.at(-1)).toEqual(store.withdrawals.at(-2));
       }).pipe(Effect.provide(chatServer(store)));
@@ -1960,6 +2001,7 @@ describe("decisionSideChat MCP toolkit", () => {
             },
           });
           expect(store.submissions[0]?.provenance).not.toHaveProperty("t3MessageId");
+          expectUnchanged(yield* answer({ choice: "cancel" }), "answered");
           expect((yield* answer()).structuredContent).toEqual({ message: "Recorded: Renew" });
           expect(store.submissions).toHaveLength(1);
           expect(
@@ -2421,6 +2463,26 @@ describe("decisionSideChat MCP toolkit", () => {
           ["pick one for me", "renew", true],
           ["you choose", "renew", true],
           ["up to you", "renew", true],
+          ["it's up to you", "renew", true],
+          ["its up to you", "renew", true],
+          ["it's your call", "renew", true],
+          ["its your call", "renew", true],
+          ["idk you pick", "renew", true],
+          ["idk, pick for me", "renew", true],
+          ["idk pick one", "renew", true],
+          ["your pick", "renew", true],
+          ["pick whichever", "renew", true],
+          ["whatever you recommend", "renew", true],
+          ["do whatever you think", "renew", true],
+          ["whatever you think is best", "renew", true],
+          ["let's go with your rec", "renew", true],
+          ["lets go with your rec", "renew", true],
+          ["take your recommendation", "renew", true],
+          ["hey pick for me", "renew", true],
+          ["don't care — pick one", "renew", true],
+          ["don't care – pick one", "renew", true],
+          ["don't care - pick one", "renew", true],
+          ["pick for me 🙏", "renew", true],
           ["dealers choice", "renew", true],
           ["whatever you think", "renew", true],
           ["use your recommendation", "renew", true],
@@ -2691,20 +2753,61 @@ describe("decisionSideChat MCP toolkit", () => {
         delete store.submitError;
         store.loseReply = "unreachable";
         const unknown = yield* answer();
-        expect(unknown.isError).toBe(true);
-        expect(unknown.content[0]).toMatchObject({
-          text: expect.stringContaining("outcome is unknown"),
-        });
+        expectUnknown(unknown);
         expect(unknown.content[0]).toMatchObject({
           text: expect.stringContaining("decision_show"),
         });
-        expect(unknown.content[0]).not.toMatchObject({ text: expect.stringContaining("rejected") });
-        expect(unknown.content[0]).not.toMatchObject({
-          text: expect.stringContaining("Nothing was recorded"),
+        expectUnknown(yield* answer());
+        store.loseReply = false;
+        const enabled = store.capability;
+        store.capability = "disconnect";
+        expectUnknown(yield* answer());
+        store.capability = enabled;
+        expectUnknown(yield* answer({ delegated: true }));
+        expectUnknown(yield* answer({ choice: "cancel" }));
+        expectUnknown(yield* answer({ contentDigest: "old" }));
+        expectUnknown(yield* closeCard());
+        store.messages.push(human("renew", "repeat"));
+        expectUnknown(yield* answer({ messageId: "repeat" }));
+        store.messages.push(human("did that save?", "question", 3));
+        expectUnknown(yield* answer());
+        expect((yield* read()).structuredContent).toMatchObject({
+          decision: { status: "answered" },
         });
+        expectUnchanged(yield* answer(), "answered");
+        expectUnchanged(yield* answer({ messageId: "question" }), "answered");
+        expect(store.card.state).toBe("answered");
+        expect(store.withdrawals).toEqual([]);
         expect(store.submissions).toHaveLength(1);
       }).pipe(Effect.provide(chatServer(store)));
     }),
+  );
+
+  it.live.each(["retry", "show"] as const)(
+    "settles an unconfirmed answer on %s and recognizes it after restart",
+    (mode) =>
+      Effect.gen(function* () {
+        const store = yield* storeFixture;
+        store.messages.push(opening());
+        yield* Effect.gen(function* () {
+          yield* read();
+          store.loseReply = "unreachable";
+          expectUnknown(yield* answer());
+          store.loseReply = false;
+          if (mode === "retry")
+            expect((yield* answer()).structuredContent).toEqual({ message: "Recorded: Renew" });
+          else
+            expect(
+              (yield* callTool("decision_show", { id: store.card.id }, scope)).structuredContent,
+            ).toMatchObject({ status: "answered" });
+          expectUnchanged(yield* answer({ choice: "cancel" }), "answered");
+        }).pipe(Effect.provide(chatServer(store)));
+        expectUnchanged(
+          yield* answer({ choice: "cancel" }).pipe(Effect.provide(chatServer(store))),
+          "answered",
+        );
+        expect(store.submissions).toHaveLength(1);
+      }),
   );
 
   it.live(

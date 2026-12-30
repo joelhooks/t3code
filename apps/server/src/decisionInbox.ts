@@ -951,6 +951,15 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
     );
   };
 
+  // A read started before a lost reply cannot settle that submission.
+  const unconfirmed = new Map<string, { threadId: ThreadId; sequence: number }>();
+  let sequence = 0;
+  const settleRead = (item: DecisionInboxItem, started: number) => {
+    const key = decisionItemKey(item);
+    const pending = unconfirmed.get(key);
+    if (pending && pending.sequence <= started) unconfirmed.delete(key);
+  };
+
   const resolveWaiting = Effect.fn("DecisionInbox.resolveWaiting")(function* (
     id: string,
     scope?: SideChatScope,
@@ -960,6 +969,7 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
     const matches = items.filter((item) => item.itemId === id || decisionItemKey(item) === id);
     const [item] = matches;
     if (scope && (!item || decisionInboxBucket(item) === null) && isRemoteSideChatConfigured()) {
+      const started = sequence;
       const bound = yield* boundCard(scope).pipe(Effect.option);
       if (Option.isSome(bound)) {
         const { item: card, record } = bound.value;
@@ -968,10 +978,14 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
             record.state === "closed" &&
             record.closing?.withdrawn === true &&
             record.answer == null
-          )
+          ) {
+            settleRead(card, started);
             return { project: card.project, itemId: card.itemId, status: "closed" as const };
-          if (card.status === "answered" && (yield* ownsAnswer(record, scope)))
+          }
+          if (card.status === "answered" && (yield* ownsAnswer(record, scope))) {
+            settleRead(card, started);
             return { project: card.project, itemId: card.itemId, status: "answered" as const };
+          }
         }
       }
     }
@@ -1457,19 +1471,55 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
     return { ...ids, said };
   });
 
-  const answer = Effect.fn("DecisionInbox.answer")(function* (
+  const terminalState = (record: RemoteCardRecord) => {
+    if (record.state === "closed" || record.state === "resolved" || record.closing?.withdrawn)
+      return "closed";
+    if (record.state === "answered" || record.answer != null || record.answeredAt != null)
+      return "answered";
+  };
+
+  const answerUnlocked = Effect.fn("DecisionInbox.answer")(function* (
     request: DecisionInboxAnswerRequest,
     principal?: EnvironmentSessionPrincipalShape,
     sideChat?: SideChatAnswer,
   ) {
     const source = yield* loadAnswer(request);
     const { itemId, threadId } = request;
+    const recovered =
+      source.kind === "remote" ? recoverRemoteAnswer(source.record, request) : undefined;
+    if (sideChat && source.kind === "remote") {
+      const { record } = source;
+      if (!boundTo(record, sideChat)) return yield* new DecisionChatError({ reason: "thread" });
+      const state = terminalState(record);
+      if (state === "closed")
+        return yield* new DecisionInboxItemClosedError({ itemId, status: "resolved" });
+      if (state === "answered") {
+        const existing = yield* ownsAnswer(record, sideChat);
+        if (
+          !recovered ||
+          recovered === "undone" ||
+          record.state !== "answered" ||
+          record.contentDigest !== sideChat.contentDigest ||
+          existing?.said.messageId !== sideChat.messageId ||
+          existing.said.delegated !== sideChat.delegated
+        )
+          return yield* new DecisionInboxItemClosedError({ itemId, status: "answered" });
+      } else if (
+        recovered ||
+        record.closing != null ||
+        (record.state !== "open" && record.state !== "snoozed")
+      ) {
+        return yield* new DecisionInboxStaleError({ itemId });
+      }
+    }
     if (
       sideChat &&
       (source.kind !== "remote" ||
         !source.client.isSideChatConfigured() ||
         !(yield* source.client.sideChatEnabled("sideChatAnswers")))
     ) {
+      if (recovered && recovered !== "undone")
+        return yield* new DecisionInboxItemClosedError({ itemId, status: "answered" });
       return yield* new DecisionChatError({ reason: "answer_disabled" });
     }
     if (source.kind === "replay") {
@@ -1495,11 +1545,8 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
     const key = decisionItemKey(item);
     const version = item.cardRevision === undefined ? contentDigest : String(item.cardRevision);
     const signature = yield* sha256(canonicalAnswerSignature(request));
-    const recovered =
-      source.kind === "remote" ? recoverRemoteAnswer(source.record, request) : undefined;
     if (sideChat && source.kind === "remote") {
       const { record } = source;
-      if (!boundTo(record, sideChat)) return yield* new DecisionChatError({ reason: "thread" });
       if (record.guard != null || item.guard)
         return yield* new DecisionChatError({ reason: "guarded" });
       if (
@@ -1509,20 +1556,11 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
       )
         return yield* new DecisionChatError({ reason: "ineligible_answer" });
       const ids = yield* chatIds(sideChat.threadId, sideChat.messageId);
-      const existing = yield* ownsAnswer(record, sideChat);
       if (
         !record.contentDigest ||
         record.contentDigest !== sideChat.contentDigest ||
         (record.receipts != null && !Array.isArray(record.receipts)) ||
-        (recovered && recovered !== "undone"
-          ? record.state !== "answered" ||
-            existing?.said.messageId !== sideChat.messageId ||
-            existing.said.delegated !== sideChat.delegated
-          : (yield* alreadyUsed(record, sideChat.messageId, ids)) ||
-            record.closing != null ||
-            record.answer != null ||
-            record.answeredAt != null ||
-            (record.state !== "open" && record.state !== "snoozed"))
+        (!recovered && (yield* alreadyUsed(record, sideChat.messageId, ids)))
       ) {
         return yield* new DecisionInboxStaleError({ itemId });
       }
@@ -1731,7 +1769,9 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
       })
       .join(", ");
     return { ...response, recordedChoice };
-  }, mutationLock.withPermits(1));
+  });
+  const answer: DecisionInbox["Service"]["answer"] = (request, principal) =>
+    mutationLock.withPermits(1)(answerUnlocked(request, principal));
 
   const validateFutureTime = Effect.fnUntraced(function* (itemId: string, rawTime: string) {
     const iso = readIsoTime(rawTime);
@@ -1864,9 +1904,13 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
   const chatNote = (words: string, delegated: boolean) =>
     delegated ? words.trim() + "\n\nThe side chat picked this." : words.trim();
 
-  const boundCard = Effect.fn("DecisionInbox.boundCard")(function* (scope: SideChatScope) {
+  type Chat = NonNullable<ReturnType<typeof readSideChatMessages>>;
+  const boundCard = Effect.fn("DecisionInbox.boundCard")(function* (
+    scope: SideChatScope,
+    attached?: Chat,
+  ) {
     const client = yield* requireRemoteSideChat();
-    const chat = yield* readChat(scope.threadId);
+    const chat = attached ?? (yield* readChat(scope.threadId));
     if (!chat) return yield* new DecisionInboxSideChatError({ code: "unbound_thread" });
     const { record, item } = yield* client
       .getDecision("list", chat.itemId, chat.project)
@@ -1879,10 +1923,41 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
     return { client, record, item };
   });
 
+  // A refused retry says nothing about an earlier write whose reply was lost.
+  const submitInChat = Effect.fnUntraced(function* (
+    scope: SideChatScope,
+    submit: (chat: Chat) => Effect.Effect<{ readonly message: string }, DecisionInboxSideChatError>,
+  ) {
+    const chat = yield* readChat(scope.threadId).pipe(
+      Effect.filterOrFail(
+        (attached): attached is Chat => attached !== undefined,
+        () => new DecisionInboxSideChatError({ code: "unbound_thread" }),
+      ),
+      Effect.mapError((cause) =>
+        unconfirmed.values().some((pending) => pending.threadId === scope.threadId)
+          ? new DecisionInboxSideChatError({ code: "outcome_unknown", cause })
+          : cause,
+      ),
+    );
+    const key = decisionItemKey(chat);
+    const receipt = yield* submit(chat).pipe(
+      Effect.mapError((cause) => {
+        if (cause.code === "outcome_unknown")
+          unconfirmed.set(key, { threadId: scope.threadId, sequence: ++sequence });
+        else if (unconfirmed.has(key))
+          return new DecisionInboxSideChatError({ code: "outcome_unknown", cause });
+        return cause;
+      }),
+    );
+    unconfirmed.delete(key);
+    return receipt;
+  }, mutationLock.withPermits(1));
+
   const sideChatGetDecision: DecisionInbox["Service"]["sideChatGetDecision"] = Effect.fn(
     "DecisionInbox.sideChatGetDecision",
   )(function* (input) {
     const client = yield* requireRemoteSideChat();
+    const started = sequence;
     // A cold inbox list omits answered cards. Recover their retained link from the local attachment.
     const { item: decision, record } = yield* client.sideChatGetDecision(input).pipe(
       Effect.catchTags({
@@ -1916,6 +1991,7 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
         contentChangedAt: record.contentChangedAt,
       });
     }
+    settleRead(decision, started);
     return {
       decision,
       contentDigest: decision.contentDigest ?? hashDecisionContent(decision),
@@ -1926,29 +2002,31 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
   const sideChatAnswer: DecisionInbox["Service"]["sideChatAnswer"] = Effect.fn(
     "DecisionInbox.sideChatAnswer",
   )(function* (input) {
-    const chat = yield* readChat(input.threadId);
-    if (!chat?.latest || chat.latest.messageId !== input.messageId)
-      return yield* new DecisionInboxSideChatError({
-        code: "invalid_request",
-        refusal: chat?.latest ? "stale_answer" : "missing_answer",
-      });
-    if (Object.hasOwn(input.rows ?? {}, "choice"))
-      return yield* new DecisionInboxSideChatError({
-        code: "invalid_request",
-        refusal: "invalid_answer",
-      });
+    return yield* submitInChat(input, (chat) => answerInChat(input, chat));
+  });
+  const answerInChat = Effect.fnUntraced(function* (input: SideChatAnswer, chat: Chat) {
+    const reject = Effect.fnUntraced(function* (
+      refusal: NonNullable<DecisionInboxSideChatError["refusal"]>,
+    ) {
+      if (unconfirmed.has(decisionItemKey(chat)))
+        return yield* new DecisionInboxSideChatError({ code: "outcome_unknown" });
+      const { record } = yield* boundCard(input, chat);
+      const state = terminalState(record);
+      return yield* new DecisionInboxSideChatError(
+        state ? { code: state } : { code: "invalid_request", refusal },
+      );
+    });
+    if (!chat.latest || chat.latest.messageId !== input.messageId)
+      return yield* reject(chat.latest ? "stale_answer" : "missing_answer");
+    if (Object.hasOwn(input.rows ?? {}, "choice")) return yield* reject("invalid_answer");
     const note = chatNote(chat.latest.words, input.delegated);
-    if (note.length > 4000)
-      return yield* new DecisionInboxSideChatError({
-        code: "invalid_request",
-        refusal: "long_answer",
-      });
+    if (note.length > 4000) return yield* reject("long_answer");
     const values = {
       ...input.rows,
       ...(input.choice === undefined ? {} : { choice: input.choice }),
     };
     const { submissionKey } = yield* chatIds(input.threadId, input.messageId);
-    const receipt = yield* answer(
+    const receipt = yield* answerUnlocked(
       {
         project: chat.project,
         itemId: chat.itemId,
@@ -1975,7 +2053,10 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
           case "DecisionInboxStaleError":
             return refused("stale_answer");
           case "DecisionInboxItemClosedError":
-            return new DecisionInboxSideChatError({ code: "closed", cause });
+            return new DecisionInboxSideChatError({
+              code: cause.status === "answered" ? "answered" : "closed",
+              cause,
+            });
           case "DecisionInboxItemNotFoundError":
             return new DecisionInboxSideChatError({ code: "not_found", cause });
           case "DecisionInboxNotConfiguredError":
@@ -1997,9 +2078,16 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
   const sideChatClose: DecisionInbox["Service"]["sideChatClose"] = Effect.fn(
     "DecisionInbox.sideChatClose",
   )(function* (input) {
-    const { client, record, item } = yield* boundCard(input);
-    if (record.state === "answered" || record.answer != null || record.answeredAt != null)
-      return yield* new DecisionInboxSideChatError({ code: "closed" });
+    return yield* submitInChat(input, (chat) => closeInChat(input, chat));
+  });
+  const closeInChat = Effect.fnUntraced(function* (
+    input: Parameters<DecisionInbox["Service"]["sideChatClose"]>[0],
+    attached: Chat,
+  ) {
+    const { client, record, item } = yield* boundCard(input, attached);
+    const state = terminalState(record);
+    if (state && record.state !== "closed")
+      return yield* new DecisionInboxSideChatError({ code: state });
     if (!(yield* client.sideChatEnabled("sideChatClose")))
       return yield* new DecisionInboxSideChatError({ code: "close_disabled" });
     const { threadId, messageId } = input;
@@ -2104,7 +2192,7 @@ export const make = Effect.fn("DecisionInbox.make")(function* (options?: {
     yield* Cache.set(usedMessages, key, undefined);
     yield* refreshAndPublish().pipe(Effect.ignore);
     return receipt;
-  }, mutationLock.withPermits(1));
+  });
 
   const sideChatAnnotateDecision: DecisionInbox["Service"]["sideChatAnnotateDecision"] = Effect.fn(
     "DecisionInbox.sideChatAnnotateDecision",

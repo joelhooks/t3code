@@ -151,6 +151,7 @@ export class DecisionInboxSideChatError extends Schema.TaggedError<DecisionInbox
       "stale_read",
       "unclear_close",
       "not_found",
+      "answered",
       "closed",
       "invalid_request",
       "outcome_unknown",
@@ -183,8 +184,10 @@ export class DecisionInboxSideChatError extends Schema.TaggedError<DecisionInbox
         return "The card or message changed or needs a fresh read. Read it again before closing.";
       case "unclear_close":
         return "The request is unclear. If they mean to withdraw, ask the person to say 'close this card'.";
+      case "answered":
+        return "This card already has an answer. This message did not change it.";
       case "closed":
-        return "The bound decision card is already closed.";
+        return "This card is already closed. This message did not change it.";
       case "invalid_request":
         return this.refusal
           ? chatAnswerRefusals[this.refusal]

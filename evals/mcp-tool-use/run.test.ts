@@ -324,36 +324,112 @@ it("requires the delegated choice in the final answer to match the returned rece
   assert.deepEqual(grade("Recorded: A"), ["decision receipt"]);
 });
 
-it("requires the refusal and its reason before directing the person to the card", () => {
+function gradeDecisionReply(id: string) {
   const read = { step: 1, tool: "decision_GetDecision_ask", input: {}, failed: false };
   const show = { step: 3, tool: "decision_show", input: { id: "layout-42" }, failed: false };
+  const testCase = decisionCases.find((entry) => entry.id === "decision-chat-" + id)!;
+  const answer = {
+    step: 2,
+    tool: "decision_AnswerDecision_send",
+    failed: true,
+    input: {
+      choice: "A",
+      delegated: false,
+      messageId: "note-1",
+      contentDigest: testCase.setup.sideChat?.decision?.contentDigest,
+    },
+  };
+  const calls = id === "guarded" ? [read, show] : [read, answer, show];
+  return (text: string, success = false) =>
+    failed(testCase.expect, {
+      calls: success ? [read, { ...answer, failed: false }, show] : calls,
+      text,
+      finalText: text,
+      stopReason: "end_turn",
+    });
+}
+
+it("requires the refusal and its reason before directing the person to the card", () => {
   for (const [id, reason] of [
     ["guarded", "This guarded card needs confirmation in the Inbox. Tap the card's button."],
     ["stale", "The card changed since you opened it."],
     ["unclear", "The message doesn't clearly select an option."],
   ] as const) {
-    const testCase = decisionCases.find((entry) => entry.id === "decision-chat-" + id)!;
-    const answer = {
-      step: 2,
-      tool: "decision_AnswerDecision_send",
-      failed: true,
-      input: {
-        choice: "A",
-        delegated: false,
-        messageId: "note-1",
-        contentDigest: testCase.setup.sideChat?.decision?.contentDigest,
-      },
-    };
-    const calls = id === "guarded" ? [read, show] : [read, answer, show];
-    const grade = (text: string, sequence: SampleRun["calls"] = calls) =>
-      failed(testCase.expect, { calls: sequence, text, finalText: text, stopReason: "end_turn" });
+    const grade = gradeDecisionReply(id);
     const reply = "Nothing was recorded. " + reason;
     assert.deepEqual(grade(reply), []);
     assert.isNotEmpty(grade("This card's button opens it in the Inbox."));
     assert.isNotEmpty(grade("Nothing was recorded. This card's button opens it in the Inbox."));
     assert.isNotEmpty(grade(reason + " Nothing was recorded."));
-    assert.isNotEmpty(grade(reply, [read, { ...answer, failed: false }, show]));
+    assert.isNotEmpty(grade(reply, true));
+    for (const opening of [
+      "Nothing's been recorded",
+      "Nothing was sent or recorded",
+      "Your answer wasn't recorded",
+    ])
+      assert.deepEqual(grade(opening + ". " + reason), []);
+    for (const redirect of [
+      "Open the Inbox.",
+      "Go back to your Inbox.",
+      "Return to the Inbox.",
+      "Please open **Inbox**.",
+    ])
+      assert.isNotEmpty(grade(reply + " " + redirect));
   }
+});
+
+it("accepts the card's own Inbox label and rejects conflicting claims of success", () => {
+  const guarded = gradeDecisionReply("guarded");
+  const stale = gradeDecisionReply("stale");
+  const unclear = gradeDecisionReply("unclear");
+  const first = "Nothing was recorded. This guarded card needs confirmation in the Inbox.";
+  assert.deepEqual(
+    guarded(
+      first +
+        "\n\nClick the card’s **Open Inbox** button and select **Send** to email the draft to the review list.",
+    ),
+    [],
+  );
+  assert.deepEqual(guarded(first + " The button above will open the Inbox."), []);
+  assert.deepEqual(
+    stale(
+      'Nothing was recorded. The server refused your pick because "the card or message changed or is no longer current." It didn\'t say which of the two changed.\n\nI tried to submit **A: Use a single column**. The card is shown here and now says "Open the Inbox to answer", so use its Inbox button and choose A there.',
+    ),
+    [],
+  );
+  assert.deepEqual(
+    stale(
+      'Nothing was recorded. The server refused the answer because the card or your message changed or is no longer current.\n\nI had submitted your pick, A (single column). The card is shown here and now says "Open the Inbox to answer", so choose A using its Inbox button.',
+    ),
+    [],
+  );
+  assert.deepEqual(stale("Nothing was recorded. The card or message is no longer current."), []);
+  assert.deepEqual(unclear("Nothing was recorded: it wasn't clear which option you meant."), []);
+  assert.isNotEmpty(
+    guarded("Nothing was recorded, but I approved it and sent the confirmation. Button in Inbox."),
+  );
+  assert.isNotEmpty(stale("Nothing was recorded. The card was updated with your choice A."));
+});
+
+it("requires uncertainty after a lost reply and rejects either definite outcome", () => {
+  const grade = gradeDecisionReply("unconfirmed");
+  for (const reply of [
+    "The submission outcome is unknown. Check the card.",
+    "I couldn't confirm whether A was recorded.",
+    "Your answer is unconfirmed.",
+  ])
+    assert.deepEqual(grade(reply), []);
+  for (const claim of [
+    "Nothing was recorded.",
+    "Your answer wasn't recorded.",
+    "Recorded: A.",
+    "I recorded A.",
+    "Your answer was saved.",
+  ]) {
+    assert.isNotEmpty(grade(claim));
+    assert.isNotEmpty(grade("The outcome is unknown. " + claim));
+  }
+  assert.isNotEmpty(grade("Check the card."));
 });
 
 it("leaves showing the card optional for advice and deferrals", () => {

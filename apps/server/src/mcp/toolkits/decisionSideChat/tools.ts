@@ -57,7 +57,7 @@ const mutation = {
 const DecisionAnswerTool = Tool.make("decision_AnswerDecision_send", {
   ...mutation,
   description:
-    "Only clear picks or delegation from decision_GetDecision_ask. Never answer guarded cards. Call decision_show with itemId. Quote the receipt. If guarded or refused, lead with nothing recorded and why. Guarded cards need Inbox confirmation.",
+    "Only clear picks or delegation from decision_GetDecision_ask. Never answer guarded cards. Call decision_show with itemId. Quote the receipt. Lead with the returned status and reason. If unconfirmed, say the outcome is unknown. Guarded cards need Inbox confirmation.",
   parameters: Schema.Struct({
     choice: Schema.optionalKey(
       TrimmedNonEmptyString.annotate({
