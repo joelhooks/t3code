@@ -80,6 +80,33 @@ it.effect("upgrades an existing database on a read-write worker connection", () 
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
+it.effect("adds missing fork tables to a database already at the build head", () =>
+  Effect.gen(function* () {
+    const dir = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+    const filename = (yield* Path.Path).join(dir, "at-head.sqlite");
+    const forkTables = Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      return yield* sql<{ readonly name: string }>`
+        SELECT name FROM sqlite_schema WHERE type = 'table' AND name LIKE '%html_card%' ORDER BY name
+      `;
+    });
+    const before = yield* runMigrations({ toMigrationInclusive: BUILD_MIGRATION_HEAD }).pipe(
+      Effect.andThen(forkTables),
+      Effect.provide(NodeSqliteClient.layer({ filename })),
+    );
+    assert.deepEqual(before, []);
+    const after = yield* forkTables.pipe(
+      Effect.provide(
+        SqlitePersistence.layerFromPath(filename).pipe(Layer.provide(NodeServices.layer)),
+      ),
+    );
+    assert.deepEqual(
+      after.map((row) => row.name),
+      ["orchestration_v2_html_card_answers", "orchestration_v2_html_card_offers"],
+    );
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
 it.effect("keeps HTML answers locked across server database restarts", () =>
   Effect.gen(function* () {
     const dir = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();

@@ -73,3 +73,9 @@ export const ensureHtmlCardAnswersTable = Effect.fn("ensureHtmlCardAnswersTable"
     ON orchestration_v2_html_card_answers(thread_id, answered_at)
   `;
 });
+
+/** Fork schema has no migration number, so a database already at the build head needs it too. */
+export const ensureForkSchema = Effect.fn("ensureForkSchema")(function* () {
+  yield* ensureForkQuietContextIndexes();
+  yield* ensureHtmlCardAnswersTable();
+});
