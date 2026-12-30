@@ -24,6 +24,7 @@ import {
   dispatchingQueuedMessageIdsAtom,
   editingQueuedMessageIdsAtom,
   holdEditingQueuedMessage,
+  isQueuedMessageDispatching,
   releaseEditingQueuedMessage,
 } from "./use-thread-outbox";
 
@@ -97,7 +98,7 @@ export async function editPendingThreadMessage(message: QueuedThreadMessage): Pr
 export async function removeHeldThreadMessage(message: QueuedThreadMessage): Promise<boolean> {
   if (
     (!message.holdReason && !message.htmlCardAction) ||
-    appAtomRegistry.get(dispatchingQueuedMessageIdsAtom)[message.messageId] ||
+    isQueuedMessageDispatching(message.messageId) ||
     appAtomRegistry.get(editingQueuedMessageIdsAtom)[message.messageId]
   )
     return false;
@@ -125,7 +126,11 @@ export async function removeHeldThreadMessage(message: QueuedThreadMessage): Pro
         await flushComposerDrafts();
       }
     }
-    return await removeThreadOutboxMessage(message, revision);
+    return await removeThreadOutboxMessage(
+      message,
+      revision,
+      () => !isQueuedMessageDispatching(message.messageId),
+    );
   } finally {
     releaseEditingQueuedMessage(message.messageId);
   }

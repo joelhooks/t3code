@@ -36,6 +36,7 @@ const state = vi.hoisted(() => ({
   removeStoredMessage: vi.fn(async () => {}),
   loadCards: vi.fn<() => Promise<string | null>>(async () => null),
   saveCards: vi.fn<(cards: string) => Promise<void>>(async () => {}),
+  pendingTaskAlert: vi.fn(),
   pendingTaskConfirm: vi.fn<(request: { onConfirm: () => void }) => void>(),
   // Delivery runs commands as Effects; tests steer them with the settled results the mocks return.
   command: (Effect: typeof import("effect/Effect"), settle: (input: unknown) => unknown) => ({
@@ -89,7 +90,10 @@ vi.mock("../connection/runtime", async () => {
     ),
   };
 });
-vi.mock("../components/ui/Dialog", () => ({ alert: vi.fn(), confirm: state.pendingTaskConfirm }));
+vi.mock("../components/ui/Dialog", () => ({
+  alert: state.pendingTaskAlert,
+  confirm: state.pendingTaskConfirm,
+}));
 vi.mock("../features/voice-input/VoiceInputProvider", () => ({ voiceInputAtom: {} }));
 vi.mock("./shell", () => ({ environmentShell: {} }));
 vi.mock("./session", async () => {
@@ -254,8 +258,7 @@ const environments = workspaceConnections.environmentsAtom as unknown as Atom.Wr
   ReadonlyArray<{ environmentId: string; connectionState: string }>
 >;
 
-/** Opens a queued task's Delete confirmation from the pending task list and returns its Delete action. */
-function openDeleteConfirmation(queued: QueuedThreadMessage): () => void {
+function tapDelete(queued: QueuedThreadMessage): void {
   const [task] = buildPendingNewTasks({
     queuedMessages: [queued],
     drafts: {},
@@ -263,7 +266,7 @@ function openDeleteConfirmation(queued: QueuedThreadMessage): () => void {
       connectedEnvironmentIds: new Set(),
       operableEnvironmentIds: new Set(),
       shellStatuses: new Map(),
-      retryingMessageIds: {},
+      retryingMessageIds: appAtomRegistry.get(retryingQueuedMessageIdsAtom),
       heldMessageIds: {},
     },
   });
@@ -273,6 +276,10 @@ function openDeleteConfirmation(queued: QueuedThreadMessage): () => void {
     return null;
   }
   renderToStaticMarkup(createElement(PendingTaskActions));
+}
+
+function openDeleteConfirmation(queued: QueuedThreadMessage): () => void {
+  tapDelete(queued);
   const confirmDeletion = state.pendingTaskConfirm.mock.lastCall?.[0].onConfirm;
   if (!confirmDeletion) throw new Error("Missing confirmation action");
   return confirmDeletion;
@@ -323,6 +330,10 @@ beforeEach(() => {
   state.familyMount.mockReset().mockReturnValue(() => {});
   appAtomRegistry.set(state.threadShells, [state.thread]);
   appAtomRegistry.set(state.manager.queuedMessagesByThreadKeyAtom, {});
+  state.pendingTaskAlert.mockClear();
+  state.pendingTaskConfirm.mockClear();
+  state.removeStoredMessage.mockClear();
+  appAtomRegistry.set(retryingQueuedMessageIdsAtom, {});
   appAtomRegistry.set(dispatchingQueuedMessageIdsAtom, {});
   appAtomRegistry.set(editingQueuedMessageIdsAtom, {});
   appAtomRegistry.set(pendingThreadCreationOutcomesAtom, {});
@@ -801,7 +812,7 @@ describe("queued PR checkout", () => {
     expect(remaining()).toEqual([queued]);
   });
 
-  it("does not deliver a pending PR task deleted while checkout is running", async () => {
+  it("keeps sending a pending PR task when Delete is tapped during checkout", async () => {
     const queued = queuedPullRequest();
     const connected = [{ environmentId: "secondary", connectionState: "connected" }];
     appAtomRegistry.set(environments, [
@@ -817,31 +828,20 @@ describe("queued PR checkout", () => {
       checkoutStarted.resolve();
       return checkout.promise;
     });
-    const removalStarted = Promise.withResolvers<void>();
-    const removal = Promise.withResolvers<void>();
-    state.removeStoredMessage.mockImplementationOnce(() => {
-      removalStarted.resolve();
-      return removal.promise;
-    });
     const drained = runDrain();
     appAtomRegistry.set(environments, connected);
     await checkoutStarted.promise;
-    openDeleteConfirmation(queued)();
-    const removed = Promise.withResolvers<void>();
-    const unsubscribe = appAtomRegistry.subscribe(editingQueuedMessageIdsAtom, (ids) => {
-      if (!ids[queued.messageId]) removed.resolve();
-    });
-    await removalStarted.promise;
+    tapDelete(queued);
+    expect(state.pendingTaskConfirm).not.toHaveBeenCalled();
+    expect(state.pendingTaskAlert).toHaveBeenCalledWith(
+      "Could not delete pending task",
+      "The task is being sent.",
+    );
+    expect(remaining()).toHaveLength(1);
     checkout.resolve(AsyncResult.success(preparedCheckout));
     await drained;
-    removal.resolve();
-    await removed.promise.finally(unsubscribe);
-
+    expect(state.start).toHaveBeenCalledOnce();
     expect(remaining()).toEqual([]);
-    const outcomes = appAtomRegistry.get(pendingThreadCreationOutcomesAtom);
-    expect(
-      Object.values(outcomes).find(({ message }) => message.messageId === queued.messageId)?.kind,
-    ).toBeUndefined();
   });
 });
 afterEach(() => {
@@ -970,6 +970,70 @@ describe("queued task launches", () => {
     vi.advanceTimersByTime(threadOutboxRetryDelayMs(1));
     await settled.promise.finally(release);
   }
+
+  it("refuses Delete without asking while the second send is in flight", async () => {
+    const queued = queuedTask();
+    await loseLaunchReply(queued);
+    const started = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<AsyncResult.AsyncResult<never, Error>>();
+    state.start.mockImplementationOnce(() => {
+      started.resolve();
+      return reply.promise;
+    });
+    const retried = fireRetry();
+    await started.promise;
+    expect(appAtomRegistry.get(retryingQueuedMessageIdsAtom)[queued.messageId]).toBe(true);
+    expect(sendingMessageIds()).toEqual([queued.messageId]);
+    tapDelete(queued);
+    expect(state.pendingTaskConfirm).not.toHaveBeenCalled();
+    expect(state.pendingTaskAlert).toHaveBeenCalledWith(
+      "Could not delete pending task",
+      "The task is being sent.",
+    );
+    expect(appAtomRegistry.get(editingQueuedMessageIdsAtom)).toEqual({});
+    reply.resolve(AsyncResult.failure(Cause.fail(new Error("Socket is not connected"))));
+    await retried;
+    expect(remaining().map((entry) => entry.messageId)).toEqual([queued.messageId]);
+  });
+
+  it.each([
+    { label: "deletes a queued task between attempts", resumed: "never" },
+    { label: "keeps a task if sending resumes during confirmation", resumed: "dialog" },
+    { label: "restores a task if sending resumes during removal", resumed: "storage" },
+  ])("$label", async ({ resumed }) => {
+    const queued = queuedTask();
+    await loseLaunchReply(queued);
+    expect(appAtomRegistry.get(retryingQueuedMessageIdsAtom)[queued.messageId]).toBe(true);
+    expect(sendingMessageIds()).toEqual([]);
+    const confirm = openDeleteConfirmation(queued);
+    const released = Promise.withResolvers<void>();
+    const unsubscribe = appAtomRegistry.subscribe(editingQueuedMessageIdsAtom, (ids) => {
+      if (!ids[queued.messageId]) released.resolve();
+    });
+    const resume = () =>
+      appAtomRegistry.set(dispatchingQueuedMessageIdsAtom, { [queued.messageId]: true });
+    if (resumed === "dialog") resume();
+    if (resumed === "storage") {
+      state.writeStoredMessage.mockClear();
+      state.removeStoredMessage.mockImplementationOnce(async () => resume());
+    }
+    confirm();
+    await released.promise.finally(unsubscribe);
+    expect(appAtomRegistry.get(editingQueuedMessageIdsAtom)).toEqual({});
+    if (resumed !== "never") {
+      expect(remaining().map((entry) => entry.messageId)).toEqual([queued.messageId]);
+      if (resumed === "dialog") expect(state.removeStoredMessage).not.toHaveBeenCalled();
+      else expect(state.writeStoredMessage).toHaveBeenCalledWith(remaining()[0]);
+      expect(state.pendingTaskAlert).toHaveBeenCalledWith(
+        "Could not delete pending task",
+        "The task is being sent.",
+      );
+    } else {
+      expect(remaining()).toEqual([]);
+      expect(state.removeStoredMessage).toHaveBeenCalledOnce();
+      expect(state.pendingTaskAlert).not.toHaveBeenCalled();
+    }
+  });
 
   it("resends an unedited launch from its Unsent row instead of handing its text back", async () => {
     const queued = queuedTask();

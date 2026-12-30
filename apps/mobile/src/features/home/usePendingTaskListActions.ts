@@ -10,6 +10,7 @@ import { appAtomRegistry } from "../../state/atom-registry";
 import {
   editingQueuedMessageIdsAtom,
   holdEditingQueuedMessage,
+  isQueuedMessageDispatching,
   releaseEditingQueuedMessage,
 } from "../../state/use-thread-outbox";
 import { voiceInputAtom } from "../voice-input/VoiceInputProvider";
@@ -77,6 +78,10 @@ export function usePendingTaskListActions(
       // user is deleting. Keep an editor's hold unless removal succeeds.
       const messageId = pendingTask.message.messageId;
       if (deletingMessageIds.has(messageId)) return;
+      const canRemove = () => !isQueuedMessageDispatching(messageId);
+      const alertSending = () =>
+        Dialog.alert(m(msg("Could not delete pending task")), m(msg("The task is being sent.")));
+      if (!canRemove()) return alertSending();
       deletingMessageIds.add(messageId);
       const heldByEditor = appAtomRegistry.get(editingQueuedMessageIdsAtom)[messageId];
       holdEditingQueuedMessage(messageId);
@@ -94,14 +99,17 @@ export function usePendingTaskListActions(
         onCancel: releaseUnlessEditing,
         onConfirm: () => {
           // The editor can release the shared hold mid-animation; remove edited tasks at once.
-          const remove = () => removeThreadOutboxMessage(pendingTask.message);
+          const remove = () => removeThreadOutboxMessage(pendingTask.message, undefined, canRemove);
           void (
             heldByEditor
               ? remove()
               : withThreadDismissal(pendingTask.key, remove, (removed) => removed)
           )
             .then((removed) => {
-              if (!removed) return releaseUnlessEditing();
+              if (!removed) {
+                releaseUnlessEditing();
+                return alertSending();
+              }
               deletingMessageIds.delete(messageId);
               releaseEditingQueuedMessage(messageId);
             })
