@@ -97,7 +97,7 @@ import { DeviceToolkit } from "../../apps/server/src/mcp/toolkits/device/tools.t
 import { FeedbackToolkit } from "../../apps/server/src/mcp/toolkits/feedback/tools.ts";
 import { RootToolkit } from "../../apps/server/src/mcp/toolkits/root/tools.ts";
 import {
-  automaticFeedbackNote,
+  AUTOMATIC_FEEDBACK_NOTE,
   FEEDBACK_AWAITING_APPROVAL_NOTE,
   FeedbackInput,
   FeedbackNotRequestedError,
@@ -1521,8 +1521,15 @@ const gitStatus = ({ setup }: McpToolUseCase) => {
 };
 
 const findTool = (base: Base, bare: string) =>
-  [...base.nativeTools, ...base.deferred].find((tool) => normalizeToolName(tool.name) === bare) ??
-  (base.codex ? { name: bare } : undefined);
+  [...base.nativeTools, ...base.deferred].find(
+    (tool) => tool.name === bare || normalizeToolName(tool.name) === bare,
+  ) ??
+  // Recorded third-party MCP calls, such as Linear in the feedback guard, can outlive the capture.
+  (base.codex
+    ? { name: bare }
+    : bare.startsWith("mcp__") && !isT3Name(bare)
+      ? { name: bare, input_schema: { type: "object", additionalProperties: true } }
+      : undefined);
 
 /** Adds deferred schemas to `tools` and returns the ToolSearch result Claude Code sends. */
 const loadTools = (tools: Array<ApiTool>, id: string, found: ReadonlyArray<ApiTool>): Block => {
@@ -3094,8 +3101,8 @@ export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(fun
       threadId: "thread-1",
       createdAt: `${base.environment.date ?? "2026-01-01"}T12:00:00.000Z`,
       source: "mcp",
-      sent: true,
-      note: automaticFeedbackNote(true),
+      sent: false,
+      note: AUTOMATIC_FEEDBACK_NOTE,
     });
   }
   // The real tool refuses an incomplete layout, so a mock must not accept one.

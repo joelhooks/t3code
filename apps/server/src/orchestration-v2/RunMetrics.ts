@@ -3,6 +3,7 @@ import type {
   OrchestrationV2Run,
   OrchestrationV2StoredEvent,
 } from "@t3tools/contracts/orchestrationV2";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -15,6 +16,21 @@ import {
   runQueueWait,
   runsTotal,
 } from "../observability/Metrics.ts";
+
+// Instance names and third-party driver slugs can contain private names.
+const METRIC_DRIVERS: ReadonlySet<string> = new Set([
+  "codex",
+  "claudeAgent",
+  "cursor",
+  "fx",
+  "opencode",
+  "githubCopilot",
+  "antigravity",
+  "kiro",
+  "pi",
+  "muse",
+  "acpRegistry",
+]);
 
 const REMEMBERED_RUNS = 4096;
 // A rollback rewrites runs that already finished, stamping the rollback time as their completion,
@@ -48,6 +64,9 @@ export interface RunOutcome {
  */
 export const makeRunOutcomeRecorder = <E>(
   isSubagentThread: (threadId: ThreadId) => Effect.Effect<boolean, E>,
+  getInstance?: (
+    id: ProviderInstanceId,
+  ) => Effect.Effect<{ readonly driverKind: string } | undefined>,
 ) => {
   const counted = new Set<string>();
   // Untraced: both run for every committed batch inside the EventSink operation's span.
@@ -67,10 +86,11 @@ export const makeRunOutcomeRecorder = <E>(
         delegated = yield* isSubagentThread(run.threadId).pipe(Effect.orElseSucceed(() => false));
         delegatedThreads.set(run.threadId, delegated);
       }
+      const driver = getInstance && (yield* getInstance(run.providerInstanceId))?.driverKind;
       outcomes.push({
         runId: run.id,
         attributes: metricAttributes({
-          provider: run.providerInstanceId,
+          provider: driver && METRIC_DRIVERS.has(driver) ? driver : "other",
           modelFamily: normalizeModelMetricLabel(run.modelSelection.model),
           outcome: run.status,
           delegated,

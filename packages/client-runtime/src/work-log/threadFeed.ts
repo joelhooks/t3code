@@ -860,7 +860,7 @@ function itemSummary(
     case "root_request":
       return rootRequestCommand(item);
     case "feedback_request":
-      return resolve(msg("Feedback for the T3 team"));
+      return resolve(msg("Agent feedback"));
     case "handoff_request":
       return resolve(msg("Move this thread"));
     case "link_request":

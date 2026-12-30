@@ -415,39 +415,20 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AnalyticsService
       }),
   );
 
-  it.effect("sends feedback alone, without the install id or host context", () =>
+  it.effect("rejects feedback even with a configured host at Full", () =>
     Effect.gen(function* () {
-      const batches = yield* sentBy((analytics) =>
-        Effect.gen(function* () {
-          yield* analytics.record("feature.used", { feature: "terminal.open" });
-          // An automatic report never carries text, whatever the caller attaches.
-          yield* analytics.record("agent.feedback", {
-            kind: "bug",
-            subject: "general",
-            userRequested: false,
-            expected: "private text",
-            trace: { turns: 1, entries: [{ turn: 1, type: "user", text: "private text" }] },
-          });
-          yield* analytics.record("feature.used", { feature: "preview.open" });
-          yield* analytics.flush;
-        }),
+      const batches = yield* sentBy(
+        (analytics) =>
+          Effect.gen(function* () {
+            for (const userRequested of [true, false]) {
+              assert.isFalse(yield* analytics.record("agent.feedback", { userRequested }));
+            }
+            assert.isTrue(yield* analytics.record("feature.used", { feature: "terminal.open" }));
+            yield* analytics.flush;
+          }),
+        { settings: { telemetryTier: "full" } },
       );
-      assert.deepEqual(batches.map(eventNames), [
-        ["feature.used"],
-        ["agent.feedback"],
-        ["feature.used"],
-      ]);
-      assert.deepEqual(batches[1]?.events[0]?.properties, {
-        kind: "bug",
-        subject: "general",
-        userRequested: false,
-        trace: null,
-      });
-      assert.isNull(batches[1]?.installId);
-      assert.deepEqual(Object.keys(batches[1]?.context ?? {}).toSorted(), [
-        "appVersion",
-        "channel",
-      ]);
+      assert.deepEqual(batches.map(eventNames), [["feature.used"]]);
     }),
   );
 
@@ -494,6 +475,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AnalyticsService
             Layer.mergeAll(
               ServerConfig.ServerConfig.layerTest(process.cwd(), { prefix: "t3-telemetry-" }),
               Layer.succeed(HostProcess.Environment, {}),
+              ConfigProvider.layer(
+                ConfigProvider.fromUnknown({ T3CODE_TELEMETRY_HOST: "http://localhost" }),
+              ),
               Layer.succeed(
                 HttpClient.HttpClient,
                 HttpClient.make(() => Effect.never),

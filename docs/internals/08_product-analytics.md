@@ -21,6 +21,7 @@ The server owns delivery and tier enforcement for usage events. The web and desk
 
 ## Tiers, precedence, and fleet sync
 
+- A missing or blank `T3CODE_TELEMETRY_HOST` locks the effective tier to Off before collection. The saved tier stays intact.
 - The tier (`off` | `minimal` | `full`) and its lock come from `resolveTelemetryStatus` in [`otelEnvironment.ts`](../../packages/shared/src/otelEnvironment.ts). Policy and environment controls take precedence over saved choices. The precedence is in the [user doc](../user/telemetry.md#environment-variables-and-managed-policies).
 - **A host saves its tier in its settings, and only `server.setTelemetryTier` changes it.** That RPC checks locks and drops queued data the new tier disallows. `server.updateSettings` ignores the two tier keys.
 - **Desktop waits for the user's shell.** Shell profiles can hold an opt-out, so a desktop host reports `paused` and sends nothing, client error reports included, until the user's preferred shell answers (`profileKnown` on the shell snapshot): `SHELL`, or the account shell when `SHELL` is unset. This is separate from the PATH fallback: an account shell or a fallback shell can supply PATH while telemetry stays paused, and a shell that never answers keeps the pause. Clients show a paused host with its saved tier and never select it by default for a raise.
@@ -31,7 +32,7 @@ The server owns delivery and tier enforcement for usage events. The web and desk
 - **Unreadable consent means no sending.** Only a missing key or a missing file reads the `minimal` default. A saved tier that cannot be read, and a settings file that cannot be read or decoded, read as `off`. That `off` has no time, so it never spreads as a choice.
 - **Failed local saves cap, never raise.** A lower tier the device could not persist applies until reload or restart, and the user can choose it again to retry the save. When the device cannot save, its hosts are still lowered, no host is raised, and each skipped raise is reported.
 - **Off sends no telemetry.** The client sends the setting to eligible hosts. Neither the client nor the host reports the choice or flushes the queue before disabling telemetry.
-- **Each channel has one consent source.** Server relay tracing follows the server's status. Web relay tracing needs both the client's own tier and the primary server's permission. Mobile crash reports and mobile relay traces each follow their own switch on the phone. The mobile Nitro client sends nothing of its own.
+- Relay tracing and mobile crash uploads stay disabled independently of the usage tier and user-configured OTLP exports.
 
 ## Collection boundary and delivery
 
@@ -43,14 +44,10 @@ The server owns delivery and tier enforcement for usage events. The web and desk
 - **What happened below Full stays unsent.** A crash, an update result or a timing window from a time below Full is dropped then, not held for a later Full. The health state file records the level while a server runs for this reason.
 - **A lower tier never sends what a higher one queued.** When the tier drops, queued events and the batch waiting for a retry are projected again at the new tier, or dropped at `off`. Pending error repeat counts are dropped too. Work that crossed an async boundary is revoked too: a send that fails after a reduction is not retried, and an event still being written is not queued, also when the tier is back by then.
 - **v2 rows carry no network data.** Ingest blanks IP, geography, network, and user agent for `/v2/events` and uses the IP only for rate limiting. Legacy `/batch/` traffic from older builds still stores them for a limited time. The [user doc](../user/telemetry.md) and the privacy policy state the retention periods; update them if ingest changes.
-- **Feedback rides analytics.** `agent.feedback` ([`FeedbackService.ts`](../../apps/server/src/feedback/FeedbackService.ts)) scrubs paths, private values, URL queries, and secret-shaped strings with the [shared scrubber](../../packages/shared/src/telemetryScrub.ts), and attaches bounded conversation text only when the user previews and sends it. The default mode sends a report only after the user approves it; Automatic sends short reports without a card. Reports go out without `installId` or host context. At `off` an approved report stays local and its card settles as not sent. Rate limits and daily dedupe live in [`FeedbackStore.ts`](../../apps/server/src/feedback/FeedbackStore.ts).
+- **Feedback stays local.** The CLI and MCP both use [FeedbackStore](../../apps/server/src/feedback/FeedbackStore.ts). The existing card protocol calls approval `send` and completion `sent`. Both refer to saving the report locally. The database delivery flag stays false. Analytics has no field list for feedback.
 - A declared tool failure reaches the MCP result as its message alone. Its code is only known where the handler fails, so [`ToolFailures.ts`](../../apps/server/src/mcp/ToolFailures.ts) carries it to `mcp.tool.invoked` and to feedback; reading it from the result reports `unknown`.
 - Delivery backs off on failure and drops batches after bounded retries.
-- Dev-runner servers and servers on CI runners turn telemetry and relay tracing off by default so they do not inflate install counts. An explicit `T3CODE_TELEMETRY_ENABLED=true` or `T3CODE_TELEMETRY_TIER` overrides both defaults; a managed policy that denies telemetry overrides everything.
-
-## Relay traces
-
-- [`relayTracing.ts`](../../packages/shared/src/relayTracing.ts) splits consent into numbered intervals, with one exporter per interval. An interval ends for good when consent is withdrawn, so spans queued or waiting for a retry never leave, also when consent returns before the exporter would have sent them. Call `consent.update()` right after an input of the consent changes.
+- Dev-runner servers and servers on CI runners turn telemetry off by default so they do not inflate install counts. An explicit `T3CODE_TELEMETRY_ENABLED=true` or `T3CODE_TELEMETRY_TIER` overrides those defaults; a managed policy that denies telemetry overrides everything.
 
 ## Rollout and rollback
 

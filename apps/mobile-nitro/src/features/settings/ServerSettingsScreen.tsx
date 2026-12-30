@@ -1031,6 +1031,15 @@ function MaintenanceSections(props: {
           ),
         )}
       </GroupedSection>
+      {props.projectSelected
+        ? null
+        : props.targets.map(({ environmentId, label, serverConfig }) =>
+            serverConfig.observability.telemetry?.lockDetail === "T3CODE_TELEMETRY_HOST" ? (
+              <Note key={environmentId}>
+                {m(msg`Telemetry is off on ${{ label }}. No telemetry host is configured.`)}
+              </Note>
+            ) : null,
+          )}
       {feedback.map((entry) => (
         <AgentFeedbackSection
           key={`feedback:${entry.environmentId}`}
@@ -1042,7 +1051,7 @@ function MaintenanceSections(props: {
         <Note key="feedback-note">
           {m(
             msg(
-              "Reports go to the T3 team. A report you ask for is shown to you first in a card, with an outline of recent turns. Turn on Include the conversation there to add the messages of the turns the report is about.",
+              "Reports stay on the computer running the thread. You can include the conversation when you review a report.",
             ),
           )}
         </Note>
@@ -1056,16 +1065,16 @@ const AGENT_FEEDBACK_CHOICES: ReadonlyArray<{
   readonly title: string;
   readonly description: string;
 }> = [
-  { mode: "off", title: msg("Off"), description: msg("Agents send no feedback to the T3 team.") },
+  { mode: "off", title: msg("Off"), description: msg("Agents don’t save feedback.") },
   {
     mode: "on-request",
     title: msg("When I ask"),
-    description: msg("When you ask, you see a short report and send it if you approve."),
+    description: msg("Review reports you request before saving them locally."),
   },
   {
     mode: "auto",
     title: msg("Automatic"),
-    description: msg("Agents also report T3 Code problems they hit on their own."),
+    description: msg("Agents also save reports locally when they encounter problems with T3 Code."),
   },
 ];
 

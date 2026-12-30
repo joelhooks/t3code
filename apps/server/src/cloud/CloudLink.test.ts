@@ -3,6 +3,7 @@ import * as NodeCrypto from "node:crypto";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ManagedPolicyDocument } from "@t3tools/contracts/managedPolicy";
 import { RELAY_MINT_REQUEST_TYP, signRelayJwt } from "@t3tools/shared/relayJwt";
+import { RelayClientTracer } from "@t3tools/shared/relayTracing";
 import { assert, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -26,6 +27,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ExternalLauncher from "../process/externalLauncher.ts";
 import * as CliTokenManager from "./CliTokenManager.ts";
 import * as CloudLink from "./CloudLink.ts";
+import { layerServerRelayBroker } from "./relayTracing.ts";
 import * as ConnectReachability from "./ConnectReachability.ts";
 import * as ManagedEndpointRuntime from "./ManagedEndpointRuntime.ts";
 import {
@@ -302,7 +304,11 @@ const withService = <A, E>(
           Effect.sync(() => {
             awarenessLinkForgets.push(true);
           }),
-        ).pipe(Layer.provideMerge(EnvironmentKeys.layer), Layer.provideMerge(layerDependencies)),
+        ).pipe(
+          Layer.provideMerge(layerServerRelayBroker),
+          Layer.provideMerge(EnvironmentKeys.layer),
+          Layer.provideMerge(layerDependencies),
+        ),
       ),
     );
   });
@@ -314,14 +320,20 @@ const readSecretText = (secrets: ServerSecretStore.ServerSecretStore["Service"],
       Effect.map((value) => (Option.isSome(value) ? new TextDecoder().decode(value.value) : null)),
     );
 
-it.effect("tells the relay before saving the hold setting locally", () =>
-  withService({}, ({ link, secrets, relayCalls }) =>
-    Effect.gen(function* () {
-      yield* link.updatePreferences({ publishAgentActivity: true, holdWebhooksWhileOffline: true });
-      assert.deepEqual(relayCalls, [true]);
-      assert.equal(yield* readSecretText(secrets, HOLD_WEBHOOKS_WHILE_OFFLINE_SECRET), "true");
-    }),
-  ),
+it.effect(
+  "tells the relay before saving the hold setting locally with relay tracing disabled",
+  () =>
+    withService({}, ({ link, secrets, relayCalls }) =>
+      Effect.gen(function* () {
+        assert.isTrue(Option.isNone(yield* RelayClientTracer));
+        yield* link.updatePreferences({
+          publishAgentActivity: true,
+          holdWebhooksWhileOffline: true,
+        });
+        assert.deepEqual(relayCalls, [true]);
+        assert.equal(yield* readSecretText(secrets, HOLD_WEBHOOKS_WHILE_OFFLINE_SECRET), "true");
+      }),
+    ),
 );
 
 it.effect("keeps both settings unchanged when the relay refuses the hold change", () =>

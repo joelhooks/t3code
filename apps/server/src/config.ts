@@ -134,7 +134,7 @@ export const otlpResource = (
   config: Pick<ServerConfig["Service"], "mode" | "otelEnvironment">,
   hostName: string,
 ) => ({
-  serviceName: "t3code-server",
+  serviceName: "ratcode",
   serviceVersion: packageJson.version,
   attributes: {
     "service.namespace": "t3code",

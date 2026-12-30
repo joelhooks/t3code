@@ -1,14 +1,16 @@
 # Product usage data and diagnostics
 
-Choose **Off**, **Minimal** (the default), or **Full** for telemetry. Usage events do not include prompts, responses or file contents. You can include conversation text in an [agent feedback](#agent-feedback) report that you preview and approve.
+Telemetry is **Off** unless the server has a nonempty `T3CODE_TELEMETRY_HOST`. Without a host, the server queues and sends nothing, even if you previously chose **Full**.
+
+With a host configured, choose **Off**, **Minimal** (the default), or **Full**. Usage events do not include prompts, responses or file contents. You can include conversation text in an [agent feedback](#agent-feedback) report that you preview and approve.
 
 Change the level in **Settings → General → Privacy & telemetry** in the web and desktop apps. Settings lists a computer only when its level differs from this device. The mobile app has no level: the computer a phone is connected to sends the usage events, at that computer's level.
 
 ## Levels
 
-- **Minimal** sends [individual usage events](#what-minimal-sends) with hashed IDs. [T3 Connect diagnostics](#separate-diagnostics) are also on.
+- **Minimal** sends [individual usage events](#what-minimal-sends) with hashed IDs.
 - **Full** adds [custom model names and more diagnostics](#what-full-adds), such as crash and performance reports. A custom model name [can reveal a private deployment](#what-full-can-reveal). Full takes effect as soon as you select it.
-- [**Off**](#turning-telemetry-off) stops usage events, automatic error reports, connection diagnostics and agent feedback delivery. T3 Code sends no event when you turn telemetry off. The mobile app's own reports have [separate switches](#separate-diagnostics).
+- [**Off**](#turning-telemetry-off) stops usage events and automatic error reports. T3 Code sends no event when you turn telemetry off.
 
 ### What Minimal sends
 
@@ -18,7 +20,7 @@ Change the level in **Settings → General → Privacy & telemetry** in the web 
 - **Tools and features:** names of T3 tools that agents call, their outcome and error code, delegated task results, some feature names, and the outcome of ChatGPT sign-in and account transfer.
 - **Links:** hashed IDs that link an install to its devices and T3 Connect account. See [Identifiers](#identifiers).
 
-Each event has its own ID and timestamp. Minimal omits custom model names. No level sends repository names. A model name is sent when T3 Code's bundled catalog has it, or when the provider's own list has it and you sign in to the vendor directly: a personal Google account or Gemini API key for Antigravity, a ChatGPT or OpenAI API key account for Codex, a Claude subscription or Anthropic API key for Claude. A direct sign-in can list early-access models, and their names are then sent. Any other model appears as `custom:<driver>`, for example `custom:codex`. This covers a custom endpoint or gateway, a cloud deployment such as Bedrock, Gemini Enterprise or Agent Platform, and a sign-in that T3 Code cannot identify. Grok Build, Kiro and Muse Code have no bundled catalog, so they use the provider's own list in the same way. Mobile crash reporting is separate from the error reports that Full adds.
+Each event has its own ID and timestamp. Minimal omits custom model names. No level sends repository names. A model name is sent when T3 Code's bundled catalog has it, or when the provider's own list has it and you sign in to the vendor directly: a personal Google account or Gemini API key for Antigravity, a ChatGPT or OpenAI API key account for Codex, a Claude subscription or Anthropic API key for Claude. A direct sign-in can list early-access models, and their names are then sent. Any other model appears as `custom:<driver>`, for example `custom:codex`. This covers a custom endpoint or gateway, a cloud deployment such as Bedrock, Gemini Enterprise or Agent Platform, and a sign-in that T3 Code cannot identify. Grok Build, Kiro and Muse Code have no bundled catalog, so they use the provider's own list in the same way.
 
 ### What Full adds
 
@@ -85,42 +87,27 @@ Builds from before the three levels ignore the saved setting. Use `T3CODE_TELEME
 
 ## Separate diagnostics
 
-These go to a different place than usage events.
+T3 Connect works without uploading connection traces. Mobile crash uploads are disabled.
 
-- **T3 Connect connection diagnostics.** At Minimal and Full, the server, desktop and web apps send connection traces to the T3 Connect relay, which stores them in Axiom. They contain step timings, request paths, environment and thread IDs, error types, an app session ID, and the app version. They leave out addresses, logs, error messages, and stack frames. Off, the server environment variables above, or `T3CODE_OTEL_SDK_DISABLED` / `OTEL_SDK_DISABLED` stop them. Traces that are waiting to be sent when you choose Off are dropped.
-- **Mobile crash reports and connection traces.** The mobile app sends crash and error reports and its own connection traces through the T3 Connect relay to Axiom. Crash reports contain the error message, the stack trace, session and install IDs, app and device details, and startup and screen timing. **Send crash reports** and **Send connection traces** in **Settings → About T3 Code → Diagnostics** turn them off. A computer's telemetry level does not change them.
 - **On-device crash details.** The phone can keep raw crash details, including error messages, on the device. **Copy crash report** in **Settings → About T3 Code → Diagnostics** copies them for you to share. Read the report before you share it.
 
 ## Where data goes and how long we keep it
 
-- **Current builds** send usage events to `ingest.t3.codes/v2/events`. The ingest service keeps only the fields it allows for each event and level. It does not store your IP address, location, network, or user agent with these events. Our network provider and the ingest service see your IP address to deliver requests and limit abuse.
-- **Older builds** use an earlier endpoint. For those events, the ingest service also stores IP address, city, region, country, timezone, network owner, and user agent. IP address, city, and user agent are set to expire after about 30 days, but this can take longer. The other fields stay with the event.
-- **Usage events** are set to expire five years after we receive them. Removal runs in the background, so it can take longer. Archive copies are cleaned in a separate pass after the same five years. The links between an install and its devices or account have no fixed expiry, because we need them to find your events when you ask for a copy or a deletion.
-- **PostHog.** Very old builds sent events directly to PostHog, and earlier events may still be there. The ingest service can also forward events to PostHog.
-- **Axiom** connection traces and mobile crash reports are set to expire after about 30 days.
+Usage events go only to the configured telemetry host at `/v2/events`. The operator of that host controls retention.
 
 ## Your data
 
-Email [privacy@t3.tools](mailto:privacy@t3.tools) to ask for a copy of your data or to delete it. Include:
-
-- the contents of the `anonymous-id` file from each computer that runs T3 Code,
-- your T3 Connect account email, if you signed in.
-
-We use these IDs to find your usage events. Mobile crash reports, connection traces and agent feedback reports do not carry these IDs, so we may not be able to find those reports.
+Contact the operator of the configured host to request a copy or deletion of your data.
 
 ## Agent feedback
 
-Ask your agent to report a T3 Code bug or missing capability to the T3 team. Choose how reports are sent in **Settings → Maintenance → Agent feedback**.
+Reports stay on the computer running the thread at every telemetry level. Use `t3 feedback list [--json]` there to inspect them. Choose a mode in **Settings → Maintenance → Agent feedback**.
 
-- **When I ask** (default) shows you a report when you ask for one. Nothing is sent until you approve it.
+- **When I ask** (default) lets you review a report before saving it. Select **Include the conversation** to add up to 16 KB of conversation text to the outline of recent turns.
 - **Off** disables feedback tools and `t3 feedback`.
-- **Automatic** also lets agents report T3 Code problems on their own. These reports can include the problem kind, tool or command name, error code, provider, and model. They exclude report and conversation text. This mode enables `t3 feedback` CLI reporting (up to 10 reports per hour).
+- **Automatic** also lets agents save reports on their own and enables `t3 feedback` in the CLI (up to 10 reports per hour). Automatic reports omit the conversation.
 
-A report you approve contains what the agent expected, what happened, and any workaround (up to 300 characters each), plus an outline of recent turns without their text. If you select **Include the conversation**, it also contains up to 16 KB of conversation text. A report sent without a card contains only the problem kind, the tool or command name, the error code when known, and the provider and model.
-
-Before saving a report, T3 Code tries to remove your home folder, username, hostname, workspace paths, branch, project title, Git remotes, and secret-like strings. This is best effort, so read the preview. Reports are sent without your install ID or host details.
-
-T3 Code keeps a copy of each report on your machine. See them with `t3 feedback list [--json]`. Reports leave your machine only while telemetry is Minimal or Full. When it is Off, the card says the report was not sent.
+Reports include what the agent expected, what happened and any workaround. T3 Code tries to remove private details such as paths, usernames and credentials. Check the preview before saving.
 
 ## Agent activity for mobile notifications
 

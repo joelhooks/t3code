@@ -717,7 +717,20 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                   </View>
                 </SettingsSection>
                 {!projectSelected ? (
-                  <AgentFeedbackSection targets={selectedTargets} writable={writableEnvironments} />
+                  <>
+                    {selectedTargets.map(({ environmentId, label, serverConfig }) =>
+                      serverConfig.observability.telemetry?.lockDetail ===
+                      "T3CODE_TELEMETRY_HOST" ? (
+                        <Text key={environmentId} className="px-2 text-sm text-foreground-muted">
+                          {gt`Telemetry is off on ${{ label }}. No telemetry host is configured.`}
+                        </Text>
+                      ) : null,
+                    )}
+                    <AgentFeedbackSection
+                      targets={selectedTargets}
+                      writable={writableEnvironments}
+                    />
+                  </>
                 ) : null}
               </>
             ) : null}
@@ -733,16 +746,16 @@ const AGENT_FEEDBACK_CHOICES: ReadonlyArray<{
   readonly label: string;
   readonly description: string;
 }> = [
-  { mode: "off", label: msg("Off"), description: msg("Agents send no feedback to the T3 team.") },
+  { mode: "off", label: msg("Off"), description: msg("Agents don’t save feedback.") },
   {
     mode: "on-request",
     label: msg("When I ask"),
-    description: msg("When you ask, you see a short report and send it if you approve."),
+    description: msg("Review reports you request before saving them locally."),
   },
   {
     mode: "auto",
     label: msg("Automatic"),
-    description: msg("Agents also report T3 Code problems they hit on their own."),
+    description: msg("Agents also save reports locally when they encounter problems with T3 Code."),
   },
 ];
 
@@ -803,9 +816,8 @@ function AgentFeedbackSection({
       })}
       <Text className="px-2 text-sm text-foreground-muted">
         <T>
-          Reports go to the T3 team. A report you ask for is shown to you first in a card, with an
-          outline of recent turns. Turn on Include the conversation there to add the messages of the
-          turns the report is about.
+          Reports stay on the computer running the thread. You can include the conversation when you
+          review a report.
         </T>
       </Text>
     </View>

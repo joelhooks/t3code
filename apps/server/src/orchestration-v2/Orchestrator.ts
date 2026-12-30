@@ -14559,13 +14559,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             : command.feedbackStatus === "sent"
               ? "completed"
               : "cancelled",
-          title: "Feedback for the T3 team",
+          title: "Agent feedback",
           startedAt: existing?.startedAt ?? now,
           completedAt: pending ? null : now,
           updatedAt: now,
           type: "feedback_request",
           preview: command.preview,
-          // An answered card keeps only what was sent, so its answer drops the unsent text.
+          // Drop conversation text the user chose to leave out.
           ...(command.conversationTrace === undefined
             ? {}
             : { conversationTrace: command.conversationTrace }),

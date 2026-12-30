@@ -15,7 +15,7 @@ import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { resolveRelayClientTracingConfig } from "./publicConfig.ts";
 
-const relayClientTracingConfig = resolveRelayClientTracingConfig();
+const relayClientTracingConfig = resolveRelayClientTracingConfig() ?? null;
 
 /**
  * `false` once the environment, the saved telemetry tier or a managed policy opted out. Until
@@ -27,6 +27,7 @@ export const allowedFor = (
   policy: ManagedPolicySummary | undefined,
   configuredTier?: TelemetryTier,
 ) =>
+  relayClientTracingConfig !== null &&
   policy?.limits?.telemetry !== false &&
   env.T3CODE_DESKTOP_SHELL_DISCOVERY_PENDING !== "1" &&
   isRelayTracingEnabled(env, { configuredTier });
@@ -57,7 +58,6 @@ const readSavedTier = (set: (tier: TelemetryTier) => void) =>
 export const relayLayer = <E, R>(
   resource: Omit<RelayTracing.RelayClientTracingResource, "serviceInstanceId">,
   savedTier: (set: (tier: TelemetryTier) => void) => Effect.Effect<void, E, R>,
-  tracingConfig = relayClientTracingConfig,
 ) =>
   Layer.unwrap(
     Effect.gen(function* () {
@@ -73,7 +73,7 @@ export const relayLayer = <E, R>(
         consent.update();
       });
       return RelayTracing.layer(
-        ManagedPolicy.deniedBy(policy, "telemetry") === undefined ? tracingConfig : null,
+        ManagedPolicy.deniedBy(policy, "telemetry") === undefined ? relayClientTracingConfig : null,
         // Never the operator's own `service.instance.id`: it names their machine for their receiver.
         { ...resource, serviceInstanceId: processServiceInstanceId() },
         { consent },

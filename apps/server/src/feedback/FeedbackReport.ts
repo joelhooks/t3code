@@ -48,12 +48,9 @@ export const FeedbackReport = Schema.Struct({
   trace: Schema.NullOr(FeedbackTrace),
 });
 
-export const automaticFeedbackNote = (sent: boolean) =>
-  sent
-    ? "Queued metadata for delivery, including kind and subject. The report text (expected, actual, workaround), threadId, id and createdAt stayed local. No conversation was sent."
-    : "Saved locally. Nothing was sent.";
+export const AUTOMATIC_FEEDBACK_NOTE =
+  "Saved locally on this machine. No fields were queued or sent.";
 
-/** The local report and delivery status for automatic feedback. */
 export const FeedbackSubmitResult = Schema.Struct({
   ...reportFields,
   ...storedFields,
@@ -62,9 +59,8 @@ export const FeedbackSubmitResult = Schema.Struct({
 });
 
 export const FEEDBACK_AWAITING_APPROVAL_NOTE =
-  "The user sees this report in a card and chooses there whether to send it and whether to include the conversation. Nothing is sent until they do, and you will not learn their choice. Do not wait for it or send it another way. Call again only if the user asks to change it; that shows a new card.";
+  "The user can review the report in a card, choose whether to include the conversation, and save it locally on this machine. Nothing goes upstream. You will not learn their choice. Do not wait or send it another way. Call again only if the user asks to change it.";
 
-/** What `t3_feedback` answers for a requested report: shown to the user, not yet sent. */
 export const FeedbackAwaitingApproval = Schema.Struct({
   status: Schema.Literal("awaiting_approval"),
   note: Schema.String,
@@ -90,10 +86,6 @@ export const MAX_REPORTS_PER_TURN = 3;
 // Reports from no turn, such as `t3 feedback`, have no turn to count in.
 export const MAX_REPORTS_OUTSIDE_TURNS_PER_HOUR = 10;
 
-// One machine sends a problem (a subject and the failed call it follows) once in this long, so a
-// day's reports of a problem count machines. Repeats are kept here and not sent.
-export const REPEAT_REPORT_WINDOW_HOURS = 24;
-
 export class FeedbackLimitError extends Schema.TaggedError<FeedbackLimitError>()(
   "FeedbackLimitError",
   { scope: Schema.Literals(["turn", "hour", "cards"]) },
@@ -101,11 +93,11 @@ export class FeedbackLimitError extends Schema.TaggedError<FeedbackLimitError>()
   override get message() {
     switch (this.scope) {
       case "turn":
-        return `This turn already sent ${MAX_REPORTS_PER_TURN} agent feedback reports; nothing was sent.`;
+        return `This turn already saved ${MAX_REPORTS_PER_TURN} agent feedback reports; nothing was saved.`;
       case "cards":
         return `This turn already showed the user ${MAX_REPORTS_PER_TURN} agent feedback reports to approve; nothing was shown.`;
       case "hour":
-        return `This machine already sent ${MAX_REPORTS_OUTSIDE_TURNS_PER_HOUR} agent feedback reports outside a turn in the last hour; nothing was sent.`;
+        return `This machine already saved ${MAX_REPORTS_OUTSIDE_TURNS_PER_HOUR} agent feedback reports outside a turn in the last hour; nothing was saved.`;
     }
   }
 }
@@ -116,8 +108,8 @@ export class FeedbackNotRequestedError extends Schema.TaggedError<FeedbackNotReq
 ) {
   override get message() {
     return this.source === "cli"
-      ? "Agent feedback is set to When I ask: ask your agent in a thread to send it, so you can approve what is sent."
-      : "Agent feedback is set to When I ask: send a report only when the user asks for one.";
+      ? "Agent feedback is set to When I ask: ask your agent in a thread to review and save a report locally."
+      : "Agent feedback is set to When I ask: prepare a report only when the user asks for one.";
   }
 }
 
@@ -254,7 +246,7 @@ export const resolveT3ToolName = (name: string, toolNames: ReadonlyArray<string>
 /**
  * The stored subject: a T3 tool, a `t3` command, or `general` for anything else. An agent names
  * what it had trouble with, such as a bundled CLI; refusing that loses the report, and storing it
- * would send its free text.
+ * would keep its free text.
  */
 export const resolveFeedbackSubject = (value: string, toolNames: ReadonlyArray<string>) => {
   const subject = value.trim();
