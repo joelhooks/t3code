@@ -213,10 +213,11 @@ const MEASURE_EXPRESSION = (checkOverflow: boolean) => String.raw`(() => {
   }
 
   const scrolls = mode => mode === "auto" || mode === "scroll";
-  function clipStart(limit, mode, edge, border, canScroll) {
+  function clipStart(limit, mode, edge, border, canScroll, distanceToStart) {
     if (mode === "visible") return limit;
-    if (canScroll && edge >= limit - 1) return -Infinity;
-    return Math.max(limit, edge + parseFloat(border));
+    const start = edge + parseFloat(border);
+    if (canScroll && edge >= limit - 1) return start - distanceToStart;
+    return Math.max(limit, start);
   }
   function clipEnd(limit, mode, edge, border, canScroll) {
     if (mode === "visible") return limit;
@@ -270,7 +271,7 @@ const MEASURE_EXPRESSION = (checkOverflow: boolean) => String.raw`(() => {
     if (rect.width <= 1 && rect.height <= 1 && (style.clip !== "auto" || style.clipPath !== "none")) continue;
     // An out-of-flow box escapes overflow between itself and its containing block.
     if (style.position === "absolute" || style.position === "fixed") {
-      if (rect.right <= 0 || rect.bottom <= 0) continue;
+      if (rect.width > 0 && rect.height > 0 && (rect.right <= 0 || rect.bottom <= 0)) continue;
       parent = bounds.get(node.offsetParent) ?? viewport;
     }
     const inlineText = style.display === "inline" && !node.matches("svg,img,canvas,video,iframe,object");
@@ -297,10 +298,28 @@ const MEASURE_EXPRESSION = (checkOverflow: boolean) => String.raw`(() => {
       node.clientWidth >= 40 && node.scrollWidth > node.clientWidth;
     const scrollY = showsBar && scrolls(y) && pans("y") && bar.width !== "0px" &&
       node.clientHeight >= 24 && node.scrollHeight > node.clientHeight;
+    let distanceLeft = 0;
+    let distanceTop = 0;
+    if (scrollX || scrollY) {
+      // RTL and reversed flex layouts can scroll past zero. Centered content can start out of reach.
+      const savedLeft = node.scrollLeft;
+      const savedTop = node.scrollTop;
+      try {
+        node.scrollTo({
+          ...(scrollX ? { left: -1e7 } : {}),
+          ...(scrollY ? { top: -1e7 } : {}),
+          behavior: "instant",
+        });
+        distanceLeft = savedLeft - node.scrollLeft;
+        distanceTop = savedTop - node.scrollTop;
+      } finally {
+        node.scrollTo({ left: savedLeft, top: savedTop, behavior: "instant" });
+      }
+    }
     bounds.set(node, {
-      left: clipStart(parent.left, x, rect.left, style.borderLeftWidth, scrollX),
+      left: clipStart(parent.left, x, rect.left, style.borderLeftWidth, scrollX, distanceLeft),
       right: clipEnd(parent.right, x, rect.right, style.borderRightWidth, scrollX),
-      top: clipStart(parent.top, y, rect.top, style.borderTopWidth, scrollY),
+      top: clipStart(parent.top, y, rect.top, style.borderTopWidth, scrollY, distanceTop),
       bottom: clipEnd(parent.bottom, y, rect.bottom, style.borderBottomWidth, scrollY),
     });
   }

@@ -183,7 +183,11 @@ describe("HtmlRender", () => {
   const word = "W".repeat(100);
   const table = '<table style="width:700px"><tr><td>File</td></tr></table>';
   const paragraphs = "<p>One</p><p>Two</p><p>Three</p>";
+  const steps = '<div style="flex:none;width:140px;height:48px">Step</div>'.repeat(5);
   const absolute = '<div style="position:absolute;top:0;height:700px">File</div>';
+  const atOrigin = (style: string, content: string) =>
+    `<body style="margin:0"><div style="position:absolute;top:0;left:0;width:100%">
+      <div style="position:absolute;${style}">${content}</div></div>`;
   it.live.each([
     { name: "wide table", html: table, refusal: HORIZONTAL },
     { name: "unbreakable word", html: `<p>${word}</p>`, refusal: HORIZONTAL },
@@ -243,6 +247,21 @@ describe("HtmlRender", () => {
     {
       name: "hidden second line",
       html: '<div style="height:21px;overflow:hidden">First<br><span>Second</span></div>',
+      refusal: VERTICAL,
+    },
+    {
+      name: "wide child of a zero-height wrapper at the origin",
+      html: atOrigin("width:700px", "File"),
+      refusal: HORIZONTAL,
+    },
+    {
+      name: "left-cut child of a zero-height wrapper at the origin",
+      html: atOrigin("left:-60px", "Deletes everything"),
+      refusal: HORIZONTAL,
+    },
+    {
+      name: "clipped second line in a zero-height wrapper at the origin",
+      html: atOrigin("height:20px;overflow:hidden", "First<br>Deletes everything"),
       refusal: VERTICAL,
     },
     {
@@ -357,6 +376,26 @@ describe("HtmlRender", () => {
       expectedHeight: 37,
     },
     {
+      name: "centered steps beyond the horizontal scroll range",
+      html: `<div style="display:flex;justify-content:center;overflow-x:auto">${steps}</div>`,
+      refusal: HORIZONTAL,
+    },
+    {
+      name: "table beyond the horizontal scroll range",
+      html: `<style>table{margin-left:-60px}</style><div style="overflow-x:auto">${table}</div>`,
+      refusal: HORIZONTAL,
+    },
+    {
+      name: "centered steps beyond the vertical scroll range",
+      html: `<div style="display:flex;flex-direction:column;justify-content:center;height:120px;overflow-y:auto">${steps}</div>`,
+      refusal: VERTICAL,
+    },
+    {
+      name: "first line beyond the vertical scroll range",
+      html: `<div style="height:80px;overflow-y:auto"><div style="margin-top:-40px">Deletes everything</div>${"Line<br>".repeat(8)}</div>`,
+      refusal: VERTICAL,
+    },
+    {
       name: "scrollable table and text",
       html: `<div style="overflow-x:auto">${table}</div><div style="overflow-y:scroll;height:40px"><p style="margin-top:2100px">More</p></div>`,
       refusal: undefined,
@@ -364,6 +403,16 @@ describe("HtmlRender", () => {
     {
       name: "right-to-left table scroller",
       html: `<div dir="rtl" style="overflow-x:auto">${table}</div>`,
+      refusal: undefined,
+    },
+    {
+      name: "table scroller on a right-to-left page",
+      html: `<script>document.documentElement.dir = "rtl"</script><div style="overflow-x:auto">${table}</div>`,
+      refusal: undefined,
+    },
+    {
+      name: "scrollable steps in a reversed row",
+      html: `<div style="display:flex;flex-direction:row-reverse;overflow-x:auto">${steps}</div>`,
       refusal: undefined,
     },
     {
