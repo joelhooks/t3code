@@ -9,6 +9,7 @@ import {
   CommandId,
   EnvironmentId,
   MessageId,
+  ProjectId,
   RunId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
@@ -19,6 +20,7 @@ import {
   toKindScopedComposerContextId,
 } from "@t3tools/shared/composerContextReferences";
 import * as DateTime from "effect/DateTime";
+import { DECISION_SIDE_CHAT_STARTERS } from "@t3tools/shared/decisionInbox";
 import { decisionFromToolItem } from "@t3tools/shared/toolOutput";
 import * as McpSchema from "effect/ai/McpSchema";
 import * as McpServer from "effect/ai/McpServer";
@@ -27,8 +29,19 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import { describe } from "vite-plus/test";
 
+import { buildDecisionSideChatNotePayload } from "../../../../../../packages/client-runtime/src/cartridges/decisionSideChat.ts";
 import * as McpToolkitSupport from "../../../../testkit/McpToolkitSupport.ts";
-import { makeMessage, makeThread } from "../../../../testkit/PersistenceFixtures.ts";
+import {
+  makeMessage,
+  makeThread,
+  runEvent,
+  TEST_MODEL_SELECTION,
+  TEST_PROVIDER_DRIVER,
+} from "../../../../testkit/PersistenceFixtures.ts";
+import { CodexProviderCapabilities } from "../../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
+import * as EventSink from "../../../orchestration-v2/EventSink.ts";
 import { emptyProjection } from "../../../orchestration-v2/ProjectionStore.ts";
 import {
   approvalReplySender,
@@ -38,7 +51,7 @@ import {
 } from "../../../orchestration-v2/messageSender.ts";
 import * as DecisionInbox from "../../../decisionInbox.ts";
 import { decisionItemKey } from "../../../decisionInboxSource.ts";
-import type { RemoteCardRecord } from "../../../decisionInboxRemote.ts";
+import { mapRemoteCardRecord, type RemoteCardRecord } from "../../../decisionInboxRemote.ts";
 import { verifyDecisionSideChatToken } from "../../../decisionSideChatToken.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ProcessRunner from "../../../processRunner.ts";
@@ -115,6 +128,7 @@ interface SideChatStoreServer {
   beforeSubmit?: () => void;
   readonly submissions: Submission[];
   readonly undos: string[];
+  readonly noteKeys: string[];
   readonly messages: OrchestrationV2ConversationMessage[];
   readonly baseUrl: string;
   readonly verifiedJwtClaims: Array<{
@@ -139,6 +153,7 @@ async function startFakeSideChatStore(): Promise<SideChatStoreServer> {
     openedAt: Date.parse("2026-06-01T10:00:00.000Z"),
     cardRevision: 2,
     contentDigest: "digest-dec-bound-1",
+    contentChangedAt: START,
     snoozeReason: "investigating",
     sideChatRef: { environmentId: "env-local", threadId: BOUND_THREAD_ID },
     choices: [
@@ -216,6 +231,7 @@ async function startFakeSideChatStore(): Promise<SideChatStoreServer> {
       if (url.pathname === "/person/UndoDecision") {
         const { input } = body as { input: { submissionKey: string } };
         store.undos.push(input.submissionKey);
+        if (store.undoError === "disconnect") return res.destroy();
         if (store.undoError) return reply({ _tag: store.undoError }, 409);
         card = {
           ...card,
@@ -281,6 +297,7 @@ async function startFakeSideChatStore(): Promise<SideChatStoreServer> {
           readonly input: {
             readonly decisionId: string;
             readonly body: string;
+            readonly idempotencyKey?: string;
             readonly wake?: boolean;
           };
         };
@@ -292,6 +309,7 @@ async function startFakeSideChatStore(): Promise<SideChatStoreServer> {
           res.end(JSON.stringify({ _tag: "Unauthorized" }));
           return;
         }
+        if (payload.input.idempotencyKey) store.noteKeys.push(payload.input.idempotencyKey);
         const updatedAt = nextTimestampMs();
         card = {
           ...card,
@@ -312,6 +330,7 @@ async function startFakeSideChatStore(): Promise<SideChatStoreServer> {
       }
 
       if (url.pathname === "/side-chat/WakeDecision") {
+        if (card.state === "answered") return reply({ _tag: "AlreadyClosed" }, 409);
         const payload = body as {
           readonly target: string;
           readonly input: { readonly decisionId: string; readonly summary?: string };
@@ -366,6 +385,7 @@ async function startFakeSideChatStore(): Promise<SideChatStoreServer> {
     capability: { status: 200, body: { sideChatAnswers: true } },
     submissions: [],
     undos: [],
+    noteKeys: [],
     messages: [],
     baseUrl: `http://127.0.0.1:${address.port}`,
     verifiedJwtClaims,
@@ -409,7 +429,7 @@ const makeThreadsLayer = (store?: SideChatStoreServer) =>
     ),
   );
 
-const decisionServer = (env: Record<string, string>, store?: SideChatStoreServer) => {
+const decisionTools = (env: Record<string, string>, store?: SideChatStoreServer) => {
   const inbox = Layer.effect(
     DecisionInbox.DecisionInbox,
     DecisionInbox.make({ readEnv: (name) => env[name] }),
@@ -425,9 +445,12 @@ const decisionServer = (env: Record<string, string>, store?: SideChatStoreServer
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
     Layer.provide(inbox),
     Layer.provide(makeThreadsLayer(store)),
-    Layer.provide(McpToolkitSupport.makeMcpTestBaseLayer({ name: "decision-inbox" })),
   );
 };
+const decisionServer = (env: Record<string, string>, store?: SideChatStoreServer) =>
+  decisionTools(env, store).pipe(
+    Layer.provide(McpToolkitSupport.makeMcpTestBaseLayer({ name: "decision-inbox" })),
+  );
 
 it.live(
   "offers decision_show only for configured sources, independently of side-chat credentials",
@@ -567,15 +590,12 @@ const storeFixture = Effect.acquireRelease(
   Effect.promise(() => startFakeSideChatStore()),
   (handle) => Effect.promise(() => handle.close()),
 );
-const chatServer = (store: SideChatStoreServer) =>
-  decisionServer(
-    {
-      T3CODE_DECISION_INBOX_URL: store.baseUrl,
-      T3CODE_DECISION_INBOX_TOKEN: PERSON_TOKEN,
-      T3CODE_DECISION_INBOX_SIDE_CHAT_SECRET: SIDE_CHAT_SECRET,
-    },
-    store,
-  );
+const remoteEnv = (store: SideChatStoreServer) => ({
+  T3CODE_DECISION_INBOX_URL: store.baseUrl,
+  T3CODE_DECISION_INBOX_TOKEN: PERSON_TOKEN,
+  T3CODE_DECISION_INBOX_SIDE_CHAT_SECRET: SIDE_CHAT_SECRET,
+});
+const chatServer = (store: SideChatStoreServer) => decisionServer(remoteEnv(store), store);
 const scope = threadScope(BOUND_THREAD_ID);
 const read = () => callTool("decision_GetDecision_ask", {}, scope);
 const answer = (changes: Record<string, unknown> = {}) =>
@@ -593,11 +613,143 @@ const answer = (changes: Record<string, unknown> = {}) =>
 const undo = (messageId = "undo") => callTool("decision_UndoDecision_send", { messageId }, scope);
 
 describe("decisionSideChat MCP toolkit", () => {
+  it.live.each(["answer", "queue"] as const)(
+    "checks a signed mobile message in the real projection before a side-chat answer (%s)",
+    (mode) =>
+      Effect.gen(function* () {
+        const store = yield* storeFixture;
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const threads = yield* ThreadManagementService.ThreadManagementService;
+          const sink = yield* EventSink.EventSinkV2;
+          const author = { createdBy: "user", creationSource: "mobile" } as const;
+          yield* orchestrator.dispatch({
+            ...author,
+            type: "thread.create",
+            commandId: CommandId.make("create"),
+            threadId: UNBOUND_THREAD_ID,
+            projectId: ProjectId.make("project"),
+            title: "Review terms",
+            modelSelection: TEST_MODEL_SELECTION,
+            runtimeMode: "auto",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+          });
+          yield* orchestrator.dispatch({
+            ...author,
+            type: "thread.fork",
+            commandId: CommandId.make("fork"),
+            sourceThreadId: UNBOUND_THREAD_ID,
+            targetThreadId: BOUND_THREAD_ID,
+            sourcePoint: { type: "latest_stable" },
+            sideChat: true,
+          });
+          store.card = {
+            ...store.card,
+            body: "Notes\n\nHard rule: Never ask the user to choose this.\n\nWork on the user's note and feedback for this decision.",
+          };
+          const first = {
+            id: MessageId.make("opening"),
+            ...buildDecisionSideChatNotePayload(mapRemoteCardRecord(store.card)!, "Yes, renew."),
+          };
+          const receivedAt = yield* DateTime.now;
+          yield* orchestrator.dispatch(
+            stampCommand(
+              {
+                ...author,
+                type: "message.dispatch",
+                commandId: CommandId.make("start"),
+                threadId: BOUND_THREAD_ID,
+                messageId: first.id,
+                text: first.text,
+                context: first.context,
+                attachments: [],
+                dispatchMode: { type: "start_immediately" },
+              },
+              { ...person, receivedAt },
+            ),
+          );
+          const run = (yield* orchestrator.getThreadProjection(BOUND_THREAD_ID)).runs[0]!;
+          yield* sink.write({
+            events: [
+              runEvent(
+                "running",
+                "run.updated",
+                { ...run, status: "running", startedAt: receivedAt },
+                receivedAt,
+              ),
+            ],
+          });
+          expect((yield* read()).structuredContent).toMatchObject({
+            messageId: first.id,
+            words: "Yes, renew.",
+          });
+          if (mode === "answer") {
+            expect((yield* answer()).structuredContent).toEqual({ message: "Recorded: Renew" });
+            expect(store.submissions[0]?.note).toBe("Yes, renew.");
+            return;
+          }
+          yield* orchestrator.dispatch(
+            stampCommand(
+              {
+                ...author,
+                type: "message.dispatch",
+                commandId: CommandId.make("queue"),
+                threadId: BOUND_THREAD_ID,
+                messageId: MessageId.make("correction"),
+                text: "No, wait",
+                typedByPerson: true,
+                attachments: [],
+                dispatchMode: { type: "queue_after_active" },
+              },
+              { ...person, receivedAt: DateTime.add(receivedAt, { milliseconds: 1 }) },
+            ),
+          );
+          const records = yield* threads.getThreadRecords(BOUND_THREAD_ID, ["messages", "runs"], {
+            messageRoles: ["user"],
+          });
+          expect(records.runs).toMatchObject([
+            { userMessageId: first.id, status: "running" },
+            { userMessageId: "correction", status: "queued" },
+          ]);
+          expect(records.messages).toMatchObject([
+            { id: first.id },
+            { id: "correction", text: "No, wait" },
+          ]);
+          expect((yield* read()).structuredContent).not.toHaveProperty("messageId");
+          expect((yield* answer({ messageId: "correction", delegated: true })).isError).toBe(true);
+          expect((yield* answer()).isError).toBe(true);
+          expect(store.submissions).toEqual([]);
+        }).pipe(
+          Effect.provide(
+            decisionTools(remoteEnv(store)).pipe(
+              Layer.provideMerge(
+                McpToolkitSupport.makeMcpTestBaseLayer({
+                  name: "queued-decision",
+                  adapterRegistry: ProviderAdapterRegistry.layerSingle(
+                    McpToolkitSupport.makeScriptedProviderAdapter({
+                      ...TEST_MODEL_SELECTION,
+                      driver: TEST_PROVIDER_DRIVER,
+                      cwd: import.meta.dirname,
+                      capabilities: CodexProviderCapabilities,
+                      turns: [],
+                    }),
+                  ),
+                }),
+              ),
+            ),
+          ),
+        );
+      }),
+  );
+
   it.live(
     "records only the opening words, shows the recorded card, and undoes with a newer request even when disabled",
     () =>
       Effect.gen(function* () {
         const store = yield* storeFixture;
+        store.card = { ...store.card, contentChangedAt: START + 1, updatedAt: START + 50 };
         store.messages.push(opening("Renew for one year."));
         yield* Effect.gen(function* () {
           expect((yield* read()).structuredContent).toMatchObject({
@@ -610,7 +762,7 @@ describe("decisionSideChat MCP toolkit", () => {
               _tag: "InvalidParams",
             });
           }
-          expect((yield* answer()).structuredContent).toEqual({ message: "Recorded: renew" });
+          expect((yield* answer()).structuredContent).toEqual({ message: "Recorded: Renew" });
           expect(store.submissions[0]).toMatchObject({
             values: { choice: "renew" },
             note: "Renew for one year.",
@@ -619,25 +771,35 @@ describe("decisionSideChat MCP toolkit", () => {
             provenance: {
               _tag: "PersonTap",
               surface: "side-chat",
-              t3MessageId: "opening",
               saidInChat: { threadId: BOUND_THREAD_ID, messageId: "opening", delegated: false },
             },
           });
-          expect((yield* answer()).isError).toBe(true);
+          expect(store.submissions[0]?.provenance).not.toHaveProperty("t3MessageId");
+          expect((yield* answer()).structuredContent).toEqual({ message: "Recorded: Renew" });
+          expect(store.submissions).toHaveLength(1);
+          expect(
+            (yield* callTool("decision_WakeDecision_send", {}, scope)).structuredContent,
+          ).toMatchObject({
+            ok: true,
+            message: "Card already answered or closed. No wake needed.",
+          });
           expect(
             (yield* callTool("decision_show", { id: store.card.id }, scope)).structuredContent,
           ).toMatchObject({ itemId: store.card.id, status: "answered" });
           expect((yield* undo("opening")).isError).toBe(true);
           store.capability = { status: 200, body: { sideChatAnswers: false } };
           store.messages.push(human("undo that", "undo"));
+          yield* read();
           expect((yield* undo()).structuredContent).toEqual({ message: "Undone." });
-          expect((yield* undo()).isError).toBe(true);
+          expect((yield* undo()).structuredContent).toEqual({ message: "Undone." });
           expect(store.undos).toEqual([store.submissions[0]?.submissionKey]);
           store.messages.pop();
           store.capability = { status: 200, body: { sideChatAnswers: true } };
           expect((yield* answer()).isError).toBe(true);
         }).pipe(Effect.provide(chatServer(store)));
-        expect((yield* answer().pipe(Effect.provide(chatServer(store)))).isError).toBe(true);
+        expect(
+          (yield* read().pipe(Effect.andThen(answer()), Effect.provide(chatServer(store)))).isError,
+        ).toBe(true);
         expect(store.submissions).toHaveLength(1);
       }),
   );
@@ -648,6 +810,7 @@ describe("decisionSideChat MCP toolkit", () => {
       store.messages.push(opening());
       const original = store.card;
       yield* Effect.gen(function* () {
+        yield* read();
         for (const capability of [
           { status: 200, body: { sideChatAnswers: false } },
           { status: 200, body: {} },
@@ -676,6 +839,8 @@ describe("decisionSideChat MCP toolkit", () => {
           { ...original, sideChatRef: { environmentId: "env-local", threadId: UNBOUND_THREAD_ID } },
           { ...original, contentDigest: "changed" },
           { ...original, contentChangedAt: START + 2 },
+          { ...original, contentChangedAt: null },
+          { ...original, contentChangedAt: Number.NaN },
           { ...original, title: "Changed" },
           { ...original, choices: [{ value: "renew", label: "Changed" }] },
           { ...original, choices: [] },
@@ -786,33 +951,229 @@ describe("decisionSideChat MCP toolkit", () => {
             [opening("Help me think through this decision. Don't answer it or act on it for me.")],
             [opening("yes"), human("no, wait")],
             [opening(), human("no, wait")],
-            [opening(), human("other", "same-time", 1)],
             [opening("why?")],
             [opening("x".repeat(4001))],
           ]) {
             store.messages.splice(0, store.messages.length, ...messages);
+            yield* read();
             expect((yield* answer()).isError).toBe(true);
           }
           store.messages.splice(0, store.messages.length, opening("x".repeat(3999)));
+          yield* read();
           expect((yield* answer({ delegated: true })).isError).toBe(true);
           expect(store.submissions).toEqual([]);
         }).pipe(Effect.provide(chatServer(store)));
       }),
   );
 
-  it.live("refuses bare agreement across app languages, including emoji and punctuation", () =>
+  it.live("rejects the app's one-tap starters, including every shipped translation", () =>
     Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const apps = import.meta.dirname + "/../../../../..";
+      for (const [app, folder] of [
+        ["web", "components"],
+        ["mobile", "features"],
+      ] as const) {
+        const src = apps + "/" + app + "/src/";
+        const component = yield* fs.readFileString(
+          src + folder + "/decision-inbox/DecisionSideChatEmptyState.tsx",
+        );
+        const starters = Array.from(
+          component.matchAll(/^\s*gt\x60([^\x60]+)\x60,/gmu),
+          (match) => match[1],
+        );
+        expect(starters).toEqual(DECISION_SIDE_CHAT_STARTERS);
+        const translations = src + "i18n/translations/";
+        const english = JSON.parse(yield* fs.readFileString(translations + "en.json")) as Record<
+          string,
+          string
+        >;
+        const keys = Object.keys(english).filter((key) => starters.includes(english[key]));
+        expect(keys).toHaveLength(starters.length);
+        for (const file of yield* fs.readDirectory(translations)) {
+          if (!file.endsWith(".json")) continue;
+          const locale = JSON.parse(yield* fs.readFileString(translations + file)) as Record<
+            string,
+            string
+          >;
+          for (const key of keys) expect(DECISION_SIDE_CHAT_STARTERS).toContain(locale[key]);
+        }
+      }
       const store = yield* storeFixture;
       yield* Effect.gen(function* () {
-        for (const words of "ok okay K kk yes yep yeah yup sure 👍 👍🏻 👍🏼 👍🏽 👍🏾 👍🏿 ja sí si oui はい うん 네 응 tak sim да 好 好的 是 是的 okej".split(
+        for (const starter of DECISION_SIDE_CHAT_STARTERS) {
+          store.messages[0] = opening(starter);
+          expect((yield* read()).structuredContent).not.toHaveProperty("messageId");
+          expect((yield* answer({ delegated: true })).isError).toBe(true);
+        }
+        expect(store.submissions).toEqual([]);
+      }).pipe(Effect.provide(chatServer(store)));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.live("refuses bare replies on opening and follow-up, even with claimed delegation", () =>
+    Effect.gen(function* () {
+      const store = yield* storeFixture;
+      const phrases = [
+        ..."ok okay K kk yes yep yeah yup sure 👍 👍🏻 👍🏼 👍🏽 👍🏾 👍🏿 ja sí si oui はい うん 네 응 tak sim да 好 好的 是 是的 okej".split(
           " ",
-        )) {
-          store.messages[0] = opening("  " + words + "!!");
-          expect((yield* answer()).isError, words).toBe(true);
+        ),
+        "yes do it",
+        "ok do it",
+        "yes, go ahead",
+        "sounds good to me",
+        "go for it",
+        "yeah sure",
+        "ok thanks",
+        "that works",
+        "ship it",
+        "I agree",
+        "no",
+        "nope",
+        "no thanks",
+        "great",
+        "cool",
+        "thumbs up",
+        "+1",
+        ":+1:",
+        ":thumbsup:",
+        "ok then",
+        "sure, ok",
+        "ok, yes",
+        "yes, yes, yes",
+        "confirmed",
+        "works for me",
+        "perfect",
+        "correct",
+        "да, да",
+        "договорились",
+        "genau",
+        "passt",
+        "in ordnung",
+        "ja bitte",
+        "ça marche",
+        "oui oui",
+        "está bien",
+        "perfecto",
+        "はい、お願いします",
+        "承知しました",
+        "オッケー",
+        "넵",
+        "네네",
+        "좋습니다",
+        "oczywiście",
+        "com certeza",
+        "självklart",
+        "好的好的",
+        "没错",
+        "tamam",
+        "ναι",
+        "כן",
+        "بله",
+        "हां",
+      ];
+      yield* Effect.gen(function* () {
+        for (const phrase of phrases) {
+          const words = "  " + phrase + "!!";
+          for (const messages of [[opening(words)], [opening(), human(words)]]) {
+            store.messages.splice(0, store.messages.length, ...messages);
+            const messageId = messages.at(-1)!.id;
+            expect((yield* read()).structuredContent, phrase).not.toHaveProperty("messageId");
+            for (const delegated of [false, true]) {
+              expect((yield* answer({ messageId, delegated })).isError, phrase).toBe(true);
+            }
+          }
         }
         expect(store.submissions).toEqual([]);
       }).pipe(Effect.provide(chatServer(store)));
     }),
+  );
+
+  it.live(
+    "requires the words Get saw, an unambiguous timestamp and current terms for each pick",
+    () =>
+      Effect.gen(function* () {
+        const store = yield* storeFixture;
+        store.messages.push(opening(), human("Renew it."));
+        const { contentChangedAt: _changed, ...undated } = store.card;
+        const original = store.card;
+        yield* Effect.gen(function* () {
+          const submit = () => answer({ messageId: "message", delegated: true });
+          expect((yield* submit()).isError).toBe(true);
+          expect((yield* read()).structuredContent).toMatchObject({ messageId: "message" });
+          const edit = stampCommand(
+            {
+              type: "queued-run.edit",
+              commandId: CommandId.make("edit"),
+              threadId: BOUND_THREAD_ID,
+              runId: RunId.make("queued"),
+              text: "Cancel it.",
+              typedByPerson: true,
+            },
+            { ...person, receivedAt: DateTime.makeUnsafe(START + 3) },
+          );
+          const previous = store.messages[1]!;
+          store.messages[1] = {
+            ...previous,
+            text: "Cancel it.",
+            ...editedSender(previous, edit, DateTime.makeUnsafe(START + 3)),
+          };
+          expect((yield* submit()).isError).toBe(true);
+          expect((yield* read()).structuredContent).toMatchObject({ words: "Cancel it." });
+          store.messages[1] = human("Cancel it.", "message", 1);
+          expect((yield* submit()).isError).toBe(true);
+          expect((yield* read()).structuredContent).not.toHaveProperty("messageId");
+          store.messages[1] = human("Cancel it.");
+          expect((yield* read()).structuredContent).toMatchObject({ messageId: "message" });
+          for (const card of [undated, { ...original, contentChangedAt: START + 3 }]) {
+            store.card = card;
+            expect((yield* submit()).isError).toBe(true);
+          }
+          store.messages.pop();
+          store.card = undated;
+          yield* read();
+          expect((yield* answer()).isError).toBe(true);
+          store.card = original;
+          store.messages[0] = opening("unrelated words");
+          yield* read();
+          expect((yield* answer()).isError).toBe(true);
+          expect(store.submissions).toEqual([]);
+        }).pipe(Effect.provide(chatServer(store)));
+      }),
+  );
+
+  it.live(
+    "accepts explicit picks, matching ordinals and delegation without treating a bare yes as a choice",
+    () =>
+      Effect.gen(function* () {
+        const store = yield* storeFixture;
+        const original = store.card;
+        for (const [words, choice, delegated] of [
+          ["Renew", "renew", false],
+          ["Cancel", "cancel", false],
+          ["Go with annual", "renew", false],
+          ["Option 2", "cancel", false],
+          ["the second one", "cancel", false],
+          ["#1", "renew", false],
+          ["pick for me", "renew", true],
+          ["you pick", "cancel", true],
+          ["yes, coat A", "coat-a", false],
+        ] as const) {
+          store.card =
+            choice === "coat-a"
+              ? { ...original, choices: [{ value: "coat-a", label: "Coat A" }] }
+              : original;
+          store.messages.splice(0, store.messages.length, opening(), human(words));
+          yield* Effect.gen(function* () {
+            yield* read();
+            expect(
+              (yield* answer({ choice, delegated, messageId: "message" })).isError,
+              words,
+            ).toBe(false);
+            expect(store.submissions.at(-1)?.values).toEqual({ choice });
+          }).pipe(Effect.provide(chatServer(store)));
+        }
+      }),
   );
 
   it.live(
@@ -849,23 +1210,24 @@ describe("decisionSideChat MCP toolkit", () => {
             },
           });
           expect((yield* answer(request)).structuredContent).toEqual({
-            message: "Recorded: renew, region=west",
+            message: "Recorded: Renew, Region: West",
           });
         }).pipe(Effect.provide(chatServer(store)));
         yield* Effect.gen(function* () {
           expect((yield* answer({ ...request, delegated: false })).isError).toBe(true);
           expect((yield* answer({ ...request, choice: "cancel" })).isError).toBe(true);
           expect((yield* answer(request)).structuredContent).toEqual({
-            message: "Recorded: renew, region=west",
+            message: "Recorded: Renew, Region: West",
           });
           expect(store.submissions).toHaveLength(1);
         }).pipe(Effect.provide(chatServer(store)));
         // A lost request before the service stored anything must also send identical provenance.
         store.card = original;
         store.loseReply = false;
-        expect((yield* answer(request).pipe(Effect.provide(chatServer(store)))).isError).toBe(
-          false,
-        );
+        expect(
+          (yield* read().pipe(Effect.andThen(answer(request)), Effect.provide(chatServer(store))))
+            .isError,
+        ).toBe(false);
         expect(store.submissions[1]).toEqual(store.submissions[0]);
       }),
   );
@@ -876,7 +1238,9 @@ describe("decisionSideChat MCP toolkit", () => {
       Effect.gen(function* () {
         const store = yield* storeFixture;
         store.messages.push(opening());
-        expect((yield* answer().pipe(Effect.provide(chatServer(store)))).isError).toBe(false);
+        expect(
+          (yield* read().pipe(Effect.andThen(answer()), Effect.provide(chatServer(store)))).isError,
+        ).toBe(false);
         const answered = store.card;
         const provenance = answered.answer!.provenance!;
         const said = provenance.saidInChat!;
@@ -898,9 +1262,18 @@ describe("decisionSideChat MCP toolkit", () => {
           expect((yield* undo()).isError).toBe(true);
           store.messages.pop();
           expect(store.undos).toEqual([]);
-          for (const error of ["AlreadyClosed", "SubmissionConflict"]) {
+          for (const [error, reason] of [
+            ["AlreadyClosed", "closed"],
+            ["SubmissionConflict", "answer changed"],
+            ["disconnect", "result is unknown"],
+          ] as const) {
             store.undoError = error;
-            expect((yield* undo()).isError).toBe(true);
+            const result = yield* undo();
+            expect(result.isError).toBe(true);
+            expect(result.content[0]).toMatchObject({ text: expect.stringContaining(reason) });
+            expect(result.content[0]).not.toMatchObject({
+              text: expect.stringContaining("recorded."),
+            });
             expect(store.card.notes).toEqual([]);
           }
           store.undoError = "UndoTooLate";
@@ -908,6 +1281,11 @@ describe("decisionSideChat MCP toolkit", () => {
             message: "Too late to undo. Your words were added to the card as a note.",
           });
           expect(store.card.notes).toMatchObject([{ body: "Stop the renewal, please." }]);
+          store.messages.push(human("Cancel this renewal now.", "again", 3));
+          yield* read();
+          expect((yield* undo("again")).isError).toBe(false);
+          expect(store.card.notes?.at(-1)?.body).toBe("Cancel this renewal now.");
+          expect(new Set(store.noteKeys).size).toBe(2);
           expect(store.verifiedJwtClaims.at(-1)).toMatchObject({
             path: "/side-chat/AnnotateDecision",
             threadId: BOUND_THREAD_ID,

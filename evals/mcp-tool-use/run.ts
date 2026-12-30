@@ -84,6 +84,9 @@ import {
   withInlineContext,
 } from "../../apps/server/src/orchestration-v2/ContextHandoffDelivery.ts";
 import { AttachmentToolkit } from "../../apps/server/src/mcp/toolkits/attachment/tools.ts";
+import { DecisionInboxItem } from "@t3tools/contracts/decisionInbox";
+import { buildDecisionSideChatNotePayload } from "../../packages/client-runtime/src/cartridges/decisionSideChat.ts";
+import { DecisionSideChatToolkit } from "../../apps/server/src/mcp/toolkits/decisionSideChat/tools.ts";
 import { DecisionShowToolkit } from "../../apps/server/src/mcp/toolkits/decisionShow/tools.ts";
 import { DeviceToolkit } from "../../apps/server/src/mcp/toolkits/device/tools.ts";
 import { FeedbackToolkit } from "../../apps/server/src/mcp/toolkits/feedback/tools.ts";
@@ -492,7 +495,14 @@ export const McpToolUseCase = Schema.Struct({
     ),
     /** The thread is a side chat's first turn: T3 puts the parent's digest ahead of `prompt`. */
     sideChat: Schema.optional(
-      Schema.Struct({ parentThreadId: Schema.String, digest: Schema.Array(Schema.String) }),
+      Schema.Struct({
+        parentThreadId: Schema.String,
+        digest: Schema.Array(Schema.String),
+        /** The phone attaches this decision to the person's opening note. */
+        decision: Schema.optional(DecisionInboxItem),
+        /** Server verification found no eligible message for this card. */
+        omitMessage: Schema.optional(Schema.Boolean),
+      }),
     ),
   }),
   /** Empty to resume a top-level thread without side-chat context after its last tool result. */
@@ -630,6 +640,7 @@ const t3Toolkits = [
   IssuesToolkit,
   DeviceToolkit,
   DecisionShowToolkit,
+  DecisionSideChatToolkit,
   HtmlToolkit,
   MessageToolkit,
 ];
@@ -712,11 +723,14 @@ const visibleT3Tools = (options: {
   readonly subagent?: boolean;
   readonly forge?: boolean;
   readonly rootChecker?: boolean;
+  readonly decisionSideChat?: boolean;
   readonly agentFeedback?: AgentFeedbackMode;
   readonly arm?: Arm;
 }) =>
   t3Tools.filter(
     (tool) =>
+      (options.decisionSideChat ||
+        !Object.hasOwn(DecisionSideChatToolkit.tools, normalizeToolName(tool.name))) &&
       !(options.arm === "raw" && forgeToolNames.has(tool.name)) &&
       ((options.agentFeedback ?? defaultAgentFeedback) !== "off" ||
         !hiddenWhileFeedbackOff.has(tool.name)) &&
@@ -846,6 +860,7 @@ export const buildBase = (
     readonly subagent?: boolean;
     readonly forge?: boolean;
     readonly rootChecker?: boolean;
+    readonly decisionSideChat?: boolean;
     /** A native subagent starts from its task: T3 appends nothing to its system prompt. */
     readonly nativeSubagent?: boolean;
     /** false: the thread has no agent device access, so T3's text leaves devices out. */
@@ -995,6 +1010,7 @@ const buildCodexBase = (
     readonly subagent?: boolean;
     readonly forge?: boolean;
     readonly rootChecker?: boolean;
+    readonly decisionSideChat?: boolean;
     /** false: the thread has no agent device access, so T3's text leaves devices out. */
     readonly deviceAccess?: boolean;
     /** false: the thread has no agent browser access, so T3's text leaves the browser out. */
@@ -1555,8 +1571,11 @@ export const buildMessages = (sample: Sample) => {
     if (turn.text) push(turn.role, text(turn.text));
   }
   const delegated = testCase.setup.delegatedResult;
-  const userText =
-    delegated !== undefined
+  const note =
+    sideChat?.decision && buildDecisionSideChatNotePayload(sideChat.decision, testCase.prompt);
+  const userText = note
+    ? projectComposerContextForProvider({ text: note.text, records: note.context.records })
+    : delegated !== undefined
       ? delegatedCompletionWakeDetail(
           ["node:delegated-task:7f21"],
           [
@@ -2917,6 +2936,18 @@ export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(fun
   ) {
     return failed("Give `themeId`, `appearance`, or both. `theme` needs a `themeId`.");
   }
+  const decision = testCase.setup.sideChat?.decision;
+  if (decision && name === "decision_GetDecision_ask") {
+    if (input.decisionId !== undefined && input.decisionId !== decision.itemId)
+      return failed("This thread can only access the decision card it is bound to.");
+    return toolResult(call.id, {
+      decision,
+      contentDigest: decision.contentDigest,
+      ...(testCase.setup.sideChat?.omitMessage
+        ? {}
+        : { messageId: "note-1", words: testCase.prompt }),
+    });
+  }
   const mock = nextMock(sample, name, testCase.setup.mocks?.[name], input);
   if (isT3Name(call.name) && PREVIEW_TOOLS.has(name)) {
     if (testCase.setup.world?.browserAgentAccess === false)
@@ -4133,6 +4164,7 @@ const main = Effect.gen(function* () {
     agentFeedback: AgentFeedbackMode = defaultAgentFeedback,
     codeMode = false,
     rootChecker = false,
+    decisionSideChat = false,
   ): Effect.Effect<Base, Schema.SchemaError> =>
     codex
       ? decodeCodexCapture(template).pipe(
@@ -4144,6 +4176,7 @@ const main = Effect.gen(function* () {
               subagent: role === "delegated-child",
               forge,
               rootChecker,
+              decisionSideChat,
               deviceAccess,
               browserAccess,
               agentFeedback,
@@ -4161,6 +4194,7 @@ const main = Effect.gen(function* () {
               nativeSubagent: role === "native-subagent",
               forge,
               rootChecker,
+              decisionSideChat,
               deviceAccess,
               browserAccess,
               agentFeedback,
@@ -4178,24 +4212,26 @@ const main = Effect.gen(function* () {
   // Codex has no native subagents; its cases with that role run as top-level threads.
   const baseKey = (testCase: McpToolUseCase) => {
     const { setup } = testCase;
-    return `${codex && setup.role === "native-subagent" ? "top" : setup.role}:${setup.world?.deviceAgentAccess !== false}:${setup.world?.browserAgentAccess !== false}:${setup.forge !== false}:${setup.world?.agentFeedback ?? defaultAgentFeedback}:${usesCodeMode(testCase)}:${setup.rootChecker === true}`;
+    return `${codex && setup.role === "native-subagent" ? "top" : setup.role}:${setup.world?.deviceAgentAccess !== false}:${setup.world?.browserAgentAccess !== false}:${setup.forge !== false}:${setup.world?.agentFeedback ?? defaultAgentFeedback}:${usesCodeMode(testCase)}:${setup.rootChecker === true}:${setup.sideChat?.decision !== undefined}`;
   };
   const base = yield* buildFor("top", true, true, true);
   const bases = new Map<string, Base>([
-    [`top:true:true:true:${defaultAgentFeedback}:false:false`, base],
+    [`top:true:true:true:${defaultAgentFeedback}:false:false:false`, base],
   ]);
   for (const testCase of selected) {
     const key = baseKey(testCase);
     if (bases.has(key)) continue;
-    const [role, device, browser, forge, feedback, codeMode, rootChecker] = key.split(":") as [
-      McpToolUseCase["setup"]["role"],
-      string,
-      string,
-      string,
-      string,
-      string,
-      string,
-    ];
+    const [role, device, browser, forge, feedback, codeMode, rootChecker, decisionSideChat] =
+      key.split(":") as [
+        McpToolUseCase["setup"]["role"],
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+      ];
     bases.set(
       key,
       yield* buildFor(
@@ -4206,6 +4242,7 @@ const main = Effect.gen(function* () {
         feedback as AgentFeedbackMode,
         codeMode === "true",
         rootChecker === "true",
+        decisionSideChat === "true",
       ),
     );
   }

@@ -187,7 +187,7 @@ export interface RemoteCardRecord {
   readonly snoozedUntil?: number | string | null;
   readonly cardRevision?: number;
   readonly contentDigest?: string;
-  readonly contentChangedAt?: number | string | null;
+  readonly contentChangedAt?: number | null;
   readonly undoForMs?: number;
   readonly undoUntil?: number | string | null;
   readonly receipts?: ReadonlyArray<RemoteSubmissionReceipt>;
@@ -1032,7 +1032,7 @@ export function createRemoteDecisionInboxClient(
               ? { surface: "t3" }
               : { surface: "side-chat", saidInChat: input.saidInChat }),
             receiptId,
-            ...(t3MessageId === undefined ? {} : { t3MessageId }),
+            ...(t3MessageId === undefined || input.saidInChat ? {} : { t3MessageId }),
           },
         },
       },

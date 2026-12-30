@@ -14,6 +14,7 @@ const toMcpFailure = (error: DecisionInboxSideChatError): OrchestratorMcpFailure
       return new OrchestratorMcpFailure({ code: "capability_denied", message: error.message });
     case "not_found":
     case "closed":
+    case "answer_changed":
     case "invalid_request":
       return new OrchestratorMcpFailure({ code: "invalid_request", message: error.message });
     case "not_configured":
@@ -55,7 +56,18 @@ export const layer = McpToolAccess.toLayer(DecisionSideChatToolkit, {
     Effect.gen(function* () {
       const scope = yield* callingScope("decision_UndoDecision_send");
       const inbox = yield* DecisionInbox.DecisionInbox;
-      return yield* inbox.sideChatUndo({ ...input, ...scope }).pipe(Effect.mapError(refused));
+      return yield* inbox.sideChatUndo({ ...input, ...scope }).pipe(
+        Effect.mapError(
+          (error) =>
+            new OrchestratorMcpFailure({
+              code: toMcpFailure(error).code,
+              message:
+                (error.code === "unavailable"
+                  ? "The service could not confirm the undo. The result is unknown."
+                  : "Could not undo. " + error.message) + " Show the card now with decision_show.",
+            }),
+        ),
+      );
     }),
   ),
   decision_AnnotateDecision_send: McpToolAccess.actsAsCaller((input) =>

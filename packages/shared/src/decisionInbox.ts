@@ -7,6 +7,13 @@ import type {
 import { sha256 } from "@noble/hashes/sha2";
 import { bytesToHex } from "@noble/hashes/utils";
 
+// Older clients send these one-tap starters with the same stamp as a composed opening.
+export const DECISION_SIDE_CHAT_STARTERS = [
+  "Why is this needed?",
+  "What's the tradeoff?",
+  "Check the history on this",
+] as const;
+
 const LONE_SURROGATE = /[\uD800-\uDFFF]/u;
 
 /** Null when `specifics` holds a lone surrogate, which has no UTF-8 encoding to hash. */
